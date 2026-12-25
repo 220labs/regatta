@@ -374,7 +374,9 @@ DEAD_ROAD_RC in a repo whose automerge.yml on origin's main does not read `lande
 A claimed finish handed back for a cause no host waits out (park-prevention S4, handback_code) names it to the queue:
 `stuck-key`, `pr-held`, `hold-no-record` (a Refusal's `handback`) or `tip-held` (a `for_tip` refusal of another host's
 put, or an entry whose `finish.evidence` names a prepared build's evidence this host neither holds nor can install:
-finish-evidence-redo S3, never started without it; origin silent is a plain wait instead); the queue counts each code per host (on the tip, bar a held pull request or a stuck key), skips the refusing host (10 minutes, doubled, at most 2 hours:
+finish-evidence-redo S3, never started without it; origin silent is a plain wait instead, for an entry that names none
+too, whose claimer asks origin unless it put the entry from its own preparation or the repo's forge is none, and whose
+install or set-aside that fails here is this host's wait: S4); the queue counts each code per host (on the tip, bar a held pull request or a stuck key), skips the refusing host (10 minutes, doubled, at most 2 hours:
 limits rows), as another host's claim reads none of these causes, and parks the fifth with the code's wake, which its
 sweep proves through `lander wake` or origin's tip; a tip held, the claimer's own cause, holds only that host off a
 week instead, parking only an entry pinned to it.
@@ -7613,12 +7615,23 @@ def queued_main(argv):
         return back("failed" if code in (2, 5) else "refused", why, *(wcls or ()))
     if fr_judge and not fix_round_claim(wt, a.branch, etip, f):
         return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off")
-    evidence = None
-    if f.get("evidence"):
+    evidence = asked = None
+    # the queue writes no skip of a plain wait for the host the entry is pinned to or prefers, which would claim it again
+    # at every sweep: an evidence wait is these minutes there, and any other host skips the entry for the hour
+    ours = me in (str(e.get("host") or "").lower(), str(e.get("prefer") or "").lower())
+    if "build_record" in e and not f.get("evidence"):
+        asked = (None,)   # origin is not asked, and an install's copy here is never this entry's: it goes aside (R7)
+    elif f.get("evidence") or not forge_none(repo):
         # finish-evidence-redo S3: the entry names the intent commit its preparation is in, and starts only on a host that
-        # holds that very commit's or installs it (start(), once the tree is at the tip)
+        # holds that very commit's or installs it (start(), once the tree is at the tip). S4: one that names none asks
+        # origin, bar this host's own put from its own preparation, a repo of forge none (nothing to ask) and the vendor
+        # road's above, whose evidence is on the entry
         try:
-            evidence, unread, silent = load_bin("build-review").named_landing(wt, tip, f["evidence"])
+            br = load_bin("build-review")
+            if f.get("evidence"):
+                evidence, unread, silent = br.named_landing(wt, tip, f["evidence"])
+            else:
+                evidence, unread, silent, asked = br.nameless_landing(wt, tip, not sent)
         except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except handed back now, as run_main's crash below
             traceback.print_exc()
             return back("refused", "autofinish-run crashed here (%s: %s)" % (type(x).__name__, x), "host", "crash")
@@ -7626,11 +7639,10 @@ def queued_main(argv):
             why = "the prepared build's evidence is not here: %s" % unread
             if not silent:
                 return back("refused", why, "wait", "tip-held")
-            # the queue writes no skip of a plain wait for the host the entry is pinned to or prefers, which would claim
-            # it again at every sweep: it waits these minutes, as every host does then
-            ours = me in (str(e.get("host") or "").lower(), str(e.get("prefer") or "").lower())
             return back("refused", why, "wait", "origin-fetch", wait_s=EVIDENCE_WAIT_S if ours else 0)
-        print("== the prepared build's evidence %s: %s" % (f["evidence"][:7], "from origin" if evidence else "held here"))
+        if evidence or f.get("evidence"):
+            print("== the prepared build's evidence %s: %s" % (
+                (evidence["commit"] if evidence else f["evidence"])[:7], "from origin" if evidence else "held here"))
     if "build_record" in e:
         try:
             import vendorhandover
@@ -7697,7 +7709,8 @@ def queued_main(argv):
         skip_always=list(f.get("skip_always") or []) if f.get("by") == "chain" else [],
         resumed_from=e.get("resumed_from") or None, resumed_at=e.get("resumed_at") or None, queue_entry_id=e.get("id") or None, queue_repo=a.repo,
         launcher=f.get("launched_by", ""),
-        queued_tip=tip, stale_to=tip if sent and git(wt, "rev-parse", "HEAD") != tip else None, landing_evidence=evidence)
+        queued_tip=tip, stale_to=tip if sent and git(wt, "rev-parse", "HEAD") != tip else None, landing_evidence=evidence,
+        landing_asked=asked)
     print("== the claimed finish %s: %s at %s in %s, by %s%s" % (a.qid, a.branch, tip[:7], wt, args.by,
                                                                ", put on %s" % f["from"] if sent else ""))
     try:
@@ -7712,6 +7725,9 @@ def queued_main(argv):
         return back("refused", why, "host", "origin-fetch")
     if getattr(why, "store_unread", False):
         return back("refused", why, "wait", "store-unread")
+    if getattr(args, "evidence_unsettled", False):
+        # this host's fault (a full disk, a held ref lock), not the tip's: `tip-held` would park it until a new commit
+        return back("refused", why, "wait", "start-refused", wait_s=EVIDENCE_WAIT_S if ours else 0)
     final = claim_final(rc, sent, args.by, why)
     if final and getattr(why, "for_tip", False):
         # the card's move (queue-failed), first, as back()'s 300 and the tombstone's 200 characters cut the tail: the
@@ -7774,6 +7790,15 @@ def claim_final(rc, sent, by, why):
     refused: its `failed` would outlive the `lander reset` that clears the key (the S1 landing's review)."""
     return (rc in (2, ORIGIN_RC) or (not sent and by == "lander" and rc in (STUCK_RC, DEAD_ROAD_RC))
             or "no retry on the same tip" in why or (not sent and bool(getattr(why, "for_tip", False))))
+
+
+def forge_none(repo):
+    """Whether REPO's forge is `none`: no origin to ask, whatever remote is left. Read on the repo's own main, as the put
+    read it (main_of: the primary's workflow.json), so the two agree."""
+    try:
+        return load_bin("autofinish").forge_of(repo, main_of(argparse.Namespace(primary=str(repo)))) == "none"
+    except Exception:  # noqa: BLE001  # cq: broad-except a fault keeps GitHub's road
+        return False
 
 
 def self_host():
@@ -8205,11 +8230,7 @@ def queued_worktree(repo, branch, tip, own=False, pinned=False, sent=False, orig
     m = NAME_RE.match(branch)
     if not m:
         return None, 2, "%s is not a claude/<host>/<date>-<topic> branch: no worktree can be made for it here" % branch
-    try:
-        # read on the repo's own main, as the put read it (main_of: the primary's workflow.json), so the two agree
-        none_here = load_bin("autofinish").forge_of(repo, main_of(argparse.Namespace(primary=str(repo)))) == "none"
-    except Exception:  # noqa: BLE001  # cq: broad-except a fault keeps GitHub's road
-        none_here = False
+    none_here = forge_none(repo)
     if none_here and sent:
         # a none finish is pinned to the host that put it (enqueue), so another host's put met here is a clone of the same
         # name that cannot hold its tip: handed back, never a tombstone for every host (the finish review, 2026-11-25)
@@ -13070,12 +13091,13 @@ def start(t, args):
         why = stale_move(t, stale_to, t.branch)
         if why:
             return refuse(t, args, why)
-    if getattr(args, "landing_evidence", None):
-        # the tree is at the queued tip, and nothing has read a preparation yet: landing(), the yard and the run do. The
-        # entry names this evidence, so it starts on nothing else; never `for_tip`, which ends it on the host that put it
-        word, why = load_bin("build-review").install_landing(t.path, args.landing_evidence)
-        if word != "installed":
-            return refuse(t, args, Refusal("the prepared build's evidence is not here: %s" % why, handback="tip-held"))
+    if getattr(args, "landing_evidence", None) or getattr(args, "landing_asked", None):
+        # the tree is at the queued tip, and nothing has read a preparation yet: landing(), the yard and the run do. An
+        # entry that names its evidence starts on nothing else; never `for_tip`, which ends it on the host that put it
+        why = load_bin("build-review").settle_landing(t.path, args.landing_evidence, args.landing_asked)
+        if why:
+            args.evidence_unsettled = bool(args.landing_asked)   # it names none: a wait here (queued_main), no held tip
+            return refuse(t, args, Refusal(why, handback=None if args.landing_asked else "tip-held"))
     # A chain relaunch of a yolo launch is a yolo launch again (chain-manager E3; bin/autofinish's
     # runner_by() keeps a died yolo retry yolo for the same reason): a plain /finish --unattended
     # would merge the answers yolo took where the yolo run stops at a held PR. Recorded as `yolo`,

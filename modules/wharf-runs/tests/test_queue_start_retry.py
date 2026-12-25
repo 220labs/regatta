@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 QB, T = sys.argv[1], Path(sys.argv[2])
@@ -35,6 +36,8 @@ URL = str(T / "queue.git")
 CTX = ["--cap", "3", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(B / "dispatch")]
 REPO = str(T / "repo")
 QL = q.logdir() / "queue.jsonl"
+# the stand-in tips are no commits: a claim that asks origin for a prepared build's evidence hears that it holds none
+NO_EVIDENCE = SimpleNamespace(nameless_landing=lambda wt, tip, own: (None, None, False, (None,)))
 ENV = {"DISPATCH_HOST": "laptop", "DISPATCH_QUEUE_PUT_PAUSE": "0", "DISPATCH_QUEUE_START_PAUSE": "0"}
 fails = []
 
@@ -369,6 +372,7 @@ for losses, fetch_s, push_s, lock_s, pending, down_first in (
             patch.object(q.Fleet, "locked", queued_locked), patch.object(q, "time", clock), \
             patch.object(q.random, "uniform", return_value=1.0), patch.object(af, "subprocess", QueueProcess()), \
             patch.object(af, "queued_worktree", return_value=(REPO, 0, "")), \
+            patch.object(af, "load_bin", return_value=NO_EVIDENCE), \
             patch.object(af, "Tree"), patch.object(af, "read_state", return_value=None), \
             patch.object(af, "run_main", return_value=0) as launch, contextlib.redirect_stdout(buf):
         rc = af.queued_main([qid, "--repo", REPO, "--branch", e["branch"]])

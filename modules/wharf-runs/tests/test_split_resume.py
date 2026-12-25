@@ -158,6 +158,20 @@ class SplitResumeCases(SplitRoadCases):
         self.lose_record()
         self.assertEqual(self.tool().split_to_resume(str(self.wt), BRANCH), (None, None))
 
+    def test_s19_a_split_a_claim_installed_is_no_interrupted_one(self):
+        self.first()
+        br, gd = self.tool(), Path(git(self.wt, "rev-parse", "--absolute-git-dir"), "claude")
+        for name in ("build-review.json", "landing-ready.json", "landing-brief.md"):   # as a host that built nothing has it
+            (gd / name).unlink(missing_ok=True)
+        with patch.dict(os.environ, BUILD_REVIEW_LOG=str(self.root / "claimer.jsonl")), contextlib.redirect_stdout(io.StringIO()):
+            got, why, again, asked = br.nameless_landing(str(self.wt), git(self.wt, "rev-parse", "HEAD"), False)
+            self.assertTrue(got, why)
+            self.assertFalse(again)
+            self.assertIsNone(br.settle_landing(str(self.wt), got, asked))
+            d = json.loads((gd / "build-review.json").read_text())
+            self.assertEqual((d["outcome"], d.get("split")), ("land-split", None))
+            self.assertEqual(br.split_to_resume(str(self.wt), BRANCH), (None, None), "a fix round here builds")
+
     def test_s19_dirty_work_holds_the_resume_untouched(self):
         self.cut_at("split")
         (self.wt / "f.py").write_text("somebody's\n")

@@ -24,6 +24,7 @@
     build-review restore-brief <worktree>
     build-review prepared-source <repo> <branch> [--review-gone]
     build-review ended <worktree>
+    build-review evidence <worktree>
     build-review picks <verdict file> <worktree>
     build-review cap [<worktree>] [--phase build|finish|attended]
     build-review lane <worktree>
@@ -277,8 +278,15 @@ review-gate's finish line stamps `audit` from covers' words.
 `ended` is keel's read for `keel landing --mark` (stuck-ships S6): the newest line of the durable log (never the
 per-worktree record, which a later round replaces) that ended a build loop (`phase` build; a finish loop's line is no
 build's) for this worktree's project and branch, as one JSON object; exit 1 with `none` when the log holds none. The log
-sits in usage-report's data_dir (per host where no shared data dir is mounted): on a landing host without the build's log
-there is none, and keel marks nothing.
+sits in usage-report's data_dir (per host where no shared data dir is mounted), and an install writes no line in it: so on
+a landing host the installed copy of the build's ended loop, the per-worktree record while it carries the install's mark,
+counts beside the lines, or keel would read the installed brief's step as open and mark nothing.
+
+`evidence` says whether a finish put of HEAD may name the prepared build's evidence (finish-evidence-redo S4): exit 0 and
+the intent commit, where this clone gave origin this worktree's receipt and ended loop in it, or a claim's install marked
+both files with it, HEAD holds the prepared tip and no newer brief, and origin answers that commit now; exit 3 where any
+of these is not so, a silent origin included, and 4 where this host could not judge it, the reason on stderr. It writes
+nothing. `nameless_landing` and `settle_landing` are the claim's side, for an entry that names none.
 
 `picks` is the finish loop's read of a verifier's report (/finish step 1, unattended; landing-fixes-in-run): one line
 per real finding (a `verdict:` block as `round --verdicts` counts it) — `fix <head>` for a fix that is no choice (no
@@ -1731,6 +1739,12 @@ def replace_record(wt, path, old, fresh, branch, repo, session):
         log_died(wt, repo, branch, old, "replaced by session %s" % session)
     if handed_over(old, branch):
         fresh["handed_over"] = handed_over(old, branch)   # that split is no other loop's here (strict_resumed_split)
+    if isinstance(old, dict) and old.get("branch") == branch:
+        # an installed copy's end is in no log of this host's, and this save drops the copy (last_ended)
+        mark = _load_source("build_preparation", str(HERE / "landingready.py")).LANDING_MARK
+        end = old if old.get(mark) and old.get("ended") else old.get("installed_end")
+        if end:
+            fresh["installed_end"] = end
     if isinstance(old, dict) and old.get("branch") == branch and first_pair_of(old) is not None \
             and carries_first(old, lambda: clean_steps(wt, branch, "build")):
         fresh["first_review_pair"] = first_pair_of(old)   # a fix round's loop keeps the work's first review
@@ -4441,6 +4455,51 @@ def prepared_carried(wt):
     return landingready.carried_briefs(receipt) if receipt else []
 
 
+def take_installed(wt, path, record):
+    """An installed receipt at PATH that the ended loop of RECORD lands on (prepared_evidence), made this host's own: the
+    file written without its mark, RECORD's `preparation` set to it, and the receipt as it was returned, for give_back.
+    None for one of this host's own, one that does not read, or one HEAD's brief outranks. Still marked, a later claim
+    would set the file aside (aside_landing) and leave the loop's record and log line naming it as evidence. OSError, and
+    nothing written, when it could not be."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    try:
+        installed = landingready.read_receipt(path)
+    except ValueError:
+        return None
+    if not installed or not installed.get(landingready.LANDING_MARK):
+        return None
+    try:
+        if prepared_evidence(wt) != installed:
+            return None
+    except (landingready.Refused, ValueError, subprocess.SubprocessError) as ex:
+        raise OSError(str(ex)) from ex
+    own = {k: v for k, v in installed.items() if k != landingready.LANDING_MARK}
+    landingready.write_receipt(path, own)
+    record["preparation"] = own
+    return installed
+
+
+def give_back(path, installed):
+    """take_installed undone: INSTALLED, what it returned, back at PATH as the copy it was. What to say of a failure, or ""."""
+    try:
+        if installed:
+            _load_source("build_preparation", str(HERE / "landingready.py")).write_receipt(path, installed)
+    except OSError as ex:
+        return "; the installed receipt's mark did not go back (%s)" % ex
+    return ""
+
+
+def travelling_loop(d, branch, repo):
+    """The ended build loop D as its landing evidence carries it (landingready's landing_record), its last round's reviewed
+    head filled in where only this host's gate log names it, as covers reads it."""
+    loop = _load_source("build_preparation", str(HERE / "landingready.py")).landing_record(d)
+    if loop["rounds"] and not loop["rounds"][-1].get("reviewed"):
+        head = build_reviewed_head(os.path.basename(repo), branch, d["ended"] + 60)
+        if head:
+            loop["rounds"][-1]["reviewed"] = head
+    return loop
+
+
 def retire_prepared(wt, branch, repo, d, receipt, lands):
     """The ended build loop D's word on origin: the published intent retired to RECEIPT's obligations and, where a landing
     may follow (LANDS), the evidence another host lands it with (landingready's landing_evidence), only while RECEIPT is
@@ -4453,11 +4512,7 @@ def retire_prepared(wt, branch, repo, d, receipt, lands):
     landing, unpublished = None, "build-review: the landing's evidence was not published (%s): the landing stays on this host"
     if lands and receipt and receipt.get("branch") == branch:
         try:
-            loop = landingready.landing_record(d)
-            if loop["rounds"] and not loop["rounds"][-1].get("reviewed"):   # only this host's gate log names it, as covers reads it
-                head = build_reviewed_head(os.path.basename(repo), branch, d["ended"] + 60)
-                if head:
-                    loop["rounds"][-1]["reviewed"] = head
+            loop = travelling_loop(d, branch, repo)
             if landingready.same_preparation(prepared_evidence(wt), receipt):
                 landing = landingready.landing_evidence(wt, receipt, loop)
         except (landingready.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
@@ -4495,21 +4550,28 @@ def fetch_landing(wt, tip):
     """(evidence, why, ask again): landingready's fetch_landing for this worktree's branch at TIP. (None, why, False) is
     origin's word, none for that tip or one that does not verify; True where there is no such word: origin did not
     answer, or this host failed before it could judge what origin holds."""
-    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    return origin_landing(wt, tip)[:3]
+
+
+def origin_landing(wt, tip):
+    """fetch_landing's three, then the commit origin's intent ref holds whether or not it is evidence for TIP: None for
+    none, and where fetch_landing says to ask again."""
+    landingready, commit = _load_source("build_preparation", str(HERE / "landingready.py")), None
     try:
         # never where(): it exits where git fails, and names the project by the worktree's folder where the common dir
         # does not read. landingready's git raises Refused on either
         branch = landingready.git(wt, "rev-parse", "--abbrev-ref", "HEAD")
         common_dir = landingready.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if branch == "HEAD":
-            return None, "this worktree is on no branch", True
-        got, why = landingready.fetch_landing(wt, branch, tip, os.path.basename(
+            return None, "this worktree is on no branch", True, None
+        commit = landingready.origin_commit(wt, branch, tip)
+        got, why = landingready.landing_for(wt, branch, commit, tip, os.path.basename(
             os.path.dirname(common_dir) if common_dir.endswith("/.git") else common_dir))
-        return got, why, False
+        return got, why, False, commit
     except (landingready.Unanswered, landingready.Refused, OSError, subprocess.SubprocessError) as ex:
-        return None, str(ex)[:300], True
+        return None, str(ex)[:300], True, None
     except ValueError as ex:
-        return None, "origin's does not verify (%s)" % str(ex)[:300], False
+        return None, "origin's does not verify (%s)" % str(ex)[:300], False, commit
 
 
 def named_landing(wt, tip, commit):
@@ -4530,6 +4592,84 @@ def named_landing(wt, tip, commit):
     return got, why, again
 
 
+def own_preparation(wt):
+    """Whether main's put, enqueue, would read a preparation of its branch here that no install marked: the receipt, else
+    the durable record's or its log line's (prepared_evidence). One that does not read is this host's own too: main's
+    gates hold its start."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    path, branch, _ = where(wt)
+    try:
+        receipt = landingready.read_receipt(path.parent / "landing-ready.json")
+        if not receipt or receipt["branch"] != branch:
+            receipt = prepared_evidence(wt)
+    except ValueError:
+        return True
+    return bool(receipt) and not receipt.get(landingready.LANDING_MARK)
+
+
+def nameless_landing(wt, tip, own):
+    """What the claim of an entry that names no evidence does here, for its TIP: (evidence, why, ask again, asked). ASKED is
+    None where origin was not asked (the entry is this host's OWN put, from its own preparation: main's start), else
+    (the commit origin's ref holds or None,), for settle_landing. EVIDENCE is what verifies for TIP and is not here yet;
+    with none the start is main's. WHY only where there is no word from origin, and the claim goes back."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    try:
+        if own and own_preparation(wt):
+            return None, None, False, None
+        got, why, again, commit = origin_landing(wt, tip)
+        if again:
+            return None, why, True, None
+        if got and (landingready.holds_landing(wt, got["receipt"]["branch"], commit) if got["record"]
+                    else landingready.holds_live(wt, got)):
+            got = None
+    except (landingready.Refused, OSError, subprocess.SubprocessError) as ex:
+        return None, str(ex)[:300], True, None
+    return got, None, False, (commit,)
+
+
+def settle_landing(wt, evidence, asked):
+    """Why a claimed finish may not start here, or None once this worktree holds what it starts on: EVIDENCE installed, or,
+    for an entry that names none (ASKED, nameless_landing's), a newer loop here kept, as main starts it. An install's copy
+    of a commit origin no longer holds is then set aside."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    if evidence:
+        word, why = install_landing(wt, evidence)
+        if word != "installed" and not (asked and word == "kept"):
+            return "the prepared build's evidence is not here: %s" % why
+        if word == "kept":
+            print("== the prepared build's evidence %s not installed: %s" % (evidence["commit"][:7], why))
+    if asked:
+        try:
+            gone = landingready.aside_landing(wt, landingready.git(wt, "rev-parse", "--abbrev-ref", "HEAD"), asked[0])
+        except (landingready.Refused, OSError, subprocess.SubprocessError) as ex:
+            return "an installed copy origin no longer holds could not be set aside: %s" % str(ex)[:300]
+        if gone:
+            print("== an installed copy origin no longer holds, set aside: %s" % ", ".join(gone))
+    return None
+
+
+def put_evidence(wt, seconds=30):
+    """(commit, why, told): the intent commit a put of HEAD may name (landingready's proved_landing, its one call to origin
+    bounded by SECONDS), or (None, why): the put is main's. TOLD is False where this host could not judge it."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    try:
+        receipt = prepared_evidence(wt)   # where() exits on a git dir git cannot name
+        if not receipt:
+            return None, "no preparation of the branch is here", True
+        path, branch, repo = where(wt)
+        d = load(path)
+        if not d or d.get("branch") != branch or not d.get("ended"):
+            return None, "its review loop has not ended here", True
+        return *landingready.proved_landing(wt, landingready.git(wt, "rev-parse", "HEAD"), receipt, travelling_loop(
+            d, branch, repo), d.get(landingready.LANDING_MARK), seconds), True
+    except SystemExit:
+        return None, "this worktree's git dir does not read", False
+    except (landingready.Refused, OSError, subprocess.SubprocessError) as ex:
+        return None, str(ex)[:300], False
+    except ValueError as ex:   # Unanswered too: a silent origin proves nothing. One a failed git call here is behind is told apart
+        return None, str(ex)[:300], not isinstance(ex.__cause__, landingready.Refused)
+
+
 def install_landing(wt, evidence):
     """(word, why): landingready's install_landing of fetch_landing's EVIDENCE. `installed` with no why; `kept`, a newer
     loop stands here, or `refused`, it could not be written, and either way nothing of it is here, bar what `why` says was
@@ -4541,14 +4681,14 @@ def install_landing(wt, evidence):
             ("--absolute-git-dir",), ("--path-format=absolute", "--git-common-dir"), ("--abbrev-ref", "HEAD")))
         repo = os.path.dirname(common_dir) if common_dir.endswith("/.git") else common_dir
         was = load(Path(gd) / "claude" / RECORD) or {}
-        logged = [landingready.loop_at(x) for x in jsonl(log_path()) if x.get("project") == os.path.basename(repo)
-                  and x.get("branch") == branch and isinstance(x.get("ended"), (int, float)) and x.get("phase", "build") == "build"]
+        loops = [x for x in jsonl(log_path()) if x.get("project") == os.path.basename(repo)
+                 and x.get("branch") == branch and isinstance(x.get("ended"), (int, float)) and x.get("phase", "build") == "build"]
 
         def died():
             if evidence["record"] and was.get("rounds") and not was.get("ended"):
                 # ended at its newest round, not now: covering_record would take a vendor's later line over the installed loop
                 log_died(wt, repo, branch, was, "replaced by the evidence %s" % evidence["commit"][:7], landingready.loop_at(was))
-        word = landingready.install_landing(wt, evidence, max(logged, default=0), died)
+        word = landingready.install_landing(wt, evidence, max(map(landingready.loop_at, loops), default=0), died, loops)
     except (landingready.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
         return "refused", "it could not be installed (%s)" % str(ex)[:300]
     return word, "a newer review loop stands here" if word == "kept" else None
@@ -5344,10 +5484,15 @@ def preparation_ask(wt, branch):
 
 def last_ended(wt):
     """The durable log's newest ended build-loop line for the worktree's project and branch, or None (the header's
-    `ended`). The newest by `ended`, the log's order breaking a tie: a held loop's second end is a second line."""
-    _, branch, repo = where(wt)
+    `ended`). The newest by `ended`, the log's order breaking a tie: a held loop's second end is a second line. The
+    worktree's own record counts too while it is an install's copy, whose end only its build host logged; a line of the
+    same end goes before it. A loop opened over that copy keeps its end as `installed_end` (replace_record)."""
+    path, branch, repo = where(wt)
     project = os.path.basename(repo)
-    ended = [x for x in jsonl(log_path()) if x.get("project") == project and x.get("branch") == branch
+    here = load(path) or {}
+    copy = [here] if here.get(_load_source("build_preparation", str(HERE / "landingready.py")).LANDING_MARK) else [
+        x for x in [here.get("installed_end")] if isinstance(x, dict)]
+    ended = [x for x in copy + [x for x in jsonl(log_path()) if x.get("project") == project] if x.get("branch") == branch
              and isinstance(x.get("ended"), (int, float)) and x.get("phase", "build") == "build"]
     return max(enumerate(ended), key=lambda ix: (ix[1]["ended"], ix[0]))[1] if ended else None
 
@@ -9372,7 +9517,9 @@ def split_to_resume(wt: "str | Path", branch: str) -> "tuple[dict | None, str | 
     None: neither; WHY where the ref does not read, or an open hit is no vendor's after all. Another worktree's published split is left alone: nothing here says
     whether its landing ran, and a fix round of it may be what this run is for."""
     d = load(where(wt, "build")[0]) or {}
-    sp = strict_resumed_split(wt, branch, d, "") if d.get("branch") == branch else None
+    # a saved land-split end owes none: the record a claim installed (landingready) keeps the end and not its trailer
+    saved = d.get("ended") and d.get("outcome") == LAND_SPLIT
+    sp = strict_resumed_split(wt, branch, d, "") if d.get("branch") == branch and not saved else None
     if sp and sp["session"] and sp["session"] == d.get("session"):
         return sp, None
     hit, ts, why = open_hit(wt, branch)
@@ -10370,16 +10517,18 @@ def park_land(d, wt, branch, session, why, expect=None, repo=None):
     done = dict(d, landed=d.get("ended"), parked={"road": "land", "line": line, "at": int(time.time())})
     if steps:
         done["steps"] = steps.strip()   # for carries_first, as a clean end records it
+    path, installed = where(wt, "build")[0], None
 
     def rollback(why_fail, words):
+        words += give_back(path.parent / "landing-ready.json", installed)
         # the retire taken back too: a second park judges afresh, and its fix round, should it take one, needs the brief
         print("build-review: not parked: %s, so gate still reads the cap: %s%s; park again" % (
             why_fail, words,
             "" if unretire(wt, pre, post) else "; the briefs' retire commit %s stays on HEAD" % (post or "?")[:9]),
             file=sys.stderr)
         return 2
-    path = where(wt, "build")[0]
     try:
+        installed = take_installed(wt, path.parent / "landing-ready.json", done)   # it lands, its brief off HEAD again
         save(path, done)
     except OSError as err:
         return rollback("the record did not save (%s)" % err,
@@ -11547,6 +11696,8 @@ def main(argv):
     prep.add_argument("--base", default="origin/main")
     n = sub.add_parser("ended")
     n.add_argument("worktree")
+    ev = sub.add_parser("evidence")
+    ev.add_argument("worktree")
     cp = sub.add_parser("cap")
     cp.add_argument("worktree", nargs="?", help="apply the diff's one-round cap under wharf/review-tiers' one (150 code / 400 test by default)")
     cp.add_argument("--phase", choices=LOOP_PHASES, default="build", action=Once,
@@ -11680,6 +11831,12 @@ def main(argv):
             return 2
         print(json.dumps(result, sort_keys=True))
         return 0
+    if a.verb == "evidence":
+        # finish-evidence-redo S4: whether a put of this worktree's landing may name its evidence. 0 proved, the commit on
+        # stdout; 3 not proved, 4 could not tell (never 1: the probe exit), why on stderr
+        commit, why, told = put_evidence(a.worktree)
+        print(commit or "build-review: the prepared build's evidence is not proved: %s" % why, file=sys.stdout if commit else sys.stderr)
+        return 0 if commit else 3 if told else 4
     if a.verb == "stands":
         # a read from the branch's refs, no worktree and no session: helm's ask resume asks it where the skipper is
         return stands(a.repo, a.branch, a.vendor)
@@ -12952,15 +13109,39 @@ def main(argv):
         d["reached_by"] = "narrow"   # the clean round was the narrow one past the cap (the header)
     else:
         d.pop("reached_by", None)
+    taken = None
     if phase == "build":
         if prepared and prepared.get("branch") == branch:
-            d["preparation"] = prepared
-        d["coverage"] = coverage(a.worktree, base_ref(a.worktree, repo), record=d)
-    # the log first, and no save without it: a record saved ended and never logged could not be ended again
-    if not log(d, path):
-        print("build-review: not ended: the record stays open, end it again once the log is writable", file=sys.stderr)
+            if not prepared.get(landingready.LANDING_MARK):
+                d["preparation"] = prepared
+            else:
+                # one the loop did not end on (a newer brief on HEAD, or its own put back there) stays a copy, and no part
+                # of this record: read as this host's own, its next put would ask origin for nothing. Before the log, so
+                # an end cut between the two is ended again
+                try:
+                    taken = take_installed(a.worktree, path.parent / "landing-ready.json", d)
+                    if taken:
+                        prepared = d["preparation"]
+                except OSError as ex:
+                    print("build-review: not ended: the installed receipt could not be taken as this host's own (%s): end "
+                          "the record again once the git dir reads and takes writes" % ex, file=sys.stderr)
+                    return 2
+    try:
+        if phase == "build":
+            d["coverage"] = coverage(a.worktree, base_ref(a.worktree, repo), record=d)
+        # the log first, and no save without it: a record saved ended and never logged could not be ended again
+        logged = log(d, path)
+        if logged:
+            save(path, d)
+    except BaseException:   # cq: broad-except raised again: the record stays open, so the mark goes back as below
+        print("build-review: not ended: the record stays open%s" % give_back(
+            path.parent / "landing-ready.json", taken), file=sys.stderr)
+        raise
+    if not logged:
+        # the mark back too: the next end may be another outcome, whose brief on HEAD leaves the receipt a copy
+        print("build-review: not ended: the record stays open, end it again once the log is writable%s" % give_back(
+            path.parent / "landing-ready.json", taken), file=sys.stderr)
         return 2
-    save(path, d)
     if phase == "build":
         # D2-C: the loop ended, so the durable record carries the preparation and origin's per-branch intent ref is
         # spent: replace it with a tree of its obligations, for another host's next preparation, and the landing's

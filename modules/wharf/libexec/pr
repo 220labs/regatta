@@ -388,8 +388,10 @@ def validate_accepted_strays(record, branch, any_session=False):
     preparation = br.prepared_evidence(Path.cwd())
     if (not preparation or preparation.get("phase") != "published"
             or not isinstance(record.get("preparation"), dict)
-            # intent_ref says where the intent stood on origin; `build-review checked` takes it off the same preparation
-            or dict(record["preparation"], intent_ref=None) != dict(preparation, intent_ref=None)):
+            # intent_ref says where the intent stood on origin; `build-review checked` takes it off the same preparation,
+            # as a review loop's end takes the mark (`installed`) off a receipt another host's claim installed
+            or dict(record["preparation"], intent_ref=None, installed=None)
+            != dict(preparation, intent_ref=None, installed=None)):
         raise ValueError("the published preparation no longer matches the accepted tip's evidence")
     raw = must("rev-parse", "--verify", f"refs/heads/{branch}-raw^{{commit}}")
     if raw != preparation.get("raw") or preparation.get("backup") != branch + "-raw":

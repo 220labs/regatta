@@ -173,7 +173,9 @@ host's receipt or, on any other host, from the intent preparation publishes to o
 `refs/build-intent/<branch>` (overhead-s7 D2-C); the loop's end retires that ref (a clean or
 land-split end, or `checked`, leaves in it what another host needs to land the build; `fetch_landing` there reads it back
 verified whole, and the claim of a finish entry that names its commit, `finish.evidence`, installs it before it starts;
-no put names one yet: finish-evidence-redo; a resumed split's end leaves none, its brief standing at HEAD) and archiving the branch deletes it
+no put names one yet: finish-evidence-redo; the claim of one that names none asks origin and installs what is there for
+its tip, bar a host's own put from its own preparation; a resumed split's end leaves none, its brief standing at HEAD)
+and archiving the branch deletes it
 (wharf's pre-push allows `refs/build-intent/claude/**`).
 Until then a spawn's `.review` left the branch with its brief, so the put-time spawn readers (the queue's route
 and claim, dispatch's first judgement) judge the preparation's source commit in place of a tip without its brief
@@ -219,6 +221,8 @@ The receipt also keeps `intent` (the brief text), `brief_path` (its original rel
 topic it took, with their `.review` and `.save`, as the HEAD it took them from held them) and `older_tip` (that
 commit, pinned) for another host; its `brief` path is local to the source host. A restore commits each older brief
 on its own, in date order, then the dispatch brief, and moves the branch once.
+`build-review evidence WORKTREE` says whether a finish put of HEAD may name its evidence on origin: exit 0 and the commit
+where origin holds, now, what this worktree's preparation and ended loop gave it; 3 not proved; 4 could not tell.
 `build-review covers WORKTREE --json` returns a fresh object with the same shape, exit 0 only when
 covered. A later landing must rejudge its current tip: a saved yes never grants credit for a move.
 The build's end judges prospective credit for another session; an ordinary read still refuses

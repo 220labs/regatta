@@ -15,7 +15,7 @@ import tempfile
 import time
 import unittest
 import warnings
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 B = Path(__file__).resolve().parents[1] / "bin"
@@ -2488,6 +2488,395 @@ class LandingReadyTests(unittest.TestCase):
         self.assertEqual(word, "refused")
         self.assertIn("already exists", why)
         self.assertEqual(self.standing(wt, gd), before)
+
+    # ---- finish-evidence-redo S4: the entry that names none, and the put's proof ----
+
+    def marks(self, gd):
+        """What each of an install's two files is marked with: None for a host's own, "-" for no file."""
+        return tuple(json.loads((gd / n).read_text()).get("installed") if (gd / n).exists() else "-"
+                     for n in ("landing-ready.json", "build-review.json"))
+
+    def claimed(self, wt, own=False):
+        """A claim of an entry that names none, whole: what it installs or refuses, then what it sets aside."""
+        got, why, again, asked = br.nameless_landing(wt, self.run_git(wt, "rev-parse", "HEAD"), own)
+        if again:
+            return "wait"
+        with contextlib.redirect_stdout(io.StringIO()):
+            return br.settle_landing(wt, got, asked) or ("installed" if got else "asked" if asked else "not asked")
+
+    def test_a_nameless_claim_takes_what_origin_holds_for_its_tip(self):
+        self.end_clean()
+        wt, gd = self.other_host()
+        commit, tip = self.origin_intent(), self.run_git(wt, "rev-parse", "HEAD")
+        with self.on_b():
+            self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (commit, commit)))
+            self.assertEqual((self.claimed(wt, own=True), self.marks(gd)), ("asked", (commit, commit)))   # its copy is no preparation of its own
+        for own, silent in ((True, "not asked"), (False, "wait")):   # the build host: its own put, then another host's
+            with self.refusing_git("ls-remote"):
+                self.assertEqual(self.claimed(self.wt, own=own), silent)
+        self.assertEqual((self.claimed(self.wt), self.marks(self.gd)), ("asked", (None, None)))   # it holds that very evidence
+        with self.refusing_git("ls-remote"):
+            self.assertEqual(br.nameless_landing(wt, tip, True)[0::2], (None, True))
+        # curated here: the evidence is of another tip, and the copy stands while origin holds its commit
+        self.run_git(wt, "reset", "-q", "--soft", "origin/main")
+        self.run_git(wt, "commit", "-qm", "curated")
+        self.assertEqual((self.claimed(wt, own=True), self.marks(gd)), ("asked", (commit, commit)))
+        before = {n: (gd / n).read_text() for n in ("landing-ready.json", "build-review.json", "landing-brief.md")}
+        self.git("push", "-q", "origin", ":" + ready.intent_ref(self.branch))
+        self.assertEqual((self.claimed(wt, own=True), self.marks(gd)), ("asked", ("-", "-")))
+        self.assertFalse((gd / "landing-brief.md").exists())
+        self.assertEqual({n: (gd / (n + ".aside")).read_text() for n in before}, before)
+        # its raw backup goes too, kept under another name: planned_pair_of reads `-raw` where no receipt stands
+        raw = json.loads(before["landing-ready.json"])["raw"]
+        self.assertEqual(self.run_git(wt, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/" + self.branch + "-*"),
+                         "%s-stale-%s %s" % (self.branch, raw[:7], raw))
+
+    def test_a_newer_loop_is_kept_and_a_stale_receipt_beside_it_goes(self):
+        got, wt, gd = self.to_install()
+        gd.mkdir(exist_ok=True)
+        loop = dict(branch=self.branch, started=1, rounds=[dict(round=1, at=got["record"]["ended"] + 1)])
+        for mark, left in ((None, None), ("c" * 40, "-")):
+            receipt = dict(got["receipt"], phase="published", **({"installed": mark} if mark else {}))
+            (gd / "landing-ready.json").write_text(json.dumps(receipt))
+            (gd / "build-review.json").write_text(json.dumps(loop))
+            with self.on_b():
+                self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (left, None)))
+                self.assertIn("a newer review loop", br.settle_landing(wt, got, None))   # an entry that names it is refused
+            self.assertEqual(json.loads((gd / "build-review.json").read_text()), loop)
+
+    def test_a_loop_ended_on_an_installed_receipt_makes_it_this_hosts_own(self):
+        got, wt, gd = self.to_install()
+        backup, args = "refs/heads/%s-raw" % self.branch, ("end", str(wt), "--outcome", "clean")
+        with self.on_b(), patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+            self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (got["commit"],) * 2))
+            self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+            self.assertEqual(self.marks(gd), (got["commit"], None))
+            before, err = self.standing(wt, gd), io.StringIO()
+            real = br._load_source
+            def full_disk(name, path):
+                module = real(name, path)
+                if name == "build_preparation":
+                    module.write_receipt = lambda *a: (_ for _ in ()).throw(OSError("disk full"))
+                return module
+            with patch.object(br, "_load_source", full_disk), contextlib.redirect_stderr(err):
+                self.assertEqual(br.main(list(args)), 2)
+            self.assertIn("could not be taken as this host's own (disk full)", err.getvalue())
+            self.assertEqual(self.standing(wt, gd), before)   # not ended, and to be ended again
+            self.run_review(*args)
+            record = json.loads((gd / "build-review.json").read_text())
+            self.assertEqual((self.marks(gd), record["preparation"].get("installed")), ((None, None), None))
+            self.assertNotIn("installed", br.jsonl(br.log_path())[-1]["preparation"])
+            self.assertEqual(self.verb(wt), (0, self.origin_intent(), ""))   # its own end's evidence, whole
+            # origin's ref replaced by one with no landing: nothing here is a copy of it, so nothing goes aside
+            self.carry({k: v for k, v in self.carried().items() if k != "landing"})
+            for own, said in ((False, "asked"), (True, "not asked")):
+                self.assertEqual((self.claimed(wt, own=own), self.marks(gd)), (said, (None, None)))
+            self.assertTrue(ready.same_preparation(br.prepared_evidence(wt), record["preparation"]))
+            self.assertEqual(self.run_git(wt, "rev-parse", backup), got["receipt"]["raw"])   # pr's accepted strays are judged against it
+
+    def test_a_live_intent_gives_way_to_a_loop_that_went_past_its_tip_alone(self):
+        got = self.prepare()   # its loop never retired it, so origin goes on holding it
+        wt, gd = self.other_host()
+        gd.mkdir(exist_ok=True)
+        before = self.run_git(wt, "rev-parse", "origin/main")   # a loop that read nothing past the preparation gives way
+        loop = lambda tip, **more: dict(dict(branch=self.branch, project="repo", phase="build", started=1, ended=2,
+                                             outcome="clean", tip=tip, rounds=[]), **more)
+        (wt / "a.py").write_text("value = 3\n")
+        self.run_git(wt, "commit", "-qam", "the next step")
+        later = self.run_git(wt, "rev-parse", "HEAD")
+        rounds = [dict(round=1, at=2, tip=later, reviewed=later)]
+        gone, made = "f" * 40, int(self.git("show", "-s", "--format=%ct", self.origin_intent()))   # a commit no clone has
+        with self.on_b():
+            log = Path(os.environ["BUILD_REVIEW_LOG"])
+            for name, here, logged, word in (
+                    ("ended past it here", loop(later), None, "asked"),
+                    ("still open past it here", loop(None, ended=None, outcome=None, rounds=rounds), None, "asked"),
+                    ("past it in the log", None, loop(later), "asked"),
+                    ("ended before it", loop(before), loop(before), "installed"),
+                    ("ended on it", loop(got["tip"]), None, "installed"),
+                    ("after it, on a commit not here", loop(gone, ended=made + 9), None, "asked"),
+                    ("after it in the log, on one not here", None, loop(gone, ended=made + 9), "asked"),
+                    ("before it, on a commit not here", loop(gone), loop(gone), "installed"),
+                    ("a copy of another host's", loop(later, installed="c" * 40), None, "installed")):
+                with self.subTest(name):
+                    for f in gd.glob("*"):
+                        f.unlink()
+                    if here:
+                        (gd / "build-review.json").write_text(json.dumps(here))
+                    log.write_text(json.dumps(logged) + "\n" if logged else "")
+                    evidence, why, again, asked = br.nameless_landing(wt, later, False)
+                    self.assertTrue(evidence, why)
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        self.assertIsNone(br.settle_landing(wt, evidence, asked))
+                    self.assertEqual("a newer review loop" in out.getvalue(), word == "asked", out.getvalue())
+                    self.assertEqual((gd / "landing-ready.json").exists(), word == "installed")
+
+    def test_a_loop_ended_on_an_installed_receipt_leaves_an_accepted_tip_accepted(self):
+        self.unspawn()
+        self.end_clean()
+        wt, _ = self.other_host()
+        pr = br._load_source("retained_pr_installed", str(B.parents[1] / "wharf/libexec/pr"))
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(wt)
+        with self.on_b():
+            self.assertEqual(self.claimed(wt), "installed")
+            record = dict(version=1, branch=self.branch, session="finisher", tip=self.run_git(wt, "rev-parse", "HEAD"),
+                          preparation=br.prepared_evidence(wt))
+            self.assertIn(ready.LANDING_MARK, record["preparation"])
+            finisher = patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "finisher"})
+            with finisher:
+                before = pr.validate_accepted_strays(record, self.branch)
+            self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+            self.run_review("end", str(wt), "--outcome", "clean")
+            self.assertNotIn(ready.LANDING_MARK, br.prepared_evidence(wt))
+            with finisher:
+                self.assertEqual(pr.validate_accepted_strays(record, self.branch), before)
+                with self.assertRaisesRegex(ValueError, "no longer matches"):
+                    pr.validate_accepted_strays(dict(record, preparation=dict(record["preparation"], raw="0" * 40)), self.branch)
+
+    def test_a_loop_that_did_not_end_on_an_installed_receipt_leaves_it_a_copy(self):
+        got, wt, gd = self.to_install()
+        tip, mark = self.run_git(wt, "rev-parse", "HEAD"), got["commit"]
+        for newer in (True, False):   # a newer brief on HEAD, then the copy's own, which a held end puts back
+            with self.on_b(), patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+                self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (mark, mark)))
+                if newer:
+                    brief = wt / "docs/handoff/2026-12-01-ready.md"
+                    brief.parent.mkdir(parents=True, exist_ok=True)
+                    brief.write_text("The next step.\n")
+                    self.run_git(wt, "add", "-A")
+                    self.run_git(wt, "commit", "-qm", "seed the next step")
+                self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+                self.run_review("end", str(wt), "--outcome", "held", "--why", "prepare refused")
+                self.assertIsNone(br.prepared_evidence(wt))
+                self.assertEqual(self.marks(gd), (mark, None))
+                self.assertNotIn("preparation", json.loads((gd / "build-review.json").read_text()))
+                self.assertNotIn("preparation", br.jsonl(br.log_path())[-1])
+                self.run_git(wt, "reset", "-q", "--hard", tip)   # taken to a later landing's tip
+                self.assertFalse(br.own_preparation(wt))   # so its own put asks origin, which holds another by then
+                self.carry({k: v for k, v in self.carried().items() if k != "landing"})
+                self.assertEqual((self.claimed(wt, own=True), self.marks(gd)), ("asked", ("-", None)))
+                self.assertIsNone(br.prepared_evidence(wt))
+            (gd / "build-review.json").unlink()
+            (self.t / "host-b-review.jsonl").unlink()
+            self.git("push", "-q", "-f", "origin", "%s:%s" % (mark, ready.intent_ref(self.branch)))
+
+    def test_an_end_the_log_refused_gives_an_installed_receipt_its_mark_back(self):
+        got, wt, gd = self.to_install()
+        with self.on_b(), patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+            self.assertEqual(self.claimed(wt), "installed")
+            self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+            before = self.standing(wt, gd)
+            with patch.object(br, "log", return_value=False), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(br.main(["end", str(wt), "--outcome", "clean"]), 2)
+            self.assertEqual((self.standing(wt, gd), self.marks(gd)), (before, (got["commit"], None)))
+            # ended another way next, its brief back on HEAD: still a copy, and no part of the record
+            self.run_review("end", str(wt), "--outcome", "held", "--why", "prepare refused")
+            self.assertEqual(self.marks(gd), (got["commit"], None))
+            self.assertNotIn("preparation", json.loads((gd / "build-review.json").read_text()))
+            self.assertFalse(br.own_preparation(wt))
+
+    def test_an_end_cut_before_its_save_gives_an_installed_receipt_its_mark_back(self):
+        got, wt, gd = self.to_install()
+        real = br.save
+
+        def full(path, d):
+            if d.get("ended"):
+                raise OSError(28, "No space left on device")
+            return real(path, d)
+        with self.on_b(), patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+            self.assertEqual(self.claimed(wt), "installed")
+            self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+            for cut in (dict(save=full), dict(coverage=Mock(side_effect=OSError("cut")))):
+                with patch.multiple(br, **cut), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(OSError):
+                    br.main(["end", str(wt), "--outcome", "clean"])
+                self.assertEqual(self.marks(gd), (got["commit"], None))
+                self.assertFalse(json.loads((gd / "build-review.json").read_text()).get("ended"))
+                self.assertFalse(br.own_preparation(wt))
+
+    def test_a_loop_opened_over_an_installed_copy_keeps_its_end_for_keel(self):
+        got, wt, gd = self.to_install()
+        with self.on_b(), patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+            self.assertEqual(self.claimed(wt), "installed")
+            end = br.last_ended(wt)
+            self.run_review("round", str(wt), "--found", "0", "--fixed", "0", "--check", "green")
+            self.assertFalse(json.loads((gd / "build-review.json").read_text()).get("ended"))
+            self.assertEqual(br.last_ended(wt), end)
+            self.run_review("end", str(wt), "--outcome", "held", "--why", "its own")
+            self.assertEqual(br.last_ended(wt)["outcome"], "held")
+
+    def test_a_capped_loop_that_park_lands_takes_its_installed_receipt_over(self):
+        got, wt, gd = self.to_install()
+        mark, hook = got["commit"], self.origin / "hooks/pre-receive"
+        with self.on_b(), patch.multiple(self, wt=wt, gd=gd):
+            self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (mark, mark)))
+            self.capped_land_fixture(prepare=False)
+            self.assertEqual(self.marks(gd), (mark, None))   # the cap put the brief back on HEAD
+            hook.write_text("#!/bin/sh\nexit 1\n")
+            hook.chmod(0o755)
+            rc, said = self.park_out()
+            self.assertEqual((rc, "the land is withdrawn" in said), (2, True), said)
+            self.assertEqual(self.marks(gd), (mark, None))   # taken back with the land
+            self.assertNotIn("preparation", json.loads((gd / "build-review.json").read_text()))
+            hook.unlink()
+            rc, said = self.park_out()
+            self.assertEqual((rc, "parked (land)" in said), (0, True), said)
+            own = br.prepared_evidence(wt)
+            self.assertEqual((self.marks(gd), own["raw"]), ((None, None), got["receipt"]["raw"]))
+            self.assertEqual(json.loads((gd / "build-review.json").read_text())["preparation"], own)
+            for mine, said in ((True, "not asked"), (False, "asked")):
+                self.assertEqual((self.claimed(wt, own=mine), br.prepared_evidence(wt)), (said, own))
+
+    def test_a_set_aside_leaves_work_on_the_stale_backup_alone(self):
+        got, wt, gd = self.to_install()
+        raw = got["receipt"]["raw"]
+        backup, stale = ("refs/heads/%s-%s" % (self.branch, x) for x in ("raw", "stale-" + raw[:7]))
+        for parent, kept in ((raw, True), ("origin/main", False)):   # a person's commit on the backup, then another history
+            self.assertEqual(self.claimed(wt), "installed")
+            work = self.run_git_in(wt, "work\n", "commit-tree", "-p", self.run_git(wt, "rev-parse", parent), raw + "^{tree}")
+            self.run_git(wt, "update-ref", stale, work)
+            if kept:
+                self.assertEqual(len(ready.aside_landing(wt, self.branch, None)), 3)
+            else:
+                with self.assertRaisesRegex(ready.Refused, "already exists at " + work[:7]):
+                    ready.aside_landing(wt, self.branch, None)
+            self.assertEqual(self.run_git(wt, "rev-parse", stale), work)
+            self.assertEqual(self.run_git(wt, "for-each-ref", "--format=%(objectname)", backup), "" if kept else raw)
+
+    def test_a_nameless_claim_takes_a_live_intent_and_leaves_its_build_hosts_own(self):
+        self.prepare()
+        live = self.origin_intent()
+        self.assert_unproved("review loop has not ended")
+        self.assertEqual((self.claimed(self.wt), self.marks(self.gd)), ("asked", (None, "-")))
+        wt, gd = self.other_host()
+        self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (live, "-")))
+        self.assertEqual((self.claimed(wt), self.marks(gd)), ("asked", (live, "-")))
+        # the same receipt marked with an older live intent's commit is not this one: installed again, never set aside
+        old = dict(json.loads((gd / "landing-ready.json").read_text()), installed="c" * 40)
+        (gd / "landing-ready.json").write_text(json.dumps(old))
+        self.assertEqual((self.claimed(wt), self.marks(gd)), ("installed", (live, "-")))
+
+    def test_evidence_that_does_not_verify_leaves_its_own_copy_alone(self):
+        got, wt, gd = self.to_install()
+        self.assertEqual(self.claimed(wt), "installed")
+        for other in ("claude/laptop/other", self.branch):   # another branch's copy stays, and so does a backup moved since
+            backup = "refs/heads/%s-raw" % self.branch
+            moved = self.run_git(wt, "rev-parse", "origin/main")
+            self.run_git(wt, "update-ref", backup, moved)
+            gone = ready.aside_landing(wt, other, None)
+            self.assertEqual((bool(gone), self.run_git(wt, "rev-parse", backup)), (other == self.branch, moved))
+        self.assertEqual(self.claimed(wt), "installed")
+        torn = self.carry(dict(self.carried(), landing=1))
+        self.assertEqual((self.claimed(wt), self.marks(gd)), ("asked", ("-", "-")))   # another commit's copy goes, verified or not
+        self.assertEqual(br.install_landing(wt, dict(got, commit=torn))[0], "installed")
+        self.assertEqual((self.claimed(wt), self.marks(gd)), ("asked", (torn, torn)))
+
+    def test_what_does_not_read_here_is_not_set_aside(self):
+        self.end_clean()
+        wt, gd = self.other_host()
+        gd.mkdir(exist_ok=True)
+        (gd / "landing-ready.json").write_text("{")
+        self.assertEqual(br.nameless_landing(wt, self.run_git(wt, "rev-parse", "HEAD"), True), (None, None, False, None))
+        self.assertEqual(ready.aside_landing(wt, self.branch, None), [])
+        with patch.object(ready.os, "replace", side_effect=OSError("disk full")), \
+                patch.object(br, "_load_source", return_value=ready), patch.object(ready, "_loop_here", return_value={"installed": "a"}):
+            (gd / "build-review.json").write_text("{}")
+            self.assertIn("could not be set aside: disk full", br.settle_landing(wt, None, (None,)))
+
+    def verb(self, wt):
+        """`build-review evidence WT`: (exit, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = br.main(["evidence", str(wt)])
+        return rc, out.getvalue().strip(), err.getvalue().strip()
+
+    def assert_unproved(self, why, wt=None, rc=3):
+        got = self.verb(wt or self.wt)
+        self.assertEqual(got[:2], (rc, ""), got)
+        self.assertIn(why, got[2])
+
+    def test_the_verb_tells_a_git_call_that_failed_here_from_no_proof(self):
+        self.end_clean()
+        real = subprocess.run
+        for cut in (lambda argv: argv[3] == "show" and ":docs/handoff/" in str(argv[4]),
+                    lambda argv: argv[3:5] == ["remote", "get-url"]):
+            def run(argv, *a, **kw):
+                if argv[0] == "git" and len(argv) > 4 and cut(argv):
+                    raise subprocess.TimeoutExpired(argv, 120)
+                return real(argv, *a, **kw)
+            with patch.object(subprocess, "run", run):
+                self.assert_unproved("", rc=4)
+
+    def test_the_verb_proves_a_build_hosts_evidence_and_an_installed_copy(self):
+        self.assert_unproved("no preparation of the branch is here")
+        d = self.end_clean()
+        commit = self.origin_intent()
+        self.assertEqual(self.verb(self.wt), (0, commit, ""))
+        # the round's reviewed head may be in this host's gate log alone: the end filled it in, and so does the proof
+        whole = (self.gd / "build-review.json").read_text()
+        del d["rounds"][-1]["reviewed"]
+        (self.gd / "build-review.json").write_text(json.dumps(d))
+        self.assertEqual(self.verb(self.wt)[0], 0)
+        for edit, why in ((dict(ended=d["ended"] + 1), "another review loop's"), (dict(installed="a" * 40), "only a part")):
+            (self.gd / "build-review.json").write_text(json.dumps(dict(json.loads(whole), **edit)))
+            self.assert_unproved(why)
+        (self.gd / "build-review.json").write_text(whole)
+        wt, gd = self.other_host()
+        with self.on_b():
+            self.assertEqual(self.claimed(wt), "installed")
+            self.assertEqual(self.verb(wt), (0, commit, ""))
+        for where in (self.wt, wt):   # silent, then failing here, then another commit's, then none
+            with self.refusing_git("ls-remote"), self.on_b():
+                self.assert_unproved("origin did not say", where)
+            with patch.object(br, "prepared_evidence", side_effect=OSError("no process to spare")):
+                self.assert_unproved("no process to spare", where, rc=4)
+        moved = self.carry(self.carried())
+        for where in (self.wt, wt):
+            self.assert_unproved("origin holds %s, not this clone's %s" % (moved[:7], commit[:7]), where)
+        self.git("push", "-q", "origin", ":" + ready.intent_ref(self.branch))
+        self.assert_unproved("origin holds none")
+        self.assert_unproved("git dir does not read", self.t / "no-checkout", rc=4)
+
+    def test_the_verb_asks_origin_once_within_its_bound(self):
+        self.end_clean()
+        real, asked = subprocess.run, []
+        def run(argv, *a, **kw):
+            if {"ls-remote", "fetch", "push"} & set(argv):
+                asked.append((argv[3], kw.get("timeout")))
+            return real(argv, *a, **kw)
+        with patch.object(subprocess, "run", run):
+            self.assertIsNotNone(br.put_evidence(self.wt, 7)[0])
+        self.assertEqual(asked, [("ls-remote", 7)])
+
+    def test_the_verb_proves_no_curated_tip_and_no_tip_with_a_newer_brief(self):
+        self.end_clean()
+        tip = self.git("rev-parse", "HEAD")
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.with_name("2026-11-15-ready.md").write_text("The next step.\n")
+        self.commit("seed the next step")
+        self.assert_unproved("no preparation of the branch is here")
+        self.git("reset", "-q", "--hard", tip)
+        self.assertEqual(self.verb(self.wt)[0], 0)
+        self.git("commit", "-q", "--amend", "-m", "curated")
+        self.assert_unproved("it is for another tip (%s)" % tip[:7])
+
+    def test_the_verb_proves_a_reviewed_end_only_once_checked(self):
+        self.end_reviewed()
+        self.assert_unproved("left none on origin")
+        self.run_git(self.repo, "commit", "-q", "--allow-empty", "-m", "main moves")
+        self.run_git(self.repo, "push", "-q", "origin", "main")
+        again = ready.prepare(self.wt, "origin/main", MESSAGE)   # the loop's record keeps the older receipt; the key holds this one
+        self.assert_unproved("left none on origin")
+        self.check_green()
+        self.assertEqual(self.verb(self.wt), (0, self.origin_intent(), ""))
+        (self.gd / "landing-ready.json").write_text(json.dumps(dict(again, raw=self.raw)))
+        self.assert_unproved("another preparation's")
+
+    def test_the_verb_reads_evidence_that_names_its_branch_by_key(self):
+        with patch.object(ready.siderefs, "neutral", return_value=True):
+            self.end_clean()
+        self.assertEqual(self.verb(self.wt), (0, self.origin_intent(), ""))
 
     def test_a_publish_that_landed_but_read_as_failed_is_still_retired(self):
         real = ready._net
@@ -5337,6 +5726,32 @@ class LandingReadyTests(unittest.TestCase):
             self.assertIn("would mark" if dry else "marked", out.getvalue())
         self.assertEqual(k.landing_open(self.wt, "origin/main"), [])
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_keel_marks_the_step_on_the_host_that_installed_the_evidence(self):
+        k, end = self.prepared_step()
+        wt, gd = self.other_host()
+        older = dict(end, ended=end["ended"] - 60, outcome="held")
+        with self.on_b():
+            self.assertIsNone(br.last_ended(wt))
+            self.assertEqual(self.claimed(wt), "installed")
+            said = lambda top: (br.last_ended(top), "", False)
+            for lines in ([], [older]):   # its log empty, then with an older loop of the branch
+                for x in lines:
+                    self.assertTrue(br.log(x))
+                self.assertEqual((br.last_ended(wt)["outcome"], br.last_ended(wt)["ended"]), ("clean", end["ended"]))
+                out = io.StringIO()
+                with patch.object(k, "build_review_ended", side_effect=said), contextlib.redirect_stdout(out):
+                    self.assertEqual(k.landing_mark(wt, "origin/main", dry=True), 0, out.getvalue())
+                self.assertIn("would mark", out.getvalue())
+            newer = dict(end, ended=end["ended"] + 60, outcome="held")
+            self.assertTrue(br.log(newer))
+            self.assertEqual(br.last_ended(wt)["outcome"], "held")   # a newer end here is the answer
+            # a record no install marked is the log's to tell, as before
+            record = json.loads((gd / "build-review.json").read_text())
+            record.pop(ready.LANDING_MARK)
+            record["ended"] += 120
+            (gd / "build-review.json").write_text(json.dumps(record))
+            self.assertEqual(br.last_ended(wt)["ended"], newer["ended"])
 
     def test_keel_prepared_source_needs_its_own_code_after_the_seed(self):
         k, _ = self.prepared_step(code_after_seed=False)

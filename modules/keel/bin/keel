@@ -5928,7 +5928,7 @@ def landing(where, base=None, startup=False):
 #     touched a path outside docs/ — every seed path (docs/handoff/, docs/blueprints/) is under it, and a doc a seed's
 #     `Routed-By:` trailer names is left out too — and the branch's net diff against main still holds such a path;
 #   - review: the newest build loop `build-review ended` reads for this project and branch (the durable log, per
-#     host: on a landing host without the build's log nothing is marked) ended `clean`, at a tip HEAD holds that
+#     host, and on a landing host the build's loop its claim installed; with neither nothing is marked) ended `clean`, at a tip HEAD holds that
 #     holds some of the step's own code (an end on the fork itself reviewed none of it).
 # Only a `session` step reading `not started` (or no status) is marked: a `blocked`, `wip` or `part done` step is
 # the build's own word, and keel_step would rewrite its whole status text (AGENTS.md's trap). The proof is per

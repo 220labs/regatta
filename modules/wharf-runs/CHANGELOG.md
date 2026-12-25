@@ -215,6 +215,19 @@
 - judge-one-side-file (2026-12-24): the merge judge reads safe one-sided files from their changed side to the merge, with labelled comparisons that expose extra edits and deletions without repeating a large added file; an optional whole view past every cap by its path headers or refused by Git's argument limit falls back to the decided paths, and classification batches tree and ancestor reads by encoded pathname bytes before splitting.
 - queue-issues S9: `dispatch-queue moves --cached-code` exits 5 where the queue's home did not answer and the lines are
   this host's last fetch. Without the flag it exits 0, as before.
+- finish-evidence-redo S4 (2026-12-24): the claim of a finish entry that names no evidence asks origin for it, unless this
+  host put the entry from a preparation of its own or the entry carries a vendor's record. What origin holds for the tip is
+  installed before the start; where it holds none, or a newer review loop stands here, the landing starts as before; where
+  origin does not answer, the entry goes back as a plain wait (ten minutes on a host it is pinned to or prefers). An
+  installed copy whose commit origin no longer holds is set aside as `<name>.aside`, its raw backup as
+  `<branch>-stale-<head7>`, and so is any copy met by an entry with a vendor's record. A repo of forge `none` asks nothing,
+  and an install or set-aside that fails here is this host's wait, never a held tip. A review loop that ends here on an
+  installed receipt, or that park lands after a cap, makes it this host's own, never set aside after that. `build-review ended` answers an
+  installed loop too, so `keel landing --mark` marks a step on the claiming host as on the build's. `build-review evidence <worktree>`
+  says whether a put may name its evidence: exit 0 and the commit, 3 not proved, 4 could not tell. No put asks it yet (S5).
+  A land-split end installed this way is no interrupted split: a vendor's fix round on that host builds and reviews.
+  Evidence of an earlier step never goes in beside a newer review loop here, one whose commits this clone lacks included:
+  that one is newer where it was at work after the evidence was written.
 - finish-evidence-redo S3 (2026-12-24): a finish entry may name in its rights the commit its prepared build's evidence is in
   (`finish.evidence`). Its claimer starts it only where the worktree holds exactly that commit's evidence, or installs it
   then: the receipt, the brief, the ended loop, the raw backup and the intent ref, all or none, each file marked with the

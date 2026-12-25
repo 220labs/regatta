@@ -458,9 +458,9 @@ def publish_intent(wt, receipt):
     return commit
 
 
-def _fetch_intent_ref(wt, branch):
-    """The commit origin's per-branch intent ref holds, fetched to INTENT_SEEN, or None for none; Unanswered when
-    origin does not answer, ValueError when the ref holds no commit."""
+def _origin_intent(wt, branch, seconds=120):
+    """The id origin's per-branch intent ref holds now, or None for none: one call to origin, bounded by SECONDS.
+    Unanswered when origin does not answer."""
     ref = intent_ref(branch)
     if not ref:
         return None
@@ -473,15 +473,21 @@ def _fetch_intent_ref(wt, branch):
         raise Unanswered("this clone did not say whether it has an origin (%s)" % ex) from ex
     try:
         r = subprocess.run(["git", "-C", str(wt), "ls-remote", "origin", ref], capture_output=True, text=True,
-                           errors="replace", timeout=120, env=net_env())
+                           errors="replace", timeout=seconds, env=net_env())
     except subprocess.TimeoutExpired:
         raise Unanswered("origin did not say whether it holds a published intent (timed out)")
     if r.returncode:
         raise Unanswered("origin did not say whether it holds a published intent (%s)" % (
             (r.stderr.strip().splitlines() or [""])[-1]))
-    if not r.stdout.split():
+    return r.stdout.split()[0] if r.stdout.split() else None
+
+
+def _fetch_intent_ref(wt, branch):
+    """The commit origin's per-branch intent ref holds, fetched to INTENT_SEEN, or None for none; Unanswered when
+    origin does not answer, ValueError when the ref holds no commit."""
+    if not _origin_intent(wt, branch):
         return None
-    seen = INTENT_SEEN + branch
+    ref, seen = intent_ref(branch), INTENT_SEEN + branch
     rc, err = _net(wt, "fetch", "--quiet", "--no-tags", "origin", "+%s:%s" % (ref, seen))
     if rc:
         raise Unanswered("origin's published intent could not be fetched (%s)" % _last(err))
@@ -751,7 +757,8 @@ def import_intent(wt, receipt, bundle):
 # raw backup and the last reviewed commit where the prepared tip and the brief's source lack them (`more`), and the ended
 # loop's record cut to the keys below: what `covers` reads, which loop it is and how it ended. Never a host's path, a
 # finding's text or a note. fetch_landing (S2) reads it back on the claiming host, verified whole, and install_landing
-# (S3) writes it there, both files marked with its commit (LANDING_MARK).
+# (S3) writes it there, both files marked with its commit (LANDING_MARK); aside_landing takes such a copy away again once
+# origin holds another, and proved_landing says whether a put may name the commit (S4).
 LANDING_KEYS = ("receipt", "bundle", "more", "record")
 RECORD_KEYS = ("branch", "project", "session", "phase", "agent", "review", "started", "ended", "outcome", "reached_by",
                "tip")
@@ -887,15 +894,24 @@ def _record_reads(record, project):
 
 
 def fetch_landing(wt, branch, tip, project):
-    """(evidence, why): the evidence origin holds for landing BRANCH at TIP, a commit of this clone, verified whole, or
-    (None, why) where it holds none for that tip: no ref, an end that wrote none, a preparation TIP's history does not
-    hold (an older loop's, or a tip rewritten since), or a newer brief on TIP. It imports the bundles' objects under
-    dated pins, moves origin's copy of the ref (INTENT_SEEN) and writes nothing else. `record` is None where the intent
-    is live still. Unanswered when origin did not answer, any other ValueError when what it holds does not verify, and
-    Refused when this host's git failed before it could judge that."""
+    """landing_for of what origin's ref of BRANCH holds now; Unanswered when origin did not answer."""
+    return landing_for(wt, branch, origin_commit(wt, branch, tip), tip, project)
+
+
+def origin_commit(wt, branch, tip):
+    """The commit origin's intent ref of BRANCH holds, fetched, or None. Refused, and nothing asked, where the landing's
+    TIP is no commit of this clone: no evidence could be judged for it."""
     if not _is_sha(tip) or _object(wt, tip)[1] != "commit":
         raise Refused("the landing's tip %s is no commit of this clone" % str(tip)[:7])
-    commit = _fetch_intent_ref(wt, branch)
+    return _fetch_intent_ref(wt, branch)
+
+
+def landing_for(wt, branch, commit, tip, project):
+    """(evidence, why): the evidence COMMIT, origin's (origin_commit), holds for landing BRANCH at TIP, verified whole, or
+    (None, why) where it holds none for that tip: no ref, an end that wrote none, a preparation TIP's history does not
+    hold (an older loop's, or a tip rewritten since), or a newer brief on TIP. It imports the bundles' objects under
+    dated pins and writes nothing else. `record` is None where the intent is live still. ValueError when what it holds
+    does not verify, and Refused when this host's git failed before it could judge that."""
     got = _landing_at(wt, commit, branch) if commit else None
     if not got:
         return None, "origin holds none"
@@ -966,7 +982,9 @@ def _unpack(wt, branch, sources, encoded):
         _intent_pin(wt, x, branch)
 
 
-LANDING_MARK = "installed"   # an installed receipt and loop record name the intent commit they came from; a host's own never
+LANDING_MARK = "installed"   # an installed receipt and loop record name the intent commit they came from; a host's own never,
+                             # nor a receipt a later loop ended on here (build-review's end, or its park's land road after
+                             # a cap, takes the mark off)
 LOOP_RECORD = "build-review.json"   # == build-review's RECORD
 LOOP_ASIDE = "build-review.replaced.json"   # a loop here that never ended, in no log yet, when an install takes its place
 
@@ -1000,6 +1018,76 @@ def holds_landing(wt, branch, commit):
         and all(record.get(k) == got["record"].get(k) for k in ("session", "started", "ended"))
 
 
+def holds_live(wt, evidence):
+    """Whether this worktree's receipt is already EVIDENCE's, a live intent's (no loop to compare): its build host's own,
+    which an install would mark, or an install's copy of that very commit."""
+    try:
+        receipt = read_receipt(Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude/landing-ready.json") or {}
+    except ValueError:
+        return False
+    if receipt.get(LANDING_MARK):
+        return receipt[LANDING_MARK] == evidence["commit"]
+    return all(receipt.get(k) == evidence["receipt"].get(k) for k in PUBLISHED_KEYS)
+
+
+def aside_landing(wt, branch, held):
+    """Set an install's copy of BRANCH's evidence aside, each file as `<name>.aside`, where origin no longer holds the
+    commit it is marked with (HELD, what its ref holds now, or None): the loop record, and the receipt with its brief
+    (the intent refs the install and the fetch moved stay, and wharf's landing_steps goes on reading them). The raw backup the install made goes with the
+    receipt, to `<branch>-stale-<head7>`: with no receipt to judge it, planned_pair_of would read that build's estimate
+    from it. One moved since, or checked out here, stays. So do a host's own files, unmarked, and one that does not read.
+    The names moved; the receipt goes last, so a killed one is finished by the next claim."""
+    gd = Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude"
+    try:
+        receipt = read_receipt(gd / "landing-ready.json") or {}
+    except ValueError:
+        receipt = {}
+    names = [LOOP_RECORD] if _loop_here(gd, branch).get(LANDING_MARK) not in (None, held) else []
+    if receipt.get("branch") == branch and receipt.get(LANDING_MARK) not in (None, held):
+        names += ["landing-brief.md", "landing-ready.json"]
+        raw, backup = receipt.get("raw"), "refs/heads/%s-raw" % branch
+        if raw and _ref_at(wt, backup) == raw and (
+                "branch %s" % backup not in git(wt, "worktree", "list", "--porcelain").splitlines()):
+            stale = "refs/heads/%s-stale-%s" % (branch, raw[:7])
+            at = _ref_at(wt, stale)
+            if not at:
+                git(wt, "update-ref", stale, raw, "0" * 40)
+            elif not _within(wt, raw, at):   # one built on the backup holds it already, and is a person's work
+                raise Refused("backup branch %s already exists at %s" % (stale[11:], at[:7]))
+            git(wt, "update-ref", "-d", backup, raw)
+    names = [name for name in names if (gd / name).exists()]
+    for name in names:
+        os.replace(gd / name, gd / (name + ".aside"))
+    return names
+
+
+def proved_landing(wt, tip, receipt, loop, mark, seconds):
+    """(commit, None) where a put of TIP may name the intent COMMIT its evidence is in, else (None, why): this clone's
+    commit carries RECEIPT and LOOP (landing_record's), or an install marked both files with it (MARK is the loop
+    record's), RECEIPT was prepared in TIP's history, and origin answers that commit now, within SECONDS. A tip with a
+    newer brief is the caller's to refuse. Unanswered and ValueError are no proof; Refused is this host's failure."""
+    branch = receipt["branch"]
+    if receipt.get(LANDING_MARK) != mark:
+        return None, "only a part of an installed copy is here"
+    commit = mark or (intent_ref(branch) and _ref_at(wt, intent_ref(branch)))
+    if not commit:
+        return None, "this clone gave origin none"
+    if not mark:
+        got = _landing_at(wt, commit, branch)
+        if not got or not got["record"]:
+            return None, "its loop's end left none on origin"
+        if any(receipt.get(k) != got["receipt"].get(k) for k in PUBLISHED_KEYS):
+            return None, "origin was given another preparation's"
+        if loop != got["record"]:
+            return None, "origin was given another review loop's"
+    if _object(wt, receipt["tip"])[1] != "commit" or git(wt, "merge-base", receipt["tip"], tip, ok=(0, 1)) != receipt["tip"]:
+        return None, "it is for another tip (%s)" % receipt["tip"][:7]
+    there = _origin_intent(wt, branch, seconds)
+    if there != commit:
+        return None, "origin holds %s, not this clone's %s" % (there[:7] if there else "none", commit[:7])
+    return commit, None
+
+
 def _ref_at(wt, ref):
     return git(wt, "rev-parse", "--verify", "--quiet", ref, ok=(0, 1))
 
@@ -1012,13 +1100,25 @@ def loop_at(record):
     return max([record.get("started") or 0] + [r.get("at") or 0 for r in record.get("rounds") or [] if isinstance(r, dict)])
 
 
-def install_landing(wt, evidence, logged=0, replacing=None):
+def _went_past(wt: "str | Path", loop: dict, tip: str, made: int) -> bool:
+    """Whether the review LOOP read or ended at a commit made on top of TIP: a later one than the preparation of TIP, which
+    squashes what its own loop had read. A loop from before that preparation has no such commit. One that names a commit
+    this clone lacks (curated away and pruned, or another host's) cannot be placed so: it is later where it was last at
+    work after MADE, when the evidence was written."""
+    seen = [loop.get("tip")] + [r.get(k) for r in loop.get("rounds") or [] if isinstance(r, dict) for k in ("tip", "reviewed")]
+    seen = [c for c in dict.fromkeys(seen) if isinstance(c, str) and c and c != tip]
+    here = [c for c in seen if _object(wt, c)[1] == "commit"]
+    return any(_within(wt, tip, c) for c in here) or (len(here) < len(seen) and loop_at(loop) > made)
+
+
+def install_landing(wt, evidence, logged=0, replacing=None, loops=()):
     """Write fetch_landing's EVIDENCE as this worktree's own preparation and ended loop, over whatever is here, each file
     marked with its commit: `installed`, or `kept` where a newer loop of the branch stands here, in this worktree or in
-    this host's log (LOGGED, its newest's loop_at), and then nothing is written. The raw backup is made here too; another
-    preparation's, which pr's strays gate would refuse this one for, stays as `<branch>-stale-<head7>`. Any failure raises
-    with every file and ref back as it was; one that could not be put back is named in the Refused, with the folder that
-    keeps the old copies. REPLACING is called once all is staged and before anything moves. A killed install leaves a copy
+    this host's log (LOGGED, its newest's loop_at), and then nothing is written. A live intent has no loop to compare
+    times with: there a loop here, or of LOOPS, the log's, that went past the prepared tip is the newer one. The raw
+    backup is made here too; another preparation's, which pr's strays gate would refuse this one for, stays as
+    `<branch>-stale-<head7>`. Any failure raises with every file and ref back as it was; one that could not be put back is
+    named in the Refused, with the folder that keeps the old copies. REPLACING is called once all is staged and before anything moves. A killed install leaves a copy
     that reads as not held, and the next one finishes it."""
     wt = Path(wt).resolve()
     commit, receipt, record = evidence["commit"], evidence["receipt"], evidence["record"]
@@ -1027,8 +1127,13 @@ def install_landing(wt, evidence, logged=0, replacing=None):
     gd.mkdir(parents=True, exist_ok=True)
     here = _loop_here(gd, branch)
     # an ended copy an install left is no loop of this host's
-    newest = 0 if here.get("ended") and here.get(LANDING_MARK) else loop_at(here)
-    if record and max(newest, logged) > record["ended"]:
+    own = {} if here.get("ended") and here.get(LANDING_MARK) else here
+    if record:
+        newer = max(loop_at(own), logged) > record["ended"]
+    else:
+        made = int(git(wt, "show", "-s", "--format=%ct", commit))
+        newer = any(_went_past(wt, x, receipt["tip"], made) for x in (own, *loops))
+    if newer:
         return "kept"
     installed = dict(receipt, phase="published", backup=branch + "-raw", remote_before="",
                      brief=str(gd / "landing-brief.md"), intent_ref=commit, **{LANDING_MARK: commit})

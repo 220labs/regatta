@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left
+  stays accepted once a review loop ends there and takes the mark off that receipt.
 - node-scratch-tidy-redo S7 (2026-12-25): the reviewers' shared body keeps scratch work in the session's scratch folder,
   never under a name of its own in the temp root, and has a reviewer remove its clones before its final message.
 - `scopes check` fails on an address in a guard list (`regatta/guarded`, the registry's `guarded`), which fences no

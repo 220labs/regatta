@@ -1248,6 +1248,7 @@ seen = {}
 def run_main(args):
     seen["env"] = os.environ.get("AUTOFINISH_CALLER_UNATTENDED"); seen["by"] = args.by; return 0
 m.run_main = run_main
+m.load_bin = lambda name: type("br", (), {"nameless_landing": staticmethod(lambda *a: (None, None, False, None))})   # no such tip here
 m.queued_main(["fleet:x", "--repo", "/tmp", "--branch", "claude/laptop/2026-11-02-x"])
 print(seen.get("env"), seen.get("by"), m.unattended_caller())
 PY
@@ -1830,15 +1831,15 @@ read -r TEV CEV <<< "$(python3 "$T/evidence.py" "$B" "$T/wt-ev" "$BR-ev" | tail 
 IEV="refs/build-intent/$BR-ev"
 mkdir -p "$T/ev-host" "$T/ev-git"; git clone -q "$T/origin.git" "$T/ev-host/repo"; REV="$T/ev-host/repo"   # every host but the build's
 printf '#!/bin/sh\ncase "$*" in *" ls-remote "*%s*|*" fetch "*%s*) echo "origin did not answer" >&2; exit 128;; esac\nexec "%s" "$@"\n' \
-  "$IEV" "$IEV" "$(command -v git)" > "$T/ev-git/git"; chmod +x "$T/ev-git/git"   # origin silent for the evidence alone
+  refs/build-intent/claude/ refs/build-intent/claude/ "$(command -v git)" > "$T/ev-git/git"; chmod +x "$T/ev-git/git"   # origin silent for the evidence alone
 for h in laptop buildbox h1 h2 h3 h4 h5 h6; do   # every host on the ledger's protocol, which counts a hand-back per host
   printf '{"host": "%s", "protocol": 3, "at": %s, "load": {}, "mem": {}, "limits": {}, "headroom": {"room": true}, "slots": {"busy": 0, "cap": 3}, "runs": []}' \
     "$h" "$(date +%s)" > "$T/ev-row.json"
   DISPATCH_HOST=$h python3 "$QB" hosts put --file "$T/ev-row.json" --refresh > "$T/out" 2>&1; check "$?" "0" "$h's row"
 done
-evfin() {   # FROM EVIDENCE [enqueue flags…]: a fresh put of the landing, naming EVIDENCE
-  local from=$1 c=$2; shift 2; qreset
-  DISPATCH_HOST=$from fin ev "$TEV" "{\"by\": \"sweep\", \"rule\": \"A\", \"from\": \"$from\", \"origin_has_tip\": true, \"evidence\": \"$c\"}" \
+evfin() {   # FROM EVIDENCE [enqueue flags…]: a fresh put of the landing, naming EVIDENCE ("-": none)
+  local from=$1 c=$2 names=; shift 2; qreset; [ "$c" = - ] || names=", \"evidence\": \"$c\""
+  DISPATCH_HOST=$from fin ev "$TEV" "{\"by\": \"sweep\", \"rule\": \"A\", \"from\": \"$from\", \"origin_has_tip\": true$names}" \
     "$@" "${QL2[@]}" --host "$from" > "$T/out" 2>&1
 }
 evrun() {   # HOST REPO [PATH's first folder]: HOST claims it, and its job starts it from its own clone
@@ -1903,6 +1904,109 @@ check "$(python3 -c 'import json,sys; print(*(json.load(open(sys.argv[1] + "/" +
   "$CEV $CEV" "  it and the loop record name the commit they came from"
 rm -f "$GEV/autofinish.json"
 evfin laptop "$CEV"; check "$(evrun h1 "$REV" "$T/ev-git")" "started claimed" "put again with origin silent: the copy here is that commit's, and origin is not asked"
+
+echo "finish-evidence-redo S4: an entry that names no evidence starts on what origin holds for its tip, or as main where it holds none"
+evclean() { rm -f "$GEV"/*.json "$GEV"/*.md "$GEV"/*.aside "$GEV/autofinish"; }   # the claimer's worktree with nothing of the build
+evmarks() {   # the commit each file on the claimer is marked with: "own" for none, "-" for no file
+  python3 - "$GEV" <<'PY'
+import json, sys
+def mark(name):
+    try:
+        return json.load(open(sys.argv[1] + "/" + name)).get("installed") or "own"
+    except FileNotFoundError:
+        return "-"
+print(mark("landing-ready.json"), mark("build-review.json"))
+PY
+}
+evreceipt() {   # [MARK]: an earlier step's receipt and ended loop on the claimer, its own, or an install's copy of MARK
+  python3 - "$GEV" "$BR-ev" "$(git -C "$REV" rev-parse origin/main)" "${1-}" <<'PY'
+import json, sys
+gd, branch, tip, mark = sys.argv[1:]
+extra = {"installed": mark} if mark else {}
+json.dump(dict(branch=branch, tip=tip, raw=tip, brief_path=None, intent=None, phase="published", **extra), open(gd + "/landing-ready.json", "w"))
+json.dump(dict(branch=branch, started=1, ended=1, outcome="clean", rounds=[], **extra), open(gd + "/build-review.json", "w"))
+PY
+}
+OLD=$(printf '%040d' 7)   # a commit origin held once
+evclean; evfin laptop -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "another host's put, a claimer with nothing: origin's evidence installed, and started"
+rm -f "$GEV/autofinish.json"; evfin laptop -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "  put again: the copy here is origin's, and stands"
+hasnt "$T/out" "from origin" "  and is not installed twice"
+rm -f "$GEV/autofinish.json"; evfin laptop -
+check "$(evrun h1 "$REV" "$T/ev-git") $(evwaits h1)" "none queued hour - - queued" "origin silent: a plain wait, though a copy is here"
+for mark in "" "$OLD"; do
+  evclean; evreceipt "$mark"; evfin laptop -
+  check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "a claimer with ${mark:+an installed copy of }an earlier step's receipt: origin's goes over it"
+done
+evclean; printf '{"branch": "%s", "started": 3, "ended": 4, "outcome": "cap", "rounds": []}' "$BR-ev" > "$GEV/build-review.json"; evfin laptop -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed - own" "a newer loop on the claimer is kept, and it starts as on main"
+has "$T/out" "evidence ${CEV:0:7} not installed: a newer review loop" "  its words say so"
+evclean; git -C "$REV" update-ref -d "$IEV"; mkdir -p "$(dirname "$REV/.git/$IEV")"; : > "$REV/.git/$IEV.lock"; evfin laptop -
+check "$(evrun h1 "$REV") $(evwaits h1)" "none queued hour - - queued" "an install that fails is no start for an entry that names none too: this host's wait, no held tip"
+evfin h1 - --pin h1 --why test
+check "$(evrun h1 "$REV") $(evwaits h1)" "none queued - 10 - queued" "  pinned there: ten minutes, and never parked on the tip"
+rm -f "$REV/.git/$IEV.lock"
+evtyped() { DISPATCH_HOST=h2 fin ev "$TEV" '{"by": "typed", "rule": "C", "from": "h2", "origin_has_tip": true}' "${QL2[@]}" --host h2 > "$T/out" 2>&1; }
+evclean; evfin laptop "$CEV"; evtyped
+check "$(qget repo--ev state finish)" 'queued {"by": "typed", "from": "h2", "origin_has_tip": true, "rule": "C"}' "a person's put from a host with nothing takes a named entry's place, and names none"
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "  its claimer asks origin: installed, and started"
+evclean; evfin laptop "$CEV"; evrun h1 "$REV" > /dev/null
+EVJ=(--host h1 --job-id "$(qget repo--ev job_id)" --lease-n "$(qget repo--ev lease_n)")
+python3 "$QB" started fleet:repo--ev --label "$(qget repo--ev job)" --session s-ev "${EVJ[@]}" > /dev/null
+python3 "$QB" finished fleet:repo--ev --session s-ev --outcome stopped --gate no-landing "${EVJ[@]}" > "$T/out"
+evpark() { "${QGIT[@]}" show refs/regatta/queue:queue/repo--ev.json | python3 -c 'import json, sys; print((json.load(sys.stdin).get("park") or {}).get("wake"))'; }
+check "$(qget repo--ev state) $(evpark)" "parked lander" "a stopped landing's park"
+PEV=$TEV; TEV=$(git -C "$T/repo" commit-tree -p "$TEV" -m "a fix" "$TEV^{tree}")   # a stopped tip never runs again
+git -C "$T/repo" push -q origin "$TEV:refs/heads/$BR-ev" 2>/dev/null
+evclean; evtyped
+check "$(evrun h3 "$REV") $(evmarks)" "started claimed $CEV $CEV" "  a put over it, of a new tip and naming none: installed on the next claimer, and started"
+git -C "$T/repo" push -q -f origin "$PEV:refs/heads/$BR-ev" 2>/dev/null; TEV=$PEV; git -C "$WEV" reset -q --hard "$TEV"
+
+evclean; evreceipt; evfin h1 -
+check "$(evrun h1 "$REV" "$T/ev-git") $(evmarks)" "started claimed own own" "a host's own put, from its own receipt: started with origin silent, and nothing asked"
+rm -f "$(git -C "$T/wt-ev" rev-parse --absolute-git-dir)/claude/autofinish.json"
+evfin laptop - --pin laptop --why test
+check "$(evrun laptop "$T/repo" "$T/ev-git")" "started claimed" "the build host claims its own pinned put, and asks nothing"
+evclean; evfin h1 -
+check "$(evrun h1 "$REV" "$T/ev-git") $(evwaits h1)" "none queued hour - - queued" "its own put of a build never prepared, origin silent: a plain wait"
+evfin h1 - --pin h1 --why test
+check "$(evrun h1 "$REV" "$T/ev-git") $(evwaits h1)" "none queued - 10 - queued" "  pinned there: ten minutes, or its every sweep would claim it again"
+
+# installed on the claimer, curated there and stopped: origin's evidence no longer verifies for the tip, and is the copy's still
+evclean; PEV=$TEV; evreceipt "$CEV"
+TEV=$(git -C "$T/repo" commit-tree -p "$(git -C "$T/repo" rev-parse origin/main)" -m curated "$TEV^{tree}")
+git -C "$T/repo" push -q -f origin "$TEV:refs/heads/$BR-ev" 2>/dev/null
+git -C "$WEV" fetch -q origin "$BR-ev"; git -C "$WEV" reset -q --hard "$TEV"; evfin h1 -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "curated on the claimer, stopped and put again there: its copy stands"
+rm -f "$GEV/autofinish.json"; evreceipt "$OLD"; evfin h1 -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed - -" "  a copy of a commit origin no longer holds goes aside"
+check "$(cd "$GEV" && echo *.aside)" "build-review.json.aside landing-ready.json.aside" "  and is kept there"
+git -C "$T/repo" push -q origin ":$IEV" 2>/dev/null
+evclean; evreceipt "$CEV"; evfin laptop -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed - -" "origin holding none: the copy goes aside, and it starts as on main"
+evclean; evreceipt; evfin laptop -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed own own" "  a receipt of its own stays"
+evclean; evfin h1 -
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed - -" "  a build never prepared, put by its own host: started"
+python3 - "$T/ev-vendor.json" "$BR-ev" "$TEV" "$T/repo" <<'PY'
+import json, sys
+path, branch, tip, repo = sys.argv[1:]
+same = {"agent": "codex", "session": "ev-vendor", "ended": 2, "outcome": "clean", "branch": branch, "tip": tip}
+json.dump({"run": dict(same, mode="vendor", started=1, repo=repo),
+           "review": dict(same, project="repo", rounds=[{"found": 0, "check": "green", "reviewers": ["codex"]}]),
+           "gates": [{"branch": branch, "project": "repo", "phase": "build", "head": tip, "ts": "2026-11-05T00:00:00+00:00"}]}, open(path, "w"))
+PY
+evclean; evreceipt "$OLD"; evfin laptop - --build-record "$T/ev-vendor.json"
+check "$(evrun h1 "$REV" "$T/ev-git") $(evmarks)" "started claimed - -" "a vendor's hand-over: an installed copy here is not its evidence and goes aside, origin not asked"
+evclean; evreceipt; evfin laptop - --build-record "$T/ev-vendor.json"
+check "$(evrun h1 "$REV" "$T/ev-git") $(evmarks)" "started claimed own own" "  a receipt of the host's own stays"
+evmain=$(git -C "$REV" rev-parse main); mkdir -p "$REV/.claude"; printf '{"forge": "none"}\n' > "$REV/.claude/workflow.json"
+git -C "$REV" add -f .claude/workflow.json; git -C "$REV" commit -qm "forge none"
+evclean; evfin h1 - --pin h1 --why test
+check "$(evrun h1 "$REV" "$T/ev-git") $(evmarks)" "started claimed - -" "forge none with a remote left over: its own put starts, and that remote is not asked"
+git -C "$REV" reset -q --hard "$evmain"
+TEV=$PEV
 "${QGIT[@]}" update-ref -d refs/regatta/hosts
 
 echo "Argon's finish travels to an owner's row with its evidence"
@@ -1951,10 +2055,10 @@ python3 "$QB" claim "${QL2[@]}" > "$T/out" 2>&1
 check "$(claimed_by vendor)" "claimed laptop" "the owner's row claims the Argon finish once landings are armed"
 JV=$(qget repo--vendor job)
 export BUILD_REVIEW_LOG="$T/owner-log/build-review.jsonl" REVIEW_GATE_LOG="$T/owner-log/review-gate.jsonl"
-DISPATCH_LABEL="$JV" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+PATH="$T/ev-git:$PATH" DISPATCH_LABEL="$JV" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
   AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
   "$B/dispatch" "$BR-vendor" --repo "$T/repo" --finish --from-queue fleet:repo--vendor > "$T/out" 2>&1
-check "$?" "0" "the owner's claim starts its Claude finish"
+check "$?" "0" "the owner's claim starts its Claude finish, asking origin for no evidence: the entry's record is it"
 has "$T/start.args" "/finish $BR-vendor --unattended --from=buildbox" "the finish keeps the builder's source and judges the owner's ladder"
 check "$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["agent"])' "$BUILD_REVIEW_LOG")" "antigravity" "the owner has the vendor review record"
 has "$REVIEW_GATE_LOG" '"phase": "build"' "and the build's gate rows"
