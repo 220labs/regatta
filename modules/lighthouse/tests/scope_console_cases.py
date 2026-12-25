@@ -347,7 +347,7 @@ def node_peer(alias, name, mode, **kwargs):
 with patch.dict(os.environ), patch.object(s, "remote", node_peer):
     os.environ.pop("HOSTS_SCOPE_PEERS", None)
     assert s.read_hosts(h, "secret")["sources"]["team-agent"]["state"] == "ok"
-    assert any(line.startswith(s.common.scope_marker("secret") + ": document ok") for line in s.health())
+    assert any(line.split(":")[0] == "secret" and " document ok" in line for line in s.health())
     assert ("team-ssh", "secret", "hosts") in alias_calls and ("team-ssh", "secret", "health") in alias_calls
     # A confidential scope may use the configured shared guest whenever its berths name it (any fence),
     # never its Incus host's alias, and never when berths leave it out.
@@ -505,15 +505,35 @@ sc.pop("sheep")
 os.environ["HOSTS_SCOPE_PEERS"] = ""
 s.common.primary_laptop = lambda: s.common.host_name()
 lines = s.health()
-assert all("secret" not in line and "other" not in line and str(T) not in line for line in lines)
+assert {line.split(":")[0] for line in lines} == {"secret", "other"}, lines
+assert all(str(T) not in line and s.common.SCOPE_MARK not in line for line in lines), lines
 assert any("left without" in line for line in lines)
 s.common.primary_laptop = lambda: "buildbox"
 os.environ["HOSTS_SCOPE_PEERS"] = "buildbox=buildbox-ssh"
 s.remote = lambda alias, name, mode, **kwargs: {"state": "ok", "age_min": 2, "team": "none"}
 assert all("document ok (2 min old)" in line for line in s.health())
 print("  ok   health reads a scope with no yard on the configured primary laptop")
+guard, marks = cfg / "regatta/guarded", {n: s.common.scope_marker(n) for n in ("secret", "other")}
+guard.write_text("secret\n")
+assert sorted(s.health()) == sorted([marks["secret"] + ": document ok (2 min old)", "other: document ok (2 min old)"])
+reg["scopes"]["acme:legal"] = {"confidential": True, "repos": ["plain"], "yard": 7}
+registry.write_text(json.dumps(reg))
+assert "acme:legal: document unread; its yard does not read" in s.health()
+del reg["scopes"]["acme:legal"]
+registry.write_text(json.dumps(reg))
+guard.unlink()
+guard.mkdir()   # the list lost after the core loaded
+assert sorted(s.health()) == sorted(m + ": document ok (2 min old)" for m in marks.values())
+guard.rmdir()
+guard.write_text("")
+assert s.health_one("secret", sc, reg=reg)["marker"] == marks["secret"]
+print("  ok   a label the guard list holds, and every label once the list is lost, reads as the marker")
 (folder / "state.json").unlink()
 assert s.health_one("secret", sc, reg=reg)["state"] == "unread"
 registry.write_text("{")
 assert s.health() == ["scope console: registry unreadable"]
-print("  ok   fresh, stale, missing document; lost, status-only or changed Team block; marker-only health and torn registry")
+registry.unlink()
+assert s.health() == ["scope console: registry unreadable"], "a configured registry that is missing"
+del os.environ["CLAUDE_REPOS_JSON"]
+assert s.health() == [], "no registry and no overlay: nothing to say"
+print("  ok   fresh, stale, missing document; lost, status-only or changed Team block; health by scope name and torn registry")

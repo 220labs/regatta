@@ -200,12 +200,13 @@ post_once() {
 }
 
 python3 "$LIB/health_ff.py"
-# Scope-console S2: markers and ages only. Keep the age out of the stable failure word so
-# a stale document is posted once, rather than again each day as its age changes.
+# Scope-console S2: a scope's name (or marker), its state and age. Every line but a fresh document's is a failure, told by
+# how the line ends: a scope's name may hold `stale`, `unread` or a colon. Keep the age out of the stable failure word
+# so a stale document is posted once, rather than again each day as its age changes.
 if [ "${HEALTH_SCOPES:-on}" = on ]; then
   scope_read=$(python3 "$LIB/scope_console.py"); scope_rc=$?
   printf '%s\n' "$scope_read" | sed '/^$/d; s/^/  /'
-  scope_fails=$(printf '%s\n' "$scope_read" | sed -n -E '/unread|stale|left without/p' | sed 's/ ([0-9][0-9]* min old)//g')
+  scope_fails=$(printf '%s\n' "$scope_read" | sed -E '/^$/d; /: document ok( \([0-9]+ min old\))?$/d; s/ \([0-9]+ min old\)$//')
   if [ "$scope_rc" != 0 ]; then scope_fails="scope consoles could not be read"; fi
   if [ -n "$scope_fails" ]; then post_once "$state.scopes" "scope consoles" "$scope_fails"
   else rm -f "$state.scopes"; fi

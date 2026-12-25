@@ -15,9 +15,10 @@ drive's Managers, and the record `publish --data` asks before it copies one ther
                                       no longer reads limited is dropped)
     drive-limits ensure               the session-start road (wharf's sync.py, detached): nothing when no
                                       Drive destination is configured here or every repo is verified; else
-                                      `apply`. Writes the note below, naming no repo. Reads the config dir's
+                                      `apply`. Writes the note below. Reads the config dir's
                                       registry only: refused (exit 2) under CLAUDE_REPOS_JSON
-    drive-limits note                 the last `ensure`'s note, once per distinct text (sync.py prints it)
+    drive-limits note                 the last `ensure`'s note, once per distinct text (sync.py prints it): it
+                                      names each registered repo, any other and a guard-listed one a count
 
 Why (the owner, 2026-11-20): the data share is a shared drive collaborators belong to, and a folder in
 it inherits every member. A confidential scope (the registry's `"confidential": true`, the core's
@@ -102,6 +103,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import find_core  # noqa: E402
+import said_names  # noqa: E402
 
 HOME = Path.home()
 CONFIG = Path(os.environ.get("REGATTA_CONFIG") or HOME / ".config" / "regatta").expanduser()
@@ -109,6 +111,7 @@ STATE = Path(os.environ.get("PUBLISH_STATE") or HOME / ".local" / "state" / "pub
 RECORD = STATE / "drive-limits.json"
 NOTE = STATE / "drive-limits.note"
 LOCK = STATE / "drive-limits.lock"
+NAMES_HERE = "{names}"   # where a saved note says its repos
 API = (os.environ.get("DRIVE_LIMITS_API") or "https://www.googleapis.com/drive/v3").rstrip("/")
 TOKEN_URL = os.environ.get("DRIVE_LIMITS_TOKEN_URL") or "https://oauth2.googleapis.com/token"
 AUTH_URL = os.environ.get("DRIVE_LIMITS_AUTH_URL") or "https://accounts.google.com/o/oauth2/v2/auth"
@@ -781,15 +784,52 @@ def check(live=False, say=print):
     return 1 if left else 0
 
 
-def write_note(text):
+def write_note(text, keys=()):
+    """Save the note. Where it speaks of KEYS, TEXT holds NAMES_HERE and the keys are saved beside it: `note` judges
+    each as it says it, since a repo may join the guard list, or the policy be lost, before the next start."""
+    if keys:
+        text = json.dumps({"text": text, "keys": sorted(keys)})   # escaped: a folder's name need not be UTF-8
     STATE.mkdir(parents=True, exist_ok=True)
     tmp = NOTE.with_name(f".{NOTE.name}.{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, NOTE)
 
 
+def note_names(keys):
+    """What the note says for KEYS: a confidential repo's name is no secret (names-open D1-A), so an open session's
+    start may read it. Named: a key the config dir's registry holds now and the guard list permits. The rest is a
+    count, and all of it is where the core, the guard list or the registry does not read. Never raises."""
+    try:
+        hooks = find_core.find_hooks()   # hooks() ends the process where there is none
+        if hooks is None:
+            return said_names.said(keys, lambda k: True)
+        sys.path.insert(0, hooks)  # cq: path-load `note` reaches the core's name policy as every verb here does
+        import common  # noqa: E402
+        at = CONFIG / "wharf" / "repos.json"   # the registry ensure read, whatever CLAUDE_REPOS_JSON says
+        parsed = common.read_registry(at)
+        hidden, held = common.repo_name_guard(parsed, at), (parsed[0] or {}).get("repos") or {}
+        return said_names.said(keys, lambda k: k not in held or hidden(k))
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except the note is said whatever fails, naming nothing
+        return said_names.said(keys, lambda k: True)
+
+
+def note_text(raw):
+    """The saved note RAW as it is said now. One saved before names-open S15 is plain text, said as it is; a record
+    that is not write_note's is not said, since its keys were not judged."""
+    if not raw.startswith("{"):
+        return raw
+    try:
+        d = json.loads(raw)
+        text, keys = d["text"], d["keys"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return ""
+    if not isinstance(text, str) or not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        return ""
+    return text.replace(NAMES_HERE, note_names(keys), 1)
+
+
 def ensure(say=print):
-    """The session-start road. Names no repo in its note: an open session's start reads it."""
+    """The session-start road. Its note names repos (note_names), never a path on the drive."""
     if not drive_configured():
         write_note("")
         return 0
@@ -807,15 +847,15 @@ def ensure(say=print):
     try:
         rc, bad = apply(keys={k: keys[k] for k in left}, say=say)
     except NoLogin as e:
-        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host, so "
-                   f"publish --data holds their Drive copies here — {e}\n")
+        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host "
+                   f"({NAMES_HERE}), so publish --data holds their Drive copies here — {e}\n", left)
         return NO_LOGIN
     except Fail:
-        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host: "
-                   "Drive or its login did not answer — drive-limits apply says more\n")
+        write_note(f"⚠ Drive limits: {len(left)} confidential folder(s) not verified limited on this host "
+                   f"({NAMES_HERE}): Drive or its login did not answer — drive-limits apply says more\n", left)
         return 1
-    write_note("" if not bad else f"⚠ Drive limits: {len(bad)} confidential folder(s) could not be limited — "
-                                  "drive-limits apply says which and why\n")
+    write_note("" if not bad else f"⚠ Drive limits: {len(bad)} confidential folder(s) could not be limited "
+                                  f"({NAMES_HERE}) — drive-limits apply says why\n", bad)
     return rc
 
 
@@ -823,7 +863,7 @@ def note():
     """The last ensure's note, once per distinct text."""
     said = NOTE.with_name(NOTE.name + ".said")
     try:
-        text = NOTE.read_text(encoding="utf-8")
+        text = note_text(NOTE.read_text(encoding="utf-8"))
     except OSError:
         return 0
     try:

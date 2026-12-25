@@ -92,7 +92,50 @@ check "$(dl ensure)" "4" "ensure without a login: exit 4"
 check "$(dl note)" "0" "note"
 has "$T/out" "2 confidential folder(s) not verified" "…counts them"
 has "$T/out" "gcloud auth login --enable-gdrive-access" "…names the fix"
-lacks "$T/out" "sec-a" "…and names no repo (an open session's start reads it)"
+has "$T/out" "on this host (grp/sec-b, sec-a), so" "…and names each repo"
+drives="share_d share_v $T/drive drive.google.com"
+nodrive() { local d; for d in $drives; do lacks "$T/out" "$d" "…no path on the drive ($1): ${d##*/}"; done; }
+nodrive "no login"
+again() { rm -f "$T/state/drive-limits.note.said"; "$@" > /dev/null; }
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["guarded"] = ["grp"]; json.dump(d, open(sys.argv[1], "w"))' "$R"
+dl note > /dev/null
+has "$T/out" "on this host (sec-a, 1 unnamed), so" "a group guard-listed since that ensure: its repo a count at the next start"
+sed 's/"guarded"/"unguarded"/' "$R" > "$T/repos.copy"
+CLAUDE_REPOS_JSON="$T/repos.copy" again dl note
+has "$T/out" "on this host (sec-a, 1 unnamed), so" "…judged by the config dir's registry, whatever copy CLAUDE_REPOS_JSON names"
+mv "$R" "$R.away"; again dl note
+has "$T/out" "on this host (2 unnamed), so" "a registry gone since that ensure: counts alone"
+rm -f "$R.away"; cp "$T/repos.good" "$R"
+mkdir -p "$T/alone/bin"; cp "$B/drive-limits" "$T/alone/bin/"; cp -R "$TD/../lib" "$T/alone/lib"; rm -f "$T/state/drive-limits.note.said"
+python3 "$T/alone/bin/drive-limits" note > "$T/out" 2> "$T/err"
+check "$?" "0" "no core beside the tool: the note is still said"
+has "$T/out" "on this host (2 unnamed), so" "…by its count"
+HK=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; print(find_core.hooks())' "$TD/../lib")
+mkdir -p "$(cfg_own regatta)"
+lost() { python3 "$TD/policy_lost.py" "$HK" "$(cfg_own regatta/guarded)" "$B/drive-limits" "$1" > "$T/out" 2> "$T/err"; rmdir "$(cfg_own regatta/guarded)"; }
+again lost note; again lost note
+has "$T/out" "on this host (2 unnamed), so" "a guard list lost after the note's start: counts alone"
+rm -f "$T/state/drive-limits.note"; lost ensure; again lost note
+has "$T/out" "on this host (2 unnamed), so" "…and lost since ensure's start too"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["secret"]["repos"] += ["pub/clients/deal"]; json.dump(d, open(sys.argv[1], "w"))' "$R"
+dl ensure > /dev/null; dl note > /dev/null
+has "$T/out" "3 confidential folder(s) not verified limited on this host (grp/sec-b, sec-a, 1 unnamed), so" "a folder a scope lists that is no registry key: a count"
+cp "$T/repos.good" "$R"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["secret"]["repos"] += ["cl/b\udcff"]; json.dump(d, open(sys.argv[1], "w"))' "$R"
+check "$(dl ensure)" "4" "a folder whose name is not UTF-8: ensure still saves its note"
+again dl note; has "$T/out" "(grp/sec-b, sec-a, 1 unnamed), so" "…and the note counts it"
+cp "$T/repos.good" "$R"
+printf '{"client_id": "c", "refresh_token": "rt"}' > "$TF"
+DEAD="http://127.0.0.1:1/token"
+check "$(DRIVE_LIMITS_TOKEN_URL="$DEAD" dl ensure)" "1" "Google not answering: exit 1"
+rm -f "$TF"; dl note > /dev/null
+has "$T/out" "on this host (grp/sec-b, sec-a): Drive or its login did not answer" "…the note names each repo"
+nodrive "no answer"
+printf '⚠ Drive limits: 2 folder(s), as an older ensure saved it\n' > "$T/state/drive-limits.note"; dl note > /dev/null
+check "$(cat "$T/out")" "⚠ Drive limits: 2 folder(s), as an older ensure saved it" "a note saved before the names: said as it is"
+printf '{"text": "⚠ {names}", "keys": "sec-a"}' > "$T/state/drive-limits.note"
+check "$(dl note) $(cat "$T/out")" "0 " "a record that is not ensure's: not said"
+dl ensure > /dev/null; dl note > /dev/null
 check "$(dl note)" "0" "note again"
 check "$(cat "$T/out")" "" "…says it once"
 check "$(dl apply)" "4" "apply without a login: exit 4"
@@ -212,7 +255,8 @@ check "$(python3 -c 'import json,sys; print(sorted(json.load(open(sys.argv[1]))[
   "['grp/sec-b']" "…and drops that folder's record"
 check "$(dl ensure)" "1" "ensure: the share keeps it unverified"
 dl note > /dev/null
-has "$T/out" "1 confidential folder(s) could not be limited" "…the note counts it"
+has "$T/out" "1 confidential folder(s) could not be limited (sec-a) — " "…the note names it"
+nodrive "a share found"
 stub 'd["extra"] = {}'
 check "$(dl ensure)" "0" "the share removed: ensure verifies it again"
 stub 'd["files"][sec_a]["limited"] = False'

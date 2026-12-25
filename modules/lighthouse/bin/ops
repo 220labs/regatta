@@ -150,7 +150,8 @@ override, bug, other: the first of those a label names, by that order), label, s
 author (self: the registry's `machine_account`; member: an owner, member or collaborator; else stranger),
 body_sha (16 hex of the body's sha256, never the body), url, scope (the registry's); a Project item adds
 project, item, type and fields (single-select, number, date and iteration values: never a text field). A
-skip is a row once per change of reason: {scope, skipped: fenced} or {repo|project, skipped: unread, why}.
+skip is a row once per change of reason: {scope, skipped: fenced, repos, unnamed} (`unnamed` counts the guard-listed
+ones) or {repo|project, skipped: unread, why}.
 Beside the registry the intake reads the two repos the issue road files into (S5): `helm/logbook-repo` and beacon's
 `sink.repo` (an issue there with no kind label is a contact), plus each non-confidential registry repo's `.helloworld/remote`
 public twin (kind `other`, read-only polling), each keyed by its slug; `lighthouse/ops-bots` names the
@@ -200,6 +201,7 @@ import find_core  # noqa: E402
 import burst_live  # noqa: E402
 import desk_gate as desk_gate_lib  # noqa: E402  (whether this host is the desk's)
 import issue_classes  # noqa: E402
+import said_names  # noqa: E402  (the repos a summary may name)
 import ops_intake  # noqa: E402  (extra sources, poll order, `ops intake --check`, lib/ops_intake.py)
 import ops_judge  # noqa: E402  (S28's vendor read of a bug whose file moved, lib/ops_judge.py)
 import ops_land  # noqa: E402  (S7's land pass, lib/ops_land.py)
@@ -1705,7 +1707,7 @@ def ingest(now=None, only=None, openings=None):
     writes its reason and the rest go on."""
     from concurrent.futures import ThreadPoolExecutor, wait
     now = time.time() if now is None else now
-    reg, torn = common.read_registry()
+    reg, torn = policy = common.read_registry()   # policy: as read, so a missing registry is told from an empty one
     if torn:
         return [], None, "the registry %s cannot be read: nothing ingested (a torn registry is no fence)" % common.repos_json(), 0
     reg = reg or {}
@@ -1716,7 +1718,7 @@ def ingest(now=None, only=None, openings=None):
     st = load_intake_state()
     st_repos = st.setdefault("repos", {})
     fenced_before = set(st.get("fenced") or [])
-    fenced_now, rows, unread, todo = set(), [], {}, {}
+    fenced_now, unread, todo = {}, {}, {}   # fenced_now: {scope: its repos' keys}, named, never read
     base = {"seen": int(now)}
     sink = beacon_sink()
     logbook_slug = (common.config_lines("helm/logbook-repo") or [None])[0]
@@ -1729,7 +1731,7 @@ def ingest(now=None, only=None, openings=None):
         name, _ = common.scope_of_repo(key, reg=reg)
         fence = repo_fenced(key, reg, host)
         if fence:
-            fenced_now.add(fence)
+            fenced_now.setdefault(fence, set()).add(key)
             st_repos.pop(key, None)   # a fenced repo's cursor and open set never stay on this host
             continue
         # a registered repo that is also beacon's sink keeps the sink's kind: contact, whatever its labels
@@ -1738,9 +1740,8 @@ def ingest(now=None, only=None, openings=None):
     for key, (slug, kind) in sorted(extras.items()):
         if only is None or key in only:
             todo[key] = (slug, None, kind)
-    for name in sorted(fenced_now - fenced_before):
-        rows.append(dict(base, scope=name, skipped="fenced"))
-    st["fenced"] = sorted(fenced_now | (fenced_before if only is not None else set()))
+    rows, fenced_said = ops_intake.fenced_skips(fenced_now, fenced_before, base, common.repo_name_guard(policy))
+    st["fenced"] = sorted(set(fenced_now) | (fenced_before if only is not None else set()))
     pool = ThreadPoolExecutor(max_workers=GH_WORKERS)
     def due(k):
         rs = st_repos.get(k) or {}
@@ -1861,7 +1862,7 @@ def ingest(now=None, only=None, openings=None):
     summary = "%d repos read, %d events, %d open issues%s%s%s%s%s" % (
         len(todo) - len(unread), events, sum(len((v or {}).get("open") or {}) for v in st_repos.values()),
         "; %d Project items" % projects if projects else "",
-        "; fenced: %s" % ", ".join(sorted(fenced_now)) if fenced_now else "",
+        "; fenced: %s" % fenced_said if fenced_said else "",
         "; unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(unread.items())) if unread else "",
         "; Projects unread: %s" % "; ".join("%s (%s)" % kv for kv in sorted(punread.items())) if punread else "",
         "; Projects cut at their first %s" % "; ".join("%s (%d items)" % kv for kv in sorted(ptrunc.items())) if ptrunc else "")
@@ -2548,7 +2549,7 @@ def classify(now=None):
         return [], why, 3
     if cfg is None:
         return [], "off: no %s (the desk is off)" % (common.CONFIG / "lighthouse" / "ops.json"), 0
-    reg, torn = common.read_registry()
+    reg, torn = policy = common.read_registry()   # policy: as read, so a missing registry is told from an empty one
     if torn:
         return [], "the registry %s cannot be read: nothing classified (a torn registry is no fence)" % common.repos_json(), 3
     reg = reg or {}   # read once: every repo is judged against this one read (the trap on a re-read mid-loop)
@@ -2563,7 +2564,7 @@ def classify(now=None):
     done = dict(cst.get("done") or {})
     repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
     extras = extra_repos(repos, reg=reg, host=host, include_twins=False)
-    rows, fenced, gone = [], 0, 0
+    rows, fenced, gone = [], [], 0
     me = reg.get("machine_account") if isinstance(reg.get("machine_account"), str) else None
     owner, (arm, _) = owner_login(), armed()
     # S7's candidates: a `lay` verdict waits a day (TAKE_GAP) to be judged again; one still open is fetched then, its
@@ -2714,7 +2715,7 @@ def classify(now=None):
             queue.pop(key)
             continue
         if r["repo"] in repos and repo_fenced(r["repo"], reg, host):
-            fenced += 1   # never fetched, never sent to a model, no row, no state: a confidential scope is classified on its yard
+            fenced.append(r["repo"])   # never fetched, never sent to a model, no row, no state: a confidential scope is classified on its yard
             queue.pop(key)
             continue
         if r.get("kind") in ALARM_KINDS:
@@ -2838,7 +2839,7 @@ def classify(now=None):
         len(rows), ", ".join("%d %s" % (n, w) for w, n in sorted(by.items())) or "none",
         "; %d takeable, %d labelled%s" % (took, laid, "" if arm else " (not armed)") if took else "",
         "; %d label(s) the desk owed taken back" % len(back) if back else "",
-        "; %d fenced" % fenced if fenced else "", "; %d closed since" % gone if gone else "",
+        "; %d fenced (in %s)" % (len(fenced), said_names.said(fenced, common.repo_name_guard(policy))) if fenced else "", "; %d closed since" % gone if gone else "",
         "; %d queued for the next pass" % len(queue) if queue else "")
     if down and held:
         return rows, "%s; the gate cannot classify, %d held, no try spent: %s" % (summary, held, down), 3

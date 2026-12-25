@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The session start's Drive note names the confidential repos whose folders are not verified limited, a guard-listed one as
+  a count (names-open S15; lighthouse's `drive-limits note` judges the names, `hooks/sync.py` prints it).
 - finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left
   stays accepted once a review loop ends there and takes the mark off that receipt.
 - node-scratch-tidy-redo S7 (2026-12-25): the reviewers' shared body keeps scratch work in the session's scratch folder,

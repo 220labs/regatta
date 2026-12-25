@@ -18,7 +18,7 @@ from the secrets folders, the live settings file and the repos a login may not o
 | `bin/vscode-claude` | the Claude Code panel's process wrapper in a token login's VS Code profile (`account vscode` sets it): the bundled claude started with the login's token from `<dir>/.oauth-token` (`account env --panel`), every inherited credential cleared; a token owed stops the panel with the deliver line, and a dir no row names starts it on the dir's own sign-in |
 | `shell/cc.zsh` | `cc <label> [claude args]`: start Claude Code on a chosen login |
 | `bin/publish` | copy a file from a project to a shared drive (and a NAS), queued when a destination is away; a confidential scope's repo goes to Drive only once `drive-limits` verified its folder, never to the NAS |
-| `bin/drive-limits` | each confidential scope's repo's folder in the data share on Drive limited to the drive's Managers (Drive's Limit access), read back and recorded per macOS user for publish's gate; a missing folder is made only by the repo's first `publish --data`: its login is gcloud's (`gcloud auth login --enable-gdrive-access`, once per user), or one `login --client FILE` keeps in the Keychain; verbs: `apply`, `check [--live]`, `ensure` (wharf's sync.py starts it at each session start) |
+| `bin/drive-limits` | each confidential scope's repo's folder in the data share on Drive limited to the drive's Managers (Drive's Limit access), read back and recorded per macOS user for publish's gate; a missing folder is made only by the repo's first `publish --data`: its login is gcloud's (`gcloud auth login --enable-gdrive-access`, once per user), or one `login --client FILE` keeps in the Keychain; verbs: `apply`, `check [--live]`, `ensure` (wharf's sync.py starts it at each session start), `note` (what the last `ensure` could not verify, naming each registered repo, any other and a guard-listed one as a count) |
 | `bin/mac-setup` | a fresh Mac's user account up to the owner's installer: the command-line tools, Homebrew and one Brewfile (`brew bundle`: formulae, casks, npm and uv globals, VS Code extensions), Claude Code's native build and the plugins a list names (`--claude-plugins`: marketplaces added, plugins installed once), a new ssh key per identity the ssh config names, gh signed in as git's credential helper, the first checkouts; `ok/made/owed/FAIL` per step, `--check` writes nothing; `authorize` (run on the Mac being replaced) appends the new Mac's public keys to each ssh host's authorized_keys, a dry run until `--apply` |
 | `bin/trust-projects` | accept Claude Code's folder-trust dialog for every repo under the projects folder |
 | `bin/tiling` | yabai's window layout, applied at every yabai start |
@@ -76,7 +76,8 @@ reader or unreachable peer stays unread. A worker needs a member clone, while th
 needs its anchor. Sampler flags are refused with `--scope`. The shared sampler names
 confidential work by its repo and topic alone. Daily health reads document ages on the scope's yard, or the primary laptop
 for a scope with no yard, and reports stale or missing documents and Team pages left without a
-valid `sheep` block. These health lines name scopes only by their markers.
+valid `sheep` block. These health lines name the scope, or give its marker where the
+guard list holds that name or does not read, and never a path.
 
 ## Finish ceilings
 

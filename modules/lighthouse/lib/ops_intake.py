@@ -11,6 +11,8 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+import said_names
+
 RECONCILE_STALE_MULT = 2  # reconcile age past RECONCILE * N is flagged stale by `ops intake --check`
 # helm's issues writer files a ship's, a step's and a job's record in the logbook (docs/queue-issues-2026-11-14.md):
 # a record asks nobody anything, so it is no card and no classify row. The label alone is no proof: another repo may
@@ -280,6 +282,18 @@ def extra_repos(
                 out[key] = val
                 seen.add(key.lower())
     return out
+
+
+def fenced_skips(
+    fenced: Dict[str, Set[str]], before: Set[str], base: Dict[str, Any], hidden: Callable[..., bool]
+) -> Tuple[List[Dict[str, Any]], str]:
+    """(rows, words) for FENCED, {scope: its repos' registry keys}, none of them read: a skip row for each scope not in
+    BEFORE, and the summary's `scope (repos)` for all. HIDDEN: said_names.split's."""
+    rows = []
+    for scope in sorted(set(fenced) - before):
+        names, unnamed = said_names.split(fenced[scope], hidden)
+        rows.append(dict(base, scope=scope, skipped="fenced", repos=names, unnamed=unnamed))
+    return rows, ", ".join("%s (%s)" % (s, said_names.said(k, hidden)) for s, k in sorted(fenced.items()))
 
 
 def poll_order_key(key: str, st_repos: Optional[Dict[str, Any]]) -> Tuple[int, float, str]:

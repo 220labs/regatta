@@ -39,7 +39,7 @@ agent:
   which gives a confidential run's repo, topic, state and times alone. Shared scope queue ids use the scope marker's hex (`scope=<hex>`),
   local ids its sanitized name (`local=<word>`); a store or origin only narrows repo membership.
   A facts reader needs a member clone; only the document writer needs the anchor. Health reads
-  metadata on the yard, else the primary laptop, and emits markers and ages only. Scoped peers come
+  metadata on the yard, else the primary laptop, and emits scope names (a guard-listed one's marker), states and ages only. Scoped peers come
   from the scope's own yard, berths or repo hosts, never the fleet's alias lists: a fleet peer outside
   the scope hears its name and reads unread forever.
 - Login facts belong to the core's `hooks/login_road.py`, including delivery support. Linux agy moves only

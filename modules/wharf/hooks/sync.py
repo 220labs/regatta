@@ -23,7 +23,7 @@ as an untracked, git-excluded .claude/workflow.json (overlay_workflow), after th
 Then lighthouse's `drive-limits ensure` runs detached (spawn_drive_limits): each confidential repo's
 folder that exists in the data share on Drive is limited to the drive's Managers once the registry names
 one this host has not verified (a missing one is made by its first publish, never here), and what it
-could not do is said once at a later start, naming no repo.
+could not do is said once at a later start, by repo names alone (a guard-listed repo is a count).
 REGATTA_DRIVE_LIMITS works as REGATTA_SCOPE_FILES does (off, or inline).
 
 Then every scope's VS Code workspace is written from the registry (spawn_scope_files): wharf's
@@ -2168,7 +2168,8 @@ DRIVE_LIMITS_ENV = "REGATTA_DRIVE_LIMITS"   # unset or empty: detached; `inline`
 
 def drive_limits_notes():
     """lighthouse's `drive-limits note` (fast, offline): what the last `ensure` on this host could not
-    verify, said once per change. The note names no repo, so every session's start may carry it."""
+    verify, said once per change. The note names repos, never what they hold (names-open D1-A), and a
+    guard-listed one is a count, so every session's start may carry it."""
     if os.environ.get(DRIVE_LIMITS_ENV, "") not in ("", "inline"):
         return []
     if os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED"):

@@ -1430,6 +1430,9 @@ DLNOTE() { env -u CLAUDE_UNATTENDED -u REGATTA_UNATTENDED REGATTA_CONFIG="$W/cfg
   && [ "$(DLNOTE "")" = "⚠ Drive limits: 1 confidential folder(s) not verified" ] && [ "$(DLNOTE "")" = "" ] \
   && echo "  ok   …its note is said once, at a later attended start; an unattended start leaves it; off says nothing" \
   || { echo "  FAIL sync.py's drive-limits note"; fails=$((fails+1)); }
+printf '{"text": "⚠ Drive limits: 1 folder(s) ({names})", "keys": ["no-such-repo"]}' > "$W/dlstate/drive-limits.note"
+[ "$(DLNOTE "")" = "⚠ Drive limits: 1 folder(s) (1 unnamed)" ] && echo "  ok   …a note's repos are judged as it is said" \
+  || { echo "  FAIL sync.py's drive-limits note with its repos"; fails=$((fails+1)); }
 SP inline
 [ -s "$WP/quiet/.git/claude/scope-files" ] && echo "  ok   REGATTA_SCOPE_FILES=inline: run in place (its failure recorded)" \
   || { echo "  FAIL REGATTA_SCOPE_FILES=inline left no record"; fails=$((fails+1)); }

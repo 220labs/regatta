@@ -872,18 +872,24 @@ echo "scope consoles: daily metadata, stable failure deduplication, recovery"
 # The helper's metadata and authorization are exercised by scope_console.sh. This stub tests health's
 # posting road only, inside the copy of lighthouse the suite owns.
 printf 'from pathlib import Path\nprint(Path(__file__).with_name("scope-lines").read_text())\n' > "$T/rg/modules/lighthouse/lib/scope_console.py"
-printf 'confidential:1234abcd: document stale (31 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+printf 'harbor: document stale (31 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
 HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
 check "$(grep -c '^- posted: --post scope consoles fails' "$T/logs/health.log")" 1 "a stale document is posted through health"
-printf 'confidential:1234abcd: document stale (1471 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+printf 'harbor: document stale (1471 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
 HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
 check "$(grep -c 'scope consoles: failing, already posted' "$T/logs/health.log")" 1 "a changing age does not post the same failure twice"
-printf 'confidential:1234abcd: document ok (1 min old)\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+printf 'stalemate: document ok (1 min old)\nunread: x: document ok\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
 HEALTH_SCOPES=on HEALTH_CHECK_CMD=true run
-check "$(test -f "$T/logs/health.last.scopes" && echo kept || echo cleared)" cleared "a fresh document clears the failure"
-printf 'confidential:1234abcd: Team page left without its valid sheep block\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
+check "$(test -f "$T/logs/health.last.scopes" && echo kept || echo cleared)" cleared "a fresh document clears the failure, whatever words the scope's name holds"
+printf 'confidential:1234abcd: document ok (1 min old)\nharbor: Team page left without its valid sheep block\n' > "$T/rg/modules/lighthouse/lib/scope-lines"
 HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
 check "$(grep -c '^- posted: --post scope consoles fails' "$T/logs/health.log")" 1 "a Team page left without its block is posted"
+check "$(cat "$T/logs/health.last.scopes")" "harbor: Team page left without its valid sheep block" "…that line alone, not the fresh one beside it"
+for l in 'acme:legal: document unread; writer did not answer' 'x: document ok: document stale' 'scope console: registry unreadable'; do
+  rm -f "$T/logs/health.last.scopes"; printf '%s\n' "$l" > "$T/rg/modules/lighthouse/lib/scope-lines"
+  HEALTH_SCOPES=on HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+  check "$(cat "$T/logs/health.last.scopes" 2>/dev/null)" "$l" "posted, told by how the line ends: $l"
+done
 
 echo "quiet service logins: apply, log, post owed once; off runs nothing"
 grep -qF 'QUIET="${HEALTH_QUIET:-on}"' "$HB"; check $? 0 "quiet logins on by default"

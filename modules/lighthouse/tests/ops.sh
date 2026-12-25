@@ -567,12 +567,12 @@ check "$(new body_sha | sed -n 2p) $(new created | sed -n 2p) $(new url | sed -n
   "body_sha the body's sha256 (16 hex), created in epoch seconds, the issue's url"
 check "$(new seen | sed -n 2p | python3 -c 'import sys,time; print(abs(int(sys.stdin.read()) - time.time()) < 120)')" "True" "seen: when the pass saw it"
 check "$(grep -c 'jane@example.com\|write to\|it breaks' "$T/logs/intake.jsonl" "$ST" | awk -F: '{s+=$2} END {print s}')" "0" "no body, no email, in the rows or the state"
-check "$(new scope skipped | sed -n 1p)" "conf fenced" "a confidential scope whose yard is not this host: scope and skipped: fenced"
+check "$(new scope skipped repos unnamed | sed -n 1p)" "conf fenced ['secret'] 0" "a confidential scope whose yard is not this host: scope and skipped: fenced, its repos named"
 check "$(grep -c 'acme/secret' "$T/gh.calls")" "0" "…its repo never read"
 check "$(new skipped why | sed -n 4p)" "unread gh exited 1: gh: HTTP 502: Bad Gateway" "a GitHub read failing: its reason in a row, the rest read"
 check "$(grep -c 'repos/acme/alpha/issues?state=open' "$T/gh.calls") $(grep -c 'comments' "$T/gh.calls")" "1 0" "a first pass reads the open issues and no comments: never the repo's history"
 check "$(grep -c '"local"' "$ST")" "0" "a registry repo with no github is not the fleet's"
-has "$(cat "$T/out")" "2 open issues; fenced: conf; unread: beta (gh exited 1" "the job's one line: counts, fenced, unread"
+has "$(cat "$T/out")" "2 open issues; fenced: conf (secret); unread: beta (gh exited 1" "the job's one line: counts, fenced, unread"
 
 echo "ops ingest: since advances; an unchanged repo writes nothing"
 since=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repos"]["alpha"]["since"])' "$ST")
@@ -737,6 +737,26 @@ EOF
 ghans '{"repos/acme/alpha/": [0, []], "repos/acme/secret/": [0, []]}'
 ing > "$T/out" 2>&1; check "$(grep -c 'acme/secret' "$T/gh.calls") $(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["fenced"], "secret" in s["repos"])' "$ST")" "0 ['conf'] False" \
   "an umbrella scope listed first never opens a confidential one's repo: fenced, its state dropped"
+# the skip row and the job's line of a pass that meets the fenced scope anew, "$1" what runs ops
+anew() { python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s["fenced"]=[]; json.dump(s, open(sys.argv[1], "w"))' "$ST"
+  ing > "$T/out" 2>&1; new scope skipped repos unnamed | grep fenced; sed -n 's/.*; \(fenced: [^;]*\).*/\1/p' "$T/out"; }
+cp "$T/repos.json" "$T/repos.two"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["repos"]["grp/deal"]={"github": "acme/deal"}; d["scopes"]["conf"]["repos"].append("grp/deal"); json.dump(d, open(sys.argv[1], "w"))' "$T/repos.json"
+check "$(anew)" "conf fenced ['grp/deal', 'secret'] 0
+fenced: conf (grp/deal, secret)" "a fenced scope's repos named in the skip row and the job's line"
+echo grp > "$(cfg_own regatta/guarded)"
+check "$(anew)" "conf fenced ['secret'] 1
+fenced: conf (secret, 1 unnamed)" "…one the guard list holds, by its group: a count in both"
+rm -f "$(cfg_own regatta/guarded)"
+smp_was=$(declare -f smp)
+HK=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; print(find_core.hooks())' "$C/lib")
+smp() { : > "$T/calls"; python3 "$C/tests/policy_lost.py" "$HK" "$(cfg_own regatta/guarded)" "$T/sample.py" "$OPS" "$T/answers.json" "$T/calls" "$TL" "$@"; }
+check "$(anew)" "conf fenced [] 2
+fenced: conf (2 unnamed)" "…the guard list lost after the start: both counted"
+eval "$smp_was"; rmdir "$(cfg_own regatta/guarded)"
+cp "$ST" "$T/st.keep"; mv "$T/repos.json" "$T/repos.away"
+check "$(anew) $(grep -c 'secret\|deal' "$T/out") $(grep -c 'acme/' "$T/gh.calls") $(grep -c '0 repos read' "$T/out")" " 0 0 1" "…a configured registry missing: the pass ran, nothing named, nothing read"
+cp "$T/st.keep" "$ST"; rm -f "$T/repos.away"; cp "$T/repos.two" "$T/repos.json"
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); s["repos"]["secret"]={"open": {"7": {"number": 7, "kind": "bug"}}}; json.dump(s, open(sys.argv[1], "w"))' "$ST"
 check "$(smp intake --json | python3 -c 'import json,sys; r=[c["repo"] for c in json.load(sys.stdin)["open"]]; print("secret" in r, "alpha" in r)')" "False True" "…nor cards it, the umbrella's other repos carded"
 cp "$T/repos.keep" "$T/repos.json"
@@ -1517,6 +1537,7 @@ cp "$T/repos.good" "$T/repos.json"
 
 echo "ops classify: a pass — a verdict per issue, a case per rung"
 cls classify > "$T/out" 2>&1; check "$?" "0" "the pass: exit 0"
+has "$(cat "$T/out")" "; 1 fenced (in secret)" "…its line names the fenced repo it left out"
 check "$(verd key rung would | sort -t'#' -k1,1 -k2,2n)" "alpha#1 1 lay
 alpha#2 1 lay
 alpha#6 4 alarm
@@ -1561,6 +1582,9 @@ rm -f "$T/gate.fail"; cls classify > "$T/out" 2>&1
 check "$(verd key rung tries | tr '\n' ' ')" "alpha#13 1 - " "…tried again next pass, and classified"
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["pending"])' "$T/logs/classify-state.json" > "$T/pend"
 check "$(cat "$T/pend")" "{}" "…nothing left queued"
+intake secret:21:bug:member:s21; echo secret > "$(cfg_own regatta/guarded)"; cls classify > "$T/out" 2>&1
+has "$(cat "$T/out")" "; 1 fenced (in 1 unnamed)" "a fenced repo the guard list holds: a count in the pass's line"
+rm -f "$(cfg_own regatta/guarded)"
 
 echo "ops classify: a pass's limit, the week, a closed issue"
 intake alpha:15:bug:member:s15 alpha:16:bug:member:s16 alpha:17:bug:member:s17

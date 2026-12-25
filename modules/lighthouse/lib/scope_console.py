@@ -1,7 +1,8 @@
 """Private scope-console reads (S2): hosts authorizes through helm's scope_doc before any source read.
 Peers run that same authorization inside a member clone of their own (only the document writer needs the anchor),
 never the public hosts sampler (which strips runs).
-Health stats documents and reads only the Team deployment receipt; its output is markers and ages, never names.
+Health stats documents and reads only the Team deployment receipt; its output is each scope's name (its marker where the
+guard list holds the name or does not read), states and ages, never a path.
 S7 owns console/team.json: {"space": <published space>, "team": <Team id>}; keep it while a page remains live.
 """
 from contextlib import contextmanager
@@ -434,29 +435,30 @@ def health_one(name, sc, at=None, reg=None):
 
 def health():
     reg, torn = common.read_registry()
-    if torn:
-        return ["scope console: registry unreadable"]
+    if torn or (reg is None and (common.repos_json() is not None or common.overlay_installed(dangling_too=True))):
+        return ["scope console: registry unreadable"]   # one missing where it is required too, as hosts' lost()
     here, lines = common.host_name().lower(), []
+    hidden = common.repo_name_guard((reg, torn))
     for name, sc in common.confidential_scopes(reg=reg or {}).items():
+        said = common.scope_marker(name) if hidden(name) else name   # D1-A opens a label, never past the guard list
         # helm's scope_job.writer rule: a null, empty or blank yard is none (the primary laptop writes); a yard
         # that is not a string is unread, never the laptop
         yard = sc.get("yard")
         if yard is not None and not isinstance(yard, str):
-            lines.append("%s: document unread; its yard does not read" % common.scope_marker(name))
+            lines.append("%s: document unread; its yard does not read" % said)
             continue
         writer = ((yard.strip() if isinstance(yard, str) and yard.strip() else common.primary_laptop()) or "").lower()
         aliases = peers(name, sc, reg, also=(writer,))
         row = remote(aliases[writer], name, "health") if writer and writer != here and aliases.get(writer) else (
             None if writer != here else health_one(name, sc, reg=reg))
-        marker = common.scope_marker(name)
         if not isinstance(row, dict):
-            lines.append("%s: document unread; writer did not answer" % marker)
+            lines.append("%s: document unread; writer did not answer" % said)
             continue
         age = row.get("age_min")
         word = row.get("state") if row.get("state") in ("ok", "stale", "unread") else "unread"
-        lines.append("%s: document %s%s" % (marker, word, " (%d min old)" % age if isinstance(age, int) else ""))
+        lines.append("%s: document %s%s" % (said, word, " (%d min old)" % age if isinstance(age, int) else ""))
         if row.get("team") in ("orphan", "unread"):
-            lines.append("%s: Team page %s" % (marker, "left without its valid sheep block" if row["team"] == "orphan" else "receipt unread"))
+            lines.append("%s: Team page %s" % (said, "left without its valid sheep block" if row["team"] == "orphan" else "receipt unread"))
     return lines
 
 
