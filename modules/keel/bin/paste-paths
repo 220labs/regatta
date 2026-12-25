@@ -5299,7 +5299,7 @@ def turn_reply(entries: list, tail: str) -> str:
     return reply
 
 
-def quiet_findings(label: str, check, *args) -> list[str]:
+def quiet_findings(label: str, check, *args) -> list:
     """`check(*args)`'s findings, or none where it raises: a Stop hook's check says nothing rather than block wrongly,
     and a raise in one costs only that check (stop_hook's own try per check, kept short)."""
     try:
@@ -5307,6 +5307,65 @@ def quiet_findings(label: str, check, *args) -> list[str]:
     except Exception as err:  # cq: broad-except a hook check says nothing rather than block wrongly
         print(f"paste-paths: {label}: {err}", file=sys.stderr)
         return []
+
+
+# Skipper wording (2026-11-02 D7; stop-gate-redo S1): in a checkout on the worktree workflow (seedable),
+# "the manager" or "the manager session(s)" in the last message's prose draws one "say skipper" correction.
+# Keep the article so "the password manager session" passes; bare "manager session" is an accepted miss.
+MANAGER = re.compile(r"\bthe manager(?: sessions?)?\b", re.I)
+
+
+def manager_findings(text: str, cwd: str = "", root: str = "") -> list[tuple[str, str, str]]:
+    hits = list(dict.fromkeys(m.group(0) for m in MANAGER.finditer(prose_only(text))))
+    if not hits or not seedable(cwd, root):
+        return []
+    return [("manager", "",
+             f"'{hits[0]}' in the reply's prose — the role is the skipper: say skipper (the old word survives "
+             f"only in code names, in a code span) (2026-11-02 D7)")]
+
+
+def gate_findings(reply: str, last: str | None, cwd: str = "", root: str = "") -> list[tuple[str, str, str]]:
+    """Stop-gate corrections as (kind, what, finding); each check isolated so a raise costs only itself."""
+    text = reply if last is None else last
+    return quiet_findings("manager", manager_findings, text, cwd, root)
+
+
+def gate_record(gate: list[tuple[str, str, str]], session: str = "", cwd: str = "") -> None:
+    """Log each shown correction through plumb's attention.record() (event StopGate, empty detail).
+    No plumb, no log: never a reason not to block. Nothing to log loads nothing."""
+    if not gate:
+        return
+    try:
+        att = _peer("attention.py", "attention")
+    except Exception:  # cq: broad-except the Stop lint says nothing rather than block wrongly
+        att = None
+    if att is None:
+        return
+    for kind, what, _finding in gate:
+        try:
+            att.record("StopGate", kind, what, "", session, cwd)
+        except Exception as err:  # cq: broad-except the Stop lint says nothing rather than block wrongly
+            print(f"paste-paths: gate log: {err}", file=sys.stderr)
+
+
+def _emit_stop(reply: str, found: list[str], links: list[str], gate: list[tuple[str, str, str]],
+               session: str, cwd: str, checking: bool = False) -> int:
+    """Print and flush the Stop block before bounded logging of shown gate findings, once per kind."""
+    if found or links:
+        print(json.dumps({"decision": "block",
+                          "reason": owner_named(block_reason(reply, found, links, checking=checking))}))
+        sys.stdout.flush()
+        if gate and not checking:
+            shown, seen, logged = set(found[:6]), set(), []
+            for kind, what, finding in gate:
+                if finding in shown and kind not in seen:
+                    seen.add(kind)
+                    logged.append((kind, what, finding))
+            if logged:
+                bounded_call(lambda: gate_record(logged, session, cwd), .5 * probe_scale())
+    # --check-reply's findings exit 3, never 1: Python exits 1 on any uncaught error, and a crashed check
+    # must never read as findings to fix (AGENTS.md's trap "A probe's 'refuse' exit must not be 1")
+    return 3 if checking and (found or links) else 0
 
 
 def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
@@ -5398,16 +5457,10 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
         found = skipper_findings(str(data.get("session_id") or ""), cwd=cwd) + found
     except Exception as err:
         print(f"paste-paths: skipper: {err}", file=sys.stderr)
-    links = []
-    try:
-        links = link_findings(reply, root, cwd)
-    except Exception as err:  # a path oddity: say nothing rather than block wrongly
-        print(f"paste-paths: file links: {err}", file=sys.stderr)
-    if found or links:
-        print(json.dumps({"decision": "block", "reason": owner_named(block_reason(reply, found, links, checking=checking))}))
-    # --check-reply's findings exit 3, never 1: Python exits 1 on any uncaught error, and a crashed check
-    # must never read as findings to fix (AGENTS.md's trap "A probe's 'refuse' exit must not be 1")
-    return 3 if checking and (found or links) else 0
+    links = quiet_findings("file links", link_findings, reply, root, cwd)
+    gate = gate_findings(reply, facts[2], cwd, root)
+    found += [f for _, _, f in gate]
+    return _emit_stop(reply, found, links, gate, str(data.get("session_id") or ""), cwd, checking=checking)
 
 
 def session_transcript(session_id: str, env=None) -> str | None:

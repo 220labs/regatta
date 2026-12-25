@@ -22,6 +22,7 @@ unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT  # each drops 
 printf '#!/bin/sh\nexit 9\n' > "$T/spacesheep"; chmod +x "$T/spacesheep"
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_HOOK_NO_SHEEP
 unset CLAUDE_CODE_SESSION_ID CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
+export ATTENTION_LOG_DIR="$T/attention"   # the gate logs each shown correction (plumb's attention.record): never the host's own log
 for v in $(env | sed -n 's/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done   # a dispatched run's, by pattern: a fixed list goes stale
 unset KEEL_PASTE_PROBE_SCALE   # the self-test judges the live deadlines; the cases that want a scale set it
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
@@ -1635,6 +1636,86 @@ check "$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "
 check "$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s"}' "$T/kh1.jsonl" "$R" | python3 "$G24K/modules/keel/bin/paste-paths" --stop-hook 2>&1 >/dev/null | grep -c 'hand-over line: bin/keel')" 1 "  …and says so on stderr"
 check "$(env "$NP" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("pp", sys.argv[1]).load_module(); print(m._asklib(), m._rc(), m.standing({"DISPATCH_MANAGER": "m"}), m.skipper_findings("s", env={}, runs=sys.argv[2]))' "$G24/modules/keel/bin/paste-paths" "$T/runs" 2>&1)" "None None None []" "G24: no asklib, no dispatch-rc, no surfaces — None, and no skipper reminder"
 check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("pp", sys.argv[1]).load_module(); print(m._asklib() is not None, m._rc() is not None, m._ask_cmd().endswith("/bin/ask"))' "$B/paste-paths")" "True True True" "  with them: each found through the core's tool()"
+
+echo "stop-gate: skipper wording and shown-correction logging (stop-gate-redo S1)"
+tg_() {  # tg_ <file> <assistant text> [<tool uses as JSON>]: a prompt, optional tool calls, then the reply
+  python3 - "$1" "$2" "${3:-[]}" <<'PY2'
+import json, sys
+f, text, uses = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+rows = [{"type": "user", "message": {"content": "do the thing"}}]
+for i, (name, inp) in enumerate(uses):
+    rows += [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u%d" % i, "name": name, "input": inp}]}},
+             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u%d" % i}]}}]
+rows.append({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+open(f, "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+PY2
+}
+GW="$T/gwf"; mkdir -p "$GW/.claude"; git -C "$GW" init -q; echo '{"checkpoint": true}' > "$GW/.claude/workflow.json"
+sg_() { printf '{"transcript_path":"%s","stop_hook_active":%s,"cwd":"%s","session_id":"gate-sess-1"}' "$1" "${2:-false}" "${GCWD:-$GW}" | python3 "$B/paste-paths" --stop-hook; }
+gm() { tg_ "$T/g.jsonl" "$1"$'\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — answered above'; sg_ "$T/g.jsonl" | grep -c 'say skipper'; }
+check "$(gm 'The manager session relays the ask.')" 1 "manager: the old word in prose is refused"
+check "$(gm 'It asks the manager first.')" 1 "  the manager"
+check "$(gm 'The field is `manager_host`, and `the manager` in a code span passes.')" 0 "  a code span passes"
+check "$(gm $'```\nthe manager session\n```\nA fence passes too.')" 0 "  a fence passes"
+check "$(gm 'Homebrew is the package manager here.')" 0 "  the package manager is not the role"
+check "$(GCWD="$T" gm 'The approval goes to the manager before HR sees it.')" 0 "  outside a workflow repo the word is plain English"
+check "$(gm 'The password manager session timed out.')" 0 "  a password manager session is not the role"
+check "$(gm 'The manager sessions relay each ask.')" 1 "  the manager sessions is refused"
+check "$(gm 'Ask manager session first.')" 0 "  bare manager session without the article passes"
+cat > "$T/br1.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("pp", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+print([k for k, _w, _f in m.gate_findings("how the manager session relays asks\n\nDone.", "Done.", cwd=sys.argv[2])],
+      [k for k, _w, _f in m.gate_findings("how the manager session relays asks", None, cwd=sys.argv[2])])
+PY
+check "$(python3 "$T/br1.py" "$B/paste-paths" "$GW")" "[] ['manager']" "  manager reads the last message only (br1 pair)"
+tg_ "$T/grel.jsonl" $'The manager session holds the ask.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — D1, the cadence'
+GR=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s","session_id":"gate-rel"}' "$T/grel.jsonl" "$GW" | env CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 python3 "$B/paste-paths" --stop-hook)
+check "$(printf '%s' "$GR" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read())["reason"]; print(r.index("goes to the skipper instead") < r.index("say skipper"), any(x in r for x in ("hands Sam a", "land this work", "--force", "helm mode", "dispatch host")))')" \
+  "True False" "  skipper relay beside the word: relay stays first, say skipper appended, no new execution advice"
+tg_ "$T/gcmd.jsonl" $'**Do this now**\n\n```bash\n/srv/sam/projects/regatta/modules/wharf-runs/bin/dispatch claude/x/2026-12-22-a --next --force\n```\n\nAsk the manager first; see PR #2.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — run the dispatch line above to force-start it.'
+GC=$(sg_ "$T/gcmd.jsonl")
+check "$(printf '%s' "$GC" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read())["reason"]; print("PR #2" in r and "say skipper" in r and r.index("PR #2") < r.index("say skipper"), any(x in r for x in ("hands Sam a", "land this work", "autofinish-run", "helm mode", "dispatch host", "WAITING FOR SOMETHING")))')" \
+  "True False" "  person-only command beside the word: old findings kept first, say skipper appended, no execution advice"
+rm -f "$T/attention"/*.jsonl
+tg_ "$T/glog.jsonl" $'The manager session waits for the manager.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — answered above'
+KEEL_PASTE_PROBE_SCALE=20 sg_ "$T/glog.jsonl" > /dev/null
+check "$(cat "$T/attention"/*.jsonl 2>/dev/null | python3 -c 'import json,sys; print([(r["event"], r["type"], r["tool"], r["detail"], r["session"], r["cwd"]) for r in map(json.loads, sys.stdin)])')" \
+  "[('StopGate', 'manager', '', '', 'gate-ses', '$GW')]" "R6: live shown finding logged once per kind with empty detail"
+rm -f "$T/attention"/*.jsonl
+tg_ "$T/gpass.jsonl" $'The skipper waits.\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — answered above'
+KEEL_PASTE_PROBE_SCALE=20 sg_ "$T/gpass.jsonl" > /dev/null
+KEEL_PASTE_PROBE_SCALE=20 sg_ "$T/glog.jsonl" true > /dev/null
+printf '%s\n' 'The manager session waits.' '' '✅ SAM, THIS SESSION IS WAITING FOR NOTHING — answered above' > "$T/gdraft.md"
+KEEL_PASTE_PROBE_SCALE=20 python3 "$B/paste-paths" --check-reply "$T/gdraft.md" --transcript-path "$T/gpass.jsonl" --cwd "$GW" --session-id gate-sess-1 > "$T/gdraft.out"; drc=$?
+check "$drc $(grep -c 'say skipper' "$T/gdraft.out") $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
+  "3 1 0" "  preflight exits 3 with say skipper; pass, correction and draft log nothing"
+tg_ "$T/ghid.jsonl" $'```bash\nsh scripts/x.sh\n```\n\nFollow-ups:\n- later item\n\nSee PR #2 and [#3](https://github.com/o/r/pull/3) and [f](vscode://file/tmp/a). Ask the manager first.\n\nSAM, THIS SESSION IS WAITING FOR NOTHING — answered above\n\nOne more line.'
+GH=$(KEEL_PASTE_PROBE_SCALE=20 sg_ "$T/ghid.jsonl")
+check "$(printf '%s' "$GH" | grep -c 'say skipper') $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
+  "0 0" "  a finding past found[:6] is hidden and not logged"
+rm -f "$T/attention"/*.jsonl
+GM_OUT=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s","session_id":"gate-miss"}' "$T/glog.jsonl" "$GW" | env "$NP" CLAUDE_CONFIG_DIR="$T/no-plugins" KEEL_PASTE_PROBE_SCALE=20 python3 "$G24/modules/keel/bin/paste-paths" --stop-hook)
+check "$(printf '%s' "$GM_OUT" | grep -c 'say skipper') $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
+  "1 0" "  missing plumb peer: live verdict still blocks, nothing logged"
+mkdir -p "$G24/modules/plumb/hooks"
+printf 'raise RuntimeError("broken peer")\n' > "$G24/modules/plumb/hooks/attention.py"
+GB_OUT=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s","session_id":"gate-brk"}' "$T/glog.jsonl" "$GW" | env "$NP" CLAUDE_CONFIG_DIR="$T/no-plugins" KEEL_PASTE_PROBE_SCALE=20 python3 "$G24/modules/keel/bin/paste-paths" --stop-hook)
+check "$(printf '%s' "$GB_OUT" | grep -c 'say skipper') $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
+  "1 0" "  broken plumb peer: live verdict still blocks, nothing logged"
+printf 'import time\ndef record(*a, **k):\n    time.sleep(8)\n' > "$G24/modules/plumb/hooks/attention.py"
+GS_OUT=$(env -u KEEL_PASTE_PROBE_SCALE CLAUDE_CONFIG_DIR="$T/no-plugins" python3 - "$G24/modules/keel/bin/paste-paths" "$T/glog.jsonl" "$GW" <<'PY3'
+import json, subprocess, sys, time
+t0 = time.monotonic()
+payload = json.dumps({"transcript_path": sys.argv[2], "stop_hook_active": False, "cwd": sys.argv[3], "session_id": "gate-stl"})
+r = subprocess.run([sys.executable, sys.argv[1], "--stop-hook"], input=payload, capture_output=True, text=True, timeout=10)
+print(r.returncode, "say skipper" in r.stdout, time.monotonic() - t0 < 5.0)
+PY3
+)
+check "$GS_OUT $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
+  "0 True True 0" "  stalled plumb peer (no probe scale): live verdict still blocks within the deadline"
+rm -rf "$G24/modules/plumb"
 
 
 [ "$fails" = 0 ] && echo "all pass" || { echo "$fails failed"; exit 1; }

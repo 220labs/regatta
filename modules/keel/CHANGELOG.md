@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `paste-paths --stop-hook` checks the last message's prose in workflow checkouts for `\bthe manager(?: sessions?)?\b`
+  and appends a `say skipper` correction after main's findings, preserving order, the six-finding limit, relays and
+  resend rules. Live shown corrections in `found[:6]` are logged once per kind through plumb's `attention.record` as
+  `StopGate` with empty detail, behind a post-flush `bounded_call` of `.5 * probe_scale()` (stop-gate-redo S1).
+
 - The Course page carries a Priority switch (`low`, `normal`, `high`, `force`) beside Skipper mode, lit at the doc's
   current `Priority:` word on every load (`M.priority`), with nothing stored in the browser's draft or `localStorage`.
   A click goes out once with the next Save carrying a fresh answer, note or feedback (never one whose answers are already
