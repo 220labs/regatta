@@ -150,8 +150,11 @@ its waiting dependents to cancel first; the branch the step's status line or dis
 too, even where that branch's brief has moved on to another step. A clear conflicts only where a step would leave the branch that
 is running it. A pin decides its step until it is replaced, whatever the step's status line names: once its
 branch has landed part done or is gone the step is held, and `--step` pins the branch of the rest. `--clear-picks` then ships every step no
-longer held, so preview it with `--dry-run`. Until picks are judged per branch, `--skip` and `--only` judge
-each step alone: do not split two steps that one queued-to-be branch builds.
+longer held, so preview it with `--dry-run`. `--skip` and `--only` are judged per shared branch:
+when a pick excludes every open step on an unqueued branch, or splits it (some steps included, some
+excluded), every step on that branch is held (naming the split) rather than half-queued; already-queued
+and live branches stay running with an explanatory note (`live work is never cancelled`). A step counts to the
+branch it resolved to, not to every branch whose brief names it.
 
 A caller that needs cancellation completed sets `DISPATCH_CANCEL_CONFIRM=1` on `dispatch BRANCH --cancel`.
 It requires exit zero and the line `dispatch: cancellation confirmed`. The queue and each peer must

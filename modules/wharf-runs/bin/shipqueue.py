@@ -109,6 +109,7 @@ carry_files, carry_lines, carry_at = shipforeign.carry_files, shipforeign.carry_
 tips_of, STEP_LINE = shipforeign.tips_of, shipforeign.STEP_LINE
 plan_lines, carry_notes, own_lines = shipforeign.plan_lines, shipforeign.carry_notes, shipforeign.own_lines
 ship_sizes, ship_why, topo = blueprintlib.ship_sizes, blueprintlib.ship_why, blueprintlib.topo
+branch_groups, hold, apply_picks = blueprintlib.branch_groups, blueprintlib.hold, blueprintlib.apply_picks
 
 KEEL = Path(os.environ.get("SHIP_KEEL") or HERE.parent.parent / "keel" / "bin" / "keel")
 TOPIC_MAX = 40   # pickup's TOPIC_RE: 3–40 characters of a-z, 0-9 and -
@@ -395,16 +396,6 @@ def write_picks(repo, rel, picks, sha, remote):
                     timeout=120), push=True)
     else:
         checked(git(repo, "update-ref", ref, commit, sha or "0" * len(commit)))
-
-
-def apply_picks(rows, picks):
-    """Picks hold unstarted rows; queued and live work keeps running. Shared-branch grouping follows in S4."""
-    for row in rows:
-        sid = row["id"]
-        why = "--skip %s" % sid if sid in picks["skip"] else (
-            "--only excludes %s" % sid if picks["only"] is not None and sid not in picks["only"] else "")
-        if why:
-            hold(row, why)
 
 
 def queue_branch(repo, branch):
@@ -1529,7 +1520,7 @@ def plan(repo, rel, dispatch, fetch=True, pins=(), skip=(), only=None, clear=Fal
             row["state"], row["why"] = "held", ("%s: stamp the live branch in the doc (keel step %s %s wip --branch "
                                                 "<branch> --stamp), use --step %s=BRANCH, or drop the stale one"
                                                 % (several_named(elsewhere, s["id"]), rel, s["id"], s["id"]))
-        elif b and b in holders:
+        elif b and b in holders and by_id[holders[b]]["state"] != "done":
             # one branch whose brief names two steps (Steps: S2, S3) is the first row's: this row puts nothing (a put
             # would wait on its own branch, which the queue refuses), and its dependents wait on that branch (round 5)
             first = by_id[holders[b]]
@@ -1750,17 +1741,6 @@ def resolve_waits(repo, main, slug, rows, by_id, items, rel="", fit=None):
     for row in rows:
         if row["id"] not in resolved:
             hold(row, "a cycle in after:")
-
-
-def hold(row, why):
-    if row["state"] == "seed":
-        row["state"], row["why"], row["branch"] = "held", why, None   # no planned name: nothing may wait on it
-    elif row["state"] == "put":
-        row["state"], row["why"] = "held", why
-    elif row["why"] and why not in row["why"] and (row.get("stray") or row.get("far") and (row["state"] in ("queued", "live") or row.get("build_state") == "gone")):
-        row["why"] += "; " + why   # an unanswered D is the owner's to see beside the seed that holds the topic, or a build's park
-    elif not row["why"] and row["state"] != "done":
-        row["why"] = why   # queued or live already: said, never undone
 
 
 AFTER_LINE = re.compile(r"^[\s*-]*[Aa]fter\**:\**\s+(?P<names>.*)$")

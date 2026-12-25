@@ -1293,14 +1293,123 @@ def sized_stamp(why, keys, rel):
     return reason[:2000 - len(tail)] + tail
 
 
+def hold(row: dict, why: str) -> None:
+    if row["state"] == "seed":
+        row["state"], row["why"], row["branch"] = "held", why, None   # no planned name: nothing may wait on it
+    elif row["state"] == "put":
+        row["state"], row["why"] = "held", why
+    elif row["why"] and why not in row["why"] and (row.get("stray") or row.get("far") and (
+            row["state"] in ("queued", "live") or row.get("build_state") == "gone")):
+        row["why"] += "; " + why   # an unanswered D is the owner's to see beside the seed that holds the topic, or a build's park
+    elif not row["why"] and row["state"] != "done":
+        row["why"] = why   # queued or live already: said, never undone
+
+
+def branch_groups(rows: list) -> dict:
+    """Group open rows backed by an existing branch (`branch` set, `state` not `done` or `seed`) in `holders` order."""
+    groups = {}
+    for row in rows:
+        if row.get("branch") and row.get("state") not in ("done", "seed"):
+            groups.setdefault(row["branch"], []).append(row)
+    return groups
+
+
+def _unqueued(group: list) -> bool:
+    """A branch this run puts itself. A `back_queued` row is `put` for its build in another project alone: its branch here
+    is on the queue."""
+    return any(r.get("state") == "put" and not r.get("back_queued") for r in group)
+
+
+def _pick_why(sid: str, picks: dict) -> str:
+    if sid in picks["skip"]:
+        return "--skip %s" % sid
+    if picks["only"] is not None and sid not in picks["only"]:
+        return "--only excludes %s" % sid
+    return ""
+
+
+def _pick_summary(excluded: list) -> str:
+    skips = [r["id"] for r, w in excluded if w.startswith("--skip ")]
+    onlys = [r["id"] for r, w in excluded if w.startswith("--only ")]
+    parts = []
+    if skips:
+        parts.append("--skip %s" % ",".join(skips))
+    if onlys:
+        parts.append("--only excludes %s" % ",".join(onlys))
+    return "; ".join(parts)
+
+
+def _note_why(row: dict, note: str) -> None:
+    if not row["why"]:
+        row["why"] = note
+    elif note not in row["why"]:
+        row["why"] = "%s; %s" % (row["why"], note)
+
+
+def apply_picks(rows: list, picks: dict) -> None:
+    """Picks hold unstarted rows and hold unqueued (`put`) shared-branch groups atomically on full exclusion or split;
+    queued and live work keeps running with an explanatory note."""
+    groups = branch_groups(rows)
+    grouped = {id(r) for g in groups.values() for r in g}
+    for row in rows:
+        if id(row) in grouped:
+            continue
+        why = _pick_why(row["id"], picks)
+        if why:
+            hold(row, why)
+    for branch, group in groups.items():
+        excluded = [(r, w) for r in group for w in (_pick_why(r["id"], picks),) if w]
+        if not excluded:
+            continue
+        included = [r for r in group if not _pick_why(r["id"], picks)]
+        if _unqueued(group):
+            if included:
+                why = "%s splits shared branch %s (includes %s, excludes %s)" % (
+                    _pick_summary(excluded), branch, ", ".join(r["id"] for r in included),
+                    ", ".join(r["id"] for r, _ in excluded))
+                for r in group:
+                    if r["state"] in ("put", "queued"):
+                        r["state"], r["why"] = "held", why
+                    else:
+                        hold(r, why)
+            else:
+                for r, w in excluded:
+                    if r["state"] in ("put", "queued"):
+                        r["state"], r["why"] = "held", w
+                    else:
+                        hold(r, w)
+        elif any(r["state"] in ("put", "queued", "live") for r in group):
+            for r, w in excluded:
+                if r["state"] not in ("queued", "live"):
+                    hold(r, w)   # its build in another project alone: the branch here stays on the queue
+            going = [r for r in group if r["state"] in ("queued", "live")]
+            if included:
+                note = "%s splits shared branch %s (includes %s, excludes %s; live work is never cancelled)" % (
+                    _pick_summary(excluded), branch, ", ".join(r["id"] for r in included),
+                    ", ".join(r["id"] for r, _ in excluded))
+                for r in going:
+                    _note_why(r, note)
+            else:
+                for r, w in excluded:
+                    if r in going:
+                        _note_why(r, "%s (live work is never cancelled)" % w)
+        else:
+            for r, w in excluded:
+                hold(r, w)
+
+
 def ship_sizes(text, rows, entries, rname, rel):
     """(the step rule's problems as (key, warning) pairs, the reason this ship recorded, ship_why's). The rule judges what this run puts
-    alone (seed or put, after the picks and the holds): never a step already queued or live, another project's (far_fit
+    alone (seed or put, including `"queued"` siblings of a `put` branch group, after the picks and the holds): never a step already queued or live, another project's (far_fit
     holds that row alone), a human one or one a pick leaves out; the one-code-step exemption counts every open code step in the plan (all non-done rows), so
     holding, queueing or excluding peers never exempts an under-300 step."""
+    put_branches = {b for b, group in branch_groups(rows).items() if _unqueued(group)}
+    only_ids = {r["id"] for r in rows if not r.get("project") and (
+        r.get("state") in ("seed", "put")
+        or (r.get("state") == "queued" and r.get("branch") in put_branches))}
     problems = plan_size_problems(
         text,
-        only_ids={r["id"] for r in rows if r.get("state") in ("seed", "put") and not r.get("project")},
+        only_ids=only_ids,
         count_ids={r["id"] for r in rows if r.get("state") != "done"},
         keyed=True,
     )

@@ -19,6 +19,14 @@
   and a split its child step (`split_ref`). A fix round's run records `fix_kind` and `fix_blob`, and `build-review park` logs the stopped build's work
   against the same blob (`kind: fix-link`). A merge run keeps the work of the build it serves instead of planning its own.
   Work that is not known stays so, and no start, cap or review decision reads any of it.
+- ship-steps S5 (2026-12-25, docs/ship-steps-2026-12-07.md): `dispatch --ship` now groups open steps per shared branch
+  in `apply_picks` (`branch_groups`, `hold`, and `apply_picks` in `blueprintlib.py`, aliased in `shipqueue.py` to stay
+  under the giant-file limit). When `--skip` or `--only` excludes all steps on an unqueued (`put`) shared branch, or
+  splits it between included and excluded steps, every step on that branch is held atomically (naming the split) rather
+  than half-queued; already-queued and live shared branches stay running with an explanatory note (`live work is never
+  cancelled`). `plan()` no longer copies an unstamped landed `done` owner's state onto a `wip` sibling (which now runs
+  its own `branch_state` hold), `ship_sizes` now includes `"queued"` siblings of a `put` group, and `README.md` drops
+  the outdated split caveat (`tests/test_ship.sh`).
 - early-redesign S16 (2026-12-25): `build-review` can reserve a step's one early redesign decision on origin's round ref
   before a judge starts (`reserve_approach`, a `Build-review: approach` commit). One host wins, an uncertain write asks
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash

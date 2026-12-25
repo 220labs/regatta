@@ -525,6 +525,19 @@ case("no row can go on, one of a step's two branches queued or not: the closing 
     said in q.closing([], rel, [dict({"id": "S1", "state": "held", "why": "x"}, **far)]) for far in ({"far": True}, {}) for said in (
         "no step of %s can go on" % rel, "nothing of %s is queued" % rel)], [True, False, False, True])
 
+print("  a return on the queue that builds a step here too: its `put` row is the build's alone (ship-steps S5)")
+for slug, lines, flags, puts, want in (
+        ("bothbig", 1300, (), True, ("put", "queued")), ("bothskiptwo", 400, ("--skip", "S2"), True, ("put", "queued")),
+        ("bothskipone", 400, ("--skip", "S1"), False, ("held", "queued"))):
+    rel = course(slug, ("buildrepo", "—", 400), ("docrepo", "—", lines))
+    build = branch(F, DESK + slug + "-s1", "# x\nShip: docrepo:%s S1 (queued whole)\n" % rel)
+    back = branch(R, DESK + slug + "-s1", "# x\nShip: %s S1 (queued whole)\nSteps: S1, S2 of %s\nBuilt in: buildrepo:%s\n" % (rel, rel, build))
+    queue(entry(R, back))
+    plan = rows(rel, skip=[flags[1]] if flags else [])
+    case("%s %s: the queued step is never held or sized, and the build is put unless its own step is skipped" % (slug, " ".join(flags)), (
+        (plan["S1"]["state"], plan["S2"]["state"]), "live work is never cancelled" in plan["S2"]["why"], ship(rel, *flags)[::2]), (
+            want, bool(flags), (0, ["buildrepo " + build] if puts else [])))
+
 print("  through the real dispatch and its queue")
 rel = course("real", ("buildrepo", "—", 400), ("docrepo", "S1", 400))
 ran = [subprocess.run([str(BIN / "dispatch"), "--ship", rel, "--repo", str(R)], capture_output=True, text=True, stdin=subprocess.DEVNULL)

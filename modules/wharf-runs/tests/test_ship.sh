@@ -2161,6 +2161,358 @@ print("  ok   owner picks persistence, recovery, leases, pins and conflicts")
 PY
 check "$?" "0" "owner picks regression cases"
 
+echo "shared-branch plan grouping: --skip, --only, --step, ship_sizes and unstamped landed siblings (S5)"
+python3 - "$B" "$T" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import shipqueue as q
+
+root = Path(sys.argv[2]) / "s5-groups"
+root.mkdir()
+dispatch = root / "dispatch"
+dispatch.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"entries": []}\'\n')
+dispatch.chmod(0o755)
+rel = "docs/grp-2026-12-22.md"
+
+def g(where, *args):
+    r = subprocess.run(["git", "-C", str(where), *args], text=True, capture_output=True)
+    assert r.returncode == 0, (args, r.stderr)
+    return r.stdout.strip()
+
+def make_repo(name, steps_md):
+    far, repo = root / (name + ".git"), root / name
+    g(root, "init", "-q", "--bare", str(far))
+    g(root, "clone", "-q", str(far), str(repo))
+    (repo / "docs/handoff").mkdir(parents=True)
+    (repo / rel).write_text("# Grp\n## Action plan\n" + steps_md)
+    g(repo, "add", ".")
+    g(repo, "commit", "-qm", "init")
+    g(repo, "push", "-q", "origin", "main")
+    return repo, far
+
+def make_branch(repo, topic, brief=None, work=None, day="2026-12-22"):
+    name = "claude/h/%s-%s" % (day, topic)
+    g(repo, "checkout", "-q", "-b", name, "main")
+    if brief is not None:
+        (repo / "docs/handoff").mkdir(exist_ok=True)
+        (repo / ("docs/handoff/%s-%s.md" % (day, topic))).write_text("# %s\n%s\n" % (topic, brief))
+        g(repo, "add", ".")
+        g(repo, "commit", "-qm", "Seed: " + topic)
+    if work is not None:
+        (repo / ("%s.txt" % topic)).write_text(work)
+        g(repo, "add", ".")
+        g(repo, "commit", "-qm", work)
+    g(repo, "push", "-q", "origin", name)
+    g(repo, "checkout", "-q", "main")
+    return name
+
+def run_plan(repo, entries=(), **kw):
+    with patch.object(q, "queue_entries", return_value=list(entries)):
+        return q.plan(repo, rel, dispatch, **kw)
+
+# 1. branch_groups: groups open rows backed by an existing branch (excluding done and tentative seed rows).
+g_rows = [
+    {"id": "S1", "branch": "claude/h/a", "state": "done"},
+    {"id": "S2", "branch": "claude/h/a", "state": "put"},
+    {"id": "S3", "branch": None, "state": "held"},
+    {"id": "S4", "branch": "claude/h/a", "state": "queued"},
+    {"id": "S5", "branch": "claude/h/a", "state": "seed"},
+    {"id": "S6", "branch": "claude/h/b", "state": "seed"},
+]
+groups = q.branch_groups(g_rows)
+assert list(groups) == ["claude/h/a"], groups
+assert [[r["id"] for r in groups[k]] for k in groups] == [["S2", "S4"]], groups
+
+# 2. Shared two-step branch across put, queued and live states: skip-all, only-all, skip-split, only-split.
+def doc_4(proj):
+    return (
+        "- **S1 — first** — a · session `worker` | project `%s` | — · after: — · lines: 400 · status: not started\n"
+        "- **S2 — second** — b · session `worker` | project `%s` | — · after: S1 · lines: 400 · status: not started\n"
+        "- **S3 — after** — c · session `worker` | project `%s` | — · after: S2 · lines: 400 · status: not started\n"
+        "- **S4 — free** — d · session `worker` | project `%s` | — · after: — · lines: 400 · status: not started\n"
+    ) % (proj, proj, proj, proj)
+repo, _ = make_repo("matrix", doc_4("matrix"))
+shared = make_branch(repo, "shared", "Steps: S1, S2 of " + rel)
+by = lambda rows, sid: q.by(rows, sid)
+
+# Put (unqueued shared seed): baseline, skip-all, only-all, skip-split (owner & sibling), only-split (owner & sibling).
+_, rows = run_plan(repo)
+assert (by(rows, "S1")["state"], by(rows, "S2")["state"], by(rows, "S3")["state"], by(rows, "S4")["state"]) == (
+    "put", "queued", "seed", "seed")
+assert by(rows, "S2")["why"] == "built on S1's branch"
+
+_, rows = run_plan(repo, skip=["S1,S2"])
+for sid in ("S1", "S2"):
+    assert by(rows, sid)["state"] == "held" and by(rows, sid)["branch"] == shared and by(rows, sid)["why"] == "--skip " + sid
+assert by(rows, "S3")["state"] == "held" and "waits on S2, held" in by(rows, "S3")["why"]
+assert by(rows, "S4")["state"] == "seed"
+
+_, rows = run_plan(repo, only=["S4"])
+for sid in ("S1", "S2"):
+    assert by(rows, sid)["state"] == "held" and by(rows, sid)["why"] == "--only excludes " + sid
+assert by(rows, "S3")["state"] == "held" and by(rows, "S4")["state"] == "seed"
+
+for kw, flag_word in (({"skip": ["S1"]}, "--skip S1"), ({"skip": ["S2"]}, "--skip S2"),
+                      ({"only": ["S1", "S3"]}, "--only excludes S2"), ({"only": ["S2", "S3"]}, "--only excludes S1")):
+    _, rows = run_plan(repo, **kw)
+    for sid in ("S1", "S2"):
+        r = by(rows, sid)
+        assert r["state"] == "held" and r["branch"] == shared, (kw, r)
+        assert "splits shared branch" in r["why"] and r["why"].startswith(flag_word), (kw, r)
+    assert by(rows, "S3")["state"] == "held" and "waits on S2, held" in by(rows, "S3")["why"], (kw, by(rows, "S3"))
+
+# Three-step shared put with combined --skip and --only split.
+repo3, _ = make_repo("tri", (
+    "- **S1 — a** — a · session `worker` | project `tri` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — b** — b · session `worker` | project `tri` | — · after: S1 · lines: 400 · status: not started\n"
+    "- **S3 — c** — c · session `worker` | project `tri` | — · after: S2 · lines: 400 · status: not started\n"
+))
+make_branch(repo3, "tri", "Steps: S1, S2, S3 of " + rel)
+_, rows3 = run_plan(repo3, skip=["S2"], only=["S1,S2"])
+for sid in ("S1", "S2", "S3"):
+    r = by(rows3, sid)
+    assert r["state"] == "held" and "--skip S2" in r["why"] and "--only excludes S3" in r["why"] and "splits shared branch" in r["why"], r
+
+# Queued and live shared branches: never held or cancelled, explanatory note on every split/exclusion.
+q_entry = [{"repo": str(repo), "branch": shared, "topic": "shared", "id": "q-shared", "state": "queued"}]
+for mode, entries in (("queued", q_entry), ("live", ())):
+    if mode == "live":
+        g(repo, "checkout", "-q", shared)
+        (repo / "work.txt").write_text("live work\n")
+        g(repo, "add", ".")
+        g(repo, "commit", "-qm", "live commit")
+        g(repo, "push", "-q", "origin", shared)
+        g(repo, "checkout", "-q", "main")
+    for kw, expect_split in (({"skip": ["S1,S2"]}, False), ({"only": ["S4"]}, False),
+                             ({"skip": ["S2"]}, True), ({"only": ["S1"]}, True)):
+        _, rows = run_plan(repo, entries=entries, **kw)
+        for sid in ("S1", "S2"):
+            r = by(rows, sid)
+            assert r["state"] == mode, (mode, kw, r)
+            assert "live work is never cancelled" in r["why"], (mode, kw, r)
+            if expect_split:
+                assert "splits shared branch" in r["why"], (mode, kw, r)
+        assert "built on S1's branch" in by(rows, "S2")["why"], (mode, kw, by(rows, "S2"))
+        if kw != {"only": ["S4"]} and kw != {"only": ["S1"]}:
+            assert by(rows, "S3")["state"] == "seed" and by(rows, "S3")["waits"] == [("S2", shared)], (mode, kw, by(rows, "S3"))
+
+# 3. Persisted selections and --clear-picks on a shared put branch.
+repo_p, _ = make_repo("persist", doc_4("persist"))
+pshared = make_branch(repo_p, "pshared", "Steps: S1, S2 of " + rel)
+def cli_p(*flags):
+    return q.main(["queue", rel, "--repo", str(repo_p), "--dispatch", str(dispatch), *flags])
+with patch.object(q, "put_row") as put, patch.object(q, "_seed_row", return_value=False) as seed:
+    assert cli_p("--skip", "S2") == 0
+    put.assert_not_called()
+    assert [c.args[2]["id"] for c in seed.call_args_list] == ["S4"]
+_, rows = run_plan(repo_p)
+assert by(rows, "S1")["state"] == "held" and by(rows, "S2")["state"] == "held" and "splits shared branch" in by(rows, "S1")["why"]
+assert by(rows, "S3")["state"] == "held" and by(rows, "S4")["state"] == "seed"
+with patch.object(q, "put_row") as put, patch.object(q, "_seed_row", return_value=False):
+    assert cli_p("--only", "S1") == 0
+    put.assert_not_called()
+_, rows = run_plan(repo_p)
+# --only does not lift a kept --skip; S3 and S4 are excluded by --only while S1/S2 stay held on the split.
+assert by(rows, "S1")["state"] == "held" and by(rows, "S2")["state"] == "held" and "--skip S2" in by(rows, "S1")["why"]
+assert by(rows, "S3")["state"] == "held" and by(rows, "S3")["why"] == "--only excludes S3"
+with patch.object(q, "put_row") as put, patch.object(q, "_seed_row", return_value=False):
+    assert cli_p("--clear-picks") == 0
+    assert [c.args[1]["id"] for c in put.call_args_list] == ["S1"]
+_, rows = run_plan(repo_p)
+assert by(rows, "S1")["state"] == "put" and by(rows, "S2")["state"] == "queued" and by(rows, "S3")["state"] == "seed"
+with patch.object(q, "put_row") as put, patch.object(q, "_seed_row", return_value=False):
+    assert cli_p("--only", "S1") == 0
+    put.assert_not_called()
+_, rows = run_plan(repo_p)
+assert by(rows, "S1")["state"] == "held" and by(rows, "S2")["state"] == "held" and "--only excludes S2" in by(rows, "S1")["why"]
+with patch.object(q, "put_row") as put, patch.object(q, "_seed_row", return_value=False):
+    assert cli_p("--clear-picks") == 0
+    assert [c.args[1]["id"] for c in put.call_args_list] == ["S1"]
+print("  ok   skip-all, skip-split, only-split on put/queued/live, persisted picks and --clear-picks")
+
+# 4. Shared --step pins via holders: single put, no self-wait cycle, picks_conflicts, split on pinned branch.
+repo_s, _ = make_repo("pinshared", doc_4("pinshared"))
+pin_b = make_branch(repo_s, "manual", "Task: manual work for S1 and S2")
+other_b = make_branch(repo_s, "other", "Steps: S2 of " + rel, work="other work")
+head, rows = run_plan(repo_s, pins=["S1=" + pin_b, "S2=" + pin_b])
+assert head["conflicts"] == []
+assert by(rows, "S1")["state"] == "put" and by(rows, "S1")["branch"] == pin_b and by(rows, "S1")["waits"] == []
+assert by(rows, "S2")["state"] == "queued" and by(rows, "S2")["branch"] == pin_b and by(rows, "S2")["why"] == "built on S1's branch"
+assert by(rows, "S3")["waits"] == [("S2", pin_b)]
+# Running cmd_queue puts pin_b once with no self-wait --after pin_b.
+puts = []
+def rec_put(top, r, disp, failed, size_why=None, doc=""):
+    puts.append((r["id"], r["branch"], list(r["waits"])))
+with patch.object(q, "put_row", side_effect=rec_put), patch.object(q, "_seed_row", return_value=False), \
+     patch.object(q, "refresh_after", return_value=True):
+    assert q.main(["queue", rel, "--repo", str(repo_s), "--dispatch", str(dispatch),
+                   "--step", "S1=" + pin_b, "--step", "S2=" + pin_b]) == 0
+assert puts == [("S1", pin_b, [])], puts
+# Splitting the pinned shared branch holds both steps atomically and puts nothing.
+head, rows = run_plan(repo_s, skip=["S2"])
+assert by(rows, "S1")["state"] == "held" and by(rows, "S2")["state"] == "held" and "splits shared branch" in by(rows, "S1")["why"]
+# picks_conflicts: no conflict when pin_b itself is running; conflict when another branch runs for S2; clear checks pin_b.
+pin_run = [{"repo": str(repo_s), "branch": pin_b, "topic": "manual", "id": "pin-1", "state": "running"}]
+other_run = [{"repo": str(repo_s), "branch": other_b, "topic": "other", "id": "oth-1", "state": "running"}]
+assert run_plan(repo_s, entries=pin_run, pins=["S1=" + pin_b, "S2=" + pin_b])[0]["conflicts"] == []
+assert len(run_plan(repo_s, entries=other_run, pins=["S1=" + pin_b, "S2=" + pin_b])[0]["conflicts"]) == 1
+assert len(run_plan(repo_s, entries=pin_run, clear=True)[0]["conflicts"]) == 2
+# One step pinned to a branch discovered for its sibling also shares via holders.
+repo_m, _ = make_repo("pinmix", doc_4("pinmix"))
+mix_b = make_branch(repo_m, "mix", "Steps: S2 of " + rel)
+_, rows = run_plan(repo_m, pins=["S1=" + mix_b])
+assert by(rows, "S1")["state"] == "put" and by(rows, "S2")["state"] == "queued" and by(rows, "S2")["branch"] == mix_b
+mix_b2 = make_branch(repo_m, "mix2", "Steps: S1 of " + rel)
+_, rows = run_plan(repo_m, pins=["S2=" + mix_b2])
+assert by(rows, "S1")["state"] == "put" and by(rows, "S1")["branch"] == mix_b2
+assert by(rows, "S2")["state"] == "queued" and by(rows, "S2")["branch"] == mix_b2
+print("  ok   shared --step pins via holders, single put and picks_conflicts")
+
+# 5. ship_sizes includes "queued" siblings of a put group, skips held and truly-queued/live groups.
+repo_sz, _ = make_repo("sizes", (
+    "- **S1 — ok** — a · session `worker` | project `sizes` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — big** — b · session `worker` | project `sizes` | — · after: S1 · lines: 1200 · status: not started\n"
+    "- **S3 — small** — c · session `worker` | project `sizes` | — · after: S2 · lines: 100 · status: not started\n"
+))
+sz_b = make_branch(repo_sz, "szboth", "Steps: S1, S2 of " + rel)
+head, rows = run_plan(repo_sz)
+assert by(rows, "S1")["state"] == "put" and by(rows, "S2")["state"] == "queued"
+assert "S2=1200" in head["size_keys"] and "S3=100" in head["size_keys"], head["size_keys"]
+# With S3 skipped, S2 (a "queued" sibling of S1's put group) still triggers size_gate.
+head, rows = run_plan(repo_sz, skip=["S3"])
+assert head["size_keys"] == ["S2=1200"], head["size_keys"]
+assert q.main(["queue", rel, "--repo", str(repo_sz), "--dispatch", str(dispatch), "--dry-run", "--skip", "S3"]) == 2
+assert q.main(["queue", rel, "--repo", str(repo_sz), "--dispatch", str(dispatch), "--dry-run", "--skip", "S3",
+               "--size-why", "shared branch tested"]) == 0
+# Holding the put group by split or skip-all removes S2 from size_keys.
+assert run_plan(repo_sz, skip=["S2", "S3"])[0]["size_keys"] == []
+assert run_plan(repo_sz, skip=["S1,S2,S3"])[0]["size_keys"] == []
+# When sz_b is genuinely queued on the fleet queue, S2 is no longer a put sibling.
+sz_q = [{"repo": str(repo_sz), "branch": sz_b, "topic": "szboth", "id": "sz-1", "state": "queued"}]
+assert run_plan(repo_sz, entries=sz_q, skip=["S3"])[0]["size_keys"] == []
+print("  ok   ship_sizes judges put-group siblings and skips held or truly-queued groups")
+
+# 6. Unstamped-landed done owner + wip sibling runs branch_state hold instead of inheriting done.
+repo_l, _ = make_repo("landedwip", (
+    "- **S1 — first** — a · session `worker` | project `landedwip` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — second** — b · session `worker` | project `landedwip` | — · after: S1 · lines: 400 · status: wip\n"
+    "- **S3 — third** — c · session `worker` | project `landedwip` | — · after: S2 · lines: 400 · status: not started\n"
+    "- **S4 — fourth** — d · session `worker` | project `landedwip` | — · after: — · lines: 400 · status: not started\n"
+))
+land_b = make_branch(repo_l, "landboth", "Steps: S1, S2, S4 of " + rel, work="built S1 and part of S2")
+g(repo_l, "merge", "-q", "--squash", land_b)
+g(repo_l, "commit", "-qm", "land landboth")
+g(repo_l, "push", "-q", "origin", "main")
+q.landed.reset()
+_, rows = run_plan(repo_l)
+assert by(rows, "S1")["state"] == "done" and "not stamped" in by(rows, "S1")["why"], by(rows, "S1")
+assert by(rows, "S2")["state"] == "held" and "S2 is wip and its branch landed" in by(rows, "S2")["why"], by(rows, "S2")
+assert by(rows, "S3")["state"] == "held" and "waits on S2, held" in by(rows, "S3")["why"], by(rows, "S3")
+assert by(rows, "S4")["state"] == "done" and "not stamped" in by(rows, "S4")["why"], by(rows, "S4")
+# Same with kept --step pins on both S1 and S2.
+_, rows = run_plan(repo_l, pins=["S1=" + land_b, "S2=" + land_b])
+assert by(rows, "S1")["state"] == "done"
+assert by(rows, "S2")["state"] == "held" and "kept --step S2=" in by(rows, "S2")["why"], by(rows, "S2")
+
+# 7. Single-step no-picks invariance (and single-step picks keep seed branch=None / put branch kept).
+repo_1, _ = make_repo("single", (
+    "- **S1 — seed** — a · session `worker` | project `single` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — put** — b · session `worker` | project `single` | — · after: S1 · lines: 400 · status: not started\n"
+    "- **S3 — done** — c · session `worker` | project `single` | — · after: — · lines: 400 · status: done\n"
+))
+s2_b = make_branch(repo_1, "grp-s2", "Steps: S2 of " + rel)
+_, rows = run_plan(repo_1)
+assert by(rows, "S1")["state"] == "seed" and by(rows, "S1")["why"] == ""
+assert by(rows, "S2")["state"] == "put" and by(rows, "S2")["branch"] == s2_b and by(rows, "S2")["why"] == ""
+assert by(rows, "S3")["state"] == "done"
+_, rows = run_plan(repo_1, skip=["S1,S2"])
+assert by(rows, "S1")["state"] == "held" and by(rows, "S1")["branch"] is None and by(rows, "S1")["why"] == "--skip S1"
+assert by(rows, "S2")["state"] == "held" and by(rows, "S2")["branch"] == s2_b and by(rows, "S2")["why"] == "--skip S2"
+# 8. Tentative seed branch names colliding with existing live or [gone] put branches never group together.
+import datetime
+today_str = datetime.date.today().isoformat()
+def make_hosted_branch(repo, host_w, topic, brief=None, work=None, push=True):
+    name = "claude/%s/%s-%s" % (host_w, today_str, topic)
+    g(repo, "checkout", "-q", "-b", name, "main")
+    if brief is not None:
+        (repo / "docs/handoff").mkdir(exist_ok=True)
+        (repo / ("docs/handoff/%s-%s.md" % (today_str, topic))).write_text("# %s\n%s\n" % (topic, brief))
+        g(repo, "add", ".")
+        g(repo, "commit", "-qm", "Seed: " + topic)
+    if work is not None:
+        (repo / ("%s.txt" % topic)).write_text(work)
+        g(repo, "add", ".")
+        g(repo, "commit", "-qm", work)
+    if push:
+        g(repo, "push", "-q", "-u", "origin", name)
+    g(repo, "checkout", "-q", "main")
+    return name
+
+# 8a. Live S1 on S2's tentative planned branch name + unstarted oversized S2 (seed) + S3.
+repo_c1, _ = make_repo("col1", (
+    "- **S1 — first** — a · session `worker` | project `col1` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — big** — b · session `worker` | project `col1` | — · after: S1 · lines: 1200 · status: not started\n"
+    "- **S3 — third** — c · session `worker` | project `col1` | — · after: S2 · lines: 400 · status: not started\n"
+))
+c1_b = make_hosted_branch(repo_c1, q.host_word(repo_c1), "grp-s2", "Steps: S1 of " + rel, work="live S1 work")
+_, base1 = run_plan(repo_c1)
+assert by(base1, "S1")["state"] == "live" and by(base1, "S2")["state"] == "seed" and by(base1, "S1")["branch"] == by(base1, "S2")["branch"] == c1_b
+head, rows = run_plan(repo_c1, skip=["S2"])
+assert by(rows, "S1")["state"] == "live" and by(rows, "S1")["why"] == "", by(rows, "S1")
+assert by(rows, "S2")["state"] == "held" and by(rows, "S2")["branch"] is None and by(rows, "S2")["why"] == "--skip S2", by(rows, "S2")
+assert by(rows, "S3")["state"] == "held" and "waits on S2, held" in by(rows, "S3")["why"], by(rows, "S3")
+assert head["size_keys"] == [], head["size_keys"]
+head, rows = run_plan(repo_c1, only=["S1"])
+assert by(rows, "S1")["state"] == "live" and by(rows, "S1")["why"] == "", by(rows, "S1")
+assert by(rows, "S2")["state"] == "held" and by(rows, "S2")["branch"] is None and by(rows, "S2")["why"] == "--only excludes S2"
+assert head["size_keys"] == [], head["size_keys"]
+head, rows = run_plan(repo_c1, skip=["S1,S2"])
+assert by(rows, "S1")["state"] == "live" and by(rows, "S1")["why"] == "--skip S1 (live work is never cancelled)", by(rows, "S1")
+assert by(rows, "S2")["state"] == "held" and by(rows, "S2")["branch"] is None and by(rows, "S2")["why"] == "--skip S2"
+assert by(rows, "S3")["state"] == "held" and head["size_keys"] == []
+
+# 8b. Seed S1 ahead of live S2 sharing S1's tentative planned branch name.
+repo_c2, _ = make_repo("col2", (
+    "- **S1 — first** — a · session `worker` | project `col2` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — second** — b · session `worker` | project `col2` | — · after: — · lines: 400 · status: not started\n"
+))
+c2_b = make_hosted_branch(repo_c2, q.host_word(repo_c2), "grp-s1", "Steps: S2 of " + rel, work="live S2 work")
+_, base2 = run_plan(repo_c2)
+assert by(base2, "S1")["state"] == "seed" and by(base2, "S2")["state"] == "live" and by(base2, "S1")["branch"] == by(base2, "S2")["branch"] == c2_b
+_, rows = run_plan(repo_c2, skip=["S2"])
+assert by(rows, "S1")["state"] == "seed" and by(rows, "S1")["why"] == "", by(rows, "S1")
+assert by(rows, "S2")["state"] == "live" and by(rows, "S2")["why"] == "--skip S2 (live work is never cancelled)", by(rows, "S2")
+_, rows = run_plan(repo_c2, skip=["S1"])
+assert by(rows, "S1")["state"] == "held" and by(rows, "S1")["branch"] is None
+assert by(rows, "S2")["state"] == "live" and by(rows, "S2")["why"] == "", by(rows, "S2")
+
+# 8c. Seed S1 colliding with [gone] local put branch of S2 (plus dependent S3).
+repo_c3, far_c3 = make_repo("col3", (
+    "- **S1 — first** — a · session `worker` | project `col3` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — second** — b · session `worker` | project `col3` | — · after: — · lines: 400 · status: not started\n"
+    "- **S3 — third** — c · session `worker` | project `col3` | — · after: S2 · lines: 400 · status: not started\n"
+))
+c3_b = make_hosted_branch(repo_c3, q.host_word(repo_c3), "grp-s1", "Steps: S2 of " + rel)
+g(far_c3, "update-ref", "-d", "refs/heads/" + c3_b)
+_, base3 = run_plan(repo_c3)
+assert by(base3, "S1")["state"] == "seed" and by(base3, "S2")["state"] == "put" and by(base3, "S1")["branch"] == by(base3, "S2")["branch"] == c3_b
+_, rows = run_plan(repo_c3, skip=["S1"])
+assert by(rows, "S1")["state"] == "held" and by(rows, "S1")["branch"] is None and by(rows, "S1")["why"] == "--skip S1"
+assert by(rows, "S2")["state"] == "put" and by(rows, "S2")["branch"] == c3_b and by(rows, "S2")["why"] == "", by(rows, "S2")
+assert by(rows, "S3")["state"] == "seed", by(rows, "S3")
+_, rows = run_plan(repo_c3, skip=["S2"])
+assert by(rows, "S1")["state"] == "seed" and by(rows, "S1")["why"] == "", by(rows, "S1")
+assert by(rows, "S2")["state"] == "held" and by(rows, "S2")["branch"] == c3_b and by(rows, "S2")["why"] == "--skip S2"
+assert by(rows, "S3")["state"] == "held" and "waits on S2, held" in by(rows, "S3")["why"]
+_, rows = run_plan(repo_c3, only=["S2"])
+assert by(rows, "S1")["state"] == "held" and by(rows, "S1")["branch"] is None and by(rows, "S1")["why"] == "--only excludes S1"
+assert by(rows, "S2")["state"] == "put" and by(rows, "S2")["why"] == ""
+print("  ok   unstamped-landed done+wip sibling, seed/branch collision isolation and single-step invariance")
+PY
+check "$?" "0" "shared-branch plan grouping matrix (S5)"
+
 echo "owed-edges: existing seed branch on origin (queued or unqueued) and independent-step seed failure isolation"
 SR="$T/seededge"; mkdir -p "$SR"
 git init -q --bare "$SR/o.git" && git clone -q "$SR/o.git" "$SR/r" 2>/dev/null && mkdir -p "$SR/r/docs" "$SR/r/.claude"
