@@ -377,6 +377,16 @@ wharf-runs/land-put-bound     plain  600     bin/dispatch-queue limit wharf-runs
 wharf-runs/retire-floor       plain  21600   bin/dispatch-queue limit wharf-runs/retire-floor
 # bounds: 3600-5184000
 wharf-runs/done-ttl           plain  604800  bin/dispatch-queue limit wharf-runs/done-ttl
+# redrive: the park pass, which moves a parked job once its cause is proved gone (docs/park-wakes-redo-2026-12-22.md; the
+# sweep's and `dispatch-queue lift --cleared`'s, bin/redrive.py): off looks at nothing, dry logs what it would do, on moves.
+# Switch it on only once every host's dispatch-queue has the pass: an older one drops a job's count of tries.
+# bounds: off|dry|on
+# builders: same
+wharf-runs/redrive            plain  dry     bin/dispatch-queue limit wharf-runs/redrive
+# redrive-per-pass: the parks one host's pass moves or asks about at most, of every kind and store together
+# bounds: 1-20
+# builders: same
+wharf-runs/redrive-per-pass   plain  3       bin/dispatch-queue limit wharf-runs/redrive-per-pass
 # tug-*: the tug's switches, a line per scope, each with one writer (docs/queue-root-cause-2026-12-15.md S19; the parser
 # and the effective view: bin/queue_blame.py's tug_view, `dispatch-queue limit tug-live --project SCOPE --effective`).
 # tug-s1 is the fortnight's verdict, written by plumb's step-report alone; tug-s2 the dry week's, by `helm tug --report`

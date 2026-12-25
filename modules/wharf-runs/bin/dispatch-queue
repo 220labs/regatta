@@ -273,12 +273,15 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            host's `refuses every start on memory` card (memory_alarm: the sweep's,
                                            from this host's headroom log) closes once it has room again. The
                                            sweep runs it hourly per host. Exit 3 no logbook key, 4 unreadable
-    dispatch-queue lift --cleared --dry-run [--json]
-                                           every park in the stores this host reaches, committed entries only: its
-                                           identity, code, who moves next, the proof it needs, the move, why it stays,
-                                           its card's deadline and what the owner owes (redrive.py). It moves nothing;
-                                           without --dry-run it is refused (2). Exit 4 where a store did not read, the
-                                           rest still listed
+    dispatch-queue lift --cleared [--dry-run] [--json]
+                                           --dry-run: every park in the stores this host reaches, committed entries
+                                           only: its identity, code, who moves next, the proof it needs, the move, why
+                                           it stays, its card's deadline and what the owner owes (redrive.py). It moves
+                                           nothing. Exit 4 where a store did not read, the rest still listed.
+                                           Without it: the sweep's own park pass, by hand, under the same
+                                           `wharf-runs/redrive` (off|dry|on, default dry), studio brake and
+                                           `wharf-runs/redrive-per-pass` (3); an unattended caller is refused (2). Exit 3
+                                           where the pass was held, 4 where a store or an entry did not read
     dispatch-queue moves [--key K] [--writer H] [--since EPOCH] [--json] [--cached-code] | --audit
                                            S1 of docs/queue-no-eat-2026-11-16.md (queue-issues S1): the moves log,
                                            every host's line per put, claim, start, word, set and departure, oldest
@@ -929,7 +932,11 @@ class Refused(Exception):
 
 
 def home():
-    lines = common.config_lines("wharf-runs/queue-repo") or []   # no helm/logbook-repo fallback until S2 (header)
+    return home_of(common.config_lines("wharf-runs/queue-repo"))   # no helm/logbook-repo fallback until S2 (header)
+
+
+def home_of(lines: Optional[list[str]]) -> Optional[str]:
+    """The queue home the key's LINES name, None for none. Apart from its read, for a caller that needs the read's error too."""
     v = lines[0].strip() if lines else ""
     if not v or v.lower() == "off":
         return None
@@ -2869,6 +2876,7 @@ class Local:
             # as text: apply_op changes an entry in place, so a copy of the dict would hold the same
             # objects and every claim, set and refuse would compare equal and never be written
             before = {k: json.dumps(v, sort_keys=True) for k, v in entries.items()}
+            firm = {o.get("key") for o in ops if o.get("op") == REDRIVE}   # park-wakes-redo S5: a reservation outlives a power loss
             res, departures = apply_changes(entries, ops)
             self.minted = round_minted(ops, entries)
             audit_departures(self.name, departures, why, prepared=True)
@@ -2880,11 +2888,11 @@ class Local:
                     tmp = p.with_suffix(".tmp")
                     with tmp.open("w") as f:
                         f.write(json.dumps(entries[k], indent=1, sort_keys=True) + "\n")
-                        if entries[k].get("state") == TRANSFERRING:
+                        if entries[k].get("state") == TRANSFERRING or k in firm:
                             f.flush()
-                            os.fsync(f.fileno())   # the reservation must reach disk before the shared put
+                            os.fsync(f.fileno())   # the reservation must reach disk before the shared put, or a redrive's start
                     os.replace(tmp, p)
-                    if entries[k].get("state") == TRANSFERRING:
+                    if entries[k].get("state") == TRANSFERRING or k in firm:
                         self.sync(k)
             audit_departures(self.name, departures, why)
             keep = {o.get("key") for o in ops if o.get("keep_reservation")}   # local_fallback_put re-keys these itself
@@ -7144,13 +7152,25 @@ def redrive_lib() -> Any:
 
 def cmd_lift(a: Any) -> int:
     """`lift --cleared --dry-run` (park-wakes-redo S3): every park this host's stores hold, what would move it and why it
-    stays (redrive.py). It reads alone: the move itself waits for S5, and until then no form of this verb makes one."""
+    stays (redrive.py), whatever `wharf-runs/redrive` says. Without --dry-run (S5) it is the sweep's own pass, by hand:
+    the same choice, switch, brake and cap. A person's to run: an unattended caller is refused."""
     if not a.cleared:
-        raise Refused("dispatch-queue lift: --cleared is missing: lift --cleared --dry-run")
-    if not a.dry_run:
-        raise Refused("dispatch-queue lift: it moves nothing yet (park-wakes-redo S5); --cleared --dry-run lists the parks")
+        raise Refused("dispatch-queue lift: --cleared is missing: lift --cleared [--dry-run]")
+    if not a.dry_run and caller_unattended():
+        raise Refused("dispatch-queue lift: an unattended session moves no park; --cleared --dry-run lists them")
     # a namespace, not sys.modules[__name__]: some readers load this script without registering it there
-    return redrive_lib().listing(SimpleNamespace(**globals()), a.json)
+    q = SimpleNamespace(**globals())
+    return redrive_lib().listing(q, a.json) if a.dry_run else redrive_lib().by_hand(q, a.json)
+
+
+def sweep_redrive() -> bool:
+    """park-wakes-redo S5: the sweep's park pass, after its claims, a kick's included, so no proof holds a queued build
+    back; whether it ran. It has its own time bound (redrive.py's PASS_BUDGET), and none of its errors ends the sweep."""
+    try:
+        return redrive_lib().sweep(SimpleNamespace(**globals()))
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except the park pass never stops a sweep
+        event("redrive-error", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:200]))
+        return True   # how far it got is not known
 
 
 def queue_limit(key: str) -> Any:
@@ -25609,6 +25629,8 @@ def _sweep(a, ctx, vendor_rescued=()):
     except Exception as x:   # noqa: BLE001 — never stops a sweep
         event("answers-sweep-error", host=h, why="%s: %s" % (type(x).__name__, x))
     if kicks_mid_pass(ctx, h):
+        claimed_any = True
+    if sweep_redrive() and kicks_mid_pass(ctx, h):   # one heard while it ran waits no interval either
         claimed_any = True
     audited = False
     try:

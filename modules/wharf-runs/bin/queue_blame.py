@@ -73,6 +73,9 @@ LIMIT_SPECS: dict[str, tuple[str, int | str, int, int | tuple[str, ...]]] = {
     "wharf-runs/land-put-bound": ("land_put_bound", 600, 60, 604800),
     "wharf-runs/retire-floor": ("retire_floor", 21600, 3600, 604800),   # 1 h: Hosts.put's RETIRE_GUARD_S is half of it
     "wharf-runs/done-ttl": ("done_ttl", 604800, 3600, 5184000),
+    # park-wakes-redo S5 (R2): the park pass's switch, and the actions a host's pass takes, whatever their kind or store
+    "wharf-runs/redrive": ("redrive", "dry", 0, ("off", "dry", "on")),
+    "wharf-runs/redrive-per-pass": ("redrive_per_pass", 3, 1, 20),
 }
 
 LIMITS: dict[str, Any] = {

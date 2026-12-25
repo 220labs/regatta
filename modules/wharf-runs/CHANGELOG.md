@@ -13,6 +13,16 @@
 - course-priority-steps-s3-redo S2 (2026-12-25): a landing that waits for a D-item's answer restarts by itself where the
   same Save, or the same edit on GitHub, also changed the doc's `Priority:` line. It was refused as "changed outside its
   D-list", and waited until its card 3 hours later. Any other edit of the doc still refuses.
+- park-wakes-redo S5 (2026-12-25): the park pass, one for the sweep (after its claim) and `dispatch-queue lift --cleared` by
+  hand. `wharf-runs/redrive` (off, dry, on; dry by default) switches it and `wharf-runs/redrive-per-pass` (3) caps what one
+  host's pass does, whatever the store or the kind. Oldest park first; no proof starts past two minutes, and the next pass goes
+  on where this one stopped. A brake that is on or cannot be read (a builder user's never can), a retired or writes-only
+  host, a DarkWake and an unattended caller hold it. No cause has its proof built yet, so it moves nothing today and the sweep reads nothing for it. The
+  listing says what the pass would do with each park and when its next try is due.
+- park-wakes-redo S5 (2026-12-25): four faults a pass would have met. A job's local fallback that parked before its spend was
+  read refused every redrive for good; its store's count is read now. A close on such a copy no longer answers `stale`, and
+  a reservation's second close answers `closed already`. A redrive in a host's own store is on disk before it counts. The
+  listing names the fleet, or this host's folder of stores, as unread where its first read failed or the folder may not be entered.
 - park-wakes-redo S6 (2026-12-24): `redrive.tell_skipper` tells a parked job's own scope skipper about it, in `ask relay`'s
   line. The skipper is the one the job's put named, where that is marked the scope's own and live, else the scope's on its
   yard. Only Talk's `sent` counts as delivered: the file queue, a SendMessage hint, a refusal or a crash never does. The

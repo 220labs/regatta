@@ -3,14 +3,18 @@
 committed entries alone, and changes nothing. The cases run the verb itself on synthetic refs and repos.
 S4: the ledger's conditional operation on a park (redrive.py's `operation`, `commit`, `apply`), through the store's own
 write on those refs, and the breaker's replay of its log. A migration's cases are test_scope_queue.sh's.
+S5: the pass, the sweep's and `lift --cleared`'s, with stand-in handlers: the switch, the brake, the order, the cap, the time.
 
 Run by test_queue.sh, inside its scratch HOME, config dir and queue home:
     python3 test_redrive.py DISPATCH_QUEUE T
 Every name is synthetic. Writes stay under T."""
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -100,7 +104,7 @@ git("add", "f")
 git("commit", "-qm", "init")
 git("push", "-q", "origin", "HEAD:main")
 
-print("the options: one whole form alone, and no form that moves")
+print("the options: the listing's form or the pass's, and nothing between")
 PARKS = {
     "a": entry("stop", 60, "finish", {"code": "G4", "wake": "lander"}),                              # kind 1, overdue
     "b": entry("base", 2, park={"code": "merge-conflict", "wake": "merge-conflict"}),                 # 2
@@ -117,7 +121,7 @@ PARKS = {
     "z": entry("open", 15, "finish", state="ended", outcome="launched", ended_at=NOW - 60), "w": entry("wait", 16, state="queued")}
 fleet(PARKS)
 was = state()
-for args in ((), ("--cleared",), ("--dry-run",), ("--cleared", "--dry"), ("--cleared", "--dry-run", "fleet:a"),
+for args in ((), ("--dry-run",), ("--cleared", "--dry"), ("--cleared", "--dry-run", "fleet:a"),
              ("--cleared", "--dry-run", "--key", "a")):
     rc, out, err = lift(*args)
     ok(rc == 2 and not out and err, "  lift %s: refused (%d)" % (" ".join(args), rc))
@@ -570,7 +574,7 @@ ok(at()["park"] == was["park"] and at()["park_gen"] == was["park_gen"] + 1, "  t
 ok(go("start", dict(at(), park_gen=was["park_gen"]), tip=A) == "moved", "  the first park's proof is refused on the second")
 ok(go("close", rid=one, result="wait") == "closed" and at()["redrive"] == {"tries": {A + " G1": {"n": 0, "waits": 1, "at": NOW}}, "held": {}, "closed": [one]},
    "  its confirmed wait gives the try back all the same: the budget is the commit's, not the park's")
-ok(go("close", rid=one, result="wait") == "stale" and at()["redrive"]["tries"][A + " G1"]["n"] == 0, "  once")
+ok(go("close", rid=one, result="wait") == "closed already" and at()["redrive"]["tries"][A + " G1"]["n"] == 0, "  once, and a second word of it is told so")
 clock[0] += 2 * W10
 was = at()
 ok(go("start", tip=A) == "reserved", "  so the new park's own start may go")
@@ -596,7 +600,7 @@ ok(go("send") == "reserved" and at()["state"] == "parked" and at()["redrive"]["r
 one = rid()["send"]["rid"]
 ok(go("send").startswith("refused: not due"), "  the next waits the first bound")
 clock[0] += W10
-ok(go("send") == "reserved" and go("close", rid=one, result="sent") == "stale", "  a late word of the first is no receipt of the second")
+ok(go("send") == "reserved" and go("close", rid=one, result="sent") == "closed already" and not rd.receipt(q, at()), "  a late word of the first is no receipt of the second")
 ok(go("close", rid=rid()["send"]["rid"], result="sent") == "closed" and rd.receipt(q, at()), "  a proved delivery is the park's receipt")
 clock[0] += 7200
 ok(go("send").startswith("refused: delivered already"), "  and no second ask goes out")
@@ -667,5 +671,471 @@ with patch.object(qb, "clear_trial_for_key", lambda st, k: cleared.append(k)):
     ok(not cleared, "  a wake's line of a later claim's second clears no trial of that claim")
     qb.fold_moves([dict(trial[1], at=6)], entries=None, now=9)
 ok(cleared, "  and one of its own second does")
+print("S5: the switch, and what holds a pass")
+for f in [f for f in os.environ if "UNATTENDED" in f or f == "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]:
+    os.environ.pop(f)   # a dispatched run's own marks: these cases are an attended caller's, bar the one that says so
+os.environ["DISPATCH_HOST"] = "laptop"
+REG.write_text("{}")
+CFG, BRAKE, CTL = common.CONFIG / "wharf-runs", Path(os.environ["HOME"]) / ".studio-brake", W / "launchctl"
+
+
+def setting(key, text=None):
+    if text is None:
+        (CFG / key).unlink(missing_ok=True)
+    else:
+        (CFG / key).write_text(text + "\n")
+
+
+def verb(*args, **env):
+    rc, out, err = lift("--cleared", *args, **env)
+    return rc, out + err
+
+
+fleet(PARKS)
+was = state()
+rc, text = verb(CLAUDE_UNATTENDED="1")
+ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
+   "  an unattended session: refused, though it may list (%s)" % text)
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 0 stay; no cause has its proof built yet" in verb()[1], "  with no line the switch is dry, and no cause is enabled")
+for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved"), ("maybe", 0, "redrive is dry")):
+    setting("redrive", word)
+    rc, text = verb()
+    ok(rc == rc_want and words in text and state()[1] == was[1], "  %s: %s" % (word, text.splitlines()[-1]))
+    ok("wharf-runs/redrive is %s" % (word if word != "maybe" else "dry") in lift("--cleared", "--dry-run")[1], "  the listing always lists, and says the switch")
+setting("redrive")
+src = (Path(QB).parent / "wharf").read_text()
+ok('"%s"' % rd.BRAKE_FILE in src and '"%s"' % rd.BRAKE_KEY in src, "  the brake is the one wharf reads")
+psbin = W / "psbin"
+psbin.mkdir()
+
+
+def job(listed_as, stat):
+    """launchctl's answer about the brake's job (None: it knows none), and ps's about its process."""
+    CTL.write_text("#!/bin/sh\n" + ("exit 113\n" if listed_as is None else "printf '%%s\\n' '%s'\n" % listed_as))
+    (psbin / "ps").write_text("#!/bin/sh\nprintf '%%s\\n' '%s'\n" % stat)
+    CTL.chmod(0o755), (psbin / "ps").chmod(0o755)
+    with patch.dict(os.environ, WHARF_LAUNCHCTL=str(CTL), PATH="%s:%s" % (psbin, os.environ["PATH"])):
+        return rd.brake(ns())
+
+
+ok(rd.brake(ns()) == "", "  no file and no job named: no brake")
+setting("brake-label", "org.example.brake")
+RUNS = '"PID" = 4242;'
+for answer, want in (((RUNS, "S"), ""), ((RUNS, "T"), "the studio brake holds"), (('"Label" = "x";', ""), ""), ((None, "S"), "whether the studio brake"),
+                     ((RUNS, ""), "whether the studio brake"), (("", "S"), "whether the studio brake")):
+    got = job(*answer)
+    ok(got.startswith(want) and bool(got) is bool(want), "  its job %s: %r" % (answer, got))
+with patch.dict(os.environ, WHARF_LAUNCHCTL=str(W / "nothing")):
+    ok("could not be told" in rd.brake(ns()), "  a probe that cannot run is no word that the brake is off")
+with patch.object(sys, "platform", "linux"):
+    ok(rd.brake(ns()) == "", "  off a Mac there is no launchd job to stop, whatever the key says")
+with patch.object(sys, "platform", "darwin"):
+    ok("does not list its job" in rd.brake(ns()), "  on one, a job launchd does not list is no clear")
+setting("brake-label")
+(CFG / "brake-label").mkdir()
+ok("does not read" in rd.brake(ns()), "  nor is a key that does not read")
+(CFG / "brake-label").rmdir()
+
+A1, B1 = "a" * 40, "b" * 40
+asked = []
+
+
+def moves(why="it answers again", tip=A1, act="wake", effect=None):
+    def prove(q_, s, k, e, until):
+        asked.append(k)
+        return dict({"why": why}, **({} if act == "send" else {"tip": tip})) if isinstance(why, str) and why else [why]
+    return rd.Handler(act, prove, effect)
+
+
+def handlers(**rows):
+    return patch.dict(rd.HANDLERS, {k.replace("_", "-"): v if type(v) is tuple else (v,) for k, v in rows.items()}, clear=True)
+
+
+def old(topic, hours, **kw):
+    """A park a recovered service would free, HOURS old."""
+    e = blip(park=dict({"at": NOW - int(hours * 3600)}, **kw.pop("park", {})))
+    return dict(e, id="id-" + topic, job_id="%032x" % zlib.crc32(topic.encode()), topic=topic, branch="claude/laptop/2026-12-24-" + topic,
+                **dict({"park_gen": 1}, **kw))
+
+
+def by_hand():
+    """(exit, the pass) of the verb itself, in this process."""
+    asked.clear()
+    q._FRESH.clear()
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = q.cmd_lift(SimpleNamespace(cleared=True, dry_run=False, json=True))
+    return rc, json.loads(buf.getvalue())
+
+
+def by_sweep():
+    asked.clear()
+    q._FRESH.clear()
+    with patch.object(rd, "_said", lambda got: seen.append(got) or []):
+        q.sweep_redrive()
+    return seen.pop() if seen else None
+
+
+def kept_states():
+    return {k: e["state"] for k, e in S.entries().items()}
+
+
+seen, clock[0] = [], NOW
+print("  the order, the cap and the two callers")
+AGES = {"m": 3, "z": 9, "c": 5, "k": 7}
+fleet({k: old(k, h) for k, h in AGES.items()})
+here = local("plain", "y", old("y", 6))
+order = ["z", "k", "y", "c", "m"]
+said.clear()
+with handlers(transient=moves()):
+    was = state()
+    rc, hand = by_hand()
+    ok(rc == 0 and [m["key"] for m in hand["moves"]] == order and {m["result"] for m in hand["moves"]} == {"dry"} and hand["left"] == 0
+       and set(kept_states().values()) == {"parked"} and state()[1] == was[1], "  dry: every proposal, past the cap too, oldest first across the stores, and none made")
+    ok([kw["key"] for k, kw in said if k == "redrive-dry"] == ["fleet:z", "fleet:k", "local=plain:y", "fleet:c", "fleet:m"], "  each is logged")
+    ok(by_sweep() == hand, "  the sweep's pass is the hand's")
+    listing = rd.survey(ns(), NOW)
+    ok([r["key"] for r in listing["parks"] if r["proposal"] == "wake: it answers again"] == order, "  and the listing's proposals are theirs")
+    with patch.object(rd, "PASS_BUDGET", -1):
+        ok(all("time for proofs was spent" in r["stays"] for r in rd.survey(ns(), NOW)["parks"]), "  a listing out of time says so on each row")
+    for text, cap in (("2", 2), (None, 3)):
+        fleet({k: old(k, h) for k, h in AGES.items()})
+        local("plain", "y", old("y", 6))
+        setting("redrive", "on")
+        setting("redrive-per-pass", text)
+        got = by_hand()[1] if cap == 2 else by_sweep()
+        ok([(m["key"], m["result"]) for m in got["moves"]] == [(k, "queued") for k in order[:cap]] and got["left"] == 5 - cap and asked == order[:cap],
+           "  on: the %d oldest, whatever their store, and no proof asked past them (%s)" % (cap, got["moves"]))
+    q._FRESH.clear()
+    ok(kept_states() == {"z": "queued", "k": "queued", "c": "parked", "m": "parked"} and q.Local("plain").entries()["y"]["state"] == "queued", "  and only those moved")
+    ok({e["actor"] for k, e in S.entries().items() if e["state"] == "queued"} == {"sweep"}, "  by the sweep, whoever ran it")
+    setting("redrive", "off")
+    ok(by_sweep()["held"].endswith("is off") and not asked, "  off: nothing is asked")
+here.unlink()
+setting("redrive", "on")
+
+print("  what a pass leaves alone")
+
+
+def alone(e, words, note, k="transient", want=None, **kw):
+    fleet({"r": e} if "state" in e else e)
+    with handlers(**{k: kw.pop("h", None) or moves(**kw)}):
+        got = by_sweep()
+        row_ = next((r for r in rd.survey(ns(), clock[0])["parks"] if r["key"] == "r"), {})
+    ok(not got["moves"] and words in row_.get("stays", "") and (want is None or bool(asked) is want), "  %s: %s" % (note, row_.get("stays")))
+    return got, row_
+
+
+alone(old("r", 2, park={"code": "cap", "cls": "person"}), "owner", "the owner's park, though its row had a handler", k="cap", want=False)
+got, r = alone(old("r", 1 / 12), "not due", "a park inside its delay is not probed", want=False)
+ok(r["next"] == NOW - 300 + W10 and "next try after" in "\n".join(rd._lines(r, NOW)), "  and the listing says when it is due")
+alone(old("r", 2, redrive={"tries": {A1 + " other": {"n": 3, "waits": 0, "at": 1}}}), "3 tries are spent", "the budget of the commit it proved")
+alone(old("r", 2, woke_n=2), "wakes are spent", "WAKE_MAX", want=False)
+alone(old("r", 2, running_on="buildbox"), "may still be live", "a run that may be live", want=False)
+alone(old("r", 2, park_gen=None), "older than the record", "a park that never said whether its run had built", want=False)
+alone(old("r", 2), "does not read", "a proof that is neither a yes nor a reason", why=None)
+alone(old("r", 2, redrive={"tries": None, "unread": []}), "does not read", "an unread spend", want=False)
+alone({"r": old("r", 2), "t": dict(old("r", 2), state="queued", park=None)}, "another store or key holds this job too", "one job in two places", want=False)
+alone(old("r", 2, fallback_store="scope=1", fallback_url="x"), "its shared store did not read", "a fallback whose store did not answer", want=False)
+REG.write_text("{")
+fleet({"r": old("r", 2)})
+with handlers(transient=moves()):
+    ok("registry" in by_sweep()["held"] and not asked, "  a registry that does not read: no fence can be judged")
+    REG.write_text("{}")
+    for name, fn, words in (("dark_wake", lambda: True, "DarkWake"), ("claims_here", lambda: False, "queue-mode is writes"),
+                            ("caller_unattended", lambda: True, "unattended"), ("retirement_view", lambda cached=False: {"laptop": 1}, "retired")):
+        with patch.object(q, name, fn):
+            ok(words in by_sweep()["held"] and not asked, "  held: " + words)
+
+    with patch.object(q, "claims_here", lambda: False), contextlib.redirect_stdout(io.StringIO()) as buf:
+        rd.listing(ns())
+    ok("the pass here: wharf-runs/redrive is on; it is held: this host's queue-mode is writes" in buf.getvalue(), "  the listing says a hold too")
+    REG.write_text("{")
+    asked.clear()
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        rd.listing(ns())
+    REG.write_text("{}")
+    ok(not asked and "nothing was probed: the scope registry does not read" in buf.getvalue() and "would now" not in buf.getvalue(), "  nor does it ask a proof the pass would not, with no registry to fence by")
+    with patch.object(q, "caller_unattended", lambda: True), contextlib.redirect_stdout(io.StringIO()) as buf:
+        rd.listing(ns())
+    ok("it is held" not in buf.getvalue() and "redrive is on" in buf.getvalue(), "  an unattended caller's own limit is not the host's")
+    with patch.object(q.common, "config_read", lambda name, real=q.common.config_read: (None, "PermissionError") if name == rd.HOME_KEY else real(name)):
+        ok("retired could not be told" in by_sweep()["held"], "  held: a home's key that does not read, so no register to look in")
+    (CFG / "builder-source").write_text("")
+    ok("a builder's own home" in by_sweep()["held"] and not asked, "  held: a builder user, who cannot read the owner's brake")
+    (CFG / "builder-source").unlink()
+
+    def away(cached=False):
+        raise q.Unreachable("no answer")
+    with patch.object(q, "retirement_view", away):
+        ok("could not be told" in by_sweep()["held"], "  held: a retirement nobody can read")
+    BRAKE.write_text("")
+    with patch.object(q, "landed_mod", side_effect=AssertionError("probed")):
+        fleet(dict(es, r=old("r", 2)))
+        got, view = by_sweep(), rd.survey(ns(), NOW, rd.brake(ns()))
+        ok("brake" in got["held"] and not asked and any("is not asked while the studio brake holds" in n for n in view["notes"])
+           and "its proof was not asked" in next(r for r in view["parks"] if r["key"] == "r")["stays"], "  the brake: the parks are listed, and nothing is probed")
+        rc, text = verb()
+        ok(rc == 3 and "held: the studio brake" in text, "  by hand, exit 3 (%s)" % text.strip())
+        ok("nothing was probed: the studio brake holds" in lift("--cleared", "--dry-run")[1], "  the verb's listing says so")
+    BRAKE.unlink()
+    fleet({k: old(k, h) for k, h in AGES.items()})
+    with rd._alone(ns()) as mine:
+        ok(mine and "another pass" in by_hand()[1]["held"], "  one pass at a time on a host")
+
+    print("  a pass cut short")
+
+    def braking(q_, s, k, e, until):
+        asked.append(k)
+        if len(asked) == 2:
+            BRAKE.write_text("")
+        return {"tip": A1, "why": "again"}
+    with handlers(transient=rd.Handler("wake", braking)):
+        got = by_sweep()
+    BRAKE.unlink()
+    ok(len(got["moves"]) == 1 and "brake" in got["held"] and got["left"] == 3 and asked == ["z", "k"] and at("k")["state"] == "parked",
+       "  the brake pulled during a park's proof stops the pass before that park's wake")
+    fleet({k: old(k, h) for k, h in AGES.items()})
+
+    def switched(q_, s, k, e, until):
+        setting("redrive", "dry")
+        return {"tip": A1, "why": "again"}
+    with handlers(transient=rd.Handler("wake", switched)):
+        got = by_sweep()
+    ok("changed" in got["held"] and not got["moves"] and at("z")["state"] == "parked", "  so does the switch")
+    setting("redrive", "on")
+    fleet({k: old(k, h) for k, h in AGES.items()})
+    ticks = [0]
+
+    def slow(q_, s, k, e, until):
+        asked.append(k)
+        ticks[0] += 70
+        return "the service does not answer"
+    with handlers(transient=rd.Handler("wake", slow)), patch.object(rd.time, "monotonic", lambda: ticks[0]):
+        firsts = [(by_sweep()["unexamined"], list(asked)) for _ in range(3)]
+    ok(firsts == [(2, ["z", "k"]), (2, ["c", "m"]), (2, ["z", "k"])], "  slow proofs: the rest are counted, and the next pass starts at them (%s)" % firsts)
+    with handlers(transient=rd.Handler("wake", slow)), patch.object(rd, "PASS_BUDGET", -1):
+        ok([by_sweep() and list(asked) for _ in range(2)] == [["c"], ["m"]], "  with no time at all, one park a pass, each in its turn")
+    (q.qdir() / "redrive-next.json").unlink()
+
+    for fault in (RuntimeError("no"), SystemExit(2)):
+        fleet({k: old(k, h) for k, h in AGES.items()})
+
+        def crash(q_, s, k, e, until):
+            if k == "z":
+                raise fault
+            return {"tip": A1, "why": "again"}
+        with handlers(transient=rd.Handler("wake", crash)):
+            got = by_sweep()
+        ok([m["key"] for m in got["moves"]] == ["k", "c", "m"] and got["unread"] == [{"what": "fleet:z", "why": "its move failed (%s)" % type(fault).__name__}],
+           "  a proof that crashes or exits costs its own park alone (%s)" % type(fault).__name__)
+    left, real_snaps = [], rd.snapshots
+
+    def timed(q_, s, k, e, until):
+        left.append(until - ticks[0])
+        return "no answer"
+
+    def late_stores(*a):
+        ticks[0] += 125
+        return real_snaps(*a)
+    fleet({k: old(k, h) for k, h in AGES.items()})
+    with handlers(transient=rd.Handler("wake", timed)), patch.object(rd.time, "monotonic", lambda: ticks[0]), patch.object(rd, "snapshots", late_stores):
+        by_sweep()
+    ok(left == [rd.FIRST_S], "  stores that took the whole time leave the first park a proof's time (%s)" % left)
+    (q.qdir() / "redrive-next.json").unlink()
+    fleet({"a-bad": dict(old("bad", 1), park={"code": "other", "at": NOW, "why": ["x"]}, after=[1]), "m": entry("m", 2, state="queued", after=[{"branch": "x"}])})
+    with handlers(after=moves()), patch.object(rd, "ended_unlanded", lambda *a: (["x"], [], [])), \
+            patch.object(q, "park_of", lambda e, real=q.park_of: real(e) if e.get("after") != [1] else 1 // 0):
+        rows_ = [r[2] for r in rd.chosen(ns(), rd.snapshots(ns(), q.common.read_registry(), str)[0], [], str, q.common.read_registry())]
+        ok(rows_ == ["m"] == [r["key"] for r in rd.survey(ns(), NOW)["parks"]], "  an entry that does not read hides no job behind a dead branch, as in the listing (%s)" % rows_)
+        with patch.object(rd, "PASS_BUDGET", -1):
+            ok(any("this listing's time was spent" in n for n in rd.survey(ns(), NOW)["notes"]), "  the listing's time bounds those too")
+    fleet({"r": old("r", 2), "bad": dict(old("bad", 1), park={"code": "other", "at": 1e300, "why": ["x"]}, after=[1])})
+    os.rename(T / "queue.git", T / "queue.away")
+    here = local("plain", "y", old("y", 6))
+    rc, got = by_hand()
+    os.rename(T / "queue.away", T / "queue.git")
+    q._DOWN.clear()
+    ok("could not be told" in got["held"] and rc == 3 or (rc == 4 and [m["key"] for m in got["moves"]] == ["y"]), "  a home that does not answer: said, and only what is here could move (%d %s)" % (rc, got))
+    here.unlink()
+
+print("  one winner")
+fleet({"r": old("r", 2)})
+real_apply = rd.commit
+
+
+def raced(q_, s, op, dry=False):
+    """Another host's pass takes the park between this one's proof and its write."""
+    with patch.object(rd, "commit", real_apply):
+        real_apply(q_, s, dict(op, rid="c" * 32))
+        return real_apply(q_, s, op, dry)
+
+
+with handlers(transient=moves()), patch.object(rd, "commit", raced):
+    got = by_sweep()
+ok([m["result"] for m in got["moves"]] == ["moved"] and at()["woke_n"] == 1, "  the park is woken once, and the loser says it moved")
+here = local("plain", "r", old("r", 2))
+fleet({})
+with handlers(transient=moves()), patch.object(q.os, "fsync", wraps=os.fsync) as synced:
+    by_sweep()
+ok(q.Local("plain").entries()["r"]["state"] == "queued" and synced.call_count >= 3, "  a host's own store: compared and swapped alike, and on disk before it is a yes (%d)" % synced.call_count)
+here.unlink()
+
+print("  a start and an ask: reserved, asked again, then closed by what happened")
+
+
+def started(result, then=None):
+    def effect(q_, s, k, e, op):
+        sent.append((e["state"], e["redrive"]["held"][op["act"]]["rid"] == op["rid"]))
+        if then:
+            then()
+        if isinstance(result, Exception):
+            raise result
+        return result
+    return effect
+
+
+for result, want, held_, n in (("started", "started", False, 1), ("failed", "failed", False, 1), ("wait", "wait", False, 0),
+                               (None, "its end is not known", True, 1), (OSError("cut"), "its end is not known (OSError)", True, 1)):
+    sent = []
+    put(stop(park_gen=1))
+    with handlers(G1=moves(act="start", effect=started(result))):
+        got = by_sweep()
+    e = at()
+    ok([m["result"] for m in got["moves"]] == [want] and sent == [("parked", True)] and bool(e["redrive"]["held"]) is held_
+       and e["redrive"]["tries"][A1 + " G1"]["n"] == n, "  a start that ends %s: %s, its try %s" % (result, want, "spent" if n else "given back"))
+with handlers(G1=moves(act="start", effect=started("started"))):
+    ok(not by_sweep()["moves"] and "its end not known" in rd.survey(ns(), NOW)["parks"][0]["stays"], "  one whose end is not known is not started again, and the listing says why")
+
+
+def pulled(q_, s, op, dry=False):
+    got = real_apply(q_, s, op, dry)
+    if got == "reserved":
+        BRAKE.write_text("")
+    return got
+
+
+for what, change, words in (("another park", {"park_gen": 2}, "its park changed"), ("the owner's", {}, "no longer the pass's"),
+                            ("a live run's", {"running_on": "buildbox"}, "may still be live"), ("a job queued again", {"state": "queued"}, "its park changed")):
+    def meanwhile(q_, s, op, dry=False):
+        got = real_apply(q_, s, op, dry)
+        if got == "reserved":
+            put(dict(at(), **change))
+        return got
+    sent = []
+    put(stop(park_gen=1))
+    mine = [True, change != {}]   # what the choice asked, and what the read-back asks
+    with handlers(G1=moves(act="start", effect=started("started"))), patch.object(rd, "commit", meanwhile), \
+            patch.object(rd, "_mine", lambda q_, d: mine.pop(0) if mine else True):
+        got = by_sweep()
+    ok(not sent and words in got["moves"][0]["result"], "  a start whose park became %s after its reservation: %s" % (what, got["moves"][0]["result"]))
+for act_, n in (("start", 0), ("send", 1)):
+    sent = []
+    put(stop(park_gen=1))
+    with handlers(G1=moves(act=act_, effect=started("sent"))), patch.object(rd, "commit", pulled):
+        got = by_sweep()
+    BRAKE.unlink()
+    e = at()
+    ok(not sent and "held: the studio brake" in got["moves"][0]["result"] and not e["redrive"]["held"]
+       and [r["n"] for r in e["redrive"]["tries" if act_ == "start" else "relays"].values()] == [n], "  a brake between the reservation and the %s: nothing goes out" % act_)
+sent = []
+put(stop(park_gen=1))
+push = q.Fleet.push
+lost = [1]
+
+
+def quiet(self, *a, **kw):
+    got = push(self, *a, **kw)
+    if not (lost and lost.pop()):
+        return got
+    q._DOWN[self.down_key()] = (rd.time.monotonic(), "the reply was lost")   # as a failed fetch leaves it, for a minute
+    return "down", "the reply was lost"
+
+
+with handlers(G1=moves(act="start", effect=started("started"))), patch.object(q.Fleet, "push", quiet), patch.object(rd.time, "sleep", lambda s: None):
+    got = by_sweep()
+q._DOWN.clear()
+ok([m["result"] for m in got["moves"]] == ["unconfirmed"] and not sent and not at()["redrive"]["held"], "  a lost reply starts nothing, and what it left reserved is closed (%s)" % at()["redrive"])
+fleet({k: dict(stop(park_gen=1, park={"at": NOW - 7200 - i}), id=k, job_id=str(i) * 32) for i, k in enumerate("abcd")})
+with handlers(G1=(moves(why=0, act="start"), moves(act="send", effect=started("failed")))):
+    got = by_sweep()
+ok([(m["act"], m["result"]) for m in got["moves"]] == [("send", "failed")] * 3 and got["left"] == 1, "  failed asks spend the pass's cap as any act, and a row's second move goes where its first has no proof")
+
+put(stop(park_gen=1))
+dues = iter([NOW + 540, NOW + 1200])
+with handlers(G1=(moves(act="start"), moves(act="send"))), patch.object(rd, "apply", lambda *a: (False, rd.NOT_DUE)), patch.object(rd, "next_at", lambda *a: next(dues)):
+    ok(rd.survey(ns(), NOW)["parks"][0]["next"] == NOW + 540, "  a row of two moves is due at the sooner one")
+
+put(stop(park_gen=1))
+old_job = dict(at(), job_id=None)
+ok(rd._apart(ns(), S, "r", old_job, [(S, {"r": old_job, "t": dict(old_job, branch="x")})]) == "", "  two entries older than job ids are not one job for it")
+
+print("  the carried defects")
+SPENT = {"tries": {A1 + " other": {"n": 2, "waits": 0, "at": 5}}, "held": {}, "closed": []}
+put(old("r", 2, redrive={"tries": None, "unread": []}))
+ok(go("close", rid="d" * 32, result="failed").startswith("refused: its spend"), "  a close on a copy whose spend did not read is no `stale`")
+shared = dict(old("r", 2, redrive=SPENT), state=q.TRANSFERRING, local_owner="laptop", lease_n=9)
+fleet({"r": shared})
+back = local("plain", "r", old("r", 2, redrive={"tries": None, "unread": []}, fallback_store="fleet", fallback_url=S.url))
+with handlers(transient=moves()):
+    fleet({"r": {f: v for f, v in shared.items() if f != "redrive"}})
+    ok(rd.survey(ns(), NOW)["parks"][0]["proposal"].startswith("wake"), "  a fallback whose store's copy was never redriven: the listing proposes its wake, as the pass makes it")
+    fleet({"r": shared})
+with handlers(transient=moves()):
+    setting("redrive", "dry")
+    ok([m["result"] for m in by_sweep()["moves"]] == ["dry"] and q.Local("plain").entries()["r"]["redrive"] == {"tries": None, "unread": []}
+       and rd.survey(ns(), NOW)["parks"][0]["proposal"].startswith("wake"), "  a fallback parked with an unread spend: dry and the listing propose its wake, and write nothing")
+    setting("redrive", "on")
+    got = by_sweep()
+    e = q.Local("plain").entries()["r"]
+    back = local("plain", "r", old("r", 2, redrive={"tries": None, "unread": []}, fallback_store="fleet", fallback_url=S.url))
+    here_store = type(q.Local("plain"))
+    real_do = here_store.do
+
+    def queued_first(self, ops, why, **kw):
+        local("plain", "r", dict(self.entries()["r"], state="queued", park=None))
+        return real_do(self, ops, why, **kw)
+    with patch.object(here_store, "do", queued_first):
+        late = by_sweep()
+    ok(not late["moves"] and not late["unread"], "  one somebody queued meanwhile is left to them, and is no fault (%s)" % late)
+ok([m["result"] for m in got["moves"]] == ["queued"] and e["redrive"]["tries"][A1 + " other"]["n"] == 3 and e["lease_n"] == 9,
+   "  on: its store's count is read, and the wake is its third (%s)" % got)
+back.unlink()
+reads = [(["%s" % S.url], None), (None, "PermissionError")]
+real_read = q.common.config_read
+with patch.object(q.common, "config_read", lambda name: reads.pop() if name == rd.HOME_KEY and reads else real_read(name)):
+    ok([x["what"] for x in rd.survey(ns(), NOW)["unread"]] == ["fleet"], "  a home's key that fails once is an unread fleet, whatever it reads next")
+if os.geteuid():
+    folder = q.cache() / "queue-local"
+    folder.chmod(0o400)
+    with patch.object(q, "local_stores", lambda: []):   # Python 3.14's is_dir() says no to a folder it may not look at
+        ok("local=*" in [x["what"] for x in rd.survey(ns(), NOW)["unread"]], "  a folder of stores that lists and cannot be entered is unread on any Python")
+    folder.chmod(0o700)
+
+print("  inside the real sweep")
+fleet({"r": old("r", 2)})
+turns, asked[:] = [], []
+CTX = ["--cap", "1", "--launchctl", str(T / "launchctl"), "--prefix", "org.example.claude", "--jobbin", str(Path(QB).parent / "dispatch")]
+
+
+def sweeping(**kw):
+    q._FRESH.clear()
+    with patch.object(q, "claim", lambda ctx: turns.append(list(asked)) or []), contextlib.redirect_stdout(io.StringIO()) as buf, \
+            patch.object(q, "kicks_mid_pass", lambda *a: turns.append(("kick", len(asked)))):
+        return q.main(["sweep", *CTX]), buf.getvalue()
+
+
+with handlers(transient=moves()):
+    rc, text = sweeping()
+ok(rc == 0 and turns[:3] == [[], ("kick", 0), ("kick", 1)] and asked == ["r"] and at()["state"] == "queued" and "redrive: wake fleet:r" in text, "  after its claim and a kick's, and a kick heard meanwhile is asked again (%s)" % text)
+for fault in (RuntimeError("no"), SystemExit(2)):
+    with patch.object(rd, "sweep", side_effect=fault):
+        said.clear()
+        ok(sweeping()[0] == 0 and "redrive-error" in [k for k, _ in said], "  one that raises or exits ends no sweep (%s)" % type(fault).__name__)
+with patch.object(rd, "run", side_effect=AssertionError("read")):
+    ok(sweeping()[0] == 0 and not [k for k, _ in said if k == "redrive-pass"], "  with no cause enabled it reads nothing")
+setting("redrive")
+setting("redrive-per-pass")
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

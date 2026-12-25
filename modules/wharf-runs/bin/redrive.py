@@ -1,25 +1,29 @@
 """The queue's park pass (docs/park-wakes-redo-2026-12-22.md): what each parked job would do next, and why it stays.
 
-dispatch-queue loads it and hands itself in as Q. Three parts: the conditional operation a pass will commit (S4, below
-the listing), which no pass sends before S5, though its `carry` runs at every put over a ledger job; one parked job's ask
-to its scope's skipper (S6, `tell_skipper`), which nothing calls before S7; and the reader, `lift --cleared --dry-run`
-(S3): every park in the stores this host reaches, with holdcode's row for it (`describe`). The reader takes committed
-entries only: an outbox prediction or a last fetch proves nothing, so a store that does not answer is named as unread,
-never shown from a copy. It writes no queue entry, card, stand or cached judgement; the listing sends nothing. Every text an entry carries is scanned
-(holdcode.park_why) before it is printed; describe's own words are the table's.
+dispatch-queue loads it and hands itself in as Q. Four parts. The reader, `lift --cleared --dry-run` (S3): every park in
+the stores this host reaches, with holdcode's row for it (`describe`). It takes committed entries only: an outbox
+prediction or a last fetch proves nothing, so a store that does not answer is named as unread, never shown from a copy. It
+writes no queue entry, card, stand or cached judgement and sends nothing. One parked job's ask to its scope's skipper (S6,
+`tell_skipper`), which nothing calls before S7. The conditional operation a pass commits (S4), whose `carry` runs at every
+put over a ledger job. And the pass (S5, last): the sweep's and `lift --cleared`'s one selection, under one switch, brake,
+time bound and cap. It moves the rows HANDLERS names and no other, and none is named yet: each later step adds its own.
+Every text an entry carries is scanned (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
 
 import contextlib
 import copy
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shlex
+import subprocess
+import sys
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 WITHHELD = "(withheld: its text did not pass the scan)"
 JOB_ID = re.compile(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")   # the queue's own: it names nothing, scan or none
@@ -60,10 +64,11 @@ def snapshots(q: Any, registry: tuple, say: Any) -> "tuple[list, list]":
     def failed(what: str, x: Exception) -> None:
         unread.append({"what": what, "why": say("%s: %s" % (type(x).__name__, x))})
 
-    url = q.home()
+    lines, why = q.common.config_read(HOME_KEY)   # one read: a key that reads again a moment later would hide the store unsaid
+    url = q.home_of(lines)
     if url:
         found.append(q.Fleet(url))
-    elif q.common.config_read(HOME_KEY)[1]:   # no home, or one that does not read: only the second hides parks
+    elif why:   # no home, or one that does not read: only the second hides parks
         unread.append({"what": "fleet", "why": "the queue home's key (%s) does not read" % HOME_KEY})
     try:
         shared = q.scope_stores(reg)
@@ -71,6 +76,11 @@ def snapshots(q: Any, registry: tuple, say: Any) -> "tuple[list, list]":
     except Exception as x:   # noqa: BLE001  # cq: broad-except the scopes' stores fail alone, the rest still listed
         failed("scope=*", x)
     try:
+        folder = q.cache() / "queue-local"
+        with contextlib.suppress(FileNotFoundError):   # none here. Any other error is raised: Python 3.14's is_dir() hides it
+            for name in os.listdir(folder):
+                with contextlib.suppress(FileNotFoundError):   # gone since, or a link to nothing: no store
+                    os.stat(folder / name)
         found += q.local_stores()
     except Exception as x:   # noqa: BLE001  # cq: broad-except this host's folders fail alone, the rest still listed
         failed("local=*", x)
@@ -198,25 +208,27 @@ def row(q: Any, store: str, k: str, e: dict, say: Any, t: float, after: "list | 
             "actor": d["actor"], "handler": "" if owner else d["handler"], "built": d["deadline"] is None, "cause": d["cause"],
             "said": say("waits on " + ", ".join(after) if after else park.get("why") or park.get("reason")),
             "proof": d["proof"], "move": d["move"], "stays": _stays(q, e, park, d, owner), "deadline": _deadline(d, at, t),
-            "owner_need": d["move"] if owner else ""}
+            "owner_need": d["move"] if owner else "", "proposal": "", "next": 0}   # the pass's own word: survey, by `propose`
 
 
-def survey(q: Any, t: float) -> dict:
-    """Every park of every store that read, oldest first (a blocked successor by its queue time), and what did not read."""
+def survey(q: Any, t: float, held: str = "") -> dict:
+    """Every park of every store that read, oldest first (a blocked successor by its queue time), and what did not read. A
+    row the pass has a proof for says what it would do now, all of them, whatever its cap. HELD, the brake's word: nothing is probed."""
     registry = q.common.read_registry()   # once: the stores, the scan and the fence judge by the same words
     say = scanner(q, registry)
     read, unread = snapshots(q, registry, say)
     at = None if registry[1] else q.common.scope_resolver(registry[0] or {})
-    rows, notes, whole, unjudged = [], [], not unread, 0   # an unread store may hold a predecessor's newer run
-    stores = [store_said(q, s, say, registry) for s, _ in read]
+    rows, notes, whole, unjudged, asked = [], [], not unread, 0, []   # an unread store may hold a predecessor's newer run
+    stores, until = [store_said(q, s, say, registry) for s, _ in read], time.monotonic() + PASS_BUDGET
     for store, (s, entries) in zip(stores, read):
         for k, e in entries.items():
             try:
                 if q.ledger_state(e) == q.PARKED:
                     rows.append(row(q, store, k, e, say, t))
+                    asked += [(rows[-1], s, k, e)] if rows[-1]["row"] in HANDLERS and _mine(q, rows[-1]) else []
                 elif e.get("state") != "queued" or not e.get("after") or q._num(e.get("after_clear_at")):
                     continue   # the stamp: every predecessor was proved landed, and is judged no more
-                elif not whole:
+                elif not whole or held or time.monotonic() >= until:
                     unjudged += 1
                 else:
                     proved, untold, torn = ended_unlanded(q, s, k, e, read, at, t)
@@ -230,9 +242,21 @@ def survey(q: Any, t: float) -> dict:
             except Exception as x:   # noqa: BLE001  # cq: broad-except one malformed entry is named, never the listing's end
                 unread.append({"what": "%s:%s" % (store, say(k)), "why": "this entry does not read (%s)" % type(x).__name__})
     if unjudged:
-        notes.append("%d queued jobs wait on another branch; whether it ended unlanded needs every store read" % unjudged)
+        notes.append("%d queued jobs wait on another branch; whether it ended unlanded %s" % (
+            unjudged, "is not asked while " + held if held else "was not asked, this listing's time was spent" if whole else "needs every store read"))
     rows.sort(key=lambda r: (r["at"], r["store"], r["key"]))
-    return {"parks": rows, "stores": stores, "notes": notes, "partial": bool(unread), "unread": unread}
+    held = held or ("the scope registry does not read" if registry[1] else "")   # as the pass: no scope's fence can be judged
+    for r, s, k, e in sorted(asked, key=lambda x: (x[0]["at"], x[0]["store"], x[0]["key"])):
+        if held or time.monotonic() >= until:
+            r["stays"] = "its proof was not asked: " + (held or "this listing's time for proofs was spent")
+            continue
+        try:
+            op, _, why, r["next"] = propose(q, s, k, mended(q, e, k, read)[0], read, until)
+        except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one failed proof is said on its own row
+            op, why = None, "its proof failed (%s)" % type(x).__name__
+        r["proposal"] = "%s: %s" % (op["act"], say(op["why"])) if op else ""
+        r["stays"] = "this listing moves nothing" if op else say(why)
+    return {"parks": rows, "stores": stores, "notes": notes, "partial": bool(unread), "unread": unread, "held": held}
 
 
 # ---- the ask (S6): one parked job told to its scope's own skipper, over the one road that wakes them -----------------
@@ -343,14 +367,18 @@ def _lines(r: dict, t: float) -> "list[str]":
                                                  " on " + r["host"] if r["host"] else ""),
             "    code %s (row %s, kind %d) · next: the %s%s" % (r["code"], r["row"], r["kind"], r["actor"], by),
             "    cause: %s%s" % (r["cause"], " · said: " + r["said"] if r["said"] else ""),
-            "    proof it needs: " + r["proof"], "    then: " + r["move"], "    stays: " + r["stays"],
+            "    proof it needs: " + r["proof"], "    then: " + r["move"]] + (
+                ["    the pass would now: " + r["proposal"]] if r["proposal"] else []) + [
+            "    stays: " + r["stays"] + ("; next try after " + _when(r["next"]) if r["next"] else ""),
             "    card by the plan: " + r["deadline"], "    owner: " + (r["owner_need"] or "nothing now")]
 
 
 def listing(q: Any, as_json: bool = False) -> int:
     """`lift --cleared --dry-run`: the survey printed. 4 when any store or entry did not read, what did still shown."""
     t = q.now()
-    got = survey(q, t)
+    got = dict(survey(q, t, brake(q)), mode=q.queue_limit(MODE))
+    held = got["held"]   # what kept its proofs from being asked; stands(q): what would hold the pass alone
+    got["held"] = held or stands(q)
     if as_json:
         print(json.dumps(got, sort_keys=True))
         return 4 if got["partial"] else 0
@@ -361,6 +389,7 @@ def listing(q: Any, as_json: bool = False) -> int:
     blocked = sum(r["row"] == "after" for r in got["parks"])
     print("%d parked (%d for the owner), %d queued behind a dead branch, %d built · read: %s · nothing was moved" % (
         len(got["parks"]) - built - blocked, owner, blocked, built, ", ".join(got["stores"]) or "no store"))
+    print("the pass here: wharf-runs/redrive is %s%s" % (got["mode"], "; nothing was probed: " + held if held else "; it is held: " + got["held"] if got["held"] else ""))
     for n in got["notes"]:
         print("note: " + n)
     for x in got["unread"]:
@@ -377,6 +406,7 @@ def listing(q: Any, as_json: bool = False) -> int:
 OP, TRIES, NO_TIP, CLOSED_KEEP = "redrive", 3, "unknown", 16
 BY = ("sweep", "tick")   # the pass's own word (R5), or the tug's; never a person's
 SHA = re.compile(r"[0-9a-f]{40}")
+NOT_DUE = "refused: not due before "
 # holdcode's rows each act may take, every other refused. A row here is a kind an act fits, not a proof: its caller brings
 # that, and S14 the one restart that G11, `failed` and `died` share
 WAKE_ROWS = ("transient", "no-brief", "review-held")
@@ -616,7 +646,7 @@ def _act(q: Any, cur: dict, op: dict) -> str:
     if due is None:
         return "refused: its %d tries are spent" % TRIES
     if at < due:
-        return "refused: not due before %d" % due
+        return "%s%d" % (NOT_DUE, due)
     rec, r = cur.setdefault("redrive", {}), spent(cur, book, now["code"], tip)
     rec.setdefault(book, {})["%s %s" % (tip, now["code"])] = dict(r, n=r["n"] + 1, at=at)
     if act == "wake":
@@ -634,10 +664,13 @@ def _close(q: Any, cur: dict, op: dict) -> str:
     why = _fenced(q, cur, op)
     if why:
         return why
-    held = (cur.get("redrive") or {}).get("held") or {}
+    rec = cur.get("redrive") or {}
+    held = rec.get("held") or {}
     act = next((a for a, h in held.items() if h["rid"] == op["rid"]), None)
     if act is None:
-        return "stale"
+        if op["rid"] in (rec.get("closed") or []):
+            return "closed already"   # by this word sent twice, or let go since: a later run or reservation took its place
+        return "refused: its spend does not read" if "unread" in rec else "stale"   # unread: another copy may hold it
     if op["result"] not in CLOSES[act] or op["code"] != held[act]["park"]["code"]:
         return "refused: malformed"
     h = held[act]
@@ -648,3 +681,369 @@ def _close(q: Any, cur: dict, op: dict) -> str:
         cur["redrive_receipt"] = {"park": h["park"], "rid": op["rid"], "at": op["at"]}
     _let_go(cur["redrive"], act)
     return "closed"
+
+
+# ---- the pass (S5): one bounded selection, made by the sweep and by `lift --cleared` alike -----------------------------
+MODE, PER_PASS = "wharf-runs/redrive", "wharf-runs/redrive-per-pass"
+BRAKE_FILE, BRAKE_KEY = ".studio-brake", "wharf-runs/brake-label"   # what wharf's brake_refusal reads (a case holds the two equal)
+PASS_BUDGET = 120   # s: no row's proof starts past it; one under way ends by the bound it is given, or by its own calls'
+FIRST_S = 30   # s: what the one park every pass looks at has for its proof, however long the stores took
+UNTRIED = "0" * 40   # a commit nobody tried: what the ledger refuses there, it refuses at every tip
+
+
+class Handler(NamedTuple):
+    """One cause's move. PROVE(q, s, k, e, until) reads the current evidence, by the monotonic time UNTIL, and changes
+    nothing: a dict for `operation` (its `why`, and the live `tip` of a wake or a start), or the reason it stays, a str.
+    EFFECT(q, s, k, e, op) makes a reserved start or send and returns the word `close` takes; None, or a crash, is an end
+    nobody knows, and leaves the reservation standing."""
+    act: str
+    prove: Callable[..., Any]
+    effect: Optional[Callable[..., Optional[str]]] = None
+
+
+HANDLERS: "dict[str, tuple[Handler, ...]]" = {}   # a holdcode row: its moves, the first the ledger would take now made. A step adds its own once whole
+
+
+def brake(q: Any) -> str:
+    """Why nothing may be probed or moved for the studio brake, "" only where it is known to be off. wharf's own reading
+    lets a start go where a probe fails; here a configured job that cannot be read holds the pass."""
+    unread = "whether the studio brake holds could not be told (%s)"
+    if os.path.lexists(q.common.CONFIG / "wharf-runs/builder-source"):
+        return unread % "a builder's own home shows none of its owner's"   # the owner's pass reaches the same parks
+    try:
+        os.stat(os.path.join(os.path.expanduser("~"), BRAKE_FILE))
+        return "the studio brake holds (its file is there)"
+    except FileNotFoundError:
+        pass
+    except OSError as x:
+        return unread % type(x).__name__
+    lines, why = q.common.config_read(BRAKE_KEY)
+    if why:
+        return unread % (BRAKE_KEY + " does not read")
+    if not lines:
+        return ""
+
+    launchctl = os.environ.get("WHARF_LAUNCHCTL") or (q.LAUNCHCTL if sys.platform == "darwin" else "")
+    if not launchctl:
+        return ""   # the key names a launchd job, and only a Mac has those to stop
+
+    def ran(*argv: str) -> str:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=20)
+        return r.stdout if r.returncode == 0 else ""
+    try:
+        job = ran(launchctl, "list", lines[0])
+        pid = re.search(r'"PID"\s*=\s*(\d+);', job)
+        stat = ran("ps", "-o", "stat=", "-p", pid.group(1)).strip() if pid else ""
+    except (OSError, subprocess.SubprocessError) as x:
+        return unread % type(x).__name__
+    if not job.strip():
+        return unread % "launchctl does not list its job"
+    if pid and not stat:
+        return unread % "its process does not read"
+    return "the studio brake holds (its job is stopped)" if stat.startswith("T") else ""   # a job with no process has none stopped
+
+
+def stands(q: Any, whole: bool = True) -> str:
+    """Why this host's pass may do nothing now, "" when it may. WHOLE asks the host's own standing too, as its claim does."""
+    why = brake(q) or ("this Mac is in a DarkWake" if q.dark_wake() else "")
+    if why or not whole:
+        return why
+    if not q.claims_here():
+        return "this host's queue-mode is writes"
+    if q.common.config_read(HOME_KEY)[1]:
+        return "whether this host is retired could not be told"   # retirement_view reads such a key as no home, so no register
+    try:
+        try:
+            retired = q.retirement_view()
+        except q.Unreachable:
+            retired = q.retirement_view(cached=True)
+    except (q.Unreachable, q.Torn):
+        return "whether this host is retired could not be told"
+    return "this host is retired" if q.host_name() in retired else ""
+
+
+def _changed(q: Any, mode: str) -> str:
+    """Why a pass that began in MODE stops now, "" when it goes on: what this machine alone answers, so it is asked last."""
+    return stands(q, whole=False) or ("%s changed" % MODE if q.queue_limit(MODE) != mode else "")
+
+
+def _mine(q: Any, d: dict) -> bool:
+    """Whether a pass may look at a park of row D: neither the owner's nor built work, which is shown, never moved."""
+    return d["actor"] != q.hold_mod().OWNER and not d.get("built") and d["deadline"] is not None
+
+
+def _apart(q: Any, s: Any, k: str, e: dict, read: list) -> str:
+    """Why parked E may not be the whole of its job, "" when READ, every store that answered, shows nothing else of it. A
+    store that did not read holds back only the jobs that are also in it."""
+    if e.get("fallback_store") and e["fallback_store"] not in [st.name for st, _ in read]:
+        return "its shared store did not read"
+    for st, entries in read:
+        for ok, o in entries.items():
+            if (st.name, ok) != (s.name, k) and e.get("job_id") and o.get("job_id") == e["job_id"] and o.get("state") != q.TRANSFERRING \
+                    and q.ledger_state(o) != q.DONE:
+                return "another store or key holds this job too"
+    return ""
+
+
+def propose(q: Any, s: Any, k: str, e: dict, read: list, until: float) -> "tuple[Optional[dict], Optional[Handler], str, int]":
+    """(op, its handler, why not, the next try's time or 0) for parked E: the first move of its row that is proved and that
+    the ledger would take as E stands. The ledger's own reducer is asked before the proof too, for a commit nobody tried,
+    so a park whose delay, wakes or attempts hold it costs no probe."""
+    why, due = _apart(q, s, k, e, read), 0
+    park = None if e.get("state") == "queued" else q.park_of(e)   # a job behind a dead branch has no park
+    for h in () if why else HANDLERS.get(q.hold_mod().describe(e, park)["row"], ()):
+        if h.act == "wake" and not q._whole(e.get("park_gen")):
+            why = "its park is older than the record of whether its run had built: a person's put moves it"   # number_park, S4
+            continue
+        got: Any = {} if h.act == "send" else {"tip": UNTRIED}
+        for proof in (False, True):
+            if proof:
+                got = h.prove(q, s, k, e, until)
+                if not isinstance(got, dict):
+                    why = got if isinstance(got, str) and got else "its proof does not read"
+                    break
+            op = operation(q, s, k, e, h.act, **got)
+            took, why = apply(q, copy.deepcopy(e), op)
+            if not took:
+                if why.startswith(NOT_DUE):
+                    at = next_at(q, e, BOOK[h.act], op["code"], op.get("tip") or NO_TIP) or 0
+                    due = min(due or at, at) if at else due   # the soonest of the row's moves
+                break
+        else:
+            return op, h, "", 0
+    return None, None, why, due
+
+
+def mended(q: Any, e: dict, k: str, read: list) -> "tuple[dict, dict]":
+    """(E, or E with its spend whole; the fields that make it so, {} for none), nothing written: a job's local fallback that parked here before its spend was read from its shared store
+    never goes home while it is parked (migrate_local moves queued entries alone), so that store's copy, frozen meanwhile, is read now."""
+    rec = e.get("redrive")
+    if not isinstance(rec, dict) or "unread" not in rec or not e.get("fallback_store"):
+        return e, {}
+    cur = next((es.get(k) for st, es in read if st.name == e["fallback_store"] and q.same_url(getattr(st, "url", ""), e.get("fallback_url"))), None)
+    if not cur or cur.get("id") != e.get("id") or cur.get("state") != q.TRANSFERRING:
+        return e, {}
+    new = copy.deepcopy(e)
+    reread(new, cur)
+    if "unread" in (new.get("redrive") or {}):
+        return e, {}
+    fields = {"redrive": new.get("redrive"), "park_gen": new.get("park_gen"),   # one numbering for both copies, as fallback_spend's
+              "lease_n": max(q._whole(e.get("lease_n")), q._whole(cur.get("lease_n")))}
+    return {f: v for f, v in dict(new, **fields).items() if v is not None or f not in fields}, fields   # as the store's `set` leaves it
+
+
+def mend(q: Any, s: Any, k: str, e: dict, read: list) -> "dict | None":
+    """E as the store holds it once its spend is whole, or None where it is this park no more."""
+    fields = mended(q, e, k, read)[1]
+    if not fields:
+        return e
+    s.do([{"op": "set", "key": k, "fields": fields, "at": q.now(),
+           "cond": {"id": e["id"], "state": q.PARKED, "park": e["park"], "redrive": e["redrive"]}}],
+         "its spend read from %s" % e["fallback_store"], defer=False)
+    now = s.entries().get(k) or {}
+    return now if now.get("id") == e["id"] and now.get("state") == q.PARKED and now.get("park") == e["park"] else None
+
+
+def settle(q: Any, s: Any, k: str, rid: str, result: str) -> str:
+    """Reservation RID closed with RESULT, asked again while no answer comes: its id fences it. One left open is said."""
+    got = "unconfirmed"
+    for n in range(3):
+        if n:
+            time.sleep(1)
+            if hasattr(s, "down_key"):
+                q._DOWN.pop(s.down_key(), None)   # or this ask is answered from the last one's failure, and never made
+        try:
+            e = s.entries().get(k)
+        except (q.Unreachable, q.Torn, OSError):
+            continue
+        got = commit(q, s, operation(q, s, k, e, "close", rid=rid, result=result)) if e else "gone"
+        if got != "unconfirmed":
+            break
+    if got not in ("closed", "closed already", "stale", "gone", "moved"):
+        q.event("redrive-open", key="%s:%s" % (s.name, k), rid=rid, result=result, why=got)
+    return got
+
+
+def _kept(q: Any, e: dict, op: dict) -> str:
+    """Why reservation OP may not go out for E, read back: "" while it stands on the same park, still not the owner's, and
+    nothing on the entry stops it."""
+    hold = ((e.get("redrive") or {}).get("held") or {}).get(op["act"]) or {}
+    if hold.get("rid") != op["rid"]:
+        return "its reservation is gone"
+    if e.get("state") != q.PARKED or hold.get("park") != mark(q, e):
+        return "its park changed"
+    d = q.hold_mod().describe(e, q.park_of(e))
+    if not _mine(q, d):
+        return "its park is no longer the pass's"
+    return _unsafe(q, e, "start", d["row"]) if op["act"] == "start" else ""
+
+
+def act(q: Any, s: Any, k: str, op: dict, h: Handler) -> "tuple[str, bool]":
+    """(what became of OP, whether it is one of the pass's actions). A wake ends with its write. A start or a send goes out
+    only from its own confirmed reservation, read back on the park it was made for, with this host's standing asked before
+    that read and the brake and the switch after it."""
+    got = commit(q, s, op)
+    if op["act"] == "wake" or got not in ("reserved", "unconfirmed"):
+        return got, got in ("queued", "unconfirmed")
+    if got == "unconfirmed" or h.effect is None:
+        settle(q, s, k, op["rid"], "failed")   # it may have landed: nothing went out for it
+        return got if h.effect else "failed: no effect is built", True
+    e: dict = {}
+    try:
+        why = stands(q)
+        if not why:
+            e = s.entries().get(k) or {}
+            why = _kept(q, e, op) or _changed(q, "on")
+    except Exception as x:   # noqa: BLE001  # cq: broad-except nothing goes out on a read that failed
+        why = "its reservation did not read back (%s)" % type(x).__name__
+    if why:
+        settle(q, s, k, op["rid"], "wait" if op["act"] == "start" else "failed")   # a hold is no try of a start's
+        return "held: " + why, True
+    try:
+        result = h.effect(q, s, k, e, op)
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except it may have gone out: the reservation stands
+        result, why = None, " (%s)" % type(x).__name__
+    if result not in CLOSES[op["act"]]:
+        q.event("redrive-open", key="%s:%s" % (s.name, k), rid=op["rid"], why="its end is not known" + why)
+        return "its end is not known" + why, True
+    settle(q, s, k, op["rid"], result)
+    return result, True
+
+
+@contextlib.contextmanager
+def _alone(q: Any) -> "Iterator[bool]":
+    """Whether this is the host's only pass: the sweep's and a hand's never share a cap or a place to go on from."""
+    q.qdir().mkdir(parents=True, exist_ok=True)
+    with open(q.qdir() / "redrive.lock", "a", encoding="utf-8") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def _resume(q: Any, row: "Optional[list]" = None, save: bool = False) -> list:
+    """Where the last pass's time ran out: the first ROW it did not look at, kept here (SAVE; None once a pass saw them all)."""
+    p = q.qdir() / "redrive-next.json"
+    if not save:
+        at = q._jread(p.name).get("from")
+        return at if isinstance(at, list) and [type(x) for x in at] in ([int, str, str], [float, str, str]) else []
+    if row or p.exists():
+        tmp = p.with_name(".%s.%d.tmp" % (p.name, os.getpid()))
+        tmp.write_text(json.dumps({"from": row} if row else {}), encoding="utf-8")
+        os.replace(tmp, p)
+    return []
+
+
+def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple) -> list:
+    """[(when it parked, its store's name, its key, the store, the entry)] of every row a handler may look at, oldest first
+    across the stores; a queued job behind another branch by its queue time, once a step can move one."""
+    rows, whole = [], not unread   # a store unread, as the listing judges it: a malformed entry met below hides nobody else
+    for s, entries in read:
+        for k, e in entries.items():
+            try:
+                park = q.park_of(e)
+                if q.ledger_state(e) == q.PARKED:
+                    d, at = q.hold_mod().describe(e, park), q._num(park.get("at"))
+                elif e.get("state") == "queued" and e.get("after") and not q._num(e.get("after_clear_at")) and whole:
+                    d, at = q.hold_mod().describe(e, None), q._num(e.get("queued_at"))
+                else:
+                    continue
+                if d["row"] in HANDLERS and _mine(q, d):
+                    rows.append((at, s.name, k, s, e))
+            except Exception as x:   # noqa: BLE001  # cq: broad-except one malformed entry is named, never the pass's end
+                unread.append({"what": "%s:%s" % (store_said(q, s, say, registry), say(k)), "why": "this entry does not read (%s)" % type(x).__name__})
+    return sorted(rows, key=lambda r: r[:3])
+
+
+def _walk(q: Any, got: dict) -> None:
+    """The pass itself, GOT filled in: oldest first, from where the last one's time ran out."""
+    until, registry = time.monotonic() + PASS_BUDGET, q.common.read_registry()
+    if registry[1]:
+        got["held"] = "the scope registry does not read"   # no scope's fence can be judged
+        return
+    say = scanner(q, registry)
+    read, got["unread"] = snapshots(q, registry, say)
+    rows, start = chosen(q, read, got["unread"], say, registry), _resume(q)
+    first = next((i for i, r in enumerate(rows) if list(r[:3]) >= start), 0) if start else 0
+    rows, late, used, cap = rows[first:] + rows[:first], None, 0, q.queue_limit(PER_PASS)
+    at = q.common.scope_resolver(registry[0] or {})
+    for i, (_, _, k, s, e) in enumerate(rows):
+        if time.monotonic() >= until and i:   # the first is always looked at, so no store read, however slow, stops them all
+            late, got["unexamined"] = list(rows[i][:3]), len(rows) - i
+            break
+        got["held"] = _changed(q, got["mode"])
+        if got["held"] or used >= cap:
+            got["left"] = len(rows) - i
+            break
+        where = {"store": store_said(q, s, say, registry), "key": say(k)}
+        try:
+            if e.get("state") == "queued" and not ended_unlanded(q, s, k, e, read, at, q.now())[0]:
+                continue   # its predecessor is not proved dead
+            e = mend(q, s, k, e, read) if got["mode"] == "on" else mended(q, e, k, read)[0]
+            if e is None:
+                continue   # somebody moved it
+            op, h, _, _ = propose(q, s, k, e, read, until if i else max(until, time.monotonic() + FIRST_S))
+            if not op:
+                got["stay"] += 1
+                continue
+            got["held"] = _changed(q, "on") if got["mode"] == "on" else ""   # its proof took time
+            if got["held"]:
+                got["left"] = len(rows) - i
+                break
+            result, spent_one = act(q, s, k, op, h) if got["mode"] == "on" else (commit(q, s, op, dry=True), False)
+            used += spent_one
+            got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=result))
+        except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one park's failure never ends the pass
+            got["unread"].append({"what": "%(store)s:%(key)s" % where, "why": "its move failed (%s)" % type(x).__name__})
+            q.event("redrive-error", key="%s:%s" % (s.name, k), why=type(x).__name__)
+    if not got["held"]:
+        _resume(q, late, save=True)
+
+
+def run(q: Any, hand: bool = False) -> dict:
+    """One pass on this host, the sweep's or a HAND's. `on` moves at most redrive-per-pass parks, of every store and act
+    together; `dry` logs every proposal and moves none; `off`, or a hold, looks at nothing."""
+    got: dict = {"mode": q.queue_limit(MODE), "held": "", "moves": [], "stay": 0, "left": 0, "unexamined": 0, "unread": []}
+    if got["mode"] == "off":
+        return dict(got, held="%s is off" % MODE)
+    with _alone(q) as alone:
+        got["held"] = "another pass of this host is running" if not alone else \
+            "an unattended session moves no park" if q.caller_unattended() else stands(q)
+        if not got["held"]:
+            _walk(q, got)
+    q.event("redrive-pass", host=q.host_name(), mode=got["mode"], hand=hand, held=got["held"], moves=len(got["moves"]),
+            **{f: got[f] for f in ("stay", "left", "unexamined")}, unread=len(got["unread"]))
+    return got
+
+
+def _said(got: dict) -> "list[str]":
+    dry = got["mode"] == "dry"
+    out = ["%s %s:%s: %s (%s)" % ("would " + m["act"] if dry else m["act"], m["store"], m["key"], m["why"], m["result"]) for m in got["moves"]]
+    if got["held"]:
+        out.append("the park pass is held: " + got["held"])
+    if got["unexamined"] or got["left"]:
+        out.append("not looked at: %d (%s)" % (got["unexamined"] or got["left"], "its time was spent; the next pass starts there" if got["unexamined"]
+                                               else "held" if got["held"] else "the pass's %s was reached" % PER_PASS))
+    return out + ["PARTIAL — not read: %(what)s: %(why)s" % x for x in got["unread"]]
+
+
+def sweep(q: Any) -> bool:
+    """The sweep's call: whether a pass ran. With no row to move none does: a second fetch of each store, every time, would
+    tell nobody anything."""
+    if HANDLERS:
+        print("".join("redrive: %s\n" % x for x in _said(run(q))), end="")
+    return bool(HANDLERS)
+
+
+def by_hand(q: Any, as_json: bool = False) -> int:
+    """`lift --cleared`: the same pass, its result printed. 3 where it was held, 4 where a store or an entry did not read."""
+    got = run(q, hand=True)
+    if as_json:
+        print(json.dumps(got, sort_keys=True))
+    else:
+        moved = 0 if got["mode"] != "on" else sum(m["result"] in ("queued", "started", "sent") for m in got["moves"])
+        print("\n".join(_said(got) + ["%s is %s: %d moved, %d proposed, %d stay%s" % (
+            MODE, got["mode"], moved, len(got["moves"]), got["stay"], "" if HANDLERS else "; no cause has its proof built yet")]))
+    return 3 if got["held"] else 4 if got["unread"] else 0
