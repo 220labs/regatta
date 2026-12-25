@@ -2920,6 +2920,84 @@ def build_tier(brief_text, brief_class=""):
     return blueprintlib.brief_tier(brief_text) or ("principal-worker" if brief_class == "principal-worker" else None)
 
 
+DESIGN_NOTE = ("This run writes a design: its plan's steps are seeded once the doc lands, so write no docs/handoff/ "
+               "brief for them.")
+
+
+def design_leftovers(wt: Path, main: str, own: Path, started: "str | None", since: str,
+                     prepared: bool) -> "tuple[list, bytes | None]":
+    """What a design run left for its own plan's steps: (docs/handoff briefs to take off the branch, the bytes to put
+    back on OWN, the run's brief, or None). Such a brief's every `Steps:` pair is a step of a doc the branch adds over
+    origin/MAIN, none of them wip and one at least still owed; a brief holding a D-item, answered or not, or a scaffold
+    blank stays, the question and its answer being the owner's. Only a brief written since the run's own was seeded counts (the commit since
+    origin/MAIN that put STARTED, its blob, on OWN; SINCE, the run's start, where none does), so one a build left before
+    it stays; OWN counts only rewritten, and is put back until a preparation has taken it off (PREPARED). A brief naming
+    a step STARTED names is the rest of the run's own task and stays. ([], None) where keel is not there or cannot say:
+    the brief then holds, as before."""
+    try:
+        k = v.common.load_source("run_vendor_keel", str(v.common.tool("keel")))
+        base = "origin/" + main
+
+        def names(*args):
+            return {p for p in v.git(wt, *args).split("\0") if p}
+        adds = names("diff", "--name-only", "-z", "-M", "--diff-filter=A", base + "...HEAD")
+        adds -= names("ls-tree", "-r", "-z", "--name-only", base)
+        was = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", started or ""], capture_output=True, timeout=60)
+        was = None if was.returncode else was.stdout
+        mine = set() if was is None else set(k.brief_step_pairs(was.decode(errors="replace"), wt))
+
+        def leftover(path):
+            text = path.read_text()
+            pairs = k.brief_step_pairs(text, wt)
+            if not pairs or mine & set(pairs) or any(doc not in adds for doc, _ in pairs):
+                return False
+            if k.blanks(text) or k.parse(text)[1]:   # an open question holds, and an answer would go with the brief
+                return False
+            owed = False
+            for doc, sid in pairs:
+                step = {x["id"]: x for x in k.keel_parse(k._brief_doc_lines(wt, doc))["steps"]}.get(sid)
+                if step and step["status"] in ("done", "superseded"):
+                    continue
+                if not step or step["status"] == "wip":   # a step the run started is its own; any other is owed
+                    return False
+                owed = True
+            return owed
+
+        rel = own.relative_to(wt).as_posix()
+        for commit in v.git(wt, "rev-list", "--reverse", "--topo-order", base + "..HEAD", "--", rel).split():
+            try:
+                found = v.git(wt, "rev-parse", "%s:%s" % (commit, rel))
+            except v.Refused as ex:   # a commit that does not hold OWN
+                if stopped_by_signal(ex):
+                    raise
+                continue
+            if found == started:
+                since = commit
+                break
+        later = adds - names("ls-tree", "-r", "-z", "--name-only", since, "--", "docs/handoff")
+        gone, back = [], None
+        for name in sorted(later | {rel}):
+            path = wt / name
+            if not (name.startswith("docs/handoff/") and name.endswith(".md")) or not path.is_file() \
+                    or path.resolve() != wt.resolve() / name or not leftover(path):   # never through a link
+                continue
+            if name != rel:
+                gone.append(name)
+                continue
+            if was is None or path.read_bytes() == was:
+                continue
+            if prepared:
+                gone.append(name)
+            else:
+                back = was
+        return gone, back
+    except Exception as ex:   # cq: broad-except never fatal: an unjudged brief stays and holds, as before
+        if stopped_by_signal(ex):
+            raise
+        print("== vendor design: the run's step briefs were not judged: %s" % ex)
+        return [], None
+
+
 def principal_refused(a, brief_text, brief_class=""):
     """Whether the build's tier (build_tier) is a principal one this CLI, model and effort may not build."""
     import blueprintlib
@@ -3006,6 +3084,7 @@ def run(a):
         raise v.Refused(PRINCIPAL_REFUSED)
     import blueprintlib
     brief_tier = build_tier(brief_text, brief_class)
+    design = blueprintlib.brief_design(brief_text)   # a design's run: its plan's steps wait for the doc's landing
     branch = v.git(wt, "branch", "--show-current")
     if not branch.startswith("claude/"):
         raise v.Refused("vendor build needs its seeded claude/* branch")
@@ -3696,6 +3775,44 @@ def run(a):
             state["launcher_commits"] += 1
             save_state()
 
+        def drop_design_briefs() -> "str | None":
+            """A design run's step briefs off the branch (design_leftovers), before anything reads them: preparation,
+            either landing gate, a next step's dispatch. The tree the builder left where this commits, else None: a
+            git that refuses (a stale index.lock) fails no finished run, the briefs stay as they were and hold."""
+            gone, back = design_leftovers(wt, main, brief, env.get("DISPATCH_BRIEF"), base_tip or "HEAD",
+                                          bool(state.get("preparation")))
+            if not gone and back is None:
+                return None
+            built, rel = v.git(wt, "rev-parse", "HEAD^{tree}"), brief.relative_to(wt).as_posix()
+            left = brief.read_bytes() if back is not None else None
+            name, addr = vendor_identity(a.cli)
+            try:
+                if back is not None:
+                    brief.write_bytes(back)
+                    v.git(wt, "--literal-pathspecs", "add", "--", rel)
+                if gone:
+                    v.git(wt, "--literal-pathspecs", "rm", "-q", "--", *gone)
+                launcher_commit("%s: take a design's step brief off the branch\n\nIts plan's steps are seeded once the "
+                                "doc lands.\n\nCo-Authored-By: %s <%s>" % (state["topic"], name, addr))
+            except v.Refused as ex:
+                if left is not None:
+                    brief.write_bytes(left)
+                if stopped_by_signal(ex):
+                    raise
+                try:   # these paths alone: whatever else the tree holds is not this step's to discard
+                    v.git(wt, "--literal-pathspecs", "checkout", "-q", "HEAD", "--", *gone, *([rel] if left is not None else []))
+                except v.Refused as undo:
+                    if stopped_by_signal(undo):
+                        raise
+                print("== vendor design: the run's step briefs stay: %s" % ex)
+                return None
+            state.setdefault("design_drops", []).append(v.git(wt, "rev-parse", "HEAD"))   # not the build's work
+            save_state()
+            print("== vendor design: the plan's steps are seeded once the doc lands: %s"
+                  % "; ".join((["removed " + ", ".join(gone)] if gone else [])
+                              + (["put %s back as the run found it" % rel] if back is not None else [])))
+            return built
+
         def commit_claims(claims: list) -> None:
             """commit_dirty's road for a turn that changed no file: an empty launcher commit carrying CLAIMS (the
             turn's answer_claims), so vendor_claims reads them as the newest word; nothing where there are none."""
@@ -3710,18 +3827,23 @@ def run(a):
             state.setdefault("claims_only", []).append(v.git(wt, "rev-parse", "HEAD"))
             save_state()
 
+        def no_work() -> set:
+            """The launcher's commits that are no work of the build's: commit_claims' claims-only ones and
+            drop_design_briefs' removals (a list of its own: claims_wait holds a claims-only push back, never one)."""
+            return set(state.get("claims_only") or []) | set(state.get("design_drops") or [])
+
         def built_since(base: "str | None", head: "str | None") -> bool:
-            """Whether BASE..HEAD holds a commit that is the build's work: any commit but commit_claims' claims-only
-            ones. The first turn's "committed nothing" check and the run record's `built` (which a retry, a usage-limit
-            stop and a pending end resume by) read this one answer, so a run whose only commit carried claim lines is
-            never resumed as built (review round desk2). Fails closed: a range that will not read is no build."""
+            """Whether BASE..HEAD holds a commit that is the build's work: any commit but no_work()'s. The first
+            turn's "committed nothing" check and the run record's `built` (which a retry, a usage-limit stop and a
+            pending end resume by) read this one answer, so a run whose only commit carried claim lines is never
+            resumed as built (review round desk2). Fails closed: a range that will not read is no build."""
             if not (base and head) or head == base:
                 return False
             try:
                 commits = set(v.git(wt, "rev-list", "%s..%s" % (base, head)).split())
             except (v.Refused, OSError):
                 return False
-            return bool(commits - set(state.get("claims_only") or []))
+            return bool(commits - no_work())
 
         def claims_wait() -> bool:
             """True when the commits HEAD holds past origin's branch are all commit_claims' claims-only ones and their
@@ -3964,6 +4086,8 @@ def run(a):
                 # the launcher commits where its sandbox could not (main's vendor-road fixes)
                 try:
                     commit_dirty(answer)
+                    if design:
+                        drop_design_briefs()   # before an answered design's next fire takes it for the branch's brief
                 except v.Held:
                     raise
                 except v.Refused as ex:
@@ -3973,6 +4097,7 @@ def run(a):
                     raise NoResult("no result after one nudge: %s" % none_why)
                 raise Blocked(got, wt)
             commit_dirty(answer)
+            dropped_from = drop_design_briefs() if design else None
             push_turn()
             # the trees a principal Receipt's commit is judged against (principal_quote): the builder's own tip, read
             # before prepare() merges main or a re-preparation squashes it (the landing's narrow round, 2026-12-19). A
@@ -3980,7 +4105,7 @@ def run(a):
             # a Receipt re-citing the builder's last commit still reads as its tip (the fix round, 2026-12-22)
             tree = v.git(wt, "rev-parse", "HEAD^{tree}")
             kept = [t for t in builder_trees(state) if t != tree] if tree == start_tree else []
-            state["builder_trees"] = kept + [tree]
+            state["builder_trees"] = kept + ([dropped_from] if dropped_from else []) + [tree]
             save_state()
             checkpoints.completed()
             return refused
@@ -4183,6 +4308,8 @@ def run(a):
                         "Name again in this final answer each carry file not brought home, or that none came. Write no brief "
                         "for a later step; one for the rest of this step itself, with this brief's Steps:, Ship:, Built in: and "
                         "Review: lines, is allowed: name it in this final answer.")
+            if design:   # in the next-step sentence's place, or after a ship's note
+                note = (note + " " if note else "") + DESIGN_NOTE
             return ((note + " " if note else
                      "If a next step is needed, write its brief "
                      "and name it in your final answer; the launcher schedules it after a clean end. ")
@@ -4342,7 +4469,7 @@ def run(a):
             stamp()
             # the stamp was all the work this run had: with none made it did nothing
             own = v.git(wt, "rev-list", "--no-merges", "HEAD", "^" + base_tip, "^refs/remotes/origin/" + v.main_name(wt)).split() if base_tip else []
-            if stamps and not set(own) - set(state.get("claims_only") or []):   # check may have merged a moved main: none of its work
+            if stamps and not set(own) - no_work():   # check may have merged a moved main: none of its work
                 bad = [x for x in state.get("stamps") or [{"exit": -1, "said": "no keel, or no step to stamp"}]
                        if x.get("exit") and not x.get("skipped")]
                 if bad:
@@ -4439,9 +4566,11 @@ def run(a):
                       and not re.search(r" turn \d+ — (?:committed|claim lines) by the launcher$", s_)
                       and not re.search(r": .* done — stamped by the launcher on a green check$", s_)
                       and not s_.startswith("Docs: restore ")
+                      and not s_.endswith(": take a design's step brief off the branch")
                       and s_ != "Docs: retire the briefs the cap's end restored"):
                     # the launcher's checkpoints, its step stamps (stamp), its claims-only commits (commit_claims: their claims ride in the
-                    # message's claim lines; round desk2) and build-review's restore commits say nothing the build did
+                    # message's claim lines; round desk2), a design's brief removal and build-review's restore commits say
+                    # nothing the build did
                     # (round 2's verifier): never a line of the curated message main keeps
                     done.append(s_)
             hw = mod.core().tool("helloworld")
@@ -4821,7 +4950,7 @@ def run(a):
             # check, then the launcher's stamp, are its work
             stamps = (finish_only and refused is None and resuming is not None and shipqueue.only_stamps(wt, brief_text, ship_note)
                       and buildend.brief_steps(brief_text, wt))
-            # a claims-only launcher commit is no work of the build's (commit_claims, built_since)
+            # a claims-only launcher commit or a design's brief removal is no work of the build's (no_work, built_since)
             if (not landing and not standing and not stamps and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
                     and not resuming and not restored):
                 # no-commit-lands (2026-12-21): a fresh turn (no retry or wake word from the queue, and no limit or
@@ -5272,7 +5401,7 @@ def run(a):
                     tip = v.git(wt, "rev-parse", "HEAD")
             state.update(ended=int(time.time()), exit=exit_code, outcome=outcome,
                          end_reason=why, turn_pid=None, tip=tip,
-                         # this run committed its build: a retry resumes it (a claims-only commit is none: built_since)
+                         # this run committed its build: a retry resumes it (a no_work commit is none: built_since)
                          built=bool(tip) and built_since(base_tip, tip))
             if outcome in HOLD_OUTCOMES:
                 # park-prevention S2 (R5): the hold's code of the closed table, which the queue's park reads (a pending

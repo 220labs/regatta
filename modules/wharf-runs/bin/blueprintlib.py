@@ -921,6 +921,21 @@ def brief_tier(text):
     return t
 
 
+# The tiers whose run writes a design: its plan's steps are seeded once the doc lands, so such a run is told to write no
+# brief for them, and run-vendor takes one it leaves off the branch (design_leftovers).
+DESIGN_TIERS = ("architect", "sr-architect", "principal-architect")
+# a design tier leading a Tier: line, or leading its first bracket (`Fable 5.1 high (sr-architect: …)`), never one that
+# names an architect's earlier work (`(architect's design stands; build it)`, `(architect D3-A decided it; build)`)
+DESIGN_LEAD_RE = re.compile(r"[\s*_`]*(?:[^(]*\(\s*[*_`]*)?(?:sr-|principal-)?architect(?![\w-]|['\u2019]|\s+d\d)")
+
+
+def brief_design(text):
+    """True when a handoff brief asks for a design: brief_tier reads one of DESIGN_TIERS and the word leads the line or
+    its first bracket. A build's line that only mentions an architect further on is none."""
+    m = TIER_LINE_RE.search(text or "")
+    return brief_tier(text) in DESIGN_TIERS and bool(DESIGN_LEAD_RE.match(m.group(1).lower()))
+
+
 def brief_specced(text):
     """True for a specced brief, the builder rotation's (S6 of docs/self-tuning-2026-10-26.md): its first Tier:
     line names `worker`, or Sonnet as its one model and no tier word; `sr-worker`, a principal tier, an unclear principal line and

@@ -27,6 +27,10 @@
   cancelled`). `plan()` no longer copies an unstamped landed `done` owner's state onto a `wip` sibling (which now runs
   its own `branch_state` hold), `ship_sizes` now includes `"queued"` siblings of a `put` group, and `README.md` drops
   the outdated split caveat (`tests/test_ship.sh`).
+- design-next-brief-parks (2026-12-25): a vendor run that writes a design (an architect `Tier:`) is told to write no
+  brief for its plan's steps, which are seeded once the doc lands, and the launcher takes such a brief off the branch
+  after the builder's turn, unless it holds a D-item. The landing gates are unchanged, so a build's open step, a step
+  of a doc on main and an open D-item hold as before.
 - early-redesign S16 (2026-12-25): `build-review` can reserve a step's one early redesign decision on origin's round ref
   before a judge starts (`reserve_approach`, a `Build-review: approach` commit). One host wins, an uncertain write asks
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash

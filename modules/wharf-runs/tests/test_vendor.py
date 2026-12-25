@@ -1043,6 +1043,20 @@ else:
         if os.environ.get('LOCK_GIT'):
             gd=subprocess.run(['git','rev-parse','--absolute-git-dir'],cwd=wt,capture_output=True,text=True,check=True).stdout.strip()
             (pathlib.Path(gd)/'index.lock').write_text('locked\n')
+    elif os.environ.get('DESIGN_BUILD') and mode=='build':
+        # a design run (design-next-brief-parks): its doc, a probe beside it (a build lane, so the run prepares) and,
+        # DESIGN_BUILD naming the file, a brief for the doc's S1
+        p=wt/'docs/label.md'; p.write_text('# Label\n\n## Action plan\n\n- **S1 — Build it** · session · status: not started\n'
+                                           + os.environ.get('DESIGN_ASKS',''))
+        # DESIGN_DOCS: no probe, a docs lane
+        q=p if os.environ.get('DESIGN_DOCS') else wt/'docs/label/probe.py'
+        if q!=p: q.parent.mkdir(parents=True,exist_ok=True); q.write_text('print(1)\n')
+        s=wt/'docs/handoff'/os.environ['DESIGN_BUILD']; s.write_text('Task: build it\nTier: worker\nSteps: S1 of docs/label.md\n'
+                                                                             + os.environ.get('DESIGN_BRIEF_ASKS',''))
+        subprocess.run(['git','add',str(p),str(q),str(s)],cwd=wt,check=True)
+        subprocess.run(['git','commit','-qm','fixture: a design and its step brief'],cwd=wt,check=True)
+        gd=pathlib.Path(subprocess.run(['git','rev-parse','--absolute-git-dir'],cwd=wt,capture_output=True,text=True,check=True).stdout.strip())
+        if os.environ.get('LOCK_GIT'): (gd/'index.lock').write_text('locked\n')
     elif os.environ.get('DOCS_BUILD') and mode=='build':
         p=wt/'docs/record.md'; p.parent.mkdir(parents=True,exist_ok=True); p.write_text('documentation\n')
         subprocess.run(['git','add',str(p)],cwd=wt,check=True)
@@ -11969,6 +11983,241 @@ First step description.
             self.assertEqual(rv.held_by("Built.\n\n⏳ "+p+wait), held, wait)
             self.assertEqual(rv.held_by("Built.\n\nWAITING FOR "+wait), held, "bare: "+wait)
 
+    def brief_tier(self, tier):
+        """The seed brief rewritten to name TIER, in the seed commit, as dispatch leaves it."""
+        self.brief.write_text("Build it.\nTier: %s\n" % tier)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qa", "--amend", "--no-edit").returncode, 0)
+
+    def closing_of(self, tier):
+        """The build prompt of one run whose brief names TIER: whether it says a design's words, and whether a build's."""
+        self.brief_tier(tier)
+        r = self.launch(CLEAN_REVIEWS="1")
+        prompt = json.loads(self.audit.read_text().splitlines()[0])["prompt"]
+        said = ("This run writes a design: its plan's steps are seeded once the doc lands, so write no docs/handoff/ "
+                "brief for them. When this is the last step")
+        asks = ("If a next step is needed, write its brief and name it in your final answer; the launcher schedules it "
+                "after a clean end. When this is the last step")
+        self.assertIn(v.common.HANDOVER_LINE, prompt, r.stdout + r.stderr)
+        return said in prompt, asks in prompt
+
+    def test_an_architect_runs_prompt_asks_for_no_step_brief(self):
+        self.assertEqual(self.closing_of("architect"), (True, False))
+
+    def test_an_sr_architect_runs_prompt_asks_for_no_step_brief(self):
+        self.assertEqual(self.closing_of("Fable 5.1 high (sr-architect: it changes every run)"), (True, False))
+
+    def test_a_build_runs_closing_prompt_reads_as_before(self):
+        self.assertEqual(self.closing_of("sr-worker"), (False, True))
+
+    def design_run(self, brief, tier="architect", **env):
+        """One run on a TIER brief whose turn writes a design and a step brief named BRIEF; its output."""
+        self.brief_tier(tier)
+        r = self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD=brief, DISPATCH_MODE="default", **env)
+        self.assertEqual((r.returncode, self.state()["outcome"]), (0, "clean"), r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def after_run(self):
+        """(the branch's handoff briefs, whether the run's end handed over, why not, keel landing's exit and words)."""
+        spec = self.root / "finish-spec.json"
+        st = self.state(); st.pop("launch", None); v.save(self.record, st); spec.unlink(missing_ok=True)
+        p = cmd(sys.executable, B / "run-vendor", self.wt, "--cli", "codex", "--record", self.record,
+                "--handover-spec", spec)
+        self.assertEqual(p.returncode, 0 if spec.exists() else 3, p.stdout + p.stderr)
+        gate = subprocess.run([sys.executable, str(v.common.tool("keel")), "landing", "--base", "origin/main"],
+                              cwd=str(self.wt), capture_output=True, text=True)
+        names = v.git(self.wt, "ls-tree", "-r", "--name-only", "HEAD", "--", "docs/handoff").split()
+        return (names, spec.exists(), str(self.state().get("launch") or ""), gate.returncode, gate.stdout + gate.stderr)
+
+    def test_a_design_runs_step_brief_is_taken_off_and_holds_nothing(self):
+        out = self.design_run("2026-11-04-label-s1.md")
+        self.assertIn("removed docs/handoff/2026-11-04-label-s1.md", out)
+        names, handed, why, rc, gate = self.after_run()
+        self.assertEqual((names, handed, rc), ([], True, 0), why + gate)
+        self.assertNotIn("label-s1", json.dumps(self.state().get("preparation") or {}), "the preparation saved none of it")
+        self.assertNotIn("take a design's step brief", v.git(self.wt, "log", "--format=%B", "origin/main..HEAD"),
+                         "the launcher's removal is no line of the curated message")
+
+    def test_a_builds_own_open_step_brief_stays_and_holds(self):
+        out = self.design_run_held("sr-worker")
+        self.assertNotIn("== vendor design:", out)
+
+    def design_run_held(self, tier):
+        self.brief_tier(tier)
+        r = self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD="2026-11-04-label-s1.md", DISPATCH_MODE="default")
+        names, handed, why, rc, gate = self.after_run()
+        self.assertEqual((names, handed, rc), (["docs/handoff/2026-11-04-label-s1.md"], False, 1), why + gate)
+        self.assertIn("docs/label.md S1", why)
+        return r.stdout + r.stderr
+
+    def test_a_design_run_with_an_open_d_item_still_holds(self):
+        ask = ("\n- **D1 \u2014 Which store.**\n  - A \u2014 x\n  - B \u2014 y\n  Reversible: yes\n"
+               "  \u27a4 Recommended: A\n  \u27a4 Answer:\n")
+        self.brief_tier("architect")
+        self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD="2026-11-04-label-s1.md", DISPATCH_MODE="default", DESIGN_ASKS=ask)
+        names, handed, why, _, gate = self.after_run()
+        self.assertFalse(handed, why + gate)
+        self.assertNotIn("docs/handoff/2026-11-04-label-s1.md", names)
+        self.assertIn("docs/label.md D1", why)
+
+    def test_a_question_in_a_designs_step_brief_keeps_the_brief_and_holds(self):
+        ask = ("\n- **D1 \u2014 Which store.**\n  - A \u2014 x\n  - B \u2014 y\n  Reversible: yes\n"
+               "  \u27a4 Recommended: A\n  \u27a4 Answer:\n")
+        self.brief_tier("architect")
+        self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD="2026-11-04-label-s1.md", DISPATCH_MODE="default", DESIGN_BRIEF_ASKS=ask)
+        names, handed, why, _, gate = self.after_run()
+        self.assertIn("docs/handoff/2026-11-04-label-s1.md", names)
+        self.assertFalse(handed, why + gate)
+        self.assertIn("docs/handoff/2026-11-04-label-s1.md D1", why)
+
+    def test_only_a_line_led_by_a_design_tier_is_a_designs(self):
+        import blueprintlib
+        for line, want in (("architect", True), ("**sr-architect**", True), ("Fable 5.1 high (architect: a doc)", True),
+                           ("Fable 5.1 high (architect doc first; the build after it is sr-worker's)", True),
+                           ("Fable 5.1 high (architect writes the design doc)", True),
+                           ("sr-worker (the first build after an architect doc)", False),
+                           ("Opus 5.5 high (architect's design stands; build it)", False),
+                           ("Opus 5.5 high (architect\u2019s design stands; build it)", False),
+                           ("Opus 5.5 high (architect D3-A decided it; build)", False), ("worker", False)):
+            with self.subTest(line):
+                self.assertEqual(blueprintlib.brief_design("Task: x\nTier: %s\n" % line), want)
+
+    def test_a_git_that_refuses_the_removal_fails_no_finished_design(self):
+        out = self.design_run("2026-11-04-label-s1.md", DESIGN_DOCS="1", LOCK_GIT="1")
+        self.assertIn("the run's step briefs stay: ", out)
+        names, handed, why, _, gate = self.after_run()
+        self.assertIn("docs/handoff/2026-11-04-label-s1.md", names)
+        self.assertFalse(handed, why + gate)
+        self.assertIn("docs/label.md S1", why)
+
+    def test_a_refused_removal_leaves_the_rewritten_brief_as_the_builder_did(self):
+        self.brief_tier("architect")
+        r = self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD=self.brief.name, LOCK_GIT="1", BUILD_RESULT="1", STUB_RESULT="blocked")
+        self.assertEqual(self.state()["outcome"], "held", r.stdout + r.stderr)
+        self.assertIn("the run's step briefs stay: ", r.stdout + r.stderr)
+        self.assertEqual(cmd("git", "-C", self.wt, "diff", "--name-only", "HEAD").stdout, "")
+
+    def test_a_design_runs_same_topic_step_brief_is_no_next_step(self):
+        out = self.design_run("2099-01-01-build.md")
+        self.assertIn("removed docs/handoff/2099-01-01-build.md", out)
+        self.assertFalse(self.state().get("next_scheduled"), out)
+        self.assertEqual(self.after_run()[:2], ([], True))
+
+    def test_a_design_run_that_rewrote_its_own_brief_for_the_step_gets_it_back(self):
+        out = self.design_run(self.brief.name)
+        self.assertIn("put docs/handoff/2026-11-04-build.md back as the run found it", out)
+        names, handed, why, rc, gate = self.after_run()
+        self.assertEqual((names, handed, rc), ([], True, 0), why + gate)
+        self.assertIn("Tier: architect", (self.state().get("preparation") or {}).get("intent") or "")
+
+    def test_a_blocked_designs_step_brief_is_taken_off(self):
+        self.brief_tier("architect")
+        r = self.launch(CLEAN_REVIEWS="1", DESIGN_BUILD="2099-01-01-build.md", BUILD_RESULT="1", STUB_RESULT="blocked")
+        self.assertEqual(self.state()["outcome"], "held", r.stdout + r.stderr)
+        self.assertIn("removed docs/handoff/2099-01-01-build.md", r.stdout + r.stderr)
+        self.assertEqual(v.git(self.wt, "ls-tree", "--name-only", "HEAD", "--", "docs/handoff/2099-01-01-build.md"), "")
+
+    def test_the_launchers_brief_removal_is_not_the_builds_work(self):
+        self.brief_tier("architect")
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD").returncode, 0)
+        doc = self.wt / "docs/label.md"
+        doc.parent.mkdir(parents=True, exist_ok=True)
+        doc.write_text("# Label\n\n## Action plan\n\n- **S1 \u2014 Build it** \u00b7 session \u00b7 status: not started\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "-A").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "an earlier run's design").returncode, 0)
+        (self.wt / "docs/handoff/2026-11-04-label-s1.md").write_text("Steps: S1 of docs/label.md\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "-A").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "an earlier run's step brief").returncode, 0)
+        r = self.launch(CLEAN_REVIEWS="1", NO_COMMIT="1", BUILD_ANSWER="Nothing left to add.")
+        self.assertIn("removed docs/handoff/2026-11-04-label-s1.md", r.stdout + r.stderr)
+        state = self.state(); self.assert_no_commit_hold(r, state, built=False)
+        self.assertIn("committed nothing", state["end_reason"])
+
+    def test_design_leftovers_takes_only_the_runs_own_plan(self):
+        launcher = importlib.machinery.SourceFileLoader("vendor_fixture_launcher_leftovers", str(B / "run-vendor")).load_module()
+
+        def put(rel, text):
+            (self.wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.wt / rel).write_text(text)
+
+        def commit():
+            self.assertEqual(cmd("git", "-C", self.wt, "add", "-A").returncode, 0)
+            self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "fixture").returncode, 0)
+
+        def plan(status="not started"):
+            return "# Label\n\n## Action plan\n\n- **S1 \u2014 Build it** \u00b7 session \u00b7 status: %s\n" % status
+
+        def steps(doc, sid="S1"):
+            return "Task: build it\nTier: worker\nSteps: %s of %s\n" % (sid, doc)
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/old.md").write_text(plan())
+        self.git("add", "docs/old.md"); self.git("commit", "-qm", "a doc on main"); self.git("push", "-q", "origin", "main")
+        self.assertEqual(cmd("git", "-C", self.wt, "merge", "-q", "--no-edit", "origin/main").returncode, 0)
+        started = v.git(self.wt, "rev-parse", "HEAD:" + str(self.brief.relative_to(self.wt)))
+        start = v.git(self.wt, "rev-parse", "HEAD")
+        seed, own = "docs/handoff/2026-11-04-label-s1.md", "docs/handoff/2026-11-04-build.md"
+
+        def judged(files, prepared=False, since=start):
+            self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", start).returncode, 0)
+            for rel, text in files:
+                put(rel, text)
+            commit()
+            return launcher.design_leftovers(self.wt, "main", self.brief, started, since, prepared)
+        doc = ("docs/label.md", plan())
+        self.assertEqual(judged([doc, (seed, steps("docs/label.md"))]), ([seed], None))
+        self.assertEqual(judged([doc, (seed, steps("docs/label.md")), ("f.py", "code\n")]), ([seed], None))
+        for status in ("blocked \u2014 waits on the vendor's key", "not started, after D1"):
+            with self.subTest(status):
+                self.assertEqual(judged([("docs/label.md", plan(status)), (seed, steps("docs/label.md"))]), ([seed], None))
+        ask = ("\n- **D1 \u2014 Which store.**\n  - A \u2014 x\n  - B \u2014 y\n  Reversible: yes\n"
+               "  \u27a4 Recommended: A\n  \u27a4 Answer:%s\n")
+        for label, files in (
+                ("an open question in it", [doc, (seed, steps("docs/label.md") + ask % "")]),
+                ("an open question under the builder's own reply",
+                 [doc, (seed, steps("docs/label.md") + ask % "" + "  > **Taken as recommended (A)** \u2014 unanswered\n")]),
+                ("an answered question, whose answer nothing else keeps",
+                 [doc, (seed, steps("docs/label.md") + ask % " B")]),
+                ("an open question in the run's own brief", [doc, (own, steps("docs/label.md") + ask % "")]),
+                ("a scaffold blank in it", [doc, (seed, steps("docs/label.md") + "\nWhy: <fill: why>\n")]),
+                ("a doc on main", [(seed, steps("docs/old.md"))]),
+                ("a new doc's step beside main's", [doc, (seed, steps("docs/label.md") + steps("docs/old.md"))]),
+                ("a step the run started", [("docs/label.md", plan("wip")), (seed, steps("docs/label.md"))]),
+                ("no such step", [doc, (seed, steps("docs/label.md", "S9"))]),
+                ("nothing owed", [("docs/label.md", plan("done 2026-11-04 x")), (seed, steps("docs/label.md"))]),
+                ("no Steps line", [doc, (seed, "Task: go on with the doc\n")])):
+            with self.subTest(label):
+                self.assertEqual(judged(files), ([], None))
+        with self.subTest("the run's own brief as it found it, naming a step of its new doc"):
+            self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", start).returncode, 0)
+            put(*doc); put(own, steps("docs/label.md")); commit()
+            found = v.git(self.wt, "rev-parse", "HEAD:" + own)
+            self.assertEqual(launcher.design_leftovers(self.wt, "main", self.brief, found, v.git(self.wt, "rev-parse", "HEAD"),
+                                                       False), ([], None))
+        with self.subTest("the rest of the run's own step stays"):
+            self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", start).returncode, 0)
+            put(*doc); put(own, steps("docs/label.md")); commit()
+            found, since = v.git(self.wt, "rev-parse", "HEAD:" + own), v.git(self.wt, "rev-parse", "HEAD")
+            put(seed, steps("docs/label.md")); commit()
+            self.assertEqual(launcher.design_leftovers(self.wt, "main", self.brief, found, since, False), ([], None))
+        with self.subTest("a stop while it judges is a stop"):
+            real = launcher.v.git
+
+            def stop(where, *args, **kw):
+                if "--diff-filter=A" in args:
+                    raise launcher.v.Refused("launcher stopped by signal 15")
+                return real(where, *args, **kw)
+            with patch.object(launcher.v, "git", stop), self.assertRaises(launcher.v.Refused):
+                judged([doc])
+        with self.subTest("rewritten after a preparation took it: removed"):
+            self.assertEqual(judged([doc, (own, steps("docs/label.md"))], prepared=True), ([own], None))
+        with self.subTest("a brief a build left before the design was seeded stays"):
+            self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", start).returncode, 0)
+            put(*doc); put(seed, steps("docs/label.md")); commit()
+            put("docs/handoff/2026-11-05-build.md", "Task: design\nTier: architect\n"); commit()
+            later = self.wt / "docs/handoff/2026-11-05-build.md"
+            blob = v.git(self.wt, "rev-parse", "HEAD:docs/handoff/2026-11-05-build.md")
+            self.assertEqual(launcher.design_leftovers(self.wt, "main", later, blob, v.git(self.wt, "rev-parse", "HEAD"),
+                                                       False), ([], None))
+
     def test_failed_dispatch_next_does_not_persist_next_scheduled(self):
         launcher = importlib.machinery.SourceFileLoader("vendor_fixture_launcher_next_fail", str(B / "run-vendor")).load_module()
         original_run = subprocess.run
@@ -16676,6 +16925,10 @@ class AntigravityTests(unittest.TestCase):
     test_vendor_review_credit_is_opt_in = VendorTests.test_vendor_review_credit_is_opt_in
     test_vendor_handover_carries_evidence_to_owner = VendorTests.test_vendor_handover_carries_evidence_to_owner
     small_seed = VendorTests.small_seed
+    brief_tier = VendorTests.brief_tier
+    closing_of = VendorTests.closing_of
+    test_an_architect_runs_prompt_asks_for_no_step_brief = VendorTests.test_an_architect_runs_prompt_asks_for_no_step_brief
+    test_a_build_runs_closing_prompt_reads_as_before = VendorTests.test_a_build_runs_closing_prompt_reads_as_before
     test_small_lane_runs_one_reviewer = VendorTests.test_small_lane_runs_one_reviewer
     test_docs_lane_runs_no_review_or_round = VendorTests.test_docs_lane_runs_no_review_or_round
     test_small_lane_keeps_one_narrow_round_over_its_fix = VendorTests.test_small_lane_keeps_one_narrow_round_over_its_fix
