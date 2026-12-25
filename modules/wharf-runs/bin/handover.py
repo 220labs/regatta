@@ -956,6 +956,17 @@ def fix_round_brief(top, ref, topic, blob=None):
         return False
 
 
+def brief_off_tip(top: object, tip: str, topic: str) -> bool:
+    """Whether TIP, which this clone holds, carries no brief of TOPIC, as `build-review prepare` leaves one: only the
+    preparation's evidence can then prove its fix round, so the queue leaves the word to the claim, which fetches it."""
+    pat = re.compile(r"^docs/handoff/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s\.md$" % re.escape(topic))
+    try:
+        names = git(top, "ls-tree", "-r", "--name-only", "--full-tree", tip, "--", "docs/handoff").splitlines()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    return not any(pat.match(n) for n in names)
+
+
 def next_action(why):
     """One next action for every retained refusal, including failures outside the ask judge. Read on dispatch's
     own phrases, in order: the specific causes first, a path or a parenthesised detail never a cause."""

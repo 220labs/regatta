@@ -18934,8 +18934,9 @@ OWED_WORD = re.compile(r"[\w./-]{1,200}\.md S\d{1,4}")   # one waived stamp (han
 def fix_round_finish(e):
     """True when finish entry E may be a fix round's hand-over (framework-overhead S11): its rights carry the brief's
     blob as the round read it (`fix_round`), and that blob is a fix round's brief a commit up to the entry's tip wrote
-    (wharf-runs' handover.fix_round_brief) — or this clone has not fetched the tip yet, which autofinish-run's claim
-    judges again once its worktree holds it. Its landing was asked already, so this host's landing switch is no gate
+    (wharf-runs' handover.fix_round_brief), or the tip holds no brief, as a preparation leaves it (brief_off_tip) — or
+    this clone has not fetched the tip yet. autofinish-run's claim judges the last two again, once its worktree holds
+    the tip and the preparation's evidence. Its landing was asked already, so this host's landing switch is no gate
     for it. What will not read is no fix round."""
     blob = (e.get("finish") or {}).get("fix_round")
     if not isinstance(blob, str) or not SHA_RE.fullmatch(str(e.get("tip") or "")):
@@ -18945,8 +18946,9 @@ def fix_round_finish(e):
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         import handover
-        return bool(topic) and handover.fix_round_brief(repo_path(e.get("repo") or "/nonexistent"), e["tip"], topic,
-                                                        blob) is not False
+        top = repo_path(e.get("repo") or "/nonexistent")
+        return bool(topic) and (handover.fix_round_brief(top, e["tip"], topic, blob) is not False
+                                or handover.brief_off_tip(top, e["tip"], topic))
     except Exception:  # noqa: BLE001 — a judge that will not load is no fix round: the switch decides
         return False
 

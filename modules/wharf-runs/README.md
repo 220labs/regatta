@@ -190,7 +190,7 @@ brief alone; where it cannot, the end settles `asked`, pinned to this host.
 A build that stops before its end gets the brief back at dispatch's fire (`build-review restore-brief`), from this
 host's receipt or, on any other host, from the intent preparation publishes to origin's
 `refs/build-intent/<branch>` (overhead-s7 D2-C); the loop's end retires that ref (a clean or
-land-split end, or `checked`, leaves in it what another host needs to land the build; `fetch_landing` there reads it back
+land-split end, `checked`, or `park` sending a capped loop to its landing leaves in it what another host needs to land the build; `fetch_landing` there reads it back
 verified whole, and the claim of a finish entry that names its commit, `finish.evidence`, installs it before it starts;
 the claim of one that names none asks origin and installs what is there for
 its tip, bar a host's own put from its own preparation; a resumed split's end leaves none, its brief standing at HEAD)
@@ -206,8 +206,10 @@ intent is retired, `intent_ref` leaves this host's receipt, and the queue sends 
 no brief (node-identity-redo S11).
 A finish put of a prepared landing names that commit and leaves its source host where `build-review evidence` proves it
 (below) and nothing else pins the landing; else the landing stays pinned there, its pin's words giving the cause, and a
-host that claims no finish, or whose landing switch is off for a handed one, refuses it. Vendor hand-over's existing
-evidence transport remains available.
+host that claims no finish, or whose landing switch is off for a handed one, refuses it. A handed fix round passes the
+switch on any host: where the preparation took its brief off the tip, the put and the claim judge the brief's blob
+against the commit the evidence says the preparation took it from. A claimer they do not convince hands the landing back
+and skips it for an hour, and no other host waits. Vendor hand-over's existing evidence transport remains available.
 
 The loop's text is one template, `lib/review-loop.md`, each line marked with who reads it. Dispatch puts what
 `build-review prompt WORKTREE --mode build` prints in a build's prompt, handing its own values over as JSON on stdin, and

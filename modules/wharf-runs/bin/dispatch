@@ -256,7 +256,8 @@
 #               `## Fix round …` one (the stopped landing's, handover.fix_round) hands over whatever the switch says,
 #               at the build's start and at the launch alike — its landing was asked already — recorded
 #               `fix_round=1` and launched with HANDOVER_FIX_ROUND=<the brief's blob as the run read it>, which
-#               the queue's eligibility and autofinish-run's claim judge against the tip's history before they pass
+#               the queue's eligibility and autofinish-run's claim judge against the tip's history (where a
+#               preparation took the brief off the tip, the claim against the preparation's own brief commit) before they pass
 #               the switch. A first build keeps the switch's word on a host with no shared fleet queue; with one,
 #               its landing is queued for a host whose switch is on (fleet_handover_ok, logbook #3427). With one, a
 #               build its review loop prepared goes too where its evidence is proved on origin (`build-review evidence`,
@@ -9148,6 +9149,12 @@ sys.exit(1 if intent is None else 0)' "$here/bin" "$wt" 2>/dev/null || return 1
   ho_prep=1
   if ho_unproved=$(python3 "$here/bin/build-review" evidence "$wt" 2>&1 >/dev/null); then return 1; fi
 }
+finish_claimed_here() {   # whether this host claims finishes at all (autofinish-run's finish_runs_here); a read that fails is a no
+  [ -n "${core:-}" ] && python3 -I -B -c 'import sys
+sys.path.insert(0, sys.argv.pop(1))  # cq: path-load the core, which loads autofinish-run
+import common
+sys.exit(0 if common.load_source("af_here", sys.argv[1]).finish_runs_here() else 1)' "$core" "$here/bin/autofinish-run" 2>/dev/null
+}
 park_prepared() {   # WHY it stays
   local w="${1//$'\n'/; }"
   note_launch "no launch — no hand-over: its build review prepared it on this host, whose landing switch is off (bin/autofinish arm --landings), and it could not be queued for another: $w; to land: run /finish on this branch"
@@ -9333,15 +9340,17 @@ PY
       if [ "$lv_gwkind" = no-account ] && ! forced_pin > /dev/null; then
         declined "$lv_gwhy"; ho_judged=1; return 1
       fi
-      # a prepared fix round on a queue host with the switch off, its evidence not proved: the preparation took the brief
-      # off the tip, which is all the queue's claim reads to pass the switch, so its finish would wait here for good (no
-      # queue: it starts).
+      # a prepared fix round on a queue host with the switch off, its evidence not proved, parks as a first build's does
+      # (R14; no queue: it starts); one proved goes to the queue, and this host may claim it whatever its switch (the
+      # preparation's own brief commit proves the round), so an entry no other host may take (a typed pin, a local
+      # store) parks only where this one claims no finish: queued, it would wait with no word.
       # Parked past the tree, origin and review checks below, which a fix round has always met: unfinished work is
       # declined with its reason, never noted as waiting for a /finish alone
-      # One proved is parked too where its entry stays this host's whoever could land it (a typed pin, a local store)
       if [ "$lv_landings" != 1 ] && queue_on; then
         if prepared_stays; then park_prep=1
-        elif [ "$ho_prep" = 1 ] && ! fleet_handover_ok; then park_prep=1; ho_unproved="its queue entry is this host's alone"; fi
+        elif [ "$ho_prep" = 1 ] && ! fleet_handover_ok && ! finish_claimed_here; then
+          park_prep=1; ho_unproved="its queue entry is this host's alone, and this host claims no finish"
+        fi
       fi
     elif ! fleet_handover_ok; then
       if [ "$fleet_handover" = 1 ]; then
@@ -10679,7 +10688,8 @@ $(cat "$here/prompts/build.md")"
   # started with it on keeps its word through a disarm. A first build keeps the switch's word (no_handover's note).
   # Recorded as fix_round=1 beside handed=1: yolo_launch skips the switch at the launch for it, autofinish landing
   # reads it as handed, and the launch carries the brief's blob as this run read it (HANDOVER_FIX_ROUND), which
-  # autofinish-run's claim and the queue's eligibility judge against the tip's history before they pass the switch.
+  # autofinish-run's claim judges against the tip's history, or the preparation's own brief commit, before it passes the
+  # switch (the queue's eligibility leaves it a tip with no brief on the word alone).
   if [ "$mode" = default ] && [ "$mode_torn" = 0 ] && [ "$probe" = 0 ] \
     && python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import handover; sys.exit(0 if handover.fix_round(open(sys.argv[2]).read()) else 1)' "$here/bin" "$brief" 2>/dev/null; then
     fix_blob=$(git -C "$wt" rev-parse "HEAD:$rel" 2>/dev/null)

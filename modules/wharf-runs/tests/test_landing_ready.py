@@ -272,9 +272,9 @@ class LandingReadyTests(unittest.TestCase):
         self.assertEqual((meta["host"], meta["prefer"], meta["pin_kind"]), ("buildhost", "", ""))
         self.assertIn("answers", meta["pinned_why"])
 
-    def test_a_prepared_fix_round_starts_on_a_disarmed_host_with_no_queue(self):
-        """logbook #3427: the preparation takes the fix round's brief off the tip, and its receipt still proves the round
-        for a start here; a put is refused, since the queue's claim reads the tip alone."""
+    def test_a_prepared_fix_round_starts_or_is_put_on_a_disarmed_host(self):
+        """logbook #3427: the preparation takes the fix round's brief off the tip, and its receipt still proves the round,
+        for a start here and for a put, whose claim reads the receipt too (finish-evidence-redo S6)."""
         from types import SimpleNamespace
         af = importlib.machinery.SourceFileLoader("round_finish", str(B / "autofinish-run")).load_module()
         self.brief.write_text("Build the intended change.\n\n## Fix round 2026-12-22\n\n1. a.py:1 - fix it\n")
@@ -301,7 +301,8 @@ class LandingReadyTests(unittest.TestCase):
                 return af.start(t, a)
         self.assertEqual(start(None, blob), "started")
         self.assertIn("landing switch is off", start(None, "f" * 40))   # a blob the preparation never held
-        self.assertIn("landing switch is off", start("home", blob))
+        self.assertEqual(start("home", blob), 0)
+        self.assertIn("landing switch is off", start("home", "f" * 40))
 
     def test_prepared_finish_keeps_its_source_host_and_refuses_without_finish_eligibility(self):
         from types import SimpleNamespace
@@ -3018,6 +3019,88 @@ class LandingReadyTests(unittest.TestCase):
         self.check_green()
         rights, pin, _ = self.put()
         self.assertEqual((rights["evidence"], pin), (self.origin_intent(), ""))
+
+    # finish-evidence-redo S6: park's land road, and a fix round whose preparation took its brief off the tip
+
+    def test_a_capped_loop_that_park_lands_travels_and_keeps_its_evidence_after_a_stopped_landing(self):
+        self.capped_land_fixture()
+        self.assertNotIn("landing", self.carried())
+        self.assert_unproved("no preparation of the branch is here")   # the cap put the brief back on HEAD
+        rc, said = self.park_out()
+        self.assertEqual((rc, said.strip().splitlines()[-1].startswith("build-review: land: ")), (0, True), said)
+        self.assertEqual(self.verb(self.wt), (0, self.origin_intent(), ""))
+        landing = json.dumps(self.carried()["landing"])
+        self.assertNotIn(str(self.t), landing)
+        rights, pin, _ = self.put(armed=False)
+        self.assertEqual((rights["evidence"], pin), (self.origin_intent(), ""))
+        self.git("push", "-q", "origin", self.branch)
+        wt, gd = self.other_host()
+        with self.on_b():
+            self.assertEqual(self.claimed(wt), "installed")
+            there = br.covers(wt, "origin/main")
+            self.assertEqual(json.loads((gd / "build-review.json").read_text())["outcome"], "cap")
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="finisher"):
+            self.assertEqual(br.covers(self.wt, "origin/main"), there)
+            self.assertEqual((there[0], "ended cap" in there[1]), (False, True), there)   # /finish reads the last fixes
+            with patch.object(br, "review_lane", return_value={"name": "full", "build_loop": True, "round_cap": None}):
+                self.run_review("round", str(self.wt), "--phase", "finish", "--found", "0", "--fixed", "0", "--check", "green")
+                self.run_review("end", str(self.wt), "--phase", "finish", "--outcome", "held", "--why", "the landing stopped")
+        self.assertEqual(self.verb(self.wt), (0, self.origin_intent(), ""))
+
+    def test_a_land_whose_evidence_push_fails_stands_and_stays_on_its_host(self):
+        self.capped_land_fixture()
+        before = self.origin_intent()
+        hook = self.origin / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nwhile read -r _ _ ref; do case $ref in refs/build-intent/*) exit 1;; esac; done\n")
+        hook.chmod(0o755)
+        rc, said = self.park_out()
+        self.assertEqual((rc, "parked (land)" in said, "stays on this host" in said), (0, True, True), said)
+        self.assertTrue(said.strip().splitlines()[-1].startswith("build-review: land: "), said)
+        self.assertEqual(self.origin_intent(), before)
+        self.assert_unproved("left none on origin")
+
+    def test_an_owners_land_as_is_is_mains_landing(self):
+        self.capped_land_fixture()
+        before, path, d = self.origin_intent(), self.gd / "build-review.json", None
+        d = dict(json.loads(path.read_text()), outcome="diverging")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(br.answer_road(self.wt, self.branch, "builder", "land", "a" * 40, [], [(path, d)]), 0)
+        self.assertEqual(json.loads(path.read_text())["landed"], d["ended"])
+        self.assertEqual((self.origin_intent(), "landing" in self.carried()), (before, False))
+        rights, pin, _ = self.put(armed=False)
+        self.assertEqual((rights.get("evidence"), pin), (None, ""))   # its brief is on HEAD: an unprepared build's put
+
+    def test_a_prepared_fix_round_is_proved_at_the_put_and_at_the_claim(self):
+        self.brief.write_text("Build the intended change.\n\n## Fix round 2026-11-16\n\n1. a finding left\n")
+        self.commit("Handoff: the fix round")
+        blob = self.git("rev-parse", "HEAD:" + self.brief.relative_to(self.wt).as_posix())
+        self.end_clean()
+        tip, commit = self.git("rev-parse", "HEAD"), self.origin_intent()
+        af = importlib.machinery.SourceFileLoader("evidence_fr", str(B / "autofinish-run")).load_module()
+        entry = dict(kind="finish", repo=str(self.repo), branch=self.branch, tip=tip, finish=dict(by="handed", fix_round=blob))
+        wt, _ = self.other_host()
+        with self.on_b():
+            got = br.fetch_landing(wt, tip)[0]
+            f, other = entry["finish"], dict(entry["finish"], fix_round="b" * 40)
+            self.assertFalse(af.fix_round_claim(str(wt), self.branch, tip, f))
+            self.assertFalse(af.prepared_fix_round(str(wt), self.branch, tip, f))   # nothing installed here yet
+            self.assertTrue(af.prepared_fix_round(str(wt), self.branch, tip, f, got["receipt"]))
+            self.assertFalse(af.prepared_fix_round(str(wt), self.branch, tip, other, got["receipt"]))
+            self.assertFalse(af.prepared_fix_round(str(wt), self.branch, self.raw, f, got["receipt"]))   # another tip's
+            self.assertEqual(br.install_landing(wt, got), ("installed", None))
+            self.assertTrue(af.prepared_fix_round(str(wt), self.branch, tip, f))
+        with patch.object(queue, "repo_path", return_value=self.repo):
+            self.assertTrue(queue.fix_round_finish(entry))   # no brief on the tip: the claim judges the word
+            self.assertFalse(queue.fix_round_finish(dict(entry, finish=dict(by="handed"))))
+            self.assertFalse(queue.fix_round_finish(dict(entry, tip=self.raw, finish=other)))   # its brief is there, and is not it
+        with patch.dict(os.environ, HANDOVER_FIX_ROUND=blob):
+            rights, pin, to = self.put(armed=False)
+            self.assertEqual((rights["evidence"], rights["fix_round"], pin, to), (commit, blob, "", "buildhost"))
+            with self.refusing_git("ls-remote"):   # not proved: main's entry, on the host that may claim it all the same
+                rights, pin, _ = self.put(armed=False)
+            self.assertEqual((rights.get("evidence"), pin.startswith(self.KEPT)), (None, True), pin)
+        with patch.dict(os.environ, HANDOVER_FIX_ROUND="b" * 40):   # a word nothing bears out: the switch decides
+            self.assertEqual(self.put(armed=False)[2], "")
 
     def test_a_publish_that_landed_but_read_as_failed_is_still_retired(self):
         real = ready._net

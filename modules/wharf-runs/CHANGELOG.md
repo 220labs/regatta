@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- finish-evidence-redo S6 (2026-12-25): a fix round its review loop prepared lands on any host, whatever that host's
+  landing switch says. The preparation takes the round's brief off the tip, where the queue and the claim looked for it;
+  the put and the claim now also judge it against the preparation's own brief commit, from the evidence on origin or the
+  build host's own. A claimer that finds the word unproved hands the landing back for its own hour, where every host
+  used to wait ten minutes and more. A capped loop that `park` sends to its landing leaves its evidence on origin too,
+  so that landing leaves its build host; an owner's "land as is" stays an unprepared build's. `dispatch` no longer parks
+  a proved prepared fix round whose queue entry only this host may take, unless this host claims no finish. This ends docs/finish-evidence-redo-2026-12-23.md:
+  a prepared build is pinned to its build host only where origin is not proved to hold its evidence.
 - pickup-named-by-redo S1 (2026-12-25, docs/pickup-named-by-redo-2026-12-22.md): `pickup` gains its single-tip document
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command

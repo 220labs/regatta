@@ -10768,7 +10768,7 @@ has <(s4get repo--s4q park.why) "its landing switch is off (origin could not vou
 rm -f "$HA/.local/bin/git" "$T/s5asked" "$T/s5blipped" $(qplists "$HA")
 git --git-dir="$T/origin.git" update-ref -d "refs/build-intent/$S4B" 2>/dev/null
 [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
-# ...a prepared fix round too: the preparation took the brief off the tip, all the queue's claim reads to pass the switch
+# ...a prepared fix round whose evidence is not proved on origin parks too, as a first build's does (R14)
 s4reset
 rm -f "$T/s4afstate/landings"
 git clone -q --branch "$S4B" "$T/origin.git" "$T/s4fr" 2>/dev/null
@@ -10786,26 +10786,43 @@ check "$(s4get repo--s4q state kind park.cls park.code)" "parked - landing no-ha
   "  prepared on a disarmed queue host, it parks no-handover, never launch-declined"
 [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
 rm -f $(qplists "$HA")
-# ...and a proved one whose entry is this host's alone, by a typed pin or a local store: queued, it would wait with no word
+# ...and a proved one goes to the queue (finish-evidence-redo S6), even as an entry this host alone may take (a typed pin,
+# a local store): its claim passes the switch by the preparation's own brief commit. Where this host claims no finish it
+# parks: queued, it would wait with no word
+S5FEAT="$(cfg_own wharf-runs/features)"; [ ! -e "$S5FEAT" ] || mv "$S5FEAT" "$T/s5feat"
 printf '{"repos": {}, "scopes": {"loconly": {"repos": ["%s"], "confidential": true}}}\n' "$(cd "$T/repo" && pwd -P)" > "$T/s5loc.json"
-for S5ON in typed local; do
+for S5ON in typed local nofinish; do   # no other host may take any
+  S5GRANT=finish-queue; [ "$S5ON" != nofinish ] || S5GRANT=-finish-queue
+  echo "laptop:$S5GRANT" > "$S5FEAT"
   s4reset
   git -C "$T/repo" update-ref "refs/heads/$S4B" "$(git -C "$T/s4fr" rev-parse HEAD)"
   git --git-dir="$T/repo/.git" send-pack --force "$T/origin.git" "$S4B:refs/heads/$S4B" >/dev/null 2>&1
-  (S5PIN=(--pin laptop --why "a live system"); [ "$S5ON" = typed ] || { S5PIN=(); export CLAUDE_REPOS_JSON="$T/s5loc.json"; }
+  (S5PIN=(--pin laptop --why "a live system"); [ "$S5ON" != local ] || { S5PIN=(); export CLAUDE_REPOS_JSON="$T/s5loc.json"; }
     python3 "$QB" enqueue --repo "$T/repo" --branch "$S4B" --priority high --arg=--headless --claim ${S5PIN[@]+"${S5PIN[@]}"} "${QC[@]}" > /dev/null
     export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a DISPATCH_CLAUDE="$T/s4claude" DISPATCH_AUTOFINISH_RUN="$B/autofinish-run" \
-      AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="python3 $T/s5prep.py $B"; qfire "$(qplists "$HA" | head -1)") > "$T/out" 2>&1
+      AUTOFINISH_HOST=laptop AUTOFINISH_STATE_DIR="$T/s4afstate" S4COMMIT=1 S4PUSH=1 S4REPLY="Built." S4AFTER="python3 $T/s5prep.py $B"; qfire "$(qplists "$HA" | head -1)") > "$T/out" 2>&1
   S5Q="$HA/Library/Caches/run-seed/queue-local/loconly/repo--s4q.json"
-  [ "$S5ON" = local ] || { S5Q="$T/s5q.json"; "${QGIT[@]}" show refs/regatta/queue:queue/repo--s4q.json > "$S5Q" 2>/dev/null; }
-  check "$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])).get("park") or {}; print(p.get("cls"), p.get("code"), p.get("reason") or p.get("why"))' "$S5Q" 2>&1)" \
-    "landing no-handover no hand-over: the build was prepared on this host and its landing switch is off (its queue entry is this host's alone)" \
-    "S5 (a proved fix round, $S5ON): an entry no other host may take parks no-handover, and says why"
+  s5q() { [ "$S5ON" = local ] || { S5Q="$T/s5q.json"; "${QGIT[@]}" show refs/regatta/queue:queue/repo--s4q.json > "$S5Q" 2>/dev/null; }; }
+  s5q
+  S5EV=$(git --git-dir="$T/origin.git" rev-parse "refs/build-intent/$S4B" 2>/dev/null)
+  if [ "$S5ON" = nofinish ]; then
+    check "$(python3 -c 'import json, sys; p = json.load(open(sys.argv[1])).get("park") or {}; print(p.get("cls"), p.get("code"), p.get("reason") or p.get("why"))' "$S5Q" 2>&1)" \
+      "landing no-handover no hand-over: the build was prepared on this host and its landing switch is off (its queue entry is this host's alone, and this host claims no finish)" \
+      "S6 (a proved fix round, pinned to a host that claims no finish): it parks no-handover, and says why"
+  else
+    check "$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1])); f = e.get("finish") or {}; print(e["state"] in ("queued", "claimed"), e["kind"], f.get("evidence"), len(f.get("fix_round") or ""), e.get("park"))' "$S5Q" 2>&1)" \
+      "True finish $S5EV 40 None" "S6 (a proved fix round, $S5ON): its landing is queued, its evidence and its brief's blob named"
+    (export DISPATCH_ACCOUNT="$T/acct" STUB_ACCT=acct-a AUTOFINISH_STATE_DIR="$T/s4afstate"; [ "$S5ON" != local ] || export CLAUDE_REPOS_JSON="$T/s5loc.json"
+      python3 "$QB" claim "${QC[@]}") > "$T/out" 2>&1
+    s5q; check "$(python3 -c 'import json, sys; e = json.load(open(sys.argv[1])); print(e["state"], e.get("claimed_by"))' "$S5Q" 2>&1)" \
+      "claimed laptop" "  which this host claims, its switch off"
+  fi
   git --git-dir="$T/origin.git" update-ref -d "refs/build-intent/$S4B" 2>/dev/null
   [ -d "$S4WT" ] && rm -f "$(git -C "$S4WT" rev-parse --absolute-git-dir 2>/dev/null)/claude/landing-ready.json"
   rm -f "$S5Q" $(qplists "$HA")
 done
 rm -rf "$HA/Library/Caches/run-seed/queue-local/loconly" "$T/s5loc.json"
+rm -f "$S5FEAT"; [ ! -e "$T/s5feat" ] || mv "$T/s5feat" "$S5FEAT"
 # ...and one with an untidy tree meets the tree check first, as on main: its record never says it only waits for /finish
 # (a stopped loop never gets here on a queue host: queue_ended's classifier asks the review gate before)
 s4reset

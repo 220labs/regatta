@@ -1816,18 +1816,19 @@ sys.path.insert(0, sys.argv[1])
 import landingready as r
 wt, branch = Path(sys.argv[2]), sys.argv[3]
 brief = wt / "docs/handoff/2026-11-02-ev.md"
-brief.parent.mkdir(parents=True)
-brief.write_text("Steps: S1 of docs/plan.md\n")
-(wt / "f-ev").write_text("built\n")
+brief.parent.mkdir(parents=True, exist_ok=True)
+brief.write_text("Steps: S1 of docs/plan.md\n" + "".join(sys.argv[4:]))   # argv[4]: a section of its own
+(wt / "f-ev").write_text("built\n" * len(sys.argv))
 r.git(wt, "add", "-A"); r.git(wt, "commit", "-qm", "build ev")
 receipt = r.prepare(wt, "origin/main", "Tool: finish ev\n\nBuilt.\n\nCo-Authored-By: Bot <t@t>\n", brief)
 loop = dict(branch=branch, project="repo", session="builder", started=1, ended=2, outcome="clean", tip=receipt["tip"],
             rounds=[dict(round=1, found=0, left=0, check="green", reviewed=receipt["tip"])])
 (Path(r.git(wt, "rev-parse", "--absolute-git-dir")) / "claude/build-review.json").write_text(json.dumps(loop))
 assert r.retire_intent(wt, branch, receipt=receipt, landing=r.landing_evidence(wt, receipt, loop)) is None
-print(receipt["tip"], r.git(wt, "rev-parse", r.intent_ref(branch)))
+print(receipt["tip"], r.git(wt, "rev-parse", r.intent_ref(branch)),
+      r.git(wt, "rev-parse", receipt["brief_tip"] + ":docs/handoff/2026-11-02-ev.md"))
 PY
-read -r TEV CEV <<< "$(python3 "$T/evidence.py" "$B" "$T/wt-ev" "$BR-ev" | tail -1)"
+read -r TEV CEV BEV <<< "$(python3 "$T/evidence.py" "$B" "$T/wt-ev" "$BR-ev" | tail -1)"
 IEV="refs/build-intent/$BR-ev"
 mkdir -p "$T/ev-host" "$T/ev-git"; git clone -q "$T/origin.git" "$T/ev-host/repo"; REV="$T/ev-host/repo"   # every host but the build's
 printf '#!/bin/sh\ncase "$*" in *" ls-remote "*%s*|*" fetch "*%s*) echo "origin did not answer" >&2; exit 128;; esac\nexec "%s" "$@"\n' \
@@ -2046,6 +2047,28 @@ for by in typed handed; do
 done
 rm -f "$(cfg_own wharf-runs/features)"
 rm -f "$DEV/pending-answers.jsonl"
+
+echo "finish-evidence-redo S6: a prepared fix round is proved by its evidence, put and claimed on hosts whose landing switch is off"
+read -r TEV CEV FEV <<< "$(python3 "$T/evidence.py" "$B" "$T/wt-ev" "$BR-ev" "
+## Fix round 2026-11-16
+
+1. a finding left
+" 2>"$T/out" | tail -1)"
+[ -n "$FEV" ] || cat "$T/out"
+git -C "$T/repo" push -q -f origin "$TEV:refs/heads/$BR-ev" 2>/dev/null
+git -C "$WEV" fetch -q origin "$BR-ev"; git -C "$WEV" reset -q --hard "$TEV"
+export AUTOFINISH_STATE_DIR="$T/fq-disarmed"
+evround() { local w=$1; shift; HANDOVER_FIX_ROUND=$w evput "$@" --by handed; }   # WORD, then evput's
+check "$(evround "$FEV" "") $(qget repo--ev prefer)" "- $CEV buildbox" "put on a disarmed host: named, pinned nowhere, and this host may claim it first"
+check "$(evrun h1 "$REV") $(evmarks)" "started claimed $CEV $CEV" "  another disarmed host claims it: the evidence it fetched proves the round, and its landing starts"
+rm -f "$GEV/autofinish.json"; evround "$FEV" "" > /dev/null
+check "$(evrun buildbox "$T/repo")" "started claimed" "  so does the build host, by its own preparation"
+check "$(evround "$FEV" "$T/ev-git")" "buildbox typed -" "origin silent at the put: main's entry, on the host that holds the evidence"
+check "$(evrun buildbox "$T/repo" "$T/ev-git")" "started claimed" "  which claims it, its switch off, and starts it"
+check "$(evround "$BEV" "") $(qget repo--ev prefer)" "- $CEV " "a word the preparation never held (an earlier brief's): any armed host's"
+check "$(evrun h1 "$REV") $(evwaits h1)" "none queued hour - - queued" "  a disarmed host that claims it hands it back, its own hour alone: the fleet does not wait"
+has "$T/out" "landing switch is off on this Mac" "  its words name the switch"
+check "$(AUTOFINISH_STATE_DIR="$T/fq-armed" evrun h2 "$REV")" "started claimed" "  and an armed one starts it at once"
 unset AUTOFINISH_STATE_DIR
 "${QGIT[@]}" update-ref -d refs/regatta/hosts
 
@@ -2488,15 +2511,16 @@ def entry(tip, fr=blob, branch=br + "-fixr", record=False):
 with patch.object(q.common, "autofinish_landings", return_value=None):
     for e, what in ((entry(tfr), "its brief's blob at the tip"),
                     (entry(tfr2), "a round that appended to its brief since: the blob is in the tip's history"),
-                    (entry("f" * 40), "a tip this clone has not fetched: left to the claim, which fetches it")):
+                    (entry("f" * 40), "a tip this clone has not fetched: left to the claim, which fetches it"),
+                    (entry(plain), "a tip with no brief, as a preparation leaves it: left to the claim, which reads the evidence"),
+                    (entry(tfr, branch=br + "-other"), "a tip with another topic's brief alone: the same")):
         assert q.eligibility(e, "laptop") is None, (what, q.eligibility(e, "laptop"))
-    print("  ok   eligibility, the switch off: eligible on the blob at the tip, after appends to the brief, or a tip not here yet")
-    for e, what in ((entry(tfr, fr=None), "no fix_round word"), (entry(plain), "a tip with no fix round brief"),
-                    (entry(tfr, branch=br + "-other"), "another topic's brief"),
+    print("  ok   eligibility, the switch off: eligible on the blob at the tip, after appends to the brief, or a tip not here yet or with no brief of its topic")
+    for e, what in ((entry(tfr, fr=None), "no fix_round word"),
                     (entry(tfr, fr="0" * 40), "a blob no commit up to the tip wrote")):
         why = q.eligibility(e, "laptop") or ""
         assert "landing switch is off" in why, (what, why)
-    print("  ok     the word without the brief, the brief without the word, another topic's, or a blob the tip never held: the switch decides")
+    print("  ok     the brief without the word, or a blob its brief at the tip never was: the switch decides")
 calls = []
 
 
@@ -2524,6 +2548,8 @@ for e, want, what in ((entry(tfr, record=True), "failed", "past the switch, on t
     assert calls[-1][0] == want, (what, calls)
     if want == "refused":
         assert any("landing switch is off" in str(c) for c in calls[-1]), calls[-1]
+        # a word judged at the claim alone is this host's wait, never the fleet's
+        assert ("--skip-hour" in calls[-1]) == bool(e["finish"].get("fix_round")), calls[-1]
     print("  ok     queued_main, the switch off, judged in its worktree: " + what)
 PY
 python3 "$T/fixr.py" "$QB" "$B" "$T/repo" "$BR" "$TFR" "$TFR2" "$FRBLOB" "$TU" > "$T/out" 2>&1

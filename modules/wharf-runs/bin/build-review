@@ -390,7 +390,8 @@ stopping the lander), it lands instead, ahead of the ceiling and the progress te
 round ref (pushed once the record saved; a push origin refused withdraws the land, puts the briefs back and exits 2;
 carrying a build clean's steps= and doc=, so a split this step's fix round lands under keeps standing) restarts the budget and ends the step's
 count, the briefs the cap's end restored leave HEAD again (retire_restored: HEAD's briefs as a clean end leaves them),
-the record's `landed` lifts gate's cap hold, and it prints `parked (land)` and the move: mark the brief's steps done,
+the record's `landed` lifts gate's cap hold, the landing's evidence goes to origin once that record saved
+(publish_checked; a push that fails leaves the land standing, its landing on this host), and it prints `parked (land)` and the move: mark the brief's steps done,
 then, as after a clean end, write the next step's brief and run dispatch --next where there is one, else end on the
 hand-over line. The last round's fixes are unreviewed; /finish's own review reads them (covers vouches only for a
 loop that ended clean). A vendor build keeps the roads below: run-vendor has no hand-over after park, and the queue
@@ -4580,9 +4581,10 @@ def retire_prepared(wt, branch, repo, d, receipt, lands):
 
 
 def publish_checked(wt, branch, repo, d):
-    """`checked` made loop D clean: the evidence its reviewed end left off origin goes there now. This worktree's receipt
-    is the one that lands (prepared again since the end, where main moved), but only while it holds the brief D ended on:
-    another brief's is a later step's, whose live intent stays."""
+    """The evidence loop D's end left off origin goes there now: `checked` made a reviewed end clean, or park's land road
+    sends a capped one to its landing. This worktree's receipt is the one that lands (prepared again since the end, where
+    main moved), but only while it holds the brief D ended on: another brief's is a later step's, whose live intent
+    stays. Under a brief back on HEAD there is none (prepared_evidence): that landing is this host's."""
     landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
     try:
         receipt, ended_on = prepared_evidence(wt), d.get("preparation") or {}
@@ -10626,8 +10628,8 @@ def park_land(d, wt, branch, session, why, expect=None, repo=None):
             else:
                 return rollback("the land was not pushed to origin (%s)" % perr, "the land is withdrawn")
     d.clear(); d.update(done)
-    print("build-review: parked (land) at %s: no fix round and no question%s" % (sha[:9], pending))
-    print(line)
+    publish_checked(wt, branch, repo or where(wt, "build")[2], d)
+    print("build-review: parked (land) at %s: no fix round and no question%s\n%s" % (sha[:9], pending, line))
     return 0
 
 

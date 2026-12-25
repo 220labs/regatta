@@ -6570,27 +6570,29 @@ def finish_runs_here():
         return True
 
 
-def _fix_round_verified(t: object, args: object, by0: str, by: str, prepared: bool = False) -> bool:
+def _fix_round_verified(t: object, args: object, by0: str, by: str) -> bool:
     """True only when HANDOVER_FIX_ROUND on a handed launch is verified against the tip's history by fix_round_claim.
-    PREPARED (a start on this host, no queue): where `build-review prepare` took the brief off the tip, the same blob is
-    judged against the preparation's own brief commit. Never for a put: the queue's claim reads the tip alone, so a
-    finish passed on the preparation's word would wait where no host takes it."""
+    Where `build-review prepare` took the brief off the tip, the preparation here proves it (prepared_fix_round), as the
+    claim of the put proves it again (queued_main)."""
     fr_blob = os.environ.get("HANDOVER_FIX_ROUND") or ""
     if not (by0 == HANDED and args.by == HANDED and by == HANDED
             and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fr_blob)):
         return False
-    if fix_round_claim(t.path, t.branch, t.tip, {"fix_round": fr_blob}):
-        return True
-    if not prepared:
-        return False
+    f = {"fix_round": fr_blob}
+    return fix_round_claim(t.path, t.branch, t.tip, f) or prepared_fix_round(t.path, t.branch, t.tip, f)
+
+
+def prepared_fix_round(top: str, branch: str, tip: str, f: dict, receipt: "dict | None" = None) -> bool:
+    """fix_round_claim's proof for a TIP whose brief `build-review prepare` took off: the same blob, judged on the commit
+    the preparation took it from. RECEIPT is the claim's verified evidence, else this worktree's own preparation."""
     try:
-        receipt = load_bin("build-review").prepared_evidence(t.path) or {}
-    except (ImportError, AttributeError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        # a preparation that does not read proves no fix round: the switch decides
+        if receipt is None:
+            receipt = load_bin("build-review").prepared_evidence(top) or {}
+    except (Exception, SystemExit):  # noqa: BLE001  # cq: broad-except a preparation that does not read proves no fix round: the switch decides
         return False
     pin = receipt.get("brief_tip") or receipt.get("raw")
-    return bool(pin) and tip_relation(t.path, receipt.get("tip"), t.tip) in ("equal", "behind") \
-        and bool(fix_round_claim(t.path, t.branch, pin, {"fix_round": fr_blob}))
+    return bool(pin) and tip_relation(top, receipt.get("tip"), tip) in ("equal", "behind") \
+        and fix_round_claim(top, branch, pin, f)
 
 
 def landings_off(asked_by: str, by: str, fr_verified: bool) -> bool:
@@ -7214,8 +7216,9 @@ def enqueue(t, args, by, via):
     fr_blob = os.environ.get("HANDOVER_FIX_ROUND") or ""
     if by0 == HANDED and args.by == HANDED and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", fr_blob):
         # framework-overhead S11: dispatch's hand-over of a fix round, whose landing was asked already, lands whatever
-        # this Mac's landing switch says; the word is the brief's blob as the round read it, and the queue and the
-        # claim believe it only where the tip's history bears it out (fix_round_claim)
+        # this Mac's landing switch says; the word is the brief's blob as the round read it, and the claim believes it
+        # only where the tip's history bears it out (fix_round_claim) or the preparation does (prepared_fix_round). The
+        # queue reads the history too, but leaves a tip with no brief to the claim on the word alone
         rights["fix_round"] = fr_blob
     fleet_limit = (by0 == "chain" and (bool(getattr(args, "skip_login", None)) or is_limit_stop)
                    and origin_has_tip and not pushed_fail)
@@ -7584,7 +7587,7 @@ def queued_main(argv):
     args.by, args.entry_actor, args.queue_entry = f.get("by") or "sweep", e.get("actor"), e
     try_open(args, repo, a.branch)
 
-    def back(word, why, cls=None, code=None, wait_s=0):
+    def back(word, why, cls=None, code=None, wait_s=0, skip=False):
         # CLS and CODE name a refusal's class for the ledger's settle (S4); a classless one reads `unknown`, which
         # spends the finish's budget, so a refusal from this host's own state says so (S4's landing review)
         if word == "failed" and why == gone_branch(a.branch):
@@ -7601,7 +7604,7 @@ def queued_main(argv):
                 return 0
             why += "; not proved landed (%s)" % proof
         print("FAILED: %s; %s" % (why, "handed back to the queue" if word == "refused" else "not running"))
-        extra = ("--skip-hour",) if word == "refused" and login_wait(why) else ()
+        extra = ("--skip-hour",) if word == "refused" and (skip or login_wait(why)) else ()
         if cls:
             extra += ("--cls", cls) + (("--code", code) if code else ())
         if wait_s > 0:
@@ -7620,8 +7623,8 @@ def queued_main(argv):
         return 0
     if e.get("branch") != a.branch or not tip:
         return back("failed", "the job's branch %s is not its entry's (%s)" % (a.branch, e.get("branch")))
-    # a fix round's word (framework-overhead S11) is judged once the worktree holds the tip, below: this clone may not
-    # have fetched it yet, and a word the tip does not bear out is refused there in the same words; a chain relaunch
+    # a fix round's word (framework-overhead S11) is judged once the worktree holds the tip and the prepared build's
+    # evidence is read, below, and one neither bears out is refused there in the same words; a chain relaunch
     # judged as a hand-over (overhead S12) carries no such word and meets the switch here
     switch_off = not common.autofinish_landings()
     fr_judge = switch_off and f.get("by") == HANDED
@@ -7639,8 +7642,6 @@ def queued_main(argv):
     if not wt:
         wcls = None if code in (2, 5) else ("wait", "worktree-busy") if code == 3 else ("host", "worktree") if code == 4 else (None, None)
         return back("failed" if code in (2, 5) else "refused", why, *(wcls or ()))
-    if fr_judge and not fix_round_claim(wt, a.branch, etip, f):
-        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off")
     evidence = asked = None
     # the queue writes no skip of a plain wait for the host the entry is pinned to or prefers, which would claim it again
     # at every sweep: an evidence wait is these minutes there, and any other host skips the entry for the hour
@@ -7669,6 +7670,12 @@ def queued_main(argv):
         if evidence or f.get("evidence"):
             print("== the prepared build's evidence %s: %s" % (
                 (evidence["commit"] if evidence else f["evidence"])[:7], "from origin" if evidence else "held here"))
+    if fr_judge and not (fix_round_claim(wt, a.branch, etip, f)
+                         or prepared_fix_round(wt, a.branch, tip, f, evidence["receipt"] if evidence else None)):
+        # the queue lets this host claim a tip with no brief on the word alone (fix_round_finish): with no skip of its own
+        # it would claim it again at once, and each hand-back would hold the whole fleet back
+        return back("refused", "the landing switch is off on this Mac (bin/autofinish arm --landings)", "arm", "landings-off",
+                    skip=True)
     if "build_record" in e:
         try:
             import vendorhandover
@@ -9626,7 +9633,7 @@ def fix_round_claim(top, branch, tip, f):
     the round read it (`fix_round`, dispatch's HANDOVER_FIX_ROUND), that blob is a fix round's brief, and a commit up to
     the entry's tip wrote it as the branch's brief (handover.fix_round_brief), judged in `top`, which holds the tip.
     Such a landing was asked already, so the landing switch is no gate for it; an entry's word alone never passes the
-    switch, and what will not read is no fix round."""
+    switch, and what will not read is no fix round. Of a tip whose brief a preparation took off, prepared_fix_round asks."""
     if not isinstance(f.get("fix_round"), str):
         return False
     try:
@@ -13253,7 +13260,7 @@ def start(t, args):
     # run picks as before and keeps it suspended for a later relaunch (resume_locally).
     # logbook #3427: never launch a local handed finish on a host whose landing switch is off.
     asked0 = getattr(t, "asked", (args.by,))[0]
-    fr_verified = _fix_round_verified(t, args, asked0, by, prepared=True)
+    fr_verified = _fix_round_verified(t, args, asked0, by)
     if not args.queue and landings_off(asked0, by, fr_verified):
         return refuse(t, args, "the landing switch is off on this Mac (bin/autofinish arm --landings)")
     resume_locally()
