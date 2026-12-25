@@ -2355,10 +2355,11 @@ out.append(not any(f in flat for f in ("--merge", "--yolo", "--force", "--priori
            and all(c["unattended"] == "1" for c in pk + dp + af + gh))
 # (e) a re-pinned finish is listed, never cancelled or re-put: no cancel, no queue write anywhere
 out.append("--cancel" not in flat and not any("dispatch-queue" in json.dumps(c) for c in gh))
-# C9: #71's every branch landed: closed through ask's road, a comment then the close; #72 and #73 never
+# C9: #71's every branch landed: closed through ask's road, a read (does another writer hold it?), a comment, then the
+# close; #72 and #73 never
 paths = [a["argv"][3] for a in api]
-out.append(paths == ["/repos/example/logbook/issues/71/comments", "/repos/example/logbook/issues/71"]
-           and '"closed"' in api[1]["body"])
+issue = "/repos/example/logbook/issues/71"
+out.append(paths == [issue, issue + "/comments", issue] and api[0]["argv"][2] == "GET" and '"closed"' in api[2]["body"])
 out.append([s["class"] for s in rep["started"]] == ["C1", "C8"] and rep["starts"] == 2 and rep["by"] == "tidy"
            and [c["key"] for c in rep["closed"]] == ["logbook#71"])
 print(" ".join("ok" if x else "FAIL%d" % i for i, x in enumerate(out)))
@@ -2605,10 +2606,14 @@ class Tick:
         self.finished += 1
     held = []
     left_open = None
+    NO_NOTE = "no note of this host's can go out"
+    shared = ()
     def escalation_state(self, n, st, text, held, t, silent=False):
         assert st == "closed" and text.startswith("Cleared by tidy on ")
         closed.append(n)
         self.held.append(held)
+        if n in self.shared:
+            return False, self.NO_NOTE, False
         if self.left_open:   # another note, or a person's reopen, holds it: said now, or said before
             return True, "left open: another note there", self.left_open == "said"
         return (False, self.fail, self.fail.startswith("the closed:")) if self.fail else (True, None, True)
@@ -2628,6 +2633,14 @@ with patch.object(m, "tick_close_hold", return_value=(Tick(), None)):
     ap = m.Apply("buildbox", 4)
     m.act_c9(ap, {"landed_stalls": rows}, 0)
 ok.append(closed == [10, 11, 12, 13, 14] and len(ap.closed) == 5)
+# one that other writers hold and no note of this host reaches spends no try of the five (issue-loop S36), a failed one does
+tk = Tick()
+tk.shared = (10, 11)
+closed[:] = []
+with patch.object(m, "tick_close_hold", return_value=(tk, None)):
+    ap = m.Apply("buildbox", 4)
+    m.act_c9(ap, {"landed_stalls": rows}, 0)
+ok.append(closed == [10, 11, 12, 13, 14, 15, 16] and len(ap.closed) == 5 and sum(x["why"] == tk.NO_NOTE for x in ap.skipped) == 2)
 with patch.object(m, "tick_close_hold", return_value=(Tick(), "quiet hours")):
     closed[:] = []
     m.act_c9(m.Apply("buildbox", 4), {"landed_stalls": rows}, 0)
@@ -2823,7 +2836,7 @@ ok.append(re.search(r"\.md\b", b) is None and "Task:" in b)
 print(" ".join("ok" if x else "FAIL%d" % i for i, x in enumerate(ok)))
 PY
 check "$(T="$T" LH_OPS="$M/../lighthouse/bin/ops" TIDY_HOST=buildbox python3 -B "$T/s2unit.py" "$T/tree/modules/wharf-runs/libexec/tidy" "$REPO" 2>&1)" \
-  "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok" "S2: the guards as functions (argv, environment, busy branches, topics, ready PRs, C8's rule, lander-hold, C9's limits and the tick's rows)"
+  "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok" "S2: the guards as functions (argv, environment, busy branches, topics, ready PRs, C8's rule, lander-hold, C9's limits and the tick's rows)"
 # autofinish-run and dispatch-queue know the word, and it is no person's
 cat > "$T/s2words.py" <<'PY'
 import importlib.machinery, importlib.util, sys

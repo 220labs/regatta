@@ -3803,6 +3803,10 @@ def _close_c9(ap, tick, by_issue):
             tries -= 1
             ap.note("skipped", "C9", key, why)
             continue
+        if not ok and why == tick.road_state.NO_NOTE:   # nothing was tried, and next pass likely says the same: the others keep their tries
+            tries -= 1
+            ap.note("skipped", "C9", key, why)
+            continue
         # a comment that failed, or no logbook, reached no phone and counts no push (nor does a silent card's)
         commented = said and not silent
         if room is not None and commented:

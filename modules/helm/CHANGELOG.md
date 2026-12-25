@@ -34,6 +34,14 @@
   scored, and the actor is reported beside the score. It reads and writes nothing; nothing calls it yet.
   `tests/test_tug_score.py`.
 
+- A step or landing stall comments its branch's open logbook issue instead of opening a second one (issue-loop S36),
+  whether the queue, another host or another row of this host filed it. The issue gets the label `topic-shared`, the row
+  says `joined`, and the issue closes once every writer there says `cleared`. A class move on such an issue is a comment
+  on it. A stall of the owner's classes joins no silent issue and opens its own, which mentions. A listing, label or note
+  that does not go through opens an issue as before; a note that may have gone out is looked up on the next pass first.
+- A writer that can post no note on a `topic-shared` issue (its repo fenced since, the guard list unread, a login that
+  does not count) no longer closes it, tidy's C9 included. A `cleared` note known to be out stays known when a later pass
+  cannot read whose token it holds.
 - queue-root-cause S5: the Engine room's queue digest counts built work and landings beside the parks
   (`built now N, landing now N`), where it dropped both. `bin/tug_score.py` reads the lander's put (`land`) as a landing.
 

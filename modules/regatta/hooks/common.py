@@ -7860,6 +7860,7 @@ def subject_of(text: object) -> object:
 # comment naming the event, posted after the change. A state event no marker names is a person's, and stands.
 TOPIC_KINDS = ("step", "landing", "queue")
 TOPIC_PAGES = 20    # 2,000 open stall issues; past it the listing reads unread, never "none"
+TOPIC_SHARED = "topic-shared"   # the label of an issue a second writer joined (S36): added before its note, removed by no writer
 NOTE_PAGES = 30     # 3,000 comments, or events, of one issue
 NOTE_ROUNDS = 3
 SETTLE_NEAR = 120   # s: a change that got no answer is only claimed when its event stands this near to when it was asked
@@ -7975,14 +7976,14 @@ def topic_issue(gh_api: object, repo: str, topic: "tuple | None", seen: "dict | 
     none is, (None, why) when the listing or whose notes count did not read: the caller opens as it would alone. An issue
     whose body names no writer (filed before S35) is no one's to join: its closer reads no notes. SEEN is
     a dict the caller keeps for one pass, so its first call lists and the rest read that; a caller that opens an issue
-    in the pass puts it in `seen["topics"]`. The list is GitHub's own, never its search, so no index lags. One of more
+    in the pass says so (topic_opened). SEEN also holds each issue's title and whether it is shared (`info`). The list is GitHub's own, never its search, so no index lags. One of more
     than a page is read twice and both are matched: an issue closed between two page reads moves the next page's first
     row onto the page already read."""
     if not topic:
         return None, None
     seen = {} if seen is None else seen
     if "topics" not in seen:
-        topics = {}
+        topics, info = {}, {}
         logins, why = note_logins()
         if not why:
             path = "/repos/%s/issues?state=open&labels=stall&sort=created&direction=desc" % repo
@@ -7995,9 +7996,48 @@ def topic_issue(gh_api: object, repo: str, topic: "tuple | None", seen: "dict | 
                 on = topic_of(d)
                 if on and d.get("writer") and type(n) is int and "pull_request" not in it and _by(it, "user", logins):
                     topics[on] = max(n, topics.get(on, 0))
-        seen.update(topics=topics, why=why)
+                    info[n] = {"title": str(it.get("title") or ""), "shared": issue_shared(it)}
+        seen.update(topics=topics, info=info, why=why)
     n = seen["topics"].get(tuple(topic))
     return n, None if n else seen.get("why")
+
+
+def topic_opened(seen: dict, subject: object, number: int, title: str) -> None:
+    """Issue NUMBER, just filed under SUBJECT, put in SEEN, so that a second record of its topic joins it in the same pass."""
+    topic = topic_of(subject)
+    if topic and subject.get("writer") and "topics" in seen:
+        seen["topics"][topic] = number
+        seen["info"][number] = {"title": title, "shared": False}
+
+
+def issue_shared(issue: object) -> bool:
+    """Whether ISSUE, as GitHub lists it, carries TOPIC_SHARED: other writers' notes may hold it, so only note() closes it."""
+    labels = issue.get("labels") if isinstance(issue, dict) else None
+    return any((x.get("name") if isinstance(x, dict) else x) == TOPIC_SHARED for x in labels or [])
+
+
+def topic_join(gh_api: object, repo: str, number: int, subject: dict, text: str, ask: object, owed: "dict | None" = None,
+               again: bool = False, save: object = None) -> dict:
+    """SUBJECT's writer joins issue NUMBER of REPO, another writer's (issue-loop S36): the TOPIC_SHARED label, then its `open`
+    note() (AGAIN: OWED is that note already, finished and not posted anew). note()'s answer, with
+      joined   True: the note holds the issue. False: it does not (the label or whose notes count did not go through, the note
+               is not there, the issue is closed): the caller opens its own issue, and `owed` is the marker of an earlier
+               change here at most. None: whether the note went out cannot
+               be told: the caller opens nothing, keeps `owed` and asks once more with AGAIN, which never answers None."""
+    counts, why = notes_count(gh_api, repo)
+    if counts and not again:   # AGAIN: the label went on before that note was tried
+        _, _, no = gh_api("POST", "/repos/%s/issues/%d/labels" % (repo, number), {"labels": [TOPIC_SHARED]})
+        why = "the label: %s" % no if no else None
+    if not counts or why:   # an issue no label marks would be closed over this writer's note
+        return {"verdict": "refused", "state": None, "posted": False, "owed": owed, "joined": False,
+                "why": why or "this host's notes do not count"}
+    got = note_owed(gh_api, repo, number, owed, ask, save) if again else \
+        note(gh_api, repo, number, dict(subject, state="open"), text, ask, owed=owed, save=save)
+    if got["posted"] is False:
+        return dict(got, joined=False, owed=got["owed"] if (got["owed"] or {}).get("mark") else None)
+    if got["posted"] is None:
+        return dict(got, joined=False if again else None)
+    return dict(got, joined=got["verdict"] in ("stand", "owed") and got["state"] != "closed")
 
 
 def line_writer(d: dict, filed: "dict | None") -> str:

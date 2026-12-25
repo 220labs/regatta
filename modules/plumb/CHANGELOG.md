@@ -15,6 +15,8 @@
 - attended-review-split S11 (2026-12-24): a review-gate line of phase `attended` counts as no landing's review in
   `usage-report`, `trim` and the fix counts. The weekly review-economy line pools these loops in its escapes, classes and
   spend, and says how many there were.
+- issue-loop S36: `day_fixed` credits an issue to the newest proof of its closing cycle, since one that several writers hold
+  gets a comment from each before the last of them closes it.
 - issue-loop S35: `day_fixed` reads a closer's comment without the marker lines a topic note ends in, so a stall whose class
   moved stays `moved on`, out of the fixed share.
 - `knowledge-numbers` counts the layer's checkout by `atlas/layer`, no longer by the overlay's root; an overlay without

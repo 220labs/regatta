@@ -14,9 +14,11 @@ common = helmlib._common()
 # issue-loop S35: an issue whose body names its writer changes state only by the core's note(): the row's note is posted,
 # then the issue is settled from every writer's newest one. What a note still owes waits here, by issue and writer.
 NOTE_SAYS = {"closed": "cleared", "open": "open"}
+MACHINE_TITLE = "Queue: fleet:x ended (queue-failed)"   # reads silent wherever the class table reads
 OWED_MAX = 5                # owed notes finished a pass, the longest untried first
 OPEN_STATES = ("open", "class-changed", "stuck")   # a row's states while its issue is open (stuck: S8, one issue through a capped ship's episode)
 OWED_WAIT = 6 * 3600        # an owed note that keeps failing is tried at doubling waits, up to this
+NO_NOTE = "other writers' notes may hold it, and none of this row's can go out"   # nothing was tried: tidy's C9 spends no try on it
 
 
 def read_rungs(path):
@@ -56,6 +58,19 @@ def write_json(p, d):
     tmp = p.with_name(".%s.%d" % (p.name, os.getpid()))
     tmp.write_text(json.dumps(d, sort_keys=True))
     tmp.replace(p)
+
+
+def phone_pushes(rows, t):
+    """How many phone-reaching pushes (surfaces.PHONE) the road made in the hour before T: each row a push
+    marks (`pushed`, its time, carried by every later copy of the row) counted once per key, rung and time."""
+    import surfaces
+    def recent(x):
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and t - x < 3600
+    sent = {(r.get("ekey"), r.get("rung"), r.get("via"), r.get("pushed")) for r in rows
+            if recent(r.get("pushed")) and (r.get("via") or r.get("road")) in surfaces.PHONE}
+    # an issue's comments (a clear's close, a follow-up close): a row's `commented`, its time, one push each
+    said = {(r.get("ekey"), "commented", r.get("commented")) for r in rows if recent(r.get("commented"))}
+    return len(sent | said)
 
 
 def note_row(t, yard, num, kind):
@@ -111,6 +126,46 @@ def cut_row(row, rest, failed, note, **how):
     return {k: v for k, v in row.items() if v is not None}
 
 
+def woke(prev, w, prev_silent, w_silent, silent):
+    """Whether a row's stall goes to an issue of its own though its class stands.
+
+    A machine's card that is now the owner's (S5's owner is in its gate, not its class) is a move, open or closed: a new
+    issue that mentions follows the silent one. Its own title must still read silent, or a pass whose class table does not
+    read would file every card again (a joined row's issue is another's, silent or not). A stuck ship keeps one issue,
+    where the owner's labels are read, and never one that others hold: an earlier episode's label may stand there."""
+    if w.get("stuck") and prev.get("stuck"):
+        return False
+    if w.get("stuck") and prev.get("joined"):
+        return True
+    return bool((prev_silent or prev.get("joined")) and not w_silent and silent(prev.get("title")))
+
+
+def move_words(from_cls, w):
+    """What follows `The class moved`, which opens every such close: S13's table reads it. S5 keeps its class when its
+    gate becomes the owner's, and so does a stall that becomes a stuck ship."""
+    if from_cls != w["class"]:
+        return "from %s to %s" % (from_cls, w["class"])
+    return "to a ship stuck past its caps" if w.get("stuck") else "to the owner: it now waits on you"
+
+
+def not_reopened(prev, t):
+    """The closed row PREV once its issue was found closed under it and what comes next has to wait. That issue is no
+    longer one whose close failed."""
+    left = [n for n in prev.get("close_failed_issues") or [] if n != prev["issue"]]
+    row = dict(prev, t=t, issue=None, reopened=None, why="#%s not reopened; what follows it waits" % prev["issue"],
+               close_failed_issues=left or None, close_failed=prev.get("close_failed") if left else None)
+    return {k: v for k, v in row.items() if v is not None}
+
+
+def held_rows(rows):
+    """({(ekey, issue): the subject that row's notes there name}, {(ekey, issue)} of the rows that joined another writer's
+    issue (S36)), whatever the later rows of the key carry. An issue filed before S35 has no subject. By key as well as
+    issue: two rows of this host may hold one issue, each by its own writer."""
+    mine = [((r["ekey"], r["issue"]), r) for r in rows if isinstance(r.get("issue"), int)]
+    return ({k: r["subject"] for k, r in mine if isinstance(r.get("subject"), dict) and r["subject"].get("writer")},
+            {k for k, r in mine if r.get("joined")})
+
+
 class Notes:
     """The topic notes of this host's rows: ASK is helm's bin/ask as a module, PATH the file of what they still owe."""
 
@@ -159,6 +214,12 @@ class Notes:
         shut = asklib.subject_shut(held) if held else True
         counts, unread = common.notes_count(ask.gh_api, ask.logbook()[0]) if not shut and (shut is False or state == "open") else (None, None)
         if shut or shut is None and state == "closed" or counts is False:
+            repo, why = ask.logbook()
+            if not repo:
+                return False, why, False
+            _, now, no = ask.gh_api("GET", "/repos/%s/issues/%d" % (repo, number))
+            if no or common.issue_shared(now):   # issue_state would go over the other writers' notes (S36)
+                return False, no or NO_NOTE, False
             ok, why = ask.issue_state(number, state, asklib.with_subject(w, text) if w else text)
             if ok:   # what a note of this row owed there is done with it, whether or not the row may still name its subject
                 for k, v in self.read().items():
@@ -176,7 +237,9 @@ class Notes:
         subject = dict((asklib.filed_subject(w) if w else None) or held, writer=held["writer"], state=NOTE_SAYS[state])
         again = bool(owed) and state == "open" and owed["subject"].get("state") == "open"
         if shut is None or counts is None:   # tried again next pass; a second time a new issue opens, unless this one is open still
-            if not again:
+            if state == "closed" and left.get("sent") and owed and owed["subject"]["state"] == "cleared":
+                self.keep(key, owed, sent=True, **how)   # known to be out: back() must still answer it with an `open`
+            elif not again:
                 self.keep(key, common.note_later(repo, number, subject, text, owed), sent=False, **how)
             why = "whether its repo may be named does not read" if shut is None else unread
             if state == "closed" or not again:
@@ -212,6 +275,74 @@ class Notes:
                                         ask, owed=got.get("owed"), once=True, save=save), repo, how)
         return False, got["why"], said
 
+    def join(self, w, subject, prev, seen, t, kind, silent, hold, legacy=False):
+        """W's stall, with no issue of its own yet or its class moved, takes part in its topic's open issue instead of
+        opening one (issue-loop S36). SUBJECT: its own; PREV: its last row; SEEN: topic_issue's, one dict a pass; SILENT(title):
+        whether an issue of that title was filed with no mention; HOLD(silent): why a comment holds now, or None. Returns
+          {}                         open as before, `why` saying what kept it from joining, where something did;
+          {"wait": why}              nothing opened and nothing joined this pass (`gone`: the row's own issue is closed under it);
+          {"n": push()'s answer, "silent", "done"}   joined: `done` is called once the row that names the issue is written.
+
+        A step or landing stall alone joins, its closer reading no other kind. One of the owner's classes joins no silent
+        issue: its own must mention (R18). Nor does a stuck ship: an episode's labels are read on its own issue. A class move stays on the row's issue where other writers hold it too; one it
+        holds alone is followed by a new one, as before. One whose comment did not go out there waits a pass, once."""
+        topic = common.topic_of(subject)
+        if not topic or w.get("stuck") or subject.get("kind") not in ("step", "landing") or not subject.get("writer"):
+            return {}
+        ask, repo = self.ask, self.ask.logbook()[0]
+        if not repo:
+            return {}
+        if legacy and next((b for b in ask.notify_row("stall", helmlib.host())[1] if b != "banner" or ask.rung_road("banner")[0]), "") != "github-issue":
+            return {}   # the host row's first road that delivers is a banner: no issue would open
+        n, why = common.topic_issue(ask.gh_api, repo, topic, seen)
+        own = prev.get("issue") if prev.get("state") in OPEN_STATES and not prev.get("transient") else None
+        moved = bool(own) and (bool(prev.get("joined")) or seen["info"].get(own, {}).get("shared", False))
+        if moved:
+            n = own
+        elif not n or n == own or n in followed(prev):
+            return {"why": why}
+        title = seen["info"].get(n, {}).get("title")
+        quiet = silent(title) if title else bool(prev.get("silent"))
+        if not silent(w["title"]) and (quiet or not silent(MACHINE_TITLE)):   # nor where the class table does not read
+            if moved and seen["topics"].get(topic) not in (None, n):   # the topic's other open issue may be one that mentions
+                return self.join(w, subject, dict(prev, state="closed"), seen, t, kind, silent, hold, legacy)
+            return {}
+        held = hold(quiet)
+        if held:
+            return {"wait": held}
+        key = "%d %s" % (n, subject["writer"])
+        left = self.read().get(key) or {}
+        owed = left.get("owed") if (left.get("owed") or {}).get("repo") == repo else None
+        waited = left.get("moved") or left.get("cls") and owed and not owed["posted"]   # its last try here came to nothing
+        how = {"at": t, "tries": left["tries"] + 1 if waited else 1, "kind": kind, "silent": quiet, "ekey": w["ekey"], "cls": w["class"]}
+        text = "%s on %s: %s\n\n%s\n\nThe yard's tick says so here when this clears." % (
+            "Now" if moved else "Also", helmlib.host(), w["title"], "\n".join(w["body"]))
+
+        def save(d):
+            self.keep(key, d, **dict(how, sent=True))
+        again = bool(owed and left.get("sent")) and owed["subject"]["state"] == "open"
+        if again:   # one that names another class is not what is said now, nor, where the class stands, one that is out (a move of
+            # the gate alone); out for a class the row does not say yet, a pass was cut before its row. By class: a title may hold an age
+            again = left.get("cls", None if moved else w["class"]) == w["class"] and \
+                not (moved and owed["posted"] and prev.get("class") == w["class"])
+        got = common.topic_join(ask.gh_api, repo, n, subject, text, ask, owed=owed, save=save, again=again)
+        if got["joined"]:
+            seen["info"].setdefault(n, {"title": title or ""})["shared"] = True
+            return {"n": {"road": "github-issue", "issue": n, "said": "joined #%d" % n}, "silent": quiet,
+                    "done": lambda: self._answered(key, got, repo, how)}
+        gone = self._answered(key, got, repo, how) or got["state"] == "closed" or got["verdict"] == "closed-under-me"
+        if moved and not gone and how["tries"] < 2:   # refused, or it cannot be told
+            self.keep(key, got["owed"] or common.note_later(repo, n, dict(subject, state="open"), text),
+                      sent=got["joined"] is None, moved=True, **how)
+            return {"wait": "#%d: %s" % (n, got["why"])}
+        if got["joined"] is None and not moved and how["tries"] < 2:
+            return {"wait": "#%d: %s" % (n, got["why"])}
+        if moved and seen["topics"].get(topic) not in (None, n):   # another issue of the topic is open: that one, before a new one
+            j = self.join(w, subject, dict(prev, state="closed"), seen, t, kind, silent, hold, legacy)
+            return dict(j, gone=True) if gone and j.get("wait") else j
+        seen["topics"].pop(topic, None)   # closed, or not to be written to: no other record of the pass asks it again
+        return {"why": "#%d not joined (%s)" % (n, got["why"] or "someone else closed it")}
+
     def back(self, number, held, cut=False):
         """Whether issue NUMBER, its close still owed as its stall comes back, needs the row's `open` note: its `cleared`
         went out, or may have. One that never did is forgotten. CUT asks for a row that knows of no close: a pass was killed
@@ -224,6 +355,14 @@ class Notes:
             self.keep(key, None)
             return False
         return bool(left)
+
+    def unmoved(self, number, held):
+        """The row on issue NUMBER (None: nothing to do) is in its old class again: the class move whose comment did not go
+        out there is over, so a later one has its first try again."""
+        key = "%s %s" % (number, (held or {}).get("writer"))
+        left = (self.read().get(key) or {}) if number else {}
+        if left.get("moved") and left["tries"]:
+            self.keep(key, left["owed"], **dict({k: v for k, v in left.items() if k != "owed"}, tries=0))
 
     def finish(self, t, held, late, rows, stands, pushed, append):
         """Finish the owed notes no road of this pass took up: each whose wait is over, HELD(kind, silent) allowing. ROWS:
@@ -275,6 +414,10 @@ class Notes:
             if held(v.get("kind") or "stall", silent) or shut is None or live and not opens or \
                     opens and names and not live and key not in gone:
                 continue
+            if v.get("moved") and live:
+                continue   # a class move's comment: join() alone says it, with what the stall is by then
+            if opens and ekey and not names and row.get("state") not in OPEN_STATES and stands(ekey) is not False:
+                continue   # its stall is there and has no row yet: join() finishes it, once its turn comes
             done += 1
             if not ekey:
                 self._alone(key, v, t)
@@ -289,10 +432,19 @@ class Notes:
             else:
                 got = common.note(ask.gh_api, repo, n, dict(owed["subject"], state="cleared"),
                                   "Cleared on %s: gone before its reopen was settled." % helmlib.host() if opens else owed["text"], ask, owed=owed, once=True, save=save)
-            if self._answered(key, got, repo, how) or got["state"] == "closed" and not got["owed"]:
-                self._closed(rows, ekey, n, append)
+            if opens and live and row.get("joined") and (got["verdict"] == "closed-under-me" or got["posted"] is False):
+                # closed by someone else as this row joined it: as an open that failed, the next pass opens or joins another
+                rows[ekey] = dict(row, t=t, transient=True, why="#%d was closed under it" % n)
+                append({k: x for k, x in rows[ekey].items() if k != "retried" and x is not None})
+            gone_for_good = self._answered(key, got, repo, how)
+            if gone_for_good or not got["owed"] and (got["state"] == "closed" or got["verdict"] == "stand" and not (opens and live) and self._shared(repo, n)):
+                self._closed(rows, ekey, n, append)   # said, on an issue others hold too: its close is theirs now
             if got["posted"] is True and not got.get("already") and not silent and (not owed.get("posted") or opens and not live):
                 pushed(n, v.get("kind") or "stall")
+
+    def _shared(self, repo, number):
+        """Whether other writers hold issue NUMBER too, as it reads now; False where it does not."""
+        return common.issue_shared(self.ask.gh_api("GET", "/repos/%s/issues/%d" % (repo, number))[1])
 
     def finish_alone(self, t):
         """Tidy's own turn at what its closes still owe (the notes with no row's key), as its host may run no tick: the

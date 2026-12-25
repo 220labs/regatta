@@ -497,6 +497,9 @@ Or `claude plugin install helm@regatta` for the session face.
   zone; absent, the deploying Mac's own, and none on a UTC host, where the page uses the viewer's) is the zone
   every time on the board is shown in; `helm/ci-hosts` (globs, one or more a line; absent, `*runner*`) names the
   hosts the Engine room groups as CI runners, below the machines that build (a builder's row never counts; written empty, none).
+- One issue a branch (issue-loop S36): a step or landing stall comments the branch's open logbook issue, whoever filed it,
+  and labels it `topic-shared`. It closes once every writer there has cleared. A stall that waits on the owner joins no
+  silent issue, and a stuck ship joins none.
 - The stall road (a yard's tick, skipper-resilience S8): `helm/logbook-repo` (`owner/name`, the repo
   the issues open in: the logbook, a ship's record of every watch's alarms and stalls) and
   `helm/mention` (the line an owner-class issue's body starts with). Optional: absent, an escalation is

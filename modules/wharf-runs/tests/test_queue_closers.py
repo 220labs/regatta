@@ -75,7 +75,7 @@ class QueueClosers(unittest.TestCase):
         self.state, self.calls = self.dir / "gh-state.json", self.dir / "gh-calls.jsonl"
         self.state.write_text(json.dumps({"issues": {}, "now": stamp(T0)}))
         self.calls.write_text("")
-        os.environ.update(REGATTA_CONFIG=str(self.config), HOME=str(self.dir), DISPATCH_HOST=HOST,
+        os.environ.update(REGATTA_CONFIG=str(self.config), HOME=str(self.dir), DISPATCH_HOST=HOST, ASK_GH_WRITE_GAP="0",
                           DISPATCH_QUEUE_NOW=str(T0), ASK_GH_API=str(self.bin.parent / "tests/gh_issues_stub.py"),
                           GH_STUB_STATE=str(self.state), GH_STUB_CALLS=str(self.calls))
         self.q.common.CONFIG = self.config
@@ -775,10 +775,10 @@ class QueueClosers(unittest.TestCase):
         self.at(T0 + 100 + self.q.START_SURE)
         read = self.q.card_comments
 
-        def early(mod, num):   # this host read the comments before the other host's close landed
-            out = read(mod, num)
+        def early(mod, it):   # this host read the comments before the other host's close landed
+            out = read(mod, it)
             st = json.loads(self.state.read_text())
-            st["issues"][str(num)]["state"] = "closed"
+            st["issues"][str(it["number"])]["state"] = "closed"
             self.state.write_text(json.dumps(st))
             return out
         self.q.card_comments = early
@@ -957,8 +957,8 @@ class QueueClosers(unittest.TestCase):
 
     # ---- S35: a card whose body names its writer closes through the core's note() ----
 
-    def noted_card(self, topic="tide", **extra):
-        """A card the queue files itself, on a host whose config names the machine's and the owner's logins."""
+    def logins(self):
+        """This host's config names the machine's and the owner's logins, so its notes count."""
         (self.config / "helm/mention").write_text("@acct-owner\n")
         reg = self.dir / "repos.json"
         if not reg.exists():
@@ -968,6 +968,10 @@ class QueueClosers(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.at(T0)
+
+    def noted_card(self, topic="tide", **extra):
+        """A card the queue files itself on such a host."""
+        self.logins()
         e = self.entry(topic, repo="org/tide", **extra)
         self.q.card("queue-failed", "fleet:" + e["key"], e, "ended with nothing run", mark=topic, say=False)
         n = max(int(k) for k in json.loads(self.state.read_text())["issues"])
@@ -1243,6 +1247,417 @@ class QueueClosers(unittest.TestCase):
         rows = self.q.close_cards(dry=True, force=True)
         self.assertEqual([r[0] for r in rows if r[2]], [n])
         self.assertEqual(self.state.read_text(), before)
+
+    # ---- S36: a card joins its topic's open issue ----
+
+    def stall_issue(self, topic="a", repo="org/tide"):
+        """The open issue of a stall on TOPIC's branch, as another host's tick filed it, and that row's subject."""
+        self.logins()
+        mod, c = self.q.helm_ask()[0], self.q.common
+        helm = {"kind": "step", "repo": repo, "branch": self.entry(topic)["branch"], "writer": c.note_writer("helm", "yard", "k")}
+        _, it, why = mod.gh_api("POST", "/repos/owner/logbook/issues", {"title": "stall on yard: %s \u00b7 S1 failed" % topic, "labels": ["stall"],
+                                                                      "body": "It stopped.\n\n" + c.subject_mark(helm)})
+        self.assertIsNone(why)
+        return it["number"], helm
+
+    def helm_says(self, n, helm, state):
+        mod = self.q.helm_ask()[0]
+        return self.q.common.note(mod.gh_api, "owner/logbook", n, dict(helm, state=state), "Cleared on yard: gone.", mod)
+
+    def died(self, topic="a", kind="queue-failed", why="ended with nothing run", mark="m", **extra):
+        e = self.entry(topic, repo="org/tide", **extra)
+        self.q.card(kind, "fleet:" + e["key"], e, why, mark=mark, say=False)
+        return e
+
+    def filed(self):
+        """The logbook's issue numbers, oldest first."""
+        return sorted(int(k) for k in self.issues())
+
+    def queue_cleared(self, n):
+        return [w for w in self.cleared(n) if w.startswith("queue|")]
+
+    def open_notes(self, n):
+        got = [self.q.common.subject_of(x) for x in self.says(n)]
+        return [d["writer"] for d in got if d and d["kind"] == "queue" and d.get("state") == "open"]
+
+    def test_s36_a_park_after_a_stall_joins_its_issue_and_both_must_clear(self):
+        for first in ("the queue", "the stall"):
+            with self.subTest(first=first):
+                self.setUp()
+                n, helm = self.stall_issue()
+                e = self.died(kind="queue-parked", why="parked on laptop: no room", job_id="job-1")
+                self.assertEqual((self.filed(), self.issue(n)["labels"]), ([n], ["stall", "topic-shared"]))
+                self.assertEqual(self.open_notes(n), [self.q.common.note_writer("queue", "fleet:" + e["key"], e["branch"])])
+                self.assertTrue(self.says(n)[0].startswith("Again on laptop: parked on laptop: no room"))
+                self.close()
+                self.assertEqual((self.issue(n)["state"], self.cleared(n)), ("open", []))   # no proof yet
+                if first == "the stall":
+                    self.helm_says(n, helm, "cleared")
+                    self.assertEqual(self.issue(n)["state"], "open")
+                self.put(dict(e, state="done", proof={"road": "cancelled", "by": "laptop"}, done_at=T0 + 50))   # a parked card's own proof
+                self.at(T0 + 100)
+                for _ in range(2):
+                    self.close()
+                self.assertEqual(len(self.queue_cleared(n)), 1)
+                if first == "the queue":
+                    self.assertEqual(self.issue(n)["state"], "open")
+                    self.helm_says(n, helm, "cleared")
+                self.assertEqual((self.issue(n)["state"], self.q._jread(self.q.CLOSE_FILE).get("owed") or {}), ("closed", {}))
+                mod = self.q.common.load_source("s36_classes", str(self.bin.parents[1] / "lighthouse/lib/issue_classes.py"))
+                self.assertEqual(mod.classify_close(self.issue(n), self.issue(n)["comments"])[:2], ("recovery", "S1"))
+
+    def test_s36_a_new_death_on_a_joined_issue_needs_its_own_proof(self):
+        n, _ = self.stall_issue()
+        self.died()
+        self.ran("a")
+        self.close()
+        self.assertEqual(len(self.queue_cleared(n)), 1)
+        self.remove(self.entry("a"))
+        self.at(T0 + 5000)
+        self.died(mark="again")
+        self.assertEqual((self.filed(), len(self.open_notes(n))), ([n], 2))
+        self.close()
+        self.assertEqual(len(self.queue_cleared(n)), 1)   # the old run proves nothing of the new death
+        self.ran("a", later=6000)
+        self.close()
+        self.assertEqual((len(self.queue_cleared(n)), self.issue(n)["state"]), (2, "open"))
+
+    def test_s36_a_card_of_its_own_that_others_hold_too_is_settled_as_it_repeats(self):
+        n, _ = self.noted_card("a")
+        mod, c = self.q.helm_ask()[0], self.q.common
+        helm = {"kind": "step", "repo": "org/tide", "branch": self.entry("a")["branch"], "writer": c.note_writer("helm", "yard", "k")}
+        self.assertTrue(c.topic_join(mod.gh_api, "owner/logbook", n, helm, "a stall", mod)["joined"])
+        self.ran("a")
+        self.close()
+        self.remove(self.entry("a"))
+        self.at(T0 + 5000)
+        real, closed = c.topic_join, []
+
+        def join(*a, **k):   # the stall clears between the card's lookup and its note
+            closed.append(self.helm_says(n, helm, "cleared")["state"])
+            return real(*a, **k)
+        with patch.object(c, "topic_join", join):
+            self.died(mark="again")
+        self.assertEqual((closed, self.issue(n)["state"], len(self.filed())), (["closed"], "open", 1))   # reopened by its note
+
+    def test_s36_what_does_not_read_or_label_files_the_card_as_today(self):
+        for method, tail in (("GET", "/user"), ("POST", "/labels"), ("POST", "/issues/1/comments"), ("GET", "/issues")):
+            with self.subTest(tail=tail):
+                self.setUp()
+                n, _ = self.stall_issue()
+                listing = [0] if tail == "/issues" else []   # the topics' listing alone: the card's own lookup reads
+                with patch.object(self.q.common, "_gh_rows", return_value=(None, "page 1: down")) if listing else self.failing(method, tail):
+                    self.died()
+                self.assertEqual((self.filed(), self.open_notes(n)), ([n, n + 1], []))
+                self.assertTrue(self.issue(n + 1)["title"].startswith("Queue: fleet:tide--a ended"))
+                self.ran("a")
+                self.close()
+                self.assertEqual([self.issue(x)["state"] for x in (n, n + 1)], ["open", "closed"])
+
+    def test_s36_only_the_branch_and_registry_repo_of_the_stall_are_its_topic(self):
+        for repo, topic in (("other/tide", "a"), ("tide", "a"), ("org/tide", "b")):
+            with self.subTest(repo=repo, topic=topic):
+                self.setUp()
+                n, _ = self.stall_issue(topic, repo)
+                self.died("a")
+                self.assertEqual((len(self.filed()), self.says(n)), (2, []))
+
+    def test_s36_a_reconciliation_card_stays_redacted_and_alone(self):
+        n, _ = self.stall_issue()
+        e = self.entry("a", repo="org/tide")
+        self.q.logbook_card("queue-diverged", "local=held:" + e["key"], e, "its words")   # as its one caller files it
+        self.assertEqual((self.filed(), self.open_notes(n)), ([n, n + 1], []))
+        self.assertNotIn(e["branch"], self.issue(n + 1)["title"] + self.issue(n + 1)["body"])
+
+    def test_s36_an_owed_arm_card_joins_and_closes(self):
+        for kind in (self.q.OWED_CARD,):
+            for proof in ("its run", "its landing"):
+                with self.subTest(kind=kind, proof=proof):
+                    self.setUp()
+                    n, helm = self.stall_issue()
+                    e = self.entry("a", repo="org/tide")
+                    self.q.logbook_card(kind, "fleet:" + e["key"], e, "its words")
+                    self.assertEqual((self.filed(), len(self.open_notes(n))), ([n], 1))
+                    self.helm_says(n, helm, "cleared")
+                    self.close()
+                    self.assertEqual(self.issue(n)["state"], "open")
+                    if proof == "its run":
+                        self.ran("a")
+                    else:
+                        (self.dir / "projects/org/tide/.git").mkdir(parents=True)
+                        (self.dir / "projects/tide/.git").mkdir(parents=True, exist_ok=True)
+                        self.verdict = ("landed", "PR #9")
+                    self.close()
+                    self.assertEqual(self.issue(n)["state"], "closed")
+
+    def test_s36_an_owed_arm_card_filed_before_s29_closes_by_its_title(self):
+        n = self.card("a")
+        st = json.loads(self.state.read_text())
+        st["issues"][str(n)].update(title="Queue: fleet:tide--a waits on an owed arm (queue-arm-owed)",
+                                    body="Fleet:tide--a (claude/laptop/2026-11-23-a) is still queued on laptop: its vendor arm's re-draw is owed")
+        self.state.write_text(json.dumps(st))
+        self.close()
+        self.assertEqual(self.issue(n)["state"], "open")
+        self.ran("a")
+        self.close()
+        self.assertEqual(self.issue(n)["state"], "closed")
+
+    def test_s36_an_issue_closed_as_the_card_joins_it_is_left_and_the_card_filed(self):
+        n, _ = self.stall_issue()
+        mod = self.q.helm_ask()[0]
+        real = mod.gh_api
+
+        def api(m, path, body=None):
+            if path.endswith("/labels"):
+                self.by_hand(n, "closed")
+            return real(m, path, body)
+        with patch.object(mod, "gh_api", api):
+            self.died()
+        self.assertEqual([self.issue(x)["state"] for x in (n, n + 1)], ["closed", "open"])
+        self.assertEqual(len(self.queue_cleared(n)), 1)
+
+    def lost_note(self, posted=True, topic="a"):
+        """A joining note whose reply is lost, and every lookup of it after."""
+        mod = self.q.helm_ask()[0]
+        real, sent = mod.gh_api, []
+
+        def api(m, path, body=None):
+            if m == "POST" and path.endswith("/comments"):
+                sent.append(real(m, path, body) if posted else 1)
+                return 0, None, "gh: HTTP 502"
+            return (0, None, "gh: HTTP 502") if sent and "/comments" in path else real(m, path, body)
+        with patch.object(mod, "gh_api", api):
+            self.died(topic)
+
+    def test_s36_a_note_that_cannot_be_told_is_finished_by_the_next_pass(self):
+        for posted, then in ((True, "open"), (False, "open"), (True, "closed"), (False, "closed"), (True, "remedied")):
+            with self.subTest(posted=posted, then=then):
+                self.setUp()
+                n, _ = self.stall_issue()
+                self.lost_note(posted)
+                self.assertEqual(self.filed(), [n])   # nothing filed while it cannot be told
+                self.assertEqual(len(self.q._jread(self.q.CLOSE_FILE)["owed"]), 1)
+                if then != "open":
+                    self.by_hand(n, "closed")
+                if then == "remedied":
+                    self.ran("a")
+                for _ in range(2):
+                    self.close()
+                self.assertEqual(self.q._jread(self.q.CLOSE_FILE).get("owed") or {}, {})
+                if then == "open":
+                    self.assertEqual((self.filed(), len(self.open_notes(n))), ([n], 1))
+                elif then == "closed":
+                    self.assertEqual([self.issue(x)["state"] for x in self.filed()], ["closed", "open"])   # filed anew, once
+                    self.assertEqual(self.says(n + 1), [])
+                else:
+                    self.assertEqual(self.filed(), [n])   # it ran since: no card is owed
+
+    def test_s36_a_card_whose_note_never_reads_is_filed_by_the_next_pass(self):
+        n, _ = self.stall_issue()
+        mod = self.q.helm_ask()[0]
+        real = mod.gh_api
+
+        def api(m, path, body=None):
+            return (0, None, "gh: HTTP 502") if m == "GET" and "/issues/%d/comments" % n in path else real(m, path, body)
+        with patch.object(mod, "gh_api", api):
+            self.died()
+            self.assertEqual(self.filed(), [n])
+            for _ in range(2):
+                self.close()
+                self.assertEqual((self.filed(), self.q._jread(self.q.CLOSE_FILE).get("owed") or {}), ([n, n + 1], {}))
+        self.assertEqual(self.says(n + 1), [])
+
+    def test_s36_a_card_whose_next_pass_fails_too_is_neither_lost_nor_doubled(self):
+        mod = self.q.helm_ask()[0]
+        real, down = mod.gh_api, (0, None, "gh: HTTP 502")
+        for posted, then, bad in ((False, "open", ""), (True, "open", "/labels"), (False, "closed", "")):   # BAD: which POSTs fail
+            with self.subTest(posted=posted, then=then):
+                self.setUp()
+                n, _ = self.stall_issue()
+                self.lost_note(posted)
+                if then == "closed":
+                    self.by_hand(n, "closed")
+                with patch.object(mod, "gh_api", lambda m, p, b=None, bad=bad: down if m == "POST" and p.endswith(bad) else real(m, p, b)):
+                    self.close()
+                self.assertEqual(self.filed(), [n])
+                for _ in range(3):
+                    self.close()
+                self.assertEqual(self.q._jread(self.q.CLOSE_FILE).get("owed") or {}, {})
+                if then == "open":
+                    self.assertEqual((self.filed(), len(self.open_notes(n))), ([n], 1))
+                else:
+                    self.assertEqual([self.issue(x)["state"] for x in self.filed()], ["closed", "open"])
+
+    def test_s36_a_kept_card_is_filed_though_a_person_reopens_the_issue(self):
+        mod = self.q.helm_ask()[0]
+        real = mod.gh_api
+        n, _ = self.stall_issue()
+        self.lost_note(posted=True)
+        self.by_hand(n, "closed")
+        with patch.object(mod, "gh_api", lambda m, p, b=None: (0, None, "gh: HTTP 502") if m == "POST" and p.endswith("/issues") else real(m, p, b)):
+            self.close()
+        self.assertEqual(self.filed(), [n])
+        self.by_hand(n, "open")
+        for _ in range(3):
+            self.close()
+        self.assertEqual((self.filed(), self.says(n + 1)), ([n, n + 1], []))   # one card, said once
+
+    def test_s36_a_cleared_by_a_login_that_does_not_count_releases_no_hold(self):
+        for login, state in (("acct-stranger", "open"), ("acct-machine", "closed")):
+            with self.subTest(login=login):
+                self.setUp()
+                self.logins()
+                mod, c = self.q.helm_ask()[0], self.q.common
+                n, e = self.noted_card("a")
+                helm = {"kind": "step", "repo": "org/tide", "branch": e["branch"], "writer": c.note_writer("helm", "yard", "k")}
+                self.assertTrue(c.topic_join(mod.gh_api, "owner/logbook", n, helm, "Also on yard: x", mod)["joined"])
+                with patch.dict(os.environ, GH_STUB_LOGIN=login):
+                    mod.gh_api("POST", "/repos/owner/logbook/issues/%d/comments" % n, {"body": "done\n\n" + c.subject_mark(dict(helm, state="cleared"))})
+                self.ran("a")
+                with patch.object(self.q, "subject_shut", return_value=True):   # its repo fenced since: the title road
+                    self.close()
+                self.assertEqual(self.issue(n)["state"], state)
+
+    def test_s36_the_dry_run_says_a_shared_issue_stays_open(self):
+        for joined in (True, False):   # the card's note on a stall's issue; a stall's note on the card's
+            with self.subTest(joined=joined):
+                self.setUp()
+                n, helm = self.stall_issue() if joined else (self.noted_card("a")[0], None)
+                if joined:
+                    self.died()
+                else:
+                    helm = {"kind": "step", "repo": "org/tide", "branch": self.entry("a")["branch"], "writer": "helm|yard|k"}
+                    mod = self.q.helm_ask()[0]
+                    self.assertTrue(self.q.common.topic_join(mod.gh_api, "owner/logbook", n, helm, "Also on yard: x", mod)["joined"])
+                self.ran("a")
+                row = next(r for r in self.q.close_cards(dry=True, force=True) if r[0] == n)
+                self.assertIsNone(row[2])
+                self.assertIn("another writer's holds the issue", row[3])
+                self.helm_says(n, helm, "cleared")
+                self.assertTrue(next(r for r in self.q.close_cards(dry=True, force=True) if r[0] == n)[2])
+
+    def test_s36_a_host_that_runs_no_closer_files_a_card_it_cannot_tell_of(self):
+        n, _ = self.stall_issue()
+        with patch.object(self.q, "claims_here", return_value=False):
+            self.lost_note(posted=False)
+        self.assertEqual((self.filed(), self.q._jread(self.q.CLOSE_FILE).get("owed") or {}), ([n, n + 1], {}))
+
+    def test_s36_a_card_joined_to_a_long_issue_is_still_cleared(self):
+        for more, closes in ((320, True), (100 * self.q.common.NOTE_PAGES, False)):
+            with self.subTest(more=more):
+                self.setUp()
+                n, helm = self.stall_issue()
+                self.died()
+                st = json.loads(self.state.read_text())
+                it = st["issues"][str(n)]
+                it["comments"] += [{"id": 100000 + i, "body": "chatter", "user": it["user"], "created_at": st["now"]} for i in range(more)]
+                self.state.write_text(json.dumps(st))
+                self.ran("a")
+                self.close()
+                self.assertEqual(len(self.queue_cleared(n)), int(closes))
+                if closes:
+                    self.helm_says(n, helm, "cleared")
+                    self.assertEqual(self.issue(n)["state"], "closed")
+
+    def test_s36_one_owed_note_whose_proof_raises_stops_no_other_card(self):
+        n, _ = self.stall_issue("bad")
+        real = self.q.card_proof
+
+        def proof(it, *a, **k):
+            if "bad" in str(it.get("title")):
+                raise PermissionError(13, "denied")
+            return real(it, *a, **k)
+        self.lost_note(posted=False, topic="bad")
+        good, _ = self.noted_card("good")
+        self.ran("good")
+        with patch.object(self.q, "card_proof", proof):
+            self.close()
+        self.assertEqual((self.issue(good)["state"], list(self.q._jread(self.q.CLOSE_FILE)["owed"])), ("closed", [str(n)]))
+
+    def test_s36_a_note_never_out_is_not_said_once_the_card_is_remedied(self):
+        for first in (False, True):   # the stall cleared before the closer came, or after
+            with self.subTest(stall_cleared_first=first):
+                self.setUp()
+                n, helm = self.stall_issue()
+                self.lost_note(posted=False)
+                if first:
+                    self.helm_says(n, helm, "cleared")
+                self.ran("a")
+                self.close()
+                self.assertEqual((self.open_notes(n), self.filed()), ([], [n]))
+                if not first:
+                    self.helm_says(n, helm, "cleared")
+                self.close()
+                self.assertEqual((self.issue(n)["state"], self.q._jread(self.q.CLOSE_FILE).get("owed") or {}), ("closed", {}))
+
+    def test_s36_a_shared_card_closed_as_it_repeats_is_never_said_on_another_branchs(self):
+        n, _ = self.noted_card("a")
+        mod, c = self.q.helm_ask()[0], self.q.common
+        helm = {"kind": "step", "repo": "org/tide", "branch": self.entry("a")["branch"], "writer": c.note_writer("helm", "yard", "k")}
+        self.assertTrue(c.topic_join(mod.gh_api, "owner/logbook", n, helm, "a stall", mod)["joined"])
+        self.died(mark="other branch", branch="claude/laptop/2026-11-24-a")   # the key's other branch: a card of the same title
+        self.assertEqual((self.filed(), self.issue(n)["title"]), ([n, n + 1], self.issue(n + 1)["title"]))
+        self.at(T0 + 5000)
+        real = c.topic_join
+
+        def join(*a, **k):
+            self.by_hand(n, "closed")
+            return real(*a, **k)
+        with patch.object(c, "topic_join", join):
+            self.died(mark="again")
+        self.assertEqual((self.filed(), self.says(n + 1)), ([n, n + 1, n + 2], []))
+
+    def test_s36_a_joined_cards_close_that_failed_is_finished(self):
+        """The stall cleared first, and one call after the card's own `cleared` note fails: nobody else would settle it."""
+        for method, tail in (("GET", "/events"), ("PATCH", "/issues/1"), ("GET", "/user")):
+            for again in (False, True):
+                with self.subTest(tail=tail, again=again):
+                    self.setUp()
+                    n, helm = self.stall_issue()
+                    self.died()
+                    self.helm_says(n, helm, "cleared")
+                    self.ran("a")
+                    with self.failing(method, tail, skip=1 if tail == "/user" else 0):   # /user: the one before the close
+                        self.close()
+                    self.assertEqual((self.issue(n)["state"], len(self.queue_cleared(n))), ("open", 1))
+                    if again:   # it died again meanwhile: the note that is owed is not the newest
+                        self.remove(self.entry("a"))
+                        self.at(T0 + 5000)
+                        self.died(mark="again")
+                    self.close()
+                    self.assertEqual((self.issue(n)["state"], len(self.queue_cleared(n))), ("open" if again else "closed", 1))
+                    self.assertEqual(self.q._jread(self.q.CLOSE_FILE).get("owed") or {}, {})
+
+    def test_s36_a_repeat_on_a_shared_card_files_no_second_one(self):
+        for why in ("the label is refused", "the host's notes name no writer", "closed since"):
+            with self.subTest(why=why):
+                self.setUp()
+                n, _ = self.noted_card("a")
+                mod, c = self.q.helm_ask()[0], self.q.common
+                helm = {"kind": "step", "repo": "org/tide", "branch": self.entry("a")["branch"], "writer": c.note_writer("helm", "yard", "k")}
+                self.assertTrue(c.topic_join(mod.gh_api, "owner/logbook", n, helm, "a stall", mod)["joined"])
+                self.at(T0 + 5000)
+                real = mod.gh_api
+
+                def api(m, path, body=None, n=n, why=why, real=real):
+                    if path.endswith("/labels") and why == "closed since":
+                        self.by_hand(n, "closed")
+                    return (0, None, "gh: HTTP 502") if path.endswith("/labels") and why == "the label is refused" else real(m, path, body)
+                nobody = patch.object(c, "filing_writer", return_value="") if why.startswith("the host") else contextlib.nullcontext()
+                with patch.object(mod, "gh_api", api), nobody:
+                    self.died(kind="queue-parked", why="parked on laptop: no room", mark="again")
+                self.assertEqual(self.filed(), [n, n + 1] if why == "closed since" else [n])
+                if why != "closed since":
+                    self.assertIn("parked on laptop", self.says(n)[-1])
+
+    def test_s36_a_joined_card_whose_repo_is_fenced_since_closes_nobodys_issue(self):
+        n, _ = self.stall_issue()
+        self.died()
+        self.ran("a")
+        with patch.object(self.q, "subject_shut", return_value=True):
+            row = [r for r in self.close() if r[0] == n][0]
+        self.assertIn("another writer's note", row[3])
+        self.assertEqual((self.issue(n)["state"], self.cleared(n)), ("open", []))
 
     def test_s29_repo_resolution_failure_still_sends_one_redacted_card(self):
         ask = self.q.helm_ask()[0]

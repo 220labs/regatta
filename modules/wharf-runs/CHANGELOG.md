@@ -114,6 +114,13 @@
   A typed pin, the owner's own redraw and a step whose arm ran never move. Each move is one line of the moves log, with
   `drawn` naming its arms and its cause. `arm_room` also reads this host's own repo fence, which its row does not carry
   (`tests/redraw_cases.py`).
+- A queue card comments its branch's open logbook issue instead of filing one of its own (issue-loop S36): a park after a
+  stall is one issue, not two. The comment ends in the card's title, by which the queue's closer finds it there, judges it
+  by the card's own proof and says `cleared`; the issue closes once the other writers have cleared too. A lookup, label or
+  note that does not go through files the card as before; a card that no pass could file or say yet is kept for the next.
+  `closers --dry-run` lists a card on such an issue as kept, since only its own note would be cleared.
+- The queue's closer reads an owed-arm card's title too, so those filed before S29 close on their run's start or their
+  landing.
 - queue-root-cause S5 (2026-12-24): built means landing. A build's proved settle records its landing on the park (class
   `landing`, wake `lander-put`) instead of leaving a person's, and the lander puts it one pass later: the new live limit
   `wharf-runs/land-put-bound`, 600 s, was `land-park-bound`'s hour, which a refused put still waits. `autofinish-run` only

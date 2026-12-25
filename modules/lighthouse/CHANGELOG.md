@@ -57,6 +57,8 @@
   the guard's 5 s, and the fallback that judges by the text alone knew only the checkouts. The guard now reads git's own
   worktree records and runs no git for them. Where the locale is not UTF-8, it now reads a
   call with a non-ASCII path; that read failed, and the call went through.
+- `issue_classes.json`: a stall issue closed last by the queue's comment ("Closed by the queue's sweep") counts as a
+  recovery, since a queue card may now hold a stall's issue open (issue-loop S36).
 - `secrets_guard`: where the registry holds a confidential scope, no session's tools read a Claude login's
   `history.jsonl`, `file-history/`, `paste-cache/` or `todos/`, which hold every project's text. Read, Grep, Edit, Write
   and Bash are refused, through a link, a `cd`, a glob or the home or config dir's variable too, from inside the scope as from outside;

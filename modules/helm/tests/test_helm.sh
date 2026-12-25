@@ -5903,7 +5903,8 @@ def push(via, title, body, labels=("stall",), msg=None):   # the ladder's github
         return {"road": "none", "issue": None, "said": why}
     assert via == "github-issue", via   # bin/ask's push opens an issue for github-issue only
     return notice(title, body, labels=labels)
-st._ASK = types.SimpleNamespace(notice=notice, issue_state=issue_state, push=push, rung_road=rung_road,
+st._ASK = types.SimpleNamespace(notice=notice, issue_state=issue_state, push=push, rung_road=rung_road, logbook=lambda: ("owner-x/logbook-x", None),
+                                gh_api=lambda *a, **k: (200, {}, None),   # the read before a close: no label says another holds it
                                 withdraw=lambda via, row: None, stall_road=lambda h=None: rung_road("github-issue"))
 me = helmlib.host()
 def stall(cls, key="k1", **kw):
@@ -11396,6 +11397,7 @@ try:
     stalls_tick.ask_mod = lambda: type("A", (), {
         "stall_road": staticmethod(lambda me: (True, "github-issue")),
         "rung_road": staticmethod(lambda via: (False, "none")),
+        "logbook": staticmethod(lambda: ("owner-x/logbook-x", None)), "gh_api": staticmethod(lambda *a, **k: (200, {}, None)),
         "issue_state": staticmethod(lambda n, st_, body: (closed_issues.append(n) or True, "ok")),
     })()
     res_esc = {"hosts": ["testhost"], "stalls": [], "unsure": [], "skipped": sk_out, "unread": {}}

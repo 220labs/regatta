@@ -79,6 +79,10 @@ class API:
         self.calls.append((method, path, body))
         if path == "/user":
             return 200, dict(ME), None
+        if path.startswith("/repos/example/logbook/issues?state=open&labels=stall&"):   # the topics' listing (issue-loop S36)
+            assert method == "GET" and path.endswith("&per_page=100&page=1")
+            return 200, [{k: v for k, v in x.items() if k not in ("said", "moved")} for x in copy.deepcopy(self.issues).values()
+                         if x["state"] == "open"], None
         hit = re.fullmatch(r"/repos/example/logbook/issues/(\d+)(/comments|/events)?(\?per_page=100&page=1)?", path)
         it = self.issues.get(int(hit.group(1))) if hit else None
         if it and method == "PATCH":

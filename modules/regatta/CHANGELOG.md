@@ -9,6 +9,8 @@
 - `nolookup.land(path)`: where a path lands by the walk, and whether that lies under the NAS root. Past a link loop it is the
   text left, never `realpath`'s reading of it: up to Python 3.12 that could end at a link into the root, below which a
   caller's next lookup went (vendor-nas-write-guard-redo S3).
+- `topic_join()`, `topic_opened()` and `issue_shared()` (issue-loop S36): a second writer joins a topic's open issue, its
+  `topic-shared` label first and then its note. `topic_issue`'s `seen` also holds each issue's title and whether it is shared.
 - `nolookup.walk(path)`, called by lighthouse's hooks alone so far (vendor-nas-write-guard-redo S2): a realpath that stops at the NAS root. It
   gives the text a hook may look up (None where the path ends under the root, or where a lookup past a link loop would
   still meet it) and the text it is judged by, one spelling however the path reaches the root. `under` and `fold` are

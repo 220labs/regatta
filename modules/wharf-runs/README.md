@@ -594,7 +594,9 @@ re-parks `branch-gone`, a person's).
 An entry that ends with nothing run (`queue-failed`, `queue-host-failed`, `queue-not-queued`) files one stall
 issue in the logbook (`helm/logbook-repo`): `Queue: fleet:<key> ended (<card>)`, and a later death of the same
 entry comments on that open card whatever its kind, never a second issue; a death of another branch of the key
-(another day's branch of the topic) files a card of its own. The queue closes its own cards on
+(another day's branch of the topic) files a card of its own. Where the branch has an open logbook issue already, such as
+its stall's, the card is a comment on that one instead, ending in the title above (issue-loop S36): the issue gets the
+label `topic-shared` and closes once every writer there has said it is done. The queue closes its own cards on
 proof (S12 of docs/issue-loop-2026-11-21.md): each host's sweep, at most hourly, reads the logbook's open stall
 issues and closes a fleet card, with a comment naming the proof, once the key's entry of the card's own branch
 (a key drops the date and host, so another branch of the topic can share it) was claimed again and its run started

@@ -1429,9 +1429,9 @@ CLASSIFIER_NOTE = "bin/gate classify %s would say retry or raise" % CLASSIFY_SIT
 #     {t, yard, ekey, plan, step, key, key_kind, kind, src, class, rule, title, guarded, road, issue, state, why}
 #     (ekey: kind and key in one string; plus was, was_class, was_open, was_tries, retried, transient,
 #     also (older followed issues still open), close_tries, close_left (what a first close left open), reopening (its own, back,
-#     its reopen not done), close_failed, close_failed_issues, reopened, silent: its issue was filed with no mention, a machine's class)
+#     its reopen not done), close_failed, close_failed_issues, reopened, joined: another writer's issue (S36), silent: its issue was filed with no mention, a machine's class)
 #     state  open (the first notify of a key) | class-changed (the class moved, or a silent card is the owner's now: a second issue, which
-#            names the first; the first is closed once the second is open, a failed close of it tried once
+#            names the first, bar an issue other writers hold, where the row stays; the first is closed once the second is open, a failed close of it tried once
 #            more) | unrouted (the config gives no road: nothing called, re-checked each pass without a
 #            row, opened once it does) | closed (the key missing CLEAR_AFTER with its source read: a comment
 #            naming what cleared it, then the issue closed; a failed close tried once more)
@@ -1852,17 +1852,7 @@ def write_rungs(d):
     road_state.write_json(rungs_path(), d)
 
 
-def phone_pushes(rows, t):
-    """How many phone-reaching pushes (surfaces.PHONE) the road made in the hour before T: each row a push
-    marks (`pushed`, its time, carried by every later copy of the row) counted once per key, rung and time."""
-    import surfaces
-    def recent(x):
-        return isinstance(x, (int, float)) and not isinstance(x, bool) and t - x < 3600
-    sent = {(r.get("ekey"), r.get("rung"), r.get("via"), r.get("pushed")) for r in rows
-            if recent(r.get("pushed")) and (r.get("via") or r.get("road")) in surfaces.PHONE}
-    # an issue's comments (a clear's close, a follow-up close): a row's `commented`, its time, one push each
-    said = {(r.get("ekey"), "commented", r.get("commented")) for r in rows if recent(r.get("commented"))}
-    return len(sent | said)
+phone_pushes = road_state.phone_pushes
 
 
 def read_seen():
@@ -1997,9 +1987,8 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         want, stuck_reset, stuck_unread = stucklib.reconcile(want, last, t)
     for ek, w in want.items():
         w.update(yard=me, ekey=ek)   # the writer its subject line names (asklib.escalation_subject)
-    # the subject each issue was filed under, for its rows whatever they carry since; one filed before S35 has none
-    filed = {r["issue"]: r["subject"] for r in rows_all if isinstance(r.get("subject"), dict) and r["subject"].get("writer")
-             and isinstance(r.get("issue"), int)}
+    filed, joined = road_state.held_rows(rows_all)
+    topics = {}   # the logbook's open issues by topic, listed once a pass (the core's topic_issue)
     seen = read_seen()
     try:
         deadline = float(os.environ.get("STALLS_DEADLINE") or 0)
@@ -2085,7 +2074,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
     def turn(num, state, text, row, w=None):
         """escalation_state() for ROW's issue NUM: (ok, why, said). A row fenced since names no subject again."""
         shut = any(x.get("guarded") or x.get("scoped") for x in (row, w or {}, (w or {}).get("stall") or {}))
-        ok, why, said = escalation_state(int(num), state, quiet_note(num, text), None if shut else filed.get(num), t, w=w,
+        ok, why, said = escalation_state(int(num), state, quiet_note(num, text), None if shut else filed.get((row.get("ekey"), num)), t, w=w,
                                       kind=kind_of(row), silent=num in silent_issues, ekey=row.get("ekey") or "")
         if ok and why:
             lines.append("escalation: #%s %s" % (num, why))
@@ -2195,7 +2184,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             r.update({k: w[k] for k in ("stuck", "episode", "label_since", "repo_path", "branch", "since", "findings",
                                        "label_action", "label_event", "action_done", "revision", "revision_sent", "labels_offered", "caps_reset", "source_tip", "action_error", "action_at", "reset_id", "reset_from") if k in w})
             r["state"] = "stuck" if state in OPEN_STATES else state
-        r.update({k: v for k, v in kw.items() if v is not None})
+        r.update({k: v for k, v in kw.items() if v is not None}, **({"joined": True} if (ek, issue) in joined else {}))
         return r
 
     def say(w, prefix, extra=""):
@@ -2279,10 +2268,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             road_ok, road_why, gh_hold = None, None, None   # its rungs are pushes only: no issue for it
         prev = last.get(ek) or {}
         prev_silent = prev.get("issue") in silent_issues or bool(prev.get("silent"))
-        # a machine's card that is now the owner's (S5's owner is in its gate, not its class) is a move, open or closed:
-        # a new issue that mentions follows the silent one. Its own title must still read silent, or a pass whose class
-        # table does not read would file every card again; a stuck ship keeps one issue, where the owner's labels are read
-        woke = prev_silent and not w_silent and card_silent(prev.get("title")) and not (w.get("stuck") and prev.get("stuck"))
+        woke = road_state.woke(prev, w, prev_silent, w_silent, card_silent)
         if w.get("stuck") and prev.get("state") in OPEN_STATES and not prev.get("stuck") and not woke:
             # A generic raise can reach its cap later: retain that issue and offer the label roads there.
             if not dry:
@@ -2307,13 +2293,13 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             carry = road_state.unclosed(prev, list(prev.get("close_left") or [])) if prev.get("close_tries") else followed(prev)
         same = (prev.get("class") == w["class"] or bool(w.get("stuck") and prev.get("stuck"))) and not woke
         own = prev.get("issue") if prev.get("road") == "github-issue" else None
-        if is_open and not dry and (prev.get("close_tries") or own and (prev.get("reopening") or notes.back(own, filed.get(own), cut=True))):
+        if is_open and not dry and (prev.get("close_tries") or own and (prev.get("reopening") or notes.back(own, filed.get((ek, own)), cut=True))):
             # back before its close's retry, or a pass was cut as it closed: its own issue is reopened, held only when it reaches the phone
             left = set(road_state.unclosed(prev, list(prev.get("close_left") or []))) if prev.get("close_tries") else set(followed(prev) + ([] if prev.get("reopening") else [own]))
             own_silent = own in silent_issues or prev_silent
             narrowed = dict(was_open=True if prev.get("was_open") and prev.get("was") in left else None,
                             also=[n for n in (prev.get("also") or []) if n in left] or None)
-            owes = own in left and notes.back(own, filed.get(own))   # its `cleared` is out: the row's `open` must follow
+            owes = own in left and notes.back(own, filed.get((ek, own)))   # its `cleared` is out: the row's `open` must follow
             reopen_hold = late() or (None if own_silent else gh_hold) or issue_hold(kind, silent=own_silent)
             if own and (own not in left or owes) and reopen_hold:
                 if (prev.get("was_open"), prev.get("also")) != (narrowed["was_open"], narrowed["also"]):
@@ -2362,6 +2348,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             # lander_gap judges the gap on it, never on the opener's (the S3 fix round's round 2)
             prev = dict(prev, t=t, src=w["src"])
             append_escalation({k: v for k, v in prev.items() if v is not None})
+        notes.unmoved(own if is_open and same and not retry and not dry else None, filed.get((ek, own)))
         if (is_open and same and not retry) or (not w["ready"] and not is_open):
             if dry and not w["ready"] and not is_open:
                 say(w, "would escalate", " (due %s)" % hm_due(float(w["since"]) + float(w.get("frozen") or 0) + w["after"]))
@@ -2423,27 +2410,41 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         also = also + [n for n in carry if n not in also and n != was]
         from_cls = prev.get("class") if moved else prev.get("was_class")
         body = list(w["body"])
-        # (S5 keeps its class when its gate becomes the owner's: "The class moved" opens every such close, S13's table reads it)
-        move = "from %s to %s" % (from_cls, w["class"]) if from_cls != w["class"] else "to the owner: it now waits on you"
+        move = road_state.move_words(from_cls, w)
+        subject = asklib.filed_subject(w)
+        j = notes.join(w, subject, prev, topics, t, kind, card_silent, lambda quiet, kind=kind: issue_hold(kind, silent=quiet), legacy)
+        lines += ["escalation: %s — %s" % (w["title"], j[k]) for k in ("why", "wait") if j.get(k)]
+        if j.get("wait"):
+            opened -= 1
+            if back:   # the reopen was tried and said: the next pass asks for the join alone
+                append_escalation(road_state.not_reopened(prev, t))
+            elif j.get("gone"):   # its own issue is closed under it: no later pass says so there again
+                append_escalation({k: v for k, v in dict(prev, t=t, transient=True, retried=None).items() if v is not None})
+            continue
         if was:
             body += ["", "The class moved %s: this follows #%s." % (move, was)]
         body += ["", "The yard's tick opened this (helm tick, the stall road) and closes it when this clears."]
-        subject = asklib.filed_subject(w)
         issue_body = asklib.subject_text(subject, "\n".join(body))
-        n = ask_mod().notice(w["title"], issue_body, kind="stall", host=me) if legacy else \
-            ask_mod().push("github-issue", w["title"], issue_body)
+        n = j.get("n") or (ask_mod().notice(w["title"], issue_body, kind="stall", host=me) if legacy else
+                           ask_mod().push("github-issue", w["title"], issue_body))
+        if j.get("n"):
+            joined.add((ek, n["issue"]))
+            also = [x for x in also if x != n["issue"]]   # one whose close had failed is the row's own again
+            was = None if was == n["issue"] else was   # a class move on a shared issue stays there
+        elif n["issue"]:
+            common.topic_opened(topics, subject, n["issue"], w["title"])
         new_state = "class-changed" if (moved or (retry and state == "class-changed")) else "open"
-        row_silent = bool(w_silent and n["road"] == "github-issue")
+        row_silent = j["silent"] if j.get("n") else bool(w_silent and n["road"] == "github-issue")
         row = row_of(ek, w, new_state, n["road"], n["issue"],
                      n["said"] if n["road"] == "none" else "the class moved from %s" % from_cls if moved else w["rule"],
                      was=was, was_class=from_cls if was else None, retried=True if retry else None,
                      transient=True if n["road"] == "none" else None, also=also or None,
-                     was_tries=1 if left_open and not moved and not retry else None, rung=w.get("rung"),
+                     was_tries=1 if left_open and also and not moved and not retry else None, rung=w.get("rung"),
                      via=None if legacy else "github-issue", legacy=True if legacy else None,
                      pushed=t if n["road"] != "none" and not row_silent else None, silent=True if row_silent else None,
                      subject=subject if n["issue"] and subject and subject.get("writer") else None)
         if row.get("subject"):
-            filed[n["issue"]] = row["subject"]
+            filed[(ek, n["issue"])] = row["subject"]
         # the issues it follows are closed only once this one is open: a stall is never left with none. The row is
         # written first, its followed issues still open, so a kill before the closes leaves no issue that no row names
         if n["issue"]:
@@ -2454,6 +2455,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
         if was:
             row["was_open"] = True
         append_escalation(row)
+        j.get("done", int)()   # only now is a joined note forgotten: a pass killed before the row finds it again
         todo = ([was] if was else []) + also
         todo_silent = all(f in silent_issues for f in todo)
         if (was or carry) and n["issue"] and not late() and not issue_hold(kind, silent=todo_silent):

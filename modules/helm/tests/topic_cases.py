@@ -76,12 +76,12 @@ class Tick(unittest.TestCase):
     def api(self, method, path, body=None):
         return self.before(method, path, body) or raw(method, path, body, "machine-bot")
 
-    def stall(self, cls="S1", key="k", **kw):
+    def stall(self, cls="S1", key="k", branch=None, **kw):
         k = ["testhost", "app", key]
         self.want[tick._k(["stall", "step", k])] = dict(
             {"kind": "stall", "key_kind": "step", "key": k, "class": cls, "rule": "r", "title": "stall on testhost: %s · %s" % (key, cls),
              "body": ["The run stopped."], "since": self.t - 4000, "after": 0, "ready": True, "ladder": "stall", "src": "runs",
-             "stall": {"repo_path": "org/app", "branch": BR, "tip": "a" * 40}}, **kw)
+             "stall": {"repo_path": "org/app", "branch": branch or BR + ("" if key == "k" else "-" + key), "tip": "a" * 40}}, **kw)
 
     def run_pass(self, later=300, **res):
         self.t += later
@@ -1024,6 +1024,618 @@ class Tick(unittest.TestCase):
         ok, why, said = tick.escalation_state(1, "closed", "Cleared by tidy.", held, self.t)
         self.assertTrue(ok and "left open" in why and not said, why)
         self.assertEqual((self.state(1), self.says(1)), (["open"], ["cleared"]))
+
+    # ---- S36: a stall joins its topic's open issue ----
+
+    CARD = {"kind": "queue", "store": "fleet", "qid": "fleet:app--work", "repo": "org/app", "branch": BR, "writer": QUEUE}
+
+    def queue_card(self, title="Queue: fleet:app--work parked (queue-parked)", **subject):
+        got = raw("POST", "/repos/%s/issues" % REPO, {"title": title, "labels": ["stall"],
+                                                     "body": "It ended.\n\n" + common.subject_mark({k: v for k, v in dict(self.CARD, **subject).items() if v is not None})}, "machine-bot")
+        return got[1]["number"]
+
+    def card_says(self, n, state):
+        return common.note(ask.gh_api, REPO, n, dict(self.CARD, state=state), "Again on yard-b", ask)
+
+    def writer(self, key="k"):
+        return common.note_writer("helm", "testhost", tick._k(["stall", "step", ["testhost", "app", key]]))
+
+    def test_s36_a_stall_joins_the_cards_issue_and_both_must_clear(self):
+        for first in ("the card", "the stall"):
+            with self.subTest(first=first):
+                self.setUp()
+                n = self.queue_card()
+                self.stall()
+                self.run_pass()
+                self.run_pass()
+                self.assertIsNone(self.issue(n + 1))
+                self.assertEqual((self.last()["issue"], self.last()["joined"], self.last()["subject"]["writer"]), (n, True, self.writer()))
+                self.assertEqual((self.issue(n)["labels"], self.says(n), self.owed()), (["stall", "topic-shared"], ["open"], {}))
+                if first == "the card":
+                    self.card_says(n, "cleared")
+                else:
+                    lines = self.clear()
+                    self.assertTrue(any("left open" in x for x in lines), lines)
+                self.assertEqual(self.state(n), ["open"])
+                if first == "the card":
+                    self.clear()
+                else:
+                    self.card_says(n, "cleared")
+                self.assertEqual((self.state(n), self.last()["state"], self.owed()), (["closed"], "closed", {}))
+
+    def test_s36_a_joined_stall_that_comes_back_reopens_the_shared_issue(self):
+        n = self.queue_card()
+        self.stall()
+        self.run_pass()
+        self.card_says(n, "cleared")
+        self.clear()
+        self.stall()
+        self.run_pass()
+        self.assertEqual((self.state(n), self.issue(n + 1), self.last()["joined"]), (["open"], None, True))
+        self.stall("S5")   # and is still a joined row: its class moves on that issue
+        self.run_pass()
+        self.assertEqual((self.state(n), self.issue(n + 1)), (["open"], None))
+
+    def test_s36_two_rows_of_one_host_hold_one_issue(self):
+        self.stall(key="k")
+        self.stall(key="m", branch=BR)
+        self.run_pass()
+        self.assertIsNone(self.issue(2))
+        both = dict(self.want)
+        for gone in sorted(both):
+            self.setUp()
+            self.want = dict(both)
+            self.run_pass()
+            del self.want[gone]
+            self.run_pass()
+            self.run_pass(later=tick.CLEAR_AFTER + 60)
+            self.assertEqual((self.state(1), self.issue(2)), (["open"], None))   # the other one's note stands
+            self.clear()
+            self.assertEqual((self.state(1), self.owed()), (["closed"], {}))
+
+    def test_s36_a_class_move_stays_on_a_shared_issue(self):
+        for who in ("joined", "filed"):
+            with self.subTest(who=who):
+                self.setUp()
+                n = self.queue_card() if who == "joined" else 1
+                self.stall("S1")
+                self.run_pass()
+                if who == "filed":
+                    raw("POST", "/repos/%s/issues/1/labels" % REPO, {"labels": ["topic-shared"]}, "machine-bot")
+                    self.card_says(1, "open")
+                self.stall("S5")
+                self.run_pass()
+                self.run_pass()
+                self.assertEqual((self.state(n), self.issue(n + 1), self.last()["class"], self.last()["issue"]), (["open"], None, "S5", n))
+                self.assertIn("Now on ", self.issue(n)["comments"][-1]["body"])
+                self.assertIn("\u00b7 S5", self.issue(n)["comments"][-1]["body"])
+                self.assertEqual(self.says(n, self.writer()), ["open"] * (2 if who == "joined" else 1))
+                self.clear()
+                self.assertEqual(self.state(n), ["open"])
+                self.card_says(n, "cleared")
+                self.assertEqual(self.state(n), ["closed"])
+
+    def test_s36_what_does_not_read_or_label_opens_as_today(self):
+        for method, tail in (("GET", "/issues"), ("GET", "/user"), ("POST", "/labels"), ("POST", "/issues/1/comments")):
+            with self.subTest(tail=tail):
+                self.setUp()
+                self.queue_card()
+                self.stall()
+                self.broken(method, tail)
+                self.run_pass()
+                self.before = lambda *a: None
+                self.assertEqual((self.last()["issue"], self.last().get("joined"), self.says(1)), (2, None, []))
+                self.run_pass(later=7200)
+                self.assertEqual((self.state(1, 2), self.owed()), (["open", "open"], {}))
+
+    def test_s36_a_note_whose_reply_is_lost_is_looked_up_never_doubled(self):
+        for posted in (True, False):
+            with self.subTest(posted=posted):
+                self.setUp()
+                self.queue_card()
+                self.stall()
+                lost = []
+
+                def before(m, p, b, lost=lost, posted=posted):
+                    if m == "POST" and p.endswith("/comments"):
+                        lost.append(raw(m, p, b, "machine-bot") if posted else 1)
+                        return DOWN
+                    return DOWN if lost and "/comments" in p else None
+                self.before = before
+                lines = self.run_pass()
+                self.assertTrue(any("#1: " in x for x in lines), lines)
+                self.assertEqual((self.issue(2), len(self.owed())), (None, 1))   # nothing opened while it cannot be told
+                self.before = lambda *a: None
+                self.run_pass()
+                self.assertEqual((self.issue(2), self.says(1), self.last()["issue"], self.owed()), (None, ["open"], 1, {}))
+
+    def test_s36_a_note_that_never_reads_opens_an_issue_on_the_second_pass(self):
+        self.queue_card()
+        self.stall()
+        self.broken("GET", "/issues/1/comments")
+        self.run_pass()
+        self.assertIsNone(self.issue(2))
+        self.run_pass()
+        self.assertEqual((self.state(2), self.last()["issue"]), (["open"], 2))
+
+    def test_s36_an_issue_closed_as_it_is_joined_is_left_and_a_new_one_opens(self):
+        self.queue_card()
+        self.stall()
+        self.before = lambda m, p, b: self.person(1, "closed") if p.endswith("/labels") else None
+        self.run_pass()
+        self.before = lambda *a: None
+        self.assertEqual((self.state(1, 2), self.says(1), self.last()["issue"]), (["closed", "open"], ["open", "cleared"], 2))
+        self.clear()
+        self.assertEqual((self.state(1, 2), self.owed()), (["closed", "closed"], {}))
+
+    def test_s36_an_issue_found_closed_later_sends_the_joined_row_on(self):
+        self.queue_card()
+        self.stall()
+        self.broken("GET", "/events")
+        self.run_pass()
+        self.assertEqual((self.last()["issue"], len(self.owed())), (1, 1))   # joined, its settling owed
+        self.before = lambda *a: None
+        self.person(1, "closed")
+        self.run_pass(later=7200)
+        self.run_pass()
+        self.assertEqual((self.state(1, 2), self.last()["issue"], self.says(1)[-1]), (["closed", "open"], 2, "cleared"))
+
+    def test_s36_a_class_that_returns_gives_a_later_move_its_first_try_again(self):
+        self.queue_card()
+        for cls, bad in (("S1", False), ("S5", True), ("S1", False), ("S3", True)):
+            self.stall(cls)
+            if bad:
+                self.broken("POST", "/issues/1/comments")
+            self.run_pass()
+            self.before = lambda *a: None
+        self.assertIsNone(self.issue(2))   # refused once as it moved to S3: it waits a pass
+        self.run_pass()
+        self.assertEqual((self.issue(2), self.last()["issue"], self.last()["class"], self.owed()), (None, 1, "S3", {}))
+
+    def test_s36_a_clear_that_takes_back_an_owed_open_leaves_no_card(self):
+        n = self.queue_card()
+        self.stall()
+        self.run_pass()
+        self.want.clear()
+        self.run_pass()
+        self.broken("GET", "/user")
+        self.run_pass(later=tick.CLEAR_AFTER + 60)
+        self.run_pass()
+        self.assertEqual(self.last()["close_failed_issues"], [n])
+        sent = []
+
+        def before(m, p, b):   # back: its note goes out, and nothing after it reads
+            if m == "POST" and p.endswith("/comments"):
+                sent.append(1)
+                return None
+            return DOWN if sent and "/events" in p else None
+        self.before = before
+        self.stall()
+        self.run_pass()
+        self.before = lambda *a: None
+        self.want.clear()
+        for _ in range(4):
+            self.run_pass(later=3600)
+        with patch.object(tick, "clock", return_value=self.t):
+            self.assertEqual((self.state(n), self.says(n, self.writer())[-1], self.owed(), tick.road_faults()), (["open"], "cleared", {}, []))
+
+    def test_s36_a_pass_killed_before_its_row_joins_once(self):
+        class Killed(BaseException):
+            pass
+        for back in (True, False):
+            with self.subTest(back=back):
+                self.setUp()
+                self.queue_card()
+                self.stall()
+                with patch.object(tick, "append_escalation", side_effect=Killed), self.assertRaises(Killed):
+                    self.run_pass()
+                if back:
+                    self.run_pass()
+                    self.assertEqual((self.says(1), self.last()["issue"], self.owed()), (["open"], 1, {}))
+                    self.stall("S5")   # and so with a class move's comment
+                    with patch.object(tick, "append_escalation", side_effect=Killed), self.assertRaises(Killed):
+                        self.run_pass()
+                    self.run_pass()
+                    self.assertEqual((self.says(1), self.last()["class"], self.owed()), (["open", "open"], "S5", {}))
+                else:   # the stall is gone: no row would ever clear that note
+                    self.want.clear()
+                    self.run_pass(later=7200)
+                    self.assertEqual((self.says(1), self.owed()), (["open", "cleared"], {}))
+
+    def test_s36_who_never_joins(self):
+        """A guarded stall names no topic; another branch's is another; an owner's class must mention, which a silent issue does not (R18);
+        an issue that names no writer is read by no closer's notes; a stall of the queue's own kind is no step or landing."""
+        for why in ("guarded", "another branch", "an owner's class", "no writer", "its kind", "notes do not count"):
+            with self.subTest(why=why):
+                self.setUp()
+                self.queue_card(**({"writer": ""} if why == "no writer" else {}))
+                own = {"title": "stall on testhost: k \u00b7 S6 waits"} if why == "an owner's class" else {}
+                self.stall("S6" if own else "S1", **own, branch=BR + "-x" if why == "another branch" else None)
+                if why == "guarded":
+                    self.guarded = {"org/app"}
+                elif why == "its kind":
+                    next(iter(self.want.values())).update(key_kind="queue")
+                    next(iter(self.want.values()))["stall"].update(qid="fleet:app--work")
+                elif why == "notes do not count":
+                    self.before = lambda m, p, b: raw(m, p, b, "other-login")
+                self.run_pass()
+                self.before = lambda *a: None
+                self.assertEqual((self.says(1), self.issue(1)["labels"], self.last()["issue"]), ([], ["stall"], 2))
+
+    def test_s36_a_move_to_the_owners_class_leaves_the_silent_issue_to_the_others(self):
+        self.queue_card()
+        self.stall("S1")
+        self.run_pass()
+        self.stall("S6", title="stall on testhost: k \u00b7 S6 waits")
+        self.run_pass()
+        self.assertEqual((self.state(1, 2), self.says(1), self.last()["issue"]), (["open", "open"], ["open", "cleared"], 2))
+        self.assertIn("@owner-login", self.issue(2)["body"])
+
+    def test_s36_a_comment_on_an_issue_that_mentioned_waits_for_quiet_hours_and_counts(self):
+        self.queue_card(title="stall on yard-b: work \u00b7 S6 waits", kind="step", store=None, qid=None)
+        self.stall()
+        with patch.object(surfaces, "cap", return_value=0):
+            self.run_pass()
+        self.assertEqual((self.says(1), self.issue(2)), ([], None))
+        self.run_pass()
+        self.assertEqual((self.says(1), self.issue(2), self.last().get("silent")), (["open"], None, None))
+        self.assertEqual(tick.phone_pushes(tick.read_escalations(rungs=True), self.t), 1)
+
+    def test_s36_a_row_that_may_post_no_note_never_closes_a_shared_issue(self):
+        for why in ("fenced since", "its fence does not read", "its notes no longer count"):
+            with self.subTest(why=why):
+                self.setUp()
+                self.stall()
+                self.run_pass()
+                raw("POST", "/repos/%s/issues/1/labels" % REPO, {"labels": ["topic-shared"]}, "machine-bot")
+                self.card_says(1, "open")
+                if why == "fenced since":
+                    self.guarded = {"org/app"}
+                elif why == "its notes no longer count":
+                    self.before = lambda m, p, b: raw(m, p, b, "other-login")
+                fence = patch.object(helmlib, "guard_unread", return_value=True) if why == "its fence does not read" else contextlib.nullcontext()
+                with fence:
+                    self.clear()
+                    self.run_pass()
+                self.assertEqual((self.state(1), self.last()["state"], bool(self.last()["close_failed"])), (["open"], "closed", True))
+                self.before = lambda *a: None
+
+    def test_s36_a_cleared_note_known_to_be_out_stays_known(self):
+        self.stall()
+        self.run_pass()
+        self.want.clear()
+        self.run_pass()
+
+        class Killed(BaseException):
+            pass
+
+        def before(m, p, b):
+            if "/events" in p:
+                raise Killed()
+        self.before = before               # its note is out, and the pass is cut
+        with self.assertRaises(Killed):
+            self.run_pass(later=tick.CLEAR_AFTER + 60)
+        self.assertEqual(self.says(1), ["cleared"])
+        self.broken("GET", "/user")
+        self.run_pass()                    # whose token this is does not read
+        self.assertEqual([v["sent"] for v in self.owed().values()], [True])
+        self.before = lambda *a: None
+        self.stall()
+        self.run_pass()
+        self.assertEqual((self.state(1), self.says(1), self.owed()), (["open"], ["cleared", "open"], {}))
+
+    def test_s36_a_joined_stall_whose_gate_becomes_the_owners_says_so(self):
+        self.queue_card(title="stall on yard-b: work \u00b7 S6 waits", kind="step", store=None, qid=None)
+        self.stall("S5", title="stall on testhost: k \u00b7 S5 launch stopped at G7")
+        self.run_pass()
+        self.stall("S5", title="stall on testhost: k \u00b7 S5 launch stopped at G4")
+        self.run_pass()
+        self.run_pass()
+        self.assertIsNone(self.issue(2))
+        self.assertEqual([c["body"].splitlines()[0] for c in self.issue(1)["comments"] if "stopped at G" in c["body"]],
+                         ["Also on testhost: stall on testhost: k \u00b7 S5 launch stopped at G7", "Now on testhost: stall on testhost: k \u00b7 S5 launch stopped at G4"])
+
+    def test_s36_a_class_move_whose_comment_fails_waits_one_pass(self):
+        for method, tail in (("GET", "/user"), ("POST", "/labels"), ("POST", "/issues/1/comments")):
+            for fails in (1, 2):
+                with self.subTest(tail=tail, fails=fails):
+                    self.setUp()
+                    self.queue_card()
+                    self.stall("S1")
+                    self.run_pass()
+                    self.stall("S5")
+                    for _ in range(fails):
+                        self.broken(method, tail)
+                        self.assertIsNone(self.issue(2))   # not on the first pass
+                        self.run_pass()
+                    self.before = lambda *a: None
+                    self.stall("S3")   # moved again: what the note says is what it is now
+                    self.run_pass(later=7200)
+                    if fails == 1:
+                        self.assertEqual((self.issue(2), self.last()["issue"], self.owed()), (None, 1, {}))
+                        self.assertIn("\u00b7 S3", self.issue(1)["comments"][-1]["body"])
+                    else:   # it did not go out twice: the stall goes on in an issue of its own
+                        self.assertIsNotNone(self.issue(2))
+                        self.assertEqual((self.says(1, self.writer())[-1], self.last()["class"]), ("cleared", "S3"))
+
+    def test_s36_a_stuck_episode_joins_no_issue(self):
+        seen = {}
+        self.queue_card()
+        notes = tick.road_state.Notes(ask, tick.notes_path())
+        self.stall()
+        ek, w = next(iter(self.want.items()))
+        w = dict(w, ekey=ek, yard="testhost")
+        got = notes.join(dict(w, stuck=True), tick.asklib.filed_subject(w), {}, seen, self.t, "stall", lambda title: True, lambda quiet: None)
+        self.assertEqual((got, seen, self.says(1)), ({}, {}, []))
+        got = notes.join(w, tick.asklib.filed_subject(w), {}, seen, self.t, "stall", lambda title: True, lambda quiet: None)
+        self.assertEqual((got["n"]["issue"], self.says(1)), (1, ["open"]))   # the same stall, not stuck, does
+
+    def test_s36_a_joined_stall_that_becomes_a_stuck_ship_gets_its_own_issue(self):
+        import stucklib as stuck
+        ek = tick._k(["stall", "lander", ["app", BR]])
+        for cleared in (False, True):   # CLEARED: its stall had gone, and is back as a stuck ship
+            with self.subTest(cleared=cleared):
+                self.setUp()
+                self.queue_card()
+                self.stall()
+                w = dict(self.want.popitem()[1], key_kind="lander", key=["app", BR])
+                self.want[ek] = w
+                self.run_pass()
+                self.assertEqual((self.last()["issue"], self.last()["joined"]), (1, True))
+                if cleared:
+                    self.clear()
+                with patch.object(stuck, "reconcile", side_effect=lambda w, rows, t: (w, set(), set())), \
+                        patch.object(stuck, "take", side_effect=lambda api, row, save, late, paused=False: (row, False, None)), \
+                        patch.object(stuck, "merged", return_value=False):
+                    self.want[ek] = dict(w, stuck=True, episode=self.t, repo_path="org/app", branch=BR, source_tip="a" * 40)
+                    self.run_pass()
+                    self.run_pass()
+                self.assertEqual((self.last()["issue"], self.last().get("joined"), self.state(1, 2)), (2, None, ["open", "open"]))
+                self.assertEqual(self.says(1), ["open", "cleared"])   # the card's own note is in its issue's body
+                if not cleared:
+                    self.assertIn("The class moved to a ship stuck past its caps", "".join(c["body"] for c in self.issue(1)["comments"]))
+
+    def test_s36_a_class_move_that_waits_says_only_what_the_stall_is_by_then(self):
+        for method, then in [(m, x) for m in ("POST", "GET") for x in ("back", "on", "others take the pass", "refused, then back")]:
+            with self.subTest(method=method, then=then):   # GET: whether it went out cannot be told
+                self.setUp()
+                self.queue_card()
+                self.stall("S1")
+                self.run_pass()
+                self.stall("S5")
+                self.broken(method, "/issues/1/comments")
+                self.run_pass()
+                if then == "refused, then back":
+                    self.stall("S1")
+                    self.run_pass(later=7200)
+                self.before = lambda *a: None
+                if then == "others take the pass":
+                    with patch.object(tick, "ESCALATE_MAX", 0):
+                        self.run_pass(later=7200)
+                else:
+                    self.stall("S3" if then == "on" else "S1")
+                for _ in range(3):
+                    self.run_pass(later=7200)
+                now = [c["body"].splitlines()[0] for c in self.issue(1)["comments"] if c["body"].startswith("Now on")]
+                self.assertEqual([x[-2:] for x in now], {"others take the pass": ["S5"], "on": ["S3"]}.get(then, []))
+                self.assertEqual((self.issue(2), self.last()["issue"], self.last().get("transient")), (None, 1, None))
+                self.clear()
+                self.assertEqual((self.says(1, self.writer())[-1], self.owed()), ("cleared", {}))
+
+    def test_s36_an_owners_stall_opens_its_own_where_no_class_reads(self):
+        self.queue_card()
+        self.stall("S6", title="stall on testhost: k \u00b7 S6 waits")
+        with patch.object(ask, "_issue_classes", return_value=None):
+            self.run_pass()
+        self.assertEqual((self.says(1), self.last()["issue"]), ([], 2))
+        self.assertIn("@owner-login", self.issue(2)["body"])
+
+    def test_s36_a_stall_back_at_night_tries_its_closed_issue_once(self):
+        self.stall()
+        self.run_pass()
+        self.person(1, "closed")
+        self.clear()
+        self.queue_card(title="stall on yard-b: work \u00b7 S6 waits", kind="step", store=None, qid=None)
+        before = len(self.issue(1)["comments"])
+        self.stall()
+        with patch.object(surfaces, "in_quiet", return_value=True):
+            self.run_pass()
+            tried = len(self.issue(1)["comments"])
+            for _ in range(4):
+                self.run_pass()
+            self.assertGreater(tried, before)
+            self.assertEqual((len(self.issue(1)["comments"]), self.says(2)), (tried, []))
+        self.run_pass()
+        self.assertEqual((self.says(2), self.last()["issue"], self.last()["state"], self.issue(3)), (["open"], 2, "open", None))
+
+    def test_s36_a_closed_issue_whose_close_had_failed_is_followed_by_no_row(self):
+        self.stall()
+        self.run_pass()
+        self.broken("PATCH", "/issues/1")
+        self.clear()
+        self.run_pass()
+        self.assertEqual(self.last()["close_failed_issues"], [1])
+        self.before = lambda *a: None
+        self.person(1, "closed")
+        self.queue_card(title="stall on yard-b: work \u00b7 S6 waits", kind="step", store=None, qid=None)
+        self.stall()
+        with patch.object(surfaces, "in_quiet", return_value=True):
+            self.run_pass()
+            self.run_pass()
+        self.run_pass()
+        self.assertEqual((self.last()["issue"], self.last().get("also"), self.last().get("was_tries")), (2, None, None))
+
+    def test_s36_a_close_said_late_on_a_shared_issue_leaves_no_card(self):
+        for how in ("cleared", "the owner's now"):
+            with self.subTest(how=how):
+                self.setUp()
+                n = self.queue_card()
+                self.stall()
+                self.run_pass()
+                if how == "cleared":
+                    self.want.clear()
+                    self.run_pass()
+                else:
+                    self.stall("S6", title="stall on testhost: k \u00b7 S6 waits")
+                self.broken("GET", "/user")
+                self.run_pass(later=tick.CLEAR_AFTER + 60)
+                self.run_pass()
+                with patch.object(tick, "clock", return_value=self.t):
+                    self.assertEqual(len(tick.road_faults()), 1)   # refused twice: the card is right
+                self.before = lambda *a: None
+                for _ in range(3):
+                    self.run_pass(later=3600)
+                self.assertEqual((self.state(n), self.says(n, self.writer())[-1]), (["open"], "cleared"))
+                self.card_says(n, "cleared")
+                with patch.object(tick, "clock", return_value=self.t):
+                    self.assertEqual((self.state(n), self.owed(), tick.road_faults()), (["closed"], {}, []))
+
+    def test_s36_a_join_that_cannot_be_told_says_the_class_the_stall_is_by_then(self):
+        n = self.queue_card()
+        self.stall("S1")
+        self.before = lambda m, path, body: DOWN if "/comments" in path else None
+        self.run_pass()
+        self.before = lambda *a: None
+        self.stall("S5")
+        for _ in range(3):
+            self.run_pass()
+        self.assertEqual((self.last()["class"], self.last()["issue"], self.issue(2), self.owed()), ("S5", n, None, {}))
+        self.assertEqual([c["body"].splitlines()[0][-2:] for c in self.issue(n)["comments"]], ["S5"])
+
+    def test_s36_a_move_whose_reply_is_lost_is_said_once_though_its_title_ages(self):
+        n = self.queue_card()
+        self.stall("S3")
+        self.run_pass()
+        self.stall("S1", title="stall on testhost: k \u00b7 S1 gone 40m")
+        sent = []
+
+        def before(m, path, body):
+            if m == "POST" and path.endswith("/comments"):
+                sent.append(raw(m, path, body, "machine-bot"))
+                return DOWN
+            return DOWN if sent and "/comments" in path else None
+        self.before = before
+        self.run_pass()
+        self.before = lambda *a: None
+        for age in ("45m", "50m"):
+            self.stall("S1", title="stall on testhost: k \u00b7 S1 gone " + age)
+            self.run_pass()
+        now = [c["body"].splitlines()[0] for c in self.issue(n)["comments"] if c["body"].startswith("Now on")]
+        self.assertEqual((len(now), self.last()["class"], self.last()["issue"], self.issue(2), self.owed()), (1, "S1", n, None, {}))
+
+    def test_s36_a_class_move_off_a_closed_issue_joins_the_topics_open_one(self):
+        for held in (False, True):   # HELD: quiet hours, as the open one mentions
+            with self.subTest(held=held):
+                self.setUp()
+                self.queue_card()
+                self.stall("S1")
+                self.run_pass()
+                self.person(1, "closed")
+                self.run_pass()
+                two = self.queue_card(**({"title": "stall on yard-b: work \u00b7 S6 waits", "kind": "step", "store": None, "qid": None} if held else {}))
+                self.stall("S5")
+                with patch.object(surfaces, "in_quiet", return_value=held):
+                    for _ in range(4 if held else 1):
+                        self.run_pass()
+                if held:   # and the closed one is told once, however long the wait
+                    self.assertEqual((self.says(two), self.issue(3), self.says(1, self.writer())), ([], None, ["open", "open", "cleared"]))
+                self.run_pass()
+                self.assertEqual((self.says(two), self.last()["issue"], self.last()["class"], self.issue(3)), (["open"], two, "S5", None))
+                self.clear()
+                self.card_says(two, "cleared")
+                self.assertEqual((self.state(1, two), self.owed()), (["closed", "closed"], {}))
+
+    def test_s36_an_owners_move_off_a_shared_silent_issue_joins_one_that_mentions(self):
+        waits = "stall on %s \u00b7 S6 waits"
+        self.queue_card()
+        self.stall("S1")
+        self.run_pass()
+        two = self.queue_card(title=waits % "yard-b: work", kind="step", store=None, qid=None, writer="helm|yard-b|x")
+        self.stall("S6", title=waits % "testhost: k")
+        self.run_pass()
+        self.assertEqual((self.last()["issue"], self.says(two), self.says(1), self.issue(3)), (two, ["open"], ["open", "cleared"], None))
+        self.setUp()   # two rows of this host on one silent issue, both the owner's in one pass
+        for key in ("k", "m"):
+            self.stall("S1", key=key, branch=BR)
+        self.run_pass()
+        for key in ("k", "m"):
+            self.stall("S6", title=waits % ("testhost: " + key), key=key, branch=BR)
+        for _ in range(3):
+            self.run_pass()
+        self.assertEqual((self.state(1, 2), self.issue(3)), (["closed", "open"], None))
+        self.clear()
+        self.assertEqual((self.state(1, 2), self.owed()), (["closed", "closed"], {}))
+
+    def test_s36_a_stall_joining_the_issue_its_close_had_failed_on_leaves_no_card(self):
+        self.stall("S1")
+        self.run_pass()
+        self.broken("PATCH", "/issues/1")
+        self.stall("S5")
+        for _ in range(3):
+            self.run_pass()
+        self.clear()
+        self.run_pass()
+        self.assertEqual(self.last()["close_failed_issues"], [1])
+        self.stall("S3", title="stall on testhost: k \u00b7 S3")
+        self.run_pass()
+        self.assertEqual((self.last()["issue"], self.last().get("also"), self.last().get("was_tries")), (1, None, None))
+        self.before = lambda *a: None
+        with patch.object(tick, "clock", return_value=self.t):
+            self.assertEqual(tick.road_faults(), [])
+        self.clear()
+        self.assertEqual((self.state(1), self.owed()), (["closed"], {}))
+
+    def test_s36_no_logbook_is_said_as_itself_and_asks_nothing(self):
+        seen = []
+        self.before = lambda m, p, b: seen.append((m, p))
+        with patch.object(ask, "logbook", return_value=(None, "no helm/logbook-repo value in the config dir")):
+            got = tick.road_state.Notes(ask, tick.notes_path()).set_state(1, "closed", "Cleared on x: y", None, self.t)
+        self.assertEqual((got, seen), ((False, "no helm/logbook-repo value in the config dir", False), []))
+
+    def test_s36_an_owed_join_waits_for_a_stall_that_is_there(self):
+        self.queue_card()
+        self.stall()
+
+        def before(m, p, b, sent=[]):   # noqa: B006 — this case's own
+            if m == "POST" and p.endswith("/comments"):
+                sent.append(raw(m, p, b, "machine-bot"))
+                return DOWN
+            return DOWN if sent and "/comments" in p else None
+        self.before = before
+        self.run_pass()
+        self.before = lambda *a: None
+        self.assertEqual(len(self.owed()), 1)
+        with patch.object(tick, "ESCALATE_MAX", 0):   # other stalls take the pass
+            self.run_pass(later=7200)
+        self.assertEqual((self.says(1), len(self.owed())), (["open"], 1))
+        self.run_pass()
+        self.assertEqual((self.says(1), self.last()["issue"], self.owed()), (["open"], 1, {}))
+
+    def test_s36_a_reopens_marker_outlives_a_refused_note(self):
+        n = self.queue_card()
+        self.stall("S1")
+        self.run_pass()
+        self.card_says(n, "cleared")
+        self.clear()
+        self.assertEqual(self.state(n), ["closed"])
+        real = []
+
+        def before(m, p, b):   # the marker of its reopen is refused
+            if m == "POST" and p.endswith("/comments") and "regatta-settle" in b["body"]:
+                real.append(1)
+                return 403, None, "gh: HTTP 403"
+        self.before = before
+        self.stall("S1")
+        self.run_pass()
+        self.assertTrue(real)
+        self.before = lambda m, p, b: (403, None, "gh: HTTP 403") if m == "POST" and p.endswith("/comments") else None
+        self.stall("S5")
+        self.run_pass()
+        self.before = lambda *a: None
+        self.run_pass()
+        self.clear()
+        self.run_pass(later=7200)
+        self.assertEqual((self.state(n), self.owed()), (["closed"], {}))
 
 
 if __name__ == "__main__":

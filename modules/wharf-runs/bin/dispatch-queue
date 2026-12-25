@@ -22361,13 +22361,15 @@ def _confidential(rkey: Optional[str]) -> Optional[bool]:
         return None
 
 
-def logbook_card(kind, qid, e, why):
+def logbook_card(kind, qid, e, why, skip=None):
     """KIND's card for QID, an entry that ended with nothing run, filed in the logbook (helm/logbook-repo) through helm's
     ask: one issue per entry while it is open, a comment each time after (issue_note). `Queue: …` is a machine's
     class, so it files with no mention and day-report and helm's Reports view list it (issue loop S22) — the card in queue.jsonl alone is read only by its host's own stall pass. A guarded repo's
     entry, or one judged where the guard list does not read, is named by its card and host alone (the stall road's
     rule: what leaves the machine on guarded()'s word fails closed). No logbook key: nothing loaded, nothing said.
-    Never raises; the outcome is a `logbook` line in queue.jsonl."""
+    SKIP: an issue its joining note did not hold (open_owed), which it does not ask again.
+    Never raises; the outcome is a `logbook` line in queue.jsonl. False where the card was to be filed or commented and
+    was not, True where it was, None where there is no logbook, or no helm, to file it with."""
     try:
         if not [x for x in (common.config_lines("helm/logbook-repo") or []) if x.strip()]:
             return
@@ -22392,26 +22394,139 @@ def logbook_card(kind, qid, e, why):
             note += "\n\n%s" % REPUT_SPENT
             body += "\n\n%s" % REPUT_SPENT
         body, note = common.unmark_subject(body), common.unmark_subject(note)
-        smark = queue_subject_mark(kind, qid, e, shut, rkey)
+        plain, smark = note, queue_subject_mark(kind, qid, e, shut, rkey)
         if smark:
             body += "\n\n" + smark
             note += "\n\n" + smark
         if not shut:
-            n, err, other = card_issue(mod, qid, e.get("branch"))
+            n, err, other = card_issue(mod, qid, e.get("branch"))   # OTHER: of a card found, other writers hold it too
+            if smark and (n and other or not n and not err):
+                on = join_card(mod, [kind, qid, e, why], title, plain, common.subject_of(smark), n, skip)
+                if on:
+                    return True
+                if n and on is None:   # closed since the lookup: a card of its own. Else it is commented as one it holds alone
+                    n, other = None, True
             if other and not n:
                 n, err = mod.issue_open(title, body, labels=("stall",))
                 event("logbook", card=kind, key=qid, host=h, issue=n, opened=bool(n) or None, why=err)
-                return
+                return bool(n)
             if n:
                 cm, qf = getattr(mod, "class_mentions", None), getattr(mod, "quiet", None)
                 comment = qf(note) if callable(cm) and not cm(title, ("stall",)) and callable(qf) else note
                 st, _, err = mod.gh_api("POST", "/repos/%s/issues/%d/comments" % (mod.logbook()[0], n), {"body": comment})
                 event("logbook", card=kind, key=qid, host=h, issue=n, opened=None, why=("the comment: %s" % err) if err else None)
-                return
+                return not err
         n, opened, err = mod.issue_note(title, body, note, labels=("stall",))
         event("logbook", card=kind, key=qid, host=h, issue=n, opened=opened or None, why=err)
+        return bool(n)
     except Exception as x:   # noqa: BLE001 — the card is in queue.jsonl already; the logbook is a second road
         event("logbook", card=kind, key=qid, host=host_name(), why="%s: %s" % (type(x).__name__, x))
+        return False
+
+
+def join_card(mod: Any, card: list, title: str, text: str, subject: dict, n: Optional[int] = None,
+              skip: Optional[int] = None) -> Optional[bool]:
+    """CARD, logbook_card's arguments, said as an `open` note on its topic's open issue instead of an issue of its own
+    (issue-loop S36); N: the entry's own card, which other writers hold too. The note ends in TITLE, by which the closer finds
+    the card there (joined_cards), so a card whose title it does not read never joins. True where nothing is left to file: it
+    joined, or whether its note went out cannot be told, which the closer's next pass settles (open_owed) with CARD kept.
+    Else False, or None where the issue is closed or gone. False too for issue SKIP, and where that cannot be told on a
+    host that claims nothing: its sweep runs no closer."""
+    if not card_title(title) or not subject.get("writer"):
+        return False
+    repo, why = mod.logbook()[0], None
+    if not n:
+        n, why = common.topic_issue(mod.gh_api, repo, common.topic_of(subject))
+    if n and n != skip:
+        num = str(n)
+
+        def keep(d):
+            keep_note(num, dict(d, card=card, at=now()) if d and d["subject"]["state"] == "open" else d)
+        owed = (_jread(CLOSE_FILE).get("owed") or {}).get(num)
+        owed = owed if common.owed_reads(owed) and owed["repo"] == repo else None
+        got = common.topic_join(mod.gh_api, repo, n, subject, "%s\n\n%s" % (text, title), mod, owed=owed, save=keep)
+        on = got["joined"] is not False and (got["joined"] or claims_here())
+        keep(got["owed"] if on else on_alone(got["owed"]))
+        why = got["why"]
+        if on:
+            event("logbook", card=card[0], key=card[1], host=host_name(), issue=n, joined=got["joined"], why=why)
+            return True
+        if got["state"] == "closed" or got["verdict"] == "closed-under-me" or common.note_gone(mod.gh_api, repo, why):
+            event("logbook-join", card=card[0], key=card[1], host=host_name(), issue=n, why=why or "someone else closed it")
+            return None
+    if why:
+        event("logbook-join", card=card[0], key=card[1], host=host_name(), issue=n, why=why)
+    return False
+
+
+def on_alone(owed: Optional[dict]) -> Optional[dict]:
+    """What is left of OWED once its card goes on without the issue: a `cleared` note under way, or an `open` one's marker
+    alone, which a cleared one carries when it goes out. The `open` note itself is found by joined_cards while it stands."""
+    if not owed or owed["subject"]["state"] == "cleared":
+        return owed
+    return common.note_later(owed["repo"], owed["number"], dict(owed["subject"], state="cleared"),
+                             "This goes on in an issue of its own.", owed) if owed["mark"] else None
+
+
+def open_owed(mod: Any, num: str, owed: dict, listed: dict, hl: Any, proof: Any) -> None:
+    """Finish the `open` note a card left owed on issue NUM as it joined it. Where it does not hold the issue after all, the
+    card is filed anew, unless PROOF (card_proof) says it is remedied by now."""
+    if owed.get("posted") and num in listed and not owed.get("mark") and not owed.get("over"):
+        keep_note(num, None)   # it is out, and the issue is open: nothing is owed
+        return
+    shut = subject_shut(owed["subject"], hl)
+    if shut is None:
+        return
+    card, at = owed.get("card"), int(_num(owed.get("at")))
+    done = proof({"title": note_title(owed["text"]) or "", "body": common.subject_mark(owed["subject"]),
+                  "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))})[0]
+    if done and not owed.get("posted"):   # remedied before it was said. Where it is out after all, joined_cards finds it
+        keep_note(num, on_alone(owed))
+        return
+    got = {"joined": False, "owed": owed, "why": None} if owed.get("over") else \
+        {"joined": False, "owed": None, "why": "its repo is fenced now"} if shut else common.topic_join(
+        mod.gh_api, owed["repo"], int(num), owed["subject"], owed["text"], mod, owed=owed, again=True,
+        save=lambda d: keep_note(num, dict(d, card=card, at=at)))
+    left = got["owed"] if got["joined"] else on_alone(got["owed"])
+    keep_note(num, dict(left, card=card, at=at) if got["joined"] and left else left)
+    if got["why"]:
+        event("card-note", host=host_name(), issue=int(num), why=got["why"])
+    if not got["joined"] and not done and isinstance(card, list) and len(card) == 4:
+        if logbook_card(*card, skip=int(num)) is False:   # nothing filed: the card is kept, and asked again next pass
+            # OVER: its note there is taken back already, whatever a person does with that issue since: it is filed, not joined
+            over = bool(owed.get("over") or got.get("state") == "closed" or got.get("verdict") == "closed-under-me")
+            keep_note(num, dict(owed, card=card, at=at, mark=(left or {}).get("mark"), over=over))
+
+
+def note_title(text: str) -> Optional[str]:
+    """The card title a joined card's note ends in (join_card), or None."""
+    return next((ln.strip() for ln in reversed(str(text or "").splitlines()) if card_title(ln.strip())), None)
+
+
+def joined_cards(mod: Any, issues: list) -> list:
+    """Each queue card that stands as an `open` note on an issue another record opened (join_card), as the closer reads a
+    card: the issue with that note's title, body and time, `joined` True and the issue itself as `whole`. Only an issue labelled as shared is read."""
+    out, (logins, why) = [], common.note_logins()
+    for it in issues if logins else []:
+        if not common.issue_shared(it):
+            continue
+        said, why = card_comments(mod, it)
+        if why:
+            event("card-close", host=host_name(), issue=it["number"], why=why)
+            continue
+        own = (common.subject_of(it.get("body")) or {}).get("writer")
+        for who, x in common.notes_of(it, said, logins).items():
+            if who.startswith("queue|") and who != own and x["state"] == "open":
+                c = next(c for c in said if c.get("id") == x["id"])
+                title = note_title(c.get("body")) or "Queue: %s ended (queue-failed)" % x["subject"].get("qid")
+                out.append(dict(it, title=title, body=c["body"], created_at=c.get("created_at"), joined=True, whole=it))
+    return out
+
+
+def held_too(it: dict, said: list, writer: str) -> bool:
+    """Whether a writer other than WRITER holds card IT's issue open, by its newest note among the body and SAID."""
+    notes = common.notes_of(it.get("whole", it), said, common.note_logins()[0] or ()) if common.issue_shared(it) else {}
+    return any(x["state"] == "open" for w, x in notes.items() if w != writer)
 
 
 # ---- S12 of the issue loop (docs/issue-loop-2026-11-21.md): the dead entry's one re-put, and its card's closer ----
@@ -22431,7 +22546,8 @@ REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "
                 "vendor_snapshot_behind", "work")
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
-CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox) \((queue-[a-z-]+)\)$")
+CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox|"
+                        r"waits on an owed arm) \((queue-[a-z-]+)\)$")
 # S5 (R18): a silent host's one issue is the closer's too, judged by the host's own row on the hosts ref (S5 review)
 HOST_SILENT_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) silent past \d+ hours \((queue-host-silent)\)$")
 # a host whose memory refuses every start (memory_alarm): the closer's too, judged by that host's own headroom log
@@ -22609,7 +22725,8 @@ def card_issue(mod, qid, branch=None):
     """(number, None, other) of QID's open card in the logbook (a `Queue: <qid> …` title, any kind) whose body names
     BRANCH (card_branch; any when BRANCH is not given), (None, None, other) for none, or (None, why, False) when the
     lookup did not read: then the caller files as before (issue_note's own exact-title road). OTHER says an open card of
-    the key names another branch: the caller then files a card of its own, which issue_note's exact title would not."""
+    the key names another branch: the caller then files a card of its own, which issue_note's exact title would not. With a
+    number, OTHER says that other writers may hold that card too (S36)."""
     issues, why = open_cards(mod)
     if why:
         return None, why, False
@@ -22619,7 +22736,7 @@ def card_issue(mod, qid, branch=None):
     for it in issues:
         if it["title"].startswith(leads):
             if not branch or card_branch(it) == branch:
-                return it["number"], None, False
+                return it["number"], None, common.issue_shared(it)
             other = True
     return None, None, other
 
@@ -22786,14 +22903,14 @@ CLOSED_SAY = "Closed by the queue's sweep"
 
 
 def card_branch(it):
-    """The branch issue IT's card names in its subject line, or in its body (`… (<branch>) ended on …` or `A dispatch
-    of <branch> from …`), or None. A key is the repo's basename and the topic, the date and host dropped, so two
+    """The branch issue IT's card names in its subject line, or in its body (`… (<branch>) ended on …`, `… is still queued
+    on …` or `A dispatch of <branch> from …`), or None. A key is the repo's basename and the topic, the date and host dropped, so two
     branches can share one."""
     subj = common.subject_of(it.get("body") or "")
     sbr = subj.get("branch") if isinstance(subj, dict) else None
     if isinstance(sbr, str) and BRANCH_OK.fullmatch(sbr):
         return sbr
-    b = re.search(r"\(([A-Za-z0-9._/-]+)\) ended on |A dispatch of ([A-Za-z0-9._/-]+) from ", it.get("body") or "")
+    b = re.search(r"\(([A-Za-z0-9._/-]+)\) (?:ended|is still queued) on |A dispatch of ([A-Za-z0-9._/-]+) from ", it.get("body") or "")
     br = b and (b.group(1) or b.group(2))
     return br if isinstance(br, str) and BRANCH_OK.fullmatch(br) else None
 
@@ -22869,17 +22986,18 @@ def card_proof(it, entries, removals, since=None, store=None):
     return None, "not run again since its last death, and %s is %s (%s)" % (branch, v, why), word
 
 
-def card_comments(mod, n):
-    """([comment], None) of logbook issue N, up to three pages, or ([], why) when a page did not read."""
-    repo, out = mod.logbook()[0], []
-    for page in (1, 2, 3):
-        st, data, why = mod.gh_api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, n, page))
+def card_comments(mod, it):
+    """([comment], None) of logbook issue IT, as listed, or ([], why) when a page did not read: up to three pages, or as many
+    as the core's notes read where other writers hold it too, whose issue a card's unread note would keep open."""
+    repo, out, pages = mod.logbook()[0], [], common.NOTE_PAGES if common.issue_shared(it) else 3
+    for page in range(1, pages + 1):
+        st, data, why = mod.gh_api("GET", "/repos/%s/issues/%d/comments?per_page=100&page=%d" % (repo, it["number"], page))
         if why or not isinstance(data, list):
             return [], "its comments: %s" % (why or "no list")
         out += [x for x in data if isinstance(x, dict)]
         if len(data) < 100:
             return out, None
-    return [], "more comments than three pages: its newest deaths are not read"
+    return [], "more comments than %d pages: its newest deaths are not read" % pages
 
 
 def card_events(mod, n):
@@ -22904,7 +23022,8 @@ def subject_shut(d, hl):
 def card_subject(mod, it, said, hl):
     """(subject, None) of card IT that names its writer (issue-loop S35): its own newest note's subject among SAID, its
     comments, for close_noted; (None, None) for one that closes by its title: filed before S35, its repo fenced since, or a
-    host whose notes count for nothing; or (None, why) when nothing may close it: its line does not read, another writer's note stands on it, or a fence is unread."""
+    host whose notes count for nothing; or (None, why) when nothing may close it: its line does not read, another writer's note
+    holds it open (a joined card's issue is always another's), or a fence is unread."""
     body = str(it.get("body") or "")
     d = common.subject_of(body)
     if d is None and "<!-- regatta-subject" in body:
@@ -22912,12 +23031,18 @@ def card_subject(mod, it, said, hl):
     k = card_title(it["title"])[0]
     mine = (d or {}).get("writer") or common.note_writer("queue", k, card_branch(it))
     notes = [(common.line_writer(x, d), x) for x in (common.subject_of(c.get("body")) for c in said) if x]
-    other = "another writer's note stands on it" if any(w not in ("", mine) for w, _ in notes) else None
+    others, counted = {}, common.note_logins()[0] or ()   # each other one's newest: any `open` holds, a `cleared` counts by its author
+    for c in said:
+        x = common.subject_of(c.get("body"))
+        if x and (x.get("state", "open") == "open" or common._by(c, "user", counted)):
+            others[common.line_writer(x, d)] = x.get("state", "open")
+    others = {w: state for w, state in others.items() if w not in ("", mine)}
+    other = "another writer's note stands on it" if it.get("joined") or "open" in others.values() else None
     if not (d or {}).get("writer"):
         return None, other
     shut = subject_shut(d, hl)
     if shut is not False:
-        return None, None if shut else "whether its repo may be named does not read"
+        return None, other if shut else "whether its repo may be named does not read"
     counts, why = common.notes_count(mod.gh_api, mod.logbook()[0])
     if not counts:
         return None, why or other
@@ -22955,16 +23080,24 @@ def close_noted(mod, n, subject, text):
     return False, got["why"] or "left open: another note there, or a person's reopen, holds it"
 
 
-def owed_notes(mod, listed, hl):
+def owed_notes(mod, listed, hl, proof):
     """Finish what notes on cards still owe (keep_note): the marker of a close above all, which reads as a person's until
     its marker names it. On a card still in LISTED anything else waits for that card's proof to be read again, a note sent
-    or not: a new death since would make it false. On a card closed since, a note not sent has no work left, and goes out
+    or not: a new death since would make it false. A joined card's `cleared` note that is out is finished here, as
+    joined_cards reads only the cards that stand; what is newest on the issue decides. LISTED: the open issues by number. On a card closed since, a note not sent has no work left, and goes out
     only to carry a marker."""
     for num, owed in sorted((_jread(CLOSE_FILE).get("owed") or {}).items()):
         if not isinstance(owed, dict) or not num.isdigit() or not isinstance(owed.get("subject"), dict):
             keep_note(num, None)
             continue
-        if num in listed and not (owed.get("posted") and (owed.get("mark") or {}).get("event")):
+        if owed["subject"].get("state") == "open" and common.owed_reads(owed):
+            try:
+                open_owed(mod, num, owed, listed, hl, proof)
+            except Exception as x:   # cq: broad-except one card's data never stops the pass (close_cards' own rule)
+                event("card-note", host=host_name(), issue=int(num), why="%s: %s" % (type(x).__name__, x))
+            continue
+        joined = num in listed and (common.subject_of(listed[num].get("body")) or {}).get("writer") not in (None, owed["subject"].get("writer"))
+        if num in listed and not (owed.get("posted") and (joined or (owed.get("mark") or {}).get("event"))):
             continue
         if not owed.get("posted"):
             shut = subject_shut(owed["subject"], hl)
@@ -22988,7 +23121,8 @@ def close_cards(dry=False, force=False):
     queued` issue whose entry ran again since its newest death (its comments read) or whose branch landed is closed with
     a comment naming the proof, after a fresh read of the issue says it is still open (two hosts that reach one proof
     close it once; settled.md accepts the rare duplicate comment of two passes in the same seconds). A card whose body
-    names its writer closes by the core's topic notes (close_noted, issue-loop S35), and a person's reopen of it stands. Any other
+    names its writer closes by the core's topic notes (close_noted, issue-loop S35), and a person's reopen of it stands; so does
+    a card that joined another record's issue (joined_cards, S36), which closes once every writer's note there is cleared. Any other
     keeps the road it was filed under: this host marks a
     close it starts (CLOSE_FILE's `unclosed`) before its comment and clears the mark once the card is closed or off the
     open list: a marked card whose close comment stands is finished with the state change alone, and a close comment
@@ -23034,13 +23168,13 @@ def close_cards(dry=False, force=False):
     unread = hl is None or hl.guard_unread()
     if not dry:
         # a mark of a card no longer open (closed by anyone) or past a week is done with: a later reopen is a person's
-        listed = {str(it["number"]) for it in issues}
+        listed = {str(it["number"]): it for it in issues}
         _jupdate(CLOSE_FILE, lambda d: d.__setitem__("unclosed", {n: at for n, at in (d.get("unclosed") or {}).items()
                                                                   if n in listed and t - int(at or 0) < ENDED_TTL}))
         if not unread:
-            owed_notes(mod, listed, hl)
+            owed_notes(mod, listed, hl, lambda it: card_proof(it, entries, s.removals, store=s))
     out, h, repo = [], host_name(), mod.logbook()[0]
-    for it in issues:
+    for it in issues + joined_cards(mod, issues):
         if not card_title(it["title"]):
             continue
         qid, kind = card_title(it["title"])
@@ -23050,7 +23184,7 @@ def close_cards(dry=False, force=False):
             said, closed_said, subject = [], False, None
             if proof:
                 # the newest death on the card: a run before it proves nothing of that death (round 1's finding)
-                said, cwhy = card_comments(mod, it["number"])
+                said, cwhy = card_comments(mod, it)
                 if cwhy:
                     proof, why = None, cwhy
                 else:
@@ -23065,6 +23199,8 @@ def close_cards(dry=False, force=False):
                     elif proof and dry and subject and subject.get("state") == "cleared" \
                             and str(it["number"]) not in (_jread(CLOSE_FILE).get("owed") or {}):
                         proof, why = None, "cleared there already: another note there, or a person's reopen, holds it"
+                    elif proof and dry and subject and held_too(it, said, subject["writer"]):
+                        proof, why = None, "only its own note there would be cleared (%s): another writer's holds the issue" % proof
                     # a close said after that death: this host's own close whose state change failed is finished with
                     # the state alone; any other means a person reopened the card the queue closed, which stays open
                     closed_said = not subject and any(str(c.get("body") or "").startswith(CLOSED_SAY)

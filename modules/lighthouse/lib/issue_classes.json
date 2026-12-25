@@ -12,7 +12,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -24,7 +24,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -36,7 +36,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -48,7 +48,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -60,7 +60,7 @@
       "landing": true,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -72,7 +72,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -84,7 +84,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -96,7 +96,7 @@
       "landing": false,
       "has_stall_suffix": false,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -120,7 +120,7 @@
       "landing": false,
       "has_stall_suffix": true,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {
@@ -132,7 +132,7 @@
       "landing": false,
       "has_stall_suffix": false,
       "sensor": "helm stalls_tick",
-      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on "],
+      "recovery_comment_prefixes": ["Cleared on ", "Cleared by tidy on ", "Closed by the queue's sweep"],
       "disposition_comment_prefixes": ["The class moved"]
     },
     {

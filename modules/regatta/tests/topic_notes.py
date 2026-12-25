@@ -224,6 +224,86 @@ class Topics(Case):
         self.assertEqual(common.topic_issue(ask.gh_api, REPO, TOPIC), (None, "the registry does not read"))
 
 
+    def join(self, n, **kw):
+        return common.topic_join(ask.gh_api, REPO, n, dict(CARD, writer=QUEUE), "joins", ask, **kw)
+
+    def test_s36_a_join_labels_the_issue_before_its_note(self):
+        n, calls = self.open(STEP, HELM), []
+        self.before = lambda method, path: calls.append(path.rpartition("/")[2]) if method == "POST" else None
+        got = self.join(n)
+        self.assertEqual((got["joined"], got["owed"], calls), (True, None, ["labels", "comments"]))
+        self.assertEqual((self.notes(n), common.issue_shared(self.issue(n))), ({HELM: "open", QUEUE: "open"}, True))
+        self.assertEqual([common.issue_shared(x) for x in ({"labels": [{"name": common.TOPIC_SHARED}]}, {"labels": [{"name": "stall"}]}, {}, None)],
+                         [True, False, False, False])
+
+    def test_s36_a_join_that_does_not_hold_the_issue_says_so(self):
+        for why in ("no label", "no note", "closed", "another login"):
+            with self.subTest(why=why):
+                self.reset()
+                n, self.login = self.open(STEP, HELM), "acct-stranger" if why == "another login" else "acct-machine"
+                tail = {"no label": "/labels", "no note": "/issues/%d/comments" % n}.get(why)
+                self.before = lambda method, path, tail=tail: (403, None, "refused") if tail and method == "POST" and path.endswith(tail) else None
+                if why == "closed":
+                    self.person(n, "closed")
+                got = self.join(n)
+                self.assertIs(got["joined"], False)
+                self.assertNotEqual(self.notes(n).get(QUEUE), "open")   # nothing left there that holds it
+                self.assertEqual(common.issue_shared(self.issue(n)), why in ("no note", "closed"))
+        self.login = "acct-machine"
+
+    def test_s36_a_join_that_cannot_be_told_is_asked_once_more(self):
+        for lands, reads in ((True, True), (False, True), (True, False)):
+            with self.subTest(lands=lands, reads=reads):
+                self.reset()
+                n, sent = self.open(STEP, HELM), []
+
+                def before(method, path, n=n, sent=sent, lands=lands):
+                    if path.startswith("/repos/%s/issues/%d/comments" % (REPO, n)) and (sent or method == "POST"):
+                        if not sent and lands:
+                            raw_api("POST", "/repos/%s/issues/%d/comments" % (REPO, n), {"body": "joins\n\n" + self.sent[-1]}, self.login)
+                        sent.append(1)
+                        return self.lost(method, path)
+                    return None
+                real = ask.gh_api
+                self.sent = []
+
+                def api(method, path, body=None, real=real):
+                    if method == "POST" and path.endswith("/comments"):
+                        self.sent.append(body["body"])
+                    return real(method, path, body)
+                ask.gh_api = api
+                self.before = before
+                got = self.join(n)
+                self.assertIsNone(got["joined"])
+                self.assertTrue(got["owed"])
+                if reads:
+                    self.before = lambda method, path: None
+                real_before, self.before = self.before, lambda method, path, f=self.before: \
+                    (0, None, "gh: HTTP 502") if path.endswith("/labels") else f(method, path)   # the label is on: not asked again
+                again = self.join(n, owed=got["owed"], again=True)
+                self.before = real_before
+                self.assertIs(again["joined"], reads)
+                if reads:   # looked up by its marker: one note, whether or not the first landed
+                    self.assertEqual([common.subject_of(c["body"])["writer"] for c in self.issue(n)["comments"]], [QUEUE])
+
+    def test_s36_a_refused_join_keeps_the_marker_still_owed(self):
+        n = self.open(STEP, HELM)
+        mark = {"state": "open", "after": 0, "event": 5, "by": "acct-machine", "asked": 1, "sure": True, "fresh": False}
+        self.before = lambda method, path: (403, None, "HTTP 403") if method == "POST" and path.endswith("/comments") else None
+        for owed, want in ((None, None), (common.note_later(REPO, n, dict(CARD, writer=QUEUE, state="open"), "x", {"mark": mark}), 5)):
+            got = self.join(n, owed=owed)
+            self.assertEqual((got["joined"], (got["owed"] or {}).get("mark", {}).get("event")), (False, want))
+
+    def test_s36_an_issue_opened_in_the_pass_is_joined_in_it(self):
+        seen = {}
+        self.assertEqual(common.topic_issue(ask.gh_api, REPO, TOPIC, seen), (None, None))
+        n = self.open(STEP, HELM)
+        common.topic_opened(seen, dict(STEP, writer=HELM), n, "t")
+        self.assertEqual((common.topic_issue(ask.gh_api, REPO, TOPIC, seen), seen["info"][n]), ((n, None), {"title": "t", "shared": False}))
+        common.topic_opened(seen, STEP, 99, "names no writer")
+        self.assertEqual(common.topic_issue(ask.gh_api, REPO, TOPIC, seen), (n, None))
+
+
 class Settles(Case):
     def test_one_writer_clears_and_comes_back(self):
         n = self.open(STEP, HELM)

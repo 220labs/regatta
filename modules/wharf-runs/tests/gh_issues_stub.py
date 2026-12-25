@@ -80,7 +80,7 @@ def answer(argv):
             json.dump(st, f)
         print(json.dumps(found[0]))
         return
-    m = re.fullmatch(r"/repos/([^/]+/[^/]+)/issues(?:/(\d+)(/comments|/events)?)?", u.path)
+    m = re.fullmatch(r"/repos/([^/]+/[^/]+)/issues(?:/(\d+)(/comments|/events|/labels)?)?", u.path)
     if not m or m.group(1) != REPO:
         die("gh: Not Found (HTTP 404)")
     num, sub = m.group(2), m.group(3)
@@ -125,7 +125,14 @@ def answer(argv):
             per, page = int(q.get("per_page", 30)), int(q.get("page", 1))
             print(json.dumps((it.get("events") or [])[(page - 1) * per:page * per]))
             return
-        if comments:
+        if sub == "/labels":   # adds, never replaces, and answers the issue's labels; `refuse_label` in the state: a 403
+            if method != "POST" or set(body) != {"labels"} or not isinstance(body["labels"], list) or not body["labels"]:
+                die("gh: Not Found (HTTP 404)" if method != "POST" else "gh: Validation Failed (HTTP 422)")
+            if st.get("refuse_label"):
+                die("gh: Resource not accessible by integration (HTTP 403)")
+            it["labels"] += [x for x in body["labels"] if x not in it["labels"]]
+            out = [{"name": x} for x in it["labels"]]
+        elif comments:
             if method != "POST" or set(body) != {"body"} or not isinstance(body["body"], str) or not body["body"]:
                 die("gh: Validation Failed (HTTP 422)")
             ids = [c.get("id") or 0 for x in issues.values() for c in x.get("comments") or []]
