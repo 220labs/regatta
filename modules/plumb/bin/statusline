@@ -107,15 +107,20 @@ def live_others(common: str, mine: str, me=None) -> list:
 def open_asks() -> int:
     """Open asks waiting on the owner anywhere (session-asks R6): `bin/ask poll`'s cache, refreshed every
     5 min on the laptop. A cache older than an hour (the poll is off) shows nothing rather than a
-    stale count. No tokens, one small file read per refresh."""
+    stale count, and so does a repo in it last scanned longer ago (`scan_t`: a poll of some repos keeps the others' rows).
+    No tokens, one small file read per refresh."""
     p = os.environ.get("ASK_CACHE_DIR") or os.path.expanduser("~/Library/Caches/ask")
     try:
         d = json.load(open(os.path.join(p, "asks.json")))
-        if time.time() - d.get("t", 0) > 3600:
+        now = time.time()
+        if now - d.get("t", 0) > 3600:
             return 0
+        times = d.get("scan_t")
+        old = {s for s, t in times.items() if isinstance(t, (int, float)) and now - t > 3600} if isinstance(times, dict) else ()
         # Docs, not items: the owner answers a doc in one form, and 165 items read as noise where the
         # same backlog is about 25 docs (2026-10-11).
-        return len({(a.get("repo"), a.get("branch"), a.get("rel")) for a in (d.get("asks") or []) if isinstance(a, dict)})
+        return len({(a.get("repo"), a.get("branch"), a.get("rel")) for a in (d.get("asks") or [])
+                    if isinstance(a, dict) and not (isinstance(a.get("src"), str) and a["src"] in old)})
     except (OSError, ValueError, AttributeError):
         return 0
 

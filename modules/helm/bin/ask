@@ -120,6 +120,11 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         banner per new ask (S3) — or, for one whose `Ask-Skipper:` trailer names a skipper live on this
         host, a hail to that skipper instead (poll_hail; the banner rings when it does not take). The first run seeds without banners. A repo whose scan fails keeps the
         last poll's rows, marked `carried`, and asks.json's `partial` names it (the lookout keeps watching).
+        A poll replaces the rows of the repos it scanned and no others: one of `--repos DIR…`, or over a registry
+        that did not read, keeps every other repo's rows as they were (kept_rows), and one that scanned none leaves
+        asks.json alone and says why on stderr. The file's `scanned` names the repos read, `whole` says the registry
+        was read and every repo of it cloned here polled (false in a file started by a poll that scanned nothing), and
+        `partial` also names a repo whose rows were kept; `scan_t` says when each repo with a row was last scanned.
         Every pass runs under one deadline, ASK_POLL_BUDGET (20 min): each peer's job gets what is left
         of it, capped by its own limit, and starts none with under a minute left. In order:
         `hail subs --fulfil` (the `--when idle` subscriptions) and `hail mail --pull` (this host's rows
@@ -5752,12 +5757,28 @@ def cache_dir():
 
 def poll_repos(given):
     if given:
-        return [Path(x) for x in given]
+        return [Path(os.path.abspath(x)) for x in given]   # a row's `src` outlives this poll's cwd
     try:
         return [Path(p) for p in helmlib._common().cloned_repos()]
     except Exception:
         root = Path.home() / "projects"
         return [p for p in root.iterdir() if (p / ".git").exists()]
+
+
+def registered_repos(given):
+    """The real path of every repo the registry names, its checkout here or away (a moved folder, an unmounted
+    volume), or None where this poll cannot say: it was given its repos, or the registry is absent, torn or empty.
+    Only a set makes a repo missing from it one that left the registry (kept_rows); cloned_repos() alone answers [] for
+    a torn registry and an empty one alike."""
+    if given:
+        return None
+    try:
+        common = helmlib._common()
+        reg, unreadable = common.read_registry()
+        names = None if unreadable or not isinstance(reg, dict) else reg.get("repos")
+        return {os.path.realpath(str(common.PROJECTS / n)) for n in names} if names else None
+    except Exception:  # cq: broad-except no core, or an older one: every repo's rows are kept
+        return None
 
 
 def open_items(m, text, where="", top=None, ref="HEAD", rel=None, strict=False, resolved=None):
@@ -5968,12 +5989,14 @@ def run_bounded(cmd, timeout):
             _children_write([r for r in _children_rows() if r[0] != str(p.pid)])
 
 
-def mirror_git(mirror, *args):
+def mirror_git(mirror, *args, check=False):
     """Read-only git in MIRROR (`-C MIRROR --git-dir .`, never walking up to an enclosing repo); stdout stripped,
-    "" on non-zero. GIT_NO_LAZY_FETCH=1 is a second layer only, where git honours it (2.44, and the May-2024
+    "" on non-zero, or a RuntimeError under CHECK. GIT_NO_LAZY_FETCH=1 is a second layer only, where git honours it (2.44, and the May-2024
     maintenance releases): the guard is the whole, unfiltered mirror, which holds every blob a read asks for."""
     r = subprocess.run(["git", "-C", str(mirror), "--git-dir", "."] + list(args),
                        capture_output=True, text=True, env=dict(os.environ, GIT_NO_LAZY_FETCH="1"))
+    if check and r.returncode:
+        raise RuntimeError("the mirror's git %s failed (exit %d)" % (args[0], r.returncode))
     return r.stdout.strip()
 
 
@@ -6206,8 +6229,19 @@ def scan_repo(repo, m, dry=False, ended=None, deadline=None):
     # a guarded repo is scanned too (the owner, 2026-12-15: confidential docs are cards on the shared board, which is
     # the owner's alone): asks.json stays on this Mac, and each reader that sends a row on judges guarded() itself —
     # the board's strip (helmlib.board_strips), Talk's relay title, the banner below
-    url = git(repo, "config", "--get", "remote.origin.url", check=False)
-    if not url:
+    # a checkout git cannot read (gone, a torn config) was not scanned at all; the ceiling keeps git from answering for
+    # an enclosing repository in its place
+    own = dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.realpath(str(repo))))
+    rc = run_cmd(["git", "-C", str(repo), "rev-parse", "--git-dir"], 30, env=own)[0]
+    if rc == -1:   # timed out or never ran: a failed scan, which says nothing of the checkout
+        raise RuntimeError("git did not answer in its checkout")
+    if rc != 0:
+        raise UnreadCheckout("git does not read its checkout")
+    rc, url, _ = run_cmd(["git", "-C", str(repo), "config", "--get", "remote.origin.url"], 30, env=own)
+    if rc not in (0, 1):   # 1: the key is absent; anything else, the config was not read
+        raise RuntimeError("git did not read its origin")
+    url = url.strip()
+    if not url:   # no origin, nothing to scan
         return []
     # Keyed on the repo's path, not its name: a private repo and its public twin share a folder
     # name (a product and its film, say), and one shared mirror scanned the first twice and the second
@@ -6254,6 +6288,19 @@ def scan_repo(repo, m, dry=False, ended=None, deadline=None):
             os.environ["GIT_NO_LAZY_FETCH"] = prev_lazy
 
 
+class UnreadCheckout(RuntimeError):
+    """A scan that failed because git does not read the repo's checkout: a clone gone or torn, perhaps for good."""
+
+
+def asks_cutoff():
+    """The time before which an ask is idle: ASK_POLL_DAYS (7) ago, a malformed value read as 7."""
+    try:
+        days = float(os.environ.get("ASK_POLL_DAYS") or 7)
+    except ValueError:
+        days = 7.0
+    return time.time() - (days if math.isfinite(days) else 7.0) * 86400   # nan and inf are no number of days
+
+
 def _scan_mirror(repo, name, mirror, m, ended=None):
     base = "main" if mirror_git(mirror, "rev-parse", "-q", "--verify", "refs/heads/main") else "master"
     out = []
@@ -6261,7 +6308,7 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
     # D-items are memos (memo list, owed), not asks. The laptop's first poll counted 152 of them
     # across 100-odd stale branches (2026-10-11), and every statusline said so. A rule, not a
     # snapshot: the same answer on both Macs and after the cache is cleared.
-    cutoff = time.time() - float(os.environ.get("ASK_POLL_DAYS") or 7) * 86400
+    cutoff = asks_cutoff()
     # A branch whose pull request is merged or closed asks nothing more (board-cleanup S1: /finish rewrites
     # a branch before it lands, so a landed one still reads as unmerged against main). Matched in this
     # repo's own PRs: branch names repeat across repos. GitHub unread: every branch is scanned, as before.
@@ -6270,7 +6317,8 @@ def _scan_mirror(repo, name, mirror, m, ended=None):
     prs = helmlib.repo_prs(repo)
     trees = helmlib.branch_worktrees(repo)   # the VS Code link's worktree on this host (S2), read from the checkout
     unread = helmlib.guard_unread()          # S2 carries a doc's words: none of them while the guard list may be short
-    refs = mirror_git(mirror, "for-each-ref", "--format=%(committerdate:unix) %(objectname) %(refname:short)", "refs/heads/claude/")
+    refs = mirror_git(mirror, "for-each-ref", "--format=%(committerdate:unix) %(objectname) %(refname:short)", "refs/heads/claude/",
+                      check=True)   # a list that did not read is a failed scan, never a repo with nothing open
     for row in refs.splitlines():
         ts, _, rest = row.partition(" ")
         sha, _, ref = rest.partition(" ")
@@ -7018,7 +7066,7 @@ def poll_locked(a):
         seen = set(json.loads(seen_p.read_text()))
     except (OSError, ValueError):
         seen = set()
-    found, failed, ended = [], [], []
+    found, failed, torn, ended = [], [], [], []
     repos = poll_repos(a.repos)
     if not (a.dry_run or a.repos) and surfaces.host() == laptop_name():
         poll_main_check(repos, sdl)
@@ -7032,7 +7080,23 @@ def poll_locked(a):
         except Exception as e:  # a malformed doc (keel.parse's Stop) killed every tick for 54 h, sweeps included (2026-10-19)
             print("ask poll: %s skipped (%s: %s)" % (repo.name, type(e).__name__, e), file=sys.stderr)
             failed.append(repo)
-    carried = carry_forward(failed)
+            if isinstance(e, UnreadCheckout):
+                torn.append(repo)
+    scanned = [r for r in repos if r not in failed]
+    registry = registered_repos(a.repos)
+    # nothing here to try, over a registry that reads and lacks a repo the file has rows of: that repo has left (kept_rows)
+    read = bool(scanned) or (not repos and registry is not None and any(
+        not rows_of(registry)(r) for field in ("asks", "ended") for r in last_rows(field)))
+    # with no file yet, or one that does not parse, a new one that says nothing was scanned: without it the lookout's
+    # pass reads no page at all
+    write = read or not asks_file_reads()
+    if not read and not a.dry_run:
+        print("ask poll: no repo scanned (%s): asks.json %s" % (
+            "every scan failed: %s" % ", ".join(r.name for r in failed) if failed
+            else "the registry did not read, or names no repo" if registry is None
+            else "no repo of the registry has its checkout here",
+            "started with no rows" if write else "left as it was"), file=sys.stderr)
+    carried = carry_forward(failed, torn=torn)
     found = list({f["key"]: f for f in carried + found}.values())  # one row per key, whatever scanned it twice; a fresh row wins
     # one banner per doc item (board-cleanup S1): the newest branch's row, and none for an item a seen key
     # already names on another branch. seen.json keeps every row's key, as it always has.
@@ -7042,7 +7106,8 @@ def poll_locked(a):
     if first_run and not a.dry_run:
         # finding 16: the first run finds every open item on every branch at once — a banner each
         # would be a wall of them. It seeds silently and says how many (a dry run still lists them).
-        print("ask poll: first run — %d open ask(s) seeded without a banner; new ones ring from now on" % len(found))
+        if scanned:
+            print("ask poll: first run — %d open ask(s) seeded without a banner; new ones ring from now on" % len(found))
         new = []
     hailed_keys, rung, defer_seen = poll_hails(found, new, seen, first_run, repos, failed,
                                                dry=a.dry_run, deadline=sdl)
@@ -7051,7 +7116,8 @@ def poll_locked(a):
         # owner's own board the banner on the screen is whole, while stdout, which the job keeps in its shared log
         # (ask-poll.log), masks a guarded repo's whatever the key says (round 3's review)
         masked = "an ask in a guarded repo"
-        line = masked if helmlib.board_guarded(f["repo"]) else "%s %s — %s" % (f["repo"], f["item"], f["title"])
+        line = masked if helmlib.board_guarded(f["repo"]) else "%s %s — %s" % (
+            f["repo"], f["item"], f.get("title") or "an open ask")   # a carried row may hold its keys alone (refence_asks)
         said = masked if helmlib.guarded(f["repo"]) else line
         if f["key"] in rung:
             continue
@@ -7065,7 +7131,10 @@ def poll_locked(a):
         seen_add = {f["key"] for f in found
                     if f["key"] not in defer_seen
                     and (f["repo"], "%s#%s" % (f["rel"], f["item"])) not in defer_items}
-        seen_p.write_text(json.dumps(sorted(seen | seen_add | hailed_keys)))
+        if scanned or not first_run:   # seeded from no scan, the next poll would ring for every open item
+            seen_p.write_text(json.dumps(sorted(seen | seen_add | hailed_keys)))
+    kept = []
+    if write and not a.dry_run:
         # stalls.poll_asks reads a WAITING run on these branches as asked, as it did while their rows were
         # here: dropping the rows alone raised a new S6 for each dead run the board now hides (S1 review)
         # `asked`: when this poll first saw the item (repo, doc, item; any branch), its branch tip's time at the
@@ -7084,14 +7153,29 @@ def poll_locked(a):
                 seen_at[k] = min(seen_at.get(k, r["asked"]), r["asked"])
         for f in found:
             f["asked"] = seen_at.get((f.get("repo"), f.get("rel"), f.get("item"))) or f.get("t") or int(time.time())
-        d = {"t": int(time.time()), "asks": fence_asks(found, repos, failed), "ended": ended + carry_forward(failed, "ended")}
-        if failed:
-            d["partial"] = sorted({r.name for r in failed})
-        # whole or not at all: the statusline and keel's lookout read it at any time
-        tmp = cache_dir() / ("asks.json.%d.tmp" % os.getpid())
-        tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False))
-        os.replace(str(tmp), str(cache_dir() / "asks.json"))
-    print("ask poll: %d open, %d new%s" % (len(found), len(new), ", %d carried from the last poll" % len(carried) if carried else ""))
+        have = {f["key"] for f in found}
+        kept = [r for r in kept_rows(repos, registry) if r["key"] not in have]
+        # what this poll scanned is judged by the guard list its scan read; only then is the list read again, for the rest
+        asks = fence_asks(found, repos, failed)
+        asks = [r for r in asks if not r.get("carried")] + fence_unscanned([r for r in asks if r.get("carried")] + kept)
+        kept_ended = kept_rows(repos, registry, "ended")
+        d = {"t": int(time.time()), "asks": asks,
+             "ended": ended + carry_forward(failed, "ended", torn) + kept_ended,
+             "scan_t": scan_times(found + kept, scanned),
+             "scanned": sorted({r.name for r in scanned}),
+             "whole": read and registry is not None and {p for p in registry if os.path.exists(os.path.join(p, ".git"))}
+                      <= {os.path.realpath(str(r)) for r in repos}}
+        # by name, as its readers match: a repo's rows here are not all this poll's
+        # (but one with `ended` rows alone names no scanned repo of its folder name: a private repo's public twin, away)
+        partial = {r.name for r in failed} | {r["repo"] for r in kept} | \
+            {r["repo"] for r in kept_ended} - {r.name for r in scanned}
+        if partial:
+            d["partial"] = sorted(partial)
+        write_asks_json(d)
+    elif not a.dry_run:
+        refence_asks(torn, registry)
+    print("ask poll: %d open, %d new%s%s" % (len(found), len(new), ", %d carried from the last poll" % len(carried) if carried else "",
+                                            ", %d kept of repos not scanned" % len(kept) if kept else ""))
     board = not (a.dry_run or a.repos) and surfaces.host() == laptop_name()
     if not a.dry_run:
         reserve = tick_reserve(stepped, board)
@@ -7656,23 +7740,149 @@ def fence_asks(found, repos, failed):
     return out
 
 
-def carry_forward(failed, field="asks"):
+def write_asks_json(d):
+    """asks.json, whole or not at all: the statusline and keel's lookout read it at any time."""
+    tmp = cache_dir() / ("asks.json.%d.tmp" % os.getpid())
+    tmp.write_text(json.dumps(d, indent=1, ensure_ascii=False))
+    os.replace(str(tmp), str(cache_dir() / "asks.json"))
+
+
+def asks_file_reads():
+    """Whether asks.json is there and parses to an object with an `asks` list, which is all its readers take."""
+    try:
+        d = json.loads((cache_dir() / "asks.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(d, dict) and isinstance(d.get("asks"), list)
+
+
+def fence_unscanned(rows):
+    """ROWS, which no scan of this poll read, by the guard list read again now: a guarded repo's keep their keys alone,
+    and every one does where the list did not read (a torn registry names no confidential scope)."""
+    unread = bool(rows) and helmlib.guard_unread(fresh=True, missing_ok=True)
+    return [helmlib.fence_row(r) if unread or helmlib.guarded(r.get("src") or r["repo"]) else r for r in rows]
+
+
+def refence_asks(torn=(), registry=None):
+    """A poll that scanned nothing leaves asks.json as it was, but for the rows of a repo guarded since, which keep the
+    keys alone from this poll on (fence_unscanned), and the idle ones of a checkout that is away or, in TORN, that git
+    does not read, which go (unaged). With REGISTRY a set (registered_repos), the rows of a repo it lacks go too, as in
+    kept_rows. A row row_reads refuses goes with that write."""
+    try:
+        d = json.loads((cache_dir() / "asks.json").read_text())
+        rows = d.get("asks")
+    except (OSError, ValueError, AttributeError):
+        return
+    if not isinstance(rows, list):
+        return
+    good, lost = [r for r in rows if row_reads(r)], rows_of(torn)
+    here = rows_of(registry) if registry is not None else (lambda r: True)
+    mine = [r for r in good if here(r)]
+    away = {r["src"] for r in mine if r.get("src") and (lost(r) or not os.path.exists(os.path.join(r["src"], ".git")))}
+    live = unaged(mine, "asks", away)
+    fenced = fence_unscanned(live)
+    ended = d.get("ended")
+    ended = [r for r in ended if row_reads(r)] if isinstance(ended, list) else []
+    if fenced == good and all(here(r) for r in ended):
+        return
+    ended = unaged([r for r in ended if here(r)], "ended", away)
+    write_asks_json(dict(d, asks=fenced, ended=ended))
+    if len(mine) < len(good):
+        print("ask poll: %d ask(s) of a repo that left the registry left asks.json" % (len(good) - len(mine)), file=sys.stderr)
+    if len(live) < len(mine):
+        print("ask poll: %d idle ask(s) of a checkout that does not read left asks.json" % (len(mine) - len(live)), file=sys.stderr)
+    if fenced != live:
+        print("ask poll: %s" % ("the guard list did not read: asks.json keeps its rows' keys, no words, until a repo scans"
+                                if helmlib.guard_unread(missing_ok=True) else
+                                "a repo guarded since its last scan: asks.json keeps its rows' keys, no words"), file=sys.stderr)
+
+
+def carry_forward(failed, field="asks", torn=()):
     """The last poll's rows of each repo whose scan failed this time (S6 landing review, 20): a
     repo missing from asks.json reads to the lookout as a repo with nothing open, and it drops the
     keys it watched, so an answer pushed during the outage was never an event. The rows go forward
     marked `carried`, and the file's `partial` names the repos. Keyed on the repo's path (`src`): a
     private repo and its public twin share a name, and a twin item answered since the last poll must
     not come back as carried when only the other twin failed (S11b finish review). A row written
-    before `src` existed is matched by name."""
+    before `src` existed is matched by name. TORN, those of them whose checkout git does not read, keep their rows
+    no longer than an absent checkout's (unaged)."""
     if not failed:
         return []
+    of, lost = rows_of(failed), rows_of(torn)
+    rows = [r for r in last_rows(field) if of(r)]
+    return [dict(r, carried=True) for r in unaged(rows, field, {r["src"] for r in rows if r.get("src") and lost(r)})]
+
+
+def unaged(rows, field, away):
+    """ROWS less those of AWAY, the `src` of checkouts that do not read, once idle: an ask past ASK_POLL_DAYS, the scan's
+    own bound, or a clone retired for good would leave its asks for ever; an `ended` row, which carries no time, with the
+    last of its repo's asks (one that had none keeps it)."""
+    if not away:
+        return rows
+    cutoff = asks_cutoff()
+
+    def live(r):
+        return isinstance(r.get("t"), (int, float)) and r["t"] >= cutoff
+    if field == "asks":
+        return [r for r in rows if r.get("src") not in away or live(r)]
+    asks = last_rows("asks")
+    aged = {r.get("src") for r in asks} - {r.get("src") for r in asks if live(r)}
+    return [r for r in rows if r.get("src") not in away & aged]
+
+
+def scan_times(rows, scanned):
+    """{src: when its repo was last scanned} for the repos of ROWS, the asks about to be written: now for one of SCANNED,
+    else what the last file says (its own time, from a poll before this key). A kept row is as old as that scan, whatever
+    the new file's `t`, so the statusline counts none past its hour."""
+    try:
+        last = json.loads((cache_dir() / "asks.json").read_text())
+    except (OSError, ValueError):
+        last = {}
+    last = last if isinstance(last, dict) else {}
+    was = last["scan_t"] if isinstance(last.get("scan_t"), dict) else {}
+    fresh, now = rows_of(scanned), int(time.time())
+    return {r["src"]: now if fresh(r) else was.get(r["src"], last.get("t") or 0) for r in rows if r.get("src")}
+
+
+def last_rows(field):
+    """The last poll's FIELD rows (`asks` or `ended`) that a poll can judge; one of another shape (a hand edit) is none."""
     try:
         rows = json.loads((cache_dir() / "asks.json").read_text()).get(field) or []
     except (OSError, ValueError, AttributeError):
         return []
-    srcs, names = {str(r) for r in failed}, {r.name for r in failed}
-    return [dict(r, carried=True) for r in rows if isinstance(r, dict) and (r.get("key") or field != "asks")
-            and (r["src"] in srcs if r.get("src") else r.get("repo") in names)]
+    return [r for r in rows if row_reads(r) and (field != "asks" or r.get("key") and isinstance(r["key"], str))] \
+        if isinstance(rows, list) else []
+
+
+def row_reads(r):
+    """Whether R is a row a poll can judge and write again: it names its repo, its `src`, if any, can be a path, and none
+    of its words is one UTF-8 cannot hold (asked outright: an older Mac's realpath takes a NUL or a lone surrogate)."""
+    if not (isinstance(r, dict) and isinstance(r.get("repo"), str) and isinstance(r.get("src", ""), (str, type(None)))):
+        return False
+    try:
+        json.dumps(r, ensure_ascii=False).encode("utf-8")
+    except ValueError:
+        return False
+    return "\0" not in (r.get("src") or "")
+
+
+def rows_of(repos):
+    """A test of a row: is it one of REPOS'? By its checkout, another spelling of it included, else by name."""
+    tops, names = {os.path.realpath(str(x)) for x in repos}, {Path(x).name for x in repos}
+    return lambda r: os.path.realpath(r["src"]) in tops if r.get("src") else r["repo"] in names
+
+
+def kept_rows(repos, registry, field="asks"):
+    """The last poll's rows of the repos this one (REPOS, a failed scan included) never tried, as they were: a poll of
+    `--repos X`, or one whose registry did not read, says nothing of the others, and a file without their rows had the
+    lookout drop every page of theirs until the next full poll (asks-json-empty-poll, 2026-12-22). REGISTRY is
+    registered_repos' answer: with a set, a repo it lacks has left the registry, and its rows go. One still named whose
+    checkout is away keeps them until they are idle (unaged), its `ended` rows, where it had no ask, until it leaves the
+    registry."""
+    tried, here = rows_of(repos), rows_of(registry or ())
+    rows = [r for r in last_rows(field) if not tried(r) and (registry is None or here(r))]
+    away = {s for s in {r["src"] for r in rows if r.get("src")} if not os.path.exists(os.path.join(s, ".git"))}
+    return unaged(rows, field, away)
 
 
 def poll_main_check(repos, deadline=None):

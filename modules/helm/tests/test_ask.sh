@@ -4140,9 +4140,11 @@ out=$(python3 -c "
 import sys, argparse; sys.argv = ['ask']
 from importlib.machinery import SourceFileLoader as L
 m = L('ask', '$B/ask').load_module()
-def bad(*a, **k): raise OSError('fetch timed out')
+def bad(repo, *a, **k):
+    if repo.name == 'repo': raise OSError('fetch timed out')
+    return []
 m.scan_repo = bad; m.poll_tick = lambda d=None: None
-sys.exit(m.cmd_poll(argparse.Namespace(dry_run=False, repos=['$R'])))" 2>&1); rc=$?
+sys.exit(m.cmd_poll(argparse.Namespace(dry_run=False, repos=['$R', '$T/other'])))" 2>&1); rc=$?
 check "$rc" "0" "a failed scan: the poll exits 0"
 has "$out" "ask poll: 2 open, 0 new, 2 carried from the last poll" "  …the repo's last rows carried forward, no banner for them"
 check "$(python3 -c "import json; d=json.load(open('$T/cache/asks.json')); print(d.get('partial'), len(d['asks']), all(a.get('carried') for a in d['asks']), sorted(a['item'] for a in d['asks']))")" \
@@ -4151,6 +4153,223 @@ out=$("$B/ask" poll --repos "$R")
 has "$out" "ask poll: 2 open, 0 new" "  the next good scan:"
 hasnt "$out" "carried" "  …nothing carried"
 check "$(python3 -c "import json; d=json.load(open('$T/cache/asks.json')); print(d.get('partial'), any(a.get('carried') for a in d['asks']))")" "None False" "  …and the file is whole again"
+mkdir -p "$T/badlist"
+cat > "$T/badlist/git" <<EOF
+#!/bin/sh
+case "\$*" in *for-each-ref*committerdate*refs/heads/claude/*) exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$T/badlist/git"; cp "$T/cache/asks.json" "$T/asks.before"
+out=$(PATH="$T/badlist:$PATH" "$B/ask" poll --repos "$R" 2>&1)
+has "$out" "skipped (RuntimeError: the mirror's git for-each-ref failed (exit 128))" "  a mirror whose branch list does not read is a failed scan"
+check "$(cmp "$T/cache/asks.json" "$T/asks.before" && echo same)" "same" "  …never a repo with nothing open"
+mkdir -p "$T/badorigin"
+cat > "$T/badorigin/git" <<EOF
+#!/bin/sh
+case "\$*" in *"config --get remote.origin.url"*) exit 128 ;; esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$T/badorigin/git"
+out=$(PATH="$T/badorigin:$PATH" "$B/ask" poll --repos "$R" 2>&1)
+has "$out" "skipped (RuntimeError: git did not read its origin)" "  a checkout whose origin git could not read is a failed scan too"
+check "$(cmp "$T/cache/asks.json" "$T/asks.before" && echo same)" "same" "  …and its rows stand"
+# asks-json-empty-poll (2026-12-22): a poll replaces the rows of the repos it scanned, and no others
+cat > "$T/rows.py" <<'PY'
+import argparse, json, os, subprocess, sys, time
+from importlib.machinery import SourceFileLoader as L
+from pathlib import Path
+ask, root, statusline = sys.argv[1], Path(os.path.realpath(sys.argv[2])), sys.argv[3]
+sys.argv = ['ask']
+m = L('ask_rows', ask).load_module()
+import charterlib
+common = m.helmlib._common()
+common.PROJECTS = root / "projects"
+os.environ["ASK_CACHE_DIR"], os.environ["CLAUDE_REPOS_JSON"] = str(root / "cache"), str(root / "repos.json")
+os.environ["SURFACES_HOST"] = "buildbox"
+charterlib.poll_renew = lambda d=None: []
+m.poll_jobs = lambda a: ([], [])
+for n in ("poll_actions", "poll_bug_outbox", "poll_wharf", "poll_doc_watch", "poll_doc_pages", "poll_tick", "poll_resume"):
+    setattr(m, n, lambda *a, **k: None)
+m.memo = lambda: None
+m.notify = lambda *a, **k: "rung"
+m.helmlib.prefetch_prs = lambda repos: None
+real_scan, items, down = m.scan_repo, {"a": ["D1"], "b": ["D1"], "c": ["D1"]}, set()
+(root / "cache").mkdir(parents=True)
+for n in items:
+    (root / "projects" / n / ".git").mkdir(parents=True)
+
+tip = {"t": int(time.time())}
+def row(repo, item):
+    return {"repo": repo.name, "src": str(repo), "branch": "claude/x/1-t", "rel": "docs/d.md", "item": item, "title": "t",
+            "key": "%s:claude/x/1-t:docs/d.md#%s" % (repo.name, item), "t": tip["t"], "sha": "s"}
+
+def scan(repo, m_, dry=False, ended=None, deadline=None):
+    if repo.name in down:
+        raise OSError("away")
+    ended.append({"repo": repo.name, "src": str(repo), "branch": "claude/x/0-old", "why": "pr"})
+    return [row(repo, i) for i in items[repo.name]]
+m.scan_repo = scan
+
+def registry(*names, text=None):
+    (root / "repos.json").write_text(text if text is not None else json.dumps({"repos": {n: {} for n in names}}))
+
+def poll(*repos):
+    assert m.cmd_poll(argparse.Namespace(dry_run=False, repos=[str(r) for r in repos] or None)) == 0
+
+F = root / "cache/asks.json"
+def show(label):
+    d = json.loads(F.read_text())
+    print(label, "%s | %s | scanned %s whole %s partial %s carried %s" % (
+        " ".join(sorted(a["repo"] + a["item"][1:] for a in d["asks"])), " ".join(sorted(e["repo"] for e in d["ended"])),
+        ",".join(d["scanned"]), d["whole"], ",".join(d.get("partial") or []), sum(1 for a in d["asks"] if a.get("carried"))))
+
+P = root / "projects"
+registry(text="{torn"); poll(); show("none")
+print("unseeded", not (root / "cache/seen.json").exists())
+registry("a", "b", "c"); poll(); show("full")
+before = json.loads(F.read_text())
+items["a"] = ["D2"]; poll(P / "a"); show("some")
+after = json.loads(F.read_text())
+print("as-were", [r for r in after["asks"] if r["repo"] != "a"] == [r for r in before["asks"] if r["repo"] != "a"])
+os.chdir(P); items["a"] = ["D3"]; poll("a"); show("relative")
+def same(label):
+    old = F.read_bytes(); poll(*label[1:]); print(label[0], F.read_bytes() == old)
+registry(text="{torn"); poll(); d = json.loads(F.read_text())
+print("torn-bare", len({r["key"] for r in d["asks"]}), [r.get("title") for r in d["asks"]])
+same(("torn",))
+registry(); same(("empty",))
+registry("a", "b", "c"); down |= {"a", "b", "c"}; same(("all-down",)); down.clear()
+m.scan_repo = real_scan; same(("no-checkout", root / "gone"))
+(root / "enc/x/.git").mkdir(parents=True); subprocess.run(["git", "init", "-q", str(root / "enc")], check=True)
+same(("enclosed", root / "enc/x")); m.scan_repo = scan
+c = common.cloned_repos
+common.cloned_repos = lambda coding=None: [P / "a"]; registry(text="{torn"); poll(); show("part-torn")
+registry("a", "b", "c"); common.cloned_repos = c; poll(); registry(text="{torn"); poll(P / "a")   # b's and c's rows, whole before
+print("part-bare", [r.get("title") for r in json.loads(F.read_text())["asks"]]); common.cloned_repos = lambda coding=None: [P / "a"]
+registry("a", "b", "c"); poll(); show("part-read"); common.cloned_repos = c
+poll(); registry(text="{torn"); down.add("b"); poll(P / "a", P / "b")   # b's scan fails beside a's good one
+print("carried-bare", [(r["repo"], r.get("title"), bool(r.get("carried"))) for r in json.loads(F.read_text())["asks"]])
+seen = root / "cache/seen.json"; seen.write_text(json.dumps([k for k in json.loads(seen.read_text()) if not k.startswith("b:")]))
+registry("a", "b", "c"); poll(); print("bare-new", any(k.startswith("b:") for k in json.loads(seen.read_text()))); down.clear(); poll()
+down.add("b"); poll(); show("one-down"); down.clear()
+registry("a", "b"); poll(); show("left")
+registry("a"); down.add("a"); poll(); show("left-down"); down.clear()
+was, items["b"] = items["b"], []; registry("a", "b"); poll(); registry("a"); down.add("a"); poll(); show("left-down-ended")
+down.clear(); items["b"] = was; registry("a", "b"); poll()
+registry("zz"); poll(); show("last-left")
+registry("a", "b"); poll()
+os.rename(P, root / "away"); same(("unmounted",)); P.mkdir(); same(("empty-mount",)); P.rmdir(); os.rename(root / "away", P)
+os.rename(P / "b", root / "b-away"); poll(); show("one-away")
+os.rename(root / "b-away", P / "b"); items["b"] = []; poll()
+os.rename(P / "b", root / "b-away"); poll(); show("ended-away"); os.rename(root / "b-away", P / "b")
+items["b"] = ["D1"]; tip["t"] -= 8 * 86400; poll()
+os.rename(P / "b", root / "b-away"); poll(); show("long-away"); os.rename(root / "b-away", P / "b")
+tip["t"] += 8 * 86400; poll(); old = F.read_bytes(); F.unlink()
+os.rename(P, root / "away"); P.mkdir(); poll(); show("started"); P.rmdir(); os.rename(root / "away", P); F.write_bytes(old)
+# git does not read b's checkout (its .git is an empty folder): the real scan says so
+def torn_b(repo, *a, **k):
+    return (real_scan if repo.name == "b" else scan)(repo, *a, **k)
+m.scan_repo = torn_b; poll(); show("torn-b"); m.scan_repo = scan
+tip["t"] -= 8 * 86400; poll(); m.scan_repo = torn_b; poll(); show("torn-old")
+m.scan_repo = scan; poll(); m.scan_repo = torn_b; rc = m.run_cmd; m.run_cmd = lambda *a, **k: (-1, "", "TimeoutExpired")
+poll(); show("slow-old"); m.run_cmd = rc; m.scan_repo = scan; tip["t"] += 8 * 86400; poll()
+# nothing scans: a file that does not parse is started anew, and an away checkout's idle rows go, a failed scan's stay
+old = F.read_bytes(); F.write_text('{"asks": [tr'); down |= {"a", "b"}; poll(); show("damaged"); down.clear(); F.write_bytes(old)
+tip["t"] -= 8 * 86400; poll(); down |= {"a", "b"}; same(("idle-down",)); down.clear()
+os.rename(P / "b", root / "b-away"); down.add("a"); poll(); d = json.loads(F.read_text())
+print("idle-away", [r["repo"] for r in d["asks"]], [r["repo"] for r in d["ended"]]); down.clear(); os.rename(root / "b-away", P / "b")
+tip["t"] += 8 * 86400; poll()
+# the registry tears between a's scan and the write (the roots a scan read are cached until the fresh read)
+g, gu, torn = m.helmlib.guarded, m.helmlib.guard_unread, []
+m.helmlib.guarded = lambda r, **k: not torn and Path(str(r)).name == "a"
+m.helmlib.guard_unread = lambda fresh=False, **k: bool(torn or (fresh and (torn.append(1) or True)))
+down.add("b"); poll(); print("torn-midway", [(r["repo"], r.get("title")) for r in json.loads(F.read_text())["asks"]])
+m.helmlib.guarded, m.helmlib.guard_unread = g, gu; down.clear(); poll()
+# a repo and its twin share a folder name; the twin's clone goes, its `ended` row stays, and the scanned one is not partial
+(P / "pub/a/.git").mkdir(parents=True); was, items["a"] = items["a"], []; registry("a", "b", "pub/a"); poll()
+os.rename(P / "pub/a", root / "pub-away"); poll(); show("twin"); items["a"] = was; registry("a", "b"); poll()
+# rows whose src is no path, and an ASK_POLL_DAYS that is no number, beside a checkout away
+d = json.loads(F.read_text())
+d["asks"] += [dict(d["asks"][0], src=s, key="odd%d" % i) for i, s in enumerate(([], {}, "/x\0y", "/x\ud800"))]
+F.write_text(json.dumps(d)); os.environ["ASK_POLL_DAYS"] = "7d"
+os.rename(P / "b", root / "b-away"); poll(); show("odd"); os.environ["ASK_POLL_DAYS"] = "nan"; poll(); show("nan")
+os.rename(root / "b-away", P / "b"); del os.environ["ASK_POLL_DAYS"]
+# b guarded since the last scan, and nothing scans: its words go from the shared file, all else stands
+poll(); old = json.loads(F.read_text()); is_guarded = m.helmlib.guarded
+m.helmlib.guarded = lambda r, **k: Path(str(r)).name == "b"; down |= {"a", "b"}; poll()
+d = json.loads(F.read_text())
+# an `ended` row no file can hold goes with that write, and the poll does not end on it
+F.write_text(json.dumps(dict(old, ended=old["ended"] + [dict(old["ended"][0], branch="x\ud800")]))); poll()
+e = json.loads(F.read_text()); print("fenced-ended", e["ended"] == old["ended"], [r.get("title") for r in e["asks"]])
+down.clear(); m.helmlib.guarded = is_guarded
+print("guarded", [(r["repo"], r.get("title"), r["key"] == o["key"]) for r, o in zip(d["asks"], old["asks"])],
+      {k: v for k, v in d.items() if k != "asks"} == {k: v for k, v in old.items() if k != "asks"})
+# the statusline's count: a kept row is as old as its repo's last scan, whatever the file's `t`
+line = L("statusline_rows", statusline).load_module()
+def aged(keep):
+    poll(); d = json.loads(F.read_text()); d["t"] -= 7200; d["scan_t"] = {s: t - 7200 for s, t in d["scan_t"].items()}
+    if not keep:
+        del d["scan_t"]
+    F.write_text(json.dumps(d))
+aged(True); n = [line.open_asks()]; poll(P / "a"); n.append(line.open_asks()); poll(P / "a"); n.append(line.open_asks())
+aged(False); poll(P / "a"); n.append(line.open_asks()); poll(); print("counted", *n, line.open_asks())
+# a file of a helm before `scanned`, its rows with no src, one of them no row at all
+F.write_text(json.dumps({"t": 1, "asks": [{k: v for k, v in row(P / n, "D9").items() if k != "src"} for n in "ab"] + [{"repo": ["x"]}, 3]}))
+poll(P / "a"); show("old-file")
+# another poll holds the lock: this one ends, and the rows the first writes are the file's
+lk, _ = m.poll_lock(); same(("locked", P / "a")); lk.close()
+PY
+out=$(python3 "$T/rows.py" "$B/ask" "$T/rows" "$(peer statusline)" 2> "$T/rows.err")
+polled() { printf '%s\n' "$out" | sed -n "s/^$1 //p"; }
+check "$(polled none) $(polled unseeded)" " |  | scanned  whole False partial  carried 0 True" \
+  "asks-json-empty-poll: a first poll over a torn registry starts a file that says nothing was scanned (with none, the lookout's pass is blind), and seeds no seen.json"
+check "$(polled full)" "a1 b1 c1 | a b c | scanned a,b,c whole True partial  carried 0" "  a poll of the whole registry says so"
+check "$(polled some)" "a2 b1 c1 | a b c | scanned a whole False partial b,c carried 0" \
+  "  a poll of --repos a replaces a's rows, asks and ended, and names the others partial (what a reader before \`scanned\` knows)"
+check "$(polled as-were)" "True" "  …the others' rows as they were"
+check "$(polled relative)" "a3 b1 c1 | a b c | scanned a whole False partial b,c carried 0" "  a relative --repos is the same repo"
+check "$(polled torn) $(polled empty) $(polled all-down) $(polled no-checkout) $(polled enclosed)" "True True True True True" \
+  "  a torn registry, an empty one, every scan failed, a --repos that is no checkout, one git reads only as the repo around it: the file is left byte for byte"
+check "$(grep -c 'ask poll: no repo scanned' "$T/rows.err")" "17" "  …each said in one line on stderr, the guarded case's too"
+has "$(cat "$T/rows.err")" "ask poll: no repo scanned (the registry did not read, or names no repo): asks.json started with no rows" "  …the first poll's too"
+has "$(cat "$T/rows.err")" "ask poll: no repo scanned (every scan failed: a, b, c): asks.json left as it was" "  …with its why"
+has "$(cat "$T/rows.err")" "ask poll: no repo scanned (the registry did not read, or names no repo): asks.json left as it was" "  …the registry's too"
+check "$(polled part-torn)" "a3 b1 c1 | a b c | scanned a whole False partial b,c carried 0" "  a repo list over a registry that does not read drops no other repo"
+check "$(polled part-read)" "a3 b1 c1 | a b c | scanned a whole False partial b,c carried 0" "  …nor does a list short of what the registry names"
+check "$(polled one-down)" "a3 b1 c1 | a b c | scanned a,c whole True partial b carried 1" "  one failed scan carries its rows, as before"
+check "$(polled left)" "a3 b1 | a b | scanned a,b whole True partial  carried 0" "  a repo that left the registry loses its rows, asks and ended"
+check "$(polled left-down)" "a3 | a | scanned a,b whole True partial  carried 0" "  …though every scan of the others fails"
+check "$(polled left-down-ended)" "$(polled left-down)" "  …its ended rows too where it had no ask open"
+check "$(polled last-left)" " |  | scanned  whole True partial  carried 0" "  …the last repo cloned here too"
+check "$(polled unmounted) $(polled empty-mount)" "True True" "  the projects folder away, or an empty one in its place: no repo has left, the file stands"
+has "$(cat "$T/rows.err")" "ask poll: no repo scanned (no repo of the registry has its checkout here): asks.json left as it was" "  …with its why"
+check "$(polled one-away)" "a3 b1 | a b | scanned a whole True partial b carried 0" "  one checkout away, its repo still in the registry: its rows stay, and partial names it"
+check "$(polled ended-away)" "a3 | a b | scanned a whole True partial b carried 0" "  …its ended rows too where it had no ask open"
+check "$(polled long-away)" "a3 | a | scanned a whole True partial  carried 0" "  …until they are ASK_POLL_DAYS old"
+check "$(polled started)" " |  | scanned  whole False partial  carried 0" "  a file started with no checkout here is not whole, though the registry read"
+check "$(polled torn-b)" "a3 b1 | a b | scanned a whole True partial b carried 1" "  a checkout git does not read carries its rows"
+check "$(polled torn-old)" "a3 | a | scanned a whole True partial b carried 0" "  …until they are ASK_POLL_DAYS old, as an absent one's"
+check "$(polled odd)" "a3 b1 | a b | scanned a whole True partial b carried 0" \
+  "  a row whose src is no path is dropped, and an ASK_POLL_DAYS that is no number is 7: neither ends the poll"
+check "$(polled nan)" "$(polled odd)" "  …nor does nan, which is 7 too"
+check "$(polled torn-bare)" "3 [None, None, None]" "  a torn registry names no confidential scope: the rows keep their keys and no words"
+check "$(polled part-bare)" "['t', None, None]" "  …and so do the rows a poll of --repos a keeps of the others then"
+check "$(polled carried-bare)" "[('a', 't', False), ('b', None, True), ('c', None, False)]" \
+  "  …and so do the rows it carries of a repo whose scan failed beside a good one"
+check "$(polled bare-new)" "True" "  a carried row of keys alone that seen.json lacks rings as an open ask, and the poll goes on"
+check "$(polled slow-old)" "a3 b1 | a b | scanned a whole True partial b carried 1" "  git that did not answer in time is a plain failed scan: the rows stay, whatever their age"
+check "$(polled damaged)" " |  | scanned  whole False partial a,b carried 0" "  a file that does not parse is started anew though nothing scans: the lookout reads no page without one"
+check "$(polled idle-down) $(polled idle-away)" "True ['a'] ['a']" "  nothing scans: a failed scan's idle rows stay, and a checkout away for ASK_POLL_DAYS loses its own"
+check "$(polled torn-midway)" "[('a', None), ('b', None)]" "  a registry torn between the scan and the write: a guarded repo's row is fenced by the list its scan read"
+check "$(polled twin)" "b1 | a a b | scanned a,b whole True partial  carried 0" "  a clone gone, its ended row kept, never marks a scanned repo of the same folder name partial"
+check "$(polled fenced-ended)" "True ['t', None]" "  an ended row no file can hold does not end the poll that takes a guarded repo's words out"
+check "$(polled guarded)" "[('a', 't', True), ('b', None, True)] True" \
+  "  a repo guarded since loses its words from the file at the next poll, though nothing scans; the rest is left as it was"
+check "$(polled counted)" "0 1 1 1 2" \
+  "  the statusline counts no row of a repo last scanned over an hour ago, a file from before scan_t included; a whole poll brings it back"
+check "$(polled old-file)" "a3 b9 | a | scanned a whole False partial b carried 0" "  an older file's rows with no src go by name; what is no row is dropped"
+check "$(polled locked)" "True" "  a poll beside a running one writes nothing, so neither loses the other's rows"
+has "$(cat "$T/rows.err")" "ask poll: another poll is running" "  …and says so"
 # costs S10: an ls-remote gate before each mirror's fetch; a failing ls-remote or fetch is said and carried
 cat > "$T/refresh.py" <<'PY'
 import sys
@@ -4674,7 +4893,7 @@ m.scan_repo = bad
 sys.exit(m.cmd_poll(argparse.Namespace(dry_run=True, repos=['$R'])))" 2>&1); rc=$?
 check "$rc" "0" "a repo whose scan raises does not kill the poll"
 has "$out" "skipped (ValueError: D2 appears twice)" "  …it says which and why"
-has "$out" "ask poll: 0 open" "  …and the poll goes on"
+has "$out" "ask poll: 1 open, 0 new, 1 carried from the last poll" "  …and the poll goes on, the repo's row still there after the polls of other repos above"
 # An idle branch's open items are memos, not asks (2026-10-11: the laptop's first poll counted 152
 # on stale branches and every statusline said so): a tip older than ASK_POLL_DAYS (7) is skipped.
 git -C "$R" checkout -q -b claude/laptop/2026-09-01-idle "$(git -C "$R" log --all --format=%H --grep="cloud doc on main" -1)"
@@ -4720,6 +4939,7 @@ chmod +x "$T/tick-env"
 out=$(ASK_TICK_CMD="$T/tick-env" "$B/ask" poll --repos "$R" 2>&1)
 check "$(python3 -c "import json; print(list(json.load(open('$T/cache/stalls.json'))['classes']))")" "['S1']" \
   "the tick gets the poll's kill time as STALLS_DEADLINE, 600 s out by default"
+rm -f "$T/cache/asks.json"   # the rows of the other repos polled above, which a poll of this one keeps
 "$B/ask" poll --repos "$R" > /dev/null 2>&1
 has "$(SL)" "asks 1 · stalled 3" "  beside asks N"
 out=$("$B/ask" poll --dry-run --repos "$R" 2>&1)

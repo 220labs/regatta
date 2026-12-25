@@ -23,6 +23,20 @@
 - keel-table-options S3 (2026-12-23): the denial an unattended run gets for `AskUserQuestion` asks for the D-item's
   options as `- A — …` bullets, the trade-offs table under them. Cases: `ask relay` refuses an open item whose options
   are only a table's rows, and still relays a bulleted item beside an answered one.
+- `ask poll` replaces in `asks.json` only the rows of the repos it scanned. A poll of `--repos DIR…`, or one whose
+  repo registry did not read, keeps the other repos' `asks` and `ended` rows as they were; one that scanned no repo
+  leaves the file alone and says why in one stderr line, and seeds no `seen.json` either. Before, both wrote a file
+  without those rows, and keel's lookout let the pages go until the next full poll. A repo that left the registry
+  loses its rows on a poll that read the registry whole; one still in it whose checkout is away keeps its asks until
+  they are `ASK_POLL_DAYS` old, and its `ended` rows as long, or, where it had no ask, until it leaves the registry.
+  One whose checkout git does not read is held to the same age. All three hold on a poll that scans nothing too.
+  New keys: `scanned`, the repos read, and `whole`, true when the registry read and every repo of it cloned here was
+  polled; `partial` also names a repo whose rows were kept; `scan_t`, when each repo with a row was last scanned, by
+  which the statusline counts no repo's asks an hour after its last scan. A malformed `ASK_POLL_DAYS` reads as 7. A
+  checkout git cannot read, one whose origin it cannot, or a mirror whose branch list it cannot, is a failed scan now, never a repo with nothing
+  open. With no `asks.json` yet, or one that does not parse, a poll that scans nothing starts one with no rows, not `whole`. After an hour of polls
+  that scan nothing the statusline shows no ask count, as for a poll that is off; a repo guarded since still loses its
+  words from the file, and while the registry is torn, when no guard list reads, every row a poll did not scan does (asks-json-empty-poll).
 - nightly-red-1220 (2026-12-24): `tests/test_board.sh` loads each shell, Decide and S6 frame in a Chrome run of its
   own. Four shell frames shared one page's 18 s deadline, and on a loaded Mac the last of them posted nothing; three Decide
   frames did the same under load. After two runs in a row that never come back, no other is started. The Mac's count of

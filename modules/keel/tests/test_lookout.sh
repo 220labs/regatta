@@ -525,6 +525,183 @@ EOF
 save sp-tm 2 owner D2 "yes"
 lk --only "demo@$BTM:docs/d.md"
 check "$(answers "$BTM")" "D1=B — the other way D2=yes" "the watch's road: a one-doc pass on the Team doc drains its page and takes the Save in"
+# asks-json-empty-poll: a doc asks.json lacks is unasked only where the poll scanned its repo
+cp "$ASK_CACHE_DIR/asks.json" "$T/asks.keep"
+KA="demo@$BA:docs/d.md"
+unscanned() { printf '%s' "$1" > "$ASK_CACHE_DIR/asks.json"; }
+isopen() { python3 -c 'import json,sys; print((json.load(open(sys.argv[1]))["open"].get(sys.argv[2]) or {}).get("items"))' "$MEMO_STATE_DIR/lookout-state.json" "$KA"; }
+held() { python3 - "$B/keel" "$KA" <<'EOF'
+import sys, types
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+w = m.Watch(None)
+w.say = lambda msg: None
+w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+print([p["saves"] for p in w.pages.values() if sys.argv[2] in p["keys"]])
+EOF
+}
+check "$(isopen) $(held)" "['D2'] [True]" "asks-json-empty-poll: a doc with an open item, its page held for Saves"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": false}'
+check "$(held)" "[True]" "  a poll that did not scan its repo: the watch still holds the page for Saves"
+lk; lk
+check "$(isopen)" "['D2']" "  …and the pass keeps its open item, pass after pass"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": true, "partial": ["demo"]}'
+lk
+check "$(isopen) $(held)" "['D2'] [True]" "  …as where the file names the repo partial"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["demo"], "whole": false}'
+lk
+check "$(isopen) $(held)" "[] []" "  its repo scanned and the doc not listed: unasked, the page let go"
+# a Team page deployed before LOOKOUT_DAYS: team_asks leaves it unread, so its record stands too
+BTO=claude/laptop/2026-10-21-jold
+doc "$BTO" "Claude-Session: sesstm"
+pin "$BTO" sp-told
+python3 - "$MEMO_SHEEP_STATE/sheep.json" "demo@$BTO:docs/d.md" "$(cd "$P/.git" && pwd -P)" <<'EOF'
+import datetime as dt, json, sys
+f, key, gd = sys.argv[1:]
+d = json.load(open(f))
+old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=16)).replace(microsecond=0).isoformat()
+d[key].update({"team": "t1", "team_space": "sp-told", "checkout": gd, "deployed": old})
+json.dump(d, open(f, "w"), indent=1)
+EOF
+KAWAS=$KA; KA="demo@$BTO:docs/d.md"
+asks "$BTO=D1,D2"; lk
+check "$(isopen)" "['D1', 'D2']" "  a Team page deployed 16 days ago, listed: open"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": false}'
+lk; lk
+check "$(isopen)" "['D1', 'D2']" "  …and its record stands, pass after pass, while its repo is unscanned"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["demo"], "whole": false}'
+lk
+check "$(isopen)" "[]" "  …until a scan of its repo does not list it"
+KA=$KAWAS
+cp "$T/asks.keep" "$ASK_CACHE_DIR/asks.json"; lk
+check "$(isopen)" "['D2']" "  …and listed again, open again"
+cat > "$T/held_unit.py" <<'PY'
+import importlib.util as U, json, os, subprocess, sys, time, types
+from importlib.machinery import SourceFileLoader as L
+from pathlib import Path
+td = Path(sys.argv[2])
+os.environ.update(MEMO_STATE_DIR=str(td / "state"), ASK_CACHE_DIR=str(td / "ask"), SPACESHEEP_KEY="")
+for d in ("state", "ask"):
+    (td / d).mkdir(parents=True)
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+R, O, B = td / "demo", td / "o.git", "claude/laptop/2026-10-21-u"
+def git(*a, cwd=R):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), check=True, capture_output=True)
+R.mkdir()
+git("init", "-q", "--bare", "-b", "main", str(O), cwd=td); git("init", "-q", "-b", "main"); git("remote", "add", "origin", str(O))
+git("commit", "-q", "--allow-empty", "-m", "a"); git("push", "-q", "origin", "main"); git("checkout", "-q", "-b", B)
+(R / "docs").mkdir(); (R / "docs/d.md").write_text("### D1 — x\n- A — a\n\n➤ Recommended: A\n\n➤ Answer:\n\n")
+git("add", "."); git("commit", "-q", "-m", "d"); git("push", "-q", "origin", B)
+key = "demo@%s:docs/d.md" % B
+prev = {key: {"items": ["D1"], "tip": ""}}
+def watch(team=False, row=None):
+    pin = dict({"space": "sp-u", "repo_path": str(R)}, **({"team": "t1", "team_space": "sp-u"} if team else {}))
+    subs = [{"doc": key, "session": "s", "host": m.lookout_host()[0], "at": time.time() - row * 86400}] if row else []
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": subs}))
+    (td / "state" / m.LOOKOUT_STATE).write_text(json.dumps({"open": prev, "team": []}))
+    m.pins, m.team_pin_foreign = (lambda: {key: pin}), (lambda *a, **k: False)
+    w = m.Watch(None); w.say = lambda msg: None
+    w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+    return [p["saves"] for p in w.pages.values()]
+def asks(**k):
+    (td / "ask/asks.json").write_text(json.dumps(dict({"t": int(time.time()), "asks": [], "ended": [], "scanned": ["other"], "whole": False}, **k)))
+asks()
+print("plain", watch(), "subscribed 8 days ago", watch(row=8), "team", watch(team=True))
+asks(scanned=["demo"]); print("scanned", watch(), watch(row=8), watch(team=True))
+asks(ended=[{"repo": "demo", "branch": B, "why": "pr"}]); print("ended", watch())
+asks(); git("push", "-q", "origin", ":" + B); print("landed", watch(), watch(team=True))
+git("remote", "set-url", "origin", str(td / "away.git")); print("away", watch())
+git("remote", "set-url", "origin", str(O)); git("push", "-q", "origin", B); git("checkout", "-q", "main"); git("branch", "-q", "-D", B)
+git("update-ref", "-d", "refs/remotes/origin/" + B); print("no ref", watch(), watch(row=1))
+git("fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (B, B)); git("branch", "-q", "--track", B, "origin/" + B)
+git("update-ref", "-d", "refs/remotes/origin/" + B); git("clone", "-q", "--mirror", str(O), str(m._helmlib().ask_mirror(R)), cwd=td)
+up = subprocess.run(["git", "-C", str(R), "for-each-ref", "--format=%(upstream:track)", "refs/heads/" + B], capture_output=True, text=True).stdout.strip()
+print("pruned", up, m.origin_view(R, B, fetch_first=False) is not None, watch(), watch(row=1))
+# a brief whose trailers git does not give: its item may be one they name
+br = "docs/handoff/b.md"
+git("checkout", "-q", B); (R / "docs/handoff").mkdir(); (R / br).write_text("- **D1 — x**\n  - A — a\n  - B — b\n  ➤ Recommended: A\n  ➤ Answer:\n")
+git("add", "."); git("commit", "-q", "-m", "park\n\nAsk: %s#D1" % br); git("push", "-q", "origin", B)
+key = "demo@%s:%s" % (B, br); prev = {key: {"items": ["D1"], "tip": ""}}; asks()
+real, seen = m.git, []
+def nolog(top, *a, **k):
+    if a[0] == "log" and "trailers:key=Ask" in a[1]:
+        seen.append(1); return subprocess.CompletedProcess(a, 128, "", "")
+    return real(top, *a, **k)
+named = watch(row=1); m.git = nolog; print("trailers", named, watch(row=1), bool(seen))
+# a Save an earlier pass took in and pushed, its branch gone since: never said to be held on its page
+m.git, m.left_origin, said = real, (lambda *a: True), []
+m.page_saves_outcome = lambda ev, plumb, res: said.append(plumb)
+def gone(plumb):
+    del said[:]
+    r = m.lookout_gone({"doc": key, "id": "save:1", "kind": "save", "items": ["D1"], "top": str(R), "branch": B, "rel": br, "view": None, "plumb": plumb}, "save", {}, False)
+    return "taken in and pushed" in str(r), len(said)
+print("gone", gone("committed abc1234 on %s, pushed" % B), gone("committed abc1234, not pushed: x"), gone(None))
+PY
+python3 "$T/held_unit.py" "$B/keel" "$T/unscanned-u" > "$T/held.out" 2>&1
+has "$T/held.out" "plain [True] subscribed 8 days ago [True] team [True]" "  the watch holds a page of an unscanned repo, one subscribed past ASK_POLL_DAYS and a Team page too"
+has "$T/held.out" "scanned [] [] []" "  …and none of a scanned one"
+has "$T/held.out" "ended []" "  a branch the file calls ended is let go"
+has "$T/held.out" "landed [] []" "  …and one origin no longer has, though no scan said so: a Save taken in would push it back"
+has "$T/held.out" "away [True]" "  an origin that does not answer holds the page"
+has "$T/held.out" "no ref [True] [True]" "  a branch origin has and this host has no ref of holds it, a subscription or none"
+has "$T/held.out" "pruned [gone] True [True] [True]" "  …and one whose tracking ref was pruned here while origin has the branch: not landed, a subscription or none"
+has "$T/held.out" "trailers [True] [True] True" "  a subscribed brief whose Ask: trailers git does not give stays held: its item may be one they name"
+has "$T/held.out" "gone (True, 0) (False, 1) (False, 1)" "  a Save taken in and pushed before its branch left origin is carded as that, one never pushed as held"
+# a branch that landed while no poll scanned its repo is still in asks.json: a Save on its page never pushes it back
+BGL=claude/laptop/2026-10-21-kgone BGN=claude/laptop/2026-10-21-kgone-plan
+doc "$BGL" "Claude-Session: sessgl"; doc "$BGN" "" plan
+pin "$BGL" sp-gl; pin "$BGN" sp-gn
+session sessgl idle
+asks "$BGL=D1,D2" "$BGN=D1,D2"; lk
+git -C "$T/origin.git" update-ref -d "refs/heads/$BGL"; git -C "$T/origin.git" update-ref -d "refs/heads/$BGN"
+GLTIP=$(git -C "$P" rev-parse "$BGL") GLHAILS=$(hails)
+save sp-gl 1 owner D1 "B — the other way"; save sp-gn 1 owner D1 "B — the other way"
+lk
+has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "its branch has landed or was deleted (origin no longer has it)" "a Save on a listed doc whose branch left origin: a card"
+has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "session sessgl-0 holds demo@$BGL:docs/d.md D1" "  …which names the live session that holds the doc"
+lacks <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "no live session for" "  …and never says there is none"
+check "$(git -C "$T/origin.git" for-each-ref "refs/heads/$BGL") $(git -C "$P" rev-parse "$BGL") $(hails)" " $GLTIP $GLHAILS" "  …the branch is not pushed back, nothing is committed on it, no session is hailed"
+check "$(outcome sp-gl 1)" "held not taken in:" "  …and the Save stays on its page"
+has <(grep "save demo@$BGN:docs/d.md D1 — card" "$T/out") "no run starts from it" "  with no session and an open step waiting on it: a card, and no run"
+check "$(outcome sp-gn 1)" "held not taken in:" "  …and that Save too is said to stay on its page"
+lk
+lacks "$T/out" "demo@$BGN:docs/d.md D1 — dispatching" "  …nor on the pass after"
+# a Save taken in and pushed, its hail refused, its branch landed before the next pass: hailed, never "not taken in"
+BGR=claude/laptop/2026-10-21-kgone-retry
+doc "$BGR" "Claude-Session: sessgr"; pin "$BGR" sp-gr; session sessgr idle
+asks "$BGR=D1,D2"; lk
+save sp-gr 1 owner D1 "B — the other way"; echo refused > "$T/hail-verdict"; lk
+has <(grep "demo@$BGR:docs/d.md D1" "$T/out") "(pushed)" "a Save taken in and pushed, its hail refused: it waits"
+git -C "$T/origin.git" update-ref -d "refs/heads/$BGR"; echo delivered > "$T/hail-verdict"; GRHAILS=$(hails); lk
+lacks "$T/out" "its branch has landed or was deleted" "  …its branch landed since: no card says it was not taken in"
+check "$(outcome sp-gr 1 | cut -d' ' -f1) $(($(hails) - GRHAILS))" "taken 1" "  …its outcome stands and its session is hailed"
+# a branch first pushed after the pass read origin's list has not landed: origin is asked again for it by name
+cat > "$T/left.py" <<'PY'
+import subprocess, sys
+from importlib.machinery import SourceFileLoader as L
+keel, top, gone = sys.argv[1:]
+sys.argv = ["keel"]
+m = L("keel_left", keel).load_module()
+new = "claude/laptop/2026-10-21-kgone-new"
+def git(*a):
+    subprocess.run(["git", "-C", top, *a], check=True, capture_output=True)
+first = m.left_origin(top, gone)   # reads the list
+git("branch", "-q", new, "main"); git("push", "-q", "-u", "origin", new)
+kept, live = new not in m.ACT_HEADS[top], m.left_origin(top, new)
+git("push", "-q", "origin", ":" + new); git("branch", "-q", "-D", new)
+print(first, kept, live)
+PY
+check "$(python3 "$T/left.py" "$B/keel" "$P" "$BGR")" "True True False" "a branch pushed since the pass read origin's list has not landed"
+# a branch name on origin that is not UTF-8 never ends the pass (a stub's answer: not every filesystem holds such a ref)
+mkdir -p "$T/oddref"
+printf '#!/bin/sh\nprintf "%%s\\trefs/heads/od\\377\\n%%s\\trefs/heads/main\\n" 1 2\n' > "$T/oddref/git"; chmod +x "$T/oddref/git"
+check "$(PATH="$T/oddref:$PATH" python3 -c "import sys
+from importlib.machinery import SourceFileLoader as L
+k = sys.argv[1]; sys.argv = ['keel']; m = L('keel_odd', k).load_module()
+h = m.origin_heads('.'); print(len(h), 'main' in h)" "$B/keel")" "2 True" "a branch name on origin that is not UTF-8: the others still read"
+grep -v kgone "$T/state/lookout.jsonl" > "$T/lookout.keep"; cp "$T/lookout.keep" "$T/state/lookout.jsonl"   # no card of these in a later --status
+cp "$T/asks.keep" "$ASK_CACHE_DIR/asks.json"; lk
 rm -f "$(cfg_own keel/owner-viewers)"   # later cases need the key unset
 
 echo "lookout — a GitHub answer: a working session waits, a refused hail retries, then once"
@@ -3700,6 +3877,11 @@ assert git_cmds and set(git_cmds) == {"for-each-ref"} and len(git_cmds) <= 2, gi
 assert m.sub_asks({}, pinned, "laptop", only={key}) == {key: ["D2"]}, "past grace kept for --only"
 (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": [], "partial": ["demo"]}))
 assert m.sub_asks({}, pinned, "laptop", only=None) == {key: ["D2"]}, "partial repo kept"
+past = {"t": int(now) + 10000, "asks": []}
+for extra, want in (({"scanned": ["other"], "whole": False}, {key: ["D2"]}), ({"scanned": ["demo"], "whole": False}, {}),
+                    ({"scanned": ["other"], "whole": True}, {})):
+    (td / "ask/asks.json").write_text(json.dumps(dict(past, **extra)))
+    assert m.sub_asks({}, pinned, "laptop", only=None) == want, extra
 (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": branch}]}))
 assert m.sub_asks({}, pinned, "laptop", only=None) == {}, "ended branch (a poll before `why`) skipped"
 (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": branch, "why": "pr"}]}))

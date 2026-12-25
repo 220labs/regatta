@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The statusline's `asks N` leaves out a repo that helm's poll last scanned over an hour ago (`asks.json`'s `scan_t`): a poll
+  of some repos keeps the others' rows, which are no fresher for it (asks-json-empty-poll).
 - `landing-report --repo DIR` names what drives the re-test and tier 2 (landing-conflicts S9, R8): `retest_by_state` says
   how often pinned main's own rule fires at each k for a merge that is clean, conflicts in CHANGELOGs alone, in other lists,
   or for real; `retest_triggers` lists every path that alone fires it for every module, behind an earlier same-module reason

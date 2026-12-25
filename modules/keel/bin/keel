@@ -23833,6 +23833,7 @@ def unstarted_seed(ref):
 
 PEER_MEMO = {}   # one pass's `harness list --host all` answer (run_where), cleared with SESSION_MEMO
 QUEUE_MEMO = {}  # one pass's dispatch-queue answer per (repo, branch) (queue_on), cleared with it
+ACT_HEADS = {}  # one pass's origin_heads per checkout, asked only where an act would write or start (left_origin)
 WHERE_HOST = {}  # one pass's host run_where named per (repo, branch): the host an `elsewhere` row records
 MOVED_WORDS = "(pickup move)"
 
@@ -25248,6 +25249,11 @@ def lookout_gone(ev, kind, row, dry):
     top, branch = ev["top"], ev["branch"]
     if not top or not Path(top).is_dir():   # a checkout gone since the pass read it: named, never its path (S4's item 3)
         return lookout_card(ev, "no checkout of %s on this Mac" % ev["doc"].partition("@")[0])
+    if branch != LANDED and left_origin(top, branch):
+        taken = kind == "save" and save_pushed(ev)   # an earlier pass's take-in, its word waiting for a session since
+        if kind == "save" and not taken and not dry:
+            page_saves_outcome(ev, "not taken in: " + LEFT_ORIGIN, {})   # held, as in lookout_act: the board's rung says so
+        return lookout_card(ev, TAKEN_LEFT_ORIGIN if taken else LEFT_ORIGIN)
     # a landed doc (routed comments S5): an owner's T1 ask, and an answer committed on main to a doc routed within
     # ROUTED_DAYS, start a run on a seed off main; a talk turn or a Save there is no run's (lookout_standing hails
     # the standing skipper for the conversation; the page keeps a Save)
@@ -25830,7 +25836,7 @@ def talks_on(k, p):
                 and drain_due_ts(p) >= now_ts() - LOOKOUT_DAYS * 86400)
 
 
-def team_asks(asks, pinned, only=None, prev_open=None):
+def team_asks(asks, pinned, only=None, prev_open=None, judged=None):
     """{doc key: [open D-ids]} of this host's Team pages that helm's asks.json does not list: helm's poll scans a
     guarded repo's branches only on a host that clones it (since 2026-12-15; never before), so the pass would read such a doc's GitHub answers alone (`paged`) and never drain its page,
     take its Saves or read its threads, and the watch would never hold it (issue [watch-team-saves]: the owner's Save on
@@ -25839,9 +25845,11 @@ def team_asks(asks, pinned, only=None, prev_open=None):
     (team_pin_foreign), whose branch origin still has (a landed, deleted branch is never written to again: its stale
     tracking ref would read open), its items open by helmlib.doc_item_open at the tip of the checkout's last fetch (a
     reopened no-pick answer included; never fetched for, as `paged` reads it). A read that fails carries the doc's last
-    items from PREV_OPEN, as the poll carries a failed scan's rows, so its comment baseline is never pruned by one."""
+    items from PREV_OPEN, as the poll carries a failed scan's rows, so its comment baseline is never pruned by one.
+    JUDGED, a set, gains each key settled here: its doc read, its branch gone from origin, or a page another host or
+    checkout made; never one left out for its age (held_asks')."""
     import types
-    out = {}
+    out, judged = {}, set() if judged is None else judged
     tops = repo_tops(pinned)
     horizon = now_ts() - LOOKOUT_DAYS * 86400
     here_of, heads_of = {}, {}
@@ -25854,7 +25862,8 @@ def team_asks(asks, pinned, only=None, prev_open=None):
         if not (pin.get("team") and pin.get("space")) or pin.get("moved_to") or drain_due_ts(pin) < horizon:
             continue
         if pin.get("team_space") != pin.get("space"):   # a Routed: line's page another host checked in: sheep()'s
-            continue                                     # binding, so only the host that made it drains it
+            judged.add(key)                              # binding, so only the host that made it drains it
+            continue
         items = None
         try:
             name, branch, rel = key_parts(key)
@@ -25864,10 +25873,12 @@ def team_asks(asks, pinned, only=None, prev_open=None):
             if top not in here_of:
                 here_of[top] = team_checkout(top)
             if team_pin_foreign(pin, top, pin["space"], every=pinned, here=here_of[top]):
+                judged.add(key)
                 continue
             if top not in heads_of:
                 heads_of[top] = origin_heads(top)
             if heads_of[top] is not None and branch not in heads_of[top]:
+                judged.add(key)
                 continue
             view = origin_view(top, branch, fetch_first=False) if heads_of[top] is not None else None
             tip = git(view[0], "rev-parse", view[1], check=False).stdout.strip() if view else ""
@@ -25880,7 +25891,9 @@ def team_asks(asks, pinned, only=None, prev_open=None):
                                                          else not answered(i, lines))), key=id_key)
         except Exception:  # cq: broad-except a checkout, ref or doc that will not read: its last items stand, below
             items = None
-        if items is None:
+        if items is not None:
+            judged.add(key)
+        else:
             was = (prev_open or {}).get(key)
             items = [d for d in was.get("items") or [] if isinstance(d, str)] if isinstance(was, dict) else []
         if items:
@@ -25888,23 +25901,68 @@ def team_asks(asks, pinned, only=None, prev_open=None):
     return out
 
 
+def _none_unread(_name: str) -> bool:
+    return False
+
+
 def asks_poll_meta() -> tuple:
-    """(poll_at, partial_repos, landed_branches) from helm's asks.json; (0.0, set(), set()) when absent or unreadable.
+    """(poll_at, unread, landed_branches) from helm's asks.json; (0.0, _none_unread, set()) when absent or unreadable.
+    unread(repo name): the poll did not scan that repo, so a doc its rows lack is not known to be unasked. That is a
+    `partial` repo, and in a file that is not `whole` (a poll of some repos, a registry that did not read) one its
+    `scanned` lacks; a file from a helm before those keys names its `partial` alone.
     A landed branch is an `ended` row for a merged or closed PR (`why: pr`, or no `why` from a poll before helm wrote
     one); a row helm keeps for an item a reply resolved (`why: reply`) leaves the branch's other items open."""
     try:
         d = json.loads((ask_cache() / "asks.json").read_text(encoding="utf-8", errors="replace"))
     except (OSError, ValueError, RecursionError):
-        return 0.0, set(), set()
+        return 0.0, _none_unread, set()
     if not isinstance(d, dict):
-        return 0.0, set(), set()
+        return 0.0, _none_unread, set()
     t = d.get("t")
     poll_at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and t > 0 else 0.0
     partial = {x for x in (d.get("partial") or ()) if isinstance(x, str)}
+    scanned = d.get("scanned") if d.get("whole") is False and isinstance(d.get("scanned"), list) else None
     landed = {(r["repo"], r["branch"]) for r in (d.get("ended") or ())
               if isinstance(r, dict) and isinstance(r.get("repo"), str) and isinstance(r.get("branch"), str)
               and r.get("why", "pr") == "pr"}
-    return poll_at, partial, landed
+    return poll_at, lambda name: name in partial or (scanned is not None and name not in scanned), landed
+
+
+def held_asks(seen: object, pinned: dict, prev_open: dict, judged: object = (), only: object = None) -> dict:
+    """{doc key: [open D-ids]} of the docs open at the last pass that asks.json lacks while helm's poll did not scan
+    their repo: unasked is what a scan says, so the page stays watched and its record stands until one does
+    (asks-json-empty-poll). SEEN: the keys already read this pass; JUDGED: those team_asks or sub_asks read just now and
+    left out as answered or landed. A branch that landed since (no scan, so no `ended` row says it) is never held: a
+    Save taken in there would push the dead branch back to origin. One origin cannot be asked about stays held,
+    unless its upstream here already reads `[gone]`."""
+    _, unread, landed = asks_poll_meta()
+    out, tops, heads, lib = {}, None, {}, _helmlib()
+    for key, rec in (prev_open or {}).items():
+        items = [i for i in rec.get("items") or [] if isinstance(i, str)] if isinstance(rec, dict) else []
+        if not items or key in seen or key in judged or (only is not None and key not in only):
+            continue
+        try:
+            name, branch, _rel = key_parts(key)
+        except Stop:
+            continue
+        if not branch.startswith("claude/") or not unread(name) or (name, branch) in landed:
+            continue
+        tops = repo_tops(pinned) if tops is None else tops
+        top = tops.get(name)
+        try:
+            if top and Path(top).is_dir():
+                if top not in heads:
+                    heads[top] = origin_heads(top)
+                if heads[top] is not None and branch not in heads[top]:
+                    continue
+                view = origin_view(top, branch, fetch_first=False)
+                tip = git(view[0], "rev-parse", "-q", "--verify", view[1], check=False).stdout.strip() if view else ""
+                if tip and _branch_landed(top, branch, tip, lib, where=view[0], on_origin=heads[top] is not None):
+                    continue
+        except Exception:  # cq: broad-except a checkout or PR list that will not read says nothing of a landing: held
+            pass
+        out[key] = items
+    return out
 
 
 SUB_UNPUSHED_KEEP = 86400.0   # how long after its row an aged subscription of an unpushed branch is still held
@@ -25921,11 +25979,13 @@ def _ask_poll_grace() -> float:
     return max(1200.0, budget) + 1800.0
 
 
-def _branch_landed(top, branch: str, tip: str, lib: object, where: object = None, ended: bool = False) -> bool:
+def _branch_landed(top, branch: str, tip: str, lib: object, where: object = None, ended: bool = False,
+                   on_origin: bool = False) -> bool:
     """Whether a local branch origin no longer has was pushed and has ended: its upstream reads `[gone]` (sync's
     prune_gone test), or helm's cached PR list says its PR at TIP (the commit the caller reads, in WHERE, top by
     default) merged or closed. ENDED, helm's own row for the branch, names no tip: it decides only where the PR list
-    names no PR of it, as work committed after a PR ended is open. A branch never pushed has none and reads open."""
+    names no PR of it, as work committed after a PR ended is open. A branch never pushed has none and reads open.
+    ON_ORIGIN: origin was asked just now and has the branch, so a stale `[gone]` says nothing."""
     up = git(top, "for-each-ref", "--format=%(upstream) %(upstream:track)", "refs/heads/" + branch,
              check=False).stdout.strip()
     gone = up == "refs/remotes/origin/%s [gone]" % branch   # its own origin twin, never a parent it was made off
@@ -25937,7 +25997,7 @@ def _branch_landed(top, branch: str, tip: str, lib: object, where: object = None
             return True
         if pr is not None:
             return False   # a PR open, or work committed after it ended: open
-    return gone or ended
+    return (gone and not on_origin) or ended
 
 
 def _ref_moved_at(top, ref: str) -> float:
@@ -25981,18 +26041,40 @@ def _aged_pushed(top, branch: str, tips_of: dict, cutoff: float) -> bool:
         git(top, "merge-base", "--is-ancestor", s, mine, check=False).returncode == 0 for s in fars)
 
 
-def sub_asks(asks: dict, pinned: dict, here: str, only: object = None) -> dict:
+def _brief_asks(gd: object, rel: str, tip: str, its: list) -> tuple:
+    """(items, read): the items of a brief that ask someone. Its own D-items ask nobody, bar the Redesign? item
+    build-review writes there and an item an `Ask: <rel>#<id>` trailer names (a Cap park item, a stop question): helm's
+    scan, both its roads. READ is False where git gave no trailers, so an item left out may be one they name."""
+    base = "main" if git(gd, "rev-parse", "-q", "--verify", "refs/heads/main", check=False).stdout.strip() else "master"
+    log = git(gd, "log", "--format=%(trailers:key=Ask,valueonly,separator=;)", "%s..%s" % (base, tip), check=False)
+    named = {v.strip() for line in log.stdout.splitlines() for v in line.split(";") if v.strip()}
+    return [i for i in its if re.match(r"\s*Redesign\?", str(i.get("title") or "")) or "%s#%s" % (rel, i["id"]) in named], \
+        log.returncode == 0
+
+
+def _sub_landed(top: object, branch: str, tip: str, lib: object, gd: object, ended: bool, key: str, judged: set) -> bool:
+    """sub_asks' landed test: the branch's PR at the tip read here merged or closed, or it was pushed once and is gone from
+    origin now (GitHub deletes a merged head, and a checkout's unpruned origin ref still reads): landed, never held. Where
+    `[gone]` alone says so it may be stale, so KEY leaves JUDGED and held_asks asks origin."""
+    if not _branch_landed(top, branch, tip, lib, where=gd, ended=ended):
+        return False
+    if not _branch_landed(top, branch, tip, lib, where=gd, ended=ended, on_origin=True):
+        judged.discard(key)
+    return True
+
+
+def sub_asks(asks: dict, pinned: dict, here: str, only: object = None, judged: object = None) -> dict:
     """{doc key: [open D-ids]} for pages subscribed on HERE that asks.json does not list yet (`keel line` writes the
     row and deploys the pin before Stop pushes the branch or before an in-flight/partial ask poll scans it). A merged
     or closed PR's branch is never read; a row older than asks.json's stamp less the grace is dropped once origin has
     the branch's tip and was pushed before the same cutoff (the poll would list it), kept until then for
-    SUB_UNPUSHED_KEEP after the row, and
-    `--only` keeps it whatever its age. An aged row is settled from the repo's refs read once (claude_tips) before any
-    git call of its own: the watch runs this on every subs or pins change, the full pass under lookout.lock.
+    SUB_UNPUSHED_KEEP after the row, and `--only` keeps it whatever its age. An aged row is settled from the repo's refs
+    read once (claude_tips) before any git call of its own: the watch runs this on every subs or pins change.
     Helm's scan rules hold as they do for asks.json (`_scan_mirror`): a doc `not_an_ask` names, a brief's items bar a
     `Redesign?` one and one an `Ask:` trailer names, and a branch idle past ASK_POLL_DAYS ask nobody; a partial repo's
-    rows keep no older one."""
-    poll_at, partial, landed = asks_poll_meta()
+    rows keep no older one. JUDGED, a set, gains each key read here and left out as answered, landed or idle, never one
+    left out for its row's age alone or a git that did not answer (held_asks')."""
+    poll_at, unread, landed = asks_poll_meta()
     cutoff = (poll_at - _ask_poll_grace()) if (only is None and poll_at > 0) else 0.0
     try:
         idle = time.time() - float(os.environ.get("ASK_POLL_DAYS") or 7) * 86400
@@ -26000,6 +26082,7 @@ def sub_asks(asks: dict, pinned: dict, here: str, only: object = None) -> dict:
         idle = time.time() - 7 * 86400
     import types
     out, tops, here_of, tips_of, heads_of = {}, repo_tops(pinned), {}, {}, {}
+    judged = set() if judged is None else judged
     lib = _helmlib()
     judge = getattr(lib, "doc_item_open", None) if lib else None
     me = types.SimpleNamespace(**globals()) if judge else None
@@ -26025,7 +26108,9 @@ def sub_asks(asks: dict, pinned: dict, here: str, only: object = None) -> dict:
                 at = float(r.get("at") or 0)
             except (TypeError, ValueError):
                 at = 0.0
-            aged = cutoff > 0 and (name not in partial or at < idle) and at < cutoff
+            aged = cutoff > 0 and (not unread(name) or at < idle) and at < cutoff
+            if not aged:
+                judged.add(key)   # read below; the handler takes it back
             if aged and time.time() - at > SUB_UNPUSHED_KEEP:
                 continue   # unpushed a day after its row: no turn in flight, a local-only branch helm never lists
             if aged and _aged_pushed(top, branch, tips_of, cutoff):
@@ -26048,11 +26133,12 @@ def sub_asks(asks: dict, pinned: dict, here: str, only: object = None) -> dict:
             when = git(gd, "log", "-1", "--format=%ct", tip, check=False).stdout.strip() if tip else ""
             if aged and not unpushed and not _pushed_since(top, branch, tips_of, cutoff):
                 continue
-            if not tip or (when.isdigit() and int(when) < idle):
+            if not tip:
+                judged.discard(key)   # no ref here says it: a branch not read, never one judged
+                continue
+            if when.isdigit() and int(when) < idle:
                 continue   # an idle branch's open D-items are memos, not asks (helm's ASK_POLL_DAYS)
-            if _branch_landed(top, branch, tip, lib, where=gd, ended=(name, branch) in landed):
-                # its PR at the tip read here merged or closed, or pushed once and gone from origin now (GitHub deletes
-                # a merged head, and a checkout's unpruned origin ref still reads as `far`): landed, never held
+            if _sub_landed(top, branch, tip, lib, gd, (name, branch) in landed, key, judged):
                 continue
             if pin.get("team") and far:   # pushed, then gone from origin: landed, whatever this checkout's stale ref says (team_asks' rule)
                 if top not in heads_of:
@@ -26061,21 +26147,18 @@ def sub_asks(asks: dict, pinned: dict, here: str, only: object = None) -> dict:
                     continue
             text = git(gd, "show", "%s:%s" % (tip, rel), check=False).stdout
             if not text:
+                if answers_in(gd, tip, rel) != {}:   # there, and git did not hand it over
+                    judged.discard(key)
                 continue
             lines, its, _ = parse(text)
             if rel.startswith("docs/handoff/"):
-                # a brief's own D-items ask nobody, bar the Redesign? item build-review writes there and an item an
-                # `Ask: <rel>#<id>` trailer names (a Cap park item, a stop question): helm's scan, both its roads
-                base = "main" if git(gd, "rev-parse", "-q", "--verify", "refs/heads/main", check=False).stdout.strip() \
-                    else "master"
-                named = {v.strip() for line in git(gd, "log", "--format=%(trailers:key=Ask,valueonly,separator=;)",
-                                                   "%s..%s" % (base, tip), check=False).stdout.splitlines()
-                         for v in line.split(";") if v.strip()}
-                its = [i for i in its if re.match(r"\s*Redesign\?", str(i.get("title") or ""))
-                       or "%s#%s" % (rel, i["id"]) in named]
+                its, trailers = _brief_asks(gd, rel, tip, its)
+                if not trailers:
+                    judged.discard(key)
             items = sorted((i["id"] for i in its if (judge(me, Path(gd), rel, text, i, ref=tip) if judge
                                                      else not answered(i, lines))), key=id_key)
         except Exception:  # cq: broad-except a checkout, ref or doc that will not read: not held until it does
+            judged.discard(key)
             continue
         if items:
             out[key] = items
@@ -26087,7 +26170,7 @@ def origin_heads(top):
     bound): the pass holds lookout.lock while it waits."""
     try:
         r = subprocess.run(["git", "-C", str(top), "ls-remote", "--heads", "origin"], capture_output=True, text=True,
-                           timeout=30, stdin=subprocess.DEVNULL)
+                           errors="replace", timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode:
@@ -26793,6 +26876,41 @@ def request_mark(ev, kind, rows=None, **kw):
         return {"mark_failed": "%s: %s" % (kind, str(e)[:120])}
 
 
+TAKEN_LEFT_ORIGIN = "the Save was taken in and pushed before its branch left origin (landed or deleted): no run starts from it"
+LEFT_ORIGIN = "its branch has landed or was deleted (origin no longer has it): nothing is written there and no run starts from it"
+
+
+def save_pushed(ev: dict) -> bool:
+    """Whether an event tried again carries a Save an earlier pass committed on its branch and pushed."""
+    plumb = str(ev.get("plumb") or "")
+    return plumb.startswith("committed ") and "not pushed" not in plumb
+
+
+def left_origin(top: object, branch: str) -> bool:
+    """Whether the claude/* BRANCH was on origin and is no more: it landed, or was deleted. asks.json may still list its
+    docs, as a poll keeps the rows of a repo it did not scan, and a Save taken in would push the dead branch back. An
+    origin that does not answer says nothing, nor does a branch no ref here shows was ever pushed."""
+    if not top or not branch.startswith("claude/") or not Path(str(top)).is_dir():
+        return False
+    track = "refs/remotes/origin/" + branch
+    mirror = ask_mirror(Path(str(top)))
+    pushed = git(top, "for-each-ref", "--format=%(upstream)", "refs/heads/" + branch, check=False).stdout.strip() == track \
+        or git(top, "rev-parse", "-q", "--verify", track, check=False).returncode == 0 \
+        or (mirror.is_dir() and git(mirror, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False).returncode == 0)
+    if not pushed:
+        return False
+    if str(top) not in ACT_HEADS:
+        ACT_HEADS[str(top)] = origin_heads(top)
+    heads = ACT_HEADS[str(top)]
+    if heads is None or branch in heads:
+        return False
+    try:   # the list is the pass's: a branch first pushed since it was read is asked for by name (2: origin has none)
+        return subprocess.run(["git", "-C", str(top), "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/" + branch],
+                              capture_output=True, timeout=30, stdin=subprocess.DEVNULL).returncode == 2
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def lookout_act(ev, here, runs, dry):
     """One event → its row: the host rule (run_where), the wait lock, the Save taken in, the session, the act."""
     row = {"doc": ev["doc"], "id": ev["id"], "event": ev["kind"], "items": ev["items"], "host": here}
@@ -26983,7 +27101,15 @@ def lookout_act(ev, here, runs, dry):
     import contextlib
     import io
     kind = ev["kind"]
-    if how == "none" and not landed and (kind in RUN_KINDS or kind == "talk") and wake_host(here):
+    plumbed = save_pushed(ev)   # a gated event tried again
+    if kind == "save" and how != "none" and not landed and not plumbed and left_origin(ev["top"], ev["branch"]):
+        if not dry:
+            page_saves_outcome(ev, "not taken in: " + LEFT_ORIGIN, {})   # held: the Save stays on its page
+        # a live session holds the doc, so lookout_card's "no live session for" would be untrue: this card names it
+        return dict(row, action="card", card="session %s holds %s %s — %s" % (
+            str(row.get("target") or "?")[:8], ev["doc"], ", ".join(ev["items"]) or kind, LEFT_ORIGIN))
+    if how == "none" and not landed and (kind in RUN_KINDS or kind == "talk") and wake_host(here) \
+            and not left_origin(ev["top"], ev["branch"]):
         # S6's wake (R9): the doc's own session, its process gone, resumed while its context is under the ceiling —
         # before the plumb below, which takes a Save onto the branch the woken session works on, as for a live one
         target, wake_why, gate = wake_target(ev, ref, runs, here)
@@ -27025,8 +27151,8 @@ def lookout_act(ev, here, runs, dry):
     if kind == "save" and how not in ("none", "wake"):
         if dry:
             row["plumb"] = "would take it in"
-        elif str(ev.get("plumb") or "").startswith("committed ") and "not pushed" not in ev["plumb"]:
-            row["plumb"] = ev["plumb"]   # a gated event tried again: its Save is on the branch already
+        elif plumbed:
+            row["plumb"] = ev["plumb"]   # its Save is on the branch already
         else:
             pulled = {}   # sheep_pull's word on each Save it took or set aside (page_saves_outcome)
             try:
@@ -27750,6 +27876,7 @@ def lookout(dry=False, if_due=False, only=None):
     QUEUE_MEMO.clear()
     PEER_MEMO.clear()
     WHERE_HOST.clear()
+    ACT_HEADS.clear()
     carried = []
     try:
         PASS_ROWS[:] = [lookout_rows()]
@@ -27794,8 +27921,11 @@ def lookout_pass(t0, now, stamp, dry, here, asks, blind, collected, carried, onl
     prev, pinned, runs, notes = lookout_state(), pins(), run_records(), []
     box = [None, 0]
     # Team pages helm's poll lacks (issue [watch-team-saves]) and pages subscribed since asks.json's last poll
-    teamed = {} if blind else team_asks(asks, pinned, only=only, prev_open=prev["open"])
-    subbed = {} if blind else sub_asks(asks, pinned, here, only=only)
+    judged = set()   # what team_asks and sub_asks read here and left out: held_asks holds none of them
+    teamed = {} if blind else team_asks(asks, pinned, only=only, prev_open=prev["open"], judged=judged)
+    subbed = {} if blind else sub_asks(asks, pinned, here, only=only, judged=judged)
+    if not blind:   # a doc whose repo helm's poll did not scan is no unasked one
+        asks = dict(held_asks(set(asks) | set(teamed) | set(subbed), pinned, prev["open"], judged, only=only), **asks)
     seen = dict(subbed, **dict(asks, **teamed))
     events, new_state = lookout_events(seen, prev, pinned, runs, box, dry, notes, only=only)
     new_state["team"] = sorted(teamed)   # the watch's Team pages: the keys this pass drained, never a carried record
@@ -28866,7 +28996,9 @@ class Watch:
         pages, here_of, subbed, save_keys = {}, {}, {}, set(asks) | teamed
         wk.busy, wk.bound = time.time(), self.k["pass"]   # every git read below (sub_asks included) sits under the stall bound
         try:
-            subbed = sub_asks(asks, pinned, self.here)
+            judged = set()   # no team_asks here: a Team page is held until the pass reads it
+            subbed = sub_asks(asks, pinned, self.here, judged=judged)
+            asks = dict(held_asks(set(asks) | set(subbed) | teamed, pinned, st.get("open") or {}, judged), **asks)
             save_keys = set(asks) | set(subbed) | teamed
             for key in sorted(save_keys | talked | set(routed)):
                 pin = pinned.get(key) or {}

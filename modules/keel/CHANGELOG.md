@@ -2,10 +2,18 @@
 
 ## Unreleased
 
+- The lookout, its pass and its watch, drops a page as unasked only when helm's poll scanned that page's repo. A doc open at
+  the last pass that `asks.json` lacks stays watched while its repo is in the file's `partial`, or missing from the
+  `scanned` of a file that is not `whole`; a page subscribed on this host is not dropped as old by such a poll either. A
+  branch that has landed since, or that origin no longer has, is let go. A file from a helm without those keys reads as before (asks-json-empty-poll).
 - `keel line` says that picks typed in chat are taken where its course link opens on this host alone (the local mirror, or
   `keel serve`'s form): ` (course local to <host>: picks typed in chat are taken too)` after the file link, and on stderr
   helm's `ask answer` for that doc, with no force flag. `hands_doc` reads past the note. Nothing is said where helm is not
   installed, in an unattended run or on a detached copy, whose commit no branch holds. The form lives in the new `lib/chat_picks.py` (chat-picks-gate-redo S1).
+
+- A Save on the page of a branch origin no longer has is a card, never taken in: the take-in pushed the landed branch back.
+  Where a live session holds the doc the card names it. A branch name on origin that is not UTF-8 no longer ends the pass.
+  Nor does a run start, or a gone session wake, for a word there. A live session still hears of a comment (asks-json-empty-poll).
 
 - In a doc with a `Reader copy:` line, a comment and a code fence stand on lines of their own, and `keel lint` fails any
   other. A comment starts its line with `<!--` and ends at its first `-->`, which ends a line. Refused, each by its line: one
