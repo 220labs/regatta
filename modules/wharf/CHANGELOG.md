@@ -6,6 +6,12 @@
   a count (names-open S15; lighthouse's `drive-limits note` judges the names, `hooks/sync.py` prints it).
 - finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left
   stays accepted once a review loop ends there and takes the mark off that receipt.
+- mirror-push-split S2 (2026-12-25): `tend --mirror --counts` (always available) and push-key `tend --mirror --dry-run`
+  (`wharf/transcript-mirror-to`) scan this host's 8-day Claude login windows through `lib/openplace.py` and print counts,
+  the share, open-only share, bytes and timings without naming any session id or folder and without staging, sending or
+  saving state. Present `wharf/transcript-mirror-to` selects the push road without reading `wharf/transcript-mirror`,
+  refuses invalid/self keys and bare `tend --mirror` until Part 3 lands, and leaves bare `tend` tending repos without
+  pushing.
 - node-scratch-tidy-redo S7 (2026-12-25): the reviewers' shared body keeps scratch work in the session's scratch folder,
   never under a name of its own in the temp root, and has a reviewer remove its clones before its final message.
 - `bin/agy-handoff` (agy-kit S4, 2026-12-25): a branch frozen in an Antigravity window is proven by its exact tip. The notes (repo,

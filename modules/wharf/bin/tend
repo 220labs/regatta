@@ -9,7 +9,10 @@
                                 each worktree, and why — acts on nothing (the R5 probe)
   tend --list                   the checkouts a bare `tend` visits, one per line
   tend --mirror [--dry-run]     the transcript mirror alone (below), what the clock's hourly job runs;
-                                --dry-run prints each host's rsync line and pulls nothing
+                                --dry-run prints each host's rsync line and pulls nothing (or, when
+                                wharf/transcript-mirror-to stands, counts the 8-day push window)
+  tend --mirror --counts        read-only 8-day window scan via openplace: counts and share only, with
+                                or without wharf/transcript-mirror-to; stages, sends and saves nothing
 
 Why (docs/record/aurora-sequence-2026-10-04.md E1, E2): sync.py tends only the repo a session
 opens plus the two knowledge repos, so a repo nobody opens keeps its dead worktrees forever —
@@ -54,18 +57,25 @@ dropped), so this host's own name is skipped in any case and with any domain; an
 the name is pulled like any other host, so the list names the other hosts only. A host that does not answer is one
 `WARN mirror <host>` line: in a bare tend it never fails the tend (a laptop asleep at night), under
 --mirror it is exit 1. TEND_RSYNC and TEND_SSH replace rsync and ssh for the suite; TEND_MIRROR_TIMEOUT
-(1800 s) caps one host's pull. No key, no mirror and no line.
+(1800 s) caps one host's pull. No key, no mirror and no line. Where wharf/transcript-mirror-to stands, neither
+a bare tend nor --mirror reads this list: that host pushes, once the transfer is built.
 """
+from __future__ import annotations
+
+import errno
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any, Iterable, Optional
+import unicodedata
 
 MOD = Path(__file__).resolve().parent.parent  # this module, wharf: sync.py is its hook (B6)
 sys.path.insert(0, str(MOD / "lib"))
@@ -86,11 +96,41 @@ REFUSED = ("! [rejected]", "Note about fast-forwards", "(non-fast-forward)", "(f
 def stale_push(line):
     """A line reporting a push that origin refused because the branch is behind it."""
     return "push of " in line and " failed: " in line and any(r in line for r in REFUSED)
-OPTIONS = ("--dry-run", "--list", "--mirror")
+OPTIONS = ("--dry-run", "--list", "--mirror", "--counts")
 MIRROR_KEY = "wharf/transcript-mirror"
+MIRROR_TO_KEY = "wharf/transcript-mirror-to"
 MIRROR_TIMEOUT = float(os.environ.get("TEND_MIRROR_TIMEOUT") or 1800)
+MIRROR_WINDOW_SECS = 8 * 86400
 # an ssh destination, never an option: a word of letters, digits, `.`, `_` and `-`, a user@ before it allowed
 DEST_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)$")
+PUSH_PATH_RE = re.compile(r"^[A-Za-z0-9._/~-]+$")
+WITHDRAW_REASONS = (
+    "fenced",
+    "confidential",
+    "holds a confidential place",
+    "nearer .git",
+    "another repository",
+    "no git answer",
+)
+
+
+class _ScanRefused(Exception):
+    """A precondition for the 8-day window scan failed; nothing was opened."""
+
+
+class _Session:
+    __slots__ = ("withdraw_reasons", "other_hold", "gone_cwds", "guarded",
+                 "open_seen", "fenced_real", "fenced_longer_open", "bytes_total")
+
+    def __init__(self) -> None:
+        self.withdraw_reasons: set[str] = set()
+        self.other_hold: bool = False
+        self.gone_cwds: set[str] = set()
+        self.guarded: bool = False
+        self.open_seen: bool = False
+        self.fenced_real: bool = False
+        self.fenced_longer_open: bool = False
+        self.bytes_total: int = 0
 
 
 def tend(repo, dry):
@@ -130,6 +170,495 @@ def tend(repo, dry):
     n = len(failed)
     return True, [said, f"WARN {repo.name}: origin refused {n} stale-branch push{'es' if n > 1 else ''} — "
                         f"the commit stays local and is retried at each start; rebase or drop the branch"]
+
+
+def _host_label(raw_host: str) -> str:
+    host = raw_host.lower()
+    host = host if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0]   # an address keeps its dots' parts
+    return re.sub(r"[^a-z0-9-]", "-", host).strip("-")
+
+
+def mirror_to() -> tuple[bool, Optional[str], Optional[str]]:
+    """(present, destination, problem) from wharf/transcript-mirror-to: one ssh destination ending in
+    wharf/transcripts, never this host. Any standing or dangling key selects the push road without falling back."""
+    try:
+        import nolookup
+        walk = getattr(nolookup, "walk", None)
+    except ImportError:   # a core from before the network root had a rule (a plugin install)
+        walk = None
+    p = common.CONFIG / MIRROR_TO_KEY
+    if walk and walk(str(p))[0] != str(p):
+        return True, None, f"{p} leads to the network root"
+    lines, why = common.config_read(MIRROR_TO_KEY)
+    if why:
+        return True, None, f"{p} {why}"
+    if lines is None:
+        if p.is_symlink():
+            return True, None, f"{p} is a dangling link"
+        return False, None, None
+    entries: list[str] = []
+    for n, line in enumerate(lines):
+        if line.split() and line.split()[0].startswith(("#", "(")):
+            if not entries and not any(l.split("#", 1)[0].strip() for l in lines[:n]):
+                return True, None, f"{p} opens with a note — no destination read"
+            break
+        word = line.split("#", 1)[0].strip()
+        if word:
+            entries.append(word)
+    if not entries:
+        return True, None, f"{p} is empty — expected one destination ending in wharf/transcripts"
+    if len(entries) > 1:
+        return True, None, f"{p} names {len(entries)} destinations — expected one"
+    word = entries[0]
+    if len(word.split()) > 1 or ":" not in word:
+        return True, None, f"{p}: {word!r} is no push destination (<host>:<path> ending in wharf/transcripts)"
+    ssh_host, rpath = word.split(":", 1)
+    m = DEST_RE.match(ssh_host)
+    if not m:
+        return True, None, f"{p}: {ssh_host!r} is no ssh destination"
+    label = _host_label(m.group(1))
+    if not label or label == common.host_name():
+        return True, None, f"{p}: destination {ssh_host!r} is this host ({common.host_name()})"
+    clean = rpath[:-1] if rpath.endswith("/") else rpath
+    parts = clean.split("/")
+    if (not clean or rpath.startswith(":") or "//" in rpath or "~" in clean[1:]
+            or not PUSH_PATH_RE.match(rpath) or ".." in parts or parts[-2:] != ["wharf", "transcripts"]):
+        return True, None, f"{p}: path {rpath!r} must be a plain path (no `..`, `//` or inner `~`) ending in wharf/transcripts"
+    return True, f"{ssh_host}:{clean}", None
+
+
+def _read_json_checked(path: Path, absent: Any, required: bool,
+                       skip_dangling_parent: Optional[Path] = None) -> Any:
+    """Read and parse JSON at PATH without touching the network root; refuse dangling links and torn JSON."""
+    import nolookup
+    raw = str(path)
+    look, _ = nolookup.walk(raw)
+    if look is None or look != raw:
+        raise _ScanRefused(f"{path} leads to the network root")
+    lp = Path(look)
+    if skip_dangling_parent is not None and os.path.lexists(skip_dangling_parent):
+        try:   # a dangling or looping link, or a plain file: no such file stands below it
+            if not stat.S_ISDIR(os.stat(skip_dangling_parent).st_mode):
+                return absent
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                return absent
+    try:
+        text = lp.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if lp.is_symlink():
+            raise _ScanRefused(f"{path} is a dangling link") from None
+        for anc in lp.parents:
+            if anc.is_symlink() and not anc.exists():
+                raise _ScanRefused(f"{path} lies under a dangling link") from None
+        if required:
+            raise _ScanRefused(f"{path} is missing beside an overlay") from None
+        return absent
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _ScanRefused(f"{path} does not read: {exc}") from exc
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise _ScanRefused(f"{path} is malformed JSON: {exc}") from exc
+
+
+def _load_accounts(home: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Validate accounts.json and account-orca.json once before anything is opened (R5)."""
+    accounts_path = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
+    data = _read_json_checked(accounts_path, {"accounts": []}, required=common.overlay_installed(dangling_too=True))
+    if not isinstance(data, dict):
+        raise _ScanRefused(f"{accounts_path} must be a JSON object")
+    accounts = data.get("accounts")
+    if not isinstance(accounts, list) or not all(isinstance(a, dict) for a in accounts):
+        raise _ScanRefused(f"{accounts_path} accounts must be a list of objects")
+    if any(a.get("label") is not None and not isinstance(a.get("label"), str) for a in accounts):
+        raise _ScanRefused(f"{accounts_path} account labels must be strings")
+    if any("home" in a and not isinstance(a["home"], str) for a in accounts):
+        raise _ScanRefused(f"{accounts_path} account homes must be strings")
+    orca_env = os.environ.get("ACCOUNT_ORCA_FILE")
+    orca_path = common.orca_file(home)
+    orca = _read_json_checked(orca_path, {}, required=False,
+                              skip_dangling_parent=None if orca_env else (home / ".claude"))
+    if not isinstance(orca, dict) or any(not isinstance(v, dict) for k, v in orca.items() if not k.startswith("_")):
+        raise _ScanRefused(f"{orca_path} must map non-_ keys to objects")
+    if any("home" in v and not isinstance(v["home"], str) for k, v in orca.items() if not k.startswith("_")):
+        raise _ScanRefused(f"{orca_path} login homes must be strings")
+    return accounts, orca
+
+
+def _standing_dir(raw: str, label: str) -> Optional[str]:
+    """Real path of RAW if it is a standing non-symlink dir off NAS, None if missing/link/NAS, else raise."""
+    import nolookup
+    import openplace
+    raw = raw.rstrip("/") or "/"
+    if not openplace._sayable(raw):
+        return None
+    look, _ = nolookup.walk(raw)
+    if look is None or look != raw:
+        return None
+    try:
+        st = os.lstat(look)
+    except OSError as exc:
+        if exc.errno in openplace.NOT_THERE:
+            return None
+        raise _ScanRefused(f"{label} does not stat: {exc.strerror or type(exc).__name__}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return None
+    return os.path.realpath(look)
+
+
+def _login_projects(home: Path, accounts: list[dict[str, Any]],
+                    orca: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+    """Enumerate standing non-symlink Claude login dirs and their projects dirs without following links or NAS."""
+    candidates: list[Path] = [home / ".claude"]
+    seen_raw: set[str] = {str(home / ".claude")}
+    for row in common.account_rows(accounts, home, orca=orca):
+        if row.get("provider", "claude") != "claude":
+            continue
+        d = common.account_home(row, home, orca=orca)
+        if d is not None and str(d) not in seen_raw:
+            seen_raw.add(str(d))
+            candidates.append(d)
+    out: list[tuple[str, str]] = []
+    seen_reals: set[str] = set()
+    held = 0
+    for cand in candidates:
+        real_login = _standing_dir(str(cand), "login dir")
+        if real_login is None:
+            held += 1
+            continue
+        if real_login in seen_reals:
+            continue
+        seen_reals.add(real_login)
+        real_proj = _standing_dir(os.path.join(real_login, "projects"), "projects dir")
+        if real_proj is None:
+            held += 1
+            continue
+        out.append((real_login, real_proj))
+    return out, held
+
+
+def _worktrees_of(git_dir: str) -> list[str]:
+    """The linked worktrees GIT_DIR's records name, as common.worktree_records reads them but one by one: a record that
+    leads to the network root is left out alone, and one that cannot be read stops the scan, since the folder it names
+    would go unfenced unsaid. [] where GIT_DIR is no whole local repository."""
+    import openplace
+    if openplace._repo_away(git_dir):
+        return []
+    try:   # _named reads a file it may not open as absent
+        with open(os.path.join(git_dir, "commondir"), "rb"):
+            pass
+    except OSError as exc:
+        if exc.errno not in openplace.NOT_THERE:
+            raise _ScanRefused(f"a confidential checkout's git folder does not read: "
+                               f"{exc.strerror or type(exc).__name__}") from exc
+    shared_raw = os.path.join(git_dir, openplace._named(os.path.join(git_dir, "commondir")))
+    if openplace._away(shared_raw):
+        return []
+    shared = os.path.realpath(shared_raw)
+    try:
+        for n in ("HEAD", "objects", "refs"):
+            os.lstat(os.path.join(shared, n))
+    except OSError as exc:
+        if exc.errno in openplace.NOT_THERE:
+            return []
+        raise _ScanRefused(f"a confidential checkout's git folder does not read: "
+                           f"{exc.strerror or type(exc).__name__}") from exc
+    records = os.path.join(shared, "worktrees")
+    if openplace._away(records):
+        return []
+    out: list[str] = []
+    try:
+        for name in sorted(os.listdir(records)):
+            record = os.path.join(records, name)
+            named_in = os.path.join(record, "gitdir")
+            if openplace._away(record) or openplace._away(named_in):
+                continue
+            try:
+                with open(named_in, "rb") as f:
+                    at = os.fsdecode(f.read().split(b"\0")[0].rstrip(b"\r\n"))   # as git: a path may end in a space
+            except (FileNotFoundError, NotADirectoryError):   # half made, and git skips it too
+                continue
+            if at:
+                tree = os.path.normpath(os.path.join(record, at))   # may be relative to its record
+                out.append(tree[:-len("/.git")] if tree.endswith("/.git") else tree)
+    except (FileNotFoundError, NotADirectoryError):   # no linked worktree
+        return []
+    except OSError as exc:
+        raise _ScanRefused(f"a confidential checkout's worktree records do not read: "
+                           f"{exc.strerror or type(exc).__name__}") from exc
+    return out
+
+
+def _slugs_of(paths: Iterable[str]) -> frozenset[str]:
+    out: set[str] = set()
+    for p in paths:
+        if not p or p == "/":
+            continue
+        for form in {p, unicodedata.normalize("NFC", p), unicodedata.normalize("NFD", p)}:
+            out.add(common.project_slug(form).lower())
+    return frozenset(out)
+
+
+def _text_fence(snap: Any) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
+    """(conf_slugs, open_slugs, proj_bases) built from SNAP alone without calling gather_fence or touching NAS."""
+    import nolookup
+    import openplace
+    if not snap.whole:   # the clones a glob takes there cannot be told, so none of them would be fenced
+        raise _ScanRefused("a folder a confidential entry leads through does not read")
+    projects_norm = openplace._norm(str(common.PROJECTS))
+    projects_real = openplace._norm(nolookup.land(str(common.PROJECTS))[0])
+    proj_bases = tuple(dict.fromkeys((projects_norm, projects_real)))
+    places: set[str] = set()
+
+    def add_place(path: str) -> None:
+        np = openplace._norm(path)
+        places.add(np)
+        for a, b in ((projects_real, projects_norm), (projects_norm, projects_real)):
+            if a != b and (np == a or np.startswith(a.rstrip("/") + "/")):
+                places.add(openplace._norm(b + np[len(a):]))
+
+    for p in snap.closed:
+        add_place(p)
+        base = os.path.basename(p.rstrip("/"))
+        if base:
+            for pb in proj_bases:
+                places.add(openplace._norm(os.path.join(pb, "transcripts", base)))
+        look, _ = nolookup.walk(p)
+        if look is None:
+            continue
+        git_dir = os.path.join(look, ".git")
+        if openplace._away(git_dir):
+            continue
+        try:
+            gst = os.lstat(git_dir)
+        except OSError as exc:
+            if exc.errno in openplace.NOT_THERE:
+                continue
+            raise _ScanRefused(f"a confidential checkout does not read: {exc.strerror or type(exc).__name__}") from exc
+        if not stat.S_ISDIR(gst.st_mode):
+            continue
+        for wt in _worktrees_of(git_dir):
+            wlook, wtext = nolookup.walk(wt)
+            add_place(wt)
+            add_place(wtext)
+            if wlook is not None:
+                add_place(nolookup.land(wt)[0])
+
+    open_places: set[str] = set()
+    for real_main, keys in snap.mains.items():
+        open_places.add(real_main)
+        for k in keys:
+            for pb in proj_bases:
+                open_places.add(openplace._norm(os.path.join(pb, k)))
+    return _slugs_of(places), _slugs_of(open_places), proj_bases
+
+
+def _slug_match(folder: str, slugs: frozenset[str]) -> int:
+    f = folder.lower()
+    return max((len(s) for s in slugs if f == s or f.startswith(s + "-")), default=0)
+
+
+def _discover_window(login_projects: list[tuple[str, str]], conf_slugs: frozenset[str],
+                     open_slugs: frozenset[str], cutoff: float) -> list[tuple[str, str, bool, bool, bool, int]]:
+    """List every 8-day -projects- .jsonl file across LOGIN_PROJECTS before opening any (R4, R5)."""
+    items: list[tuple[str, str, bool, bool, bool, int]] = []
+    seen_files: set[str] = set()
+    for _, real_proj in login_projects:
+        try:
+            with os.scandir(real_proj) as proj_it:
+                dirs = [e.name for e in proj_it
+                        if common.MIRROR_LIVE_AT in e.name and not e.is_symlink()
+                        and e.is_dir(follow_symlinks=False)]
+        except OSError as exc:
+            raise _ScanRefused(f"projects dir cannot be listed: {exc.strerror or type(exc).__name__}") from exc
+        for folder_name in dirs:
+            conf_len = _slug_match(folder_name, conf_slugs)
+            is_fenced = conf_len > 0
+            is_longer_open = is_fenced and _slug_match(folder_name, open_slugs) > conf_len
+            real_folder = os.path.join(real_proj, folder_name)
+            try:
+                with os.scandir(real_folder) as folder_it:
+                    for fentry in folder_it:
+                        if not fentry.name.endswith(".jsonl"):
+                            continue
+                        stem = fentry.name[:-len(".jsonl")]
+                        if not stem:
+                            continue
+                        try:
+                            fst = fentry.stat(follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue
+                        if stat.S_ISDIR(fst.st_mode) or fst.st_mtime < cutoff:
+                            continue
+                        real_file = os.path.join(real_folder, fentry.name)
+                        if real_file in seen_files:
+                            continue
+                        seen_files.add(real_file)
+                        is_reg = stat.S_ISREG(fst.st_mode)
+                        items.append((stem, real_file, is_fenced, is_longer_open, is_reg, fst.st_size if is_reg else 0))
+            except OSError as exc:
+                raise _ScanRefused(f"session dir cannot be listed or stated: {exc.strerror or type(exc).__name__}") from exc
+    return items
+
+
+def _read_cwds(real_file: str) -> tuple[set[str], bool, float]:
+    """Read distinct non-empty string cwds from REAL_FILE without following links; returns (cwds, had_hold_fault,
+    seconds spent decoding JSON, the rest of the call being the read)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    cwds: set[str] = set()
+    fault = False
+    decode_s = 0.0
+    try:
+        fd = os.open(real_file, flags)
+    except OSError:
+        return cwds, True, decode_s
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return cwds, True, decode_s
+        f = os.fdopen(fd, "rb")
+    except OSError:
+        os.close(fd)
+        return cwds, True, decode_s
+    with f:
+        try:
+            for raw in f:
+                if not raw.endswith(b"\n"):
+                    continue
+                if b"\x00" in raw:
+                    fault = True
+                    continue
+                t0 = time.monotonic()
+                try:
+                    obj = json.loads(raw)
+                except (ValueError, RecursionError):
+                    fault = True
+                    continue
+                finally:
+                    decode_s += time.monotonic() - t0
+                if not isinstance(obj, dict):
+                    fault = True
+                    continue
+                cwd = obj.get("cwd")
+                if isinstance(cwd, str) and cwd:
+                    cwds.add(cwd)
+        except OSError:
+            fault = True
+    return cwds, fault, decode_s
+
+
+def _under_exact(path: str, bases: tuple[str, ...]) -> bool:
+    return any(path == b or path.startswith(b.rstrip("/") + "/") for b in bases)
+
+
+def _format_counts(sessions: dict[str, _Session], proj_bases: tuple[str, ...], held_logins: int,
+                   scan_s: float, decode_s: float, git_s: float) -> list[str]:
+    """Format R7 counts without naming any session id or folder."""
+    open_n = guarded_n = hold_n = hold_gone_n = fenced_n = fenced_longer_n = 0
+    open_bytes = guarded_bytes = window_bytes = 0
+    by_reason: dict[str, int] = {r: 0 for r in WITHDRAW_REASONS}
+    for sess in sessions.values():
+        window_bytes += sess.bytes_total
+        if sess.withdraw_reasons:
+            reason = next((r for r in WITHDRAW_REASONS if r in sess.withdraw_reasons), sorted(sess.withdraw_reasons)[0])
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+            if "fenced" in sess.withdraw_reasons:
+                fenced_n += 1
+                if sess.fenced_longer_open and not sess.fenced_real:
+                    fenced_longer_n += 1
+        elif sess.other_hold or sess.gone_cwds:
+            hold_n += 1
+            if not sess.other_hold and sess.gone_cwds and all(_under_exact(os.path.normpath(c), proj_bases) for c in sess.gone_cwds):
+                hold_gone_n += 1
+        elif sess.guarded:
+            guarded_n += 1
+            guarded_bytes += sess.bytes_total
+        elif sess.open_seen:
+            open_n += 1
+            open_bytes += sess.bytes_total
+        else:
+            hold_n += 1
+    withdraw_n = sum(by_reason.values())
+    total = open_n + guarded_n + hold_n + withdraw_n
+    send_n = open_n + guarded_n
+    share = (100.0 * send_n / total) if total else 0.0
+    open_share = (100.0 * open_n / total) if total else 0.0
+    reasons = ", ".join(f"{r}={by_reason[r]}" for r in WITHDRAW_REASONS)
+    extra = [f"{r}={n}" for r, n in sorted(by_reason.items()) if r not in WITHDRAW_REASONS]
+    if extra:
+        reasons = f"{reasons}, {', '.join(extra)}"
+    return [
+        f"mirror counts: share={share:.1f}% ({send_n}/{total}, open-only={open_share:.1f}% {open_n}/{total})",
+        f"sessions: total={total} open={open_n} guarded={guarded_n} hold={hold_n} (gone-projects={hold_gone_n}) "
+        f"withdraw={withdraw_n} (fenced={fenced_n}, fenced-longer-open={fenced_longer_n}) held-logins={held_logins}",
+        f"withdraw: {reasons}",
+        f"bytes: send={open_bytes + guarded_bytes} (open={open_bytes}, guarded={guarded_bytes}) window={window_bytes}",
+        f"timing: scan={scan_s:.2f}s decode={decode_s:.2f}s git={git_s:.2f}s",
+    ]
+
+
+def mirror_counts() -> tuple[bool, list[str]]:
+    """(failed, lines) for the read-only 8-day window counter (S2): never stages, sends or saves state."""
+    try:
+        import nolookup
+        import openplace
+        if not (hasattr(nolookup, "walk") and hasattr(nolookup, "land") and hasattr(common, "guard_kinds")):
+            raise ImportError("a helper openplace needs")
+    except ImportError:
+        return True, ["WARN mirror: the regatta core predates the place rule's helpers — update the regatta plugin; nothing opened"]
+    t_scan0 = time.monotonic()
+    try:
+        snap = openplace.snapshot()
+        home = Path.home()
+        accounts, orca = _load_accounts(home)
+        login_projects, held_logins = _login_projects(home, accounts, orca)
+        conf_slugs, open_slugs, proj_bases = _text_fence(snap)
+        cutoff = time.time() - MIRROR_WINDOW_SECS
+        items = _discover_window(login_projects, conf_slugs, open_slugs, cutoff)
+    except (openplace.Refused, _ScanRefused) as exc:
+        return True, [f"WARN mirror: {exc} — nothing opened"]
+    scan_s = time.monotonic() - t_scan0
+    decode_s = 0.0
+    git_s = 0.0
+    sessions: dict[str, _Session] = {}
+    place_cache: dict[str, tuple[str, Optional[str]]] = {}
+    for stem, real_file, is_fenced, is_longer_open, is_reg, size in items:
+        sess = sessions.setdefault(stem, _Session())
+        sess.bytes_total += size
+        if is_fenced:
+            sess.withdraw_reasons.add("fenced")
+            if is_longer_open:
+                sess.fenced_longer_open = True
+            else:
+                sess.fenced_real = True
+            continue
+        if not is_reg:
+            sess.other_hold = True
+            continue
+        t_read0 = time.monotonic()
+        cwds, fault, file_decode_s = _read_cwds(real_file)
+        decode_s += file_decode_s
+        scan_s += time.monotonic() - t_read0 - file_decode_s
+        if fault or not cwds:
+            sess.other_hold = True
+        for cwd in cwds:
+            if cwd not in place_cache:
+                t_git0 = time.monotonic()
+                place_cache[cwd] = openplace.place(cwd, snap)
+                git_s += time.monotonic() - t_git0
+            ans, _ = place_cache[cwd]
+            if ans == "open":
+                sess.open_seen = True
+            elif ans == "guarded":
+                sess.guarded = True
+            elif ans == "gone":
+                sess.gone_cwds.add(cwd)
+            elif ans == "unread":
+                sess.other_hold = True
+            else:
+                sess.withdraw_reasons.add(ans)
+    return False, _format_counts(sessions, proj_bases, held_logins, scan_s, decode_s, git_s)
 
 
 def mirror_hosts():
@@ -310,19 +839,39 @@ def main():
     if bad:  # `--dryrun` would otherwise run the writing pass over every repo
         sys.exit(f"tend: unknown option {bad[0]}\n" + __doc__.split("\n\n")[0])
     dry = "--dry-run" in args
+    counts = "--counts" in args
+    if counts and "--mirror" not in args:
+        sys.exit("tend: --counts requires --mirror")
     # a SIGTERM (launchd's stop, a timeout) ends tend through SystemExit, so pull() stops its rsync first
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if "--mirror" in args:
         if "--list" in args or any(not a.startswith("--") for a in args):
             sys.exit("tend: --mirror takes no checkout and no --list")
-        failed, lines = mirror(dry)
+        if counts:
+            failed, lines = mirror_counts()
+        else:
+            push_present, _, push_problem = mirror_to()
+            if push_present:
+                if push_problem:
+                    failed, lines = True, [f"WARN mirror: {push_problem}"]
+                elif dry:
+                    failed, lines = mirror_counts()
+                else:
+                    failed, lines = True, ["WARN mirror: push transfer is not built yet — run with --dry-run or --counts"]
+            else:
+                failed, lines = mirror(dry)
         if lines:
             print("\n".join(lines), flush=True)
         sys.exit(1 if failed else 0)
     if "--list" not in args and not any(not a.startswith("--") for a in args):
-        # a bare tend's first step: a WARN line at most, never a failed tend (the header)
+        # a bare tend's first step: a WARN line at most, never a failed tend (the header); when the push key
+        # stands, bare tend skips pushing and does not read the pull list (mirror-push-split S2, R6)
         try:
-            lines = mirror(dry)[1]
+            push_present, _, push_problem = mirror_to()
+            if push_present:
+                lines = [f"WARN mirror: {push_problem}"] if push_problem else []
+            else:
+                lines = mirror(dry)[1]
         except Exception as exc:   # whatever the mirror meets, the repos are still tended
             lines = [f"WARN mirror: {type(exc).__name__}: {exc}"]
         if lines:

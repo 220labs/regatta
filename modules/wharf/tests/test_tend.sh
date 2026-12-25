@@ -422,4 +422,550 @@ assert not sync.invites_due(stamp), "a backwards clock step reopened the hourly 
 print("  ok   simultaneous starts: one hourly pass, held lock skips, backwards clock keeps the stamp")
 PY
 unset REGATTA_CONFIG
+
+echo "mirror-push-split S2: push key, --mirror --counts, window scan, text fence and NAS spy"
+S2="$T/s2"
+mkdir -p "$S2/cfg/regatta" "$S2/cfg/wharf" "$S2/cfg/wharf-runs" "$S2/cfg/lighthouse" "$S2/u" "$S2/real" "$S2/net" "$S2/out"
+ln -s "$S2/real" "$S2/projects"
+echo here > "$S2/cfg/wharf-runs/host"
+echo "$S2/projects" > "$S2/cfg/regatta/projects"
+echo "$S2/net" > "$S2/cfg/lighthouse/nas"
+printf 'guardrepo\n' > "$S2/cfg/regatta/guarded"
+printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$S2/gitconfig"
+env -u CLAUDE_REPOS_JSON -u ACCOUNTS_FILE -u ACCOUNT_ORCA_FILE -u REGATTA_PROJECTS -u REGATTA_CONFIG \
+  HOME="$S2/u" REGATTA_CONFIG="$S2/cfg" REGATTA_PROJECTS="$S2/projects" GIT_CONFIG_GLOBAL="$S2/gitconfig" \
+  python3 - "$M/bin/tend" "$S2" "$M/lib" "$M/../regatta/hooks" <<'PY' || fails=$((fails+1))
+import builtins
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+from unittest import mock
+
+TEND_PATH, S2 = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path[:0] = [sys.argv[3], sys.argv[4]]
+CFG, U, REAL, P, NAS, OUT = S2 / "cfg", S2 / "u", S2 / "real", S2 / "projects", S2 / "net", S2 / "out"
+REGISTRY = CFG / "wharf" / "repos.json"
+ACCOUNTS = CFG / "lighthouse" / "accounts.json"
+ORCA = U / ".claude" / "account-orca.json"
+MIRROR_PULL = CFG / "wharf" / "transcript-mirror"
+MIRROR_TO = CFG / "wharf" / "transcript-mirror-to"
+
+
+def git(at, *args):
+    subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True)
+
+
+def mkrepo(at, commit=True):
+    at.mkdir(parents=True, exist_ok=True)
+    git(at, "init", "-q")
+    if commit:
+        git(at, "commit", "-q", "--allow-empty", "-m", "init")
+    return at
+
+
+def slug(p):
+    return re.sub(r"[^A-Za-z0-9]", "-", str(p))
+
+
+def write_jsonl(path, lines, age_days=0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = b"".join(l if isinstance(l, bytes) else (json.dumps(l) + "\n").encode("utf-8") for l in lines)
+    path.write_bytes(data)
+    if age_days:
+        t = time.time() - age_days * 86400
+        os.utime(path, (t, t))
+    return len(data)
+
+
+def run_tend(*args, extra_env=None):
+    env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run([sys.executable, str(TEND_PATH), *args], capture_output=True, text=True, env=env)
+
+
+def load_tend():
+    ld = importlib.machinery.SourceFileLoader("tend_s2_mod", str(TEND_PATH))
+    spec = importlib.util.spec_from_loader("tend_s2_mod", ld)
+    mod = importlib.util.module_from_spec(spec)
+    ld.exec_module(mod)
+    return mod
+
+
+class Spy:
+    LSTAT = ("lstat", "readlink")
+
+    def __init__(self, nas_root):
+        self.nas = str(nas_root)
+        self.seen, self.opened, self.busy = [], [], False
+        self.strace = shutil.which("strace")
+        self.realpath, self.run = os.path.realpath, subprocess.run
+
+    def look(self, name, path, base="/", follow=True):
+        if self.busy or isinstance(path, int):
+            return
+        self.busy = True
+        typed = os.path.join(base, os.fsdecode(path))
+        folder, last = os.path.split(typed)
+        led = self.realpath(typed) if follow else os.path.join(self.realpath(folder), last)
+        self.busy = False
+        if name in ("open", "os.open"):
+            self.opened.append(typed)
+        if any((x + "/").startswith(self.nas + "/") for x in (typed, led)):
+            self.seen.append((name, typed))
+
+    def wrap(self, owner, name, label=None):
+        real, spy, tag = getattr(owner, name), self, label or name
+
+        class Call:
+            def __call__(self, path=".", *a, **kw):
+                follow = tag not in spy.LSTAT
+                if tag == "os.open" and len(a) >= 1 and isinstance(a[0], int) and (a[0] & getattr(os, "O_NOFOLLOW", 0)):
+                    follow = False
+                spy.look(tag, path, follow=follow)
+                return real(path, *a, **kw)
+        return mock.patch.object(owner, name, Call())
+
+    def git(self, cmd, *a, **kw):
+        here = cmd[cmd.index("-C") + 1] if "-C" in cmd else "/"
+        self.look("git -C", here)
+        if not self.strace:
+            return self.run(cmd, *a, **kw)
+        log = S2 / "strace.log"
+        r = self.run([self.strace, "-f", "-qq", "-e", "trace=file", "-o", str(log), *cmd], *a, **kw)
+        for line in log.read_text(errors="replace").splitlines():
+            m = re.search(r'(\w+)\([^"]*"((?:[^"\\]|\\.)*)"', line)
+            if m and m[1] != "execve":
+                self.look("git " + m[1], m[2], here, "readlink" not in m[1] and m[1] != "lstat" and "NOFOLLOW" not in line)
+                if m[1] == "chdir" and line.rstrip().endswith("= 0"):
+                    here = os.path.join(here, m[2])
+        return r
+
+    def __enter__(self):
+        self.patches = [self.wrap(os, n) for n in ("stat", "lstat", "readlink", "listdir", "scandir")]
+        self.patches += [self.wrap(os, "open", "os.open"), self.wrap(os.path, "realpath"),
+                         self.wrap(builtins, "open"), self.wrap(io, "open"), mock.patch.object(subprocess, "run", self.git)]
+        for p in self.patches:
+            p.start()
+        return self
+
+    def __exit__(self, *_):
+        for p in self.patches:
+            p.stop()
+
+
+# Seed repositories: open, guardrepo, sec (+ local wt + NAS worktree record), sec-x, other, glob-taken wt & plain sub.
+open_r = mkrepo(REAL / "open")
+guard_r = mkrepo(REAL / "guardrepo")
+sec_r = mkrepo(REAL / "sec")
+sec_x_r = mkrepo(REAL / "sec-x")
+other_r = mkrepo(REAL / "other")
+git(sec_r, "worktree", "add", "-q", "--detach", str(REAL / "wt-sec"))
+# Synthetic NAS worktree record in sec/.git/worktrees/nas-wt/gitdir (local file naming a NAS path).
+nas_wt_rec = sec_r / ".git" / "worktrees" / "nas-wt"
+nas_wt_rec.mkdir(parents=True)
+(nas_wt_rec / "gitdir").write_text(f"{NAS}/projects/sec-wt/.git\n")
+# Open repo's linked worktree and plain subfolder taken by confidential globs; open itself must stay open.
+git(open_r, "worktree", "add", "-q", "--detach", str(REAL / "wt-glob-1"))
+(open_r / "sub-1").mkdir()
+(open_r / "sub-empty" / ".git").mkdir(parents=True)
+
+REGISTRY.write_text(json.dumps({
+    "repos": {"open": {}, "guardrepo": {}, "sec": {}, "sec-x": {}},
+    "scopes": {"shut": {"confidential": True, "repos": ["sec", "wt-glob-*", "open/sub-*"]}},
+}))
+
+# 1. R6: option rejections, push key parsing, no pull fallback, bare tend skips push.
+r = run_tend("--counts")
+assert r.returncode != 0 and "--counts" in (r.stderr + r.stdout), r
+r = run_tend("--mirror", "--counts", str(open_r))
+assert r.returncode != 0, r
+r = run_tend("--mirror", "--counts", "--list")
+assert r.returncode != 0, r
+
+# Recording rsync + quiet sync stub for CLI checks.
+rsync_rec = S2 / "rsync-rec"
+rsync_rec.write_text(f"#!/bin/sh\necho ran >> {S2}/rsync.hit\n")
+rsync_rec.chmod(0o755)
+quiet_sync = S2 / "quiet-sync"
+quiet_sync.write_text('#!/bin/sh\necho \'{"systemMessage": ""}\'\n')
+quiet_sync.chmod(0o755)
+cli_env = {"TEND_RSYNC": str(rsync_rec), "TEND_SYNC": str(quiet_sync)}
+
+# --mirror --counts works without transcript-mirror-to and ignores broken transcript-mirror.
+MIRROR_PULL.write_text("-oBadOption\n")
+r = run_tend("--mirror", "--counts", extra_env=cli_env)
+assert r.returncode == 0 and "mirror counts: share=0.0% (0/0, open-only=0.0% 0/0)" in r.stdout, r
+assert not (S2 / "rsync.hit").exists()
+
+# Valid transcript-mirror-to selects push road, ignores pull list, refuses bare --mirror, leaves bare tend tending.
+for valid_to in (
+    "peer-a:.config/regatta/wharf/transcripts\n",
+    "user@peer-b:/srv/u/wharf/transcripts/\n",
+    "peer-a:wharf/transcripts\n#\nweekly\nhost\n",
+):
+    MIRROR_TO.write_text(valid_to)
+    r_dry = run_tend("--mirror", "--dry-run", extra_env=cli_env)
+    assert r_dry.returncode == 0 and "mirror counts:" in r_dry.stdout, (valid_to, r_dry)
+    r_bare = run_tend("--mirror", extra_env=cli_env)
+    assert r_bare.returncode == 1 and "not built yet" in (r_bare.stdout + r_bare.stderr), (valid_to, r_bare)
+    assert not (S2 / "rsync.hit").exists()
+MIRROR_PULL.write_text("peer-a\n")
+r_tend = run_tend(extra_env=cli_env)
+assert r_tend.returncode == 0 and "open: nothing to say" in r_tend.stdout, r_tend
+assert not (S2 / "rsync.hit").exists() and not (CFG / "wharf" / "transcripts").exists()
+
+# Invalid transcript-mirror-to refuses without falling back to valid pull list; bare tend warns and still tends.
+for bad_to in (
+    "",
+    "#\npeer-a:wharf/transcripts\n",
+    "peer-a:wharf/transcripts\npeer-b:wharf/transcripts\n",
+    "peer-a\n",
+    "peer-a::wharf/transcripts\n",
+    "-oProxyCommand=x:wharf/transcripts\n",
+    "here:.config/regatta/wharf/transcripts\n",
+    "Here.example:wharf/transcripts\n",
+    "peer-a:.config/regatta/wharf/other\n",
+    "peer-a:mywharf/transcripts\n",
+    "peer-a:wharf/transcripts/sub\n",
+    "peer-a:foo/../wharf/transcripts\n",
+):
+    MIRROR_TO.write_text(bad_to)
+    r1 = run_tend("--mirror", "--dry-run", extra_env=cli_env)
+    r2 = run_tend("--mirror", extra_env=cli_env)
+    assert r1.returncode == 1 and "WARN mirror:" in r1.stdout, (bad_to, r1)
+    assert r2.returncode == 1 and "WARN mirror:" in r2.stdout, (bad_to, r2)
+    assert not (S2 / "rsync.hit").exists()
+MIRROR_TO.unlink()
+MIRROR_TO.symlink_to(S2 / "no-such-target")
+r_dang = run_tend("--mirror", "--dry-run", extra_env=cli_env)
+assert r_dang.returncode == 1 and "dangling" in r_dang.stdout and not (S2 / "rsync.hit").exists(), r_dang
+r_tb = run_tend(extra_env=cli_env)
+assert r_tb.returncode == 0 and "WARN mirror:" in r_tb.stdout and "open: nothing to say" in r_tb.stdout, r_tb
+assert not (S2 / "rsync.hit").exists()
+MIRROR_TO.unlink()
+MIRROR_PULL.unlink()
+print("  ok   R6: --counts option checks, valid/invalid/dangling transcript-mirror-to, no pull fallback, bare tend")
+
+# 2. Build full multi-login 8-day fixture for R4, R5, R7 and NAS lookup Spy.
+# Home .claude + second login (.claude-b via accounts.json) + Orca login (.claude-orca via account-orca.json)
+# + NAS login + symlinked login + login with symlinked projects + missing login + non-claude login + duplicate spelling.
+c_home = U / ".claude"
+c_b = U / ".claude-b"
+c_orca = U / ".claude-orca"
+c_sym = U / ".claude-sym"
+c_sym_target = U / ".claude-sym-real"
+c_sym_target.mkdir(parents=True)
+c_sym.symlink_to(c_sym_target)
+c_nas_sym = U / ".claude-nas-sym"
+c_nas_sym.symlink_to(NAS / "claude-link")
+c_sym_proj = U / ".claude-sym-proj"
+c_sym_proj.mkdir(parents=True)
+(c_sym_proj / "projects").symlink_to(NAS / "proj-link")
+for d in (c_home / "projects", c_b / "projects", c_orca / "projects"):
+    d.mkdir(parents=True)
+write_jsonl(c_sym_target / "projects" / slug(P / "open") / "s-hidden-sym-login.jsonl", [{"cwd": str(P / "open")}])
+
+ACCOUNTS.write_text(json.dumps({"accounts": [
+    {"label": "acct-home-dup", "home": str(U / "." / ".claude")},
+    {"label": "acct-b", "home": str(c_b)},
+    {"label": "acct-orca", "via": "orca"},
+    {"label": "acct-missing", "home": str(U / ".claude-missing")},
+    {"label": "acct-sym", "home": str(c_sym)},
+    {"label": "acct-nas", "home": f"{NAS}/.claude-nas"},
+    {"label": "acct-nas-sym", "home": str(c_nas_sym)},
+    {"label": "acct-sym-proj", "home": str(c_sym_proj)},
+    {"label": "acct-codex", "provider": "codex", "home": str(U / ".codex-x")},
+]}))
+ORCA.write_text(json.dumps({
+    "_default": True,
+    "acct-orca": {"home": str(c_orca)},
+    "acct-orca-codex": {"home": str(U / ".codex-orca"), "provider": "codex"},
+}))
+
+# Session files under c_home, c_b, c_orca covering every R4/R7 rule.
+hp, bp, op = c_home / "projects", c_b / "projects", c_orca / "projects"
+b_open = write_jsonl(hp / slug(P / "open") / "s-open-only.jsonl",
+                     [{"cwd": str(P / "open")}, b'{"cwd": "/truncated-no-newline"'])
+b_open_orca = write_jsonl(op / slug(P / "open") / "s-open-orca.jsonl", [{"cwd": str(open_r)}])
+write_jsonl(hp / slug(P / "open") / "s-old-9d.jsonl", [{"cwd": str(P / "open")}], age_days=9)
+write_jsonl(hp / "-tmp-scratch-no-proj" / "s-nonproj.jsonl", [{"cwd": str(P / "open")}])
+# Symlinked session dir (must not follow) and symlinked .jsonl pointing into NAS (must hold without following).
+(hp / slug(P / "open-symdir")).symlink_to(NAS / "sym-session-dir")
+(hp / slug(P / "open") / "s-sym-jsonl.jsonl").symlink_to(NAS / "secret.jsonl")
+
+b_guarded = write_jsonl(hp / slug(P / "open") / "s-guarded.jsonl",
+                        [{"cwd": str(P / "open")}, {"cwd": str(P / "guardrepo")}])
+b_merge_g1 = write_jsonl(hp / slug(P / "open") / "s-merge-guard.jsonl", [{"cwd": str(P / "open")}])
+b_merge_g2 = write_jsonl(bp / slug(P / "guardrepo") / "s-merge-guard.jsonl", [{"cwd": str(P / "guardrepo")}])
+
+# Fenced files (MUST NEVER be opened!).
+fenced_files = [
+    hp / slug(P / "sec") / "s-fenced-sec.jsonl",
+    hp / slug(P / "wt-sec") / "s-fenced-wt.jsonl",
+    hp / slug(f"{NAS}/projects/sec-wt") / "s-fenced-nas-wt.jsonl",
+    hp / slug(P / "transcripts" / "sec") / "s-fenced-archive.jsonl",
+    hp / slug(P / "sec-x") / "s-fenced-prefix.jsonl",
+    hp / slug(P / "wt-glob-1") / "s-fenced-glob-wt.jsonl",
+    hp / slug(P / "open" / "sub-1") / "s-fenced-glob-sub.jsonl",
+    bp / slug(P / "sec") / "s-merge-fenced.jsonl",
+]
+for fp in fenced_files:
+    write_jsonl(fp, [{"cwd": str(P / "open")}])
+write_jsonl(hp / slug(P / "open") / "s-merge-fenced.jsonl", [{"cwd": str(P / "open")}])
+
+# Full cwd scan (no early exit) + withdraw reasons.
+write_jsonl(hp / slug(P / "open") / "s-late-other.jsonl", [{"cwd": str(P / "open")}, {"cwd": str(other_r)}])
+write_jsonl(hp / slug(P / "open") / "s-mal-then-other.jsonl", [b"{broken json\n", {"cwd": str(other_r)}])
+write_jsonl(hp / slug(P / "open") / "s-gone-then-other.jsonl", [{"cwd": str(P / "gone-x")}, {"cwd": str(other_r)}])
+write_jsonl(hp / slug(P / "open") / "s-nas-cwd.jsonl", [{"cwd": str(P / "open")}, {"cwd": f"{NAS}/some/dir"}])
+
+# Holds: gone-projects vs non-gone-projects.
+write_jsonl(hp / slug(P / "open") / "s-gone-proj.jsonl",
+            [{"cwd": str(P / "open")}, {"cwd": str(P / "removed-wt")}, {"cwd": str(REAL / "removed-real")}])
+write_jsonl(hp / slug(P / "open") / "s-gone-mixed.jsonl", [{"cwd": str(P / "removed-wt")}, {"cwd": str(OUT / "gone-out")}])
+write_jsonl(hp / slug(P / "open") / "s-gone-dotdot.jsonl", [{"cwd": f"{P}/sub/../../outside/gone"}])
+write_jsonl(hp / slug(P / "open") / "s-gone-and-mal.jsonl", [b"{bad\n", {"cwd": str(P / "removed-wt")}])
+write_jsonl(hp / slug(P / "open") / "s-nul.jsonl", [b'{"cwd": "/x"}\x00\n', {"cwd": str(P / "open")}])
+write_jsonl(hp / slug(P / "open") / "s-zero-cwd.jsonl", [{"type": "summary"}])
+write_jsonl(hp / slug(P / "open") / "s-partial-only.jsonl", [b'{"cwd": "' + str(P / "open").encode() + b'"}'])
+
+tend = load_tend()
+# Positive control for Spy: a deliberate NAS stat must be caught.
+with Spy(NAS) as ctrl:
+    os.path.exists(NAS / "probe-control")
+assert ctrl.seen, "Spy positive control failed to report NAS lookup"
+with Spy(NAS) as ctrl:
+    try:
+        (NAS / "probe-control").read_text()   # pathlib opens through io.open, never builtins.open
+    except OSError:
+        pass
+assert ("open", str(NAS / "probe-control")) in ctrl.seen, ctrl.seen
+
+with Spy(NAS) as spy:
+    failed, lines = tend.mirror_counts()
+assert not failed, lines
+assert spy.seen == [], f"NAS lookup detected: {spy.seen}"
+fenced_reals = {os.path.realpath(fp) for fp in fenced_files}
+opened_fenced = [p for p in spy.opened if os.path.realpath(p) in fenced_reals]
+assert opened_fenced == [], f"fenced files were opened: {opened_fenced}"
+out = "\n".join(lines)
+# Totals:
+# open (2): s-open-only, s-open-orca (open stays open despite wt-glob-1, sub-1, sub-empty!)
+# guarded (2): s-guarded, s-merge-guard
+# hold (8): s-sym-jsonl, s-gone-proj (ONLY gone-projects=1!), s-gone-mixed, s-gone-dotdot,
+#           s-gone-and-mal, s-nul, s-zero-cwd, s-partial-only
+# withdraw (12): fenced=8 (fenced-longer-open=1: s-fenced-prefix), another repository=3, no git answer=1
+# total = 2 + 2 + 8 + 12 = 24; share = 4/24 = 16.7%, open-only = 2/24 = 8.3%
+# held-logins = 5 (acct-missing, acct-sym, acct-nas, acct-nas-sym, acct-sym-proj)
+assert "share=16.7% (4/24, open-only=8.3% 2/24)" in out, out
+assert "sessions: total=24 open=2 guarded=2 hold=8 (gone-projects=1) withdraw=12 (fenced=8, fenced-longer-open=1) held-logins=5" in out, out
+assert "withdraw: fenced=8, confidential=0, holds a confidential place=0, nearer .git=0, another repository=3, no git answer=1" in out, out
+want_open_b = b_open + b_open_orca
+want_guard_b = b_guarded + b_merge_g1 + b_merge_g2
+assert f"bytes: send={want_open_b + want_guard_b} (open={want_open_b}, guarded={want_guard_b}) " in out, out
+assert re.search(r"timing: scan=\d+\.\d+s decode=\d+\.\d+s git=\d+\.\d+s", out), out
+# R7 privacy: no session id, repo name, or folder name in output.
+for secret in ("s-open-only", "s-fenced-sec", "guardrepo", "sec-x", "wt-glob-1", str(S2), ".claude"):
+    assert secret not in out, (secret, out)
+print("  ok   R4/R7: multi-login scan, text fence (unopened), glob-taken wt/plain sub, NAS spy (0 lookups), counts & privacy")
+
+# 3. R5: missing home .claude / missing home .claude/projects / dangling home .claude are no stop (held).
+ORCA.unlink()   # absent non-dangling account-orca.json defaults to {}
+shutil.move(str(c_home / "projects"), str(S2 / "projects-bak"))
+failed, lines = tend.mirror_counts()
+assert not failed and "held-logins=" in "\n".join(lines), lines
+shutil.move(str(S2 / "projects-bak"), str(c_home / "projects"))
+shutil.move(str(c_home), str(S2 / "claude-bak"))
+c_home.symlink_to(S2 / "no-such-claude-dir")   # dangling home .claude is a symlinked login dir -> held, no stop
+failed, lines = tend.mirror_counts()
+assert not failed, lines
+c_home.unlink()
+c_home.symlink_to(c_home)   # a link to itself, then a plain file: neither can hold an account-orca.json
+failed, lines = tend.mirror_counts()
+assert not failed and "held-logins=" in "\n".join(lines), lines
+c_home.unlink()
+c_home.write_text("")
+failed, lines = tend.mirror_counts()
+assert not failed and "held-logins=" in "\n".join(lines), lines
+c_home.unlink()
+shutil.move(str(S2 / "claude-bak"), str(c_home))
+print("  ok   R5: absent account-orca.json -> {}, missing/dangling home .claude and missing projects -> held, no stop")
+
+# 4. R5 refusals: every structural error stops and opens NOTHING (verified with Spy!).
+def assert_refused_opens_nothing(label):
+    with Spy(NAS) as sp:
+        f_flag, f_lines = tend.mirror_counts()
+    assert f_flag and "nothing opened" in "\n".join(f_lines), (label, f_flag, f_lines)
+    opened_jsonl = [p for p in sp.opened if p.endswith(".jsonl")]
+    assert opened_jsonl == [], (label, opened_jsonl)
+
+# A login whose folder cannot be told from its row is refused, never dropped unsaid.
+ORCA.write_text('{"acct-orca": {"home": 123}}')
+assert_refused_opens_nothing("non-string orca home")
+# Torn/malformed/dangling account-orca.json
+ORCA.write_text("{torn")
+assert_refused_opens_nothing("torn orca")
+ORCA.write_text('{"_default": true, "bad": "not-a-dict"}')
+assert_refused_opens_nothing("non-dict orca entry")
+ORCA.unlink()
+ORCA.symlink_to(S2 / "no-such-orca")
+assert_refused_opens_nothing("dangling orca")
+ORCA.unlink()
+
+# Torn/malformed/dangling/missing-beside-overlay accounts.json
+acct_saved = ACCOUNTS.read_text()
+for bad_a in (
+    "{torn",
+    "[]",
+    "{}",
+    '{"acounts": [{"label": "acct-b", "home": "/tmp/x"}]}',
+    '{"accounts": [{"label": "acct-b", "home": 123}]}',
+    '{"accounts": "bad"}',
+    '{"accounts": [1]}',
+    '{"accounts": [{"label": ["bad"], "home": "/tmp/x"}]}',
+    '{"accounts": [{"label": 123, "home": "/tmp/x"}]}',
+):
+    ACCOUNTS.write_text(bad_a)
+    assert_refused_opens_nothing(f"bad accounts {bad_a}")
+ACCOUNTS.unlink()
+ACCOUNTS.symlink_to(S2 / "no-such-accounts")
+assert_refused_opens_nothing("dangling accounts")
+ACCOUNTS.unlink()
+(CFG / "regatta" / "overlay").write_text(str(S2) + "\n")
+assert_refused_opens_nothing("missing accounts beside overlay")
+ACCOUNTS.write_text(acct_saved)
+reg_saved = REGISTRY.read_text()
+REGISTRY.unlink()
+assert_refused_opens_nothing("missing registry beside overlay")
+REGISTRY.write_text(reg_saved)
+(CFG / "regatta" / "overlay").unlink()
+
+# Torn registry and untied guard address
+REGISTRY.write_text("{torn")
+assert_refused_opens_nothing("torn registry")
+REGISTRY.write_text(reg_saved)
+(CFG / "regatta" / "guarded").write_text("https://github.com/no-org/no-repo\n")
+assert_refused_opens_nothing("untied guard address")
+(CFG / "regatta" / "guarded").write_text("guardrepo\n")
+
+# Unlistable projects dir and session dir stop and open nothing (non-root only); unreadable .jsonl holds without stopping.
+if os.geteuid() != 0:
+    try:
+        (bp / slug(P / "guardrepo")).chmod(0o000)
+        assert_refused_opens_nothing("unlistable session dir")
+    finally:
+        (bp / slug(P / "guardrepo")).chmod(0o755)
+    ro_dir = bp / slug(P / "mode0444-dir")
+    ro_dir.mkdir(parents=True)
+    old_f = ro_dir / "old-1970.jsonl"
+    old_f.write_text('{"cwd": "/tmp"}\n')
+    os.utime(old_f, (0, 0))
+    (ro_dir / "subdir.jsonl").mkdir()
+    try:
+        ro_dir.chmod(0o444)
+        assert_refused_opens_nothing("mode-0444 non-searchable session dir")
+    finally:
+        ro_dir.chmod(0o755)
+        shutil.rmtree(ro_dir)
+    try:
+        bp.chmod(0o000)
+        assert_refused_opens_nothing("unlistable projects dir")
+    finally:
+        bp.chmod(0o755)
+    unr = hp / slug(P / "open") / "s-unreadable.jsonl"
+    write_jsonl(unr, [{"cwd": str(P / "open")}])
+    try:
+        unr.chmod(0o000)
+        f_flag, f_lines = tend.mirror_counts()
+        assert not f_flag and "hold=9 (gone-projects=1)" in "\n".join(f_lines), f_lines
+    finally:
+        unr.chmod(0o644)
+        unr.unlink()
+print("  ok   R5: torn/malformed/dangling/overlay-missing registries, accounts, orca & unlistable dirs stop opening nothing")
+
+# 5. A confidential clone's worktree records are judged one by one, and one that cannot be read stops the scan.
+def counts_of():
+    with Spy(NAS) as sp:
+        f_flag, f_lines = tend.mirror_counts()
+    assert not f_flag and sp.seen == [], (f_lines, sp.seen)
+    return "\n".join(f_lines), sp
+
+records = sec_r / ".git" / "worktrees"
+wt_sec_file = os.path.realpath(hp / slug(P / "wt-sec") / "s-fenced-wt.jsonl")
+(records / "far-link").mkdir()
+(records / "far-link" / "gitdir").symlink_to(NAS / "gitdir")
+got, sp = counts_of()
+assert "(fenced=8," in got and wt_sec_file not in map(os.path.realpath, sp.opened), got
+shutil.rmtree(records / "far-link")
+(sec_r / ".git" / "commondir").symlink_to(NAS / "commondir")   # git's own folder leads away: nothing of it is read
+counts_of()
+(sec_r / ".git" / "commondir").unlink()
+if os.geteuid() != 0:
+    for shut in (sec_r, sec_r / ".git", records, records / "wt-sec" / "gitdir"):
+        was = shut.stat().st_mode
+        try:
+            shut.chmod(0o000)
+            assert_refused_opens_nothing(f"unreadable {shut.name}")
+        finally:
+            shut.chmod(was)
+print("  ok   worktree records: one on the NAS frees no sibling, an unreadable one stops the scan, 0 lookups")
+
+# 6. A session filed under an open repo that later moved into a confidential place, above one, or into a nearer .git.
+moved = []
+(open_r / "inner" / ".git").mkdir(parents=True)
+for n, to in enumerate((P / "sec", REAL, P / "open" / "inner")):
+    moved.append(hp / slug(P / "open") / f"s-moved-{n}.jsonl")
+    write_jsonl(moved[-1], [{"cwd": str(P / "open")}, {"cwd": str(to)}])
+got, _ = counts_of()
+assert "withdraw: fenced=8, confidential=1, holds a confidential place=1, nearer .git=1, another repository=3" in got, got
+for f in moved:
+    f.unlink()
+print("  ok   R4: a later cwd in a confidential place, above one or in a nearer .git withdraws the session")
+
+# 7. R7: `scan` holds the read, `decode` json.loads alone.
+real_loads = tend.json.loads
+def slow_loads(raw, *a, **kw):
+    if isinstance(raw, bytes):
+        time.sleep(0.005)
+    return real_loads(raw, *a, **kw)
+one = OUT / "timed.jsonl"
+write_jsonl(one, [{"cwd": "/x"}] * 20)
+with mock.patch.object(tend.json, "loads", slow_loads):
+    cwds, fault, spent = tend._read_cwds(str(one))
+assert cwds == {"/x"} and not fault and spent >= 0.1, (cwds, fault, spent)
+def late_read(real_file):
+    time.sleep(0.02)
+    return {str(P / "open")}, False, 0.0
+with mock.patch.object(tend, "_read_cwds", late_read):
+    _, t_lines = tend.mirror_counts()
+timing = re.search(r"scan=([\d.]+)s decode=([\d.]+)s", t_lines[-1])
+assert float(timing[1]) >= 0.2 and float(timing[2]) == 0, t_lines
+print("  ok   R7: the read is timed as scan, the JSON decode apart")
+
+# 8. A core with no nolookup.py: the repos are still tended, the pull still previewed, the counter says why it stops.
+def old_core(*args, lose="sys.modules['nolookup'] = None"):
+    code = f"import runpy, sys; {lose}; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+    return subprocess.run([sys.executable, "-c", code, str(TEND_PATH), *args], capture_output=True, text=True,
+                          env={**os.environ, **cli_env})
+r = old_core()
+assert r.returncode == 0 and "open: nothing to say" in r.stdout, r
+MIRROR_PULL.write_text("peer-a\n")
+r = old_core("--mirror", "--dry-run")
+assert r.returncode == 0 and "mirror peer-a: would run" in r.stdout, r
+MIRROR_PULL.unlink()
+r = old_core("--mirror", "--counts")
+assert r.returncode == 1 and "core predates" in r.stdout and "Traceback" not in r.stderr, r
+r = old_core("--mirror", "--counts", lose=f"sys.path.insert(0, {sys.argv[4]!r}); import common; del common.guard_kinds")
+assert r.returncode == 1 and "core predates" in r.stdout and "Traceback" not in r.stderr, r
+print("  ok   a core without nolookup: bare tend tends, the pull previews, --counts says the core is too old")
+PY
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }
