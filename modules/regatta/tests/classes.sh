@@ -14,7 +14,7 @@ fails=0
 # `.claude/workflow.json`'s `autofinish_exclude` is hand-kept: a path a live hook or an overlay shim runs from
 # this checkout, missing from it, lands through autofinish unreviewed (the B4-fixes review, 2026-10-20: the core's
 # `hooks/` since B1, plumb's and atlas's hooks and `lib/` since B8 and B10). Live = every file under
-# `modules/*/hooks|lib|shell` (class 3 at least; a `libexec/` file is a job's unless a judge loads it, which
+# `modules/*/gate|hooks|lib|shell` (class 3 at least; a `libexec/` file is a job's unless a judge loads it, which
 # the class-1 case below catches: sextant's `sextant-run` left the list at autofinish-exclude S2);
 # a shim the overlay made with a flag (`--hook`, `--deny`: wired into the hooks);
 # a `bin/<name>` or `libexec/<name>` that docs/contract/autofinish.md's "The gated tools" section names (moved there from AGENTS.md's
@@ -36,11 +36,11 @@ exclude = tuple(json.load(open(wf)).get("autofinish_exclude") or ())
 live = {}
 def rel(path): return os.path.relpath(path, root)
 for d in sorted(os.listdir(os.path.join(root, "modules"))):
-    for sub in ("hooks", "lib", "shell"):
+    for sub in ("gate", "hooks", "lib", "shell"):
         top = os.path.join(root, "modules", d, sub)
         for dp, _, ns in os.walk(top):
             for n in ns:
-                live.setdefault(rel(os.path.join(dp, n)), "a hook, lib or shell file")
+                live.setdefault(rel(os.path.join(dp, n)), "a gate, hook, lib or shell file")
     # a module's `limits` file: the core's live_keys reads it in every hook, and it names the keys a live/ file may
     # stand over (live-limits review, round 2: a data file a judge reads, which no import shows)
     if os.path.isfile(os.path.join(root, "modules", d, "limits")):

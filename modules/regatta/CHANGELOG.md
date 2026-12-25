@@ -35,7 +35,7 @@
   the token lost; `filing_writer()` names a subject line's writer, or none where the config can name no login whose notes
   count; `line_writer()` takes a queue card's line that names none for the card's own.
 
-- vendor-github-parity-redo S9 (dormant until S3 and S4): new `hooks/run_context.py`, a session's run record.
+- vendor-github-parity-redo S9 (dormant until S4): new `hooks/run_context.py`, a session's run record.
   `stamp(pid, fields)` writes a 0600 record keyed on the process's pid and start in the login's
   `.local/state/regatta/run-context/`; `read()` gives the strictest of every record the reader's ancestors hold
   (`/proc` on Linux, one `/bin/ps -A` on macOS) once one is a session's, and with none unattended and every

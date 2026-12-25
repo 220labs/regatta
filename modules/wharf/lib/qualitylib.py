@@ -385,7 +385,7 @@ NEEDLES = {"sed-i": ("sed",), "date-r": ("date",), "cut-c": ("cut",),
            "patch-id-stable": ("patch-id",), "heredoc-loop": ("done",),
            "model-pin": ("claude-opus-", "claude-sonnet-", "claude-haiku-", "claude-fable-")}
 # live code alone: a bench pins its arms on purpose, and a test's fixtures record what once served
-MODEL_PIN_PATHS = re.compile(r"modules/[^/]+/(?:bin|lib|libexec|hooks)/")
+MODEL_PIN_PATHS = re.compile(r"modules/[^/]+/(?:bin|gate|lib|libexec|hooks)/")
 PY_LINE_RULES = ("sed-i", "pkill-f", "patch-id-stable", "model-pin")   # shell inside Python strings: argv text, shell=True
 GIT_IN_PY = re.compile(r"""["'](?:--write-tree|--update-refs|--verbatim)["']""")
 # `--merge-base` is merge-tree's at 2.40 (git diff's is 2.30): read only beside a "merge-tree" argument

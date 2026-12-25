@@ -41,7 +41,7 @@ QUOTED = re.compile(r'"([A-Za-z_][A-Za-z0-9_.-]*)"')   # a sibling folder named 
 
 def module_source(name):
     parts = PurePosixPath(name).parts
-    return (len(parts) >= 4 and parts[0] == "modules" and parts[2] in ("bin", "hooks", "lib", "libexec")
+    return (len(parts) >= 4 and parts[0] == "modules" and parts[2] in ("bin", "gate", "hooks", "lib", "libexec")
             and "__pycache__" not in parts)
 
 

@@ -153,6 +153,16 @@
 - `github-repo`'s first push may take 30 minutes, not two: it carries a whole history, and one cut at that bound says the push
   failed, with no traceback (test-env S21, 2026-12-22).
 
+- vendor-github-parity-redo S13 (2026-12-25): `gate/gh`, the gh gate's frame, dormant (nothing puts it on PATH before
+  S4). A `gh` started by name is judged from its final words and the files they name, then the next gh on PATH runs. Its
+  context is the run record alone: the caller's environment moves neither the record, the registry nor the login's
+  home. A write carries the machine account's token (none, no write), a read the host's login from the login's own gh
+  config; the caller's own tokens, `GH_CONFIG_DIR` and `GH_HOST` are dropped. Where the caller's `HOME`,
+  `XDG_CONFIG_HOME` or `GH_CONFIG_DIR` names another place, a verb on the host's own login (`auth`, `alias`, `config`,
+  an extension's install, `codespace ssh`) refuses. `-R` or `GH_REPO` names a repository as OWNER/NAME alone. Until S11
+  every call refuses on a host whose registry holds a confidential scope; until S12, unattended, no write the brake
+  names (one that may reach the run's own pull request) passes, and each `pr create` is a draft. `gh help` of gh's own
+  verbs and `gh version` pass anywhere. `gh api --help` now points to `gh help api`. Cases in `tests/test_gh_gate.py`.
 - vendor-github-parity-redo S2 (2026-12-23): `hooks/gh_policy.py` judges `gh api` as a request and writes the call out
   again, `api --method M <path> --input -` with its JSON body on stdin (`Verdict.stdin`), still dormant until the gate.
   An endpoint a server could read another way refuses (a dot segment, `//`, `;`, `#`, a double encoding, a host but
