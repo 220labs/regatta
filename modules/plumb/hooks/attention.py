@@ -112,12 +112,18 @@ CHANNELS = {
     "notice": ("this log: event Notification, type in NOTICE_TYPES", ("<notification type>",)),
     "relay": ("this log: event Relay, written by bin/asklib.py through record()",
               ("answered", "escalated")),
+    "gate": ("this log: event StopGate, written by keel's paste-paths --stop-hook through record()",
+             ("manager", "deliverable:sent", "deliverable:doc", "deliverable:keel line")),
     "trust": ("state, not events: repos untrusted per login (bin/trust-projects --check)", ("<login>",)),
 }
 # relay: a run's question sent to its skipper. `answered` — the skipper settled it without the owner:
 # an interruption avoided, counted apart from the total; `escalated` — it went on to the owner, who then
 # sees it through another channel (ask, handoff), so it is not added to the total a second time.
 RELAY_KINDS = CHANNELS["relay"][1]
+# gate: a shown correction from keel's Stop hook — `manager` for the old role wording in workflow prose,
+# or `deliverable:<sent|doc|keel line>` for a turn deliverable missing from the final message. Not in the
+# total: the block is already counted in `repeat`.
+GATE_KINDS = CHANNELS["gate"][1]
 NOTICE_TYPES = {"elicitation_dialog", "elicitation_url_dialog", "agent_needs_input", "worker_permission_prompt"}
 
 

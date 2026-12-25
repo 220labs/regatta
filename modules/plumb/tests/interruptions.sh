@@ -64,6 +64,8 @@ for e in '"Notification","notification_type":"idle_prompt","message":"Claude is 
   echo "{\"hook_event_name\":$e,\"session_id\":\"s3ss10n-id\",\"cwd\":\"$P/harbor\"}" | python3 "$B/../hooks/attention.py"
 done
 python3 -c "import sys; sys.path.insert(0, '$B/../hooks'); import attention as a; a.record('Relay', 'escalated', detail='merge now?', session='runabcdef99', cwd='$P/bakery')"
+# the Stop gate's shown corrections (keel's paste-paths gate_record): only the four accepted labels count
+python3 -c "import sys; sys.path.insert(0, '$B/../hooks'); import attention as a; [a.record('StopGate', t, k, d, 'gatesess01', '$P/household') for t, k, d in (('manager', '', ''), ('deliverable', 'doc', 'leaked-detail'), ('paste', 'dispatch', ''), ('nope', 'x', ''), ('deliverable', 'other', ''), ('manager', 'extra', ''), ('deliverable:doc', '', ''))]"
 
 # sessionpipe's outbox: a session the hook never logged (counted), the hook's own session (a copy, not counted)
 python3 - "$T/outbox/s.jsonl" <<'EOF'
@@ -198,7 +200,13 @@ check "$(echo "$J" | j '[r["kind"] for r in d["rows"] if r["channel"]=="notice"]
 check "$(echo "$J" | j 'sorted(d["channels"]["relay"]["kinds"].items())')" "[('answered', 1), ('escalated', 1)]" "relays from record(), both kinds"
 check "$(echo "$J" | j 'd["total"]')" "18" "the total leaves relays and unattended repeats out: 6 ask + 6 handoff + 3 repeat + 2 permission + 1 notice"
 check "$(echo "$J" | j 'd["total"] == sum(c["in_total"] for c in d["channels"].values()), d["outside_total"], sum(c["n"] for c in d["channels"].values()) - d["total"]')" \
-  "True {'relay': 2, 'unattended': 2} 4" "  the total is the channels' in_total summed; what each n holds beyond it, in outside_total (evolve-readers)"
+  "True {'relay': 2, 'gate': 2, 'unattended': 2} 6" "  the total is the channels' in_total summed; what each n holds beyond it, in outside_total (evolve-readers)"
+check "$(echo "$J" | j 'sorted(d["channels"]["gate"]["kinds"].items()), d["channels"]["gate"]["in_total"], [r["question"] for r in d["rows"] if r["channel"] == "gate"]')" \
+  "[('deliverable:doc', 1), ('manager', 1)] 0 ['', '']" "the Stop gate's corrections by label (event StopGate), unknown and dropped types left out, detail blank, none in the total"
+check "$("$B/interruptions" --days 7 --no-memo | grep '^| refused by the Stop gate .* | 2 | ' | grep 'deliverable:doc 1' | grep -c 'manager 1')" "1" "  and the table prints them on a row of their own"
+python3 -c "import os, sys; os.environ['ATTENTION_LOG_DIR']='$T/gate4'; sys.path.insert(0, '$B/../hooks'); import attention as a; [a.record('StopGate', t, k, '', 'gatesess02', '$P/household') for t, k in (('deliverable', 'sent'), ('deliverable', 'keel line'), ('land', ''))]"
+check "$(ATTENTION_LOG_DIR="$T/gate4" "$B/interruptions" --days 7 --no-memo --json | j 'sorted(d["channels"]["gate"]["kinds"].items()), d["channels"]["gate"]["in_total"]')" \
+  "[('deliverable:keel line', 1), ('deliverable:sent', 1)] 0" "  sent and keel line labels count too; dropped land is ignored"
 check "$(echo "$J" | j 'd["channels"]["repeat"]["n"], d["channels"]["repeat"]["in_total"], d["channels"]["relay"]["in_total"], d["rows_note"]')" \
   "5 3 0 every row, newest first; a confidential scope's blanked" "  repeat's n holds its two unattended rows, its in_total not; rows listed, said"
 check "$("$B/interruptions" --days 7 --no-memo --json | j 'd["rows"], d["rows_note"], d["total"]')" \
@@ -270,14 +278,16 @@ check "$(f 'sorted({r["project"] for r in d["rows"] if r.get("fenced")})')" "['(
 check "$(f 'sum(1 for r in d["rows"] if r.get("fenced") and (r["question"] or r["answer"] or r["note"] or r["recommended"] or r["session"]))')" "0" \
   "  and none keeps its question, pick, answer, note or file"
 check "$(f 'sum(1 for r in d["rows"] if "_where" in r)')" "0" "  no row carries the paths it was judged by"
+check "$(f '[(r["project"], r.get("fenced", False), r["session"], r["question"]) for r in d["rows"] if r["channel"] == "gate"]')" "[('(confidential)', True, '', ''), ('(confidential)', True, '', '')]" \
+  "  a Stop gate row is fenced as a relay row wherever a scope is confidential, with no leaked identifiers"
 check "$(f 'sorted({r["project"] for r in d["rows"] if not r.get("fenced")})')" "['household']" "  the open scope's rows quoted as before"
 check "$(f 'sorted(d["trust_waiting"][".claude"])')" "['(confidential)', '~/projects/household']" "  an untrusted confidential repo counted, not named"
 out=$(CLAUDE_REPOS_JSON="$T/repos.json" "$B/interruptions" --days 0 --list all)
 check "$(echo "$out" | grep -c 'Q-\|harbor\|bakery\|Pick ')" "0" "--list all: no confidential text"
 check "$(echo "$out" | tail -1 | sed 's/^([0-9]* rows/(N rows/')" "(N rows of a confidential scope: counted, not listed — its own pass reads them)" "  one line counts them"
 SJ=$(CLAUDE_REPOS_JSON="$T/repos.json" "$B/interruptions" --days 0 --json --list all --scope node)
-check "$(echo "$SJ" | j 'd["scope"], d["channels"]["ask"]["n"], d["channels"]["memo"]["n"], d["channels"]["permission"]["n"], sorted({r["project"] for r in d["rows"]})')" \
-  "node 7 2 1 ['bakery', 'harbor']" "--scope node: its own rows, quoted (all history: the 2020 call too), household's gone"
+check "$(echo "$SJ" | j 'd["scope"], d["channels"]["ask"]["n"], d["channels"]["memo"]["n"], d["channels"]["permission"]["n"], d["channels"]["gate"]["n"], sorted({r["project"] for r in d["rows"]})')" \
+  "node 7 2 1 0 ['bakery', 'harbor']" "--scope node: its own rows, quoted (all history: the 2020 call too), pathless gate and household gone"
 check "$(echo "$SJ" | j '"partial" in d')" "False" "  the shared attention log judged per record: a whole result, not partial"
 check "$(echo "$SJ" | j 'sum(1 for r in d["rows"] if r["question"] == "Q-rec")')" "1" "  the question text is there"
 check "$(echo "$SJ" | j 'd["trust_waiting"]')" "{'.claude': ['~/projects/bakery']}" "  its untrusted repo named, the other scope's left out"
@@ -445,7 +455,7 @@ cp -R "$B/.." "$BR/plumb"; echo 'raise RuntimeError("probe: corpus broken")' >> 
 ln -s "$(cd "$B/../../regatta" && pwd)" "$BR/regatta"
 BJ=$(INTERRUPTIONS_PROJECTS="$BR/empty" INTERRUPTIONS_SOURCES="$BR/empty" ATTENTION_LOG_DIR="$BR/empty" INTERRUPTIONS_OUTBOX="$BR/empty" \
   "$BR/plumb/bin/interruptions" --days 1 --no-memo --json 2>/dev/null | j 'sorted(d["channels"])')
-check "$BJ" "['ask', 'handoff', 'memo', 'notice', 'permission', 'relay', 'repeat']" "  --no-memo still reads every channel"
+check "$BJ" "['ask', 'gate', 'handoff', 'memo', 'notice', 'permission', 'relay', 'repeat']" "  --no-memo still reads every channel"
 
 echo "no peers: the regatta core alone (regatta-modules G13, G14)"
 PR="$(cd "$B/.." && pwd)"
@@ -471,6 +481,9 @@ i = L('interruptions', '$PM/bin/interruptions').load_module(); print(i.trust_wai
 check "$out" "{} resend it:  True" "G13, G14: no trust-projects (lighthouse): no trust row; no keel: paste-paths' phrases as literals, ask_parts from the copy"
 check "$(cat "$T/pl.err")" "interruptions: bin/keel unreadable (FileNotFoundError: keel not installed); its ask_parts taken from the copy here
 interruptions: paste-paths unreadable (FileNotFoundError: keel not installed); its phrases taken as literals" "  …each said in one line"
+check "$(env REGATTA_HOME="$PL" CLAUDE_CONFIG_DIR="$T/no-plugins" INTERRUPTIONS_PROJECTS="$BR/empty" INTERRUPTIONS_SOURCES="$BR/empty" INTERRUPTIONS_OUTBOX="$BR/empty" INTERRUPTIONS_LOGINS="" \
+  "$PM/bin/interruptions" --days 7 --no-memo --json 2>/dev/null | j 'sorted(d["channels"]["gate"]["kinds"].items()), d["channels"]["gate"]["in_total"], d["outside_total"]["gate"]')" \
+  "[('deliverable:doc', 1), ('manager', 1)] 0 2" "  and StopGate rows read with no keel installed"
 
 echo "a confidential scope's words stay out of the shared log (cr-s2-redo S6)"
 CA="$T/conf-att"; CN="$P/node-kb"; CO="$P/open-x"; CW="$T/elsewhere/wt"; HK="$B/../hooks/attention.py"

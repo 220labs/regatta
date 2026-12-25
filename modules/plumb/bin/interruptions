@@ -36,6 +36,9 @@ stuff to terminal, and asking me to log in and do something counts too". The cha
               ask channel's and is left out.
   notice      any other Notification but "waiting for your input" and the permission dialog's
               repeat — an auto-mode proposal, an elicitation, a login message.
+  gate        a shown correction from keel's Stop hook (hooks/attention.py's log, event StopGate;
+              GATE_KINDS): `manager` or `deliverable:<sent|doc|keel line>`. Not in the total, like
+              relay: the block is the repeat channel's row.
   trust       not an event: the repos still untrusted per login dir (bin/trust-projects --check).
               The trust dialog fires no hook, so the count is the dialogs still waiting to open.
 
@@ -50,7 +53,7 @@ for a standing permission, a verb the session runs itself, or a login done once 
 `--list predictable` prints the predictable rows, `--list all` every row, newest first, for
 Aurora's dream (question 5). Under `--json` the rows are in `rows` only with `--list`; without it `rows`
 is empty and `rows_note` says why. The JSON's `total` is the sum of each channel's `in_total` (its `n`
-less what is outside the total: relays and unattended repeats, counted in `outside_total`).
+less what is outside the total: relays, gate corrections and unattended repeats, counted in `outside_total`).
 An answer whose introducing commit cannot be proved stays out of dated windows; `--days 0`
 keeps it as `undated` (`ts: null` in JSON), after the dated rows. A followed move of the same document
 preserves an unchanged answer's proven date. A move Git cannot follow, a re-dated memo or a changed
@@ -180,7 +183,7 @@ STOP_FEEDBACK = "Stop hook feedback:"  # how Claude Code writes a Stop hook's bl
 AUTO_APPROVED = {"EnterWorktree", "ExitWorktree"}
 QUESTION_CHANNELS = ("ask", "memo")
 OTHER_CHANNELS = ("handoff", "repeat", "permission", "notice")
-assert set(QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "trust")) == set(attention.CHANNELS)
+assert set(QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "gate", "trust")) == set(attention.CHANNELS)
 
 
 def project_of(cwd, path=None):
@@ -807,6 +810,12 @@ def attention_rows(since, members=None):
                 # path of its own: fenced wherever a scope is confidential (S4 review, 2026-10-22).
                 rows.append(row("relay", ts, project_of(a.get("cwd")), a.get("session") or "",
                                 a.get("detail") or "", typ))
+            elif ev == "StopGate" and isinstance(typ, str) and isinstance(tool, str) and ":" not in typ and ":" not in tool:
+                kind = "%s:%s" % (typ, tool) if tool else typ
+                if kind in getattr(attention, "GATE_KINDS", ()):
+                    # A deliverable can belong to a different scope from cwd, so keep relay's
+                    # pathless row: fenced wherever a scope is confidential.
+                    rows.append(row("gate", ts, project_of(a.get("cwd")), a.get("session") or "", "", kind))
     for f in sorted(glob.glob(str(OUTBOX / "*.jsonl"))):
         for line in source_lines(f):
             if '"attention.needed"' not in line:
@@ -895,17 +904,17 @@ def _memo_rows(since, members=None):
 
 
 def in_total(r):
-    # relay rows are not in the total: an answered one never reached the owner, an escalated one
-    # reaches the owner through another channel (hooks/attention.py, RELAY_KINDS); nor is an unattended
-    # repeat (nobody watched)
-    return r["channel"] != "relay" and r["kind"] != "unattended"
+    # relay and gate rows are not in the total: an answered relay never reached the owner, an escalated
+    # one reaches the owner through another channel (hooks/attention.py, RELAY_KINDS), a gate correction's
+    # block is already counted in repeat, and an unattended repeat had nobody watching.
+    return r["channel"] not in ("relay", "gate") and r["kind"] != "unattended"
 
 
 def summarise(rows, days, trust):
     # the total is the sum of the channels' `in_total`, so it adds up from what is printed (evolve-readers:
     # a reader that summed the channels' `n` got 135 against a total of 133, the two unattended repeats)
     out = {"days": days, "total": sum(1 for r in rows if in_total(r)), "channels": {}}
-    for ch in QUESTION_CHANNELS + OTHER_CHANNELS + ("relay",):
+    for ch in QUESTION_CHANNELS + OTHER_CHANNELS + ("relay", "gate"):
         rs = [r for r in rows if r["channel"] == ch]
         kinds = collections.Counter(r["kind"] for r in rs)
         c = out["channels"][ch] = {"n": len(rs), "in_total": sum(1 for r in rs if in_total(r)),
@@ -927,8 +936,9 @@ def summarise(rows, days, trust):
     ranked = [r for r in q if r["kind"] not in UNRANKED_KINDS]  # as per channel: the ones that offered a pick
     out["predictable_pct"] = round(100 * out["predictable"] / len(ranked)) if ranked else None
     out["trust_waiting"] = trust
-    out["outside_total"] = {"relay": out["channels"]["relay"]["n"],
-                            "unattended": sum(1 for r in rows if r["channel"] != "relay" and r["kind"] == "unattended")}
+    out["outside_total"] = {"relay": out["channels"]["relay"]["n"], "gate": out["channels"]["gate"]["n"],
+                            "unattended": sum(1 for r in rows if r["channel"] not in ("relay", "gate")
+                                              and r["kind"] == "unattended")}
     return out
 
 
@@ -1155,6 +1165,10 @@ def main(argv=None):
     print("| relayed to a skipper, not in the total: answered without the owner · escalated | %d | %s | %d · %d |" % (
         r["n"], "–" if r["per_week"] is None else r["per_week"],
         r["kinds"].get("answered", 0), r["kinds"].get("escalated", 0)))
+    g = s["channels"]["gate"]
+    print("| refused by the Stop gate before the owner saw them, not in the total | %d | %s | %s |" % (
+        g["n"], "–" if g["per_week"] is None else g["per_week"],
+        ", ".join("%s %d" % (k, n) for k, n in list(g["kinds"].items())[:6]) or "–"))
     t = s["trust_waiting"]
     print("| trust dialogs waiting (untrusted repos, per login) | %d | – | %s |" % (
         sum(len(v) for v in t.values()), ", ".join("%s %d" % (k, len(v)) for k, v in t.items()) or "–"))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `hooks/attention.py` gains the `gate` channel (`GATE_KINDS`: `manager`, `deliverable:sent`, `deliverable:doc`,
+  `deliverable:keel line`) for `StopGate` events from keel's Stop hook. `bin/interruptions` counts only those four
+  labels on a row of their own, outside the total like `relay` (`repeat` already counts the block), ignores unknown
+  kinds, keeps row text blank, and fences each row pathlessly as a `relay` row (stop-gate-redo S1).
 - `usage-report`'s export carries a run record's `put_at`, `why`, `work`, `fix_round` and the links between the runs of one
   piece of work, and the export, the push and `trim`'s own reads take these and the sizing stamps of review-gate,
   build-review and the lander through one set of validators: closed words, counts, references and digests, unknown as
