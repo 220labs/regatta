@@ -103,7 +103,7 @@
                                      #   Steps views, no auto-add filter taking job, machine account collaborator, and
                                      #   the machine token's project scope: ok, made, owed or FAIL); --create under the
                                      #   owner's login creates them
-    helm issues pass [--dry-run]     # jobs and queue-line comments; attended and helm/issues-armed=yes until S5
+    helm issues pass [--dry-run]     # ships, steps, jobs, queue-line comments and the Project's fields; attended and helm/issues-armed=yes until S5
                                      #   --dry-run prints each write instead: any host, no token, a cursor and map of its own
     helm issues report [--json] [--days N]   # G2 to G5 from the writer's own record of its calls (default 7 days)
     helm issues timer --plist | --check | --install | --remove
@@ -1964,7 +1964,7 @@ def main(argv=None):
     g = is_setup.add_mutually_exclusive_group()
     g.add_argument("--check", action="store_true"); g.add_argument("--create", action="store_true")
     is_setup.add_argument("--json", action="store_true")
-    ps = isp.add_parser("pass", help="write jobs' queue lines (attended, armed issues host only until S5)")
+    ps = isp.add_parser("pass", help="write ships, steps and jobs' queue lines (attended, armed issues host only until S5)")
     ps.add_argument("--dry-run", action="store_true", dest="dry", help="print each write; nothing is sent, on any host")
     rp = isp.add_parser("report", help="G2 to G5 from the writer's record of its calls")
     rp.add_argument("--json", action="store_true")

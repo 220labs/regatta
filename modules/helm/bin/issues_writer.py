@@ -1,4 +1,4 @@
-"""helm issues pass, report, timer — a job's queue lines and state under its step's or its day's issue (queue-issues S3, S7 to S10).
+"""helm issues pass, report, timer — a job's queue lines and state under its step's or its day's issue, and the ships above the steps (queue-issues S3, S4, S7 to S10).
 
 The first pass arms its cursor at the moves log's tip, its issue map read back from
 the ships repo's issues (a dry run's starts empty).
@@ -19,7 +19,12 @@ alone (Refused: a create's lines are counted, a state is tried for SETTLE_TRIES 
 A create and a comment are recorded before they are sent, so one whose answer was lost
 is found by its marker, never sent twice. A host with no state (the key moved there) or one
 of another ships repo rebuilds the map from the issues' own markers as it arms, and
-catches it up with the log, writing nothing (rebuild, catch_up). `pass --dry-run` prints
+catches it up with the log, writing nothing (rebuild, catch_up). A doc whose step a put
+names is a ship: its issue holds every step of the plan as a sub-issue (a done one closed,
+an open one blocked by the steps its `after:` names) and a table, edited every DOC_EVERY at
+most, and closes when the doc on main reads built, measured or superseded (sail). Ships,
+steps and days stand on the Project (helm/ships-project), with a Status and a Host there;
+with no Project, or one the token may not write, the labels alone carry the state (board_sweep). `pass --dry-run` prints
 what a pass would write, with a cursor and a map of its own; `report` reads the writer's own
 record of its calls; `timer` is the 60-second job. Until S5 a real pass refuses unattended
 callers and requires helm/issues-armed=yes.
@@ -43,17 +48,20 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 
 import helmlib
 import issues as home
 
 WRITE_GAP = 1.0
 HOUR_CONTENT_MAX = 400       # content-creating writes in any rolling hour (GitHub's limit is 500)
+LINES_KEEP = 100             # of them, what the Project's adds leave to the jobs' lines
 NOT_BEFORE_DEFAULT = 60      # the wait after a refusal that names none
 COMMENT_LINES = 60           # lines in one comment: a catch-up's batch goes as several, each under GitHub's body size
 SETTLE_TRIES = 10            # passes a state GitHub answers 422 is tried in, then it is left and counted
 REMAKE_MAX = 2               # issues made anew for one day or step whose own keep going; then the last one's row stays
 TOO_FAST_RE = re.compile(r"submitted too quickly|secondary rate|spammed", re.I)   # a 422 that asks for a wait, not a no
+LIMIT_RE = re.compile(r"rate limit|submitted too quickly", re.I)   # and a GraphQL error that does
 CACHED_CODE = 5              # == dispatch-queue's MOVES_CACHED: `moves --cached-code` read this host's last fetch
 CLOCK_SKEW = 120   # how far apart two hosts' clocks may stand and an entry's lines still be put in the order written
 ARM_LOOKBACK = 14 * 86400
@@ -77,6 +85,19 @@ OUTCOME_OK = ("launched", "landed", "built", "merged", "done", "clean")
 STATE_OF = {"queued": "queued", "transferring": "queued", "claimed": "claimed", "waiting": "claimed",
             "running": "running", "landing": "landing", "relayed": "stopped", "parked": "stopped"}
 ENDED = ("ended", "done")
+STEP_SHUT = ("done", "superseded", "removed")   # a step's words in its plan that close its issue; the last is this writer's own, for one the plan dropped
+SHIP_SHUT = {"built": "completed", "measured": "completed", "superseded": "not_planned"}   # a doc's words that close its ship
+SHIP_STATES = ("running", "landing", "claimed", "queued", "stopped", "lost", "planned")   # an open ship's Status: the first of these a step of it has
+PROJECT_EVERY = 86400        # the Project's ids are read again after this long
+PROJECT_RETRY = 3600         # and one that did not answer, after this
+OFF_AFTER = 7 * 86400        # a new host leaves an issue closed longer than this as the Project has it
+ADD_ITEM = """mutation($project: ID!, $content: ID!) {
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item {
+    id
+    status: fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
+    host: fieldValueByName(name: "Host") { ... on ProjectV2ItemFieldTextValue { text } }
+  } }
+}"""
 LANDER_PUTS = ("land", "no-handover")   # == dispatch-queue's LAND_PUT_CODES: the built parks whose landing the lander puts
 # the two shapes dispatch-queue writes an outcome in: end_op's reason, and a finish's commit
 END_WHY_RE = re.compile(r"^(?:its run ended|finished \S+ on \S+):\s*([\w-]+)")
@@ -113,6 +134,10 @@ class Gone(Stop):
 
 class Refused(Stop):
     """GitHub will not take one write as sent (a 422): that write's alone, the pass goes on."""
+
+
+class NoScope(Refused):
+    """The Project is not this token's to read or to write."""
 
 
 def _common():
@@ -276,7 +301,7 @@ def uids(lines):
 def step_keys(repo, line):
     """The step keys a put or held LINE of REPO names, `<repo>:<doc>#S<n>`, from its `steps` (["docs/x.md S3", …]), the
     path normalised as keel's and wharf's `pr` do: `./docs/x.md` is the same step, and so is the archived
-    `docs/record/x.md` (doc_steps reads either)."""
+    `docs/record/x.md` (doc_plan reads either)."""
     out = []
     for s in line["steps"] if isinstance(line.get("steps"), list) else ():
         doc, _, sid = str(s).rpartition(" ")
@@ -284,6 +309,11 @@ def step_keys(repo, line):
         if doc and re.fullmatch(r"S\d+", sid) and key not in out:
             out.append(key)
     return out
+
+
+def ship_of(key):
+    """The key of the ship a step's KEY is of: `<repo>:<doc>`."""
+    return key.rpartition("#")[0]
 
 
 def step_parts(key):
@@ -303,29 +333,39 @@ def keel():
         return None
 
 
-def doc_steps(repo, doc):
-    """{"S<n>": status word} of DOC's Action plan on REPO's main (origin's; the local one only where there is no origin's), by
-    keel's own parser; {} where the checkout, the doc or keel does not read: such a step waits for its landing's keyword.
-    A doc archived since its step was named reads under docs/record/."""
+def doc_plan(repo, doc):
+    """DOC's Action plan on REPO's main (origin's; the local one only where there is no origin's), by keel's own parser:
+    {"words": {"S<n>": status word}, "steps": keel's rows, "word", "status": the doc's own, "title", "url": its address on
+    GitHub, "repo_url"}; {} where the checkout, the doc or keel does not read: such a step waits for its landing's
+    keyword, and its ship for a later sweep. A doc archived since its step was named reads under docs/record/."""
     root = helmlib.repo_dir(repo)
     if not (root and keel()):
         return {}
     main = _common().primary_branch(root)
-    at, quiet = ["git", "-C", str(root)], dict(capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
+    at, quiet_ = ["git", "-C", str(root)], dict(capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
     try:
-        origin = subprocess.run(at + ["rev-parse", "-q", "--verify", "refs/remotes/origin/" + main], **quiet).returncode == 0
+        origin = subprocess.run(at + ["rev-parse", "-q", "--verify", "refs/remotes/origin/" + main], **quiet_).returncode == 0
         for path in (doc, re.sub(r"^docs/(?=[^/]+$)", "docs/record/", doc)):
-            r = subprocess.run(at + ["show", "%s:%s" % ("origin/" + main if origin else main, path)], **quiet)
+            r = subprocess.run(at + ["show", "%s:%s" % ("origin/" + main if origin else main, path)], **quiet_)
             if r.returncode == 0:
                 break
+        remote = subprocess.run(at + ["config", "--get", "remote.origin.url"], **quiet_).stdout.decode("utf-8", "replace").strip()
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}
     if r.returncode != 0:
         return {}
+    text = r.stdout.decode("utf-8", "replace")
     try:
-        return {x["id"]: x["status"] for x in keel().keel_parse(r.stdout.decode("utf-8", "replace").split("\n"))["steps"]}
+        plan = keel().keel_parse(text.split("\n"))
+        steps, status, title = plan["steps"], plan.get("status") or {}, keel().title_of(text, doc)
+        words = {x["id"]: x["status"] for x in steps}
     except Exception:   # noqa: BLE001  # cq: broad-except keel is a peer: a doc it cannot parse closes no step
         return {}
+    slug = _common().repo_slug(remote)
+    home_ = "https://github.com/%s" % slug if slug else None
+    return {"words": words, "steps": steps, "word": status.get("word"), "title": title,
+            "status": str(status.get("text") or "").partition(":")[2].strip(), "repo_url": home_,
+            "url": home_ and "%s/blob/%s/%s" % (home_, urllib.parse.quote(main), urllib.parse.quote(path))}
 
 
 def read_moves(since):
@@ -666,13 +706,16 @@ class Writer:
         self.started = now()
         self.since = self.st and dt.datetime.fromtimestamp(read_since(self.st), dt.timezone.utc).strftime("%Y-%m-%d")
         self.counts = {"lines": 0, "writes": 0, "content": 0, "unknown": 0, "guarded": 0, "skipped": 0, "refused": 0}
+        self.pages = None
+        self.plans, self.new = {}, set()   # each doc's plan as this pass read it; the ships whose steps' issues it made
+        self.found = None    # the issue the last create found by its marker, not made
         self.tried = set()   # the rows whose state a 422 refused in this pass: one try counted a pass
 
-    STATE_TYPES = {"cursor": dict, "sent": list, "jobs": dict, "days": dict, "ids": dict, "steps": dict,
+    STATE_TYPES = {"cursor": dict, "sent": list, "jobs": dict, "days": dict, "ids": dict, "steps": dict, "ships": dict, "project": dict,
                    "branch_steps": dict, "checked": (int, float), "armed_at": (int, float), "armed_files": list,
                    "uids": dict, "content": list, "creating": dict, "pending": (dict, type(None)), "not_before": (int, float), "asked": (int, float), "lost": dict, "displaced": dict, "ran": (int, float), "said": list}
-    # what a state written before S8 (the first three) or S9 lacks, and an arming starts with
-    EMPTY = {"steps": {}, "branch_steps": {}, "checked": 0,
+    # what a state written before S8 (the first three), S4 (the next two) or S9 lacks, and an arming starts with
+    EMPTY = {"steps": {}, "branch_steps": {}, "checked": 0, "ships": {}, "project": {},
              "uids": {}, "content": [], "creating": {}, "pending": None, "not_before": 0, "asked": 0, "lost": {}, "displaced": {}, "ran": 0, "said": []}
 
     def load(self):
@@ -720,13 +763,13 @@ class Writer:
         for k, d in list(st["days"].items()):
             if k < first and k not in held and not d.get("open", True):
                 del st["days"][k]
-        for k in [k for k in st["lost"] if "#" not in k and k < first and k not in st["days"]]:
+        for k in [k for k in st["lost"] if ":" not in k and k < first and k not in st["days"]]:
             del st["lost"][k]
         branches = {k.rpartition("|")[0] for k in st["jobs"]}
         for k in [k for k, b in st["branch_steps"].items() if b["at"] < old and k not in branches]:
             del st["branch_steps"][k]
         if self.dry:
-            on = {str(row["n"]) for rows in (st["jobs"], st["days"], st["steps"]) for row in rows.values()}
+            on = {str(row["n"]) for rows in (st["jobs"], st["days"], st["steps"], st["ships"]) for row in rows.values()}
             st["made"] = {n: it for n, it in st.get("made", {}).items() if n in on}
         live = {str(j.get("entry")) for j in st["jobs"].values() if self.has(j)[0]}
         spare = sorted((r["at"], k) for k, r in st["ids"].items() if k not in live)
@@ -779,8 +822,7 @@ class Writer:
         self.record(method=method, path=re.sub(r"/\d+(?=/|$)", "/N", path.split("?")[0]), status=st, content=content, job=self.job, lag=lag, tag=tag)
         said = "GitHub answered %s to %s %s" % (st or "nothing", method, path.split("?")[0])
         if st in (403, 429) or (st == 422 and TOO_FAST_RE.search(json.dumps(data))):
-            self.st["not_before"], self.st["asked"] = not_before(hdrs or {}), int(now())
-            raise Stop("%s; no request before %s" % (said, sf_time(self.st["not_before"])))
+            self.limited(said, hdrs)
         if st in (301, 404, 410) and re.search(r"/issues/\d+(/|$)", path.split("?")[0]):
             self.repo_answers()
             if st == 404 and not again:
@@ -795,12 +837,49 @@ class Writer:
             self.counts["content"] += int(content)
         return st, data
 
+    def limited(self, said, hdrs):
+        self.st["not_before"], self.st["asked"] = not_before(hdrs or {}), int(now())
+        raise Stop("%s; no request before %s" % (said, sf_time(self.st["not_before"])))
+
+    def gql(self, query, variables, content=False, write=True):
+        """The `data` of one GraphQL call, the Project's road. GitHub says no there with a 200 and an `errors` row: a limit
+        is kept and ends the pass as call()'s, and any other no is Refused, that one write's; no answer, or a status past
+        299, ends the pass."""
+        if content:
+            self.room(LINES_KEEP)
+            self.st["content"].append(int(now()))
+        if self.dry:
+            self.out("would POST /graphql %s" % json.dumps(variables, sort_keys=True)[:300])
+            self.counts["writes"] += 1
+            self.counts["content"] += int(content)
+            return {}
+        if write:
+            self.wait_gap()
+        st, data, hdrs = home.request("POST", home.github_api() + "/graphql", {"Authorization": "Bearer " + self.tok, "Accept": "application/json"},
+                                      {"query": query, "variables": variables})
+        if write:
+            self.last_write = now()
+        errs = home.gql_errors(data) if st == 200 and isinstance(data, dict) else []
+        self.record(method="POST", path="/graphql", status=422 if errs else st, content=content)
+        why = "; ".join(str(e.get("message") or e.get("type")) for e in errs)[:200]
+        said = "GitHub answered %s to POST /graphql" % (why or st or "nothing")
+        if st in (403, 429) or any(e.get("type") == "RATE_LIMITED" for e in errs) or LIMIT_RE.search(why):
+            self.limited(said, hdrs)
+        if errs:
+            raise (NoScope if home.is_scope_refusal(errs) else Refused)(said)
+        if st != 200 or not isinstance(data, dict) or not isinstance(data.get("data"), dict):
+            raise Stop(said)
+        if write:
+            self.counts["writes"] += 1
+            self.counts["content"] += int(content)
+        return data["data"]
+
     def pretend(self, method, path, body, content):
         """call() of a dry run: GitHub as its own passes left it. A write is printed and counted, and what it made or
         changed is kept in the dry state (`made`), so a read of it answers as GitHub would, and every write a real pass
         makes after that read is counted too. Nothing else is known here: a listing is empty."""
         made = self.st.setdefault("made", {})
-        m = re.search(r"/issues(?:/(\d+))?(/comments|/sub_issues)?$", path.split("?")[0])
+        m = re.search(r"/issues(?:/(\d+))?(/comments|/sub_issues|/dependencies/blocked_by(?:/\d+)?)?$", path.split("?")[0])
         n = int(m.group(1) or 0)
         if method == "GET":
             return 200, made.get(str(n), {"number": n, "id": n, "state": "open", "labels": []}) if n and not m.group(2) else []
@@ -830,11 +909,12 @@ class Writer:
                 or (isinstance(may, dict) and not (may.get("push") or may.get("triage")))):
             raise Stop("%s does not answer under that name with its issues open to this account" % self.repo)
 
-    def room(self):
-        """Stop where the rolling hour holds HOUR_CONTENT_MAX content-creating writes: asked before one is recorded as sent."""
+    def room(self, keep=0):
+        """Stop where the rolling hour holds HOUR_CONTENT_MAX content-creating writes, KEEP of them left to others: asked
+        before one is recorded as sent."""
         # one stamped by a clock that ran ahead counts as sent now
         self.st["content"] = [min(t, int(now())) for t in self.st["content"] if now() - t < 3600]
-        if len(self.st["content"]) >= HOUR_CONTENT_MAX:
+        if len(self.st["content"]) >= HOUR_CONTENT_MAX - keep:
             raise Stop("%d content-creating writes in the last hour; the rest wait" % len(self.st["content"]))
 
     def read_issue(self, n):
@@ -869,7 +949,7 @@ class Writer:
         """{n, id} of a new issue for KIND's KEY. `creating` names it before it is sent and until the caller's save: one
         GitHub made though its answer or that save was lost is found by its marker, never made twice."""
         mine, creating = "%s:%s" % (kind, key), self.st["creating"]
-        hit = self.find_marker(kind, key, creating[mine] - KEEP_CLOSED // 2) if mine in creating else None
+        hit = self.found = self.find_marker(kind, key, creating[mine] - KEEP_CLOSED // 2) if mine in creating else None
         if hit:
             self.record(found=True, status=201, content=True, job=self.job, tag=digest("%s %d" % (mine, creating[mine])))
         else:
@@ -885,7 +965,12 @@ class Writer:
                 raise
             hit = self.need(st, data, "opening an issue")
         del creating[mine]
-        return {"n": hit["number"], "id": hit["id"]}
+        return dict({"n": hit["number"], "id": hit["id"]}, **self.node(hit))
+
+    @staticmethod
+    def node(it):
+        """Issue IT's GraphQL id, which its Project item is made from, as a row keeps it."""
+        return {"node": it["node_id"]} if it.get("node_id") else {}
 
     def find_marker(self, kind, key, since):
         """The newest issue labelled KIND whose body holds KEY's marker, among the last thousand, or None; none made before
@@ -941,17 +1026,17 @@ class Writer:
             self.st["said"] = [digest(tag), *self.st["said"]][:SAID_MAX]
 
     def commented(self, n, tag):
-        """Whether a comment of issue N holds TAG; False where the issue is gone."""
+        """The newest comment of issue N that holds TAG, its text; "" where none does or the issue is gone."""
+        last = ""
         try:
             for page in range(1, 101):
                 data = self.listed("/repos/%s/issues/%d/comments?per_page=100&page=%d" % (self.repo, n, page))
-                if any(tag in str(c.get("body") or "") for c in data if isinstance(c, dict)):
-                    return True
+                last = next((c["body"] for c in reversed(data) if isinstance(c, dict) and tag in str(c.get("body") or "")), last)
                 if len(data) < 100:
                     break
         except Gone:
             pass
-        return False
+        return last
 
     def recover(self):
         """A comment an earlier pass sent and never knew the end of: where its tag stands on the issue its lines are
@@ -995,7 +1080,7 @@ class Writer:
         self.passed(uids(lines))
 
     def lose(self, rows, key):
-        """Day or step KEY's issue is gone: its row leaves ROWS (the map's days or steps), to be made anew at its next
+        """Day, step or ship KEY's issue is gone: its row leaves ROWS (the map's of that kind), to be made anew at its next
         use, REMAKE_MAX times in all. After that the row stays on the last one's number and this is False: an issue
         that goes each time it is made is not made without end, and one a passing 404 hid is found again."""
         n = self.st["lost"].get(key, 0)
@@ -1020,7 +1105,7 @@ class Writer:
             try:
                 self.read_issue(parent)
             except Gone:
-                for rows in self.st["days"], self.st["steps"]:
+                for rows in self.st["days"], self.st["steps"], self.st["ships"]:
                     for k in [k for k, row in rows.items() if row["n"] == parent]:
                         self.lose(rows, k)
         return True
@@ -1082,21 +1167,28 @@ class Writer:
         self.save()
         return d
 
-    def step_issue(self, key):
-        """KEY's row in the map, its issue made at the first put naming it."""
+    def step_issue(self, key, word=None):
+        """KEY's row in the map, its issue made at the first put naming it, or for its ship by the WORD its plan says of it:
+        one done or superseded there opens with no label, and is `born` closed (sweep_step then closes it without a word)."""
         s = self.st["steps"].get(key)
         if s is None:
             repo, doc, sid = step_parts(key)
             # the `Key:` line is what wharf's `pr ready` searches for; the marker is what it matches
             body = "Step %s of `%s` in `%s`. Its jobs are its sub-issues.\n\nKey: `%s`\n%s" % (
                 sid, code(doc), code(repo, 100), code(key, 400), key_line("step", key))
-            s = dict(self.create("step", key, "Step %s of %s (%s)" % (sid, doc, repo), body, ["step", "planned"]),
-                     open=True, state="planned", newest=None, newest_at=0)
+            state = None if word in STEP_SHUT else "planned"
+            made = self.create("step", key, "Step %s of %s (%s)" % (sid, doc, repo), body, ["step"] + ([state] if state else []))
+            if self.found:   # made by an earlier word of its plan, its answer lost: its own label
+                state = self.row(self.found)["state"]
+            s = dict(made, open=True, state=state, newest=None, newest_at=0, blocked=[], **({} if state and word not in STEP_SHUT else {"born": True}))
             self.st["steps"][key] = s
+            self.new.add(ship_of(key))
             if key in self.st["lost"]:   # made anew: each body that names the old number is written again
                 for j in self.st["jobs"].values():
                     if j["n"] and key in (j.get("steps") or []):
                         j["moved"] = True
+                        if j.get("open", True):   # and it has that job's label
+                            j["left"] = sorted({*(j.get("left") or []), key})
             self.save()
         return s
 
@@ -1147,9 +1239,23 @@ class Writer:
         state and been stopped before its first comment. One the map lacks goes in, so none is made twice. A job known here
         and found in another state is `apart`: its row keeps what the log said, and the next line that changes its state
         writes that, whatever the row holds (take); until then it stays as it was found, a person's doing or a
-        writer's. The hour more covers a clock that is off by less."""
+        writer's. A step found in another state is read as a new host reads it (step_row); a ship's table, its steps'
+        blockers and what the Project reads are asked for again. The hour more covers a clock that is off by less."""
         st, since = self.st, "&since=" + iso_time(min(self.st["ran"], now()) - 3600)
-        found = self.marked((kind, "state=all" + since) for kind in ("step", "jobs-day", "job"))
+        found = self.marked((kind, "state=all" + since) for kind in ("ship", "step", "jobs-day", "job"))
+        last = min(st["ran"], now()) - CLOCK_SKEW
+        for key, it in found["ship"].items():
+            row = st["ships"].get(key)
+            if "ship:" + key not in st["creating"] and (row or {"n": 0})["n"] < it["number"]:
+                st["ships"][key] = self.ship_row(it)
+            elif row and row["n"] == it["number"] and iso_epoch(it.get("updated_at")) >= last:
+                if it.get("state") == "open" or iso_epoch(it.get("closed_at")) >= last:   # one a person closed before stays so
+                    row["open"] = it.get("state") == "open"
+                row["sent"] = None
+                self.unread(row)
+                for k, s in st["steps"].items():
+                    if ship_of(k) == key:
+                        s.pop("blocked", None)
         for kind, k in ("step", "steps"), ("jobs-day", "days"), ("job", "jobs"):
             at = {x: {r["n"]: key for key, r in st[x].items()} for x in ("steps", "days")}
             for key, it in found[kind].items():
@@ -1167,7 +1273,29 @@ class Writer:
                     elif self.has(row) != self.has(new):
                         row["apart"] = True
                 else:
-                    row.update({x: new[x] for x in ("n", "id", "state" if k == "steps" else "open")})
+                    for x in ("node", "board", "blocked") if row["n"] != new["n"] else ():
+                        row.pop(x, None)   # the older issue's
+                    if k == "steps" and any(row[x] != new[x] for x in ("n", "open", "state")):
+                        new, owed = self.step_row(key, it), None
+                        if row["n"] == new["n"]:
+                            if row.get("settled") and new["open"] and row["state"] == new["state"]:
+                                new["settled"] = True   # a person opened it: a writer sets a label
+                            if new.get("removed") and row.get("removed") and row["open"]:   # this host's own close: its comment is owed yet
+                                del new["settled"]
+                                new["removed"] = row["removed"]
+                            owed = row["state"] == new["state"] and row.get("want")
+                        for x in "settled", "removed", "lost", "born", "say", "want", "tries", "close_tries", "open_tries":
+                            row.pop(x, None)
+                        row.update({x: new[x] for x in ("settled", "removed", "ran") if x in new}, **({"want": owed} if owed else {}))
+                    if row.get("open", True) != new["open"] or k == "steps" and row["state"] != new["state"]:
+                        self.unread(row)
+                    row.update({x: new[x] for x in ("n", "id", "open", "state") if x in new})
+
+    @staticmethod
+    def unread(row):
+        """What ROW's Project item reads is not known any more: the next sweep of the Project asks (put_item)."""
+        if row.get("board"):
+            row["board"]["on"] = None
 
     def below(self, m):
         """Whether marker M's place is one the cursor has passed."""
@@ -1192,8 +1320,8 @@ class Writer:
         self.prune()
         self.st["ran"] = int(now())
         self.save()
-        self.out("armed at the log's tip: %d file(s); %d job(s), %d step(s) and %d day(s) in the map" % tuple(
-            len(self.st[k]) for k in ("cursor", "jobs", "steps", "days")))
+        self.out("armed at the log's tip: %d file(s); %d job(s), %d step(s), %d ship(s) and %d day(s) in the map" % tuple(
+            len(self.st[k]) for k in ("cursor", "jobs", "steps", "ships", "days")))
         return 0
 
     def arm(self, rows, kept):
@@ -1220,12 +1348,16 @@ class Writer:
         """The map from the markers of the ships repo's issues: every step's and day's, and the jobs' that are open or had a
         word within KEEP_CLOSED. Of two issues with one key (a job put again long after it left the map) the newest is it."""
         since = "&since=" + iso_time(now() - KEEP_CLOSED)
-        found = self.marked((("step", "state=all"), ("jobs-day", "state=all"), ("job", "state=all" + since), ("job", "state=open")))
+        found = self.marked((("ship", "state=all"), ("step", "state=all"), ("jobs-day", "state=all"), ("job", "state=all" + since), ("job", "state=open")))
         for key, it in found["step"].items():
             self.st["steps"][key] = self.step_row(key, it)
             self.told[key] = iso_epoch(it.get("updated_at"))
         for day, it in found["jobs-day"].items():
             self.st["days"][day] = self.day_row(it)
+        self.st["ships"] = {key: self.ship_row(it) for key, it in found["ship"].items()}
+        for k, kind in ("ships", "ship"), ("steps", "step"), ("days", "jobs-day"):   # one closed long before the move is on the Project as it ended
+            for key, r in self.st[k].items():
+                r.update({"off": True} if not r["open"] and iso_epoch(found[kind][key].get("closed_at")) < now() - OFF_AFTER else {})
         at = {k: {r["n"]: key for key, r in self.st[k].items()} for k in ("steps", "days")}
         for job, it in found["job"].items():
             self.st["jobs"][job] = self.job_row(job, it, at["steps"], at["days"])
@@ -1233,7 +1365,7 @@ class Writer:
 
     def marked(self, queries):
         """{kind: {key: issue}} of the issues QUERIES, (kind, query) pairs, list that hold the writer's marker."""
-        found = {"step": {}, "jobs-day": {}, "job": {}}
+        found = {"ship": {}, "step": {}, "jobs-day": {}, "job": {}}
         for kind, query in queries:
             for it in self.every("labels=%s&%s" % (kind, query)):
                 m = re.search("<!-- helm-issues %s (.+?) -->" % kind, str(it.get("body") or "")) if isinstance(it, dict) else None
@@ -1246,10 +1378,27 @@ class Writer:
 
     def step_row(self, key, it):
         """Step KEY's row from its issue IT. One a person opened again after the sweep closed it stays open; a closed one
-        costs the sweep one read, once its doc is done."""
-        settled = it.get("state") == "open" and it.get("state_reason") == "reopened" and self.commented(
-            it["number"], "<!-- helm-issues closed %s " % mark_key(key))
-        return dict(self.row(it), newest=None, newest_at=0, **({"settled": True} if settled else {}))
+        costs the sweep one read, once its doc is done. Only the writer's close takes the state label off, and its newest closing
+        comment says why: a step its plan had dropped (`removed`), or one with no such comment, which its ship opened closed
+        (`removed` is "born"), opens again once the plan has it undone. An open one with a label after a drop was opened by `back`, not a person. A
+        label past `planned` says a job ran it, whatever is left of that job."""
+        s = dict(self.row(it), newest=None, newest_at=0, **self.node(it))
+        why = it.get("state_reason")
+        bare = not s["open"] and not s["state"] and it.get("comments") == 0
+        shut = not s["open"] and not s["state"] and why == "not_planned" and not bare
+        said = self.commented(it["number"], "<!-- helm-issues closed %s " % mark_key(key)) if shut or s["open"] and why == "reopened" else ""
+        dropped = "reads this step removed." in said
+        if bare or shut and (dropped or not said):
+            s.update(settled=True, removed=True if dropped else "born")
+        elif s["open"] and said and not (dropped and s["state"]):
+            s["settled"] = True
+        s["read_back" if s["state"] in (None, "planned") else "ran"] = True
+        return s
+
+    def ship_row(self, it):
+        """A ship's row from its issue IT: its sub-issues are read at its next sweep, its table compared there."""
+        d = self.row(it)
+        return dict({"n": d["n"], "id": d["id"], "open": d["open"], "kids": None, "sent": None}, **self.node(it))
 
     def day_row(self, it):
         d = self.row(it)
@@ -1579,7 +1728,8 @@ class Writer:
             self.job = None
             if fresh:
                 self.st["read_at"] = int(min([self.started] + waits))   # a line still waiting is read again
-            self.doc_sweep()
+            self.ship_sweep(self.doc_sweep())
+            self.board_sweep()
         finally:
             self.advance(rows)
             self.prune()
@@ -1666,7 +1816,7 @@ class Writer:
             self.save()
         if j.get("moved"):
             try:
-                self.rewrite_body(job, j)
+                self.rewrite_body("job", job, j["n"], self.job_body(job, j["steps"], j["parent"]))
             except Refused:
                 self.counts["refused"] += 1   # its words alone: where it hangs is written
             del j["moved"]
@@ -1685,15 +1835,16 @@ class Writer:
             j["follow"].update({k: [j["said"], j["put"]] for k in mine})
         self.save()
 
-    def rewrite_body(self, job, j):
-        """The writer's own text in the body of JOB's issue made anew; what a person wrote around it stays, and a body the
-        text is gone from is left alone."""
-        data = self.read_issue(j["n"])
-        old, mine = str(data.get("body") or "").replace("\r\n", "\n"), quiet(self.job_body(job, j["steps"], j["parent"]))
-        head, marker, tail = old.partition(key_line("job", job))
-        at = ("\n" + head).rfind("\nJob: ")
-        if marker and at >= 0:
-            self.set_issue(j["n"], text=head[:at] + mine + tail)
+    def rewrite_body(self, kind, key, n, mine):
+        """MINE, the writer's own text, in the body of KIND's issue N made anew; what a person wrote around it stays, and a
+        body the text is gone from is left alone."""
+        data = self.read_issue(n)
+        old = str(data.get("body") or "").replace("\r\n", "\n")
+        head, marker, tail = old.partition(key_line(kind, key))
+        at = ("\n" + head).rfind("\n%s: " % kind.capitalize())
+        new = head[:max(at, 0)] + quiet(mine) + tail
+        if marker and at >= 0 and new != old:
+            self.set_issue(n, text=new)
 
     def write_job(self, job, lines, again=False):
         """LINES, in order, on JOB's issue. A job GitHub will not open goes without them. One whose issue is gone gives
@@ -1790,7 +1941,7 @@ class Writer:
         def says(word):
             for k in self.steps_of(j.get("entry")):
                 j.setdefault("follow", {})[k] = [word, j["put"]]
-            j["said"] = word
+            j["said"], j["said_at"] = word, x["at"]
             return word
 
         for x in lines:
@@ -1815,6 +1966,8 @@ class Writer:
             elif mv == "held" or j.get("entry") not in (None, eid):
                 continue
             lb, close = job_state(x, kind, built)
+            if mv in ("claim", "start") or lb == "queued":   # its step's Host: none while it waits for one
+                j["host"] = None if lb == "queued" else mv == "claim" and x.get("claimed_by") or x["host"]
             if mv == "depart" and x.get("state") == "ended" and want_open and not close:
                 close = "not_planned"   # its tombstone leaves with no outcome ever said: nothing more will close it
             if close == "not_planned" and not lb and want_open:
@@ -1963,6 +2116,7 @@ class Writer:
         """A step's issue as GitHub holds it now; whether it is open goes on its row S."""
         data = self.read_issue(s["n"])
         s["open"] = data.get("state") != "closed"
+        s.pop("lost", None)
         return data
 
     def doc_sweep(self):
@@ -1970,50 +2124,109 @@ class Writer:
         every DOC_EVERY: the road for a landing whose `Closes` GitHub did not take. The comment is owed from its close on.
         A step is `settled` once seen closed with its doc done: one a person opens again after that stays open, while one
         closed too early and opened again still closes here, and so does one whose doc reads it undone meanwhile, which
-        is owed the label of its newest job, or `planned`. A settled one is read again only for a label a live job owes it."""
+        is owed the label of its newest job, or `planned`. A settled one is read again only for a label a live job owes it.
+        Whether the sweep was due."""
         if 0 <= now() - self.st["checked"] < DOC_EVERY:
-            return
-        self.st["checked"], docs, said = int(now()), {}, False
+            return False
+        self.st["checked"], said = int(now()), False
         for key, s in sorted(self.st["steps"].items()):
-            repo, doc, sid = step_parts(key)
-            if self.guarded(repo):
+            repo, _doc, sid = step_parts(key)
+            if self.guarded(repo) or s.get("lost"):
                 continue
             if not s.get("say") and not keel() and not s.get("settled"):
                 if not said:
                     self.out("helm issues: keel not installed or not loading; no step closes from its doc")
                 said = True
                 continue   # a later step's owed comment needs no keel
-            if not s.get("say") and (repo, doc) not in docs:
-                docs[repo, doc] = doc_steps(repo, doc)
-            try:
-                self.sweep_step(key, s, docs.get((repo, doc), {}).get(sid))
+            words, was = {} if s.get("say") else self.plan(ship_of(key)).get("words", {}), repr(s)
+            try:   # a word keel does not read (None) says nothing; a plan that reads and lacks the step does, and one that has it back
+                gone = words and sid not in words and not s.get("settled") and self.alone(key, s)
+                back = s.get("removed") is True and sid in words and "not started"
+                self.sweep_step(key, s, "removed" if gone else words.get(sid) or back or None)
             except Gone:
-                # nothing to close; made anew should a job follow it. A row that stays is read for its doc no more
-                if key in self.st["steps"] and not self.lose(self.st["steps"], key):
-                    s["settled"] = True
-                    s.pop("say", None)
+                self.step_gone(key, s)
+            self.kept("steps", key, was)
+        return True
+
+    def alone(self, key, s):
+        """Whether no job ran step KEY, its row S: the ship's own issue, which closes when the plan drops the step. The map
+        forgets old jobs, so a row read back on a new host is judged by its sub-issues, asked once. One closed so
+        already, its answer lost, is still that, whatever job named it since."""
+        if s.get("removed") is True and not s["open"]:
+            return True
+        if s["newest"] or s.get("ran") or self.live_word(key):
+            return False
+        if s.get("read_back"):
+            s["ran"] = bool(self.listed("/repos/%s/issues/%d/sub_issues?per_page=100" % (self.repo, s["n"])))
+            del s["read_back"]
+        return not s.get("ran")
+
+    def kept(self, rows, key, was):
+        """The state saved where row KEY of ROWS reads other than WAS, its repr before: an idle sweep writes no file."""
+        if repr(self.st[rows].get(key)) != was:
             self.save()
+
+    def step_gone(self, key, s):
+        """Nothing to close on step KEY's issue, which is gone: made anew should a job follow it or its ship sail. A row S
+        that stays is `lost`: read for its doc and its blockers no more, until a job's word finds it there again."""
+        if key in self.st["steps"] and not self.lose(self.st["steps"], key):
+            s["settled"] = s["lost"] = True
+            for k in "say", "born", "removed":
+                s.pop(k, None)
+
+    def plan(self, ship):
+        """SHIP's plan as its doc on main reads (doc_plan), read once a pass."""
+        if ship not in self.plans:
+            repo, _, doc = ship.partition(":")
+            self.plans[ship] = doc_plan(repo, doc)
+        return self.plans[ship]
 
     def sweep_step(self, key, s, word):
         """Step KEY, its row S, by the WORD its doc says of it: doc_sweep's rules."""
         if not s.get("say"):
-            if word and word not in ("done", "superseded") and s.pop("settled", None):
+            if word == "done" and s.get("removed") is True:   # closed as dropped, and done after all
+                self.read_step(s)
+                if s["open"]:
+                    del s["removed"]   # settled, where a person opened it
+                else:   # GitHub takes another reason with a change of state alone
+                    s.pop("settled", None)
+                    if not self.back(s):
+                        return
+            if word and word not in STEP_SHUT and s.pop("settled", None):
                 last = s.get("want") or s["state"]   # said since the close from its doc, which cleared both
                 s["want"] = self.live_word(key) or (last if last in ("stopped", "lost") else "planned")
                 self.save()   # taken up again; a doc that does not read (no word) says nothing
-            if word not in ("done", "superseded") or s.get("settled"):
+            if word and word not in STEP_SHUT:
+                if s.pop("born", None) and not s["state"]:   # its close was cut, and it is not done after all
+                    s.setdefault("want", self.live_word(key) or "planned")
+                    s["removed"] = "born"   # or that close landed, its answer lost
+                if s.get("removed") and not self.back(s):
+                    return
+            if word not in STEP_SHUT or s.get("settled"):
                 if s.get("want") and (not s.get("settled") or self.live_word(key)):
                     self.relabel(key, s["want"])
                 return
             data = self.read_step(s)
+            if not s["open"] and s.pop("born", None):
+                s["removed"] = "born"
+            if word == "removed" and s["open"]:
+                s["removed"] = True
+                self.save()   # before the close, whose answer may be lost
+            elif word == "removed" and s.get("removed"):   # that close landed: its comment is owed yet
+                s["say"] = word
             if s["open"]:
                 try:
-                    self.set_issue(s["n"], open_=False, reason="not_planned" if word == "superseded" else "completed",
+                    self.set_issue(s["n"], open_=False, reason="completed" if word == "done" else "not_planned",
                                    labels=["step"] + person_labels(data, own=("step",)))
-                    s.update(open=False, state=None, say=word)
+                    s.update(open=False, state=None)
+                    if s.pop("born", None):
+                        s["removed"] = "born"   # `back` opens it, should its doc read it undone
+                    else:
+                        s["say"] = word
                 except Refused:
                     if not self.give_up(s, word, "close_tries"):
                         return
+                    s.pop("removed", None)
             s["settled"] = True
             for k in ("want", "tries", "close_tries"):
                 s.pop(k, None)
@@ -2025,6 +2238,291 @@ class Writer:
             except Refused:
                 self.counts["refused"] += 1
             del s["say"]
+
+    def back(self, s):
+        """Step S, closed here as its plan dropped it or made closed, open again now the plan has it undone, with the label it is owed. False
+        where a 422 leaves that owed."""
+        data, label = self.read_step(s), s.get("want") or "planned"
+        if not s["open"]:
+            try:
+                self.set_issue(s["n"], open_=True, labels=["step"] + person_labels(data, own=("step",)) + [label])
+                s.update(open=True, state=label)
+                s.pop("want", None)
+            except Refused:
+                if not self.give_up(s, label, "open_tries"):
+                    return False
+        for k in "removed", "open_tries":
+            s.pop(k, None)
+        self.save()
+        return True
+
+    def ship_sweep(self, due):
+        """Each ship brought to what its doc on main reads: all of them where the docs' sweep was DUE, else those this pass
+        opened a step of. A ship is any doc one of whose steps a put named, its steps' issues gone since or not; one that does not read waits."""
+        for key in sorted({ship_of(k) for k in self.st["steps"]} | set(self.st["ships"]) if due else self.new):
+            plan = {} if self.guarded(key.partition(":")[0]) else self.plan(key)
+            if not plan.get("steps") or (self.st["ships"].get(key) or {}).get("lost"):
+                continue
+            if now() - self.started > PASS_MAX:
+                raise Stop("the pass ran %d s" % PASS_MAX)
+            was = repr(self.st["ships"].get(key))
+            try:
+                self.sail(key, plan, due)
+            except Gone:   # made anew at its next sweep; a row that stays is left alone
+                if key in self.st["ships"] and not self.lose(self.st["ships"], key):
+                    self.st["ships"][key]["lost"] = True
+            except Refused:
+                self.counts["refused"] += 1
+            self.kept("ships", key, was)
+
+    def sail(self, key, plan, due):
+        """Ship KEY as PLAN reads: its issue, each step's under it, an open step's blockers, its table (a new ship's, else where
+        the sweep was DUE), and its close, where the doc's word reads. Each
+        write is kept as it lands, so a pass that ends between two goes on there. A closed ship read back after a move
+        stays as it is while its doc reads so."""
+        shut, steps = SHIP_SHUT.get(plan.get("word")), self.st["steps"]
+        rows = {"%s#%s" % (key, x["id"]): x for x in plan["steps"]}   # an id written twice reads its last line
+        ship = self.st["ships"].get(key)
+        if ship and ship["kids"] is None:
+            if shut and not ship["open"]:
+                return
+            ship["kids"] = [x.get("id") for x in self.listed("/repos/%s/issues/%d/sub_issues?per_page=100" % (self.repo, ship["n"])) if isinstance(x, dict)]
+        if not ship:
+            title = "Ship: %s (%s)" % (re.split(r"\s+[—–]\s+", plan["title"])[0], key.partition(":")[0])
+            ship = dict(self.create("ship", key, title, self.ship_body(key, plan, rows), ["ship"]), open=True, kids=[], sent=None)
+            self.st["ships"][key] = ship
+            self.save()
+        ship["plan"] = sorted(rows)   # the steps its Status on the Project is read from
+        for k, x in rows.items():
+            was = repr(steps.get(k))
+            try:
+                s = self.step_issue(k, x["status"])
+                if s.get("born"):
+                    self.sweep_step(k, s, x["status"])
+                if s["id"] not in ship["kids"]:
+                    self.hang(ship["n"], s["id"], moved=key in self.st["lost"])
+                    if self.st["ships"].get(key) is not ship:
+                        return   # gone: made anew at the next sweep
+                    ship["kids"].append(s["id"])
+                    self.save()
+            except Gone:
+                self.step_gone(k, steps.get(k))
+            except Refused:
+                self.counts["refused"] += 1
+            self.kept("steps", k, was)
+        for k, x in rows.items():
+            if k in steps and steps[k]["open"] and not (steps[k].get("settled") or steps[k].get("lost")):
+                self.block(k, steps[k], [steps[a]["id"] for a in ("%s#%s" % (key, a) for a in x["after"]) if a in rows and a in steps and a != k])
+        text = self.ship_body(key, plan, rows)
+        if digest(text) != ship["sent"] and (due or not ship["sent"]):
+            try:
+                self.rewrite_body("ship", key, ship["n"], text)
+            except Refused:
+                self.counts["refused"] += 1
+            ship["sent"] = digest(text)
+            self.save()
+        # `open` is the doc's word as last written: a person's close or reopening stands until it changes. `sending` stands
+        # while a write is out: one with no answer is sent again, whatever the doc says by then
+        if plan.get("word") and (ship.get("sending") or ship["open"] == bool(shut)):
+            ship["sending"] = True
+            self.save()
+            try:
+                self.set_issue(ship["n"], open_=not shut, reason=shut)
+            except Refused:
+                if not self.give_up(ship, shut):
+                    return
+            ship["open"] = not shut
+            del ship["sending"]
+
+    def block(self, key, s, want):
+        """Step KEY's issue blocked by the issues of ids WANT, and by no other step of its ship. `blocked` holds the ids that
+        stand, and leaves the row while a write is out: one whose answer was lost, and a new host, read them from GitHub.
+        A 422 reads as done (it stands already), and so does a blocker that is gone."""
+        path = "/repos/%s/issues/%d/dependencies/blocked_by" % (self.repo, s["n"])
+        try:
+            if s.get("blocked") is None:
+                own = {r["id"] for k, r in self.st["steps"].items() if ship_of(k) == ship_of(key)}
+                s["blocked"] = [x["id"] for x in self.listed(path + "?per_page=100") if isinstance(x, dict) and x.get("id") in own]
+            have = s["blocked"]
+            for one in [i for i in want if i not in have] + [i for i in have if i not in want]:
+                s.pop("blocked", None)
+                self.save()
+                try:
+                    if one in want:
+                        self.call("POST", path, {"issue_id": one})
+                    else:
+                        self.call("DELETE", "%s/%d" % (path, one))
+                except Refused:
+                    pass
+                except Gone:
+                    self.read_issue(s["n"])   # the blocker, or the step itself
+                (have.append if one in want else have.remove)(one)
+                s["blocked"] = have
+                self.save()
+        except Gone:
+            self.step_gone(key, s)
+            self.save()
+
+    def ship_body(self, key, plan, rows):
+        """The writer's text of ship KEY's issue: its doc, its page and a row for each step (ROWS, by key), from the map."""
+        repo, _, doc = key.partition(":")
+
+        def link(text, url):
+            return "[%s](%s)" % (text, url) if url else text
+
+        table = []
+        for k, x in rows.items():
+            s = self.st["steps"].get(k) or {}
+            m = re.match(r"done (?:\d{4}-\d\d-\d\d )?([^\s/]+/\S+)", x["status_text"])
+            branch = s["newest"].split("|", 1)[1].rpartition("|")[0] if s.get("newest") else m and m.group(1).rstrip(".,;:)")
+            found = plan["repo_url"] and branch and "%s/pulls?q=%s" % (plan["repo_url"], urllib.parse.quote("is:pr head:" + branch, safe=""))
+            table.append("| %s — %s%s | %s | %s |" % (
+                link(x["id"], plan["url"] and "%s?plain=1#L%d" % (plan["url"], x["line"] + 1)), cell(x["what"], 120).replace("|", "\\|"),
+                " · #%d" % s["n"] if s.get("n") else "", self.step_now(x, s).replace("|", "\\|"), link("by branch", found) if found else ""))
+        page = self.page(repo, doc)
+        about = ["Doc: " + link("`%s`" % code(doc), plan["url"])] + ([link("page", page)] if page else []) + ([cell(plan["status"], 300)] if plan["status"] else [])
+        return "Ship: **%s**\n%s\n\n| Step | Now | PR |\n| --- | --- | --- |\n%s\n\n%s" % (
+            cell(plan["title"], 300), " · ".join(about), "\n".join(table), key_line("ship", key))
+
+    def step_now(self, x, s):
+        """What the table says of step X, its row S: its plan's word once that ends it, else its label, with the host and the
+        time of its newest job's last word, or what it waits for."""
+        if x["status"] in STEP_SHUT:
+            return " ".join([x["status"], *re.findall(r"^done (\d{4}-\d\d-\d\d)", x["status_text"])])
+        if not s.get("open", True):
+            return "closed"
+        state, j = s.get("state") or "planned", self.st["jobs"].get(s.get("newest")) or {}
+        if state == "planned":
+            return " · ".join([state] + (["after " + cell(", ".join(x["after"]))] if x["after"] else []))
+        return " · ".join([state] + ([cell(j["host"], 40)] if j.get("host") else []) + ([sf_clock(j["said_at"], "%m-%d %H:%M")] if j.get("said_at") else []))
+
+    def page(self, repo, doc):
+        """The address of DOC's spacesheep page, by keel's pins of this host and of its peers as last read, or None."""
+        if self.pages is None:
+            import doc_pages
+            try:
+                self.pages = doc_pages.Pages(keel().pins(), doc_pages.peer_pins())
+            except Exception:   # noqa: BLE001  # cq: broad-except pins that do not read cost the ship its page's link alone
+                self.pages = doc_pages.Pages({})
+        return (self.pages.find(repo, "main", doc) or {}).get("url", "").replace("@", "%40") or None
+
+    def project(self):
+        """The Project's ids, {"id", "status_id", "host_id", "options": {state in small letters: id}}, or None: helm/ships-project
+        names none, or one this token may not write or that lacks a field, asked again after PROJECT_RETRY. Ids read
+        before stay where a later read is refused in passing."""
+        lines, why = home.config_read_key("helm/ships-project")
+        spec = home.parse_project_spec(lines[0], default_owner=self.repo.split("/")[0]) if not why and lines and len(lines) == 1 else None
+        if not spec:
+            return None
+        p = self.st["project"]
+        if p.get("spec") != spec[4] or not 0 <= now() - p["at"] < (PROJECT_EVERY if p.get("id") else PROJECT_RETRY):
+            held, p = p if p.get("spec") == spec[4] and p.get("id") else None, {"spec": spec[4], "at": int(now())}
+            try:
+                if lines[0].strip().isdigit():
+                    raise ValueError("a number alone names no owner: write user/<login>/<n> or org/<login>/<n>")
+                if self.dry:
+                    got = {"id": "project", "fields": {"nodes": [{"name": "Host", "id": "Host"}, {"name": "Status", "id": "Status", "options": [
+                        {"name": x, "id": x} for x in home.STATUS_OPTION_NAMES]}]}}
+                else:
+                    query = home.PROJECT_QUERY.replace("      closed\n", "      closed\n      viewerCanUpdate\n", 1)
+                    got = (self.gql(query % spec[0], {"login": spec[2], "number": spec[3]}, write=False).get(spec[0]) or {}).get("projectV2") or {}
+                if got.get("closed") or got.get("viewerCanUpdate") is False:
+                    raise ValueError("closed" if got.get("closed") else "the token may not write it")
+                fields = {str(f.get("name")).lower(): f for f in got["fields"]["nodes"] if isinstance(f, dict)}
+                p.update(id=got["id"], status_id=fields["status"]["id"], host_id=fields["host"]["id"],
+                         options={o["name"].lower(): o["id"] for o in fields["status"]["options"]})
+                lacks = [x for x in home.STATUS_OPTION_NAMES if x.lower() not in p["options"]]
+                if lacks:
+                    self.out("helm issues: the Project %s has no Status option for %s; such a Status is not written" % (spec[4], ", ".join(lacks)))
+            except (Refused, KeyError, TypeError, ValueError) as e:
+                if held and isinstance(e, Refused) and not isinstance(e, NoScope):
+                    p = dict(held, at=int(now()) - PROJECT_EVERY + PROJECT_RETRY)
+                else:
+                    self.no_project(spec[4], e)
+            self.st["project"] = p   # only now: a read with no answer is asked again next pass
+            self.save()
+        return p if p.get("id") else None
+
+    def no_project(self, spec, why):
+        self.out("helm issues: the Project %s does not answer as `setup --check` wants it (%s); the labels alone carry the state" % (spec, why))
+
+    def board_sweep(self):
+        """Every ship, step and day on the Project with its Status, and a step with its newest job's Host, where the map says
+        other than was last written there; never a job. An item GitHub refuses is tried in SETTLE_TRIES passes; one it
+        refuses for the token's scope sets the Project aside for PROJECT_RETRY."""
+        p = self.project()
+        if not p:
+            return
+        rows = [("", d, None if d.get("open", True) else "Done", "") for _, d in sorted(self.st["days"].items())]
+        states = {}
+        for k, s in sorted(self.st["steps"].items()):
+            j = self.st["jobs"].get(s["newest"])   # one the map holds no more, or whose claim the log forgot, leaves the Host as it stands (None)
+            rows.append((k, s, s["state"] if s["open"] else "Done", code(j["host"] or "", 40) if j and "host" in j else None))
+            if s["open"] and k in (self.st["ships"].get(ship_of(k)) or {}).get("plan", [k]):
+                states.setdefault(ship_of(k), set()).add(s["state"])
+        for k, r in sorted(self.st["ships"].items()):
+            rows.append((k, r, next((x for x in SHIP_STATES if x in states.get(k, ())), "planned") if r["open"] else "Done", ""))
+
+        def turn(r):   # a known item first, as an add may meet the hour's limit; the one that met NoScope last goes last
+            b = r[1].get("board") or {}
+            return "barred" in r[1], b.get("project") != p["id"] or not b.get("on")
+        for key, row, status, host in sorted(rows, key=turn):
+            if row.get("open", True):
+                row.pop("off", None)
+            b = row.get("board") or {}
+            on, here = b.get("on") or b.get("left"), b.get("project") == p["id"]
+            if here and on and on[0] == status and host in (None, on[1]) or row.get("off") or (key and self.guarded(key.partition(":")[0])):
+                continue
+            if now() - self.started > PASS_MAX:
+                raise Stop("the pass ran %d s" % PASS_MAX)
+            was = repr(row)
+            try:
+                self.put_item(p, row, status, host)
+                for k in "board_tries", "barred":
+                    row.pop(k, None)
+            except NoScope as e:   # the token's, not the item's: no try is counted
+                row["barred"] = True
+                self.no_project(p["spec"], e)
+                self.st["project"] = {"spec": p["spec"], "at": int(now())}
+                self.save()
+                return
+            except (Gone, Refused):
+                if self.give_up(row, [status, host], "board_tries"):
+                    row["board"] = {"project": p["id"], "on": None, "left": [status, host]}
+                p["at"] = 0   # its ids may have changed: read again
+            if repr(row) != was:
+                self.save()
+
+    def put_item(self, p, row, status, host):
+        """ROW's issue on Project P, then its two fields in one call, a blank one cleared. The add gives an item that is there
+        already back with what it reads, so it is asked wherever that is not known: on a new host, and after a field
+        write with no answer or a no (`on` is None while one is out)."""
+        b = row.get("board") or {}
+        if b.get("project") != p["id"] or not b["on"]:
+            node = row.get("node") or self.read_issue(row["n"]).get("node_id")
+            got = self.gql(ADD_ITEM, {"project": p["id"], "content": node}, content=True).get("addProjectV2ItemById") or {}
+            item = {"id": "item"} if self.dry else got.get("item") or {}
+            if not item.get("id"):
+                raise Refused("GitHub named no Project item")
+            reads = (item.get("status") or {}).get("name")
+            b = row["board"] = {"project": p["id"], "item": item["id"], "on": [
+                next((x for x in home.STATUS_OPTION_NAMES if x.lower() == str(reads).lower()), reads), (item.get("host") or {}).get("text") or ""]}
+            self.save()
+        on, names, inputs = list(b["on"]), [], {}
+        for i, (name, field, want, value) in enumerate((("status", p["status_id"], status, {"singleSelectOptionId": p["options"].get(str(status).lower())}),
+                                                        ("host", p["host_id"], on[1] if host is None else host, {"text": host}))):
+            if want == on[i] or want and None in value.values():
+                continue   # as it was, or a state the Project's Status has no option for
+            verb = "update" if want else "clear"
+            names.append(("$%s: %sProjectV2ItemFieldValueInput!" % (name, verb.capitalize()),
+                          "%s: %sProjectV2ItemFieldValue(input: $%s) { clientMutationId }" % (name, verb, name)))
+            inputs[name] = dict({"projectId": p["id"], "itemId": b["item"], "fieldId": field}, **({"value": value} if want else {}))
+            on[i] = want
+        if names:
+            b["on"] = None
+            self.save()
+            self.gql("mutation(%s) {\n  %s\n}" % (", ".join(a for a, _ in names), "\n  ".join(x for _, x in names)), inputs)
+            b["on"] = on
 
     def live_word(self, key):
         """The last label the newest job still on step KEY gave it, while that job is open; else None."""

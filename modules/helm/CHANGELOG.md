@@ -8,6 +8,18 @@
   repo: the bound one where it is that scope's and live, else the scope's on its yard (`yard_skipper`, one read over the
   yard's own ssh alias, which starts and notes nothing). A standing record that names another scope is no longer read as
   this one's, and a Talk reply that is an error or no object is no longer `sent`.
+- queue-issues S4: `helm issues pass` opens a ship's issue at the first put that names a step of its doc: every step of the
+  plan as a sub-issue (one done or superseded opens closed, with no comment), an open step blocked by the steps its `after:`
+  names, and a table of each step with its line in the doc, its state, host and time, and a link that finds its PRs by
+  branch. The table is edited every 15 minutes at most and only when it reads otherwise; a person's words around it stay.
+  The ship closes when its doc on main reads built, measured or superseded (as not planned), and opens again if the doc
+  goes back. Ships, steps and days stand on the Project `helm/ships-project` names, with `Status`, and a step's newest
+  host in `Host`; never a job. With no Project, or one the token may not read, the labels alone carry the state, and it
+  is asked again in an hour. A step no job ran closes when its plan drops it, and opens again once
+  the plan names it, as one that opened closed does once its plan has it undone, on a new host too (there, not
+  one opened closed as done that a person commented on). A GraphQL error is that one write's refusal; a rate limit there ends the pass and is waited out.
+  A new host reads the ships back by their markers. `tests/test_issues_ships.py`.
+
 - keel-table-options S3 (2026-12-23): the denial an unattended run gets for `AskUserQuestion` asks for the D-item's
   options as `- A — …` bullets, the trade-offs table under them. Cases: `ask relay` refuses an open item whose options
   are only a table's rows, and still relays a bulleted item beside an answered one.

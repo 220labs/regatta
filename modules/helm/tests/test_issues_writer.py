@@ -1559,7 +1559,7 @@ class StepBase(StateBase):
     def setUp(self):
         super().setUp()
         self.words, self.read = {}, []   # what each step's doc on main says of it, and each doc read
-        p = patch.object(w, "doc_steps", lambda repo, doc: self.read.append(doc) or dict(self.words))
+        p = patch.object(w, "doc_plan", lambda repo, doc: self.read.append(doc) or {"words": dict(self.words)})
         p.start()
         self.addCleanup(p.stop)
         self.arm()
@@ -2310,21 +2310,21 @@ class TestStepPure(unittest.TestCase):
             git("add", "-A")
             git("commit", "-qm", "p")
             with patch.object(w._common(), "PROJECTS", Path(d)):
-                self.assertEqual(w.doc_steps("app", "docs/p.md"), {"S1": "not started", "S2": "done", "S3": "superseded", "S4": "done"})
+                self.assertEqual(w.doc_plan("app", "docs/p.md")["words"], {"S1": "not started", "S2": "done", "S3": "superseded", "S4": "done"})
                 (root / "docs/p.md").write_text(plan.replace("superseded by S4", "wip"))
                 git("commit", "-qam", "local")
                 git("update-ref", "refs/remotes/origin/main", "HEAD~1")   # origin's main is the one that counts
-                self.assertEqual(w.doc_steps("app", "docs/p.md")["S3"], "superseded")
-                self.assertEqual((w.doc_steps("app", "docs/none.md"), w.doc_steps("no-such-app", "docs/p.md")), ({}, {}))
+                self.assertEqual(w.doc_plan("app", "docs/p.md")["words"]["S3"], "superseded")
+                self.assertEqual((w.doc_plan("app", "docs/none.md"), w.doc_plan("no-such-app", "docs/p.md")), ({}, {}))
                 (root / "docs/new.md").write_text(plan)
                 git("add", "-A")
                 git("commit", "-qm", "a doc only the local main holds")
-                self.assertEqual(w.doc_steps("app", "docs/new.md"), {})
+                self.assertEqual(w.doc_plan("app", "docs/new.md"), {})
                 (root / "docs/record").mkdir()
                 git("mv", "docs/new.md", "docs/record/new.md")
                 git("commit", "-qm", "archived")
                 git("update-ref", "refs/remotes/origin/main", "HEAD")
-                self.assertEqual(w.doc_steps("app", "docs/new.md")["S2"], "done")
+                self.assertEqual(w.doc_plan("app", "docs/new.md")["words"]["S2"], "done")
 
 
 class TestPersonsLabels(StateBase):
@@ -3368,7 +3368,7 @@ def tearDownModule():
 class TestRebuild(StepBase):
     """A host with no state: the map comes back from the issues' own markers and the log, and nothing is written."""
 
-    LOST = ("newest_at", "seen", "said", "follow", "gone", "left")   # what no issue says, or says to the second
+    LOST = ("newest_at", "seen", "said", "follow", "gone", "left", "blocked", "read_back", "ran")   # what no issue says, or says to the second; the last two a rebuilt step's alone
 
     def lose_state(self):
         (Path(self.tmp.name) / "state" / "state.json").unlink()
@@ -3396,7 +3396,7 @@ class TestRebuild(StepBase):
         self.assertEqual(self.rows_of(self.state()), self.rows_of(before))
         self.assertEqual(self.state()["branch_steps"], before["branch_steps"])
         self.assertEqual(self.state()["ids"], before["ids"])
-        self.assertIn("4 job(s), 1 step(s) and 1 day(s)", self.out[-1])
+        self.assertIn("4 job(s), 1 step(s), 0 ship(s) and 1 day(s)", self.out[-1])
         for _ in range(2):   # nor does the pass after it: GitHub says what the map does
             self.clock[0] += 60
             self.assertEqual(self.run_pass(), 0)
@@ -3409,7 +3409,8 @@ class TestRebuild(StepBase):
         self.assertEqual(self.rearm(), [])
         got = self.rows_of(self.state())
         for j in list(before["jobs"].values()) + list(got["jobs"].values()):   # by the issue's birth, and no entry
-            j.pop("put"), j.pop("entry")
+            for k in "put", "entry", "host", "said_at":
+                j.pop(k, None)
         self.assertEqual(got, before)
         self.assertEqual(self.state()["steps"][self.S3]["newest"], self.FIN)
         self.rows = [L(0, T0 + 5000, "put", id="e9", kind="build", repo="acme-app", branch=self.BR, state="queued")]
@@ -3546,7 +3547,7 @@ class TestRebuild(StepBase):
     def test_a_cut_rebuild_keeps_no_state_and_the_next_pass_arms_again(self):
         self.life()
         self.lose_state()
-        for n in range(4):   # whichever listing it is cut in
+        for n in range(6):   # whichever listing it is cut in
             real, seen = self.hub.request, []
 
             def cut(method, url, *a):
@@ -3876,7 +3877,7 @@ class TestAway(StepBase):
     def test_it_is_asked_after_a_gap_alone_and_of_the_newest_job_comment(self):
         self.add(("put", "e1", self.ON3))
         self.hub.said += ["a person's words", "quoted <!-- moves x/mac-z:9 uids 12ab --> in a line"]
-        ask, *touched = [("GET", "/repos/%s/issues%s" % (REPO, x)) for x in ("/comments", "", "", "")]   # and the issues touched since, by kind
+        ask, *touched = [("GET", "/repos/%s/issues%s" % (REPO, x)) for x in ("/comments", "", "", "", "")]   # and the issues touched since, by kind
         for gap, asked in (89, 0), (90, 1), (89, 0):
             self.hub.calls.clear()
             self.clock[0] += gap
@@ -3912,7 +3913,7 @@ class TestAway(StepBase):
         self.assertEqual((self.run_pass(), self.hub.calls), (0, []))
         self.assertIn("waiting: GitHub asked", self.out[-1])
         self.clock[0] += 541
-        self.assertEqual((self.run_pass(), len(self.hub.calls)), (0, 4))
+        self.assertEqual((self.run_pass(), len(self.hub.calls)), (0, 5))
 
     def log(self, *lines):
         """LINES the queue wrote, and no pass read yet."""
@@ -4144,7 +4145,7 @@ class TestDryAndReport(StepBase):
         r = self.report()
         self.assertEqual((r["lines"], r["g2_median_min"], r["g2_p90_min"]), (2, 3, 190 / 60))   # nearest rank
         self.assertEqual((r["g3_content_peak_hour"], r["g4_mentions"], r["g5_model_calls"]), (3, 0, 0))   # a day, a job, a comment
-        self.assertEqual(r["calls"], len(self.hub.calls) + 5)   # and the arming's five listings
+        self.assertEqual(r["calls"], len(self.hub.calls) + 6)   # and the arming's six listings
         self.assertEqual(r["g3_calls_a_day"], r["calls"])   # under a day old: one day's
         self.clock[0] += 4 * 86400
         self.assertAlmostEqual(self.report()["g3_calls_a_day"], r["calls"] / 4, delta=0.1)
@@ -4172,7 +4173,7 @@ class TestDryAndReport(StepBase):
         self.assertEqual(self.report()["lines"], 1)
         self.run_pass()
         r = self.report()
-        self.assertEqual((r["lines"], r["calls"]), (2, len(self.hub.calls) + 5))   # found, not sent again: no call of its own
+        self.assertEqual((r["lines"], r["calls"]), (2, len(self.hub.calls) + 6))   # found, not sent again: no call of its own
 
     def test_a_write_answered_and_not_saved_is_counted_once(self):
         self.add(("put", "e1", {}))
