@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `hooks/runner_claim.py`: the check that takes an idle self-hosted runner out of service and never one that holds a job,
+  moved here from lighthouse's `burst` so that wharf's `ci-provider --runner fit` runs the same text.
 - `settings/models.json`: `lighthouse.judge.codex` and `lighthouse.judge.antigravity`, the two vendors `ops judge` has read a
   bug whose file changed since it was filed (issue-loop S28). `regatta role desk --check` knows its job.
 - The suites of `jev`, `gate`, `cost` and `secrets` move in from the layer (`tests/<name>.sh`), each on a config dir of its

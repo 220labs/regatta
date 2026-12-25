@@ -360,18 +360,20 @@ alias of the host's own runner login (`wharf/ci-runner-local` on that host), the
   whose pid list or a process list that does not read, or that is not under the root read, counts as busy (a unit
   with no cgroup at all has left active and holds no job). The stop asks on the host, in one shell, every 2 s for up to 60 s, and stops the first candidate (the
   highest instance first) that reads no job right then: a job taken since the read keeps its runner, and a one-job
-  runner coming free between its containers is caught; what is left is the instant between that read and the stop,
-  which a rerun of the one job covers;
+  runner coming free between its containers is caught. A runner has its job a second or more before its Worker runs, so
+  the stop also looks at the runner's listener, in its container, and ends it itself (the core's `runner_claim`, which
+  lighthouse's `burst` drains by too): a listener that wrote its log in the last minute, or cannot be read, keeps its
+  runner. What is left is a message that lands in the milliseconds of that look, which a rerun of the one job covers;
 - **start** the lowest instance down first (never one failed with the entry's exit 3, nor one whose quadlet has no
   `WantedBy=`: a unit its owner left off at boot is never started, by growth or the keep-alive), **stop** the highest instance
   up with no job first; another repo's units on the host (`.runner`'s `gitHubUrl`) are never counted or moved;
 - **keep-alive**: GitHub drops a runner unconnected for 14 days, so fit keeps, on the calling host, when it last saw
   each unit up (`ci-fit.json` in the state folder, a clock a host and repo; a unit first seen counts as up then); in a
-  same-count call that moves nothing else, a unit down past 7 days is started and an idle one stopped, the count kept
-  (exit 5 where no idle runner was read), and reef asks for that step in a turn with nothing else to do, where fit read
+  same-count call that moves nothing else, an idle runner is stopped and a unit down past 7 days started, the count kept
+  (exit 5, and nothing started, where no idle runner could be stopped), and reef asks for that step in a turn with nothing else to do, where fit read
   an idle runner;
 - the answer, one JSON line: `up`, `busy`, `units`, `startable` (down, not failed with exit 3), `failed`, `stale`, the
-  moves (`[verb, unit, said, ok]`, judged by `ok`, never by the text); exit 0 reached (or read only), 5 not reached with every runner up holding a job through the wait, 6 not
+  moves (`[verb, unit, said, ok]`, judged by `ok`, never by the text); exit 0 reached (or read only), 5 not reached with every runner up holding a job through the wait (or its listener's log under a minute old, or its state unread, which the answer says by name), 6 not
   reached with no unit left to start, 3 unread, 1 a move failed, 2 refused: a live `--up` from a session or an
   unattended caller (reef's turn from the queue's sweep is the writer; a session runs it without `--up`, or with
   `--dry-run`), or a host this caller's own `wharf/ci-runner-overflow` names. On reef's road, the runner host itself,

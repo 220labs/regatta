@@ -470,6 +470,10 @@ sys.path.insert(0, os.path.join(MOD, "lib"))
 import core_path  # noqa: E402 — the regatta core; none: one line, exit 2
 core_path.require()
 import common  # noqa: E402
+try:
+    import runner_claim
+except ImportError:
+    runner_claim = None   # an older core: every verb works but a live `--runner fit --up`, whose stop is made of it
 import runner_add  # noqa: E402
 import garm  # noqa: E402
 import garm_images  # noqa: E402
@@ -7955,13 +7959,15 @@ def reading_line(s, share, runners, jobs, burst_units=None):
 # list and its `systemctl --no-block` start (overflow_move), and a stop that runs only where the unit holds no job.
 # Busy is read on the host itself: a job's Runner.Worker runs inside its unit's cgroup (the container's payload
 # cgroup under ci-runner-<name>.service), so no GitHub read, and no token, is needed; a cgroup whose pid list or a
-# process list that does not read is busy (never stopped).
+# process list that does not read is busy (never stopped). A stop asks more: a runner holds a job a second or more
+# before its Worker is there to read (runner_claim, which burst's drain runs too).
 FIT_KEY = "ci-runners"   # the rows in limits.jsonl, beside the overflow tick's
 FIT_SHORT = 5            # --up N not reached: every runner up held a job through the wait (nothing failed)
 FIT_NONE = 6             # --up N not reached: no unit left to start (each down one failed with the entry's exit 3)
 FIT_WAIT = int(os.environ.get("CI_FIT_WAIT", "60")) if os.environ.get("CI_FIT_WAIT", "60").isdigit() else 60
                          # s a stop waits on the host for a runner to come free (a one-job runner's between-jobs
                          # restart, RestartSec=10, is the usual window), asked every 2 s
+FIT_CLAIM = 10           # s past that wait a stop may still begin its claim of an idle runner (a slow pass ends there)
 FIT_KEEPALIVE = overflow.KEEPALIVE   # s a unit of this repo's may stay down before a fit swaps it in (GitHub: 14 days)
 # `busy <name>` → yes, no or ? (unread); the cgroup root and ps are the host's (CI_CGROUP_ROOT stands in for the suite)
 FIT_BUSY_SH = r'''busy() {
@@ -7996,16 +8002,26 @@ FIT_UNITS_SH = FIT_BUSY_SH + OVERFLOW_UNITS_SH.replace(_FIT_PRINTF, '''  if [ "$
   printf '%s %s %s %s %s %s\\n' "$n" "${s:-unread}" "${x:--}" "${o:--}" "$b" "$w"''')
 FIT_UP = overflow.UP + ("restarting",)
 # a stop, on the host: the names in order, the first that reads no job is stopped; asked again every 2 s for up to
-# $W s, so a job taken since the read keeps its runner and a runner coming free between jobs is caught
-FIT_STOP_SH = FIT_BUSY_SH + r'''end=$(( $(date +%s) + W ))
+# $W s, so a job taken since the read keeps its runner and a runner coming free between jobs is caught. No Worker in
+# the cgroup is not yet no job: runner_claim's look at the listener has the last word, and has ended the listener by
+# the time it says idle, so the stop follows at once (the container ends with its listener, and the unit would start
+# the next one RestartSec later). A look is a `podman exec`, slow on a hot host, so none begins past FIT_CLAIM: the ssh
+# call is not cut while its script goes on. It ends `busy`, with the names its last pass could not read
+FIT_STOP_SH = None if runner_claim is None else FIT_BUSY_SH + r'''end=$(( $(date +%s) + W ))
 while :; do
+  u=
   for n in "$@"; do
-    if [ "$(busy "$n")" = no ]; then
+    b=$(busy "$n")
+    [ "$b" = no ] || { [ "$b" = yes ] || u="$u $n"; continue; }
+    [ "$(date +%s)" -lt $((end + ''' + str(FIT_CLAIM) + r''')) ] || break
+    ''' + runner_claim.CLAIM_SH.replace("@CTR@", '"ci-runner-$n"') + r'''
+    if [ "$s" = idle ]; then
       systemctl --user stop --no-block "ci-runner-$n.service" || { echo "failed $n"; exit 1; }
       echo "$n $(systemctl --user show -p ActiveState --value "ci-runner-$n.service")"; exit 0
     fi
+    [ "$s" = busy ] || u="$u $n"
   done
-  [ "$(date +%s)" -lt "$end" ] || { echo "busy"; exit 5; }
+  [ "$(date +%s)" -lt "$end" ] || { echo "busy$u"; exit 5; }
   sleep 2
 done'''
 
@@ -8083,9 +8099,10 @@ def runner_fit(repo, host, up, dry):
     who = common.unattended_caller() or ((os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE"))
                                          and "a Claude Code session") or (
         os.environ.get("CODEX_SESSION_ID") and "a Codex session")
-    if up is not None and not dry and who:
+    if up is not None and not dry and (who or FIT_STOP_SH is None):
         raise Refusal("--runner fit --up moves live runners: reef's turn runs it (lighthouse's `reef apply`, the "
-                      "queue's sweep); a session runs --dry-run (%s)" % who)
+                      "queue's sweep); a session runs --dry-run (%s)" % who if who else
+                      "--runner fit --up needs the core's runner_claim, and this regatta core has none: update it")
     units, why = fit_units(host, s)
     if why:
         print(json.dumps({"host": host, "repo": s, "up": None, "why": why}))
@@ -8128,14 +8145,15 @@ def runner_fit(repo, host, up, dry):
                 count -= 1
             return bool(free)
         r, said = overflow_ssh_long(host, "W=%d; set -- %s\n%s" % (wait, " ".join(shlex.quote(c) for c in cands),
-                                                                  FIT_STOP_SH), wait + OVERFLOW_SSH_TIMEOUT)
+                                                                  FIT_STOP_SH), wait + FIT_CLAIM + OVERFLOW_SSH_TIMEOUT)
         said = (said or "").strip()
         if r == 0 and said:
             res["moves"].append(["stop", said.split()[0], said, True])
             count -= 1
             return True
         if r == FIT_SHORT:
-            res["moves"].append(["stop", cands[0], "kept: every one held a job for %d s" % wait, False])
+            res["unread"] = said.split()[1:]
+            res["moves"].append(["stop", cands[0], fit_kept(res["unread"], wait), False])
         else:
             res["moves"].append(["stop", cands[0], "failed: %s" % (said or "exit %s" % r), False])
             rc = 1
@@ -8161,20 +8179,28 @@ def runner_fit(repo, host, up, dry):
                       any(u["busy"] is True for u in is_up))
 
 
+def fit_kept(unread, wait):
+    """The words of a stop that took no runner; UNREAD, the names it could not read, are never said to hold a job."""
+    if unread:
+        return "kept: none read idle for %d s, job state unread on %s" % (wait, ", ".join(unread))
+    return "kept: every one held a job for %d s" % wait
+
+
 def fit_keepalive(res, down, is_up, stale, started, last_up, now, start, stop):
-    """Keep-alive, the count kept: the unit down longest past FIT_KEEPALIVE comes up and an idle one goes down
-    (GitHub drops a runner unconnected for 14 days); START and STOP are runner_fit's own moves. False when nothing
-    was swapped (no stale unit left to start, or no idle runner read)."""
+    """Keep-alive, the count kept: an idle runner goes down and the unit down longest past FIT_KEEPALIVE comes up
+    (GitHub drops a runner unconnected for 14 days); START and STOP are runner_fit's own moves. The stop is first, for
+    one judged idle at the read is often kept (its listener wrote in the last minute), and a unit started before it
+    would stand one over the host's range; a start that fails puts the stopped one back. False when nothing was
+    swapped (no stale unit left to start, or no idle runner to stop)."""
     u = max((x for x in down if x["name"] in stale and x["name"] not in started),
             key=lambda x: now - last_up.get(x["name"], now), default=None)
     stopped = {m[1] for m in res["moves"] if m[0] == "stop" and m[3]}
     idle = [x["name"] for x in reversed(is_up) if x["busy"] is False and x["name"] not in stopped]
-    if not (u and idle):
+    if not (u and idle and stop(idle, 0)):
         return False
+    gone = res["moves"][-1][1]
     if not start(u):
-        return False
-    if not stop(idle, 0):
-        res["moves"].append(["keep-alive", u["name"], "up beside the rest: no idle runner to stop", False])
+        start(next(x for x in is_up if x["name"] == gone))
     return True
 
 
@@ -8189,7 +8215,7 @@ def fit_answer(res, s, host, up, dry, rc, count, n_up, n_units, n_down, any_busy
         if count != up and rc == 0:
             rc = FIT_NONE if count < up else FIT_SHORT
         stopped_any = any(m[0] == "stop" for m in res["moves"])
-        short = res.pop("why_short", None)
+        short, unread = res.pop("why_short", None), res.pop("unread", None)
         if rc == 1:
             tail = ": a move failed (see moves)"
         elif short:
@@ -8200,6 +8226,8 @@ def fit_answer(res, s, host, up, dry, rc, count, n_up, n_units, n_down, any_busy
             tail = ": no unit left to start (%d failed with the entry's exit 3)" % res["failed"]
         elif not stopped_any and not any_busy:
             tail = ": no runner's job state read, none stopped"
+        elif unread:
+            tail = ": no runner read idle, job state unread on %s (never stopped)" % ", ".join(unread)
         else:
             tail = ": every runner up held a job (never stopped)"
         res["why"] = "%s %d of this repo's runner units up, %d asked%s" % (

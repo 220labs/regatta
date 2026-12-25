@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `ci-provider --runner fit` no longer stops a runner that has just been given a job. It judged a runner idle by "no
+  `Runner.Worker`" alone, which is so for a second or more after the listener takes a job; its stop now asks the listener
+  too, by the text lighthouse's `burst` drain runs (the core's `runner_claim`), and leaves up a runner whose listener
+  wrote its log in the last minute or cannot be read, naming those it could not read. The keep-alive swap stops its idle
+  runner before it starts the stale unit, so a kept runner never leaves the host one over. Exit codes and JSON as before.
 - The session start's Drive note names the confidential repos whose folders are not verified limited, a guard-listed one as
   a count (names-open S15; lighthouse's `drive-limits note` judges the names, `hooks/sync.py` prints it).
 - finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left

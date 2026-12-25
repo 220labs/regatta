@@ -621,10 +621,35 @@ cat > "$S/rbin/ps" <<'PS'
 rc=1; for p in $(printf '%s' "$4" | tr , ' '); do [ -e "$FAKE_SSH/procs/$p" ] && { cat "$FAKE_SSH/procs/$p"; rc=0; }; done; exit $rc
 PS
 chmod +x "$S/rbin/ps"
+# the runner's own side of a stop (the core's runner_claim, whose text burst_live_test.py runs case by case): `podman
+# exec` runs its words in $S/ct/<container>, whose _diag holds the listener's log and whose `listener` its pid, a real
+# process, for the claim freezes and ends it. pgrep answers from that file alone, never from this machine's processes: a
+# CI host runs a real listener of its own, so an exec with no stand-in pgrep is refused
+mkdir -p "$S/cbin"
+printf '#!/bin/sh\ncase "$*" in *Listene*) cat listener;; *) exit 1;; esac\n' > "$S/cbin/pgrep"
+cat > "$S/rbin/podman" <<'PM'
+#!/bin/sh
+[ ! -e "$FAKE_SSH/podman.fail" ] && [ -x "$FAKE_SSH/cbin/pgrep" ] || exit 125
+case "$1 $2" in
+  "container exists") [ -d "$FAKE_SSH/ct/$3" ] ;;
+  "exec "*) cd "$FAKE_SSH/ct/$2" 2>/dev/null || exit 125; shift 2; PATH="$FAKE_SSH/cbin:${PATH#"$FAKE_SSH/rbin:"}" exec "$@" ;;
+  *) echo "stub podman: $*" >&2; exit 125 ;;
+esac
+PM
+chmod +x "$S/cbin/pgrep" "$S/rbin/podman"
+# fitend <listener file>: end that stand-in, where the pid is still ours (an ended one's may be another process's by now)
+fitend() { local p; p=$(cat "$1" 2>/dev/null); case "$(ps -o args= -p "${p:-0}" 2>/dev/null)" in *"sleep 3600") kill -KILL "$p" 2>/dev/null;; esac; }
+fitends() { local f; for f in "$S/ct/"*/listener; do fitend "$f"; done; rm -rf "$S/ct"; }
+trap 'fitends; rm -rf "$T"' EXIT
+# fitlog <name> <seconds>: its listener's last log line is that old
+fitlog() { python3 -c 'import os,sys,time; open(sys.argv[1], "a").close(); t = time.time() - int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$S/ct/ci-runner-$1/_diag/Runner_1.log" "$2"; }
+# runs <name>: `yes` where its listener lives and was not left frozen
+runs() { case "$(ps -o stat= -p "$(cat "$S/ct/ci-runner-$1/listener")" 2>/dev/null)" in ''|*[TZ]*) echo no;; *) echo yes;; esac; }
 for n in 1 2 3 4; do printf '[Install]\nWantedBy=default.target\n' > "$S/fit-ci/.config/containers/systemd/ci-runner-fit-$n.container"; dotrunner fit-ci "o/r-$n" "fit-$n" o/r; done
 : > "$S/fit-ci/.config/containers/systemd/ci-runner-fit-other.container"; dotrunner fit-ci o/other fit-other o/other
 # funit <name> <state> [job|idle|unreadcg]: a unit's state, and for an active one its cgroup with a Listener (and a
-# Worker: a job) in it; unreadcg a cgroup whose pid list does not read
+# Worker: a job) in it, its container up and its listener's log ten minutes quiet; unreadcg a cgroup whose pid list does
+# not read; an active unit with none of these is between its containers
 funit() { mkdir -p "$S/fit-ci.units"; echo "$2" > "$S/fit-ci.units/ci-runner-$1.service"; rm -f "$S/fit-ci.units/ci-runner-$1.service.cg"
   local d="$CG/fit/ci-runner-$1.service" pid
   case "${3:-}" in
@@ -632,14 +657,16 @@ funit() { mkdir -p "$S/fit-ci.units"; echo "$2" > "$S/fit-ci.units/ci-runner-$1.
       pid=${1##*-}; case "$pid" in (*[!0-9]*) pid=9;; esac; pid=$((1000 + pid * 10)); printf '%s\n%s\n' "$pid" "$((pid + 1))" > "$d/libpod-payload-x/cgroup.procs"
       echo "./bin/Runner.Listener run --once" > "$S/procs/$pid"
       if [ "$3" = job ]; then echo "/runner/actions-runner/bin/Runner.Worker spawnclient 149 152" > "$S/procs/$((pid + 1))"
-      else rm -f "$S/procs/$((pid + 1))"; fi ;;
+      else rm -f "$S/procs/$((pid + 1))"; fi
+      d="$S/ct/ci-runner-$1"; mkdir -p "$d/_diag"; fitend "$d/listener"
+      sleep 3600 < /dev/null > /dev/null 2>&1 & echo $! > "$d/listener"; disown; fitlog "$1" 600 ;;
     unreadcg) mkdir -p "$d/p"; echo "/fit/ci-runner-$1.service" > "$S/fit-ci.units/ci-runner-$1.service.cg"
       echo 9 > "$d/p/cgroup.procs"; chmod 000 "$d/p/cgroup.procs" ;;
     nocg) echo "/fit/ci-runner-$1.service" > "$S/fit-ci.units/ci-runner-$1.service.cg" ;;   # a cgroup not where it is read
   esac; }
 fit() { "$CP" "$R" --runner fit --host fit-ci "$@" > "$T/out" 2> "$T/err"; echo $?; }
 fj() { python3 -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); print(eval(sys.argv[2], {}, d))' "$T/out" "$1"; }
-fitreset() { [ -d "$CG" ] && chmod -R u+rwx "$CG"; rm -rf "$S/fit-ci.units" "$CG"; rm -f "$S/moves" "$S/rbin/ps.off" "$ST/ci-fit.json"; }
+fitreset() { fitends; [ -d "$CG" ] && chmod -R u+rwx "$CG"; rm -rf "$S/fit-ci.units" "$CG"; rm -f "$S/moves" "$S/rbin/ps.off" "$ST/ci-fit.json" "$S/podman.fail"; }
 fitreset; funit fit-1 active idle; funit fit-2 active job; funit fit-3 inactive; funit fit-4 inactive; funit fit-other active idle
 check "$(fit)" 0 "fit, no --up: a read, exit 0"
 check "$(fj 'up, busy, units')" "(2, 1, 4)" "…this repo's 4 units, 2 up, 1 busy (another repo's runner not counted)"
@@ -672,6 +699,33 @@ check "$(fit --up 1)" 5 "a ps that fails reads nothing: unread, never idle, exit
 check "$(moves)" "" "…no stop"
 grep -q "no runner's job state read" "$T/err"; check "$?" 0 "…and says none was read, not that each held a job"
 mv "$S/rbin/ps.off" "$S/rbin/ps"
+fitreset; funit fit-1 active idle; funit fit-2 active job; funit fit-3 inactive; funit fit-4 inactive
+# a job accepted, its Worker not up yet (two CI jobs were stopped there on 2026-12-25): only the listener's log tells
+fitreset; funit fit-1 active idle; funit fit-2 active idle; funit fit-3 inactive; funit fit-4 inactive; fitlog fit-2 0
+check "$(fit --up 1)" 0 "a runner that has just taken a job, no Worker yet: the next idle one stops"
+check "$(moves)" "stop ci-runner-fit-1.service" "…fit-1, never fit-2"
+check "$(runs fit-1) $(runs fit-2)" "no yes" "…fit-1's listener ended, fit-2's left running, not frozen"
+fitreset; funit fit-1 active job; funit fit-2 active idle; funit fit-3 inactive; funit fit-4 inactive; fitlog fit-2 0
+check "$(fit --up 1)" 5 "…and with no other idle one: exit 5"
+check "$(moves)" "" "…no stop"
+grep -q '"kept: every one held a job for' "$T/out"; check "$?" 0 "…the move says kept"
+fitreset; funit fit-1 active job; funit fit-2 active idle; funit fit-3 inactive; funit fit-4 inactive; : > "$S/podman.fail"
+check "$(fit --up 1)" 5 "a podman that fails: the listener unread, never idle, exit 5"
+check "$(moves)" "" "…no stop"
+grep -q "job state unread on fit-2 (never stopped)" "$T/err"; check "$?" 0 "…and says fit-2 was not read, not that each held a job"
+check "$(fj 'moves[0][2].endswith("job state unread on fit-2"), "unread" in locals()')" "(True, False)" "…the move too, and the answer has no key of its own for it"
+# a look that takes 6 s on a loaded host: none begins more than 10 s past the wait, so the call ends before its ssh bound
+fitreset; for n in 1 2 3 4; do funit fit-$n active idle; fitlog fit-$n 0; done
+mv "$S/cbin/pgrep" "$S/cbin/pgrep.off"
+printf '#!/bin/sh\ncase "$*" in *Listene*) echo look >> "$FAKE_SSH/looks"; sleep 6; cat listener;; *) exit 1;; esac\n' > "$S/cbin/pgrep"; chmod +x "$S/cbin/pgrep"
+rm -f "$S/looks"
+check "$(fit --up 3)" 5 "a host whose every look is slow: exit 5, not a failed move"
+n=$(grep -c look "$S/looks"); check "$([ "$n" -ge 1 ] && [ "$n" -le 3 ] && echo ok || echo "$n looks")" ok "…it stopped looking before the fourth"
+check "$(moves)" "" "…no stop"
+mv "$S/cbin/pgrep.off" "$S/cbin/pgrep"; rm -f "$S/looks"
+fitreset; funit fit-1 active job; funit fit-2 active; funit fit-3 inactive; funit fit-4 inactive
+check "$(fit --up 1)" 0 "a unit up with no container (between two jobs): exit 0"
+check "$(moves)" "stop ci-runner-fit-2.service" "…it stops, as no job is there to lose"
 fitreset; funit fit-1 active idle; funit fit-2 active job; funit fit-3 inactive; funit fit-4 inactive
 # the job taken between the read and the stop: the stop's own read on the host finds it and keeps the runner
 cat > "$S/rbin/ps.late" <<'PS'
@@ -725,7 +779,14 @@ python3 -c 'import json,sys,time; f=sys.argv[1]; d=json.load(open(f)); k=[x for 
 check "$(fit)" 0 "fit-4 down 8 days"
 check "$(fj 'stale')" "['fit-4']" "…reads stale"
 check "$(fit --up 2)" 0 "--up 2 with 2 up and fit-4 stale: exit 0"
-check "$(moves)" "start ci-runner-fit-4.service stop ci-runner-fit-2.service" "…keep-alive: fit-4 swapped in, an idle runner out, the count kept"
+check "$(moves)" "stop ci-runner-fit-2.service start ci-runner-fit-4.service" "…keep-alive: an idle runner out, then fit-4 in, the count kept"
+check "$(fj 'up')" 2 "…2 up"
+fitreset; funit fit-1 active idle; funit fit-2 active idle; funit fit-3 inactive; funit fit-4 inactive
+fit > /dev/null
+python3 -c 'import json,sys,time; f=sys.argv[1]; d=json.load(open(f)); k=[x for x in d if x.split()[0]=="fit-ci"][0]; d[k]["fit-4"]=time.time()-8*86400; json.dump(d,open(f,"w"))' "$ST/ci-fit.json"
+fitlog fit-1 0; fitlog fit-2 0
+check "$(fit --up 2)" 5 "a keep-alive where each idle runner may have just taken a job: exit 5"
+check "$(moves)" "" "…nothing started, so the count never goes one over"
 check "$(fj 'up')" 2 "…2 up"
 fitreset; funit fit-1 active idle; funit fit-2 active idle; funit fit-3 active idle; funit fit-4 inactive
 fit > /dev/null

@@ -26,6 +26,7 @@ sys.path.insert(0, str(B.parent.parent / "lib"))
 import find_core  # noqa: E402
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402
+import runner_claim  # noqa: E402
 b = common.load_source("burst_cli_live", B)
 ops = common.load_source("ops_cli_burst", B.with_name("ops"))
 live, rule, nodes = b.live, b.rule, b.nodes
@@ -2689,8 +2690,8 @@ class BurstNodes(unittest.TestCase):
     def test_the_drain_script_never_finds_itself(self):
         # its text is in the container's process table, where a plain name would match it on every pass
         for pattern in ("Runner.Worke[r]", "Runner.Listene[r]"):
-            self.assertIn(pattern, nodes.CLAIM_IDLE)
-            self.assertIsNone(re.search(pattern, nodes.CLAIM_IDLE))
+            self.assertIn(pattern, runner_claim.CLAIM_IDLE)
+            self.assertIsNone(re.search(pattern, runner_claim.CLAIM_IDLE))
 
     def test_drain_step_stops_no_unit_it_could_not_hold(self):
         node = self._shell(worker="1")

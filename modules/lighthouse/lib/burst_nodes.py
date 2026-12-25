@@ -19,6 +19,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import burst as rule
+import find_core
+
+find_core.require()   # the core's folder, whoever imports this module first
+import runner_claim  # noqa: E402
 
 SENTINEL = "__drain_ok"
 BILLING_SERVICE = "6F81-5844-456A"
@@ -305,41 +309,12 @@ def prune_images(vm, direct=False, timeout=45):
     return True, " ".join(lines[-1].split()) if lines else ""
 
 
-# A listener holds a job before its Worker runs: it reads the message, acquires the job (from then on GitHub counts it
-# started, and fails it ten minutes after the runner is gone), renews it, and only then spawns Runner.Worker, a second or
-# more in which GitHub's busy list and pgrep both read idle. Two jobs were stopped there on 2026-12-25. So the listener's
-# own log is read too: it writes a line, flushed, before it acquires (CredentialManager's LoadCredentials and
-# HostTraceListener, actions/runner v2.338.0), and an idle one is silent (none of 8 idle runners wrote a line in up to
-# six minutes' watching, the same day). A line in the last LISTENER_QUIET_S means a job may be on its way: left for the
-# next pass. Not much longer than that: a listener that cannot reach GitHub logs every 15 to 60 s, and would never drain.
-# The look is repeated with the listener frozen (SIGSTOP), so nothing is acquired between it and the end, and the TERM is
-# pending before the listener goes on: it cancels its poll and ends its session. A job GitHub has assigned but no runner
-# has picked up in 60 s is queued again (GitHub's "Routing precedence for self-hosted runners"). What stays open: a
-# message that reaches the frozen listener's socket and is acquired before the TERM's own thread cancels it, and an
-# acquire or first renewal GitHub leaves unanswered for over LISTENER_QUIET_S, which logs nothing meanwhile.
-# Anything unread (no listener, two, no log, not frozen) leaves the runner up. A pass first unfreezes what one killed
-# inside its freeze left behind; no listener is frozen whose Worker is seen.
-LISTENER_QUIET_S = 60
-CLAIM_IDLE = (
-    'look() { pgrep -f "Runner.Worke[r]" >/dev/null; case $? in 0) echo busy; exit;; 1) ;; *) echo unread; exit;; esac; '
-    '[ -n "$(find _diag -name "Runner_*.log")" ] || { echo unread; exit; }; '
-    'n=$(find _diag -name "Runner_*.log" -newermt "' + str(LISTENER_QUIET_S) + ' seconds ago") && [ -z "$n" ] '
-    '|| { echo busy; exit; }; }; '
-    'p=$(pgrep -f "Runner.Listene[r]"); case $p in ""|*[!0-9]*) echo unread; exit;; esac; kill -CONT $p; look; '
-    'trap "kill -CONT $p" EXIT; trap exit HUP INT PIPE TERM; kill -STOP $p; i=0; '
-    'until ps -o stat= -p $p | grep -q "^T"; do i=$((i+1)); [ $i -lt 20 ] || { echo unread; exit; }; sleep 0.1; done; '
-    'look; kill -TERM $p; kill -CONT $p; echo idle; i=0; '
-    'while kill -0 $p && [ $i -lt 40 ]; do i=$((i+1)); sleep 0.2; done')
-
 # drain.sh's check and stop, ONE remote command: as two ssh calls, a job GitHub handed the runner in the second between
-# them was killed (2026-12-18). CLAIM_IDLE runs in the container and ends its listener itself, waiting for it, so the
-# unit's stop finds nothing to signal; where it says nothing, only a container podman says is not there (1; 125 is an
-# error) holds no job. `; true`: a stop that exits non-zero (the unit gone since the list) is no ssh failure, and says
-# nothing.
-STOP_IF_IDLE = (
-    's=$(podman exec ci-runner-@N@ sh -c "' + re.sub(r'(["$`\\])', r'\\\1', CLAIM_IDLE) + '" 2>/dev/null); '
-    '[ -n "$s" ] || { podman container exists ci-runner-@N@; [ $? != 1 ] || s=idle; }; '
-    'if [ "$s" = idle ]; then systemctl --user stop ci-runner-@N@.service && echo stopped; '
+# them was killed (2026-12-18). The check (runner_claim, wharf's `--runner fit` too) ends an idle runner's listener
+# itself, so the unit's stop finds nothing to signal. `; true`: a stop that exits non-zero (the unit gone since the
+# list) is no ssh failure, and says nothing.
+STOP_IF_IDLE = runner_claim.CLAIM_SH.replace("@CTR@", "ci-runner-@N@") + (
+    '; if [ "$s" = idle ]; then systemctl --user stop ci-runner-@N@.service && echo stopped; '
     'else echo "${s:-unread}"; fi; true')
 
 DRAIN_CALL_MIN_S = 3   # under this much of a step's deadline no ssh call starts: the step ends as partial progress
