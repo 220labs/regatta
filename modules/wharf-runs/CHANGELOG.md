@@ -70,6 +70,11 @@
 - fix-size-cap (2026-12-24): a bug fix waits for a person's yes only past 450 inserted code lines or 1,200 test lines,
   up from 150 and 400: the old cap would have held 22 of the first 59 fixes landed, this one 6. Each extra bug a fix
   also settles still adds 150 and 400. The review tiers and the small-code rule keep their own 150 and 400.
+- node-scratch-tidy-redo S2 (2026-12-25): `regatta scratch-tidy` walks each open session folder and says what a pass would clear:
+  in one that nothing changed in for `wharf-runs/scratch-age` hours (new live limit, 12) everything outside a git root, every git root
+  standing whole and none judged. The line gains folders to clear and to trim, the roots that stand and their GB, and why a folder stays;
+  `--json` gives bytes. Access times are left as they were. More of a confidential scope's worktrees in an open repo's place no longer count
+  as open: one deeper there while its repository stands, one behind a link, one gone but on record, one whose repository may stand in the temp folder. Still dry only.
 - node-scratch-tidy-redo S1 (2026-12-25): `regatta scratch-tidy` (`libexec/scratch-tidy`) says whose each temp folder is that
   a Linux node's sessions left, counts alone: open repos', a confidential scope's (never opened, sized or named) and those
   it cannot place. On a host a confidential scope may use, a folder is open only where its slug is an open repo's checkout,

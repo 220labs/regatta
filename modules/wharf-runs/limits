@@ -237,6 +237,12 @@ wharf-runs/tidy-max-starts   plain  4  libexec/tidy --limit wharf-runs/tidy-max-
 # move is a clean, unlocked worktree with no live session whose whole change origin's tip holds, its old tip kept first at
 # refs/backup/tidy/<branch>/<date>.
 wharf-runs/tidy-worktrees    host   off  TIDY_HOST={host} libexec/tidy --limit wharf-runs/tidy-worktrees
+# scratch-age: the hours a session's temp folder on a Linux node stands with nothing in it changed before scratch-tidy counts
+# it as one to clear (docs/node-scratch-tidy-redo-2026-12-25.md R7). 12: on the node that filled (2026-12-23) 338 of about 400
+# such folders were that old and held 41.8 of the 50 GB. A fleet value; one that does not read ends the pass.
+# bounds: 2-720
+# builders: same
+wharf-runs/scratch-age       plain  12   libexec/scratch-tidy --limit wharf-runs/scratch-age
 # landing-road: who lands a done build's hand-over on this host (docs/framework-overhead-2026-11-12.md D3-C, S8). finish:
 # today's /finish run. yard: autofinish-run --by yard lands a tip `build-review covers --road yard` vouches for with no
 # session (ready, restack, automerge), and anything else goes on to /finish. Banded since overhead-roi S8: a word per trim
