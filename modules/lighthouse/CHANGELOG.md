@@ -15,7 +15,7 @@
   is looked up for any of them, but for the four below, and refused where they were let through are a wildcard typed under the root that could reach a
   confidential scope or a login file (what follows a `cd` by one that fits several folders is judged by each), and a session whose start, or whose own transcript once it left its start, leads to the
   root or passes through it by a link or a `..`, which no longer counts as inside a scope;
-  and, from inside it, a search or a `git add` of a scope's own checkout that a local link into the root leads to: whether its login files are
+  and, from inside it, a search, a copy, a `tar`, a `git add` or a `git clean` of a scope's own checkout that a local link into the root leads to: whether its login files are
   there cannot be looked up, so they count as there, as in the key's own spelling. A local `.env` that links under the root is refused by its own name.
   The session folders of a scope's removed worktrees are closed by the projects folder's real spelling too, with or without the key.
   `scratch_allow` approves nothing under it or on a way through it.
@@ -24,7 +24,8 @@
   the share (`tree -L 2`) counts as a folder where the key goes through a link, so a key written by its real path is the cure,
   as it is for a session started on the share; names found by listing a folder there go unseen, so where a login's own folder
   is a link to the share, the session folders of a scope's removed worktrees and a login file in a subfolder are open by the
-  share's path; and where a scope's checkout is reached by a local link into the root, its linked worktrees elsewhere, local
+  share's path, the login file by a wildcard or a search of the subfolder through the login's own path too; so are a scope's mail
+  logins where a local link leads to its checkout, by a search or a copy of a mail rig's folder there; and where a scope's checkout is reached by a local link into the root, its linked worktrees elsewhere, local
   ones too, and their sessions are open, since only git's records on the share name them. Still looked up, as before: what a
   wildcard before the root meets on its way, the guard's own search of the projects folder for `.regatta` included, a session's
   own folder on the share, and the git folder there of a scope's local checkout. A link loop that runs through the root is judged by the text left past it. Past the budget, and on a core from before
