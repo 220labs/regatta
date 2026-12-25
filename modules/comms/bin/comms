@@ -14,6 +14,8 @@
   comms drafts [--json]                           waiting drafts per visible account
   comms sends --report [--days N] [--json]        send outcomes and reply-call cost per visible account
   comms migrate --check|--apply                   preview migration, or apply at the owner's terminal
+  comms migrate --rig imessage --check            what each entry of this folder's old iMessage list grants and hides,
+                                                  with a plan token at the owner's terminal and counts elsewhere
 
 No verb takes or prints an address or a phone number. Rigs load `commslib` (`API == 1`) in
 process to ask who the caller is and whether a verb sends, drafts or refuses; handles stay
@@ -104,11 +106,24 @@ def cmd_accounts(a: argparse.Namespace) -> int:
 
 
 def cmd_migrate(a: argparse.Namespace) -> int:
+    if a.rig == "imessage":
+        return _preview_imessage(a)
     import comms_migrate
     caller, book = _open_book()
     lines, code = comms_migrate.migrate(book, caller, apply=a.apply)
     for line in lines:
         print(_clean_out(line))
+    return code
+
+
+def _preview_imessage(a: argparse.Namespace) -> int:
+    if a.apply:
+        raise commslib.Refused("refused: an iMessage list is previewed with --check; no apply moves it yet")
+    import comms_imessage
+    caller, book = _open_book()
+    lines, code = comms_imessage.preview(book, caller)
+    for line in lines:
+        print(line)  # each name was scrubbed alone: over the whole line a long `#N` would read as a phone number
     return code
 
 
@@ -300,6 +315,7 @@ def build_parser() -> SafeParser:
     mode = mig.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--apply", action="store_true")
+    mig.add_argument("--rig", choices=("imessage",))
     mig.set_defaults(fn=cmd_migrate)
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)

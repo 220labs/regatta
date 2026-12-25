@@ -16,6 +16,7 @@ comms contact accept ID
 comms drafts [--json]
 comms sends --report [--days N] [--json]
 comms migrate --check|--apply
+comms migrate --rig imessage --check
 ```
 
 Exit codes: `0` done or ready, `1` not ready (`check` when something is owed or `FAIL`), `2` refused or usage error.
@@ -48,18 +49,26 @@ An account of a mail rig with a `playbook` (the path of a plain text or Markdown
 
 `comms migrate --check` writes nothing and reports `ok`, `owed` or `FAIL` per rig (inside a confidential scope, `skip` for the shared
 WhatsApp and Telegram accounts, judged from outside). Exit `1`
-means migration is owed or a source entry needs repair; exit `2` means the registry or a
+means migration is owed or a source config does not read (an old iMessage entry that needs repair shows in the
+preview below); exit `2` means the registry or a
 book does not read. WhatsApp's preview counts today's readable chats and those remaining
 after migration, without naming them. List contacts with `comms contact add NAME --channel
 whatsapp`, or set the account's `read` to `all` to keep read reach; sends still need contacts.
 
-The owner runs `comms migrate --apply` at a terminal on each host. It adds public messenger
-accounts and copies iMessage people and group identities into contacts with `send=confirm`.
-An existing contact with the same scopes gains its iMessage handle and keeps its policy;
-conflicting identities refuse the apply. Inside a confidential scope it copies only that
-scope's list into its ignored, 0600 book. Repeated applies preserve existing entries.
+The owner runs `comms migrate --apply` at a terminal on each host. It adds the public WhatsApp and
+Telegram accounts. iMessage's list is not moved by it: its line says where the list is. `--check` exits
+`1` while it is owed; an apply does not.
 The rigs' old configs, self settings, ideas and transport settings stay in place. WhatsApp
 starts using the book when its account is present; iMessage and Telegram integrate separately.
+
+`comms migrate --rig imessage --check` previews the caller's own old iMessage list: the public one from outside every
+confidential scope, a scope's from inside it. It writes nothing, not even the host's memory below. At the owner's terminal
+each entry stands by its place with the chats it grants and those it only hides (a shared name, another spelling), by
+imessage-rig's own rules; then the other chats that could be bound, what on the book would go on hiding after the move, what
+is still to settle, and a plan token. The token is sixteen letters over the list, the book file, what would go wrong with it, and the
+key behind each chat an entry names. Any other caller sees counts. Exit `1` means the list is not on the book, `0` that it is; `2` where it
+cannot be judged: no Messages store, a list or book that does not read, another scope's list torn or its checkout missing,
+another list's book lost, a session across scopes. No verb applies a plan yet.
 
 ## Where the book lives
 
@@ -107,7 +116,7 @@ is the only judge of it: `imessage_units`, and `allow_imessage` before it writes
 
 Each host remembers which lists it has seen on the book, in `$REGATTA_CONFIG/comms/on-book.json` (`0600`; a scope
 stands there as a digest). `rig_source` writes it by itself before it first answers `book`, and clears the list's row
-when the record reads `legacy`. A remembered list whose book is lost or torn then refuses, and its outdated old list
+when the record reads `legacy`; with `peek=True`, a preview's form, it writes nothing and answers `lost` for a remembered list whose book holds no record. A remembered list whose book is lost or torn then refuses, and its outdated old list
 does not come back; a scope not in the registry, or whose checkout is not on this host, answers `old` all the same. Without a record or a memory the answer is `old` and nothing is written. A memory that cannot be read, or whose folder
 cannot, may hold any list: all refuse but one whose record reads `legacy`. imessage-rig asks through `imessage_units`;
 telegram-rig asks before each verb that sends or reads.

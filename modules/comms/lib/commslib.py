@@ -1454,25 +1454,28 @@ def rig_source(
     projects_dir: str | Path | None = None,
     home: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    peek: bool = False,
 ) -> comms_switch.Source:
     """Which list `rig` reads for `unit` (`public`, or a confidential scope's name): `old`, `book` or `refuse`.
 
     The only judge of the switch record, and the only reader of this host's memory, which it writes before it first
     answers `book` and clears on `legacy`; `imessage_units` looks at the record once more, in the file it then reads. The public unit never reads the registry, so neither does Telegram, whose
-    one list is public. A scope whose checkout is not on this host answers `old`: the rig's own rule holds."""
+    one list is public. A scope whose checkout is not on this host answers `old`: the rig's own rule holds.
+    `peek` is for a preview: the memory is read and never written, and a list it has lost answers `lost`."""
+    source = comms_switch.look if peek else comms_switch.source
     if rig not in comms_switch.RIGS:
         raise ValueError("rig_source: %r has no switch" % rig)
     e = os.environ if env is None else env
     hm = _home_of(home, e)
     cfg = config_root(config_dir, env=e, home=hm)
     if unit == PUBLIC:
-        return comms_switch.source(cfg, rig, unit, lambda: _public_switch_file(cfg))
+        return source(cfg, rig, unit, lambda: _public_switch_file(cfg))
     if rig == "telegram":
         return comms_switch.Source(comms_switch.REFUSE, "telegram has one list, the public one")
     if reg is None and not torn_reg:
         reg, torn_reg = common.read_registry(_registry_path(cfg, e))
     if torn_reg:
-        return comms_switch.source(cfg, rig, unit, lambda: (None, "the registry does not read"))
+        return source(cfg, rig, unit, lambda: (None, "the registry does not read"))
     pj = projects_root(projects_dir, cfg, hm, env=e)
     if unit not in common.confidential_scopes(reg=reg or {}):
         return comms_switch.Source(comms_switch.OLD)
@@ -1480,8 +1483,8 @@ def rig_source(
     if file.anchor is None and file.error is None:
         if _off_host(comms_state.anchor_path(unit, reg, projects_dir=pj, config_dir=cfg)):
             return comms_switch.Source(comms_switch.OLD)
-        return comms_switch.source(cfg, rig, unit, lambda: (None, "the scope's checkout cannot be accessed"))
-    return comms_switch.source(cfg, rig, unit, lambda: _scope_switch_file(unit, reg, pj, cfg))
+        return source(cfg, rig, unit, lambda: (None, "the scope's checkout cannot be accessed"))
+    return source(cfg, rig, unit, lambda: _scope_switch_file(unit, reg, pj, cfg))
 
 
 # ---------------------------------------------------------------- iMessage on the book: a chat is its key
@@ -1618,16 +1621,18 @@ def imessage_units(
     projects_dir: str | Path | None = None,
     home: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    peek: bool = False,
 ) -> dict[str, ImessageUnit]:
     """Every iMessage list of this host, `public` and each confidential scope's: which file it is read from
     and, for one on the book, its entries. `reg` is the registry as read, None where the host has none; a torn
     one names no scopes, so a caller refuses before it asks.
 
     The entries, and what closes a contact, come from one read, made after `rig_source`'s: a shared contact that
-    a scope's book closes grants nothing. A list on the book that is not in force there answers `refuse`."""
+    a scope's book closes grants nothing. A list on the book that is not in force there answers `refuse`.
+    `peek` is `rig_source`'s."""
     reg = reg or {}
     roots: dict[str, Any] = {"config_dir": config_dir, "projects_dir": projects_dir, "home": home, "env": env}
-    out = {unit: ImessageUnit(*rig_source("imessage", unit, reg=reg, **roots))
+    out = {unit: ImessageUnit(*rig_source("imessage", unit, reg=reg, peek=peek, **roots))
            for unit in (PUBLIC, *sorted(common.confidential_scopes(reg=reg)))}
     if not any(u.answer == comms_switch.BOOK for u in out.values()):
         return out

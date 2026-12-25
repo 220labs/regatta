@@ -1,6 +1,7 @@
 """comms_switch — which list a rig reads: the switch record in a unit's book file, and this host's memory of it.
 
-`commslib.rig_source` is the one caller of `source`: it finds the unit's book file and hands `source` a reader of it.
+`commslib.rig_source` is the one caller of `source`, and of `look`, its form for a preview: it finds the unit's book file and
+hands either a reader of it.
 A unit is one list: the public one, or one confidential scope's. The memory keeps a lost book from bringing
 an outdated old list back; it names a scope by a digest alone. A memory whose folder does not read may hold any
 list, so it refuses them all, on a host that never switched one too. Stdlib only, Python 3.9+.
@@ -20,6 +21,7 @@ RIGS = ("imessage", "telegram")
 MEMORY_REL = Path("comms") / "on-book.json"
 LOCK_REL = Path("comms") / ".on-book.lock"
 OLD, BOOK, REFUSE = "old", "book", "refuse"
+LOST = "lost"  # `look` alone answers it
 _NONE, _UNREAD, _LEGACY, _BOOK, _OTHER = "none", "unread", "legacy", "book", "other"
 
 # A unit's book file as `(object, None)`, `(None, the reason in full)` or, with no file, `(None, None)`.
@@ -164,3 +166,17 @@ def source(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
         except (Refused, OSError) as e:  # the lock itself
             return _unwritten(state, why, e)
     return _answer(state, why, seen)
+
+
+def look(cfg: Path, rig: str, unit: str, read: Reader) -> Source:
+    """The switch table for a preview: nothing is written, so a list first met on the book is not remembered. A list
+    this host has seen on the book, whose book file is gone or holds no record of it, is `lost`: `source` refuses there."""
+    state, why = _record(read, rig)
+    try:
+        seen = memory_key(unit) in _read_memory(cfg).get(rig, [])
+    except Refused as e:
+        return _unremembered(state, why, str(e))
+    if seen and state in (_NONE, _UNREAD):  # as `source`: another call's switch may fall between the two reads
+        state, why = _record(read, rig)
+    answer = _answer(state, why, seen)
+    return Source(LOST, answer.why) if seen and state == _NONE else answer

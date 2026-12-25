@@ -66,6 +66,19 @@ class Unit:
 
 def table(new: Callable[[], Unit], label: str) -> None:
     """Every row of the switch table, on a host that never saw the list on the book and on one that did."""
+    apart: list[object] = []
+
+    def ask(u: Unit) -> Any:
+        """The answer, after a preview's: that one says the same (`lost` where a seen list has no record) and writes nothing."""
+        kept = u.memory.read_bytes() if u.memory.exists() else None
+        peek = u.ask(peek=True)
+        wrote = kept != (u.memory.read_bytes() if u.memory.exists() else None)
+        got = u.ask()
+        lost = got.answer == "refuse" and (got.why or "").endswith("the book holds no record of it")
+        if wrote or tuple(peek) != ("lost" if lost else got.answer, got.why):
+            apart.append((peek, got, wrote))
+        return got
+
     def no_file(u: Unit) -> None:
         u.book.unlink(missing_ok=True)
 
@@ -93,38 +106,39 @@ def table(new: Callable[[], Unit], label: str) -> None:
     for what, act, owed in rows:
         u = new()
         act(u)
-        got = u.ask()
+        got = ask(u)
         suite.check("%s: %s, never seen: old" % (label, what), (got.answer, got.why is not None), ("old", owed))
         suite.check("%s: %s, never seen: nothing written" % (label, what), [f for f in u.files() if "on-book" in f], [])
         u = new()
         u.put(REC["book"])
-        u.ask()
+        ask(u)
         act(u)
-        got = u.ask()
+        got = ask(u)
         suite.check("%s: %s, seen: refuse, still remembered" % (label, what),
                     (got.answer, bool(got.why), u.seen()), ("refuse", True, True))
     u = new()
     u.put(REC["legacy"])
-    suite.check("%s: legacy, never seen: old, nothing written" % label, (tuple(u.ask()), u.memory.exists()),
+    suite.check("%s: legacy, never seen: old, nothing written" % label, (tuple(ask(u)), u.memory.exists()),
                 (("old", None), False))
     u.put(REC["book"])
-    suite.check("%s: book: the memory is written" % label, (tuple(u.ask()), u.seen()), (("book", None), True))
+    suite.check("%s: book: the memory is written" % label, (tuple(ask(u)), u.seen()), (("book", None), True))
     suite.check("%s: the memory is 0600" % label, u.memory.stat().st_mode & 0o777, 0o600)
     stamp = u.memory.stat().st_ino
-    suite.check("%s: book again: no second write" % label, (u.ask().answer, u.memory.stat().st_ino), ("book", stamp))
+    suite.check("%s: book again: no second write" % label, (ask(u).answer, u.memory.stat().st_ino), ("book", stamp))
     for rec in OTHER:
         u.put(rec)
-        got = u.ask()
+        got = ask(u)
         suite.check("%s: record %s: refuse, seen" % (label, json.dumps(rec)), (got.answer, bool(got.why)), ("refuse", True))
     u.put(switched=[])
-    suite.check("%s: a switched that is no object: refuse" % label, u.ask().answer, "refuse")
+    suite.check("%s: a switched that is no object: refuse" % label, ask(u).answer, "refuse")
     u.put(REC["legacy"])
-    suite.check("%s: legacy, seen: old, memory cleared" % label, (tuple(u.ask()), u.seen()), (("old", None), False))
+    suite.check("%s: legacy, seen: old, memory cleared" % label, (tuple(ask(u)), u.seen()), (("old", None), False))
     fresh = new()
     for rec in OTHER:
         fresh.put(rec)
-        suite.check("%s: record %s: refuse, never seen" % (label, json.dumps(rec)), fresh.ask().answer, "refuse")
+        suite.check("%s: record %s: refuse, never seen" % (label, json.dumps(rec)), ask(fresh).answer, "refuse")
     suite.check("%s: another record writes nothing" % label, fresh.memory.exists(), False)
+    suite.check("%s: a preview's look agrees on every row, and writes nothing" % label, apart, [])
 
 
 def memory_faults(new: Callable[[], Unit], label: str) -> None:
@@ -324,6 +338,19 @@ def run_tests(root: Path) -> None:
     except ValueError:
         suite.check("a rig without a switch is a caller's error", True, True)
 
+    u = maker("imessage", "public")()
+    reads: list[int] = []
+
+    def switched_since() -> tuple[object, None]:  # the first read finds no file; the switch lands before the memory is read
+        reads.append(1)
+        if len(reads) > 1:
+            return json.loads(u.book.read_text()), None
+        u.put(REC["book"])
+        u.ask()
+        return None, None
+
+    suite.check("a preview racing a switch finds the list on the book",
+                c.comms_switch.look(u.cfg, "imessage", "public", switched_since).answer, "book")
     u = maker("imessage", "public")()
     u.put(REC["book"])
     book = c.load_book(reg=u.reg, config_dir=u.cfg)

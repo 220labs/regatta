@@ -20,6 +20,7 @@ echo "== comms"
 python3 "$D/comms.py" "$T" || exit $?
 python3 "$D/switch.py" "$T" || exit $?
 python3 "$D/imessage_book.py" "$T" || exit $?
+python3 "$D/imessage_preview.py" "$T" || exit $?
 python3 "$D/reserve.py" "$T" || exit $?
 python3 "$D/migration.py" "$T" || exit $?
 python3 "$D/reply.py" "$T"

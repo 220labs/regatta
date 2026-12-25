@@ -8,6 +8,12 @@
 - Taking an iMessage chat off a list (imessage-book-split S6): `disallow_imessage(caller, unit, name=, key=)` takes the key off one
   contact of an attended caller's own list on the book; the contact stays where it has another channel. `comms contact remove
   --channel C` removes the handle by the same step: it now refuses one that changed since it was read, and reads the file back. `API` stays 1.
+- The preview of an iMessage list's move (imessage-book-split S8): `comms migrate --rig imessage --check` shows the owner's terminal
+  what each entry of the caller's old list grants and what it only hides, closed and repeated entries by their place, the other
+  chats, and a plan token; a session sees counts. It writes nothing. A plain `comms migrate` no longer copies iMessage entries
+  into contacts by name, nor adds iMessage's account: it prints where that list is, and a list that does not read no longer
+  holds back WhatsApp and Telegram. `rig_source` and `imessage_units` take `peek=True`, which writes no memory.
+
 - Listing an iMessage chat (imessage-book-split S5): `allow_imessage(caller, unit, key=, title=)` adds one `confirm` contact by a chat's
   key to a list on the book, in an attended caller's own list, under a free name, and reads it back; a chat listed already is
   left as it is. `comms contact add`, `propose` and `accept` refuse `--channel imessage` and name `imessage-rig allow`: a typed
