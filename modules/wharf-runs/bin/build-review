@@ -106,7 +106,7 @@ passing), and a clean end is refused (exit 2) while the code at HEAD differs fro
 review read (never a review logged after that round, whose findings no round verified), or while the worktree holds an
 uncommitted change. "The code" is every path but PROSE_RE's (docs/, TODO.md, a CHANGELOG): a step's done stamp or a
 CHANGELOG line after the last review needs no round; in the vault (an `in_place` path `pr route` reads as tracked) a
-finish counts prose too.
+finish counts prose too, and an attended loop counts its branch's own prose everywhere (prose_read).
 A finish round with no head is no clean end (its review was not read), and the landing's own session never writes the
 build's record (autofinish.json names it). A head git cannot read counts as moved. A round on a branch with no review-gate line of
 its phase (a prose-only loop) has no `reviewed`, and grants and ends as before; the lookup has no lower bound, as
@@ -117,7 +117,7 @@ to review it, as before this rule), a finish's loop only on a tests-only move (`
 items (the finish skill, step 1: review, verify, fix, check, round, at most the same cap, the same verifier's file),
 so a landing fixes what it can in its run and lands, rather than stopping for a fix round queued as a new build. Its
 record is `<git dir>/claude/build-review-finish.json`, beside the build's, which it never replaces: `covers` and `gate`
-read the build's alone, and a finish loop's line in the log (`phase` finish) is never a build's for `covers`' fallback
+never read it, and a finish loop's line in the log (`phase` finish) is never a build's for `covers`' fallback
 or `compare`'s rows (it counts as the row's `finish_rounds`, `finish_found` and `finish_fixed`). Its `reviewed` heads
 are read from `phase` finish review-gate lines. One loop per session holds per phase.
 
@@ -126,8 +126,9 @@ before /finish. `start <checkout>` opens its record, `<git dir>/claude/build-rev
 main (base_ref), and refuses by name (lib/review_loop.py's `refusal`: an unattended caller, a landing, another session at
 work here, an origin that is not ours, no main, nothing past it). `round`, `narrow` and `end` open none: without this
 session's open record they name `start`. The rounds, the bar and the cap are a build's, and a clean end past a move at the
-cap stands as a build's does, since /finish reviews after it; it touches no prepared brief, no origin intent and no
-coverage, and `covers` does not read the record. `end` takes `clean`, `cap`, `held` and `diverging`. The last three first
+cap stands as a build's does, since /finish reviews moved code after it; it touches no prepared brief, no origin intent
+and no coverage. Its content is code and prose both (S3): prose changed after a review owes a round as code does, against
+the base, so a merge of main moves nothing. `covers` credits it, below. `end` takes `clean`, `cap`, `held` and `diverging`. The last three first
 write `Build-review: stop session=S source=attended outcome=O` on the round ref (S12), or end nothing; it stands in place
 of `cap`, so a build's park never counts it. `start` reads the stop from that ref alone, origin's copy first, never from a
 record or the log: an armed hit nobody answered, or a `stop` or a build's `cap` with no later clean, land, split or
@@ -136,7 +137,7 @@ record or the log: an armed hit nobody answered, or a `stop` or a build's `cap` 
 session goes on with its next round while the cap leaves one, or to record the green its last round owed on the code it
 read, and never past another loop's stop. Every trip here is the user's (trip_road), never a split or the rule's continue. A
 cap or a held stop holds no landing; an armed hit does, as a build's does, until the go-on.
-`compare` leaves these loops out, and its clean trailer (`source=attended`) ends no step.
+`compare` prints these loops apart from the builds, and its clean trailer (`source=attended`) ends no step.
 `prompt <checkout>` prints the text such a session follows (S13), from the template a build's prompt is read from.
 
 `round` refuses a round past the cap with exit 3 and the cap's words, and `end` then takes
@@ -191,7 +192,9 @@ review-gate lines (`phase` finish, or, on a line written before review-gate's --
 (`<data>/<host>/calls/*.csv`), split at the last `ended` into the build's and the finish's, plus the confirmed
 findings' verifier classes (`A/B/C/D` per phase, since review-economy S1). Raw counts are the
 reviewers' own, before anyone judged them: whether a finish finding was real is read from what the landing
-did with it (its PR), never from here. With `--utility` (docs/review-economy-2026-11-10.md S3) it folds `measure.py`
+did with it (its PR), never from here. The attended loops come first, a row each (`--json`: rows with `phase` attended,
+after the builds'): the size, the rounds, each round's reviewers, and `skipped`, the /finish skips that stood on it, which
+its branch's build row then leaves out. `--utility` reads builds and finishes alone. With `--utility` (docs/review-economy-2026-11-10.md S3) it folds `measure.py`
 and `slice.py`'s tables over the log folder (`--logs DIR`, default `log_path().parent`, single-host or `<host>/`
 subfolders) from `--since` (default `2026-10-30`, verified era from `--verified-since`, default `2026-11-03`): loop
 counts and outcomes, found per round and S1/S2 yield, per-branch round totals, raw `review-gate.jsonl` severities by
@@ -218,11 +221,17 @@ the last review, a fix the finish made outside tests/, a main merged in again, o
 it, and the review runs; /finish asks again after its step 11.1 rebase. Never in the vault: a repo whose .claude/workflow.json
 has an `in_place` path `pr route` reads as tracked at --base (read there and in the main checkout, never the branch's
 copy; a scope's knowledge home, its in_place git-ignored, is a plain PR repo). Exit 1 says why not.
+An attended loop's record and log lines are read beside the build's, and the newest of the two is the one judged
+(credited_record), by the same rules but these: its own session may ask; a stop on the round ref that no later clean
+end, land or split followed refuses it, whichever host wrote it and whatever go-on answered it; a check's fix in tests/
+passes only where the change has code before and after; a change with no code compares its prose, bar the branch's own
+docs/handoff/ files taken off and plan steps stamped done (only_stamped); and with no --base it asks for the repo's
+main (base_ref). The yard credits no attended loop, and past a clean one judges the build's.
 
 At a build loop's end, the same judge runs on that loop's record before it is saved and logged. Its `coverage`
 object (version 1) keeps `covered`, `why`, `at`, `tip`, `base`, `base_tip`, `reviewed` and `code_hash` for the yard's
 reader. This snapshot judges credit for a later session; ordinary `covers`, including `--json`, still refuses
-the asking session's own loop. An uncovered end is still recorded and hands review to /finish. A snapshot is
+the asking session's own build loop. An uncovered end is still recorded and hands review to /finish. A snapshot is
 evidence of that tip only, never permission to land a later tip: the receiving road asks `covers` again. Finish
 loops write no build coverage. Older records without the field remain readable.
 
@@ -808,6 +817,7 @@ PHASES = ("build", "finish")   # what main's loops over the records read: they n
 LOOP_PHASES = PHASES + (ATTENDED,)   # what round, narrow, cap, end and show take
 ATTENDED_ENDS = ("clean", "cap", "held", "diverging")   # all but the clean one write a `stop` (S12)
 NO_BUILD_END = ("finish", ATTENDED)   # the `source` of a clean end that ends no step's build
+OWN_PROSE = "own"   # an attended loop's reading of prose (prose_read): the branch's own, beside its code
 LAND_SPLIT = "land-split"   # D11-B's end (rabbit-holes S8): the branch lands, its open findings a new step's
 REVIEWED = "reviewed"   # finish-two-phase S1: nothing found, the check not answered yet; `checked` completes it to clean
 OUTCOMES = ("clean", REVIEWED, "cap", "held", "diverging", FIXED_AT_CAP, "asked", LAND_SPLIT)
@@ -970,11 +980,13 @@ def no_more_rounds(wt, last, phase):
 
 def green_waits(wt, rnd):
     """Whether an attended loop's RND found and left nothing, on the code that still stands, and only its check's answer is
-    missing."""
+    missing. Prose changed since is owed a review under the cap; at it no round is left, and a clean end takes the move."""
     if not rnd or rnd.get("check") or rnd.get("found") or rnd.get("left") or rnd.get("open_s1"):
         return False
+    path, _, repo = where(wt, ATTENDED)
+    capped = (rnd.get("round") or 0) >= loop_cap(load(path) or {}, wt, ATTENDED)
     read = rnd.get("reviewed") or rnd.get("tip")
-    return bool(read) and branch_moved(wt, read, base_ref(wt, where(wt, ATTENDED)[2])) is False
+    return bool(read) and branch_moved(wt, read, base_ref(wt, repo), prose=False if capped else OWN_PROSE) is False
 
 
 def others_stop(wt, branch, session):
@@ -2252,6 +2264,27 @@ def below_road(wt, rnd, repo, phase, prose=False):
     return True
 
 
+def prose_read(wt, repo, phase, base=None):
+    """What a loop's moves count beside code: OWN_PROSE for an attended loop (its change's prose, against the base), True in
+    a finish of the vault (every path that differs), False elsewhere."""
+    return OWN_PROSE if phase == ATTENDED else phase == "finish" and in_place(wt, repo, base or base_ref(wt, repo))
+
+
+def move_reader(wt, repo, head, base, phase):
+    """Who reads the move since HEAD, the last review's, past a loop's clean end: /finish, where code moved, and in the
+    vault whatever moved. An attended loop counts prose too, and elsewhere /finish skips a change of prose alone and
+    credits the same code beside other prose, or beside a check's fix in tests/, unless a round left an S1 open."""
+    d = attended_record(wt)[0] if phase == ATTENDED else None
+    if any(r.get("open_s1") for r in (d or {}).get("rounds") or []):
+        return "/finish reviews the move"
+    if phase == ATTENDED and branch_moved(wt, head, base) is False and not in_place(wt, repo, base):
+        return "the move is prose alone, which no later review reads"
+    if phase == ATTENDED and tests_only_move(wt, head, repo) and not in_place(wt, repo, base) \
+            and "" not in (code_patch(wt, base, head), code_patch(wt, base, "HEAD")):   # code on both sides (same_change)
+        return "the move is tests alone, which covers vouches past: no later review reads it"
+    return "/finish reviews the move"
+
+
 def docs_only_end(wt, rnd, phase):
     """A completed build review whose fixes leave only docs owes no further code review."""
     return (phase == "build" and bool(rnd) and rnd.get("check") == "green" and not rnd.get("left")
@@ -2327,8 +2360,8 @@ def narrow_grant(wt, d, repo, phase):
         return None, ("%d of %d rounds: not at the cap, where a full round reviews it" % (len(rounds), cap)
                       if len(rounds) < cap else "%d rounds, past the cap of %d" % (len(rounds), cap))
     last = rounds[-1]
-    nprose = phase == "finish" and in_place(wt, repo, base_ref(wt, repo))
-    if not grant_count(wt, last, repo, phase, nprose):
+    prose = prose_read(wt, repo, phase)
+    if not grant_count(wt, last, repo, phase, prose):
         return None, ("%s (%s), so no round reads their fix: end it clean" % (BELOW_NARROW, BAR_KEY) if below_bar(last)
                       else "the capped round confirmed no real finding, so there is no fix to narrow onto")
     if last.get("left"):
@@ -2341,7 +2374,6 @@ def narrow_grant(wt, d, repo, phase):
     if not frm or git(wt, "cat-file", "-e", frm + "^{commit}") is None:
         return None, ("no review-gate line shows which commit the capped round's review read, so the fix has no range"
                       if not frm else "the capped round's reviewed head %s is not in this checkout" % frm[:9])
-    prose = phase == "finish" and in_place(wt, repo, base_ref(wt, repo))
     dirt = dirty_paths(wt, prose)
     if dirt is None or dirt:
         return None, ("git cannot read the worktree's status" if dirt is None else
@@ -3093,6 +3125,17 @@ def open_stops(ts):
         elif t["kind"] in STEP_ENDS or (t["kind"] == "continue" and t.get("by") != "rule"):
             out = [x for x in out if x.get("sha") in t.get("unseen", ())]
     return out
+
+
+def stops_since_clean(wt, branch, sync=True):
+    """What an attended loop's credit meets on the round ref: open_stops, a go-on lifting none, since it lets another loop
+    open and reviews nothing. Read after ref_stop and where it reads (origin's tip, unfetched, asked again, where sync is
+    False); None when that does not read."""
+    if not round_ref(branch):
+        return []
+    tip = None if sync else inspect_ref_tip(wt, branch)[0]   # "" for a ref with no round
+    ts = local_trailers(wt, branch) if sync else None if tip is None else trailers(wt, tip)
+    return None if ts is None else open_stops([t for t in ts if t["kind"] != "continue"])
 
 
 def ref_stop(wt, branch, *, sync=True):
@@ -4045,10 +4088,11 @@ def is_gated(name, gated):
     return False
 
 
-def code_patch(wt, base, tip, tests=True, gated=(), context=None):
+def code_patch(wt, base, tip, tests=True, gated=(), context=None, prose=False):
     """A hash of the branch's code change at tip against base (PROSE_RE's paths left out, and TESTS_RE's bar the
     runners when tests is False); "" for none, None when
-    git cannot tell. The diff text itself, never `git patch-id --stable`, which ignores whitespace and so passed a
+    git cannot tell. PROSE: its prose hashed too, with no context lines, so main's own line beside a CHANGELOG's is no
+    change of the branch's. The diff text itself, never `git patch-id --stable`, which ignores whitespace and so passed a
     Python re-indent or a space inside a string as the same change (the landing review, 2026-11-02): only the
     `index` lines (blob ids) and the hunk headers' line numbers are dropped, so a clean rebase onto a moved main
     keeps the hash. CONTEXT, git's -U, for a caller to whom main's edit beside a hunk is no change (fix_reaches).
@@ -4060,19 +4104,21 @@ def code_patch(wt, base, tip, tests=True, gated=(), context=None):
     if r.returncode:
         return None
     # which tests/ paths are left out is judged at HEAD for both tips, so the head's hash and the tip's compare alike
-    code = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if code_file(n)
-            and (tests or not vouchable(wt, n, gated))]
-    if not code:
+    names = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
+    code = [n for n in names if code_file(n) and (tests or not vouchable(wt, n, gated))]
+    words = [n for n in names if PROSE_RE.search(n)] if prose else []
+    if not code and not words:
         return ""
-    text = patch_text(wt, mb, tip, code, context)
-    return None if text is None else hashlib.sha256(text).hexdigest()
+    texts = [patch_text(wt, mb, tip, part, lines) for part, lines in ((code, context), (words, 0)) if part]
+    return None if None in texts else hashlib.sha256(b"".join(texts)).hexdigest()
 
 
 def patch_text(wt, mb, tip, names, context=None):
     """The diff of names from mb to tip with the `index` lines (blob ids) and the hunk headers dropped, whitespace
-    kept (code_patch's reading), or None when git cannot tell."""
+    kept (code_patch's reading), or None when git cannot tell. A binary file is read as text, or its change would say no
+    more than that it differs; its blob ids would do, but main's edit moves those of a text file marked `-diff`."""
     diff = subprocess.run(["git", "--literal-pathspecs", "-C", str(wt), "diff", "--no-color", "--no-ext-diff",
-                           "--no-renames", *(() if context is None else ("-U%d" % context,)), mb, tip, "--", *names],
+                           "--no-textconv", "--text", "--no-renames", *(() if context is None else ("-U%d" % context,)), mb, tip, "--", *names],
                           capture_output=True)
     if diff.returncode:
         return None
@@ -4129,6 +4175,22 @@ def hashed(wt, data):
     return r.stdout.decode().strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def merged_bytes(cur, old, new):
+    """What one three-way `git merge-file` makes of the change old to new on cur, or None on a conflict."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            files = []
+            for i, x in enumerate((cur, old, new)):
+                f = os.path.join(d, str(i))
+                with open(f, "wb") as fh:
+                    fh.write(x)
+                files.append(f)
+            r = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=d)
+    except OSError:
+        return None
+    return None if r.returncode else r.stdout
+
+
 def apply_change(wt, cur, old, new):
     """The state the change old to new makes on cur, as a cherry-pick of that one change would, or CANNOT. A state is
     None (no such path) or (mode, oid): a merged result is hashed, never written, so every later step and same_state
@@ -4150,20 +4212,10 @@ def apply_change(wt, cur, old, new):
     mode = new[0] if new[0] != old[0] else cur[0]
     if curb in (oldb, newb):
         return (mode, new[1])
-    try:
-        with tempfile.TemporaryDirectory() as d:
-            files = []
-            for i, x in enumerate((curb, oldb, newb)):
-                f = os.path.join(d, str(i))
-                with open(f, "wb") as fh:
-                    fh.write(x)
-                files.append(f)
-            r = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=d)
-    except OSError:
+    merged = merged_bytes(curb, oldb, newb)
+    if merged is None:
         return CANNOT
-    if r.returncode:
-        return CANNOT
-    oid = hashed(wt, r.stdout)
+    oid = hashed(wt, merged)
     return CANNOT if oid is None else (mode, oid)
 
 
@@ -4398,13 +4450,25 @@ def code_moved(wt, head, tip="HEAD", prose=False):
 def branch_moved(wt, head, base, prose=False):
     """code_moved, bar a clean merge of base: `check --ci` merges a moved main into a build branch, and the branch's own
     change against base (code_patch, covers' test) is then what the review read, so no new round is owed for it. A merge
-    resolved by hand changes that change, and still counts. The vault (prose) keeps code_moved's whole reading."""
+    resolved by hand changes that change, and still counts. The vault (prose True) keeps code_moved's whole reading; an
+    attended loop (OWN_PROSE) compares the branch's own prose beside its code, and where it stands (prose_shifted)."""
     m = code_moved(wt, head, prose=prose)
-    if m is True and not prose and base:
-        then, now = code_patch(wt, base, head), code_patch(wt, base, "HEAD")
+    if m is True and prose is not True and base:
+        then, now = (code_patch(wt, base, tip, prose=bool(prose)) for tip in (head, "HEAD"))
         if then is not None and then == now:
-            return False
+            return bool(prose) and prose_shifted(wt, base, head)
     return m
+
+
+def prose_shifted(wt, base, head):
+    """True when the branch's own prose moved within its files since HEAD, the commit a review read, though code_patch's
+    hash, which keeps no place for prose, is the same. Asked only while the branch stands on the same commit of base: a
+    rebase or a merge moves lines beside main's. What git cannot tell counts as moved."""
+    was, now = (git(wt, "merge-base", base, tip) for tip in (head, "HEAD"))
+    if was != now:
+        return False
+    moved = own_moved_paths(wt, base, head, "HEAD")
+    return moved is None or any(PROSE_RE.search(n) for n in moved)
 
 
 def covering_record(wt):
@@ -4420,6 +4484,91 @@ def covering_record(wt):
                              and newest["ended"] >= (d.get("ended") or d.get("started") or 0))):
         return newest, "the log's newest line"
     return d, src
+
+
+def attended_record(wt):
+    """(record, source) of the branch's newest attended loop: this worktree's record, or a later line of the log (another
+    worktree's loop, or the one a fresh `start` replaced). A loop with no round yet says nothing."""
+    path, branch, repo = where(wt, ATTENDED)
+    d = load(path)
+    if d and (d.get("branch") != branch or not (d.get("ended") or d.get("rounds"))):
+        d = None
+    ended = [x for x in jsonl(log_path()) if x.get("project") == os.path.basename(repo) and x.get("branch") == branch
+             and isinstance(x.get("ended"), (int, float)) and x.get("phase") == ATTENDED]
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    at = landingready.loop_at   # a loop logged `died` was last at work at its last round, not when it was replaced
+    newest = max(enumerate(ended), key=lambda x: (at(x[1]), x[0]))[1] if ended else None
+    if newest and (not d or at(newest) > at(d)):
+        return newest, "the log's newest attended line"
+    return d, "this worktree's attended record"
+
+
+def credited_record(wt, yard=False):
+    """(record, source) that `covers` judges: the build's (covering_record) or the attended loop's, whichever is newer. An
+    open loop that has recorded a round is judged too, so an older clean end never vouches past what it found; of two that
+    ended in one second, the one that is not clean. The yard lands builds alone, so there a clean attended loop hides none."""
+    landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+    built, mine = covering_record(wt), attended_record(wt)
+    if yard and built[0] and (mine[0] or {}).get("outcome") == "clean":
+        return built
+    both = [x for x in (built, mine) if x[0]]
+    return max(both, key=lambda x: (landingready.loop_at(x[0]), x[0].get("outcome") != "clean"), default=(None, ""))
+
+
+def covers_base(wt):
+    """`covers`' base where none is named: the repo's main for an attended loop, which `start` read, else origin/main."""
+    d = credited_record(wt)[0]
+    return base_ref(wt, where(wt)[2]) if d and d.get("phase") == ATTENDED else "origin/main"
+
+
+# what keel's `step … done --stamp` writes: the step's status, and the doc's own Status line
+STEP_DONE_RE = re.compile(r"(\s*[-*]\s+\*\*S\d+\b.*?)(?: · status:(.*))?")   # a step with no status field gains one
+DOC_STATUS_RE = re.compile(
+    r"Status: \w+ — \d+ of \d+ decisions? answered"
+    r"(?: · (?:action plan: \d+ of \d+ steps? done|built by entry S\d+(?:, S\d+)* \(\d+ of \d+ done\)))?"
+    r"((?: · (?:handed over|first answer|approved) \d{4}-\d{2}-\d{2})*(?: · crew: [^·]+? (?:since|done) \d{4}-\d{2}-\d{2})?)")
+
+
+def stamp_line(old, new):
+    """True when NEW is the doc line OLD as `keel step … done --stamp` rewrites it."""
+    was, done = STEP_DONE_RE.fullmatch(old), STEP_DONE_RE.fullmatch(new)
+    if was and done:
+        return was[1] == done[1] and bool(re.fullmatch(r" done \d{4}-\d{2}-\d{2}( \S+)?", done[2] or ""))
+    was, done = DOC_STATUS_RE.fullmatch(old), DOC_STATUS_RE.fullmatch(new)
+    if not was or not done:
+        return False
+    was, done = (x[1].split(" · ")[1:] for x in (was, done))   # kept as written, but a stamp fills in two dates from git
+    absent = tuple(k for k in ("handed over ", "first answer ") if not any(x.startswith(k) for x in was))
+    added = [x for x in done if x not in was]
+    return [x for x in done if x in was] == was and len({x[:12] for x in added}) == len(added) and all(
+        x.startswith(absent) for x in added)
+
+
+def only_stamped(wt, base, head):
+    """True when all that a change of prose moved since HEAD, the commit a review read, is what follows a clean end: the
+    branch's own docs/handoff/ files taken off, as /finish does, and plan steps stamped done. Main's edits since are no
+    move (own_moved_paths). Anything git cannot tell is another move."""
+    moved = own_moved_paths(wt, base, head, "HEAD")
+    was, now = (git(wt, "merge-base", base, tip) for tip in (head, "HEAD"))
+    trees = [tree_entries(wt, c, moved) for c in (was, now, head, "HEAD")] if moved is not None and was and now else [None]
+    if None in trees:
+        return False
+    for n in moved:
+        old, main, read, tip = (t.get(n) for t in trees)
+        if not tip and not main and n.startswith("docs/handoff/"):
+            continue
+        if not read or not tip or read[0] != tip[0] or read[0] not in BLOB_MODES:
+            return False
+        want, got = blob_bytes(wt, read[1]), blob_bytes(wt, tip[1])
+        if old != main:   # what the review read, on the main the branch stands on now
+            sides = [blob_bytes(wt, x[1]) if x else None for x in (main, old)]
+            want = None if None in (want, *sides) else merged_bytes(*sides, want)
+        if want is None or got is None:
+            return False
+        want, got = (x.decode("utf-8", "surrogateescape").split("\n") for x in (want, got))
+        if len(want) != len(got) or not all(x == y or stamp_line(x, y) for x, y in zip(want, got)):
+            return False
+    return True
 
 
 def prepared_evidence(wt):
@@ -4957,6 +5106,40 @@ def audit_draw(d, share=None):
     return draw < share, draw, share
 
 
+def same_change(wt, base, repo, d, head, yard):
+    """(why, what) for `covers`: None and what the tip still holds as loop D's last review read it at commit HEAD
+    (`code`; `tests`, all but a check's fix in tests/; `prose`, an attended loop's change of prose alone), or why it holds
+    another change."""
+    attended = d.get("phase") == ATTENDED
+    whose = "the attended loop" if attended else "the build"
+    then, now = code_patch(wt, base, head), code_patch(wt, base, "HEAD")
+    if then is None or now is None:
+        return "git could not diff against %s" % base, None
+    if attended and then == now == "":   # the prose is what the loop reviewed
+        then, now = (code_patch(wt, base, tip, prose=True) for tip in (head, "HEAD"))
+        if then is None or now is None:
+            return "git could not diff against %s" % base, None
+        if (then != now or prose_shifted(wt, base, head)) and not only_stamped(wt, base, head):
+            return "the prose changed since the attended loop's last review read it at %s, and the change is prose alone" % head[:9], None
+        return None, "prose"
+    if attended and then != now and "" in (then, now):   # code came or went, so its prose was or is what counts
+        return "the code changed since the attended loop's last review read it at %s: the change has code on one side alone" % head[:9], None
+    if then != now and yard:
+        return "the code changed since the build's last review read it at %s: the yard lands only that exact code" % head[:9], None
+    if yard and d.get("reached_by") == "narrow":
+        return "the loop's last round was a narrow round over its fix: the yard lands only after a whole review", None
+    if then == now:
+        return None, "code"
+    # a landing's check fix: only tests/ moved since the review (TESTS_RE's comment says why that is no new code)
+    gated = gated_paths(wt, base, repo)
+    if gated is None:
+        return "the code changed since %s's last review read it at %s, and the base's autofinish_exclude does not read" % (whose, head[:9]), None
+    t_then, t_now = (code_patch(wt, base, tip, tests=False, gated=gated) for tip in (head, "HEAD"))
+    if t_then is None or t_now is None or t_then != t_now:
+        return "the code changed since %s's last review read it at %s" % (whose, head[:9]), None
+    return None, "tests"
+
+
 def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None):
     """(True, why) when the finish may skip its review (the header's `covers`), else (False, why). road=YARD is the yard's
     stricter read (the header's `covers --road yard`). sync=False inspects round refs without repairing or publishing.
@@ -4978,9 +5161,12 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None
         return False, "round %d of the branch's count since its last clean, continue or land hit an armed rule, and no answer followed" % armed
     # Only end's in-memory record can judge prospective credit for another session.
     # The public read never bypasses the same-session check or trusts a saved snapshot.
-    d, src = (record, "this worktree's record") if record is not None else covering_record(wt)
+    d, src = (record, "this worktree's record") if record is not None else credited_record(wt, yard)
     if not d:
         return False, "no build-review record for %s" % branch
+    attended = d.get("phase") == ATTENDED
+    if attended and yard:
+        return False, "%s is an attended loop's: the yard lands builds alone" % src
     vendor = d.get("agent") in VENDORS or any(
         set(r.get("reviewers") or []) & set(VENDORS) for r in d.get("rounds") or [])
     why = covers_oversight(wt, base, d, vendor, yard)
@@ -4990,8 +5176,13 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None
         return False, "%s never ended (%d round(s))" % (src, len(d.get("rounds") or []))
     if d.get("outcome") != "clean":
         return False, "%s ended %s" % (src, d.get("outcome"))
+    left = stops_since_clean(wt, branch, sync) if attended else []   # another host's loop, in no record or log here
+    if left is None:
+        return False, "the round ref does not read: whether a loop stopped after %s is unknown" % src
+    if left:
+        return False, "%s ended clean, but a loop stopped after it (%s, on the round ref)" % (src, left[-1].get("outcome") or left[-1]["kind"])
     me = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if record is None and me and d.get("session") == me:
+    if record is None and me and d.get("session") == me and not attended:   # a person's session lands what it reviewed
         return False, "%s was kept by this session: a finish never vouches for itself" % src
     rounds = d.get("rounds") or []
     if not rounds:
@@ -5003,29 +5194,15 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None
         return False, "%s's rounds left %d S1 its verifier called UNVERIFIABLE" % (src, open_s1)
     # A later gate line has no verified round behind it. New records bind credit
     # to the last recorded round; only pre-final-tip records need the log fallback.
-    head = rounds[-1].get("reviewed") or build_reviewed_head(project, branch, (d.get("ended") or 0) + 60)
+    head = rounds[-1].get("reviewed") or (None if attended else build_reviewed_head(project, branch, (d.get("ended") or 0) + 60))
     if not head:
-        return False, "no build-phase review-gate line with a head for %s: nothing shows which code a review read" % branch
+        return False, "no %s-phase review-gate line with a head for %s: nothing shows which code a review read" % (
+            d.get("phase") or "build", branch)
     if git(wt, "cat-file", "-e", head + "^{commit}") is None:
         return False, "the last reviewed head %s is not in this checkout" % head[:9]
-    then, now = code_patch(wt, base, head), code_patch(wt, base, "HEAD")
-    if then is None or now is None:
-        return False, "git could not diff against %s" % base
-    tests_only = False
-    if then != now and yard:
-        return False, "the code changed since the build's last review read it at %s: the yard lands only that exact code" % head[:9]
-    if yard and d.get("reached_by") == "narrow":
-        return False, "the loop's last round was a narrow round over its fix: the yard lands only after a whole review"
-    if then != now:
-        # a landing's check fix: only tests/ moved since the review (TESTS_RE's comment says why that is no new code)
-        gated = gated_paths(wt, base, repo)
-        if gated is None:
-            return False, "the code changed since the build's last review read it at %s, and the base's autofinish_exclude does not read" % head[:9]
-        t_then = code_patch(wt, base, head, tests=False, gated=gated)
-        t_now = code_patch(wt, base, "HEAD", tests=False, gated=gated)
-        if t_then is None or t_now is None or t_then != t_now:
-            return False, "the code changed since the build's last review read it at %s" % head[:9]
-        tests_only = True
+    why, same = same_change(wt, base, repo, d, head, yard)
+    if why:
+        return False, why
     try:
         plan = json.loads(subprocess.run([str(review_gate()), "plan", "--json", "--base", base],
                                          cwd=str(wt), capture_output=True, text=True).stdout)
@@ -5051,9 +5228,10 @@ def covers(wt, base, *, record=None, road=None, audit=True, sync=True, _out=None
             return False, "%s: this loop is among the %d%% of covered clean loops whose finish still runs its whole review " \
                 "(%s; draw %s), so what a skipped review would find stays measured" % (
                     AUDIT_WHY, share, AUDIT_KEY, "unread: no session or start in the record" if draw is None else draw)
-    return True, "the build's loop ended clean after %d round(s)%s, its last review read %s, and the code against %s is the same%s" % (
-        len(rounds), ", the last a narrow round over its fix" if d.get("reached_by") == "narrow" else "", head[:9], base,
-        " bar tests/ (a check fix since)" if tests_only else "")
+    return True, "%s ended clean after %d round(s)%s, its last review read %s, and the %s against %s is the same%s" % (
+        "the attended loop" if attended else "the build's loop", len(rounds),
+        ", the last a narrow round over its fix" if d.get("reached_by") == "narrow" else "", head[:9],
+        "prose" if same == "prose" else "code", base, " bar tests/ (a check fix since)" if same == "tests" else "")
 
 
 def coverage(wt, base, record=None, road=None):
@@ -5066,10 +5244,10 @@ def coverage(wt, base, record=None, road=None):
     whether `covered` is True (defined for S10).
     """
     path, branch, repo = where(wt)
-    d = record if record is not None else covering_record(wt)[0]
+    d = record if record is not None else credited_record(wt, road == YARD)[0]
     rounds = (d or {}).get("rounds") or []
-    reviewed = (rounds[-1].get("reviewed") or build_reviewed_head(
-        os.path.basename(repo), branch, (d.get("ended") or 0) + 60)) if rounds else None
+    reviewed = (rounds[-1].get("reviewed") or (None if d.get("phase") == ATTENDED else build_reviewed_head(
+        os.path.basename(repo), branch, (d.get("ended") or 0) + 60))) if rounds else None
     tip = git(wt, "rev-parse", "HEAD")
     base_tip = git(wt, "rev-parse", base + "^{commit}")
     info = {}
@@ -5638,16 +5816,34 @@ def _dedup_files(paths):
     return res
 
 
+def add_finish_loops(builds, fins):
+    """The landings' own loops, FINS, counted on their builds' rows (`compare`)."""
+    for d in fins:
+        b = builds.get((d.get("project"), d.get("branch")))
+        if b:
+            add_classes(b["classes"]["finish"], d)
+            b["finish_rounds"] += len(d.get("rounds") or [])
+            b["finish_found"] += sum(r.get("found") or 0 for r in d.get("rounds") or [])
+            b["finish_fixed"] += sum(r.get("fixed") or 0 for r in d.get("rounds") or [])
+            # a fixed-at-cap end's fixes: its narrow round is recorded --fixed 0 (round 2's verifier)
+            b["finish_fixed"] += len((d.get("fixed_unreviewed") or {}).get("items") or [])
+            b["finish_fixed"] += len(((d.get("cap_action") or {}).get("fix") or {}).get("items") or [])
+
+
 def compare(folder, rg_only=None):
-    """(rows, hits): one row per (project, branch) the build-review log names, oldest first (see the header), and the
-    rounds a rule fired at by mode, across the whole log, loops that never ended included."""
+    """(rows, hits, attended): one row per (project, branch) the build-review log names, oldest first (see the header),
+    the rounds a rule fired at by mode, across the whole log, loops that never ended included, and one row per attended
+    loop that ended, oldest first."""
     import csv  # noqa: PLC0415
     folder = Path(folder)
-    builds, last, ends, hits, splits = {}, {}, set(), {}, set()
+    builds, last, ends, hits, splits, mine = {}, {}, set(), {}, set(), []
     br_files = _dedup_files([folder / "build-review.jsonl", *sorted(folder.glob("*/build-review.jsonl"))])
     for bf in br_files:
         for d in jsonl(bf):   # a held loop reopened logs again: keep its last line
-            if d.get("kind") == "diverge-early" or d.get("phase") == ATTENDED:   # no rule's hit, and no build's loop
+            if d.get("phase") == ATTENDED:   # no build's loop: a row of its own below, its hits counted nowhere
+                mine.append(d)
+                continue
+            if d.get("kind") == "diverge-early":   # no rule's hit
                 continue
             if d.get("kind") == "diverge":
                 # rabbit-holes S1: each hit by its round, a loop that never ended included (the landing review)
@@ -5686,20 +5882,14 @@ def compare(folder, rg_only=None):
     rg_files = _dedup_files([rg_only] if rg_only else [folder / "review-gate.jsonl", *sorted(folder.glob("*/review-gate.jsonl"))])
     for b in builds.values():
         b.update(finish=[], spend={"build": 0.0, "finish": 0.0}, finish_rounds=0, finish_found=0, finish_fixed=0)
-    for d in fins:
-        b = builds.get((d.get("project"), d.get("branch")))
-        if b:
-            add_classes(b["classes"]["finish"], d)
-            b["finish_rounds"] += len(d.get("rounds") or [])
-            b["finish_found"] += sum(r.get("found") or 0 for r in d.get("rounds") or [])
-            b["finish_fixed"] += sum(r.get("fixed") or 0 for r in d.get("rounds") or [])
-            # a fixed-at-cap end's fixes: its narrow round is recorded --fixed 0 (round 2's verifier)
-            b["finish_fixed"] += len((d.get("fixed_unreviewed") or {}).get("items") or [])
-            b["finish_fixed"] += len(((d.get("cap_action") or {}).get("fix") or {}).get("items") or [])
+    add_finish_loops(builds, fins)
+    attended = attended_rows(mine)
     for rf in rg_files:
         for g in jsonl(rf):
-            b = builds.get((g.get("project"), g.get("branch")))
             t = epoch(g.get("ts"))
+            if g.get("phase") == "finish" and g.get("skipped") and credit_skip(attended, last.values(), g, t):
+                continue
+            b = builds.get((g.get("project"), g.get("branch")))
             if not b or g.get("phase") in ("build", ATTENDED) or (g.get("phase") != "finish" and (t is None or t <= b["ended"])):
                 continue
             f, w = g.get("findings") or {}, g.get("wrong") or {}
@@ -5737,7 +5927,62 @@ def compare(folder, rg_only=None):
     loops = {k[:4] for k in last}   # (project, branch, session, started) of every loop that ended
     total = {m: sum(1 for v in hits.values() if v == m) for m in MODES}
     total["open"] = sum(1 for k, v in hits.items() if v in MODES and k[:4] not in loops)
-    return out, total
+    return out, total, attended
+
+
+def attended_rows(lines):
+    """`compare`'s rows for the attended loops of log LINES: each loop's size, rounds, reviewers and end, by its newest
+    ended line, since an older copy of the log may be read last."""
+    rows, last = [], {}
+    for d in lines:
+        if d.get("project") and d.get("branch") and d.get("ended") and not d.get("kind"):
+            key = (d["project"], d["branch"], d.get("session"), d.get("started") or ("ended", d["ended"]))
+            if key not in last or d["ended"] >= last[key]["ended"]:
+                last[key] = d
+    for d in sorted(last.values(), key=lambda x: x["ended"]):
+        rounds = d.get("rounds") or []
+        size = next((x for x in [d.get("landed_pair")] + [r.get("size_pair") for r in reversed(rounds)]
+                     if isinstance(x, dict)), None)
+        rows.append({"phase": ATTENDED, "project": d["project"], "branch": d["branch"], "session": d.get("session"),
+                     "ended": d["ended"], "outcome": d.get("outcome"), "size": size, "rounds": len(rounds),
+                     "reviewers": [r.get("reviewers") or [] for r in rounds],
+                     "found": sum(r.get("found") or 0 for r in rounds), "fixed": sum(r.get("fixed") or 0 for r in rounds),
+                     "skipped": []})
+    return rows
+
+
+def credit_skip(attended, loops, g, at):
+    """True, and the skip kept on its row, when review-gate line G, a /finish that skipped its review at AT, stood on an
+    attended loop: as the line says (`attended`, what covers answered), or on an older line the branch's newest loop to end
+    by then."""
+    key = (g.get("project"), g.get("branch"))
+    if at is None:
+        return False
+    mine = [r for r in attended if (r["project"], r["branch"]) == key and r["ended"] <= at and r["outcome"] == "clean"]
+    if not mine or g.get("attended") is False:
+        return False
+    if g.get("attended") is None:
+        landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+        built = [landingready.loop_at(d) for d in loops
+                 if (d["project"], d["branch"]) == key and d.get("phase") != "finish" and d["ended"] <= at]
+        if built and max(built) > mine[-1]["ended"]:
+            return False
+    if g.get("ts") not in mine[-1]["skipped"]:   # a copy of the log holds the line again
+        mine[-1]["skipped"].append(g.get("ts"))
+    return True
+
+
+def print_attended(rows):
+    """`compare`'s attended loops as text (attended-review-split's G2 and G4)."""
+    print("%-46s %-10s %11s %6s %9s  %-9s %s" % (
+        "attended loop", "outcome", "code/tests", "rounds", "found/fix", "/finish", "reviewers, by round"))
+    for r in rows:
+        size = "%s/%s" % (r["size"].get("code", "?"), r["size"].get("tests", "?")) if r["size"] else "-"
+        print("%-46s %-10s %11s %6d %9s  %-9s %s" % (
+            ("%s:%s" % (r["project"], r["branch"].rsplit("/", 1)[-1]))[:46], (r["outcome"] or "-")[:10], size, r["rounds"],
+            "%d/%d" % (r["found"], r["fixed"]), "skipped" if r["skipped"] else "-",
+            "; ".join(", ".join(x) or "none named" for x in r["reviewers"]) or "-"))
+    print("%d attended loop(s), %d whose /finish skipped its review on it" % (len(rows), sum(1 for r in rows if r["skipped"])))
 
 
 UTILITY_CLASSES = ("code-defect", "test-gap", "comment-nit", "doc-nit", "design-text")
@@ -11964,7 +12209,7 @@ def main(argv):
     c.add_argument("--logs", default="")
     v = sub.add_parser("covers")
     v.add_argument("worktree")
-    v.add_argument("--base", default="origin/main")
+    v.add_argument("--base", help="origin/main, or the repo's main where an attended loop is the one judged")
     v.add_argument("--json", action="store_true")
     v.add_argument("--road", choices=(YARD,), help="the yard's stricter read (autofinish-run --by yard; D3-C)")
     lr = sub.add_parser("landing-review")
@@ -12350,7 +12595,7 @@ def main(argv):
         print(line, file=sys.stderr if rc == 2 else sys.stdout)
         return rc
     if a.verb == "covers":
-        result = coverage(a.worktree, a.base, road=a.road)
+        result = coverage(a.worktree, a.base or covers_base(a.worktree), road=a.road)
         print(json.dumps(result, sort_keys=True) if a.json else
               ("covered: " if result["covered"] else "not covered: ") + result["why"])
         return 0 if result["covered"] else 1
@@ -12373,10 +12618,14 @@ def main(argv):
                 return 0
             print_utility(u)
             return 0
-        rows, total = compare(Path(a.logs) if a.logs else log_path().parent,
+        rows, total, attended = compare(Path(a.logs) if a.logs else log_path().parent,
                               rg_only=Path(os.environ["REVIEW_GATE_LOG"]) if not a.logs and os.environ.get("REVIEW_GATE_LOG") else None)
         if a.json:
-            print(json.dumps(rows, indent=2))
+            print(json.dumps(rows + attended, indent=2))
+            return 0
+        if attended:
+            print_attended(attended)
+        if attended and not rows and not (total["shadow"] or total["arm"]):
             return 0
         if not rows and not (total["shadow"] or total["arm"]):
             print("no ended build-review record in %s" % (Path(a.logs) if a.logs else log_path()))
@@ -12824,7 +13073,7 @@ def main(argv):
         # before the cap, so a clean loop at the cap is told to end clean, not cap.
         # the final-tip rule (the header): a round that confirmed nothing still grants one more when the code moved past
         # what its review read (a fix commit after the review), so the loop's last review reads the tip it hands over
-        prose = phase == "finish" and in_place(a.worktree, repo, base_ref(a.worktree, repo))
+        prose = prose_read(a.worktree, repo, phase)
         # a finish round with no logged head: no review read anything this end could vouch for, so one more round is
         # granted, as `end` refuses its clean end (the fix review: the two disagreed and the loop could not move)
         moved = bool(prev) and (branch_moved(a.worktree, prev["reviewed"], base_ref(a.worktree, repo), prose=prose) is not False if prev.get("reviewed")
@@ -12853,7 +13102,7 @@ def main(argv):
             return 2
         if narrow:
             seen = build_reviewed_head(d["project"], branch, time.time() + 60, phase)
-            nprose = phase == "finish" and in_place(a.worktree, repo, narrow["base"])
+            nprose = prose_read(a.worktree, repo, phase, narrow["base"])
             if seen and seen != narrow["from"] and branch_moved(a.worktree, seen, narrow["base"], prose=nprose) is not False:
                 print("build-review: the newest %s review read %s, not the fix tip's code at %s: review the fix tip; nothing "
                       "recorded" % (phase, seen[:9], narrow["to"][:9]), file=sys.stderr)
@@ -12869,7 +13118,8 @@ def main(argv):
             ok = phase != "finish" or (not prose and tests_only_move(a.worktree, prev.get("reviewed"), repo))
             print("build-review: %d rounds already, the cap, and no round is left to review the move since %s: end the "
                   "record %s" % (cap, (prev.get("reviewed") or "")[:9],
-                                 "clean (build-review end %s%s --outcome clean): /finish reviews the move" % (a.worktree, pf)
+                                 "clean (build-review end %s%s --outcome clean): %s" % (a.worktree, pf, move_reader(
+                                     a.worktree, repo, prev.get("reviewed"), base_ref(a.worktree, repo), phase))
                                  if phase != "finish" else
                                  "clean (--phase finish --outcome clean): a tests-only move" if ok else
                                  "cap (--phase finish --outcome cap): no later review reads it"), file=sys.stderr)
@@ -12891,6 +13141,10 @@ def main(argv):
         # the green a held loop's last round owed is no new review: taken at the cap too, on the code that round read
         green_owed = (phase == ATTENDED and reopened and a.check == "green" and not (a.found or a.fixed or a.left or open_s1)
                       and green_waits(a.worktree, prev))
+        if n > cap and not narrow and not reopened and phase == ATTENDED and green_waits(a.worktree, prev):
+            print("build-review: %d rounds already, the cap, and round %d found nothing: %s" % (
+                cap, prev.get("round", n - 1), no_more_rounds(a.worktree, prev, phase)), file=sys.stderr)
+            return 4
         if n > cap and not narrow and not green_owed:
             print("build-review: %d rounds already, the cap%s: fix nothing more in this run; end the record "
                   "(build-review end %s%s --outcome cap) and end naming what is left" % (
@@ -13073,7 +13327,7 @@ def main(argv):
         stale =(branch_moved(a.worktree, reviewed, base_ref(a.worktree, repo), prose=prose) is not False) if reviewed else phase == "finish"
         # finish-two-phase S1: nothing found and no colour yet (the check ended PENDING), the code what its review read and
         # no narrow round under way: the loop's reviewed end
-        owed_end = not a.check and not narrow and not stale and grant_count(a.worktree, rnd, repo, phase, prose) == 0 \
+        owed_end = not a.check and not narrow and (not stale or phase == ATTENDED and green_waits(a.worktree, rnd)) and grant_count(a.worktree, rnd, repo, phase, prose) == 0 \
             and not (phase == ATTENDED and rnd.get("left"))   # an item left is the user's, no green's
         # at the cap, whether the narrow round (the header) follows this one: read on the record as it now stands
         offer = narrow_grant(a.worktree, d, repo, phase)[0] if n == cap and not clean and not narrow else None
@@ -13128,7 +13382,7 @@ def main(argv):
             return 2
         d["fixed_unreviewed"] = fix
         d["pr_block"] = cap_block(fix)
-    eprose = phase == "finish" and in_place(a.worktree, repo, base_ref(a.worktree, repo))
+    eprose = prose_read(a.worktree, repo, phase)
     owed = grant_count(a.worktree, last, repo, phase, eprose) if last else 0
     if a.outcome == "clean" and not (last and owed == 0 and last.get("check") == "green"):
         unanswered = last and owed == 0 and not last.get("check")
@@ -13217,7 +13471,7 @@ def main(argv):
             print("build-review: not ended: %s" % ex, file=sys.stderr)
             return 2
     if cleanish:
-        prose = phase == "finish" and in_place(a.worktree, repo, base_ref(a.worktree, repo))
+        prose = eprose
         dirt = dirty_paths(a.worktree, prose)
         if dirt is None or dirt:
             print("build-review: not %s: %s: commit it, then one more round reviews it" % (a.outcome, 
@@ -13231,6 +13485,10 @@ def main(argv):
         # means the log was not read, and it is no clean end
         head = last.get("reviewed")
         moved = branch_moved(a.worktree, head, base_ref(a.worktree, repo), prose=prose) if head else (None if phase == "finish" else False)
+        reader = ""
+        if moved is not False and phase != "finish":   # None, a head git cannot read, is a move too
+            reader = move_reader(a.worktree, repo, head, base_ref(a.worktree, repo), phase)
+            reader += " (covers says no)" if reader.startswith("/finish") else ""
         if moved and docs_only_end(a.worktree, last, phase):
             print("build-review: the fix leaves only docs against the base: no further code review is owed")
             moved = False
@@ -13242,7 +13500,7 @@ def main(argv):
             # `covers` then sees the moved code and sends /finish to review it; a finish's own loop has no later review,
             # so only a tests-only move (a check fix, covers' own rule) passes there
             print("build-review: the code moved since the newest %s review read %s, at the cap: ended %s%s" % (
-                phase, head[:9], a.outcome, ", and /finish reviews the move (covers says no)" if phase != "finish"
+                phase, head[:9], a.outcome, ", and " + reader if phase != "finish"
                 else " on a tests-only move (a check fix)"), file=sys.stderr)
             moved = False
         if moved and below_road(a.worktree, last, repo, phase, prose):
@@ -13253,8 +13511,8 @@ def main(argv):
                       phase, head[:9], BAR_KEY, last.get("bar") or DEFAULT_BAR, a.outcome,
                       ", the fixes in passing unreviewed" if phase == "finish" else
                       ", a tests-only move covers vouches past: no later review reads it"
-                      if tests_only_move(a.worktree, head, repo) else
-                      ", and /finish reviews the move (covers says no)"), file=sys.stderr)
+                      if phase == "build" and tests_only_move(a.worktree, head, repo)
+                      and not in_place(a.worktree, repo, base_ref(a.worktree, repo)) else ", and " + reader), file=sys.stderr)
             moved = False
         if moved is not False:
             print("build-review: not %s: the last round's %s review read %s, and the code at HEAD %s: %s" % (

@@ -13,9 +13,9 @@
     review-gate limit wharf/review-tiers [--project P] [--translated]
         The key's trial read (`regatta limit`): the two size thresholds as plan and lane read them for P.
     review-gate skipped --why TEXT [--repo DIR] [--base origin/main]
-        The landing's line when /finish skipped its review on a tip the build's own loop reviewed
+        The landing's line when /finish skipped its review on a tip the build's own loop, or an attended one, reviewed
         clean (`build-review covers`; docs/finish-second-review-2026-11-02.md's D1-B, 2026-11-02): `phase` finish, `skipped` the
-        reason, no agents, no `diff` or `models` (work-sizing S3's stamps ride on it), so `usage-report numbers` leaves it out and
+        reason, `attended` whether covers credited an attended loop, no agents, no `diff` or `models` (work-sizing S3's stamps ride on it), so `usage-report numbers` leaves it out and
         `build-review compare` still counts the landing. It runs `build-review covers` first and
         refuses, logging nothing, unless that exits 0. plumb's trimlib reads this log too and skips
         a `skipped` line.
@@ -2456,12 +2456,13 @@ def _audit_context(repo, base):
     if not (gd and branch and branch != "HEAD" and head):
         return None
     session = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
-    # The build part is the record covers itself judges (covering_record: this worktree's, or the log's newest
-    # vendor line from another host), so a new build loop anywhere clears a kept verdict (S8-left landing review).
+    # The build part is the record covers itself judges (credited_record: a build's or an attended loop's, this worktree's
+    # or the log's newest line), so a new loop anywhere clears a kept verdict (S8-left landing review).
     build = None
     try:
         br = peer("build-review", "review_gate_build_review")
-        rec = br.covering_record(repo)[0] if hasattr(br, "covering_record") else None
+        read = getattr(br, "credited_record", None) or getattr(br, "covering_record", None)   # an older peer has the second
+        rec = read(repo)[0] if read else None
         if isinstance(rec, dict):
             build = [rec.get("agent"), rec.get("session"), rec.get("started"), rec.get("ended")]
     except Exception:  # noqa: BLE001  # cq: broad-except a peer that will not load reads as the local record
@@ -2591,7 +2592,8 @@ def skipped(repo, why, base="origin/main"):
         git_common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "repo": repo, "branch": branch,
                "project": os.path.basename(git_common.rstrip("/").rsplit("/.git", 1)[0]) if git_common else None,
-               "phase": "finish", "skipped": why, "reviewer": 0, "code_review": 0}
+               "phase": "finish", "skipped": why, "reviewer": 0, "code_review": 0,
+               "attended": r.stdout.startswith("covered: the attended loop ")}   # which loop covers credited, for compare
         rec.update(stamp(repo, base, phase="finish", skipped=True))
         fd = finish_dials(repo)
         if fd:

@@ -1,4 +1,4 @@
-"""The attended phase of build-review, `start` (attended-review-split S11), its stop (S12) and its text, `prompt` (S13): real git, a scratch config dir, registry and
+"""The attended phase of build-review, `start` (attended-review-split S11), its stop (S12) and its text, `prompt` (S13), and its credit (S3): real git, a scratch config dir, registry and
 logs; no reviewer, no network. Run by test_build_review.sh, or alone."""
 import argparse
 import contextlib
@@ -55,6 +55,7 @@ class AttendedLoop(unittest.TestCase):
         import common
         cls.br = common.load_source("attended_test_br", str(ROOT / "modules/wharf-runs/bin/build-review"))
         cls.common = cls.br.core()
+        cls.REAL_LANE = staticmethod(cls.br.review_lane)
 
     def setUp(self):
         (self.t / "repos.json").write_text(OURS)
@@ -482,7 +483,7 @@ class AttendedLoop(unittest.TestCase):
             self.assertEqual(set(seen), {"start", "cap", "round", "narrow", "end", "plan", "merge"})
 
     def test_the_check_is_ci_where_origin_is_ours_and_the_repos_own_in_a_guest_clone(self):
-        words = lambda wt: ("bin/check %s --ci --ci-no-merge --out" % wt, "/finish still reviews the landing",
+        words = lambda wt: ("bin/check %s --ci --ci-no-merge --out" % wt, "/finish skips its own review where this loop ended clean",
                             "run the repository's own test command", "nothing reviews after this loop")
         for origin, ours in ((None, True), ("our-org/thing", True), ("some-one/theirs", False)):
             self.repo = self.new_repo()
@@ -1054,27 +1055,562 @@ class AttendedLoop(unittest.TestCase):
         self.assertIn("round 1 of 2", self.call(*CLEAN, phase="build"))
         self.assertEqual(self.record()["outcome"], "clean")
 
-    def test_compare_leaves_the_loops_out(self):
+    # ---- prose counts, and /finish's credit (S3)
+
+    def clean_loop(self, at=None):
+        self.call("start", at=at)
+        self.reviewed(at=at)
+        self.call(*CLEAN, at=at)
+        self.call(*END, at=at)
+
+    def covers(self, *args, at=None, **kw):
+        """(covered, why): the plan is review-gate's, and no draw audits the loop."""
+        with patch.object(self.br, "audit_draw", return_value=(False, 50, 0)):
+            rc, out = self.run_verb("covers", *args, phase="build", at=at, **kw)
+        return rc == 0, out
+
+    def main_moves(self, name, text, how, at=None):
+        """MAIN gains a commit, and the branch takes it by HOW (rebase, or a merge)."""
+        self.git("checkout", "-q", "main", at=at)
+        self.work(name, text, at=at)
+        self.git("checkout", "-q", BRANCH, at=at)
+        self.git(*how, "main", at=at)
+
+    def docs_only(self, text="one line\n"):
+        self.git("rm", "-q", "app.py")
+        (self.repo / "docs/handoff").mkdir(parents=True)
+        self.work("docs/note.md", text)
+
+    def test_finishs_wrap_up_curation_and_rebase_keep_the_credit(self):
+        (self.repo / "docs").mkdir()
+        self.work("docs/plan.md", "a plan\n")
+        self.clean_loop()
+        self.assertIn("the attended loop ended clean after 1 round(s)", self.covers()[1])
+        self.work("TODO.md", "- [later] a follow-up\n")
+        self.work("docs/learned.md", "what we learned\n")
+        self.git("reset", "-q", "--soft", "main")
+        self.git("commit", "-qm", "one curated commit")
+        self.main_moves("other.py", "other = 1\n", ("rebase", "-q"))
+        for who in ("me", "another"):   # the session that ran the loop, and a later one
+            with self.as_session(who):
+                self.assertEqual(self.covers()[0], True, self.covers()[1])
+        self.work("app.py", "value = 9\n")
+        self.assertIn("the code changed since the attended loop's last review", self.covers()[1])
+
+    def test_a_builds_own_session_still_gets_no_credit(self):
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")
+        self.call(*END, phase="build")
+        self.assertIn("a finish never vouches for itself", self.covers("--base", "main")[1])
+        with self.as_session("another"):
+            self.assertTrue(self.covers("--base", "main")[0])
+            self.assertIn("could not diff against origin/main", self.covers()[1])   # a build's own default stays
+
+    def test_the_newest_of_the_two_loops_is_judged(self):
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")
+        self.call(*END, phase="build")
+        with self.as_session("person"):
+            with patch.object(self.br.time, "time", return_value=time.time() + 60):
+                self.call("start")
+                with self.as_session("another"):   # opened, nothing reviewed yet: the build's credit stands
+                    self.assertTrue(self.covers("--base", "main")[0])
+                self.reviewed()
+                self.call(*self.found(fixed="0"))
+                self.assertIn("never ended", self.covers()[1])   # what its open round found is never passed over
+                self.call("end", "--outcome", "held", "--why", "a question")
+            self.assertIn("ended held", self.covers()[1])
+            (self.repo / ".git/claude/build-review-attended.json").unlink()   # another worktree's loop: the log says it
+            self.assertIn("newest attended line ended held", self.covers()[1])
+
+    def test_a_later_stop_from_another_host_takes_the_credit(self):
+        self.clean_loop()
+        self.assertTrue(self.covers()[0], self.covers()[1])
+        for trailer, said in (("stop session=other source=attended outcome=held", "(held, on the round ref)"),
+                              ("cap session=other source=build found=1 left=1", "(cap, on the round ref)")):
+            with self.subTest(said=said):   # as a synced ref holds it: no record and no log line here
+                self.br.append(str(self.repo), BRANCH, "elsewhere", trailer, push=False)
+                self.assertIn(said, self.covers()[1])
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "continue session=other by=user source=attended", push=False)
+        self.assertIn("a loop stopped after it", self.covers()[1])   # a go-on reviews nothing
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "clean session=other source=attended", push=False)
+        self.assertTrue(self.covers()[0], self.covers()[1])
+
+    def test_a_stop_only_origins_copy_holds_takes_the_credit_unfetched(self):
+        near, far = self.pair()
+        with self.online():
+            self.clean_loop(at=near)
+            self.git("fetch", "-q", "origin", "+refs/build-review/*:refs/build-review/*", at=far)
+            self.br.append(str(far), BRANCH, "elsewhere", "stop session=other source=attended outcome=held", push=True)
+            self.git("fetch", "-q", "origin", "+refs/build-review/%s:%s%s" % (BRANCH, self.br.ORIGIN_PREFIX, BRANCH), at=near)
+            self.assertNotIn("stop", [t["kind"] for t in self.br.local_trailers(str(near), BRANCH)])
+            with patch.object(self.br, "audit_draw", return_value=(False, 50, 0)):
+                covered, why = self.br.covers(str(near), "main", audit=False, sync=False)
+                reads = [self.br.inspect_ref_tip(str(near), BRANCH), (None, "origin did not answer", None)]
+                with patch.object(self.br, "inspect_ref_tip", side_effect=reads) as tip:   # ref_stop's read, then this one
+                    unread = self.br.covers(str(near), "main", audit=False, sync=False)
+        self.assertFalse(covered)
+        self.assertIn("a loop stopped after it (held", why)
+        self.assertEqual((unread[0], tip.call_count), (False, 2))
+        self.assertIn("whether a loop stopped after", unread[1])
+
+    def test_an_attended_loop_opens_no_yard_road(self):
+        self.clean_loop()
+        self.assertIn("the yard lands builds alone", self.covers("--road", "yard")[1])
+
+    def test_a_clean_attended_loop_hides_no_build_from_the_yard(self):
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")
+        self.call(*END, phase="build")
+        with self.as_session("person"), patch.object(self.br.time, "time", return_value=time.time() + 60):
+            self.call("start")
+            self.reviewed()
+            self.call(*CLEAN)
+            self.call(*END)
+            with patch.object(self.br, "audit_draw", return_value=(False, 50, 0)):
+                self.assertIn("the attended loop ended clean", self.br.covers(str(self.repo), "main")[1])
+                self.assertNotIn("attended", self.br.covers(str(self.repo), "main", road="yard")[1])
+            self.call("start")
+            self.reviewed()
+            self.call(*self.found(fixed="0"))
+            self.call("end", "--outcome", "held", "--why", "a question")
+            self.assertIn("the yard lands builds alone", self.covers("--road", "yard")[1])
+
+    def test_a_repo_on_master_needs_no_base(self):
+        d = self.new_repo("master")
+        self.git("update-ref", "refs/remotes/origin/master", "master", at=d)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master", at=d)
+        self.clean_loop(at=d)
+        covered, why = self.covers(at=d)
+        self.assertTrue(covered, why)
+        self.assertIn("against origin/master", why)
+
+    def test_a_below_bar_fix_ends_clean_as_a_builds_does(self):
+        for phase in ("attended", "build"):
+            with self.subTest(phase=phase):
+                self.repo = self.new_repo()
+                if phase == "attended":
+                    self.call("start")
+                self.reviewed(phase)
+                self.work("app.py", "value = 2\n")
+                self.call(*self.found("docs/a.md", "D"), phase=phase)
+                self.assertIn("/finish reviews the move", self.call(*END, phase=phase))
+                with self.as_session("another"):
+                    self.assertIn("the code changed since", self.covers("--base", "main")[1])
+
+    def test_a_prose_edit_after_the_review_owes_a_round(self):
+        self.call("start")
+        self.reviewed()
+        self.call(*CLEAN)
+        self.work("CHANGELOG.md", "- a line\n")
+        self.assertIn("run one more round", self.call(*END, rc=2))
+        self.reviewed()
+        self.call(*CLEAN)
+        self.call(*END)
+        self.repo = self.new_repo()   # a build's reads the same edit as no code
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")
+        self.work("CHANGELOG.md", "- a line\n")
+        self.call(*END, phase="build")
+
+    def test_a_prose_edit_at_the_cap_ends_clean_and_says_nothing_reads_it(self):
+        self.call("start")
+        for n in (1, 2):
+            self.reviewed()
+            self.call(*CLEAN)
+            self.work("TODO.md", "- %d\n" % n)
+        self.assertIn("prose alone, which no later review reads", self.call(*END))
+
+    def test_uncommitted_prose_is_no_clean_end(self):
+        self.work("TODO.md", "- a\n")
+        self.call("start")
+        self.reviewed()
+        self.call(*CLEAN)
+        (self.repo / "TODO.md").write_text("- b\n")
+        self.assertIn("uncommitted changes", self.call(*END, rc=2))
+
+    def test_prose_moved_within_its_file_is_an_edit(self):
+        lists = "# To do\n\n## Do\n\n%s- one\n\n## Never\n\n%s- two\n"
+        for alone in (False, True):
+            with self.subTest(alone=alone):
+                self.repo = self.new_repo()
+                self.main_moves("TODO.md", lists % ("", ""), ("rebase", "-q"))
+                if alone:
+                    self.git("rm", "-q", "app.py")
+                self.work("TODO.md", lists % ("", "- drop the table\n"))
+                self.call("start")
+                self.reviewed()
+                self.call(*CLEAN)
+                if alone:   # the credit is asked too: at a cap of one the end takes the move
+                    self.call(*END)
+                    self.assertTrue(self.covers()[0], self.covers()[1])
+                self.work("TODO.md", lists % ("- drop the table\n", ""))
+                if alone:
+                    self.assertIn("the prose changed", self.covers()[1])
+                else:
+                    self.assertIn("run one more round", self.call(*END, rc=2))
+
+    def test_main_moving_costs_no_round(self):
+        log = "# Changelog\n\n## Unreleased\n\n%s- old one\n- old two\n- old three\n"
+        for how in (("rebase", "-q"), ("merge", "-q", "--no-edit")):
+            with self.subTest(how=how[0]):
+                self.repo = self.new_repo()
+                self.git("checkout", "-q", "main")
+                self.work("CHANGELOG.md", log % "")
+                self.git("checkout", "-q", BRANCH)
+                self.git("rebase", "-q", "main")
+                self.work("CHANGELOG.md", log % "- ours\n")
+                self.call("start")
+                self.reviewed()
+                self.call(*CLEAN)
+                read = self.git("rev-parse", "HEAD")
+                self.main_moves("CHANGELOG.md", log.replace("- old two\n", "- old two\n- main's\n") % "", how)
+                self.assertNotEqual(self.git("rev-parse", "HEAD"), read)
+                self.call(*END)
+                self.assertTrue(self.covers()[0], self.covers()[1])
+                self.assertEqual(*(self.br.code_patch(self.repo, "main", tip, prose=True) for tip in (read, "HEAD")))
+
+    def test_a_one_line_doc_gets_one_reviewer_and_one_round(self):
+        self.docs_only()
+        gate = self.common.load_source("attended_test_gate", str(ROOT / "modules/wharf/bin/review-gate"))
+        with patch.object(self.br, "review_lane", self.REAL_LANE):
+            plan = gate.plan(str(self.repo), "main", phase="attended")
+            self.assertEqual([bool(plan[k]["agent"]) for k in ("reviewer", "code_review")], [True, False])
+            self.call("start")
+            self.reviewed()
+            self.assertIn("round 1 of 1", self.call("round", "--found", "0", *GREEN, "--reviewers", "reviewer-high"))
+            self.call(*END)
+        self.assertEqual(self.record()["rounds"][0]["reviewers"], ["reviewer-high"])
+        self.assertIn("reviewer-high", self.call("show"))
+        self.assertIn("and the prose against main is the same", self.covers()[1])
+
+    def test_a_change_of_prose_alone_is_held_to_its_prose(self):
+        step = "- **S1 — a** — b · after: — · status: %s\n"
+        status = "Status: building — 1 of 1 decision answered · action plan: %d of 1 step done · handed over 2026-12-22\n\n"
+        self.docs_only(status % 0 + step % "not started")
+        self.work("docs/handoff/2026-12-24-work.md", "the brief\n")
+        self.work("docs/handoff/2026-12-24-other.md", "another topic's\n")
+        self.clean_loop()
+        self.assertTrue(self.covers()[0])
+        self.work("docs/note.md", status % 1 + step % "done 2026-12-25 claude/h/work")   # what follows a clean end
+        self.git("rm", "-q", "docs/handoff/2026-12-24-work.md")
+        self.git("commit", "-qm", "the brief off")
+        self.assertTrue(self.covers()[0], self.covers()[1])
+        kept = self.git("rev-parse", "HEAD")
+        for name, text in (("docs/note.md", status % 1 + step.replace("— b", "— c") % "done 2026-12-25"),
+                           ("docs/note.md", status % 1 + step % "done 2026-12-25 claude/h/work and the claim is proved"),
+                           ("docs/note.md", (status % 1).replace("2026-12-22", "2026-12-22. The owner approved it")
+                            + step % "done 2026-12-25 claude/h/work"),
+                           ("docs/note.md", (status % 1).replace("handed over", "handed over 2026-12-01 · handed over")
+                            + step % "done 2026-12-25 claude/h/work"),
+                           ("docs/note.md", (status % 1).replace("2026-12-22", "2026-12-23") + step % "done 2026-12-25 claude/h/work"),
+                           ("docs/new.md", "more\n"), ("docs/note.md", "")):
+            with self.subTest(text=text):
+                self.work(name, text)
+                self.assertIn("the prose changed since", self.covers()[1])
+                self.git("reset", "-q", "--hard", kept)
+        self.git("rm", "-q", "docs/handoff/2026-12-24-other.md")   # /finish takes every one off
+        self.git("commit", "-qm", "another topic's brief off")
+        self.assertTrue(self.covers()[0], self.covers()[1])
+
+    PLAN = ("# P\n\nStatus: proposed — 0 of 1 decision answered · action plan: 0 of 1 step done%s\n\n## Decisions\n\n"
+            "### D1 — Which way\n\n- A — one\n- B — two\n\n➤ Recommended: A\n\n➤ Answer:\n\n## Action plan\n\n"
+            "- **S1 — a** — b · session `worker` | project `thing` | — · after: — · lines: 10 · status: not started\n")
+
+    def test_a_real_keel_stamp_keeps_a_prose_changes_credit(self):
+        for fields in ("", " · handed over 2026-12-22 · first answer 2026-12-23 · approved 2026-12-24",
+                       " · handed over 2026-12-22 · crew: session abc since 2026-12-24"):
+            with self.subTest(fields=fields):
+                self.repo = self.new_repo()
+                self.docs_only(self.PLAN % fields)
+                self.clean_loop()
+                self.stamp()
+                self.assertTrue(self.covers()[0], self.covers()[1])
+        for old, new in (("- **S1", "* **S1"), ("- **S1", "  - **S1"), (" · status: not started", ""), ("status: not", "status:not")):
+            with self.subTest(new=new):
+                self.repo = self.new_repo()
+                self.docs_only((self.PLAN % "").replace(old, new))
+                self.clean_loop()
+                self.stamp()
+                self.assertTrue(self.covers()[0], self.covers()[1])
+
+    def test_a_date_the_stamp_fills_in_is_no_edit(self):
+        line = "Status: building — 1 of 1 decision answered · action plan: 1 of 2 steps done%s"
+        for old, new, stamped in (("", " · handed over 2026-12-22 · first answer 2026-12-23", True),
+                                  (" · crew: a b since 2026-12-24", " · handed over 2026-12-22 · crew: a b since 2026-12-24", True),
+                                  ("", " · approved 2026-12-24", False),
+                                  ("", " · handed over 2026-12-22 · handed over 2026-12-23", False),
+                                  (" · handed over 2026-12-22", "", False)):
+            self.assertEqual(self.br.stamp_line(line % old, line % new), stamped, (old, new))
+
+    def test_mains_edit_of_a_stamped_doc_costs_no_credit(self):
+        self.git("checkout", "-q", "main")
+        (self.repo / "docs").mkdir()
+        self.work("docs/note.md", self.PLAN % "")
+        self.git("checkout", "-q", BRANCH)
+        self.git("rebase", "-q", "main")
+        self.git("rm", "-q", "app.py")
+        self.work("docs/note.md", self.PLAN % "" + "\nour line\n")
+        self.clean_loop()
+        self.stamp()
+        self.main_moves("docs/note.md", (self.PLAN % "").replace("# P", "# Plan"), ("rebase", "-q"))
+        self.assertTrue(self.covers()[0], self.covers()[1])
+        self.work("docs/note.md", (self.repo / "docs/note.md").read_text().replace("our line", "another line"))
+        self.assertIn("the prose changed since", self.covers()[1])
+
+    def stamp(self):
+        r = subprocess.run([sys.executable, str(ROOT / "modules/keel/bin/keel"), "step", str(self.repo / "docs/note.md"), "S1",
+                            "done", "--branch", "claude/w", "--stamp"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        diff = self.git("diff", "-U0")
+        self.assertIn("+Status: ", diff)
+        self.assertIn("status: done", diff)
+        self.git("commit", "-qam", "S1 is done")
+
+    def test_a_suite_added_to_a_change_of_prose_alone_is_new_code(self):
+        self.git("checkout", "-q", "main")
+        (self.repo / "tests").mkdir()
+        self.work("tests/check.sh", 'for f in "$D"/*.py; do python3 "$f"; done\n')
+        self.git("checkout", "-q", BRANCH)
+        self.git("rebase", "-q", "main")
+        self.docs_only()
+        self.clean_loop()
+        self.work("docs/note.md", "rewritten\n")
+        (self.repo / "tests").mkdir(exist_ok=True)
+        self.work("tests/test_x.py", "import unittest\n")
+        self.assertIn("code on one side alone", self.covers()[1])
+        self.clean_loop()   # read with the suite in it; then the suite goes and the prose changes
+        self.git("rm", "-q", "tests/test_x.py")
+        self.work("docs/note.md", "rewritten again\n")
+        self.assertIn("code on one side alone", self.covers()[1])
+
+    def test_mains_edit_of_a_file_marked_no_diff_is_no_move(self):
+        lines = ["line %d\n" % i for i in range(60)]
+        self.git("checkout", "-q", "main")
+        self.work(".gitattributes", "*.lock -diff\n")
+        self.work("a.lock", "".join(lines))
+        self.git("checkout", "-q", BRANCH)
+        self.git("rebase", "-q", "main")
+        self.work("a.lock", "".join(lines[:5] + ["ours\n"] + lines[6:]))
+        self.clean_loop()
+        self.main_moves("a.lock", "".join(lines[:55] + ["main's\n"] + lines[56:]), ("rebase", "-q"))
+        self.assertTrue(self.covers()[0], self.covers()[1])
+
+    def test_a_loop_nobody_ended_never_hides_a_later_clean_build(self):
+        now = time.time()
+        with patch.object(self.br.time, "time", return_value=now - 600):
+            self.call("start")
+            self.reviewed()
+            self.call(*CLEAN)   # and its session goes away
+        self.age()
+        self.reviewed("build")
+        with self.as_session("builder"):
+            self.call(*CLEAN, phase="build")
+            self.call(*END, phase="build")
+        with self.as_session("person"), patch.object(self.br.time, "time", return_value=now + 60):
+            self.assertTrue(self.covers("--base", "main")[0])
+            self.call("start")
+            self.assertIn("died", [x.get("outcome") for x in self.log()])
+            self.assertTrue(self.covers("--base", "main")[0], self.covers("--base", "main")[1])
+
+    def test_an_owed_green_at_the_cap_outlives_a_prose_commit(self):
+        self.call("start")
+        self.reviewed()
+        self.call(*self.found())
+        self.reviewed()
+        self.call("round", "--found", "0", "--fixed", "0")
+        self.call("end", "--outcome", "held", "--why", "the check has not answered")
+        self.work("TODO.md", "- a\n")
+        self.call(*CLEAN)
+        self.assertIn("prose alone, which no later review reads", self.call(*END))
+
+    def test_a_round_at_the_cap_names_the_owed_green_past_a_prose_commit(self):
+        for late in (False, True):   # the prose committed before the round is recorded, or after it
+            with self.subTest(late=late):
+                self.repo = self.new_repo()
+                self.call("start")
+                self.reviewed()
+                self.call(*self.found())
+                self.reviewed()
+                if not late:
+                    self.work("TODO.md", "- a\n")
+                said = self.call("round", "--found", "0", "--fixed", "0")
+                if late:
+                    self.work("TODO.md", "- a\n")
+                    said = self.call(*CLEAN, rc=4)
+                self.assertIn("--outcome held", said)
+                self.assertNotIn("--outcome cap", said)
+                self.call("end", "--outcome", "held", "--why", "its check is owed")
+                self.call(*CLEAN)
+                self.call(*END)
+                self.assertTrue(self.covers()[0], self.covers()[1])
+
+    def test_a_suite_moved_at_the_cap_has_no_later_reader(self):
+        self.git("checkout", "-q", "main")
+        (self.repo / "tests").mkdir()
+        self.work("tests/check.sh", 'for f in "$D"/*.py; do python3 "$f"; done\n')
+        self.git("checkout", "-q", BRANCH)
+        self.git("rebase", "-q", "main")
+        self.call("start")
+        for _ in (1, 2):
+            self.reviewed()
+            self.call(*CLEAN)
+            self.work("tests/test_app.py", "value = %d\n" % time.time_ns())
+        said = self.call(*END)
+        self.assertIn("tests alone, which covers vouches past", said)
+        self.assertNotIn("/finish reviews", said)
+        self.assertTrue(self.covers()[0], self.covers()[1])
+
+    def test_a_move_past_an_open_s1_is_finishs(self):
+        self.call("start")
+        self.reviewed()
+        p = Path(self.verdict("app.py", "A"))
+        p.write_text(p.read_text().replace("[S2]", "[S1]").replace("verdict: WRONG", "verdict: UNVERIFIABLE"))
+        self.call("round", "--verdicts", str(p), "--fixed", "0", *GREEN)
+        self.work("app.py", "value = 7\n")
+        self.reviewed()
+        self.call(*CLEAN)
+        self.work("TODO.md", "- a\n")
+        self.assertIn("/finish reviews the move", self.call(*END))
+        self.assertIn("UNVERIFIABLE", self.covers()[1])
+
+    def test_a_suite_moved_beside_prose_alone_is_finishs(self):
+        for below in (False, True):   # at the cap, and after a round whose findings all sat below the bar
+            with self.subTest(below=below):
+                self.repo = self.new_repo()
+                self.git("checkout", "-q", "main")
+                (self.repo / "tests").mkdir()
+                self.work("tests/check.sh", 'for f in "$D"/*.py; do python3 "$f"; done\n')
+                self.git("checkout", "-q", BRANCH)
+                self.git("rebase", "-q", "main")
+                self.docs_only()
+                (self.repo / "tests").mkdir(exist_ok=True)
+                self.call("start")
+                for last in ((True,) if below else (False, True)):
+                    self.reviewed()
+                    if below:
+                        self.work("tests/test_x.py", "import unittest\n")
+                        self.call(*self.found("docs/note.md", "D"))
+                    else:
+                        self.call(*CLEAN)
+                        self.work("tests/test_x.py" if last else "docs/note.md", "import unittest\n")
+                said = self.call(*END)
+                self.assertIn("/finish reviews the move", said)
+                self.assertNotIn("vouches past", said)
+                self.assertIn("code on one side alone", self.covers()[1])
+
+    def test_prose_under_the_cap_is_owed_a_review_before_the_green(self):
+        self.call("start")
+        self.reviewed()
+        self.call("round", "--found", "0", "--fixed", "0")
+        self.assertIn("record the next round once the check is green", self.call(*END, rc=2))
+        self.work("TODO.md", "- a\n")
+        out = self.call(*END, rc=2)
+        self.assertIn("no green check covers this code", out)
+        self.assertNotIn("record the next round once the check is green", out)
+
+    def test_prose_after_the_fix_refuses_the_narrow_round_as_code_does(self):
+        self.at_the_cap_open()
+        self.work("CHANGELOG.md", "- a line\n")
+        self.assertEqual(self.run_verb("narrow")[0], 3)
+
+    def at_the_cap_open(self):
+        self.call("start")
+        self.at_the_cap()
+        self.assertEqual(self.run_verb("narrow")[0], 0)
+
+    def test_an_end_at_the_cap_names_the_moves_reader(self):
+        gone = "f" * 40
+        for phase, vault, said in (("build", False, "/finish reviews the move"), ("attended", False, "/finish reviews the move"),
+                                   ("attended", True, "/finish reviews the move")):
+            with self.subTest(phase=phase, vault=vault), patch.object(self.br, "in_place", return_value=vault):
+                self.repo = self.new_repo()
+                if phase == "attended":
+                    self.call("start")
+                for n in (1, 2):
+                    self.reviewed(phase)
+                    if n == 2 and not vault:
+                        with open(self.logs / "review-gate.jsonl", "a") as f:
+                            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 1)), "phase": phase,
+                                                "project": self.repo.name, "branch": BRANCH, "head": gone}) + "\n")
+                    self.call(*CLEAN, phase=phase)
+                    self.work("app.py" if phase == "build" else "TODO.md", "value = %d\n" % (n + 5))
+                self.assertIn(said, self.call(*END, phase=phase))
+        self.repo = self.new_repo()
+        with patch.object(self.br, "in_place", return_value=True):   # below the bar, prose alone moved
+            self.call("start")
+            self.reviewed()
+            self.work("TODO.md", "- a\n")
+            self.call(*self.found("tests/test_a.py", "D"))
+            self.assertIn("/finish reviews the move", self.call(*END))
+
+    def test_a_binary_changed_after_the_review_is_seen(self):
+        for name in ("logo.png", "docs/logo.png"):
+            with self.subTest(name=name):
+                self.repo = self.new_repo()
+                self.docs_only()
+                (self.repo / name).write_bytes(b"\0one")
+                self.git("add", "-A")
+                self.git("commit", "-qm", "a picture")
+                self.clean_loop()
+                self.assertTrue(self.covers()[0], self.covers()[1])
+                (self.repo / name).write_bytes(b"\0two")
+                self.git("commit", "-qam", "another picture")
+                self.assertIn("changed since", self.covers()[1])
+
+    def test_the_code_hash_reads_no_prose(self):
+        one = self.br.code_patch(self.repo, "main", "HEAD")
+        both = self.br.code_patch(self.repo, "main", "HEAD", prose=True)
+        self.assertEqual(one, both)   # no prose in the change
+        self.work("TODO.md", "- a\n")
+        self.assertEqual(self.br.code_patch(self.repo, "main", "HEAD"), one)
+        self.assertNotEqual(self.br.code_patch(self.repo, "main", "HEAD", prose=True), one)
+
+    def test_compare_prints_the_loops_apart_with_the_skips_on_them(self):
         row = {"project": "p", "branch": BRANCH, "started": 1797000000, "ended": 1797000100, "outcome": "clean",
                "rounds": [{"round": 1, "at": 1797000050, "found": 1, "fixed": 1, "reviewers": ["reviewer-high"], "check": "green"}]}
+        mine = dict(row, session="a", phase="attended", ended=1797000150, landed_pair={"code": 7, "tests": 3})
         gate = {"project": "p", "branch": BRANCH, "findings": {"S2": 1}, "wrong": {"S2": 1}}
         stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s))
-        def said(attended):
-            br_lines = [dict(row, session="b")] + [dict(row, session="a", phase="attended"), {
-                "kind": "diverge", "mode": "arm", "phase": "attended", "project": "p", "branch": BRANCH, "session": "a",
-                "started": 5, "round": 2}] * attended
-            rg_lines = [dict(gate, ts=stamp(1797000040), phase="build")] + [
-                dict(gate, ts=stamp(1797000200), phase="attended")] * attended
+        skip = lambda s: dict(gate, ts=stamp(s), phase="finish", skipped="build-reviewed clean")
+
+        def said(br_lines, rg_lines, *args):
             for name, lines in (("build-review", br_lines), ("review-gate", rg_lines)):
                 (self.logs / (name + ".jsonl")).write_text("".join(json.dumps(x) + "\n" for x in lines))
-            got = []
-            for args in (["compare"], ["compare", "--json"], ["compare", "--utility"], ["compare", "--utility", "--json"]):
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    self.assertEqual(self.br.main(args + ["--logs", str(self.logs)]), 0)
-                got.append(out.getvalue())
-            return got
-        self.assertEqual(said(1), said(0))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.br.main(["compare", *args, "--logs", str(self.logs)]), 0)
+            return json.loads(out.getvalue()) if "--json" in args else out.getvalue()
+        build = [dict(row, session="b")]
+        noise = [{"kind": "diverge", "mode": "arm", "phase": "attended", "project": "p", "branch": BRANCH, "session": "a",
+                  "started": 5, "round": 2}]
+        read = [dict(gate, ts=stamp(1797000200), phase="attended")]
+        alone, both = said(build, [], "--json"), said(build + [mine] + noise, read + [skip(1797000300)], "--json")
+        self.assertEqual(both[:-1], alone)   # a build's row reads as with no such loop
+        self.assertEqual({k: both[-1][k] for k in ("phase", "size", "rounds", "reviewers", "skipped")}, {
+            "phase": "attended", "size": {"code": 7, "tests": 3}, "rounds": 1, "reviewers": [["reviewer-high"]],
+            "skipped": [stamp(1797000300)]})
+        text = said(build + [mine], [skip(1797000300)])
+        for words in ("reviewer-high", "7/3", "1 attended loop(s), 1 whose /finish skipped its review on it", "none yet"):
+            self.assertIn(words, text)
+        for lines, rg in (([dict(mine, ended=1797000050)], skip(1797000300)),   # a build's loop ended after it
+                          ([dict(mine, outcome="held")], skip(1797000300)), ([mine], skip(1797000120))):
+            got = said(build + lines, [rg], "--json")
+            self.assertEqual((len(got[0]["finish"]), got[-1]["skipped"]), (1, []), lines)
+        later = [dict(mine, ended=1797000050)]   # what covers answered stands over the guess from the loops' ends
+        for says, loops, on in ((True, later, [stamp(1797000300)]), (False, [mine], [])):
+            got = said(build + loops, [dict(skip(1797000300), attended=says)], "--json")
+            self.assertEqual((len(got[0]["finish"]), got[-1]["skipped"]), (0 if says else 1, on))
+        died = dict(row, session="gone", outcome="died", ended=1797000250)   # replaced then, last at work before the attended end
+        self.assertEqual(said([died, mine], [skip(1797000300)], "--json")[-1]["skipped"], [stamp(1797000300)])
+        self.assertIn("1 attended loop(s), 0 whose", said([mine], []))
+        (self.logs / "hosta").mkdir()   # an older copy of the log, read last
+        (self.logs / "hosta/build-review.jsonl").write_text(json.dumps(dict(mine, ended=1797000120, outcome="held")) + "\n")
+        self.assertEqual(said([mine], [], "--json")[-1]["outcome"], "clean")
+        (self.logs / "hosta/build-review.jsonl").unlink()
+        (self.logs / "hosta/review-gate.jsonl").write_text(json.dumps(skip(1797000300)) + "\n")
+        self.assertEqual(said([mine], [skip(1797000300)], "--json")[-1]["skipped"], [stamp(1797000300)])
+        self.assertEqual(said(build + [mine], [], "--utility"), said(build, [], "--utility"))
 
 
 if __name__ == "__main__":

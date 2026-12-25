@@ -306,7 +306,7 @@ def split_stands(wt: str, branch: str, tip: str, run: dict, review: dict) -> "st
     and on the receipt, from origin where the end proved it there (build-review's split_strict), else from this clone.
     Origin must hold TIP and, on the round ref, the record's own trailer: over the open split-road hit it answers, and
     under nothing but notes and the landing's own loop, whose finish a requeue claims again with this same evidence, or an
-    attended one's: unarmed rounds, a clean end, an attended stop and its go-on (which answers an armed attended round
+    attended loop's that ran after the split: unarmed rounds, a clean end, an attended stop and its go-on (which answers an armed attended round
     before it), and a first trip that went on by rule. The committed section at TIP must say the
     same; HEAD may be an older copy, which the landing moves only once this is taken. Moves no branch or tracking ref;
     OriginUnread where origin or its objects do not read."""

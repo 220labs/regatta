@@ -6,7 +6,8 @@ Part of the finish skill (`SKILL.md` beside this file). Read when the review gat
 
 - **Covered already?** Commit any fix this step made first (`covers` refuses a dirty tree), then
   `git fetch -q origin` and `build-review covers <this worktree> --base origin/<main>`. Exit 0
-  (`covered: …`) means either the build's own review loop or a vendor landing review round
+  (`covered: …`) means the build's own review loop, an attended loop a person's session ran before /finish (this one's
+  own included; a change of prose alone counts by its prose) or a vendor landing review round
   (`review: landing`, while `wharf-runs/landing-reviewer` names a vendor and the diff is off principal,
   judge and gated paths) ended clean and its last review read the same code
   change: skip the plan, the agents and the merge; run `review-gate skipped --why "build-reviewed clean"
@@ -19,7 +20,7 @@ Part of the finish skill (`SKILL.md` beside this file). Read when the review gat
 
 ## Step 11.1
 
-**When a build's review covers the change** (`covers`), ask `build-review covers <this worktree> --base
+**When a build's review, or an attended loop's, covers the change** (`covers`), ask `build-review covers <this worktree> --base
 origin/<main>` again once the rebase is done: a rebase that conflicted, or main's changes beside
 the branch's, change the code hash. On a no, run step 1's review (review.md: plan, the named agents, `merge
 --phase finish`) on the rebased branch in parallel with 11.2's CI wait, and fix as step 1 says before 11.3; a code fix there is a

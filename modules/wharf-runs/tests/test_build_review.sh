@@ -4135,7 +4135,7 @@ d = pathlib.Path(sys.argv[2]) / "util-linux" / "node"
 (d / "calls" / "2026-11-08.csv").write_text("first,project,branch,agent,skill,cost\n"
     "2026-11-08T04:30:00+00:00,~acct-a/projects/util,claude/node/2026-11-08-lx,reviewer,,3.00\n")
 u = br_mod.compare_utility(d.parent, since_str="2026-11-03", vsince_str="2026-11-03")
-rows, _ = br_mod.compare(d.parent)
+rows, _, _ = br_mod.compare(d.parent)
 print(u["spend"]["build_usd"], rows[0]["spend"]["build"])
 PYLX
 )" "3.0 3.0" "  a Linux node's HOME-relative call rows price its branches, as the record names the checkout's basename"

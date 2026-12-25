@@ -45,6 +45,12 @@
   since 2026-12-24. In the Background class, at load 30 to 40, a builder's pass had 0.03 s of processor time in 45 s
   against 8.8 s for the owner's, and ran for over 40 minutes. A Mac that has builders takes it with `builder-host make
   <vendor>` run again between two passes (it says `owed` while one runs). Issue [sweep-serial-judge].
+- attended-review-split S3 (2026-12-25): the review loop a person's own session runs counts the branch's prose as it does
+  its code, and `build-review covers` credits a clean one, to that session too, so `/finish` skips a second review of the
+  same code (of the same prose where the change has no code). `covers` with no `--base` asks for the repo's main there.
+  `compare` prints these loops with their size, rounds, reviewers and the `/finish` skips that stood on them (rows of their
+  own at the end of `--json`). A binary file
+  changed after a review now counts as changed code, in a build's loop too.
 - waiter-end-lock (2026-12-24): when a landing's waiter ends its run, the reason is written under the run record's lock.
   Written without it, a start receipt being saved at that moment could drop it: the end then read "claude exited by
   itself", which can relaunch a landing that was ended on purpose, and turned the landing suite red at random.

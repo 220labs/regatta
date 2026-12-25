@@ -24,7 +24,7 @@
 Then read `@p_review@ cap @wt@@loop_phase@` for this diff's cap (1 under wharf/review-tiers' one — 150 code and 400 test inserted lines by default — including gated paths), again before each round; the configured @rv_cap@ applies to larger diffs.
 Before each later whole round, commit its fixes and wrap-up,
 [build] run prepare again with the final message file (omit --brief, which is already saved), and keep the raw backup; no curation or code wrap-up follows the last whole review.
-[attended] then ask for the lane again; no code wrap-up follows the last whole review.
+[attended] then ask for the lane again; no wrap-up follows the last whole review, prose included (a CHANGELOG line then owes a round, or at the cap costs the narrow one), bar the plan steps' stamp after a clean end.
 Then each round (b) run the review /finish step 1 runs,
 [build] against origin/@rv_main@ (local main may be behind it):
 [attended] against @base@:
@@ -52,7 +52,7 @@ Then (f), once a round found nothing real at the bar and the check is green, run
 [build] A no leaves the review to /finish, never a new loop to manufacture coverage.
 [build] Then mark the brief's steps done as above; that prose stamp needs no new review.
 [build] Do no further code wrap-up or curation after this end.
-[attended] Do no further code wrap-up after this end.
+[attended] Do no further wrap-up after this end, prose included, bar what follows here.
 [ours] Then mark done each plan step the brief names that this work finished, by its doc's path in this checkout (`@p_keel@ step @wt@/<doc> <S> done --branch <branch> --stamp`), and commit that; after any other end leave them open.
 Past that cap (and the narrow round, where one ran), or on a finding this run may not fix (a live write, a gated change the brief does not cover), record the round first, then run `@p_review@ end @wt@@loop_phase@ --outcome cap` or `--outcome held --why '<what>'` instead
 [build] and leave the brief's steps open.
@@ -74,5 +74,5 @@ Past that cap (and the narrow round, where one ran), or on a finding this run ma
 [attended] Once they answer, a held loop alone needs no --go-on from its own session while the cap leaves it a round: your next round goes on in it.
 S3 findings and those you judged not real go into your reply, one line each.@rv_file@
 [build] /finish reviews the landing itself unless `@p_review@ covers` finds this loop ended clean on the same code.
-[ours] /finish still reviews the landing itself where it changes code or config: it does not read this loop's record yet; a change of prose alone it does not review again, bar in the vault.
+[ours] /finish skips its own review where this loop ended clean and its last review read the code being landed, in this session too, bar an audited share and a principal build; code or config changed since that review it reviews again, bar a check's fix in tests/ alone; a change of prose alone it does not, and in the vault it reviews everything.
 [guest] No /finish follows here and nothing reviews after this loop: where you hand the work on, say what no round read.

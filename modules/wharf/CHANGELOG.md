@@ -7,6 +7,9 @@
   too, by the text lighthouse's `burst` drain runs (the core's `runner_claim`), and leaves up a runner whose listener
   wrote its log in the last minute or cannot be read, naming those it could not read. The keep-alive swap stops its idle
   runner before it starts the stale unit, so a kept runner never leaves the host one over. Exit codes and JSON as before.
+- `/finish` skips its review on a clean attended loop, this session's own included, as on a build's (attended-review-split S3);
+  the finish line's kept `audit` answer is asked again once such a loop ends, and a skip's log line says whether it stood on one
+  (`attended`).
 - The session start's Drive note names the confidential repos whose folders are not verified limited, a guard-listed one as
   a count (names-open S15; lighthouse's `drive-limits note` judges the names, `hooks/sync.py` prints it).
 - finish-evidence-redo S4 (2026-12-25): a tip `pr strays --accept-prepared` took on evidence another host's build left

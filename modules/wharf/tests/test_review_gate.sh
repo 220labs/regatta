@@ -638,6 +638,10 @@ REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "build
 check "$?" "0" "skipped: logged once covers says yes"
 check "$(last 'print(r["phase"], r["skipped"], r["reviewer"], r["code_review"], r["branch"], r["project"])')" \
       "finish build-reviewed clean 0 0 claude/x rse" "skipped: the landing's line, no agents (TODO.md [second-review] D1-B)"
+check "$(last 'print(r["attended"])')" "False" "  and that covers named no attended loop"
+printf '#!/bin/sh\necho "covered: the attended loop ended clean after 1 round(s)"\n' > "$T/covers-attended"; chmod +x "$T/covers-attended"
+REVIEW_GATE_COVERS="$T/covers-attended" python3 "$B/review-gate" skipped --why "build-reviewed clean" --repo "$T/rse" >/dev/null 2>&1
+check "$(last 'print(r["attended"])')" "True" "skipped: the line says when covers credited an attended loop (attended-review-split S3)"
 check "$(last 'print(r.get("band_version"), r.get("split_band"), r.get("actual_pair", {}).get("code"), r.get("review_road", {}).get("why"))')" \
       "1 None None skipped" "skipped: absent origin/main fails closed on size stamps rather than reading local main"
 REVIEW_GATE_COVERS="$T/covers-yes" python3 "$B/review-gate" skipped --why "build-reviewed clean" --repo "$T/rse" --base main >/dev/null 2>&1

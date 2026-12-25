@@ -222,7 +222,14 @@ A person's own session can run the same loop before `/finish`, as the phase `att
 (docs/attended-review-split-2026-12-22.md S11). `build-review start CHECKOUT` opens it against the repo's main, and
 refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, an origin that is not
 the registry's `owner_account`'s, and a branch with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show`
-take `--phase attended`, as review-gate's `plan` and `merge` do. `/finish` reviews the branch however the loop ended.
+take `--phase attended`, as review-gate's `plan` and `merge` do. The loop reviews the branch's prose as well as its code: a
+CHANGELOG line changed after a review owes a round, and main's own beside it does not (at the cap no round is left: the clean end takes it unread and says so). `covers` credits a clean one as it
+does a build's (S3), to the session that ran it too, so `/finish` skips its review of the same code; code changed since is
+reviewed again, bar a check's fix in tests/ alone. A stop on the round ref after it, another host's too,
+takes the credit until a loop ends clean, lands or splits; a go-on does not give it back. A change with no code is held to
+its prose, bar its own `docs/handoff/` files taken off and plan steps stamped done. Of a build's loop and an attended one
+the newest is judged; the yard, which lands builds alone, looks past a clean attended one. `build-review compare` prints each attended loop's size, rounds and
+reviewers, and which `/finish` skips stood on it.
 
 `build-review prompt CHECKOUT` prints that loop for the session to follow, from any folder of the checkout: the wrap-up and
 the pull request's text first, then `start`, the rounds with `--phase attended`, the check, and what to ask the user at a
@@ -252,7 +259,7 @@ where origin holds, now, what this worktree's preparation and ended loop gave it
 `build-review covers WORKTREE --json` returns a fresh object with the same shape, exit 0 only when
 covered. A later landing must rejudge its current tip: a saved yes never grants credit for a move.
 The build's end judges prospective credit for another session; an ordinary read still refuses
-its own session's record. Older records have no snapshot and keep the existing live judge.
+its own session's build record (an attended loop's it takes). Older records have no snapshot and keep the existing live judge.
 
 On a node, `node-up` and `builder-host make` give each login a saved git identity:
 `yard node agent`, with `<login>@yard-node.invalid`, never the node's tailnet DNS name.
