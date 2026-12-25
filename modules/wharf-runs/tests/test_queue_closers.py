@@ -676,6 +676,155 @@ class QueueClosers(unittest.TestCase):
         self.assertEqual(self.issue(n)["state"], "open")
         self.assertIn("since its last death", rows[n][3])
 
+    def test_a_landings_card_for_room_closes_once_it_starts(self):
+        e = self.entry(kind="finish", host=HOST, pinned_why="its brief is restorable only here",
+                       no_room={"host": HOST, "at": T0 - 4000, "why": "disk: 3 GB free on disk", "carded": T0})
+        self.put(e)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.q.card("queue-no-room", "fleet:" + e["key"], e, "laptop has had no room", mark="id-tide 1")
+            self.q.card("queue-no-room", "fleet:" + e["key"], e, "laptop has had no room", mark="id-tide 1")
+        it = self.issue(1)
+        self.assertEqual((it["title"], it["comments"]), ("Queue: fleet:tide--tide waits for room (queue-no-room)", []))
+        self.assertEqual(self.q.card_branch(it), e["branch"])
+        self.close()
+        self.assertEqual(self.issue(1)["state"], "open", "it still waits")
+
+        def proof(**f):
+            return self.q.card_proof(it, {e["key"]: dict(e, **f)}, [])[0]
+        self.assertTrue(proof(state="ended"), "started and ended between two passes")
+        self.assertIsNone(proof(state="claimed"), "not started yet")
+        self.assertIn("now running on laptop", proof(state="running", running_on=HOST))
+        self.assertIn("no longer held", proof(host="skiff"))
+        self.remove(e)
+        self.close(host="skiff")
+        self.assertEqual(self.issue(1)["state"], "closed")
+        self.assertIn("it left the queue", self.says(1)[-1])
+
+    def test_a_card_for_room_with_a_later_failure_on_it_stays_open(self):
+        e = self.entry(kind="finish", host=HOST, reputs=1,
+                       no_room={"host": HOST, "at": T0 - 4000, "why": "disk: 3 GB", "carded": T0})
+        self.put(dict(e, no_room=None))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.q.card("queue-no-room", "fleet:" + e["key"], e, "no room", mark="one")
+            self.q.card("queue-no-room", "fleet:" + e["key"], e, "no room", mark="two")
+            self.q.card("queue-host-failed", "fleet:" + e["key"], e, "START FAILED", mark="three")
+        self.assertEqual(len(self.says(1)), 2)
+        self.assertNotIn("put a third time", self.issue(1)["body"])
+        self.assertEqual(self.q.card_proof(self.issue(1), {e["key"]: dict(e, state="done")}, [], later=True)[0],
+                         "its job is done (proved)")
+        self.close()
+        self.assertEqual(self.issue(1)["state"], "open", "the failure's proof is a landing")
+        self.verdict = ("landed", "PR #7")
+        self.close()
+        self.assertEqual(self.issue(1)["state"], "closed")
+
+    def ran_since(self):
+        """A dead build's card, and its build run again since, then ended off the queue."""
+        n = self.card()
+        run = self.entry(state="running", session="s-new", started=T0 + 100, running_on="studio")
+        self.put(run)
+        self.at(T0 + 3000)
+        self.remove(run)
+        return n
+
+    def test_a_joined_card_for_room_counts_only_the_failures_not_yet_cleared(self):
+        for cleared in (True, False):
+            with self.subTest(cleared=cleared):
+                self.setUp()
+                n, _ = self.stall_issue()
+                dead = self.died()
+                if cleared:
+                    self.ran("a")
+                    self.close()
+                    self.remove(self.entry("a"))
+                self.assertEqual(len(self.queue_cleared(n)), int(cleared))
+                self.at(T0 + 5000)
+                e = self.entry("a", kind="finish", repo="org/tide", host=HOST,
+                               no_room={"host": HOST, "at": T0 + 1000, "why": "disk: 3 GB", "carded": T0 + 5000})
+                self.assertEqual(e["branch"], dead["branch"])
+                self.put(e)
+                self.q.card("queue-no-room", "fleet:" + e["key"], e, "no room", mark="r", say=False)
+                self.close()
+                self.assertEqual(len(self.queue_cleared(n)), int(cleared), "it still waits")
+                self.remove(e)
+                self.at(T0 + 9000)
+                self.close()
+                self.assertEqual(len(self.queue_cleared(n)), 2 * int(cleared), "a failure no run answered holds the issue")
+
+    def test_a_card_for_room_the_logbook_did_not_take_is_filed_by_a_later_sweep(self):
+        e = self.entry(kind="finish", repo="org/tide", host=HOST, no_room={"host": HOST, "at": T0 - 4000, "why": "disk: 3 GB free"})
+        self.put(e)
+        mod = self.q.helm_ask()[0]
+
+        def sweep(at):
+            self.at(at)
+            self.q._ROOM_HELD.add("fleet:" + e["key"])
+            self.fresh()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.q.room_cards_here(HOST, at)
+            return len(self.issues()), self.queued(e["key"])["no_room"].get("carded")
+        with patch.object(mod, "gh_api", lambda *a, **k: (500, None, "HTTP 500")):
+            self.assertEqual(sweep(T0), (0, None), "not filed: nothing says it was")
+        self.assertEqual(sweep(T0 + 700), (1, T0 + 700))
+        self.assertEqual(sweep(T0 + 8000), (1, T0 + 700), "filed once")
+
+    def test_a_card_for_room_not_filed_is_due_again_whatever_the_queue_did_meanwhile(self):
+        for meanwhile in ("the home is lost", "claimed", "put again"):
+            with self.subTest(meanwhile=meanwhile):
+                self.setUp()
+                e = self.entry(kind="finish", repo="org/tide", host=HOST, no_room={"host": HOST, "at": T0 - 4000, "why": "disk: 3 GB free"})
+                self.put(e)
+                s, away = self.store(), self.bare.with_name("away")
+                e = s.entries()[e["key"]]
+
+                def refused(*_a, **_k):
+                    if meanwhile == "the home is lost":
+                        self.bare.rename(away)
+                    else:
+                        fields = {"state": "claimed", "claimed_by": HOST} if meanwhile == "claimed" else {"id": "another"}
+                        self.assertEqual(self.store().do([{"op": "set", "key": e["key"], "fields": fields, "cond": {"id": e["id"]}}], "x",
+                                                         defer=False), ["set"])
+                    return False
+                with patch.object(self.q, "logbook_card", refused), patch.object(self.q.time, "sleep"), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.q.say_room_card(s, HOST, *self.q.room_card(e["key"], e, HOST, T0, None))
+                if away.exists():
+                    away.rename(self.bare)
+                    self.assertTrue(self.queued(e["key"])["no_room"]["carded"])
+                    self.q.flush(self.store())
+                self.fresh()
+                no_room = self.queued(e["key"])["no_room"]
+                self.assertEqual((no_room["at"], no_room.get("carded")), (T0 - 4000, None))
+                self.assertEqual(self.q.cards_seen(), {})
+
+    def test_a_wait_for_room_said_on_a_builds_card_is_no_death_of_it(self):
+        n = self.ran_since()
+        self.at(T0 + 4000)
+        e = self.entry(kind="finish", host=HOST, no_room={"host": HOST, "at": T0, "why": "disk: 3 GB", "carded": T0 + 4000})
+        self.put(e)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.q.card("queue-no-room", "fleet:" + e["key"], e, "no room", mark="one")
+        self.assertIn("(queue-no-room)", self.says(n)[0])
+        self.close()
+        self.assertEqual(self.issue(n)["state"], "closed", "its build ran again since it died")
+
+    def test_a_builds_card_said_again_keeps_its_own_closing_rule(self):
+        n = self.ran_since()
+        self.at(T0 + 4000)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.q.card("queue-failed", "fleet:tide--tide", self.entry(), "died again", mark="two")
+        self.assertEqual(len(self.says(n)), 1)
+        self.put(self.entry(state="done", proof={"road": "cancelled", "at": T0 + 4100}))
+        self.close()
+        self.assertEqual(self.issue(n)["state"], "open", "a done job closes a parked card, not a death's")
+
+    def test_a_guarded_landings_card_for_room_names_no_landing(self):
+        e = self.entry(kind="finish", host=HOST, no_room={"host": HOST, "at": T0, "why": "the run cap (3 of 3 busy)"})
+        title, body, note = self.q._logbook_card_copy("queue-no-room", "fleet:" + e["key"], e, "tide has no room", HOST, True)
+        self.assertEqual(title, "Queue: a landing waits for room on laptop (queue-no-room)")
+        self.assertIn("(the run cap)", body)
+        self.assertNotIn("tide", title + body + note)
+
     def test_a_start_not_yet_sure_proves_nothing(self):
         n = self.card("x")
         self.put(self.entry("x", state="running", session="s-new", started=T0 + 100, running_on="studio"))

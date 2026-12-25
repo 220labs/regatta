@@ -4,6 +4,7 @@
             test_headroom.sh's): each names the limit that held;
   high slot `wharf-runs/high-slot-below`: a run cap of 2 or more under it keeps its last free slot for a high or force
             entry;
+  no room   a landing pinned to a host that has had no room for over an hour: one card, whichever host files it;
   room      the words of a host's row, and who has room for a build by them (docs/queue-root-cause-2026-12-15.md, S34, S40).
 Run by test_queue.sh. No launchd, network or the caller's live config: a scratch config dir and HOME per case, a stand-in
 launchctl and pmset. Every name is synthetic."""
@@ -19,6 +20,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 HOST = "laptop"
 BR = "claude/laptop/2026-12-22-"
@@ -595,6 +597,228 @@ class HighSlot(unittest.TestCase):
         self.queue(6, HEADROOM_DISK="1")
         self.put("fulldisk", "--claim")
         self.assertEqual(self.states(), {"fulldisk": "claimed"})
+
+    # ---- a landing only one host may take, that host with no room (issue [pinned-landing-full-host]) -----------
+
+    def pinned_landing(self, *flags):
+        """A landing pinned to this host, waiting here; the other host's row says it is alive."""
+        self.t0 = int(time.time())
+        self.env["DISPATCH_QUEUE_NOW"] = str(self.t0)
+        self.put("tide", "--pin", HOST, "--why", "its brief is here", *flags, finish=True)
+        self.host_row(HOST, self.t0)
+
+    def host_row(self, host, at):
+        url = (self.config / "wharf-runs/queue-repo").read_text().strip()
+        with patch.dict(os.environ, GIT_ID):
+            self.assertEqual(self.q.Hosts(url).put(host, {"host": host, "at": at}, refresh=True)[0], "pushed")
+
+    def room_cards(self, after, host=HOST):
+        self.env.update(DISPATCH_QUEUE_NOW=str(self.t0 + after), DISPATCH_HOST=host)
+        ctx, self.context[1] = self.context[1], host
+        try:
+            self.cli("sweep")
+        finally:
+            self.env["DISPATCH_HOST"], self.context[1] = HOST, ctx
+        return [r for r in self.events("card") if r["card"] == "queue-no-room"]
+
+    def waiting(self):
+        return json.loads(self.cli("list", "--json"))["entries"][0]
+
+    def waits_then_starts(self, word, free):
+        self.assertEqual(self.room_cards(0), [], "no room yet, nothing said")
+        self.assertEqual({k: self.waiting()["no_room"][k] for k in ("host", "at")}, {"host": HOST, "at": self.t0})
+        self.assertEqual(self.room_cards(3600), [], "an hour is not over an hour")
+        got = self.room_cards(3700)
+        self.assertEqual([r["key"] for r in got], ["fleet:slotrepo--tide"], "one card")
+        for said in (HOST, word, BR + "tide", "its brief is here", "61 min"):
+            self.assertIn(said, got[0]["why"])
+        self.assertEqual(len(self.room_cards(4400)), 1, "the second sweep says nothing new")
+        self.host_row(HOST, self.t0)
+        self.assertEqual(len(self.room_cards(9000, host="skiff")), 1, "nor does another host once this one is off")
+        free()
+        self.assertEqual(len(self.room_cards(9600)), 1)
+        e = self.waiting()
+        self.assertEqual(e["state"], "claimed")
+        self.assertTrue(e["no_room"]["carded"], "claimed, its start may still be refused for room")
+        self.q.apply_op({"k": e}, {"op": "set", "key": "k", "fields": {"state": "running"}, "cond": {"id": e["id"]}})
+        self.assertEqual((e["state"], e.get("no_room")), ("running", None), "started: the wait is over")
+
+    def test_a_pinned_landing_on_a_full_disk_is_carded_once(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.waits_then_starts("19 GB free on disk", lambda: self.env.pop("HEADROOM_DISK"))
+
+    def test_a_pinned_landing_at_a_full_run_cap_is_carded_once(self):
+        self.queue(1)
+        self.run_live("busy")
+        self.pinned_landing()
+        runs = self.home / "Library/Logs/claude-weekly/run-seed-runs"
+        self.waits_then_starts("the run cap (1 of 1 busy", lambda: [f.unlink() for f in runs.iterdir()])
+
+    def test_a_host_that_is_off_has_its_card_filed_by_another(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.assertEqual(self.room_cards(1500, host="skiff"), [], "under an hour")
+        self.host_row(HOST, self.t0 + 3000)
+        self.assertEqual(self.room_cards(3700, host="skiff"), [], "its own host is alive and says it")
+        got = self.room_cards(4900, host="skiff")
+        self.assertEqual(len(got), 1)
+        self.assertIn("silent for 31 min, so skiff says it", got[0]["why"])
+        self.assertEqual(len(self.room_cards(5600, host="cutter")), 1, "a third host adds none")
+        self.assertEqual(len(self.room_cards(5700)), 1, "nor the host itself, back again")
+
+    def test_a_host_back_from_sleep_starts_its_landing_and_says_nothing(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.env.pop("HEADROOM_DISK")
+        self.assertEqual(self.room_cards(18000), [])
+        self.assertEqual(self.waiting()["state"], "claimed")
+
+    def test_a_start_refused_for_room_or_a_new_tip_keeps_the_wait(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.env.pop("HEADROOM_DISK")
+        self.env["DISPATCH_QUEUE_NOW"] = str(self.t0 + 1000)
+        self.cli("claim")
+        self.cli("refused", "fleet:slotrepo--tide", "--label", self.waiting()["job"], "--cls", "wait", "--code", "headroom",
+                 "--why", "2 other runs are busy (dispatch --status; warm or waiting ones not counted); not starting another")
+        self.assertEqual((self.waiting()["state"], self.waiting()["no_room"]["at"]), ("queued", self.t0))
+        self.git("-C", self.repo, "commit", "-q", "--allow-empty", "-m", "more")
+        self.tip = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        self.put("tide", "--pin", HOST, "--why", "its brief is here", "--unattended", finish=True)
+        self.assertEqual((self.waiting()["tip"], self.waiting()["no_room"]["at"]), (self.tip, self.t0))
+
+    def bounce(self, after, code, why="disk on laptop: 19 GB free on disk, under the floor"):
+        """The landing is claimed AFTER seconds in, and its start hands it back with CODE; the lander then says the same
+        try's `start-refused`, as autofinish-run does after every refusal of dispatch's."""
+        self.env["DISPATCH_QUEUE_NOW"] = str(self.t0 + after)
+        self.cli("claim")
+        self.assertEqual(self.waiting()["state"], "claimed")
+        word = ("refused", "fleet:slotrepo--tide", "--label", self.waiting()["job"], "--cls", "wait", "--why", why, "--code")
+        said = self.cli(*word, code)
+        self.assertIn(": queued", said)
+        wait = self.waiting().get("no_room")
+        self.assertNotIn("queued", self.cli(*word, "start-refused"), "the claim is gone already")
+        self.assertEqual((self.waiting()["state"], self.waiting().get("no_room")), ("queued", wait), "and so its wait stands")
+        return [r for r in self.events("card") if r["card"] == "queue-no-room"]
+
+    def test_a_landing_whose_every_start_is_refused_for_room_is_carded(self):
+        self.queue(6)
+        self.pinned_landing()
+        self.assertEqual(self.bounce(0, "headroom"), [], "no claim ever held it: its start's refusal begins the wait")
+        self.assertEqual(self.waiting()["no_room"]["at"], self.t0)
+        self.assertEqual(self.bounce(3600, "headroom"), [], "an hour is not over an hour")
+        got = self.bounce(3700, "run-cap", "the run cap (6 of 6 busy; fleet:secret--x ranks ahead)")
+        self.assertEqual([r["key"] for r in got], ["fleet:slotrepo--tide"])
+        self.assertIn("61 min (the run cap (6 of 6 busy; another entry ranks ahead))", got[0]["why"])
+        self.assertEqual(len(self.bounce(5000, "headroom")), 1, "said once")
+
+    def test_the_waits_own_write_never_changes_what_the_refusal_says(self):
+        self.queue(6)
+        self.pinned_landing()
+        home = Path((self.config / "wharf-runs/queue-repo").read_text().strip())
+        hook = home / "hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        held = self.home / "Library/Logs/claude-weekly"
+        for no, said in (("start refused on", ": queued\n"), (": refused slotrepo", "(outbox)")):
+            self.cli("claim")
+            self.assertEqual(self.waiting()["state"], "claimed")
+            hook.write_text('#!/bin/sh\nwhile read -r _ new _; do case "$(git log -1 --format=%%B "$new")" in *"%s"*) '
+                            'exit 1;; esac; done\n' % no.replace(": ", ""))
+            hook.chmod(0o755)
+            got = self.cli("refused", "fleet:slotrepo--tide", "--label", self.waiting()["job"], "--cls", "wait", "--code", "headroom",
+                           "--why", "disk on laptop: 19 GB free on disk")
+            hook.unlink()
+            self.assertIn(said, got)
+            if "outbox" not in said:
+                self.assertNotIn("(outbox)", got, "the hand-back landed; only the wait's note did not")
+                self.assertEqual(list(held.rglob("fleet_slotrepo--tide.*.json")), [], "and its slot is free")
+
+    def test_a_pin_freed_and_set_again_starts_a_new_wait(self):
+        w = {"host": HOST, "at": 1000, "why": "disk: 1 GB free", "carded": 5000}
+        e = {"k": {"kind": "finish", "state": "queued", "host": HOST, "id": "x", "no_room": w}}
+        self.q.apply_op(e, {"op": "set", "key": "k", "fields": {"seen_at": 1}, "cond": {"id": "x"}})
+        self.assertEqual(e["k"]["no_room"], w)
+        self.q.apply_op(e, {"op": "set", "key": "k", "fields": {"host": ""}, "cond": {"id": "x"}})
+        self.q.apply_op(e, {"op": "set", "key": "k", "fields": {"host": HOST}, "cond": {"id": "x"}})
+        self.assertNotIn("no_room", e["k"], "the old hour and its card are not the new pin's")
+
+    def test_a_card_whose_marks_answer_was_lost_is_still_filed(self):
+        w = {"host": HOST, "at": 1000, "why": "disk: 1 GB free"}
+        e = {"kind": "finish", "state": "queued", "host": HOST, "id": "x", "no_room": w}
+        mark = {"op": "set", "key": "k", "fields": {"no_room": dict(w, carded=5000)}, "cond": {}}
+        for home, filed in ((mark["fields"]["no_room"], 1), (w, 0)):
+            store = SimpleNamespace(name="fleet", do=lambda *a, **k: self.lost(), entries=lambda at=home: {"k": dict(e, no_room=at)})
+            with patch.object(self.q, "card") as card:
+                self.q.say_room_card(store, HOST, mark, e, "why")
+            self.assertEqual(card.call_count, filed)
+
+    def lost(self):
+        raise self.q.Unreachable("the push's answer was cut")
+
+    def test_a_start_refused_for_something_else_ends_the_wait_for_room(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.env.pop("HEADROOM_DISK")
+        self.assertEqual(self.bounce(600, "start-lock", "the start lock is held"), [])
+        self.assertIsNone(self.waiting().get("no_room"), "this host had room and claimed it")
+        self.env["HEADROOM_DISK"] = "19"
+        self.assertEqual(self.room_cards(3720), [], "a new wait, its hour begun anew")
+        self.assertEqual(self.waiting()["no_room"]["at"], self.t0 + 3720)
+
+    def test_a_pinned_landing_under_an_unread_own_cap_is_carded(self):
+        self.queue(6)
+        (self.config / "wharf-runs/own-cap").write_text(HOST + ":three\n")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.assertIn("own-cap does not read", self.room_cards(3700)[0]["why"])
+
+    def test_a_landing_its_lane_switch_holds_loses_its_wait(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        self.env.pop("HEADROOM_DISK")
+        self.cli("switch", "off", HOST, "--lane", "finishes", "--why", "a test")
+        self.assertEqual(self.room_cards(3700), [], "the switch holds it, not the disk")
+        self.assertEqual((self.waiting()["state"], self.waiting().get("no_room")), ("queued", None))
+
+    def test_a_passing_refusal_before_room_is_read_keeps_the_wait(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        e, s = self.waiting(), self.q.Fleet(self.q.home())
+        with patch.dict(os.environ, GIT_ID):
+            s.do([{"op": "set", "key": e["key"], "fields": {"refused_until": {HOST: self.t0 + 3300}}, "cond": {"id": e["id"]}}], "x", defer=False)
+        self.assertEqual(self.room_cards(3000), [])
+        self.assertEqual(self.waiting()["no_room"]["at"], self.t0, "refused for its retry time, the disk still full")
+        self.assertEqual(len(self.room_cards(3700)), 1)
+
+    def test_a_landing_held_by_something_else_than_room_is_not_carded(self):
+        self.queue(6, HEADROOM_DISK="19")
+        self.pinned_landing()
+        self.room_cards(0)
+        w = self.waiting()["no_room"]
+        e = {"kind": "finish", "state": "queued", "host": HOST, "id": "x", "no_room": w}
+        self.assertTrue(self.q.room_due(e, self.t0 + 3700))
+        for moved in ({"host": "skiff"}, {"host": ""}, {"kind": None}, {"state": "claimed"}, {"state": "running"}, {"no_room": dict(w, carded=1)},
+                      {"no_room": None}, {"no_room": {"host": HOST, "at": "x"}}):
+            self.assertFalse(self.q.room_due(dict(e, **moved), self.t0 + 3700), moved)
+        ops = []
+        store = SimpleNamespace(name="fleet", do=lambda o, *a, **k: ops.extend(o))
+        cands = [((0,), store, "slotrepo--tide", e, False, False)]
+        self.q.note_room(cands, HOST, "the run cap (6 of 6 busy; a slot kept for skiff: fleet:secret--x ranks ahead)", held=["fleet:slotrepo--tide"])
+        self.assertEqual([(o["fields"]["no_room"]["at"], o["fields"]["no_room"]["why"]) for o in ops],
+                         [(w["at"], "the run cap (6 of 6 busy; a slot kept for skiff: another entry ranks ahead)")], "the disk then the cap: one wait, its newest reason")
+        del ops[:]
+        self.q.note_room(cands, HOST, "disk: 3 GB free on disk", held=["fleet:slotrepo--tide"])
+        self.assertEqual(ops, [], "the same reason with another number writes nothing")
+        self.q.note_room(cands, HOST, None, held=[])
+        self.assertEqual([o["fields"] for o in ops], [{"no_room": None}], "room found and not claimed: no wait for room")
 
 
 if __name__ == "__main__":

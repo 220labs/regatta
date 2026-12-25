@@ -620,9 +620,10 @@ SKIP = 3600              # a host that refused an entry at fire time skips it th
 # cap bounds the loop: this many host failures of one entry, on any hosts, or one on every host eligible for it, and
 # the entry ends with a card. Waits (the cap, memory, a login) stay uncapped, as before: they are no failure
 HOST_FAIL_CAP = 3
-# the cards that end an entry with nothing run: each reaches the logbook too (helm/logbook-repo), not only this
+# the cards that end an entry with nothing run (and a landing's that waits for room): each reaches the logbook too (helm/logbook-repo), not only this
 # host's queue.jsonl, which only this host's own stall pass reads
-LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged", "queue-host-silent")   # S3/S5: R15's, R18's; work held for reconciliation
+LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged", "queue-host-silent",
+                 "queue-no-room")   # S3/S5: R15's, R18's; work held for reconciliation
 # S12 (pins only where required): an entry that only *prefers* a host (`--on HOST|here`, a live run's --next) is
 # that host's alone for this long after its put, unless that host says it cannot take it (prefer_off: its claim
 # found no room; or its fire-time refusal, refused_by); then, or after it, any eligible host with room claims it.
@@ -682,7 +683,7 @@ ACTORS = ("person", "session", "tick", "sweep")
 ACTOR_ENV = "REGATTA_QUEUE_ACTOR"
 PERSON_VERBS = ("enqueue", "raise", "cancel", "unpark", "repin", "redraw", "requeue", "retire", "unretire", "unreserve")
 MACHINE_VERBS = ("claim", "sweep", "poll", "jobs", "kick", "kicked", "closers")
-HEARTBEAT = ("seen_at", "by_seen", "event_at", "nohost_since", "stranded_since", "arm_busy_since", "arm_shut_since")   # and every inelig_<host>: a sweep's notes, no move
+HEARTBEAT = ("seen_at", "by_seen", "event_at", "nohost_since", "stranded_since", "arm_busy_since", "arm_shut_since", "no_room")   # and every inelig_<host>: a sweep's notes, no move
 # each key's high-water lease number (a claim is lease n+1 of its key), at the ref's root and kept LEASE_KEEP past its
 # last claim or its entry's departure (`gone`), whichever is later, so a re-put after the entry's expiry (ENDED_TTL, a removal) starts above every number the key had: S2's
 # reducer seeds lease_n from it, and S6's audit (N4) judges that numbers only rise
@@ -11398,6 +11399,12 @@ def apply_op(entries, op):
     if entries.get(k) and (changed or op.get("op") == "resume" and result == "kept"):
         if changed:
             stamp_queued(entries[k], before, op)
+            if op.get("op") == "put" and not op.get("person") and room_wait(before) \
+                    and room_wait(dict(entries[k], no_room=before["no_room"])):
+                # a landing put again on the host it waits for: the same wait at any tip, its card said once
+                entries[k]["no_room"] = before["no_room"]
+            if not room_wait(entries[k]):
+                entries[k].pop("no_room", None)   # started, parked, ended, or its pin freed or moved: that wait is over
             keep_cut_hosts(entries[k], before, op)
         keep_cohort(entries[k], before, op)   # a second answer: the entry stands, the newest brief may be another step's
         changed = changed or entries[k].get(COHORT) != before.get(COHORT)
@@ -15854,6 +15861,7 @@ def finish_feature_refusal(h, feats):
 # -finish-queue stays the config's word. Judged in claimable() for this host alone, never in eligibility(): an
 # enqueue's "no host meets the need" test must not refuse work because its hosts are off for now.
 SWITCH_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+LANE_OFF = " lane switched off on "   # switch_hold's words for a lane that is off
 SWITCH_UNREAD = "lane switch does not read"   # in both unread holds: the claim's prefer release keeps them (round 1)
 _SWITCH = {}
 
@@ -15976,7 +15984,7 @@ def switch_hold(e, h, view=None):
     if row is None:
         return "%s's %s: its claims held (dispatch host on|off %s rewrites it)" % (n, SWITCH_UNREAD, n)
     said = " for %s" % h if n != h else ""
-    return "%s lane switched off on %s%s (dispatch host on %s)" % (LANE_WORD[lane], n, said, n)
+    return "%s%s%s%s (dispatch host on %s)" % (LANE_WORD[lane], LANE_OFF, n, said, n)
 
 
 def switched_off(h, lane):
@@ -19478,6 +19486,7 @@ def claim(ctx, out=None, sample=True):
     if not _SWEEPING[0] and _LANDED:
         _LANDED[0].reset()   # a fresh claim reads origin anew; a sweep's claims keep that pass's snapshot
     admission_reset()
+    _ROOM_HELD.clear()
     try:
         out = _claim(ctx, out)
         # enqueue's claim makes no live pick: its caller waits on the put's answer under a bound of its own (PUT_S); nor
@@ -19545,6 +19554,7 @@ def _claim(ctx, out=None):
     # the records, read once: the scan's `own` and the loop's agree (the fix round's second review)
     recs = records()
     open_topics = {r.get("topic") for r in recs if not r.get("ended")}
+    not_room = []   # landings here with a wait for room on them, held by their lane switch instead (note_room)
     refused_here = []   # S12: entries preferring this host that it will not take for its own state (prefer_release)
     # agy-claim-stall: entries this host lacks a feature for that a slot-share peer on this Mac would take, as
     # (rank, qid, entry, peer row); each peer's newest claim seen in this pass; and the peers that had one to take
@@ -19690,8 +19700,11 @@ def _claim(ctx, out=None):
                         and not why_not.endswith(LOGIN_UNREAD) and not why_not.startswith(FLOOR_WHY) \
                         and not is_wip_hold(why_not) and " arm's breaker is " not in why_not:   # a torn read passes; the floor, wip-limit or a fleet-wide arm breaker binds every host
                     refused_here.append((why_not, s, k, e, False))
+                if room_wait(e) and LANE_OFF in why_not:   # judged before room is read: no other refusal here says the wait is over
+                    not_room.append((None, s, k, e, False, False))
                 continue
             eligible.append((s, k, e, False))
+    note_room(not_room, h, None, held=[])
     after_cached = bool(getattr(ctx, "after_cached", False))
     for s, k, e, alone in eligible:
         if e.get("kind") != FINISH:
@@ -19735,11 +19748,13 @@ def _claim(ctx, out=None):
         if why_force:
             ctx.no_room = "%s: %s" % (room_word(why_force), why_force)
             event("no-room", host=h, why=why_force)
+            note_room(cands, h, ctx.no_room)
             release_passed(cands, h, ctx.no_room, ctx)   # S12: a full host lets go of what prefers it
             return out
         event("no-room", host=h, why=why_mem, keys=["%s:%s" % (c[1].name, c[2]) for c in cands if c not in forced], floor=FLOOR)
         ctx.no_room = "%s: %s (only a force entry passes the force's floor)" % (room_word(why_mem), why_mem)
         release_passed([c for c in cands if c not in forced], h, ctx.no_room, ctx)
+        note_room([c for c in cands if c not in forced], h, ctx.no_room)
         cands = forced
     # A kept entry is judged only with a live run's own --next behind it, the one entry that can pass a full host (its
     # count leaves its run out, so judging for it costs a read, never the order). No higher cap ranks behind a kept build
@@ -20241,6 +20256,8 @@ def _claim(ctx, out=None):
     # only once a landing was dropped: a pass that dropped none would judge the same state again, without end
     if (narrowed and dropped and not after_err and not lock_stop and full is None and not could_land and not landing_claimed
             and not reclaimed):
+        # the pass below leaves the dropped landings out: something else than room held each
+        note_room([c for c in cands if "%s:%s" % (c[1].name, c[2]) in dropped], h, None, held=no_room)
         ctx._reclaim = frozenset(dropped)
         ctx.no_room = None
         try:
@@ -20301,7 +20318,141 @@ def _claim(ctx, out=None):
         # S12: what prefers this host and found no room here goes to any host with room now, not after the grace
         release_passed([c for c in cands if "%s:%s" % (c[1].name, c[2]) in no_room], h,
                        getattr(ctx, "no_room", None) or "the run cap on %s" % h, ctx)
+    if not lock_stop:   # a pass cut at the start lock judged no room
+        note_room(cands, h, getattr(ctx, "no_room", None), held=no_room, claimed=[o[0] for o in out])
     return out
+
+
+# A landing only one host may take (its brief restorable there alone, prepared_here, or a typed pin) waits for that host's
+# room however long it lasts: five hours under a disk floor, shown as plainly `queued` (issue [pinned-landing-full-host]).
+# The host's own claim writes the wait on the entry (`no_room`: {host, at, why, carded}), where every host reads it; past
+# ROOM_CARD_AFTER a sweep files one card. The brief is not published again to free the pin: origin's intent ref holds the
+# ended loop's landing evidence and obligations (landingready.retire_intent), which a live intent would replace.
+ROOM_CARD_AFTER = 3600
+ANY_QID_RE = re.compile(r"(?:fleet|(?:local|scope)=[A-Za-z0-9._-]+):[A-Za-z0-9._-]+")
+_ROOM_HELD: set[str] = set()   # the landings the last claim held for room: the only ones this host's own sweep cards
+ROOM_WAITS = ("disk:", "memory:", "power:", "the run cap (", "the own run cap (", "wharf-runs/own-cap ")   # the claim's words
+ROOM_STATES = ("queued", "claimed")   # a claimed run may still be refused for room at its start: the wait goes on
+ROOM_CODES = ("headroom", "run-cap", "own-cap")   # dispatch's codes for a start refused for room (note_refused_room)
+
+
+def room_wait(e: dict[str, Any]) -> dict[str, Any]:
+    """Landing E's wait for room on the host it is pinned to ({host, at, why, carded}), or {}: a repin ends it."""
+    w = _as_dict(e.get("no_room"))
+    return w if e.get("kind") == FINISH and e.get("state") in ROOM_STATES and e.get("host") and _low(e["host"]) == w.get("host") and _whole(w.get("at")) else {}
+
+
+def note_room(cands: Any, h: str, why: Any, held: Any = None, claimed: Any = ()) -> None:
+    """Write on each landing pinned to this host H that this pass had no room for it: HELD's ids, all of CANDS where None.
+    Written once a wait, and again only where what holds it changes kind (the disk, the cap). One the pass found room for
+    and still did not claim waits on something else: its mark goes. Never raises: the claim's own result stands."""
+    # a cap's words may name another entry, whose repo may be guarded or a scope's: it goes on no ref and no card
+    why = ANY_QID_RE.sub("another entry", str(why or ""))[:200]
+    kind = next((w for w in ROOM_WAITS if why.startswith(w)), None)
+    by = {}
+    for _, s, k, e, _, kept in cands:
+        qid, was = "%s:%s" % (s.name, k), room_wait(e)
+        if kept or qid in claimed or e.get("kind") != FINISH or e.get("state") != "queued" or _low(e.get("host")) != h:
+            continue
+        if kind and (held is None or qid in held):
+            _ROOM_HELD.add(qid)
+        if held is not None and qid not in held:
+            new = None
+        elif kind and not str(was.get("why") or "").startswith(kind):
+            new = dict(was, host=h, at=was.get("at") or now(), why=why)
+        else:
+            continue
+        if new or was:
+            by.setdefault(id(s), (s, []))[1].append({"op": "set", "key": k, "fields": {"no_room": new}, "cond": {
+                "id": e.get("id"), "state": "queued", "host": e.get("host"), "no_room": e.get("no_room")}})
+    for s, ops in by.values():
+        try:
+            s.do(ops, "%d landing(s) wait for room on %s" % (len(ops), h), defer=False)
+        except Exception as x:   # noqa: BLE001  # cq: broad-except the next claim writes it again
+            event("no-room-unwritten", host=h, why="%s: %s" % (type(x).__name__, x))
+
+
+def note_refused_room(s: Any, k: str, h: str, code: Any, why: Any) -> None:
+    """Landing K's start on H was just refused with CODE. For room: its wait goes on, or begins here where no claim ever
+    held it, and its card is said now if due, since the next sweep may claim it again. For anything else H had room: the
+    wait is over. Never raises: the hand-back stands."""
+    try:
+        e = s.view()[0].get(k) or {}
+        was = room_wait(e)
+        if s.offline or e.get("kind") != FINISH or e.get("state") != "queued" or _low(e.get("host")) != h or not (was or code in ROOM_CODES):
+            return
+        new = dict(was, host=h, at=was.get("at") or now(), why=ANY_QID_RE.sub("another entry", str(why or ""))[:200]) if code in ROOM_CODES else None
+        op = {"op": "set", "key": k, "fields": {"no_room": new}, "cond": {
+            "id": e.get("id"), "state": "queued", "host": e.get("host"), "no_room": e.get("no_room")}}
+        e = dict(e, no_room=new)
+        if s.do([op], "a landing's start refused on %s" % h, defer=False)[0] == "set" and room_due(e, now()):
+            owed = room_card(k, e, h, now(), None)
+            if owed:
+                say_room_card(s, h, *owed)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the next claim or refusal writes it again
+        event("no-room-unwritten", host=h, why="%s: %s" % (type(x).__name__, x))
+
+
+def room_due(e: dict[str, Any], t: float) -> dict[str, Any]:
+    """Queued landing E's wait for room where it has run past ROOM_CARD_AFTER with no card yet, else {}."""
+    w = room_wait(e)
+    return w if w and e.get("state") == "queued" and not w.get("carded") and t - w["at"] > ROOM_CARD_AFTER else {}
+
+
+def say_room_card(s: Any, h: str, mark: dict[str, Any], e: dict[str, Any], why: str) -> None:
+    """Room_card's card, filed where its mark's own write lands (never outboxed, as an unproved wake's). A push whose
+    answer was lost may have landed, and a mark that stands keeps every later sweep quiet: the entry is read back. Where
+    the logbook did not take the card, both marks go again and the next sweep files it; with no logbook here they stay."""
+    try:
+        landed = (s.do([mark], "sweep by %s: a landing's card for room" % h, defer=False) or [None])[0] == "set"
+    except (Unreachable, Torn):
+        if hasattr(s, "down_key"):
+            _lift_down(s, True)
+        landed = (committed_entry(s, mark["key"]) or {}).get("no_room") == mark["fields"]["no_room"]
+    if not landed:
+        return
+    qid, said = "%s:%s" % (s.name, mark["key"]), mark["fields"]["no_room"]
+    if card("queue-no-room", qid, e, why, mark="%s %s" % (e.get("id"), said["at"])) is False:
+        uncard(qid, "queue-no-room")
+        # by the wait alone, whatever became of the entry meanwhile, and outboxed: one lost write would silence every host
+        op = {"op": "set", "key": mark["key"], "fields": {"no_room": dict(said, carded=None)}, "cond": {"no_room": said}}
+        try:
+            got = str((s.do([op], "sweep by %s: a landing's card for room was not filed" % h) or [None])[0])
+        except (Unreachable, Torn) as x:
+            got = "%s: %s" % (type(x).__name__, x)
+        if got != "set":
+            event("no-room-unwritten", host=h, why=got)
+
+
+def room_cards_here(h: str, t: float) -> None:
+    """This host's own cards, once its sweep has claimed: only for a landing that claim held for room (_ROOM_HELD), so a
+    host back from sleep, or one whose room came back, says nothing of a wait that is over."""
+    for s in stores() if _ROOM_HELD else ():
+        try:
+            entries = s.entries()
+        except (Unreachable, Torn):
+            continue
+        for k, e in entries.items():
+            if "%s:%s" % (s.name, k) in _ROOM_HELD and room_due(e, t):
+                owed = room_card(k, e, h, t, None)
+                if owed:
+                    say_room_card(s, h, *owed)
+
+
+def room_card(k: str, e: dict[str, Any], h: str, t: float, rows: Any) -> Optional[tuple[dict[str, Any], dict[str, Any], str]]:
+    """(mark op, entry, words) of the card landing E is owed (room_due), or None. The host it is pinned to files it, or any
+    other once that one's row in ROWS is silent; the mark's own write decides between two."""
+    w, off = room_due(e, t), ""
+    if w["host"] != h:
+        at = _num(_as_dict((rows or {}).get(row_name(w["host"]))).get("at"))
+        if not at or t - at <= 3 * SWEEP:   # no row read is no word that the host is off
+            return None
+        off = "; that host has been silent for %d min, so %s says it" % ((t - at) // 60, h)
+    why = "%s has had no room for %s for %d min (%s)%s. Only %s may take it: %s" % (
+        w["host"], e.get("branch"), (t - w["at"]) // 60, w.get("why"), off, w["host"],
+        e.get("pinned_why") or e.get("pin_why") or "it is pinned there")
+    return ({"op": "set", "key": k, "fields": {"no_room": dict(w, carded=t)},
+             "cond": {"id": e.get("id"), "state": "queued", "host": e.get("host"), "no_room": e.get("no_room")}}, e, why)
 
 
 def release_passed(cands, h, why, ctx=None):
@@ -22996,14 +23147,14 @@ def card(kind, qid, e, why, mark=None, say=True, after=None):
     card per entry and predecessor, kept apart from the entry's other cards, and named in the line beside
     the entry's own branch, which helm's stalls read). A line in queue.jsonl; the board's cards for the rest
     are S7's or a card of their own (the design doc's S3 as built, "Not built here"). SAY false keeps stdout
-    clean for a flush inside another verb's answer (list --json)."""
+    clean for a flush inside another verb's answer (list --json). Returns logbook_card's answer, None where it was not asked."""
     seen = cards_seen()
     mark = "%s %s" % (kind, mark) if mark else "%s %s %s" % (kind, e.get("claimed_at") or "", e.get("attempts") or "")
     # one mark per kind (two cards of one entry overwrote each other's, and both refired every sweep), and one per
     # predecessor for the after cards (S9)
     skey = "%s#%s" % (qid, kind) + (" after %s" % after if after else "")
     if seen.get(skey) == mark:
-        return
+        return None
     seen[skey] = mark
     try:
         qdir().mkdir(parents=True, exist_ok=True)
@@ -23018,7 +23169,18 @@ def card(kind, qid, e, why, mark=None, say=True, after=None):
         print("card %s: %s — %s" % (kind, qid, why))
     if kind in LOGBOOK_CARDS:
         dead_note(kind, qid, e, why)   # first: local and quick, so a job cut during the logbook's calls still keeps it
-        logbook_card(kind, qid, e, why)
+        return logbook_card(kind, qid, e, why)
+    return None
+
+
+def uncard(qid: str, kind: str) -> None:
+    """Forget QID's KIND card on this host (cards.json), so the same mark is said again."""
+    seen = cards_seen()
+    if seen.pop("%s#%s" % (qid, kind), None) is not None:
+        try:
+            (qdir() / "cards.json").write_text(json.dumps(seen, sort_keys=True))
+        except OSError:
+            pass
 
 
 _ASK = []
@@ -23042,8 +23204,26 @@ def helm_ask():
     return mod, None
 
 
+def _room_card_copy(qid: str, e: dict[str, Any], why: str, h: str, shut: bool) -> tuple[str, str, str]:
+    """_logbook_card_copy's words for a landing that waits for room (room_card)."""
+    if shut:
+        w = room_wait(e)
+        on = w.get("host") or "?"
+        return ("Queue: a landing waits for room on %s (queue-no-room)" % on,
+                "A landing only %s may take has waited over an hour for room there (%s). Its names stay in %s's queue.jsonl, "
+                "so the queue cannot close this issue: close it once the landing started."
+                % (on, str(w.get("why") or "").partition(":")[0].partition(" (")[0], h), "Again on %s (queue-no-room)." % h)
+    br = e.get("branch")
+    return ("Queue: %s waits for room (queue-no-room)" % qid,
+            "The landing %s (%s) is queued and has not started: %s\n\nIt starts by itself once that host has room, and this "
+            "issue then closes. To land it sooner, make room there; or `dispatch %s --cancel` and /finish from another host, "
+            "which costs a fresh review." % (qid, br or "?", why, br or "<branch>"), "Again on %s (queue-no-room): %s" % (h, why))
+
+
 def _logbook_card_copy(kind, qid, e, why, h, shut):
     """Build (title, body, note) for a logbook card, redacting guarded or scoped entries when SHUT."""
+    if kind == "queue-no-room":
+        return _room_card_copy(qid, e, why, h, shut)
     if kind == OWED_CARD:
         # a queued entry, not an ended one: owed_redraw_op's words name an arm and the fix verbs, never a scope
         subject = "a queue entry" if shut else "%s (%s)" % (qid, e.get("branch") or "?")
@@ -23204,7 +23384,7 @@ def logbook_card(kind, qid, e, why, skip=None):
                 or bool(rkey and hl.guarded(rkey)) or bool(e.get("scoped"))
                 or any(hl.guarded(r) for r in (e.get("repos") or ())))
         title, body, note = _logbook_card_copy(kind, qid, e, why, h, shut)
-        if not shut and e.get("reputs"):
+        if not shut and e.get("reputs") and kind != "queue-no-room":   # that one's landing is queued, not ended again
             note += "\n\n%s" % REPUT_SPENT
             body += "\n\n%s" % REPUT_SPENT
         body, note = common.unmark_subject(body), common.unmark_subject(note)
@@ -23337,6 +23517,16 @@ def joined_cards(mod: Any, issues: list) -> list:
     return out
 
 
+def since_cleared(it: dict, said: list) -> list:
+    """The comments of SAID after the newest `cleared` note by card IT's own writer: a failure said before it is over."""
+    who, logins = (common.subject_of(it.get("body")) or {}).get("writer"), common.note_logins()[0] or ()
+    for i in range(len(said) - 1, -1, -1) if who else ():
+        d = common.subject_of(said[i].get("body"))
+        if d and d.get("writer") == who and d.get("state") == "cleared" and common._by(said[i], "user", logins):
+            return said[i + 1:]
+    return said
+
+
 def held_too(it: dict, said: list, writer: str) -> bool:
     """Whether a writer other than WRITER holds card IT's issue open, by its newest note among the body and SAID."""
     notes = common.notes_of(it.get("whole", it), said, common.note_logins()[0] or ()) if common.issue_shared(it) else {}
@@ -23361,7 +23551,8 @@ REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox|"
-                        r"waits on an owed arm) \((queue-[a-z-]+)\)$")
+                        r"waits on an owed arm|waits for room) \((queue-[a-z-]+)\)$")
+ROOM_NOTE = re.compile(r"Again on \S+ \(queue-no-room\)")   # a room card's own repeat, apart from a later card's
 # S5 (R18): a silent host's one issue is the closer's too, judged by the host's own row on the hosts ref (S5 review)
 HOST_SILENT_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) silent past \d+ hours \((queue-host-silent)\)$")
 # a host whose memory refuses every start (memory_alarm): the closer's too, judged by that host's own headroom log
@@ -23718,18 +23909,18 @@ CLOSED_SAY = "Closed by the queue's sweep"
 
 def card_branch(it):
     """The branch issue IT's card names in its subject line, or in its body (`… (<branch>) ended on …`, `… is still queued
-    on …` or `A dispatch of <branch> from …`), or None. A key is the repo's basename and the topic, the date and host dropped, so two
+    on …`, `… is queued and …` or `A dispatch of <branch> from …`), or None. A key is the repo's basename and the topic, the date and host dropped, so two
     branches can share one."""
     subj = common.subject_of(it.get("body") or "")
     sbr = subj.get("branch") if isinstance(subj, dict) else None
     if isinstance(sbr, str) and BRANCH_OK.fullmatch(sbr):
         return sbr
-    b = re.search(r"\(([A-Za-z0-9._/-]+)\) (?:ended|is still queued) on |A dispatch of ([A-Za-z0-9._/-]+) from ", it.get("body") or "")
+    b = re.search(r"\(([A-Za-z0-9._/-]+)\) (?:ended on|is still queued on|is queued and) |A dispatch of ([A-Za-z0-9._/-]+) from ", it.get("body") or "")
     br = b and (b.group(1) or b.group(2))
     return br if isinstance(br, str) and BRANCH_OK.fullmatch(br) else None
 
 
-def card_proof(it, entries, removals, since=None, store=None):
+def card_proof(it, entries, removals, since=None, store=None, later=False):
     """(proof, None, repo word) when the queue's own sensors say issue IT's dead entry is remedied, else (None, why,
     repo word). The card's own branch (card_branch) is read first, and only an entry or a departure of that branch
     counts: another branch of the same topic shares the key. The entry claimed again and its run started since the
@@ -23737,7 +23928,8 @@ def card_proof(it, entries, removals, since=None, store=None):
     running under a session for START_SURE, a vendor build of it ended (vendor_end_session), a build of it relayed
     (ran_on), or a build's removal from `running`, each a run that started since (a run already going at the death
     proves nothing of it); or its branch landed on main (landed.judge). No finish is a start proof — running, tombstoned (its
-    end leaves its row `running`) or ended: only a landing closes a card its finish proves."""
+    end leaves its row `running`) or ended: only a landing closes a card its finish proves. LATER: a card of another kind
+    was said on a room card's issue since (card_issue), so the end of the wait for room no longer closes it."""
     hm = HOST_SILENT_TITLE.match(it.get("title") or "")
     if hm:
         return host_silent_proof(it, hm.group(1), store)
@@ -23764,7 +23956,11 @@ def card_proof(it, entries, removals, since=None, store=None):
     word = str(cur.get("repo") or next((x.get("repo") for x in reversed(mine)
                                          if isinstance(x.get("repo"), str) and x.get("repo")), None) or k.split("--", 1)[0])
     st, on = cur.get("state"), cur.get("running_on") or cur.get("ran_on") or "?"
-    if m.group(2) == "queue-parked":
+    if m.group(2) == "queue-no-room" and not later and not room_wait(cur):
+        # the wait is the card's whole subject: over once the entry started, left, or no longer waits for that room
+        return "it no longer waits for room (%s)" % ("now %s on %s" % (st, on) if cur and st != "queued" else
+                                                      "queued, no longer held by that host's room" if cur else "it left the queue"), None, word
+    if m.group(2) == "queue-parked" or later:
         # queue-no-eat S3: a parked job's card is remedied once its job is done (a person's cancel, a proof), or once it
         # left the queue from done since the card opened; woken, it closes as any card does, once its run started again
         if st == DONE:
@@ -24002,9 +24198,13 @@ def close_cards(dry=False, force=False):
                 if cwhy:
                     proof, why = None, cwhy
                 else:
-                    last = max([_gh_time(c.get("created_at")) or 0 for c in said
-                                if str(c.get("body") or "").startswith("Again on ")] or [0])
-                    proof, why, word = card_proof(it, entries, s.removals, since=last, store=s)
+                    # a wait for room said on another kind's card is no death of it, and only a room card has a LATER
+                    again = [c for c in said if str(c.get("body") or "").startswith("Again on ")]
+                    deaths = [c for c in again if not ROOM_NOTE.match(c["body"])]
+                    of_room = (it.get("title") or "").endswith(" (queue-no-room)")
+                    last = max([_gh_time(c.get("created_at")) or 0 for c in (again if of_room else deaths)] or [0])
+                    later = of_room and any(c in deaths for c in since_cleared(it, said))
+                    proof, why, word = card_proof(it, entries, s.removals, since=last, store=s, later=later)
                     subject, held = card_subject(mod, it, said, hl)
                     num = str(it["number"])
                     half = half_said(num, said) if not subject and not held else None
@@ -25136,6 +25336,7 @@ def _sweep(a, ctx, vendor_rescued=()):
         sweep_reconcile_lost_leases(s, entries, recs, h)
         prefetch_prs(entries)   # gh-quota-5: one GraphQL query per repo for the landing reads below
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
+        room_cards = []   # a pinned landing's card for a host with no room, after its mark's own write
         no_commit_parks = {}   # no-commit-lands: a parked landing's record, its `launch` rewritten once the park lands
         land_puts = []   # park-prevention S5 (D4-C): built work whose landing the lander puts, after the pass's write
         base_clean = base_wakes(entries, base_dead, base_spent)   # S11: oldest-asked first, within BASE_WAKE_BUDGET
@@ -25633,6 +25834,12 @@ def _sweep(a, ctx, vendor_rescued=()):
                     fields["inelig_" + h] = t
                 ops.append({"op": "set", "key": k, "fields": fields, "cond": {"id": e.get("id"), "state": "queued"}})
                 e = dict(e, **fields)
+            if room_due(e, t) and _low(e.get("host")) != h:   # this host's own: after its claim (room_cards_here)
+                if host_rows is None:
+                    host_rows = fleet_rows()
+                owed_card = room_card(k, e, h, t, host_rows)
+                if owed_card:
+                    room_cards.append(owed_card)
             uop = unclaimed_sweep_op(s, k, e, h, t, why_h, torn, st_blame, s_retired)
             if uop:
                 ops.append(uop)
@@ -25746,6 +25953,8 @@ def _sweep(a, ctx, vendor_rescued=()):
             if landed:
                 ck, ce, chost, ctext, cat, ccode = cargs
                 park_card(s, ck, ce, chost, ctext, cat, code=ccode)
+        for owed_card in room_cards:
+            say_room_card(s, h, *owed_card)
         land_budget[0] -= len(land_puts)
         for lk, le in land_puts:
             try:
@@ -25789,6 +25998,10 @@ def _sweep(a, ctx, vendor_rescued=()):
     for qid, label, log in claim(ctx):
         claimed_any = True
         print("claimed %s: job %s, log %s" % (qid, label, log))
+    try:
+        room_cards_here(h, now())
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a card never stops a sweep
+        event("no-room-card", host=h, why="%s: %s" % (type(x).__name__, x))
     try:
         # ask-resume-road S2: the answer store's pass, one fetch of its ref, after the claim: its origin reads (a
         # ls-remote per file this host clones) never hold a queued build back (S2's review, round 2)
@@ -30348,6 +30561,10 @@ def cmd_fire(a, ctx):
     if a.verb != "waiting" and settled(r) and not s.offline:   # a settle's word too (S3): replaced, parked, done
         unreserve(a.qid, label=a.label)
     print("queue %s: %s%s" % (a.qid, r, " (outbox)" if s.offline else ""))
+    # last, since its own read and write move `s.offline`; and only for the word that handed the claim back: the lander
+    # says `start-refused` after dispatch's own `headroom`, which moves nothing and tells nothing of the room
+    if a.verb == "refused" and r == "queued" and not s.offline:
+        note_refused_room(s, k, h, getattr(a, "code", None), a.why)
     return 0
 
 

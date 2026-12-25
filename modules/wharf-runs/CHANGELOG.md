@@ -129,6 +129,12 @@
   nightly's log had cut the exception's name. `test_dispatch.sh`: a case with a stand-in `ps`; the
   owed-claim cases pass on macOS's bash 3.2; a missing line prints the log's end as well as its head.
 - salvage-vendor-trust (2026-12-24): saving a stopped vendor run's commits first checks that the worktree's hooks and git config are as the run recorded them; where they changed or do not read, it pushes nothing and says where the commits stay.
+- pinned-landing-full-host (2026-12-24): a landing tied to one host that has had no room for over an hour (disk, memory,
+  battery or run cap) files one logbook card, `waits for room (queue-no-room)`, naming the host, the reason and the entry.
+  That host's claim writes the wait on the entry (`no_room`) and its sweep files the card; where the host is off, another
+  host's sweep does. A start refused for room counts too, its refusal filing the card; one refused for anything else ends
+  the wait. The card closes once the landing starts, leaves the queue or is pinned elsewhere; a guarded repo's or
+  a scope's names nothing and is closed by hand. A card the logbook did not take is filed by the next sweep. The pin itself stays: the brief is not published again.
 - landing-probe-read (2026-12-23): one failed read of the queue's home no longer costs a benched host its owed canary
   probe. The sweep read each home once before its probes; a fetch past its 30 s was logged as `canary-unread` and the
   probe waited for the next sweep, on a busy Mac an hour later. A home that did not read is now asked once more in the

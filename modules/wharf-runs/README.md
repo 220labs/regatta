@@ -646,6 +646,9 @@ A host whose memory refuses every start says so the same way: once its own headr
 five or more and every one refused, its sweep files `Queue: host <host> refuses every start on memory` with the reason,
 how long and the largest process (lighthouse's `health_procmem`, on macOS), repeats it a day later while it still
 refuses, and its closer closes it once room has stood for half an hour (two hours on a single check). Nothing is killed.
+A landing pinned to one host that has had no room for over an hour (disk, memory, battery, run cap) files `Queue:
+fleet:<key> waits for room`: that host's sweep right after its claim, or another host's once its row is silent. It closes
+once the landing starts, leaves the queue or no longer waits for that room.
 `dispatch-queue closers --dry-run` lists what it would close and why it keeps the rest, writing to no issue (it
 fetches the queue ref, and landed's cached GitHub road may stamp its proof file).
 
