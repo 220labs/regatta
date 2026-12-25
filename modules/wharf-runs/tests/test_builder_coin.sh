@@ -2054,7 +2054,7 @@ for branch in sys.argv[4:]:
              env={"DISPATCH_ARM": word}, redraw_owed=word, redraw_owed_at=1, owed_rounds=1)
     q._OWED_PASS.clear()
     with patch.object(q, "only_here", return_value=(None, None)), \
-            patch.object(q.common, "config_line", return_value=None), \
+            patch.object(q, "dispatch_host_read", return_value=("", False)), \
             patch.object(q, "event"), patch.object(c, "builder_row", return_value=False), \
             patch.object(c, "draw", return_value=("opus-high:0:%s:0" % until, None, "drawn")) as draw, \
             (patch.object(c, "fence_verdict", return_value=("fenced", {})) if os.environ.get("FENCED") else contextlib.nullcontext()):

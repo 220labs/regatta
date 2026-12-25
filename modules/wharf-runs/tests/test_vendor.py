@@ -3543,7 +3543,7 @@ class VendorEndTests(unittest.TestCase):
                 self.assertIsNone(self.q.redraw_op("fleet:key", "key", entry, aged))
             with patch.object(self.q, "only_here", return_value=(None, None)), patch.object(c, "builder_row", return_value=False), \
                     patch.object(self.q, "host_name", return_value="laptop"), \
-                    patch.object(self.q.common, "config_line", return_value="another-host"):
+                    patch.object(self.q, "dispatch_host_read", return_value=("another-host", False)):
                 self.assertIsNone(self.q.redraw_op("fleet:key", "key", entry, aged))   # the dispatch host's to judge
             fresh.assert_not_called()
 

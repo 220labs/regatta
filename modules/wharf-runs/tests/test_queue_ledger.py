@@ -9,6 +9,7 @@ Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-
     python3 test_queue_ledger.py DISPATCH_QUEUE T
 Every name is synthetic. Deletes stay under T."""
 import argparse
+import ast
 import copy
 import importlib.machinery
 import json
@@ -3866,8 +3867,7 @@ def owed_op(e, *more, dh="", rows=None, odds=None, override=False, draw=None, ti
     TICK[0] += 1 if tick else 0
     with ExitStack() as st:
         st.enter_context(patch.object(q, "only_here", return_value=(None, None)))
-        st.enter_context(patch.object(q.common, "config_line",
-                                      side_effect=lambda key, *a, **k: dh if key == "wharf-runs/dispatch-host" else None))
+        st.enter_context(patch.object(q, "dispatch_host_read", return_value=(dh, False)))
         st.enter_context(patch.object(coin, "rotation_window", return_value=rows or (None, "builder rotation off: no key")))
         st.enter_context(patch.object(coin, "_read_odds", return_value=(odds, None, "odds")))
         st.enter_context(patch.object(coin, "claude_override", return_value=override))
@@ -4021,6 +4021,124 @@ ok(len(asked) == 1 and all(o and o["fields"]["env"]["DISPATCH_ARM"].startswith("
    "  a probe that cannot answer is asked once too, each entry falling back to Opus xhigh (got %s, %s)" % (asked, ops))
 # an arm_need that is no word (a list a malformed put wrote) is no need, never a crash of the sweep
 ok(q.needs_without_vendor(dict(got, arm_need=["agy"]))[0] == ["keep"], "  an arm_need that is no word crashes nothing")
+# owed-redraw-host-off S1: the seat. While the dispatch host's builds lane reads off on the hosts ref, another host that
+# is no builder row stands in for the judges that ask sweep_seat; the two gates every other judge asks stay the owner's
+def plant_switch(body, forget=True):
+    """BODY as the hosts ref's lane switches, written past every verb; FORGET this process's own view of them."""
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    git = lambda *a, **kw: subprocess.run(QGIT + list(a), capture_output=True, check=True, **kw).stdout.decode().strip()  # noqa: E731
+    blob = git("hash-object", "-w", "--stdin", input=raw)
+    tree = git("mktree", input=("100644 blob %s\t%s\n" % (blob, q.SWITCH_FILE)).encode())
+    git("update-ref", q.HOSTS_REF, git("commit-tree", tree, "-m", "plant switch"))
+    if forget:
+        q._SWITCH.clear()
+def seat(host="laptop"):
+    """sweep_seat on HOST in a pass of its own, and the two gates' answers, which read no switch."""
+    TICK[0] += 1
+    with patch.object(q, "host_name", return_value=host):
+        got = q.sweep_seat(TICK[0], coin)
+        with patch.object(q, "switch_view", side_effect=AssertionError("a gate read the switch")):
+            return got, q.owner_sweep(coin), q.carry_judge_here()
+def standing_in(e, tick=True, qid="Q"):
+    """redraw_op on E as laptop's sweep, buildbox the dispatch host: (its op, the cards, the logbook's), a draw refused."""
+    TICK[0] += 1 if tick else 0
+    with patch.object(q, "host_name", return_value="laptop"), patch.object(q, "event") as ev, \
+            patch.object(q, "logbook_card") as lb, patch.object(coin, "draw", side_effect=AssertionError("drawn on a stand-in")):
+        op = q.redraw_op(qid, k, e, TICK[0])
+    return op, [c.kwargs["why"] for c in ev.call_args_list if c.args[0] == "card"], lb.call_count
+OFF, ON = {"buildbox": {"off": ["builds"], "at": 1}}, {"buildbox": {"off": [], "at": 1}}
+keyf = q.common.CONFIG / "wharf-runs"
+dh_was = (keyf / "dispatch-host").read_bytes() if (keyf / "dispatch-host").exists() else None
+(keyf / "dispatch-host").write_text("buildbox\n")
+for said, body, want in (("on", ON, None), ("off for finishes alone", {"buildbox": {"off": ["finishes"], "at": 1}}, None),
+                         ("off for builds", OFF, "stand-in"), ("off on another host", {"laptop": OFF["buildbox"]}, None),
+                         ("a torn file", b"{not json", None), ("a malformed entry", {"buildbox": {"off": "builds", "at": 1}}, None)):
+    plant_switch(body)
+    ok(seat() == (want, False, False), "the dispatch host's lane %s: another host's seat is %s, neither gate holds (got %s)" % (said, want, seat()))
+    ok(seat("buildbox") == ("owner", True, True), "  and the dispatch host itself judges as the owner")
+plant_switch(OFF)
+for key in ("only", "builder-source"):
+    for text in (b"agy\n", b"\xff\xfe\n", None):
+        f = keyf / key
+        f.symlink_to(T / "no-such-target") if text is None else f.write_bytes(text)
+        try:
+            got_seat, own_seat = seat(), seat("buildbox")
+        finally:
+            f.unlink()
+        ok(got_seat == (None, False, False) and (own_seat[0] == "owner") is (text is None),
+           "  a builder row (%s: %s) has no seat; a link that does not resolve costs the dispatch host none (got %s, %s)"
+           % (key, text or "a dangling link", got_seat, own_seat))
+offline = {"rows": OFF, "bad": set(), "unreadable": None, "offline": "timed out"}
+with patch.object(q, "switch_view", return_value=offline):
+    ok(seat()[0] is None, "  the home did not answer, a copy here that says off: no seat")
+with patch.object(q, "home", return_value=str(T / "no-such-queue.git")):
+    ok(seat() == (None, False, False) and seat("buildbox")[0] == "owner", "  a switch never fetched here: no seat, the dispatch host's as ever")
+q._DOWN.clear(); q._SWITCH.clear()
+dhf = keyf / "dispatch-host"
+for said, write in (("bytes that are no text", lambda: dhf.write_bytes(b"\xff\xfe\n")), ("a dangling link", lambda: dhf.symlink_to(T / "no-such-target"))):
+    dhf.unlink()
+    write()
+    ok(seat() == seat("buildbox") == (None, False, False), "  a dispatch-host line that does not read (%s): no host judges" % said)
+dhf.unlink()
+with patch.object(q, "switch_view", side_effect=AssertionError("read the switch")):
+    ok(seat() == ("owner", True, True), "  no dispatch-host line: every host judges as the owner, no switch read (main's rule)")
+dhf.write_text("buildbox\n")
+# the seat's read is never the view the claim after the pass judges lanes by; one that stood before is left as it was
+ok(seat()[0] == "stand-in" and "v" not in q._SWITCH, "  the seat leaves no switch view behind")
+plant_switch(dict(OFF, laptop=OFF["buildbox"]), forget=False)
+ok("switched off on laptop" in (q.switch_hold({}, "laptop") or ""), "  so a lane switched off since holds the claim after the pass")
+stood = q._SWITCH.get("v")
+ok(stood and seat()[0] == "stand-in" and q._SWITCH.get("v") is stood, "  and a view the process held before stays")
+plant_switch(OFF)
+# an owed build on a stand-in: nothing settled, no slot spent, one card per mark once OWED_STALE old
+fresh_owed = dict(got, redraw_owed_at=TICK[0])
+with patch.object(q, "switch_view", wraps=q.switch_view) as sv:
+    two = [standing_in(fresh_owed), standing_in(dict(fresh_owed, id="another"), tick=False, qid="Q2")]
+ok(two == [(None, [], 0)] * 2 and sv.call_count == 1 and not q._OWED_PASS.get(TICK[0]),
+   "two owed builds in a stand-in's pass: neither drawn nor carded yet, one switch read, no slot spent (got %s, %d reads)" % (two, sv.call_count))
+old_owed = dict(got, redraw_owed_at=TICK[0] - q.OWED_STALE - 60)
+first, again = standing_in(old_owed, qid="Q3"), standing_in(old_owed, qid="Q3")
+ok(first[0] is None and len(first[1]) == 1 and "builds lane is switched off" in first[1][0] and first[2] == 1 and again == (None, [], 0),
+   "  past OWED_STALE: one card and one logbook word, once per mark (got %s, %s)" % (first, again))
+newer = standing_in(dict(old_owed, redraw_owed_at=old_owed["redraw_owed_at"] + 1), qid="Q3")
+ok(newer[2] == 1, "  a later mark of the same word is carded again (got %s)" % (newer,))
+spent_at = [standing_in(dict(fresh_owed, owed_rounds=q.OWED_ROUNDS, redraw_brief=b), qid="Q4" + b) for b in ("", "principal-worker")]
+ok(all(op is None and len(said) == 1 and "owed %d times" % q.OWED_ROUNDS in said[0] and n == 1 for op, said, n in spent_at),
+   "  handed back OWED_ROUNDS times: carded at once, a fallback allowed or not (got %s)" % spent_at)
+plant_switch(ON)
+ok(standing_in(old_owed, qid="Q5") == (None, [], 0), "  with the lane on the mark is the dispatch host's: no card from here")
+plant_switch(OFF)
+# the five judges that are no stand-in's: each answers on the dispatch host and gives None here, that host's lane off
+PRIN = dict(aged, repo=got["repo"], branch="b")
+FREE = dict(id="f", state="queued", repo=got["repo"], branch="b", needs=["agy"], args=["--needs", "agy"], arm_need="agy", env={"DISPATCH_ARM": DEAD})
+store, blank = q.Fleet(URL), {}
+view = ({}, set(), {"rows": {}, "bad": set(), "unreadable": None, "offline": None}, {})
+JUDGES = {"redraw_op's principal turn": lambda: q.redraw_op("Q", "k", PRIN, TICK[0]),
+          "vendor_stranded": lambda: q.vendor_stranded(FREE),
+          "arm_stamp_op": lambda: q.arm_stamp_op(store, "Q", "k", FREE, TICK[0], blank),
+          "no_room_redraw_op": lambda: q.no_room_redraw_op(store, {"k": FREE}, [], TICK[0], blank),
+          "vendor_no_row_op": lambda: q.vendor_no_row_op("k", FREE, TICK[0])}
+for name, judge in JUDGES.items():
+    said = {}
+    for host in ("buildbox", "laptop"):
+        TICK[0] += 1
+        with ExitStack() as st:
+            for obj, attr, back in ((q, "host_name", host), (q, "claim_view", view), (q, "no_room_guard", "agy"), (q, "arm_shut", False),
+                                    (q, "open_fleet", True), (q, "redraw_due", ("busy", 1)), (q, "no_room_draw", {"op": "set"}),
+                                    (q, "builder_verdicts", {"stranded": True, "why": ""}), (coin, "claude_override", False),
+                                    (q, "builder_repo_hosts", ["boxa"] if name.startswith("redraw_op") else []),
+                                    (coin, "builder_host", (None, "no host fresh", False))):
+                st.enter_context(patch.object(obj, attr, return_value=back))
+            said[host] = judge()
+    ok(said["buildbox"] and said["laptop"] is None, "  %s: the dispatch host's alone, never a stand-in's (got %s)" % (name, said))
+# a judge new to the seat names itself here, where a reviewer reads which guards it has against an older copy of the keys
+SEAT_JUDGES = {"owed_redraw_op"}
+tree = ast.parse(Path(QB).read_text())
+asks = {getattr(f, "name", "module level") for f in tree.body for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == "sweep_seat"}
+ok(asks == SEAT_JUDGES, "sweep_seat is asked by its listed judges alone (got %s)" % sorted(asks))
+dhf.unlink() if dh_was is None else dhf.write_bytes(dh_was)
+subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], check=True)
+q._SWITCH.clear(); q._SEAT.clear()
 # an entry off the ledger: one plain set of the same fields under the caller's cond
 plain = {"env": {"DISPATCH_ARM": DEAD}, "needs": ["agy"], "args": ["--needs", "agy"], "arm_need": "agy"}
 with patch.object(q, "ledger", return_value=False):

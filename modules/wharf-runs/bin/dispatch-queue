@@ -23048,7 +23048,7 @@ def _logbook_card_copy(kind, qid, e, why, h, shut):
         # a queued entry, not an ended one: owed_redraw_op's words name an arm and the fix verbs, never a scope
         subject = "a queue entry" if shut else "%s (%s)" % (qid, e.get("branch") or "?")
         title = "Queue: %s waits on an owed arm (%s)" % ("an entry" if shut else qid, kind)
-        body = ("%s is still queued on %s: its vendor arm's re-draw is owed and the dispatch host's sweep cannot settle "
+        body = ("%s is still queued on %s: its vendor arm's re-draw is owed and the sweep that judges it cannot settle "
                 "it: %s\n\nNothing was removed." % (subject[:1].upper() + subject[1:], h, why if not shut else kind))
         return title, body, "Again on %s: %s" % (h, why if not shut else kind)
     if shut:
@@ -29089,18 +29089,56 @@ def vendor_fallback_fields(e):
             "fallback_at": now()}
 
 
+def dispatch_host_read() -> "tuple[str, bool]":
+    """(host, unread): `wharf-runs/dispatch-host` lower-cased, "" where no line is set; unread for bytes that are no text
+    and for a dangling link, which config_line reads as unset: every host would judge."""
+    lines, unread = common.config_read("wharf-runs/dispatch-host")
+    if unread or (lines is None and os.path.lexists(common.CONFIG / "wharf-runs/dispatch-host")):
+        return "", True
+    return ((lines or [""])[0] or "").strip().lower(), False
+
+
+def sweep_line(c: Any = None) -> Optional[str]:
+    """Whose sweep this host's is, by the config alone, no switch read: "" the owner's (the dispatch host, or every host
+    but a builder row where no line is set), the dispatch host's name where another host is it, None for no seat: a
+    builder row (its keys are copies, or name itself alone; the coin C's own test asked only when C is given) or a line
+    that does not read."""
+    if only_here() != (None, None) or (c is not None and c.builder_row()):
+        return None
+    dh, unread = dispatch_host_read()
+    return None if unread else "" if dh == host_name() else dh
+
+
+_SEAT: "dict[float, Optional[str]]" = {}   # the pass's t → a non-owner's seat in it (sweep_seat)
+
+
+def sweep_seat(t: float, c: Any) -> Optional[str]:
+    """Whom this host's sweep judges as in the pass at T: "owner" (sweep_line), "stand-in" or None. A stand-in: no
+    builder row, another host is the dispatch host, and that host's builds lane reads off on the hosts ref as fetched now
+    (a cached copy, or a file or entry that does not read, gives no seat). The switch is read once a pass, and never left
+    as the view the claim after the pass judges lanes by. Only the judges test_queue_ledger.py lists may ask: every
+    other asks owner_sweep or carry_judge_here, which a stand-in never passes."""
+    dh = sweep_line(c)
+    if not dh:
+        return None if dh is None else "owner"
+    if any(os.path.lexists(common.CONFIG / "wharf-runs" / n) for n in ("only", "builder-source")):
+        return None   # past builder_row, so a link that does not resolve: a builder row all the same
+    if t not in _SEAT:
+        _SEAT.clear()
+        kept = "v" in _SWITCH
+        v = switch_view()
+        if not kept:
+            _SWITCH.pop("v", None)
+        got = None if v["unreadable"] or v["offline"] else switch_off(dh, "builds", v)
+        _SEAT[t] = "stand-in" if got and got[1] is not None else None
+    return _SEAT[t]
+
+
 def carry_judge_here():
     """Whether this host's sweep may say no builder takes a repo: never on a builder row (its registry and features are
     copies, refreshed only at the owner's next publication) and, where `wharf-runs/dispatch-host` is set, on that host
-    alone; False where the key does not read."""
-    if only_here() != (None, None):
-        return False
-    # config_line reads an unread key (bytes that are no text, a dangling link) as unset: every host would judge
-    lines, unread = common.config_read("wharf-runs/dispatch-host")
-    if unread or (lines is None and os.path.lexists(common.CONFIG / "wharf-runs/dispatch-host")):
-        return False
-    dh = ((lines or [""])[0] or "").strip().lower()
-    return not dh or dh == host_name()
+    alone, its builds lane off or not; False where the key does not read."""
+    return sweep_line() == ""
 
 
 def vendor_no_row_op(k, e, t):
@@ -29289,11 +29327,19 @@ def owed_redraw_fields(c, e, owed, word, step, why, t):
 
 def owner_sweep(c):
     """Whether this host's sweep may judge a re-draw by the owner's keys: the dispatch host (`wharf-runs/dispatch-host`)
-    alone where that line is set, else any host but a builder row, whose keys are copies or name itself alone."""
-    if only_here() != (None, None) or c.builder_row():   # a builder-source with no `only` file: still a builder row
-        return False
-    dh = (common.config_line("wharf-runs/dispatch-host") or "").strip().lower()
-    return not dh or dh == host_name()
+    alone where that line is set, its builds lane off or not, else any host but a builder row, whose keys are copies or
+    name itself alone; False where the line does not read."""
+    return sweep_line(c) == ""
+
+
+def _owed_stuck(qid: str, e: "dict[str, Any]", owed: str, since: float, why: str) -> None:
+    """One card per owed word and mark (card's dedup), and the logbook told once with it: the entry is still queued, so
+    it is no LOGBOOK_CARDS kind (dead_note keeps an ended entry's re-put)."""
+    mark = "%s %s" % (owed, since)
+    fresh = cards_seen().get("%s#%s" % (qid, OWED_CARD)) != "%s %s" % (OWED_CARD, mark)
+    card(OWED_CARD, qid, e, why, mark=mark)
+    if fresh:
+        logbook_card(OWED_CARD, qid, e, why)
 
 
 def owed_redraw_op(qid, k, e, t):
@@ -29301,6 +29347,8 @@ def owed_redraw_op(qid, k, e, t):
     keys: on the dispatch host (`wharf-runs/dispatch-host`) alone where that line is set, else off any builder row (a
     builder row's keys are copies, never the owner's: buildercoin's builder_row), and at most one a sweep, since a draw
     may wait on the hosts ref and the fresh-builder probe (a sweep run long ages every bound that counts its interval).
+    A stand-in (sweep_seat: the dispatch host's builds lane is off) settles nothing yet: it cards the mark as below, a
+    word handed back OWED_ROUNDS times at once whatever fallback is allowed, and spends no slot of the pass.
     The owner's odds here weighing the owed word's arm above 0, the window on and the repo not fenced: the builder's copy
     was stale, and the same word goes back re-dated, its forced mark kept (the owner's pick never rolled away). Else a
     draw as dispatch's put draws (its typed needs less every vendor need, its pin, the sized brief it was drawn for, its
@@ -29314,9 +29362,10 @@ def owed_redraw_op(qid, k, e, t):
     fix_unread) keeps its mark and spends no slot, past the window's end or behind a fence apart. The op's cond holds the
     entry as read."""
     c = coin_mod()
-    if not owner_sweep(c):
+    seat = sweep_seat(t, c)
+    if not seat:
         return None
-    dh = (common.config_line("wharf-runs/dispatch-host") or "").strip().lower()
+    dh = dispatch_host_read()[0]   # an unread line has no seat
     if _OWED_PASS.get(t, 0) >= 1:
         return None
     env0 = dict(e.get("env") or {})
@@ -29326,22 +29375,16 @@ def owed_redraw_op(qid, k, e, t):
     rounds = int(_num(e.get("owed_rounds")) or 0)
     since = _num(e.get("redraw_owed_at")) or t
     primary = os.path.realpath(str(repo_path(e.get("repo") or "")))
-
-    def stuck(why):
-        # one card per owed word and mark (card's dedup), and the logbook told once with it: the entry is still queued,
-        # so it is no LOGBOOK_CARDS kind (dead_note keeps an ended entry's re-put)
-        mark = "%s %s" % (owed, since)
-        fresh = cards_seen().get("%s#%s" % (qid, OWED_CARD)) != "%s %s" % (OWED_CARD, mark)
-        card(OWED_CARD, qid, e, why, mark=mark)
-        if fresh:
-            logbook_card(OWED_CARD, qid, e, why)
-        return None
-
     brief = str(e.get("redraw_brief") or "")
-    if rounds >= OWED_ROUNDS and not c.fallback_allowed(brief):
-        return stuck("its arm %s was handed back owed %d times: a builder's copies weigh it 0 where the owner's odds do "
-                     "not (`regatta limit set … --with-builders` refreshes its weights, `builder-host make` its switch and registry; `dispatch-queue redraw %s <arm> --why …` settles it)"
-                     % (owed.split(":")[0] or "?", rounds, qid))
+    if rounds >= OWED_ROUNDS and (seat == "stand-in" or not c.fallback_allowed(brief)):
+        return _owed_stuck(qid, e, owed, since,
+                           "its arm %s was handed back owed %d times: a builder's copies weigh it 0 where the owner's odds do "
+                           "not (`regatta limit set … --with-builders` refreshes its weights, `builder-host make` its switch and registry; `dispatch-queue redraw %s <arm> --why …` settles it)"
+                           % (owed.split(":")[0] or "?", rounds, qid))
+    if seat == "stand-in":
+        return _owed_stuck(qid, e, owed, since, "the dispatch host's builds lane is switched off, and no other host "
+                           "settles an owed arm yet: it waits for that host's sweep (`dispatch host on %s`)" % dh) \
+            if t - since >= OWED_STALE else None
     if t not in _OWED_PASS:
         _OWED_PASS.clear()
     _OWED_PASS[t] = _OWED_PASS.get(t, 0) + 1
@@ -29362,7 +29405,7 @@ def owed_redraw_op(qid, k, e, t):
             if unread:   # no draw ran, so the pass's slot goes back to the next owed entry
                 _OWED_PASS[t] -= 1
                 event("redraw-error", key=qid, why="no firm verdict here: %s" % unread)
-                return stuck("no firm verdict on its re-draw since it was owed: %s" % unread) \
+                return _owed_stuck(qid, e, owed, since, "no firm verdict on its re-draw since it was owed: %s" % unread) \
                     if t - since >= OWED_STALE else None
             if owed_arm_enabled(c, arm, w) and not fenced:
                 # the owner's odds still weigh it: the builder's copy was stale; the same word, re-dated (kept_step's rule)
@@ -29379,7 +29422,7 @@ def owed_redraw_op(qid, k, e, t):
                     # a could-not-tell (an unreadable key here, a torn registry) is no owner's word: the mark stays and
                     # the next sweep tries again, carded once it has waited OWED_STALE; never a Claude build by default
                     event("redraw-error", key=qid, why="no firm verdict here: %s" % why)
-                    return stuck("no firm verdict on its re-draw since it was owed: %s" % why) \
+                    return _owed_stuck(qid, e, owed, since, "no firm verdict on its re-draw since it was owed: %s" % why) \
                         if t - since >= OWED_STALE else None
     except Exception as x:   # cq: broad-except a coin that will not load or draw re-draws nothing; the next sweep tries again
         event("redraw-error", key=qid, why="%s: %s" % (type(x).__name__, x))
@@ -29387,7 +29430,7 @@ def owed_redraw_op(qid, k, e, t):
         if gate_off and t - since >= OWED_STALE:
             # every provider its draw could reach is switched off (the owner's table): no sweep settles that by itself,
             # so the owner gets the card once it has waited OWED_STALE, as a could-not-tell does
-            return stuck("its re-draw meets only disabled build providers since it was owed: %s" % x)
+            return _owed_stuck(qid, e, owed, since, "its re-draw meets only disabled build providers since it was owed: %s" % x)
         return None
     why = "the owner's odds weigh %s 0: %s" % (owed.split(":")[0] or "?", why)
     return {"op": "set", "key": k, "fields": owed_redraw_fields(c, e, owed, word, step, why, t),

@@ -26,6 +26,15 @@
   read refused every redrive for good; its store's count is read now. A close on such a copy no longer answers `stale`, and
   a reservation's second close answers `closed already`. A redrive in a host's own store is on disk before it counts. The
   listing names the fleet, or this host's folder of stores, as unread where its first read failed or the folder may not be entered.
+- owed-redraw-host-off S1 (2026-12-25, logbook #4990): a queued build owed a new vendor arm is no longer silent while the
+  dispatch host's `builds` lane is off. Another host that is no builder row then stands in (`sweep_seat`: a line naming
+  another host, and a switch fetched in that pass that reads the lane off) and cards the build as `queue-arm-owed`, once
+  per mark: after an hour, or at once when it was handed back three times. It settles nothing yet (S2) and spends no
+  slot of the pass; the lane's fetch is never the view the claim after the pass reads. `owner_sweep` and
+  `carry_judge_here` ask one reader (`sweep_line`) and stay the dispatch host's, so the other five judges never run on a
+  stand-in. A `wharf-runs/dispatch-host` line that does not read now lets no host judge the owed re-draw or the aged
+  principal one either; until now every host but a builder row did (the other four judges already refused)
+  (`tests/test_queue_ledger.py`).
 - park-wakes-redo S6 (2026-12-24): `redrive.tell_skipper` tells a parked job's own scope skipper about it, in `ask relay`'s
   line. The skipper is the one the job's put named, where that is marked the scope's own and live, else the scope's on its
   yard. Only Talk's `sent` counts as delivered: the file queue, a SendMessage hint, a refusal or a crash never does. The

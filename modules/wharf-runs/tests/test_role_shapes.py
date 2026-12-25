@@ -802,7 +802,7 @@ run_vendor() { echo CLI_STARTED; exit 99; }
                         patch.object(self.gate, "module_table", return_value=str(self.table)), \
                         patch.object(q, "coin_mod", return_value=c), \
                         patch.object(q, "only_here", return_value=(None, None)), \
-                        patch.object(q.common, "config_line", return_value=None), \
+                        patch.object(q, "dispatch_host_read", return_value=("", False)), \
                         patch.object(q.hold_mod(), "leaks", return_value=None), \
                         patch.object(q, "event") as event, patch.dict(q._OWED_PASS, clear=True), \
                         patch.object(c, "builder_row", return_value=False), \
