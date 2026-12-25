@@ -1602,6 +1602,8 @@ runpy.run_path(sys.argv[1], run_name="__main__")' "$SG" 2>&1 | grep -c '"deny"')
 rm -f "$SGR/key.txt"
 rm -f "$(cfg_own lighthouse/nas)"
 python3 "$C/tests/secrets_budget.py" "$SG" "$T" || fails=$((fails+1))
+mkdir "$T/nas-walk"
+check "$(python3 -B "$C/tests/nas_walk.py" "$R/modules" "$T/nas-walk" 2>&1)" "ok" "  each spelling that leads to the NAS root is judged as one, and nothing under it looked up (nas_walk.py: generated paths, fixed shapes, the census)"
 echo "claude-settings (docs/record/machine-settings-2026-09-29.md)"
 CS="$C/bin/claude-settings"; CSD="$T/cs"; mkdir -p "$CSD/cfg"
 cs() { CLAUDE_CONFIG_DIR="$CSD/cfg" CLAUDE_SETTINGS_DECLARED="$CSD/user.json" CLAUDE_SETTINGS_HOST="${CSH:-laptop}" python3 "$CS" "$@"; }

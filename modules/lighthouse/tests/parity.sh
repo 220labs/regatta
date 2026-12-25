@@ -412,7 +412,18 @@ check "$(nas_w "$NASV/share/gl/config")" "allow allow 0" "  a link there is not 
 check "$(nas_w "x.md" "$NASV/share" "$LH/hooks/secrets_guard.py")" "allow allow 0" "  a relative path from a folder there, the same"
 check "$(nas_w "$NASV/projects/repo/.git/config") $(nas_w "$NASV/projects/repo/.git") $(nas_w "$NASV/share/../projects/repo/.git/hooks/pre-push")" \
   "deny deny 0 deny deny 0 deny deny 0" "  .git under the root: denied by its text"
-check "$(nas_w "$T/nas-u/gl/config") $(nas_w "$R/.git/config") $(nas_w "$WT/x.md" | cut -d' ' -f1-2)" \
+# the root by its other spellings, the adapter alone. A link and a `..` are read by their folded text before the walk (a
+# limit), so the paths that pass through the root do it with no link before the `..`
+ln -s "$R/.git/hooks" "$T/nas-u/hl"; ln -s "$NASV/share" "$T/nas-u/I"; ln -s "$T" "$T/nas-u/P"
+mkdir -p "$NASV/projects/repo/.git/hooks"; ln -s "$NASV/projects/repo/.git/hooks" "$T/nas-u/K"
+nas_in() { SPY_LOG="$T/spy.log" SPY_ROOT="$NASV" PYTHONPATH="$T/nas-spy" python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import vendor_hook as v
+print(*[v.in_git_dir(p) for p in sys.argv[2:]])' "$LH/hooks" "$@" 2>&1 | tail -1; }
+check "$(nas_in "$T/nas-u/K/pre-push" "$T/nas-u/I/x.md" "$T/nas-u/I/gl/config" "$T/nas-u/P/nasroot/projects/repo/x.md" "$T/nas-u/P/nas-u/gl/config")" \
+  "True False False False True" "  a link into the root is followed to the root's name and no further: a .git there refused by that text, nothing looked up"
+check "$(nas_in "$NASV/share/../../nas-u/gl/config" "$NASV/share/../../nas-u/hl/pre-push" "$NASV/share/../../nas-u/x.md")" "True True False" \
+  "  a path that only passes through the root is followed where it comes out"
+# one guard, not the entry: checkpoint denies a link into .git too, and would hide an adapter that stopped following it
+check "$(nas_w "$T/nas-u/gl/config" "$WT" "$LH/hooks/secrets_guard.py") $(nas_w "$R/.git/config") $(nas_w "$WT/x.md" | cut -d' ' -f1-2)" \
   "deny deny 0 deny deny 0 allow allow" "  off the root .git stays denied, by name and through a link, and a worktree write allowed"
 # the adapter's own verdict on a copy of it beside no core, then beside one older than nolookup: the link is followed
 mkdir -p "$T/old/lighthouse"; cp -R "$LH/hooks" "$LH/lib" "$T/old/lighthouse/"

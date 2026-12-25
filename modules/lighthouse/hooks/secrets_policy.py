@@ -232,3 +232,24 @@ def resolved(paths: list, resolve_fn: object, text_only: bool = False) -> tuple:
         rows.add(r)
         spelled |= path_spellings(f, r, resolve_fn, text_only)
     return sorted(rows), sorted(spelled - rows)
+
+
+def _rg_reads_git_dir(top: str) -> bool:
+    """ripgrep reads `info/exclude` where git does: `top/.git` is a real folder, or a linked worktree's
+    gitfile whose gitdir holds `commondir`. A submodule's or a `--separate-git-dir` clone's gitfile is
+    neither, and rg then ignores the exclude git honours (comms-s5's landing review)."""
+    gitp = os.path.join(top, ".git")
+    if os.path.isdir(gitp) and not os.path.islink(gitp):
+        return True
+    if not os.path.isfile(gitp) or os.path.islink(gitp):
+        return False
+    try:
+        with open(gitp, encoding="utf-8") as f:
+            line = f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not line.startswith("gitdir:"):
+        return False
+    gd = line[len("gitdir:"):].strip()
+    gd = gd if os.path.isabs(gd) else os.path.join(top, gd)
+    return os.path.isfile(os.path.join(gd, "commondir"))

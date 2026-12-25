@@ -63,8 +63,7 @@ def main_reads(p):
 
 
 def walk_reads(p):
-    look, text = nas.walk(p)
-    return os.path.realpath(look) if look is not None else text
+    return nas.land(p)[0]
 
 
 def generated(key_by, spy, rows):
@@ -130,6 +129,7 @@ for by in ("real", "lnk"):
 key(None)
 TILDE, HOME = os.path.join("~", "x"), os.path.join(REAL, "home", "x")   # the publish gate reads a spelled one as real
 check(nas.walk(ROOT + "/share/x"), (ROOT + "/share/x",) * 2, "no key: every path as given")
+check(nas.land(T + "/lnk/u/L/x"), (R + "/share/x", False), "  and land is realpath")
 check((nas.walk(TILDE)[0], os.path.realpath(nas.walk(TILDE)[1])), (TILDE, HOME), "  a home path expanded in the judged text alone")
 key(ROOT)
 os.symlink("up/..", REAL + "/up")
@@ -164,6 +164,18 @@ for p, want, what in (
         ("lnk/u/L/../a*/../closed/./x/", (None, R + "/closed/x"), "under the root, `..` folded as it comes")):
     got = nas.walk(os.path.join(T, p))
     check(got, tuple(os.path.join(T, p) if w == "as given" else w for w in want), what)
+# up to Python 3.12 realpath reads what is left past V as TO, a link into the root, below which a caller's next lookup of
+# that answer would go; past W it reads the loop's own rest again. land() gives the text left, which no kernel opens
+os.symlink("w/r", REAL + "/K")
+for name, target in (("V", "V/../K/.."), ("W", "W/x"), ("TO", "nasroot/share")):
+    os.symlink(target, os.path.join(REAL, name))
+spy.seen.clear()
+for p, want in (("real/V/V/TO", REAL + "/V/TO"), ("real/W/y", REAL + "/W/x/y"), ("real/loop/x", REAL + "/loop/x")):
+    check(nas.land(os.path.join(T, p)), (want, False), "land past a loop: the text left, " + p)
+for p, want, what in (("lnk/u/L/closed/x", (R + "/share/closed/x", True), "under the root"), ("lnk/nasroot", (R, True), "the root itself"),
+                      ("real/up/up/u/L/x", (REAL + "/up/u/L/x", False), "no lookup, and yet not under the root"),
+                      ("lnk/u/T/r", (REAL + "/w/r", False), "through the root and out"), ("lnk/u/v", (REAL + "/u/v", False), "never near it")):
+    check(nas.land(os.path.join(T, p)), want, "land: " + what)
 check(nas.walk("w/../x"), ("w/../x", "w/../x"), "a relative path is the caller's to join")
 check(nas.walk(TILDE), (TILDE, HOME), "a home path: handed back as given")
 check(nas.walk(REAL + "/w/\0/x"), (REAL + "/w/\0/x",) * 2, "a NUL byte")

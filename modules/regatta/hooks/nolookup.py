@@ -11,8 +11,8 @@ and are never looked up, though neither ends under the root. fold() gives the te
 path: each passage through the root cut out and every part outside it kept as typed, since a fold of the whole text
 drops a `..` after a link (`<root>/a/../../u/link/../f` read as `/u/f`, where realpath takes the link first).
 
-walk() is the one spelling the hooks move to, called by none of them yet (docs/vendor-nas-write-guard-redo-2026-12-24.md):
-a realpath that stops at the root. It reads each link outside the root itself, never the root's own name or anything
+walk() is the one spelling the hooks move to, lighthouse's first (docs/vendor-nas-write-guard-redo-2026-12-24.md): a
+realpath that stops at the root, land() where a path ends by it. It reads each link outside the root itself, never the root's own name or anything
 below, so every spelling that leads there (a link above the root or elsewhere, a `..` after a link) ends in one text.
 
 The root is the config dir's `lighthouse/nas`, publish's NAS mount: a file whose first line is the path (a
@@ -100,7 +100,7 @@ def _spelled_roots() -> list:
     return _SPELLED
 
 
-def walk(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tuple[str | None, str]":
+def walk(path: "str | os.PathLike") -> "tuple[str | None, str]":
     """Walk the path's parts as realpath takes them, stopping at the NAS root: (the text a hook may look up, None where
     the path ends under the root; the text it is judged by).
 
@@ -114,18 +114,35 @@ def walk(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tupl
     caller's to join), else the folder the last passage came out in and what stood after it, kept as typed (a wildcard,
     a link before its `..`); the folder's own name may hold a `[` or a `*`, so that text is a path, not a pattern to
     glob. A link that leads back to itself ends the reading of links: the rest is text, and that text is what may be
-    looked up. It is None where that lookup would still meet the root, by the loop's own links or by one after it:
-    from Python 3.13 on realpath reads links past a loop, and `past` walks the text that way to see. Where a `..` folded
-    the loop out, what is left is walked anew, since a shell's `cd` opens that (`again` times at most).
+    looked up. It is None where that lookup would still meet the root, by the loop's own links or by one after it.
+    Where a `..` folded the loop out, what is left is walked anew, since a shell's `cd` opens that.
 
     The key must name the mount or a folder above it: the key's parent is resolved, once a process, so with a key that
     names a folder below the mount every hook that walks looks the share up. Its parent must not be reached through the
     root either (_real_root). With no key nothing is walked: the second text is the path as typed, links unread."""
+    return _steps(path)[:2]
+
+
+def land(path: "str | os.PathLike") -> "tuple[str, bool]":
+    """Where the path lands, and whether that lies under the NAS root: its real path, or walk()'s text where a hook may
+    not look it up. Past a link loop the text too, never realpath's reading of what is left: that reads the loop's own
+    rest again (`B -> B/x`), and up to Python 3.12 it can end at a link into the root, below which the caller's next
+    lookup of the answer would go. A text off the root may still have no lookup (walk's None past a loop)."""
+    look, text, looped = _steps(path)
+    if look is None or looped:
+        return text, _inside(text, _spelled_roots())
+    return os.path.realpath(look), False
+
+
+def _steps(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tuple[str | None, str, bool]":
+    """walk()'s two texts, and whether what is left of the path stands past a link loop. From Python 3.13 on realpath reads
+    links past a loop: `past` walks the text that way, to see whether it meets the root. `again`: how many more loops
+    folded out by a `..` are walked anew."""
     rs = _spelled_roots()
     raw = os.fspath(path) if path else ""
     p = os.path.expanduser(raw)
     if not rs or not p.startswith(os.sep):
-        return raw, p
+        return raw, p, False
     parts = [x for x in p.split(os.sep) if x not in ("", ".")]
     cur, inside, i = os.sep, False, 0
     loop = ""        # the loop met: from there on every part is text
@@ -172,17 +189,17 @@ def walk(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tupl
                     pending = x, pending
     if loop and not inside:
         if again and not (cur + os.sep).startswith(loop + os.sep):
-            return walk(cur, again - 1)
-        return (cur if walk(cur, 0, True)[0] is not None else None), cur
+            return _steps(cur, again - 1)
+        return (cur if _steps(cur, 0, True)[0] is not None else None), cur, True
     if past:
-        return (None if inside or cut else raw), cur
+        return (None if inside or cut else raw), cur, False
     if inside or cut is None:
-        return (None if inside else raw), cur
+        return (None if inside else raw), cur, False
     rest, pending = [], cut[1]
     while pending:
         part, pending = pending
         rest += [] if isinstance(part, tuple) else [part]
-    return os.path.join(cut[0], *rest, *parts[cut[2]:]), cur
+    return os.path.join(cut[0], *rest, *parts[cut[2]:]), cur, False
 
 
 def _inside(cur: str, rs: list) -> bool:

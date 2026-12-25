@@ -322,6 +322,7 @@ def judge_path(path: str, here: str, allowed: Any, scratch: Any,
                require_name: bool = False) -> Optional[bool]:
     """True in the scratch folder, False elsewhere in the tree, None when not allowed."""
     if (not path or any(c in path for c in "$~*?[]{}:=") or ".." in path.split("/")
+            or fence.passed(fence.joined(path, here))   # to or through the NAS root: a link there is not followed
             or not fence.fence_what("Read", {"file_path": path}, here, allowed)):
         return None
     resolved = fence.resolve(path, here)

@@ -297,9 +297,12 @@ def in_git_dir(path, cwd="."):
         if ".git" in os.path.normpath(norm).split(os.sep):
             return True
         nas = _nolookup()
-        if nas is not None and nas.under(norm):   # under the NAS root the name check above is the verdict, as checkpoint's
+        if hasattr(nas, "land"):   # every spelling that leads to the root ends in one text, nothing under it looked up
+            real = nas.land(norm)[0]
+        elif nas is not None and nas.under(norm):   # an older core: the name check above is the verdict
             return False
-        real = os.path.realpath(norm)
+        else:
+            real = os.path.realpath(norm)
     except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does (Apple's 3.9.6 realpath swallows both)
         return True
     return ".git" in os.path.normpath(real).split(os.sep)

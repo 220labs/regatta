@@ -6,7 +6,10 @@
   worktrees out of every fence built on it. They are then read from git's own records (`worktree_records()`), which adds
   no wait on a disk that answers and has no time bound of its own on a mount that does not. A worktree path holding a
   U+2028 is read whole; one holding a carriage return or a newline is still cut where git answers.
-- `nolookup.walk(path)`, called by no hook yet (vendor-nas-write-guard-redo S2): a realpath that stops at the NAS root. It
+- `nolookup.land(path)`: where a path lands by the walk, and whether that lies under the NAS root. Past a link loop it is the
+  text left, never `realpath`'s reading of it: up to Python 3.12 that could end at a link into the root, below which a
+  caller's next lookup went (vendor-nas-write-guard-redo S3).
+- `nolookup.walk(path)`, called by lighthouse's hooks alone so far (vendor-nas-write-guard-redo S2): a realpath that stops at the NAS root. It
   gives the text a hook may look up (None where the path ends under the root, or where a lookup past a link loop would
   still meet it) and the text it is judged by, one spelling however the path reaches the root. `under` and `fold` are
   unchanged. Limits: the key (`lighthouse/nas`) names the mount or a folder above it; one naming a folder below the mount

@@ -68,6 +68,24 @@ def build(t):
     return os.path.join(real, "nasroot")
 
 
+def config(t, key_by, wall_by, name="cfg"):
+    """A config dir of the case's own for a guard over the tree: `lighthouse/nas` names the root by `key_by` (real, lnk),
+    and the folders are spelled by `wall_by`: two closed ones, and the projects folder, which lies on the share and holds
+    a confidential scope's checkout."""
+    c, w = os.path.join(t, name), os.path.join(t, wall_by)
+    rows = {"lighthouse/nas": os.path.join(t, key_by, "nasroot"), "regatta/owner": "Ada",
+            "lighthouse/guarded-dirs": w + "/nasroot/share/closed\n" + w + "/closed-local",
+            "regatta/projects": w + "/nasroot/share", "regatta/log-dir": os.path.join(t, "logs"),
+            "wharf/repos.json": '{"repos": {"scope": {}}, "scopes": {"node": {"file": "n", "repos": ["scope"], '
+                                '"confidential": true}}}'}
+    for k, v in rows.items():
+        f = os.path.join(c, k)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        with open(f, "w") as out:
+            out.write(v + "\n")
+    return c
+
+
 def paths(t, exhaustive=2, extra=1500, longest=6, seed=SEED):
     """The seeded paths: every run of up to `exhaustive` pieces from each start, then `extra` random longer ones. Each is
     absolute and starts at one spelling of the root's parent."""

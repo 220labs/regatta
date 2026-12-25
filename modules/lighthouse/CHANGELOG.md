@@ -8,6 +8,28 @@
   row; one that stops being one is a card again. beacon's sink is left out of the rule:
   a visitor's contact is one whatever its labels say.
 
+- `secrets_guard`, `scratch_allow` and `vendor_hook` judge a path near the NAS root (`lighthouse/nas`) by the core's walk,
+  so every spelling that leads there is one: the key's, a link above the root, a link elsewhere into it, a link and a `..`.
+  Before, all but the key's own was looked up on the share, by a guard with a 5 s budget and an adapter with none, and a
+  closed folder under the root was missed where the path and the folder were spelled two ways. Now nothing at or under the root
+  is looked up for any of them, but for the four below, and refused where they were let through are a wildcard typed under the root that could reach a
+  confidential scope or a login file (what follows a `cd` by one that fits several folders is judged by each), and a session whose start, or whose own transcript once it left its start, leads to the
+  root or passes through it by a link or a `..`, which no longer counts as inside a scope;
+  and, from inside it, a search or a `git add` of a scope's own checkout that a local link into the root leads to: whether its login files are
+  there cannot be looked up, so they count as there, as in the key's own spelling. A local `.env` that links under the root is refused by its own name.
+  The session folders of a scope's removed worktrees are closed by the projects folder's real spelling too, with or without the key.
+  `scratch_allow` approves nothing under it or on a way through it.
+  Limits, each a refusal that rested on a lookup there: a link on the share into a closed folder is not followed, however the
+  share is reached; a root that is itself a link is known by its name alone, so the key names the target; a walker's word on
+  the share (`tree -L 2`) counts as a folder where the key goes through a link, so a key written by its real path is the cure,
+  as it is for a session started on the share; names found by listing a folder there go unseen, so where a login's own folder
+  is a link to the share, the session folders of a scope's removed worktrees and a login file in a subfolder are open by the
+  share's path; and where a scope's checkout is reached by a local link into the root, its linked worktrees elsewhere, local
+  ones too, and their sessions are open, since only git's records on the share name them. Still looked up, as before: what a
+  wildcard before the root meets on its way, the guard's own search of the projects folder for `.regatta` included, a session's
+  own folder on the share, and the git folder there of a scope's local checkout. A link loop that runs through the root is judged by the text left past it. Past the budget, and on a core from before
+  the walk's `land()`, each answer is as it was. `tests/nas_walk.py` holds seeded paths against the old reading and the real
+  path, and fails on a new function of the three hooks that resolves or folds a path by itself (vendor-nas-write-guard-redo S3).
 - `libexec/overlay` places the standing jobs by the registry's `roles` (carried from the overlay's own
   installer). `--config` writes a clock job spelled `night:<job>` once per host of the night's list and `yard:evolve-<scope>`
   on that scope's yard, and leaves the file as it was where no line names a host; before, it wrote both as spelled and `--check`
@@ -20,8 +42,8 @@
   that secrets_guard and checkpoint would have left alone. It now asks the core's `hooks/nolookup.py`, as they do: `.git`
   there is refused by its name, and a link there is not followed, so a write through a link on the share into a local
   `.git`, refused before, is now allowed (checkpoint already let it through). Off the root, with no key, or beside a core without
-  `nolookup`, every path is looked up as before. Two limits stay, both older than this: another spelling of the root (a
-  link to it, another case, the data-volume form) is still looked up, and `.git` reached through a link and a `..` is read
+  `nolookup`, every path is looked up as before. Two limits stay, both older than this: the root by another case or the
+  data-volume form is still looked up, and `.git` reached through a link and a `..` is read
   by its folded text. `tests/parity.sh` runs both CLIs' payloads under a spy that refuses any stat, open, listing or
   started program naming the root, in the adapter and in each guard (vendor-nas-write-guard-redo S1).
 - `secrets_guard`: a slow git no longer opens the fence of a confidential scope's worktree outside its checkout. It outlived

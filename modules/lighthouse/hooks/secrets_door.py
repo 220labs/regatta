@@ -55,7 +55,8 @@ def door_tool(g, word, tool, cwd, runner):
     home = g.module_tool("wharf-runs", tool)   # its bare name when no `home` file names a checkout: never a path then
     own = {g.real(os.path.join(os.path.dirname(g.TOOLS), "wharf-runs", "bin", tool))} \
         | ({g.real(home)} if os.path.isabs(home) else set())
-    return at in own and g.may_look(at) and os.path.isfile(at)
+    # a way through the NAS root proves nothing: a link on the share is not followed, and may lead to another copy
+    return at in own and not g.passed(g.joined(word, cwd)) and g.may_look(at) and os.path.isfile(at)
 
 
 def door_ok(g, cmd, cwd, scope, r):

@@ -262,3 +262,79 @@ def _filter_pos_args(rest: list, val_opts: set) -> tuple[list, list]:
         else:
             pos.append(w)
     return opts, pos
+
+
+# GNU sed's s///e flag and `e` command run a shell; BSD sed has neither. An s command's own text
+# is set aside first, then /regex/ addresses, so `s/sessionpipe install/x/` is no `e`.
+SED_S = re.compile(r"s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1([A-Za-z0-9]*)", re.S)
+SED_E = re.compile(r"(?:^|[;\n{}!0-9$,])\s*e(?:[\s;}]|$)")
+# Interpreter options that take the next word as their value (python -W/-X, node -r/--require,
+# ruby -I/-r), so that word is not taken for the script.
+INTERP_VALUE_OPTS = {"-W", "-X", "-Q", "-r", "-I", "--require", "--import", "--loader", "--experimental-loader"}
+
+
+def _strip_redirects(words):
+    """words without redirections: `>`, `<<` and the word after them, `2` in front of `>&`. Only
+    shlex's words: it splits every unquoted redirection off, so a word starting with `<` is text."""
+    out, i = [], 0
+    while i < len(words):
+        w = words[i]
+        if is_redirect(w):
+            i += 1 if w == "<<<" else 2   # a here-string's word is fed to the command: kept
+            continue
+        if w.isdigit() and i + 1 < len(words) and is_redirect(words[i + 1]):
+            i += 1
+            continue
+        out.append(w)
+        i += 1
+    return out
+
+
+def _interp_args(rest):
+    """An interpreter's arguments → (the index in rest of the script or module it runs, or None;
+    whether it reads code from stdin: `-`, or neither a script nor -c / -e code)."""
+    code, i = False, 0
+    while i < len(rest):
+        w = rest[i]
+        if w == "-":
+            return None, True
+        if w in ("--", "-m"):
+            return (i + 1 if i + 1 < len(rest) else None), False
+        if re.match(r"^-[A-Za-z]*[ce]$", w) or w in ("--eval", "--print"):
+            code, i = True, i + 2
+            continue
+        if w.startswith(("--eval=", "--print=")):
+            code, i = True, i + 1
+            continue
+        if w in INTERP_VALUE_OPTS:
+            i += 2
+            continue
+        if w.startswith("-"):
+            i += 1
+            continue
+        return i, False
+    return None, not code
+
+
+def _sed_execs(rest):
+    """sed's arguments use GNU's `e` command or `s///e` flag, or a script file nobody sees here."""
+    for w in rest:
+        if w == "-f" or w.startswith("--file") or re.match(r"^-[a-zA-Z]*f$", w):
+            return True
+        if w.startswith("--expression="):
+            w = w.split("=", 1)[1]
+        elif w.startswith("-"):
+            continue
+        if any("e" in m.group(2) for m in SED_S.finditer(w)):
+            return True
+        if SED_E.search(re.sub(r"/(?:\\.|[^/\\\n])*/", " ", SED_S.sub("s", w))):
+            return True
+    return False
+
+
+def _find_depth(rest):
+    """find's -maxdepth, or None."""
+    for i, w in enumerate(rest[:-1]):
+        if w == "-maxdepth" and rest[i + 1].isdigit():
+            return int(rest[i + 1])
+    return None

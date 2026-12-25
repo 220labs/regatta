@@ -153,8 +153,8 @@ Also, since 2026-11-29 (the home repo's NAS-hang record of 2026-10-11, its D1 A+
 the session. On 2026-10-11 one wedged NAS share left every lookup into it asleep in the kernel, this hook's
 `realpath` among them, and the session waited on its hook for hours. (A) A path under the NAS root, the config dir's
 `lighthouse/nas` as the core's hooks/nolookup.py reads it, is judged by its text and never looked up (no realpath,
-stat, glob or git), whether it lies there as typed, once `..` is folded, or only on the way through (nolookup's
-docstring). A `.env` there is refused by its name, since where it links cannot be seen; any other link there into a
+stat, glob or git), whether it lies there as typed, by a link that leads there, or only on the way through (nolookup's
+walk). A `.env` there is refused by its name, since where it links cannot be seen; any other link there into a
 closed folder goes unseen, like the gaps above. Without a core beside this module or in the `home` file's checkout,
 (A) is off. (B) The checks run in a forked child under a 5-second budget (the block after config_lines()). Past it
 the parent judges the call by its text alone: every path as typed, no glob, git or Drive lookup, a `.env` refused by
@@ -298,11 +298,12 @@ from secrets_shell import (  # noqa: E402 — load the parser inside the supervi
     _QUOTED_PUNCT as _QUOTED_PUNCT, _Quoted,
     _XARGS_LONG as _XARGS_LONG, _XARGS_LONG_VALUE as _XARGS_LONG_VALUE,
     _XARGS_OPTIONAL as _XARGS_OPTIONAL, _XARGS_VALUE as _XARGS_VALUE,
-    _exec_harmless, _filter_pos_args, _prep_shell as _prep_shell, _printf_words, _unwrap_xargs,
+    INTERP_VALUE_OPTS as INTERP_VALUE_OPTS, _interp_args, _sed_execs, _strip_redirects,
+    _exec_harmless, _filter_pos_args, _find_depth, _prep_shell as _prep_shell, _printf_words, _unwrap_xargs,
     blank_single_quoted, is_redirect, segments, segments_with_seps, split_heredocs,
     unquoted_newlines_to_semicolons as unquoted_newlines_to_semicolons, verb_of,
 )
-from secrets_policy import read_policy as _policy_read, remember as _remember, expand_home as _expand_home, snapshot as _snapshot, worktrees as _worktrees, home_prefixes as _home_prefixes, resolved as _resolved  # noqa: E402 — supervised policy readers
+from secrets_policy import read_policy as _policy_read, remember as _remember, expand_home as _expand_home, snapshot as _snapshot, worktrees as _worktrees, home_prefixes as _home_prefixes, resolved as _resolved, _rg_reads_git_dir  # noqa: E402 — supervised policy readers
 
 
 def expanduser(path):
@@ -348,17 +349,22 @@ def _nolookup() -> object:
 NAS = _nolookup()
 
 
-def look_form(p: "str | os.PathLike") -> "str | None":
-    """The text the guard may stat, realpath, glob or run git on for path `p`: `p` itself off the NAS root; where it
-    only passes through the root on the way (`<root>/x/../../y`), its text with each passage cut out and the parts
-    outside kept as typed (the core's nolookup.fold), so the lookup never walks the share and a link before or after
-    a passage still resolves (a fold of the whole text would drop a `..` after a link, `u/link/../f` read as `u/f`);
-    None where the path ends under the root (A), and for every path once the budget ran out (B)."""
+def _walked(p: "str | os.PathLike") -> tuple:
+    """(the text the guard may look up for `p`, None where it may not; the text `p` is judged by then), by the core's
+    walk. Past the budget every path is its typed text; an older core, without `land`, keeps main's `under` and `fold`."""
     if TEXT_ONLY:
-        return None
-    if NAS is None or not NAS.under(p):
-        return os.fspath(p)
-    return NAS.fold(p, os.path.realpath)
+        return None, os.path.normpath(p)
+    if NAS is None:
+        return os.fspath(p), None
+    if hasattr(NAS, "land"):
+        return NAS.walk(p)
+    return (NAS.fold(p, os.path.realpath) if NAS.under(p) else os.fspath(p)), os.path.normpath(p)
+
+
+def look_form(p: "str | os.PathLike") -> "str | None":
+    """The text the guard may stat, realpath, glob or run git on for path `p`: `p` itself off the NAS root, the rest
+    after its last passage where it only passes through, None where it ends there and once the budget ran out."""
+    return _walked(p)[0]
 
 
 def may_look(p: "str | os.PathLike") -> bool:
@@ -368,8 +374,22 @@ def may_look(p: "str | os.PathLike") -> bool:
 
 def real(p: "str | os.PathLike") -> str:
     """The real path where the guard may look, else the text, normalised."""
-    f = look_form(p)
-    return os.path.realpath(f) if f is not None else os.path.normpath(p)
+    if not TEXT_ONLY and hasattr(NAS, "land"):
+        return NAS.land(p)[0]
+    f, text = _walked(p)
+    return os.path.realpath(f) if f is not None else text
+
+
+def on_nas(p: str) -> bool:
+    """`p`, as typed, ends under the NAS root (may_look() can also refuse one that ends elsewhere, past a link loop)."""
+    if TEXT_ONLY or NAS is None:
+        return False
+    return NAS.land(p)[1] if hasattr(NAS, "land") else NAS.under(real(p))
+
+
+def passed(p: "str | os.PathLike") -> bool:
+    """The walk met the NAS root on `p`'s way, wherever it ends: a link there is never followed, so the text proves nothing."""
+    return hasattr(NAS, "land") and not TEXT_ONLY and look_form(p) != os.fspath(p)
 
 
 def there(p: str) -> bool:
@@ -378,10 +398,25 @@ def there(p: str) -> bool:
     return os.path.lexists(f) if f is not None else True
 
 
+def _pattern(look: str, typed: str) -> str:
+    """The pattern to glob for `typed`: `look`, the text to look up for it, starts with the real name of the folder the
+    walk came out in, whose `[` or `*` is no wildcard."""
+    if not hasattr(NAS, "land"):   # an older core's fold keeps every part as typed
+        return look
+    a, b, n = look.split(os.sep), [x for x in typed.split(os.sep) if x not in ("", ".")], 0
+    while n < min(len(a), len(b)) and a[-1 - n] in (b[-1 - n], _plain(b[-1 - n])):
+        n += 1
+    return os.sep.join([glob.escape(x) for x in a[:len(a) - n]] + b[len(b) - n:])
+
+
+def _plain(pattern: str) -> str:
+    return re.sub(r"\[([*?[])\]", r"\1", pattern)   # glob.escape undone: the walk reads names
+
+
 def globbed(pattern: str) -> list:
     """glob.glob where the guard may look, else no matches."""
-    f = look_form(pattern)
-    return glob.glob(f) if f is not None else []
+    f = look_form(_plain(pattern))
+    return [] if f is None else glob.glob(pattern if f == _plain(pattern) else _pattern(f, pattern))
 REASON = ("⛔ Drive's _secrets folder is closed to agents — no reads, no writes ({owner}, "
           "2026-09-25): {what}. Apps read their values themselves through the repo's .env "
           "link: run the app, don't open the file. Linking to it is fine (`ln -s`), and so are "
@@ -442,13 +477,6 @@ GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 GIT_RUNS = re.compile(r"alias\.|pager|editor|sshcommand|hookspath|fsmonitor|textconv|command|helper|program|!")
 # gh's subcommands that run local code: aliases (`!…` runs a shell), extensions, ssh.
 GH_RUNS = {"alias", "extension", "ext", "ssh"}
-# GNU sed's s///e flag and `e` command run a shell; BSD sed has neither. An s command's own text
-# is set aside first, then /regex/ addresses, so `s/sessionpipe install/x/` is no `e`.
-SED_S = re.compile(r"s([^\w\s\\])(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1([A-Za-z0-9]*)", re.S)
-SED_E = re.compile(r"(?:^|[;\n{}!0-9$,])\s*e(?:[\s;}]|$)")
-# Interpreter options that take the next word as their value (python -W/-X, node -r/--require,
-# ruby -I/-r), so that word is not taken for the script.
-INTERP_VALUE_OPTS = {"-W", "-X", "-Q", "-r", "-I", "--require", "--import", "--loader", "--experimental-loader"}
 # Where a command word that is a path is a system tool, not a script whose argv is data.
 SYSTEM_DIRS = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/Library/", "/System/")
 # Tools that run their arguments as a command, wherever they are installed.
@@ -842,12 +870,9 @@ ENV_NAME = re.compile(r"^\.env(?:\.(?!example$)[^/]*)?$")
 
 
 def resolve(path, cwd, follow=True):
-    p = look_form(joined(path, cwd))
-    if p is None:   # under the NAS root, or past the budget: the text, `..` folded (nolookup's docstring)
-        return os.path.normpath(joined(path, cwd))
-    if follow:
-        return os.path.realpath(p)
-    return os.path.join(os.path.realpath(os.path.dirname(p)), os.path.basename(p))
+    j = joined(path, cwd)
+    # without follow the name is kept as typed, wherever it links, and so is a `/` or `/.` at the end: what lies in the folder
+    return real(j) if follow else os.path.join(real(os.path.dirname(j)), os.path.basename(j))
 
 
 def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
@@ -855,19 +880,21 @@ def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
         return False
     if r.literal and r.literal.search(path):
         return True
-    if r.files and any(c in path for c in "*?["):   # `cat ~/.codex/auth*`: each match judged, the file itself included
-        found = [_fold(resolve(hit, cwd, follow)) for hit in expand(path, cwd)]
+    if r.files and _wild(path, cwd):   # `cat ~/.codex/auth*`: each match judged, the file itself included
+        found = [_fold(resolve(hit, cwd, follow)) for hit in expand(path, cwd, r.dirs)]
         if any(x == d or x.startswith(d + os.sep) for x in found for d in r.dirs_cmp):   # below: a login's store may be a folder
             return True
-    if r.fence and any(c in path for c in "*?["):   # a word the shell expands: `cat <projects>/*/memory/x.md`
+    if r.fence and _wild(path, cwd):   # a word the shell expands: `cat <projects>/*/memory/x.md`
         # a match below a fenced folder; the folder's own name is a name, as glob_reaches() lets a Glob
         # of the repos' names pass (`ls -d <projects>/*`, `for r in <projects>/*/`); a walker counts it (fence_hit)
-        for hit in expand(path, cwd):
+        whole = path == cwd and on_nas(cwd)   # a `cd` by a wildcard left the command in one of the matches: the folder itself counts
+        for hit in expand(path, cwd, r.dirs):
             x = _fold(resolve(hit, cwd, follow))
-            if any(x.startswith(d + os.sep) for d in r.dirs_cmp):
+            if any(x.startswith(d + os.sep) or (whole and x == d) for d in r.dirs_cmp):
                 return True
     p = resolve(path, cwd, follow)
-    if r.env_names and follow and ENV_NAME.match(_fold(os.path.basename(p))) and not may_look(joined(path, cwd)):
+    if r.env_names and follow and not may_look(joined(path, cwd)) and any(
+            ENV_NAME.match(_fold(os.path.basename(x))) for x in (p, path)):   # as it lands, and as typed: a local .env that links in
         return True   # where it links cannot be looked up: a .env is refused by its name (`.ENV` too, on a Mac's disk)
     # A relative filename is still closed before creation, when discovery has no entry for it.
     if r.files and r.literal and r.literal.search(p):
@@ -879,7 +906,7 @@ def inside(path: str, cwd: str, r: Rules, follow: bool = True) -> bool:
 def holds(path: str, cwd: str, r: Rules) -> bool:
     """path (or glob's matches) is a folder one of the rules' folders sits somewhere under.
     Missing credential paths close direct writes, without treating their parent as holding a credential."""
-    targets = expand(path, cwd) if any(c in path for c in "*?[") else [path]
+    targets = expand(path, cwd, r.dirs) if _wild(path, cwd) else [path]
     pool = r.present_cmp if r.fence or r.files else r.dirs_cmp
     for target in targets:
         p = _fold(resolve(target, cwd)).rstrip(os.sep) + os.sep
@@ -919,17 +946,54 @@ def _iglob_icase(pat: str) -> list:
     return [d + os.sep for d in dirs if os.path.isdir(d)] if need_dir else dirs
 
 
-def expand(word: str, cwd: str) -> list:
-    """The shell's matches of a word with `*?[` (at most 2000), else the word itself."""
-    if not any(c in word for c in "*?["):
+# custody files a listing finds, in a folder of any name: a word that ends on one counts under the NAS root, unlisted there
+LISTED_LOGINS = ("proposals.json", "token.json", "client.json", ".token.json.x.tmp", ".client.json.x.tmp")
+
+
+def _wall_hits(text: str, dirs: list) -> list:
+    """What a glob under the NAS root could match on the way to, at or below a wall, by the text alone: each wall's own
+    parts in place of the word's as far as both go, where every part of the word fits its part of the wall."""
+    def fits(x: str, y: str) -> bool:
+        try:   # as the shell reads it: no wildcard takes a leading dot, and `[^` is `[!`
+            return _fold(y) == _fold(x) or not (y[:1] == "." and x[:1] in "*?[") and fnmatch.fnmatchcase(_fold(y), _fold(x).replace("[^", "[!"))
+        except re.error:   # `[z-a]`, on a Python before 3.10
+            return True
+    a, out = text.split(os.sep), []
+
+    def file(d: str, name: str) -> bool:   # a wall nothing lies below
+        return name in ("auth.json", "history.jsonl") + AG_LOGINS or bool(CLI_LOGINS_LITERAL.search(d)) and not any(
+            fits(a[-1], n) for n in LISTED_LOGINS)
+    for d in dirs:
+        b = d.split(os.sep)
+        if all(map(fits, a, b)) and not (len(a) > len(b) and file(d, b[-1])):
+            out.append((len(a) < len(b), os.sep.join(b[:len(a)] + a[len(b):])))
+    return [x for _, x in sorted(out, key=lambda o: o[0])]   # a mere folder above a wall last: a `cd` follows the first
+
+
+def _wild(word: str, cwd: str) -> bool:
+    """The shell expands `word`, or it stands in a folder under the NAS root that a `cd` by a wildcard left open (_entered)."""
+    return any(c in word for c in "*?[") or (any(c in cwd for c in "*?[") and on_nas(joined(word, cwd)))
+
+
+def expand(word: str, cwd: str, dirs: list) -> list:
+    """The shell's matches of a word with `*?[` (at most 2000), else the word itself. Under the NAS root, where nothing
+    is globbed, those that `dirs`, the asking rules' folders, could give it (_wall_hits)."""
+    if not _wild(word, cwd):
         return [word]
-    pat = look_form(joined(word, cwd))
+    typed = joined(word, cwd)
+    pat, text = _walked(typed)
+    # the walk drops a `/` or `/.` at the end (and folds a `..`, under the root), which a glob keeps on each match: `mv <match>/`
+    ends = ("", ".", "..") if pat is None else ("", ".")
+    end = os.sep if pat != typed and hasattr(NAS, "land") and os.path.basename(typed) in ends else ""
     if pat is None:   # no glob under the NAS root, nor past the budget: the word as typed
-        return [word]
-    hits = list(itertools.islice(glob.iglob(pat), 2000))
+        return ([h + end for h in _wall_hits(text, dirs)] if passed(typed) else []) or [word]
+    pat = pat if pat == typed else _pattern(pat, typed)
+    hits = list(itertools.islice(glob.iglob(pat + end), 2000))   # with a `/` behind it, folders alone
+    if end and not hits:   # a file's name still counts, as main's text without the `/` had it
+        hits = [h + end for h in itertools.islice(glob.iglob(pat), 2000)]
     if DARWIN:
         seen = {_fold(os.path.abspath(h)) for h in hits}
-        for h in _iglob_icase(pat):
+        for h in _iglob_icase(pat + end):
             if len(hits) >= 2000:
                 break
             k = _fold(os.path.abspath(h))
@@ -937,8 +1001,16 @@ def expand(word: str, cwd: str) -> list:
                 seen.add(k)
                 hits.append(h)
     else:
-        hits = hits or _iglob_icase(pat)
+        hits = hits or _iglob_icase(pat + end)
     return hits or [word]
+
+
+def _entered(word: str, cwd: str, dirs: list) -> str:
+    """The folder a `cd` to `word` enters: a wildcard's first match, as the shell takes it. Which of several folders above
+    walls comes first under the NAS root cannot be looked up: the word itself then, and what follows is judged by each wall
+    it could reach (_wild)."""
+    hits = expand(word, cwd, dirs)
+    return word if len(set(hits)) > 1 and look_form(joined(word, cwd)) is None else hits[0]
 
 
 SHELL_OPS = {";", "&", "&&", "|", "||", "|&"}
@@ -1085,7 +1157,7 @@ def _tar_hit(rest: list, cmd_cwd: str, r: Rules) -> str | None:
         if inside(d, d, r):
             return f"`tar -C` into {d}"
     for m, mcwd in members:
-        items = expand(m, mcwd) if any(c in m for c in "*?[") else [m]
+        items = expand(m, mcwd, r.dirs) if _wild(m, mcwd) else [m]
         for item in items:
             if inside(item, mcwd, r) or holds(item, mcwd, r):
                 return f"`tar` over {m}, which holds the folder" if holds(item, mcwd, r) and not inside(item, mcwd, r) else f"`tar` reading {m}"
@@ -1123,14 +1195,6 @@ def walk_paths(verb: str, rest: list) -> list:
     return out
 
 
-def _find_depth(rest):
-    """find's -maxdepth, or None."""
-    for i, w in enumerate(rest[:-1]):
-        if w == "-maxdepth" and rest[i + 1].isdigit():
-            return int(rest[i + 1])
-    return None
-
-
 # git's subcommands that read a path or another repository named in their arguments: a diff goes
 # --no-index by itself on a path outside the tree; clone, fetch and pull read the repo they name.
 GIT_READS_PATHS = {"diff", "clone", "fetch", "pull", "ls-remote", "archive", "hash-object"}
@@ -1150,7 +1214,7 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
             trees += [a for a in args[1:] if a not in GIT_READS_PATHS]
         if "grep" in args[:3] and ("--no-index" in rest or "--untracked" in rest):
             trees += [a for a in args if a != "grep"]
-        hit = next((t for t in trees for m in expand(t, cwd) if inside(m, cwd, r)), None) or (cwd if inside(cwd, cwd, r) else None)
+        hit = next((t for t in trees for m in expand(t, cwd, r.dirs) if inside(m, cwd, r)), None) or (cwd if inside(cwd, cwd, r) else None)
         return (f"`git` in {hit}" if hit else ""), args
     if verb not in r.harmless and inside(cwd, cwd, r):
         return f"`{verb}` in {cwd}", args
@@ -1160,8 +1224,8 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
     if verb == "mdfind" and not TEXT_ONLY:   # Spotlight's index; past the budget only a word that names the scope is refused
         roots = [re.sub(r"^\$(?:PWD\b|\{PWD\})", lambda m: cwd, rest[i + 1]) for i, w in enumerate(rest[:-1]) if w == "-onlyin"] or ["/"]
         # a word that names no folder here (`"$D"`, `$(…)`, a brace set, "") says nothing of where it looks: the whole disk
-        roots = [w if w and all(there(resolve(m, cwd)) for m in expand(w, cwd)) else "/" for w in roots]
-        hit = next((d for w in roots for d in expand(w, cwd) if inside(d, cwd, r) or holds(d, cwd, r)), None)
+        roots = [w if w and all(there(resolve(m, cwd)) for m in expand(w, cwd, r.dirs)) else "/" for w in roots]
+        hit = next((d for w in roots for d in expand(w, cwd, r.dirs) if inside(d, cwd, r) or holds(d, cwd, r)), None)
         if hit:
             return f"`mdfind` over {hit}, which holds the folder", args
     opts = [w for w in rest if w.startswith("-")]
@@ -1184,7 +1248,7 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
             words = words[1:]
         if verb in COPIERS:
             words = words[:-1]
-        found = [m for a in words for m in expand(a, cwd) if there(resolve(m, cwd))]
+        found = [m for a in words for m in expand(a, cwd, r.dirs) if there(resolve(m, cwd))]
         depth = _find_depth(rest) if verb == "find" else None
 
         def reaches(m):
@@ -1203,8 +1267,8 @@ def fence_hit(verb, rest, args, cwd, r, piped=False):
         # a NAS path counts as a folder the walker walks, never as a sign it walks the cwd; past the budget no word
         # counts as one (an unset `$X` the shell drops leaves the walker on the cwd), which fails closed
         if walks and (verb in CWD_WALKERS or (verb == "find" and not words)) and not any(
-                (NAS is not None and NAS.under(x)) or (not TEXT_ONLY and os.path.isdir(x))
-                for x in (resolve(m, cwd) for m in found)) and holds(cwd, cwd, r):
+                on_nas(j) or (may_look(j) and os.path.isdir(real(j)))
+                for j in (joined(m, cwd) for m in found)) and holds(cwd, cwd, r):
             return f"`{verb}` over {cwd}, which holds the folder", args
     return None, args
 
@@ -1225,7 +1289,7 @@ def _step_dir_cmd(verb: str, args: list, cwd: str, stack: list, r: Rules) -> tup
         return True, expanduser("~")
     if verb == "pushd":
         stack.append(cwd)
-    target = expand(args[0], cwd)[0] if (r.fence or r.files) else args[0]
+    target = _entered(args[0], cwd, r.dirs) if (r.fence or r.files) else args[0]
     return True, resolve(target, cwd)
 
 
@@ -1346,9 +1410,10 @@ def _git_clean_env(rp: str, *, ceiling: bool = True) -> dict:
 def _git_clean_run(args: list, rp: str, stdin_bytes: bytes | None = None, *, ceiling: bool = True) -> subprocess.CompletedProcess | None:
     """Run git in rp with hooks, fsmonitor and custom excludes disabled; ignore lines matched by
     exact case, as ripgrep matches them (a repo's core.ignorecase would let a miscased line pass)."""
-    if not may_look(rp):   # no git under the NAS root, nor past the budget (the callers refuse or allow nothing)
+    look = look_form(rp)
+    if look is None:   # no git under the NAS root, nor past the budget (the callers refuse or allow nothing)
         return None
-    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=", "-c", "core.ignorecase=false", "-C", rp] + args
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.excludesFile=", "-c", "core.ignorecase=false", "-C", look] + args
     try:
         return subprocess.run(cmd, input=stdin_bytes, capture_output=True, env=_git_clean_env(rp, ceiling=ceiling), timeout=5)
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -1364,7 +1429,8 @@ def _held_rows_under(rp: str, r: Rules) -> list:
 def _has_unignored_custody(target: str, cwd: str, r: Rules) -> bool:
     """True when target holds custody files that are tracked or not gitignored in its repo."""
     rp = resolve(target, cwd)
-    held = _held_rows_under(rp, r)
+    each = [resolve(m, cwd) for m in expand(target, cwd, r.dirs)] if on_nas(joined(target, cwd)) else [rp]
+    held = [d for x in each for d in _held_rows_under(x, r)]
     if not held:
         return False
     if not may_look(rp):   # its repo cannot be read (the NAS root, or past the budget): the rows count as unignored
@@ -1502,7 +1568,7 @@ def _git_nonfence_hit(rest: list, cwd: str, r: Rules) -> str | None:
         force_add = any(o == "--force" or (o.startswith("-") and not o.startswith("--") and "f" in o[1:]) for o in sub_opts)
         has_all = any(o in ("-A", "--all") or (o.startswith("-") and not o.startswith("--") and "A" in o[1:]) for o in sub_opts)
         raw_targets = sub_args or ([git_cwd] if has_all else [])
-        targets = [(a, t) for a in raw_targets for t in (expand(a, git_cwd) if (sub_args and any(c in a for c in "*?[")) else [a])]
+        targets = [(a, t) for a in raw_targets for t in (expand(a, git_cwd, r.dirs) if (sub_args and any(c in a for c in "*?[")) else [a])]
         for raw, a in targets:
             if inside(a, git_cwd, r) or (force_add and holds(a, git_cwd, r)):
                 return f"`git add` over {raw}"
@@ -1568,17 +1634,17 @@ def _is_stdin_passthrough(verb: str, rest: list, opts: list) -> bool:
 
 def _pipe_next(verb: str, rest: list, opts: list, args: list, cmd_cwd: str, r: Rules, pipe_words: list, pipe_dirs: list, piped: bool, has_stdin_redir: bool) -> tuple:
     if not r.fence and verb == "find":
-        return _pipe_upstream(verb, rest, args, cmd_cwd)
+        return _pipe_upstream(verb, rest, args, cmd_cwd, r.dirs)
     if not r.fence and piped and not has_stdin_redir and (pipe_words or pipe_dirs):
         if _is_stdin_passthrough(verb, rest, opts):
             return pipe_words, pipe_dirs
     return [], []
 
 
-def _pipe_upstream(verb: str, rest: list, args: list, cmd_cwd: str) -> tuple:
+def _pipe_upstream(verb: str, rest: list, args: list, cmd_cwd: str, dirs: list) -> tuple:
     """Items an upstream echo, printf, ls or find would send over a pipe to xargs."""
     if verb == "echo":
-        out = [w for a in args if not re.match(r"^-[neE]+$", a) for w in (expand(a, cmd_cwd) if any(c in a for c in "*?[") else a.split())]
+        out = [w for a in args if not re.match(r"^-[neE]+$", a) for w in (expand(a, cmd_cwd, dirs) if any(c in a for c in "*?[") else a.split())]
         return out, []
     if verb == "printf" and args:
         vals = [a for a in args if a != "--" and not re.match(r"^-v$", a)]
@@ -1641,7 +1707,7 @@ def _nonfence_walk_hit(verb: str, rest: list, opts: list, cmd_cwd: str, r: Rules
         if holds(a, cmd_cwd, r):
             return f"`{verb}` over {a}, which holds the folder"
     if walks and (is_rec_grep or verb in WALKS_BY_DEFAULT):
-        found = [m for a in words for m in expand(a, cmd_cwd) if there(resolve(m, cmd_cwd))]
+        found = [m for a in words for m in expand(a, cmd_cwd, r.dirs) if there(resolve(m, cmd_cwd))]
         if not found and holds(cmd_cwd, cmd_cwd, r):
             return f"`{verb}` over {cmd_cwd}, which holds the folder"
     return None
@@ -1773,7 +1839,7 @@ def _eval_verb(
         if hit is not None:
             if hit:
                 return hit, [], [], cwd
-            npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd)
+            npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd, r.dirs)
             return None, npw, npd, cwd
     if r.custody_git and verb == "git":
         ghit = _git_nonfence_hit(rest, cmd_cwd, r)
@@ -1781,7 +1847,7 @@ def _eval_verb(
             return ghit, [], [], cwd
         return None, [], [], cwd
     if verb in r.harmless and not (verb == "find" and not _exec_harmless(rest, r.harmless)):
-        npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd)
+        npw, npd = _pipe_upstream(verb, rest, args, cmd_cwd, r.dirs)
         return None, npw, npd, cwd
     if verb == "ln" and any(re.match(r"^-[A-Za-z]*s|^--symbolic$", o) for o in opts):
         return None, pipe_words, pipe_dirs, cwd
@@ -1933,7 +1999,7 @@ def _main_bash_hit(cmd, cwd, r, depth=0):
         opts = [w for w in rest if w.startswith("-")]
         args = [w for w in rest if not w.startswith("-")]
         if verb == "cd" or (r.fence and verb == "pushd"):   # the fence takes a glob's first match, as the shell does
-            cwd = resolve(expand(args[0], cwd)[0] if r.fence else args[0], cwd) if args else expanduser("~")
+            cwd = resolve(_entered(args[0], cwd, r.dirs) if r.fence else args[0], cwd) if args else expanduser("~")
             continue
         if (verb == "secrets" or any(w.endswith("bin/secrets") for w in words)) and "--fix" in words:
             return ("`secrets check --fix` — link with `ln -s`; empty placeholders arrive at the "
@@ -1999,49 +2065,6 @@ def _command_word(words):
     return (os.path.basename(words[0]), words[1:]) if words else ("", [])
 
 
-def _strip_redirects(words):
-    """words without redirections: `>`, `<<` and the word after them, `2` in front of `>&`. Only
-    shlex's words: it splits every unquoted redirection off, so a word starting with `<` is text."""
-    out, i = [], 0
-    while i < len(words):
-        w = words[i]
-        if is_redirect(w):
-            i += 1 if w == "<<<" else 2   # a here-string's word is fed to the command: kept
-            continue
-        if w.isdigit() and i + 1 < len(words) and is_redirect(words[i + 1]):
-            i += 1
-            continue
-        out.append(w)
-        i += 1
-    return out
-
-
-def _interp_args(rest):
-    """An interpreter's arguments → (the index in rest of the script or module it runs, or None;
-    whether it reads code from stdin: `-`, or neither a script nor -c / -e code)."""
-    code, i = False, 0
-    while i < len(rest):
-        w = rest[i]
-        if w == "-":
-            return None, True
-        if w in ("--", "-m"):
-            return (i + 1 if i + 1 < len(rest) else None), False
-        if re.match(r"^-[A-Za-z]*[ce]$", w) or w in ("--eval", "--print"):
-            code, i = True, i + 2
-            continue
-        if w.startswith(("--eval=", "--print=")):
-            code, i = True, i + 1
-            continue
-        if w in INTERP_VALUE_OPTS:
-            i += 2
-            continue
-        if w.startswith("-"):
-            i += 1
-            continue
-        return i, False
-    return None, not code
-
-
 def _is_script(word):
     """A command word that names a script by its path (`bin/memo`, `<home>/…/hooks/bulletin.py`), not a
     system tool or one that runs its arguments as a command."""
@@ -2075,22 +2098,6 @@ def _reads_stdin_code(words):
         return True
     verb, rest = _command_word(_strip_redirects(words))
     return bool(INTERPRETER.match(verb)) and _interp_args(rest)[1]
-
-
-def _sed_execs(rest):
-    """sed's arguments use GNU's `e` command or `s///e` flag, or a script file nobody sees here."""
-    for w in rest:
-        if w == "-f" or w.startswith("--file") or re.match(r"^-[a-zA-Z]*f$", w):
-            return True
-        if w.startswith("--expression="):
-            w = w.split("=", 1)[1]
-        elif w.startswith("-"):
-            continue
-        if any("e" in m.group(2) for m in SED_S.finditer(w)):
-            return True
-        if SED_E.search(re.sub(r"/(?:\\.|[^/\\\n])*/", " ", SED_S.sub("s", w))):
-            return True
-    return False
 
 
 def _reads_only(words):
@@ -2322,7 +2329,7 @@ def _login_dirs(home):
             d = None
         if d and d not in out:
             out.append(d)
-    return [d for d in out if not may_look(str(d)) or d.is_dir()]
+    return [d for d in out if (f := look_form(str(d))) is None or os.path.isdir(f)]
 
 
 @functools.lru_cache(maxsize=None)   # scope_paths() and _scratch() both ask, once per hook call
@@ -2331,9 +2338,10 @@ def _trees(top):
     """[Path] — a checkout and every `git worktree list` entry, one per real folder, the first form kept; from git's
     own records (secrets_policy's worktrees), so no slow git spends the budget and opens the fence of one elsewhere."""
     trees = [top]
-    if not may_look(str(top)):   # no look under the NAS root, nor past the budget
+    look = look_form(str(top))
+    if look is None:   # no look under the NAS root, nor past the budget
         return tuple(trees)
-    trees += map(Path, _worktrees(top))
+    trees += map(Path, _worktrees(Path(look)))
     by_real = {}   # each tree resolved once: a repo can hold hundreds, and every tool call asks
     for t in trees:
         by_real.setdefault(real(t), t)
@@ -2376,14 +2384,23 @@ def _forms(paths):
     for p in paths:
         m = os.path.join(p, "memory")
         forms = [real(p), os.path.join(real(os.path.dirname(p)), os.path.basename(p))]
-        for f in forms + ([real(m)] if may_look(m) and os.path.islink(m) else []):
+        if TEXT_ONLY or (look_form(m) == m and not os.path.islink(m)) or real(m) == os.path.join(forms[0], "memory"):   # no link
+            m = None
+        for f in forms + ([real(m)] if m else []):
             if f not in out:
                 out.append(f)
     return out
 
 
-def _within(p, dirs):
+def _within(p, dirs, proof=False):
+    """`p` lies in one of `dirs`. As `proof` (a test that lifts a wall: where a session started, a vendor's
+    workspace) a path the walk took to or through the NAS root counts only where it ends there, typed in the root's one
+    spelling, the key's own: a link there is never followed, so any other text may hide one that leads out, which a
+    lookup used to find."""
     r = real(p)
+    if proof and passed(p) and not (
+            r == (os.fspath(p).rstrip(os.sep) or os.sep) and any(r == k or r.startswith(k + os.sep) for k in NAS.roots())):
+        return False
     return any(r == d or r.startswith(d + os.sep) for d in dirs)
 
 
@@ -2420,11 +2437,11 @@ def fences(cwd, transcript=None, vendor=None):
         walled = dirs + [d for d in _forms(_scratch(name, repos, scopes)) if d not in dirs]
         sessions = [d for d in dirs if os.path.dirname(d) in logins]   # a login's projects/<slug>, nothing else
         if vendor is not None:
-            home = any(_within(([s] + starts[1:])[-1], dirs) and all(_within(x, walled) for x in [s] + starts[1:])
+            home = any(_within(([s] + starts[1:])[-1], dirs, True) and all(_within(x, walled, True) for x in [s] + starts[1:])
                        for s in vendor)
         else:
-            home = (_within(starts[-1], dirs) and all(_within(x, walled) for x in starts)) or \
-                bool(transcript and len(starts) > 1 and _within(starts[1], dirs) and _within(transcript, sessions))
+            home = (_within(starts[-1], dirs, True) and all(_within(x, walled, True) for x in starts)) or \
+                bool(transcript and len(starts) > 1 and _within(starts[1], dirs, True) and _within(transcript, sessions, True))
         if not dirs or home:
             fences.inner += walled
             if home:   # never for a scope with no path, which every session on the host would be inside
@@ -2449,9 +2466,10 @@ def _gone_trees(name, repos, scopes):
     projects, out = _path_key("projects", Path.home() / "projects"), []
     for key in _members(scopes.get(name), repos):
         if key in repos:
-            slug = re.sub(r"[^A-Za-z0-9]", "-", str(projects / key))
-            for d in _login_dirs(Path.home()):
-                out += sorted(globbed(os.path.join(glob.escape(str(d / "projects")), glob.escape(slug) + "--claude-worktrees-*")))
+            for top in dict.fromkeys((str(projects / key), real(projects / key))):   # by either spelling, as _scratch()
+                slug = re.sub(r"[^A-Za-z0-9]", "-", top)
+                for d in _login_dirs(Path.home()):
+                    out += sorted(globbed(os.path.join(glob.escape(str(d / "projects")), glob.escape(slug) + "--claude-worktrees-*")))
     return out
 
 
@@ -2737,7 +2755,7 @@ def vault_wall(data):
     own = data.get("regatta_workspace") or []
     # a session whose workspace is in a vault is the owner's choice for that vault alone: each is exempted on its own,
     # so a workspace in an override's folder never opens the configured vault (the finish review's round 2)
-    mine = lambda rl: bool(own) and all(isinstance(w, str) and _within(w, [rl]) for w in own)
+    mine = lambda rl: bool(own) and all(isinstance(w, str) and _within(w, [rl], True) for w in own)
     pairs = [(v, real(expanduser(v))) for v in vs]
     bulletin_open = mine(pairs[-1][1])   # the bulletin prints repo("vault")'s, the list's last
     pairs = [(v, rl) for v, rl in pairs if not mine(rl)]
@@ -2855,27 +2873,6 @@ def _negation_ignores_exist(rp: str, held_raw: list) -> bool:
             if any(ln.lstrip().startswith("!") for ln in text.splitlines()):
                 return True
     return False
-
-
-def _rg_reads_git_dir(top: str) -> bool:
-    """ripgrep reads `info/exclude` where git does: `top/.git` is a real folder, or a linked worktree's
-    gitfile whose gitdir holds `commondir`. A submodule's or a `--separate-git-dir` clone's gitfile is
-    neither, and rg then ignores the exclude git honours (comms-s5's landing review)."""
-    gitp = os.path.join(top, ".git")
-    if os.path.isdir(gitp) and not os.path.islink(gitp):
-        return True
-    if not os.path.isfile(gitp) or os.path.islink(gitp):
-        return False
-    try:
-        with open(gitp, encoding="utf-8") as f:
-            line = f.readline().strip()
-    except (OSError, UnicodeDecodeError):
-        return False
-    if not line.startswith("gitdir:"):
-        return False
-    gd = line[len("gitdir:"):].strip()
-    gd = gd if os.path.isabs(gd) else os.path.join(top, gd)
-    return os.path.isfile(os.path.join(gd, "commondir"))
 
 
 def _nested_git_below(top: str, rows: list) -> bool:
