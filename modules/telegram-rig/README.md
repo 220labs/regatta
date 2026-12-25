@@ -242,6 +242,13 @@ as a comms that does not load, but if a call holds comms' switch lock at that mo
 `comms/on-book.json` that does not read may hold any list, so it refuses all five too, on a host never switched as well, unless the
 book's own record says the list went back (`legacy`).
 
+On the book each `send --self` is written once in comms' send ledger (`comms sends --report`): its row is written before
+the request, then settled to sent or refused by Telegram's answer; one that is not proved, or was cut short, counts as
+sent and is never made again. Past the account's `cap` (10 a day, UTC, unless the book says otherwise) an unattended send refuses,
+and an attended one goes on your word; attended sends stand in the ledger but use up none of the cap. comms has the last word on a send, so it also refuses while the ledger or any
+confidential scope's book does not read; `ideas` does not wait on either, and `check` names what holds the send.
+`--dry-run` judges the same and writes no row.
+
 ## The roads not taken, for the record
 
 - **lighthouse's beacon bot** receives by webhook, so its token cannot be polled. A house bot already

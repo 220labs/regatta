@@ -32,7 +32,8 @@ run `ideas`; `bot set`, `bot pair`, `api set` and `login` are the owner's on a t
 `read` and `send --to` refuse unattended.
 
 On the comms book (`check` says so) only `send --self` and `ideas` run, from a session outside every confidential
-scope; `chats`, `read` and `send --to` refuse. Say so, and look for no other road.
+scope; `chats`, `read` and `send --to` refuse. Say so, and look for no other road. There an unattended
+`send --self` also refuses once the day's cap is used: say that too, and send no more that day.
 
 ## Read
 

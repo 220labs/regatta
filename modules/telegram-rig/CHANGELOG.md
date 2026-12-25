@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- One count per bot send (imessage-book-split S14): on the comms book `send --self` takes its place in comms' send ledger before
+  the request, and settles it by Telegram's answer; a send not proved, or cut short, counts. An unattended send past the
+  account's daily `cap` (10 unless the book says otherwise), a ledger or a confidential scope's book that does not read, and a comms too old to
+  count each refuse it with no request, and `check` says so; `ideas` still runs. Nothing changes on the old list.
+
 - The comms book (imessage-book-split S13): `send --self`, `ideas`, `chats`, `read` and `send --to` ask comms' switch
   before a credential or a request. Nothing changes until Telegram's list is switched, but for one `owed` line in
   `check` where the book, or a comms that is installed, does not answer. A book that never answers also costs each

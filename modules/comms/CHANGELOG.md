@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- One count per messenger send (imessage-book-split S14): `reserve_send` counts, asks `decide` and writes a send's ledger row (exit 3) under
+  one lock before the rig sends, and `settle_send` settles it to 0 or 2 after. A send cut short or not proved stays at 3 and counts. `API` stays 1.
+
 - Taking an iMessage chat off a list (imessage-book-split S6): `disallow_imessage(caller, unit, name=, key=)` takes the key off one
   contact of an attended caller's own list on the book; the contact stays where it has another channel. `comms contact remove
   --channel C` removes the handle by the same step: it now refuses one that changed since it was read, and reads the file back. `API` stays 1.

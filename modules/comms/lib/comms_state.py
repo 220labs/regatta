@@ -634,6 +634,25 @@ def account_paths(
     }
 
 
+def refuse_unmakeable(acct: Mapping[str, Any], book: Mapping[str, Any]) -> None:
+    """Refuse, making nothing, where the folders above the account's ledger could not be made or taken as plain ones."""
+    paths = account_paths(acct, book=book)
+    folders = [resolve_roots(book=book)[2] / "comms", paths["comms_state_dir"]]
+    if paths["is_conf"]:
+        base = paths["anchor"] / COMMS_STATE_REL
+        folders += [base.parent, base, base / "comms", base / RIG_DIR.get(str(acct.get("rig")), "%s-rig" % acct.get("rig"))]
+    for d in filter(None, folders):
+        if os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)):
+            raise Refused("refused: custody dir is not a plain directory")
+        up = d
+        while not os.path.lexists(up):
+            up = up.parent
+        if not os.path.isdir(up):
+            raise Refused("refused: custody dir ancestor is not a directory")
+        if up not in folders and not os.access(up, os.W_OK | os.X_OK):  # one of ours gets its mode back
+            raise Refused("refused: custody dir cannot be made: the folder above it is not writable")
+
+
 def _token_send_permission(acct: Mapping[str, Any], rig_state_dir: Path | None) -> bool:
     if rig_state_dir is None:
         return False
@@ -711,8 +730,12 @@ def read_sends_today_for_dir(cdir: Path | None, now: dt.datetime | None = None) 
     if cdir is None:
         return 0, True
     rows, ok = read_jsonl(cdir / "sends.jsonl")
-    if not ok:
-        return None, False
+    n = count_sends(rows, now) if ok else None
+    return n, n is not None
+
+
+def count_sends(rows: Sequence[Mapping[str, Any]], now: dt.datetime | None = None) -> int | None:
+    """The rows today's cap counts, or None where one of them has no time that reads."""
     today = (now or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc).date()
     n = 0
     for r in rows:
@@ -720,10 +743,10 @@ def read_sends_today_for_dir(cdir: Path | None, now: dt.datetime | None = None) 
             continue
         ts = parse_iso_utc(r.get("ts"))
         if ts is None:
-            return None, False
+            return None
         if ts.date() == today:
             n += 1
-    return n, True
+    return n
 
 
 def _stamp(ts: dt.datetime | str | None) -> str:
@@ -847,6 +870,30 @@ def _account_comms_dir(
     )["comms_state_dir"]
 
 
+@contextlib.contextmanager
+def sends_rows(cdir: Path) -> Iterator[list[dict[str, Any]]]:
+    """The send ledger's rows under its lock, written back as the block leaves them unless it raises."""
+    p = cdir / "sends.jsonl"
+    with file_lock(cdir / ".sends.lock"):
+        rows, ok = read_jsonl(p)
+        if not ok:
+            raise Refused("refused: sends.jsonl does not read cleanly")
+        yield rows
+        write_atomic_0600(p, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+
+def settle_send(ledger: Path | str, row: Mapping[str, Any], *, exit_code: int, seconds: float = 0.0) -> None:
+    """Settle the row `commslib.reserve_send` wrote: 0 for a send proved, 2 for one refused, whose place is free again.
+    A send with no proof either way is never settled: its row stays at 3 and counts. Two equal rows are two sends of one
+    second, alike in all the count reads, so either may be the one settled."""
+    if exit_code not in (0, 2):
+        raise ValueError("a send settles to 0 or 2")
+    with sends_rows(Path(ledger)) as rows:
+        if row not in rows:
+            raise Refused("refused: the send's row is not in the ledger")
+        rows[rows.index(row)] = {**row, "exit": exit_code, "seconds": round(float(seconds), 3)}
+
+
 def log_send(
     acct: Mapping[str, Any],
     *,
@@ -872,6 +919,26 @@ def log_send(
         projects_dir=projects_dir, home=home, env=env, create=True,
     )
     assert cdir is not None
+    row = send_row(verb=verb, road=road, exit_code=exit_code, seconds=seconds, caller=caller, message_id=message_id,
+                   cost_usd=cost_usd, confirm_recipient=confirm_recipient, ts=ts)
+    with sends_rows(cdir) as rows:
+        rows.append(row)
+    return row
+
+
+def send_row(
+    *,
+    verb: str,
+    road: str,
+    exit_code: int,
+    seconds: float = 0.0,
+    caller: Any = None,
+    message_id: str | None = None,
+    cost_usd: float | None = None,
+    confirm_recipient: bool = False,
+    ts: dt.datetime | str | None = None,
+) -> dict[str, Any]:
+    """One row of the send ledger."""
     ts_str = _stamp(ts)
     raw_kind = getattr(caller, "kind", None)
     if isinstance(raw_kind, str) and raw_kind:
@@ -880,7 +947,7 @@ def log_send(
         c_kind = str(caller).partition(":")[0] if caller else "open"
     c_kind = c_kind or "open"
     att = bool(getattr(caller, "attended", False))
-    row: dict[str, Any] = {
+    return {
         "v": 1,
         "ts": ts_str,
         "verb": str(verb),
@@ -893,14 +960,6 @@ def log_send(
         "cost_usd": float(cost_usd) if cost_usd is not None else None,
         "confirm_recipient": bool(confirm_recipient),
     }
-    p = cdir / "sends.jsonl"
-    with file_lock(cdir / ".sends.lock"):
-        rows, ok = read_jsonl(p)
-        if not ok:
-            raise Refused("refused: sends.jsonl does not read cleanly")
-        rows.append(row)
-        write_atomic_0600(p, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    return row
 
 
 def sent_message_ids(

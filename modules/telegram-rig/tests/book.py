@@ -9,6 +9,7 @@ are counted on both. The books, accounts and registries are synthetic. Runs on m
 import fcntl
 import json
 import os
+import pty
 import re
 import shlex
 import shutil
@@ -239,7 +240,7 @@ HALF = """API, PUBLIC = 1, "public"
 class Refused(Exception): pass
 class Source: answer, why = "book", None
 def rig_source(rig, unit): return Source
-def caller_scope():
+def caller_scope(**_):
     %s
 """
 
@@ -382,6 +383,180 @@ def stall_cases(box: Path, base: str) -> None:
     check("B8 on a host that has seen the book: refused", h.exits({"ideas": ("ideas",)}), {"ideas": (2, False)})
 
 
+SEND = ("send", "--self", "a kestrel over the quay")
+ALONE, WATCHED = {"CLAUDE_UNATTENDED": "1"}, {"CLAUDE_CODE_SESSION_ATTENDED": "1"}
+
+
+def ledger(h: Host) -> "Path | None":
+    return next(iter((h.T / "state/comms").glob("*/sends.jsonl")), None)
+
+
+def rows(h: Host) -> list:
+    """(road, exit) of each row of comms' ledger."""
+    p = ledger(h)
+    return [(r["road"], r["exit"]) for r in map(json.loads, p.read_text().splitlines())] if p else []
+
+
+def capped(box: Path, base: str, cap: int, tool: Path = rig.TOOL) -> Host:
+    h = Host(box, base, tool)
+    h.book(BOOK, ({**ACCT, "cap": cap},))
+    h.env["TELEGRAM_RIG_TIMEOUT"] = "60"  # a case may hold Telegram's answer back on a loaded machine
+    return h
+
+
+def sending(h: Host, **streams: object) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, str(h.tool), *SEND], env={**h.env, **ALONE}, cwd=str(h.T), stdin=subprocess.DEVNULL,
+                            text=True, **{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **streams})
+
+
+def until(what: "callable", wait: float = 30) -> bool:
+    deadline = time.monotonic() + wait
+    while not what() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return bool(what())
+
+
+def clear_of_midnight() -> None:
+    """The cap counts a UTC day: a group that fills it never starts just before the day ends."""
+    left = 86400 - time.time() % 86400
+    if left < 90:
+        time.sleep(left + 1)
+
+
+def count_cases(T: Path, base: str) -> None:
+    clear_of_midnight()
+    h = capped(T / "one", base, 4)
+    rc, out, n = h.run(*SEND, "--dry-run", **ALONE)
+    check("C1 a dry run: no row, no request", (rc, n, ledger(h), "would send to yourself" in out), (0, 0, None, True))
+    want = []
+    for mode, code in (("ok", 0), ("403", 2), ("429", 2), ("500", 3), ("hang-up", 3), ("other-text", 3)):
+        rc, n, told = sent_in(h, mode)
+        want.append(("auto", code))
+        check("C2 Telegram answers %s: exit %d, one request, one row, a refusal told once" % (mode, code),
+              (rc, n, rows(h), told), (code, 1, want, int(code == 2)))
+    check("C2 the ledger holds no text, token or owner",
+          re.findall(r"kestrel|%s|\b%d\b" % (re.escape(rig.TK), rig.OWNER), ledger(h).read_text()), [])
+    before = ledger(h).read_bytes()
+    rc, out, n = h.run(*SEND, **ALONE)
+    check("C3 the refused two are free again, the unproved three count: the cap of 4 is met, refused with no request or row",
+          (rc, n, "today's 4 unattended sends" in out, ledger(h).read_bytes() == before), (2, 0, True, True))
+    check("C3 a dry run says so too", h.run(*SEND, "--dry-run", **ALONE)[0], 2)
+    check("C3 check --as-job owes it and still passes", owed(h, "--as-job", **ALONE), (0, "owed"))
+    check("C3 check fails on it", owed(h, **ALONE), (1, "FAIL"))
+    check("C3 a session the owner attends sends, on their word", (h.run(*SEND, **WATCHED)[0], rows(h)[-1]), (0, ("confirm", 0)))
+    master, tty = pty.openpty()
+    rc = subprocess.run([sys.executable, str(h.tool), *SEND], env={k: v for k, v in h.env.items() if k != "CLAUDE_CODE_SESSION_ATTENDED"},
+                        cwd=str(h.T), stdin=tty, capture_output=True, timeout=60).returncode
+    os.close(tty)
+    os.close(master)
+    check("C3 so does the owner at a terminal", (rc, rows(h)[-2:]), (0, [("confirm", 0)] * 2))
+    for text in ("{torn", '{"road": "auto", "exit": 0, "ts": "?"}\n'):
+        ledger(h).write_text(text)
+        got = [h.run(*SEND, **who)[::2] for who in (ALONE, WATCHED)]
+        check("C4 a ledger that does not read, %s: refused with no request, left as it is" % text[:5],
+              (got, ledger(h).read_text() == text), ([(2, 0)] * 2, True))
+    check("C4 ideas runs", h.exits({"ideas": ("ideas",)}, **ALONE), {"ideas": (0, True)})
+    h = Host(T / "old", base)
+    check("C5 on the old list: sent, and no ledger", (h.run(*SEND, **ALONE)[0], ledger(h)), (0, None))
+
+
+def owed(h: Host, *flags: str, **kw: str) -> tuple:
+    rc, lines = h.book_line(*flags, **kw)
+    return rc, lines[0].split()[0] if "ideas runs; send --self refuses" in lines[0] else lines
+
+
+def sent_in(h: Host, mode: str) -> tuple:
+    """(exit, sendMessage requests, refusals told) of one send that the Bot API answers in `mode`."""
+    with rig.STUB.lock:
+        rig.STUB.reset()
+        rig.STUB.send_mode = mode
+    p = sending(h, stderr=subprocess.PIPE)
+    err = p.communicate(timeout=60)[1]
+    return p.returncode, len(rig.STUB.of("sendMessage")), err.count("Telegram")
+
+
+def race_cases(T: Path, base: str) -> None:
+    clear_of_midnight()
+    h = capped(T / "race", base, 1)
+    rig.STUB.reset()
+    with rig.STUB.lock:  # Telegram answers no one until the other has been refused
+        two = [sending(h) for _ in range(2)]
+        until(lambda: any(p.poll() is not None for p in two))
+        check("C6 two sends race for the last place: one is refused while the other is under way, its row at 3",
+              (sorted(str(p.poll()) for p in two), rows(h)), (["2", "None"], [("auto", 3)]))
+    check("C6 and the other is sent, once", (sorted(p.wait(timeout=60) for p in two), len(rig.STUB.of("sendMessage")), rows(h)),
+          ([0, 2], 1, [("auto", 0)]))
+    h = capped(T / "cut", base, 1)
+    with rig.STUB.lock:
+        p = sending(h)
+        until(lambda: rows(h))
+        p.kill()
+        p.wait(timeout=20)
+    left, (rc, out, _) = rows(h), h.run(*SEND, **ALONE)  # its request may still reach the stub now, so none is counted here
+    check("C7 a send cut short stays at 3, and counts", (left, rc, "today's 1 unattended" in out, rows(h)),
+          ([("auto", 3)], 2, True, [("auto", 3)]))
+
+
+def ledger_faults(T: Path, base: str) -> None:
+    sealed, reg = T / "sealed", T / "registry.json"
+    subprocess.run(["git", "init", "-q", str(sealed)], check=True)
+    (sealed / ".regatta").mkdir(mode=0o700)
+    (sealed / ".regatta/comms.json").write_text("{torn")
+    reg.write_text(json.dumps({"repos": {}, "scopes": {"qz-sealed": {"confidential": True, "repos": [str(sealed)]}}}))
+    h, kw = capped(T / "torn", base, 4), {"CLAUDE_REPOS_JSON": str(reg), **ALONE}
+    rc, out, n = h.run(*SEND, **kw)
+    check("C8 a confidential scope's book that does not read: no send, no row, no name",
+          (rc, n, ledger(h), "scope's book does not read" in out, "qz-" in out), (2, 0, None, True, False))
+    check("C8 ideas runs, and check says which", (h.exits({"ideas": ("ideas",)}, **kw), owed(h, "--as-job", **kw)),
+          ({"ideas": (0, True)}, (0, "owed")))
+    for name, tail, want in (("older than the count", "del reserve_send", (2, 0, [])),
+                             ("that cannot settle", "def settle_send(*a, **k): raise OSError(5, 'no')", (0, 1, [("auto", 3)]))):
+        box = T / name.replace(" ", "-")
+        tool = tree(box, "")
+        shutil.copytree(rig.HERE.parents[1] / "comms/lib", box / "modules/comms/lib", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        with open(box / "modules/comms/lib/commslib.py", "a") as f:
+            f.write("\n%s\n" % tail)
+        h = capped(box / "host", base, 4, tool)
+        rc, out, n = h.run(*SEND, **ALONE)
+        check("C9 a comms %s: %s" % (name, "sent, its row left at 3" if n else "refused with no request"), (rc, n, rows(h)), want)
+        check("C9 a comms %s: and says so" % name, ("too old to count" in out, "not settled" in out), (rc == 2, rc == 0))
+    with open(box / "modules/comms/lib/commslib.py", "a") as f:
+        f.write("\ndef settle_send(*a, **k): time.sleep(300)\nimport time\n")
+    h.env["TELEGRAM_RIG_BOOK_WAIT"] = "%g" % STARTED
+    for mode, stream, said, code in (("ok", "stdout", "sent to yourself: proved", 0),
+                                     ("403", "stderr", "telegram-rig: Telegram refused the message", 2)):
+        with rig.STUB.lock:
+            rig.STUB.reset()
+            rig.STUB.send_mode = mode
+        p = sending(h, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        line = getattr(p, stream).readline()
+        p.stderr.close()  # the warning that follows the wait then has no reader, and must not cost the exit code
+        time.sleep(1)  # a line let out only as the rig ends would leave it gone by now
+        waiting = p.poll() is None
+        try:
+            rc = p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            rc = "never ended (%s)" % p.wait()
+        check("C10 a ledger that stalls as it settles, Telegram answers %s: told before the wait, the exit kept" % mode,
+              (line.startswith(said), waiting, rc), (True, True, code))
+        p.stdout.close()
+
+
+def no_stderr_case(T: Path, base: str) -> None:
+    h = capped(T / "mute", base, 4)
+    with rig.STUB.lock:
+        rig.STUB.reset()
+        rig.STUB.send_mode = "403"
+    r, w = os.pipe()
+    os.close(r)
+    p = subprocess.run(["bash", "-c", 'exec "$@" 2>&-', "bash", sys.executable, str(h.tool), *SEND], env={**h.env, **ALONE},
+                       cwd=str(h.T), stdin=subprocess.DEVNULL, stdout=w, timeout=60)
+    os.close(w)
+    check("C11 no stderr, and no reader of stdout: a refusal keeps its exit and settles its row", (p.returncode, rows(h)), (2, [("auto", 2)]))
+
+
 def switched_group(T: Path, base: str) -> None:
     sealed, other, hearth = T / "sealed", T / "other", T / "hearth"
     for d in (sealed, other, hearth):
@@ -399,6 +574,10 @@ def switched_group(T: Path, base: str) -> None:
 
 
 GROUPS = {
+    "count": count_cases,
+    "race": race_cases,
+    "ledger": ledger_faults,
+    "no-stderr": no_stderr_case,
     "old": lambda T, base: old_cases(Host(T / "host", base)),
     "switched": switched_group,
     "no-comms": lambda T, base: no_comms_cases(T, base, NO_COMMS[:1]),
@@ -415,6 +594,8 @@ GROUPS = {
 def one_group(name: str) -> int:
     T = Path(tempfile.mkdtemp(prefix="telegram-book-")).resolve()
     server = ThreadingHTTPServer(("127.0.0.1", 0), rig.Handler)
+    # a killed send leaves its connection: no traceback for that
+    server.handle_error = lambda *who: isinstance(sys.exc_info()[1], ConnectionError) or ThreadingHTTPServer.handle_error(server, *who)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         GROUPS[name](T, "http://127.0.0.1:%d" % server.server_address[1])

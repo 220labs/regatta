@@ -90,6 +90,7 @@ from comms_state import (  # noqa: E402
     sends_today_count,
     sent_message_ids,
     set_contact_send,
+    settle_send,
     state_root,
     update_draft_status,
 )
@@ -97,6 +98,7 @@ from comms_state import (  # noqa: E402
 API = 1
 IMESSAGE = CHANNEL["imessage"]
 DEFAULT_CAP = 10
+NEEDS_YES = "refused: confirm on a messenger is the owner's yes in chat"
 AUTHSERV = {"gmail": "mx.google.com", "outlook": None}  # Microsoft's own field carries no authserv-id
 ACCOUNT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 HAND = frozenset({"login", "client-set", "logout", "contact-accept", "migrate-apply"})
@@ -2269,6 +2271,55 @@ def decide(
     return _send_or_reply(book, caller, verb, acct, target, flags, facts_map, sends_today, headers)
 
 
+class Reservation(NamedTuple):
+    """One send's place in today's count: the decision behind it, and its row in the ledger of the
+    folder `ledger`, as `settle_send` takes both."""
+
+    decision: Decision
+    ledger: Path | None  # None: a dry run where nothing was ever sent
+    row: dict[str, Any]
+
+
+def reserve_send(book: Mapping[str, Any], caller: Caller, account_id: str, target: object = "self",
+                 *, dry_run: bool = False, now: datetime.datetime | None = None) -> Reservation:
+    """Take a messenger send's place in today's count before the rig makes the send, or raise Refused.
+
+    Under the account's ledger lock: count today's sends, ask `decide`, write the row with exit 3. The lock is let go
+    before the send, since the row already counts: of two sends racing for the last place one is refused, and a send cut
+    short leaves its row at 3. `settle_send` then says how it went. Hand in a book read with `include_state=False`: the
+    count is the ledger's own. A dry run judges the same and writes nothing."""
+    going = ("send", "send on the owner's word")
+    asked = decide(book, caller, "send", account_id, target, sends_today=0)  # the caller first: no ledger for a refusal
+    if asked not in going or asked.account is None:
+        if asked == NEEDS_YES and asked.account is not None and asked.account["cap"] == 0:
+            raise Refused("refused: this account's daily cap is 0: no unattended send goes")
+        raise Refused(str(asked))
+    cdir = comms_state._account_comms_dir(asked.account, book=book, create=not dry_run)
+
+    def judged(rows: list[dict[str, Any]]) -> Reservation:
+        at = now or datetime.datetime.now(datetime.timezone.utc)  # read under the lock: a wait may cross midnight
+        count = comms_state.count_sends(rows, at)
+        if count is None:
+            raise Refused("refused: sends.jsonl does not read cleanly")
+        verdict = decide(book, caller, "send", account_id, target, sends_today=count)
+        if verdict not in going:
+            raise Refused("refused: today's %d unattended sends of this account are used" % count)
+        return Reservation(verdict, cdir, comms_state.send_row(
+            verb="send", road="auto" if verdict == "send" else "confirm", exit_code=3, caller=caller, ts=at))
+
+    if dry_run:
+        comms_state.refuse_unmakeable(asked.account, book)
+        rows, ok = comms_state.read_jsonl(cdir / "sends.jsonl") if cdir else ([], True)
+        if not ok:
+            raise Refused("refused: sends.jsonl does not read cleanly")
+        return judged(rows)
+    assert cdir is not None
+    with comms_state.sends_rows(cdir) as rows:
+        held = judged(rows)
+        rows.append(held.row)
+    return held
+
+
 def _effective_sends_today(
     book: Mapping[str, Any],
     acct: Mapping[str, Any],
@@ -2339,7 +2390,7 @@ def _send_or_reply(
         return Decision("send", account=acct, recipients=tuple(recipients), handles=handles, unknown_sender=unknown)
     if channel != MAIL:
         verdict = ("send on the owner's word" if caller.attended
-                   else "refused: confirm on a messenger is the owner's yes in chat")
+                   else NEEDS_YES)
         return Decision(verdict, account=acct,
                         recipients=tuple(recipients) if caller.attended else (),
                         handles=handles if caller.attended else (), unknown_sender=unknown)

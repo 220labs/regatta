@@ -73,6 +73,9 @@ keeps those rules. On the book `send --self` and `ideas` need one valid public T
 outside every confidential scope; `chats`, `read` and `send --to` refuse, since the book holds no Telegram chats. A
 switched list that does not read refuses all five, and so does a comms that does not load or answer on a host that
 has seen the book (`comms/on-book.json`). `check` says so on the book, and what is owed before it; `setup`, `api set`, `login` and `bot` never ask.
+Each `send --self` on the book takes its place in comms' send ledger before the request and is settled by the answer:
+past the day's cap an unattended send refuses and an attended one goes on the owner's word; where comms cannot count
+or refuses, nothing is sent.
 
 Config: `$REGATTA_CONFIG/telegram-rig/config.json`:
   {"ideas": {"inbox": "<a Sparks inbox>", "host": "<the one host that polls>", "chats": ["self"] (optional)}}
@@ -87,6 +90,7 @@ own or a loopback address), TELEGRAM_RIG_USER_FAKE (a JSON file the suite's fake
 from, in place of Telethon; user verbs still meet their unattended refusal).
 """
 import argparse
+import contextlib
 import base64
 import datetime as dt
 import fcntl
@@ -453,21 +457,25 @@ def load_comms() -> object:
     return lib
 
 
-def refused_on_book(lib: object) -> str:
-    """"" when this caller may send to the owner and file ideas on the book, else why not."""
-    try:
-        caller = lib.caller_scope()
-        book = lib.load_book(reg=caller.reg, torn_reg=caller.kind == "torn", include_state=False)
-    except lib.Refused as e:
-        return str(e).replace("refused: ", "", 1)
+def on_the_book(lib: object, typed: bool = False) -> tuple:
+    """(caller, book, the Telegram account's id) for a caller that may send to the owner and file ideas on the book;
+    Refused, the rig's or comms' own, says why another may not. `typed`: the rig's own stdin is a terminal."""
+    caller = lib.caller_scope(isatty=typed)
+    book = lib.load_book(reg=caller.reg, torn_reg=caller.kind == "torn", include_state=False)
     if caller.kind == "torn" or book["torn_registry"]:
-        return "the registry does not read"
+        raise Refused("the registry does not read")
     if book["shared_error"]:
-        return "comms/book.json does not read"
+        raise Refused("comms/book.json does not read")
     if not caller.word.startswith("open:"):
-        return "only a session outside every confidential scope may"
-    n = sum(a["tier"] == lib.PUBLIC for a in lib.visible_accounts(book, caller, "telegram"))
-    return "" if n == 1 else "the book holds %d valid public Telegram accounts, and it takes exactly one" % n
+        raise Refused("only a session outside every confidential scope may")
+    ids = [a["id"] for a in lib.visible_accounts(book, caller, "telegram") if a["tier"] == lib.PUBLIC]
+    if len(ids) != 1:
+        raise Refused("the book holds %d valid public Telegram accounts, and it takes exactly one" % len(ids))
+    return caller, book, ids[0]
+
+
+def cause(e: Exception) -> str:
+    return str(e).replace("refused: ", "", 1)
 
 
 def judge_list() -> Iterator:
@@ -487,7 +495,10 @@ def judge_list() -> Iterator:
     yield {"source": src.answer, "why": src.why or ""}
     if src.answer == "book":
         try:
-            yield {"refused": refused_on_book(lib)}
+            on_the_book(lib)
+            yield {"refused": ""}
+        except (Refused, lib.Refused) as e:
+            yield {"refused": cause(e)}
         except Exception as e:  # cq: broad-except whatever keeps the caller from being judged refuses, by its name
             yield {"refused": "this session could not be judged (%s)" % type(e).__name__}
 
@@ -516,8 +527,8 @@ def reap(pid: int, flags: int = 0) -> None:
         pass
 
 
-def ask_comms() -> dict:
-    """judge_list's answer, from a child this process stops waiting for: the shared book may be a link into a drive
+def ask_comms(work: "callable" = judge_list) -> dict:
+    """What `work` yields, from a child this process stops waiting for: the shared book may be a link into a drive
     whose open never returns under launchd, and comms' lock waits with no limit."""
     wait = seconds("TELEGRAM_RIG_BOOK_WAIT", "20", positive=True)
     r, w = os.pipe()
@@ -534,7 +545,7 @@ def ask_comms() -> dict:
             # suspended past the wait must still find this process, and the lock it may hold, as the wait left them
             signal.signal(signal.SIGALRM, lambda *_: os.getppid() == rig or os.killpg(0, signal.SIGKILL))
             signal.setitimer(signal.ITIMER_REAL, wait + 1, 1)
-            for part in judge_list():
+            for part in work():
                 os.write(w, json.dumps(part).encode() + b"\n")  # short lines: far under a pipe's buffer
         finally:
             os._exit(0)
@@ -601,12 +612,12 @@ def which_list() -> dict:
     return said
 
 
-def ask_the_list(verb: str, account: bool = False) -> None:
-    """The first line of every verb that sends or reads: refuse, or return for the verb to go on. `account`: the
-    verb reads or speaks as the owner's own account."""
+def ask_the_list(verb: str, account: bool = False) -> bool:
+    """The first line of every verb that sends or reads: refuse, or return for the verb to go on, True on the book.
+    `account`: the verb reads or speaks as the owner's own account."""
     said = which_list()
     if said["source"] == "old":
-        return
+        return False
     if said["source"] != "book":
         raise Refused("%s: Telegram's list on the comms book does not read (%s)" % (verb, said["why"]))
     if account:
@@ -614,10 +625,66 @@ def ask_the_list(verb: str, account: bool = False) -> None:
                       "refuse there" % verb)
     if said["refused"]:
         raise Refused("%s: Telegram is on the comms book: %s" % (verb, said["refused"]))
+    return True
 
 
-def check_list() -> bool:
-    """`check`'s line on the book: none for a list not switched, unless something about the book is owed."""
+def in_ledger(work: "callable") -> dict:
+    """What `work(lib)` answers about comms' send ledger, asked as ask_comms asks; Refused where it does not answer."""
+    def parts() -> Iterator:
+        lib = load_comms()  # it loaded a moment ago, to say the list is on the book
+        try:
+            if not hasattr(lib, "reserve_send"):
+                raise Refused("the comms here is too old to count a send: update it")
+            yield {"ledger": work(lib)}
+        except (Refused, lib.Refused) as e:
+            yield {"no": cause(e)}
+        except Exception as e:  # cq: broad-except whatever keeps a send from being counted refuses it, by its name
+            yield {"no": "the send ledger could not be asked (%s)" % type(e).__name__}
+    said = ask_comms(parts)
+    if "ledger" not in said:
+        raise Refused(said.get("no") or said["why"])
+    return said["ledger"]
+
+
+def reserve(dry_run: bool = False) -> dict:
+    """This bot send's row in comms' ledger, written before the send so that it counts whatever becomes of it, or Refused:
+    comms' `decide` has the last word, so a send waits on what ideas does not, the day's cap and every scope's book."""
+    try:
+        typed = bool(sys.stdin and sys.stdin.isatty())  # asked here: the child's stdin is the null device
+    except (OSError, ValueError):
+        typed = False
+
+    def work(lib: object) -> dict:
+        caller, book, account = on_the_book(lib, typed)
+        held = lib.reserve_send(book, caller, account, "self", dry_run=dry_run)
+        return {"path": str(held.ledger), "row": held.row}
+    return in_ledger(work)
+
+
+def warn(text: object) -> None:
+    """One line on stderr that never costs the exit code: where its reader has gone, the null device takes its place, or
+    the flush at exit would end the rig in 120. With no stderr at all, print takes stdout."""
+    try:
+        print("telegram-rig: %s" % text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), (sys.stderr or sys.stdout).fileno())
+
+
+def settle(held: dict, code: int, took: float) -> None:
+    """Settle the row to 0 or 2. A ledger that will not take it is a warning, never a failed send that a caller would
+    make again: the row stays at 3 and counts."""
+    with contextlib.suppress(OSError, ValueError):
+        print(end="", flush=True)  # what Telegram answered, before a wait on the ledger that a caller may cut short
+    try:
+        in_ledger(lambda lib: lib.settle_send(held["path"], held["row"], exit_code=code, seconds=took))
+    except (Refused, OSError, ValueError) as e:
+        warn("comms' send ledger was not settled (%s): this send's row stays at not proved" % e)
+
+
+def check_list(as_job: bool = False) -> bool:
+    """`check`'s line on the book: none for a list not switched, unless something about the book is owed. The job sends
+    nothing, so what keeps `send --self` alone from running is owed there and fails the rest."""
     said = which_list()
     if said["source"] == "old":
         if said["why"]:
@@ -629,6 +696,11 @@ def check_list() -> bool:
     if said["refused"]:
         print("FAIL  on the comms book: send --self and ideas refuse for this session: %s" % said["refused"])
         return False
+    try:
+        reserve(dry_run=True)
+    except Refused as e:
+        print("%s  on the comms book: ideas runs; send --self refuses for this session: %s" % ("owed" if as_job else "FAIL", e))
+        return as_job
     print("ok    on the comms book: it allows this session send --self and ideas; chats, read and send --to refuse")
     return True
 
@@ -717,7 +789,7 @@ def check_intake(cfg: dict, as_job: bool, ok: bool) -> int:
 
 
 def cmd_check(a: argparse.Namespace) -> int:
-    ready = check_list()
+    ready = check_list(a.as_job)
     return check_roads(a) if ready else check_roads(a) or 1
 
 
@@ -933,7 +1005,7 @@ def sign_text(text: str) -> str:
 
 
 def cmd_send(a: argparse.Namespace) -> int:
-    ask_the_list("send --self" if a.to is None else "send --to", account=a.to is not None)
+    counted = ask_the_list("send --self" if a.to is None else "send --to", account=a.to is not None)
     text = telegram_text(a.text)  # cleaned and trimmed as Telegram keeps it, so the copy it returns compares
     if not text:
         raise Refused("nothing to send")
@@ -955,9 +1027,27 @@ def cmd_send(a: argparse.Namespace) -> int:
         raise Refused("the bot is not paired here: the owner runs `telegram-rig bot pair` in a terminal, or copies "
                       "the paired bot.json from the host that paired")
     if a.dry_run:
+        if counted:
+            reserve(dry_run=True)
         print("would send to yourself, %d characters, as %s" % (n, bot_name({"username": bot.get("bot_username")})))
         return 0
     api = Api(bot["token"])
+    if not counted:
+        return bot_send(api, owner, text)
+    held, began = reserve(), time.monotonic()
+    try:
+        code = bot_send(api, owner, text)
+    except Refused as e:
+        warn(e)  # as main would say it, but before a wait on the ledger
+        settle(held, 2, time.monotonic() - began)
+        return 2
+    if code == 0:
+        settle(held, 0, time.monotonic() - began)
+    return code
+
+
+def bot_send(api: "Api", owner: int, text: str) -> int:
+    """One message to the owner: 0 proved, 3 where it may have gone, Refused where it did not go. Never sent twice."""
     try:
         # no parse_mode, and the text cleaned as tdlib cleans it: the text sent is the text Telegram keeps
         msg = api.call("sendMessage", chat_id=owner, text=text)
