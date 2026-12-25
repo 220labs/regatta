@@ -9,6 +9,9 @@
   runwhy.py work --repo DIR --branch B [--brief PATH]
                      the branch's frozen planning record (work-sizing S2) as JSON; DISPATCH_WORK hands it a carried
                      one. `null` when planning is unavailable; exits 2 on a malformed record
+  runwhy.py links [--merge | --repo DIR --branch B --brief PATH]
+                     what ties the run to other work (work-sizing S10), as JSON for its record: a fix round's kind and
+                     brief blob (fix_links), or, for a merge run, the source work DISPATCH_WORK hands it; {} for neither
   runwhy.py estimate the prompt's `Estimate:` line from DISPATCH_WORK alone; `Estimate: unknown` for none or one that
                      does not read
 
@@ -280,6 +283,14 @@ def work_header(text):
     return (found[0][0], checked_work(found[0][1])) if found else (None, None)
 
 
+def sibling(name):
+    """The file NAME.py beside this one, loaded by its path: a loader of this file need not have its folder on sys.path."""
+    spec = importlib.util.spec_from_file_location("work_" + name, Path(__file__).with_name(name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)   # cq: path-load the same-module grammar must load without core configuration
+    return mod
+
+
 def work_intent(text, project, keel=None, ref="HEAD", fallback=None, raw=""):
     """Read outcome membership before loading sizing or configuration, including for carried retries. FALLBACK (the
     branch) stands for the outcome of a brief that states none, so two such briefs never share one. RAW: the whole
@@ -290,9 +301,7 @@ def work_intent(text, project, keel=None, ref="HEAD", fallback=None, raw=""):
         lead = bug_member(issue.group(1), task.group(1) if task else fallback or "")
         return "bug", list(dict.fromkeys([lead] + [bug_member(x) for x in re.findall(r"^Rider: (.+)$", text, re.M)])), []
     # This same-module reader has no core dependency: a valid retry survives unavailable configuration.
-    spec = importlib.util.spec_from_file_location("work_briefdocs", Path(__file__).with_name("briefdocs.py"))
-    bd = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bd)   # cq: path-load the same-module grammar must load without core configuration
+    bd = sibling("briefdocs")
     steps = list(dict.fromkeys((step_path(project, doc, keel, ref), sid) for doc, sid in bd.work_steps(text, raw)))
     task = LINE["Task"].search(text)
     members = [step_member(*x) for x in steps] or [task_member(task.group(1) if task else fallback) if task or fallback else "unspecified"]
@@ -413,10 +422,15 @@ def work_record(text, project, read_doc=None, previous=None, at=None, sizer=None
                             "committed Course acceptance" if steps else "single task")
 
 
-def git_text(repo, ref, path):
-    p = subprocess.run(["git", "-C", str(repo), "show", "%s:%s" % (ref, path)],
-                       capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL, timeout=30)
+def git_said(repo, *args):
+    """What one git read in REPO prints, "" where it fails; it raises only where git does not run or answer in time."""
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, errors="replace",
+                       stdin=subprocess.DEVNULL, timeout=30)
     return p.stdout if p.returncode == 0 else ""
+
+
+def git_text(repo, ref, path):
+    return git_said(repo, "show", "%s:%s" % (ref, path))
 
 
 def read_record(path):
@@ -520,9 +534,8 @@ def earlier_work(repo, branch, work=None, cached=False, shared=None):
 
 
 def committed_brief(repo, ref, topic):
-    p = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff"],
-                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
-    paths = sorted(x for x in p.stdout.splitlines() if re.fullmatch(
+    listed = git_said(repo, "ls-tree", "-r", "--name-only", ref, "--", "docs/handoff")
+    paths = sorted(x for x in listed.splitlines() if re.fullmatch(
         r"docs/handoff/\d{4}-\d{2}-\d{2}-" + re.escape(topic) + r"\.md", x))
     return git_text(repo, ref, paths[-1]) if paths else ""
 
@@ -585,6 +598,99 @@ def branch_work(repo, branch, previous=None, brief=None):
     return earlier_work(repo, branch, work, shared=shared)
 
 
+def object_id(value):
+    """VALUE where it is a full git object id, else None."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) else None
+
+
+def session_links(repo, session):
+    """What SESSION's own run records in REPO tie it to: the frozen work's `original_id`, and a fix round's `fix_kind` and
+    `fix_blob`; {} where they name none. Records that disagree on the work leave `original_id` None, unknown for good,
+    rather than one of them to a reader that meets it once the other has expired. Never by branch or topic, which a later
+    work may reuse."""
+    if not repo or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(session or "")):
+        return {}
+    at, ids, fixes = os.path.realpath(str(repo)), set(), set()
+    for path in (Path.home() / "Library/Logs/claude-weekly/run-seed-runs").glob("*.%s.json" % session[:8]):
+        row = read_record(path)
+        if not isinstance(row, dict) or row.get("session") != session or os.path.realpath(str(row.get("repo") or "")) != at:
+            continue
+        try:
+            ids.add(checked_work(row.get("work"))["original_id"])
+        except (ValueError, TypeError, RecursionError):
+            pass   # a stretch whose work was not known names no other
+        if row.get("fix_kind") in ("build", "landing") and object_id(row.get("fix_blob")):
+            fixes.add((row["fix_kind"], row["fix_blob"]))
+    return {**({"original_id": ids.pop() if len(ids) == 1 else None} if ids else {}),
+            **(dict(zip(("fix_kind", "fix_blob"), fixes.pop())) if len(fixes) == 1 else {})}
+
+
+def fix_links(top, brief, branch=None):
+    """A fix round's `fix_kind` and `fix_blob` from its brief, BRIEF's path in checkout TOP at HEAD; {} for any other brief.
+    The blob is the brief's as the round was first written: an owner's answer, a requeue's note or a restore rewrites the
+    file, and the stop that wrote it and the run that takes it, on another clone too, must name one blob. A preparation
+    folds the commits that hold it away, so past HEAD's own history BRANCH's prepared source is read (prepared_from). A
+    version that does not read may be another round's: {}, never a later blob. It may fetch: never call it under a lock."""
+    handover = sibling("handover")
+
+    def versions(start):
+        """The brief's blobs in START's history, the newest first, bar the ones that took it off."""
+        for line in git_said(top, "--literal-pathspecs", "log", "-100", "--format=", "--raw", "--no-abbrev", "--no-renames",
+                             start, "--", brief).splitlines():
+            old = object_id((line.split(" ") + [""] * 4)[3])
+            if old and old.strip("0"):
+                yield old
+
+    blob = object_id(git_said(top, "rev-parse", "HEAD:%s" % brief).strip())
+    text = git_said(top, "cat-file", "blob", blob) if blob else ""
+    kind = handover.fix_kind(text)
+    if not kind:
+        return {}
+    for start in ("HEAD", None):
+        start = start or prepared_from(top, branch)
+        for old in versions(start) if start else ():
+            if old == blob:
+                continue
+            was = git_said(top, "cat-file", "blob", old)
+            if not was:
+                return {}
+            if not handover.same_fix_round(was, text):
+                return {"fix_kind": kind, "fix_blob": blob}
+            blob, text = old, was
+    return {"fix_kind": kind, "fix_blob": blob}
+
+
+def prepared_from(top, branch):
+    """The commit BRANCH's last preparation in checkout TOP curated its brief off (build-review's _preparation_sources), or
+    None where there is none, or no core to ask."""
+    if not branch:
+        return None
+    try:
+        load_common()
+        import common
+    except ImportError:
+        return None
+    review = common.load_source("work_review", str(Path(__file__).with_name("build-review")))
+    # the receipt as it reads (validated=False): an end that put the brief back is done with it, and its source still
+    # holds the round; it must still name this branch and a preparation HEAD stands on
+    return next(review._preparation_sources(str(top), branch, git_said(top, "rev-parse", "HEAD").strip(), validated=False), None)
+
+
+DOC_SHAPE = re.compile(r"(?:[\w.-]{1,100}:)?[\w.@+-][\w./@+-]{0,199}\.md|doc:[0-9a-f]{24}", re.A)   # plumb's DOC_REF: a doc's
+                                                                          # name that may leave the node as it stands
+
+
+def split_ref(project, doc, sid):
+    """A split's child, step SID of DOC, as an export spells that step in the child's own `work.members`: a doc in no
+    shape that may leave is its digest. None for no step's id."""
+    if not re.fullmatch(r"S\d{1,4}[a-z]?", str(sid or ""), re.A):
+        return None
+    name = step_member(step_path(project, doc), sid).rsplit("#", 1)[0]
+    if not DOC_SHAPE.fullmatch(name) or ".." in name:
+        name = "doc:" + hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()[:24]
+    return "%s#%s" % (name, sid)
+
+
 def estimate_header(work):
     p = (work or {}).get("planned") or {}
     if p.get("code") is not None and p.get("tests") is not None:
@@ -642,6 +748,11 @@ def main(argv):
     w.add_argument("--repo", required=True)
     w.add_argument("--branch", required=True)
     w.add_argument("--brief")
+    k = sub.add_parser("links")
+    k.add_argument("--repo")
+    k.add_argument("--branch")
+    k.add_argument("--brief")
+    k.add_argument("--merge", action="store_true")
     sub.add_parser("estimate")   # the prompt's line, from DISPATCH_WORK alone: what the run record holds
     a = ap.parse_args(argv)
     if a.cmd == "estimate":
@@ -667,6 +778,16 @@ def main(argv):
                   % type(error).__name__, file=sys.stderr)
             record = None
         print(json.dumps(record, separators=(",", ":")))
+        return 0
+    if a.cmd == "links":
+        try:
+            work = handed_work() if a.merge else None
+            links = {"original_id": work["original_id"], "relation": "merge"} if work else \
+                fix_links(a.repo, os.path.relpath(a.brief, a.repo), a.branch) if a.repo and a.brief and not a.merge else {}
+        except (Exception, SystemExit) as error:   # noqa: BLE001  # cq: broad-except a link never costs the start
+            print("runwhy: links not read (%s)" % type(error).__name__, file=sys.stderr)
+            links = {}
+        print(json.dumps(links, separators=(",", ":")))
         return 0
     if a.cmd == "verb":
         if brief_reason(read_brief(a.brief))[0] == "issue":

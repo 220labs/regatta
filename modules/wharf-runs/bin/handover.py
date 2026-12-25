@@ -768,19 +768,26 @@ HEADING_ITEM = re.compile(r"^#{3,6}\s+\**D\d+\**\s*[—–\-.:]")   # a D-item w
 BLOB = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
-def unfenced(text):
-    """TEXT's lines outside fenced code, as CommonMark fences it: a backtick or tilde run of three or more, closed only
-    by a run of the same character at least as long with nothing after it."""
+def fenced(text):
+    """TEXT's lines, each with whether it is fenced code or a fence, as CommonMark fences it: a backtick or tilde run of
+    three or more, closed only by a run of the same character at least as long with nothing after it."""
     fence = None
     for line in (text or "").splitlines():
         m = FENCE.match(line)
         if fence:
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
                 fence = None
+            yield line, True
         elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             fence = m.group(1)
+            yield line, True
         else:
-            yield line
+            yield line, False
+
+
+def unfenced(text):
+    """TEXT's lines outside fenced code."""
+    return (line for line, code in fenced(text) if not code)
 
 
 def names_fix_round(text):
@@ -842,6 +849,34 @@ def fixes_owed(text):
     heads = [line for line in unfenced(text) if SECTION_HEAD.match(line)
              and not any(r.match(line) for r in (D_SECTION, FEEDBACK_SECTION, CONTINUE_SECTION))]
     return bool(heads and (FIX_ROUND_HEAD.match(heads[-1]) or PARK_HEAD.match(heads[-1])))
+
+
+def fix_heads(text):
+    """TEXT's fix round headings outside fenced code, in order: every round a park or a stopped landing wrote in it."""
+    return [line for line in unfenced(text) if PARK_HEAD.match(line) or FIX_ROUND_HEAD.match(line)]
+
+
+def same_fix_round(older, newer):
+    """Whether NEWER is the brief OLDER with its last fix round still as it was written: the same headings, a day's second
+    round over a rewritten brief having one alike, and each line of the round still there. An answer fills a `➤` line
+    and a note adds its own, so neither ends the round."""
+    def lines(text):
+        kept, on = set(), False   # the last round's own lines, up to the next section
+        for line, code in fenced(text):
+            if not code and (PARK_HEAD.match(line) or FIX_ROUND_HEAD.match(line)):
+                kept, on = set(), True
+            elif not code and re.match(r"#{1,2} ", line):
+                on = False
+            elif on and "➤" not in line:
+                kept.add(line.strip())
+        return kept
+    return fix_heads(older) == fix_heads(newer) and lines(older) <= lines(newer)
+
+
+def fix_kind(text):
+    """Whose round of fixes a brief asks for (fixes_owed): `build` a parked build's, `landing` a stopped landing's, by its
+    last fix heading; None for any other brief."""
+    return None if not fixes_owed(text) else "build" if PARK_HEAD.match(fix_heads(text)[-1]) else "landing"
 
 
 # review-vendors (the landing half of S4 and S6): a vendor landing review round is a fix round whose section carries

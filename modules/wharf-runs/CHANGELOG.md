@@ -6,6 +6,11 @@
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command
   calls it yet (`tests/test_pickup.sh`).
+- work-sizing S10 (2026-12-25): a build's rotation row and its `build-review` record name the work it was (`original_id`),
+  read from the session's own run record; the loop, and a vendor build's row, name the commit it ended on (`build_tip`),
+  and a split its child step (`split_ref`). A fix round's run records `fix_kind` and `fix_blob`, and `build-review park` logs the stopped build's work
+  against the same blob (`kind: fix-link`). A merge run keeps the work of the build it serves instead of planning its own.
+  Work that is not known stays so, and no start, cap or review decision reads any of it.
 - early-redesign S16 (2026-12-25): `build-review` can reserve a step's one early redesign decision on origin's round ref
   before a judge starts (`reserve_approach`, a `Build-review: approach` commit). One host wins, an uncertain write asks
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash

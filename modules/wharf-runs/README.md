@@ -44,6 +44,16 @@ ordering unit, max(code/150, tests/400); sum each axis before computing a union'
 `wharf check --json` emits each step's versioned `sizing` observation in Course docs and blueprints.
 `blueprintlib.plan_sizing(text, project)` exposes the same records to planners and trim.
 
+Which work a run was (`work-sizing` S10): its run record's `work` is the one source, matched by exact repo and session
+(`runwhy.py`'s `session_links`), never by branch or topic. A builder rotation row and a build's `build-review` record copy
+its `original_id` as they are made, null for a session whose records disagree by then and left out where none says; a
+finish's loop copies none. `build_tip` is HEAD as the loop ended, a brief its end put back included, and on a vendor
+build's row the commit it handed over (a Claude build's row has none); a land-split names its child step, `split_ref`.
+A fix round's run record and rows hold `fix_kind` (`build` or `landing`) and `fix_blob`, the brief as the round was first
+written, so an owner's answer or a requeue's note changes neither. `build-review park` writes the stopped build's
+`original_id` beside the same `fix_blob` on a log line of its own (`kind: fix-link`), which joins the two across hosts.
+A merge run is handed the work of the build it serves (`relation: merge`), and handed none has none. No start, cap or review reads any of these.
+
 `wharf-runs/bundle-units` is a project-shaped overhead dial, declared default `shadow`, bounded to
 `shadow|1|2|3`; `wharf bundle-units --project NAME` is its trial/read-back command. Unset, it reads
 the declared `shadow`; a malformed selection or an unreadable config reads `unknown` (exit 2) and leaves today's behavior. Set to `shadow`, each

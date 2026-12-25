@@ -239,7 +239,7 @@ PY
 check "$(python3 "$T/poll.py" "$QB" "$T/repo")" "2 True True" "the 60 s poll's claim reuses a hold judged within AFTER_RECHECK; every other claim judges again"
 
 echo "the fired run: origin/main merged in first, a merge and never a rebase; a conflict is no start"
-eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
+eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^plan_work() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
 core="${core:-$(cd "$B/../../regatta/hooks" && pwd)}"; start_floor_gate() { :; }   # the floor's own cases: 3k, 3n and test_queue
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wt" -b "$BR-next" origin/main 2>/dev/null
@@ -1112,6 +1112,7 @@ gd = pathlib.Path(subprocess.check_output(["git", "-C", wt, "rev-parse", "--abso
 own = json.loads((gd / "owner.json").read_text()) if (gd / "owner.json").exists() else {}
 pathlib.Path(os.environ["STUB_MERGE_SEEN"]).write_text(json.dumps({
     "merge_for": os.environ.get("DISPATCH_MERGE_FOR"),
+    "work": os.environ.get("DISPATCH_WORK"),
     "owner_session": own.get("session"),
     "msid": msid,
     "merge_qid": os.environ.get("DISPATCH_MERGE_QID"),
@@ -1188,6 +1189,7 @@ echo main-v2 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}"
 echo main-v2 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 2"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
 rm -f "$T/merge-seen.json"
 ( s2; wt="$T/s2-cf"; branch="$BR-s2cf"; topic=s2cf;
+  work_json='{"version":1,"original_id":"aaaaaaaaaaaaaaaaaaaaaaaa","bundle_id":"bbbbbbbbbbbbbbbbbbbbbbbb","kind":"task","members":["unspecified"]}'
   set_fail_class() { echo "FAIL_CLASS=$1:$2"; }
   VENDOR_MERGE_RUN="$T/merge-stub.sh" STUB_MERGE_ACTION=resolve STUB_MERGE_SEEN="$T/merge-seen.json" base_merge; echo "rc=$?" ) > "$T/out" 2>&1
 has "$T/out" "rc=0" "real conflict resolved by merge run: proceeds (rc=0)"
@@ -1199,6 +1201,7 @@ check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1]))[-1]; pri
   "passed claude opus pass" "  and Opus judged the Sonnet run's merge before its commit (S14, D4-A)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["merge_for"], d["owner_session"]==d["msid"])' "$T/merge-seen.json")" \
   "start-merge:$BR-s2cf True" "  merge run carried non-empty DISPATCH_MERGE_FOR and held worktree owner lock"
+check "$(python3 -c 'import json,sys; print(json.loads(json.load(open(sys.argv[1]))["work"])["original_id"])' "$T/merge-seen.json")" "aaaaaaaaaaaaaaaaaaaaaaaa" "  and the work of the build it starts for (work-sizing S10)"
 check "$([ -e "$(git -C "$T/s2-cf" rev-parse --git-dir)/claude/owner.json" ] && echo left || echo gone)" "gone" "  owner lock cleaned up after start merge run"
 # 3e (round 1's review): the merge run puts back the lock it replaced, dispatch's hand-over to the run included
 echo main-v3 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
@@ -1345,6 +1348,13 @@ check "$([ -e "$T/merge-seen.json" ] && echo ran || echo none):$(cfopen)" "none:
 for i in 1 2 3 4; do cf wait; done
 has "$T/out" "FAIL_CLASS=wait:merge-run-wait" "a fourth refused start on one main tip still waits: a start merge holds no slot"
 hasnt "$T/out" "merge-conflict" "  never parked as a conflict"
+# work-sizing S10: a brief changed since the claim: the merge run serves the work the fire plans, not the claim's
+CFB="docs/handoff/${BR##*/}-s2cf.md"; mkdir -p "$T/s2-cf/docs/handoff"; echo "Task: another task" > "$T/s2-cf/$CFB"
+git -C "$T/s2-cf" add "$CFB"; git -C "$T/s2-cf" commit -qm "brief: another task"; rm -f "$T/merge-seen.json"
+cf wait 'work_json='"'"'{"version":1,"original_id":"aaaaaaaaaaaaaaaaaaaaaaaa","bundle_id":"bbbbbbbbbbbbbbbbbbbbbbbb","kind":"task","members":["unspecified"]}'"'"
+check "$(python3 -c 'import json,sys; print(json.loads(json.load(open(sys.argv[1]))["work"])["original_id"])' "$T/merge-seen.json")" \
+  "$(python3 "$B/runwhy.py" work --repo "$T/s2-cf" --branch "$BR-s2cf" | python3 -c 'import json,sys; print(json.load(sys.stdin)["original_id"])')" "a brief changed since the claim: the merge run is handed the new task's work"
+git -C "$T/s2-cf" reset -q --hard HEAD~1
 # the fix round's finding 4: a `started` row whose launcher may still run (its pid and start time match, or no start
 # time to compare) waits for it; one whose pid another process holds now (another start time) is a run cut short
 LEDG="$(git -C "$T/s2-cf" rev-parse --path-format=absolute --git-common-dir)/claude/merge-runs.json"

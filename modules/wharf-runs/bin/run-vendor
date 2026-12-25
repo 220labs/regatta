@@ -1518,6 +1518,9 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
     env = {k: val for k, val in os.environ.items()
            if not k.startswith("DISPATCH_") and k not in ("REGATTA_BUILD_AGENT", "CLAUDE_CODE_SESSION_ID")}
     env.update(DISPATCH_MERGE_FOR=str(owner.get("merge_for") or owner.get("session") or ""), DISPATCH_LOG=str(log))
+    # the work it serves, as dispatch froze it (work-sizing S10): its record names its source, never a plan of its own
+    if isinstance(owner.get("work"), dict):
+        env["DISPATCH_WORK"] = json.dumps(owner["work"], separators=(",", ":"))
     # a start merge's claimed job (dispatch's DISPATCH_MERGE_QID): its reservation is the slot this run serves, which
     # the nested start's count leaves out, or a host whose last slot that claim took refuses every merge run (round 2)
     if os.environ.get("DISPATCH_MERGE_QID"):
@@ -2727,7 +2730,7 @@ def _remedy_run(a: argparse.Namespace, stops: contextlib.ExitStack) -> int:
                 and time.time() - owner.get("seen", 0) < v.common.OWNER_TTL):
             raise ForNow("another session holds this worktree")
         v.common.write_owner(gd, sid, branch)
-        merge_owner = {"session": sid, "pause": threading.Event(), "lock": threading.Lock()}
+        merge_owner = {"session": sid, "work": state.get("work"), "pause": threading.Event(), "lock": threading.Lock()}
         outcome, exit_code, why, held_code, head = "held", 1, "remedy failed", code, None
         stopped, before = False, None
         try:
@@ -3040,7 +3043,7 @@ def run(a):
         v.common.write_owner(gd, sid, branch)
         stop_owner = threading.Event()
         # merge_run holds the worktree's lock for its own run: the pause and the writes under one lock, as one step
-        merge_owner = {"session": sid, "pause": threading.Event(), "lock": threading.Lock()}
+        merge_owner = {"session": sid, "work": state.get("work"), "pause": threading.Event(), "lock": threading.Lock()}
         state_lock = threading.RLock()
 
         def merge_disk():
@@ -5503,7 +5506,13 @@ def _claude_merge_run_marked(args, wt, gd, files):
     before = v.git(wt, "rev-parse", "HEAD")
     repo = os.path.realpath(str(merge_home(wt).parent.parent))
     rec = Path(args.record) if args.record else (gd / "start-merge.log")
-    owner = {"session": None, "merge_for": "start-merge:" + args.branch,
+    try:
+        import runwhy
+        work = runwhy.handed_work()
+    except ValueError:
+        work = None   # dispatch refuses a malformed record itself, on the build's own start
+    os.environ.pop("DISPATCH_WORK", None)   # handed to the merge run alone, never to the check or the judge
+    owner = {"session": None, "merge_for": "start-merge:" + args.branch, "work": work,
              "pause": threading.Event(), "lock": threading.Lock()}
     try:
         mode = merge_mode(args.mode or "default", args.branch, repo)

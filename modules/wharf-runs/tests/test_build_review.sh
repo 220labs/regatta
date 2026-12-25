@@ -5857,6 +5857,7 @@ has "$(rtrl "$W8")" "Build-review: split session=s8 hit=" "  a split trailer on 
 has "$(rtrl "$W8")" "step=S2 doc=docs/plan.md" "  naming the step and the doc"
 check "$(js "$R8" 'd["outcome"], d["split"]["step"], d["split"]["from"], d["coverage"]["covered"]')" "('land-split', 'S2', ['S1'], False)" \
   "  the record: ended land-split, its split, not covered"
+check "$(js "$R8" 'd["split_ref"], d["build_tip"] == d["tip"]')" "('docs/plan.md#S2', True)" "  the child step by name, and the commit it ended on"
 out=$(br gate "$W8" --session s8); check "$?" "0" "  gate: the hand-over's launch passes (the stop lifted by the split)"
 out=$(CLAUDE_CODE_SESSION_ID=fin br covers "$W8"); check "$?" "1" "  covers: no, /finish reviews the landing"
 has "$out" "ended land-split" "    saying why"
@@ -7620,6 +7621,10 @@ export CLAUDE_CODE_SESSION_ID=s0
 echo "== work-sizing S4: split pairs, D2 bands/rounds, hold causes, rule B axes and R6 weekly invariance"
 python3 "$B/../tests/work_sizing_s4.py" "$B" "$T"
 check "$?" "0" "work_sizing_s4 regressions"
+
+echo "== work-sizing S10: a build's work on its loops, its fix round and its split"
+python3 "$B/../tests/work_sizing_s10.py" "$B" "$T"
+check "$?" "0" "work_sizing_s10 cases"
 
 echo "== landing-review (review-vendors S4+S6): vendor landing review routing, credit, floors and loop guard"
 RGL_LREV=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-lrev.jsonl"

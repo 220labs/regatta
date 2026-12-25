@@ -1788,6 +1788,23 @@ print("12", wr("s-never", started="0"))
 print("13", wr("s-busy", started="1", step="kept:s-first"))
 print("14", wr("s-redrawn", started="1", step="redrawn:odds0"))
 print("15", wr("s-new", started="1", step="new"))
+# work-sizing S10: the row takes the work of the session's own run record, whichever road writes it
+runs = os.path.join(c.LOGS, "run-seed-runs"); os.makedirs(runs, exist_ok=True)
+def ran(sid, n, oid, **kw):
+    w = oid and {"version": 1, "original_id": oid * 24, "bundle_id": oid * 24, "kind": "task", "members": ["unspecified"]}
+    with open(os.path.join(runs, "%d-repo.worker.%s.json" % (n, sid[:8])), "w") as f:
+        json.dump(dict(kw, session=sid, repo=R, work=w), f)
+def links(sid, started="1", end=None):
+    a = argparse.Namespace(repo=R, branch=br, topic="worker", session=sid, account="", queue="", brief="", started=started,
+                           step="new", end=end)
+    c.write_row(c.arm_of("sonnet-high:1:%s:0" % U), a)
+    r = c.read_jsonl(path)[-1]
+    return " ".join("%s=%s" % (k, str(r[k])[:5]) for k in ("original_id", "fix_kind", "fix_blob", "build_tip") if k in r) or "-"
+ran("w-claude", 1, "a", fix_kind="build", fix_blob="b" * 40)
+ran("w-null", 1, None); ran("w-two", 1, "a"); ran("w-two", 2, "c")
+print("19", links("w-claude"), "|", links("w-claude", started="0"))
+print("20", links("w-claude", end={"tip": "d" * 40, "started": 1}), "|", links("w-claude", end={"tip": None, "outcome": "failed"}))
+print("21", links("w-null"), "|", links("w-none"), "|", links("w-two"))
 PY
 python3 "$T/step.py" "$B" "$R" "$UNTIL" "$ODK" "$T/ap.json" "$T/repos.json" > "$T/step.out" 2>&1
 sl() { sed -n "s/^$1 //p" "$T/step.out"; }
@@ -1809,6 +1826,10 @@ check "$(sl 12)" "None True None None None" "a never-started row is marked so an
 check "$(sl 13)" "None False s-first kept None" "a started row with its step's word says kept and from whom"
 check "$(sl 14)" "None False None redrawn odds0" "  a redrawn one says why"
 check "$(sl 15)" "None False None new None" "  a --next's says new"
+W19="original_id=aaaaa fix_kind=build fix_blob=bbbbb"
+check "$(sl 19)" "$W19 | $W19" "a run's row names the work and the fix round its own record holds, one that never started too"
+check "$(sl 20)" "$W19 build_tip=ddddd | $W19" "  a vendor end's the commit it ended on beside them, where it has one"
+check "$(sl 21)" "- | - | original_id=None" "  null work and no record leave it out; a session whose records disagree says unknown"
 grep -q Traceback "$T/step.out" && { echo "  FAIL the step cases crashed"; sed 's/^/         | /' "$T/step.out" | head -20; fails=$((fails+1)); }
 
 echo "the watcher writes a visible run's row once its start is known (dispatch-rc's coin_row)"

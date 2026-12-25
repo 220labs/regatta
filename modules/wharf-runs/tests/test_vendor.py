@@ -2781,6 +2781,7 @@ owner = json.load(open(os.path.join(gd, "claude", "owner.json"))).get("session")
 if os.environ.get("MERGE_CALLS"):
     with open(os.environ["MERGE_CALLS"], "a") as out:
         out.write(json.dumps({"argv": a, "merge_for": os.environ.get("DISPATCH_MERGE_FOR"), "owner": owner,
+                              "work": json.loads(os.environ.get("DISPATCH_WORK") or "null"),
                               "launched_by": os.environ.get("DISPATCH_LAUNCHED_BY"),
                               "agent": os.environ.get("REGATTA_BUILD_AGENT"),
                               "merge_live": os.path.exists(os.path.join(gd, "claude", "merge-run-live"))}) + "\n")
@@ -8371,6 +8372,8 @@ sys.exit(m.main())
     def test_a_conflict_is_settled_by_a_merge_run_and_the_build_goes_on(self):
         tip = self.conflict_on_main("g.py")
         judged = self.root / "judge.calls"
+        work = {"version": 1, "original_id": "a" * 24, "bundle_id": "b" * 24, "kind": "task", "members": ["unspecified"]}
+        self.record.write_text(json.dumps(dict(json.loads(self.record.read_text()), work=work)))
         r = self.launch(CLEAN_REVIEWS="1", MERGE_STUB="resolve", MERGE_CALLS=str(self.root / "merge.calls"),
                         MERGE_JUDGE_CALLS=str(judged))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -8397,6 +8400,7 @@ sys.exit(m.main())
         [call] = self.merge_calls()
         self.assertEqual(call["argv"][3], "merge · build")
         self.assertEqual(call["merge_for"], s["session"], "the merge run's record names the build it serves")
+        self.assertEqual(call["work"], work, "and is handed that build's work whole (work-sizing S10)")
         self.assertIsNone(call["agent"], "the merge run is no vendor session")
         self.assertNotEqual(call["owner"], s["session"], "the merge run holds the worktree's lock while it works")
         self.assertIn("merge-build", call["argv"][1].splitlines()[0], "named merge-<topic> by session_name")

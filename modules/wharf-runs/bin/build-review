@@ -1690,6 +1690,20 @@ def latch_full(rec, road):
     return rec
 
 
+def runwhy_mod():
+    return _load_source("review_runwhy", str(HERE / "runwhy.py"))
+
+
+def run_links(repo, session):
+    """The work SESSION's own dispatch record in REPO froze, and its fix round (runwhy's session_links); {} where none
+    says, or nothing reads: a stamp never costs the loop."""
+    try:
+        return runwhy_mod().session_links(repo, session)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the loop
+        print("build-review: the run's work was not read (%s)" % type(e).__name__, file=sys.stderr)
+        return {}
+
+
 def fresh_record(wt, branch, repo, session, phase="build"):
     d = {"branch": branch, "session": session, "repo": repo, "project": os.path.basename(repo),
          "worktree": git(wt, "rev-parse", "--show-toplevel") or "", "started": int(time.time()), "rounds": []}
@@ -1701,6 +1715,8 @@ def fresh_record(wt, branch, repo, session, phase="build"):
             # run-vendor's mark of a vendor landing review round (its brief's `Review: landing` line): no build turn ran,
             # so this loop reviewed code another builder wrote, and `covers` credits it by LANDING_KEY, not builder-oversight
             d["review"] = LANDING
+    if phase != "finish":   # a finish's own task is no build's work (work-sizing S10); its source is the build's to hand on
+        d.update(run_links(repo, session))
     return d
 
 
@@ -1724,6 +1740,13 @@ def own_stub(path, branch, session):
     return s if s and s.get("branch") == branch and s.get("session") == session and s.get("loop_full") else None
 
 
+def build_tip_of(wt, rev, phase=None):
+    """{"build_tip": REV's full id}, the commit a build's loop ended on; {} for a finish's loop or a REV that does not
+    read."""
+    tip = git(wt, "rev-parse", "--verify", "--quiet", "%s^{commit}" % rev) if rev and phase != "finish" else None
+    return {"build_tip": tip} if tip else {}
+
+
 def log_died(wt, repo, branch, old, why, ended=None):
     """OLD, a loop record found in WT on BRANCH that never ended and is about to be replaced, in the log as `died`, ENDED
     then (now, by default)."""
@@ -1743,7 +1766,8 @@ def log_died(wt, repo, branch, old, why, ended=None):
          "hold_cause": build_hold_cause("died", why, old.get("rounds") or ()),
          "first_review_pair": first_pair_of(old),
          "landed_pair": landed,
-         "planned_pair": planned_pair_of(wt, old_branch, tip=plan_tip) if plan_tip else None})
+         "planned_pair": planned_pair_of(wt, old_branch, tip=plan_tip) if plan_tip else None,
+         **build_tip_of(wt, tip if tip_ok else None, old.get("phase"))})
 
 
 def replace_record(wt, path, old, fresh, branch, repo, session):
@@ -10000,6 +10024,20 @@ def park_item(n, topic, left, why_ask):
         "  ➤ Answer:\n" % (n, topic, "?" if left is None else left, time.strftime("%Y-%m-%d"), why_ask))
 
 
+def log_fix_link(d, wt, rel):
+    """The stopped loop D's work tied to the fix brief REL the park just committed, a log line of its own since the end's
+    is written already (work-sizing S10): the run that takes that brief records the same `fix_blob`, on whichever host
+    claims it. No line for a loop whose work is not known, or a brief that does not read."""
+    try:
+        links = runwhy_mod().fix_links(wt, rel) if d.get("original_id") else {}
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the park
+        print("build-review: the fix brief was not linked (%s)" % type(e).__name__, file=sys.stderr)
+        return
+    if links:
+        log(dict({k: d[k] for k in ("project", "repo", "branch", "session", "agent", "started") if k in d},
+                 kind="fix-link", at=int(time.time()), original_id=d["original_id"], relation="retry", **links))
+
+
 def park_line(kind, what):
     """A closing line of the core's kind (`waiting`, `pending`), its mark first; the plain prefix with no core."""
     common = core()
@@ -10222,7 +10260,7 @@ def checked_verb(wt: str, path: Path, branch: str, repo: str, d: dict, phase: st
     done = dict(d, checked={"at": now_s, "tip": rev, "by": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
                             "summary": os.path.realpath(summary)},
                 reviewed_at=d.get("ended"), reviewed_tip=end_tip, tip=rev, outcome="clean",
-                landed_pair=landed_size(wt, base, rev, record=d))
+                landed_pair=landed_size(wt, base, rev, record=d), **build_tip_of(wt, rev, phase))
     if phase == "build":
         done["coverage"] = coverage(wt, base, record=done)
     if moved():
@@ -11113,6 +11151,7 @@ def park(wt, d, branch, repo, session, dry=False):
             park_restore(wt, p, rel, text, existed)
             print("build-review: not parked: the fix round's brief was not committed (%s)" % err, file=sys.stderr)
             return 2
+        log_fix_link(d, wt, rel)
         # the park counted before the dispatch: a round whose count cannot be written could be dispatched again by
         # every later cap, so it asks instead (the brief already holds the findings)
         sha, werr = append(wt, branch, "Build fix round %d dispatched after the cap" % (n + 1),
@@ -11197,6 +11236,8 @@ def park(wt, d, branch, repo, session, dry=False):
         park_restore(wt, p, rel, text, existed)
         return park_unnumbered(d, wt, p, rel, text, existed, section, stood, topic, why_ask,
                                "the D-item was not committed (%s)" % err)
+    if section.startswith("#"):   # the section's first commit: a refused dispatch's note under it was linked above
+        log_fix_link(d, wt, rel)
     ask = park_tool("BUILD_REVIEW_ASK", (core().tool("ask") if core() is not None else None),
                     HERE.parent.parent / "helm" / "bin" / "ask")
     r = subprocess.run([ask, "relay", str(p), "D%d" % k], cwd=str(wt), capture_output=True, text=True) if ask else None
@@ -11729,6 +11770,8 @@ def park_unnumbered(d, wt, p, rel, text, existed, section, stood, topic, why_ask
             park_restore(wt, p, rel, text, existed)
             print("build-review: not parked: the findings were not committed (%s)" % err, file=sys.stderr)
             return 2
+        if section.startswith("#"):
+            log_fix_link(d, wt, rel)
     print("build-review: no D-item written: %s; %s holds the findings, and %s" % (why_keel, rel, why_ask),
           file=sys.stderr)
     # nothing to relay (no item was written), so the line is in the core's exempt words and names no D-id, brief or
@@ -12728,7 +12771,7 @@ def main(argv):
         # a held (or diverging) loop reopened by the session the answer woke: its rounds still count against the cap,
         # and its next end writes a second log line for the same (session, started), which a reader takes the last of.
         # An end reopens it too: a held loop at the cap must still be able to end cap (the finish review)
-        for k in ("ended", "outcome", "why", "tip", "hold_cause", "landed_pair", "steps"):
+        for k in ("ended", "outcome", "why", "tip", "hold_cause", "landed_pair", "steps", "build_tip", "split_ref"):
             d.pop(k, None)
         if d.get("first_review_pair") is None:
             d.pop("first_review_pair", None)
@@ -13263,6 +13306,10 @@ def main(argv):
         d["split"] = dict(split_info, trailer=sha)
         if strict:
             d["split"].setdefault("session", session)   # the trailer's writer, which another host's end keeps
+        try:
+            d["split_ref"] = runwhy_mod().split_ref(repo, split_info["doc"], split_info["step"])   # work-sizing S10: the child
+        except Exception as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the end it rides on
+            print("build-review: the split's child was not named (%s)" % type(e).__name__, file=sys.stderr)
         if phase == "finish" and split_info.get("fixed"):
             # a landing's own loop lands the trip round's fixes with no review after them: say so in the PR body, as
             # fixed-at-cap does (D4-B), never unmarked (the landing review)
@@ -13342,7 +13389,8 @@ def main(argv):
              first_review_pair=first_pair_of(d),
              landed_pair=landed_size(a.worktree, base_ref(a.worktree, repo), "HEAD", record=d),
              planned_pair=planned_pair_of(a.worktree, branch, pending=None if d.get("rounds") else
-                                          "finish" if d.get("review") == LANDING else phase))
+                                          "finish" if d.get("review") == LANDING else phase),
+             **build_tip_of(a.worktree, "HEAD", phase))
     if a.outcome == "clean" and steps_said:
         d["steps"] = steps_said.strip()
     if cleanish and last.get("narrow"):

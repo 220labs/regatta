@@ -2114,7 +2114,28 @@ STUB_RUN=work STUB_LOCK=1 DISPATCH_HOST=laptop YABAI_OFF=1 DISPATCH_LOG="$T/rc-f
 has "$T/claude.calls" "-n fix-demo " "  the session is named fix-demo, never build-demo"
 check "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("why", {}).get("kind"))' "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "issue" \
   "  the rc road's record states the reason too"
-git -C "$DWF" reset -q --hard HEAD~1 && git -C "$DWF" push -q -f origin "$BR" && git -C "$T/repo" fetch -q origin "+$BR:refs/remotes/origin/$BR"   # the later cases read the tip as it was
+printf '\n## Build fix round 2026-12-25\n\nFix it.\n' >> "$DWF/docs/handoff/2026-10-02-demo.md"; git -C "$DWF" commit -qam "Docs: build fix round 1"
+FB=$(git -C "$DWF" rev-parse HEAD:docs/handoff/2026-10-02-demo.md)
+printf '\n## D-list\n\n- **D1 — Cap park: demo**\n  ➤ Answer: A\n' >> "$DWF/docs/handoff/2026-10-02-demo.md"; git -C "$DWF" commit -qam "an answer"
+git -C "$DWF" push -q origin "$BR"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+DISPATCH_LOG="$T/fixlink.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+FL=$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)
+# the same start with its links unread: a git first on PATH that prints no blob by its id
+mkdir -p "$T/noblob"; printf '#!/bin/sh\ncase "$*" in *"cat-file blob"*) exit 1;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/noblob/git"; chmod +x "$T/noblob/git"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+PATH="$T/noblob:$PATH" DISPATCH_LOG="$T/fixlink2.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(python3 -c '
+import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+own = {"session", "log", "label", "pid", "runner_pid", "started", "ended", "put_at", "proc_start", "runner_start",
+       "watcher", "watcher_start", "attempt"}   # each run has its own; `attempt` counts the second start of one brief
+print(a["session"] != b["session"], sorted(k for k in set(a) | set(b) if k not in own and a.get(k) != b.get(k)))' \
+  "$FL" "$(ls -t "$HOME/Library/Logs/claude-weekly/run-seed-runs"/*.json | head -1)")" "True ['fix_blob', 'fix_kind']" \
+  "a start with its links and one without differ in the links alone (work-sizing S10)"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d.get("fix_kind"), d.get("fix_blob"), d.get("fix_round"))' "$FL")" "build $FB None" \
+  "a build's fix round: its record names the round's kind and the brief as the park wrote it, past the owner's answer (work-sizing S10)"
+git -C "$DWF" reset -q --hard HEAD~3 && git -C "$DWF" push -q -f origin "$BR" && git -C "$T/repo" fetch -q origin "+$BR:refs/remotes/origin/$BR"   # the later cases read the tip as it was
 
 : > "$T/open.calls"; : > "$T/claude.calls"
 LOCK="$(git -C "$T/repo/.claude/worktrees/demo" rev-parse --absolute-git-dir)/claude/owner.json"
@@ -5377,10 +5398,17 @@ has "$T/cont2.log" "session $OLD busy" "  its own turn read as its start"
 hasnt "$T/cont2.log" "never busy" "  never \"never busy\""
 check "$(python3 -c 'import importlib.machinery, sys; m = importlib.machinery.SourceFileLoader("rc", sys.argv[1]).load_module(); print(m.resumed_since({"resumed_from": "x", "started": 100}), m.resumed_since({"started": 100}))' "$B/dispatch-rc")" \
   "98.0 None" "resumed_since: a continued run's own entries begin at its start (2 s of slack), any other run's none"
-DISPATCH_MERGE_FOR=s-build DISPATCH_LOG="$T/merge-rec.log" "$B/dispatch" --start go "$T/repo" "merge · recdemo" --headless >/dev/null 2>&1
+SRC='{"version":1,"original_id":"aaaaaaaaaaaaaaaaaaaaaaaa","bundle_id":"bbbbbbbbbbbbbbbbbbbbbbbb","kind":"task","members":["unspecified"]}'
+DISPATCH_WORK="$SRC" DISPATCH_MERGE_FOR=s-build DISPATCH_LOG="$T/merge-rec.log" "$B/dispatch" --start go "$T/repo" "merge · recdemo" --headless >/dev/null 2>&1
 MR=$(ls -t "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.merge-recdemo.*.json 2>/dev/null | head -1)
 check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s.get("merge_for"), repr(s.get("no_push")))' "$MR" 2>&1)" "s-build 1" \
   "a vendor build's merge run: its record names the build it serves and is no_push, a number (merge-hold-heal)"
+check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s["work"] == json.loads(sys.argv[2]), s.get("original_id"), s.get("relation"), "links" in s)' "$MR" "$SRC" 2>&1)" \
+  "True aaaaaaaaaaaaaaaaaaaaaaaa merge False" "  and keeps that build's work whole, named as its source, never a plan of the branch's (work-sizing S10)"
+DISPATCH_WORK=null DISPATCH_MERGE_FOR=s-build DISPATCH_LOG="$T/merge-rec2.log" "$B/dispatch" --start go "$T/repo" "merge · recnone" --headless >/dev/null 2>&1
+MR=$(ls -t "$HOME"/Library/Logs/claude-weekly/run-seed-runs/*.merge-recnone.*.json 2>/dev/null | head -1)
+check "$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); print(s.get("merge_for"), s.get("work"), s.get("original_id"), s.get("relation"))' "$MR" 2>&1)" \
+  "s-build None None None" "  handed no work, it says so: neither a work nor a source"
 
 echo "tidy: the ancient windows, and only those"
 : > "$T/order"; : > "$T/yabai.calls"; : > "$T/claude.calls"

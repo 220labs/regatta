@@ -1396,6 +1396,16 @@ def publish():
         pass
 
 
+def run_links(repo, session):
+    """runwhy's session_links: the work SESSION's own run record holds, whichever road writes its row (the watcher, a vendor
+    end), and its fix round; {} where that cannot say, since a stamp never costs the row."""
+    try:
+        return common.load_source("coin_runwhy", os.path.join(HERE, "runwhy.py")).session_links(repo, session)
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the row
+        print("buildercoin: the run's work was not read (%s)" % type(e).__name__, file=sys.stderr)
+        return {}
+
+
 def write_row(arm, a):
     """One row for the run, or why none: the fence asked again here, as autofinish-run's rotation_row does. A.started:
     "1" the run turned busy (dispatch-rc's watcher, which writes the row once it knows; a vendor end row, written after a
@@ -1449,8 +1459,11 @@ def write_row(arm, a):
            "never_started": never, "kept_from": kept_from,
            "kept_why": step[len("redrawn:"):] if step.startswith("redrawn:") else None,
            "step": "new" if step == "new" else "kept" if kept_from else "redrawn" if step.startswith("redrawn:") else None}
+    row.update(run_links(a.repo, a.session))
     end = getattr(a, "end", None)
     if end:
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(end.get("tip") or "")):
+            row["build_tip"] = end["tip"]   # work-sizing S10: the commit this build ended on
         # `started` beside `ended` (run-vendor's state holds both, epoch seconds): trim reads a vendor landing's wall
         # from the end row alone once the run's record has expired (since framework-overhead S1); the row's own `ts` is its end
         row.update({k: end.get(k) for k in ("conversation", "cost", "overhead_cost", "turns", "rounds", "outcome", "started",

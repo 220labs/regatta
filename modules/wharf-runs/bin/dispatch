@@ -1273,6 +1273,7 @@ arm_none=0; [ "$arm_word" = - ] && arm_none=1
 # record, which the watcher's row reads; read once and unset, as the word is
 arm_step="${DISPATCH_ARM_STEP:-}"; unset DISPATCH_ARM_STEP
 work_json="${DISPATCH_WORK:-}"; unset DISPATCH_WORK   # the claimed observation never leaks to a new step
+links_json=""   # runwhy.py links: a fix round's kind and brief blob, or a merge run's source (work-sizing S10)
 # plan_work <runwhy.py work's flags>: work_json, planned on what it carried. Exit 2 is a malformed record, the one refusal;
 # a planner that crashed or was killed (any other exit) leaves it unknown and the build goes on (traps-dispatch, "refuse")
 plan_work() {
@@ -7865,6 +7866,8 @@ chain_record() {
   # record calls, on every road in (a direct run, a claimed entry, a --next), since each reads the brief as it fires.
   # A reason that will not compute is left out, never a run refused
   [ -z "${launchby:-}" ] || crec+=(launched_by="$launchby")
+  # what ties the run to other work (work-sizing S10), read where the work was planned, before the start lock as it is
+  [ -z "$links_json" ] || crec+=(links="$links_json")
   local wmgr="" wj wargs=()
   for a in ${chain[@]+"${chain[@]}"}; do case "$a" in DISPATCH_SKIPPER=*) wmgr="${a#*=}";; esac; done
   [ "$start" = 1 ] && wargs+=(--start "$lname")
@@ -7889,6 +7892,11 @@ if "work" in st:
         st["work"] = json.loads(st["work"])
     except ValueError:
         st.pop("work")
+if "links" in st:   # chain_record, bin/runwhy.py links: its keys stand on the record itself
+    try:
+        st.update(json.loads(st.pop("links")))
+    except (ValueError, TypeError):
+        pass
 if "why" in st:   # the reason for the run, a JSON object (chain_record, bin/runwhy.py): one that will not parse is left out
     try:
         st["why"] = json.loads(st["why"])
@@ -9825,6 +9833,11 @@ merge_conflict() {
     # the build's own floor, at its own priority, before a merge run works for it (its start skips the floor: the
     # exemption in start_floor_gate, on the one-use receipt written here once this check passed)
     start_floor_gate claude
+    # the work this merge serves (work-sizing S10), planned here as the fire plans it below, so a brief changed since the
+    # claim names its own; local, since the fire reads the step from the doc as the merge leaves it; before the receipt
+    # and the traps, which a stop in the middle of a fetch would wait on
+    local work_json="${work_json:-}"
+    plan_work --repo "$wt" --branch "$branch" || work_json=""   # a record that does not read is the fire's to refuse
     mrf="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null)/claude/merge-receipt"; mnonce=""
     if [ "$mrf" != /claude/merge-receipt ] && mkdir -p "${mrf%/*}" 2>/dev/null; then
       mnonce=$(python3 -I -B -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null) \
@@ -9848,7 +9861,7 @@ merge_conflict() {
     [ -z "$fromq" ] || [ "${dry:-0}" = 1 ] || [ -z "${Q:-}" ] \
       || python3 "$Q" waiting "$fromq" --label "${DISPATCH_LABEL:-}" ${qctx[@]+"${qctx[@]}"}
     DISPATCH_MERGE_RECEIPT="$mnonce" DISPATCH_MERGE_QID="${fromq:-}" DISPATCH_LAUNCHED_BY="${launchby:-}" \
-      DISPATCH_TASK="${topic:-}" python3 "$here/bin/run-vendor" "$wt" --cli claude --merge-run \
+      DISPATCH_WORK="${work_json:-}" DISPATCH_TASK="${topic:-}" python3 "$here/bin/run-vendor" "$wt" --cli claude --merge-run \
       --branch "$branch" --main "$m" --tip "$merging" --topic "${topic:-$branch}" \
       --mode "$md" --record "${log:-}" --timeout "${max_s:-3600}" --files-z < "$fz" > "$mo" 2>&1 & qkid=$!
     wait "$qkid"; mrc=$?; qkid=""
@@ -10147,7 +10160,14 @@ fi
     cd "$wt" || { set_fail_class host worktree; exit 1; }
     ensure_trusted || exit 1
     python3 "$here/bin/dispatch-rc" reap
-    work_json=$(python3 "$here/bin/runwhy.py" work --repo "$wt" --branch "$branch") || work_json=""   # advisory; it may fetch
+    # a merge run keeps the work of the build it serves, which run-vendor's merge_run handed it (work-sizing S10), and
+    # with none handed stays unknown: a plan of the branch would name a source nobody recorded
+    if [ -n "${DISPATCH_MERGE_FOR:-}" ]; then
+      links_json=$(DISPATCH_WORK="$work_json" python3 "$here/bin/runwhy.py" links --merge) || links_json=""
+      case "$links_json" in *'"relation"'*) ;; *) work_json=""; links_json="";; esac
+    else
+      work_json=$(python3 "$here/bin/runwhy.py" work --repo "$wt" --branch "$branch") || work_json=""   # advisory; it may fetch
+    fi
     room=0; why=$(roomy) || room=1   # before the lock: the sample sleeps 2 s
     refresh_cap   # past the sample: the cap now (live-limits), read before the lock, which it would hold longer
     # a claimed finish: still this job's claim, asked last before the lock (a build's fired job asks after its wait;
@@ -10530,6 +10550,8 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   if ! why=$(principal_flags); then set_fail_class job principal; echo "FAILED: $rel — $why; not running at $model $effort"; exit 1; fi
   plan_work --repo "$wt" --branch "$branch" --brief "$brief" \
     || { set_fail_class job work-unreadable; echo "FAILED: refused for good, $rel: its work record does not read (the Work: line, or the one the queue handed over); not running"; exit 1; }
+  # whose fix round this is, whatever the landing switch says (chain_record's fix_round is the switch's own); it may fetch
+  links_json=$(python3 "$here/bin/runwhy.py" links --repo "$wt" --branch "$branch" --brief "$brief") || links_json=""
   vendor_fire=0; vendor_kind=codex
   vendor_pending && vendor_fire=1
   case "$harness:$arm_word" in agy:*|:argon-high:*|:carbon-high:*|:neon-high:*|:hydrogen-high:*|:hydrogen-xhigh:*|:neon-xhigh:*) vendor_kind=agy;; esac
