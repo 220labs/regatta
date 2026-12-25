@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `landing-report` gives G3 the evidence GitHub states directly (landing-conflicts S10): every force-push event of a landed PR,
+  once, with whether the head it replaced was green (each required context with one whole attempt that succeeded in a second
+  before the push) and, with `--repo`, whether the patch changed. `at_least` is the unchanged ones over every landing, a lower
+  bound; G3 itself stays unknown, and each edge that proves nothing is counted by reason. `--required` names the contexts, else
+  pinned main's `.github/main-protection.json` does. Where GitHub's hourly request limit is spent, the report waits for the
+  stated reset and goes on.
 - The statusline's `asks N` leaves out a repo that helm's poll last scanned over an hour ago (`asks.json`'s `scan_t`): a poll
   of some repos keeps the others' rows, which are no fresher for it (asks-json-empty-poll).
 - `landing-report --repo DIR` names what drives the re-test and tier 2 (landing-conflicts S9, R8): `retest_by_state` says

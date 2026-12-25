@@ -32,6 +32,10 @@ PR = {"number": 7, "createdAt": "2026-01-01T00:00:00Z", "mergedAt": START,
 RUN = {"id": 9, "run_attempt": 1, "head_sha": "old", "created_at": START,
        "run_started_at": None, "updated_at": END, "conclusion": "success", "event": "pull_request", "head_branch": "topic/a",
        "pull_requests": []}
+AT = "2026-01-01T12:00:00Z"
+EDGE = {"id": "e1", "createdAt": AT, "beforeCommit": {"oid": "a"}, "afterCommit": {"oid": "b"}}
+CHECK = {"id": 1, "status": "completed", "conclusion": "success", "started_at": "2026-01-01T11:00:00Z", "completed_at": "2026-01-01T11:30:00Z", "app": {"id": 5}}
+SAID = {"id": 2, "state": "success", "created_at": "2026-01-01T11:30:00Z", "context": "s"}
 REPLAY_PEERS = all((Path(__file__).parents[3] / "modules" / p).is_file() for p in
                    ("keel/bin/keel", "wharf/bin/list-merge", "wharf/lib/core_path.py", "wharf/libexec/pr"))
 
@@ -50,6 +54,7 @@ class Observations(unittest.TestCase):
         api.pages = lambda endpoint, key, **k: iter([{"sha": "old"}, {"sha": "new"}] if key is None else
                                                   [r for r in runs if r.get("head_sha") == k["head_sha"]])
         api.activity = lambda ref: iter([])
+        api.replacements = lambda number: iter([])
         return api
 
     def test_permutations_delays_repeated_heads_and_unlinked(self):
@@ -97,7 +102,7 @@ class Observations(unittest.TestCase):
             return {"data": {"repository": {"pullRequests": {"nodes": nodes,
                     "pageInfo": {"hasNextPage": len(calls) == 1, "endCursor": "next"}}}}}
         with patch.object(api, "api", side_effect=gql), patch.object(api, "pages", return_value=iter([])), \
-                patch.object(api, "activity", return_value=iter([])):
+                patch.object(api, "activity", return_value=iter([])), patch.object(api, "replacements", return_value=iter([])):
             out = report.observe(api, START, END)
         self.assertEqual((out["landings"], out["base"]), (2, "trunk"))
         self.assertIn('baseRefName:"trunk"', calls[0])
@@ -133,15 +138,43 @@ class Observations(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 list(api.pulls(END))
 
+    def test_a_spent_hour_is_waited_out_once(self):
+        spent, api = RuntimeError("gh: API rate limit exceeded for user ID 1. (HTTP 403)"), report.GitHub("sample/repo")
+        def left(core, graphql):
+            return json.dumps({"resources": {k: {"remaining": n, "reset": 1600} for k, n in (("core", core), ("graphql", graphql))}}).encode()
+        def go(call, *answers):
+            with patch.object(report, "run", side_effect=answers) as ran, patch.object(report.time, "sleep") as slept, \
+                    patch.object(report.time, "time", return_value=1000), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    got = call()
+                except RuntimeError as e:
+                    got = str(e)
+            return got, [c.args[0] for c in slept.call_args_list], ran.call_count
+        rest, graph = (lambda: api.api("repos/sample/repo/commits/a/statuses")), (lambda: api.api("graphql", query="q"))
+        self.assertEqual(go(rest, spent, left(0, 9), b"[]"), ([], [605], 3))
+        self.assertEqual(go(graph, spent, left(9, 0), b"{}"), ({}, [605], 3))
+        self.assertEqual(go(lambda: list(api.activity("a")), spent, left(0, 9), b"HTTP/2.0 200 OK\r\n\r\n[]"), ([], [605], 3))
+        self.assertEqual(go(rest, spent, left(5000, 0), b"[]"), ([], [], 3))  # the hour turned between the two reads
+        self.assertEqual(go(rest, spent, left(0, 9), spent), (str(spent), [605], 3))  # once, never a loop
+        for other in ("gh: You have exceeded a secondary rate limit (HTTP 403)", "gh: bad gateway (HTTP 502)"):
+            self.assertEqual(go(rest, RuntimeError(other)), (other, [], 1))
+
     def test_cli_json_text_errors_and_input(self):
         argv = ["landing-report", "sample/repo", "--since", START, "--until", END]
         def answer(args):
+            query = parse_qs(urlsplit(args[2]).query)
             if args[2] == "graphql" and "defaultBranchRef" in args[4]:
                 return json.dumps({"data": {"repository": {"defaultBranchRef": {"name": "main"}}}}).encode()
+            if args[2] == "graphql" and "timelineItems" in args[4]:
+                return json.dumps({"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": [EDGE], "pageInfo": {"hasNextPage": False}}}}}}).encode()
+            if "/statuses?" in args[2]:
+                return json.dumps([dict(SAID, context="needs: this")]).encode()
+            if "/check-runs?" in args[2]:
+                self.assertEqual((query["check_name"], query["filter"]), (["needs: this"], ["all"]))
+                return b'{"total_count": 0, "check_runs": []}'
             if args[2] == "graphql":
                 page = {"nodes": [PR], "pageInfo": {"hasNextPage": False}}
                 return json.dumps({"data": {"repository": {"pullRequests": page}}}).encode()
-            query = parse_qs(urlsplit(args[2]).query)
             if "/commits?" in args[2]:
                 return b'[{"sha":"old"}]'
             if "/activity?" in args[2]:
@@ -151,13 +184,17 @@ class Observations(unittest.TestCase):
             self.assertEqual(query["head_sha"], ["old"])
             self.assertEqual(set(query), {"head_sha", "per_page", "page"})
             return json.dumps({"total_count": 1, "workflow_runs": [RUN]}).encode()
-        for flag in (["--json"], []):
+        for flag in (["--json", "--required", "needs: this"], []):
             with patch.object(sys, "argv", argv + flag), patch.object(report, "run", side_effect=answer), contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(report.main(), 0)
             self.assertIn("unknown", out.getvalue())
             self.assertIn('"base": "main"' if flag else "landings into main", out.getvalue())
             if flag:
                 self.assertEqual(json.loads(out.getvalue())["pulls"][0]["runs"][0]["head_sha"], "old")
+                g3 = json.loads(out.getvalue())["G3"]  # proven green, and no clone to compare the patches in
+                self.assertEqual((g3["unknown_patch_reasons"], g3["at_least"], g3["required"]), ({"not compared": 1}, 0, {"needs: this": None}))
+            else:
+                self.assertIn('"unknown_check_reasons": {"no_required_contexts": 1}', out.getvalue())
         for failure in (b'{"errors":[{"message":"denied"}]}', b'not json'):
             with patch.object(report, "run", return_value=failure), patch.object(sys, "argv", argv), contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(report.main(), 2)
@@ -238,7 +275,7 @@ class Observations(unittest.TestCase):
                     self.assertEqual(parse_qs(urlsplit(endpoint).query)["head_sha"], [RUN["head_sha"]])
                     return {"total_count": 1, "workflow_runs": [RUN]}
                 api = report.GitHub("sample/repo")
-                with patch.object(api, "api", side_effect=answer):
+                with patch.object(api, "api", side_effect=answer), patch.object(api, "replacements", return_value=iter([])):
                     out = report.observe(api, START, END)
                 self.assertEqual([r["id"] for r in out["pulls"][0]["runs"]], [RUN["id"]])
                 self.assertEqual(out["unknown_counts"]["shared_head_ref"], 0)
@@ -260,6 +297,100 @@ class Observations(unittest.TestCase):
                 list(api.activity("topic/a"))
         with patch.object(report, "run", return_value=response({"message": "denied"})), self.assertRaises(RuntimeError):
             list(api.activity("topic/a"))
+
+    def replaced(self, edges, checks=None, required=("c",), **more):
+        """The report of PR 7 with these force-push events; `checks` maps a head to its check runs of c and statuses of s."""
+        api = self.api(more.get("runs", ()))
+        api.replacements = lambda number: iter(edges)
+        api.activity = lambda ref: iter(more.get("activity", ()))
+        said, listed = checks or {}, api.pages
+        def pages(endpoint, key, **k):
+            if not endpoint.startswith("commits/"):
+                return listed(endpoint, key, **k)
+            got = said.get(endpoint.split("/")[1], ([], []))
+            if isinstance(got, Exception):
+                raise got
+            return iter(got[1] if key is None else got[0] if k["check_name"] == "c" else [])
+        api.pages = pages
+        return report.observe(api, START, END, required=dict(required) if isinstance(required, dict) else dict.fromkeys(required))
+
+    def test_only_one_whole_attempt_proves_a_replaced_head(self):
+        late, queued = dict(CHECK, id=3, completed_at=AT), dict(CHECK, id=4, status="queued", conclusion=None, started_at=None, completed_at=None)
+        wait = dict(SAID, id=9, state="pending", created_at=CHECK["started_at"])
+        instant = dict(CHECK, started_at="2026-01-01T11:59:59Z", completed_at="2026-01-01T11:59:59Z")
+        for name, runs, said, head, why in (
+                ("one success", [CHECK], [], "green", None), ("started and done in one second", [instant], [], "green", None),
+                ("done in the push's second", [late], [], "unknown", "not_before_replacement"),
+                ("a failure", [dict(CHECK, conclusion="failure")], [], "not_green", None),
+                ("skipped", [dict(CHECK, conclusion="skipped")], [], "unknown", "no_verdict"),
+                ("tied attempts", [CHECK, dict(CHECK, id=6)], [], "unknown", "competing_attempts"),
+                ("a newer attempt still runs", [CHECK, dict(CHECK, id=6, conclusion=None, started_at="2026-01-01T11:10:00Z", completed_at=None)], [], "unknown", "competing_attempts"),
+                ("a newer attempt failed", [CHECK, dict(CHECK, id=6, conclusion="failure", started_at="2026-01-01T11:10:00Z")], [], "unknown", "competing_attempts"),
+                ("a queued rerun", [CHECK, queued], [], "unknown", "competing_attempts"), ("queued alone", [queued], [], "unknown", "missing_timing"),
+                ("backwards clocks", [dict(CHECK, started_at="2026-01-01T11:40:00Z")], [], "unknown", "unordered_timing"),
+                ("nothing ran, or it is gone", [], [], "unknown", "missing_context"),
+                ("a status alone", [], [SAID], "green", None), ("pending, then success", [], [SAID, wait], "green", None),
+                ("pending, then failure", [], [dict(SAID, state="failure"), wait], "not_green", None), ("pending alone", [], [wait], "unknown", "missing_timing"),
+                ("pending in the verdict's second", [], [SAID, dict(wait, created_at=SAID["created_at"])], "unknown", "unordered_timing"),
+                ("pending after the verdict", [], [SAID, dict(wait, created_at="2026-01-01T11:50:00Z")], "unknown", "unordered_timing"),
+                ("two pendings, one verdict", [], [SAID, wait, dict(wait, id=10)], "unknown", "competing_attempts"),
+                ("two verdicts", [], [SAID, dict(SAID, id=10, state="failure")], "unknown", "competing_attempts"),
+                ("a check beside a status", [CHECK], [SAID], "unknown", "competing_attempts")):
+            for flip in (1, -1):
+                with self.subTest(name, flip=flip):
+                    out = self.replaced([EDGE], {"a": (runs[::flip], [dict(s, context="c") for s in said[::flip]])})
+                    edge = out["pulls"][0]["replacements"][0]
+                    self.assertEqual((edge["head"], edge["head_reasons"]), (head, [why] if why else []))
+                    self.assertEqual((out["G3"]["value"], out["G3"]["at_least"], out["G3"]["unchanged"], out["landings"]), ("unknown", 0, 0, 1))
+                    self.assertEqual(len(edge["contexts"]["c"]["check_runs"] + edge["contexts"]["c"]["statuses"]), len(runs + said))
+        # Every context must be proved; one that failed settles the head whatever the other says.
+        for runs, said, head in (([CHECK], [SAID], "green"), ([CHECK], [], "unknown"), ([], [dict(SAID, state="error")], "not_green")):
+            self.assertEqual(self.replaced([EDGE], {"a": (runs, said)}, ("c", "s"))["pulls"][0]["replacements"][0]["head"], head)
+        for app, said, why in ((5, [], []), (6, [], ["other_app"])):
+            self.assertEqual(self.replaced([EDGE], {"a": ([CHECK], said)}, {"c": app})["pulls"][0]["replacements"][0]["head_reasons"], why)
+
+    def test_exact_events_are_never_joined(self):
+        green = {sha: ([CHECK], []) for sha in "abcxy"}
+        def edges(*pairs, at=AT):
+            return [{"id": "%s%d" % (at, n), "createdAt": at, "beforeCommit": {"oid": a}, "afterCommit": {"oid": b}} for n, (a, b) in enumerate(pairs)]
+        for name, rows, count, tied in (
+                ("tied cycle", edges("ab", "bc", "ca"), 3, (1, 3)), ("several starts", edges("ba", "ac", "xy", "yb"), 4, (1, 4)),
+                ("one head replaced twice, an ordinary return between", edges("ab") + edges("ac", at="2026-01-01T13:00:00Z"), 2, (0, 0))):
+            for order in (rows, rows[::-1], rows + rows[:1]):  # the last repeats an event: one id is one event
+                # A late run naming the final head, a repeated head and ordinary pushes back to it change no edge.
+                for more in ({}, {"runs": [dict(RUN, head_sha="new", created_at="2026-01-01T11:59:00Z"), dict(RUN, id=8)], "activity": [
+                        {"id": n, "activity_type": "push", "before": "b", "after": "a", "timestamp": "2026-01-01T12:30:00Z"} for n in (1, 2)]}):
+                    with self.subTest(name, more=bool(more)):
+                        g3 = self.replaced(order, green, **more)["G3"]
+                        self.assertEqual((g3["replacements"], g3["unknown_patch"], g3["unknown_check"], g3["at_least"]), (count, count, 0, 0))
+                        self.assertEqual(tuple(g3["ambiguous_groups"].values()), tied)
+                        self.assertEqual(g3["ordinary_pushes_seen"], 2 if more else 0)
+
+    def test_missing_ends_gone_heads_and_late_events(self):
+        gone = RuntimeError("gh: No commit found for SHA: a (HTTP 422)")
+        for edge, checks, why in ((dict(EDGE, beforeCommit=None), {}, "missing_endpoint"), (dict(EDGE, createdAt=None), {}, "missing_event_time"), (EDGE, {"a": gone}, "unavailable_head")):
+            out = self.replaced([edge], checks)
+            self.assertEqual((out["G3"]["unknown_check_reasons"], out["G3"]["replacements"], out["G3"]["landings"]), ({why: 1}, 1, 1))
+        # A failed read is no missing head: it costs its own edge, by name.
+        out = self.replaced([EDGE, dict(EDGE, id="e2", beforeCommit={"oid": "x"})], {"a": RuntimeError("gh: bad gateway (HTTP 502)"), "x": ([CHECK], [])})
+        self.assertEqual((out["G3"]["unknown_check_reasons"], out["G3"]["unknown_patch"], out["G3"]["unread"]),
+                         ({"unread": 1}, 1, {"count": 1, "reasons": ["checks of a: gh: bad gateway (HTTP 502)"]}))
+        for torn in (json.JSONDecodeError("Expecting value", "<html>", 0), KeyError("context")):  # a body that does not read is no worse
+            out = self.replaced([EDGE], {"a": torn})
+            self.assertEqual((out["G3"]["unknown_check_reasons"], out["G3"]["unread"]["count"], out["landings"]), ({"unread": 1}, 1, 1))
+        out = self.replaced([dict(EDGE, createdAt=END)])
+        self.assertEqual((out["G3"]["replacements"], out["unknown_counts"]["replaced_after_merge"]), (0, 1))
+        self.assertIsNone(report.replaced([], {})["at_least"])
+        two = [{"heads": {}, "replacements": [{"at": AT, "head": "green", "patch": "unchanged", "unread": None}] * n} for n in (1, 1, 0)]
+        self.assertEqual(report.replaced(two, {})["at_least"], 0.66)  # a lower bound never rounds up
+        api = report.GitHub("sample/repo")
+        def page(rows, cursor):
+            return {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": rows, "pageInfo": {"hasNextPage": bool(cursor), "endCursor": cursor}}}}}}
+        with patch.object(api, "api", side_effect=[page([EDGE], "next"), page([dict(EDGE, id="e2")], None)]) as call:
+            self.assertEqual([e["id"] for e in api.replacements(7)], ["e1", "e2"])
+            self.assertIn('after:"next"', call.call_args_list[1].kwargs["query"])
+        with patch.object(api, "api", return_value=page([], "stuck")), self.assertRaisesRegex(RuntimeError, "advance"):
+            list(api.replacements(7))
 
 
 @unittest.skipUnless(REPLAY_PEERS, "replay cases need the optional keel and wharf peers")
@@ -812,6 +943,72 @@ class Replays(SourceRepo):
         self.assertEqual(self.state(), before)
 
 
+class Patches(SourceRepo):
+    def test_replaced_patches_and_required_contexts(self):
+        head, file, lines = {}, "code", ["l%d" % n for n in range(9)]
+        def tip(name, on, files):
+            self.git("checkout", "-q", "--detach", on)
+            for path, text in files.items():
+                self.write(path, text)
+            head[name] = self.commit()
+        def body(top="", own=""):
+            return top + "".join(line + "\n" for line in lines) + own
+        tip("m1", self.base, {file: body(), ".github/main-protection.json": json.dumps({"required_status_checks": {
+            "contexts": ["old"], "checks": [{"context": "c", "app_id": -1}, {"context": "d", "app_id": 5}]}})})
+        tip("m2", head["m1"], {file: body("window\n"), "TODO.md": "# Items\n\n- [more] More\n"})
+        tip("green", head["m1"], {file: body(own="own  x\n"), "TODO.md": "# Items\n\n- [own] Own\n", "a/CHANGELOG.md": "- mine\n"})
+        tip("rebased", head["m2"], {file: body("window\n", "own  x\n"), "TODO.md": "# Items\n\n- [other] Other\n"})
+        tip("spaced", head["m2"], {file: body("window\n", "own x\n")})
+        # The head's own attributes would hide its text from a diff, so an edit would read as no change.
+        tip("attributes", head["m2"], {file: body("window\n", "own x\n"), "a/.gitattributes": "* -diff\n"})
+        tip("attributes2", head["m2"], {file: body("window\n", "own  x\n"), "a/.gitattributes": "* -diff\n"})
+        tip("torn", head["m2"], {file: body("window\n", "torn\n")})
+        tip("treeless", head["m2"], {file: body("window\n", "tree\n")})
+        self.git("checkout", "-q", "--orphan", "alone")
+        self.write(file, "alone\n")
+        head["orphan"] = self.commit()
+        for name in (head["torn"] + ":" + file, head["treeless"] + "^{tree}"):
+            oid = self.git("rev-parse", name)
+            (self.repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        self.git("config", "diff.noprefix", "true")
+        self.git("config", "diff.ignoreSubmodules", "all")
+        pairs = [("green", "rebased", "unchanged", None), ("green", "spaced", "changed", None), ("attributes", "attributes2", "changed", None),
+                 ("green", "m1", "unknown", "no single fork from main"), ("green", "orphan", "unknown", "no single fork from main"),
+                 ("green", "f" * 40, "unknown", "commit object unavailable"), ("green", "treeless", "unknown", "tree object unavailable"),
+                 ("green", "torn", "unknown", "unread"), ("green", None, "unknown", "missing_endpoint")]
+        rows = [{"id": n, "at": AT, "before": head[a], "after": head.get(b, b), "head": "green", "head_reasons": [], "patch": "unknown", "patch_reason": "not compared", "unread": None}
+                for n, (a, b, _, _) in enumerate(pairs)] + [{"id": 99, "at": AT, "before": head["green"], "after": head["rebased"], "head": "unknown", "head_reasons": ["x"], "patch": None, "patch_reason": None, "unread": None}]
+        seen = {"limits": [], "landings": 4, "base": "main", "pulls": [{"heads": {}, "mergeCommit": {"oid": head["m2"]}, "replacements": rows}] + [{"heads": {}, "replacements": []}] * 3}
+        seen["G3"], before = report.replaced(seen["pulls"], {"c": None}), self.state()
+        args = ["landing-report", "sample/repo", "--since", START, "--until", END, "--repo", str(self.repo), "--main", head["m2"], "--json"]
+        for given, want in (([], {"old": None, "c": None, "d": 5}), (["--required", "mine"], {"mine": None})):
+            with patch.object(report, "observe", return_value=seen) as call, patch.object(report.GitHub, "pulls", return_value=iter([])), \
+                    patch.object(sys, "argv", args + given), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(report.main(), 2)
+            self.assertEqual(call.call_args.args[-1], want)
+        data = json.loads(out.getvalue())
+        self.assertEqual([(e["patch"], e["patch_reason"]) for e in data["pulls"][0]["replacements"]], [p[2:] for p in pairs] + [(None, None)])
+        g3 = data["G3"]
+        self.assertEqual([g3[k] for k in ("replacements", "unchanged", "changed", "unknown_patch", "unknown_check", "not_green", "at_least", "value")],
+                         [10, 1, 2, 6, 1, 0, 0.25, "unknown"])
+        self.assertEqual((g3["unread"]["count"], "patch: " in err.getvalue()), (1, True))
+        self.assertEqual(self.state(), before)
+        with tempfile.TemporaryDirectory(dir=self.root) as root:
+            old = report.Replay(self.repo, self.base, root)
+            self.assertEqual(old.required(), {})  # no protection file there
+            report.compare(old, seen)  # the heads fork past this pin, so main's own commits would read as theirs
+            self.assertEqual((seen["G3"]["unknown_patch_reasons"], seen["G3"]["changed"]), ({"not_on_main": 9}, 0))
+
+    def test_a_replay_failure_is_not_named_as_g3s(self):
+        seen = {"limits": [], "landings": 0, "base": "main", "pulls": [], "G3": report.replaced([], {})}
+        args = ["landing-report", "sample/repo", "--since", START, "--until", END, "--repo", str(self.repo), "--main", self.base, "--pair", *["c" * 40] * 3, "--json"]
+        with patch.object(report, "observe", return_value=seen), patch.object(report.GitHub, "pulls", return_value=iter([])), patch.object(sys, "argv", args), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(report.main(), 2)
+        self.assertEqual(json.loads(out.getvalue())["G3"]["unread"], {"count": 0, "reasons": []})
+        self.assertIn("commit object unavailable", err.getvalue())
+
+
 class Measures(SourceRepo):
     """Twenty quiet landings, then five an hour holds: list (B), real (C), built on the window (D), clean (A, E)."""
     DAY = ("2026-01-02T00:00:00Z", "2026-01-02T23:00:00Z")
@@ -1351,7 +1548,7 @@ class Measures(SourceRepo):
         report.run(["git", "clone", "-q", "--bare", "--filter=tree:0", "-c", "uploadpack.allowFilter=true",
                     "-u", "git -c uploadpack.allowFilter=true upload-pack", self.repo.as_uri(), str(bare)], env=self.env)
         args = ["landing-report", "sample/repo", "--since", self.DAY[0], "--until", self.DAY[1], "--repo", str(bare), "--main", "HEAD", "--json"]
-        seen = {"main": self.main, "records": [{side: {"state": "unknown", "reason": "gone\n"} for side in ("plain", "drivers")}]}
+        seen = {"main": self.main, "required": {}, "records": [{side: {"state": "unknown", "reason": "gone\n"} for side in ("plain", "drivers")}]}
         real = report.Replay.__init__
 
         def start(replay, repo, main, root):  # the drivers come from the whole clone: only the landings' trees are missing
