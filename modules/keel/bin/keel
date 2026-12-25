@@ -48,7 +48,7 @@
     keel step <doc> S3 <word> [--date D] [--branch B] [--note N] [--stamp]   # a step's status (entry D6)
     keel landing [<dir>] [--base REF]             # exit 1 while a brief of this branch names an open step (S7)
     keel landing --mark [<dir>] [--dry-run]       # mark a step its build did and its clean loop read (stuck-ships S6)
-    keel priority <repo> <branch> [--base REF]    # the owner-set `Priority:` of the docs a branch carries (course-priority)
+    keel priority <repo> <branch> [--base REF]    # the owner-set `Priority:` of the docs a branch carries, a seeded Save's first (course-priority)
     keel landing --startup [<dir>] [--base REF]   # may finish start: a stop doc's committed owner answers pass, unfolded
     keel stop add --source <doc#Dn|doc#Sn|TODO.md> --question Q --option A=… --option B=… --recommend A --why W
                                                   #   [--doc docs/handoff/<date>-<topic>-ask.md] [--repo DIR]: commit an
@@ -6866,30 +6866,44 @@ def seed_save_at(top, ref, brief):
         brel = p.relative_to(Path(btop).resolve()).as_posix()
     except ValueError:
         return None
+    return seed_save_rel(top, ref, brel)
+
+
+def seed_save_rel(top: str, ref: str, brel: str, put: bool = False) -> "str | None":
+    """seed_save_at for a brief named by its path in the repo (BREL), under the same rules. With PUT (`keel priority`) a git
+    that does not answer is a Stop, and only a page Save's take-in (TAKEN_BY, keel's own commit, the run's first) or a commit
+    with a session or agent trailer starts the run, never an owner's on GitHub, `keel serve` or helm's board."""
     if not (brel.startswith("docs/handoff/") and brel.endswith(".md")):
         return None
     srel = brel[:-3] + ".save"
-    show = git(top, "show", "%s:%s" % (ref, srel), check=False)
+    if put and not git(top, "--literal-pathspecs", "ls-tree", "--name-only", ref, "--", srel).stdout:
+        return None
+    try:
+        show = git(top, "show", "%s:%s" % (ref, srel), check=put)
+    except UnicodeDecodeError:
+        if put:   # the file's own bytes, not git's answer: no Save, as broken JSON is none
+            return None
+        raise
     if show.returncode:
         return None
-    ssha = git(top, "log", "-1", "--first-parent", "--diff-filter=A", "--format=%H", ref, "--", srel, check=False).stdout.strip()
-    bsha = git(top, "log", "-1", "--first-parent", "--diff-filter=A", "--format=%H", ref, "--", brel, check=False).stdout.strip()
+    ssha = git(top, "log", "-1", "--first-parent", "--diff-filter=A", "--format=%H", ref, "--", srel, check=put).stdout.strip()
+    bsha = git(top, "log", "-1", "--first-parent", "--diff-filter=A", "--format=%H", ref, "--", brel, check=put).stdout.strip()
     if not ssha or ssha != bsha:
         return None
-    sbody = git(top, "log", "-1", "--format=%B", ssha, check=False).stdout
+    sbody = git(top, "log", "-1", "--format=%B", ssha, check=put).stdout
     if not (sbody.startswith("Seed: ") and re.search(r"^Seeded-By: \S", sbody, re.M) and not SESSION_TRAILER_RE.search(sbody)):
         return None
     for path in (srel, brel):
-        at_seed = git(top, "rev-parse", "--verify", "--quiet", "%s:%s" % (ssha, path), check=False).stdout.strip()
-        at_ref = git(top, "rev-parse", "--verify", "--quiet", "%s:%s" % (ref, path), check=False).stdout.strip()
+        at_seed = git(top, "rev-parse", "--verify", "--quiet", "%s:%s" % (ssha, path), check=put).stdout.strip()
+        at_ref = git(top, "rev-parse", "--verify", "--quiet", "%s:%s" % (ref, path), check=put).stdout.strip()
         if not at_seed or at_seed != at_ref:
             return None
-    since = git(top, "log", "--first-parent", "--format=%P%x1f%B%x1e", "%s..%s" % (ssha, ref), check=False).stdout
+    since = git(top, "log", "--first-parent", "--format=%P%x1f%B%x1e", "%s..%s" % (ssha, ref), check=put).stdout
     for rec in since.split("\x1e"):
         if not rec.strip():
             continue
         parents, _, body = rec.strip("\n").partition("\x1f")
-        if len(parents.split()) < 2 or AGENT_TRAILER_RE.search(body) or SESSION_TRAILER_RE.search(body):
+        if (TAKEN_BY in body if put else len(parents.split()) < 2) or AGENT_TRAILER_RE.search(body) or SESSION_TRAILER_RE.search(body):
             return None
     return show.stdout
 
@@ -11796,9 +11810,38 @@ def owner_priority(top: str, ref: str, rel: str) -> "str | None":
     return None
 
 
+def seed_saves(saves: list, team: bool, refused: list) -> list:
+    """SAVES as a seed's `.save` hands them on: one the fold REFUSED ([(save, why)]), and on a TEAM page one by a viewer
+    who is not its owner, keep their words and lose their priority, as the pull takes none from them. The build's put
+    reads the file alone, and can tell neither."""
+    return [sv if (not team or team_owner_viewer(save_viewer(sv))) and all(sv is not x for x, _ in refused) else
+            dict(sv, data={k: v for k, v in sv["data"].items() if k != "priority"}) for sv in saves]
+
+
+def seeded_priorities(top: str, ref: str, brief: str) -> dict:
+    """{doc: word} of the owner's page Saves the lookout seeded beside BRIEF (`pickup seed --save`), until its run starts:
+    the seed's put comes before the run takes them in. By saves_priority's rule, so a line changed after the Save stands;
+    a git that does not answer is a Stop, never "no word"."""
+    try:
+        text = seed_save_rel(top, ref, brief, put=True)
+    except UnicodeDecodeError as e:
+        raise Stop("priority: git's log about the Save beside %s is no UTF-8 (%s)" % (brief, e.reason))
+    try:
+        raw = json.loads(text or "null")
+    except (ValueError, RecursionError):   # one that does not read: no word
+        return {}
+    try:
+        handed = parse_handed_save(raw)
+    except Stop:   # none beside it, one whose run has started, or no Save's shape
+        return {}
+    words = {rel: saves_priority(saves, top, ref, rel) for rel, (saves, _) in handed.items()}
+    return {rel: w for rel, w in words.items() if w}
+
+
 def cmd_priority(args: argparse.Namespace) -> int:
     """`keel priority <repo> <branch> [--base REF]`: print the highest owner-set priority among the docs BRANCH adds or
     changes since it left BASE and the docs its briefs' `Steps:` lines name; nothing where none is set, or it is normal.
+    An owner's Save seeded beside a brief stands in for its doc's line, higher or lower (seeded_priorities).
     A brief's own line counts for nothing: `pickup next` commits a session's prompt as one, with no agent trailer.
     A base or branch that does not resolve is a failed read (Stop), never "none"."""
     top, ref = args.repo, "refs/heads/%s" % args.branch
@@ -11814,10 +11857,13 @@ def cmd_priority(args: argparse.Namespace) -> int:
     if names is None:
         raise Stop("priority: git diff %s %s did not answer" % (fork, ref))
     docs = [n for n in names.split("\0") if n.endswith(".md")]
-    for brief in [n for n in docs if n.startswith("docs/handoff/")]:
+    briefs = [n for n in docs if n.startswith("docs/handoff/")]
+    for brief in briefs:
         docs += [d for d, _ in brief_step_pairs(git_bytes_text(top, "show", "%s:%s" % (ref, brief)) or "")]
-    words = [owner_priority(top, ref, d) for d in dict.fromkeys(docs) if not d.startswith("docs/handoff/")]
-    best = max((w for w in words if w), key=PRIORITIES.index, default="normal")
+    words = {d: owner_priority(top, ref, d) for d in dict.fromkeys(docs) if not d.startswith("docs/handoff/")}
+    for brief in briefs:
+        words.update(seeded_priorities(top, ref, brief))
+    best = max((w for w in words.values() if w), key=PRIORITIES.index, default="normal")
     if best != "normal":
         print(best)
     return 0
@@ -19108,6 +19154,14 @@ def fence_unread(pin, top, key):
     return why if why and not fence_stands(why) else None
 
 
+def team_read_sure(pin, top, key):
+    """(team_read's answer, why it cannot be told now or None): the fence is asked before and after team_read, which calls
+    any page a Team's while the fence does not read, as a registry may be caught mid-write between the two."""
+    why = fence_unread(pin, top, key)
+    team = team_read(pin, top, key)
+    return team, why or fence_unread(pin, top, key)
+
+
 def doc_page(key, text, write=True, top=None, rel=None):
     """The design's page_of(doc) (`page_of` here is the mirror's address map): the doc's `Routed:`
     line first — this host's pin for `key` pointed at it (line_first) — then the pin alone, else the
@@ -25357,7 +25411,6 @@ def lookout_gone(ev, kind, row, dry):
             if nopicks:
                 return lookout_card(ev, "reopened (%s: no listed option picked); no seed started" % ", ".join(nopicks))
             doc_text, items_for = merged, changed
-            save_spec = {"rel": ev["rel"], "saves": saves, "applied": pin_sv.get("applied") or {}}
         steps, where = waiting_steps(doc_text, items_for, top.name, sets=sets, slug=slug)
         if where != "entry":   # a component's own Action plan (the older layout, S11c item 29)
             plan = ev["rel"]
@@ -25419,13 +25472,19 @@ def lookout_gone(ev, kind, row, dry):
     topic = seed_topic(branch, ev)
     tids = list(ev.get("threads") or [])
     base = LANDED if landed else "%s's tip" % branch
+    stood = None if dry else take_standing(ev, row["host"])   # S7: another host holds the event's take — no claim, nothing written
+    if stood:
+        return stood
+    if kind == "save":   # after every check that starts no seed: only one that would start waits for the fence
+        asks = any(priority_word(sv["data"].get("priority")) for sv in saves if all(sv is not x for x, _ in refused))
+        team, unread = team_read_sure(pin_sv, top, ev["doc"])
+        if asks and unread:
+            return lookout_card(ev, "%s, so whose priority the Save brings cannot be told; the seed waits for it" % unread, action=GATED)
+        save_spec = {"rel": ev["rel"], "saves": seed_saves(saves, team, refused), "applied": pin_sv.get("applied") or {}}
     if dry:
         return lookout_card(ev, "a claim, then one pass later a seed off %s (%s), would start a run%s"
                             % (base, topic, "" if lookout_armed() else " once armed (keel lookout --arm)"),
                             action="would dispatch")
-    stood = take_standing(ev, row["host"])   # S7: another host holds the event's take — no claim, nothing written
-    if stood:
-        return stood
     # S7's 180 s rule on a wake host's branch: in place of the one full pass, a take awaited until TAKE_WAIT after the
     # event (none on the wake host itself); None elsewhere, today's pass. A thread event still claims and reads its claim
     # back, so it acts at the next judgement
@@ -29751,7 +29810,8 @@ def main(argv=None):
     ld.add_argument("--mark", action="store_true",
                     help="the lander's: mark done each open step whose build changed code and whose loop ended clean (stuck-ships S6)")
     ld.add_argument("--dry-run", action="store_true", help="--mark: say what it would mark; write nothing")
-    pr = sub.add_parser("priority", help="the highest owner-set `Priority:` among the docs a branch changes or its briefs name; nothing when none")
+    pr = sub.add_parser("priority", help="the highest owner-set `Priority:` among the docs a branch changes or its briefs name, "
+                        "a Save seeded beside a brief standing in for its doc's line; nothing when none")
     pr.add_argument("repo")
     pr.add_argument("branch")
     pr.add_argument("--base", help="the ref the branch is compared with (default origin/main, else main)")

@@ -324,6 +324,71 @@ ok "$("$B/keel" priority "$Q" claude/t)" "high" "a line the repo's first commit 
 git clone -q --depth 1 --branch claude/t "file://$Q" "$T/prio-shallow"; git -C "$T/prio-shallow" update-ref refs/heads/main HEAD
 echo z >> "$T/prio-shallow/docs/a.md"; git -C "$T/prio-shallow" commit -qam more
 ok "$("$B/keel" priority "$T/prio-shallow" claude/t)" "" "…but not one a shallow clone's edge is blamed for"
+# course-priority-steps-s3-redo S3: an owner's Save the lookout seeded beside a brief stands in for its doc's line at the
+# build's put. Each commit and Save is dated by its second; the seed's commit comes last, as a real one's does
+vcommit() { GIT_COMMITTER_DATE="2026-01-01T00:00:$1+0000" pcommit "$2"; }
+vline() { pg checkout -q -B claude/v "$V0"; pdoc v "$1"; vcommit 05 "$2"; }   # the doc's line, set at second 5
+seeded() {   # seeded WORD SECOND SHA [VIEWER]: a seed off claude/v with that Save, its page at SHA, beside the brief
+  pg checkout -q -B claude/v-r1 claude/v; mkdir -p "$P/docs/handoff"; echo 'Task: act on the answer' > "$P/docs/handoff/2026-01-01-v.md"
+  printf '{"rel": "docs/v.md", "applied": {}, "saves": [{"seq": 1, "at": "2026-01-01T00:00:%sZ", "from": "%s", "data": {"items": {"D1": "A"}, "priority": "%s", "sha": "%s"}}]}' \
+    "$2" "${4:-}" "$1" "$(pg rev-parse "$3")" > "$P/docs/handoff/2026-01-01-v.save"
+  vcommit 30 "$(printf 'Seed: v-r1\n\nSeeded-By: demo/shell on laptop\n\nCo-Authored-By: Claude')"
+}
+agent="$(printf 'wip\n\nCo-Authored-By: Claude')"
+pg checkout -q -B claude/v main; pdoc v "Verdict: firm"; vcommit 02 "Create v.md"; V0=$(pg rev-parse HEAD)
+seeded high 10 claude/v; ok "$(prio claude/v-r1)" "0:high" "a seeded Save's high, on a doc with no line"
+seeded force 10 claude/v; echo z > "$P/x"; vcommit 40 "$(printf 'Update v.md\n\nSaved-By: owner\nTaken-By: keel sheep pull --plumb')"
+ok "$(prio claude/v-r1)" "0:" "…until the run's take-in, keel's own commit, which may hold a newer Save"
+vline "Priority: high" "Update v.md"
+seeded low 10 claude/v; ok "$(prio claude/v-r1)" "0:low" "…its low over the owner's older high"
+seeded normal 10 claude/v; ok "$(prio claude/v-r1)" "0:" "…and its normal"
+seeded force 10 claude/v; echo x > "$P/x"; vcommit 40 "Update x"
+echo w > "$P/x"; vcommit 40 "$(printf 'Keel: v.md\n\nTaken-By: keel serve')"
+ok "$(prio claude/v-r1)" "0:force" "…and it holds past an owner's own commits on the seed, on GitHub or by keel serve, which start no run"
+pg commit -q --allow-empty -m "caf$(printf '\303\251')"; pg config i18n.logOutputEncoding ISO-8859-1
+ok "$(prio claude/v-r1)" "1:" "…a log git answers in no UTF-8 is a failed read, never the doc's own line"; pg config --unset i18n.logOutputEncoding
+echo y > "$P/x"; vcommit 41 "$agent"
+ok "$(prio claude/v-r1)" "0:high" "a seed whose run has started: the doc's own line, as the run takes the Save in"
+echo '{' > "$P/docs/handoff/2026-01-01-w.save"; python3 -c 'print("[" * 200000)' > "$P/docs/handoff/2026-01-01-u.save"; printf '{"rel": "\351"}' > "$P/docs/handoff/2026-01-01-t.save"
+for b in t u w; do echo 'Task: w' > "$P/docs/handoff/2026-01-01-$b.md"; done
+vcommit 41 "$(printf 'Seed: w\n\nSeeded-By: demo/shell on laptop')"
+ok "$(prio claude/v-r1)" "0:high" "a .save that does not read, one nested too deep or in no UTF-8 included, stops nothing"
+mkdir -p "$(cfg_own keel)"; echo owner > "$(cfg_own keel/owner-viewers)"
+seeded force 10 claude/v guest; ok "$(prio claude/v-r1)" "0:high" "a collaborator's seeded Save sets no word"
+rm "$(cfg_own keel/owner-viewers)"
+vline "Priority: low" "Update v.md"
+seeded high 03 "$V0"; ok "$(prio claude/v-r1)" "0:low" "a seeded high older than the owner's low"
+vline "Priority: force" "$agent"
+seeded low 10 claude/v; ok "$(prio claude/v-r1)" "0:low" "a seeded low over an agent's line"
+mkdir "$T/shim"; printf '#!/bin/sh\ncase " $* " in *"$NO_GIT"*) exit 128;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/shim/git"; chmod +x "$T/shim/git"
+for no in " --ancestry-path " "v.save " "v-r1:docs/handoff/2026-01-01-v.save " " --diff-filter=A " " --format=%P"; do
+  ok "$(NO_GIT="$no" PATH="$T/shim:$PATH" prio claude/v-r1)" "1:" "a git that does not answer (${no# }): a failed read, never the doc's own line"
+done
+ok "$(python3 - "$B/keel" <<'EOF'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("keel_seed", sys.argv[1]); k = importlib.util.module_from_spec(importlib.util.spec_from_loader("keel_seed", ld)); ld.exec_module(k)
+k._config_lines = lambda key: ["Owner"] if key == k.OWNER_VIEWERS_KEY else []
+own, guest, bad = [dict(seq=n, data=dict(items=dict(D1="A"), priority="high"), **{"from": who}) for n, who in enumerate(("owner", "guest", "owner"))]
+for team in (True, False):
+    out = k.seed_saves([own, guest, bad], team, [(bad, "D1 appears twice")])
+    print([x["data"].get("priority") for x in out], all(x["data"]["items"] for x in out), guest["data"]["priority"], end=" ")
+def deep(text): raise RecursionError
+k.seed_save_rel, k.json = (lambda *a, **kw: "["), type("J", (), {"loads": staticmethod(deep)})
+print(k.seeded_priorities("", "", ""))
+EOF
+)" "['high', None, None] True high ['high', 'high', None] True high {}" \
+  "a seed's .save: a Team page's other viewer, and a Save the fold refused, keep their words and lose their priority; one nested too deep to read is no word"
+ok "$(python3 - "$B/keel" <<'EOF'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("keel_fence", sys.argv[1]); k = importlib.util.module_from_spec(importlib.util.spec_from_loader("keel_fence", ld)); ld.exec_module(k)
+for torn in (4, 3, 2, 1):   # the read, of the three in order, from which the registry is torn
+    n = [0]
+    def read(): n[0] += 1; return n[0] >= torn
+    k.fence_unread, k.team_read = (lambda *a: "torn" if read() else None), (lambda *a: read())
+    print(k.team_read_sure(None, None, "k"), end=" ")
+EOF
+)" "(False, None) (False, 'torn') (True, 'torn') (True, 'torn') " \
+  "a scope fence that tears while the page's kind is read is told, by the ask after it"
 ok "$(prio claude/none)" "1:" "a branch that does not resolve: a failed read, never none"
 echo "not met, keel priority: $n checks, all passed"
 python3 "$B/../tests/stop_docs.py" "$B/keel" "$T"

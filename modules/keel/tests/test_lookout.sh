@@ -3058,8 +3058,9 @@ lk
 lacks "$T/out" "$BS5N" "…settled once per Save seq: not carded again on the next pass"
 check "$(grep -c "$BS5N" "$T/state/lookout.jsonl")" "1" "…and one row in lookout.jsonl"
 
-BS5P=claude/laptop/2026-10-21-s5pick
-doc "$BS5P" "" plan
+s5pick() {   # s5pick TOPIC SPACE [team] [noplan]: a branch whose D1 was reopened, and an owner's Save there that asks for a priority
+BS5P=claude/laptop/2026-10-21-$1
+doc "$BS5P" "" "${4:-plan}"
 gitc "$P" checkout -q "$BS5P"
 python3 - "$P/docs/d.md" <<'PY'
 import sys
@@ -3070,9 +3071,35 @@ PY
 gitc "$P" commit -qam "intake: D1 reopened" -m "Co-Authored-By: Claude"
 gitc "$P" push -q origin "$BS5P" 2>/dev/null
 gitc "$P" checkout -q main
-pin "$BS5P" sp-s5p
+pin "$BS5P" "$2"
 asks "$BS5P=D1"
-save sp-s5p 1 owner D1 "B"
+save "$2" 1 owner D1 "B"
+python3 - "$T/srv/events-$2.json" "$MEMO_SHEEP_STATE/sheep.json" "demo@$BS5P:docs/d.md" "$2" "${3:-}" <<'PY'
+import json, sys
+f, pins, key, space, team = sys.argv[1:]
+evs, d = json.load(open(f)), json.load(open(pins))
+evs[0]["data"]["priority"] = "force"
+json.dump(evs, open(f, "w"))
+if team:
+    d[key].update(team="t1", team_space=space)
+json.dump(d, open(pins, "w"), indent=1)
+PY
+}
+mkdir -p "$(cfg_own keel)"; echo /absolute/bad > "$(cfg_own keel/never-mirrored)"
+s5pick s5idle sp-s5i "" noplan
+lk
+has "$T/out" "no open step waits on D1" "a Save with a priority that no step waits on is a card at once, whatever the scope fence reads: no seed would wait"
+s5pick s5held sp-s5h
+gitc "$P" worktree add -q "$P/.claude/worktrees/s5held" "$BS5P" 2>/dev/null
+WGD=$(git -C "$P/.claude/worktrees/s5held" rev-parse --absolute-git-dir)
+mkdir -p "$WGD/claude"; printf '{"session": "sessheld", "branch": "%s", "seen": %s}\n' "$BS5P" "$(date +%s)" > "$WGD/claude/owner.json"
+lk
+has "$T/out" "held by session sessheld at $P/.claude/worktrees/s5held" "…and on a branch a session here holds, the card names that session, never the fence: no seed would start"
+lacks "$T/out" "so whose priority the Save brings" "…nor says a seed waits"
+s5pick s5pick sp-s5p
+lk
+has "$T/out" "so whose priority the Save brings cannot be told; the seed waits for it" "a Save with a priority seeds nothing while the scope fence does not read (course-priority-steps-s3-redo S3)"
+rm "$(cfg_own keel/never-mirrored)"
 lk
 has "$T/out" "save demo@$BS5P:docs/d.md D1 — claimed" "S5: a Save that picks a listed option over a reopened no-pick branch claims…"
 lk
@@ -3082,6 +3109,11 @@ has "$T/out" "save demo@$BS5P:docs/d.md D1 — dispatched" "…and seeds"
 NP_S5P=$(wc -l < "$T/pickup.log" | tr -d ' ')
 has "$T/seed-args.log" "--save " "…handing pickup seed --save"
 has "$T/save-$NP_S5P.json" '"D1": "B"' "…with the Save payload so keel held judges the Save"
+has "$T/save-$NP_S5P.json" '"priority": "force"' "…its priority with it, for the seed's put (course-priority-steps-s3-redo S3)"
+s5pick s5team sp-s5t team
+lk; lk; lk
+has "$T/out" "save demo@$BS5P:docs/d.md D1 — dispatched" "a Team page's Save by a viewer keel/owner-viewers (unset here) does not name seeds too"
+check "$(grep -c '"priority"' "$T/save-$(wc -l < "$T/pickup.log" | tr -d ' ').json")" "0" "…without its priority: the seed's put cannot tell a Team page's Save"
 
 # round 3 of S5's fix round: the page showed a commit before git's no-pick, so the fold keeps git's answer out of
 # the Save: the card names the Save's answer as kept out, never git's no-pick as the Save's pick

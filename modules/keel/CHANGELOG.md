@@ -42,6 +42,12 @@
   no longer read as its header line, unless the block has a line that opens `Status:` or `Priority:`;
   nor is a `Priority:` line below the first D-item or feedback section under the Status line. No page sends a priority yet: the switch comes last (course-priority-steps-s3-redo S1).
 
+- `keel priority` reads an owner's page Save the lookout seeded beside a brief in place of its doc's `Priority:` line, higher
+  or lower, so the seeded build is queued at the word the owner just set. It ends when the run starts, as the run takes the
+  Save in; a line changed after the Save stands. The seed drops the priority of a Save the doc refused and, on a Team page,
+  of another viewer's, and keeps their words; where the scope fence does not read, the seed of a Save that asks for a
+  priority waits. A git that does not answer about the seeded Save makes `keel priority` exit 1 (course-priority-steps-s3-redo S3).
+
 - A doc for readers outside the workflow says so in its head: `Reader copy: on` or `Reader copy: private`, at the margin in
   its first 15 lines, outside a code fence and the owner's saved words. Of those, an answer's text past a heading, `---`,
   quoted line or fence, and a note's past its first blank line, still count. A note saved above a list row now has a blank
