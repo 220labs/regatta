@@ -10,6 +10,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import burst  # noqa: E402
+import burst_limits  # noqa: E402
+import burst_policy  # noqa: E402
+import burst_window  # noqa: E402
 
 fails = 0
 
@@ -887,6 +890,309 @@ for held, part, want in ((True, True, (["n-ew-8a"], [])), (False, True, ([], [])
     v = burst.judge(dict(rd(LIVE, vm=IDLE), partial=part), sts(LIVE, n_ew_8a=L16), LIVE, 0.0,
                     dict({"unpriced_since": {"n-ew-8a": NOW - 1000}}, **({"held": ["n-ew-8a"]} if held else {})), NOW, prices={})
     check((v.unpriced_held, v.drains), want, "unpriced, held %s, partial %s" % (held, part))
+
+print("-- the spend guard's limits inside the rule (burst_limits.Guard, on the real policy, window and limits)")
+DAY = 86400
+G_ROW = {"8": 0.11, "16": 0.21}   # the reviewed rates, over every live price here
+
+
+def fleet_of(*names, **top):
+    c = make_fleet({})
+    c["vms"] = [vm for vm in c["vms"] if vm["name"] in names]
+    c["quotas"] = {"region_vcpu": 24}
+    c.update(top)
+    return c
+
+
+SIX = ("n-ew-8a", "n-ew-16a", "n-ue-8a", "n-ue-16a", "n-au-8a", "n-au-16a")   # A: example-p1 (ew), the cheapest; B: p2
+G_FLEET = fleet_of(*SIX, github_repo="acme/widgets", runner_labels="labels.json")
+GC, why = burst.config(G_FLEET)
+assert GC, why
+A_ALL, B_ALL = {n for n in SIX if "ew" in n}, {n for n in SIX if "ew" not in n}
+
+
+def guard_of(statuses, a=900, b=900, spent=0, cutover=False, requested=(), lose=None, freeze=False, cfg=GC, fleet=G_FLEET, ago=None):
+    """The Guard of credits A and B, SPENT this month in all, and an unread VM last read AGO s ago. LOSE edits the policy after its map was recorded."""
+    where = {vm["name"]: burst.where(vm) for vm in fleet["vms"]}
+    gcp = {"accounts": {x: {
+        "billing_account_id": "000000-111111-22222%d" % i, "budget_id": "budget-%d" % i, "projects": [p], "credit_usd": usd,
+        "observed_at": NOW - 60, "expires_at": NOW + 90 * DAY, "unresolved_usd": 0, "postings": [], "vcpu_cap": 48,
+        "yard_usd_per_hour": 0.1, "other_usd_per_hour": 0.1, "idle_usd_per_hour": 0.1}
+        for i, (x, p, usd) in enumerate((("A", "example-p1", a), ("B", "example-p2", b)))},
+        "yard": ["example-p1/us-east5-a/yard"], "cutover": cutover, "freeze_starts": freeze,
+        "roster": {where[vm["name"]]: {"machine_type": vm["machine_type"], "usd_per_hour": G_ROW[vm["machine_type"].split("-")[-1]]}
+                   for vm in fleet["vms"]},
+        "rates": {"observed_at": NOW - DAY, "review_by": NOW + 60 * DAY}}
+    raw = dict(fleet, spend_guard=True)
+    arm = {"map": burst_policy.read(raw, {"gcp": gcp}, NOW)["map"], "cutover": cutover}
+    if lose:
+        lose(gcp)
+    pol = burst_policy.read(raw, {"gcp": gcp}, NOW, arm={"guard": arm})
+    full = {n: s and dict({"last_stop": NOW - 98 * DAY}, **dict(s, last_start=s.get("last_start") or NOW - 99 * DAY)) for n, s in statuses.items()}
+    seen = {where[n]: dict(s, at=NOW, failed=False) if s else {"at": ago and NOW - ago, "failed": True, "status": "RUNNING", "machine_type": None}
+            for n, s in full.items()}
+    rows = [{"at": NOW - 9000, "vm": "n-ew-8a", "where": where["n-ew-8a"], "from": NOW - 9100, "seconds": 100, "usd": spent}] if spent else []
+    rates = {w: e["usd_per_hour"] for w, e in gcp["roster"].items()}
+    track = burst_window.fold(None, cfg["vms"], full, rows, NOW, rates)
+    lim = burst_limits.evaluate(pol, track, rows, [], seen, {where[n] for n in requested},
+                                {k: (usd, NOW) for k, usd in PRICES.items()}, None, NOW)
+    return burst_limits.Guard(pol, lim, cfg)
+
+
+def g_judge(reading, statuses, state=None, spend=0.0, cfg=GC, requested=(), prices=PRICES, **kw):
+    g = guard_of(statuses, requested=requested, cfg=cfg, **kw)
+    return burst.judge(reading, statuses, cfg, spend, state or {}, NOW, prices=prices, requested=requested, guard=g), g
+
+
+def cls_of(v, n):
+    return next(x["cls"] for x in v.nodes if x["name"] == n)
+
+
+OLD = ("RUNNING", 3600)
+# healthy: the same moves as with no guard, and no guard leaves no trace of one
+for q, up in ((rd(GC, qh=20, oldest=600), {}), (rd(GC, vm={"n-au-8a": (8, 0)}), {"n_au_8a": OLD}), (rd(GC, qt=1), {})):
+    plain = burst.judge(q, sts(GC, **up), GC, 0.0, {"need_hist": warm_hist(0, window_min=15)}, NOW, prices=PRICES)
+    v, g = g_judge(q, sts(GC, **up), {"need_hist": warm_hist(0, window_min=15)})
+    check((v.starts, v.drains, v.why, v.state, v.intents, g.levels), (plain.starts, plain.drains, plain.why, plain.state, [], {}),
+          "both accounts healthy: main's verdict [%s]" % plain.why[:40])
+    check(("intents" in plain.as_dict(), any("barred" in nd for nd in plain.nodes), "guarded" in plain.summary), (False, False, False),
+          "…and an unguarded one carries nothing of the guard")
+
+# the cheap account barred: its nodes take no place in the order, the other's serve the queue
+big = rd(GC, qh=20, oldest=600)
+check(g_judge(big, sts(GC))[0].starts[0], "n-ew-16a", "healthy: the cheapest is A's")
+for label, up, kw in (("stopped", {}, {"a": 0}), ("held by a VM last read 100 s ago", {"n_ew_8a": None}, {"ago": 100})):
+    v, g = g_judge(big, sts(GC, **up), **kw)
+    check((set(v.starts) <= B_ALL, len(v.starts)), (True, 2), "A %s: B alone starts [%s]" % (label, v.starts))
+    check({n for n, _ in v.skips} >= {"n-ew-16a"} and "account" in dict(v.skips)["n-ew-16a"], True, "…A's named as skipped, with why")
+for label, kw in (("both stopped", {"a": 0, "b": 0}), ("starts frozen", {"freeze": True})):
+    v, _ = g_judge(big, sts(GC), **kw)
+    check(v.starts, [], label + ": nothing starts")
+    has(v.why, "6 refused by the spend guard", "…and the wall is named")
+F_FLEET = fleet_of(*SIX, github_repo="acme/widgets", runner_labels="labels.json", bars={"fit_pct": 0, "first_small": 1, "start_wait_s": 0})
+F_CFG, why = burst.config(F_FLEET)
+assert F_CFG, why
+v, _ = g_judge(rd(F_CFG, qh=20, oldest=600), sts(F_CFG), cfg=F_CFG, fleet=F_FLEET, a=0)
+check(v.starts, ["n-ue-8a", "n-ue-16a"], "a barred cheap small node takes no small one's place in the order")
+# two starts of one verdict share the account's room: 24 a project-region, the config's own quotas none
+R_FLEET = fleet_of("n-ue-8a", "n-ue-16a", "n-ew-8a", github_repo="acme/widgets", runner_labels="labels.json", quotas={})
+R_CFG, _ = burst.config(R_FLEET)
+v, g = g_judge(rd(R_CFG, qh=40, oldest=600), sts(R_CFG), cfg=R_CFG, fleet=R_FLEET, lose=lambda c: c["accounts"]["B"].update(vcpu_cap=24), a=0)
+check(v.starts, ["n-ue-16a", "n-ue-8a"], "24 of 24 vCPUs: both start")
+g.limits["accounts"]["B"]["allowed_vcpus"] = 23
+v = burst.judge(rd(R_CFG, qh=40, oldest=600), sts(R_CFG), R_CFG, 0.0, {}, NOW, prices=PRICES, guard=g)
+check((v.starts, "capacity" in dict(v.skips).get("n-ue-8a", "")), (["n-ue-16a"], True), "…of 23, the second is refused beside the first")
+
+# a drain in force: at once, whatever the queue, the boot, min_up, a hold, a cooling or max_drain say
+up_a = {"n_ew_8a": ("RUNNING", 30), "n_ew_16a": OLD}
+busy = {"n-ew-8a": (8, 8), "n-ew-16a": (16, 3)}
+for label, state in (("plain", {}), ("held", {"held": ["n-ew-8a", "n-ew-16a"]}),
+                     ("cooling", {"cool_until": {"n-ew-8a": NOW + 600, "n-ew-16a": NOW + 600}})):
+    v, g = g_judge(rd(GC, qh=20, oldest=600, vm=busy), sts(GC, **up_a), state, a=0)
+    check((v.drains, v.stops, v.undrains, v.budget), (["n-ew-16a", "n-ew-8a"], [], [], False), "A stopped, %s: both drain, the least busy first, none stops" % label)
+    check(([x["state"] for x in v.intents], cls_of(v, "n-ew-16a"), v.summary["live"], v.summary["boot"], v.summary["draining"]),
+          (["stop", "stop"], "guarded", 0, 0, 0), "…in no count but the quota's")
+    check(set(v.starts) <= B_ALL and bool(v.starts), True, "…and B serves the queue")
+reg_use, _ = burst._quota_init(v.nodes, GC)
+check(reg_use[("example-p1", "europe-west4")], 24, "…its vCPUs still taken")
+drain_at = guard_of(sts(GC)).limits["accounts"]["A"]["drain_usd"]
+v, g = g_judge(rd(GC, vm=busy), sts(GC, **up_a), a=drain_at)
+check([x["state"] for x in v.intents], ["drain", "drain"], "at the drain floor: withdrawn as `drain`")
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (16, 0), "n-au-8a": (8, 0)}), sts(GC, n_ew_16a=OLD, n_au_8a=OLD), {"need_hist": warm_hist(0, window_min=15)}, a=0)
+check((v.drains, "drain n-au-8a (live 8 runners" in v.why), (["n-ew-16a", "n-au-8a"], True), "…B's own scale-down goes on beside it, named as its own")
+
+v, _ = g_judge(rd(GC, qh=2, oldest=600, vm={"n-ew-16a": (16, 16)}), sts(GC, n_ew_16a=OLD), a=0)
+check((v.starts, "short 4" in v.why), (["n-ue-8a"], True), "2 jobs beside a withdrawn node of 16 busy start one small node, as beside a held one")
+v, _ = g_judge(rd(GC), sts(GC, n_ew_8a=OLD, n_ew_16a=OLD, n_ue_8a=OLD, n_ue_16a=OLD, n_au_8a=OLD), a=0,
+               b=guard_of(sts(GC)).limits["accounts"]["B"]["drain_usd"])
+check([x["name"] for x in v.intents], ["n-ew-16a", "n-ew-8a", "n-ue-16a", "n-au-8a", "n-ue-8a"], "a stopping account's go first, then the dearest")
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (16, 1)}), sts(GC, n_ew_8a=OLD, n_ew_16a=OLD), a=0)
+check([x["name"] for x in v.intents], ["n-ew-8a", "n-ew-16a"], "…the fewest busy before the dearest")
+# what the API budget is kept for: the drains under way, not every withdrawn VM
+idle_b = dict(state={"need_hist": warm_hist(0, window_min=15)}, a=0)
+low = dict(rd(GC, vm={"n-au-8a": (8, 0)}), gh_remaining=2800)
+v, _ = g_judge(low, sts(GC, n_au_8a=OLD, n_ew_8a=("SUSPENDED", None), n_ew_16a=("STOPPING", None)), **idle_b)
+check(v.drains, ["n-au-8a"], "two withdrawn VMs with no drain under way hold no API budget back")
+v, _ = g_judge(low, sts(GC, n_au_8a=OLD, n_ew_8a=OLD, n_ew_16a=OLD), **idle_b)
+check((v.drains, "for each of 2 drains" in v.why), (["n-ew-16a", "n-ew-8a"], True), "…two drains do")
+v, _ = g_judge(dict(rd(GC, vm=dict({n: (1, 1) for n in B_ALL}, **{"n-ew-8a": (8, 0), "n-ew-16a": (16, 0)})), gh_remaining=4200),
+               sts(GC, **{n.replace("-", "_"): OLD for n in SIX}), dict(idle_b["state"], draining={n: NOW - 600 for n in B_ALL}), b=0)
+check(len(set(v.drains) & A_ALL), 1, "four drains of B reserve no more than max_drain of them: idle A still scales down")
+
+# demand, a hold, a thin or let-down node, the history and a timeout bring none of it back
+half = {"draining": {"n-ew-16a": NOW - 9000}, "need_hist": warm_hist(40, window_min=15)}
+for label, q, state in (
+        ("demand", rd(GC, qh=8, oldest=600, vm={"n-ew-16a": (4, 4)}), half),
+        ("the history", rd(GC, vm={"n-ew-16a": (4, 4)}), half),
+        ("a hold", rd(GC, vm={"n-ew-16a": (4, 4)}), dict(half, held=["n-ew-16a"])),
+        ("thin", rd(GC, qh=8, oldest=600, vm={"n-ew-16a": (1, 1)}, suite_up={"n-ew-16a": 1}), {}),
+        ("let down", rd(GC, qh=8, oldest=600, vm={"n-ew-16a": (0, 0, 1)}, suite_up={"n-ew-16a": 0}), {"let_down": {"n-ew-16a": NOW - 9000}})):
+    v, _ = g_judge(q, sts(GC, n_ew_16a=OLD), state, a=0)
+    check((v.undrains, v.stops, "n-ew-16a" in v.state["draining"], v.state["cool_until"]), ([], [], True, {}),
+          "%s lifts no financial drain, past drain_max_min or not" % label)
+    check(burst.judge(q, sts(GC, n_ew_16a=OLD), GC, 0.0, state, NOW, prices=PRICES).undrains, ["n-ew-16a"], "…though main calls it back")
+v, _ = g_judge(rd(GC, qh=8, oldest=5, vm={"n-ew-16a": (4, 4)}), dict(sts(GC, n_ew_16a=OLD), **{"n-ew-8a": None}), {"draining": {"n-ew-16a": NOW - 60}}, ago=100)
+check((v.undrains, v.drains, "n-ew-16a" in v.state["draining"]), ([], [], True), "a hold alone calls nothing back and withdraws nothing")
+for label, up, kw in (("starts frozen", {}, {"freeze": True}), ("a peer unread 30 s", {"n-ew-8a": None}, {"ago": 30}), ("healthy", {}, {})):
+    v, g = g_judge(rd(GC, vm={"n-ew-16a": (4, 4)}), dict(sts(GC, n_ew_16a=OLD), **up), {"draining": {"n-ew-16a": NOW - 9000}, "need_hist": warm_hist(4, window_min=15)}, **kw)
+    check((g.levels, "n-ew-16a" in v.state["draining"], v.state["cool_until"]), ({}, label != "healthy", {}),
+          "%s: an ordinary drain past drain_max_min %s" % (label, "is called back, as on main" if label == "healthy" else "stays in force"))
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), sts(GC, n_ew_16a=OLD, n_au_8a=OLD), {"draining": {"n-ew-16a": NOW - 60}, "held": ["n-ew-16a"]}, a=0)
+check(v.stops, ["n-ew-16a"], "its units read empty: it stops, a hold or not")
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), sts(GC, n_ew_16a=("RUNNING", 30)), a=0)
+check((v.drains, v.stops), (["n-ew-16a"], []), "…never in the verdict that first withdraws it: a booting VM reads no unit either")
+v, _ = g_judge(dict(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), partial=True), sts(GC, n_ew_16a=OLD), {"draining": {"n-ew-16a": NOW - 60}}, a=0)
+check((v.stops, "n-ew-16a" in v.state["draining"]), ([], True), "a queue read in part stops nothing, and the drain stands")
+v, _ = g_judge(dict(rd(GC, vm={"n-ew-16a": (16, 0)}), partial=True), sts(GC, n_ew_16a=OLD), a=0)
+check(v.drains, ["n-ew-16a"], "…nor does it put a withdrawal off")
+v, _ = g_judge(None, sts(GC, n_ew_16a=("RUNNING", 30)), a=0)
+check((v.drains, v.state["draining"], v.stops, "nothing moved" in v.why and "withdraws: n-ew-16a (A, stop)" in v.why), ([], {}, [], True),
+      "no queue read at all: named to withdraw, no drain on record")
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), sts(GC, n_ew_16a=("RUNNING", 90)), v.state, a=0)
+check((v.drains, v.stops), (["n-ew-16a"], []), "…so the next read begins it, and stops no VM still booting")
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), sts(GC, n_ew_16a=OLD), {"expected_stops": ["n-ew-16a"], "stop_at": {"n-ew-16a": NOW - 60}}, a=0)
+check((v.drains, len(v.intents), v.state["expected_stops"]), ([], 1, ["n-ew-16a"]), "a stop on its way is not drained again, and stays listed until down")
+
+# a drain that fails beside it: the second classification keeps the withdrawn node out of B's scale-down
+F2 = {"draining": {"n-ew-16a": NOW - 9000, "n-ue-16a": NOW - 9000}, "need_hist": warm_hist(0, window_min=15)}
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (16, 4), "n-ue-16a": (16, 4), "n-au-16a": (16, 0)}), sts(GC, n_ew_16a=OLD, n_ue_16a=OLD, n_au_16a=OLD), F2, a=0)
+check((v.drains, sorted(v.state["cool_until"]), "n-ew-16a" in v.state["draining"], cls_of(v, "n-ew-16a")), (["n-au-16a"], ["n-ue-16a"], True, "guarded"),
+      "a failed drain of B's cools, A's does not, and B's next goes")
+
+# tiny jobs, and what a barred VM's labels say of the queue
+v, _ = g_judge(rd(GC, qt=1), sts(GC, n_ew_8a=OLD), a=0)
+check(v.starts, ["n-ue-8a"], "a tiny job starts B's node though A's is still up")
+gpu = {"at": NOW, "share": ["linux-share"], "vm_labels": [], "jobs": [{"labels": ["linux-share", "gpu"], "age_s": 600}], "runners": [
+    {"name": "n-ew-8a-runner-1", "status": "online", "busy": False, "labels": SUITE + ["gpu"]},
+    {"name": "n-ue-8a-runner-1", "status": "offline", "busy": False, "labels": SUITE}]}
+for a_usd, want in ((900, 1), (0, 0)):
+    g = guard_of(sts(GC, n_ew_8a=OLD), a=a_usd)
+    got, _ = burst.reading(gpu, GC["vms"], NOW, cfg=GC, barred=g.barred({"n-ew-8a"}))
+    check(got["ql"], want, "A at %d USD: a job only its runners could take counts %d" % (a_usd, want))
+check(guard_of(sts(GC, n_ew_8a=OLD), freeze=True).barred({"n-ew-8a"}), set(SIX) - {"n-ew-8a"}, "a hold bars what is down, and leaves what serves")
+away = dict(sts(GC, n_ew_8a=OLD), **{"n-ew-16a": None})
+for label, statuses, want in (("A holds", away, ([], 0)), ("A healthy", sts(GC, n_ew_8a=OLD), (["n-ew-8a"], 1))):
+    g = guard_of(statuses, ago=30)
+    got, _ = burst.reading(gpu, GC["vms"], NOW, cfg=GC, barred=g.barred(set()))   # n-ew-8a runs, and drains: not in UP
+    v = burst.judge(got, statuses, GC, 0.0, {"draining": {"n-ew-8a": NOW - 60}}, NOW, prices=PRICES, guard=g)
+    check((v.starts, v.undrains, got["ql"]), ([],) + want, label + ": a job only its draining VM could take starts no other")
+
+# an unread VM is its own account's trouble; main moves nothing at all
+lost = dict(sts(GC, n_au_8a=OLD), **{"n-ew-16a": None})
+check(live_judge(big, lost, cfg=GC).starts, [], "main: one unread VM and nothing moves")
+v, g = g_judge(big, lost, ago=100)
+check((set(v.starts) <= B_ALL, bool(v.starts), v.intents, cls_of(v, "n-ew-16a")), (True, True, [], "other"), "unread 100 s: A holds, B starts")
+check(burst._quota_init(v.nodes, GC)[0][("example-p1", "europe-west4")], 16, "…and it keeps its vCPUs")
+g.limits["vms"][burst.where(GC["vms"][1])]["vcpus"] = 32
+v = burst.judge(big, lost, GC, 0.0, {}, NOW, prices=PRICES, guard=g)
+check(burst._quota_init(v.nodes, GC)[0][("example-p1", "europe-west4")], 32, "…at the most it may hold, not at what its config says")
+v, g = g_judge(big, dict(lost, **{"n-ew-8a": sts(GC, n_ew_8a=OLD)["n-ew-8a"]}), ago=1000)
+check((v.drains, [x["name"] for x in v.intents]), (["n-ew-8a"], ["n-ew-16a", "n-ew-8a"]), "unread 15 min: A drains, the unread one listed and not touched")
+g = guard_of(sts(GC))   # the limits read before this tick's describe failed
+v = burst.judge(big, lost, GC, 0.0, {}, NOW, prices=PRICES, guard=g)
+check((bool(v.starts), set(v.starts) <= B_ALL), (True, True), "a describe that failed since the limits were judged holds its account too")
+g = guard_of(sts(GC), spent=499.9 - burst.disk_month(GC), a=5000, b=5000)
+check([(g.refusal("n-ue-8a", (), u) or ("may go",))[0] for u in ((), ("n-ew-16a",))], ["may go", "month-ceiling"],
+      "…and its burn counts against the month's room for the other")
+# its runners GitHub reads online serve on: nothing of B's is called back or started for their work
+for label, q, state in (("young jobs", rd(GC, qh0=8, oldest=60, vm={"n-ew-16a": (16, 0), "n-au-8a": (0, 0, 0)}), {"draining": {"n-au-8a": NOW - 60}}),
+                        ("the history", rd(GC, vm={"n-ew-16a": (16, 0), "n-au-8a": (0, 0, 0)}),
+                         {"draining": {"n-au-8a": NOW - 60}, "need_hist": warm_hist(16, window_min=15)}),
+                        ("a tiny job", rd(GC, qt=1, vm={"n-ew-16a": (16, 0)}), {})):
+    v, _ = g_judge(q, lost, state, ago=30)
+    check((v.undrains, v.starts, cls_of(v, "n-ew-16a")), ([], [], "ready"), "%s beside an unread VM that serves: B's stay down" % label)
+v, _ = g_judge(rd(GC, vm={"n-ew-16a": (16, 0)}), dict(sts(GC), **{"n-ew-16a": None}), {"need_hist": warm_hist(0, window_min=15)}, ago=30)
+check((v.drains, "n-ew-16a its state unread" in v.why), ([], True), "…and it is no drain's candidate itself")
+# …and one on its way up counts as booting, as it does when its state reads: nothing of B's starts or drains for its jobs
+for label, ago_s, q, req in (("no runner yet", 200, rd(GC, qh=4, oldest=600), ()), ("3 of 16 online", 200, rd(GC, qh=4, oldest=600, vm={"n-ew-16a": (3, 0)}), ()),
+                             ("3 of 16 online past boot_s", 400, rd(GC, qh=4, oldest=600, vm={"n-ew-16a": (3, 3)}), ()),
+                             ("asked for", None, rd(GC, qh=4, oldest=600), ("n-ew-16a",)), ("a tiny job", 200, rd(GC, qt=1), ()),
+                             ("an empty queue", 200, rd(GC, vm={"n-au-8a": (8, 0)}), ())):
+    up = {"n_au_8a": OLD} if label == "an empty queue" else {}
+    state = dict({"need_hist": warm_hist(0, window_min=15)}, **({"boot_at": {"n-ew-16a": NOW - ago_s}, "last_start_at": NOW - ago_s} if ago_s else {}))
+    read, _ = g_judge(q, sts(GC, n_ew_16a=("RUNNING", ago_s - 30) if ago_s else ("TERMINATED", None), **up), state, requested=req)
+    v, _ = g_judge(q, dict(sts(GC, **up), **{"n-ew-16a": None}), state, requested=req, ago=30)
+    check([(x.starts, x.drains, cls_of(x, "n-ew-16a"), x.summary["boot_slots"]) for x in (read, v)], [([], [], "boot", 16)] * 2,
+          "unread while it boots, %s: the verdict of a tick that reads it" % label)
+# …by any record of its start: `started` alone (its boot_at gone with a tick that read it asleep), or a last state that wakes
+S16, W16 = dict(started={"n-ew-16a": NOW - 200}), dict(power={"n-ew-16a": "STAGING"})
+S9, S0 = dict(started={"n-ew-16a": NOW - 9000}), dict(power={"n-ew-16a": "STOPPING"})
+for label, state, on, req, want in (("started alone", S16, (0, 0), {}, "boot"), ("started alone, 3 online", S16, (3, 3), {}, "boot"),
+                                    ("waking 700 s after it was asked for", W16, (0, 0), {"n-ew-16a": NOW - 700}, "boot"), ("waking, started by hand", W16, (0, 0), {}, "boot"),
+                                    ("waking, an old boot_at on record", dict(W16, boot_at={"n-ew-16a": NOW - 9000}), (0, 0), {}, "boot"),
+                                    ("waking, started by hand, 3 online", W16, (3, 0), {}, "boot"),
+                                    ("waking 950 s after it was asked for", W16, (0, 0), {"n-ew-16a": NOW - 950}, "other"),
+                                    ("called off 200 s ago", dict(S9, boot_at={"n-ew-16a": NOW - 200}), (0, 0), {}, "boot"),
+                                    ("called off 400 s ago", dict(S9, boot_at={"n-ew-16a": NOW - 400}), (0, 0), {}, "other"),
+                                    ("called off 400 s ago, 4 online", dict(S9, boot_at={"n-ew-16a": NOW - 400}), (4, 4), {}, "ready"),
+                                    ("waking, every runner online", W16, (16, 8), {"n-ew-16a": NOW - 700}, "ready"),
+                                    ("last read TERMINATED, 16 online", dict(power={"n-ew-16a": "TERMINATED"}), (16, 0), {}, "other"),
+                                    ("last read STOPPING, just started", dict(S0, boot_at={"n-ew-16a": NOW - 200}), (0, 0), {}, "other"),
+                                    ("last read STOPPING, 16 online", S0, (16, 0), {}, "other")):
+    v, _ = g_judge(rd(GC, qh=4, oldest=600, vm={"n-ew-16a": on}), dict(sts(GC), **{"n-ew-16a": None}), state, requested=req, ago=30)
+    check((bool(v.starts), cls_of(v, "n-ew-16a"), v.state["started"]), (want == "other", want, state.get("started", {})), "unread, %s: %s" % (label, want))
+v, _ = g_judge(rd(GC), sts(GC, n_ew_16a=("RUNNING", 60)), {"started": {"n-ew-16a": NOW - 7200}})
+check(v.state["started"], {"n-ew-16a": NOW - 60}, "…a restart no tick saw replaces the start kept on record")
+for label, on, state in (("booting", (0, 0), {"boot_at": {"n-ew-16a": NOW - 200}}), ("serving", (16, 0), {"started": {"n-ew-16a": NOW - 7200}})):
+    v, _ = g_judge(rd(GC, qh=4, oldest=600, vm={"n-ew-16a": on}), dict(sts(GC), **{"n-ew-16a": None}),
+                   dict(state, expected_stops=["n-ew-16a"], stop_at={"n-ew-16a": NOW - 30}), ago=30)
+    check((bool(v.starts), cls_of(v, "n-ew-16a")), (True, "other"), "…one on its way down counts for nothing, %s when last read" % label)
+v, _ = g_judge(rd(GC, qh=4, oldest=600, vm={"n-ew-16a": (3, 3)}, suite_up={"n-ew-16a": 3}), dict(sts(GC), **{"n-ew-16a": None}), S9, ago=30)
+check((v.undrains, bool(v.starts), cls_of(v, "n-ew-16a"), v.summary["live_slots"]), ([], True, "thin", 3), "…thin by its units, as when read, and not called back")
+for req in ({}, {"n-ew-16a": NOW - 850}):   # the live tick ends no request of a VM it cannot read
+    v, _ = g_judge(rd(GC, qh=4, oldest=600), dict(sts(GC), **{"n-ew-16a": None}), {"boot_at": {"n-ew-16a": NOW - 850}}, requested=req, ago=30)
+    check((bool(v.starts), cls_of(v, "n-ew-16a")), (True, "other"), "…but one started 850 s ago is no boot, its request open %s, and B serves the queue" % bool(req))
+# …and its drain is still in flight with no runner left online: it holds its place in max_drain and its API budget
+three = {"draining": {n: NOW - 120 for n in ("n-ew-16a", "n-ue-8a", "n-ue-16a")}, "need_hist": warm_hist(0, window_min=15)}
+ends = {"n-ew-16a": (0, 0, 1), "n-ue-8a": (1, 1), "n-ue-16a": (1, 1), "n-au-8a": (8, 0), "n-au-16a": (16, 0)}
+for label, state, vm, gh in (("max_drain", three, ends, 5000), ("the API budget", dict(three, draining={"n-ew-16a": NOW - 120}), {n: ends[n] for n in ("n-ew-16a", "n-au-8a")}, 2100)):
+    up = sts(GC, **{n.replace("-", "_"): OLD for n in vm})
+    got = [g_judge(dict(rd(GC, vm=vm), gh_remaining=gh), x, state, ago=30)[0] for x in (up, dict(up, **{"n-ew-16a": None}))]
+    check([(x.drains, x.summary["draining"]) for x in got], [([], len(state["draining"]))] * 2, "%s: an unread VM's drain counts as a read one's" % label)
+# …and one in an ordinary drain: nobody may call it back, so its busy runners are no runner missing
+for label, up in (("itself unread", {"n-ew-16a": None}), ("barred by the other's unread state", {"n-ew-8a": None})):
+    v, _ = g_judge(rd(GC, qh=2, oldest=600, vm={"n-ew-16a": (16, 16)}), dict(sts(GC, n_ew_16a=OLD), **up), {"draining": {"n-ew-16a": NOW - 60}}, ago=30)
+    check((v.starts, "short 4" in v.why, cls_of(v, "n-ew-16a"), v.undrains), (["n-ue-8a"], True, "drain", []),
+          "2 jobs beside a draining node of 16 busy, %s: one small start" % label)
+clock = {"unpriced_since": {"n-ew-16a": NOW - 850}}
+check(g_judge(rd(GC), dict(sts(GC), **{"n-ew-16a": None}), clock, ago=30, prices={})[0].state["unpriced_since"], clock["unpriced_since"],
+      "an unread tick keeps a VM's unpriced clock, as main's does")
+g = guard_of(lost, ago=100)
+g.limits["vms"][burst.where(GC["vms"][1])].update(vcpus=None, usd_per_hour=None)
+v = burst.judge(big, lost, GC, 0.0, {}, NOW, prices=PRICES, guard=g)
+check((v.starts, "burn-unbounded" in str(v.skips)), ([], True), "…and with no bound on it, B's projection has none either")
+
+# the month's ceiling is the guard's: withdrawn before the cutover, nothing after it, a busy VM stopped by neither
+serving, at_work = sts(GC, n_ew_16a=OLD, n_au_8a=OLD), rd(GC, qh=8, oldest=600, vm={"n-ew-16a": (16, 16), "n-au-8a": (8, 8)})
+for spent in (480, 499.98 - burst.disk_month(GC)):
+    plain = burst.judge(at_work, serving, GC, spent, {}, NOW, prices=PRICES)
+    v, _ = g_judge(at_work, serving, spend=spent, spent=spent, a=5000, b=5000)
+    check((bool(plain.stops or plain.budget), v.stops, sorted(v.drains), v.starts, v.budget), (True, [], ["n-au-8a", "n-ew-16a"], [], False),
+          "%.2f spent before the cutover: both drain, none stops, no fleet-wide budget" % spent)
+    v, _ = g_judge(at_work, serving, spend=spent, spent=spent, a=5000, b=5000, cutover=True)
+    check((v.stops, v.drains, bool(v.starts)), ([], [], True), "…after it: a warning, and the queue is served")
+v, _ = g_judge(at_work, serving, spend=float("inf"))
+check((v.stops, v.drains), ([], []), "a ledger that does not read (infinite spend) stops no VM")
+
+# a VM the record names and the policy lost drains; one no record names is left alone, its drain neither ended nor failed
+moved = burst.where(GC["vms"][1])
+v, g = g_judge(big, sts(GC, n_ew_16a=OLD, n_au_8a=OLD), lose=lambda c: c["roster"].pop(moved))
+check((v.drains, v.starts, sorted(g.levels)), (["n-ew-16a"], [], ["n-ew-16a"]), "a VM the policy no longer maps drains, and nothing starts")
+v, g = g_judge(rd(GC, vm={"n-ew-16a": (0, 0, 0)}), sts(GC, n_ew_16a=OLD, n_au_8a=OLD), dict(F2, held=["n-ew-16a"]), lose=lambda c: c.update(yard="example-p1"))
+check((g.account, v.intents, v.drains, v.stops, v.undrains, "n-ew-16a" in v.state["draining"], cls_of(v, "n-au-8a")), ({}, [], [], [], [], True, "held"),
+      "the yard's list lost: no VM is a target, nothing new is sent and a saved drain stays")
+for age, row in ((60, (0, 0, 0)), (9000, (16, 4))):
+    v, _ = g_judge(rd(GC, vm={"n-ew-16a": row}), sts(GC, n_ew_16a=OLD), {"draining": {"n-ew-16a": NOW - age}}, lose=lambda c: c.update(yard="example-p1"))
+    check((v.stops, "n-ew-16a" in v.state["draining"], v.state["cool_until"]), ([], True, {}), "…held by nobody either, %d s into its drain" % age)
+
+# with no runner labels main ends an overdue drain on GitHub's word alone; the guard waits for the units
+blind_fleet = {k: x for k, x in G_FLEET.items() if k != "runner_labels"}
+blind_cfg, why = burst.config(blind_fleet)
+assert blind_cfg, why
+unread_units, late = rd(blind_cfg, vm={"n-ew-16a": (0, 0, 0, False)}), {"draining": {"n-ew-16a": NOW - 9000}}
+up = sts(blind_cfg, n_ew_16a=OLD)
+check(burst.judge(unread_units, up, blind_cfg, 0.0, late, NOW, prices=PRICES).stops, ["n-ew-16a"], "main: units unread past drain_max_min, it stops on GitHub's word")
+check(g_judge(unread_units, up, late, cfg=blind_cfg, fleet=blind_fleet, a=0)[0].stops, [], "…under the guard it does not")
 
 print()
 if fails:

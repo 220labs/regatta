@@ -40,6 +40,15 @@ The rule, judged once a tick (the stand-in `rampctl5.sh`'s, as it last ran on 20
   never    a held VM is not started, drained or stopped (the ceiling alone overrides). A VM GCE says is not there
            (status ABSENT) is skipped: no quota, no start. A region in `not_offered` is never priced or ranked.
   hold     a failed global read (reading, VM states, ledger) moves nothing, bar the ceiling's hard stop.
+  guard    with judge()'s `guard` (burst_limits.Guard, the accounts' limits; no live caller yet): a VM of an account that
+           holds neither starts nor is called back, and no drain_max_min ends its drain. One of an account that drains or stops is withdrawn at once, held,
+           cooling or not, and stays so until the account is healthy: no job, hold or drain_max_min brings it back, and it
+           stops only once its units read none running. Until then (class `guarded`) it is in the quota and in no count of
+           live, idle or booting runners; the jobs it still runs count in the need, as a held VM's do. The month's ceiling is
+           the guard's to judge, and no busy VM is stopped for it. A VM whose state is unread holds its account alone and
+           is classed as its last reading would be now: draining, going down, booting (waking, or two boot graces from its
+           start), else serving at its size while GitHub reads a runner of it online, unless it was last read down.
+           `Verdict.intents` lists the withdrawn VMs that may be up, in order.
 
 Left out of the stand-in, both off there: PAT (an unserved queue on N ticks in a row, 1) and FALL (no start while the
 queue shrinks, 0); `start_wait_s` took their place on 2026-12-18.
@@ -619,9 +628,9 @@ def _other_arch_skip(raw, vms, hosted, share):
     return skip
 
 
-def _count_runners(raw, vms, hosted, share, pools, vm_runners):
+def _count_runners(raw, vms, able, hosted, share, pools, vm_runners):
     mho = mhb = mlo = mlb = tny = 0
-    other_arch = None if pools else _other_arch_skip(raw, vms, hosted, share)
+    other_arch = None if pools else _other_arch_skip(raw, able, hosted, share)
     for r in raw["runners"]:
         on, busy = r["status"] == "online", bool(r["busy"])
         labs = lowered(r["labels"])
@@ -700,8 +709,9 @@ def _count_jobs(raw, vms, hosted, share, pools, excl, bars, now):
     return (qh, ql, qt, max(ages) if ages else 0, qh0, ql0), None
 
 
-def reading(raw, vms, now, cfg=None):
-    """Parse a JSON reading (from ci-provider, non-admin reader, or fixture) into pool/node counts."""
+def reading(raw, vms, now, cfg=None, barred=()):
+    """Parse a JSON reading (from ci-provider, non-admin reader, or fixture) into pool/node counts. The runners of the
+    BARRED names (Guard.barred) say nothing of what the VMs can take; the caller leaves them out of `vm_labels` too."""
     err = _validate_reading(raw, now)
     if err:
         return None, err
@@ -727,8 +737,9 @@ def reading(raw, vms, now, cfg=None):
             row["units_read"] = True
             row["units_up"] = sum(x not in UNIT_STOPPED for x in units[vm["alias"]].values())
         vm_runners[n] = row
-    mho, mhb, mlo, mlb, tny = _count_runners(raw, vms, hosted, share, pools, vm_runners)
-    got, jerr = _count_jobs(raw, vms, hosted, share, pools, excl, bars, now)
+    able = [vm for vm in vms if vm["name"] not in barred]
+    mho, mhb, mlo, mlb, tny = _count_runners(raw, vms, able, hosted, share, pools, vm_runners)
+    got, jerr = _count_jobs(raw, able, hosted, share, pools, excl, bars, now)
     if jerr:
         return None, jerr
     qh, ql, qt, oldest, qh0, ql0 = got
@@ -966,13 +977,14 @@ def expected_retry(state, st, expected, draining, now):
     return kept, times, retried
 
 
-def drained(draining, st, vmr, cfg, now, budget=False, stuck=None, cool_until=None):
+def drained(draining, st, vmr, cfg, now, budget=False, stuck=None, cool_until=None, kept=None):
     """Draining VMs ready to stop. A normal drain never kills a job and never stops while units are up or unread:
     past drain_max_min it fails and cools (cool_until) instead of stopping. A budget drain (R4 ceiling) stops once
     all runners are offline and none busy, or past drain_max_min with none busy.
     Without `runner_labels` nothing else ever settles a VM whose units stay unread (_units_unread clocks that road
     alone): past drain_max_min it stops on GitHub's word, every runner offline and none busy, which the stop's own
-    reread asks again. Units that read up keep it up."""
+    reread asks again. Units that read up keep it up.
+    KEPT, under the spend guard, holds the names whose drain no clock ends; no VM stops on GitHub's word alone there."""
     stops, failed = [], []
     for n, since in sorted(draining.items()):
         r = vmr.get(n) or {}
@@ -985,12 +997,12 @@ def drained(draining, st, vmr, cfg, now, budget=False, stuck=None, cool_until=No
         offline = all_on == 0
         if st[n] not in UP + WAKING:
             continue
-        blind = (not cfg.get("runner_labels") and past and offline and r.get("units_read") is not True
+        blind = (kept is None and not cfg.get("runner_labels") and past and offline and r.get("units_read") is not True
                  and not r.get("unread") and r.get("listed", 0) > 0)   # none listed (a wrong runner_prefix): no word
         stop = all_busy == 0 and (quiet or blind or (budget and (offline or past)))
         if stop:
             stops.append(n)
-        elif past and not budget:
+        elif past and not budget and n not in (kept or ()):
             failed.append(n)
             if cool_until is not None:
                 cool_until[n] = now + bars["cool_min"] * 60
@@ -1013,15 +1025,18 @@ class Verdict:
         self.unpriced = []
         self.unpriced_held = []
         self.absent = []
+        self.intents = None        # under the spend guard: what it withdraws, [{name, account, state}], first to stop first
+        self.refuse = None         # …and (code, words) of what keeps a VM from a start or a call-off, by name
         self.gh_remaining = None   # GitHub's API budget as the tick read it, and the VMs' suite runners by name
         self.suite_names = {}
 
     def as_dict(self):
-        return {
+        out = {
             "starts": self.starts, "drains": self.drains, "stops": self.stops, "undrains": self.undrains,
             "preemptions": self.preemptions, "skips": self.skips, "nodes": self.nodes, "absent": self.absent,
             "summary": self.summary, "why": self.why, "state": self.state,
         }
+        return out if self.intents is None else dict(out, intents=self.intents)
 
     def remember_stops(self, now):
         expected = set(self.state["expected_stops"]) | (set(self.stops) - set(self.preemptions))
@@ -1072,7 +1087,7 @@ def start_order(nodes, live, bars, short=None):
     cheapest $/runner-hour (price_micro) then bigger; then those it does not, smallest then cheapest. Else (fit_pct 0,
     or the tiny guard, which has no shortfall): the cheapest `first_small` small nodes while fewer than that many are
     live, then all by $/runner-hour, bigger node first on a tie. The name settles what is left."""
-    off = [nd for nd in nodes if nd["cls"] == "off"]
+    off = [nd for nd in nodes if nd["cls"] == "off" and not nd.get("barred")]
     fit = int(bars["fit_pct"])
     if fit > 0 and short is not None:
         return sorted(off, key=lambda nd: (0, nd["price_micro"], -nd["size"], nd["name"])
@@ -1089,13 +1104,32 @@ def start_order(nodes, live, bars, short=None):
     return front + rest
 
 
-def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, external_drains, up_since):
+def _unread_class(state, asked, now, n, stopping, on, sz, boot_s):
+    """The class under the guard of N, whose describe failed: what a tick that reads it would say, by the last state read,
+    its start on record, when it was ASKED for and the runners GitHub reads online. `other` where it is down or going
+    down, or nothing says it serves."""
+    last, boot = state["power"].get(n), state["boot_at"].get(n, 0)
+    if n in state["draining"]:
+        return "drain"
+    if stopping or last not in (None, *UP, *WAKING, *SLEEP) or last in SLEEP and n not in asked:
+        return "other"
+    if last in WAKING and on < sz and now - asked.get(n, now) < (2 if on else 3) * boot_s:   # overdue()'s bounds
+        return "boot"
+    age = now - (state["started"].get(n) or max(boot, asked.get(n, 0)))
+    if min(age, now - boot) < boot_s or age < 2 * boot_s and on < sz:
+        return "boot"
+    return "ready" if on else "other"
+
+
+def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, external_drains, up_since, guard=None,
+                    refuse=None):
     draining = state["draining"]
     boot_at = state["boot_at"]
     minup_at = state["minup_at"]
     held_set = set(state.get("held") or ())
     retired_set = set(state.get("retired") or ())
     stopping = set(state.get("expected_stops") or ())
+    asked = requested if isinstance(requested, dict) else dict.fromkeys(requested, now)   # by name, when each was asked for
     vmr = (rd or {}).get("vm_runners") or {}
     nodes = []
     for vm in cfg["vms"]:
@@ -1115,6 +1149,7 @@ def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, extern
             up_s = 0
         row = vmr.get(n) or {}
         on, busy = row.get("online", 0), row.get("busy", 0)
+        blind = bool(guard) and status is None
         fresh_boot = n in boot_at and now - boot_at[n] < boot_s
         if status == "TERMINATED":
             cls = "boot" if n in requested else "off"
@@ -1133,6 +1168,8 @@ def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, extern
                 cls = "drain?"
             else:
                 cls = "ready"
+        elif blind:
+            cls = _unread_class(state, asked, now, n, n in stopping, on, sz, boot_s)
         else:
             cls = "other"
         if cls in ("ready", "sick") and row.get("unread"):
@@ -1141,8 +1178,11 @@ def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, extern
         slots = sz
         if cls == "ready" and whole(row.get("suite_up")) and row["suite_up"] < sz and n not in stopping:
             cls, slots = "thin", row["suite_up"]
+        unseen = blind and cls in ("ready", "thin")   # it serves on, though nothing may be sent to it
         if vm.get("held") or n in held_set:
             cls = "held"
+        if guard and (status != "TERMINATED" or n in requested):
+            cls = "guarded" if n in guard.levels else cls if n in guard.account else "held"   # no account's: left alone
         age_s = up_s
         if n in minup_at:
             age_s = min(age_s, max(0, int(now - minup_at[n])))
@@ -1157,6 +1197,8 @@ def _classify_nodes(cfg, statuses, st, rd, state, now, prices, requested, extern
             "size": sz, "slots": slots, "vcpus": vm_vcpus(vm, s), "family": fam,
             "price_micro": pr_micro, "hourly_usd": hourly,
         })
+        if guard:   # its upper bound: an unread VM may run as more than its config says
+            nodes[-1].update(vcpus=max(nodes[-1]["vcpus"], guard.vcpus(n)), barred=refuse(n), unseen=unseen)
     return nodes
 
 
@@ -1207,7 +1249,8 @@ def _called_back(nodes, cfg, state, dead):
     it again in this verdict, its slots counted against the shortfall)."""
     barred = state.get("calloff_failed") or {}
     return sorted((nd for nd in nodes if (nd["cls"] in ("drain", "thin") or nd.get("let_down")) and nd["name"] not in dead
-                   and nd["name"] not in barred and nd.get("hourly_usd") is not None and not _not_offered(nd, cfg)),
+                   and nd["name"] not in barred and not nd.get("barred") and nd.get("hourly_usd") is not None
+                   and not _not_offered(nd, cfg)),
                   key=lambda nd: (nd["price_micro"], -nd["busy"], nd["name"]))
 
 
@@ -1268,7 +1311,8 @@ def _start_refusal(nd, by, cfg, left_usd, burn_h, reg_use, all_use):
 
 
 WALLS = (("quota", "%d over a CPU quota"), ("ceiling", "%d over the month's ceiling"), ("price", "%d unpriced"),
-         ("failed", "%d waiting out a failed start or a preemption"), ("region", "%d in a region marked not offered"))
+         ("failed", "%d waiting out a failed start or a preemption"), ("region", "%d in a region marked not offered"),
+         ("guard", "%d refused by the spend guard"))
 
 
 def _wall_words(walls):
@@ -1286,6 +1330,10 @@ def _start_nodes(v, nodes, by, cfg, order_of, budget, short, left_usd, burn_h, r
     missing) read again after each start. Returns (runners still missing, starts left, walls by kind)."""
     blocked = set(v.state["failed_until"]) | set(v.preemptions)
     tried, walls = set(), {}
+    for nd in nodes:   # out of the order before anything is sized, so a barred node takes no eligible one's place
+        if nd["cls"] == "off" and nd.get("barred"):
+            walls["guard"] = walls.get("guard", 0) + 1
+            v.skips.append((nd["name"], "%s: %s" % nd["barred"]))
     while budget > 0 and short > 0:
         went = False
         for nd in order_of(short):
@@ -1299,6 +1347,8 @@ def _start_nodes(v, nodes, by, cfg, order_of, budget, short, left_usd, burn_h, r
                 refused = "region", "region %s is marked not offered" % region_of(nd["zone"])
             else:
                 refused = _start_refusal(nd, by, cfg, left_usd, burn_h, reg_use, all_use)
+                over = v.refuse(nd["name"], v.starts) if v.refuse and not refused else None
+                refused = ("guard", "%s: %s" % over) if over else refused
             if refused:
                 walls[refused[0]] = walls.get(refused[0], 0) + 1
                 v.skips.append((nd["name"], refused[1]))
@@ -1382,6 +1432,10 @@ def _decide_down(v, nodes, by, cfg, lslots, want, dr, gh_remaining, now):
             lslots, want, dr, " (max_drain %d)" % bars["max_drain"] if dr >= int(bars["max_drain"]) else "")
         return
     if gh_remaining is not None:
+        # no part of max_drain, but each drain under way spends the API budget; never reserved past max_drain of them, or
+        # one account's withdrawal would keep the other's idle VMs up on a full budget
+        dr += sum(1 for nd in nodes if nd["cls"] == "guarded" and nd["name"] in v.state["draining"])
+        dr = min(dr, int(bars["max_drain"]))
         reserve = int(bars["gh_budget_per_drain"]) * dr
         if gh_remaining - reserve < int(bars["gh_budget_min"]):
             v.why = "no new drain: GitHub API budget %d, less %d for each of %d drains in flight, is under %d" % (
@@ -1392,7 +1446,9 @@ def _decide_down(v, nodes, by, cfg, lslots, want, dr, gh_remaining, now):
     for nd in nodes:
         if nd["cls"] not in ("ready", "thin", "sick"):
             continue
-        if nd["name"] in cool:
+        if nd.get("unseen"):
+            why = "its state unread"
+        elif nd["name"] in cool:
             why = "cooling after a failed drain"
         elif nd["cls"] == "sick":
             why = None
@@ -1407,31 +1463,34 @@ def _decide_down(v, nodes, by, cfg, lslots, want, dr, gh_remaining, now):
         else:
             cands.append(nd)
     cands.sort(key=lambda nd: (0 if nd["cls"] == "sick" else 1, -nd["price_micro"], -nd["size"], -nd["up_s"], nd["name"]))
-    for nd in cands[:k]:
-        v.drains.append(nd["name"])
-        v.state["draining"][nd["name"]] = now
-    if v.drains:
-        first = next(nd for nd in nodes if nd["name"] == v.drains[0])
+    picked = [nd["name"] for nd in cands[:k]]   # beside what the spend guard already drains
+    for n in picked:
+        v.drains.append(n)
+        v.state["draining"][n] = now
+    if picked:
+        first = cands[0]
         if first["cls"] == "sick":
-            v.why = "drain %s (up with no suite runner online, queue 0)" % ", ".join(v.drains)
+            v.why = "drain %s (up with no suite runner online, queue 0)" % ", ".join(picked)
         else:
             v.why = "drain %s (live %d runners > want %d, %d busy, queue 0)" % (
-                ", ".join(v.drains), lslots, want, first["busy"])
+                ", ".join(picked), lslots, want, first["busy"])
     else:
         v.why = "live %d runners > want %d, none eligible to drain: %s" % (
             lslots, want, "; ".join("%s %s" % (", ".join(names), why) for why, names in sorted(kept.items())))
 
 
-def _init_state(state, by, st, running, up_since, now):
+def _init_state(state, by, st, running, up_since, now, guarded=False):
+    """The saved STATE cut to what still holds, and the stops to retry. GUARDED, an unread VM's start stays on record, and
+    a describe that reads a newer one takes its place."""
     draining = {n: t for n, t in (state.get("draining") or {}).items()
                 if n in by and number(t) and (st[n] in UP + WAKING or st[n] is None)} if isinstance(
         state.get("draining"), dict) else {}
     expected = [n for n in (state.get("expected_stops") or []) if n in by and st[n] not in DOWN]
     expected, stop_at, retried = expected_retry(state, st, expected, draining, now)
-    started = {n: t for n, t in (state.get("started") or {}).items() if n in running and number(t)} if isinstance(
+    started = {n: t for n, t in (state.get("started") or {}).items() if (n in running or guarded and n in by and st[n] is None) and number(t)} if isinstance(
         state.get("started"), dict) else {}
     for n in running:
-        started.setdefault(n, up_since(n))
+        started[n] = up_since(n) if guarded else started.get(n, up_since(n))
     boot_at = {n: t for n, t in (state.get("boot_at") or {}).items()
                if n in by and number(t) and st[n] not in DOWN} if isinstance(
         state.get("boot_at"), dict) else {}
@@ -1515,17 +1574,21 @@ def _summarize_and_choose(v, nodes, by, cfg, rd, left, burn_h, gh_remaining, dea
         "off": sum(1 for nd in nodes if nd["cls"] == "off"),
         "held": sum(1 for nd in nodes if nd["cls"] == "held"),
     })
+    if v.intents is not None:
+        v.summary["guarded"] = sum(1 for nd in nodes if nd["cls"] == "guarded")
     eff_gh = gh_remaining if gh_remaining is not None else rd.get("gh_remaining")
     waits = _start_waits(bars, v.state, rd.get("oldest_wait_s", 0), now, partial) if u > 0 else []
-    back = dr_cnt + t["thin"] + sum(1 for nd in nodes if nd.get("let_down"))
+    back = sum(1 for nd in nodes if (nd["cls"] in ("drain", "thin") or nd.get("let_down")) and not nd.get("barred"))
     if u > 0 or (u0 > 0 and bars["calloff"] and back > 0):
         # Two busy counts the stand-in's sizing gets wrong. A runner busy on a held or unread node is in `need` while its
-        # slots are in no live count: read as a runner missing, a held node of 16 started two VMs for 2 jobs. And an
-        # idle light-only runner past the light jobs serves none of the queue: subtracted, 20 of them hid 10 heavy jobs.
+        # slots are in no live count: read as a runner missing, a held node of 16 started two VMs for 2 jobs; a
+        # draining node the guard bars too, since no call-off can pay it back. And an idle light-only runner past the
+        # light jobs serves none of the queue: subtracted, 20 of them hid 10 heavy jobs.
         f = dict(t, need=need + taken, u=u, u0=u0, queued=q_total, queued0=qh0 + ql0,
-                 busy_aside=sum(nd["busy"] for nd in nodes if nd["cls"] in ("held", "other")),
+                 busy_aside=sum(nd["busy"] for nd in nodes if nd["cls"] in ("held", "other", "guarded")
+                                or nd["cls"] == "drain" and nd.get("barred")),
                  off_serving=mho + mlb + min(idle_l, ql), off_serving0=mho + mlb + min(idle_l, ql0),
-                 busy_kept=busy_total - sum(nd["busy"] for nd in nodes if nd["cls"] == "drain"))
+                 busy_kept=busy_total - sum(nd["busy"] for nd in nodes if nd["cls"] in ("drain", "guarded")))
         _decide_up(v, nodes, by, cfg, f, waits, left, burn_h, reg_use, all_use, set(dead), now)
     elif qt > 0 and tny == 0 and live == 0:
         _decide_tiny(v, nodes, by, cfg, live, left, burn_h, reg_use, all_use, now)
@@ -1561,26 +1624,26 @@ def _release_held(v, held, now):
     barred = v.state.get("calloff_failed") or {}
     # let_down: one whose drain was given up before the hold; nothing else moves a held VM, so its units ran down for good
     for n in sorted((set(v.state["draining"]) | set(v.state["let_down"])) & held):
-        if n not in barred:
+        if n not in barred and not (v.refuse and v.refuse(n)):   # a call-off too: it waits as after a failed one
             v.undrains.append(n)
             v.state["draining"].pop(n, None)
             v.state["boot_at"][n] = v.state["minup_at"][n] = now
 
 
-def _drain_unpriced(v, by, cfg, running, statuses, prices, now, drain=True):
+def _drain_unpriced(v, by, cfg, running, statuses, prices, now, held, drain=True):
     """Drain a RUNNING VM no price has read for UNPRICED_MAX_S: its seconds are owed, out of the month's spend and
     the ceiling, so it may not run on unbilled. A drain stops idle runners only and never kills a job. A held VM is
     never drained, so it goes to v.unpriced_held, which the live tick alarms on as it does on a drain. DRAIN False (a
     queue read in part, where a busy runner may look idle) drains none; the clocks and the held ones' alarm need no
     busy count and go on."""
-    held = set(v.state.get("held") or ())
     unpriced = [n for n in running if vm_price_micro(by[n], cfg, prices=prices, st=statuses.get(n))[1] is None]
-    since = {n: (v.state.get("unpriced_since") or {}).get(n, now) for n in unpriced}
-    v.state["unpriced_since"] = since
+    was = v.state.get("unpriced_since") or {}
+    since = {n: was.get(n, now) for n in unpriced}
+    v.state["unpriced_since"] = dict({n: t for n, t in was.items() if n not in running}, **since)   # an unread VM's clock goes on
     for n in unpriced:
         if now - since[n] < UNPRICED_MAX_S:
             continue
-        if by[n].get("held") or n in held:
+        if n in held:
             v.unpriced_held.append(n)
         elif drain and n not in v.state["draining"] and n not in (v.state.get("cool_until") or {}):
             v.unpriced.append(n)
@@ -1593,9 +1656,40 @@ def _drain_unpriced(v, by, cfg, running, statuses, prices, now, drain=True):
                                                                        ", ".join(v.unpriced_held))
 
 
+def _look_again(v, nodes, by, cfg, rd, gh_remaining, now):
+    """A stuck drain failed and freed a drain slot: the NODES classified anew with the full rules, and `down` once more."""
+    # A VM this tick stops (a drain just done, or one already expected to stop) is no candidate: it left
+    # `draining` above, so it would read RUNNING with nothing online, i.e. sick, and take the drain slot. It
+    # keeps a `stopping` class, neither sick nor a candidate, so the keep-alive's quota still counts its vCPUs.
+    stopping = set(v.stops) | set(v.state.get("expected_stops") or ())
+    for nd in nodes:
+        if nd["name"] in stopping:
+            nd["cls"] = "stopping"
+    v.nodes = nodes
+    t = _tally_nodes(nodes)
+    v.summary.update(t)
+    if not v.starts and not v.drains and not v.undrains and v.summary.get("unserved", 0) == 0:
+        if v.summary.get("qh", 0) + v.summary.get("ql", 0) == 0 and t["boot"] == 0 and v.summary.get("warm"):
+            _decide_down(v, nodes, by, cfg, t["live_slots"], v.summary["want"], t["draining"],
+                         gh_remaining if gh_remaining is not None else rd.get("gh_remaining"), now)
+
+
+def _withdraw(v, guard, st, busy, now, fresh):
+    """What the spend guard withdraws, in its order: the VMs that may be up, a drain begun on each one running. With no
+    FRESH reading they are named alone: the live tick reaches no unit then, and a drain on record whose units nothing
+    holds would let the next verdict stop a VM still booting."""
+    v.intents = guard.intents([n for n in st if st[n] not in DOWN], busy)
+    for n in (x["name"] for x in v.intents) if fresh else ():
+        if st[n] in UP and n not in v.state["draining"] and n not in v.state["expected_stops"]:
+            v.drains.append(n)
+            v.state["draining"][n] = now
+    return "; the spend guard withdraws: " + ", ".join("%(name)s (%(account)s, %(state)s)" % x for x in v.intents) if v.intents else ""
+
+
 def judge(rd, statuses, cfg, spend, state, now, prices=None, requested=(), dead=(),
-          gh_remaining=None, external_drains=()):
-    """Pure tick judgement: returns Verdict(starts, drains, stops, undrains, skips, summary, nodes, why, state)."""
+          gh_remaining=None, external_drains=(), guard=None):
+    """Pure tick judgement: returns Verdict(starts, drains, stops, undrains, skips, summary, nodes, why, state). GUARD
+    is burst_limits.Guard's, made for CFG from the same describes as STATUSES."""
     v = Verdict()
     state = state if isinstance(state, dict) else {}
     names = [vm["name"] for vm in cfg["vms"]]
@@ -1611,7 +1705,7 @@ def judge(rd, statuses, cfg, spend, state, now, prices=None, requested=(), dead=
         s = (statuses.get(n) or {}).get("last_start")
         return s if number(s) else (state.get("started") or {}).get(n, now)
 
-    v.state, retried = _init_state(state, by, st, running, up_since, now)
+    v.state, retried = _init_state(state, by, st, running, up_since, now, bool(guard))
     power, pending = power_memory(state, st, cfg["vms"])
     v.state.update(power=power, pending_preemptions=pending)
     left = cfg["month_ceiling_usd"] - disk_month(cfg) - spend
@@ -1625,60 +1719,59 @@ def judge(rd, statuses, cfg, spend, state, now, prices=None, requested=(), dead=
         vr = rd.get("vm_runners") or {}
         v.tally = {"queued": rd.get("queued"), "busy": {n: (vr.get(n) or {}).get("all_busy", (vr.get(n) or {}).get("busy"))
                                                         for n in names}}
+    withdrawn = ""
+    if guard:
+        v.refuse = lambda n, starts=(): guard.refusal(n, starts, unread)
+        withdrawn = _withdraw(v, guard, st, (v.tally.get("busy") or {}), now, fresh)
+        left = math.inf   # the guard's to judge: its accounts' state and refusal() hold the ceiling
     if (running or booting_raw or unread) and left <= 0:
         v.stops = running + booting_raw + unread
         v.state["draining"] = {}
         v.why = "the ceiling: nothing left this month, every VM up stopped, busy or not (%s)" % money
         return v.remember_stops(now)
-    if unread or not fresh:
-        what = ("the state of %s unread" % ", ".join(unread)) if unread else (
+    if (unread and not guard) or not fresh:
+        what = ("the state of %s unread" % ", ".join(unread)) if unread and not guard else (
             "no reading" if rd is None or not number(rd.get("at")) else "the reading is %d s old" % (now - rd["at"]))
-        v.why = "%s: nothing moved (%s)" % (what, money)
+        v.why = "%s: nothing moved (%s)" % (what, money) + withdrawn
         return v
 
     v.preemptions = [n for n in pending if st[n] in SLEEP]
     v.state["pending_preemptions"] = [n for n in pending if n not in v.preemptions]
     v.stops = list(v.preemptions)
     vmr = rd["vm_runners"]
-    if _budget_drain(v, st, cfg, left, now, vmr, prices, statuses, money):
+    if not guard and _budget_drain(v, st, cfg, left, now, vmr, prices, statuses, money):
         if v.stops:
             v.why += "; stopped, drained: " + ", ".join(v.stops)
         return v.remember_stops(now)
 
-    held = held_names(cfg, v.state)
+    held = guard.aside(held_names(cfg, v.state)) if guard else held_names(cfg, v.state)
     _release_held(v, held, now)
-    nodes = _classify_nodes(cfg, statuses, st, rd, v.state, now, prices, set(requested), set(external_drains), up_since)
-    v.nodes = nodes
+
+    def classify():
+        return _classify_nodes(cfg, statuses, st, rd, v.state, now, prices, requested, set(external_drains), up_since,
+                               guard, v.refuse)
+
+    nodes = v.nodes = classify()
     # Pre-check calloff before stopping drained VMs so a queue with calloff=True rescues a quiet draining VM
-    pre_draining = dict(v.state["draining"])
+    # (none the guard withdraws only now: a VM still booting reads no unit either, and nothing holds its units down yet)
+    pre_draining = {n: t for n, t in v.state["draining"].items() if n not in v.drains}
     _summarize_and_choose(v, nodes, by, cfg, rd, left, burn_h, gh_remaining, dead, now)
     # a runner busy on a run not read looks idle: nothing drains or stops on a read in part
-    _drain_unpriced(v, by, cfg, running, statuses, prices, now, drain=not rd.get("partial"))
+    _drain_unpriced(v, by, cfg, running, statuses, prices, now, held, drain=not rd.get("partial"))
     still_draining = {} if rd.get("partial") else {
         n: t for n, t in pre_draining.items() if n in v.state["draining"] and n not in held}
+    # a hold keeps a drain in force too: ended by the clock, its VM would serve again on an account that starts nothing
+    kept = set(guard.levels) | {n for n in still_draining if (v.refuse(n) or ("",))[0] == "account"} if guard else None
     done_stops, failed_drains = drained(still_draining, st, vmr, cfg, now,
-                                        stuck=v.stuck, cool_until=v.state["cool_until"])
+                                        stuck=v.stuck, cool_until=v.state["cool_until"], kept=kept)
+    if guard:   # its own first
+        order = [x["name"] for x in v.intents]
+        done_stops.sort(key=lambda n: order.index(n) if n in order else len(order))
     for n in done_stops + failed_drains:
         v.state["draining"].pop(n, None)
     v.stops += [n for n in done_stops if n not in v.stops]
-    # If a stuck drain failed and freed a drain slot, reclassify nodes with full rules and re-evaluate down
     if failed_drains:
-        # A VM this tick stops (a drain just done, or one already expected to stop) is no candidate: it left
-        # `draining` above, so it would read RUNNING with nothing online, i.e. sick, and take the drain slot. It
-        # keeps a `stopping` class, neither sick nor a candidate, so the keep-alive's quota still counts its vCPUs.
-        stopping = set(v.stops) | set(v.state.get("expected_stops") or ())
-        nodes = _classify_nodes(cfg, statuses, st, rd, v.state, now, prices, set(requested), set(external_drains),
-                                up_since)
-        for nd in nodes:
-            if nd["name"] in stopping:
-                nd["cls"] = "stopping"
-        v.nodes = nodes
-        t = _tally_nodes(nodes)
-        v.summary.update(t)
-        if not v.starts and not v.drains and not v.undrains and v.summary.get("unserved", 0) == 0:
-            if v.summary.get("qh", 0) + v.summary.get("ql", 0) == 0 and t["boot"] == 0 and v.summary.get("warm"):
-                _decide_down(v, nodes, by, cfg, t["live_slots"], v.summary["want"], t["draining"],
-                             gh_remaining if gh_remaining is not None else rd.get("gh_remaining"), now)
+        _look_again(v, classify(), by, cfg, rd, gh_remaining, now)
     if v.preemptions:
         v.why += "; preempted: " + ", ".join(v.preemptions)
     freed = sorted(set(v.undrains) & held)
@@ -1690,4 +1783,5 @@ def judge(rd, statuses, cfg, spend, state, now, prices=None, requested=(), dead=
         v.why += "; drain timed out, cooled: " + ", ".join(failed_drains)
     if retried:
         v.why += "; a stop that did not take, draining again: " + ", ".join(retried)
+    v.why += withdrawn
     return v.remember_stops(now)

@@ -1,6 +1,7 @@
 """burst_limits — what each billing account may still spend on CI, and whether it may start a VM, must hold, drain or
 stop (docs/spend-guard-s2-redo-2026-12-22.md, S3). Pure: burst_policy.read()'s result, burst_window's track, the ledger's
-rows, the VMs' describes and dated Spot prices go in; nothing is read, sent or written, and nothing calls it yet.
+rows, the VMs' describes and dated Spot prices go in; nothing is read, sent or written. Guard hands one result to
+burst.judge() (S4); no live caller does yet.
 
 evaluate() per account, USD:
   H  peak_burn_usd_per_hour   every reviewed VM at its upper rate, the yard, the rest. For one the burst config lists a
@@ -556,3 +557,54 @@ def refusal(limits, where, accepted=()):
     if month["enforced"] and burn * vm["run_h"] > month["ceiling_usd"] - month["month_spent_usd"]:
         return "month-ceiling", "%.2f of %.2f USD spent this month" % (month["month_spent_usd"], month["ceiling_usd"])
     return None
+
+
+class Guard:
+    """What burst.judge() asks of one evaluate(), by the names of CFG's VMs: the policy's own config, or the last good one
+    where that does not read (then no VM is a target and none moves). The targets are the policy's `vms` and `drain`
+    alone; a VM no record names, or the yard's, is counted and left as it is."""
+
+    def __init__(self, policy, limits, cfg):
+        self.limits, self.where = limits, {vm["name"]: rule.where(vm) for vm in cfg["vms"]}
+        named = dict(policy["vms"], **policy["drain"])
+        self.account = {n: named[n] for n in self.where if n in named}
+        self.moved = set(policy["drain"])
+        self.levels = {}   # {name: drain or stop} of what is withdrawn whatever the queue asks
+        for n, x in self.account.items():
+            state = limits["accounts"][x]["state"]
+            if state != "run" or n in self.moved:
+                self.levels[n] = "stop" if state == "stop" else "drain"
+
+    def refusal(self, n, starts=(), unread=()):
+        """(code, private detail) of what keeps N from a start or a call-off, or None. STARTS are the names this verdict
+        starts already, UNREAD those whose state did not read this tick: each counts as up and holds its account, one of
+        no account both."""
+        x = self.account.get(n)
+        if x is None or n in self.moved:
+            return "unmapped", "%s: no account's reviewed VM" % n
+        blind = [u for u in unread if self.account.get(u, x) == x]
+        if blind:
+            return "account", "%s: the state of %s is unread" % (x, ", ".join(blind))
+        return refusal(self.limits, self.where[n], {self.where[s] for s in (*starts, *unread)})
+
+    def aside(self, held):
+        """The names no ordinary rule moves: HELD, but what the guard withdraws, and every VM that is no target."""
+        return set(held) - set(self.levels) | set(self.where) - set(self.account)
+
+    def vcpus(self, n):
+        """The most vCPUs N may hold, 0 where nothing bounds it: refusal() then refuses whatever shares its limits."""
+        return (self.limits["vms"].get(self.where[n]) or {}).get("vcpus") or 0
+
+    def barred(self, up):
+        """The names, for burst.reading(), whose runners no queued job may count on: withdrawn, no target, or not in UP and
+        refused a start or a call-off. UP holds the names running, less those the saved rule state has `draining`."""
+        return {n for n in self.where if n in self.levels or n not in self.account or n not in up and self.refusal(n)}
+
+    def intents(self, names, busy):
+        """[{name, account, state}] of what to withdraw among NAMES, first to stop first: a stopping account's, then the
+        fewest runners BUSY, then the dearest. Each is a drain that never ends a job, `stop` too."""
+        def order(n):
+            vm = self.limits["vms"].get(self.where[n]) or {}
+            return self.levels[n] != "stop", busy.get(n) or 0, -(vm.get("usd_per_hour") or math.inf), n
+        return [{"name": n, "account": self.account[n], "state": self.levels[n]}
+                for n in sorted((n for n in names if n in self.levels), key=order)]

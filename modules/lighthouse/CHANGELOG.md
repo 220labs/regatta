@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- burst's rule can take each billing account's limits (`judge`'s `guard`, `burst_limits.Guard`; spend-guard-s2-redo S4). An
+  account that holds starts and calls back nothing, and its nodes leave the start order before anything is sized, so the
+  other account serves the queue. One that drains or stops has its VMs withdrawn at once, held or cooling or not, and no job, hold or
+  timeout brings them back; each stops only once its units read empty. The month's ceiling no longer stops a busy VM there,
+  and a VM whose state does not read holds its own account instead of the whole tick. Nothing live passes a guard yet, and a
+  verdict without one is as before.
 - `ops ingest` takes helm's records for no intake (queue-issues S10): an issue labelled `ship`, `step`, `job` or `jobs-day`
   that holds the writer's marker, in a repo or a Project, opens no card and writes no row, and its number is kept so a comment
   on it writes none either. The label alone, a repo's own word, hides nothing. A card that becomes a record is dropped with a
