@@ -4,6 +4,11 @@
 
 - `hooks/runner_claim.py`: the check that takes an idle self-hosted runner out of service and never one that holds a job,
   moved here from lighthouse's `burst` so that wharf's `ci-provider --runner fit` runs the same text.
+- `libexec/agy-rehearse` (agy-kit S7, 2026-12-25): `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]` installs a kit release and its
+  upgrade in two empty homes that hold planted files, rolls back and removes, and fails on a planted file read or changed, a planted word in any
+  output or written file, a step left `owed` that is no person's, a second run that writes, a rollback or a removal that leaves
+  something behind, or two homes that end unlike. It refuses a disk that records no reads. Unsigned releases get a key made for the run;
+  a signed one is judged as it lies, by the release key. `tests/agy-kit.sh` runs its cases.
 - `settings/models.json`: `lighthouse.judge.codex` and `lighthouse.judge.antigravity`, the two vendors `ops judge` has read a
   bug whose file changed since it was filed (issue-loop S28). `regatta role desk --check` knows its job.
 - The suites of `jev`, `gate`, `cost` and `secrets` move in from the layer (`tests/<name>.sh`), each on a config dir of its

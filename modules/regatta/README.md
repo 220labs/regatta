@@ -24,6 +24,7 @@ dependency by bare name.
 | `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |
 | `bin/agy-kit` | the small Antigravity kit on one person's Mac: linked notes, the UI trial and Spacesheep, from a signed release (`--from`, `--check`, `rollback`, `remove`; below) |
 | `libexec/agy-release` | `regatta agy-release REV VERSION OUT`: the files of a kit release from one published revision, ready to sign (below) |
+| `libexec/agy-rehearse` | `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]`: that release tried in two empty homes before anyone gets it (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |
 
 `cost tokens [--provider google|openai] [--model M] [--at YYYY-MM-DD] --input N --output N [--cache N]` prices the
@@ -412,11 +413,30 @@ For a person who works in Antigravity and has no Regatta: atlas's `linked-notes`
   report sessions or leave a background job behind.
 - **`--check` opens no note**: `linked-notes check` does, and the kit names that command instead of running it.
 
+**Making a release** is a person's, at a Mac, in a terminal. `regatta agy-release REV VERSION OUT --repo <a clone of the public
+repository>` writes the files. `regatta agy-rehearse OUT` then installs them in two empty homes, one after the other at the same path, and
+upgrades each to the same files under the next number, rolls that back, upgrades again and removes the kit. Each home holds planted files the kit must not open (another configuration, keys,
+notes, a Messages store), with a random word of its own in every one and in the variables around each command. It passes when no planted file
+was read (by its access time), no word came out in the output or in a written file, nothing but a person's own steps stayed `owed`,
+a rollback left what the older release had put in, a removal left the notes and nothing else of the kit's, and both
+homes hold the same byte for byte after each part. The notes, Spacesheep's own folder, the home's `Library` and the temp folder are searched for
+the words and not compared. What is not planted, is found by another way than `HOME` or is written elsewhere on the Mac is not watched, and of the notes tool only `register`, `check`,
+`projects` and `recall` are run. It needs
+Node 20 and the network, as the kit does: exit 2 says that this host lacks something, exit 1 that the release failed. An access time does not
+say who read, and a Spacesheep service or a package registry that is down, or a disk that fills, looks like a fault of the release, so run a failure
+again before blaming it. It signs its copy with a key made for the run, so it comes before the release key is used.
+
+Then sign with the command `agy-release` printed, pack with `COPYFILE_DISABLE=1 tar -czf <name>.tgz <folder>` (a Mac's `tar` else may add files
+the kit refuses) and publish. `{ printf 'agy-kit '; cat <the key>.pub; } > release-key` makes the file a person gets of the key. Download the release again as
+anyone would, compare its `SHA256SUMS` with the one signed, and run `regatta agy-rehearse <the unpacked download> --signer release-key` before
+anyone is told of it. For a later release run `agy-rehearse OLDER NEWER` as well, which tries the
+real upgrade and not NEWER's first install, both unsigned: `agy-release` gives the older one's bytes again.
+
 ## Check
 
 `bash modules/regatta/tests/check.sh` — scratch paths only; it runs `tests/flare.sh` and
-`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub), and `tests/agy-kit.sh` (stand-ins for macOS, curl, Node and
-the Spacesheep package). With `AGY_KIT_SPACESHEEP_TGZ` naming the pinned npm tarball, that last one also runs the package itself
+`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub), and `tests/agy-kit.sh` (the kit and its rehearsal, on stand-ins for macOS, curl, Node and
+the Spacesheep package). With `AGY_KIT_SPACESHEEP_TGZ` naming the pinned npm tarball, that last one also runs the package itself,
 against a server on loopback: run it so when the pin moves.
 
 ## Without GitHub

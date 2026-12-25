@@ -2278,7 +2278,7 @@ check "${PIPESTATUS[0]}" 0 "tests/flare.sh: regatta flare files, retries and ref
 bash "$M/tests/attribution.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/attribution.sh: common.attribution resolves and regatta attribution appends as it says"
 bash "$M/tests/agy-kit.sh" | sed 's/^/  /'
-check "${PIPESTATUS[0]}" 0 "tests/agy-kit.sh: a signed release installs, checks, rolls back and leaves as it says, and a bad one writes nothing"
+check "${PIPESTATUS[0]}" 0 "tests/agy-kit.sh: a signed release installs, checks, rolls back and leaves as it says, a bad one writes nothing, and a rehearsal catches what must not go out"
 bash "$M/tests/limit.sh" | sed 's/^/  /'
 check "${PIPESTATUS[0]}" 0 "tests/limit.sh: regatta limit sets, reads and refuses live limits, and every reader reads the live layer first"
 # The suites of bin/jev, gate, cost and secrets, the overlay's until coding-scope S5: each on a config dir and a HOME of

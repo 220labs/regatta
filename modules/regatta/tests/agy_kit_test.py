@@ -70,6 +70,18 @@ if not bare and os.path.isdir(os.path.dirname(os.path.dirname(skill))):   # as t
 print(json.dumps({"harnesses": [{"id": w} for w in who], "skills": [] if bare else [{"file": "~" + skill[len(H):]}], "official_skills": []}))
 '''
 
+# the service's command list, as far as the real package needs it for `spaces list`
+DOORS = json.dumps({"services": [{"methods": [{
+    "method": "ListSpaces", "service": "S", "verb": "List", "noun": "Space", "http": "GET", "path": "/v1/spaces", "where": "query",
+    "callers": ["key"], "machine_tokens": [], "doc": "", "errors": [],
+    "cli": {"command": "spacesheep spaces list", "usage": "spacesheep spaces list", "replaces": [], "args": [], "flags": []}}]}],
+    "forwards": {}, "common_errors": [], "error_meanings": {}}).encode()
+
+
+def hearing():
+    for n in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(n, signal.SIG_DFL)
+
 
 def package(text):
     """An npm tarball of one script, and the three values the kit pins it by."""
@@ -144,7 +156,7 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
 
     def node(self, major):
         self.tool("node", f'[ "$1" = --version ] && {{ echo v{major}.1.0; exit 0; }}\n[ "$1" = -p ] && {{ echo "$0"; exit 0; }}\n'
-                          f'exec "{sys.executable}" "$@"')
+                          f'exec "{sys.executable}" -B "$@"')   # -B: Apple's Python writes its bytecode into the home's Library
 
     def no_other_node(self):
         """This host's own Node goes off the PATH, and out of the folders the kit adds to it."""
@@ -1297,10 +1309,10 @@ class Spacesheep(Case):
         (self.user / "mood").write_text("slow")
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):   # wherever it stops, the person's file is whole
             (self.user / "written").unlink(missing_ok=True)
-            # a shell's background job hands its children a deaf SIGINT
+            # a shell's background job hands its children a deaf SIGINT, and nohup a deaf SIGHUP
             p = subprocess.Popen([str(self.data / "bin" / "agy-kit")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env,
                                  stdin=subprocess.DEVNULL, start_new_session=True,
-                                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+                                 preexec_fn=hearing)
             end = time.monotonic() + 60
             while not (self.user / "written").exists() and p.poll() is None and time.monotonic() < end:
                 time.sleep(0.05)
@@ -1670,11 +1682,7 @@ class RealPackage(Case):
             def do_GET(self):
                 self.asked.append(self.path)
                 if self.path == "/v1/doors.json":   # the server names the command `spaces list`; the package does not
-                    listing = {"method": "ListSpaces", "service": "S", "verb": "List", "noun": "Space", "http": "GET", "path": "/v1/spaces",
-                               "where": "query", "callers": ["key"], "machine_tokens": [], "doc": "", "errors": [],
-                               "cli": {"command": "spacesheep spaces list", "usage": "spacesheep spaces list", "replaces": [], "args": [], "flags": []}}
-                    return self.answer(json.dumps({"services": [{"methods": [listing]}], "forwards": {}, "common_errors": [],
-                                                   "error_meanings": {}}).encode(), "application/json")
+                    return self.answer(DOORS, "application/json")
                 if self.path == "/v1/spaces":
                     return self.answer(b'{"spaces": []}', "application/json")
                 self.answer(b"<!-- spacesheep-skill-version: 1.0 -->\n# sheep\n", "text/markdown")
@@ -1768,15 +1776,15 @@ class Shipped(unittest.TestCase):
             self.assertLessEqual(listed | {LIST}, set(public.read_text().split("\n")))
 
 
-def main():
-    """Each case in a process of its own, side by side: they share nothing, and their time is all process starts."""
+def main(file, names):
+    """Each case that FILE's NAMES hold, in a process of its own, side by side: they share nothing, and their time is all process starts."""
     if sys.argv[1:]:
         return unittest.main()
-    cases = [f"{n}.{m}" for n, c in globals().items() if isinstance(c, type) and issubclass(c, unittest.TestCase)
+    cases = [f"{n}.{m}" for n, c in names.items() if isinstance(c, type) and issubclass(c, unittest.TestCase)
              for m in vars(c) if m.startswith("test")]
 
     def one(name):
-        return subprocess.run([sys.executable, __file__, name], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return subprocess.run([sys.executable, file, name], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     with concurrent.futures.ThreadPoolExecutor(min(len(cases), os.cpu_count() or 1)) as pool:
         done = list(pool.map(one, cases))
     for name, r in zip(cases, done):
@@ -1785,4 +1793,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(__file__, globals()))
