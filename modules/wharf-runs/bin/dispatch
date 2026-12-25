@@ -7797,7 +7797,7 @@ run_vendor() {
   # positively confirmed open owner ask (`open for the owner: <doc> <D>`) parks on `ask` (`vendor-fallback --park-ask`,
   # code ask, wake answer, carded) so no builder row claims it again until the answer's resume re-queues it
   # (redesign-vendor-loop, 2026-12-19). Already-answered items (`answered by the owner:`) and hits with no confirmed
-  # open owner item (split-road armed hits, unwritten Redesign? hits, non-default `--doc` items, unreadable briefs)
+  # open owner item (a split-road hit whose item stands, unwritten Redesign? hits, non-default `--doc` items, unreadable briefs)
   # never park on `ask` (no owner answer exists or will ever wake them): hand claimed entries and coin one-shots to the
   # Claude fallback. A typed one-shot, with no entry to park, waits on a Cap park item an A answer may let it take and
   # is refused for good on the rest; under draw-override `claude` it keeps main's local Opus fallback.

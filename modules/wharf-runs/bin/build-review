@@ -12,6 +12,7 @@
     build-review split <worktree> [--phase build|finish]
     build-review carried <worktree>
     build-review hit <worktree>
+    build-review split-standing <worktree> [--stuck HIT]
     build-review stands <repo> <branch>
     build-review park <worktree> [--dry]
     build-review show  <worktree> [--phase build|finish|attended]
@@ -475,7 +476,8 @@ The record and the log are per session and per host, and a branch's rounds run i
 in three sessions before a cap). So each `round` also writes a commit on the branch's round ref,
 `refs/build-review/<branch>`: an empty tree, its parent the ref's last round, the subject `Review round N — found F,
 fixed X, left L, check C` and a `Build-review: round N found=F … added=A source=S session=ID tip=T [armed=A,B]` trailer
-(S the round's `--phase`).
+(S the round's `--phase`). A vendor run's round says in `built=<doc>:S<n>,…` the steps its launcher was started on, `-`
+for none (`--built`; `steps=` is the newest brief's).
 The work branch is never touched: its tip, index, working tree and history are what the builder made, so an amend, a
 `reset HEAD~`, a rebase, /finish's curation, a seed and every reader of a branch's tip see no round (the landing
 review's altitude finding, which replaced the first build's empty commits on the branch: each new reader of HEAD
@@ -595,6 +597,8 @@ S7, D9-A; `continue --answer` is held to it too); so is a letter whose option no
 written (a run that died before `redesign`: write it, as on a round's exit 5), 2 while it stands unanswered or the
 answer picks no option. `hit` prints the open hit (exit 0), or exits 3 for none: run-vendor's pre-flight leaves a
 branch with a standing question to a Claude run (falls back, exit 3), as only dispatch's build prompt reads answers.
+`split-standing` prints, as JSON, the interrupted split a vendor run takes up itself (split_to_resume), or null;
+with --stuck HIT it marks that hit as one for a Claude run instead (split_stuck), or exits 3 where it is not the open one.
 `continue` (the answer "continue" to a `Redesign?` item) is refused unless the worktree's record ended `diverging`, and
 from an unattended caller unless `--answer DOC Dn` proves the owner picked it (then it is `answer` held to a continue) (S1's landing: the builder that hit a rule
 could continue itself; AGENTS.md's trap on a flag that stands for a person's yes); run by any session (the woken builder,
@@ -9205,20 +9209,27 @@ def head_text(wt, rel, rev="HEAD"):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def head_docs(wt: "str | Path", words: str) -> "list[str] | None":
+    """The Markdown files at HEAD that hold WORDS, or None where git did not answer."""
+    try:   # bytes: text mode rewrites names
+        r = subprocess.run(["git", "-C", str(wt), "grep", "--no-color", "-l", "-z", "-F", "--full-name", "-e", words,
+                            "HEAD", "--", ":(top)*.md"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode > 1:   # 1 is git grep's "no match"
+        return None
+    return [x.partition(":")[2] for x in os.fsdecode(r.stdout).split("\0") if x]
+
+
 def split_doc(wt, hit):
     """(doc, why): the one Markdown file at HEAD with a Split section naming the trip at HIT, a fresh host's road to the
     doc once preparation curated the brief away (its intent and `<branch>-raw` stay on the host that prepared it); ""
     and None where none has it, "" and WHY where that cannot be told."""
     at = "the trip at %s" % hit[:9]
-    try:   # bytes: text mode rewrites names
-        r = subprocess.run(["git", "-C", str(wt), "grep", "--no-color", "-l", "-z", "-F", "--full-name", "-e", at,
-                            "HEAD", "--", ":(top)*.md"], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        r = None
-    if r is None or r.returncode > 1:   # 1 is git grep's "no match"
+    names = head_docs(wt, at)
+    if names is None:
         return "", "HEAD does not read for the doc of the split at %s: end it again once it does" % hit[:9]
-    names = [x.partition(":")[2] for x in os.fsdecode(r.stdout).split("\0")]
-    docs = [x for x in names if x and any(at in m.group(0) for m in SPLIT_HEAD_RE.finditer(head_text(wt, x)))]
+    docs = [x for x in names if any(at in m.group(0) for m in SPLIT_HEAD_RE.finditer(head_text(wt, x)))]
     if len(docs) > 1:
         return "", "%d docs at HEAD hold a Split section of the hit at %s: which one is the split's needs settling" % (
             len(docs), hit[:9])
@@ -9299,6 +9310,87 @@ def split_refusal(wt, branch, strict=False):
             or git(wt, "status", "--porcelain", "--", sp["doc"]):
         return "%s at HEAD holds no committed Split from … into %s section of this hit" % (sp["doc"], sp["step"]), None
     return None, sp
+
+
+def vendor_split(wt: "str | Path", ts: "list | None") -> "dict | None":
+    """The open armed hit where a vendor run may take its split up (early-redesign S19), as the round ref and this clone
+    tell it: every open one is on the split road and a build's (/finish's loop splits its own, an attended one's is its
+    user's), its round says what its run was started on (`built=`: the `steps=` of a round that does not, a Claude
+    build's, may be the next step's) or names no step at all, and no vendor run here left it to a Claude run (split_stuck)."""
+    t = split_armed_round(ts)
+    if not t or any(x.get("source") in NO_BUILD_END or (x.get("steps") and not x.get("built")) or split_stuck(wt, x).exists()
+                    for x in open_rounds(ts) if x.get("armed")):
+        return None
+    return t
+
+
+def split_resumes(wt: "str | Path", branch: str, hit: "str | None", ts: "list | None") -> bool:
+    """Whether a vendor run may take the open HIT up by itself: vendor_split's, with no Redesign? item of it written yet, in
+    the brief's doc or any at HEAD (`redesign --doc`). An item here means its road=ask trailer never reached this ref: the
+    owner was asked. A doc that does not read is no yes."""
+    if not hit or not vendor_split(wt, ts):
+        return False
+    try:
+        p = doc_of(wt, branch)
+        return (head_docs(wt, hit_title(branch, hit) + ":") == []
+                and not (p and p.is_file() and item_of_hit(doc_items(wt, p)[1], branch, hit)))
+    except Exception:  # noqa: BLE001  # cq: broad-except an unread doc may hold the owner's question
+        return False
+
+
+def split_stuck(wt: "str | Path", t: dict) -> Path:
+    """The file that marks the hit of round T as held over for what no vendor run settles (a red check, a finished step,
+    an `end` refused for what the branch holds): the pre-flight then sends the branch to a Claude run, as it does a question. This clone's, for `stands` is asked in its
+    main checkout; another host finds out alone."""
+    common_dir = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return Path(common_dir or where(wt, "build")[0].parent.parent) / "claude" / "split-stuck" / hit_id(t)
+
+
+def split_to_resume(wt: "str | Path", branch: str) -> "tuple[dict | None, str | None]":
+    """(split, why) of what a vendor run takes up before any builder turn (early-redesign S19). A split with its `trailer`:
+    the loop this worktree's record holds wrote it on the round ref and never saved its land-split end, so that end and
+    the hand-over are owed (`end` saves its session's record before it writes the trailer). `{"hit": id, …}`: the open hit
+    is on the split road (split_resumes), with `held` the step of its committed section or "", and `doc` and `from` the
+    source steps that section names, else those the hit's round recorded (a landing round records none), and `built` the
+    [doc, step] pairs the round's run was started on ([] for a brief of no step, None where the round names no step at
+    all); `unsettled` where the section cannot be told.
+    None: neither; WHY where the ref does not read, or an open hit is no vendor's after all. Another worktree's published split is left alone: nothing here says
+    whether its landing ran, and a fix round of it may be what this run is for."""
+    d = load(where(wt, "build")[0]) or {}
+    sp = strict_resumed_split(wt, branch, d, "") if d.get("branch") == branch else None
+    if sp and sp["session"] and sp["session"] == d.get("session"):
+        return sp, None
+    hit, ts, why = open_hit(wt, branch)
+    if not split_resumes(wt, branch, hit, ts):   # never "nothing stands" over an open hit: a build turn would run on it
+        return None, why or ("the open hit at %s is no vendor's to take up, or a doc did not answer" % hit[:9] if hit else None)
+    t = split_armed_round(ts)
+    doc, bad = split_doc(wt, hit_id(t))
+    sec = committed_split(wt, branch, t, doc) if doc else None
+    if bad and bad.startswith("HEAD does not read"):
+        return None, bad   # git did not answer: the next start asks again
+    if bad or (doc and not sec):
+        return {"hit": hit, "unsettled": bad or "the Split section of %s does not read" % doc}, None
+    built = [[unquote(d_), s] for d_, _, s in (x.rpartition(":") for x in t["built"].split(",")) if d_] if t.get("built") else None
+    if sec:
+        return {"hit": hit, "held": sec["step"], "doc": sec["doc"], "from": sec["from"], "built": built}, None
+    return {"hit": hit, "held": "", "built": built, "doc": unquote(str(t.get("doc") or "")),
+            "from": [x for x in str(t.get("steps") or "").split(",") if x]}, None
+
+
+def split_standing_verb(wt: str, branch: str, stuck: "str | None" = None) -> int:
+    """`split-standing`: split_to_resume as one JSON object, for run-vendor: a process of its own, so the launcher's stop,
+    which that program raises as an exception, is no error a reader here takes for an unread doc. STUCK, a hit's identity,
+    marks it as one for a Claude run (split_stuck) and prints nothing; 3 where it is not the open hit: another host may
+    have answered it and hit again, and no vendor run here has tried that one."""
+    if stuck is not None:
+        t = split_armed_round(open_hit(wt, branch)[1] or [])
+        if not t or hit_id(t) != stuck:
+            return 3
+        save(split_stuck(wt, t), {"branch": branch, "hit": stuck})
+        return 0
+    sp, why = split_to_resume(wt, branch)
+    print(json.dumps({"split": sp, "why": why}))
+    return 0
 
 
 def split_set(wt, rel):
@@ -11067,14 +11159,15 @@ def stands(repo, branch, vendor=False, stop=True):
     VENDOR (dispatch's arm question): a Cap park item whose answer `parked --vendor` would accept, a validated A or C,
     stands not, so the fix round it asks for may draw a vendor arm, as run-vendor's pre-flight lets it build
     (vendor-preflight-loop's landing review: the plain read undid an answered A's vendor road at dispatch), and a stop
-    ends there held with no turn."""
+    ends there held with no turn. Nor does a hit on the split road that run-vendor takes up by itself (vendor_split,
+    early-redesign S19; its Redesign? item, where one is written, is the pre-flight's to find); the Cap park item is judged beside it as ever."""
     if not git(repo, "rev-parse", "--git-dir") or not branch or branch == "HEAD" \
             or git(repo, "check-ref-format", "--branch", branch) is None:
         print("build-review: stands takes a checkout of the repo and a branch name", file=sys.stderr)
         return 2
     unread = []
-    hit, _, why = open_hit(repo, branch)
-    if hit:
+    hit, ts, why = open_hit(repo, branch)
+    if hit and not (vendor and vendor_split(repo, ts)):
         print("a Redesign? question stands on %s (its armed round %s)" % (branch, hit[:9]))
         return 0
     if why:
@@ -11342,15 +11435,18 @@ def hit_item(wt: "str | Path", branch: str, hit: str) -> "str | None":
 def hit_verb(wt, branch, item=False):
     """`hit`: the open armed hit's identity (exit 0), none (exit 3), or a ref that does not read (exit 2): run-vendor's
     pre-flight, which leaves a branch with a Redesign? question to a Claude run (round 1's review). With ITEM, prints a
-    second `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` line when the hit's item reads
-    and is not on the split road (a split-road hit needs a Claude split run, not an owner answer)."""
+    second line: `road: split` where the hit is a split's to take up (split_resumes: a vendor run resumes it, no owner
+    answer is owed), else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item
+    reads and the hit is not on the split road."""
     hit, ts, why = open_hit(wt, branch)
     if why and round_ref(branch):
         print("build-review: %s" % why, file=sys.stderr)
         return 2
     if hit:
         print(hit)
-        if item and not split_armed_round(ts):
+        if item and split_resumes(wt, branch, hit, ts):
+            print("road: split")
+        elif item and not split_armed_round(ts):
             ask = hit_item(wt, branch, hit)
             if ask:
                 print(ask)
@@ -11378,6 +11474,8 @@ def main(argv):
     r.add_argument("--check", choices=("green", "red"))
     r.add_argument("--reviewers", default="")
     r.add_argument("--note", default="")
+    # the steps the run was started on, <doc>:<step>,… or -: `steps=` reads the newest brief, the next step's perhaps (S19)
+    r.add_argument("--built", type=lambda s: "".join(s.split()), default="", help="run-vendor's: the steps its own brief names")
     r.add_argument("--turns", default=None, help="JSON list of per-turn vendor review receipts (review-quality S1)")
     r.add_argument("--phase", choices=LOOP_PHASES, default="build", action=Once)
     su = sub.add_parser("suspect")
@@ -11475,11 +11573,14 @@ def main(argv):
     pd.add_argument("--read", action="store_true", help="a read: no round-ref sync, no taken record (run-vendor); origin's round ref peeked, the wake line printed; exit 2 adds PARKED_STANDS's line")
     ht = sub.add_parser("hit")
     ht.add_argument("worktree")
-    ht.add_argument("--item", action="store_true", help="also print `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item reads")
+    ht.add_argument("--item", action="store_true", help="also print `road: split` for a split's hit, else `open for the owner: <doc> <D<n>>` or `answered by the owner: <doc> <D<n>>` when the hit's item reads")
+    ss = sub.add_parser("split-standing")
+    ss.add_argument("worktree")
+    ss.add_argument("--stuck", metavar="HIT", help="run-vendor's: leave the split of HIT, the open hit, to a Claude run")
     sd = sub.add_parser("stands")
     sd.add_argument("repo")
     sd.add_argument("branch")
-    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not")
+    sd.add_argument("--vendor", action="store_true", help="a Cap park item answered A or C (parked --vendor's accept) stands not, nor a build's hit on the split road")
     an.add_argument("--phase", choices=PHASES, default="build", action=Once)
     lm = sub.add_parser("limit")
     lm.add_argument("key")
@@ -11903,6 +12004,8 @@ def main(argv):
         return 0
     if a.verb == "hit":
         return hit_verb(a.worktree, branch, item=a.item)
+    if a.verb == "split-standing":
+        return split_standing_verb(a.worktree, branch, a.stuck)
     if a.verb == "carried":
         return carried_verb(a.worktree, branch)
     if a.verb == "parked":
@@ -12436,6 +12539,8 @@ def main(argv):
                 (" review=%s%s%s" % (LANDING, " reviewed=%s" % lrev[:12] if lrev else "",
                                      " patch=%s" % lpatch if lpatch else "")
                  if (d or {}).get("review") == LANDING else "")))
+        if a.built and (d or {}).get("review") != LANDING:
+            commit = (commit[0], commit[1] + " built=" + a.built)
         sha, why = append(a.worktree, branch, *commit)
         if sha is None:
             print("build-review: the round's commit was not written on the round ref (%s): the round is not recorded; "

@@ -39,10 +39,11 @@ def git(wt, *args, rc=0):
 
 class SplitRoadCases:
     def road(self, counts=TRIP, answer=ANSWER, on=None, wire=None, plan=PLAN, brief=BRIEF, limits=(), extra=(),
-             next_step=False, also=None, **env):
+             next_step=False, also=None, shape="loop", again=False, seeded=False, **env):
         """One vendor run of COUNTS' rounds; its record. ON(verb, argv) may stand in for a build-review or ask call, and
         WIRE() for the reply a push of the branch gets once its split is written: `lost` after it landed, or `refused`. ALSO {path: text} is what
-        the builder's first turn commits beside its work."""
+        the builder's first turn commits beside its work. AGAIN: a second run on what the last one left, its session new.
+        SEEDED: the round ref holds TRIP's rounds but the last already, another session's, so one round trips."""
         self.said, self.verbs, self.passes, rounds = "", [], [], iter(counts)
         check, self.red, self.litter = (self.root / n for n in ("check", "red", "litter"))
         check.write_text('#!/bin/sh\ngit -C "$1" rev-parse HEAD >> "%s.heads"\n'
@@ -104,15 +105,32 @@ class SplitRoadCases:
             (self.wt / DOC).write_text(plan)
             git(self.wt, "add", DOC)
             git(self.wt, "commit", "-qm", "plan")
+            if seeded:
+                self.seed_rounds()
 
         out = io.StringIO()
+        extra = (patch.object(subprocess, "run", side_effect=run), patch.object(vendorreview, "review", side_effect=review),
+                 patch.object(vendorreview, "ready", return_value=None), *extra)
+        self.fresh = again or self.record.read_text()
         with patch.dict(os.environ, dict(env, REGATTA_CONFIG=str(cfg))), \
                 contextlib.redirect_stdout(out):
-            s = self.s2_go(turn, brief=brief, shape="loop", pre=pre, next_step=next_step, extra=(
-                patch.object(subprocess, "run", side_effect=run), patch.object(vendorreview, "review", side_effect=review),
-                patch.object(vendorreview, "ready", return_value=None), *extra))
+            if again:
+                self.record.write_text(again)
+            s = self.s2_run(turn, shape, extra, next_step) if again else self.s2_go(
+                turn, brief=brief, shape=shape, pre=pre, next_step=next_step, extra=extra)
         self.said = out.getvalue()
         return s
+
+    def seed_rounds(self):
+        tree, tip = git(self.wt, "hash-object", "-t", "tree", "-w", "/dev/null"), None
+        for n, found in enumerate(TRIP[:-1], 1):
+            says = ["round %d found=%d fixed=%d left=0 check=green added=10 source=build session=seed%s" % (
+                n, found, found, " armed=A road=continue" if n == 3 else "")]
+            for said in says + (["continue session=seed by=rule hit=%s cap=5 window=24/3"] if n == 3 else []):
+                tip = git(self.wt, "commit-tree", tree, *(("-p", tip) if tip else ()), "-m", "Round %d\n\nBuild-review: %s" % (
+                    n, said % tip if "%s" in said else said))
+        git(self.wt, "update-ref", REF, tip)
+        git(self.wt, "push", "-q", "origin", REF)
 
     def did(self, *verbs):
         return [a[0] for a in self.verbs if a[0] in verbs]
@@ -349,10 +367,10 @@ class SplitRoadCases:
         self.assertEqual(self.origin_tip(), git(self.wt, "rev-parse", "HEAD"))
         self.split_open()
 
-    def lost(self, tries):
+    def lost(self, tries, **how):
         """A run whose land-split end loses its push of the round ref TRIES times, no reply and nothing on origin."""
         cut = self.root / "cut/git"
-        cut.parent.mkdir()
+        cut.parent.mkdir(exist_ok=True)
         cut.write_text('#!/bin/sh\ncase " $* " in *" push "*refs/build-review/*) echo "fatal: the remote end hung up unexpectedly" '
                        '>&2; exit 128;; esac\nexec "%s" "$@"\n' % shutil.which("git"))
         cut.chmod(0o755)
@@ -362,7 +380,7 @@ class SplitRoadCases:
                 self.kw["env"] = dict(env, PATH="%s:%s" % (cut.parent, env["PATH"]))
                 r = self.call(argv)
                 return r.returncode, r.stdout + r.stderr
-        return self.road(on=on)
+        return self.road(on=on, **how)
 
     def test_s13_an_end_whose_reply_is_lost_is_never_closed_as_held(self):
         s = self.lost(99)

@@ -188,6 +188,10 @@ class Held(Refused):
     in the text: git's stderr names the branch, and a branch may hold any word (the landing review, item 11)."""
 
 
+class Lasting(Held):
+    """A hold over what is committed on the branch: another start would meet it again, so no retry settles it."""
+
+
 class Tainted(Held):
     """A held turn after which the launcher must not run git in the worktree again (a push would run a planted
     pre-push hook, or carry a reviewer's commit): agybuild.Held."""
@@ -1045,7 +1049,7 @@ def stamp_targets(wt, text):
     except (OSError, ValueError, subprocess.SubprocessError, keel.Stop) as ex:
         raise Held("the brief's steps do not resolve: %s" % ex) from ex
     if missing:
-        raise Held("the brief's steps are not in this tree: %s" % ", ".join(missing))
+        raise Lasting("the brief's steps are not in this tree: %s" % ", ".join(missing))
     return targets
 
 
@@ -1090,10 +1094,10 @@ def _doc_set(keel, root, rel, what):
     s = keel.set_of(doc)
     files = [Path(q) for q in s["files"]] if s else [doc]
     if doc not in files:   # linked by its set's entry without a Status line, or not the path keel knows it by
-        raise Held("%s is no part of its Course set: no %s" % (rel, what))
+        raise Lasting("%s is no part of its Course set: no %s" % (rel, what))
     for q in files:
         if not q.is_relative_to(root) or os.path.realpath(q) != str(q) or not q.is_file():
-            raise Held("%s is no plain file of the worktree: no %s" % (q, what))
+            raise Lasting("%s is no plain file of the worktree: no %s" % (q, what))
     return doc, files, ["--set", files[0]] if s else [doc]
 
 
@@ -1213,10 +1217,10 @@ def stamp_steps(wt, branch, targets, cli, identity_args_fn, env=None):
     for doc, sids in wanted.items():
         have = {sid: word for sid, word, _ in reversed(rows[doc])}
         if not sids <= set(have):
-            raise Held("%s lists no %s" % (doc.name, ", ".join(sorted(sids - set(have)))))
+            raise Lasting("%s lists no %s" % (doc.name, ", ".join(sorted(sids - set(have)))))
         unread = sorted(sid for sid in sids if have[sid] is None)   # `built …`, `done, see …`: a record keel would overwrite
         if unread:
-            raise Held("%s: the status of %s does not read" % (doc.name, ", ".join(unread)))
+            raise Lasting("%s: the status of %s does not read" % (doc.name, ", ".join(unread)))
         todo += [(doc, sid) for sid, word, _ in rows[doc] if sid in sids and word not in STEP_OVER]
     if not todo:
         return []
@@ -1458,11 +1462,11 @@ def design_pass_lines(root, answer, mine=None, earlier=(), doc=""):
 
 
 def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_at=None, origin="", env=None, on_pid=None,
-                on_turn_end=None, on_usage=None, timeout=7200):
+                on_thread=None, on_turn_end=None, on_usage=None, timeout=7200):
     """Give the step SPLIT wrote (build-review's `split` record: `doc`, `step`, `from`, `hit`) its design pass and mark the
     steps it came from done, for the CLI that built BRANCH: one fresh read-only turn of the vendor.design-pass role, its
     answer committed as `Design-pass: <doc> S<m>`, then stamp_steps' commit. A pass the section holds already is kept
-    and no turn runs. ON_TURN_END clears what ON_PID recorded, however the turn ended.
+    and no turn runs. ON_PID gets the pid and the role's provider. ON_TURN_END clears what ON_PID recorded, however the turn ended.
 
     Refused: this call's half change is undone. A refused stamp leaves the pass committed, which a retry keeps where the
     step's own hold is gone, without proving again that no other went with it. Held: the evidence stands. The caller pushes, and undoes
@@ -1498,7 +1502,7 @@ def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_a
     if step not in steps or not set(src) <= set(steps[step]["after"]):
         raise Refused("%s of %s does not wait on %s" % (step, rel, ", ".join(src)))
     if any(words.get(sid) is None for sid in src):   # the stamp would hold on it, once the turn is paid for
-        raise Held("%s: the status of %s does not read" % (rel, ", ".join(sid for sid in src if words.get(sid) is None)))
+        raise Lasting("%s: the status of %s does not read" % (rel, ", ".join(sid for sid in src if words.get(sid) is None)))
     if any(re.search(r"\b%s\b" % step, n) for n in unread):
         raise Held("keel could not tell what holds %s of %s: %s" % (step, rel, "; ".join(sorted(unread))[-300:]))
     lint = _lint_counts(exe, root, env, lint_args, files)
@@ -1508,15 +1512,15 @@ def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_a
     if mine["marks"]:
         said = keel.DESIGN_PASS_LINE_RE.sub("", lines[mine["marks"][0]])
         if len(mine["marks"]) > 1 or PASS_BLANK_RE.fullmatch(said[:PASS_FIELD_CAP]):
-            raise Held("%s's section holds a design pass that does not read" % step)
+            raise Lasting("%s's section holds a design pass that does not read" % step)
         if (step, keel.SPLIT_ITEM) in before:
-            raise Held("%s's section holds a design pass, and keel still holds %s for one" % (step, step))
+            raise Lasting("%s's section holds a design pass, and keel still holds %s for one" % (step, step))
     else:
         if (step, keel.SPLIT_ITEM) not in before:
             raise Refused("keel does not hold %s of %s for a design pass" % (step, rel))
         earlier = sorted(_earlier_splits(sections, mine), key=lambda s: s["at"])
         result = _design_turn(root, cli, mine, rel, earlier, intent, intent_at, origin,
-                              dict(on_pid=on_pid, on_usage=on_usage, timeout=timeout), on_turn_end)
+                              dict(on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout), on_turn_end)
         # a lone surrogate, which JSON may carry, encodes nowhere below
         answer, done["role"] = (result["last_answer"] or "").encode("utf-8", "replace").decode("utf-8"), result["role"]
         if _head(root) != at or git(root, "status", "--porcelain") or doc.read_bytes() != raw:
@@ -1574,6 +1578,9 @@ def _design_turn(root, cli, mine, rel, earlier, intent, intent_at, origin, turn_
     words["repeat"] = PASS_ASK_REPEAT % dict(words, earlier="\n\n".join(shown[s["at"]] for s in earlier)) if earlier else ""
     prompt = vendorreview.with_intent(vendorreview.turn_name(vendorreview.turn_topic(root), "design") + PASS_ASK % words, intent,
                                       provider, wrap=lambda p: role_prompt(role, p), at=intent_at, wt=root, who="design pass")
+    on_pid = turn_args.get("on_pid")
+    if on_pid:   # told here: a callback that asked again would pick a login between the CLI's start and its prompt
+        turn_args = dict(turn_args, on_pid=lambda p: on_pid(p, provider))
     try:
         with vendor_home(provider, root) as home:
             result = role_turn(role, root, prompt, review=True, origin=origin, home=home, **turn_args)

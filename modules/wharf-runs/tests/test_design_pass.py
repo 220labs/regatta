@@ -85,7 +85,7 @@ class DesignPassTests(unittest.TestCase):
             yield
 
     def make(self, split=None, **kw):
-        kw = dict(dict(intent="Task: the cart", on_pid=lambda p: self.ended.append(p), on_usage=lambda c: self.ended.append(c),
+        kw = dict(dict(intent="Task: the cart", on_pid=lambda p, _provider: self.ended.append(p), on_usage=lambda c: self.ended.append(c),
                        on_turn_end=lambda: self.ended.append("end")), **kw)
         return v.design_pass(self.wt, BRANCH, split or self.split, "codex", who, **kw)
 
@@ -166,7 +166,7 @@ class DesignPassTests(unittest.TestCase):
             with self.subTest(passes=passes):
                 self.write(text.replace("\nWritten by `build-review split`", "\n%s\n\nWritten by `build-review split`" % passes))
                 self.commit("another pass")
-                self.stops(v.Held, "does not read")
+                self.stops(v.Lasting, "does not read")
         self.assertEqual(self.asked, [])
 
     def test_an_answer_that_is_not_the_five_fields_is_refused(self):
@@ -573,7 +573,7 @@ class DesignPassTests(unittest.TestCase):
     def test_a_source_status_that_does_not_read_holds_before_the_turn(self):
         self.write(self.read().replace("- **S1 — cart** · status: not started", "- **S1 — cart** · status: built 2026-12-01 by hand"))
         self.commit("a status keel does not know")
-        self.stops(v.Held, "status of S1 does not read")
+        self.stops(v.Lasting, "status of S1 does not read")
         self.assertEqual(self.asked, [])
 
     def test_an_edit_that_comes_before_the_undo_is_never_erased(self):

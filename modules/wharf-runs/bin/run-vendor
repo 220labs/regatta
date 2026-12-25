@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import quote
 
 import attempts
 import buildend
@@ -844,11 +845,14 @@ def run_stoppable(argv, env, wait=STOP_WAIT_S):
 def redesign_stands(wt):
     """Why a vendor build may not take this branch now, or None: a Redesign? question stands on its round ref
     (build-review hit), whose answer only dispatch's build prompt reads, so a Claude run takes it (the pre-flight's
-    fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review)."""
+    fallback). Until S2's review a vendor fire on an answered branch asked the question again (round 1's review). A hit
+    on the split road is no question: `run` takes its split up itself (early-redesign S19)."""
     r = subprocess.run([sys.executable, str(v.HERE / "build-review"), "hit", "--item", str(wt)],
                        capture_output=True, text=True)
     if r.returncode == 0:
         lines = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        if "road: split" in lines[1:]:
+            return None
         hit = (lines[0] if lines else "")[:9]
         ask = next((l for l in lines[1:] if l.startswith(("open for the owner: ", "answered by the owner: "))), "")
         detail = "its armed hit %s, %s" % (hit, ask) if ask else "its armed hit %s" % hit
@@ -3101,11 +3105,24 @@ def run(a):
                 raise ex
             return left
 
+        def built_steps():
+            """`round`'s word for the steps this run was started on (S19): the round's own `steps=` reads the newest brief,
+            which this builder may have written for the next step. `-` where the brief names none, () where it does not read."""
+            try:
+                targets = v.stamp_targets(wt, brief_text)
+            except v.Refused as ex:
+                if stopped_by_signal(ex):
+                    raise
+                return ()
+            return "--built", ",".join("%s:%s" % (quote(doc, safe="/._-"), s) for doc, s in targets) or "-"
+
         def br_call(*args):
             # Preparation writes commits too. Keep the same fallback as commit_dirty,
             # without changing the repo's Git config or replacing an explicit
             # author/committer environment (a round ref's identity is build-review's own).
             call_env = dict(env)
+            if args[0] == "round":
+                args += built_steps()
             name, addr = vendor_identity(a.cli)
             for key, value, fields in (("user.name", name, ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")),
                                        ("user.email", addr, ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"))):
@@ -3241,29 +3258,124 @@ def run(a):
             """(outcome, why, exit) of the road the stopped round names: exit 6's split, or exit 5's question."""
             return split_road() if ex.split else (*redesign_road(), 1)
 
-        def split_road():
+        def split_standing() -> "dict | None":
+            """What an interrupted run left of an exit 6 (build-review's split_to_resume), or None for nothing."""
+            said = json.loads(br_call("split-standing", str(wt)))
+            if said["why"]:
+                raise ForNow("whether a split stands on the branch does not read: %s" % said["why"])
+            return said["split"]
+
+        def released_split(sp: dict) -> dict:
+            """The committed split SP whose step keel holds for no design pass: its commit's `Design-pass:` trailer alone
+            released it, so its source steps' stamps are all it owes. A step finished since is a person's to judge."""
+            rows = v._step_rows(v._keel()[1], (wt / sp["doc"]).read_bytes())
+            word = {sid: w for sid, w, _ in reversed(rows)}.get(sp["step"])   # the first row of an id, as vendorlib reads it
+            if word is None or word in v.STEP_OVER:
+                raise split_stuck("held: %s of %s, the step of a split that never landed, reads %s" % (
+                    sp["step"], sp["doc"], word or "no status"), sp)
+            v.stamp_steps(wt, branch, [(sp["doc"], s) for s in sp["from"]], a.cli, identity_args, env)
+            return {"role": None, "reused": True, "released": True}
+
+        def split_stuck(words, sp):
+            """The hold of a split SP that no vendor run settles, an earlier run's: over an open hit the next start is a Claude
+            run's, as it was before S19; once its trailer is written the hit is closed, and a person sends its end."""
+            if sp.get("trailer"):
+                try:
+                    owner = shown_record().get("session")   # this run's own refused `end` took the record over
+                except (v.Refused, ValueError) as ex:
+                    if stopped_by_signal(ex):
+                        raise
+                    owner = None
+                return split_hold("%s; its split is on the round ref: once the branch's brief names its steps alone, send "
+                                  "`CLAUDE_CODE_SESSION_ID=%s build-review end <worktree> --outcome land-split`, then /finish "
+                                  "the branch" % (words, owner or sp.get("session")))
+            try:
+                # a `split` refused before it was read back names no hit: the open one is what it was asked for
+                hit = sp.get("hit") or (br_call("hit", str(wt)).split() or [""])[0]
+                br_call("split-standing", str(wt), "--stuck", hit)
+            except v.Refused as ex:   # another hit is open, none is or its ref does not read: the hold keeps its own words
+                if stopped_by_signal(ex):
+                    raise
+                return split_hold(words)
+            return split_hold(words + "; the next start of this branch here is a Claude run's")
+
+        def steps_differ(sp, targets):
+            """Why the brief's TARGETS are not the steps the standing split SP is of, or "". The steps its run was started on
+            (`built`) are judged whole, each with its doc, since every step of the brief is stamped below. The round's own
+            (`from`, all of one doc) are its newest brief's, the next step's where that builder had written one: they count
+            over a committed section, or where the round says no `built`. "" too where the round recorded none: `split`
+            reads them from the brief, and nobody is asked over what is missing."""
+            def say(pairs):
+                return ", ".join("%s in %s" % (s, doc or "no doc") for doc, s in sorted(pairs)) or "no step"
+            if sp.get("built") is not None:
+                built = {(doc, s) for doc, s in sp["built"]}
+                if set(targets) != built:
+                    return ("the split is of %s, which is not what the branch's newest brief names (%s)" % (say(built), say(targets))
+                            if built else
+                            "the round's run was started on no step, and the branch's newest brief names %s" % say(targets))
+                if not sp.get("held"):
+                    return ""
+            mine = {(doc, s) for doc, s in targets if sp["doc"] in ("", doc)}
+            named = {(sp["doc"], s) for s in sp["from"]}
+            if not named or mine and mine <= named:
+                return ""
+            return "the split is of %s, which the branch's newest brief does not name" % say(named)
+
+        def design_pid(p: int, provider: str) -> None:
+            """The design turn's on_pid, with its role's PROVIDER. In a resume no turn came before it, so it writes the run's
+            receipt, as review_pid does."""
+            nonlocal review_turns, design_ran
+            review_turns += 1   # a paid turn: what ends the run now is no "before any vendor turn"
+            pid(p)
+            if deadline - time.monotonic() > 0:
+                design_ran = True
+                if provider != "antigravity":   # agy has no prompt before its thread (design_thread)
+                    child_ran()
+
+        def design_thread(_t):
+            child_ran()
+
+        def split_road(sent=None):
             """Exit 6's road (early-redesign S13): the round's open findings written as a new step, its design pass and
             the source steps' stamps, all proved here, then published in an order any host can take up: the branch's tip,
             the split on the round ref (S10), the hand-over (S11). Before the first push a refusal undoes this attempt and
-            asks the owner, as exit 5 does; from then on every failure holds, and nothing is reset or asked."""
+            asks the owner, as exit 5 does; from then on every failure holds, and nothing is reset or asked. SENT: an earlier
+            run's split whose trailer is written already (split_standing), so only its publication is owed (S19)."""
             nonlocal cost_phase
-            at, stood = split_state(wt), False
+            at, sp = split_state(wt), sent
+            stood = bool(sent or (standing and standing.get("held")))   # a section is committed already: nobody is asked
             try:
-                said = br_call("split", str(wt))
-                stood = split_state(wt) == at   # an earlier run's committed section, printed again
-                sp = written_split(said)
+                if standing and not sent:
+                    # the round's own steps: `split` and the guard below both read the newest brief, a later step's perhaps
+                    if standing.get("unsettled"):
+                        raise split_stuck("held: %s" % standing["unsettled"], standing)
+                    differ = steps_differ(standing, v.stamp_targets(wt, brief_text))
+                    if differ:
+                        raise v.Refused(differ)
+                if not sent:
+                    said = br_call("split", str(wt))
+                    stood = stood or split_state(wt) == at   # an earlier run's committed section, printed again
+                    sp = written_split(said)
                 targets = v.stamp_targets(wt, brief_text)   # before the turn is paid for: a doc that does not read holds
                 if not {(sp["doc"], s) for s in sp["from"]} <= set(targets):
                     # `split` reads the newest brief at HEAD, which may be the next step's, written by this builder
                     raise v.Refused("the split is of %s in %s, no step this run built: the branch holds a later brief"
                                     % (", ".join(sp["from"]) or "no step", sp["doc"]))
                 cost_phase = "review_fixes"
-                done = v.design_pass(wt, branch, sp, a.cli, identity_args, intent=brief_text,
-                                     intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"),
-                                                                          env.get("DISPATCH_BRIEF")),
-                                     origin=a.origin, env=env, on_pid=pid, on_turn_end=turn_ended, on_usage=usage,
-                                     timeout=remaining)
-                v.stamp_steps(wt, branch, targets, a.cli, identity_args, env)
+                try:
+                    done = v.design_pass(wt, branch, sp, a.cli, identity_args, intent=brief_text,
+                                         intent_at=vendorreview.intent_source(wt, brief, state.get("preparation"),
+                                                                              env.get("DISPATCH_BRIEF")),
+                                         origin=a.origin, env=env, on_pid=design_pid, on_thread=design_thread, on_turn_end=turn_ended,
+                                         on_usage=usage, timeout=remaining)
+                except v.Refused as ex:
+                    if not (stood and str(ex).startswith("keel does not hold ")):
+                        raise
+                    done = released_split(sp)
+                if not sent:   # the run that wrote the trailer stamped its own steps first; the brief may name more since
+                    v.stamp_steps(wt, branch, targets, a.cli, identity_args, env)
+            except v.Lasting as ex:   # what the branch holds itself: the next vendor start would hold on it too
+                raise split_stuck("held: %s" % ex, sp or standing or {}) from ex
             except v.Held as ex:   # a limit, a taint or evidence that stands: nothing undone, nobody asked
                 if not isinstance(ex, (v.LimitStop, v.Tainted)):
                     ex.code = getattr(ex, "code", None) or "other"
@@ -3275,24 +3387,47 @@ def run(a):
                     ex.turn_cap = True
                     raise
                 if "settle which of them stands first" in str(ex):
-                    raise split_hold("held: %s" % ex) from ex
+                    raise split_stuck("held: %s" % ex, sp or standing or {}) from ex
                 if stood:
-                    raise split_hold("held: %s; its split was committed before this run, so nobody is asked" % ex) from ex
+                    # a repeated split's "the owner is asked" too (S19): the committed section stays, so a question beside
+                    # it would contradict it, and only this attempt's own commits may come off
+                    raise split_stuck("held: %s; its split was committed before this run, so nobody is asked" % ex,
+                                      sp or standing or {}) from ex
                 return split_refused(ex, at)
             except (OSError, ValueError, subprocess.TimeoutExpired) as ex:   # no refusal: what is written stays
                 raise split_hold("held: the split could not be prepared: %s" % one_line(ex)) from ex
+            passed = ("released by a commit's trailer alone, no pass in its section" if done.get("released") else
+                      "its design pass written")
             state["split"] = {"step": sp["step"], "doc": sp["doc"], "from": sp["from"], "hit": sp["hit"],
-                              "design_pass": done["role"], "reused": done["reused"]}
+                              "design_pass": done["role"], "reused": done["reused"] and not done.get("released")}
             save_state()
             try:
-                publish_split(sp)
+                publish_split(sp, passed)
             except v.Held:
                 raise
             except (v.Refused, OSError, ValueError, subprocess.TimeoutExpired) as ex:
                 if stopped_by_signal(ex) or getattr(ex, "turn_cap", False):
                     raise
                 raise split_hold("held: the split is prepared and its publication could not be judged: %s" % ex) from ex
-            return "clean", "land-split: %s in %s holds the open findings, its design pass written" % (sp["step"], sp["doc"]), 0
+            return "clean", "land-split: %s in %s holds the open findings, %s" % (sp["step"], sp["doc"], passed), 0
+
+        def split_start(sp):
+            """Hold the resume of SP where a `split` killed as it wrote left its section uncommitted: a Claude run's. Other
+            work is left to the snapshot, the merge and split_road, which hold it as it stands."""
+            try:
+                split_state(wt)
+            except v.Held as ex:
+                if own_leftover(sp):
+                    raise split_stuck(str(ex), sp) from ex
+
+        def own_leftover(sp):
+            """Whether the worktree holds the section of the hit SP uncommitted: a `split` that was killed as it wrote."""
+            try:
+                return not sp.get("held") and bool(v.git(wt, "grep", "-l", "-F", "-e", "the trip at %s" % sp["hit"][:9], "--", ":(top)*.md"))
+            except v.Refused as ex:   # git grep's own word for no match, or no answer
+                if stopped_by_signal(ex):
+                    raise
+                return False
 
         def split_refused(ex, at):
             """Exit 5's road for a split refused with nothing published."""
@@ -3332,8 +3467,9 @@ def run(a):
             time.sleep(waits.pop(0))
             return True
 
-        def split_tip():
-            """HEAD, proved on origin's branch; Held where it is not, the prepared split kept here for the next try."""
+        def split_tip(is_open):
+            """HEAD, proved on origin's branch; Held where it is not, the prepared split kept here for the next try. IS_OPEN:
+            what the hold says of the hit, "" once the split's trailer is written."""
             split_state(wt)
             tip, waits = v.git(wt, "rev-parse", "HEAD"), list(SPLIT_WAITS)
             while True:
@@ -3350,8 +3486,8 @@ def run(a):
                 if held == tip or not split_again(waits):
                     break
             if held != tip:
-                raise split_hold("held: the split is committed here and its hit stays open: origin's branch %s, not %s%s" % (
-                    "does not read" if held is None else "is at " + (held[:9] or "nothing"), tip[:9], why))
+                raise split_hold("held: the split is committed here%s: origin's branch %s, not %s%s" % (
+                    is_open, "does not read" if held is None else "is at " + (held[:9] or "nothing"), tip[:9], why))
             split_state(wt)
             return tip
 
@@ -3362,17 +3498,19 @@ def run(a):
             return bool(not rounds or not d.get("split") or rounds[-1].get("check") != "green" or vendorhandover.code_after_round(
                 common.load_source("run_vendor_build_review", br), str(wt), str(primary), {}, d, tip))
 
-        def publish_split(sp):
+        def publish_split(sp, passed):
             """The prepared split on origin: the branch's exact tip first, a green check where the last round's is not
             the tip's, then `end --outcome land-split`, sent again as it is where its words say so. Held for the rest."""
             nonlocal review_ended, split_landed
             # one try past the waits: a run that gives up over its own trailer ends no record (split_sent)
             proof, waits, moves = None, [*SPLIT_WAITS, *SPLIT_WAITS[:1]], 3
+            is_open = "" if sp.get("trailer") else " and its hit stays open"
             while True:
-                tip = split_tip()
+                tip, lasting = split_tip(is_open), False
                 if proof != tip and split_owes_check(tip):
                     try:
                         green, words = check_once(), "red"
+                        lasting = not green
                     except MainMoved as ex:   # check() would prepare the branch again, rewriting the split's commits
                         green, words = False, one_line(ex)
                     if green:
@@ -3380,22 +3518,27 @@ def run(a):
                             split_state(wt)
                         except v.Held as ex:   # the hand-over would decline it, with the loop ended and nothing queued
                             green, words = False, "it passed and left uncommitted changes: %s" % one_line(ex)
+                            lasting = "holds uncommitted work" in str(ex)
                     if not green:
-                        raise split_hold("held: the split is on origin's branch and its hit stays open: the check of %s: %s"
-                                         % (tip[:9], words))
+                        held = "held: the split is on origin's branch%s: the check of %s: %s" % (is_open, tip[:9], words)
+                        # nothing past the split has a turn to fix a red or clear what a check left: a resume meets it again
+                        raise split_stuck(held, sp) if lasting else split_hold(held)
                     proof = tip
                 if v.git(wt, "rev-parse", "HEAD") == tip:
                     try:
                         br_call("end", str(wt), "--outcome", "land-split", "--why",
-                                "split into %s of %s, its design pass written" % (sp["step"], sp["doc"]))
+                                "split into %s of %s, %s" % (sp["step"], sp["doc"], passed))
                         break
                     except v.Refused as ex:
                         if stopped_by_signal(ex):
                             raise
                         why = one_line(ex)
                     if SPLIT_PUSH not in why:
-                        if not any(w in why for w in SPLIT_AGAIN) or not split_again(waits):
-                            raise split_hold("held: the split is prepared and its end is not proved: %s" % why)
+                        held = "held: the split is prepared and its end is not proved: %s" % why
+                        if not any(w in why for w in SPLIT_AGAIN):   # the next start's end would be refused alike
+                            raise split_stuck(held, sp)
+                        if not split_again(waits):
+                            raise split_hold(held)
                         continue
                 moves -= 1   # the restored brief's commit, or the main a check merged: a new tip to publish
                 if not moves:
@@ -4190,6 +4333,7 @@ def run(a):
         prepared = False
         review_turns = 0
         review_read = False
+        design_ran = False   # a split's design turn started, with time left to send it the prompt
 
         def review_pid(p):
             """A review turn's on_pid: a vendor review process started, with time left to send it the prompt (vendorlib
@@ -4470,6 +4614,7 @@ def run(a):
         # second `end --outcome held` reopens a held record and replaces its reason with the stop's (the D5-A round)
         review_ended = False
         split_landed = False   # early-redesign S13: the end is a published split, whose landing comes before any next step
+        standing = None   # early-redesign S19: the interrupted split this run takes up in place of a build
         brief_restored = False
         main = v.main_name(wt)   # the main checkout's workflow.json, as dispatch's after_merge reads it
         import vendorcheckpoint
@@ -4482,6 +4627,14 @@ def run(a):
             # run: an answered C changes nothing here. A read alone: an A is recorded as taken once main is merged (below).
             if br_call("parked", "--read", "--vendor", str(wt)).startswith(v.CAP_STOP):
                 owner_order()
+            # before main is merged or a snapshot restored; a stop in a call above still ends the record held
+            standing = split_standing()
+            if standing:
+                free, finish_only = False, None   # its loop ran: only the split is owed, whatever this start's road
+                state.update(population="split", road="loop", review_mode="landing" if landing else "build")
+                save_state()
+                if not standing.get("trailer"):   # before main is merged: git refuses that over a killed split's leftover
+                    split_start(standing)
             checkpoints = vendorcheckpoint.Checkpoints(wt, a.cli, state, save_state, lock=state_lock)
             home = homes.enter_context(v.vendor_home(a.cli, wt))
             # Landing review rounds run no build turn, so restoring an uncommitted refs/wip snapshot would leave the
@@ -4489,8 +4642,9 @@ def run(a):
             # typed that discard, so each snapshot it retires is kept at its recovery ref first (recovery_note names it):
             # an earlier builder's unfinished turn is never lost to a landing round.
             restored = checkpoints.restore(
-                discard=getattr(a, "discard_wip", False) or bool(landing),
-                keep="a landing review round reviews the committed tip, never unfinished work" if landing else None)
+                discard=getattr(a, "discard_wip", False) or bool(landing or standing),
+                keep="a landing review round reviews the committed tip, never unfinished work" if landing else
+                "an interrupted split has no builder turn to finish unfinished work" if standing else None)
             recovered = checkpoints.recovery_note()   # a snapshot kept, not restored: the builder starts from the tip
             # a plan-header conflict settles by keel's rule, any other goes to one merge run; one neither settles holds
             # Restored work is still uncommitted. Let the builder finish that turn first;
@@ -4603,7 +4757,7 @@ def run(a):
                 prompt += "\n\n" + state["note"]
             if state.get("vendor_retry_why"):
                 prompt += "\n\nVendor retry after failed run: " + state["vendor_retry_why"]
-            if (resuming and limit_resume and not finish_only and not landing and (not free or gated_why())
+            if (resuming and limit_resume and not finish_only and not landing and not standing and (not free or gated_why())
                     and json.loads(br_call("lane", str(wt)))["build_loop"]):
                 # A resume after a limit asks a cross-vendor reviewer first: the fire's pre-flight reads the builder's
                 # CLI alone, so a reviewer still spent would cost a builder turn and a check on every claim before the
@@ -4621,7 +4775,11 @@ def run(a):
                     stop = vendorreview.refuse(rcli, rwhy) if rwhy else None
                     if isinstance(stop, v.LimitStop):   # a spent limit, the owner's unknown or a host fault waits; a hold goes on
                         raise stop
-            if landing:
+            if standing:
+                refused = None
+                print("== vendor split: an earlier run's stands on the branch (%s); no build turn, it is taken up where it "
+                      "stopped" % standing["hit"][:9], flush=True)
+            elif landing:
                 # a landing review round builds nothing: the branch's code is another builder's, which the loop below
                 # reviews whole, its fix turns fixing only what the verifier confirms
                 refused = None
@@ -4638,7 +4796,7 @@ def run(a):
             stamps = (finish_only and refused is None and resuming is not None and shipqueue.only_stamps(wt, brief_text, ship_note)
                       and buildend.brief_steps(brief_text, wt))
             # a claims-only launcher commit is no work of the build's (commit_claims, built_since)
-            if (not landing and not stamps and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
+            if (not landing and not standing and not stamps and not built_since(base_tip, v.git(wt, "rev-parse", "HEAD"))
                     and not resuming and not restored):
                 # no-commit-lands (2026-12-21): a fresh turn (no retry or wake word from the queue, and no limit or
                 # pending word over a build; a limit or CI wait that built nothing sends no word) on a branch whose own
@@ -4676,6 +4834,10 @@ def run(a):
                 last_recorded = False
                 while not last_recorded and n < int(br_call("cap", "--repo", str(wt)) if check_only else br_call("cap", str(wt))):
                     n += 1
+                    if standing:   # never a round again: the hit stands until its split ends it
+                        outcome, why, exit_code = split_road(standing if standing.get("trailer") else None)
+                        diverged = True
+                        break
                     if not finish_only and json.loads(br_call("lane", str(wt)))["build_loop"]:
                         prepare()
                     reviewed_green = green = check()
@@ -5039,6 +5201,9 @@ def run(a):
             with contextlib.suppress(v.Refused):
                 if (not before_turn and not free and (not docs_only or review_started or prepared)
                         and not tainted and not review_ended and not owner_stop
+                        # over a written split trailer a held end is taken, and its fresh record would no longer mark that
+                        # split as this worktree's to end (split_to_resume); over an open hit build-review refuses it
+                        and not standing
                         and not (state.get("split") and split_sent(wt, branch, sid))):
                     br_call("end", str(wt), "--outcome", "held", "--why",
                             {"failed": "failed: ", "limit": END_PREFIX.get(type(ex), "usage limit: "),
@@ -5130,8 +5295,8 @@ def run(a):
                 once = "" if held or state["turns"] or review_turns else "brief"
                 vendorhandover.held_row(state, why, a.origin, once=once, wt=None if tainted else str(wt))
             arm = state.get("arm")
-            # a merge run is no turn; a landing round builds nothing, so its vendor review process stands for one
-            started = end_row_started(state["turns"] or review_read, state.get("arm_step"))
+            # a merge run is no turn; a landing round and a resumed split build nothing, so their vendor process stands for one
+            started = end_row_started(state["turns"] or review_read or design_ran, state.get("arm_step"))
             if arm and started:
                 from types import SimpleNamespace
                 row = SimpleNamespace(repo=state["repo"], branch=branch, topic=state["topic"], session=sid,

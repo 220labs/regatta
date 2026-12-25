@@ -47,7 +47,7 @@ from test_split_handover import SplitHandoverTests as SplitHandoverTests
 from test_stamp_steps import StampStepsTests as StampStepsTests
 from test_design_pass import DesignPassTests as DesignPassTests
 from test_vendor_redesign import VendorRebuildTests as VendorRebuildTests, VendorRedesignTests as VendorRedesignTests
-from test_split_road import SplitRoadCases
+from test_split_resume import SplitResumeCases
 
 # On Linux a VendorTests fixture goes at its case's end: kept to the run's end, a CI job's cases held 167 to 254 MB
 # (vendor-tmp-off-disk, 2026-12-23). Read once here, since cases patch sys.platform; a Mac keeps them to the end.
@@ -4805,7 +4805,7 @@ sys.meta_path.insert(0, MacWall())
 '''
 
 
-class VendorTests(SplitRoadCases, unittest.TestCase):
+class VendorTests(SplitResumeCases, unittest.TestCase):
     def test_native_review_roles_run_the_existing_round_contract(self):
         r = self.launch()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -13934,6 +13934,10 @@ sys.exit(m.main())
         self.assertEqual(cmd("git","-C",self.wt,"push","-q","origin","HEAD:refs/heads/claude/laptop/build").returncode,0)
         self.assertEqual(cmd("git","-C",self.wt,"fetch","-q","origin").returncode,0)
         if pre: pre()
+        return self.s2_run(turn, shape, extra, next_step)
+
+    def s2_run(self, turn, shape=None, extra=(), next_step=False):
+        """s2_go's launch alone, on the worktree and the record as they stand."""
         rv=v.common.load_source("s2_go_"+self._testMethodName,B/"run-vendor")
         args=SimpleNamespace(worktree=self.wt,cli="codex",model=v.MODEL,effort="xhigh",origin="",record=self.record,
                              brief=self.brief,preflight=False,next=next_step,timeout=120,shape=shape)
@@ -25564,12 +25568,18 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         self.assertEqual(r_coin_oneshot.returncode, 0, r_coin_oneshot.stdout + r_coin_oneshot.stderr)
         self.assertIn("FLOOR:claude", r_coin_oneshot.stdout)
 
+        # A D11-B split-road armed hit is no question: a vendor run takes its split up itself (early-redesign S19).
         # Non-ask standing hits must NEVER park on `ask` (no owner answer exists or will ever wake them):
-        # 1) D11-B split-road armed hit (even if a doc item exists); 2) armed hit with no D-item written yet;
-        # 3) Redesign? item written with `--doc` outside the default doc and answered by the owner.
+        # 1) a split-road hit whose item stands; 2) an armed hit with no D-item written yet; 3) a Redesign? item written
+        # with `--doc` outside the default doc and answered by the owner.
         split_hit = g("commit-tree", tree, "-m",
                       "Round 3\n\nBuild-review: round phase=build n=3 found=2 added=10 session=sess2 armed=A road=split")
         g("update-ref", "refs/build-review/" + branch, split_hit)
+        self.assertIsNone(self.rv.redesign_stands(repo))
+        plan_was = (repo / "docs" / "plan.md").read_text()
+        (repo / "docs" / "plan.md").write_text(plan_was.replace("## Steps", "- **D9 — %s: the loop is diverging**\n"
+                                               "  - A — split\n  ➤ Answer:\n\n## Steps" % br.hit_title(branch, split_hit), 1))
+        g("commit", "-qam", "Ask D9")
         why_split = self.rv.redesign_stands(repo)
         self.assertIn("a Redesign? question stands on the branch", why_split)
         self.assertNotIn("open for the owner:", why_split)
@@ -25579,6 +25589,8 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
                 self.assertEqual(r_s.returncode, 0, r_s.stdout + r_s.stderr)
                 self.assertIn("QUEUE:vendor-fallback", r_s.stdout)
                 self.assertNotIn("--park-ask", r_s.stdout)
+        (repo / "docs" / "plan.md").write_text(plan_was)
+        g("commit", "-qam", "D9 off")
         unwritten_hit = g("commit-tree", tree, "-m",
                           "Round 4\n\nBuild-review: round phase=build n=4 found=2 added=10 session=sess3 armed=A")
         g("update-ref", "refs/build-review/" + branch, unwritten_hit)

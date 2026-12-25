@@ -256,8 +256,8 @@ class StampStepsTests(unittest.TestCase):
                    .replace("## Action plan", "[notes](plan-notes-2026-12-01.md)\n\n## Action plan"))
         self.write("docs/plan-notes-2026-12-01.md", "# Notes\n\n## Action plan\n\n- **S1 — n** · status: not started\n")
         self.commit()
-        self.refused(v.Held, "the status of S3 does not read", (ENTRY, "S3"))
-        self.refused(v.Held, "no part of its Course set", ("docs/plan-notes-2026-12-01.md", "S1"))
+        self.refused(v.Lasting, "the status of S3 does not read", (ENTRY, "S3"))
+        self.refused(v.Lasting, "no part of its Course set", ("docs/plan-notes-2026-12-01.md", "S1"))
 
     def test_an_edit_beyond_the_step_is_refused(self):
         def rewrites(run, a):
@@ -298,9 +298,9 @@ class StampStepsTests(unittest.TestCase):
                 self.refused(v.Refused, "keel lint did not read", (ENTRY, "S3"))
 
     def test_a_worktree_or_doc_that_is_not_as_committed_holds_before_any_write(self):
-        self.refused(v.Held, "lists no S9", (ENTRY, "S9"))
-        self.refused(v.Held, "no plain file", ("docs/none-2026-12-01.md", "S1"))
-        self.refused(v.Held, "no plain file", ("../out.md", "S1"))
+        self.refused(v.Lasting, "lists no S9", (ENTRY, "S9"))
+        self.refused(v.Lasting, "no plain file", ("docs/none-2026-12-01.md", "S1"))
+        self.refused(v.Lasting, "no plain file", ("../out.md", "S1"))
         self.write("new.txt", "x\n")
         self.refused(v.Held, "clean worktree", (ENTRY, "S3"))
         (self.wt / "new.txt").unlink()
@@ -313,7 +313,7 @@ class StampStepsTests(unittest.TestCase):
         (self.wt / PART).rename(out)
         os.symlink(out, self.wt / PART)
         self.commit()
-        self.refused(v.Held, "no plain file", (ENTRY, "S3"))
+        self.refused(v.Lasting, "no plain file", (ENTRY, "S3"))
 
     def test_the_briefs_targets_or_a_hold(self):
         self.assertEqual(v.stamp_targets(self.wt, "Steps: S1, S3 of %s\n" % ENTRY), [(ENTRY, "S1"), (ENTRY, "S3")])

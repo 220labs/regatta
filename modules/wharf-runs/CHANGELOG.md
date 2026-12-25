@@ -247,6 +247,16 @@
   checkout on the host it ran on was left at. A landing's `finished` word names it (`--end-tip`). Until now a landing's stop could be read only by the tip it was started at, though
   its review rounds had moved the branch since. A landing's line also names the `gate` it stopped at. Not known is absent,
   a park with no commit known never shows an earlier one's, and no gate, wake or proof reads any of it.
+- early-redesign S19 (2026-12-24): a vendor run that finds an interrupted exit 6 takes it up before any build turn, a
+  section committed by an earlier run included, and never repeats its round. `build-review hit --item` prints `road:
+  split` for such a hit, and `stands --vendor` and run-vendor's pre-flight let it draw a vendor, where it went to a Claude
+  run. A Cap park item, a hit on the owner's road and one of a `/finish`, an attended or a Claude build's loop stop a
+  vendor as before; a written `Redesign?` item stops it at the pre-flight. A second split of an earlier run's section, two
+  sections of one hit, a split step finished meanwhile, a step, status or doc that does not read and a check of the split's
+  tip that is red or leaves a file hold with nobody asked, and the next start there is a Claude run's. A vendor's round
+  records the steps its run was started on (`built=`), so a resume never splits or stamps the next step, whose brief that
+  builder may have written; one that owes only its `end` stamps nothing. A resume's paid design turn writes the run's start receipt and its rotation row, and
+  its record's `population` is `split`.
 - early-redesign S13 (2026-12-24): a vendor build whose round exits 6 now lands and splits by itself, where it asked the
   owner `Redesign?` before. `run-vendor` writes the split, has a fresh vendor turn write its design pass, stamps the
   source steps, puts the branch's tip on origin, then ends `land-split` and hands the landing over; no next step is

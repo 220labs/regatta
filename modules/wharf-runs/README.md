@@ -173,7 +173,7 @@ host's receipt or, on any other host, from the intent preparation publishes to o
 `refs/build-intent/<branch>` (overhead-s7 D2-C); the loop's end retires that ref (a clean or
 land-split end, or `checked`, leaves in it what another host needs to land the build; `fetch_landing` there reads it back
 verified whole, and the claim of a finish entry that names its commit, `finish.evidence`, installs it before it starts;
-no put names one yet: finish-evidence-redo) and archiving the branch deletes it
+no put names one yet: finish-evidence-redo; a resumed split's end leaves none, its brief standing at HEAD) and archiving the branch deletes it
 (wharf's pre-push allows `refs/build-intent/claude/**`).
 Until then a spawn's `.review` left the branch with its brief, so the put-time spawn readers (the queue's route
 and claim, dispatch's first judgement) judge the preparation's source commit in place of a tip without its brief
@@ -1093,6 +1093,29 @@ that `end` queues no landing either. Another vendor build's session is taken too
 is no vendor's is refused, and still publishes the trailer; with no session id nothing is read or sent.
 A branch whose newest brief names another step than the one this run built asks the owner too.
 
+A vendor run that starts on a branch where such a split stands takes it up before anything else (early-redesign S19): no
+build turn, no round again, whatever road its brief asks for. `build-review hit --item` prints `road: split` for the hit,
+and `stands --vendor` and the pre-flight let it draw a vendor; a Cap park item or a hit on the owner's road still stops
+them, as does one of a `/finish` or attended loop, and one whose round names steps and not what its run was started on (a
+Claude build's). One whose `Redesign?` item is written, in any Markdown file at HEAD, stops the pre-flight alone
+(`stands` reads no doc), which hands the build to a Claude run. A snapshot of unfinished work goes to its recovery ref,
+never into the worktree. The run finds what the last one left: the findings in this worktree's record, a section on the branch, its pass, or a split trailer this worktree's record wrote and never ended, where only the end and
+the hand-over are owed: that run stamped its own steps, so nothing is stamped again, and a step the brief gained since
+stays open: one of another doc stops the hand-over, one of the split's own doc holds the resume at its `end`. Where keel holds the committed step for no pass (its commit's `Design-pass:` trailer alone released
+it), the source steps are stamped and the split goes on; a step finished meanwhile holds. Any refusal over a section
+committed before this run holds too, a second split of the step or a brief that names other steps among them: the section
+stays, so a question beside it would contradict it. With no section yet, a brief that names other steps than the round's
+run was started on asks the owner, as in that run: the round's trailer holds them (`built=`, `-` for none), beside the
+`steps=` of the newest brief, which that builder may have written for the next step. A round with neither word is split by
+the brief. No vendor run has a turn to fix a red check of the split's tip or to clear a file a check left, so either
+holds, in the run that made the round too. After each of these holds over an open hit, and where two sections of it stand,
+the split was killed as it wrote one, its `end` is refused for what the branch holds, or a step, its status, its doc or the section's pass does not read as keel's, the
+next start in this clone is a Claude run's (`claude/split-stuck/<hit>` in the common git dir marks it, `hit --item` then
+prints no `road: split` and `stands --vendor` answers as `stands` does); where the
+trailer is written already, no hit stands and the hold names the `end`, the session
+that holds the record by then and the `/finish` a person sends, for once the brief names the split's steps alone.
+A split another worktree published is left alone: nothing there says whether its landing ran.
+
 `dispatch BRANCH --harness agy|codex`, typed Gemini/GPT models and the vendor
 coin arms use `run-vendor`. Every builder and harness runner (`vendorlib.py`,
 `agybuild.py`, `harness_adapters/codex.py`, `harness_adapters/agy.py` and
@@ -1188,8 +1211,8 @@ the queue entry at its first claim and carried by the lander's fix round with th
 review loop below; a free build meets the machine's end alone: the check, one fix turn with its red log, then `red`
 (a parked stall for a person), or on green the brief's Course steps stamped by the launcher, the next brief and the
 record. A brief's `Review: finish only` runs free outside the hash's population, and a completed diff on a gated path
-(review-gate's classes 1 and 2) runs the loop whatever its hash; the record's `shape`, `population` and `road` say
-which. A failed vendor build, a zero-commit one included, is never re-run as Claude. Landing stays
+(review-gate's classes 1 and 2) runs the loop whatever its hash, as does a resumed split (`population: split`); the record's `shape`, `population` and
+`road` say which. A failed vendor build, a zero-commit one included, is never re-run as Claude. Landing stays
 with `/finish`. A failed, held or capped build reports its reason, last round,
 tip, host, log path and next move on its existing PR through the landing's
 commenter; no PR is opened. A refused comment is one line in the run log.
