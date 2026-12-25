@@ -24,7 +24,8 @@ DROP = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "REGATTA_UNATTENDED", "CLA
 S, E, ON, OFF = b"\x1b[200~", b"\x1b[201~", b"\x1b[?2004h", b"\x1b[?2004l"
 PROMPT, HINT, AGAIN = b"to stop): ", b"press Return to finish", "value again: "
 NEW = b"new-1234567890wxyz"
-TAKEN = b"K in app.env: 18 characters, \xe2\x80\xa6wxyz"
+TAKEN = b"K in app.env: 18 characters, \xe2\x80\xa6wxyz (now 1 character)"
+RC = {"interrupted": 130, "no-key": 5, "by-hand": 6}   # every other refusal exits 2
 # The terminal's session leader: it runs the verb in the foreground and outlives it, so what the verb left queued
 # can still be read. It ignores the signals the cases send, and so starts the verb as a background job starts.
 LEADER = """import fcntl, os, signal, subprocess, sys, termios
@@ -49,7 +50,7 @@ def env(**extra):
 
 def seed():
     os.makedirs(VAULT)
-    for name, text in (("app.env", "K=1\n"), ("app.h.env", "H=1\n")):
+    for name, text in (("app.env", "K=1\n"), ("app.h.env", "H=1\n"), ("app.p.env", "H=1\n")):
         with open(os.path.join(VAULT, name), "w") as fh:
             fh.write(text)
 
@@ -119,8 +120,8 @@ def run(typed, args=("app", "K", "--dry-run"), ahead=b"", blocking=True, odd=Non
 POOL, cases = ThreadPoolExecutor(4), []
 
 
-def case(typed, code, what, want=TAKEN, prompted=True, secret=NEW, **kw):
-    """Queue one run: it ends with that outcome word, or (None) prints want, with nothing left queued, the terminal
+def case(typed, code, what, want=None, prompted=True, secret=NEW, **kw):
+    """Queue one run: it ends with that outcome word, or (None) prints want (TAKEN where none is given), with nothing left queued, the terminal
     as it was and secret not shown: a part of what the case types, named wherever that is not NEW."""
     typed = [PROMPT.decode(), *typed] if prompted else typed
     cases.append((what, code, want, prompted, secret, POOL.submit(run, typed, **kw)))
@@ -129,9 +130,10 @@ def case(typed, code, what, want=TAKEN, prompted=True, secret=NEW, **kw):
 def judge(what, code, want, prompted, secret, ended):
     rc, out, left, restored = ended.result()
     if code is None:
-        good = rc == 0 and want in out
+        good = rc == 0 and (want or TAKEN) in out
     else:
-        good = rc == (130 if code == "interrupted" else 2) and b"(%s)" % code.encode() in out and b"would set" not in out
+        good = (rc == RC.get(code, 2) and b"(%s)" % code.encode() in out and b"would set" not in out
+                and (want is None or want in out))
     good = good and left == b"" and secret not in out and (PROMPT in out) == prompted and (restored or not prompted)
     check(good, "%s: %s" % (what, code or "taken") + ("" if good else " (rc %s, left %r, restored %s, %r)" % (
         rc, left, restored, out[-300:])))
@@ -219,8 +221,83 @@ for value, code in ((b"", "empty-value"), (b"secrets paste app K --dry-run", "wh
     case([S + value + E + b"\n"], code, "a value of %r" % value, secret=(value or NEW)[-4:])
 case([b"K=" + NEW + b"\n"], "key-in-value", "KEY=value typed: refused at the first entry")
 case([S + b"KK=/:@%+,_.-=" + E + b"\n"], None, "each sign of the bare set, and another name before =", want=b"13 characters, \xe2\x80\xa6_.-=", secret=b"KK=")
-case([S + NEW + E + b"\n"], None, "a terminal with no ellipsis", want=b"18 characters, ?wxyz", PYTHONIOENCODING="latin-1")
-case([S + b"abcdefgh" + E + b"\n"], None, "a short value, its length alone", want=b"app.env: 8 characters\r\n", secret=b"efgh")
+case([S + NEW + E + b"\n"], None, "a terminal with no ellipsis", want=b"18 characters, ?wxyz (now ", PYTHONIOENCODING="latin-1")
+case([S + b"abcdefgh" + E + b"\n"], None, "a short value, its length alone", want=b"app.env: 8 characters (now 1 character)\r\n", secret=b"efgh")
+
+# The file rule (docs/secrets-paste-split-2026-12-21.md), judged before the prompt: each value in these files holds qz7,
+# which no output may show, a refusal gives a line's number, and the bytes stay as they are.
+files = []
+
+
+def holding(what, was, code, want, args=("app", "K"), name="app.env", **kw):
+    """Queue one run on a vault of its own holding `was`: bytes, or a number for a file of that size Drive has not fetched."""
+    vault = os.path.join(ROOT, "w%d" % len(files))
+    os.makedirs(vault)
+    path = os.path.join(vault, name)
+    with open(path, "wb") as fh:
+        fh.truncate(was) if isinstance(was, int) else fh.write(was)
+    files.append((what, path, b"\0" * was if isinstance(was, int) else was))
+    case([] if code else [S + NEW + E + b"\n"], code, what, want=want, prompted=not code, secret=b"qz7",
+         args=(*args, "--dry-run"), SECRETS_DIR=vault, **kw)
+
+
+EMPTY, OLD = b"wxyz (no value yet)", b"wxyz (now 14 characters, \xe2\x80\xa6wxy0)"
+for what, was, want in (
+        ("a plain line", b"A=qz7\nK=qz7-abcdefwxy0\nB=qz7\n", OLD),
+        ("  after export", b"export K=qz7-abcdefwxy0\n", OLD),
+        ("  ending in CRLF", b"A=qz7\r\nK=qz7-abcdefwxy0\r\n", OLD),
+        ("  the file's last, with no line end", b"A=qz7\nK=qz7-abcdefwxy0", OLD),
+        ("  each sign of the bare set in its value", b"K=qz7_./:@%+,=-a\n", b"wxyz (now 14 characters, \xe2\x80\xa6,=-a)"),
+        ("an empty line for KEY", b"K=\n", EMPTY),
+        ("  the file's last, with no line end", b"A=qz7\nexport K=", EMPTY),
+        ("KEY in comments, and inside other names", b"# K=qz7\n \t#K qz7\nKK=qz7\nK_1=qz7\n1K=qz7\nK=\n", EMPTY),
+        ("other lines no reader agrees on", b"A='qz7\nB=qz7\\\nC=$(qz7\nqz7\nK=\n", EMPTY),
+        # The rule's one named limit: a line inside another key's value that itself reads KEY=<run> is taken for KEY's.
+        ("KEY's line inside another key's value", b"A=\"qz7\nK=qz7-abcdefwxy0\nqz7\"\n", OLD)):
+    holding("the file: " + what, was, None, want)
+for what, was in (("an empty file", b""), ("no line for KEY", b"A=qz7\nKK=qz7\n"), ("KEY in a comment alone", b"A=qz7\n# K=qz7\n")):
+    holding("the file: " + what, was, "no-key", b"app.env has no line for K: name it in the repo's .env.example, ")
+holding("  in a host's file, named", b"A=qz7\n", "no-key", b"app.h.env has no line for K: ", args=("app.h", "K"), name="app.h.env")
+for what, was, line in (
+        ("a key held twice", b"K=qz7\nA=qz7\nK=qz7\n", 3),
+        ("  the same line, one after export", b"K=qz7\nexport K=qz7\n", 2),
+        ("a value in quotes", b"A=qz7\nK=\"qz7\"\n", 2),
+        ("  in quotes, empty", b"K=''\n", 1),
+        ("an old value that spans lines", b"A=qz7\nK=\"qz7\nLINE==\nqz7\"\n", 2),
+        ("a quote never closed", b"K='qz7\nA=qz7\n", 1),
+        ("other text after the closing quote", b"K=\"qz7\"; export B=qz7\n", 1),
+        ("a comment on the line", b"K=qz7 # rotate qz7\n", 1),
+        ("  after no value", b"K= # qz7\n", 1),
+        ("a blank at the value's end", b"K=qz7 \n", 1),
+        ("  before the value", b"K= qz7\n", 1),
+        ("  before KEY", b" K=qz7\n", 1),
+        ("  two after export", b"export  K=qz7\n", 1),
+        ("KEY on a line that sets another name", b"K=qz7\nA=qz7\nB=$K\n", 3),
+        ("  above its own", b"A=qz7${K}\nK=qz7\n", 1),
+        ("  and no line of its own", b"A=qz7\nB=qz7-K\n", 2),
+        ("KEY in a comment that follows a value", b"K=qz7\nA=qz7 # K\n", 2),
+        ("a byte-order mark before KEY", b"\xef\xbb\xbfK=qz7\n", 1),
+        ("a second KEY after a bare carriage return, counted as an editor does", b"K=qz7\nA=qz7\n# qz7\rK=qz7\n", 3),
+        ("  after U+2028", b"K=qz7\n#\xe2\x80\xa8K=qz7\n", 2),
+        ("KEY's line ended by a bare carriage return", b"A=qz7\nK=qz7\r", 2)):
+    holding("the file: " + what, was, "by-hand", b"line %d of app.env holds K " % line)
+holding("the file: a value outside the bare set", b"A=qz7\nK=h://qz7?a=b\n", "by-hand",
+        b"line 2 of app.env holds K and is not a plain `K=value`, the value of letters, digits and _./:@%+,=- with ")
+holding("  two plain lines", b"K=qz7\nA=qz7\nK=qz7\n", "by-hand", b"line 3 of app.env holds K too, beside K's own plain line")
+holding("a value pasted before the verb starts, the file refused: none of it left for the shell", b"K='qz7'\n", "by-hand", None, ahead=NEW + b"\n")
+holding("  no line for KEY", b"A=qz7\n", "no-key", None, ahead=S + NEW + E + b"\n")
+holding("a file that is not UTF-8", b"K=qz7\xff\n", "unreadable", b"app.env is not UTF-8 text")
+holding("a file Drive has not fetched", 64, "not-downloaded", b"app.env is not downloaded: in Finder")
+holding("--host, a file that is not there", b"K=qz7\n", "no-key", b"app.h.env is not there: ", args=("app", "K", "--host"))
+holding("  another host's file named", b"K=qz7\n", "no-key", b"app.other.h.env is not there: ", args=("app.other", "K", "--host"), name="app.other.env")
+
+os.makedirs(os.path.join(ROOT, "gone-file"))
+for name, args in (("app.env", ("app", "K")), ("app.h.env", ("app.h", "K")), ("app.h.env", ("app", "K", "--host"))):
+    if not os.path.lexists(os.path.join(ROOT, "gone-file", name)):
+        os.symlink(os.path.join(ROOT, "nowhere"), os.path.join(ROOT, "gone-file", name))
+    case([], "unreadable", "a dangling link: paste %s" % " ".join(args), want=name.encode() + b" is listed and does not open",
+         prompted=False, args=(*args, "--dry-run"), SECRETS_DIR=os.path.join(ROOT, "gone-file"))
+case([], "no-file", "a value pasted before the verb starts, NAME refused", prompted=False, args=("ap", "K", "--dry-run"), ahead=b"typed-ahead\n")
 
 # The caller and the arguments: judged before any prompt.
 for name in ("CLAUDECODE", "CODEX_THREAD_ID", "GEMINI_CLI"):
@@ -239,7 +316,8 @@ case([], "no-folder", "no vault folder", prompted=False, SECRETS_DIR=os.path.joi
 p = subprocess.run([SC, "paste", "app", "K", "--dry-run"], input=b"x\n", capture_output=True, env=env(), timeout=30)
 check(p.returncode == 2 and b"(no-terminal)" in p.stderr, "no terminal: refused")
 p = subprocess.run([SC], stdin=subprocess.DEVNULL, capture_output=True, env=env(), timeout=30)
-check(all(b"(%s)" % w in p.stderr or b"else %s)" % w in p.stderr for w in (b"no-match", b"key-in-value", b"not-plain", b"host-twice")),
+check(all(b"(%s)" % w in p.stderr or b"else %s)" % w in p.stderr for w in (b"no-match", b"key-in-value", b"not-plain", b"host-twice", b"no-key", b"by-hand"))
+      and all(w in b" ".join(p.stderr.split()) for w in (b"not-downloaded", b"unreadable", b"it does not check that the rest of the file reads")),
       "the usage text names each refusal the owner can settle")
 
 for shut, code in ((">&-", 2), ("2>&-", 130)):   # a closed stream is None to Python
@@ -393,4 +471,7 @@ check(p.returncode == 0, "a stop at any line of the read restores the terminal, 
       + ("" if p.returncode == 0 else " (%r %r)" % (p.stdout[-300:], p.stderr[-600:])))
 
 check(body() == before, "nothing written by any case")
+for what, path, was in files:
+    if os.listdir(os.path.dirname(path)) != [os.path.basename(path)] or open(path, "rb").read() != was:
+        check(False, what + ": its vault as it was")
 sys.exit(1 if fails else 0)

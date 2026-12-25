@@ -2188,6 +2188,29 @@ SECRETS_DIR="$T/nofolder" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRE
 cmp -s "$T/vault/q.env" "$T/q.before"; check $? 0 "  and nothing written until the link is back"
 SECRETS_DIR="$T/vlink" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRETS_HOST=h "$SC" check q --fix >/dev/null 2>&1
 grep -qx 'C=' "$T/vault/q.env"; check $? 0 "  with it back, --fix appends"
+# check names no line of a vault file but a key of the example's (secrets-paste-split S5): a value over several lines
+# reads as names, and each is part of a secret.
+mkdir -p "$T/sp/w"; printf 'A=\n# per-host\nB=\nD=\n' > "$T/sp/w/.env.example"; ln -s "$T/vault/w.env" "$T/sp/w/.env"
+wcheck() { SECRETS_DIR="$T/vlink" SECRETS_PROJECTS="$T/sp" SECRETS_REPOS=/dev/null SECRETS_HOST=h "$SC" check w 2>&1; }
+printf 'A=1\nW="QUJDREVG\nqz7Qo="\nJ=\047{\n  "qz7a": "b=c",\n  "qz7d": "e=f"\n}\047\n' > "$T/vault/w.env"; out=$(wcheck)
+check "$?" 0 "a vault file with a wrapped value and a JSON one: exit 0"
+echo "$out" | grep -qx -- "-- w: 5 names not in .env.example"; check $? 0 "  the names the example lacks are a count"
+echo "$out" | grep -E 'qz7|QUJD|b=c' >/dev/null; check $? 1 "  and none of their text is printed"
+echo "$out" | grep -qx -- "-- w.h.env: not on this host — B, D"; check $? 0 "  the per-host keys with no line: not on this host"
+printf 'A=1\n' > "$T/vault/w.env"; printf 'B=\nX=1\n' > "$T/vault/w.h.env"; out=$(wcheck)
+echo "$out" | grep -qx -- "-- w.h.env: empty on this host — B"; check $? 0 "  one there and empty: empty on this host"
+echo "$out" | grep -qx -- "-- w.h.env: not on this host — D"; check $? 0 "  beside one with no line"
+echo "$out" | grep -qx -- "-- w: 1 name not in .env.example"; check $? 0 "  one name of the host file's: counted"
+printf 'A=1\nqz7=\377\n' > "$T/vault/w.env"; out=$(wcheck)
+check "$? $out" "1 !! w.env: not UTF-8 text, so not read — look at it by hand" "a vault file that is not UTF-8: its fixed words, exit 1"
+printf '# caf\351\nA=\n' > "$T/sp/w/.env.example"; out=$(wcheck)
+check "$? $out" "1 !! w/.env.example: not UTF-8 text, so not read" "  an example that is not: the same, no traceback"
+printf '# caf\303\251\nA=\n' > "$T/sp/w/.env.example"
+out=$(LC_ALL=C PYTHONCOERCECLOCALE=0 python3 -X utf8=0 -c 'import importlib.machinery, importlib.util, pathlib, sys
+load = importlib.machinery.SourceFileLoader("sc", sys.argv[1])
+sc = importlib.util.module_from_spec(importlib.util.spec_from_loader("sc", load)); load.exec_module(sc)
+print(ascii(sc.parse_example(pathlib.Path(sys.argv[2]))[0][1]))' "$SC" "$T/sp/w/.env.example")
+check "$out" "['# caf\\xe9']" "  its comments are read as UTF-8 whatever the locale, as they are written to the vault file"
 
 echo "the plugin"
 if command -v claude >/dev/null; then

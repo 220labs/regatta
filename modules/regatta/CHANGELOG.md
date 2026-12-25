@@ -56,6 +56,16 @@
   week-digest never count it as the owner's.
 - `limit`: a key marked `# builders: inherit` (headroom) names a builder row as differing only where it has a line of its
   own; one without reads its host's (memory-refusal-silent).
+- `secrets paste` (secrets-paste-split S5) judges the vault file before the prompt. The file must hold one plain line for KEY,
+  `KEY=` or `KEY=value` (`export ` may stand before it), and KEY as a word on no other line but a comment. No such line, or
+  no file for this host, is refused `no-key` (exit 5); any other shape `by-hand` (exit 6), with the line's number and never
+  its text. A file Drive has not fetched is `not-downloaded`, one that is not UTF-8 `unreadable`. The dry run's line gains
+  the old value's length and last four characters, or "no value yet". A refusal of NAME, KEY or the file drops what was
+  typed or pasted ahead of it, as one after the prompt does (one of the caller does not). It still writes nothing.
+- `secrets check` prints a name only when `.env.example` holds it: the others are a count (`3 names not in .env.example`),
+  since a line of a value over several lines reads as a name and is part of a secret. A per-host key with an empty line
+  reads "empty on this host", and "not on this host" is left for one with no line. A vault file or a `.env.example` that is
+  not UTF-8 is a finding in fixed words, no longer a traceback that quotes a byte of it and ends the run.
 - `secrets paste` (secrets-paste-split S4): a line with no paste marker, typed or from a terminal that marks no paste, is asked
   for a second time and the two must match (`no-match`), so a piece of a paste begun before the prompt is not taken for
   the value. A one-line paste holding a Ctrl-D byte is refused for that byte (`control`), no longer as several lines. A
