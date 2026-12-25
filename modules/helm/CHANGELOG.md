@@ -12,6 +12,13 @@
   logs a line a park at every sweep, which pushed that card out within hours. It is raised only while the step still waits on
   that predecessor: none for a step that runs, ran, was put again without it, or whose predecessors all landed.
 - fix-size-cap (2026-12-24): a bug fix's brief says each rider grows the size cap by a rider's share, not by a whole cap.
+- queue-issues S5: `helm issues pass` runs for an unattended caller too, on the issues host once `helm/issues-armed` reads
+  `yes`; `timer --install` and `--remove` still ask for a person, in a file of their own now (`bin/issues_timer.py`). Seven faults of a role that moves or comes back are
+  fixed: a job closed meanwhile opens at its next state however many comments or guarded passes come between, and on a run
+  that leaves it as the log had it; a comment another host wrote with the tag of one lost here is that host's; a job
+  another host moved hangs from its own step again, or stays where its issue says once no line says otherwise; a step a
+  person opened after another host's sweep stays open; a failed job a person opened with its `stopped` label off stays
+  open; and a moves log that does not read costs GitHub no call after a gap.
 - chat-picks-gate-redo S1: the board still sees a session as waiting on the owner when the hand-over line under its WAITING
   line ends in `keel line`'s new note of a local course (`stalls.py`'s `facts`).
 - park-wakes-redo S6 (2026-12-24): `asklib.scope_road(repo, bound)` finds the one skipper who hears of queued work in a

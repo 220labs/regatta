@@ -744,6 +744,7 @@ if args[:1] == ["api"]:
 
 if args[:2] == ["issue", "list"]:
     assert "-R" in args and args[args.index("-R") + 1] == "example/logbook", args
+    assert "--search=-label:ship -label:step -label:job -label:jobs-day" in args, args
     print(json.dumps([
         {
             "number": 71,

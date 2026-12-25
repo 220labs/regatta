@@ -319,6 +319,8 @@ LEAD_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\b"
 )
 
+# helm's records in the logbook (its issues writer's ships, steps and jobs) are no alarm, and would fill the 200 rows read
+C9_NO_RECORDS = " ".join("-label:" + x for x in ("ship", "step", "job", "jobs-day"))
 C9_WHY_OPEN = (
     "stalls.py keeps a stopped run or launch in `want` while `refs/heads/<branch>` stays in the yard's local "
     "checkout (stale C4 worktrees) without asking `landed.judge`, `stalls_tick.py` holds every `src=runs` "
@@ -2277,7 +2279,7 @@ def collect_logbook(repos, fence, wh_verdict, wh_line):
         return c9
 
     rows, err = run_gh_json([
-        "issue", "list", "-R", logbook, "--state", "open", "--limit", "200",
+        "issue", "list", "-R", logbook, "--state", "open", "--limit", "200", "--search=" + C9_NO_RECORDS,
         "--json", "number,title,labels,body,createdAt,updatedAt",
     ])
     if rows is None or not isinstance(rows, list):

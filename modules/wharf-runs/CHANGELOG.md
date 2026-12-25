@@ -78,6 +78,8 @@
 - course-priority-steps-s3-redo S2 (2026-12-25): a landing that waits for a D-item's answer restarts by itself where the
   same Save, or the same edit on GitHub, also changed the doc's `Priority:` line. It was refused as "changed outside its
   D-list", and waited until its card 3 hours later. Any other edit of the doc still refuses.
+- `regatta tidy`'s C9 asks for the logbook's open issues without helm's records (`ship`, `step`, `job`, `jobs-day`;
+  queue-issues S5), which would fill the 200 it reads.
 - park-wakes-redo S5 (2026-12-25): the park pass, one for the sweep (after its claim) and `dispatch-queue lift --cleared` by
   hand. `wharf-runs/redrive` (off, dry, on; dry by default) switches it and `wharf-runs/redrive-per-pass` (3) caps what one
   host's pass does, whatever the store or the kind. Oldest park first; no proof starts past two minutes, and the next pass goes

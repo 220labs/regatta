@@ -26,6 +26,7 @@ for _k in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTEN
     os.environ.pop(_k, None)
 
 import issues  # noqa: E402
+import issues_timer as timer  # noqa: E402
 import issues_writer as w  # noqa: E402
 
 REPO = "acme/logbook"
@@ -83,7 +84,7 @@ class Hub:
             assert (q["sort"], q["direction"]) == (["created"], ["desc"]), q
             at = 100 * (int(q["page"][0]) - 1)
             return 200, [{"body": b} for b in self.said[::-1][at:at + 100]], {}
-        m = re.fullmatch(re.escape(base) + r"/(\d+)(/comments|/sub_issues)?", path)
+        m = re.fullmatch(re.escape(base) + r"/(\d+)(/comments|/sub_issues|/events)?", path)
         if not m or int(m.group(1)) not in self.issues:
             return 404, {"message": "Not Found"}, {}
         if int(m.group(1)) in self.gone:
@@ -91,6 +92,9 @@ class Hub:
         it = self.issues[int(m.group(1))]
         if method != "GET":
             it["updated_at"] = self.stamp()
+        if m.group(2) == "/events":
+            assert method == "GET", method
+            return 200, [{"event": "reopened", "created_at": x} for x in it.get("reopened", [])], {}
         if m.group(2) == "/comments":
             if method == "POST":
                 it["comments"].append(body["body"])
@@ -114,6 +118,7 @@ class Hub:
             if body.get("state", it["state"]) != it["state"]:   # GitHub ignores a state_reason with no change of state
                 it["state"], it["state_reason"] = body["state"], body.get("state_reason") if body["state"] == "closed" else "reopened"
                 it["closed_at"] = self.stamp() if body["state"] == "closed" else None
+                it.setdefault("reopened", []).extend([self.stamp()] if body["state"] == "open" else [])
         elif method != "GET":
             raise AssertionError("unexpected GitHub call: %s %s" % (method, path))
         return 200, self.view(it["number"]), {}
@@ -779,12 +784,14 @@ class TestLimits(Base):
 
 
 class TestPassInputs(Base):
-    def test_unattended_and_unarmed_callers_never_read_moves_or_call_github(self):
-        for name in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED",
-                     "CLAUDE_HOOK_NO_GITHUB", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"):
-            with self.subTest(name=name), patch.dict(os.environ, {name: "1"}), patch.object(w, "read_moves") as moves:
-                self.assertEqual(self.run_pass(), 3)
-                moves.assert_not_called()
+    def test_an_armed_host_writes_for_an_unattended_caller(self):
+        self.arm()
+        self.rows = [put(0, T0 + 50, "e1")]
+        with patch.dict(os.environ, {"REGATTA_UNATTENDED": "1"}):
+            self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(len(self.hub.issues), 2)
+
+    def test_an_unarmed_pass_never_reads_moves_or_calls_github(self):
         for value in (None, "no", "yes\nno", "YES"):
             key = self.cfg / "helm/issues-armed"
             key.unlink(missing_ok=True)
@@ -815,13 +822,14 @@ class TestPassInputs(Base):
             with self.assertRaises(w.Stop):
                 READ_MOVES(T0)
 
-    def test_the_console_routes_pass_and_rejects_an_unattended_run(self):
+    def test_the_console_routes_pass_and_an_unarmed_host_refuses(self):
+        (self.cfg / "helm/issues-armed").unlink()
         cli = BIN.parent / "libexec/helm"
         env = dict(os.environ, REGATTA_UNATTENDED="1")
         r = subprocess.run([sys.executable, "-B", str(cli), "issues", "pass"], env=env,
                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 3, r.stderr)
-        self.assertIn("unattended", r.stderr)
+        self.assertIn("not armed", r.stderr)
 
     def test_a_branch_in_its_code_span_is_the_branch(self):
         self.arm()
@@ -3546,8 +3554,11 @@ class TestRebuild(StepBase):
 
     def test_a_cut_rebuild_keeps_no_state_and_the_next_pass_arms_again(self):
         self.life()
+        self.assertEqual(self.rearm(), [])
+        asked = len(self.hub.calls)
         self.lose_state()
-        for n in range(6):   # whichever listing it is cut in
+        self.assertGreater(asked, 4)
+        for n in range(asked):   # whichever read it is cut in
             real, seen = self.hub.request, []
 
             def cut(method, url, *a):
@@ -3767,6 +3778,57 @@ class TestRebuild(StepBase):
         self.assertEqual(self.moves(("put", "e2", {}), ("start", "e2", self.RUNS), ("depart", "e2", dict(action="removed", state="running", why="failed on its host"))),
                          ("closed", "not_planned", ["job", "stopped"]))
 
+    def test_a_failed_job_a_person_opened_with_its_label_off_stays_open(self):
+        failed = dict(action="removed", state="running", why="failed on its host")
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), ("depart", "e1", failed))
+        self.by_hand(state="open", labels=["job"])
+        self.assertEqual(self.moves(), ("open", "reopened", ["job"]))
+        self.assertEqual([c for c in self.hub.writes() if c[1].endswith("/%d" % self.job()["number"])], [])
+        # a newer run that failed too, and that no writer saw, closes it: its last word is younger than the person's
+        self.clock[0] += 300
+        self.assertEqual(self.moves(("put", "e2", {}), ("start", "e2", self.RUNS), ("depart", "e2", failed)), ("closed", "not_planned", ["job", "stopped"]))
+
+    def test_a_writer_cut_after_its_comment_is_no_person(self):
+        """e1 ended with no label and a person opened it again; e2's whole run is one pass, its state never written."""
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
+        self.by_hand(state="open")
+        self.clock[0] += 60
+        real, seen = self.hub.request, []
+
+        def cut(method, url, headers, body=None):
+            if seen:
+                return 0, None, {}
+            seen.extend([1] if method == "POST" and url.endswith("/comments") else [])
+            return real(method, url, headers, body)
+        i, at = len(self.rows), self.clock[0]   # after the person's opening, as the queue's clock says it
+        self.rows += [put(i, at, "e2"), L(i + 1, at + 1, "start", id="e2", state="running"),
+                      L(i + 2, at + 2, "depart", id="e2", action="removed", state="running", why="failed on its host")]
+        self.clock[0] += 20
+        with patch.object(issues, "request", cut):
+            self.assertEqual(self.run_pass(), 5)
+        self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job"]))
+        self.assertEqual(self.moves(), ("closed", "not_planned", ["job", "stopped"]))
+
+    def test_a_job_opened_before_a_whole_run_no_writer_saw_ends_as_that_run_did(self):
+        failed = ("depart", "e1", dict(action="removed", state="running", why="failed on its host"))
+        for end, want in (self.ENDS, ("closed", "completed", ["job"])), (failed, ("closed", "not_planned", ["job", "stopped"])):
+            with self.subTest(want=want):
+                self.setUp()
+                self.add(("put", "e1", {}), ("start", "e1", self.RUNS), end)
+                self.by_hand(state="open")
+                self.clock[0] += 3600
+                self.assertEqual(self.moves(("put", "e2", {}), ("start", "e2", self.RUNS), (end[0], "e2", end[2])), want)
+                self.clock[0] += 60
+                self.by_hand(state="open")   # and one opened after it stays
+                self.assertEqual(self.moves()[0], "open")
+
+    def test_a_job_a_person_closed_opens_on_a_run_that_leaves_it_as_the_log_had_it(self):
+        self.add(("put", "e1", {}), ("start", "e1", self.RUNS))
+        self.by_hand(state="closed", state_reason="completed")
+        self.assertEqual(self.moves(), ("closed", "completed", ["job", "running"]))
+        self.add(self.ENDS, ("put", "e2", {}), ("start", "e2", self.RUNS))   # all in one pass
+        self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "running"]))
+
     def test_the_reason_a_person_closed_a_job_with_stays(self):
         self.add(("put", "e1", {}), ("start", "e1", self.RUNS), self.ENDS)
         self.by_hand(state="open")
@@ -3975,6 +4037,311 @@ class TestAway(StepBase):
         self.log(("set", "e1", dict(state="parked", park_code="ask", fields=["state"])))
         self.go("a")
         self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "stopped"]))
+
+    def test_a_job_closed_meanwhile_opens_at_a_state_two_comments_or_a_guard_pass_by(self):
+        """Its state comes back to the row's within the pass: owed all the same, until it is written."""
+        back = [("set", "e1", dict(state="parked", park_code="ask", fields=["state"])),
+                *[("set", "e1", dict(state="parked", fields=["priority"]))] * (w.COMMENT_LINES + 5), ("start", "e1", self.RUNS)]
+        for guard in False, True:
+            with self.subTest(guard=guard):
+                self.setUp()
+                self.log(("put", "e1", {}), ("start", "e1", self.RUNS))
+                self.go("a")
+                self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"state": "closed"})
+                for lines in (back[:1], back[1:], back[1:2]) if guard else (back,):   # the last says no new state, after a gap
+                    self.guarded.update({"acme-app"} if guard else ())
+                    self.log(*lines)
+                    self.go("a")
+                self.guarded.clear()
+                self.go("a")
+                self.assertEqual((self.job()["state"], self.job()["labels"]), ("open", ["job", "running"]))
+                self.assertNotIn("apart", self.state()["jobs"][self.JOB])
+
+    def test_a_comment_another_host_wrote_with_the_tag_of_one_lost_here_is_that_hosts(self):
+        self.log(("put", "e1", {}), ("put", "o1", dict(branch="claude/other")))
+        self.go("a", "b")
+        self.log(("start", "e1", self.RUNS))
+        self.hub.fail.append(("POST", r"/comments$", 502, {}))
+        self.go("a", code_=5)
+        self.rows.insert(0, L(0, self.clock[0], "start", id="o1", state="running", host="node-z"))   # b writes it first, then a's own line
+        self.go("b")
+        self.assertEqual(self.hub.said[-1].partition("<!--")[2], self.state()["pending"]["tag"].partition("<!--")[2])
+        self.go("a", "a")
+        self.assertEqual(self.twice(), [])
+        self.assertEqual(self.job()["labels"], ["job", "running"])
+
+    def test_a_job_moved_there_with_no_comment_hangs_from_its_own_step_again(self):
+        self.log(("put", "e1", self.ON3), ("put", "x1", dict(branch="claude/x1", **self.ON4)))
+        self.go("a")
+        job, s3, s4 = self.job(), self.step(self.S3), self.step(self.S4)
+        self.hub.request("POST", "http://h/repos/%s/issues/%d/sub_issues" % (REPO, s4["number"]), {}, {"sub_issue_id": job["id"], "replace_parent": True})
+        body = job["body"]
+        moved = body.replace("`%s` (#%d)" % (self.S3, s3["number"]), "`%s` (#%d)" % (self.S4, s4["number"]))
+        self.assertNotEqual(moved, body)
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, job["number"]), {}, {"body": moved})
+        self.go("a")
+        self.assertEqual((job["body"], job["id"] in s3["subs"], job["id"] in s4["subs"]), (body, True, False))
+        # the writer's line, or its tail, taken out by a person says nothing of where it hangs
+        for cut in body.replace("Job: ", "A job: "), self.tailless(body):
+            self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, job["number"]), {}, {"body": cut})
+            self.hub.calls.clear()
+            self.go("a")
+            self.assertEqual((self.hub.writes(), self.state()["jobs"][self.JOB]["parent"]), ([], s3["number"]))
+
+    def test_a_step_closed_there_and_opened_by_a_person_with_its_label_stays_open(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a", "b")
+        self.words = {"S3": "done"}
+        self.clock[0] += w.DOC_EVERY
+        self.go("b")
+        step = self.step(self.S3)
+        self.assertEqual((step["state"], step["labels"]), ("closed", ["step"]))
+        self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, step["number"]), {}, {"state": "open", "labels": ["step", "running"]})
+        self.go("a")
+        self.clock[0] += w.DOC_EVERY
+        self.go("a")
+        self.assertEqual(step["state"], "open")
+
+    def test_a_job_moved_there_as_the_log_says_is_not_moved_back_first(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.go("b", "b")
+        self.hub.calls.clear()
+        self.go("a")
+        s3, s4 = self.step(self.S3), self.step(self.S4)
+        self.assertNotIn("/repos/%s/issues/%d/sub_issues" % (REPO, s3["number"]), [c[1] for c in self.hub.writes()])
+        self.assertEqual((s3["labels"], s4["labels"], s4["subs"]), (["step", "planned"], ["step", "running"], [self.job()["id"]]))
+
+    def test_a_job_moved_there_stays_while_the_log_is_a_kept_copy(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        before = list(self.rows)
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.go("b", "b")
+        full, self.rows, self.fresh = self.rows, before, False
+        self.hub.calls.clear()
+        self.go("a", "a")
+        self.assertEqual(self.hub.writes(), [])
+        self.rows, self.fresh = full, True
+        self.go("a", "a")
+        self.assertEqual((self.step(self.S3)["labels"], self.step(self.S4)["labels"]), (["step", "planned"], ["step", "running"]))
+
+    @staticmethod
+    def tailless(body):
+        line = next(x for x in body.split("\n") if x.startswith("Job: "))
+        return body.replace(line, line.partition(" · implements ")[0])
+
+    def test_a_job_whose_place_is_no_lines_word_takes_the_one_its_issue_names(self):
+        """Its line cut by a person, its lines past the log's 14 days and the map lost: no place, or its birthday's day."""
+        def by_hand(body):
+            self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.job()["number"]), {}, {"body": body})
+        for day in False, True:
+            with self.subTest(day=day):
+                self.setUp()
+                self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS), *[("put", "o1", dict(branch="claude/other"))] * day)
+                self.go("a")
+                body = self.job()["body"]
+                by_hand(self.tailless(body))
+                self.clock[0] += 20 * 86400
+                self.rows = []
+                self.path.unlink()
+                self.go("a")
+                self.assertEqual(self.state()["jobs"][self.JOB]["parent"], self.hub.find("jobs-day", "2026-11-14")["number"] if day else None)
+                by_hand(body)
+                self.go("a")
+                self.rows.append(put(0, self.clock[0], "x1", branch="claude/x1"))
+                self.go("a")
+                self.assertTrue(self.hub.find("job", "acme-app|claude/x1|build"))
+                self.assertIn(self.job()["id"], self.step(self.S3)["subs"])
+                self.assertEqual(self.job()["body"], body)
+
+    def test_a_put_that_named_no_step_is_no_word_on_a_rebuilt_jobs_place(self):
+        """The birthday's day is a guess still, whether the rebuild reads that put or a later pass does."""
+        for late in False, True:
+            with self.subTest(late=late):
+                self.setUp()
+                self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS), ("put", "o1", dict(branch="claude/other")))
+                self.go("a")
+                body, number = self.job()["body"], self.job()["number"]
+                self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, number), {}, {"body": self.tailless(body)})
+                self.clock[0] += 20 * 86400
+                self.rows = []
+                fix = [("put", "e2", {}), ("start", "e2", self.RUNS)]
+                self.log(*[] if late else fix)
+                self.path.unlink()
+                self.go("a")
+                self.log(*fix if late else [])
+                self.go("a")
+                self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, number), {}, {"body": body})
+                self.go("a", "a")
+                self.assertEqual((self.job()["body"], self.job()["id"] in self.step(self.S3)["subs"]), (body, True))
+
+    def test_a_job_moved_there_and_cut_before_the_labels_has_them_written_here(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.hub.fail.append(("POST", r"/issues$", 422, {}))
+        self.go("a", "b")   # refused here; b arms past both
+        s3, real = self.step(self.S3)["number"], self.hub.request
+
+        def cut(method, url, headers, body=None):
+            if method == "PATCH" and "labels" in (body or {}) and "step" in body["labels"]:
+                return 0, None, {}
+            return real(method, url, headers, body)
+        with patch.object(issues, "request", cut):
+            self.go("b", code_=5)
+        self.assertEqual((self.step(self.S3)["number"], self.step(self.S3)["labels"], self.step(self.S4)["labels"]),
+                         (s3, ["step", "running"], ["step", "planned"]))
+        self.stands_on_s4()
+
+    def test_a_job_moved_there_to_a_step_refused_here_stays(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.hub.fail.append(("POST", r"/issues$", 422, {}))
+        self.go("a")
+        self.assertIsNone(self.hub.find("step", self.S4))
+        self.go("b", "b")
+        self.stands_on_s4()
+
+    def test_a_job_moved_there_by_lines_the_log_holds_no_more_stays(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(self.ENDS, ("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.go("b", "b")
+        self.clock[0] += 15 * 86400
+        self.rows = []
+        self.stands_on_s4()
+        day = dict(day="2026-11-29")
+        self.log(("put", "e3", day), ("start", "e3", dict(self.RUNS, **day)))   # it names no step: its branch's
+        self.stands_on_s4()
+        self.assertEqual(self.state()["jobs"][self.JOB]["entry"], "e3")
+
+    def test_a_job_moved_there_stays_where_its_lines_left_the_log_in_an_outage(self):
+        """A put that names no step, the first line read after it, says nothing of the job's place."""
+        day = dict(day="2026-11-30")
+        for since in (), (("put", "e3", day), ("start", "e3", dict(self.RUNS, **day))):
+            with self.subTest(since=since):
+                self.setUp()
+                self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+                self.go("a")
+                before = list(self.rows)
+                self.log(self.ENDS, ("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+                self.go("b", "b")
+                self.rows, self.fresh = before, False
+                self.clock[0] += 86400
+                self.go("a")
+                self.assertIn("elsewhere", self.state()["jobs"][self.JOB])
+                self.rows, self.fresh = [], True
+                self.clock[0] += 15 * 86400
+                self.log(*since)
+                self.go("a")   # a label the put's word gave its old step is taken back by the next pass
+                self.stands_on_s4()
+
+    def test_a_job_moved_there_leaves_its_branchs_landing_on_the_step_a_newer_put_named(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.hub.fail.append(("POST", r"/issues$", 422, {}))
+        self.go("a")
+        self.log(("put", "f1", dict(kind="finish", steps=[self.DOC + " S5"])), ("start", "f1", self.RUNS))
+        self.go("a", "b", "b", "a", "a")
+        self.log(("depart", "f1", dict(action="removed", state="running", why="failed on its host")),
+                 ("put", "f2", dict(kind="finish")), ("start", "f2", self.RUNS))
+        self.go("a", "a")
+        self.assertIn(self.job()["id"], self.step(self.S4)["subs"])
+        self.assertIn(self.job(self.FIN)["id"], self.step(self.S3[:-1] + "5")["subs"])
+
+    def test_a_job_whose_body_was_refused_here_was_moved_by_no_other_host(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS))
+        self.go("a")
+        self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+        self.hub.fail.append(("PATCH", r"/issues/%d$" % self.job()["number"], 422, {}))
+        self.go("a")
+        self.assertIn(self.job()["id"], self.step(self.S4)["subs"])
+        self.hub.calls.clear()
+        self.go("a", "a")
+        self.assertEqual(self.hub.writes(), [])
+        self.clock[0] += 15 * 86400
+        self.rows = []
+        self.stands_on_s4()
+
+    def test_a_slow_read_of_the_log_is_no_absence(self):
+        self.log(("put", "e1", self.ON3))
+        self.go("a")
+        began = self.clock[0]
+        for i, slow in enumerate((2, 2, 35, 2), 1):   # one pass a minute
+            self.clock[0] = began + 60 * i
+            self.hub.calls.clear()
+
+            def read(since, slow=slow):
+                self.clock[0] += slow
+                return list(self.rows), True
+            with patch.object(w, "read_moves", read):
+                self.assertEqual((self.run_pass(), self.hub.calls), (0, []))
+
+    def stands_on_s4(self):
+        self.assertIn(self.job()["id"], self.step(self.S4)["subs"])
+        for _ in range(3):
+            self.go("a")
+            self.assertIn(self.job()["id"], self.step(self.S4)["subs"])
+            self.assertEqual((self.step(self.S3)["labels"], self.step(self.S4)["labels"]), (["step", "planned"], ["step", "running"]))
+
+    def test_a_day_whose_only_job_was_moved_off_it_there_closes(self):
+        for n in range(6):   # whichever write the other host was cut at
+            with self.subTest(n=n):
+                self.setUp()
+                self.log(("put", "e1", {}), ("start", "e1", self.RUNS))
+                self.go("a")
+                self.log(("put", "e2", self.ON4), ("start", "e2", self.RUNS))
+                self.go("b")
+                real, wrote = self.hub.request, []
+
+                def cut(method, url, headers, body=None):
+                    wrote.extend([1] if method != "GET" else [])
+                    return (502, None, {}) if method != "GET" and len(wrote) > n else real(method, url, headers, body)
+                self.clock[0] += 100
+                with patch.object(issues, "request", cut), self.there():
+                    self.run_pass()
+                self.go("a", "a", "a")
+                self.assertEqual((self.day()["state"], self.step(self.S4)["labels"]), ("closed", ["step", "running"]))
+
+    def test_a_job_of_a_step_made_anew_hangs_from_it_after_a_gap(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS), self.ENDS)
+        self.go("a")
+        old = self.step(self.S3)
+        self.hub.gone[old["number"]] = 404
+        old.update(labels=[], body="", subs=[])
+        self.log(("put", "x1", dict(branch="claude/x1", **self.ON3)))
+        self.go("a", "a", "a")
+        self.log(("put", "e9", self.ON3), ("start", "e9", self.RUNS))
+        self.go("a", "a")
+        self.assertIn(self.job()["id"], self.step(self.S3)["subs"])
+
+    def test_a_step_a_person_opened_before_the_gap_closes_once_done_again(self):
+        self.log(("put", "e1", self.ON3), ("start", "e1", self.RUNS), self.ENDS)
+        self.go("a")
+        for word in "done", "not started":
+            self.words = {"S3": word}
+            self.clock[0] += w.DOC_EVERY
+            self.go("a")
+            self.hub.request("PATCH", "http://h/repos/%s/issues/%d" % (REPO, self.step(self.S3)["number"]), {}, {"state": "open"})
+        self.words = {"S3": "done"}
+        self.clock[0] += 3 * 3600
+        self.go("a")
+        self.clock[0] += w.DOC_EVERY
+        self.go("a")
+        self.assertEqual(self.step(self.S3)["state"], "closed")
+
+    def test_a_log_that_does_not_read_costs_no_call(self):
+        self.log(("put", "e1", {}))
+        self.go("a")
+        self.clock[0] += 100
+        self.hub.calls.clear()
+        with patch.object(w, "read_moves", side_effect=w.Stop("the moves log does not read")):
+            self.assertEqual(self.run_pass(), 4)
+        self.assertEqual(self.hub.calls, [])
 
     def test_whose_the_newest_comment_is_is_told_by_its_tag(self):
         """b arms past a line a then writes last: its place alone would read as b's own."""
@@ -4246,14 +4613,14 @@ class TestTimer(Base):
         lc = self.d / "lc"
         lc.write_text("#!/bin/sh\nexec '%s' '%s' '%s' \"$@\"\n" % (sys.executable, self.d / "lc.py", self.d))
         lc.chmod(0o755)
-        self.plist = Path(self.tmp.name, "agents", w.TIMER_LABEL + ".plist")
+        self.plist = Path(self.tmp.name, "agents", timer.TIMER_LABEL + ".plist")
         for p in (patch.dict(os.environ, {"HELM_LAUNCH_DIR": str(self.plist.parent), "HELM_LAUNCHCTL": str(lc), "CLAUDE_CODE_SESSION_ATTENDED": "1"}),
-                  patch.object(w.Launcher, "refusal", lambda s: None)):
+                  patch.object(timer.Launcher, "refusal", lambda s: None)):
             p.start()
             self.addCleanup(p.stop)
 
     def timer(self, mode):
-        return w.timer(mode, out=self.out.append, err=self.err.append)
+        return timer.timer(mode, out=self.out.append, err=self.err.append)
 
     def word(self, name, n):
         (self.d / name).write_text(str(n))
@@ -4265,7 +4632,7 @@ class TestTimer(Base):
         with patch.dict(os.environ, {"CLAUDE_UNATTENDED": "1"}):   # a print: any caller's
             self.assertEqual(self.timer("plist"), 0)
         p = plistlib.loads(self.out[0].encode())
-        self.assertEqual((p["Label"], p["StartInterval"], p["RunAtLoad"]), (w.TIMER_LABEL, 60, True))
+        self.assertEqual((p["Label"], p["StartInterval"], p["RunAtLoad"]), (timer.TIMER_LABEL, 60, True))
         self.assertEqual(p["ProgramArguments"][-2:], ["issues", "pass"])
         self.assertTrue(p["ProgramArguments"][1].endswith("/modules/helm/libexec/helm"))
         self.assertEqual(p["EnvironmentVariables"]["REGATTA_CONFIG"], SANDBOX.name)
@@ -4310,7 +4677,7 @@ class TestTimer(Base):
         self.assertEqual((self.timer("install"), self.on()), (0, True))
         self.word("leaving", 1000)
         old = self.plist.read_bytes()
-        with patch.object(w, "UNLOAD_WAIT", 2):
+        with patch.object(timer, "UNLOAD_WAIT", 2):
             self.assertEqual((self.timer("install"), self.timer("remove")), (1, 1))
         self.assertIn("may yet", self.err[-1])
         self.assertEqual(self.plist.read_bytes(), old)   # nothing changed under a job that stays
@@ -4320,7 +4687,7 @@ class TestTimer(Base):
         self.assertEqual((self.timer("install"), self.plist.exists(), self.on()), (1, False, False))
         self.word("refuse", 1)   # one refusal passes
         self.assertEqual(self.timer("install"), 0)
-        old = plistlib.dumps({"Label": w.TIMER_LABEL, "ProgramArguments": ["old"]})
+        old = plistlib.dumps({"Label": timer.TIMER_LABEL, "ProgramArguments": ["old"]})
         self.plist.write_bytes(old)
         self.word("refuse", 2)
         self.assertEqual(self.timer("install"), 1)
@@ -4328,7 +4695,7 @@ class TestTimer(Base):
         self.assertIn("the job before it runs again", self.err[-1])
 
     def test_a_plist_that_does_not_write_leaves_the_old_job_running(self):
-        old = plistlib.dumps({"Label": w.TIMER_LABEL, "ProgramArguments": ["old"]})
+        old = plistlib.dumps({"Label": timer.TIMER_LABEL, "ProgramArguments": ["old"]})
         self.timer("install")
         self.plist.write_bytes(old)
 
@@ -4340,12 +4707,12 @@ class TestTimer(Base):
         self.assertIn("No space left", self.err[-1])
 
     def test_a_first_install_the_launcher_never_confirms_leaves_no_job(self):
-        real, answers = w.Launcher.loaded, [False, None, None]
-        with patch.object(w.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
+        real, answers = timer.Launcher.loaded, [False, None, None]
+        with patch.object(timer.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
             self.assertEqual(self.timer("install"), 1)
         self.assertEqual((self.on(), self.plist.exists()), (False, False))
         answers = [False] + [None] * 100
-        with patch.object(w, "UNLOAD_WAIT", 2), patch.object(w.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
+        with patch.object(timer, "UNLOAD_WAIT", 2), patch.object(timer.Launcher, "loaded", lambda s: answers.pop(0) if answers else real(s)):
             self.assertEqual(self.timer("install"), 1)
         self.assertTrue(self.plist.exists())   # it may be loaded: its plist stays, and the line says so
         self.assertIn("may be loaded all the same", self.err[-1])
@@ -4362,7 +4729,7 @@ class TestCommandLine(unittest.TestCase):
 
     def test_each_verb_reaches_its_function(self):
         self.assertEqual(json.loads(self.helm("report", "--json", "--days", "2")[1])["days"], 2)
-        self.assertEqual(plistlib.loads(self.helm("timer", "--plist")[1].encode())["Label"], w.TIMER_LABEL)
+        self.assertEqual(plistlib.loads(self.helm("timer", "--plist")[1].encode())["Label"], timer.TIMER_LABEL)
         self.assertIn("did not answer", self.helm("timer", "--check")[1])
         self.assertEqual(self.helm("timer", "--install", CLAUDE_UNATTENDED="1")[0], 6)
         self.assertEqual(self.helm("timer")[0], 2)

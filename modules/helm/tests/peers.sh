@@ -43,9 +43,9 @@ m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ask_alone",
 print(m.class_mentions("stall on h: x · S1 gone", ("stall",)))
 PY
 )" "True" "no lighthouse: no class table, so every stall issue mentions as before it, never a traceback"
-check "$(py 'import issues_writer as w; print(w.Launcher().refusal())')" \
+check "$(py 'import issues_timer as t; print(t.Launcher().refusal())')" \
       "wharf-runs' jobguard.py is not installed; no job is loaded or removed without it" "no wharf-runs: the issues timer loads nothing and says why"
-check "$(unset HELM_LAUNCHCTL; py 'import issues_writer as w; w.sys.platform = "linux"; w.timer("check")')" \
+check "$(unset HELM_LAUNCHCTL; py 'import issues_timer as t; t.sys.platform = "linux"; t.timer("check")')" \
       "timer: wharf-runs' systemd-launchctl is not installed; no job is loaded here without it" "…nor asks a launcher that is not there, off macOS"
 mkdir -p "$T/config/helm"; echo example/logbook > "$T/config/helm/logbook-repo"
 check "$(py 'import backlog_sources as s, helmlib; from types import SimpleNamespace as N; r=N(common=helmlib._common(), fence=N(reg={}, key_hidden=lambda k: False), states={}); s.Sources.bugs(r); print(r.states["bugs"])')" \
