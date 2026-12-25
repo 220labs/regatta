@@ -34,7 +34,7 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   so no output shows a key. Without `comms` nothing changes, unless
   this Mac has seen a list on the book, or its record of that (`$REGATTA_CONFIG/comms/on-book.json`)
   does not read: then every verb but `check` refuses, and `check` says why.
-- **A list on the contact book** (`comms`'s `imessage_units` says which; no verb moves one there yet): its
+- **A list on the contact book** (`comms`'s `imessage_units` says which; `comms migrate --rig imessage` moves one there): its
   old file is not read. A chat is listed by an equal key alone and goes by its contact's name; `read` takes a
   contact's name, then a title. A `comms` folder in the config dir that cannot be read may hold any list's
   record, so every verb but `check` refuses there. Another scope's entry hides the chat of its key and every chat on the same

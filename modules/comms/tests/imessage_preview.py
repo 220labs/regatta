@@ -218,7 +218,7 @@ def book_cases(h: Host) -> None:
     h.book["public"].write_text(json.dumps({"v": 1, "accounts": [], "contacts": [
         {**contact("Secret Buyer", "acme", ""), "handles": {"pager": "x"}}]}))
     out = h.ask()[1]
-    check("a shared contact of a scope's is named by its place alone", ("FAIL  contact 1 on the book has a channel" in out, "Secret" in out), (True, False))
+    check("a shared contact of a scope's is named by its place alone", ("FAIL  contact 1 on the book names a confidential scope and has a handle that is no chat's key" in out, "Secret" in out), (True, False))
     for label, accounts, fails in (("none", (), False), ("one", (view.ACCOUNT,), False), ("closed", ({**view.ACCOUNT, "scopes": ["venture"]},), True)):
         h.book["public"].write_text(json.dumps({"v": 1, "accounts": list(accounts), "contacts": []}))
         check("the public account: " + label, "FAIL  the book's iMessage account" in h.ask()[1], fails)
@@ -385,7 +385,7 @@ def settle_cases(h: Host) -> None:
     names, waits, out = h.settle("acme", "--drop", "2", "--drop", "#14", "--drop", "5")
     check("an entry let go takes its repeats and its chats along, and the preview says what opens", (names, waits, [
         x in out for x in ("let go: entries 2, 4, 5; chats #14, #17, #18\n", "hides #14, #17, #18 no more: it may be seen outside",
-                           "a chat that entries 2, 5 name and that is not here now is seen outside once it is\n")]),
+                           "a chat that entries 2, 5 name and that is not shown here, for now or because another list closes it to you, may be seen outside\n")]),
           (sams, "nothing to settle", [True] * 3))
     names, waits, out = h.settle("acme", "--drop", "#61,#14,2,5")
     check("a chat an entry grants can be let go; its card hides it still", (names, waits, "#61 stays hidden while a listed chat on its Contacts card is in Messages" in out, "hides #14, #17, #18 no" in out),
@@ -410,7 +410,7 @@ def opening_cases(h: Host) -> None:
     h.put()
     h.put_old("acme", [old("Climbing", "acme", "grp_climbing"), {k: v for k, v in lookalike.items() if k != "id"}])
     check("a closed entry's title names the group another entry lists", h.settle("acme", "--drop", "1", "--bind", "2=#16")[1], "chats #3")
-    later = "  a chat that entries %s name and that is not here now is seen outside once it is\n"
+    later = "  a chat that entries %s name and that is not shown here, for now or because another list closes it to you, may be seen outside\n"
     h.put_old("acme", [view.OLD["acme"][0], view.OLD["acme"][1], old("Twin", "acme"), {"kind": "person", "scope": "acme"}, old("Gone", "acme", "grp_gone")])
     check("a chat that may come is said of each entry that could name it, listed ones let go too", [later % x in h.settle("acme", "--drop", y)[2] for x, y in (
         ("1, 3, 5", "1,2,3,4,5"), ("3, 5", "2,3,4,5"))], [True, True])
@@ -531,7 +531,7 @@ def answered_token_cases(h: Host) -> None:
     refused("a bind with no Contacts store", "no Contacts store", "--bind", "4=#9")
     out = h.ask("acme")[1]
     check("which the preview says, and offers none", ("no chat can be bound" in out, "could be bound" in out, "--bind" in out, "let go with --drop" in out),
-          (True, False, False, True))
+          (True, False, False, False))
     _, waits, out = h.settle("acme", "--drop", "1,3,4,5")
     check("where an entry can still be let go, and its chats may be here", (waits, "which chats entries 1, 3, 4, 5 name: they may be here" in out),
           ("nothing to settle", True))

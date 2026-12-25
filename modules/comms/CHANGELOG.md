@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Moving an iMessage list to the book (imessage-book-split S10): `comms migrate --rig imessage --apply --plan TOKEN`, at the owner's terminal
+  and with the preview's answers, writes the plan in one file: the list's contacts by key, its switch record and, for the public list, the
+  account. It refuses a plan that has moved or is not settled, the public list before the scopes' here, a file that would close a live contact, and a
+  host that could not remember the move; the preview now names these. A list on the book is not imported again. A shared contact that names a
+  confidential scope stays, and a lost scope book's own chats are to be settled too; one of its contacts whose iMessage handle is no chat's key refuses the apply. Each rig has its own switch lock, so a stalled iMessage call no longer holds up Telegram's
+  (imessage-book-split S13's note), and a scope's `.regatta/.tmp-*`, left by a write that was cut short, is kept out of git. Every write of
+  a scope's book in its own checkout now refuses where git's exclude file cannot take that line, or where a line of the repo's puts the files back in git's sight. `API` stays 1.
+
 - Settling an iMessage list's plan (imessage-book-split S9): `comms migrate --rig imessage --check` takes `--bind '2=#24,#17'` and
   `--drop '#24'`, `--drop 2` or `--drop all` at the owner's terminal, and shows the contacts the list would become, what a drop opens
   and what still waits. The plan token covers the answers. It still writes nothing.

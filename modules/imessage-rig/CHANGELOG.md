@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A scope's list and git (imessage-book-split S10): `allow` and `disallow` also keep `.regatta/.imessage-rig.json.*`, what a write that was
+  cut short leaves beside the list with the same names, out of git. Both refuse, with nothing written, where git does not read the scope's checkout or its
+  exclude file cannot be written.
+
 - `check` and the contact book (imessage-book-split S7): each list is reported from where it is read. A list not moved gets one `owed`
   line that names the preview, `comms migrate --rig imessage --check`; a broken one is to be repaired first. For a list on the book
   `check` counts the entries, names by their place the contacts with no key, the closed ones and those with no chat to

@@ -17,6 +17,7 @@ comms drafts [--json]
 comms sends --report [--days N] [--json]
 comms migrate --check|--apply
 comms migrate --rig imessage --check [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
+comms migrate --rig imessage --apply --plan TOKEN [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
 comms migrate --rig telegram [--rollback] --check
 comms migrate --rig telegram [--rollback] --apply --plan TOKEN
 ```
@@ -88,10 +89,10 @@ drive goes on refusing until `telegram-rig check` runs there in a session. On th
 confidential scope, a scope's from inside it. It writes nothing, not even the host's memory below. At the owner's terminal
 each entry stands by its place with the chats it grants and those it only hides (a shared name, another spelling), by
 imessage-rig's own rules; then the other chats that could be bound, what on the book would go on hiding after the move, what
-is still to settle, and a plan token. The token is sixteen letters over the list, the book file, what would go wrong with it, and the
+is still to settle, and a plan token. The token is sixteen letters over the list, the book file (for a scope's list the shared one too), what would go wrong with it, the other contacts the move would close or bring back, and the
 key behind each chat an entry names. Any other caller sees counts. Exit `1` means the list is not on the book, `0` that it is; `2` where it
 cannot be judged: no Messages store, a list or book that does not read, another scope's list torn or its checkout missing,
-another list's book lost, a session across scopes. No verb applies an iMessage list's plan yet.
+another list's book lost, a session across scopes. A `FAIL` line there, or the scopes' lists that must move first, holds the apply back.
 
 What the preview leaves open is settled there, at the terminal, and the answers are typed again each time (quote a `#`, which
 a shell may read as a comment). A chat an entry grants is bound to it without a word. An entry that lists nothing, or nothing any
@@ -106,7 +107,31 @@ taken, `Group (2)` or `Person (2)` where comms takes no such name. It says what 
 opens outside, and the token covers the answers. Refused: a chat bound to two entries, or bound and let go (two numbers of the store
 may be one chat to the book), a chat with no key, an entry that is not there, any bind with no Contacts store, and, as a missing one,
 a chat another scope hides or, in the public list's preview, one a scope's book holds a key for: of those the list grants now, the preview gives the count alone. In the preview of a public list whose book was lost, what a shared contact there hid for a
-confidential scope stays hidden; it refuses where such a contact has no key.
+confidential scope stays hidden; it refuses where such a contact has no key. In that of a scope's list whose book was lost and whose
+file still reads, each chat the file hid and no entry names is to be settled too, bar one that a listed chat's card keeps hidden; let go, the preview
+says that another chat of that person, not shown here, may be seen outside. A contact there whose iMessage handle is no chat's key refuses the apply until it is mended or taken off. A contact with the key
+of a chat that is not shown here stays, with that key, and goes on hiding it, after `--drop all` too: `comms contact remove NAME --channel imessage` takes it off, or, where comms
+holds the contact closed or the key stands under another spelling of the channel (`iMessage`), neither of which that verb reaches, your own edit of the book file. A chat this scope's list hides is shown there even while a namesake's
+key on the book hides it by its name alone. Where another scope's old list names it too it is not shown: the preview says that a chat such an entry names may be seen outside.
+
+`comms migrate --rig imessage --apply --plan TOKEN`, with the same `--bind` and `--drop` as the preview that ended with that token, moves the
+list, at the owner's terminal alone. **Scopes first, each from inside its own folder, on every host that shares the book; the public list last, once.**
+Under imessage-rig's list lock and the book's, the plan is made again: a list, a book, a chat's key or an answer that has moved since refuses. So does
+
+- an entry or chat still to settle, and any plan of a list with entries on a host with no Contacts store;
+- the public list, while a scope's old list here holds entries;
+- a file that would close a live contact, one scope's key closing the shared contact that has it, for every channel: let the chat go,
+  or take the shared one's handle off first with `comms contact remove NAME --channel imessage`, outside the scope;
+- a contact that would close iMessage outside, a public account that is not good, a book file git tracks, gone from the folder or not, or that a line of the repo's puts back in its sight, a scope's folder
+  inside another checkout or shared with another confidential scope, and a host that could not remember the move.
+
+A contact with other handles that the book holds closed now, by an iMessage handle the move takes away, is live again after it: the preview names its place, and the apply its new one.
+
+One file is written, in one rename: a cut before it changes nothing, and after it the list is on the book. The plan's contacts take the place of
+every iMessage handle there, bar a shared contact that names a confidential scope: that scope's, it stays and goes on hiding its chat. The record
+says which old entry each key came from, and the public list gets its account where there is none. Other channels, accounts and records stay, and so does
+the old list, which is read no more. A list on the book is never imported again (`ok`, exit `0`), so a chat taken off on another host stays off. No verb
+takes an iMessage list back yet.
 
 ## Where the book lives
 
@@ -150,14 +175,15 @@ A confidential scope's file carries `"scope": "<scope>"` at the top level and en
 For `imessage` and `telegram`, a record in a list's book file says which list the rig reads, never both:
 `{"switched": {"imessage": {"v": 1, "source": "book"}}}`, or `"source": "legacy"` for a list moved back. The
 public list's record is in the shared book, a confidential scope's in its own. `commslib.rig_source(rig, unit)`
-is the only judge of it: `imessage_units`, and `allow_imessage` before it writes, look at the record once more, in the file they then read, and `comms migrate --rig telegram` asks `comms_switch.look`, the same table for a preview, which writes nothing, says `lost` for a list this host remembers and the book holds no record of, and refuses a list on the book that this host could not remember. It answers `old`, `book` or `refuse`, with a reason that names no scope.
+is the only judge of it: `imessage_units`, and `allow_imessage` before it writes, look at the record once more, in the file they then read, and `comms migrate --rig telegram` asks `comms_switch.look`, the same table for a preview, which writes nothing, says `lost` for a list this host remembers and the book holds no record of (as `comms migrate --rig imessage` does), and refuses a list on the book that this host could not remember. It answers `old`, `book` or `refuse`, with a reason that names no scope.
 
 Each host remembers which lists it has seen on the book, in `$REGATTA_CONFIG/comms/on-book.json` (`0600`; a scope
 stands there as a digest). `rig_source` writes it by itself before it first answers `book`, and clears the list's row
 when the record reads `legacy`; with `peek=True`, a preview's form, it writes nothing and answers `lost` for a remembered list whose book holds no record. A remembered list whose book is lost or torn then refuses, and its outdated old list
 does not come back; a scope not in the registry, or whose checkout is not on this host, answers `old` all the same. Without a record or a memory the answer is `old` and nothing is written. A memory that cannot be read, or whose folder
 cannot, may hold any list: all refuse but one whose record reads `legacy`. imessage-rig asks through `imessage_units`;
-telegram-rig asks before each verb that sends or reads.
+telegram-rig asks before each verb that sends or reads. A call that settles a record with the memory holds its own rig's lock while it reads the book
+(`.on-book-imessage.lock`, and Telegram's `.on-book.lock`), so one that stalls there holds up no call of the other rig.
 
 ## Rules
 
@@ -166,7 +192,7 @@ telegram-rig asks before each verb that sends or reads.
 - **The robot's signature** (since 2026-12-08): `sign(text, scope)` appends a blank line and the signature (`<config>/comms/signature`, non-blank lines joined with a space so an overlay that writes one word per line arrives whole; default `🤖 sent by an agent`; an empty file turns it off) to a message an agent sends to another person; a text already ending in it is left alone. Rigs call it on every send road but a note to self (`send --self`), with the caller and the account (or the `Decision`) as the scope. A household scope keeps its own sign-off, so ours is never added there: `<config>/comms/signature-unsigned` names the exempt scopes (one per line or whitespace-separated; an empty file leaves none exempt), and when that file is absent any registry scope named `household` or listing a non-glob `household` repo is exempt by default; one household scope among several keeps a message unsigned, and a caller with no scope (open outside every scope, mixed, torn) signs. A text that already ends in another system's fixed sign-off is left alone too (`<config>/comms/signoffs`, entries separated by `|` so multi-word markers survive a one-word-per-line overlay write, or one multi-word line per marker when written by hand). `sign(..., mentions=False)` drops a leading `@` before a handle (`🤖 @acct-robot` becomes `🤖 acct-robot`) for a channel that would link it as a mention.
 - **Closed shapes**: an unknown `rig`, an account id off `[a-z0-9][a-z0-9-]{0,30}`, a mail account with no address, a confidential scope named in the shared file, another scope or `public` in a scope's file, an empty or unknown `scopes` list, a contact name shaped like an address or a number, a group with a mail handle or without a `group:<12 hex>` handle, a group whose `admin_yes` is present and no `YYYY-MM-DD` date (on a person it is dropped), duplicate ids, names or mail handles in one file, and a shared account id or contact handle that a confidential scope's book also lists (the scope's stands; outside that scope `check` prints only a count).
 - **A group contact** is proposed by a rig in process (`record_proposal(..., kind="group")`: whatsapp-rig's `propose --chat`), with the `group:` digest of the group's id as its handle; no `comms` verb types one. An attended caller proposes it and the owner accepts it at a terminal, as `send=confirm`. It joins a same-named group contact that has no handle on that channel, and is refused where a person holds the name.
-- **iMessage by key**: `handles.imessage` holds a chat's key, which `imessage_key` alone makes: `group:<12 hex>` of the group's id, or `person:v1:<64 hex>` of the person's one handle in the store. `imessage_entries(raw_book, unit, reg)` reads one book file's iMessage entries as they stand on disk. An entry grants only when its own file keeps the contact live, under the channel `imessage` exactly, with a key; a shared contact `load_book` closes because a scope's book lists any one of its handles must lose its grant in the caller, as `imessage_units` has it: the call a rig makes, for every list of the host, the entries all from one read of the files. A closed contact's key in a scope's book still hides its chat from outside; an entry there with no key (a typed number or name, an unknown channel, unreadable handles) grants nothing and may name any chat. A name that `migrate` writes there today is such a keyless entry. A shared contact that names a confidential scope hides and grants nothing. A shared contact of an open scope lists its chat for every caller, as `sees` has it. A key is guarded as a handle is and never printed.
+- **iMessage by key**: `handles.imessage` holds a chat's key, which `imessage_key` alone makes: `group:<12 hex>` of the group's id, or `person:v1:<64 hex>` of the person's one handle in the store. `imessage_entries(raw_book, unit, reg)` reads one book file's iMessage entries as they stand on disk. An entry grants only when its own file keeps the contact live, under the channel `imessage` exactly, with a key; a shared contact `load_book` closes because a scope's book lists any one of its handles must lose its grant in the caller, as `imessage_units` has it: the call a rig makes, for every list of the host, the entries all from one read of the files. A closed contact's key in a scope's book still hides its chat from outside; an entry there with no key (a typed number or name, an unknown channel, unreadable handles) grants nothing and may name any chat. A name that an older `migrate` wrote there is such a keyless entry. A shared contact that names a confidential scope hides and grants nothing. A shared contact of an open scope lists its chat for every caller, as `sees` has it. A key is guarded as a handle is and never printed.
 - **Listing an iMessage chat**: `allow_imessage(caller, unit, key=, title=)` is the one way in, called by `imessage-rig allow` for a list on the book; `contact add`, `propose` and `accept` refuse the channel and name that verb. For an attended caller and its own list alone, under the book's lock, it reads every list on the book again (one still old is the rig's to judge first) and adds a `send=confirm` contact by the key, then reads it back. A key the list grants already is left as it is. The contact is named after the chat's title, `<title> (2)` where a contact of the file, a closed one too, or, for a scope's list, a live shared one has that name, and `Group (2)` or `Person (2)` where comms takes no such name or its digits would be masked; it never joins a contact of the same name.
 - **Taking an iMessage chat off a list**: `disallow_imessage(caller, unit, name=, key=)`, called by `imessage-rig disallow` for a list on the book, takes the key off one contact, named as the caller read it, by the same rules of who may. The contact stays where it has another channel. One a scope's book closes goes like any other: `ImessageEntry.in_file` tells what the list's own file grants, apart from `grants`. Other contacts of that key are left, and the names of those that still list the chat are the answer. `contact remove NAME --channel C` takes one handle off in the same way, for a list on the book or not: both refuse where the handle changed since it was read, and read the file back.
 - **Narrowing defaults**: an absent or unrecognised `send` reads as `confirm`, an absent or unrecognised `read` reads as `listed`, an invalid `cap` reads as `0`, `ideas` on a confidential account is off, and a confidential account's `playbook` outside its scope's paths is off. `check` names every invalid word and counts entries relying on the defaults.

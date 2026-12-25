@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """imessage-rig's view: who sees which chat with each list old or on comms' contact book, through the real tool.
 
-The books are written by hand, since no verb switches a list yet. Synthetic stores, registry and checkouts
+The books are written by hand, to hold shapes no verb writes. Synthetic stores, registry and checkouts
 under one scratch root; no network, no app, no real store."""
 from __future__ import annotations
 

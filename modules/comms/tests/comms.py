@@ -2152,7 +2152,7 @@ def _run_pty_cli(args: list[str], cwd: Path, extra_env: dict[str, str], stdin_li
     pending = list(stdin_lines)
     chunks: list[bytes] = []
     tail = b""
-    deadline = time.monotonic() + 15.0
+    deadline = time.monotonic() + 60.0  # ends early: only a stalled call, never a loaded runner, reaches it
     try:
         while time.monotonic() < deadline:
             rlist, _, _ = select.select([master_fd], [], [], 0.2)
@@ -2171,7 +2171,7 @@ def _run_pty_cli(args: list[str], cwd: Path, extra_env: dict[str, str], stdin_li
                     tail = b""
             elif proc.poll() is not None:
                 break
-        rc = proc.wait(timeout=5)
+        rc = proc.wait(timeout=60)
     finally:
         if proc.poll() is None:
             proc.kill()

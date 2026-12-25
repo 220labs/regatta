@@ -1,11 +1,12 @@
-"""comms_imessage — what moving an old iMessage list to the book would do: `comms migrate --rig imessage --check`.
+"""comms_imessage — moving an old iMessage list to the book: `comms migrate --rig imessage --check`, then `--apply`.
 
 imessage-rig itself judges the old list, by the rules it reads it with: `entry_matches_chat` says what an entry
-grants, `entry_hides_chat` and `closed_hides_chat` what it names besides. Nothing is written, the host's memory
+grants, `entry_hides_chat` and `closed_hides_chat` what it names besides. A preview writes nothing, the host's memory
 included. The owner's terminal sees the caller's own list; any other caller sees counts.
 
 `settle` takes the owner's answers for what the list leaves open (`--bind 2=#24,#17`, `--drop #24`, `--drop 2`,
-`--drop all`) and gives the contacts the list becomes: one for each key, never matched by a name. Stdlib only, Python 3.9+.
+`--drop all`) and gives the contacts the list becomes: one for each key, never matched by a name. `apply` makes the plan
+again under both locks, and writes the one it was shown, whole, in one file. Stdlib only, Python 3.9+.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import json
 import os
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 import commslib as c
@@ -21,6 +23,7 @@ from comms_migrate import peer
 from comms_state import PUBLIC
 
 ACCOUNT = {"id": "imessage", "rig": "imessage", "scopes": [PUBLIC], "read": "listed"}  # what a public list needs in the book
+RECORD = {"v": 1, "source": "book"}
 LETTERS = "bcdfghjkmnpqrstv"  # sixteen, no vowels and no digit: a token spells nothing, and no scrub reads a number in it
 
 # Seven digits with no letter between, whatever marks stand there, and the whole words they are in: the long vowel marks,
@@ -60,16 +63,21 @@ class Plan(NamedTuple):
     left: tuple[c.ImessageEntry, ...]  # what would still hide after that, by the contact's place in the file
     account: str | None  # why the public account is no good; None for a scope's list
     cards: bool  # a Contacts store was found: without one no person's entry reaches a chat
-    token: str  # before any answer; `Settled.token` is the one to show
+    token: str  # before any answer; the token of `_answered` is the one to show
     chats: Mapping[int, dict[str, Any]]  # every chat this caller can see but the ones with yourself, by its `#N`
-    kept: tuple[Any, ...]  # the book file's contacts the plan leaves, as `without_imessage` has them
+    kept: tuple[tuple[int, Any], ...]  # the book file's contacts the plan leaves, as `without_imessage` has them
     shared: tuple[Mapping[str, Any], ...]  # for a scope's list, the live shared contacts: their names are taken too
     ends: tuple[tuple[int, ...], ...]  # for the public list, each chat it grants that the book would not list: the entries that do
+    once: tuple[int, ...]  # for a scope's lost list, the chats its own book file hid and no entry names
+    stays: tuple[int, ...]  # the contacts there with the key of a chat this caller cannot see here: they stay, and hide it
+    keyless: tuple[int, ...]  # and those whose iMessage handle is no chat's key: what it hides is not known, so no apply
+    behind: int  # for the public list, the scopes here whose old lists still hold entries
+    fault: str | None  # why this host or this file could not take the move
 
     @property
     def loose(self) -> tuple[int, ...]:
         """The chats an entry only hides, or that can have no key: each needs an answer."""
-        return tuple(sorted({n for r in self.rows for n in (*r.hides, *r.keyless)}))
+        return tuple(sorted({*self.once, *(n for r in self.rows for n in (*r.hides, *r.keyless))}))
 
 
 class Answers(NamedTuple):
@@ -97,18 +105,21 @@ class Settled(NamedTuple):
     token: str
 
 
-def without_imessage(raw: Mapping[str, Any]) -> tuple[list[tuple[int, Any]], tuple[int, ...]]:
+def without_imessage(raw: Mapping[str, Any], sealed: Iterable[int] = (), held: Iterable[str] = ()) -> tuple[list[tuple[int, Any]], tuple[int, ...]]:
     """The contacts of a book file once every iMessage handle is out, each with its place, and the places that had one.
-    A contact with no other handle goes with it."""
+    A contact with no other handle goes with it. Those at the places in `sealed` stay as they stand, and so does a handle
+    that is a key in `held`, in its own spelling: one that only hid its chat lists it no more than before."""
     kept, had = [], []
     for n, row in enumerate(raw.get("contacts", []), 1):
         handles = row.get("handles") if isinstance(row, dict) else None
         rest = ({ch: h for ch, h in handles.items() if c._messenger_handle_key(ch) != c.IMESSAGE}
                 if isinstance(handles, dict) else None)
-        if rest is None or len(rest) == len(handles):
+        away = {ch: h for ch, h in (handles or {}).items() if ch not in rest and isinstance(h, str) and h in held} if rest is not None else {}
+        if rest is None or len(rest) + len(away) == len(handles) or n in sealed:
             kept.append((n, row))
             continue
         had.append(n)
+        rest.update(away)
         if rest:
             kept.append((n, dict(row, handles=rest)))
     return kept, tuple(had)
@@ -122,29 +133,41 @@ def _old_list(lists: dict[str, Any], unit: str) -> tuple[list[Any], bool]:
     return info["raw_doc"]["chats"], not os.path.lexists(info["path"])
 
 
-def _seen_chats(rig: Any, lists: dict[str, Any], own: str | None, chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _seen_chats(rig: Any, lists: dict[str, Any], own: str | None, chats: list[dict[str, Any]], hid: set[int]) -> list[dict[str, Any]]:
     """The chats no other scope's list hides from this one: an old list by main's rule, also beside a public list
-    that is on the book, where the rig itself closes iMessage instead; a list on the book by key."""
+    that is on the book, where the rig itself closes iMessage instead; a list on the book by key. A chat that only
+    shares a name with one hidden by key stays where this scope's own list names it, or its lost book `hid` it: the move
+    would open it, so it needs an answer."""
     scopes = lists["scopes"]
     by_book = rig.hidden_by_book(chats, dict(lists, scopes={own: scopes[own]} if own else {}), own)
     if by_book is None:
         raise c.Refused("refused: every chat is closed to this caller: a list that must hide a chat has an entry with no key")
+    if own:  # as the rig has it with no old list to go by a name
+        by_key = rig.hidden_by_book(chats, {"book": {PUBLIC: [], **lists["book"]}, "scopes": {}}, own)
+        by_book -= {x["id"] for x in chats if x["id"] not in by_key and (x["id"] in hid or _names(rig, scopes[own], x))}
     others = [info for name, info in scopes.items() if name != own]
-    return [chat for chat in chats if chat["kind"] != "self" and chat["id"] not in by_book and not any(
-        any(rig.entry_hides_chat(e, chat) for e in info["good"])
-        or any(rig.closed_hides_chat(e, chat) for e, _ in info["bad"]) for info in others)]
+    return [chat for chat in chats if chat["kind"] != "self" and chat["id"] not in by_book and not any(_names(rig, info, chat) for info in others)]
 
 
-def _lost_hides(rig: Any, raw: Mapping[str, Any], caller: c.Caller, chats: list[dict[str, Any]]) -> set[int]:
-    """The chats that a lost public list's own file still hides for a confidential scope, by a shared contact: this
-    caller saw none of them while the list was on the book, whatever the old list says."""
-    entries = c.imessage_entries(raw, PUBLIC, caller.reg) if raw else []
-    hidden = rig.hidden_by_book(chats, {"book": {"lost": entries}, "scopes": {}}, None)
-    if hidden is None:
-        first = next(e.position for e in entries if e.hides and e.key is None)
+def _names(rig: Any, info: Mapping[str, Any], chat: dict[str, Any]) -> bool:
+    """Whether an old list hides the chat from every other caller."""
+    return any(rig.entry_hides_chat(e, chat) for e in info["good"]) or any(rig.closed_hides_chat(e, chat) for e, _ in info["bad"])
+
+
+def _shared_hides(rig: Any, entries: Sequence[c.ImessageEntry], caller: c.Caller, chats: list[dict[str, Any]], lost: bool) -> set[int]:
+    """The chats that a shared contact hides for a confidential scope it names, once the public list is on the book: that
+    contact is the scope's, and stays. A list that was on the book hid them there, whatever the old list says."""
+    keyless = [e.position for e in entries if e.hides and e.key is None]
+    if lost and keyless:
         raise c.Refused("refused: %s in the lost book names a confidential scope and has no key: what it hides is not known "
-                        "until it is mended" % ("contact %d" % first if caller.terminal else "a contact"))
-    return set(hidden)
+                        "until it is mended" % ("contact %d" % keyless[0] if caller.terminal else "a contact"))
+    return _hidden_by(rig, entries, chats, public_on_book=True)
+
+
+def _hidden_by(rig: Any, entries: Sequence[c.ImessageEntry], chats: list[dict[str, Any]], *, public_on_book: bool) -> set[int]:
+    """The chats that entries with a key hide from a caller outside, as the rig has it."""
+    book = {"list": [e for e in entries if e.key is not None], **({"public": []} if public_on_book else {})}
+    return set(rig.hidden_by_book(chats, {"book": book, "scopes": {}}, None))
 
 
 def _closes(rig: Any, item: Any, unit: str, strict: bool) -> bool:
@@ -227,6 +250,31 @@ def _account_fault(book: Mapping[str, Any], raw: Mapping[str, Any]) -> str | Non
         "the public iMessage account the list needs would be closed by the book")
 
 
+def _fault(book: Mapping[str, Any], cfg: Any, projects: Any, unit: str) -> str | None:
+    """Why a move could not be kept: git holds the scope's file, or this host's memory of the move cannot be written."""
+    state = c.comms_state
+    anchor = None if unit == PUBLIC else state.anchor_checkout(unit, book.get("raw_reg"), projects_dir=projects, config_dir=cfg)
+    if anchor is not None:
+        try:
+            state.refuse_shared_anchor(unit, anchor, book.get("raw_reg"), projects_dir=projects, config_dir=cfg)
+        except c.Refused as e:
+            return str(e).replace("refused: ", "", 1)
+    checkout = anchor is not None and os.path.lexists(anchor / ".git")
+    if anchor is not None and not checkout and any(os.path.lexists(p / ".git") for p in Path(os.path.realpath(anchor)).parents):
+        return "this scope's folder lies inside another checkout, whose git would see the book file: comms keeps it out of git only at a checkout's top"
+    if anchor is not None and checkout:  # git is asked itself: it may hold a file that is gone from the folder, and no exclude covers that
+        said = state.run_git(anchor, "ls-files", "--error-unmatch", "--", str(state.SCOPE_BOOK_REL))
+        if said is not None and said.returncode == 0:
+            return "git tracks this scope's book file: take it out of git first"
+        if said is None or said.returncode != 1:
+            return "git does not say whether it tracks this scope's book file"
+        shown = state.book_in_sight(anchor, written=False)
+        if shown:
+            return str(shown)
+    then = c.comms_switch.look(cfg, "imessage", unit, lambda: ({"switched": {"imessage": RECORD}}, None))
+    return None if then.answer == c.comms_switch.BOOK else "this host could not keep the move: %s" % then.why
+
+
 def _token(*parts: object) -> str:
     digest = hashlib.sha256(json.dumps(parts, sort_keys=True).encode("ascii")).digest()[:8]
     return "".join(LETTERS[b >> 4] + LETTERS[b & 15] for b in digest)
@@ -266,34 +314,51 @@ def plan(book: Mapping[str, Any], caller: c.Caller) -> Plan | None:
             chats = store.chats(names, addresses, c)
         finally:
             store.close()
-        lost = _lost_hides(rig, raw, caller, chats) if mine.answer == "lost" and not own else set()
+        was_on = mine.answer == "lost"
+        entries = c.imessage_entries(raw, unit, caller.reg) if raw else []
+        kept_shut = _shared_hides(rig, entries, caller, chats, was_on) if not own else set()
         # The book closes a shared contact of a key a scope's book holds, whatever that one's switch record says.
         closed = {c._messenger_handle_key(h) for _scope, ch, h in book["scope_handles"] if ch == c.IMESSAGE and not own}
-        chats = [x for x in _seen_chats(rig, lists, own, chats) if x["id"] not in lost]
-        shut = [x for x in chats if x["key"] and c._messenger_handle_key(x["key"]) in closed]
+        hid = _hidden_by(rig, entries, chats, public_on_book=PUBLIC in lists["book"]) if own and was_on else set()
+        chats = _seen_chats(rig, lists, own, chats, hid)
+        shut = [x for x in chats if x["id"] in kept_shut or (x["key"] and c._messenger_handle_key(x["key"]) in closed)]
         chats = [x for x in chats if x not in shut]
         old, gone = _old_list(lists, unit)
         live = [(i + 1, item) for i, item in enumerate(old) if not rig.entry_problem(item, unit)]
         ends = tuple(who for x in shut if (who := tuple(i for i, item in live if rig.entry_matches_chat(item, x))))
         rows = _judge(rig, old, unit, chats, strict=PUBLIC in lists["book"])
+        behind = 0 if own else sum(bool(info["good"] or info["bad"]) for info in lists["scopes"].values())
     except rig.Refused as e:
         raise c.Refused("refused: %s" % e)
     except RecursionError:
         raise c.Refused("refused: an iMessage list does not read (nested too deep)")
-    kept, replaced = without_imessage(raw)
+    kept, replaced = without_imessage(raw, {e.position for e in entries if e.hides} if not own else ())
     left: tuple[c.ImessageEntry, ...] = ()
     if raw:
         after = c.imessage_entries(dict(raw, contacts=[row for _, row in kept]), unit, caller.reg)
         left = tuple(e._replace(position=kept[e.position - 1][0], name=_as_written(kept[e.position - 1][1], e.name)) for e in after)
     named = {n for r in rows for n in (*r.grants, *r.hides, *r.keyless)}
     keys = {x["id"]: x["key"] for x in chats}
+    once = tuple(sorted((hid & {*keys}) - {n for r in rows for n in r.names}))
+    here = {*keys.values()} - {None}
+    away = [e for e in entries if own and was_on and e.key not in here and e.position not in {x.position for x in left}]
+    keyless = tuple(sorted({e.position for e in away if e.key is None}))
+    # No answer can name such a chat, and with its key gone it would open once it is back: the contact stays, with that key.
+    stays = tuple(sorted({e.position for e in away if e.key is not None}))
+    if stays:
+        held = {e.key for e in away if e.key is not None}
+        kept, replaced = without_imessage(raw, held=held)
+        # Such a contact goes on hiding the group its entry names by id.
+        rows = tuple(r._replace(later=False) if not r.why and old[r.position - 1]["kind"] == "group"
+                     and "group:" + old[r.position - 1]["id"] in held else r for r in rows)
     account = None if own else _account_fault(book, raw)
-    token = _token("imessage", unit, mine.answer, gone, old, raw, left, account, ends,
+    token = _token("imessage", unit, mine.answer, gone, old, raw, left, account, ends, [keys[n] for n in once], stays, keyless,
+                   book["_raw"].get(PUBLIC) if own else None,  # which of its contacts the move closes or brings back
                    [[r[3:], [keys[n] for ids in r[3:6] for n in ids]] for r in rows])
     return Plan(unit, mine.answer == "lost", gone, rows, tuple(
         x for x in chats if x["id"] not in named and x["key"] is not None), replaced, left,
-        account, names.stores_found > 0, token, {x["id"]: x for x in chats}, tuple(row for _, row in kept),
-        _live_shared(book, own, kept) if own else (), ends)
+        account, names.stores_found > 0, token, {x["id"]: x for x in chats}, tuple(kept),
+        _live_shared(book, own, kept) if own else (), ends, once, stays, keyless, behind, _fault(book, cfg, pj, unit))
 
 
 def _live_shared(book: Mapping[str, Any], own: str, kept: list[tuple[int, Any]]) -> tuple[Mapping[str, Any], ...]:
@@ -345,7 +410,7 @@ def _bound(p: Plan, a: Answers, dropped: set[int]) -> dict[str, int]:
 def _contacts(p: Plan, applied: Mapping[str, int], rows: Mapping[str, tuple[int, ...]]) -> tuple[dict[str, Any], ...]:
     """The contacts to write, each under a free name: its chat's title as `imessage-rig allow` has it, or for a chat
     with none the name its entry gave it. One shared contact's name is free: the one this list's key closes."""
-    taken: list[Any] = [*p.kept, *(x for x in p.shared if x["handles"].get(c.IMESSAGE) not in applied)]
+    taken: list[Any] = [*(row for _, row in p.kept), *(x for x in p.shared if x["handles"].get(c.IMESSAGE) not in applied)]
     out = []
     for key, entry in applied.items():
         kind = "group" if c.GROUP.fullmatch(key) else "person"
@@ -379,6 +444,8 @@ def settle(p: Plan, a: Answers) -> Settled:
     for row in p.rows:
         for n in row.names:
             named.setdefault(n, set()).add(row.position)
+    for n in p.once:
+        named[n] = set()
     for n in sorted(a.chats - set(named)):
         raise c.Refused("refused: no entry names #%d: there is nothing to let go" % n)
 
@@ -388,16 +455,60 @@ def settle(p: Plan, a: Answers) -> Settled:
     contacts = _contacts(p, applied, rows)
     open_rows = [row.position for row in p.rows if not row.repeats and row.position not in dropped | set(applied.values())]
     off = [n for n in sorted(named) if p.chats[n]["key"] not in applied]
-    open_chats = [n for n in off if n not in a.chats and not named[n] <= dropped]
+    cards = {card for key in rows for n in rows[key] for card in p.chats[n]["cards"]}
+    # One that only the lost book hid has no entry to go with, and stays hidden by a listed chat's card.
+    open_chats = [n for n in off if n not in a.chats and not a.everything and (
+        not named[n] <= dropped if named[n] else not cards & p.chats[n]["cards"])]
     waiting = ["entries " + ", ".join(map(str, open_rows))] * bool(open_rows) + ["chats " + _ids(open_chats)] * bool(open_chats)
     if p.lost and not p.rows and not a.everything:
         waiting = ["--drop all"]
     gone = tuple(n for n in off if n not in open_chats)
-    cards = {card for key in rows for n in rows[key] for card in p.chats[n]["cards"]}
     held = tuple(n for n in gone if cards & p.chats[n]["cards"])
     token = _token("settled", p.token, contacts, sorted(a.binds), sorted(dropped), [(n, p.chats[n]["key"]) for n in gone],
                    held, a.everything)
     return Settled(contacts, applied, tuple(rows[key] for key in applied), tuple(sorted(dropped)), gone, held, tuple(waiting), token)
+
+
+def _answered(book: Mapping[str, Any], p: Plan, a: Answers) -> Settled:
+    """`settle`, with a token that covers what the written file would do to other contacts too, which every book here has a say in."""
+    s = settle(p, a)
+    return s._replace(token=_token("turned", s.token, _turned(book, p, _written(book, p, s))))
+
+
+def _written(book: Mapping[str, Any], p: Plan, s: Settled) -> dict[str, Any]:
+    """The list's book file as an apply writes it. Its other contacts, accounts and switch records stay."""
+    raw = book["_raw"].get(p.unit)
+    new = dict(raw) if raw else {"v": 1, **({} if p.unit == PUBLIC else {"scope": p.unit}), "accounts": []}
+    if p.unit == PUBLIC and not any(a["_file"] is None and a["rig"] == "imessage" for a in book["accounts"]):
+        new["accounts"] = [*new.get("accounts", []), ACCOUNT]
+    new["contacts"] = [*(row for _, row in p.kept), *s.contacts]
+    new["switched"] = {**new.get("switched", {}), "imessage": {**RECORD, "applied": s.applied}}
+    return new
+
+
+def _turned(book: Mapping[str, Any], p: Plan, new: Mapping[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[bool, int, int]]]:
+    """What the written file does to contacts besides the list: those it would close, live now and staying, or put there by
+    the plan, each as (its name, why); and those it brings back, closed now, each as (in this list's own file, its place there now, and in the written one)."""
+    mine = None if p.unit == PUBLIC else p.unit
+
+    def judged(data: Mapping[str, Any]) -> tuple[dict[tuple[str | None, int], str], dict[tuple[str | None, int], str]]:
+        files = {**book["_raw"], p.unit: data}
+        scoped = [(name, raw) for name, raw in files.items() if name != PUBLIC]
+        got = c.compile_book(book.get("raw_reg"), files.get(PUBLIC), scoped)
+        return ({(x["_file"], x["_index"]): x["name"] for x in got["contacts"]},
+                {(x["_file"], x["_index"]): x["_closed_by"] for x in got["closed_contacts"]})
+
+    before, (after, why) = judged(book["_raw"].get(p.unit) or {})[0], judged(new)
+    now = {(mine, place - 1): (mine, i) for i, (place, _) in enumerate(p.kept)}  # each contact's place in the file, then and now
+    # One that `stays` for a key in another spelling alone lists nothing any more, as if it had gone: it only hides.
+    hiding = {(mine, place - 1) for place, row in p.kept if place in p.stays and c.IMESSAGE not in row["handles"]
+              and all(c._messenger_handle_key(ch) == c.IMESSAGE for ch in row["handles"])}
+    closed = [(name, now.get(at, at)) for at, name in before.items()
+              if (at[0] != mine or at in now) and at not in hiding and now.get(at, at) not in after]
+    closed += [(row["name"], (mine, i)) for i, row in enumerate(new["contacts"]) if i >= len(p.kept) and (mine, i) not in after]
+    was = {at: then for then, at in now.items()}
+    back = [(was.get(at) if at[0] == mine else at, at) for at in after if at[0] in (None, mine)]  # None: the plan's own contact
+    return [(name, why.get(at, "")) for name, at in closed], [(at[0] == mine, then[1] + 1, at[1] + 1) for then, at in back if then is not None and then not in before]
 
 
 def _ids(ids: Iterable[int]) -> str:
@@ -440,23 +551,35 @@ def _entry_line(row: Row, scoped: bool) -> str:
     return "  ".join(parts)
 
 
+def _unlisted(p: Plan, s: Settled) -> list[str]:
+    n = sum(not set(who) <= set(s.entries) for who in p.ends)
+    return ["  chats this list grants now that the book would not list: %d" % n] * bool(n)
+
+
+def _and_kept(p: Plan) -> str:
+    return " and %d kept from the lost book" % len(p.stays) if p.stays else ""
+
+
 def _outcome(p: Plan, s: Settled) -> list[str]:
     """What the list becomes, what is let go and what that opens, and what still waits."""
-    out = ["on the book it would be %d contacts%s" % (len(s.contacts), ":" if s.contacts else "")]
+    out = ["on the book it would be %d contacts%s%s" % (len(s.contacts), _and_kept(p), ":" if s.contacts else "")]
     out += ["  entry %d: %s  %s" % (entry, _word(row["name"]) or "(unnamed)", _ids(ids))
             for row, entry, ids in zip(s.contacts, s.applied.values(), s.rows)]
     let_go = ["entries " + ", ".join(map(str, s.entries))] * bool(s.entries) + ["chats " + _ids(s.chats)] * bool(s.chats)
     if let_go:
         out.append("let go: " + "; ".join(let_go))
-    unlisted = sum(not set(who) <= set(s.entries) for who in p.ends)
-    if unlisted:
-        out.append("  chats this list grants now that the book would not list: %d" % unlisted)
+    out += _unlisted(p, s)
     if p.unit != PUBLIC:
         done = {*s.entries, *s.applied.values()}
         if len(s.held) < len(s.chats):
             out.append("  this list hides %s no more: it may be seen outside the scope" % _ids(n for n in s.chats if n not in s.held))
         if s.held:
             out.append("  %s stays hidden while a listed chat on its Contacts card is in Messages" % _ids(s.held))
+        # The lost book hid the person's others by the card alone: one that is not in the store now is in no plan.
+        mates = [n for n in s.chats if n in p.once and n not in s.held and p.chats[n]["kind"] == "person" and (p.chats[n]["cards"] or not p.cards)]
+        if mates:
+            out.append("  another chat of the person in %s that is not shown here, for now or because another list closes it to you, "
+                       "may be seen outside" % _ids(mates))
         ends = [row.position for row in p.rows if row.closes and row.position in done]
         if ends:
             out.append("  entries %s close iMessage outside the scope no more" % ", ".join(map(str, ends)))
@@ -465,15 +588,67 @@ def _outcome(p: Plan, s: Settled) -> list[str]:
         ends = [row.position for row in p.rows if row.later and not row.repeats
                 and row.position in (s.entries if listed & set(row.grants) else done)]
         if ends:
-            out.append("  a chat that entries %s name and that is not here now is seen outside once it is" % ", ".join(map(str, ends))
+            # One that another scope's old list hides by the same name is not told from one that is not here: that is its entry.
+            out.append("  a chat that entries %s name and that is not shown here, for now or because another list closes it to you, "
+                       "may be seen outside" % ", ".join(map(str, ends))
                        if p.cards else "  with no Contacts store it is not known which chats entries %s name: they may be here now, "
                        "and would be seen outside" % ", ".join(map(str, ends)))
     out.append("to settle before an apply: %s" % "; ".join(s.waiting) if s.waiting else "nothing to settle")
-    if s.waiting and p.rows:
-        out.append("  %slet go with --drop '#24' or --drop 2" % ("list chats for an entry with --bind '2=#24,#17'; " if p.cards else ""))
+    if s.waiting and p.rows and p.cards:
+        out.append("  list chats for an entry with --bind '2=#24,#17'; let go with --drop '#24' or --drop 2")
         if p.unit != PUBLIC and not s.chats:
             out.append("  a chat let go is hidden by this list no more: it may be seen outside the scope")
     return [*out, "plan  %s" % s.token]
+
+
+def _in_the_way(p: Plan) -> list[str]:
+    """What keeps any answer from being applied, for every caller to read: it names no chat and no scope."""
+    out = ["FAIL  %s" % why for why in (p.account, p.fault) if why]
+    if p.rows and not p.cards:
+        out.append("FAIL  no Contacts store was found: which people the old list names is not known, so it cannot move from this host")
+    if p.behind:
+        out.append("owed  %d confidential scope lists here move first, each from inside its scope" % p.behind)
+    return out
+
+
+def _is_the_scopes(p: Plan, e: c.ImessageEntry) -> bool:
+    """A shared contact that names a confidential scope and has a key: meant to stay, and to hide its chat."""
+    return p.unit == PUBLIC and bool(e.hides) and e.key is not None
+
+
+def _still_hiding(p: Plan) -> list[str]:
+    """What would go on hiding beside the plan. A shared contact that names a confidential scope is that scope's entry
+    too: by its place alone, and with a key it is meant to."""
+    out = []
+    shut = {e.position for e in p.left if not _is_the_scopes(p, e)}
+    for e in p.left:
+        if _is_the_scopes(p, e):
+            if e.position not in shut:
+                out.append("note  contact %d on the book names a confidential scope: it stays, and hides its chat outside that scope" % e.position)
+            continue
+        if p.unit == PUBLIC and e.hides:
+            out.append("FAIL  contact %d on the book names a confidential scope and has a handle that is no chat's key, or none, so it would "
+                       "close iMessage outside that scope: no verb takes it off, mend the book file by hand" % e.position)
+            continue
+        out.append("FAIL  contact %d on the book, %s, has %s: it stays, and %s" % (
+            e.position, _word(e.name) or "(unnamed)",
+            "a channel or handles comms does not read" if e.key is None else "a chat's key on an unknown channel",
+            "closes iMessage outside its scope" if e.key is None else "hides that chat outside its scope"))
+    return out + ["FAIL  contact %d in the lost book has an iMessage handle that is no chat's key: what it hides is not known, and would open. "
+                  "Take it off (comms contact remove NAME --channel imessage), or mend the book file by hand" % n for n in p.keyless]
+
+
+def _closings(book: Mapping[str, Any], p: Plan, s: Settled, *, applied: bool = False) -> list[str]:
+    closed, back = _turned(book, p, _written(book, p, s))
+    says = "closed until now, is live again" if applied else "closed now, is live again after this"
+    out = ["note  contact %d on the %s, %s, for every handle it keeps" % (now if applied else then, "book" if own else "shared book", says)
+           for own, then, now in back]
+    names = [_word(name) or "(unnamed)" for name, why in closed if "confidential scope's book" in why]
+    if names:
+        out.append("FAIL  the book would then close %s, for every channel: a chat may stand in one book alone. Let it go here, or first, from "
+                   "outside this scope, take it off there: comms contact remove NAME --channel imessage" % ", ".join(names))
+    return out + ["FAIL  the book would then close %s, for every channel (%s): mend that in the book file first" % (_word(name) or "(unnamed)", _masked(why))
+                  for name, why in closed if "confidential scope's book" not in why]
 
 
 def _shown(p: Plan, s: Settled) -> list[str]:
@@ -491,10 +666,14 @@ def _shown(p: Plan, s: Settled) -> list[str]:
             out.append("  with no name: %s%s" % (_ids(unnamed[:20]), more))
     if p.replaced:
         out.append("the plan takes the place of the iMessage handles on the book's contacts %s" % ", ".join(map(str, p.replaced)))
-    # A shared contact that names a confidential scope is that scope's entry too: by its place alone.
-    out += ["FAIL  contact %d on the book%s has %s: it stays, and %s" % (
-        e.position, "" if not scoped and e.hides else ", %s," % (_word(e.name) or "(unnamed)"), "a channel or handles comms does not read" if e.key is None else "a chat's key on an unknown channel",
-        "closes iMessage outside its scope" if e.key is None else "hides that chat outside its scope") for e in p.left]
+    if p.once:
+        out.append("the lost book hid %s, which no entry names: %s" % (
+            _ids(p.once), "with no entry to list it for, --drop all opens it, and the book's switch record put back keeps it" if not p.rows
+            else "list each for an entry, or let it go" if p.cards else "each waits for a Contacts store"))
+    if p.stays:
+        out.append("  its contacts %s have the key of a chat that is not shown here: they stay, after --drop all too, and hide it"
+                   % ", ".join(map(str, p.stays)))
+    out += _still_hiding(p)
     return [*out, *_outcome(p, s)]
 
 
@@ -505,8 +684,11 @@ def _counted(p: Plan) -> list[str]:
         sum(len(r.grants) for r in p.rows), len(p.loose), sum(r.open for r in p.rows), closed, repeats)]
     if any(r.closes for r in p.rows):
         out.append("      %d entries with no name close iMessage outside this scope" % sum(r.closes for r in p.rows))
-    if p.left:
-        out.append("FAIL  %d contacts on the book would still hide chats outside their scope" % len({e.position for e in p.left}))
+    left = {e.position for e in p.left if not _is_the_scopes(p, e)}
+    if left:
+        out.append("FAIL  %d contacts on the book would still hide chats outside their scope" % len(left))
+    if p.keyless:
+        out.append("FAIL  %d contacts in the lost book have an iMessage handle that is no chat's key" % len(p.keyless))
     return [*out, "      each entry is shown at the owner's terminal"]
 
 
@@ -524,9 +706,66 @@ def preview(book: Mapping[str, Any], caller: c.Caller, answers: Answers = NO_ANS
             out.append("note  what it hid for a confidential scope may be lost with it: look at each chat before you list it")
         if not p.rows:
             out.append("note  the old list is %s: %s, and an apply needs --drop all" % (
-                "gone too" if p.gone else "empty", "no chat stays listed" if p.unit == PUBLIC else "every chat this scope hid opens"))
+                "gone too" if p.gone else "empty", "no chat stays listed" if p.unit == PUBLIC else
+                "every chat this scope hid opens" + ", bar one that is not shown here" * bool(p.stays)))
     if not p.cards:
         out.append("note  no Contacts store was found: people have no names here, so no person's entry reaches a chat, nor hides one, and no chat can be bound")
-    if p.account:
-        out.append("FAIL  %s" % p.account)
-    return [*out, *(_shown(p, settle(p, answers)) if caller.terminal else _counted(p))], 1
+    if p.unit == PUBLIC:
+        out.append("note  %s" % ("every host that shares this book reads the list from it once it moves: move the scopes' lists on each of them first"
+                                 if book["_raw"].get(PUBLIC) is not None else
+                                 "no shared book on this host: an apply makes one here; if other hosts have one, link it first"))
+    out += _in_the_way(p)
+    if not caller.terminal:
+        return [*out, *_counted(p)], 1
+    s = _answered(book, p, answers)
+    return [*out, *_closings(book, p, s), *_shown(p, s)], 1
+
+
+def apply(caller: c.Caller, answers: Answers, token: str) -> tuple[list[str], int]:
+    """Write the plan `token` names, with the same answers, at the owner's terminal: one file, in one rename. The old list
+    stays as it is. A cut before the rename leaves everything as it was; after it, the list is on the book."""
+    said = c._hand_decision({}, caller, "migrate-apply", None, set(), {})
+    if said != "runs at the terminal":
+        raise c.Refused(str(said))
+    _hm, _cfg, st, _pj = c.comms_state.resolve_roots()
+    rig = peer("imessage")
+    try:
+        # The rig's own lock first, as its `allow` takes them: an edit of the old list waits, or is in the plan.
+        with rig.list_lock(), c.comms_state.file_lock(st / "comms" / ".book.lock"):
+            return _apply_locked(caller, answers, token)
+    except rig.Refused as e:
+        raise c.Refused("refused: %s" % e)
+
+
+def _apply_locked(caller: c.Caller, answers: Answers, token: str) -> tuple[list[str], int]:
+    book = c.load_book(reg=caller.reg, include_state=False)
+    if book["shared_error"] or book["scope_errors"]:
+        raise c.Refused("refused: a comms book does not read")
+    p = plan(book, caller)
+    if p is None:
+        return ["ok    imessage: this list is on the book, and is not imported again"], 0
+    s = _answered(book, p, answers)
+    if token != s.token:
+        raise c.Refused("refused: that is not the plan as it stands now, with these answers: read --check again")
+    if s.waiting:
+        raise c.Refused("refused: this plan has entries or chats to settle first: --check names them")  # a row of places would be masked here
+    turned = _closings(book, p, s, applied=True)
+    stops = [x for x in (*_in_the_way(p), *_still_hiding(p), *turned) if not x.startswith("note")]
+    if stops:
+        raise c.Refused("refused: %s" % "; ".join(x[6:] for x in stops))
+    scope = None if p.unit == PUBLIC else p.unit
+    path, anchor = c.comms_state._book_target_path(book, scope)
+    new = _written(book, p, s)
+    c.comms_state._save_raw_book(path, new, scope, anchor, book)
+    try:  # this host's memory follows the record here, not at the rig's next call
+        now = c.imessage_units(caller.reg)[p.unit]
+        listed = [str(e.key) for e in c.imessage_entries(new, p.unit, caller.reg) if e.grants]  # the plan's, and what `stays` has
+        same = now.answer == c.comms_switch.BOOK and sorted(str(e.key) for e in now.entries if e.grants) == sorted(listed)
+        why = now.why or (None if same else "it changed again")
+    except (c.Refused, OSError) as e:  # never "refused": the book is written
+        why = str(e).replace("refused: ", "", 1)
+    if why:
+        return ["FAIL  imessage: the book was written, and does not read back so on this host: %s" % why], 1
+    out = ["ok    imessage: %s list is on the book, %d contacts%s; the old one stays as it is, and is not read" % (
+        "the public" if scope is None else "this scope's", len(s.contacts), _and_kept(p))]
+    return [*out, *turned, *("note  " + x.strip() for x in _unlisted(p, s))], 0

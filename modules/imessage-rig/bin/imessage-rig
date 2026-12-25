@@ -345,7 +345,7 @@ def chat_digest(chat_identifier: str) -> str:
     return hashlib.sha256(chat_identifier.encode("utf-8")).hexdigest()[:12]
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str, errors: str = "strict") -> None:
     # Write through a link (the overlay links its config files into the config dir), never over it.
     path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -353,7 +353,7 @@ def write_atomic(path: Path, text: str) -> None:
     tmp = Path(tmp_name)
     done = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors=errors) as fh:
             fh.write(text)
         os.replace(tmp, path)
         done = True
@@ -1163,7 +1163,8 @@ def chat_entry_for(chat: dict[str, Any], scope_label: str) -> dict[str, Any]:
 
 
 def ensure_git_exclude(path: Path) -> None:
-    """Keep a confidential scope's list file out of git via .git/info/exclude, as wharf's scopes write."""
+    """Keep a confidential scope's list file out of git via .git/info/exclude, as wharf's scopes write, and with it
+    what `write_atomic` leaves beside it when a write is cut short, which holds the same names."""
     repo_dir = path.parent.parent
     git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
@@ -1180,9 +1181,15 @@ def ensure_git_exclude(path: Path) -> None:
         if is_checkout:
             raise Refused("git cannot read the scope's checkout: the list would not be kept out of git")
         return
+    own = REPO_PATH_ESCAPE.sub(r"\\\1", "/" + os.path.relpath(os.path.realpath(path), os.path.realpath(top.stdout.strip())))
+    if own.endswith(" "):
+        own = own[:-1] + "\\ "
+    cut = "%s/.%s.*" % (own.rsplit("/", 1)[0], own.rsplit("/", 1)[1])
+    rel = path.relative_to(repo_dir)
     try:
-        ignored = run_git("check-ignore", "-q", "--", str(path.relative_to(repo_dir))).returncode == 0
-        info_r = None if ignored else run_git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+        wanted = [line for line, probe in ((own, rel), (cut, rel.with_name(".%s.x" % rel.name)))
+                  if run_git("check-ignore", "-q", "--", str(probe)).returncode != 0]
+        info_r = run_git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude") if wanted else None
     except (OSError, subprocess.SubprocessError):
         raise Refused("git did not answer for the scope's checkout: the list would not be kept out of git")
     if info_r is None:
@@ -1190,15 +1197,11 @@ def ensure_git_exclude(path: Path) -> None:
     if info_r.returncode != 0 or not info_r.stdout.strip():
         raise Refused("could not resolve .git/info/exclude for %s" % path.name)
     info = Path(info_r.stdout.strip())
-    rel = "/" + os.path.relpath(os.path.realpath(path), os.path.realpath(top.stdout.strip()))
-    rel = REPO_PATH_ESCAPE.sub(r"\\\1", rel)
-    if rel.endswith(" "):
-        rel = rel[:-1] + "\\ "
     try:
-        have = info.read_text(encoding="utf-8") if info.exists() else ""
-        if rel in (ln.strip() for ln in have.splitlines()):
-            return
-        write_atomic(info, have + ("" if not have or have.endswith("\n") else "\n") + rel + "\n")
+        have = info.read_text(encoding="utf-8", errors="surrogateescape") if info.exists() else ""  # its other lines as they are
+        wanted = [line for line in wanted if line not in (ln.strip() for ln in have.splitlines())]
+        if wanted:
+            write_atomic(info, have + ("" if not have or have.endswith("\n") else "\n") + "\n".join(wanted) + "\n", "surrogateescape")
     except OSError as e:
         raise Refused("could not update .git/info/exclude for %s (%s)" % (path.name, e.strerror or e))
 
@@ -1878,6 +1881,8 @@ def _resolve_target_scope(role: str, own_scope: Optional[str], asked: Optional[s
 
 
 def _write_and_verify_list(path: Path, payload: dict[str, Any], entry: dict[str, Any], present: bool, scope: str) -> None:
+    if scope != "public":
+        ensure_git_exclude(path)
     write_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
     try:
         back = json.loads(path.read_text(encoding="utf-8"))
@@ -1927,8 +1932,6 @@ def _apply_list_change(
     if adding:
         if matches:
             return False, "already listed in %s: %s (%s)" % (scope_label, chat["name"], chat["kind"])
-        if scope_label != "public":
-            ensure_git_exclude(path)
         raw_doc["chats"] = raw_chats + [entry]
         _write_and_verify_list(path, raw_doc, entry, True, scope_label)
         return True, "allowed %s (%s) in %s" % (chat["name"], chat["kind"], scope_label)

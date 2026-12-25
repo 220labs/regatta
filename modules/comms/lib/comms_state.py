@@ -39,6 +39,8 @@ RIG_DIR = {"gmail": "gmail-rig", "outlook": "outlook-rig"}
 BOOK_REL = Path("comms") / "book.json"
 SCOPE_BOOK_REL = Path(".regatta") / "comms.json"
 COMMS_STATE_REL = Path(".regatta") / "comms-state"
+# A scope's book, and what a write of it that was cut short leaves: the exclude line, and a path it takes in.
+BOOK_KEPT_OUT = {"/.regatta/comms.json": ".regatta/comms.json", "/.regatta/.tmp-*": ".regatta/.tmp-abcdefgh"}
 SALT_REL = Path("comms") / "salt"
 PROPOSAL_ID = re.compile(r"p-[0-9a-f]{8}")
 MAX_REPORT_DAYS = 36500
@@ -244,12 +246,12 @@ def safe_isdir(p: str | Path) -> bool:
         return False
 
 
-def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+def run_git(repo: Path, *args: str, feed: bytes | None = None) -> subprocess.CompletedProcess[bytes] | None:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     parent = os.path.dirname(os.path.realpath(repo))
     env["GIT_CEILING_DIRECTORIES"] = parent
     try:
-        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=10, env=env)
+        return subprocess.run(["git", "-C", str(repo), *args], input=feed, capture_output=True, timeout=10, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -443,15 +445,42 @@ def file_lock(lock_path: Path) -> Iterator[None]:
             os.close(fd)
 
 
-def ensure_git_exclude(repo_dir: Path, rel_pattern: str) -> None:
-    """Keep a confidential scope's file or folder out of git via `.git/info/exclude`."""
+def book_in_sight(repo_dir: Path, *, written: bool) -> str | None:
+    """Why git would see a scope's book, or what a cut write of it leaves, in the scope's own checkout; None where it would
+    not. `written`: comms' lines are in `.git/info/exclude`. Before that, only a rule those lines would not outrank counts.
+    A tracked file is not told here."""
+    if not os.path.lexists(repo_dir / ".git"):
+        return None
+    for line, rel in BOOK_KEPT_OUT.items():
+        said = run_git(repo_dir, "check-ignore", "-v", "-z", "--stdin", "--no-index", feed=os.fsencode(rel) + b"\0")  # -z: no path comes quoted
+        if said is None or said.returncode not in (0, 1):
+            return "git does not say whether it would see this scope's book file"
+        rule = said.stdout.split(b"\0")  # the last rule that takes the path in: its file (the repo's own is relative), line, pattern, path
+        if len(rule) > 3 and not rule[2].startswith(b"!"):
+            continue
+        source = os.fsdecode(rule[0])
+        shown = written or (os.path.basename(source) == ".gitignore" and not os.path.isabs(source))
+        if not shown and source.endswith("info/exclude"):  # a line of its own after comms', which is not added twice
+            try:
+                have = (repo_dir / source).read_text(encoding="utf-8", errors="surrogateescape")
+            except OSError:
+                have = line
+            shown = line in (x.strip() for x in have.splitlines())
+        if shown:
+            return "a line of this scope's repo, in a .gitignore or .git/info/exclude, puts comms' files back in git's sight: take it out first"
+    return None
+
+
+def ensure_git_exclude(repo_dir: Path, rel_pattern: str, *, example: str = "") -> None:
+    """Keep a confidential scope's file or folder out of git via `.git/info/exclude`. With `example`, a path it takes in,
+    `rel_pattern` is a pattern; else it is a path as it stands."""
     is_checkout = os.path.lexists(repo_dir / ".git")
     top_r = run_git(repo_dir, "rev-parse", "--path-format=absolute", "--show-toplevel")
     if top_r is None or top_r.returncode != 0:
         if is_checkout:
             raise Refused("refused: git cannot read the scope's checkout")
         return
-    probe_rel = rel_pattern.strip("/")
+    probe_rel = (example or rel_pattern).strip("/")
     ig = run_git(repo_dir, "check-ignore", "-q", "--", probe_rel)
     if ig is not None and ig.returncode == 0:
         return
@@ -459,11 +488,11 @@ def ensure_git_exclude(repo_dir: Path, rel_pattern: str) -> None:
     if info_r is None or info_r.returncode != 0 or not info_r.stdout.strip():
         raise Refused("refused: could not resolve .git/info/exclude")
     info = Path(info_r.stdout.decode("utf-8", "replace").strip())
-    escaped = _REPO_PATH_ESCAPE.sub(r"\\\1", rel_pattern)
+    escaped = rel_pattern if example else _REPO_PATH_ESCAPE.sub(r"\\\1", rel_pattern)
     if escaped.endswith(" "):
         escaped = escaped[:-1] + "\\ "
     try:
-        have = info.read_text(encoding="utf-8") if info.exists() else ""
+        have = info.read_text(encoding="utf-8", errors="surrogateescape") if info.exists() else ""  # its other lines as they are
         if escaped in (ln.strip() for ln in have.splitlines()):
             return
         info.parent.mkdir(parents=True, exist_ok=True)
@@ -471,7 +500,7 @@ def ensure_git_exclude(repo_dir: Path, rel_pattern: str) -> None:
         fd, tmp_name = tempfile.mkstemp(prefix=".tmp-exc-", dir=str(info.parent))
         replaced = False
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
                 fh.write(new_text)
                 fh.flush()
             os.replace(tmp_name, info)
@@ -1687,6 +1716,11 @@ def _save_raw_book(
 ) -> None:
     if file_scope is not None and anchor is not None:
         ensure_git_exclude(anchor, "/.regatta/comms.json")
+        # What `write_atomic_0600` leaves of a write that was cut short holds the same names and keys.
+        ensure_git_exclude(anchor, "/.regatta/.tmp-*", example=BOOK_KEPT_OUT["/.regatta/.tmp-*"])
+        why = book_in_sight(anchor, written=True)
+        if why:
+            raise Refused("refused: " + why)
     # A shared book linked in from elsewhere (the overlay) is written in place; its folder is not comms' to chmod.
     linked = file_scope is None and os.path.islink(resolve_roots(book=book)[1] / BOOK_REL)
     write_atomic_0600(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", own_dir=not linked)

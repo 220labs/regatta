@@ -19,6 +19,8 @@
     [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
                                                   settle it there: list chats for an entry, or let go of a chat, an entry
                                                   or the whole list; still writes nothing
+  comms migrate --rig imessage --apply --plan TOKEN [--bind ...]... [--drop ...]...
+                                                  move the list, at the owner's terminal, as that preview said
   comms migrate --rig telegram [--rollback] --check
                                                   what switching Telegram's list to the book, or back, changes; a plan
                                                   token at the owner's terminal
@@ -118,10 +120,12 @@ def cmd_migrate(a: argparse.Namespace) -> int:
         raise commslib.Refused("refused: --bind and --drop settle an iMessage list: add --rig imessage")
     if a.rig == "telegram":
         return _migrate_telegram(a)
-    if a.rollback or a.plan is not None:
-        raise commslib.Refused("refused: --rollback and --plan go with --rig telegram")
+    if a.rollback:
+        raise commslib.Refused("refused: --rollback goes with --rig telegram")
     if a.rig == "imessage":
-        return _preview_imessage(a)
+        return _migrate_imessage(a)
+    if a.plan is not None:
+        raise commslib.Refused("refused: --plan goes with --rig imessage or --rig telegram")
     import comms_migrate
     caller, book = _open_book()
     lines, code = comms_migrate.migrate(book, caller, apply=a.apply)
@@ -130,13 +134,17 @@ def cmd_migrate(a: argparse.Namespace) -> int:
     return code
 
 
-def _preview_imessage(a: argparse.Namespace) -> int:
-    if a.apply:
-        raise commslib.Refused("refused: an iMessage list is previewed with --check; no apply moves it yet")
+def _check_plan_flag(a: argparse.Namespace) -> None:
+    if a.apply != (a.plan is not None):
+        raise commslib.Refused("refused: --apply takes the --plan TOKEN its --check printed, and --check takes none")
+
+
+def _migrate_imessage(a: argparse.Namespace) -> int:
     import comms_imessage
+    _check_plan_flag(a)
     answers = comms_imessage.read_answers(a.bind, a.drop)
     caller, book = _open_book()
-    lines, code = comms_imessage.preview(book, caller, answers)
+    lines, code = comms_imessage.apply(caller, answers, a.plan) if a.apply else comms_imessage.preview(book, caller, answers)
     for line in lines:
         print(line)  # each name was scrubbed alone: over the whole line a long `#N` would read as a phone number
     return code
@@ -144,8 +152,7 @@ def _preview_imessage(a: argparse.Namespace) -> int:
 
 def _migrate_telegram(a: argparse.Namespace) -> int:
     import comms_telegram
-    if a.apply != (a.plan is not None):
-        raise commslib.Refused("refused: --apply takes the --plan TOKEN its --check printed, and --check takes none")
+    _check_plan_flag(a)
     caller = commslib.caller_scope()  # not _open_book: a scope's book that does not read holds nothing of Telegram's list
     lines, code = (comms_telegram.apply(caller, a.plan, rollback=a.rollback) if a.apply
                    else comms_telegram.preview(caller, rollback=a.rollback))

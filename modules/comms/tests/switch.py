@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -381,6 +382,32 @@ def run_tests(root: Path) -> None:
     mem = json.loads(u.memory.read_text())
     suite.check("units seen at once are all remembered",
                 ([p.exitcode for p in procs], len(mem.get("imessage", [])), mem.get("telegram")), ([0] * 3, 2, ["public"]))
+
+    # A book behind a drive that does not answer, met under iMessage's lock: Telegram's own call goes on beside it.
+    u.memory.unlink()
+    stalled, let_go = threading.Event(), threading.Event()
+    record = ({"switched": {"imessage": REC["book"], "telegram": REC["book"]}}, None)
+
+    def drive() -> tuple[object, None]:
+        if threading.current_thread() is not threading.main_thread() and reads.append(1) is None and len(reads) > 1:
+            stalled.set()
+            let_go.wait(30)
+        return record
+
+    reads.clear()
+    got: list[object] = []
+    held = threading.Thread(target=lambda: got.append(c.comms_switch.source(u.cfg, "imessage", "public", drive)), daemon=True)
+    held.start()
+    met = stalled.wait(30)
+    beside = threading.Thread(target=lambda: got.append(c.comms_switch.source(u.cfg, "telegram", "public", lambda: record)), daemon=True)
+    beside.start()
+    beside.join(10)
+    answered = list(got)
+    let_go.set()
+    held.join(30)
+    suite.check("one rig's stalled call holds up no other's, and both are remembered",
+                (met, [x.answer for x in answered], json.loads(u.memory.read_text())),
+                (True, ["book"], {"v": 1, "telegram": ["public"], "imessage": ["public"]}))
 
 
 def main() -> None:

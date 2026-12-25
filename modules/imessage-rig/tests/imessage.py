@@ -688,6 +688,15 @@ def run_cases(T: Path, now: float) -> None:
     check("first allow in fresh confidential checkout git-excludes list even with GIT_DIR set",
           (rc, gamma_list.is_file(), "/.regatta/imessage-rig.json" in (gamma_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8"), st_gamma.stdout.strip()),
           (0, True, True, ""))
+    check("what a write of it cut short would leave is out of git too, once", (subprocess.run(
+        ["git", "-C", str(gamma_repo), "check-ignore", "-q", ".regatta/.imessage-rig.json.ab12_x"], timeout=15).returncode,
+        run("disallow", "Unlisted Friend", cwd=gamma_repo)[0], (gamma_repo / ".git/info/exclude").read_text(encoding="utf-8").count("imessage-rig.json")), (0, 0, 2))
+    gamma_list.write_text(json.dumps({"scope": "gamma", "chats": [{"name": "Gone Friend", "kind": "person", "scope": "gamma"}]}))
+    gamma_exclude = gamma_repo / ".git" / "info" / "exclude"
+    gamma_exclude.write_bytes(b"# caf\xe9\n/.regatta/imessage-rig.json\n")
+    check("nor of the write that takes off a chat no longer there; an exclude file that is no UTF-8 is kept", (
+        run("disallow", "Gone Friend", cwd=gamma_repo)[0], gamma_exclude.read_bytes()),
+        (0, b"# caf\xe9\n/.regatta/imessage-rig.json\n/.regatta/.imessage-rig.json.*\n"))
     reg_file.write_text(saved_reg)
 
     glob_books = T / "books[1]"
