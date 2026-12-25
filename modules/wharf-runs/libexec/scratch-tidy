@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""scratch-tidy — whose each temp folder is that a Linux node's sessions left (node-scratch-tidy-redo S1, 2026-12-25).
+
+    regatta scratch-tidy                  the open pass, then the own pass of each confidential scope that runs here
+    regatta scratch-tidy --scope NAME     that scope's own pass alone, on a host the registry gives it
+
+Why: a node refused every claim for hours, its disk under headroom's floor, with 50 GB of 117 in the temp folders of
+sessions that had ended. This is the first step of the tool that clears them (docs/node-scratch-tidy-redo-2026-12-25.md):
+it is DRY ONLY. It removes nothing, has no flag that would, and opens no session's folder: it lists the names above them.
+
+What it looks at, each login its own files only: Claude Code's session folders under `<tmp>/claude-<uid>/`, in both layouts,
+`<project slug>/<session id>` and `s/<n>`, n being the first 16 hex digits of sha256(session id) mod 10**12, 12 digits
+(scratch_allow's formula). Nothing else in <tmp>.
+
+One line a pass, counts alone, never a folder's or a scope's name:
+  open      session folders of an open repo, the open pass's to judge; in a scope's own pass `own`, that scope's
+  fenced    a confidential scope's, never opened, sized or named. The scope's own pass takes them, on a host the registry
+            gives the scope (its yard, its own node or its berths)
+  unplaced  on a host a confidential scope uses, or left a trace on, those the open pass cannot place: a project slug that is
+            no open repo's of the registry, a session started in another temp folder, an `s/<n>` no open repo's transcript
+            places. On the scope's own host these are the scope's, so fenced, unless another scope may be there too; where no
+            scope was, each is open. A slug two scopes claim is unplaced everywhere. A scope's own pass counts again, as `own`,
+            the `s/<n>` its transcripts place
+A project folder that is fenced or unplaced counts once, whatever is in it, since it is not listed. No registry file means no
+scope, where no overlay is installed.
+
+A slug is a path with its other characters made `-`, so `shop-x` is a folder beside the open repo `shop` or one in it. On a host
+a scope may use, a slug is an open repo's only as its checkout, a path under its `.claude` (its worktrees' home), or a session's
+folder of either; the rest is unplaced, a scope's worktree that git no longer lists or a glob takes unlisted among it, one that
+stands at an open repo's path or under its `.claude` too. A scope's folder inside an open repo is that repo's in its worktrees.
+
+Exit: 0 (a Mac too: it does nothing there) · 2 usage · 3 not a HOME or a host this may judge · 4 what says whose a folder is
+does not read, a checkout an entry names by its path among it · 5 the scope registry does not read, or an overlay's is not
+there; at 3, 4 and 5 no temp folder was looked at.
+Python 3.9+, stdlib only.
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse  # noqa: E402
+import collections  # noqa: E402
+import fnmatch  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import platform  # noqa: E402
+import pwd  # noqa: E402
+import re  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+MOD = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(MOD / "lib"))  # cq: path-load core_path, the finder every tool here starts with
+import core_path  # noqa: E402
+
+core_path.require()
+import common  # noqa: E402
+
+GIT_S = 120   # one git call's
+SLUG_MAX = 200   # Claude Code cuts a longer slug here and ends it in a hash
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+NUMBER = re.compile(r"[0-9]{12}")
+
+
+class Unread(Exception):
+    """Something that says whose a folder is did not read: nothing is judged on it."""
+
+
+class Stopped(Exception):
+    """The run ended before it could judge: (exit code, why)."""
+
+
+def temp_root():
+    return os.path.realpath(os.environ.get("SCRATCH_TIDY_TMP") or "/tmp")
+
+
+def number_of(sid):
+    return "%012d" % (int(hashlib.sha256(sid.encode()).hexdigest()[:16], 16) % 10 ** 12)
+
+
+# ---- whose a folder is ------------------------------------------------------------------------------------------
+
+def slug_pattern(path):
+    """The regex of a path's slug, a glob's stars kept: Claude Code writes every other character as `-`."""
+    return re.sub(r"\[[^\]]*\]|.", lambda m: ".*" if m.group() == "*" else "." if m.group() == "?" or len(m.group()) > 1
+                  else m.group() if re.match(r"[A-Za-z0-9]", m.group()) else "-", path)
+
+
+def git_env():
+    """git with no config but the repository's own, no prompt and no lock it need not take."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_NO_LAZY_FETCH="1", LC_ALL="C")
+    return env
+
+
+def listing(path):
+    """The names in a folder, none where it is gone. One that does not list raises."""
+    try:
+        return os.listdir(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def git_out(top, *args):
+    """git's stdout for a checkout, or None for any failure."""
+    try:
+        r = subprocess.run(["git", "-C", str(top)] + list(args), stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_S, env=git_env())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def read_records(folder):
+    """Raises where a repository's `worktrees` folder, or a record in it, does not read: git and worktree_records both leave
+    such a worktree out without a word."""
+    for n in listing(folder):
+        try:
+            open(os.path.join(folder, n, "gitdir"), "rb").close()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+
+
+def trees_of(top, opened=()):
+    """TOP and every worktree git lists for it, or git's own records name where git does not answer: one torn checkout is no
+    reason to judge nothing here. Raises, Unread or an OSError, where a repository is there and neither says. One of OPENED, the
+    open repos' checkouts, is not asked: its trees are its own."""
+    try:
+        os.stat(top)
+    except (FileNotFoundError, NotADirectoryError):
+        return [top]
+    if os.path.realpath(top) in opened:
+        return [top]
+    trees = git_out(top, "worktree", "list", "--porcelain")
+    common_dir = None if trees is None else git_out(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if trees is not None and common_dir is not None:
+        read_records(os.path.join(os.fsdecode(common_dir[:-1]), "worktrees"))
+        return [top] + [os.fsdecode(l[9:]) for l in trees.splitlines() if l.startswith(b"worktree ")]
+    names, trees = listing(top), common.worktree_records(top)
+    for repo in [top] + trees[:1]:   # the repository it climbed to may be another, and a bare one keeps them at its top
+        for at in (".git", "."):
+            read_records(os.path.join(repo, at, "worktrees"))
+    if not trees and (".git" in names or {"HEAD", "objects", "refs"} <= set(names)):
+        raise Unread("a scope's worktrees do not list")
+    up = os.path.dirname(top)   # nor may a repository this folder lies in go unsaid
+    while not trees and up.startswith(os.path.join(str(common.PROJECTS), "")) and os.path.realpath(up) not in opened:
+        if os.path.lexists(os.path.join(up, ".git")):
+            raise Unread("a scope's worktrees do not list")
+        up = os.path.dirname(up)
+    return [top] + trees
+
+
+def stands(at, parts, but):
+    """Whether a path of PARTS, each a glob, stands under the folder AT: no plain file, and one that does not say counts. An
+    open repo's own checkout, in BUT, is none; a link or a linked worktree there may be a scope's. The temp folder is never listed."""
+    part, rest = parts[0], parts[1:]
+    try:
+        names = [part] if not common.is_glob(part) else [] if os.path.realpath(at) == temp_root() else listing(at)
+        for path in [os.path.join(at, n) for n in names if n == part or fnmatch.fnmatchcase(n.lower(), part.lower())]:
+            try:
+                if not rest and path in but and not os.path.islink(path) and not os.path.isfile(os.path.join(path, ".git")):
+                    continue
+                if stands(path, rest, but) if rest else not stat.S_ISREG(os.lstat(path).st_mode):
+                    return True
+            except (FileNotFoundError, NotADirectoryError):   # gone since the listing: another name may stand
+                continue
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def lender(tree):
+    """The repository a linked worktree's `.git` file names, there or gone; "" for any other folder."""
+    if not os.path.isfile(os.path.join(tree, ".git")):
+        return ""
+    try:
+        with open(os.path.join(tree, ".git"), "rb") as f:
+            named = os.fsdecode(f.read(65536)).rstrip("\r\n")
+    except FileNotFoundError:   # removed since the look
+        return ""
+    at = named[8:].rpartition("/worktrees/")[0] if named.startswith("gitdir: ") else ""
+    at = os.path.normpath(os.path.join(tree, at)) if at else ""
+    return at[:-5] if at.endswith("/.git") else at
+
+
+def left_here(top, entry, but):
+    """Whether a folder stands here named like what a scope's ENTRY names, or going on from it (a copy, a worktree beside it)."""
+    return stands("/" if entry.startswith("/") else top, (entry.strip("/") + "*").split("/"), but)
+
+
+def walled(path):
+    """Whether this login cannot say that PATH is there or not."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return False
+
+
+def logins():
+    """Every login's config dir. login_dirs reads a torn registry, or a torn read-back of Orca's, as no other login, whose
+    transcripts would go unseen."""
+    files = (Path(os.environ.get("ACCOUNTS_FILE") or Path(common.CONFIG) / "lighthouse" / "accounts.json"), common.orca_file())
+    for path, orca in zip(files, (False, True)):
+        try:
+            got = json.loads(path.read_text(encoding="utf-8"))
+            rows = [r for k, r in got.items() if not k.startswith("_")] if orca else got["accounts"]
+            ok = (orca or isinstance(rows, list)) and all(isinstance(r, dict) and isinstance(r.get("home") or "", str) and not isinstance(r.get("label"), (list, dict))
+                                                               and not (r.get("provider", "claude") == "claude" and walled(os.path.expanduser(r.get("home") or "/")))
+                                                               for r in rows)
+        except FileNotFoundError:
+            ok = not path.is_symlink()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            ok = False
+        if not ok:
+            raise Unread("the login registry, or a login's folder, does not read")
+    return common.login_dirs(Path.home())
+
+
+def host_words(v):
+    return {w.strip().lower() for w in (v if isinstance(v, list) else [v]) if isinstance(w, str) and w.strip()}
+
+
+class Scopes:
+    """Which scope a session folder belongs to, from one registry read. A confidential scope claims every slug that holds
+    one of its repos' slugs anywhere, so a sibling name and a session started inside its scratch folder fall to it too: the
+    safe side. Built from the registry's own entries as well as the checkouts here, so a repo that is not cloned, or an
+    entry that is a glob, is claimed all the same. What no scope claims is open only where it is an open repo's, or where no
+    scope was: a worktree that is gone, or a checkout the registry does not name, may have been a scope's."""
+
+    def __init__(self, reg, here, root):
+        # own: this is the scope's own host. runs: the registry gives it this host, so its own pass runs here. may: its
+        # folders may stand here all the same (a checkout, a folder named like one, a repo's own `hosts`, no berths named, a node
+        # nobody reaches), so a nameless one is not judged open
+        self.marks, self.runs, self.own, self.may, self._nameless = {}, set(), set(), set(), None
+        self.root, self.logins, temp = root, logins(), re.escape(common.project_slug(root))
+        base, builder = common.split_builder_row(here)
+        me = {here.lower(), str(base or here).lower()}
+        conf, repos, shared, bound = common.confidential_scopes(reg=reg), reg.get("repos") or {}, set(), {}
+        nodes, torn, unreached = common.nodes_here(reg, shared=shared, scoped=bound)
+        if torn or {bound[m] for m in me if m in bound} - set(reg.get("scopes") or {}) or common.config_read("wharf-runs/host")[1]:
+            raise Unread("which scope's node this is does not read")
+        tops = {str(common.PROJECTS), os.path.realpath(common.PROJECTS)}
+
+        def names_one(q):
+            """Not the projects folder or one above it, as a link or the repository git climbs to may be: that is in every slug."""
+            return not any(os.path.join(t, "").startswith(os.path.join(q, "")) for t in tops)
+        free = [k for k in repos if not any(common.scope_of_repo(k, reg={"scopes": {n: sc}})[0] for n, sc in conf.items())]
+        spelled = {os.path.join(t, k) for k in free for t in tops}
+        opened = set(map(os.path.realpath, spelled))
+        named = opened | {os.path.realpath(os.path.join(t, k)) for sc in conf.values() for t in tops
+                          for k in list(repos) + (sc.get("repos") or []) if not common.is_glob(k)}
+        # a shared node, or an open scope's, is no scope's own; a builder's config dir holds no word on its node, so it cannot tell
+        shared |= {m for m, sc in nodes.items() if sc is None and bound.get(m) not in conf}
+        alone = not me & shared and (not builder or any(m in nodes for m in me))
+        for name, sc in conf.items():
+            # scope_members reads a glob against bare keys alone, so an absolute one's keys are asked for by scope_of_repo
+            members = common.scope_members(sc, repos) + [k for k in repos if common.scope_of_repo(k, reg={"scopes": {name: sc}})[0]]
+            entries = [os.path.normpath(e) for e in sc.get("repos") or []]
+            texts = set()
+            for p in {os.path.normpath(os.path.join(t, k)) for t in tops for k in members + [e for e in entries if not common.is_glob(e)]}:
+                at, others = p, opened - {os.path.realpath(p)}   # the open repos' checkouts
+                while not os.path.lexists(at) and any(os.path.dirname(at).startswith(os.path.join(t, "")) for t in tops):
+                    at = os.path.dirname(at)   # a folder not here now may be in the worktrees of the repository it lies in
+                got = [p] + trees_of(at, others)[1:]
+                above = [t for t in map(os.path.realpath, got[1:]) if os.path.realpath(p).startswith(os.path.join(t, ""))]
+                if len(got) > 1 and os.path.realpath(got[1]) in others or any(t in named or not names_one(t) for t in above):
+                    got = [p]   # git climbed to an open repo, or to what another entry names
+                # nor is a repository no entry names the scope's where it holds an open repo's checkout
+                got = [t for t in got if os.path.realpath(t) not in above
+                       or not any(o.startswith(os.path.join(os.path.realpath(t), "")) for o in others)]
+                # a stale record may name where an open repo's own clone stands now
+                got = [t for t in got if os.path.realpath(t) not in others or os.path.isfile(os.path.join(t, ".git"))]
+                # a session started in a checkout that is a link is named by the real path
+                texts |= {common.project_slug(q) for t in got for q in (t, os.path.realpath(t)) if names_one(q)}
+                texts |= {common.project_slug(os.path.join(t, "transcripts", os.path.basename(p))) for t in tops}
+            texts |= {t[:SLUG_MAX] + "-" for t in texts if len(t) > SLUG_MAX}
+            # the core mirrors a repo's transcripts by its last name alone
+            mirrored = {e.rsplit("/", 1)[-1] for e in entries}
+            mirrors = [os.path.join("transcripts", m) for m in mirrored if common.is_glob(m) and m.strip("*")]
+            pats = {re.escape(t) for t in texts if t.strip("-")} | {slug_pattern(os.path.join(t, e)) for t in tops for e in entries + mirrors}
+            self.marks[name] = re.compile("|".join(sorted(pats)), re.I) if pats else None
+            yard, berths = host_words(sc.get("yard")) & me, sc.get("berths")
+            if name in {nodes.get(m) for m in me} or yard and alone:
+                self.own.add(name)
+            if name in self.own or yard or isinstance(berths, list) and host_words(berths) & me:
+                self.runs.add(name)
+            if name in self.runs or not isinstance(berths, list) or name in (unreached or {}) \
+                    or any(common.repo_clones_on(k, reg, m) for k in members for m in me) \
+                    or any(left_here(t, e, spelled) for t in tops for e in members + entries) \
+                    or any(c in e.rstrip("*") for e in entries for c in "*?["):   # it takes a repo below the parts left_here reads
+                self.may.add(name)
+        # a scope's worktree that no mark claims, beside the checkouts or lent into an open repo's place
+        lent, homes = set(), tops | {os.path.join(o, ".claude", "worktrees") for o in opened}
+        for tree in spelled | {os.path.join(h, n) for h in homes for n in listing(h)}:
+            whose = self.claims(common.project_slug(lender(tree)))
+            if whose:
+                self.may |= set(whose)
+                lent |= {common.project_slug(q)[:SLUG_MAX] for q in (tree, os.path.realpath(tree))}
+        self.lent = re.compile("(?:%s)(?:-|$)" % ("|".join(sorted(map(re.escape, lent))) or "(?!)"))
+        # an open key that links to a scope's checkout is none of the open repos
+        paths = {q for k in free for t in tops for q in (os.path.join(t, k), os.path.realpath(os.path.join(t, k))) if names_one(q)
+                 and not self.claims(common.project_slug(os.path.realpath(os.path.join(t, k))))}
+        # a session started inside another's folder by project still names the project
+        self.open = re.compile("(?:%s-claude-[0-9]+-)*(?:%s)(?:--claude-|-%s(?:-|$)|$)" % (temp, "|".join(
+            sorted(re.escape(common.project_slug(p)) for p in paths)) or "(?!)", UUID.pattern))
+        self.numbered_in = re.compile(temp + "-claude-[0-9]+-s-([0-9]{12})(?![0-9])")
+
+    def claims(self, slug):
+        return [n for n, m in self.marks.items() if m is not None and m.search(slug)]
+
+    def of_slug(self, slug):
+        """None: no scope's. A scope's name. False: two scopes claim it, so nobody's pass takes it."""
+        hits = self.claims(slug)
+        return None if not hits else hits[0] if len(hits) == 1 else False
+
+    def of_session(self, slug):
+        """Whose the sessions of a project slug are: the scope's that claims it, open where it is an open repo's, else a
+        nameless folder's."""
+        whose = self.of_slug(slug)
+        return self.nameless() if whose is None and (self.lent.search(slug) or not self.open.match(slug)) else whose
+
+    def parent(self, slug):
+        """The number of the session whose `s/<n>` folder a session was started in: it is whose that one is."""
+        got = self.numbered_in.match(slug)
+        return got.group(1) if got and self.of_slug(slug) is None else None
+
+    def nameless(self):
+        """Whose a folder is here that says nothing of its session's project (an `s/<n>` with no transcript, as a headless
+        call leaves): open where the registry runs no confidential scope and none has left a slug in the temp folder or a
+        login, the scope's on its own host, else nobody can say (False)."""
+        if self._nameless is None:
+            here = set(self.may)
+            for d in [os.path.join(self.root, "claude-%d" % os.getuid())] + [os.path.join(str(d), "projects") for d in self.logins]:
+                try:
+                    here |= {self.of_slug(n) for n in listing(d)} - {None}
+                except OSError:
+                    here.add(False)   # whose sessions left what is not known
+            self._nameless = (None if not here else next(iter(here)) if len(here) == 1 and here == self.own else False,)
+        return self._nameless[0]
+
+
+def same_owner(whose, scope):
+    """WHOSE (None open, a scope's name, False nobody's) is this pass's: False equals neither."""
+    return whose is not False and whose == scope
+
+
+def numbered(scopes, scope):
+    """(the `n` of every session a login's transcripts place in this pass, whether every folder asked listed). The pass is
+    SCOPE's, or the open one for None, and only folders of its own slugs are listed."""
+    out, whole, mine, inner = set(), True, [], []
+    for d in scopes.logins:
+        top = os.path.join(str(d), "projects")
+        try:
+            names = listing(top)
+        except OSError:
+            whole = False
+            continue
+        for slug in names:
+            if scopes.parent(slug):
+                inner.append((scopes.parent(slug), os.path.join(top, slug)))
+            elif same_owner(scopes.of_session(slug), scope):
+                mine.append(os.path.join(top, slug))
+    while mine:
+        for p in mine:
+            try:   # a Remote Control session's transcript lies in a folder of its id
+                ids = {n[:-6] if n.endswith(".jsonl") else n for n in listing(p)}
+            except OSError:
+                whole = False
+                continue
+            out |= {number_of(i) for i in ids if UUID.fullmatch(i)}
+        mine = [p for n, p in inner if n in out]   # then the sessions started inside a placed one's folder
+        inner = [(n, p) for n, p in inner if n not in out]
+    return out, whole
+
+
+# ---- one pass ---------------------------------------------------------------------------------------------------
+
+def listed(path):
+    """The names in a folder of ours that is no link, or None where there is none to read."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            return None
+        return sorted(os.listdir(path))
+    except OSError:
+        return None
+
+
+def candidates(scopes, scope, kept):
+    """[(path under the temp root, its session's id or number)] of the session folders that are this pass's (SCOPE's, or
+    None for the open one); the rest is counted in KEPT, unopened."""
+    root, base, out, places = scopes.root, "claude-%d" % os.getuid(), [], {}
+
+    def of_number(n):
+        """Whose session `s/<n>` is: placed by a transcript of this pass's or the open one's, else a nameless folder's,
+        and nobody's where a transcript folder that did not list may hold its name."""
+        for who in dict.fromkeys((scope, None)):
+            if who not in places:
+                places[who] = numbered(scopes, who)
+            if n in places[who][0]:
+                return who
+        whose = scopes.nameless()
+        return whose if whose is None or all(whole for _, whole in places.values()) else False
+
+    def mine(whose):
+        if scope is None and whose is not None:   # said once, by the open pass
+            kept["unplaced" if whose is False else "fenced"] += 1
+        return same_owner(whose, scope)
+    for slug in listed(os.path.join(root, base)) or []:
+        if slug == "s":
+            out += [("%s/s/%s" % (base, n), n) for n in listed(os.path.join(root, base, "s")) or []
+                    if NUMBER.fullmatch(n) and mine(of_number(n))]
+        elif slug.startswith("-"):
+            n = scopes.parent(slug)
+            if mine(of_number(n) if n else scopes.of_session(slug)):
+                out += [("%s/%s/%s" % (base, slug, sid), sid) for sid in listed(os.path.join(root, base, slug)) or []
+                        if UUID.fullmatch(sid)]
+    return out
+
+
+def line_of(scope, found, kept):
+    """The pass's one line: counts alone, never a folder's name or a scope's."""
+    if scope is not None:
+        return "a scope's own pass: own %d" % len(found)
+    return "open pass: open %d, fenced %d, unplaced %d" % (len(found), kept["fenced"], kept["unplaced"])
+
+
+def torn_registry(reg):
+    """Whether a scope's row is one no fence can be read from, as tidy judges it: no object, a flag that is no boolean, a
+    repos list that is none."""
+    for sc in ((reg or {}).get("scopes") or {}).values():
+        if not isinstance(sc, dict) or not isinstance(sc.get("confidential", False), bool):
+            return True
+        repos = sc.get("repos")
+        if repos is not None and not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
+            return True
+    return False
+
+
+def run(root, only):
+    try:
+        reg, torn = common.read_registry()
+    except RecursionError:
+        reg, torn = None, True
+    if torn or torn_registry(reg) or reg is None and common.overlay_installed():
+        raise Stopped(5, "the scope registry does not read: nothing looked at")
+    try:
+        scopes = Scopes(reg or {}, common.host_name(), root)
+    except Unread as x:
+        raise Stopped(4, "%s: nothing looked at" % x)
+    except ValueError:   # a NUL, or a character no path can hold
+        raise Stopped(4, "a scope's entry is no path: nothing looked at")
+    except OSError as x:   # its words alone: the path may be a scope's
+        raise Stopped(4, "a checkout does not read (%s): nothing looked at" % x.strerror)
+    if only is not None and only not in scopes.runs:
+        raise Stopped(3, "no such confidential scope runs here")
+    for scope in [only] if only is not None else [None] + sorted(scopes.runs):
+        kept = collections.Counter()
+        found = candidates(scopes, scope, kept)
+        print("%s %s (dry: nothing is removed)" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), line_of(scope, found, kept)), flush=True)
+
+
+def at_home():
+    """HOME is the login's own folder. A suite's run under a scratch HOME would read that home's empty registries beside the
+    machine's real temp folder."""
+    try:
+        return os.path.realpath(str(Path.home())) == os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return False
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="scratch-tidy", description=__doc__.split("\n\n")[0])
+    ap.add_argument("--scope", help="one confidential scope's folders alone, on a host the registry gives it")
+    a = ap.parse_args(argv)
+    if (os.environ.get("SCRATCH_TIDY_OS") or platform.system()) != "Linux":
+        print("scratch-tidy: Linux nodes only (a Mac's temp folders are not its to clear)")
+        return 0
+    if not os.environ.get("SCRATCH_TIDY_TMP") and not at_home():
+        print("scratch-tidy: HOME is not this login's own, so its sessions are not in sight: nothing looked at", file=sys.stderr)
+        return 3
+    try:
+        run(temp_root(), a.scope)
+    except Stopped as x:
+        print("scratch-tidy: %s" % x.args[1], file=sys.stderr)
+        return x.args[0]
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

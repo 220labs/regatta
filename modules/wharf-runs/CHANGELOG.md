@@ -17,6 +17,10 @@
 - fix-size-cap (2026-12-24): a bug fix waits for a person's yes only past 450 inserted code lines or 1,200 test lines,
   up from 150 and 400: the old cap would have held 22 of the first 59 fixes landed, this one 6. Each extra bug a fix
   also settles still adds 150 and 400. The review tiers and the small-code rule keep their own 150 and 400.
+- node-scratch-tidy-redo S1 (2026-12-25): `regatta scratch-tidy` (`libexec/scratch-tidy`) says whose each temp folder is that
+  a Linux node's sessions left, counts alone: open repos', a confidential scope's (never opened, sized or named) and those
+  it cannot place. On a host a confidential scope may use, a folder is open only where its slug is an open repo's checkout,
+  its `.claude` worktrees or a session's folder of either; on the scope's own host the rest are the scope's. Dry only: removal comes with later steps.
 - sweep-one-reader (2026-12-24): a queue sweep asks its small git questions of one process a repo instead of starting one
   for each. `landed.pass_open` keeps a `cat-file` open for the pass, which says whether a commit is here and what a ref names
   now, and one `rev-list` answers which commit holds which and most merge-bases; where either cannot say (two best bases,
