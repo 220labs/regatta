@@ -6,7 +6,9 @@ import io
 import http.client
 import json
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1646,7 +1648,7 @@ class BurstNodes(unittest.TestCase):
                 return True, ["held"]
             if "list-units" in script:
                 return True, list(units_state)
-            if "pgrep -f Runner.Worker" in script:   # the check and the stop, one command
+            if "podman exec" in script:   # the check and the stop, one command
                 u = script.split("systemctl --user stop ")[1].split()[0]
                 if "node-7-runner-3" in script:
                     return True, ["busy"]
@@ -1899,7 +1901,7 @@ class BurstNodes(unittest.TestCase):
                 return True, ["held"]
             if "list-units" in script:
                 return True, list(units_3)
-            if "pgrep -f Runner.Worker" in script:
+            if "podman exec" in script:
                 probe_calls.append(script)
                 return False, []
             return False, []
@@ -2250,7 +2252,7 @@ class BurstNodes(unittest.TestCase):
                 return "ok", ["held"]
             if "list-units" in script:
                 return "ok", list(units)
-            if "pgrep -f Runner.Worker" in script:
+            if "podman exec" in script:
                 self.assertTrue(script.endswith("; true"), script)
                 return "ok", []   # idle, and its stop exited non-zero: nothing said
             return "ok", []
@@ -2499,7 +2501,10 @@ class BurstNodes(unittest.TestCase):
 
     def _shell(self, restart="always", worker="1", container=True):
         """A fake node under self.root/node: `ssh` runs its last word through sh with stub hostname, sudo, systemctl and
-        podman, so a remote script is executed, quoting included. Files hold the state: up/<unit>, restart/<unit>, calls."""
+        podman, so a remote script is executed, quoting included. Files hold the state: up/<unit>, restart/<unit>, calls.
+        `podman exec` runs its words in ct/<container>, whose _diag holds the listener's log (written ten minutes ago) and
+        whose `listener` its pid: a real process, for the script freezes and ends it. pgrep answers from these files
+        alone, never from the machine's processes: a CI host runs a real listener of its own."""
         node = self.root / "node"
         for d in ("up", "restart", "run/systemd/user", "bin"):
             (node / d).mkdir(parents=True, exist_ok=True)
@@ -2510,6 +2515,14 @@ class BurstNodes(unittest.TestCase):
         (node / "up/ci-runner-node-7-rebuild.service").write_text("")
         (node / "restart/ci-runner-node-7-rebuild.service").write_text("always")
         (node / "worker").write_text(worker)
+        for u in units:
+            ct = node / "ct" / u[:-len(".service")]
+            (ct / "_diag").mkdir(parents=True, exist_ok=True)
+            self._log(ct, 600)
+            p = subprocess.Popen(["sleep", "600"])
+            threading.Thread(target=p.wait, daemon=True).start()   # reaped at once, as the container's PID 1 does
+            self.addCleanup(p.kill)
+            (ct / "listener").write_text("%d\n" % p.pid)
         if container:
             (node / "container").write_text("")
         stubs = {
@@ -2520,7 +2533,9 @@ class BurstNodes(unittest.TestCase):
             "podman": 'echo "podman $*" >> "$NODE/calls"\ncase "$1 $2" in\n'
                       '"container exists") [ -e "$NODE/container" ];;\n'
                       '"image prune") [ ! -e "$NODE/no-prune" ];;\n'
-                      '"exec "*) exit "$(cat "$NODE/worker")";;\nesac\n',
+                      '"exec "*) [ "$(cat "$NODE/worker")" != 125 ] || exit 125\n'
+                      '  cd "$NODE/ct/$2" && shift 2 && exec "$@";;\nesac\n',
+            "pgrep": 'case "$*" in *Listene*) cat listener;; *) [ -e worker ] || exit "$(cat "$NODE/worker")";; esac\n',
             "systemctl": 'echo "systemctl $*" >> "$NODE/calls"\nshift\ncase "$1" in\n'
                          'list-units) all=; case "$*" in *--all*) all=1;; esac\n'
                          '  for f in "$NODE"/restart/ci-runner-*.service; do u=${f##*/}\n'
@@ -2540,6 +2555,20 @@ class BurstNodes(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         return node
+
+    @staticmethod
+    def _log(ct, age_s):
+        """The listener's log in container folder CT, its last line AGE_S old."""
+        f = ct / "_diag/Runner_20261225-115500-utc.log"
+        f.write_text("Listening for Jobs\n")
+        at = time.time() - age_s
+        os.utime(f, (at, at))
+
+    @staticmethod
+    def _runs(ct):
+        """True where CT's listener lives and is not left frozen."""
+        r = subprocess.run(["ps", "-o", "stat=", "-p", (ct / "listener").read_text().strip()], capture_output=True, text=True)
+        return bool(r.stdout.strip()) and r.stdout.strip()[0] not in "TZ"
 
     @staticmethod
     def _held_units(node):
@@ -2579,7 +2608,7 @@ class BurstNodes(unittest.TestCase):
         self.assertFalse(REAL_HOLD(self.vm)[0], "another host is never held")
 
     def test_drain_step_checks_and_stops_in_one_remote_command(self):
-        # drain.sh's words: pgrep 0 busy; 1, or no container to hold a job: stopped; anything else: left alone
+        # pgrep 0 busy; 1 (its log quiet), or no container to hold a job: stopped; anything else: left alone
         for worker, container, stopped in (("0", True, []), ("1", True, ["node-7-runner", "node-7-runner-1", "node-7-runner-2"]),
                                            ("125", True, []), ("125", False, ["node-7-runner", "node-7-runner-1", "node-7-runner-2"])):
             node = self._shell(worker=worker, container=container)
@@ -2597,8 +2626,71 @@ class BurstNodes(unittest.TestCase):
                              (worker, container, res))
             for script in seen:
                 if "systemctl --user stop ci-runner-node-7-runner" in script:
-                    self.assertIn("pgrep -f Runner.Worker", script, "a stop never travels without its own check")
+                    self.assertIn("podman exec", script, "a stop never travels without its own check")
         self.assertEqual(self._held_units(node), self.ALL_UNITS, "every pass holds the units first")
+
+    def test_a_drain_leaves_a_job_taken_since_the_busy_read(self):
+        # 2026-12-25, twice: GitHub had just handed the runner a job, its Worker not up yet, and the drain stopped it
+        node = self._shell(worker="1")
+        ct = node / "ct/ci-runner-node-7-runner-1"
+        self._log(ct, 0)   # the listener has the message: it writes its log before it acquires the job
+        res = nodes.drain_step(self.vm, set(), True)
+        self.assertEqual((res["ok"], res["drained"], sorted(res["stopped"])),
+                         (True, False, ["node-7-runner", "node-7-runner-2"]), res)
+        self.assertTrue(self._runs(ct), "its listener goes on")
+        self.assertFalse(self._runs(node / "ct/ci-runner-node-7-runner-2"), "an idle one is ended")
+        self._log(ct, 600)
+        (ct / "worker").write_text("")   # the job runs, its listener's log quiet
+        self.assertEqual(nodes.drain_step(self.vm, set(), True)["stopped"], [])
+        self.assertTrue(self._runs(ct))
+        (ct / "worker").unlink()
+        res = nodes.drain_step(self.vm, set(), True)
+        self.assertEqual((res["drained"], res["stopped"]), (True, ["node-7-runner-1"]), "idle again, it is stopped")
+
+    def test_a_drain_looks_again_with_the_listener_frozen(self):
+        # a job taken between the first look and the freeze: the pass's first read of the log's age lets it in
+        node = self._shell(worker="1")
+        f = node / "bin/find"
+        f.write_text('#!/bin/sh\n%s "$@"; r=$?\n'
+                     'case "$*" in *newermt*) [ -e taken ] || { : > taken; touch _diag/Runner_*.log; };; esac\nexit $r\n'
+                     % shutil.which("find"))
+        f.chmod(0o755)
+        res = nodes.drain_step(self.vm, set(), True)
+        self.assertEqual((res["ok"], res["stopped"], res["units_up"]), (True, [], 3), res)
+        for u in self.ALL_UNITS:
+            self.assertTrue((node / "ct" / u / "taken").exists())
+            self.assertTrue(self._runs(node / "ct" / u), "left running, not frozen")
+
+    def test_a_drain_leaves_a_listener_it_cannot_read(self):
+        node = self._shell(worker="1")
+        a, b_, c = (node / "ct" / u for u in self.ALL_UNITS)
+        next((a / "_diag").iterdir()).unlink()           # no log
+        (b_ / "listener").write_text("")                 # no listener: it starts, or its entry ends
+        (c / "listener").write_text("%s%s" % ((c / "listener").read_text(), (a / "listener").read_text()))   # two
+        res = nodes.drain_step(self.vm, set(), True)
+        self.assertEqual((res["ok"], res["stopped"], res["units_up"]), (True, [], 3), res)
+        self.assertTrue(self._runs(a))
+        shutil.rmtree(a / "_diag")                       # nor its folder
+        self.assertEqual(nodes.drain_step(self.vm, set(), True)["stopped"], [])
+        self.assertTrue(self._runs(a))
+
+    def test_a_drain_frees_a_listener_a_killed_pass_left_frozen(self):
+        node = self._shell(worker="0")
+        ct = node / "ct/ci-runner-node-7-runner-1"
+        os.kill(int((ct / "listener").read_text()), signal.SIGSTOP)
+        for _ in range(100):
+            if not self._runs(ct):
+                break
+            time.sleep(0.05)
+        self.assertFalse(self._runs(ct))
+        self.assertEqual(nodes.drain_step(self.vm, set(), True)["stopped"], [])
+        self.assertTrue(self._runs(ct), "its job goes on")
+
+    def test_the_drain_script_never_finds_itself(self):
+        # its text is in the container's process table, where a plain name would match it on every pass
+        for pattern in ("Runner.Worke[r]", "Runner.Listene[r]"):
+            self.assertIn(pattern, nodes.CLAIM_IDLE)
+            self.assertIsNone(re.search(pattern, nodes.CLAIM_IDLE))
 
     def test_drain_step_stops_no_unit_it_could_not_hold(self):
         node = self._shell(worker="1")

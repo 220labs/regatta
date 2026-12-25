@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `burst`'s drain no longer stops a runner that has just been given a job. Between taking a job and starting its Worker a
+  listener reads idle to GitHub's busy list and to `pgrep` alike; the drain now also reads the listener's own log, and looks
+  a second time with the listener frozen before it ends it. A listener that cannot be read is left up. Two CI jobs were lost
+  so on 2026-12-25 ("The self-hosted runner lost communication with the server", no step run).
 - `bin/agy-proof`: under `agy-kit`'s launcher (`AGY_KIT_COMMAND`) the commands it prints name that launcher (agy-kit S6).
 - `health --ff-only` frees a checkout's object store of the locks a killed git upkeep left (`objects/maintenance.lock` and
   the commit-graph's and pack index's), past an hour and with no git upkeep running. Beside such a lock every
