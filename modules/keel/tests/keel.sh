@@ -3040,10 +3040,18 @@ if [ -f "$BRV" ]; then
   has "$T/parked.out" "split and redo" "  as B"
 fi
 capitem 2; saveev 12 2 sam
+python3 - "$S/events.json" "$(git -C "$G/sh" rev-parse HEAD)" <<'PYE'   # the page's Priority switch beside the answer
+import json, sys
+e = json.load(open(sys.argv[1])); e[0]["at"] = "2099-01-01T00:00:00Z"; e[0]["data"].update(sha=sys.argv[2], priority="high")
+json.dump(e, open(sys.argv[1], "w"))
+PYE
 # a dispatched run takes a Save in by hand, as the lookout's brief asks: the page's words, read from the room as --plumb does
 CLAUDE_UNATTENDED=1 REGATTA_UNATTENDED=dispatch svrun sheep pull "$PB" --write > "$T/so2.out" 2>&1; rc=$?
 check "$rc" "0" "sheep pull --write, in an unattended run too, takes the owner's Save in"
 has "$T/so2.out" "as the owner's (pushed)" "…committed by the tool"
+has "$PB" "Priority: high" "…its priority the doc's line (course-priority-steps-s3-redo S1)"
+has "$T/so2.out" "; priority: high" "…named on the pull's line"
+check "$(python3 -c 'import json,sys; r=[v for k, v in json.load(open(sys.argv[1])).items() if k.endswith("2026-12-01-sh.md")][0]["receipt"]; print(r["priority"], "|", r["what"])' "$S/state/sheep.json")" "high | D2, priority high" "…and on the page's receipt, with the doc's word"
 check "$(git -C "$G/sh" status --porcelain docs)" "" "…nothing left for a session to commit"
 check "$(owners)" "True" "…its commit the owner's by owners_commit"
 [ -f "$BRV" ] && check "$(parked)" "0" "…and build-review parked takes it"

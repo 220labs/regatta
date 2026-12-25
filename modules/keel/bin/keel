@@ -6930,7 +6930,7 @@ def held_steps(top, ref, pairs, handed=None, handed_texts=None):
                     if show.returncode:
                         raise Stop("%s is not on %s" % (rel, r[:12]))
                     saves, applied = handed[rel]
-                    merged, _, viewers, refused = fold_page_saves(top, rel, show.stdout, saves, applied=applied)
+                    merged, _, viewers, refused = fold_page_saves(top, rel, show.stdout, saves, applied=applied, ref=r)
                     if not viewers:
                         raise Stop("Save for %s could not merge (%s)" % (rel, refused[0][1] if refused else "empty"))
                     sv_pair = (merged, viewers)
@@ -11630,27 +11630,148 @@ def place_note(lines, anchors, c, req_at=None):
     return hits[0] if len(hits) == 1 else None
 
 
-# course-priority (the owner, 2026-12-13): a doc's `Priority: <word>` header line, above the first `##`, is the rank its
-# branch's untyped queue put runs at (dispatch-queue's doc_priority). It is believed only where an owner's commit set it
-# (owners_commit), so a session writing `Priority: force` into a doc raises nothing; any other line reads as no line. A
-# relayed answer's commit (helm's `ask`) sets none either: it has no agent trailer, and takes the doc's own edits along.
+# course-priority (the owner, 2026-12-13): a doc's `Priority: <word>` header line, above the first `## ` and the first
+# D-item or feedback section under its Status line (priority_rows), is the rank its branch's untyped queue put runs at
+# (dispatch-queue's doc_priority). It is believed only where an owner's commit set it (owners_commit), so a session
+# writing `Priority: force` into a doc raises nothing; any other line reads as no line. A relayed answer's commit (helm's
+# `ask`) sets none either: it has no agent trailer, and takes the doc's own edits along.
 PRIORITIES = ("low", "normal", "high", "force")
 PRIORITY_RE = re.compile(r"^Priority:\s*(low|normal|high|force)\s*$", re.I)
 RELAYED_RE = re.compile(r"^Ask-Answered:", re.M | re.I)
 
 
+YAML_LINE_RE = re.compile(r"$|\s|#|-(\s|$)|[\w.-]+\s*:(\s|$)")   # blank, indented, a comment, a list's, a key's
+
+
+def past_front_matter(lines: list) -> int:
+    """The index of the first line under a leading `---` block, 0 with none: a key or comment in it is no header line. A
+    block that holds a `Status:` or `Priority:` line as keel writes them is a header between two rules. A `## ` line in it
+    is a comment where every line reads as YAML, else a heading, and the later rule closes no block."""
+    lines = [x.rstrip() for x in lines]
+    end = next((i for i, x in enumerate(lines) if i and x == "---"), 0) if lines[0].lstrip("\ufeff") == "---" else 0
+    block = lines[1:end]
+    if not end or any(x.startswith(("Status:", "Priority:")) for x in block) or (
+            any(x.startswith("## ") for x in block) and not all(map(YAML_LINE_RE.match, block))):
+        return 0
+    return end + 1
+
+
+def note_lines(lines: list, fence: list) -> set:
+    """The indexes of each dated note's lines, down to its first blank line."""
+    return {j for k, x in enumerate(lines) if not fence[k] and NOTE_RE.match(x)
+            for j in range(k, next((j for j in range(k, len(lines)) if not lines[j].strip()), len(lines)))}
+
+
 def priority_rows(lines: list) -> list:
-    """[(word, line index)] of the header's `Priority:` lines, top first."""
-    fence, out = fenced(lines), []
+    """[(word, line index)] of the header's `Priority:` lines, top first. The header ends at the first `## `, or at the
+    first D-item or feedback section under its Status line (under the title with none): a line in an answer or in feedback
+    is the owner's words. A line above that, or in a note down to its first blank line, that only reads like one ends nothing."""
+    fence, top = fenced(lines), past_front_matter(lines)
+    said, live = note_lines(lines, fence), [i for i in range(top, len(lines)) if not fence[i]]
+    stop = next((i for i in live if lines[i].startswith("## ")), len(lines))
+    head = [i for i in live if i < stop and i not in said]
+    first = next((i for i in head if STATUS_RE.match(lines[i])), next((i for i in head if lines[i].startswith("# ")), -1))
+    end = next((i for i in head if i > first and (item_match(lines[i]) or is_feedback_marker(lines[i]))), stop)
+    return [(m.group(1).lower(), i) for i in live if i < end for m in [PRIORITY_RE.match(lines[i])] if m]
+
+
+def doc_priority(lines: list) -> str:
+    """The word the page shows and a Save is compared with: the header's first `Priority:` line's, `normal` for none."""
+    return (priority_rows(lines) or [("normal",)])[0][0]
+
+
+def priority_word(v: object) -> "str | None":
+    """V as one of PRIORITIES, else None."""
+    w = v.strip().lower() if isinstance(v, str) else ""
+    return w if w in PRIORITIES else None
+
+
+def set_priority(lines: list, word: str) -> list:
+    """LINES with WORD as the header's one `Priority:` line; `normal` is no line. A new one closes the Status line's
+    paragraph (its Verdict: and Routed: lines, a wrapped Status), so taking it out gives the doc back, bar a blank
+    line set before a heading or text that had none; with no Status it is a paragraph of its own under the title, else
+    under the front matter, else on top."""
+    lines, rows = list(lines), [i for _, i in priority_rows(lines)]
+    for i in reversed(rows[1:] if word != "normal" else rows):
+        del lines[i]
+        if i < len(lines) and not lines[i].strip() and (i == 0 or not lines[i - 1].strip()):
+            del lines[i]
+    if word == "normal":
+        return lines
+    if rows:
+        lines[rows[0]] = "Priority: " + word
+        return lines
+    fence, title = fenced(lines), None
+    at, said = past_front_matter(lines), note_lines(lines, fence)   # a `status:` line in a note is the owner's words
     for i, line in enumerate(lines):
-        if fence[i]:
+        if fence[i] or i < at:
             continue
-        if line.startswith("## "):
+        if title is None and i not in said and line.startswith("# "):   # first: a title may read as a feedback marker
+            title = i
+            continue
+        if line.startswith("## ") or item_match(line) or is_feedback_marker(line):   # a D-item's Status line is its own
             break
-        m = PRIORITY_RE.match(line)
-        if m:
-            out.append((m.group(1).lower(), i))
-    return out
+        if i not in said and STATUS_RE.match(line):
+            top = i
+            while i + 1 < len(lines) and i + 1 not in said and lines[i + 1].strip() and not fence[i + 1] and not lines[i + 1].startswith("#") and not item_match(lines[i + 1]) and not is_feedback_marker(lines[i + 1]):
+                i += 1
+            # a paragraph of its own after a Status that opens with no plain `Status:` (bold, a list's, a quote's), or a list,
+            # quote or table under a plain one
+            own = [""] * (not line.startswith("Status:") or any(re.match(r"\s*(([-*+]|\d+[.)])\s|[>|])", x) for x in lines[top:i + 1]))
+            return lines[:i + 1] + own + ["Priority: " + word] + lines[i + 1:]
+    at = at if title is None else title + 1
+    return lines[:at] + [""] * bool(at) + ["Priority: " + word] + [""] * bool("".join(lines[at:at + 1]).strip()) + lines[at:]
+
+
+# A Save's priority is taken by time (course-priority-steps-s3-redo S1): the newest owner's Save that asks for a word sets it
+# only if it was made after the doc's word last changed on the branch, so a Save read again, on any host, sets nothing.
+def priority_at(top: str, commit: str, rel: str) -> str:
+    """doc_priority of REL at COMMIT, `normal` where COMMIT is empty or lacks the doc; Stop where git does not answer. An old
+    version that is no UTF-8 reads like any other, and line ends read as a pull reads the doc's own."""
+    if not (commit and git(top, "--literal-pathspecs", "ls-tree", "--name-only", commit, "--", rel).stdout):
+        return "normal"
+    text = git_bytes_text(top, "show", "%s:%s" % (commit, rel))
+    if text is None:
+        raise Stop("git show %s:%s did not answer" % (commit[:9], rel))
+    return doc_priority(text.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+
+
+def priority_moved(top: str, ref: str, rel: str, sha: str) -> int:
+    """When the word of REL's header `Priority:` line last changed on REF since its commit SHA, the one a Save's page
+    showed, as the changing commit's time; 0 where it has not. Only commits built on SHA count, each against its first
+    parent that holds SHA: a merge that brings the page's own word to a side without it changes nothing, and one that
+    settles another word does. The commit's own time, not its author's: a rewritten branch reads newer, so an old Save
+    never writes over it. Read from SHA on: a partial clone fetches no older version. The full history, as a merge of main can hide the branch's own changes. Only a change of a
+    `Priority:` line counts, not a heading put above it. `--text`: a repo may mark its docs `-diff`, which `-G` skips;
+    `--no-textconv` and the pinned `log.diffMerges`: neither a repo's driver nor a login's setting hides a change."""
+    since = set(git(top, "rev-list", "--ancestry-path", "%s..%s" % (sha, ref)).stdout.split())
+    log = git(top, "-c", "log.diffMerges=separate", "--literal-pathspecs", "log", "--full-history", "-m", "--text", "--no-textconv", "-i", "-G", "^Priority:", "--format=%ct %H %P", "%s..%s" % (sha, ref), "--", rel).stdout
+    for ct, at, *parents in map(str.split, log.splitlines()):
+        if at in since and priority_at(top, at, rel) != priority_at(top, next(p for p in parents if p == sha or p in since), rel):
+            return int(ct)
+    return 0
+
+
+def page_in_history(top: str, ref: str, rel: str, sha: object) -> bool:
+    """Whether REF still holds the commit SHA a Save's page showed, with the doc REL in it. After a rewrite it does not,
+    and the changes since that commit cannot be read any more. Read from REF's own list, so a commit this repo lacks is a
+    plain no, and a git that fails a Stop."""
+    if not (isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)):
+        return False
+    return sha in git(top, "rev-list", ref).stdout.split() and bool(git(top, "--literal-pathspecs", "ls-tree", "--name-only", sha, "--", rel).stdout)
+
+
+def saves_priority(saves: list, top: str, ref: str, rel: str) -> "str | None":
+    """The word the newest of SAVES that asks for one sets on REL at REF, else None: an owner's Save, made after the word
+    last changed there, from a page whose commit REF holds. A Save older than its own take-in, or than a later edit, sets
+    nothing; one made in the change's own second reads as older, as a commit's time has no fractions. SAVES holds every Save
+    the room has after its first: a newer one that asked for the word the doc had leaves no change to judge an older by."""
+    asked = [(epoch(str(sv.get("at") or "")) or 0, sv.get("seq") or 0, w, sv["data"].get("sha")) for sv in saves
+             if owner_viewer(save_viewer(sv)) for w in [priority_word(sv["data"].get("priority"))] if w]
+    if not asked:
+        return None
+    at, _, word, sha = max(asked, key=lambda x: x[:2])
+    return word if page_in_history(top, ref, rel, sha) and int(at) > priority_moved(top, ref, rel, sha) else None
 
 
 def git_bytes_text(top: str, *args: str) -> "str | None":
@@ -11663,7 +11784,7 @@ def git_bytes_text(top: str, *args: str) -> "str | None":
 def owner_priority(top: str, ref: str, rel: str) -> "str | None":
     """The doc REL's priority at REF in the repo TOP: its first `Priority:` header line an owner's commit set, else None."""
     text = git_bytes_text(top, "show", "%s:%s" % (ref, rel))
-    for word, at in priority_rows((text or "").split("\n")):
+    for word, at in priority_rows((text or "").replace("\r\n", "\n").split("\n")):
         b = git_bytes_text(top, "blame", "--porcelain", "-L", "%d,%d" % (at + 1, at + 1), ref, "--", rel)
         # a shallow clone's edge is blamed for every older line; a whole repo's first commit is marked `boundary` too
         if not b or ("\nboundary\n" in b and git(top, "rev-parse", "--is-shallow-repository", check=False).stdout.strip() != "false"):
@@ -11767,7 +11888,9 @@ def merge(text, answers, today=None, others=(), judged=None):
         mine = re.compile(r"^\*\*%s, [0-9-]+:\*\* (?:%s)$" % (OWNER_RE, said))
         if any(mine.match(l.strip()) for l in lines[at + 1:at + 1 + 40]):
             continue
-        rep = ["", ind + "**%s, %s:** %s" % (OWNER, today, body[0].strip())] + [ind + l.strip() if l.strip() else "" for l in body[1:]]
+        rep = ["", ind + "**%s, %s:** %s" % (OWNER, today, body[0].strip())] + [
+            # a space before a later line that reads `Priority: <word>`: a note's words are never the header's line
+            (ind or " " * bool(PRIORITY_RE.match(l.strip()))) + l.strip() if l.strip() else "" for l in body[1:]]
         nxt = lines[at + 1] if at + 1 < len(lines) else ""
         if nxt.strip():   # above a list row too: a note's words end at a blank line (owner_lines)
             rep.append("")
@@ -11789,11 +11912,19 @@ def merge(text, answers, today=None, others=(), judged=None):
     # several notes on one line (rows of one table) keep their order: the later is applied first
     for e in sorted(edits, key=lambda e: (e[0], e[1], e[3] if len(e) > 3 else -1), reverse=True):
         lines[e[0]:e[1]] = e[2]
+    pr = answers.get("priority")   # the word saves_priority took, where the doc does not hold it already
+    pr = pr if pr and pr != doc_priority(lines) else None
+    lines = set_priority(lines, pr) if pr else lines
     # intake (rabbit-holes D3-A): an answer that picks no listed option is reopened where it is taken in
     out, nopick, _ = mark_nopicks("\n".join(lines), set(changed), others=others, before=text, judged=judged)
-    return out, {"changed": changed, "unchanged": unchanged, "feedback": fb_added,
+    return out, {"changed": changed, "unchanged": unchanged, "feedback": fb_added, "priority": pr,
                  "notes": placed, "notes_to_feedback": len(stray), "reopened": nopick,
                  "unknown": sorted(set(answers["items"]) - {it["id"] for it in items})}
+
+
+def priority_part(rep: dict) -> str:
+    """What a summary line says of the priority a merge set: nothing where it set none."""
+    return "; priority: " + rep["priority"] if rep.get("priority") else ""
 
 
 def summarize(rep):
@@ -11803,7 +11934,7 @@ def summarize(rep):
         ("; notes: %d" % rep["notes"]) if rep.get("notes") else "",
         ("; notes the memo moved away from, put under feedback: %d" % rep["notes_to_feedback"]) if rep.get("notes_to_feedback") else "",
         ("; unknown ids ignored: " + ", ".join(rep["unknown"])) if rep["unknown"] else "") + (
-        ("; reopened, no listed option picked: " + ", ".join(rep["reopened"])) if rep.get("reopened") else "")
+        ("; reopened, no listed option picked: " + ", ".join(rep["reopened"])) if rep.get("reopened") else "") + priority_part(rep)
 
 
 # ----------------------------------------------------------------------------- the page
@@ -17270,10 +17401,10 @@ def fold_saves(answers, taken, skipped, saves, top=None, rel=None, now=None, tex
 
 
 def receipt_what(rep):
-    """What a pull's merge put into the doc, in the page's words: `D1, D2, 1 note, the feedback`."""
+    """What a pull's merge put into the doc, in the page's words: `D1, D2, 1 note, the feedback, priority high`."""
     n = rep.get("notes") or 0
     parts = list(rep.get("changed") or []) + (["%d note%s" % (n, "" if n == 1 else "s")] if n else []) \
-        + (["the feedback"] if rep.get("feedback") else [])
+        + (["the feedback"] if rep.get("feedback") else []) + (["priority " + rep["priority"]] if rep.get("priority") else [])
     return ", ".join(parts) or "nothing new (the doc already had it)"
 
 
@@ -17446,12 +17577,14 @@ def takein_others(answers, saved, others):
     return (set(saved) | set(answers["items"])) if others else set()
 
 
-def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None):
+def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None, ref="HEAD"):
     """Fold `saves` onto `text` (at `rel` in `top`), without page comments, as `sheep_pull` folds them:
     returns `(new_text, rep, viewers, refused)`. Used by `lookout_gone` before seeding and by `keel held`
     when judging a handed Save (rabbit-holes S5). `kept_out`, when given, gets fold_saves' `D1 (why)` for each
     answer a folded Save carried that the doc kept its own for (git changed it after the page's commit). It asks no
-    judge: the owner's `B - <words>` folds as none, reopened (keel-letter-condition)."""
+    judge: the owner's `B - <words>` folds as none, reopened (keel-letter-condition). `ref` is where `text` stands, whose
+    history a Save's priority is judged by (saves_priority); where git does not answer that, the answers fold without it:
+    both callers judge answers alone, and the pull that takes the Save in reads the priority itself."""
     import copy
     try:
         now, _ = answers_of(text)
@@ -17478,6 +17611,10 @@ def fold_page_saves(top, rel, text, saves, applied=None, kept_out=None):
         others |= moved if not owner_viewer(v) else set()
         other_viewer = other_viewer or not owner_viewer(v)
         viewers.append(viewer_name(v))
+    try:
+        answers["priority"] = saves_priority([sv for sv in saves or () if all(sv is not x for x, _ in refused)], top, ref, rel)
+    except Stop:
+        answers["priority"] = None
     new_text, rep = merge(text, answers, others=takein_others(answers, saved, others or other_viewer))
     return new_text, rep, sorted(set(viewers)), refused
 
@@ -17747,6 +17884,8 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         pin = dict(pin, **{k: away[k] for k in ("space", "url") + MISS_KEEPS[4:] if k in away})
     if separate_saves:
         pin = recover_save_progress(key, loc, pin)
+    # the commit a Save's priority is judged at, taken before the text: another pull of the same Saves may commit from here on
+    base = loc["base"] if loc else git(top, "rev-parse", "HEAD").stdout.strip()
     text = p.read_text() if p else loc["text"]
     saves = team_seamed(pin.get("saves") or [], key, pin, top, p, text)   # one held raw (a let-go page's too): S6
     answers, taken, skipped = sheep_answers(threads, pin, doc=text, take=take)
@@ -17819,6 +17958,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
                    for t, w in taken if re.match(r"^D\d+$", w or "")
                    for c in [t] + list(t.get("replies") or []))
     if versions is None:
+        answers["priority"] = saves_priority([sv for sv in saves if all(sv is not x for x, _ in refused)], top, base, rel)
         others_ = takein_others(answers, saved, others or other_viewer or stranger)
         judged = None
         if write:   # a preview spends no call; the lookout's plumb skips an answer whose judging erred within the hour
@@ -17856,7 +17996,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         ", ".join(rep["changed"]) or "none", ", ".join(rep["unchanged"]) or "none",
         "added" if rep["feedback"] else "none", rep["notes"],
         ("; unknown ids ignored: " + ", ".join(rep["unknown"])) if rep["unknown"] else "") + (
-        ("; reopened, no listed option picked: " + ", ".join(rep["reopened"])) if rep.get("reopened") else "")
+        ("; reopened, no listed option picked: " + ", ".join(rep["reopened"])) if rep.get("reopened") else "") + priority_part(rep)
     what = "%d thread%s%s" % (len(taken), "" if len(taken) == 1 else "s",
                               " and %d Save%s from the page" % (len(saves) - len(refused), "" if len(saves) - len(refused) == 1 else "s")
                               if len(saves) > len(refused) else "")
@@ -17959,7 +18099,7 @@ def sheep_pull(memo, write=False, plumb=False, take=(), separate_saves=False, sa
         stamp_of = lambda sv: str((sv.get("data") or {}).get("savedAt") or "") if isinstance(sv.get("data"), dict) else ""
         receipt = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                    "saves": sorted(filter(None, (stamp_of(sv) for sv in saves if (sv.get("seq"), sv.get("at")) not in bad))),
-                   "what": receipt_what(rep), "kept": kept,
+                   "what": receipt_what(rep), "kept": kept, "priority": doc_priority(new_text.split("\n")),
                    "refused": [{"saved": stamp_of(sv), "why": why[:200]} for sv, why in refused]}
         update_pin(key, lambda pin: dict(pin, receipt=receipt))
         if held_only or away:   # no page to show it on (or one about to be deleted): the doc's next page carries it
@@ -25141,7 +25281,7 @@ def lookout_gone(ev, kind, row, dry):
             kept = []
             try:
                 merged, rep, viewers, refused = fold_page_saves(ref[0], ev["rel"], doc_text, saves, applied=pin_sv.get("applied"),
-                                                                kept_out=kept)
+                                                                kept_out=kept, ref=ref[1])
                 _, mitems, _ = parse(merged)
             except Stop as e:
                 return lookout_card(ev, "the Save could not merge onto %s (%s); no seed started" % (ev["rel"], str(e)[:120]))

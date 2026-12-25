@@ -1710,10 +1710,15 @@ BP=claude/laptop/2026-10-21-p
 doc "$BP"; pin "$BP" sp-p
 gh_answer "$BP" D2 "yes"   # origin ahead of the local branch
 save sp-p 1 owner D1 "A"
+python3 - "$T/srv/events-sp-p.json" "$(git -C "$P" rev-parse "$BP")" <<'EOF'   # a priority beside it, from the page's commit
+import json, sys
+e = json.load(open(sys.argv[1])); e[0]["data"].update(sha=sys.argv[2], priority="high"); json.dump(e, open(sys.argv[1], "w"))
+EOF
 "$B/keel" sheep pull "demo@$BP:docs/d.md" --write --plumb > "$T/pp" 2>&1; rc=$?
 check "$rc" "0" "a pin key is enough: no checkout of the branch"
 check "$(git -C "$P" rev-parse "$BP^")" "$(git -C "$T/gh" rev-parse "$BP")" "…fast-forwarded to origin's tip before the commit"
 check "$(answers "$BP")" "D1=A D2=yes" "…both answers on the branch"
+has "$T/at.md" "Priority: high" "…and the Save's priority on the doc's line, judged by the branch's own history (course-priority-steps-s3-redo S1)"
 "$B/keel" sheep pull "demo@$BP:docs/d.md" --plumb > "$T/pp" 2>&1; rc=$?
 check "$rc" "1" "--plumb without --write: refused (it commits and pushes; no preview moves a ref)"
 has "$T/pp" "it takes --write" "…saying so"

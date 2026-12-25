@@ -158,6 +158,207 @@ assert 'data-oneway="unmarked"' in html_un and 'Reversible line is missing' in h
 print("PASS")
 PY2
 check "$(python3 "$T/cond_oneway.py" "$B/keel")" "PASS" "course-priority S1: conditional_oneway classifies reversible, irreversible, held, and unmarked conditionals; decision_html wires confirm and refusal"
+cat > "$T/priority.py" <<'PY2'
+import datetime as dt, os, subprocess, sys, tempfile
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+loader = SourceFileLoader("prio_page", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+sys.modules[loader.name] = m
+loader.exec_module(m)
+table = "\n\n  | a | b |\n  | --- | --- |\n  | A | x |\n  | B | y%d |"
+item = "- **D%d — Which?**\n  - A — one\n  - B — two" + table + "\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+doc = "# T\n\nStatus: proposed\n\n## Decisions\n\n" + item % (1, 1) + "\n" + item % (2, 2)
+# merge writes the line at the end of the Status paragraph (or under the title), changes it in place, and `normal` gives the doc back
+merge = lambda text, word: m.merge(text, {"items": {}, "priority": word})
+for head, last in (("Status: proposed\nVerdict: go", "Verdict: go"), ("Status: proposed, and a long\n  tail", "  tail"), ("", "# T")):
+    d0 = "# T\n\n" + (head + "\n\n" if head else "") + "## Decisions\n\nPriority: low\n"
+    up, rep = merge(d0, "high")
+    ls = up.split("\n")
+    assert ls[ls.index("Priority: high") - (1 if head else 2)] == last and rep["priority"] == "high" and "priority: high" in m.summarize(rep), up
+    assert merge(up, "force")[0] == up.replace(": high", ": force") and merge(up, "high")[1]["priority"] is None
+    assert merge(up, "normal")[0] == d0, up
+assert merge("# T\nPriority: high\nPriority: low\n\nx\n", "force")[0] == "# T\nPriority: force\n\nx\n"
+assert merge("# T\ntext\n", "high")[0] == "# T\n\nPriority: high\n\ntext\n"
+for d0 in ("---\nx: 1\n---\n\ntext\n", "text\n"):   # no title: under the front matter, else on top
+    up = merge(d0, "high")[0]
+    assert up == d0.replace("text", "Priority: high\n\ntext") and merge(up, "normal")[0] == d0, up
+matter = "---\n# c\npriority: high\n---\n\n# T\n\nx\n"   # its key and its comment are neither the line nor the title
+assert merge(matter, "low")[0] == matter.replace("# T", "# T\n\nPriority: low") and merge(matter, "normal")[0] == matter
+rules = "---\n# T\nStatus: proposed\nPriority: high\n---\n\n## A\n"   # a header between two rules is no front matter
+assert merge(rules, "low")[0] == rules.replace("high", "low")
+ruled = "---\n# T\n**Status:** x\n## Plan\na\n---\nPriority: low\n"   # a rule in the body closes no front matter
+assert m.doc_priority(ruled.split("\n")) == "normal" and merge(ruled, "high")[0] == ruled.replace("## Plan", "\nPriority: high\n## Plan")
+yaml = "---\n## c\npriority: low\n---\n\n# T\n"   # a comment in the block, a fence with a space after it, a byte-order mark
+for d0 in (yaml, yaml.replace("## c\n", "").replace("---\n", "--- \n"), "\ufeff" + yaml.replace("## c\n", "")):
+    assert merge(d0, "high")[0] == d0 + "\nPriority: high\n" and merge(d0, "normal")[0] == d0, merge(d0, "high")[0]
+listed = "# T\n\n- **Status:** x\n- **Owner:** y\n\n## A\n"
+assert merge(listed, "low")[0] == listed.replace("y\n", "y\n\nPriority: low\n") and merge(merge(listed, "low")[0], "normal")[0] == listed
+for under in ("- Owner: y", "> kept", "| a | b |"):
+    assert merge("# T\n\nStatus: x\n%s\n\n## A\n" % under, "low")[0] == "# T\n\nStatus: x\n%s\n\nPriority: low\n\n## A\n" % under
+tight = doc.replace("proposed\n\n## Decisions\n\n", "proposed\n")   # a D-list straight under the Status line is no part of its paragraph
+assert merge(tight, "high")[0] == tight.replace("proposed\n", "proposed\nPriority: high\n")
+
+inner = "# T\n\n" + item.replace("Answer:\n", "Answer: A\n\n  Status: fine as it is\n") % (1, 1) + item % (2, 2)   # a Status line inside an item is not the doc's
+up = merge(inner, "high")[0]
+assert up.startswith("# T\n\nPriority: high\n\n- **D1") and m.merge(up, {"items": {"D1": "B"}})[1]["changed"] == ["D1"], up
+
+# a Save's priority by time, on dated commits: each Repo is the doc's branch, pull() a take-in at that second
+m.owner_viewer = lambda name: name != "guest"
+T0 = 1767225600
+iso = lambda t: dt.datetime.fromtimestamp(T0 + t, dt.timezone.utc).isoformat()
+class Repo:
+    def __init__(s):
+        s.d, s.text, s.seen = tempfile.mkdtemp(dir=sys.argv[2]), doc, {}
+        s.git("init", "-q", "-b", "claude/t"); s.git("commit", "-q", "--allow-empty", "-m", "main", t=-9)
+        s.main = s.git("rev-parse", "HEAD"); s.commit(0)
+    def git(s, *a, t=0):
+        when = "%d +0000" % (T0 + t)
+        env = dict(os.environ, **{"GIT_%s_%s" % (w, k): v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "o"), ("EMAIL", "o@x"), ("DATE", when))})
+        return subprocess.run(["git", "-C", s.d, *a], env=env, capture_output=True, text=True, check=True).stdout.strip()
+    def commit(s, t):
+        open(s.d + "/t.md", "w").write(s.text); s.git("add", "-A"); s.git("commit", "-q", "--allow-empty", "-m", "x", t=t)
+    def shown(s, sv):   # the Save as its page sent it: naming the tip when the Save was first met
+        return dict(sv, data=dict(sv["data"], sha=s.seen.setdefault(sv["seq"], s.git("rev-parse", "HEAD"))))
+    def pull(s, t, *saves):
+        out, s.rep, _, s.refused = m.fold_page_saves(s.d, "t.md", s.text, [s.shown(x) for x in saves])
+        if out != s.text:
+            s.text = out; s.commit(t)
+        return s.word()
+    def word(s): return m.doc_priority(s.text.split("\n"))
+    def edit(s, t, word): s.text = "\n".join(m.set_priority(s.text.split("\n"), word)); s.commit(t)
+    def curate(s, t, base=None): s.git("reset", "-q", "--soft", base or s.main); s.git("commit", "-q", "-m", "curated", t=t)
+def sv(t, word=None, frm="", note=None, row="", quote="# T", **items):
+    d = {"items": items, "savedAt": iso(t), **({"priority": word} if word else {}), **({"comments": [{"text": note, "quote": quote, "row": row}]} if note else {})}
+    return {"seq": t, "at": iso(t), "from": frm, "data": d}
+def after(want, *steps):
+    """A fresh repo through STEPS, each (Repo method, args…): the doc's word at the end is WANT."""
+    r = Repo()
+    for verb, *args in steps:
+        getattr(r, verb)(*args)
+    assert r.word() == want, (r.word(), want, steps)
+    return r
+high, low = sv(10, "high", D1="A"), sv(30, "low", D2="B")
+r = after("high", ("pull", 20, high))
+assert m.receipt_what(r.rep) == "D1, priority high" and "Status: proposed\nPriority: high\n" in r.text
+after("high", ("pull", 20, high), ("pull", 30, high))
+after("low", ("pull", 20, high), ("edit", 40, "low"), ("pull", 50, high))            # 10530: a later edit, the Save read again
+after("normal", ("pull", 20, high), ("edit", 40, "normal"), ("pull", 50, high))      # 11536: the line taken out on GitHub
+back = sv(30, "normal", D2="B")
+after("normal", ("pull", 20, high), ("pull", 40, back), ("pull", 50, high, back))    # 11536: …by a second Save, both read again from a fresh pin
+after("low", ("pull", 40, high, low))                                                # one batch: the newest word
+after("low", ("pull", 20, high), ("pull", 40, low))                                  # …and a later one from the same page load
+after("high", ("edit", 5, "low"), ("pull", 20, high))                                # the owner's Save after an edit it had not seen
+after("low", ("shown", high), ("edit", 15, "low"), ("pull", 20, high))           # an edit newer than a Save not yet read
+after("normal", ("pull", 20, sv(10, "force", "guest", D1="A")))
+after("high", ("pull", 20, high, sv(15, "force", "guest", D2="B")))                  # a guest's later word replaces nothing
+after("high", ("pull", 20, sv(10, "high")))                                          # a word alone in its Save
+after("normal", ("pull", 20, sv(10, "urgent", D1="A")))
+r = after("high", ("pull", 40, high, sv(30, "low", D2="- **D1 — x**")))              # a refused Save's word goes with it
+assert len(r.refused) == 1
+row = dict(note="why?", row="A", quote="| B | y1 |")                                 # 16760: a row's note pushed 45 lines down, read again
+far = sv(35, note="\n".join("line %d" % i for i in range(45)), row="B", quote="| B | y1 |")
+after("low", ("pull", 20, sv(10, "high", **row)), ("edit", 30, "low"), ("pull", 36, far), ("pull", 50, sv(10, "high", **row)))
+after("high", ("pull", 20, sv(10, note="why?", row="A", quote="| B | y2 |")), ("pull", 40, sv(30, "high", **row)))   # …and its words on another table first
+for c in "\u2028\x0b\x0c\x85\r":                                                     # 11675: a character only some splits take for a line's end
+    odd = sv(10, "high", note="one%stwo" % c)
+    r = after("low", ("pull", 20, odd), ("edit", 30, "low"), ("pull", 50, odd))
+    assert r.text.count("two") == 3, r.text   # each D-item's `B — two`, and one copy of the note
+r = Repo(); r.text += "\n## Plan\n\nPriority: force\n"; r.commit(15)
+assert r.pull(20, high) == "high"   # a line in the doc's body, newer than the Save, is no change of the word
+after("normal", ("pull", 20, high), ("edit", 40, "normal"), ("curate", 60), ("pull", 70, high))     # curated to one commit: no trace of either change
+after("low", ("edit", 5, "low"), ("pull", 20, high), ("edit", 40, "low"), ("curate", 60), ("pull", 70, high))
+r = after("high", ("commit", 18), ("pull", 20, high))                                # a take-in within the Save's own second is newer too
+near = lambda at: m.saves_priority([dict(r.shown(high), at="%s.%s+00:00" % (iso(20)[:19], at), data=dict(r.shown(high)["data"], priority="low"))], r.d, "HEAD", "t.md")
+runs, real = [], m._run_git_raw; m._run_git_raw = lambda top, args, **k: runs.append(args) or real(top, args, **k)
+tip = r.git("rev-parse", "HEAD"); m.priority_moved(r.d, "HEAD", "t.md", tip); m._run_git_raw = real   # from the page's commit on: a partial clone fetches no older version
+assert any("log" in a and "%s..HEAD" % tip in a for a in runs) and not any("show" in a for a in runs), runs
+assert near("900") is None and m.saves_priority([dict(r.shown(high), at=iso(21))], r.d, "HEAD", "t.md") == "high"
+# landed on main, edited there and merged back: the merge hides neither change
+r = Repo(); base = r.git("rev-parse", "HEAD"); r.pull(20, high); r.edit(40, "normal"); end = r.text + "\nStamped.\n"
+r.git("checkout", "-q", "-b", "main2", base); r.text = end; r.commit(50); r.git("checkout", "-q", "claude/t"); r.git("merge", "-q", "-m", "Merge main", "main2", t=60)
+assert r.git("show", "HEAD:t.md") == end.strip() and r.pull(70, high) == "normal"
+# a merge that settles the word itself is its change: a Save from before it, taken in already, sets nothing
+r = Repo(); r.edit(5, "force"); base = r.git("rev-parse", "HEAD"); r.edit(20, "high"); late = r.shown(sv(50, "high", D1="A"))
+r.git("checkout", "-q", "-b", "main2", base); r.edit(40, "low"); r.git("checkout", "-q", "claude/t")
+r.git("merge", "-q", "-X", "theirs", "-m", "Merge main", "main2", t=60)
+assert r.word() == "low" and m.priority_moved(r.d, "HEAD", "t.md", late["data"]["sha"]) == T0 + 60 and r.pull(70, late) == "low"
+for how in ("off", "first-parent", "remerge"):   # …whatever the login has git log show of a merge
+    r.git("config", "log.diffMerges", how); assert m.priority_moved(r.d, "HEAD", "t.md", late["data"]["sha"]) == T0 + 60, how
+# …one that only brings the page's own side, word and all, to a checkout without it is none: a Save from between still counts
+r = Repo(); r.git("checkout", "-q", "-b", "origin2"); r.edit(20, "high"); mid = r.shown(sv(28, "low", D1="A")); end = r.text
+r.git("checkout", "-q", "claude/t"); r.git("commit", "-q", "--allow-empty", "-m", "local", t=25); r.git("merge", "-q", "-m", "Merge", "origin2", t=30)
+assert r.git("show", "HEAD:t.md") == end.strip() and r.pull(40, mid) == "low" and r.pull(50, mid) == "low"
+r.edit(60, "force"); assert r.pull(70, mid) == "force"   # read again after a later edit, it sets nothing
+# the branch's own word, set before the Save, stands through a merge of a main that holds the page's commit too
+r = Repo(); mid = r.shown(sv(50, "low", D1="A")); r.git("branch", "main2"); r.edit(20, "high"); r.git("checkout", "-q", "main2")
+r.git("commit", "-q", "--allow-empty", "-m", "main", t=40); r.git("checkout", "-q", "claude/t"); r.git("merge", "-q", "-m", "Merge main", "main2", t=60)
+assert r.pull(70, mid) == "low"
+# docs git takes for binary have a history too
+r = Repo(); open(r.d + "/.gitattributes", "w").write("*.md -diff\n"); r.pull(20, high); r.edit(40, "low"); assert r.pull(50, high) == "low"
+# …and so do docs with a text-conversion driver that drops the line
+r = Repo(); open(r.d + "/.gitattributes", "w").write("*.md diff=x\n"); r.git("config", "diff.x.textconv", "sed /^Priority:/d")
+r.pull(20, high); r.edit(40, "low"); assert r.pull(50, high) == "low"
+# a note's own `Priority:` line is the owner's words: never the header's line, nor changed or taken out by the Save's word
+for word, want in (("low", "low"), ("normal", "normal"), (None, "normal")):
+    said = sv(10, word, note="run it today\nPriority: force", quote="Status: proposed")
+    r = after(want, ("pull", 20, said), ("pull", 30, said))
+    assert "run it today\n Priority: force\n" in r.text and r.text.count("force") == 1, r.text
+# …nor is one in an answer at the margin or in feedback, in a doc with no `## ` above them, taken in with the word or before it
+flat = "# T\n\nStatus: proposed\n\n**D1. Which?**\n\n- A — one\n- B — two\n\n➤ Recommended: A\n\n➤ Answer:\n"
+fb = sv(10, "low"); fb["data"]["feedback"] = "hello\nPriority: force"
+for text, said in ((flat, sv(10, "low", D1="B\n\nPriority: force")), ("# T\n\nStatus: proposed\n\n**Open feedback.**\n", fb)):
+    r = Repo(); r.text = text; r.commit(5)
+    assert r.pull(20, said) == "low" and "Priority: force" in r.text and r.pull(40, sv(30, "normal")) == "normal" and "Priority: force" in r.text, r.text
+# a `status:` line in a note is no Status line: the word goes under the doc's own, and the note stays whole
+r = Repo(); r.text = "# T\nWritten by x.\nStatus: proposed\nVerdict: go\n\n## A\n"; r.commit(5)
+assert r.pull(20, sv(10, "high", note="the word is wrong\nstatus: fine as it was\n\nand fix the date")) == "high"
+assert "status: fine as it was\n\nand fix the date\n" in r.text and "Verdict: go\nPriority: high\n" in r.text, r.text
+# a line above the doc's Status, in a note or not, that reads like a heading, a D-item or feedback: the word is set once and read back
+top = "# T\nWritten by x.\nStatus: proposed\nVerdict: go\n\n## A\n"
+for said in ("look at\n## why\nbecause", "look at\nD9 — drop it", "look at\nOpen feedback: x"):
+    r = Repo(); r.text = top; r.commit(5); first = sv(10, "high", note=said)
+    assert [r.pull(t, first) for t in (20, 21, 22)] == ["high"] * 3 and r.text.count("Priority:") == 1, r.text
+    assert r.pull(40, sv(30, "low")) == "low" and r.pull(60, sv(50, "normal")) == "normal" and "Priority:" not in r.text, r.text
+# …and an owner's own line under that Status is read, and changed in place, below a note too
+for d0 in ("# T\n\nStatus: x\n\n**%s, 2026-12-24:** look at\nD9 — drop it\n\nVerdict: go\nPriority: high\n" % m.OWNER,
+           "# T\n\n**%s, 2026-12-24:** look at\nD9 — drop it\n\nStatus: x\nPriority: high\n" % m.OWNER, "# Open feedback on the board\n\nStatus: x\nPriority: high\n",
+           "# T\n- D1 — answered A\n\nStatus: x\nPriority: high\n", "# T\nOpen feedback: none so far\n\nStatus: x\nPriority: high\n"):
+    assert m.doc_priority(d0.split("\n")) == "high" and merge(d0, "low")[0] == d0.replace("high", "low"), d0
+# the new line never splits a note: one whose line reads as a title, one straight under the Status line
+for d0 in ("text\n\n**%s, 2026-12-24:** see\n# big\nbecause\n", "# T\n\nStatus: x\n**%s, 2026-12-24:** look at\nD9 — drop it\n\n## A\n"):
+    up = merge(d0 % m.OWNER, "high")[0]
+    assert m.doc_priority(up.split("\n")) == "high" and (d0 % m.OWNER).split("**", 1)[1].split("\n\n")[0].strip() in up and up.count("Priority:") == 1, up
+# a feedback lead straight under the Status lines is no part of their paragraph
+for lead in ("**Open feedback.**\n", "Verdict: go\nOpen feedback:\n"):
+    r = Repo(); r.text = "# T\n\nStatus: proposed\n" + lead; r.commit(5)
+    assert [r.pull(t, sv(10, "high")) for t in (20, 21)] == ["high"] * 2 and r.text.count("Priority:") == 1, r.text
+# a doc with CRLF line ends: a `priority:` key in its front matter is no header line in its history either
+r = Repo(); r.git("config", "core.autocrlf", "false"); r.text = "---\r\npriority: high\r\n---\r\n" + doc.replace("\n", "\r\n"); r.commit(5)
+old = r.shown(sv(30, "force", D1="A")); r.text = r.text.replace("proposed\r\n", "proposed\r\nPriority: low\r\n"); r.commit(40)
+assert m.priority_moved(r.d, "HEAD", "t.md", old["data"]["sha"]) == T0 + 40 and m.saves_priority([old], r.d, "HEAD", "t.md") is None
+assert [m.priority_at(r.d, c, "t.md") for c in ("HEAD^", "HEAD")] == ["normal", "low"]
+assert [m.owner_priority(r.d, c, "t.md") for c in ("HEAD^", "HEAD")] == [None, "low"]   # nor to the queue's read
+# an old version that is no UTF-8 is read like any other
+r = Repo(); r.edit(5, "low"); open(r.d + "/t.md", "ab").write(b"caf\xe9\n"); r.git("commit", "-qam", "x", t=6); r.commit(7)
+r.git("checkout", "-q", "HEAD^", "--", "t.md"); r.git("commit", "-qm", "x", t=8); raw = open(r.d + "/t.md", "rb").read().replace(b"Priority: low", b"Priority: force")
+open(r.d + "/t.md", "wb").write(raw); r.git("commit", "-qam", "x", t=9); r.edit(10, "low")
+assert r.pull(20, sv(15, "high", D1="A")) == "high"
+# the doc renamed since, a page commit that is no commit, and another branch's history: no word; a git that fails: a Stop, never "none"
+r = Repo(); r.pull(20, high); r.git("mv", "t.md", "u.md"); r.git("commit", "-qm", "mv", t=45)
+word = lambda ref="HEAD", rel="u.md", **d: m.saves_priority([dict(high, at=iso(90), data=dict(high["data"], **d))], r.d, ref, rel)
+assert [word(**r.shown(high)["data"]), word(sha="--output=x"), word(sha="0" * 40), word(sha=None), word(sha=r.main)] == [None] * 5
+assert word(sha=r.git("rev-parse", "HEAD")) == "high" and word(sha=r.git("rev-parse", "HEAD"), ref=r.main) is None
+real, m._run_git_raw = m._run_git_raw, lambda top, args, **k: subprocess.CompletedProcess(args, 128, "", "damaged") if args[0] == "rev-list" else real(top, args, **k)
+try:
+    word(sha=r.git("rev-parse", "HEAD")); raise SystemExit("a git that failed read as an answer")
+except m.Stop:
+    r = Repo(); assert r.pull(20, high) == "normal" and r.rep["changed"] == ["D1"]   # the lookout's fold keeps the answer
+m._run_git_raw = real
+print("PASS")
+PY2
+mkdir "$T/prio"
+check "$(python3 "$T/priority.py" "$B/keel" "$T/prio" 2>&1)" "PASS" "course-priority-steps-s3-redo S1: a Save sets the header's Priority line by time: the newest owner's word, never a Save read again, one older than an edit, a guest's, a refused one or one whose page commit is gone; normal takes the line out"
 has "$T/page.html" '<div class="cmode" id="modes"><span class="cl">Skipper mode</span>' "the mode switch"
 has "$T/page.html" '<div class="takeall" id="takeall" hidden></div>' "Accept all's second question, waiting"
 check "$(python3 -c 'import sys; h=open(sys.argv[1]).read(); print(h.index("window.KDC = {}") < h.index("var KDC = window.KDC || {"))' "$T/page.html")" "True" "the component's script before the page's"

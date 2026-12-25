@@ -15,6 +15,13 @@
   too. The line and the table row a saved note names are quoted there without fence or comment marks, a comment as `(comment <code>)`. Any other doc keeps
   its lint (reader-page S6).
 
+- A page Save that asks for a run priority sets its doc's `Priority:` line when a pull takes it in: the newest owner's Save
+  that names one, made after the line last changed on the branch, from a page whose commit the branch still holds. So a
+  Save read again, on any host, never brings an old word back, and `normal` takes the line out. The pull's lines and the
+  page's receipt name the word set, and the receipt carries the doc's word. A `priority:` key in a doc's front matter is
+  no longer read as its header line, unless the block has a line that opens `Status:` or `Priority:`;
+  nor is a `Priority:` line below the first D-item or feedback section under the Status line. No page sends a priority yet: the switch comes last (course-priority-steps-s3-redo S1).
+
 - A doc for readers outside the workflow says so in its head: `Reader copy: on` or `Reader copy: private`, at the margin in
   its first 15 lines, outside a code fence and the owner's saved words. Of those, an answer's text past a heading, `---`,
   quoted line or fence, and a note's past its first blank line, still count. A note saved above a list row now has a blank
