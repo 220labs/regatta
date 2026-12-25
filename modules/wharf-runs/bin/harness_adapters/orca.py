@@ -1255,6 +1255,19 @@ def start(ctx, req, where, run_id, coord, login, task=None, title=None, term_tit
     return did, res, own
 
 
+def _host_word(repo, machine):
+    """(MACHINE as a branch of REPO may carry it, None) by the core's own_word, as two hosts may give one topic on one
+    day; or (None, why) where the scope registry does not read. MACHINE itself with no core."""
+    try:
+        import common
+    except ImportError:
+        return machine, None
+    try:
+        return common.own_word(repo, machine), None
+    except common.HostWordError as e:
+        return None, str(e)
+
+
 def run(ctx, req):
     """V1 (module docstring, in order). The worktree is Orca's; the branch is Atlas's name for it."""
     agent = req.get("agent") or "claude"
@@ -1273,8 +1286,11 @@ def run(ctx, req):
     if not _bin() or not _app_up():
         ctx.fail("Orca is not running here (%s)" % not_running_hint("run", ctx.machine), 2)
     name = "%s-%s" % (req.get("date") or time.strftime("%Y-%m-%d"), topic)
-    want = "claude/%s/%s" % (ctx.machine, name)
     repo = req["repo"]
+    word, why = _host_word(repo, ctx.machine)
+    if why:
+        ctx.fail(why, 2)
+    want = "claude/%s/%s" % (word, name)
     login = _login(ctx, req, agent)   # before anything is made: a refusal leaves nothing behind (no pin either)
     why = bypass_refusal(agent)       # and Orca's own bypass flags, for a non-Claude worker (start() asks again)
     if why:

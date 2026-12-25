@@ -10,6 +10,9 @@
   session's own launcher; one typed inside a confidential scope for a folder outside it names none.
 - The portfolio counts the layer's repo (`atlas/layer`) as the framework beside the overlay's, now that the two may be two
   repos (coding-scope S4).
+- scope-host-names (2026-12-23): Sparks files into an open repo under the core's `host_word` and `commit_identity`
+  (the branch, the commit, the pull request's body), and files nothing where the scope registry does not read.
+
 - Sparks' suite bounds every `say` and `afconvert` call it makes: past 60 s the call is killed and tried once more, and two
   hangs in a row fail the suite by the output file's name, where one hung `say` held the Mac check until the job's cap.
 - idea-entry S4: stamped proposals kick helm's Course pass by the same opaque id `sparks acts` emits: one publish for

@@ -59,17 +59,20 @@ def bundle(scope, text, registry=None):
     the caller's home folder (the one fleet_context tells the judge), its {marker} the scope's marker."""
     text = text.replace("{home}", str(Path.home())).replace("{marker}", common.scope_marker(scope))
     topic = (text.splitlines() or ["# brief"])[0].lstrip("# ").split(" ", 1)[0]
-    host = tail_host(scope, HOST, registry)
-    name = f"claude/{host}/{datetime.date.today().isoformat()}-{topic}"
-    return text + f"\nBranch: {name}\nSeeded-By: {common.scope_marker(scope)}/{SESSION} on {host}\n"
+
+    def tail(word):
+        name = f"claude/{word}/{datetime.date.today().isoformat()}-{topic}"
+        return f"\nBranch: {name}\nSeeded-By: {common.scope_marker(scope)}/{SESSION} on {word}\n"
+    return text + tail(tail_host(scope, HOST, registry, tail))
 
 
-def tail_host(scope, host, registry=None):
-    """Use pickup's selection against the bench's own checked registry, including stand-in collisions."""
+def tail_host(scope, host, registry=None, tail=None):
+    """Use pickup's selection against the bench's own checked registry, including stand-in collisions, over the tail
+    this bundle ends in, as cmd_seed hands it."""
     pickup = common.tool("pickup")
     if not pickup:
         raise RuntimeError("brief-review needs pickup to build the seed's outbound host word")
-    return common.load_source("brief_review_pickup", str(pickup)).outbound_host(scope, host, path=registry)
+    return common.load_source("brief_review_pickup", str(pickup)).outbound_host(scope, host, path=registry, tail=tail)
 
 
 def setup(tmp, corpus, model):

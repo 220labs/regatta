@@ -957,9 +957,9 @@ def runner_token_cmd(command: str, depth: int = 0, parent_vars: object = None) -
     return None
 
 
-def git(*args, input=None, check=True):
+def git(*args, input=None, check=True, env=None):
     return subprocess.run(["git", *args], cwd=ROOT, input=input,
-                          capture_output=True, text=True, check=check)
+                          capture_output=True, text=True, check=check, env=env)
 
 
 def is_forbidden(path):
@@ -3245,11 +3245,29 @@ def env_link_line(toplevel):
     return ""
 
 
-def branch_recipe(topic="<topic>"):
+def host_word(top=None, own=False):
+    """This machine's name as TOP's branches and pull requests may carry it (common.host_word: a neutral
+    stand-in in an open repo where the name holds a confidential scope's), or None where the scope
+    registry does not read. TOP: this session's checkout by default. OWN: common.own_word, no other host's.
+    A core from before the rule (modules install apart) gives the host's own name, as it did."""
+    if not hasattr(common, "host_word"):
+        return common.host_name()
+    try:
+        return (common.own_word if own else common.host_word)(top or ROOT)
+    except common.HostWordError:
+        return None
+
+
+NO_WORD = "<no host word: the scope registry does not read, so no branch can be named; mend it first>"
+
+
+def branch_recipe(topic="<topic>", top=None):
     """`claude/<host>/<date>-<topic>`, with this machine and today filled in. A branch names
     where it came from, because two machines mint them now and the owner reads the list on GitHub
-    (D7, 2026-09-22); the date is filled so nothing is guessed."""
-    return f"claude/{common.host_name()}/{datetime.date.today().isoformat()}-{topic}"
+    (D7, 2026-09-22); the date is filled so nothing is guessed. TOP is the checkout it is for.
+    The word is own_word's: two hosts named after scopes may each type a recipe with one topic on
+    one day, and the second push would be refused."""
+    return f"claude/{host_word(top, own=True) or NO_WORD}/{datetime.date.today().isoformat()}-{topic}"
 
 
 SPAWNED_PREFIX = "worktree-"
@@ -3297,10 +3315,19 @@ def adopt_spawned(toplevel, branch, main, quiet=False):
         if quiet or not spawned(toplevel, branch):
             return branch, None
         return branch, (f"⚠ {branch} has commits of its own, so it was not renamed to claude/* — "
-                        f"checkpoints stay off here until it is (git branch -m {branch} {branch_recipe()})")
+                        f"checkpoints stay off here until it is (git branch -m {branch} {branch_recipe(top=toplevel)})")
     topic = re.sub(r"[^a-z0-9-]+", "-", branch[len(SPAWNED_PREFIX):].lower()).strip("-") or "session"
-    new = branch_recipe(topic)
+    if not host_word(toplevel):
+        return branch, None if quiet else (f"⚠ {branch} was not renamed to claude/*: the scope registry does not read, so no "
+                                           f"host word can be told; checkpoints stay off here until it does")
+    # its name is the worktree's, which two hosts may both use on one day: own_word keeps them apart, unfetched pushes too
+    new = made = branch_recipe(topic, toplevel)
     try:
+        if hasattr(common, "is_standin") and common.is_standin(made.split("/")[1]):   # this host may have pushed it from another clone: a taken name
+            for n in range(2, 100):
+                if not _git_ok(toplevel, "show-ref", "--quiet", "--verify", f"refs/remotes/origin/{new}"):
+                    break
+                new = f"{made}-{n}"
         renamed = not _git_ok(toplevel, "show-ref", "--quiet", "--verify", f"refs/heads/{new}") \
             and _git_ok(toplevel, "branch", "-m", branch, new)
     except subprocess.TimeoutExpired:
@@ -3350,7 +3377,7 @@ def worktree_required_reason(toplevel, main=None, via=None, workflow=None):
                 f"isn't that. Make the change on a claude/* branch instead: in this session's "
                 f"own worktree if it is the same repo, or in a worktree of that repo:\n"
                 f"   git -C {toplevel} worktree add {toplevel}/.claude/worktrees/<topic> "
-                f"-b {branch_recipe()} {main}\n"
+                f"-b {branch_recipe(top=toplevel)} {main}\n"
                 f"and run the write there (`cd <that worktree> && git …`). Don't retry the same "
                 f"write here — it will be denied again.")
     return (f"⛔ The checkout {toplevel} stays on {main} — writes are blocked there so the user's "
@@ -3360,7 +3387,7 @@ def worktree_required_reason(toplevel, main=None, via=None, workflow=None):
             f"resolving it (add/commit/checkout/reset/restore/rm, and editing tracked "
             f"files) — but this command isn't part of that. Create a worktree and do the "
             f"work there instead:\n"
-            f"1. git worktree add .claude/worktrees/<topic> -b {branch_recipe()} {main}\n"
+            f"1. git worktree add .claude/worktrees/<topic> -b {branch_recipe(top=toplevel)} {main}\n"
             f"{env_link_line(toplevel)}"
             f"2. EnterWorktree with path .claude/worktrees/<topic>\n"
             f"Don't retry the same write here — it will be denied again.")
@@ -3382,7 +3409,7 @@ def lock_reason(owner, toplevel, main=None, state=None):
             f"Two sessions writing one folder mix each other's edits and commits, so writes "
             f"here are blocked. Don't retry or work around this — tell the user and offer:\n"
             f"1. Move this session to its own worktree (safe to do; rule: git-workflow):\n"
-            f"   git worktree add .claude/worktrees/<topic> -b {branch_recipe()} {main}\n"
+            f"   git worktree add .claude/worktrees/<topic> -b {branch_recipe(top=toplevel)} {main}\n"
             f"{env_link_line(toplevel)}"
             f"   then EnterWorktree with path .claude/worktrees/<topic>\n"
             f"2. Or close the other session; the lock frees when it exits "
@@ -3615,7 +3642,9 @@ def checkpoint(summary_path, prompts, fallback, claude_made_it, session, respons
         summary = derive_summary(response)
         derived = True
     message = build_message(summary, prompts, fallback, claude_made_it, session)
-    git("commit", "-q", "-F", "-", input=message)
+    # a torn registry never costs the work its commit, nor does a core from before the rule (git's own identity)
+    ident = common.commit_names(ROOT, "checkpoint") if hasattr(common, "commit_names") else None
+    git("commit", "-q", "-F", "-", input=message, env={**os.environ, **ident} if ident else None)
     gd = git("rev-parse", "--absolute-git-dir", check=False).stdout.strip()
     tl = git("rev-parse", "--show-toplevel", check=False).stdout.strip()
     br = git("symbolic-ref", "--quiet", "--short", "HEAD", check=False).stdout.strip()
@@ -3649,7 +3678,7 @@ def open_wip_pr(branch, session):
     if not tok or common.find_pr(slug, branch, tok):
         return None
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1]).replace("-", " ")
-    body = (f"Agent work in progress on **{common.host_name()}**, session `{session[:8]}`.\n\n"
+    body = (f"Agent work in progress on **{host_word() or 'a host unnamed here'}**, session `{session[:8]}`.\n\n"
             f"Checkpoints are committed here every turn; `/finish` rewrites the history and drops the "
             f"WIP before this is ready to merge.\n\nOpened by wharf's `hooks/checkpoint.py`.")
     pr = common.open_pr(slug, branch, MAIN, f"WIP: {topic}", body, tok)
@@ -3728,7 +3757,7 @@ def spent_note(branch, held):
     return (f"⛔ not pushed: {branch} already landed as #{held['number']}"
             + (f" ({held['url']})" if held.get("url") else "")
             + " — this worktree is spent; its new commits stay local. Start new work on a fresh branch:\n"
-            f"   git -C {top} worktree add {top}/.claude/worktrees/<topic> -b {branch_recipe()} {MAIN}")
+            f"   git -C {top} worktree add {top}/.claude/worktrees/<topic> -b {branch_recipe(top=top)} {MAIN}")
 
 
 def spent_context(branch, held):

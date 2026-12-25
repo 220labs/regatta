@@ -6283,7 +6283,7 @@ def landing_mark(where, base=None, dry=False, startup=False):
                 ", ".join("%s %s" % (d, s_) for d, s_, _ in marks),
                 "\n".join("- %s %s: %s" % m for m in marks), MARKED_TRAILER))
             r = subprocess.run(["git", "-C", str(top), "commit", "-q", "-F", "-", "--"] + sorted(set(files)),
-                               input=msg, text=True, capture_output=True)
+                               input=msg, text=True, capture_output=True, env=commit_env(top))
             if r.returncode:
                 raise Stop("steps not marked, nothing left written: the commit failed: %s" % (r.stderr or r.stdout).strip())
             committed = {(top / f).resolve() for f in files}
@@ -12050,7 +12050,7 @@ def serve_commit(top: Path, rel: str, branch: str, head: str, new_text: str, wha
         tree = subprocess.run(["git", "-C", str(top), "write-tree"], env=env, capture_output=True, text=True,
                               check=True, timeout=SERVE_NET_TIMEOUT).stdout.strip()
     sha = subprocess.run(["git", "-C", str(top), "commit-tree", tree, "-p", head, "-F", "-"], input=msg,
-                         capture_output=True, text=True, check=True, timeout=SERVE_NET_TIMEOUT).stdout.strip()
+                         capture_output=True, text=True, check=True, timeout=SERVE_NET_TIMEOUT, env=commit_env(top)).stdout.strip()
     # the index's entry first, or the doc would read as staged back to its old text and a later partial commit would
     # revert the answer under an agent's trailer (the landing's review: a lock held past the retries left it stale);
     # where it stays held, nothing is committed. A swap refused after it puts the entry back to whatever HEAD now holds.
@@ -12990,16 +12990,16 @@ def _kill_git(proc) -> None:
             return
 
 
-def _run_git_raw(top, args, text=True, timeout=None, input=None, low_prio=False):
+def _run_git_raw(top, args, text=True, timeout=None, input=None, low_prio=False, env=None):
     """Run git in TOP, killing it on timeout or interruption. Git stays in the caller's process group (never a
     session of its own), so a group kill aimed at the caller (Watch's overrun kill, helm's bound on a pass) ends
     the walk too, as dispatch-queue's `_clone_run` keeps it (the landing review, 2026-12-14)."""
     cmd = _low_priority_prefix(low_prio) + ["git", "-C", str(top), *args]
     if timeout is None:
         return subprocess.run(cmd, input=input, stdin=None if input is not None else subprocess.DEVNULL,
-                              capture_output=True, text=text, timeout=timeout)
+                              capture_output=True, text=text, timeout=timeout, env=env)
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text)
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text, env=env)
     done = False
     try:
         out, err = proc.communicate(input=input, timeout=timeout)
@@ -13016,9 +13016,21 @@ def _run_git_raw(top, args, text=True, timeout=None, input=None, low_prio=False)
             _kill_git(proc)
 
 
-def git(top, *args, check=True, timeout=None, input=None, low_prio=False):
+def commit_env(top):
+    """The environment of a commit in TOP: the core's commit_env (in an open repo no name of a confidential scope).
+    None, this process's own, with a core from before the rule. Stop where the scope registry does not read."""
+    common = _common()
+    if not hasattr(common, "commit_env"):
+        return None
+    try:
+        return common.commit_env(top)
+    except common.HostWordError as e:
+        raise Stop("nothing committed: %s" % e)
+
+
+def git(top, *args, check=True, timeout=None, input=None, low_prio=False, env=None):
     eff_timeout = GIT_TIMEOUT if timeout is None else timeout
-    r = _run_git_raw(top, args, text=True, timeout=eff_timeout, input=input, low_prio=low_prio)
+    r = _run_git_raw(top, args, text=True, timeout=eff_timeout, input=input, low_prio=low_prio, env=env)
     if r.returncode and (check or (GIT_STRICT and r.returncode == 124)):
         raise Stop("git %s: %s" % (" ".join(args), (r.stderr or r.stdout).strip()))
     return r
@@ -14334,7 +14346,7 @@ def pull(memo):
     else:
         if git(top, "status", "--porcelain", "--untracked-files=no").stdout.strip():
             raise Stop("this branch and GitHub both moved, and uncommitted work blocks a rebase; commit it, then pull again")
-        r = git(top, "rebase", "-q", ref, check=False)
+        r = git(top, "rebase", "-q", ref, check=False, env=commit_env(top))
         if r.returncode:
             git(top, "rebase", "--abort", check=False)
             raise Stop("rebase onto GitHub's %s conflicts — left as it was; resolve by hand:\n%s" % (branch, r.stdout + r.stderr))
@@ -20409,7 +20421,7 @@ def plumb_commit(loc, new_text, what, saved_by=(), items=(), event=None):
         tree = subprocess.run(["git", "-C", str(top), "write-tree"], env=env, capture_output=True, text=True, check=True).stdout.strip()
     msg = takein_message(rel, what, saved_by, items, "the lookout", event)
     sha = subprocess.run(["git", "-C", str(top), "commit-tree", tree, "-p", loc["base"], "-F", "-"], input=msg,
-                         capture_output=True, text=True, check=True).stdout.strip()
+                         capture_output=True, text=True, check=True, env=commit_env(top)).stdout.strip()
     b = loc["branch"]
     if loc.get("origin_only"):
         # onto origin's tip, this host's diverged branch untouched (plumb_where): the commit itself is pushed, and the
@@ -21418,6 +21430,7 @@ def _stand_apply(memo, at_once=False, only=None):
     bad = [it["id"] for it in items if it["id"] in ids and not answered(it, nl)]
     if bad:
         raise Stop("the replies did not take for %s — nothing written" % ", ".join(bad))
+    env = commit_env(top)   # its Stop, on a torn scope registry, before anything is written
     p.write_text(new)
     try:  # E14: the record says the deadline answered, and whether the owner had looked; in the same commit
         stamp(p, stood=True)
@@ -21448,7 +21461,7 @@ def _stand_apply(memo, at_once=False, only=None):
                "of docs/design-docs-2026-10-14.md). The answer blocks stay empty; the replies are the record.\n%s\n%s\n"
                % (st["doc"], stood_ids, deadline, still, STOOD_TRAILER))
     r = subprocess.run(["git", "-C", str(top), "commit", "-q", "-F", "-", "--", st["doc"]] + [f for f in also if f != st["doc"]],
-                       input=msg, text=True, capture_output=True)
+                       input=msg, text=True, capture_output=True, env=env)
     if r.returncode:
         if at_once:   # the ask goes to the owner instead (bin/ask relay): the doc must not read as answered meanwhile
             for q, text in before.items():   # its set's files too: keel_stamp may have rewritten their Status lines
@@ -23858,11 +23871,16 @@ def host_dark(h):
     host ran none, so the doc's answers on a step's branch were deferred to a host that never read them)."""
     if not h:
         return False   # no host named: the hosts ref is never read for it
-    if "hosts" not in PEER_MEMO:
-        PEER_MEMO["hosts"] = _hosts_rows()
-    rows = PEER_MEMO["hosts"]
+    rows = fleet_rows()
     row = rows.get(host_key(h)) if isinstance(rows, dict) and h else None
     return isinstance(row, dict) and row.get("lookout") is False
+
+
+def fleet_rows():
+    """_hosts_rows, read once a pass."""
+    if "hosts" not in PEER_MEMO:
+        PEER_MEMO["hosts"] = _hosts_rows()
+    return PEER_MEMO["hosts"]
 
 
 def _hosts_rows():
@@ -24954,11 +24972,25 @@ def take_keep(req, how):
             req["take"] = take
 
 
-def wake_branch(branch):
+def wake_branch(branch, top=None):
     """The wake host whose branch this is, or None: the branch's first host (`claude/<host>/…`, the one name every host
-    reads alike) named in WAKE_KEY. A session that moved, or runs elsewhere, is rule 2's before this is read."""
+    reads alike) named in WAKE_KEY, or the one wake host a stand-in there is for in TOP (the core's standin_hosts): a bare
+    one only where no other host of the hosts ref may have made the branch, so never where that ref does not read. A
+    session that moved, or runs elsewhere, is rule 2's before this is read."""
     parts = str(branch or "").split("/")
-    return parts[1].lower() if len(parts) > 2 and parts[0] == "claude" and parts[1].lower() in wake_words() else None
+    if len(parts) < 3 or parts[0] != "claude":
+        return None
+    word, wakes, common = parts[1].lower(), wake_words(), _common()
+    try:
+        if not top or not hasattr(common, "may_stand_in") or not common.may_stand_in(top, word):   # none: an older core
+            return word if word in wakes else None
+        made = common.standin_hosts(top, word, wakes)
+        if len(made) == 1 and common.host_word(top, made[0]) == word:
+            rows = fleet_rows()
+            made = common.standin_hosts(top, word, [*wakes, *rows]) if rows else []
+    except common.HostWordError:
+        return None
+    return made[0] if len(made) == 1 else None
 
 
 def take_due(ev, here, was=None):
@@ -24968,7 +25000,7 @@ def take_due(ev, here, was=None):
     overrides rule 3's one-pass wait and run_where's `unseen` and `unknown` there."""
     if not (ev.get("key") and ev.get("top") and take_prefix(ev)):
         return None
-    host = wake_branch(ev.get("branch"))
+    host = wake_branch(ev.get("branch"), ev["top"])
     if not host:
         return None
     if host == here.lower():
@@ -27013,12 +27045,12 @@ def lookout_act(ev, here, runs, dry):
     if due is not None:   # S7's 180 s rule: on a wake host's branch the wake host takes on sight, or is unavailable
         if due:
             return dict(row, **lookout_waits(ev, "%s; on %s's branch a take is awaited until %ds after the event (%ds left)"
-                                             % (why, wake_branch(ev["branch"]), take_knob("WAIT", TAKE_WAIT), due), was))
+                                             % (why, wake_branch(ev["branch"], ev["top"]), take_knob("WAIT", TAKE_WAIT), due), was))
         stood = None if dry else take_standing(ev, here, was)
         if stood:
             return dict(row, **stood)
         row["fallback"] = "no take %ds after the event on %s's branch: %s overridden (%s)" % (
-            take_knob("WAIT", TAKE_WAIT), wake_branch(ev["branch"]), where, why)
+            take_knob("WAIT", TAKE_WAIT), wake_branch(ev["branch"], ev["top"]), where, why)
         where, why = "none", None
     if where in ("unknown", "queued", "unseen"):
         return dict(row, **lookout_waits(ev, why, was))

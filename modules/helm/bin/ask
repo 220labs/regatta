@@ -233,14 +233,28 @@ def memo():
     return _MEMO[key]
 
 
-def git(top, *args, check=True):
+def git(top, *args, check=True, env=None):
     # errors="replace": a hook's odd byte is no failed read of a commit that git made or refused
-    r = subprocess.run(["git", "-C", str(top)] + list(args), capture_output=True, text=True, errors="replace")
+    r = subprocess.run(["git", "-C", str(top)] + list(args), capture_output=True, text=True, errors="replace",
+                       env=env)
     if check and r.returncode:
         e = SystemExit("ask: git %s: %s" % (" ".join(args), r.stderr.strip()[:300]))
         e.stderr = r.stderr   # whole, for kept_status: a hook's own lines come before git's
         raise e
     return r.stdout.strip()
+
+
+def outbound(top, host=None):
+    """(HOST as a commit message in TOP may name it, the environment of a commit there): the core's host_word and
+    commit_identity; HOST and None, git's own, with a core from before the rule. SystemExit as git()'s, where the scope
+    registry does not read."""
+    common = helmlib._common()
+    if not hasattr(common, "commit_env"):
+        return host, None
+    try:
+        return host and common.host_word(top, host), common.commit_env(top)
+    except common.HostWordError as e:
+        raise SystemExit("ask: nothing committed: %s" % e)
 
 
 def repo_top(path):
@@ -887,16 +901,17 @@ def git_road(top, branch, rel, item, ctx, dry=False):
     host = ctx.get("manager_host")
     if dry:
         return "git", "dry-run", "would commit the ask's trailers on %s and push it; %s's ask poll hails the skipper" % (branch, host)
-    msg = ("Ask relay: %s %s, by git to its skipper on %s\n\nThis host has no road to %s (no ssh alias, no Talk key): "
-           "its ask poll reads this branch and hails the skipper (bin/ask, git_road).\n\nAsk: %s#%s\n%s: %s#%s %s\n"
-           % (rel, item, host, host, rel, item, SKIPPER_TRAILER, rel, item, ctx["manager"]))
     try:
+        named, env = outbound(top, host)
+        msg = ("Ask relay: %s %s, by git to its skipper on %s\n\nThis host has no road to %s (no ssh alias, no Talk key): "
+               "its ask poll reads this branch and hails the skipper (bin/ask, git_road).\n\nAsk: %s#%s\n%s: %s#%s %s\n"
+               % (rel, item, named, named, rel, item, SKIPPER_TRAILER, rel, item, ctx["manager"]))
         # the tree of the head read here, not HEAD's again: a commit in between would be lost from it (the
         # compare-and-swap below refuses that case anyway). A git that fails — no identity on a node, a
         # checkpoint commit winning the swap — leaves the road untaken: the relay parks for the owner, its
         # WAITING line and ask.json written, never an exit that leaves the run no line to end on (round 1)
         head = git(top, "rev-parse", "HEAD")
-        new = git(top, "commit-tree", head + "^{tree}", "-p", head, "-m", msg)
+        new = git(top, "commit-tree", head + "^{tree}", "-p", head, "-m", msg, env=env)
         git(top, "update-ref", "-m", "ask relay: git road", "refs/heads/" + branch, new, head)
     except SystemExit as e:
         print("  git: skipped — %s" % str(e)[:200])
@@ -1515,7 +1530,7 @@ def write_feedback(doc, row, m, top, rel):
         # --only uses Git's temporary index: unrelated staged paths stay out, and a failed commit
         # leaves the caller's index intact. Never add/reset the document in the caller's index.
         git(top, "commit", "-q", "--only", "-m", "Feedback: %s\n\nBoard-Event: %s\nSaved-By: %s" %
-            (rel, eid, m.viewer_name(row.get("from") or "")), "--", rel)
+            (rel, eid, m.viewer_name(row.get("from") or "")), "--", rel, env=outbound(top)[1])
     except (SystemExit, OSError):
         if git(top, "rev-parse", "HEAD") == head and doc.read_bytes() == proposed:
             doc.write_bytes(original)
@@ -1625,7 +1640,7 @@ def write_answer(doc, item, line, m, top, rel, frm, commit=True):
             if added:
                 git(top, "add", "--", spec)
             git(top, "commit", "-q", "--only", "-m",
-                "Answer: %s %s relayed from %s\n\nAsk-Answered: %s#%s" % (rel, item, frm, rel, item), "--", spec)
+                "Answer: %s %s relayed from %s\n\nAsk-Answered: %s#%s" % (rel, item, frm, rel, item), "--", spec, env=outbound(top)[1])
             sha = git(top, "rev-parse", "HEAD", check=False) or None
     except BaseException as e:   # cq: broad-except put back and raised again, unless the commit landed all the same
         # no commit, no answer: the doc goes back as it was, so a kept pending row retries clean. Judged by this answer's
@@ -3605,9 +3620,10 @@ def row_outcome(r, rel, status, why, commit=None, store=None):
 
 
 # git's words for a commit another process or an unfinished merge holds up, and write_answer's for a rebase or a conflict;
-# any other refusal is this tree's own. Git's own lines only: a hook's output comes in the same stderr
+# any other refusal is this tree's own. Git's own lines only: a hook's output comes in the same stderr. And outbound's,
+# for a scope registry that does not read now
 PASSING_GIT_RE = re.compile(r"(?m)^(?:fatal|error): .*(?:File exists|cannot lock ref|[Aa]nother git process|partial commit during a)|"
-                            + re.escape(UNSETTLED))
+                            + re.escape(UNSETTLED) + r"|^ask: nothing committed: ")
 
 
 def kept_status(e):

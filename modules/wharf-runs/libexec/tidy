@@ -761,6 +761,19 @@ def fmt_iso(epoch):
     return dt.datetime.fromtimestamp(float(epoch), tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def branch_host(repo, here, own=False):
+    """HERE as a branch tidy makes in REPO may carry it (the core's host_word: a neutral stand-in in an open repo where
+    the name holds a confidential scope's), or None where the scope registry does not read: no branch is made then.
+    OWN: for a topic every host's pass uses, the stand-in marked as this host's (own_word)."""
+    try:
+        return (common.own_word if own else common.host_word)(repo, here or "host")
+    except common.HostWordError:
+        return None
+
+
+NO_HOST_WORD = "the scope registry does not read, so no branch can be named"
+
+
 def host_here():
     return (os.environ.get("TIDY_HOST") or common.host_name() or "").strip().lower()
 
@@ -1406,7 +1419,7 @@ def collect_prs(repos, holds, here, wh_verdict, wh_line, now_ep, fence=None):
                     c1["skipped_main_red"].append(dict(base_rec, reason="main check.yml was red at PR run"))
                     continue
                 fix_topic = fit_fix_topic(topic)
-                fix_br = "claude/%s/%s-%s" % (here or "host", today, fix_topic) if fix_topic else None
+                fix_br = "claude/%s/%s-%s" % (branch_host(repo, here) or "<host>", today, fix_topic) if fix_topic else None
                 c1["items"].append(dict(
                     base_rec,
                     slug=slug,
@@ -1572,13 +1585,15 @@ def _summarize_rows(rows, is_laptop, source):
 
 
 def laptop_github_standin(laptop_name, repos, open_prs_by_repo):
-    """Stand in from origin/GitHub when the laptop does not answer ssh."""
-    prefix = "claude/%s/" % laptop_name
+    """Stand in from origin/GitHub when the laptop does not answer ssh: the branches under its name and, where it is named
+    after a scope, its stand-ins. One under the bare word may be another host's: taken as the laptop's, it reads as
+    checked out there, never as work nobody has."""
     standin_rows = []
     for repo in repos:
+        prefix = tuple("claude/%s/" % w for w in sorted(
+            common.host_words(repo, laptop_name) | {branch_host(repo, laptop_name, own=True) or laptop_name}))
         refs_raw = git_out(
-            repo, "for-each-ref", "--format=%(refname:short)",
-            "refs/remotes/origin/claude/%s/" % laptop_name,
+            repo, "for-each-ref", "--format=%(refname:short)", *("refs/remotes/origin/" + p for p in prefix),
         ) or ""
         seen_br = set()
         for rshort in refs_raw.splitlines():
@@ -3001,6 +3016,8 @@ class Apply:
         self.moved = []   # S6: this host's stale worktrees moved to origin's tip (no start)
         self.week = None
         self.unread_peers = 0
+        self.fenced = 0   # hosts a confidential scope keeps out of the pass, any of them behind a stand-in
+        self.fleet = None   # the fleet list's host names, None unread; never in the report, which may not name a fenced one
         self._week_fn = week_refusal_fn
         self._week_read = {}
 
@@ -3037,10 +3054,18 @@ class Apply:
         return r.returncode, r.stdout or "", r.stderr or ""
 
     def git(self, cwd, *args, timeout=60):
-        """A git write's run: the pass's environment, never a lock-free read's."""
+        """A git write's run: the pass's environment, never a lock-free read's; a commit's identity as the repo may
+        have it (common.commit_env), judged in the environment it runs in, the caller's own four settings put back."""
+        env = dict(apply_env(), GIT_TERMINAL_PROMPT="0")
+        if args[:1] == ("commit",):
+            try:
+                env.update({k: os.environ[k] for k in common.standin_identity("") if k in os.environ})
+                env = common.commit_env(cwd, env)
+            except common.HostWordError as exc:
+                return subprocess.CompletedProcess(args, 1, "", str(exc))
         try:
             r = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True, timeout=timeout,
-                               env=dict(apply_env(), GIT_TERMINAL_PROMPT="0"), stdin=subprocess.DEVNULL)
+                               env=env, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as exc:
             return subprocess.CompletedProcess(args, 125, "", str(exc))
         return r
@@ -3155,12 +3180,16 @@ def ready_pr_refusal(ap, slug, branch):
     return None
 
 
-def busy_refusal(branch, repo, repos, c4_hosts, here=None, unread_peers=0):
+def busy_refusal(branch, repo, repos, c4_hosts, here=None, unread_peers=0, fenced=0, fleet=None):
     """Why BRANCH is skipped as live or locked on a host, or None (the morning's (d)): a worktree locked (git's lock,
     an owner.json under 2 h) or a live session on it, on any host read; a host whose name the branch carries that did
     not read, or was never read at all (no row: a fleet ref unread, no ssh road, a fenced host), is unknown, so skipped
     too. The laptop's GitHub stand-in is no unread host for a branch another host made, but a branch the laptop's
-    name carries is unknown under it: GitHub shows no live session, so C1 on it waits for a pass the laptop answers."""
+    name carries is unknown under it: GitHub shows no live session, so C1 on it waits for a pass the laptop answers.
+    A stand-in names no host, though a machine be called so too: it is as busy as the hosts read say only where each host
+    of FLEET (the fleet list's names, None unread) or of C4 that it may stand for was read whole over ssh or here, and at
+    least one is known. A bare one, which any host may share, also needs FLEET read and no host FENCED from the pass; the
+    mark of one that carries it names its host."""
     rk = _canon_repo_key(repo, repos)
     for h, v in sorted((c4_hosts or {}).items()):
         for b in v.get("busy_branches") or ():
@@ -3176,7 +3205,18 @@ def busy_refusal(branch, repo, repos, c4_hosts, here=None, unread_peers=0):
     owner = parts[1] if len(parts) >= 3 else None
     if not owner:
         return None
-    v = (c4_hosts or {}).get(owner)
+    rows = c4_hosts or {}
+    v = rows.get(owner)
+    try:
+        standin = common.may_stand_in(repo, owner)
+        made = common.standin_hosts(repo, owner, [*(fleet or ()), *rows]) if standin else []
+    except common.HostWordError:
+        standin, made = True, []
+    if standin:
+        read = made and all(h in rows and rows[h].get("complete", True) and rows[h].get("source") != "github-standin"
+                            for h in made)
+        return "the host behind %s may be one this pass did not read: a live session there is unknown" % owner \
+            if not read or (not re.search(r"-x[0-9a-f]{8}$", owner) and (fenced or not fleet)) else None
     if v is None and owner != (here or ""):
         return "%s's worktrees were not read: a live session there is unknown" % owner
     if v is not None and v.get("source") == "github-standin":
@@ -3249,7 +3289,7 @@ def act_c1(ap, item, repos, c4_hosts, today):
     """C1: `lander-hold` on the PR first, then a fix seed beside its branch, dispatched (never a push onto the PR)."""
     key = "%s#%s" % (Path(item["repo"]).name, item["number"])
     repo, branch, slug = Path(item["repo"]), item["branch"], item.get("slug") or ""
-    why = ap.room() or busy_refusal(branch, repo, repos, c4_hosts, ap.here, ap.unread_peers)
+    why = ap.room() or busy_refusal(branch, repo, repos, c4_hosts, ap.here, ap.unread_peers, ap.fenced, ap.fleet)
     if why:
         return ap.note("skipped", "C1", key, why)
     if not item.get("fix_topic"):
@@ -3285,7 +3325,10 @@ def act_c1(ap, item, repos, c4_hosts, today):
         # pickup's --beside would take a local tip ahead of origin's: a stale-looking local ref is never the base
         return ap.note("skipped", "C1", key, "the local %s (%s) is not in the PR's head: judged by origin's" % (
             branch, local[:8]))
-    seed_guess = "claude/%s/%s-%s" % (ap.here, today, item["fix_topic"])
+    word = branch_host(repo, ap.here)
+    if not word:
+        return ap.note("skipped", "C1", key, NO_HOST_WORD)
+    seed_guess = "claude/%s/%s-%s" % (word, today, item["fix_topic"])   # pickup's own name for it
     why = ap.week_refusal(repo) or automerge_hold_refusal(repo) or lander_round_refusal(repo, branch) \
         or earlier_seed(repo, item["fix_topic"]) or ready_pr_refusal(ap, slug, seed_guess)
     if why:
@@ -3499,7 +3542,7 @@ def act_c2(ap, item, repos, c4_hosts):
         return ap.note("skipped", "C2", key, "pr stuck's request names no worktree at the PR's head")
     if item.get("queue_hold"):
         return ap.note("skipped", "C2", key, "held by the queue: %s" % item["queue_hold"])
-    why = ap.room() or busy_refusal(branch, repo, repos, c4_hosts, ap.here, ap.unread_peers) \
+    why = ap.room() or busy_refusal(branch, repo, repos, c4_hosts, ap.here, ap.unread_peers, ap.fenced, ap.fleet) \
         or ap.week_refusal(repo) or lander_armed_refusal(wt)
     if why:
         return ap.note("skipped", "C2", key, why)
@@ -3545,7 +3588,10 @@ def act_c8(ap, repo, paths, open_prs, today):
     if not slug:
         return ap.note("skipped", "C8", key, "origin is not a GitHub repo")
     main_br = common.primary_branch(repo)
-    branch = "claude/%s/%s-%s" % (ap.here, today, STRAY_TOPIC)
+    word = branch_host(repo, ap.here, own=True)
+    if not word:
+        return ap.note("skipped", "C8", key, NO_HOST_WORD)
+    branch = "claude/%s/%s-%s" % (word, today, STRAY_TOPIC)
     why = ap.room()
     if why:
         return ap.note("skipped", "C8", key, why)
@@ -4238,12 +4284,14 @@ def act_worktrees(ap, report, repos, today, holds, fence):
                 move_worktree(ap, repo, row, holds, fence, today)
 
 
-def run_apply(report, repos, here, now_ep, max_starts, open_prs_by_repo, holds=None, fence=None):
+def run_apply(report, repos, here, now_ep, max_starts, open_prs_by_repo, holds=None, fence=None, fleet=None):
     """The actions `--apply` takes over this census: C1, C2 (S8), C8, C9, each behind its guards, under the start cap; and
     on every host, its own stale worktrees (C4, S6) under its own key."""
     ap = Apply(here, max_starts)
     cls = report["classes"]
     ap.unread_peers = int(cls["C4"].get("unread_peers") or 0)
+    ap.fenced = int((report.get("confidential") or {}).get("hosts") or 0)
+    ap.fleet = fleet
     today = dt.datetime.fromtimestamp(now_ep).strftime("%Y-%m-%d")   # local, as pickup names its seed
     gh_run = report["github"]["status"] == "run"
     # the week: one read for the pass, on the first repo; past it the pass reports only (D1-A)
@@ -5076,6 +5124,15 @@ def own_branch_why(repo, ref, main_ref):
     return "%s has commits of its own and no %s: not tidy's report branch" % (ref, REPORT_MARK)
 
 
+def report_names(host, word):
+    """(pattern, sort key) of the report branches of HOST in a repo whose word for it is WORD: under either, as one made
+    before the rule keeps the host's own name, or under an earlier stand-in with HOST's mark; the newest day last,
+    WORD's after another's of its day."""
+    words = "|".join([re.escape(w) for w in sorted({word, host or word})] + [r"[a-z0-9]+-" + common.own_mark(host or word)])
+    return (re.compile(r"^claude/(?:%s)/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s$" % (words, REPORT_TOPIC)),
+            lambda b: (b.rsplit("/", 1)[-1], b.split("/")[-2] == word))
+
+
 def report_branch(ap, repo, today):
     """(worktree, branch, on_origin, why): this host's report branch (`claude/<host>/<date>-tidy-report`, made once and
     kept) checked out in the repo's `tidy-report` worktree (under its worktrees folder), made off origin's main where it is new. WHY refuses it."""
@@ -5090,10 +5147,14 @@ def report_branch(ap, repo, today):
     locs = git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/")
     if heads is None or locs is None:
         return None, None, False, "the branches did not read"
-    pat = re.compile(r"^claude/%s/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s$" % (re.escape(ap.here), REPORT_TOPIC))
-    remote = sorted(m.group(1) for m in (re.search(r"\trefs/heads/(\S+)$", ln) for ln in heads.splitlines())
-                    if m and pat.match(m.group(1)))
-    local = sorted(b for b in locs.splitlines() if pat.match(b))
+    word = branch_host(repo, ap.here, own=True)
+    if not word:
+        return None, None, False, NO_HOST_WORD
+    pat, newest = report_names(ap.here, word)
+    remote = [m.group(1) for m in (re.search(r"\trefs/heads/(\S+)$", ln) for ln in heads.splitlines())
+              if m and pat.match(m.group(1))]
+    # one under the host's own name goes on only where origin has it: a push never publishes that name anew
+    local = [b for b in locs.splitlines() if pat.match(b) and (b in remote or b.split("/")[1] == word)]
     wt = repo / ".claude" / "worktrees" / REPORT_TOPIC
     # a worktree folder deleted by hand stays registered, and a plain add refuses its path: force only that path
     gone = not wt.exists() and any(
@@ -5102,6 +5163,7 @@ def report_branch(ap, repo, today):
     add = ("worktree", "add", "-q") + (("-f",) if gone else ())
     if wt.exists():
         cur = git_out(wt, "symbolic-ref", "--short", "HEAD")
+        # one checked out here under the host's own name or an earlier stand-in of its own is still this host's
         if not cur or not pat.match(cur):
             return None, None, False, "%s holds %s, not this host's report branch" % (wt, cur or "no branch")
         # a worktree is tidy's only with its marker (written when tidy made it, committed with its first report): a
@@ -5116,10 +5178,14 @@ def report_branch(ap, repo, today):
         sr = git_run(wt, "status", "--porcelain", "-uall")
         if sr.returncode or any(not ln[3:].startswith(REPORT_DIR + "/") for ln in sr.stdout.splitlines()):
             return None, None, False, "%s has changes outside %s/ (or did not read): a session is here" % (wt, REPORT_DIR)
+        if cur not in remote and cur.split("/")[1] != word:   # nor is a name the word replaced pushed anew from a kept worktree
+            old, cur = cur, "claude/%s/%s" % (word, cur.rsplit("/", 1)[-1])
+            if ap.git(wt, "branch", "-m", old, cur).returncode:
+                return None, None, False, "%s holds %s, which did not take the name %s" % (wt, old, cur)
         return wt, cur, cur in remote, None
     mref = "refs/remotes/origin/%s" % main_br
-    today_br = "claude/%s/%s-%s" % (ap.here, today, REPORT_TOPIC)
-    cands = sorted(set(remote) | set(local))
+    today_br = "claude/%s/%s-%s" % (word, today, REPORT_TOPIC)
+    cands = sorted(set(remote) | set(local), key=newest)
     if cands:   # the newest that is tidy's own: a build's branch that shares the name never hides it
         own = []
         for b in cands:
@@ -5185,15 +5251,16 @@ def write_marks(repos, until_ep, now_ep, here):
 
 def report_window_until(repo):
     """The `Window:` end of the newest report this host's report branch holds on origin that moved the mark's way: read
-    from the repo's own `refs/remotes/origin/claude/<host>/<date>-tidy-report` (no fetch, no worktree needed; the newest
+    from the repo's own `refs/remotes/origin/claude/<host>/<date>-tidy-report`, as report_names finds them (no fetch, no worktree needed; the newest
     such ref with tidy's marker), its window a default one every read of which finished (`(mark; whole)` or
     `(24h; whole)`); None where none is. A report that was only written, or for an explicit window, or for one that did
     not read whole, says nothing of where the next window starts."""
-    here = host_here()
-    pat = re.compile(r"^refs/remotes/origin/claude/%s/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s$" % (re.escape(here), REPORT_TOPIC))
-    refs = git_out(repo, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/claude/%s/" % here)
-    cands = sorted(r for r in (refs or "").splitlines()
-                   if pat.match(r) and git_run(repo, "cat-file", "-e", "%s:%s" % (r, REPORT_MARK)).returncode == 0)
+    here = host_here()   # report_branch's word: a bare stand-in may be another host's, whose window would skip events
+    pat, newest = report_names(here, branch_host(repo, here, own=True) or here)
+    top = "refs/remotes/origin/"
+    refs = git_out(repo, "for-each-ref", "--format=%(refname)", top + "claude/")
+    cands = sorted((r for r in (refs or "").splitlines() if pat.match(r[len(top):])
+                    and git_run(repo, "cat-file", "-e", "%s:%s" % (r, REPORT_MARK)).returncode == 0), key=newest)
     if not cands:
         return None
     ref = cands[-1]
@@ -5756,7 +5823,8 @@ def census_main(args):
             not_verified.append(why)
         if args.max_starts is not None:
             cap = min(cap, args.max_starts)
-        ap_, report["apply"] = run_apply(report, repos, here, now_ep, cap, open_prs_by_repo, holds=holds, fence=fence)
+        ap_, report["apply"] = run_apply(report, repos, here, now_ep, cap, open_prs_by_repo, holds=holds, fence=fence,
+                                         fleet=hosts_by_name)
         # C11 (S7): the sort and the candidates it files, before the report that names them
         c11["sort"], sort_notes = intake_todo(report, repos, ap_.week, wh_verdict, now_ep, wh_line)
         not_verified.extend(sort_notes)

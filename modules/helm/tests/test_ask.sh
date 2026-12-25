@@ -5303,6 +5303,8 @@ git -C "$X2" add -A; git -C "$X2" commit -qm d; git -C "$X2" remote add origin "
 out=$(cd "$X2" && env CLAUDE_UNATTENDED=dispatch DISPATCH_DEPTH=1 "$E_SKIP"=sk-far "$E_SKIP_HOST"=farmac-x "$B/ask" relay docs/exit-2026-10-31.md D1 2>&1)
 has "$out" "not pushed" "  a push that fails: no poll can see the ask (round 3)…"
 has "$out" "SAM, THIS SESSION IS WAITING FOR YOU" "  …so the run parks on the WAITING line, not RELAYED"
+check "$(python3 "$(dirname "$0")/host_word_asks.py" "$B" "$B/../../regatta/hooks" "$T" 2>&1 | tail -1)" "ok" \
+  "  a host named after a confidential scope: the git road's commit in an open repo names neither it nor its address"
 echo "  the git road: a skipper on another host no backend reaches (no ssh alias, no key) is asked by a commit on the branch"
 echo "staged" > "$X/staged.txt"; git -C "$X" add staged.txt
 out=$(cd "$X" && env CLAUDE_UNATTENDED=dispatch DISPATCH_DEPTH=1 DISPATCH_MODE=dnd DISPATCH_NEEDS=macos "$E_SKIP"=sk-far "$E_SKIP_HOST"=farmac-x "$B/ask" relay docs/exit-2026-10-31.md D1)

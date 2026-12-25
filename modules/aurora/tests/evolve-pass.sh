@@ -653,4 +653,7 @@ check "$rc $(printf '%s' "$out" | grep -c 'does not verify')" "1 1" "a confident
 check "$([ -f "$EVOLVE_STATE/receipts/$(printf '%s' "$MARK" | tr ':' '-')/2026-11-13-receipt.json" ] && echo written || echo none)" none \
   "  and no receipt is written for it"
 
+check "$(python3 "$D/tests/host_word_records.py" "$D/bin" "$D/../regatta/hooks" "$T" 2>&1 | tail -1)" "ok" \
+  "a host named after a confidential scope: a stand-in on an open anchor's records branch, itself in the scope's own (scope-host-names)"
+
 echo; [ "$fails" -eq 0 ] && echo "evolve-pass: all ok" || { echo "evolve-pass: $fails failed"; exit 1; }

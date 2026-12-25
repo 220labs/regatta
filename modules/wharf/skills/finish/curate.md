@@ -59,6 +59,7 @@ step 4's and step 6's `keel landing` send it to.
    # per planned commit:
    git add <paths> && git commit -F <msgfile>
    ```
+   Step 5's identity goes before each `git commit`; not in view any more (a compaction): ask `<home>/modules/regatta/bin/regatta commit-identity` again.
    Hunks of one file split across commits: `git diff <file> > p`, trim, `git apply --cached p`.
    Final messages: subject + why; **no prompts** (they stay in `-raw`, local only); a
    `Deployed: yes|no|<what>` trailer where a live system is involved; a fix branch's (`bl-bug-`) `Covers:`,

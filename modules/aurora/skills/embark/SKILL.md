@@ -27,7 +27,8 @@ is a D-item in the memo, answered on its course (the 10-24 memo's D2-A, 2026-10-
 - `<logs>/embark-latest.json` names it: `doc`, `branch`, `line` (its `keel line`) and the `dream` it
   covers. When that dream is the newest `<vault>/dreams/<date>.md` and the doc is there, it is this
   week's memo. On the other Mac the file is not there: the memo is on the branch it names,
-  `claude/<host>/<date>-embark` in regatta — fetch it and open its worktree as any branch is picked up.
+  `claude/<host word>/<date>-embark` in regatta (find it by its topic: `git ls-remote origin
+  'refs/heads/claude/*/<date>-embark'`) — fetch it and open its worktree as any branch is picked up.
 - None yet (the night did not run, or ran before the sextant): write it the same way the night does,
   `<base directory>/../../bin/weekly-run embark <vault>` — one path from this skill's base directory.
   It prints `EMBARK <the keel line>` or `FAILED embark <why>`. `--dry-run` prints the memo and writes

@@ -1208,7 +1208,7 @@ def arms_why(reads, floors, room, i, root, text, seen=None):
     dispatch draws at enqueue), else None. FLOORS caches each provider's floor for the pass, ROOM each provider's
     room per project (`<provider> <project>`: a login's eligibility is judged for the item's repo); SEEN, a dict, takes
     the arms read (`arms`), which a slack start is charged by."""
-    # the seed's branch as pickup names it (`claude/<host>/<date>-<slug>`): a bug's topic is a fix's (buildercoin's
+    # a name like the seed's branch, read for its topic alone, so any host word serves: a bug's topic is a fix's (buildercoin's
     # fix_weights), so its arms are the fix odds' where those are set
     branch = i.get("retry_branch") or "claude/%s/%s-%s" % (
         re.sub(r"[^A-Za-z0-9_.-]+", "-", helmlib.host() or "host"), dt.date.today().isoformat(), slug(i))

@@ -367,9 +367,21 @@ def remote(alias, tool, args, timeout=120, capture=True, out=None):
 
 # ---------------------------------------------------------------------------- who sends
 
-def sender():
-    """The sender's id as `sent_by` carries it: this session's, else a plain shell on this Mac."""
-    return os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell@%s" % machine()
+def sender(host=None):
+    """The sender's id as `sent_by` carries it: this session's, else a plain shell on this Mac (HOST, as a brief says it)."""
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or "shell@%s" % (host or machine())
+
+
+def said_host(root):
+    """This host as what is committed to ROOT may name it: the core's host_word, or its own name with a core from before
+    the rule. Refused where the scope registry does not read."""
+    core = helmlib._common()
+    if not hasattr(core, "host_word"):
+        return machine()
+    try:
+        return core.host_word(root, machine())
+    except core.HostWordError as e:
+        raise Refused("nothing sent: %s" % e)
 
 
 def forced_detach():
@@ -562,7 +574,12 @@ def commit_on_branch(root, branch, rel, text, msg, mine=(), move_worktree=True):
         g(root, "read-tree", base, env=env)
         g(root, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, rel), env=env)
         tree = g(root, "write-tree", env=env)
-    commit = g(root, "commit-tree", tree, "-p", base, "-F", "-", input=msg)
+    common = helmlib._common()
+    try:
+        env = common.commit_env(root) if hasattr(common, "commit_env") else None   # none: a core from before the rule
+    except common.HostWordError as e:
+        raise Refused("nothing sent: %s" % e)
+    commit = g(root, "commit-tree", tree, "-p", base, "-F", "-", input=msg, env=env)
     # origin first: it is what the yard reads; this Mac's branch follows, and a move that fails is a
     # line, never a send undone (the commit is on origin already)
     rc, _, err = git(root, "push", "-q", "origin", "%s:refs/heads/%s" % (commit, branch), timeout=120)
@@ -873,8 +890,9 @@ def from_text(a, root, scope_want=None):
     pickup = os.environ.get("HELM_PICKUP") or helmlib.peer("pickup")
     if not pickup:
         raise Refused("wharf-runs' pickup is not here: --text cannot seed a branch (install wharf-runs)")
-    brief = BRIEF.format(topic=topic, host=machine(), date=time.strftime("%Y-%m-%d"), task=task, tier=a.tier or "worker",
-                         sender=sender(), scope=scope)
+    word = said_host(root)   # the brief is committed to the repo: the host as pickup's Seeded-By says it
+    brief = BRIEF.format(topic=topic, host=word, date=time.strftime("%Y-%m-%d"), task=task, tier=a.tier or "worker",
+                         sender=sender(word), scope=scope)
     # pickup's caps, judged here before anything is seeded: a brief over them is a ship that can never start
     # (the first send after the cutover, 2026-11-01, died on the cap), and pickup's own refusal reads as its
     # failure, not as what to do. Measured as pickup measures it: the text as written, lines newline-trimmed
@@ -929,7 +947,6 @@ def send(a):
             raise Refused("--plan: %s" % e)
     bl = blueprintlib()
     require_step_peer(bl)
-    sid = sender()
     step_keys, seeded = None, None
     if a.text:
         if a.what:
@@ -954,6 +971,8 @@ def send(a):
             if not root:
                 raise Refused("%s: run it in the branch's repo, or name it with --repo" % name)
             branch, rel = name, from_branch(root, name, a.blueprint)
+    word = said_host(root)   # the blueprint and the commit's message go to the repo's origin
+    sid = sender(word)
     tip = "refs/remotes/origin/%s" % branch
     text = show(root, tip, rel)
     if text is None:
@@ -968,6 +987,10 @@ def send(a):
     load(bl, rel, text, key)   # as it stands: a broken blueprint is refused before any rewrite
     # An already-sent legacy blueprint may be pinned on the yard. A rejoin that needs no
     # metadata change must not migrate its key, push a new digest and then meet the re-pin refusal.
+    was = "shell@%s" % machine()   # this shell, as a send from before its host had a stand-in named it: no change either
+    if a.plan and sid == "shell@%s" % word != was == meta.get("sent_by") and \
+            rewrite(text, was, meta, step_keys, bl=bl, preserve_legacy=True)[0] == text:
+        sid = was
     sent, notes = rewrite(text, sid, meta, step_keys, bl=bl, preserve_legacy=bool(a.plan))
     if a.plan and sent != text:
         sent, notes = rewrite(text, sid, meta, step_keys, bl=bl)
@@ -977,7 +1000,7 @@ def send(a):
         bp = load(bl, rel, sent, key)
         msg = ("Send: %s to skipper · %s (helm send)\n\nThe blueprint as sent: skipper: scope, so its questions go to the "
                "scope's lease holder, and sent_by: %s.\n\nSent-By: %s on %s\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
-               % (bp["name"], scope, sid, sid[:8], machine()))
+               % (bp["name"], scope, sid, sid[:8], word))
         mine = [_toplevel(Path(a.what[0]).resolve().parent)] if a.what and Path(a.what[0]).is_file() else []
         commit, note = commit_on_branch(root, branch, rel, sent, msg, mine)
         say("helm send: %s %s committed as sent (%s) and pushed" % (branch, rel, commit[:7]), js)

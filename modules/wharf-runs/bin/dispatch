@@ -744,6 +744,14 @@ fi
 # started by its path (`python3 "$here/bin/…"`) has its own folder first, and the cwd only where an inherited PYTHONPATH
 # names it.
 # test_dispatch refuses a bare snippet.
+# a stand-in identity this process has from the run it was called in (merge_id, scope-host-names) is that run's repo's:
+# merge_id asks anew for this one's, and a scope's own repo keeps git's own names
+case "${GIT_AUTHOR_NAME:-}" in
+  host | node | node[0-9]* | build-review | check | checkpoint | dispatch | pr-restack | requeue | vault-commit | vendor-build)
+    if [ "${GIT_AUTHOR_EMAIL:-}" = "$GIT_AUTHOR_NAME@$GIT_AUTHOR_NAME" ]; then
+      unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+    fi ;;
+esac
 core=""; overlay=""; lbin=""; p_account=""; p_trust=""; p_keel=""; p_ask=""; p_helm=""; p_gate=""; p_pr=""; p_wharf=""
 # The private values (the scrub's conventions): the peers and their ssh aliases (`wharf-runs/ssh`,
 # <host>:<alias> a line), the dispatch host (`wharf-runs/dispatch-host`), the launchd label prefix
@@ -7619,6 +7627,7 @@ run_env() {   # headless|rc -> the session's variables in $renv; the choice goes
   lb=$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; sys.path.insert(0, sys.argv[-1]); import session_lineage; print(session_lineage.launch_env(common, {}, launcher=sys.argv[2], child_harness="claude-code", child_id=sys.argv[3]).get("SESSIONPIPE_LAUNCHED_BY", ""))' "$core" "${launchby:-}" "${sid:-}" "$here/lib") || lb=""   # cq: path-load import the shared core launcher validation
   [ -z "$lb" ] || renv+=(SESSIONPIPE_LAUNCHED_BY="$lb")
   [ "$bgeff" = deny ] && renv+=(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
+  local id; while IFS= read -r id; do [ -z "$id" ] || renv+=("$id"); done <<< "$(session_ident)"   # the session's own commits, as run-vendor's builder has them
   echo "== background $bgeff$([ -n "$bg" ] && echo " (--background)" || echo " (default for $1)")"
 }
 rname="$(basename "$repo")"
@@ -9547,6 +9556,43 @@ fire_refusals() {
 }
 
 
+# the GIT_* settings a merge of main into $wt, or a commit of the session there, needs so that it names no confidential
+# scope in an open repo (the core's commit_names: `dispatch` where the scope registry does not read), one per line;
+# nothing where git's own serve, or with no core, or one from before the rule (exit 2). A core that fails otherwise (a
+# config it will not load) has judged nothing, so git's own names may be a scope's: `dispatch` again. Before $wt is known (a --start's dry
+# run, a probe) the folder the run stands in is asked about
+merge_id() {
+  [ -n "${core:-}" ] || return 0
+  local out rc=0 w=dispatch
+  out=$(python3 "$core/../bin/regatta" commit-identity "${wt:-${ldir:-$repo}}" "$w" 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) [ -z "$out" ] || printf '%s\n' "$out" ;;
+    2) ;;
+    *) echo "== git identity: the core gave none (exit $rc), so commits here are made as $w" >&2
+       printf '%s\n' "GIT_AUTHOR_EMAIL=$w@$w" "GIT_AUTHOR_NAME=$w" "GIT_COMMITTER_EMAIL=$w@$w" "GIT_COMMITTER_NAME=$w" ;;
+  esac
+}
+# merge_id for a whole session, which keeps the answer to its end: a registry read while it is being written must not
+# name every commit of the run `dispatch`, so that answer is asked for again, 6 s in all, before it stands; the last
+# ask alone may say in the log that the core gave none
+session_ident() {
+  local ids n; ids=$(merge_id 2>/dev/null)
+  for n in 1 2 3; do
+    case "$ids" in *GIT_AUTHOR_NAME=dispatch*) ;; *) break ;; esac
+    sleep 2
+    if [ "$n" -lt 3 ]; then ids=$(merge_id 2>/dev/null); else ids=$(merge_id); fi
+  done
+  printf '%s\n' "$ids"
+}
+
+# this host as a run's first prompt says it: the checkpoint hook quotes that prompt in commits it pushes, so it is the
+# core's host_word for the run's repo, or `a host` where the scope registry does not read
+prompt_host() {
+  local h; h=$(hostname -s)
+  [ -z "${core:-}" ] || h=$(python3 "$core/../bin/regatta" host-word "$wt" "$h" 2>/dev/null) || h="a host"
+  printf '%s\n' "$h"
+}
+
 # S9: a step with --after starts on its predecessors' code: origin/<main> merged into its branch first — a
 # merge, never a rebase (the branch is pushed; a rebase would rewrite what origin holds). A one-shot's
 # predecessors are judged here (landed.py), and a claimed entry's that its brief adds; one not landed is FAILED
@@ -9616,7 +9662,8 @@ after_merge() {
     lm=$(python3 "$p_merge" install "$wt" 2>/dev/null) || lm=""
     [ -z "$lm" ] || printf '%s\n' "$lm" | sed 's/^/== --after: /'
   fi
-  out=$(git -C "$wt" merge --no-edit --no-ff -m "Merge origin/$m: $said (dispatch --after)" "$merging" 2>&1); rc=$?
+  # shellcheck disable=SC2046 # merge_id's settings split at their line ends
+  out=$(env $(merge_id) git -C "$wt" merge --no-edit --no-ff -m "Merge origin/$m: $said (dispatch --after)" "$merging" 2>&1); rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   if [ "$rc" != 0 ]; then
     # a conflict leaves unmerged paths; any other refusal (no committer identity, a dirty tree, a lock) leaves none,
@@ -9963,7 +10010,8 @@ PY
   n=$(git -C "$wt" rev-list --count "HEAD..$merging" 2>/dev/null)
   # --no-stat: a main far ahead would print a line per file it changed into every run's log
   # useConfigOnly: a host with no committer identity says so (the refusal below), never a merge by a guessed name
-  out=$(git -C "$wt" -c user.useConfigOnly=true merge --no-edit --no-ff --no-stat -m "Merge origin/$m: the run starts on current main (dispatch)" "$merging" 2>&1); rc=$?
+  # shellcheck disable=SC2046 # merge_id's settings split at their line ends
+  out=$(env $(merge_id) git -C "$wt" -c user.useConfigOnly=true merge --no-edit --no-ff --no-stat -m "Merge origin/$m: the run starts on current main (dispatch)" "$merging" 2>&1); rc=$?
   if [ "$rc" != 0 ]; then
     fz=$(unmerged_z); un=$(unmerged_said)
     # MERGE_HEAD was absent above: any merge open now is this one, so the abort undoes only it
@@ -10563,7 +10611,7 @@ print("qeid=%s qpin=%s qheld=%s" % (shlex.quote(i if re.fullmatch(r"[A-Za-z0-9._
   # backgrounded the check, replied "I'll pick up when it finishes", and -p exited with exit 0.
   # A brief asked for the foreground on 2026-10-04 (idea-redaction) and the run backgrounded anyway:
   # prose alone does not hold, so run_env enforces it unless --background allow (rule: engineering).
-  prompt="You are an unattended session started by dispatch on $(hostname -s) at $(date '+%F %H:%M %Z'); nobody is watching, so decide from the brief and do not ask. Your worktree is $wt on branch $branch. Read the brief at $brief and do what it says. Run the project's check from AGENTS.md before calling anything done, through \`$p_check $wt --ci --out <dir>\` (<dir> under your scratchpad; it pushes this branch and opens or readies its PR labelled hold, spending CI minutes on the Linux matrix and scoped macOS share in parallel; a repo with no CI road runs its line here and says so; no other whole suite runs on this machine, and one test file to look at goes through \`$p_check $wt --only <its path>\`), in the foreground: never run_in_background, Monitor or a background agent you would wait for — this run ends with your reply, and whatever is still running dies unread. One Bash call stops at 30 minutes: start it as \`nohup $p_check $wt --ci --out <dir> > <dir>.out 2>&1 &\` in one call, then poll <dir>/summary in later calls until its last line starts DONE, FAILED, INTERRUPTED, PENDING or REFUSED; PENDING is CI with no verdict yet, never a red: wait ten minutes in polls, then start the same line again with a new <dir> and --ci-wait 10 --ci-no-merge (it joins the CI run already there; on \`FAILED main moved\`, the first line again without the two), up to six times, then leave the branch pushed and say the check is owed; an UNRUN line names a command only this branch's check line has, or one neither CI's line nor check's local-input list runs — run it by its own Bash call; a SKIP or PASSED line from the local line is the check passing; a REFUSED line names what to do first (uncommitted work: commit it), and one about a prose check line, or none at all, means the check is run by hand as AGENTS.md says. Commit before checking (CI reads the committed head); do not push, except through \`$p_check $wt --ci\` or \`dispatch --next --repo $repo\`; never merge into main or launch (the checkpoint hook pushes, /finish launches). End with what changed, what you verified, and what you left for $who. ${note}"
+  prompt="You are an unattended session started by dispatch on $(prompt_host) at $(date '+%F %H:%M %Z'); nobody is watching, so decide from the brief and do not ask. Your worktree is $wt on branch $branch. Read the brief at $brief and do what it says. Run the project's check from AGENTS.md before calling anything done, through \`$p_check $wt --ci --out <dir>\` (<dir> under your scratchpad; it pushes this branch and opens or readies its PR labelled hold, spending CI minutes on the Linux matrix and scoped macOS share in parallel; a repo with no CI road runs its line here and says so; no other whole suite runs on this machine, and one test file to look at goes through \`$p_check $wt --only <its path>\`), in the foreground: never run_in_background, Monitor or a background agent you would wait for — this run ends with your reply, and whatever is still running dies unread. One Bash call stops at 30 minutes: start it as \`nohup $p_check $wt --ci --out <dir> > <dir>.out 2>&1 &\` in one call, then poll <dir>/summary in later calls until its last line starts DONE, FAILED, INTERRUPTED, PENDING or REFUSED; PENDING is CI with no verdict yet, never a red: wait ten minutes in polls, then start the same line again with a new <dir> and --ci-wait 10 --ci-no-merge (it joins the CI run already there; on \`FAILED main moved\`, the first line again without the two), up to six times, then leave the branch pushed and say the check is owed; an UNRUN line names a command only this branch's check line has, or one neither CI's line nor check's local-input list runs — run it by its own Bash call; a SKIP or PASSED line from the local line is the check passing; a REFUSED line names what to do first (uncommitted work: commit it), and one about a prose check line, or none at all, means the check is run by hand as AGENTS.md says. Commit before checking (CI reads the committed head); do not push, except through \`$p_check $wt --ci\` or \`dispatch --next --repo $repo\`; never merge into main or launch (the checkpoint hook pushes, /finish launches). End with what changed, what you verified, and what you left for $who. ${note}"
   prompt="$prompt
 $(cat "$here/prompts/build.md")"
   # Whether to land is never a D-item (the owner, 2026-10-23); a yolo or dnd run hands it to dispatch on

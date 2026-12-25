@@ -2160,9 +2160,9 @@ def standing(name, before_add):
         real_git(r, "worktree", "add", "-q", "-b", "claude/other/x", str(at), "main")
         (at / "theirs.txt").write_text("kept\n")
     real_group = gr.git_group
-    def add_git(repo, *args):
+    def add_git(repo, *args, **k):
         put()
-        return real_group(repo, *args)
+        return real_group(repo, *args, **k)
     if before_add:
         gr.git_group = add_git
     else:
@@ -2189,9 +2189,9 @@ hook_s = r_slow / ".git" / "hooks" / "pre-commit"   # git's child goes on writin
 hook_s.write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do i=$((i+1)); echo x > w$i; sleep 0.02; done\n")
 hook_s.chmod(0o755)
 slow_group = gr.git_group
-def slow_git(repo, *args):   # the short limit is the slow repo's commit's alone
+def slow_git(repo, *args, **k):   # the short limit is the slow repo's commit's alone
     gr.GIT_SECONDS = 2 if "commit" in args and r_slow.name in str(repo) else 120
-    return slow_group(repo, *args)
+    return slow_group(repo, *args, **k)
 gr.git_group = slow_git
 try:
     code, said = run_cli(str(r_slow), str(r_next))
@@ -2335,9 +2335,9 @@ hook_d = r_daemon / ".git" / "hooks" / "pre-commit"
 hook_d.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{T / 'am-daemon.py'}'\n")
 hook_d.chmod(0o755)
 real_group = gr.git_group
-def daemon_git(repo, *args):   # the short limit is the commit's alone
+def daemon_git(repo, *args, **k):   # the short limit is the commit's alone
     gr.GIT_SECONDS = 2 if "commit" in args else 120
-    return real_group(repo, *args)
+    return real_group(repo, *args, **k)
 gr.git_group, t0 = daemon_git, time.monotonic()
 try:
     code, said = run_cli(str(r_daemon))
@@ -2398,6 +2398,37 @@ real_reader, gr.reads_lander_hold = gr.reads_lander_hold, None
 code, said = run_cli(str(r_open), "--dry-run")
 gr.reads_lander_hold = real_reader
 check(code == 1 and "an older regatta core lacks it" in said, f"an older core without the reader: refused, no crash [{said}]")
+
+# A host named after a confidential scope (scope-host-names): the repair's branch and commit carry a stand-in
+scoped = json.loads(guard_file.read_text())
+guard_file.write_text(json.dumps(dict(scoped, scopes={"zeta": {"confidential": True, "repos": []}})))
+real_host, common._host = common._host, "zeta-agent"
+far = "t@" + "zeta-agent.tail.test"   # built, never one address: the publish gate reads this file
+def repaired(name):
+    """(exit, what it said, the branch, its commit raw) of a repair in a repo whose own address names the host."""
+    r = mkrepo(name, GH_OLD)
+    for k, v in (("user.name", "t"), ("user.email", far)):
+        real_git(r, "config", k, v)
+    code, said = run_cli(str(r))
+    bs = branch_am(r)[1]
+    return code, said, bs, real_git(r, "cat-file", "commit", bs[0]).stdout if bs else ""
+code, said, bs, raw = repaired("gh-host-word")
+check(code == 0 and len(bs) == 1 and bs[0].split("/")[1] == "node-" + common.own_mark("zeta-agent")
+      and "author node <node@node>" in raw and "committer node <node@node>" in raw and "zeta" not in bs[0] + raw,
+      f"a host named after a confidential scope: a marked stand-in in the branch, none of its name in the commit [{said}]")
+real_names = common.outbound_names
+common.outbound_names = lambda repo, own=False: (None, {}, "the scope registry cannot be read")
+code, said, bs, _ = repaired("gh-host-torn")
+check(code == 1 and "no branch can be named: the scope registry cannot be read" in said and not bs,
+      f"no host word can be told: refused, no branch [{said}]")
+del common.outbound_names
+try:
+    code, said, bs, raw = repaired("gh-host-old-core")
+finally:
+    common.outbound_names, common._host = real_names, real_host
+    guard_file.write_text(json.dumps(scoped))
+check(code == 0 and bs[0].startswith("claude/zeta-agent/") and far in raw,
+      f"a core from before the rule: the host's own name and git's own identity, no crash [{said}]")
 
 torn_file = T / "am-torn.json"
 torn_file.write_text('{"repos": {"gh-old": {}}, "scopes": <<<<<<< HEAD\n')

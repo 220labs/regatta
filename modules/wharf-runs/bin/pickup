@@ -202,10 +202,12 @@ only a host's registry reads back (scope_of_marker), never the cwd's repo; a bri
 scope is refused before the bundle is built, its refusal naming the marker to write instead: a brief that must name
 the scope it changes (its berth, its registry entry) carries the marker, and the build session, on a host whose
 registry lists the scope, reads it back with `regatta scope-of <marker>` (seed-from-scope, 2026-11-11). The judge
-reads a marker as clean. A host whose name the scope's own-name scan matches (one named `<scope>-agent`) gets a
+reads a marker as clean. A host whose name holds a confidential scope's (one named `<scope>-agent`) gets a
 stand-in in the branch, the Seeded-By line and the commit's author and committer (outbound_host: `node`, `host`,
 then a numbered fallback, checked against every confidential scope), so its name alone refuses no seed (S4, R18); a
-brief naming the host is still refused. The run starts by `dispatch --next --origin <marker>` where
+brief naming the host is still refused. A plain `seed`, a `brief` and `next`'s commit into an open repo take the same
+stand-in by the core's rule (common.host_word, commit_identity; scope-host-names), and a repo inside a confidential
+scope keeps the host's own name. The run starts by `dispatch --next --origin <marker>` where
 dispatch takes the repo, never a tab or a window; elsewhere, and under --no-start, the dispatch line is
 printed with its --origin.
 
@@ -554,8 +556,8 @@ def ps(args, env=None):
     return None if r.returncode in (126, 127) else r.stdout   # run() never raises on an exec it is refused (126) or a ps it lacks (127)
 
 
-def git(where, *args, timeout=30, errors=None):
-    return run(["git", "-C", str(where), *args], timeout=timeout, exec_raises=True, errors=errors)
+def git(where, *args, timeout=30, env=None, errors=None):
+    return run(["git", "-C", str(where), *args], timeout=timeout, env=env, exec_raises=True, errors=errors)
 
 
 def _decoded(*texts) -> bool:
@@ -871,7 +873,20 @@ def archived(root, prefix):
 
 # ---- the other machine (D6, D7) -------------------------------------------------------------
 
-def peers_for(b):
+def own_standin(word, root):
+    """True when stand-in WORD is the one this host's own name takes in ROOT, so a branch under it may be its own."""
+    return common.is_standin(word) and (word in common.host_words(root) or word == common.outbound_names(root, own=True)[0])
+
+
+def made_on(b, root):
+    """The maker of branch B as a listing names it: its name's host; this machine for the stand-in marked as its own (the
+    core's own_word); no host for the bare one it shares with others."""
+    if b["host"] == common.host_name() or not own_standin(b["host"], root):
+        return b["host"]
+    return "this machine" if b["host"] == common.outbound_names(root, own=True)[0] else f"a host unnamed here ({b['host']})"
+
+
+def peers_for(b, root):
     """[(host, alias)] of the other machines to ask about this branch, the one its name (or its
     PR) carries first. A branch's name says where it was made, not where it went on: a
     `claude/laptop/…` branch continued on the build Mac was never looked for there, and pickup
@@ -885,7 +900,10 @@ def peers_for(b):
                   if k.startswith("PICKUP_PEER_") and v})
     hosts.pop(me, None)
     named = b.get("host") or b.get("pr_host")  # a name from before 2026-09-22 carries no host
-    if not (named in hosts or b["elsewhere"] or not b["sessions"]):
+    # a stand-in (common.host_word) hides which machine made it, and two may share the bare one, so it points away unless
+    # it is this machine's own marked word; every peer is asked then, and none ranks first by name
+    veiled = common.is_standin(named) and named not in hosts and named != me and named != common.outbound_names(root, own=True)[0]
+    if not (named in hosts or veiled or b["elsewhere"] or not b["sessions"]):
         return []
     return sorted(hosts.items(), key=lambda h: h[0] != named)
 
@@ -921,7 +939,7 @@ def probe_peers(root, b):
         rel = Path(root).resolve().relative_to((Path.home() / "projects").resolve())
     except ValueError:
         return None, []
-    found = [probe_peer(rel, b, host, alias) for host, alias in peers_for(b)]
+    found = [probe_peer(rel, b, host, alias) for host, alias in peers_for(b, root)]
     if not found:
         return None, []
     named = {e["id"] for e in b["elsewhere"]}
@@ -1639,7 +1657,8 @@ def plan(b, me, root):
                              f" in {'a VS Code tab' if me['entry'] == 'claude-vscode' else 'a new Terminal window'}")
         if me["earlier"] and me["entry"] == "claude-vscode":
             return "new-tab", "no session for it on this machine, and this one already has other work"
-        where = f"on {b['host']}" if b["host"] and b["host"] != common.host_name() else "on this machine"
+        maker = made_on(b, root) or "this machine"
+        where = "on this machine" if maker == common.host_name() else f"on {maker}"
         return "here", f"no transcript for it {where}: this session adopts it"
     if s["live"] and not s.get("handed_over"):
         return "live", "its session is running now"
@@ -1805,7 +1824,7 @@ def print_list(data, me, show_all=False):
     for i, b in enumerate(open_, 1):
         pr = b["pr"]
         head = f"#{pr['number']}{' draft' if pr['draft'] else ''} \"{short(pr['title'], 50)}\"" if pr else "no PR"
-        origin = f" · from {b['host']}" if b["host"] and b["host"] != data["host"] else ""
+        origin = f" · from {made_on(b, root)}" if b["host"] and b["host"] != data["host"] else ""
         print(f"{i:>2}. {b['topic']} · {b['name']}{origin}")
         print(f"    {head} · {b['ahead']} commit(s) ahead of main · last commit {ago(b['time'])} · {where_line(b, root)}")
         if b["moved"]:
@@ -1856,7 +1875,7 @@ def print_show(b, data, me):
     kind, why = plan(b, me, root)
     pr = b["pr"]
     print(b["name"])
-    print(f"  status    {status_text(b)}" + (f" · from {b['host']}" if b["host"] else "")
+    print(f"  status    {status_text(b)}" + (f" · from {made_on(b, root)}" if b["host"] else "")
           + (" (this machine)" if b["host"] == data["host"] else ""))
     if b["carried"]:
         print(f"  carried   by {', '.join(b['carried'])} — a pointer, not proof: the work may go on there")
@@ -3224,12 +3243,14 @@ def seed_next(me, args, where, branch, prompt, primary):
         print(f"seeded (dry run) — would commit the prompt as {rel} on {branch} and run: "
               f"{' '.join(shlex.quote(c) for c in cmd)}")
         return
+    real = common.host_name()
+    ident = commit_env(top, open_host(top, real), real)   # refused before the brief is written
     (top / rel).parent.mkdir(parents=True, exist_ok=True)
     (top / rel).write_text(f"# {topic} — next stage, handed on by pickup next ({datetime.date.today():%Y-%m-%d}, "
                            f"session {me['id'][:8]})\n\n{prompt}\n")
     git(top, "add", "--", rel)
     if git(top, "diff", "--cached", "--quiet").returncode:   # unchanged (a rerun): nothing to commit
-        r = git(top, "commit", "-q", "-m", f"Seed: the next stage of {topic} (pickup next)", "--", rel)
+        r = git(top, "commit", "-q", "-m", f"Seed: the next stage of {topic} (pickup next)", "--", rel, env=ident)
         if r.returncode:
             raise Stop(f"could not commit {rel}: {(r.stderr or r.stdout).strip()}")
     # dispatch --next blocks up to about 3 min: header in the log, then still going 20 s later
@@ -3478,7 +3499,7 @@ try:
     held = cp.end_held(state) if hasattr(cp, "end_held") else None
     if git("--no-optional-locks", "status", "--porcelain"):
         queue = cp.load_queue(state / "prompts.json")
-        note, made = cp.checkpoint(None, [e["prompt"] for e in queue], "wip: moved to %s" % marker.get("to"),
+        note, made = cp.checkpoint(None, [e["prompt"] for e in queue], "wip: moved to %s" % (marker.get("said") or marker.get("to")),
                                    claude_made_it=False, session=sid)
         if made:
             cp.save_queue(state / "prompts.json", [])
@@ -3835,6 +3856,15 @@ def move_source(b, me, wt):
     return s["id"], Path(s["path"]), None
 
 
+def said_host(root, host):
+    """HOST as a move's commit and first prompt may name it in ROOT: the checkpoint hook quotes that prompt in commits it
+    pushes, so it is the core's host_word, or no name where the scope registry does not read."""
+    try:
+        return common.host_word(root, host)
+    except common.HostWordError:
+        return "another host"
+
+
 def save_and_push(root, main, b, wt, sid, host, notes, dry):
     """Commit what the session left (checkpoint.py's own commit, queued prompts and all) and push
     the branch; stop if either does not go through. The session's own worktree, under its own lock."""
@@ -3851,7 +3881,7 @@ def save_and_push(root, main, b, wt, sid, host, notes, dry):
     if dirty:
         queue = cp.load_queue(state / "prompts.json")
         try:
-            note, made = cp.checkpoint(None, [e["prompt"] for e in queue], f"wip: moved to {host}",
+            note, made = cp.checkpoint(None, [e["prompt"] for e in queue], f"wip: moved to {said_host(root, host)}",
                                        claude_made_it=False, session=sid)
         except subprocess.CalledProcessError as exc:
             git(wt, "reset", "-q")  # checkpoint staged everything first
@@ -4050,7 +4080,7 @@ def move_to(data, b, me, args):
                   "branch": b["name"], "pending": False}, notes, dry)
     name = f"{root.name}: {b['topic']}"
     prompt = orientation(b, Path(rwt), {"on_branch": True, "moved_on": None}, args.note,
-                         how=f"Moved from {common.host_name()} with /move")
+                         how=f"Moved from {said_host(root, common.host_name())} with /move")
     terminal = (f"cd {shlex.quote(rwt)} && claude --resume {new_id}" + (f" --model {model}" if model else "")
                 + (f" --effort {effort}" if effort else "") + f" --name {shlex.quote(name)}")
     started = start_remote(alias, rwt, new_id, prompt, effort, title or name, notes)
@@ -4175,8 +4205,9 @@ def move_from(data, b, me, args):
             side = Path(tmp) / src_remote.lstrip("/")[:-len(".jsonl")]
             pad = Path(tmp) / meta["pad"].lstrip("/") if meta.get("pad") else None
             if p.get("worktree"):
-                m = {"to": common.host_name(), "session": new_id, "from_session": old_id, "at": int(time.time()),
-                     "branch": b["name"], "pending": False}
+                me = common.host_name()
+                m = {"to": me, "said": said_host(root, me), "session": new_id, "from_session": old_id,
+                     "at": int(time.time()), "branch": b["name"], "pending": False}
                 got = peer_json(alias, MOVE_RETIRE, p["worktree"], b["name"], json.dumps(m))
                 if got.get("error"):
                     raise Stop(f"not moved: {host}: {got['error']} — its worktree is not marked", code=3)
@@ -4215,7 +4246,7 @@ def move_from(data, b, me, args):
         (state_dir(wt) / common.MOVED_FILE).unlink(missing_ok=True)
         notes.append(f"✓ this worktree's marker cleared ({common.moved_line(m_here)}): it takes writes again")
     prompt = orientation(b, wt, {"on_branch": True, "moved_on": None}, args.note,
-                         how=f"Moved from {host} with /move")
+                         how=f"Moved from {said_host(root, host)} with /move")
     name = f"{root.name}: {b['topic']}"
     terminal = (f"cd {shlex.quote(str(wt))} && claude --resume {new_id}" + (f" --model {model}" if model else "")
                 + (f" --effort {effort}" if effort else "") + f" --name {shlex.quote(name)}")
@@ -5089,7 +5120,6 @@ REVIEW_SUFFIX = ".review"   # docs/handoff/<date>-<topic>.review, beside the bri
 # from_scope_refusal's word for a target in SCOPE alone (shared-queue-scopes S4, R19): nothing leaves, so the seed
 # takes the plain road, unreviewed, as a plain seed run inside the scope does
 INSIDE = "inside the scope"
-HOST_STANDINS = ("node", "host")   # preferred words; numbered fallbacks avoid collisions with other scopes
 SAVE_SUFFIX = ".save"       # docs/handoff/<date>-<topic>.save, beside the lookout's Save seed brief (rabbit-holes S5)
 
 
@@ -5211,52 +5241,60 @@ def confined_refusal(root, cwd=None):
     return f"{why} — and this session runs in a confidential scope" if why else None
 
 
-def own_name_rx(scope):
-    """SCOPE's own name on non-alphanumeric edges, any case: review_brief's scan, and scope-pass's term_rx has the
-    same edges."""
-    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(scope) + r"(?![A-Za-z0-9])", re.I)
+own_name_rx = common.own_name_rx   # review_brief's scan of the scope's own name: the core's host word reads by it too
 
 
-def outbound_host(scope, host, path=None):
-    """The host word in an outbound seed's branch, attribution and commit identity (S4, R18). When HOST names
-    SCOPE, choose a stand-in that no confidential scope's name (one registry snapshot) or scan refuses: SCOPE's
-    scan as review_brief runs it, every other scope's for a definite clean, as nothing downstream reads theirs
-    (the finish review of S4; other_scope_refuses). The scan of the brief and topic stays unchanged. PATH lets the
+def outbound_host(scope, host, path=None, tail=None):
+    """The host word in an outbound seed's branch, attribution and commit identity (S4, R18): the core's rule
+    (common.neutral_word), for a HOST that names SCOPE or any other confidential scope (one registry snapshot), with
+    each stand-in put to the scopes' own scans besides: SCOPE's as review_brief runs it, every other one's for a
+    definite clean, as nothing downstream reads theirs (the finish review of S4; other_scope_refuses). The scan of the
+    brief and topic stays unchanged. TAIL(word) is what leaves with the seed, for the others' scans; PATH lets the
     brief-review bench use its scratch registry."""
     reg, torn = common.read_registry(path)
     if torn or reg is None:
         raise Stop("the registry cannot be read, so no outbound host stand-in can be judged (fails closed)")
-    if not own_name_rx(scope).search(host):
-        return host
     names = set(common.confidential_scopes(reg=reg)) | {scope}
-    scans = [own_name_rx(n) for n in names]
-    # Each candidate is one word, so a scope's name takes at most one numbered fallback: the count covers names alone.
-    # Members or words.txt lines that take several numbered words can still use it up, which ends in the refusal.
-    candidates = (*HOST_STANDINS, *(f"node{i + 1}" for i in range(len(names) + 1)))
+    if not common.names_scope(host, names):
+        return host
     others = sorted(names - {scope})
-    last = ""   # the last refusal by another scope, under its marker: this line may leave the scope
-    for word in candidates:
-        if any(rx.search(word) for rx in scans) or scope_scan_hits(scope, word, path):
-            continue
+
+    def refuses(word):
+        if scope_scan_hits(scope, word, path):
+            return f"by {common.scope_marker(scope)}: its scan refuses the word"
         for n in others:
-            why = other_scope_refuses(reg, n, word, path)
-            if why:
-                last = f"; the last, {word}, by {common.scope_marker(n)}: {why}"
-                break
-        else:
-            return word
-    raise Stop("no outbound host stand-in is free of every confidential scope's names and scan (a scan that gives "
-               f"no verdict counts against the word){last} — nothing written")
+            why = other_scope_refuses(reg, n, word, path, tail)
+            if why:   # under its marker: this line may leave the scope
+                return f"by {common.scope_marker(n)}: {why}"
+        return None
+
+    try:
+        return common.neutral_word(names, refuses)
+    except common.HostWordError as e:
+        raise Stop(f"{e} (a scan that gives no verdict counts against the word) — nothing written")
 
 
-def other_scope_refuses(reg, scope, word, path=None):
+def open_host(root, host):
+    """The host word of a branch or an attribution line made in ROOT by a plain road (seed, brief): the core's rule, or
+    Stop where the registry does not read."""
+    try:
+        return common.host_word(root, host)
+    except common.HostWordError as e:
+        raise Stop(f"{e} — nothing written")
+
+
+def other_scope_refuses(reg, scope, word, path=None, tail=None):
     """Why confidential SCOPE, not the one the seed leaves, refuses stand-in WORD, or None. Its scan runs nowhere
     downstream, so only a definite clean passes, bar one case: a host that holds no word list of SCOPE (its anchor
     is not cloned here, as on the host S4 is for) judges WORD by what the registry snapshot REG holds of SCOPE, its
     name and each member's key and basename (the finish review of S4, round 2). The stand-ins are fixed public words,
     so a list this host cannot read shaped nothing. Any other no-verdict (no scope-pass, a timeout, a broken line)
-    still refuses."""
-    v = scope_scan_verdict(scope, word, path)
+    still refuses. TAIL(word), the seed's real tail, is what is scanned where given: a `re:` line may span the word and
+    its neighbours (the date, the topic). A tail that is a hit with no host word in it says nothing of the word, which
+    is then judged alone."""
+    v = scope_scan_verdict(scope, word, path, tail)
+    if tail and v.get("scan") == "hits" and scope_scan_verdict(scope, "", path, tail).get("scan") == "hits":
+        v = scope_scan_verdict(scope, word, path)
     scan = v.get("scan")
     if scan == "clean":
         return None
@@ -5290,16 +5328,16 @@ def scope_scan_hits(scope, word, path=None):
     return scope_scan_verdict(scope, word, path).get("scan") == "hits"
 
 
-def scope_scan_verdict(scope, word, path=None):
-    """SCOPE's scan of WORD as the host part of a seed's tail: scope-pass check's verdict object, or {} where there is
-    no scope-pass or no verdict reads."""
+def scope_scan_verdict(scope, word, path=None, tail=None):
+    """SCOPE's scan of WORD as the host part of a seed's tail (TAIL(word), else the two lines with nothing beside the
+    word): scope-pass check's verdict object, or {} where there is no scope-pass or no verdict reads."""
     sp = common.tool("scope-pass")
     if not sp:
         return {}
     env = {**os.environ, "CLAUDE_REPOS_JSON": str(path)} if path else None
     with tempfile.TemporaryDirectory() as tmp:
         f = Path(tmp) / "host.md"
-        f.write_text(f"Branch: claude/{word}/\nSeeded-By: on {word}\n", encoding="utf-8")
+        f.write_text(tail(word) if tail else f"Branch: claude/{word}/\nSeeded-By: on {word}\n", encoding="utf-8")
         try:
             r = subprocess.run([str(sp), "check", scope, str(f), "--json"], capture_output=True, text=True,
                                timeout=120, env=env, stdin=subprocess.DEVNULL)
@@ -5312,15 +5350,15 @@ def scope_scan_verdict(scope, word, path=None):
     return v if isinstance(v, dict) else {}
 
 
-def standin_identity(word, real):
-    """The env for a commit leaving with stand-in host WORD, or None where WORD is the REAL host word (S4). A node's
-    git address is <login>@<its tailnet name>, which carries the host's name; both address parts use the checked
-    stand-in, as a fixed domain could itself name a scope. Built, never written as one address: the publish gate
-    reads this file."""
-    if word == real:
-        return None
-    return {**os.environ, "GIT_AUTHOR_NAME": word, "GIT_COMMITTER_NAME": word,
-            "GIT_AUTHOR_EMAIL": word + "@" + word, "GIT_COMMITTER_EMAIL": word + "@" + word}
+def commit_env(root, word, real):
+    """The env of a commit in ROOT whose host word is WORD, REAL being this host's: a stand-in's identity where WORD
+    stands in (S4: a node's git address carried the host's name), else the core's commit_env, or None where that changes
+    nothing: git's own."""
+    try:
+        env = {**os.environ, **common.standin_identity(word)} if word != real else common.commit_env(root)
+    except common.HostWordError as e:
+        raise Stop(f"{e} — nothing written")
+    return env if env != dict(os.environ) else None
 
 
 def outbound_tail(name, by):
@@ -5498,7 +5536,18 @@ def cmd_seed(data, me, args):
     text, task = read_brief(args.file)
     today = datetime.date.today().isoformat()
     scope = getattr(args, "from_scope", None)
-    host = outbound_host(scope, data["host"]) if scope else data["host"]   # the name that leaves (R18)
+    # out of a confidential scope the cwd's repo and the scope's name are both the node's: Seeded-By
+    # carries the scope's marker, which only this host's registry reads back (S5's landing review)
+    mark = common.scope_marker(scope) if scope else None
+
+    def seeded_by(word):
+        return f"{mark or (me['repo'].name if me.get('repo') else '?')}/{me['id'][:8] or 'shell'} on {word}"
+
+    def tail(word):
+        return outbound_tail(f"claude/{word}/{today}-{topic}", seeded_by(word))
+    # the name that leaves (R18), on the plain road too (scope-host-names)
+    host = outbound_host(scope, data["host"], tail=tail) if scope else open_host(root, data["host"])
+    who = commit_env(root, host, data["host"])   # and the commit's identity (S4's build review), before any write
     name = f"claude/{host}/{today}-{topic}"
     taken = [b["name"] for b in data["branches"] if b["name"] == name or (b["status"] == "open" and b["topic"] == topic)]
     if taken or git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{name}").returncode == 0:
@@ -5560,10 +5609,7 @@ def cmd_seed(data, me, args):
         raise Stop(f"the brief's Work: line does not read: {e}")
     except (Exception, SystemExit) as e:   # noqa: BLE001  # cq: broad-except planning is advisory: only BadWork refuses a seed
         print(f"pickup: work planning unavailable ({type(e).__name__}); dispatch freezes it", file=sys.stderr)
-    # out of a confidential scope the cwd's repo and the scope's name are both the node's: Seeded-By
-    # carries the scope's marker, which only this host's registry reads back (S5's landing review)
-    mark = common.scope_marker(scope) if scope else None
-    by = f"{mark or (me['repo'].name if me.get('repo') else '?')}/{me['id'][:8] or 'shell'} on {host}"
+    by = seeded_by(host)
     msg = (f"{SEED_SUBJECT}{topic}\n\nPrompt:\n> {task}\n\n" + (f"{course}\n\n" if course else "")
            + f"Seeded-By: {by}\n" + (f"Seeded-From: {src} {base}\n" if src else "")
            + (f"Routed-By: pickup seed ({', '.join(r for r, _ in routed)})\n" if routed else "")
@@ -5578,7 +5624,7 @@ def cmd_seed(data, me, args):
     rpath = review = None
     if scope:   # reviewed before any write: the scan and the judge both, or nothing (S5)
         rpath = path[:-len(".md")] + REVIEW_SUFFIX
-        review = review_brief(scope, text, outbound_tail(name, by), override=getattr(args, "override", False))
+        review = review_brief(scope, text, tail(host), override=getattr(args, "override", False))
         if json.loads(review).get("override"):
             print(f"reviewed: the brief leaving {scope} is clean by its scan; the gate's judge said leak, passed on {OWNER}'s word")
         else:
@@ -5614,8 +5660,6 @@ def cmd_seed(data, me, args):
         tree = g("write-tree", env=env)
     if tree == out(root, "rev-parse", f"{base}^{{tree}}"):
         raise Stop(f"{path} is already on {main} as written — nothing to seed")
-    # where the tail stands in for the host, so does the commit's identity (S4's build review)
-    who = standin_identity(host, data["host"])
     commit = g("commit-tree", tree, "-p", base, "-F", "-", input=msg, env=who)
     rec_f = None
     if src and src.startswith("claude/"):
@@ -5876,7 +5920,9 @@ def cmd_brief(root, me, args):
         routed, last = [], ""
     rnotes += held
     text = with_last_step(text, last, rnotes, own_brief)
-    by = f"{me['repo'].name if me.get('repo') else '?'}/{me['id'][:8] or 'shell'} on {common.host_name()}"
+    word = open_host(root, common.host_name())
+    ident = commit_env(root, word, common.host_name())
+    by = f"{me['repo'].name if me.get('repo') else '?'}/{me['id'][:8] or 'shell'} on {word}"
     first = next((l for l in text.splitlines() if l.strip()), "")
     task = next((l[len("Task:"):].strip() for l in text.splitlines() if l.startswith("Task:")), first.lstrip("# "))
     msg = (f"Brief: the next step of {topic} (pickup brief)\n\nPrompt:\n> {task}\n\n"
@@ -5899,7 +5945,7 @@ def cmd_brief(root, me, args):
               + "".join(f"; {n}" for n in notes) + (f"; worktree {wt['path']} moves with it" if wt else "")
               + (", then push it" if has_origin else ", no origin: on this machine only"))
         return
-    state = branch_put(root, name, local, base, wt, [(path, text)] + list(routed), msg, has_origin)
+    state = branch_put(root, name, local, base, wt, [(path, text)] + list(routed), msg, has_origin, ident=ident)
     print(f"briefed {name} in {root.name} — {path}, {len(text.splitlines())} lines; {state}"
           + "".join(f"\n  {n}" for n in notes)
           + "".join(f"\n  {'unrouted' if args.unroute else 'routed'}: {r}" for r, _ in routed)
@@ -6097,10 +6143,14 @@ def cmd_restamp(root, me, args, repo_given):
         raise Stop(f"the text added to {brief} is not UTF-8: no review reads it, nothing restamped")
     wt = branch_worktree(root, name, topic, me, "a restamp")
     real = common.host_name()
-    word = outbound_host(scope, real)   # the stand-in its seed left with, where this host names the scope (S4)
-    who = f"{common.scope_marker(scope)}/{me['id'][:8] or 'shell'} on {word}"
-    tail = f"\nRestamped-By: {who}\n"   # what leaves beside the delta, judged with it as a seed's Seeded-By is
-    v = json.loads(review_brief(scope, delta, tail, override=args.override))
+    by = f"{common.scope_marker(scope)}/{me['id'][:8] or 'shell'} on "
+
+    def tail(w):   # what leaves beside the delta, judged with it as a seed's Seeded-By is
+        return f"\nRestamped-By: {by}{w}\n"
+    word = outbound_host(scope, real, tail=tail)   # the stand-in its seed left with, where this host names a scope (S4)
+    ident = commit_env(root, word, real)
+    who = by + word
+    v = json.loads(review_brief(scope, delta, tail(word), override=args.override))
     entry = {"by": f"pickup restamp, {who}", "from_sha256": rec["sha256"],
              "delta_sha256": hashlib.sha256(added).hexdigest(), "sha256": hashlib.sha256(body).hexdigest()}
     entry.update({k: v[k] for k in ("scan", "judge", "reason", "judged_sha256", "override", "site", "provider",
@@ -6115,7 +6165,7 @@ def cmd_restamp(root, me, args, repo_given):
     msg = (f"Docs: restamp {rpath.rsplit('/', 1)[-1]} — the text added to its brief, reviewed\n\n"
            f"Restamped-By: {who}\nCo-Authored-By: Claude <noreply@anthropic.com>\n")
     state = branch_put(root, name, local, base, wt, [(rpath, json.dumps(new, indent=1) + "\n")], msg, has_origin,
-                       "restamp", ident=standin_identity(word, real))
+                       "restamp", ident=ident)
     if v.get("override"):
         spend_overrule()   # one word, one judged text, as a seed spends it
     print(f"restamped {rpath} on {name}: the {len(delta.splitlines())} line(s) added to {brief} leaving {scope} are "

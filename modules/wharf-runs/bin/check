@@ -996,8 +996,13 @@ for c in "${run[@]}"; do
   # no CI before the merge: one that main brought in is the road now, and else the file runs whole (asked in a process of
   # its own: a CI line that does not read is a refusal there, and no road here)
   case "$fb" in *" ask") if [ "$("$here/check" "$wt" --road 2>/dev/null < /dev/null)" = ci ]; then fb="${fb% ask}"; else fb=""; fi ;; esac
+  # a stand-in identity a dispatched run wears for its repo's commits (scope-host-names) is no script's: GIT_* names beat
+  # the ones a suite sets in its own git config
+  who="${GIT_AUTHOR_NAME:-}"; worn=""
+  [ -z "$who" ] || [ "${GIT_COMMITTER_NAME:-}|${GIT_AUTHOR_EMAIL:-}|${GIT_COMMITTER_EMAIL:-}" != "$who|$who@$who|$who@$who" ] || worn=1
   # a bounded file's python writes each line as it comes: what it had printed is read before the stop
-  set -m; (cd "$wt" && { [ -z "$fb" ] || export PYTHONUNBUFFERED=1 CHECK_BOUND_RUN="$$-$t0"; } && exec bash -c "$c") > "$log" 2>&1 < /dev/null &
+  set -m; (cd "$wt" && { [ -z "$fb" ] || export PYTHONUNBUFFERED=1 CHECK_BOUND_RUN="$$-$t0"; } &&
+    { [ -z "$worn" ] || unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; } && exec bash -c "$c") > "$log" 2>&1 < /dev/null &
   child=$!; set +m; echo "-$child" > "$out/.check-running"
   if [ -n "$fb" ]; then
     rm -f "$out/.check-bounded"

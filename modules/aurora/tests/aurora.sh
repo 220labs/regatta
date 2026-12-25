@@ -1163,6 +1163,10 @@ check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["d
 echo "an answer" >> "$edoc"
 out=$(em); check "$? $(tail -1 "$edoc")" "0 an answer" "  a second run that day keeps the memo as it is"
 ewt="$EG/.claude/worktrees/embark-$day"
+git -C "$ewt" branch -q -m "$br" "claude/earlier/$day-embark"   # the day's first run named it by another host word
+out=$(em); check "$? $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$ED/embark-latest.json") $(git -C "$T/eg-origin.git" rev-parse "claude/earlier/$day-embark" 2>&1)" \
+  "0 claude/earlier/$day-embark $(git -C "$ewt" rev-parse HEAD)" "  a re-run goes on on the branch the day's worktree has, whatever today's host word"
+git -C "$ewt" branch -q -m "claude/earlier/$day-embark" "$br"
 git -C "$T/eg-origin.git" branch -q -D "$br"
 out=$(em); check "$? $(git -C "$T/eg-origin.git" log -1 --format=%s "$br" 2>&1)" "0 Embark: $day — the sitting's memo, written by weekly-run" "  a re-run pushes a branch the first run's push never reached"
 check "$(git -C "$ewt" status --porcelain -- "docs/embark/embark-$day.md")" " M docs/embark/embark-$day.md" "  …and still commits none of the owner's answers"

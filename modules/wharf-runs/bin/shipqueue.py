@@ -272,7 +272,7 @@ def pin_names(repo):
 
 def pins_by_name(repo, step, clear=False):
     """STEP, a store's {step id: pin}, with each host-free pin as the branch its key is of. A pin of a branch this
-    clone does not know reads as its `claude/host/<rest>`, which exists nowhere, so its step is held as a gone branch's
+    clone does not know reads as its `claude/host/<rest>`, which this clone holds no branch of, so its step is held as a gone branch's
     is; a name already taken (a real branch's, a plain pin's, or another unknown pin's) gets the key's head after it. Where
     the refs did not all list, a key nothing else answers is no "gone": Stop, but on CLEAR the reset goes on, and
     pin_conflicts meets a running entry by key."""
@@ -504,6 +504,15 @@ def host_name():
         return re.sub(r"[^a-z0-9-]", "-", h.lower()).strip("-") or "host"
     c = landed.core()
     return c.host_name() if c else re.sub(r"[^a-z0-9-]", "-", os.uname().nodename.split(".")[0].lower())
+
+
+def host_word(repo):
+    """host_name() as pickup's seed in REPO will write it (the core's host_word), so the planned name is the seed's."""
+    c = landed.core()
+    try:
+        return c.host_word(repo, host_name()) if c else host_name()
+    except c.HostWordError as e:
+        raise Stop(str(e))
 
 
 def keel_parse(text, name):
@@ -1464,7 +1473,7 @@ def plan(repo, rel, dispatch, fetch=True, pins=(), skip=(), only=None, clear=Fal
     kept, picks_sha, picks_remote = read_picks(repo, rel, clear)
     picks = merge_picks(empty_picks() if clear else kept, steps, pins, skip, only)
     items = {i["id"]: i for i in parsed.get("items") or []}
-    slug, today, host = slug_of(rel), datetime.date.today().isoformat(), host_name()
+    slug, today, host = slug_of(rel), datetime.date.today().isoformat(), host_word(repo)
     refs = branch_refs(repo)
     typed = typed_pins(repo, picks, pins)
     elsewhere = briefs_naming(repo, refs, rel, main=main)

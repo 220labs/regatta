@@ -28277,10 +28277,12 @@ def cut_run(cp, st, h, when, why, out, record=None):
     with open(brief, "a", encoding="utf-8") as f:
         f.write(continue_section(st, h, when, why, commits, wip, files, reply, left))
     rel = str(brief.relative_to(wt))
+    # a cut run's place is never lost to a torn registry, nor to a core from before the rule (git's own identity)
+    ident = common.commit_names(wt, "requeue") if hasattr(common, "commit_names") else None
     topic = st.get("topic") or topic_of(br)
     free = [] if h else ["-m", "Requeue-Session: %s" % (siderefs.branch_key(sid) if sid else "none")]
     rc_, said = git_in(wt, "commit", "-q", "-m", REQ_SUBJECT % (topic, h) if h else REQ_SUBJECT_FREE % topic,
-                       "-m", "Cut %s; the brief's new section says where it stands. Written by dispatch --requeue." % why, *free, "--", rel)
+                       "-m", "Cut %s; the brief's new section says where it stands. Written by dispatch --requeue." % why, *free, "--", rel, env_add=ident)
     if rc_ != 0:
         out.append("  %s: the brief's section did not commit (%s)" % (br, said[-160:] or "exit %d" % rc_))
     return git_in(wt, "rev-parse", "-q", "--verify", "refs/heads/" + br)[1] or None

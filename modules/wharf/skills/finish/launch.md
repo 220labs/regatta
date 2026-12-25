@@ -11,7 +11,8 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
     launch goes **through GitHub on every machine**, and only the last step differs by host (a repo
     without GitHub — `pr status` names its forge — takes "Without GitHub" below instead):
 
-    1. `git fetch -q origin && git rebase origin/main` (non-interactive) — `main` on one
+    1. `git fetch -q origin && git rebase origin/main` (non-interactive; step 5's identity before `git rebase`, asked
+       again by `<home>/modules/regatta/bin/regatta commit-identity` where it is not in view) — `main` on one
        machine is routinely behind origin, and a stale base merges the work in the wrong
        place. If the rebase conflicts, resolve it here on the branch; never on `main`.
        Never merge main into a ready branch; it must remain rebaseable.

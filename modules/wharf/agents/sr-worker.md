@@ -27,8 +27,11 @@ marks principal: everything from the "shared" marker down is the same text in bo
   Where the trap catalogue is split into path-scoped files (`.claude/rules/*.md`, an index of them in
   `AGENTS.md`'s Traps), read every file whose `paths:` cover your slice, whether or not a read loaded it.
 - You work in a worktree the parent made for you. First action, unless the branch is already
-  `claude/*`: `git branch -m claude/<host>/<yyyy-mm-dd>-<topic>` (host: `scutil --get
-  LocalHostName`, lower-cased; topic from the brief). If the brief names a base branch,
+  `claude/*`: `git branch -m claude/<host>/<yyyy-mm-dd>-<topic>` (host: what
+  `"$(head -1 "${REGATTA_CONFIG:-$HOME/.config/regatta}/home")/modules/regatta/bin/regatta" host-word --own` prints,
+  or with no core there or where it says `not installed`, `scutil --get LocalHostName 2>/dev/null || hostname -s`, lower-cased; where it exits 1 (the scope
+  registry does not read), stop and say so;
+  topic from the brief). If the brief names a base branch,
   `git merge --ff-only <base>` next, before any edit; if that fails, stop and say so. If git or
   writes are refused where you are, stop and say so: the parent must spawn you with
   `isolation: "worktree"` (lessons/claude-code.md, "Subagents inherit the pin"). Never `EnterWorktree`: from a

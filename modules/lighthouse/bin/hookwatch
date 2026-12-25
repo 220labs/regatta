@@ -69,6 +69,7 @@ Tests: tests/hookwatch.sh.
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -421,8 +422,35 @@ def held_paths(root, ref, paths):
     return sorted(p for p in paths if p.startswith(keep))
 
 
-def host_word():
-    return (os.environ.get("HOOKWATCH_HOST") or socket.gethostname().split(".")[0] or "mac").lower()
+def host_word(root):
+    """This host as the revert's branch may carry it: the core's `regatta host-word --own` (in an open repo where the name
+    holds a confidential scope's, a neutral stand-in marked as this host's: each pinned host opens its own), run apart
+    as this file loads no core. A core that does not answer, which a revert may be about, never costs the pull request:
+    the branch then says `hookwatch`, with the same mark."""
+    host = (os.environ.get("HOOKWATCH_HOST") or socket.gethostname().split(".")[0] or "mac").lower()
+    unnamed = "hookwatch-x" + hashlib.sha256(("host:" + host).encode("utf-8")).hexdigest()[:8]
+    try:
+        r = subprocess.run([sys.executable, str(HERE.parents[1] / "regatta" / "bin" / "regatta"), "host-word",
+                            "--own", str(root), host], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return unnamed
+    word = r.stdout.strip()
+    return word if r.returncode == 0 and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", word) else unnamed
+
+
+def commit_env(root):
+    """The environment of the revert's commit: `regatta commit-identity`'s lines over this one's, run apart as
+    host_word is; a fixed neutral identity where the core does not answer."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE.parents[1] / "regatta" / "bin" / "regatta"), "commit-identity",
+                            str(root)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        lines = r.stdout.splitlines() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        lines = None
+    if lines is None:
+        lines = ["GIT_%s_%s" % (who, what) for who in ("AUTHOR", "COMMITTER")
+                 for what in ("NAME=hookwatch", "EMAIL=hookwatch" + "@hookwatch")]
+    return dict(os.environ, **dict(line.split("=", 1) for line in lines))
 
 
 def no_github(root):
@@ -473,7 +501,7 @@ def revert_pr(root, head, clean, why):
     if landed:
         msg += "\nReverted, to land again what was not at fault:\n" + "".join("  %s\n" % l for l in landed.splitlines())
     sha = subprocess.run(["git", "-C", str(root), "commit-tree", tree, "-p", head, "-F", "-"], input=msg,
-                         capture_output=True, text=True, timeout=60)
+                         capture_output=True, text=True, timeout=60, env=commit_env(root))
     if sha.returncode:
         return None, "no revert PR: commit-tree failed (%s)" % sha.stderr.strip()[:120]
     sha = sha.stdout.strip()
@@ -481,7 +509,7 @@ def revert_pr(root, head, clean, why):
     # an unreadable range is held, never read as "nothing held" (the re-review)
     held = held_paths(root, head, ch) if ch is not None else ["(the range's files unreadable)"]
     stamp = datetime.datetime.fromtimestamp(now()).strftime("%Y-%m-%d")
-    branch = "claude/%s/%s-hookwatch-revert-%s" % (host_word(), stamp, head[:7])
+    branch = "claude/%s/%s-hookwatch-revert-%s" % (host_word(root), stamp, head[:7])
     push = subprocess.run(["git", "-C", str(root), "push", "-q", "origin", "%s:refs/heads/%s" % (sha, branch)],
                           capture_output=True, text=True, timeout=120)
     if push.returncode:

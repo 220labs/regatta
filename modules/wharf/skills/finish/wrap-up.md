@@ -49,7 +49,12 @@ Part of the finish skill (`SKILL.md` beside this file). Read at step 2, every ru
    main..HEAD` is 0, or every commit in it is a `Seed:` commit, and `git status --porcelain`
    is empty: read `<this skill's base directory>/nothing-to-launch.md` now, in full, and follow it — steps 5–11 are skipped.
 
-5. **Commit the wrap-up** as one checkpoint: write `commit-summary.md` in the scratchpad,
+5. First, once a run, and again in each sibling's worktree (`siblings.md`), `<home>/modules/regatta/bin/regatta commit-identity`
+   (`<home>` as SKILL.md's head reads it): on most hosts it prints nothing. What it prints goes before `git` in **every commit, merge and rebase of this run
+   in that repo**, steps 8 and 11 too (`GIT_AUTHOR_NAME=… GIT_AUTHOR_EMAIL=… … git commit …`), each value quoted (a name may hold spaces), since this host's git address names a confidential
+   scope (scope-host-names); the answer differs per repo. Exit 1 is a torn scope registry: stop and name it.
+   `not installed` (exit 2) is a core from before the command: nothing goes before `git`.
+   **Commit the wrap-up** as one checkpoint: write `commit-summary.md` in the scratchpad,
    then `git add -A && git commit -F <scratchpad>/commit-summary.md`. A `docs/handoff/*.md`
    on the branch is the seed brief this session started from: `git rm` it first, or `git mv` it
    to `docs/<topic>-<date>.md` when it became the record — and either way `git rm` any `.review`

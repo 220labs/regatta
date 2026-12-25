@@ -1907,6 +1907,8 @@ ok "  a prompt in a fresh spawn before any write: no false checkpoints-OFF nag" 
   '! ev C UserPromptSubmit "hi" "$R/.claude/worktrees/bridge-r6" | grep -q "checkpoints are OFF"'
 ok "    but a prompt where it has commits of its own still gets it" \
   'ev C UserPromptSubmit "hi" "$R/.claude/worktrees/bridge-r5" | grep -q "checkpoints are OFF"'
+# a host named after a confidential scope (scope-host-names); by HOOK, as a relative $0 names nothing after the cd above
+. "$(dirname "$HOOK")/../tests/host_word_hook.sh" || ok "  host_word_hook.sh was read" false
 # With the branch-sessions log on (trim-builder-join's review): the recorder records only, so the
 # adoption is judge_bash's own: the 🌿 note, the lock on the claude/* name, a quiet next prompt.
 spawn bridge-r7
@@ -3430,7 +3432,7 @@ ok "  fail-closed: a torn registry, a workdir that does not exist, a remote of n
 ok "  fail-closed: a merge is denied by the words before any of them is read" \
   'vgh "$GW/repo-bad-bytes" "$OUTS" "gh pr merge 12" CLAUDE_REPOS_JSON="$GW/torn.json" | grep -q "^deny .*no read verb on the list"'
 ok "  attended, a fenced slug: allowed (the list is the unattended run's)" \
-  '[ "$(jq -nc --arg c "$GW/repo-open" "{hook_event_name:\"PreToolUse\",tool_name:\"Bash\",tool_input:{command:\"gh pr view 1 -R acme/hidden-kb\"},session_id:\"codex:t1\",cwd:\$c,regatta_cli:\"codex\"}" | env -u REGATTA_UNATTENDED -u CLAUDE_UNATTENDED CLAUDE_REPOS_JSON="$GW/reg.json" python3 "$HOOK")" = "" ]'
+  '[ "$(jq -nc --arg c "$GW/repo-open" '"'"'{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:"gh pr view 1 -R acme/hidden-kb"},session_id:"codex:t1",cwd:$c,regatta_cli:"codex"}'"'"' | env -u REGATTA_UNATTENDED -u CLAUDE_UNATTENDED CLAUDE_REPOS_JSON="$GW/reg.json" python3 "$HOOK")" = "" ]'
 ok "a Codex write into another checkout remembers no claim (remember_claim, VENDOR)" \
   '[ "$(vtool codex Write "{\"file_path\":\"$VW/r.txt\"}" "$R")" = allow ] && ! ls "$(git -C "$R" rev-parse --absolute-git-dir)/claude/" 2>/dev/null | grep -q "^claimed-codex"'
 
@@ -3539,7 +3541,7 @@ PY
 ok "  nas_form cuts each passage through the root, keeps the parts outside as typed and resolves a .. after a link before it: a Write there is judged where it lands" \
   '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_form.py" "$MOD/hooks" "$T" "$R" 2>&1)" = "True True True None True True deny" ]'
 ok "  …and with no lighthouse/nas the same Write looks there up, as before (no key, no skip)" \
-  'REGATTA_CONFIG="$T/nas-nokey" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$(jq -nc --arg n "$NASR" '"'"'[[false, "Write", {file_path: ($n + "/projects/repo/x.md")}]]'"'"')" "$R" 2>&1 | grep -q "looked up: $NASR"'
+  'REGATTA_CONFIG="$T/nas-nokey" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$(jq -nc --arg n "$NASR" '"'"'[[false, "Write", {file_path: ($n + "/projects/repo/x.md")}]]'"'"')" "$R" 2>&1 | grep -q "looked up: .*/nasroot"'   # by its tail: a Mac's /var resolves to /private/var
 echo "worktree_allow.py: worktrees never ask, and an unattended run refuses every other permission prompt (unattended-ask-deny)"
 WA_HOOK="$MOD/hooks/worktree_allow.py"
 wa_req() { jq -nc --arg t "$1" --argjson i "$2" --arg c "${3:-$VW}" \

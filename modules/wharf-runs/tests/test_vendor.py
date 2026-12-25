@@ -4604,7 +4604,7 @@ class VendorEndTests(unittest.TestCase):
             self.assertIn("clean", reason)
 
     def test_vendor_comment_uses_the_landing_post_road_and_existing_pr_only(self):
-        tree = SimpleNamespace(branch="claude/laptop/build", tip="a" * 40)
+        tree = SimpleNamespace(branch="claude/laptop/build", tip="a" * 40, primary=self.record()["repo"])
         for outcome in ("failed", "held", "cap"):
             for next_move in ("re-queued once on the same vendor arm", "automatic retry already spent on this branch"):
                 state = self.record(outcome=outcome, log="/scratch/build.log", vendor_next=next_move)

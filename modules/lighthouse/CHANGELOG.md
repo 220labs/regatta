@@ -182,6 +182,9 @@
   Antigravity app or IDE on this Mac loads root, project and global rules, takes a SessionStart injection, honours a
   refused edit and signs a plain commit. The result is recorded against the build that ran it, so an upgrade is owed
   again (`check`).
+- scope-host-names (2026-12-23): `hookwatch`'s revert branch and its commit name the host as `regatta host-word --own` and
+  `commit-identity` print it, or `hookwatch` (the branch with the host's mark) where the core does not answer.
+
 - `burst`: a queue read where GitHub lists fewer runs in progress than it counts is a partial read, not a failed one: it
   can start a VM and never drains or stops one. The listings are three seconds apart, as the two part for seconds at
   each run's start and end; under a full queue most ticks failed on it (the first live day, 2026-12-22). A tick that

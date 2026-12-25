@@ -776,11 +776,13 @@ def remote_refusal(s):
     return None
 
 
-def start_refusal(bp, st, repo, dry=False):
+def start_refusal(bp, st, repo, dry=False, task=None, mine=None):
     """Why this step may not start now, or None. A session start (orca, claude-code) is attended
     and at depth 0 only (bin/harness's guard; the 10-15 doc's Q2: a ship is flat),
     with a login whose week is not tight (bin/autofinish's
-    week_tight: `account pick --cached`). A shell step passes the first two: it starts no session."""
+    week_tight: `account pick --cached`). A shell step passes the first two: it starts no session.
+    TASK is the plan's record of the step and MINE its ship (`<plan>/<name>`): with them the spawn gate
+    judges the branch worktree() will start the worker on."""
     s = st["raw"]
     if blueprintlib.remote_host(s, helmlib.host()):
         why = remote_refusal(s)
@@ -803,13 +805,21 @@ def start_refusal(bp, st, repo, dry=False):
         # the branch the worker runs, when it exists here (a step's new branch forks from main, judged as the
         # repo's HEAD): the gate judged the main checkout's HEAD for every step (the sixth review, second pass)
         req = {"runner": "orca", "agent": agent}
+        known = None
         try:
-            br = blueprintlib.branch_of(bp, st, helmlib.host())
+            here = helmlib.host()
+            names = step_names(bp, st, here, task)
+            if names and not blueprintlib.remote_host(s, here):   # a worker here goes on in the step's folder, on its branch
+                on, made_by, own = folder_branch(bp, st, here, step_folder(repo, names[0]), task, mine)
+                known = on if own and made_by in (None, mine) else None
+            # a stand-in the record alone names, gone from this clone: worktree() starts on today's name, not on origin's copy
+            names = [n for n in names if n in blueprintlib.branches_of(bp, st, here) or held_here(repo, [n])]
         except Exception:  # noqa: BLE001 — no branch to name: the repo's HEAD, as before
-            br = None
-        if br and any(_git(repo, "rev-parse", "--verify", "--quiet", r) for r in ("refs/heads/%s" % br, "refs/remotes/origin/%s" % br)):
-            req["branch"] = br
-        elif br:
+            names = []
+        known = known or known_branch(repo, names)
+        if known:
+            req["branch"] = known
+        for br in names if not known else ():
             # not here: a new step's branch (worktree() forks it from main: HEAD judged), or one on origin this host
             # has not fetched, which the gate refuses for now — origin's own "no such branch" (exit 2) is the new one
             try:
@@ -819,6 +829,7 @@ def start_refusal(bp, st, repo, dry=False):
                 lr = 128
             if lr != 2:
                 req["branch"] = br
+                break
         why = harness().spawn_refusal(req, "orca", str(repo), dry=dry, site="wharf")   # a dry pass files no notice
         if why:
             return why
@@ -852,33 +863,99 @@ def start_refusal(bp, st, repo, dry=False):
     return None
 
 
+def step_names(bp, st, here, task=None):
+    """The names ST's branch may go by, the one TASK, its record, says it was begun on first (its worker's, else its seed's;
+    under a stand-in the registry gives no more, too), then branch_of's, then the ones from before its host had a stand-in: the order in which
+    every reader looks for the one the repo holds."""
+    br = blueprintlib.branch_of(bp, st, here)
+    if not br:
+        return []
+    began = begun_on(bp, st, here, task)
+    return sorted(blueprintlib.branches_of(bp, st, here) | set(began),
+                  key=lambda n: (began.index(n) if n in began else len(began), n != br, n))
+
+
+def begun_on(bp, st, here, task):
+    """The branches TASK, the plan's record of ST, says it was begun on: its Orca worker's, then its seed's, which a step
+    keeps when its blueprint moves it from claude-code to Orca. A seed dated another day than the blueprint is left out: the
+    step starts on a branch of its own."""
+    own = blueprintlib.branches_of(bp, st, here)
+    said = [(task or {}).get(k) for k in ("orca_branch", "seeded_branch")]
+    return [b for b in dict.fromkeys(said) if b and (b in own or blueprintlib.stood_in(bp, st, b))]
+
+
+def step_folder(repo, br):
+    """The worktree folder of the step whose branch is BR, by its topic: the same under any host word."""
+    return Path(repo) / ".claude" / "worktrees" / re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
+
+
+def folder_branch(bp, st, here, path, task, mine):
+    """(the branch the folder PATH is on, the ship whose mark it carries, whether that branch is ST's), Nones where there
+    is no folder. A stand-in the registry gives this host no more is another ship's as likely as ST's, which may share its
+    day and id: it is ST's only where TASK, its record, says it was begun on it, or MINE, its ship, made the folder."""
+    if not path.is_dir():
+        return None, None, False
+    on = _git(path, "symbolic-ref", "--short", "-q", "HEAD")
+    gd = _git(path, "rev-parse", "--absolute-git-dir")
+    mark = (Path(gd) / "wharf-ship") if gd else None
+    made_by = (mark.read_text().strip() if mark and mark.is_file() else None) or None
+    began = on in begun_on(bp, st, here, task) or (blueprintlib.stood_in(bp, st, on) and made_by and made_by == mine)
+    return on, made_by, bool(began or on in blueprintlib.branches_of(bp, st, here))
+
+
+def task_of(plan, st):
+    """PLAN's record of ST, {} where it has none."""
+    return (plan.get("tasks") or {}).get(st["id"]) or {}
+
+
+def held_here(repo, names):
+    """The first of NAMES that is a branch of REPO's own, or None."""
+    return next((n for n in names if _git(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + n) is not None), None)
+
+
+def known_branch(repo, names):
+    """The first of NAMES that REPO holds, its own (which worktree() takes) before origin's as last fetched, or None."""
+    return held_here(repo, names) or next((n for n in names if _git(repo, "rev-parse", "--verify", "--quiet",
+                                                                   "refs/remotes/origin/" + n)), None)
+
+
 # Ship.worktree()'s recipe on another host, read by `sh -s -- <repo under ~/projects> <topic> <branch>
-# <plan/ship>` over ssh; prints the worktree's absolute path last. Exit 2 no clone, 3 not from local
+# <plan/ship> <the step's own `branch:`, or ''> [<name the branch may go by>…, the likeliest first]` over ssh; prints `branch=<the one it is on>`, then the worktree's absolute
+# path last. Exit 2 no clone, 3 not from local
 # main, 4 on another branch, 5 another ship's (the same refusals as here).
 REMOTE_WORKTREE = r'''set -u
-rel=$1 topic=$2 br=$3 mine=$4
+rel=$1 topic=$2 br=$3 mine=$4 fixed=$5; shift 5
 cd "$HOME/projects/$rel" 2>/dev/null || { echo "no clone at ~/projects/$rel" >&2; exit 2; }
 p="$PWD/.claude/worktrees/$topic"
 if [ -d "$p" ]; then
-  [ "$(git -C "$p" symbolic-ref --short -q HEAD)" = "$br" ] || { echo "$p is not on $br" >&2; exit 4; }
+  cur=$(git -C "$p" symbolic-ref --short -q HEAD)
+  for old in "$@"; do [ "$cur" != "$old" ] || br=$old; done   # made before its host had a stand-in: it goes on
   own="$(git -C "$p" rev-parse --absolute-git-dir)/wharf-ship"
+  if [ -z "$fixed" ] && [ "$cur" != "$br" ] && [ -f "$own" ] && [ "$(cat "$own")" = "$mine" ]; then
+    word=${cur#claude/}; word=${word%%/*}   # this ship made it under a stand-in the registry gives no more: it goes on too
+    case ${word%-x????????} in node|host|node[0-9]|node[0-9][0-9]) [ "$cur" != "claude/$word/${br#claude/*/}" ] || br=$cur;; esac
+  fi
+  [ "$cur" = "$br" ] || { echo "$p is not on $br" >&2; exit 4; }
   if [ -f "$own" ]; then
     [ "$(cat "$own")" = "$mine" ] || { echo "$p is ship $(cat "$own")'s worktree, not $mine's" >&2; exit 5; }
   elif ! git -C "$p" merge-base --is-ancestor main HEAD; then
     echo "$br does not fork from local main" >&2; exit 3
   fi
-  echo "$p"; exit 0
+  echo "branch=$br"; echo "$p"; exit 0
 fi
 # the host's main moves only when a session starts there (sync.py): bring a clean one up to origin
 # first, as sync.py would. Every command reads /dev/null: the recipe itself is sh's stdin (review 2026-10-18)
 if [ "$(git symbolic-ref --short -q HEAD)" = main ] && [ -z "$(git status --porcelain </dev/null)" ]; then
   git fetch -q origin main </dev/null && git merge --ff-only -q origin/main </dev/null || echo "main not brought up to origin; forking from local main" >&2
 fi
+for old in "$@" "$br"; do   # its folder gone, the branch it began on goes on, under its older name too
+  if git show-ref --verify --quiet "refs/heads/$old"; then br=$old; break; fi
+done
 if git show-ref --verify --quiet "refs/heads/$br"; then git worktree add -q "$p" "$br" </dev/null; else git worktree add -q "$p" -b "$br" main </dev/null; fi || exit 1
 if [ -e .env ] && [ ! -e "$p/.env" ]; then ln -s "$PWD/.env" "$p/.env"; fi
 git -C "$p" merge-base --is-ancestor main HEAD || { echo "$br does not fork from local main" >&2; exit 3; }
 printf '%s\n' "$mine" > "$(git -C "$p" rev-parse --absolute-git-dir)/wharf-ship"
-echo "$p"
+echo "branch=$br"; echo "$p"
 '''
 
 
@@ -972,7 +1049,7 @@ class Ship:
             helmlib.save_plan(fresh)
             self.p = fresh
 
-    WHARF_KEYS = {"orca_task", "orca_dispatches", "seeded_branch", "branch", "stopped", "wt_deferred", "sibling_seen", "on_main"}
+    WHARF_KEYS = {"orca_task", "orca_dispatches", "seeded_branch", "branch", "orca_branch", "stopped", "wt_deferred", "sibling_seen", "on_main"}
 
     def owned_keys(self, sid):
         st = self.bp["by_id"].get(sid)
@@ -1112,21 +1189,25 @@ class Ship:
 
     # -- the worktree, our way ------------------------------------------------------------------
 
+    def named(self, st):
+        """An Orca step's branch, or Refused where none can be named: the scope registry does not read."""
+        br = blueprintlib.branch_of(self.bp, st, self.here)
+        if not br:
+            raise Refused("step %s: no branch can be named, the scope registry does not read" % st["id"], 2)
+        return br
+
     def worktree(self, st):
         """(path, branch) of a step's worktree: `.claude/worktrees/<topic>` on its branch from local
         main (or the newer origin/<main> on_main fetched this pass), the .env linked (rules/git-workflow.md's recipe; B6a's pick A). Made once; a second
         apply finds it."""
-        br = blueprintlib.branch_of(self.bp, st, self.here)
-        topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
-        path = self.repo / ".claude" / "worktrees" / topic
+        br = self.named(st)
+        path = step_folder(self.repo, br)
         mine = "%s/%s" % (self.pid, self.bp["name"])
         if path.is_dir():
-            got = _git(path, "symbolic-ref", "--short", "-q", "HEAD")
-            if got != br:
+            got, had, own = folder_branch(self.bp, st, self.here, path, task_of(self.p, st), mine)
+            if not own:
                 raise Refused("%s is on %s, not %s" % (path, got, br), 2)
-            gd = _git(path, "rev-parse", "--absolute-git-dir")
-            owner = (Path(gd) / "wharf-ship") if gd else None
-            had = owner.read_text().strip() if owner and owner.is_file() else None
+            br = got   # made before this host had a stand-in, or under an earlier one: it goes on under its own name
             if had and had != mine:
                 raise Refused("%s is ship %s's worktree, not %s's (a step id two ships share)" % (path, had, mine), 2)
             # R1 here too: a worktree an earlier apply left after refusing it is still refused
@@ -1142,8 +1223,9 @@ class Ship:
                 not subprocess.run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", "main", fetched],
                                    capture_output=True).returncode:
             base = fetched
-        argv = ["worktree", "add", str(path), br] if _git(self.repo, "show-ref", "--verify", "--quiet", "refs/heads/" + br) is not None \
-            else ["worktree", "add", "--no-track", "-b", br, str(path), base]
+        held = held_here(self.repo, step_names(self.bp, st, self.here, task_of(self.p, st)))   # its folder gone: the branch it began on
+        br = held or br
+        argv = ["worktree", "add", str(path), br] if held else ["worktree", "add", "--no-track", "-b", br, str(path), base]
         try:
             r = subprocess.run(["git", "-C", str(self.repo)] + argv, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
@@ -1168,13 +1250,14 @@ class Ship:
         peer = harness().peers().get(host)   # PEERS plus HARNESS_PEER_<HOST>, never this machine
         if not peer:
             raise Refused("host %s has no ssh alias (bin/harness PEERS or HARNESS_PEER_%s)" % (host, host.upper()), 2)
-        br = blueprintlib.branch_of(self.bp, st, self.here)
+        br = self.named(st)
         topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
         try:
             rel = self.repo.resolve().relative_to((Path.home() / "projects").resolve())
         except ValueError:
             raise Refused("%s is not under ~/projects: no clone of it on %s to name" % (self.repo, host), 2)
-        args = " ".join(shlex.quote(x) for x in (str(rel), topic, br, "%s/%s" % (self.pid, self.bp["name"])))
+        args = " ".join(shlex.quote(x) for x in (str(rel), topic, br, "%s/%s" % (self.pid, self.bp["name"]), st["raw"].get("branch") or "",
+                                                *step_names(self.bp, st, self.here, task_of(self.p, st))))
         try:
             r = subprocess.run([os.environ.get("WHARF_SSH") or "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                                 peer, "sh -s -- " + args], input=REMOTE_WORKTREE, capture_output=True, text=True, timeout=90)
@@ -1185,18 +1268,48 @@ class Ship:
             # 2 no clone, 3 not from local main, 4 another branch, 5 another ship's: the recipe's refusals
             raise Refused("the worktree on %s: %s" % (host, ((r.stderr or "").strip() or "exit %d" % r.returncode)[-200:]),
                           2 if r.returncode in (2, 3, 4, 5) else 1)
-        return lines[-1], br
+        on = lines[-2][len("branch="):] if len(lines) > 1 and lines[-2].startswith("branch=") else br
+        return lines[-1], on
 
     def branch(self, st):
-        """A step's branch: the one pickup seed made (read back), else the blueprint's."""
-        return (self.p.get("tasks") or {}).get(st["id"], {}).get("seeded_branch") or blueprintlib.branch_of(self.bp, st, self.here)
+        """A step's branch: the one an Orca step's worker was started on, or pickup seed made (read back), else the
+        blueprint's, under the name the repo holds it by where the step began before its host had a stand-in. While the
+        scope registry does not read: the one the plan has recorded, or None."""
+        t = (self.p.get("tasks") or {}).get(st["id"], {})
+        names = step_names(self.bp, st, self.here, t)
+        if not names:
+            return blueprintlib.kept_branch(self.bp, st, self.here, t)
+        if t.get("orca_branch") in names and (st["raw"].get("provider") == "orca" or not t.get("seeded_branch")):
+            return t["orca_branch"]
+        if t.get("seeded_branch"):
+            return t["seeded_branch"]
+        return (known_branch(self.repo, names) if len(names) > 1 else None) or names[0]
+
+    def proof_branch(self, st):
+        """branch(), for a reader that ends the step on work it finds there: None while the name is one another host may
+        have given its own step (blueprintlib.shared_name)."""
+        br = self.branch(st)
+        return None if blueprintlib.shared_name(self.bp, st, self.here, task_of(self.p, st), br) else br
+
+    def dep_branches(self, st):
+        """(the branches of ST's predecessors that have one, the ids of those whose branch cannot be told, or may be another
+        host's: proof_branch). A launch that left the second out would answer for work it never looked at."""
+        brs, lost = [], []
+        for d in st["deps"]:
+            dep = self.bp["by_id"][d]
+            br = self.proof_branch(dep)
+            if br:
+                brs.append(br)
+            elif dep["kind"] != "decision" and dep["raw"].get("provider") != "shell":
+                lost.append(d)
+        return brs, lost
 
     def wt_of(self, sid):
         st = self.bp["by_id"].get(sid)
         br = self.branch(st) if st else None
         if not br or blueprintlib.remote_host(st["raw"], self.here):   # a remote step's worktree is on its host
             return None
-        return self.repo / ".claude" / "worktrees" / re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
+        return step_folder(self.repo, br)
 
     # -- the starts, one per provider -----------------------------------------------------------
 
@@ -1238,8 +1351,15 @@ class Ship:
         refs = _git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/claude/") or ""
         # pickup seed's own name: claude/<this host>/<a date from the line's day on>-<sid>
         day = time.strftime("%Y-%m-%d", time.localtime(e.get("at") or 0))
-        hits = [r for r in refs.splitlines() if re.match(r"claude/%s/(\d{4}-\d{2}-\d{2})-%s$" % (re.escape(self.here), re.escape(sid)), r)
-                and re.match(r"claude/[^/]+/(\S{10})", r).group(1) >= day]
+        # (pickup writes a stand-in for a host named after a confidential scope. Any stand-in counts there, asked of the
+        # word alone: a registry that does not read now, or gives this host another one since, must not write the line off
+        # for good. A host that has none now reads as one that never had: such a branch is another host's, or, after an
+        # edit that took this host's scope away, its own, which pickup then refuses to seed again as open already)
+        made = ((r, re.match(r"claude/([^/]+)/(\d{4}-\d{2}-\d{2})-%s$" % re.escape(sid), r)) for r in refs.splitlines())
+        made = [(r, m.group(1)) for r, m in made if m and m.group(2) >= day]
+        hits = [r for r, word in made if word == self.here]
+        if not hits and self.may_wear_standin():
+            hits = [r for r, word in made if common.is_standin(word)]
         if not hits:
             if not self.dry:
                 e["state"], e["error"] = "failed", "cut off before it said; no branch for %s" % sid
@@ -1250,6 +1370,13 @@ class Ship:
             self.task(sid)["seeded_branch"] = self.task(sid)["branch"] = hits[-1]
             self.save()
         return True
+
+    def may_wear_standin(self):
+        """True where this host may have named a branch of the repo by a stand-in: it does now, or that cannot be told."""
+        try:
+            return common.host_word(self.repo, self.here) != self.here
+        except common.HostWordError:
+            return True
 
     def spent(self, st):
         """Why a step's starts are used up, or None. Asked before the tick counts a start. A start
@@ -1305,7 +1432,7 @@ class Ship:
         spent = self.spent(st)
         if spent:
             return spent
-        why = start_refusal(self.bp, st, self.repo, dry=self.dry)
+        why = start_refusal(self.bp, st, self.repo, dry=self.dry, task=task_of(self.p, st), mine="%s/%s" % (self.pid, self.bp["name"]))
         if why:
             return "refused: %s" % why
         braked = None if blueprintlib.remote_host(s, self.here) else brake_refusal()
@@ -1431,6 +1558,7 @@ class Ship:
         t.setdefault("orca_dispatches", [])
         if did not in t["orca_dispatches"]:
             t["orca_dispatches"].append(did)
+        t["branch"] = t["orca_branch"] = br   # kept at every start: a registry edit may give this host another word (branch())
         self.save()
         where = " on " + on if on else ""
         report(self.pid, sid, "running", "Orca dispatch %s in %s%s" % (did, path, where), branch=br)
@@ -2010,7 +2138,7 @@ class Ship:
         its PR merged, or a name reused for later work, has work no PR landed."""
         if os.environ.get("PLAN_NO_GH") or self.dry:
             return None
-        br = self.branch(st)
+        br = self.proof_branch(st)
         slug = common.repo_slug(_git(self.repo, "config", "--get", "remote.origin.url") or "")
         if not br or not slug:
             return None
@@ -2036,10 +2164,13 @@ class Ship:
         """(3) the content proof of a worker step's branch (prove_branch); when its done_when is a file or
         a marker, it must hold at one of the branch's tips too: a branch that never made the thing it was
         to make is not proved by files that are the predecessors' own."""
-        b = self.branch_obj(self.branch(st))
+        br = self.proof_branch(st)
+        if not br:
+            return None
+        b = self.branch_obj(br)
         if b is not None and self.dw_parts(st) and not any(self.dw_holds(st, tip) for tip in b.tips):
             return None
-        return self.prove_branch(self.branch(st), self.wt_of(st["id"]), ref)
+        return self.prove_branch(br, self.wt_of(st["id"]), ref)
 
     def prove_branch(self, br, wt, ref):
         """(`launched via <sha>`, what) when every file the branch changed is identical on origin/<main>, or
@@ -2074,8 +2205,8 @@ class Ship:
             hit = (how[0], "its predecessor%s already on main" % ("s are" if len(deps) > 1 else " is"))
         else:
             try:
-                brs = [st["raw"]["branch"]] if st["raw"].get("branch") else [b for b in (self.branch(self.bp["by_id"][d]) for d in deps) if b]
-                ref = self.main_ref() if len(brs) == 1 else None
+                brs, lost = ([st["raw"]["branch"]], []) if st["raw"].get("branch") else self.dep_branches(st)
+                ref = self.main_ref() if len(brs) == 1 and not lost else None
                 hit = self.prove_branch(brs[0], self.launch_wt(st), ref) if ref else None
             except Exception as x:  # noqa: BLE001
                 self.onmain_log("launch_on_main: %s" % x)
@@ -2107,7 +2238,7 @@ class Ship:
         for st in self.bp["steps"]:
             if st["kind"] != "block" or st["raw"].get("provider") not in ("orca", "claude-code"):
                 continue
-            b = self.branch_obj(self.branch(st), archived=True)
+            b = self.branch_obj(self.proof_branch(st), archived=True)
             live = [(n, t) for n, t in (b.refs if b else []) if not n.startswith("refs/archive/")]
             if b is None or (live and not self.own_work(types.SimpleNamespace(refs=live), ref)):
                 continue
@@ -2147,7 +2278,7 @@ class Ship:
         if not paths:
             for d in st["deps"]:
                 dst = self.bp["by_id"].get(d)
-                b = self.branch_obj(self.branch(dst), archived=True) if dst and dst["kind"] == "block" else None
+                b = self.branch_obj(self.proof_branch(dst), archived=True) if dst and dst["kind"] == "block" else None
                 for tip in (b.tips if b else []):
                     mb = _git(self.repo, "merge-base", ref, tip)
                     paths += (bm.changed_paths(self.repo, mb, tip) or []) if mb else []
@@ -2302,7 +2433,11 @@ class Ship:
         `waiting` with its gate, once — autofinish-run never retries a tip, and neither does this."""
         s, sid = st["raw"], st["id"]
         # the branch first, the worktree after: a launched branch's worktree may be gone already
-        brs = [s["branch"]] if s.get("branch") else [b for b in (self.branch(self.bp["by_id"][d]) for d in st["deps"]) if b]
+        brs, lost = ([s["branch"]], []) if s.get("branch") else self.dep_branches(st)
+        if lost:
+            why = "no seed of it is recorded, and its name may be another host's: give %s a `branch:`" % ", ".join(lost) \
+                if all(self.branch(self.bp["by_id"][d]) for d in lost) else "the scope registry does not read"
+            return "not started: the branch of %s cannot be told, %s" % (", ".join(lost), why)
         merged, pr = self.pr_state(brs[0]) if len(brs) == 1 else (None, None)
         if merged:
             if not self.dry:
@@ -2565,7 +2700,7 @@ class Ship:
             left = [it["id"] for it in found if not memo.yolo_settled(it, lines)]
             return not left, "memo %s%s" % (v, (": %s open" % ", ".join(left)) if left else "")
         if k == "pr_merged":
-            br = self.branch(st)
+            br = self.proof_branch(st)
             if not br:
                 return False, "pr_merged: the step has no branch"
             if os.environ.get("PLAN_NO_GH"):
@@ -2595,9 +2730,7 @@ class Ship:
         for act, sid, detail in rows["plan"]:
             if act in ("add", "update"):
                 t = self.task(sid)
-                t.update(blueprintlib.plan_fields(bp, bp["by_id"][sid], here, self.repo_key))
-                if t.get("seeded_branch"):
-                    t["branch"] = t["seeded_branch"]
+                t.update(blueprintlib.plan_fields(bp, bp["by_id"][sid], here, self.repo_key, t))
                 acted.append(("plan", act, sid, detail))
             elif act == "record":
                 self.task(sid)["orca_task"] = re.search(r"orca_task (\S+)", detail).group(1)

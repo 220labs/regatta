@@ -22,7 +22,9 @@ Where `<records>` is not `<layer>` (the records moved to regatta, coding-scope S
 opened the worktree `charts-<yyyy-mm-dd>` of `<records>` (its `charts_open`: the worktrees folder
 `knowledge-commit --open` uses, on `claude/<host>/<yyyy-mm-dd>-charts-<yyyy-mm-dd>` from `main`)
 and started this session in it: `<wt>` is the current directory (`git rev-parse --show-toplevel`).
-By hand, open it the same way first.
+By hand, open it the same way first; `<host>` is then the core's word for this host in `<records>`
+(`regatta host-word --own <records>`; `not installed` is a core from before it: `scutil --get LocalHostName 2>/dev/null || hostname -s`, lower-cased), and where that
+refuses, stop.
 
 Where `<records>` is `<layer>`:
 

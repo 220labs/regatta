@@ -180,7 +180,12 @@ def commit(repo, branch, base, text, message):
         git(repo, "read-tree", base, env=env)
         git(repo, "update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, DOC), env=env)
         tree = git(repo, "write-tree", env=env)
-    sha = git(repo, "commit-tree", tree, "-p", base, "-F", "-",
+    core = helmlib._common()
+    try:
+        env = dict(os.environ, **(core.commit_identity(repo) if hasattr(core, "commit_identity") else {}))   # none: an older core
+    except core.HostWordError as e:
+        raise Refused("helm backlog: %s" % e)
+    sha = git(repo, "commit-tree", tree, "-p", base, "-F", "-", env=env,
               data="Helm: %s\n\nMarked-By: helm backlog\n" % message)
     git(repo, "update-ref", "refs/heads/" + branch, sha, base)
     return sha
@@ -978,7 +983,11 @@ def location(state, repo, now):
         raise Refused("helm backlog: this Course state belongs to another repository")
     branch = state.get("branch")
     if not branch:
-        host = helmlib._common().host_name()
+        core = helmlib._common()
+        try:
+            host = core.own_word(repo) if hasattr(core, "own_word") else core.host_name()   # the topic is every host's
+        except core.HostWordError as e:
+            raise Refused("helm backlog: %s" % e)
         if not re.fullmatch(r"[\w.-]+", host):
             raise Refused("helm backlog: host has no valid Course branch name")
         branch = "claude/%s/%s-backlog" % (host, dt.datetime.fromtimestamp(now, dt.timezone.utc).date())

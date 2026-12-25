@@ -239,7 +239,7 @@ PY
 check "$(python3 "$T/poll.py" "$QB" "$T/repo")" "2 True True" "the 60 s poll's claim reuses a hold judged within AFTER_RECHECK; every other claim judges again"
 
 echo "the fired run: origin/main merged in first, a merge and never a rebase; a conflict is no start"
-eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
+eval "$(sed -n '/^after_merge() {/,/^}/p; /^merge_run_left() {/,/^}/p; /^merge_id() {/,/^}/p; /^lock_live() {/,/^}/p; /^unmerged_z() {/,/^}/p; /^unmerged_said() {/p; /^sm_left=/p; /^merge_conflict() {/,/^}/p; /^read_mode() {/,/^}/p' "$B/dispatch")"
 core="${core:-$(cd "$B/../../regatta/hooks" && pwd)}"; start_floor_gate() { :; }   # the floor's own cases: 3k, 3n and test_queue
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" worktree add -q "$T/wt" -b "$BR-next" origin/main 2>/dev/null
@@ -395,6 +395,35 @@ has "$T/out" "rc=0 kept=yes" "  and the run starts, the merge kept for it"
 check "$(git -C "$T/wtb" rev-list --parents -n1 HEAD | wc -w | tr -d ' '):$(git -C "$T/wtb" rev-parse HEAD^1)" "3:$seed" "  a merge commit, the seed its first parent"
 check "$(git -C "$T/wtb" log -1 --format=%s)" "Merge origin/main: the run starts on current main (dispatch)" "  its message says why"
 check "$(cat "$T/wtb/f-base-main")" "main moves past the seed" "  main's change in the run's tree"
+bmkept=$(git -C "$T/wtb" rev-parse HEAD); git -C "$T/wtb" reset -q --hard "$seed"
+printf '{"scopes": {"zeta": {"confidential": true, "repos": []}}}' > "$T/hw-scoped.json"
+( export CLAUDE_REPOS_JSON="$T/hw-scoped.json" GIT_AUTHOR_EMAIL="t@"zeta-agent.tail.test GIT_COMMITTER_EMAIL="t@"zeta-agent.tail.test; bm )
+check "$(git -C "$T/wtb" log -1 --format='%an %ae %cn %ce')" "node node@node node node@node" "  on a host whose git address names a confidential scope: a stand-in's merge (scope-host-names)"
+printf '{"scopes":' > "$T/hw-scoped.json"; git -C "$T/wtb" reset -q --hard "$seed"
+( export CLAUDE_REPOS_JSON="$T/hw-scoped.json"; bm )
+check "$(git -C "$T/wtb" log -1 --format='%an %ce')" "dispatch dispatch@dispatch" "    and under a torn registry a fixed name, no host's"
+printf '{"scopes": {"zeta": {"confidential": true, "repos": []}}}' > "$T/hw-scoped.json"
+mkdir -p "$T/hw-badcfg/regatta"; echo not/absolute > "$T/hw-badcfg/regatta/projects"   # a config the core will not load
+check "$(REGATTA_CONFIG="$T/hw-badcfg" CLAUDE_REPOS_JSON="$T/hw-scoped.json" wt="$T/wtb" merge_id 2> "$T/out" | tr '\n' ' ')" \
+  "GIT_AUTHOR_EMAIL=dispatch@dispatch GIT_AUTHOR_NAME=dispatch GIT_COMMITTER_EMAIL=dispatch@dispatch GIT_COMMITTER_NAME=dispatch " \
+  "    as it is where the core does not load, which has judged nothing"
+has "$T/out" "== git identity: the core gave none (exit 1)" "    and the log says so"
+mkdir -p "$T/hw-oldcore/hooks" "$T/hw-oldcore/bin"; printf 'import sys\nsys.exit(2)\n' > "$T/hw-oldcore/bin/regatta"
+check "$(core="$T/hw-oldcore/hooks" wt="$T/wtb" merge_id 2>&1)" "" "    a core from before the command: git's own names, as before"
+# the session's own names: a registry torn for a moment does not name the whole run (session_ident asks again)
+eval "$(sed -n '/^session_ident() {/,/^}/p' "$B/dispatch")"
+sid() ( torn=$1; whole=$2; : > "$T/sid"   # torn for so many waits, then what the whole registry gives
+  sleep() { echo s >> "$T/sid"; }
+  merge_id() { if [ "$(wc -l < "$T/sid")" -lt "$torn" ]; then echo GIT_AUTHOR_NAME=dispatch; else echo "$whole"; fi; }
+  echo "$(session_ident)/$(wc -l < "$T/sid" | tr -d ' ')" )
+check "$(sid 0 '') $(sid 2 '') $(sid 1 GIT_AUTHOR_NAME=node) $(sid 9 '')" "/0 /2 GIT_AUTHOR_NAME=node/1 GIT_AUTHOR_NAME=dispatch/3" \
+  "    a registry torn as the run starts is read again before its session is named, the fixed name only where it stays torn"
+said() ( bad=$1; : > "$T/sid"   # a core that fails so many times, then answers that git's own names serve
+  sleep() { :; }
+  merge_id() { echo s >> "$T/sid"; if [ "$(wc -l < "$T/sid")" -le "$bad" ]; then echo GIT_AUTHOR_NAME=dispatch; echo "gave none" >&2; fi; }
+  session_ident 2>&1 | tr '\n' ' ' )
+check "$(said 1)/$(said 9)" " /gave none GIT_AUTHOR_NAME=dispatch " "    the log says the core gave none only where that answer stands"
+git -C "$T/wtb" reset -q --hard "$bmkept"
 merged=$(git -C "$T/wtb" rev-parse HEAD)
 bm
 has "$T/out" "== base merge: $BR-base holds origin/main already" "a branch that holds main: no merge"

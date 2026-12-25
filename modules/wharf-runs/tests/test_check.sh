@@ -96,6 +96,11 @@ mkdir -p "$LCI/tests"; echo 'echo "ok one"' > "$LCI/tests/test_one.sh"
 "$B/check" "$LCI" --only tests/test_one.sh --out "$T/ci-local-one" > /dev/null
 check "$?:$(tail -1 "$T/ci-local-one/summary")" "0:DONE 1/1" "--only of one test file runs it here"
 check "$(cut -d' ' -f4- "$T/ci-local-one/summary" | head -1)" "bash tests/test_one.sh" "…and nothing else"
+# a stand-in a dispatched run wears stays off the file it runs; a caller's own names, whole or one alone, stay
+echo 'echo "${GIT_AUTHOR_NAME:-none} ${GIT_COMMITTER_EMAIL:-none}"' > "$LCI/tests/test_who.sh"
+who() { env GIT_AUTHOR_NAME="$1" GIT_COMMITTER_NAME="$1" GIT_AUTHOR_EMAIL="$2" GIT_COMMITTER_EMAIL="$2" "$B/check" "$LCI" --only tests/test_who.sh --out "$T/who-$1" > /dev/null; cat "$T/who-$1/"*.log; }
+check "$(who node node@node):$(who ann ann@b)" "none none:ann ann@b" "--only: a worn stand-in identity is not the test file's, a caller's own is"
+rm -f "$LCI/tests/test_who.sh"
 "$B/check" "$LCI" --local-why 'reproduce a runner-only failure' --full --fresh --out "$T/ci-local-why" > "$T/ci-local-why.out"
 check "$?:$(tail -1 "$T/ci-local-why/summary")" "0:DONE 2/2" "--local-why selects the local road, including --full --fresh"
 check "$(grep -c '^check: local — reproduce a runner-only failure$' "$T/ci-local-why/summary")" "1" "the reason is logged in the summary"

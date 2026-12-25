@@ -211,6 +211,15 @@ check "$(echo "$out" | grep -c 'main moved to .* never git rebase --abort')" "1"
 check "$(test -f "$NG/rebase-merge/autostash" && echo kept)" "kept" "  the autostash stays in the state"
 rm -f "$NG/refs/stash.lock"
 
+echo "a host whose git address names a confidential scope: the replay's committer is the core's stand-in (scope-host-names)"
+SC="$T/standin-cfg"; mkdir -p "$SC"; (cd "$B/../../.." && pwd) > "$SC/home"
+printf '{"scopes": {"qz-sealed": {"confidential": true, "repos": []}}}\n' > "$SC/reg.json"; echo '{"scopes":' > "$SC/torn.json"
+sealed() { local at=qz-sealed.test; REGATTA_CONFIG="$SC" CLAUDE_REPOS_JSON="$SC/$1.json" GIT_COMMITTER_EMAIL="t@$at" "$B/finish-stuck-rebase" "$R" 2>&1; }
+R="$T/standin"; stuck "$R"; was=$(git -C "$R" rev-parse main)
+out=$(sealed torn); check "$? $(state "$R") $(git -C "$R" rev-parse main)" "1 left $was" "a torn scope registry: stopped, nothing changed"
+out=$(sealed reg); check "$? $(state "$R")" "0 gone" "exits 0"
+check "$(git -C "$R" log -3 --format='%an %ae %cn %ce' main | sort -u)" "t t@t node node@node" "  each pick keeps its author, its committer names no scope"
+
 echo "no rebase in progress: nothing to do"
 R="$T/none"; git init -q -b main "$R"; git -C "$R" commit -q --allow-empty -m one
 check "$("$B/finish-stuck-rebase" "$R" | grep -c 'nothing to do')" "1" "says so, exits 0"

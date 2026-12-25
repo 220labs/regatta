@@ -174,6 +174,15 @@
   its own merge run's refusal quoted inside the cause too (a vendor build's and a start's alike), a login's limit, the
   start floor and the start lock among them, as dispatch closes those lines; never a floor judge that crashed.
   `test_vendor_records.sh` and `test_helm.sh` cases.
+- scope-host-names (2026-12-23): the backlog Course's branch names the host by the core's `own_word` and a stuck
+  landing's rescue branch by its `host_word`; their commits take `commit_identity`, as do `ask`'s and `helm send`'s, and the git road's
+  message names the skipper's host by `host_word`, and so do the brief `helm send --text` seeds and the
+  `sent_by` and `Sent-By:` of the blueprint `helm send` commits; a rejoin (`--plan`) of a ship this shell sent under the
+  host's own name, with nothing else to change, keeps the line and so its digest.
+  The board drops a card that only says another host's lookout acts,
+  its branch under a stand-in, once each peer the word may stand for answers armed. Beside a core from before the rule
+  each works by the host's own name and git's own identity.
+
 - handover-switch-off (`bin/stalls.py`): a build that ended on the hand-over line and then parked with no hand-over (one
   its review loop prepared on a host whose landing switch is off) is carded `done, no hand-over: it waits for /finish`
   with its action kept, in a guarded repo too, where it raised no card. One that ended on its `Stamp owed:` line gets that card too, never a retry.

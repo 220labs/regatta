@@ -1663,6 +1663,23 @@ def branch_host(doc):
     return parts[1] if len(parts) > 2 and parts[0] == "claude" else None
 
 
+def lookout_there(doc, armed):
+    """Whether the lookout of the host DOC's branch names is one of ARMED. A stand-in there (the core's host_word) names
+    no host: then that of each peer (stalls.peers) it may stand for, answered or not. A host this Mac has no road to is not seen."""
+    word, common = branch_host(doc), helmlib._common()
+    if not hasattr(common, "standin_hosts"):   # a core from before the rule: every word is a host's name
+        return word in armed
+    tops = helmlib.repo_tops().get(Path(str(doc or "").partition("@")[0]).name) if common.is_standin(word) else None
+    try:
+        if not tops or not common.may_stand_in(tops[0], word):
+            return word in armed
+        import stalls
+        made = common.standin_hosts(tops[0], word, [*armed, *stalls.peers()])
+    except common.HostWordError:
+        return False
+    return bool(made) and armed.issuperset(made)
+
+
 def lookout_cards(states=None):
     """The lookout's open cards (crosstalk S6): a doc it could not hail or start a run for, a branch on
     another host — `keel lookout --status --json`, one card each in the owner's column (the lookout
@@ -1691,7 +1708,7 @@ def lookout_cards(states=None):
     # host's branch — this Mac's, whose cards are already here — and is never shown.
     armed = {h for h, st in peers.items() if st["armed"]}
     rows = [(h, r) for h, r in rows if not (isinstance(r, dict) and OTHER_LOOKOUT_RE.search(str(r.get("card") or ""))
-                                            and branch_host(r.get("doc")) in armed)]
+                                            and lookout_there(r.get("doc"), armed))]
     rows += [(h, r) for h, st in peers.items() for r in st["cards"]
              if not (isinstance(r, dict) and OTHER_LOOKOUT_RE.search(str(r.get("card") or "")))]
     out = []

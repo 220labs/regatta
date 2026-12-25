@@ -294,5 +294,8 @@ has "$T/o" "<key>HOOKWATCH_GH</key><string>/opt/gh</string>" "  and every HOOKWA
 CLAUDE_UNATTENDED=dispatch hw install > "$T/o" 2>&1; rc=$?
 check "$rc:$([ -e "$T/h/Library/LaunchAgents/regatta.hookwatch.plist" ] && echo written || echo none)" "1:none" "  install refuses an unattended caller"
 
+check "$(python3 "$(dirname "$0")/host_word_revert.py" "$B/hookwatch" "$T" 2>&1 | tail -3)" "ok" \
+  "a host named after a confidential scope: a stand-in in the revert's branch and commit, a fixed one where the core gives none"
+
 [ "$fails" -eq 0 ] && echo "hookwatch: all ok" || echo "hookwatch: $fails failed"
 [ "$fails" -eq 0 ]

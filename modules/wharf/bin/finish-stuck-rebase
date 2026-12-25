@@ -66,6 +66,16 @@ if [ -n "${gmin:-}" ] && { [ "$gmaj" -lt 2 ] || { [ "$gmaj" -eq 2 ] && [ "$gmin"
   exit 1
 fi
 
+# A replayed pick keeps its author and takes its committer from git: on a host named after a confidential scope, the
+# core's stand-in (`regatta commit-identity`; most hosts: nothing). No core, or one from before the
+# command (its usage exit, 2), leaves git's own.
+who=(); core="$(head -1 "$CFG/home" 2>/dev/null || true)/modules/regatta/bin/regatta"
+if [ -f "$core" ]; then
+  rc=0; id=$(python3 "$core" commit-identity "$PWD") || rc=$?
+  [ "$rc" != 1 ] || { echo "whose name the replay may carry cannot be told — stopped, nothing changed"; exit 1; }
+  while IFS= read -r l; do case "$l" in GIT_COMMITTER_*) who+=("$l") ;; esac; done <<< "$id"
+fi
+
 bak=$(mktemp -d "${TMPDIR:-/tmp}/finish-stuck-rebase.XXXXXX")
 echo "working copy and backups: $bak"
 base=$(git rev-parse HEAD)
@@ -100,7 +110,7 @@ for c in $(awk '$1 == "pick" {print $2}' "$G/rebase-merge/git-rebase-todo"); do
   fi
   if [ "$tree" = "$(git rev-parse "$new^{tree}")" ]; then echo "skipped $(git rev-parse --short "$c"): already upstream"; continue; fi
   new=$(GIT_AUTHOR_NAME="$(git log -1 --format=%an "$c")" GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae "$c")" \
-        GIT_AUTHOR_DATE="$(git log -1 --format=%aI "$c")" git commit-tree "$tree" -p "$new" -m "$(git log -1 --format=%B "$c")")
+        GIT_AUTHOR_DATE="$(git log -1 --format=%aI "$c")" env ${who[@]+"${who[@]}"} git commit-tree "$tree" -p "$new" -m "$(git log -1 --format=%B "$c")")
   echo "replayed $(git rev-parse --short "$c") as $(git rev-parse --short "$new")"
 done
 

@@ -338,7 +338,13 @@ def revision(ctx, row):
     repo, source = ctx["repo_path"], ctx["branch"]
     tag = hashlib.sha256((source + str(row["issue"])).encode()).hexdigest()[:12]
     day = datetime.datetime.fromtimestamp(row.get("episode") or row["t"]).date().isoformat()
-    branch = "claude/%s/%s-stuck-revision-%s" % (helmlib.host(), day, tag)
+    core = helmlib._common()
+    try:
+        word, ident = (core.host_word(repo, helmlib.host()), core.commit_identity(repo)) if hasattr(core, "host_word") \
+            else (helmlib.host(), {})   # a core from before the rule
+    except core.HostWordError as e:
+        return None, str(e)
+    branch = "claude/%s/%s-stuck-revision-%s" % (word, day, tag)
     topic = "stuck-revision-" + tag
     rel = "docs/handoff/%s-%s.md" % (day, topic)
     old = stalls._git(repo, "rev-parse", "--verify", "refs/heads/" + branch)
@@ -368,7 +374,7 @@ def revision(ctx, row):
              "Do not arm hosts or change live state. The source branch's caps have been reset.\n" % (source, tag, findings))
     # A separate index and a CAS create keep another session's index/ref intact.
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(lander.tool_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        env = dict(lander.tool_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"), **ident)
         def git(*args, text=None):   # cq: git-wrapper atomic revision seeding needs a private index and stdin
             r = subprocess.run(["git", "-C", repo] + list(args), input=text, stdin=subprocess.DEVNULL if text is None else None,
                                capture_output=True, text=True, env=env, timeout=30)

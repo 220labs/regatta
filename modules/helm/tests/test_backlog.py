@@ -65,6 +65,27 @@ class Common:
     def host_name(self):
         return "testhost"
 
+    @property
+    def HostWordError(self):
+        import common
+        return common.HostWordError
+
+    def host_word(self, repo, host=None):
+        # The real rule, over the registry the case points CLAUDE_REPOS_JSON at.
+        import common
+        with patch.object(common, "PROJECTS", self.PROJECTS):
+            return common.host_word(repo, host or self.host_name())
+
+    def own_word(self, repo, host=None):
+        import common
+        with patch.object(common, "PROJECTS", self.PROJECTS):
+            return common.own_word(repo, host or self.host_name())
+
+    def commit_identity(self, repo):
+        import common
+        with patch.object(common, "PROJECTS", self.PROJECTS):
+            return common.commit_identity(repo)
+
 
 DOC = """# Navigation
 Status: answered — 1 of 1 decisions answered · action plan: 1 of 4 steps done

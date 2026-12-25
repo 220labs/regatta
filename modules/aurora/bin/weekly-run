@@ -177,7 +177,21 @@ fi
 # where this skips; this covers a job loaded before. Single-quoted below, so the python holds no
 # apostrophe.
 HOOKS="$(dirname "$REG")/../hooks"
-core_host() { python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$HOOKS" 2>/dev/null; }  # this host, as the core names it (a branch name)
+# core_host <repo>: this host as its own branch of the repo may name it (the core's own_word); nothing where it cannot be
+# told. Exit 2 is a core from before the command, here and in commit_in: the host's own name, git's own identity
+core_host() {
+  local w r=0
+  w=$("$REG" host-word --own "$1" 2>/dev/null) || r=$?
+  [ "$r" != 2 ] || w=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$HOOKS" 2>/dev/null) || true
+  printf '%s\n' "$w"
+}
+# commit_in <checkout> <git's words>: a commit under the identity the repo may have (the core's commit_identity)
+commit_in() {
+  local top=$1 id l who=(); shift
+  id=$("$REG" commit-identity "$top" 2>/dev/null) || [ $? = 2 ] || return 1
+  while IFS= read -r l; do [ -z "$l" ] || who+=("$l"); done <<< "$id"   # a name may hold spaces
+  env ${who[@]+"${who[@]}"} git -C "$top" "$@"
+}
 HOST_RULE='
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -285,12 +299,15 @@ embark_failed() {
   post "the week's embark memo was not written" "weekly-run embark $day: $1. Log: $log"
 }
 embark_step() {
-  local root host br wt rel doc meta tmp ln
+  local root host br wt rel doc meta tmp ln on
   echo "== embark at $(date)"
   root=${WEEKLY_EMBARK_REPO:-$(cd "$(dirname "$REG")/../../.." && pwd -P)}
-  host=$(core_host)
-  [ -n "$host" ] || { embark_failed "the core names no host (common.host_name)"; return; }
+  host=$(core_host "$root")
+  [ -n "$host" ] || { embark_failed "the core names no host word (common.host_word: no core, or the scope registry does not read)"; return; }
   br="claude/$host/$day-embark"; wt="$root/.claude/worktrees/embark-$day"; rel="docs/embark/embark-$day.md"; doc="$wt/$rel"
+  # the day's worktree is there already: its own branch, which an earlier run may have named by another host word
+  on=$([ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" -ef "$wt" ] && git -C "$wt" symbolic-ref -q --short HEAD)
+  case "$on" in claude/*) br=$on ;; esac
   meta="$(dirname "$log")/embark-$day.json"; tmp="$(dirname "$log")/embark-$day.md.new"
   written=""
   if [ -f "$doc" ]; then
@@ -319,7 +336,7 @@ embark_step() {
   if [ -z "$written" ]; then
     git -C "$wt" add -- "$rel" || { embark_failed "git add $rel failed in $wt"; return; }
     if ! git -C "$wt" diff --cached --quiet; then
-      git -C "$wt" commit -qm "Embark: $day — the sitting's memo, written by weekly-run" || { embark_failed "the commit in $wt failed"; return; }
+      commit_in "$wt" commit -qm "Embark: $day — the sitting's memo, written by weekly-run" || { embark_failed "the commit in $wt failed"; return; }
     fi
   fi
   if [ -z "$written" ] || ! git -C "$wt" ls-remote --exit-code -q origin "refs/heads/$br" >/dev/null 2>&1; then
@@ -885,7 +902,7 @@ charts_open() {  # prints the worktree charts-<day> of the records' checkout, ma
   local wt="$DOCS_REPO/.claude/worktrees/charts-$day" h
   if [ -d "$wt" ]; then charts_wt_ok "$wt" || return 1; printf '%s\n' "$wt"; return; fi
   git -C "$DOCS_REPO" check-ignore -q .claude/worktrees/x 2>/dev/null || return 1
-  h=$(core_host); [ -n "$h" ] || return 1
+  h=$(core_host "$DOCS_REPO"); [ -n "$h" ] || return 1
   git -C "$DOCS_REPO" worktree add -q "$wt" -b "claude/$h/$day-charts-$day" main >&2 \
     || git -C "$DOCS_REPO" worktree add -q "$wt" "claude/$h/$day-charts-$day" >&2 || return 1
   printf '%s\n' "$wt"
@@ -909,8 +926,9 @@ charts_launch() {
     why="the run left no worktree $cwt$(cap_note charts)"
   elif ! charts_wt_ok "$cwt"; then
     why="$cwt is no worktree on a claude/* branch, so nothing there was committed$(cap_note charts)"
+  elif ! { git -C "$cwt" add -A && { git -C "$cwt" diff --cached --quiet || commit_in "$cwt" commit -qm "Charts: $cday${title#Aurora charts $day}"; }; }; then
+    why="the commit in $cwt failed (a scope registry that does not read refuses it); the charts are staged there$(cap_note charts)"
   else
-    git -C "$cwt" add -A && { git -C "$cwt" diff --cached --quiet || git -C "$cwt" commit -qm "Charts: $cday${title#Aurora charts $day}"; }
     br=$(git -C "$cwt" symbolic-ref -q --short HEAD)
     if [ -z "$(git -C "$cwt" rev-list "main..HEAD" 2>/dev/null)" ]; then
       if [ -z "$(cap_note charts)" ]; then echo "DRY none — charts $day changed nothing"; return; fi

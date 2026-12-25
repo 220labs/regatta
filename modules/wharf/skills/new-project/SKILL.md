@@ -106,6 +106,10 @@ of the `printf` below — through `knowledge-commit layer`, reviewed
 writes them into each clone, untracked, at the first session start after it launches
 (the first shared repo, 2026-10-05). The rest of this step stays, minus the opt-in.
 
+First ask `regatta commit-identity <path>` (`regatta` as above): on most hosts it prints nothing. What it
+prints goes before `git commit` below, on its one line, since this host's git address names a confidential
+scope; where it exits 1 (a torn scope registry), stop; `not installed` is a core from before it: nothing.
+
 The checkpoint hook denies writes on `main` from the moment `.claude/workflow.json` exists,
 so the file is created inside the same Bash call that commits:
 

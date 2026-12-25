@@ -327,11 +327,11 @@ def insert(k, text, block):
     return before.rstrip() + "\n\n" + block.strip("\n") + "\n" + ("\n" + after if after else "")
 
 
-def commit(k, top, rel, subject, trailers):
+def commit(k, top, rel, subject, trailers, env=None):
     # --only leaves unrelated staged work alone; literal paths cannot broaden the commit.
     k.git(top, "--literal-pathspecs", "add", "--", rel)
     k.git(top, "--literal-pathspecs", "commit", "--only", "-m",
-          subject + "\n\n" + "\n".join(trailers + [TRAILER]), "--", rel)
+          subject + "\n\n" + "\n".join(trailers + [TRAILER]), "--", rel, env=env or k.commit_env(top))
 
 
 def add(k, a):
@@ -382,9 +382,10 @@ def add(k, a):
     errors, _ = k.lint(body)
     if errors:
         raise k.Stop("stop doc: lint refused the question: %s" % errors)
+    env = k.commit_env(top)   # its Stop, on a torn scope registry, before anything is written
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(body, encoding="utf-8")
-    commit(k, top, rel, "keel: record a stop question", ["Ask: %s#%s" % (rel, iid)])
+    commit(k, top, rel, "keel: record a stop question", ["Ask: %s#%s" % (rel, iid)], env)
     print("stop doc: committed %s#%s" % (rel, iid))
     return 0
 

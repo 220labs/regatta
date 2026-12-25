@@ -459,7 +459,7 @@ check "$(printf '%s\n' "$rt" | grep -c "^override notice dead-0006: owed by 'dem
   "  an owed entry nothing could file by (a folder name, from before): dropped with one line, never retried daily"
 check "$(printf '%s\n' "$rt" | grep -c '^override notice abab-0005: filed, logbook issue #3$') $(oweds abab-0005) $(lastitle)" \
   "1 none override abab-0005: passed on the owner's word — brrepo (no branch)" "  the path-owed one: filed by the daily read from anywhere, and no longer owed"
-check "$(grep -c 'dry=dry' "$B/harness") $(grep -c 'start_refusal(self.bp, st, self.repo, dry=self.dry)' "$B/wharf")" "1 1" \
+check "$(grep -c 'dry=dry' "$B/harness") $(grep -c 'start_refusal(self.bp, st, self.repo, dry=self.dry, task=task_of(self.p, st), mine=' "$B/wharf")" "1 1" \
   "  wharf's dry pass (helm's disarmed tick) hands its dry flag to harness's spawn gate: no notice filed"
 rm -rf "$(cfg_own helm)"
 mark; check "$(S gamma2 --from node --repo "$P/demo" --file "$T/leaky.md" --override)" 1 "a second seed on the spent word: refused"
@@ -1105,6 +1105,64 @@ mark; check "$(CWD="$P/other-conf" PICKUP_HOST=invalid-agent CLAUDE_REPOS_JSON="
   S hostword3 --from invalid --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a scope named invalid: seeded"
 git -C "$P/demo" cat-file commit "claude/host/$TODAY-hostword3" > "$T/identity.commit"
 hasnt "$T/identity.commit" "invalid" "  the stand-in's address carries no fixed domain that names the scope"
+
+echo "the plain roads from a host named after a confidential scope (scope-host-names)"
+# every road that writes an open repo: the branch, the message, the raw author and committer, and the tree's own text
+PS() { (cd "${CWD:-$P/demo}" && PICKUP_HOST="${H:-else-agent}" GIT_AUTHOR_EMAIL="$XID" GIT_COMMITTER_EMAIL="$XID" python3 "$B/pickup" "$@" --no-fetch) > "$T/out" 2>&1; echo $?; }
+cat > "$T/leaks.py" <<'PY'
+import re
+import subprocess
+import sys
+
+
+def git(*a):   # cq: git-wrapper the case's own read of a scratch repo
+    return subprocess.run(["git", "-C", sys.argv[1], *a], capture_output=True, text=True, check=True).stdout
+
+
+br, base = sys.argv[2:4]
+text = br + "\n" + "".join(git("cat-file", "commit", c) for c in git("rev-list", base + ".." + br).split())
+text += git("diff", "--no-color", base, br)
+print(sorted({m.group(0).lower() for n in sys.argv[4:] for m in re.finditer(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % n, text, re.I)}))
+PY
+leaks() { python3 "$T/leaks.py" "$P/demo" "$1" "${2:-main}" else node; }
+printf 'Task: change the claim order\nWhy: an entry waited two days\n' > "$T/plain.md"
+XP=claude/host/$TODAY-plainseed
+check "$(PS seed plainseed --file "$T/plain.md" --no-start)" 0 "a plain seed on host else-agent: seeded"
+check "$(git -C "$P/demo" log -1 --format=%B "$XP" | grep '^Seeded-By')" "Seeded-By: demo/abcdef12 on host" "  its branch and Seeded-By under the stand-in"
+check "$(git -C "$P/demo" log -1 --format='%an %ae %cn %ce' "$XP" | sed 's/@host/@x/g')" "host host@x host host@x" "  its author and committer too"
+check "$(leaks "$XP")" "[]" "  no scope's name in the branch, the message, the raw identity or the tree"
+SEEDTIP=$(git -C "$P/demo" rev-parse "$XP")
+check "$(PS brief "$XP" --repo "$P/demo" --text "Task: the next step of it")" 0 "a plain brief onto it: briefed"
+check "$(git -C "$P/demo" log -1 --format=%B "$XP" | grep '^Briefed-By')" "Briefed-By: demo/abcdef12 on host" "  its Briefed-By under the stand-in"
+check "$(git -C "$P/demo" log -1 --format=%an "$XP") $(leaks "$XP" "$SEEDTIP")" "host []" "  and its identity; nothing names a scope"
+git -C "$P/demo" branch "claude/else-agent/$TODAY-oldname" main
+check "$(PS brief "claude/else-agent/$TODAY-oldname" --repo "$P/demo" --text "Task: work begun under the old name")" 0 "  a branch already named by the host is still briefed by its name"
+check "$(H=studio PS seed plainident --file "$T/plain.md" --no-start)" 0 "a host named after no scope whose git address names one: seeded"
+check "$(leaks "claude/studio/$TODAY-plainident") $(git -C "$P/demo" log -1 --format=%an "claude/studio/$TODAY-plainident")" "[] host" "  under its own name, its identity a stand-in"
+check "$(CWD="$P/demo" S plainusual --file "$T/plain.md" --no-start)" 0 "an ordinary host: seeded"
+check "$(git -C "$P/demo" log -1 --format='%an %ae' "claude/laptop/$TODAY-plainusual")" "Test test" "  under its own name and identity, as today"
+check "$(CWD="$P/other-conf" PS seed inscope --repo "$P/other-conf" --file "$T/plain.md" --no-start)" 0 "a seed inside the scope's own repo from that host: seeded"
+git -C "$P/other-conf" log -1 --format='%ae%n%B' "claude/else-agent/$TODAY-inscope" > "$T/inscope.msg"
+check "$(head -1 "$T/inscope.msg")" "$XID" "  under the host's own address"
+has "$T/inscope.msg" "Seeded-By: other-conf/abcdef12 on else-agent" "  and name: work in the scope stays attributable"
+printf '{"scopes":' > "$T/torn-plain.json"
+for h in else-agent studio; do
+  mark; check "$(CLAUDE_REPOS_JSON="$T/torn-plain.json" H=$h PS seed tornplain --file "$T/plain.md" --no-start)" 1 "a torn registry on $h: no seed"
+  check "$(nothing tornplain) $(git -C "$P/demo" for-each-ref --format=x "refs/heads/claude/*/$TODAY-tornplain" | wc -l | tr -d ' ')" "none 0" "  nothing written"
+done
+check "$(CLAUDE_REPOS_JSON="$T/torn-plain.json" PS brief "$XP" --repo "$P/demo" --text "Task: another step")" 1 "  nor a brief"
+# out of B on a host named after A: B's own scan never reads A's name
+mark; check "$(CWD="$P/node-knowledge" PS seed crossname --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a reviewed seed out of node on host else-agent: seeded"
+check "$(leaks "claude/host/$TODAY-crossname")" "[]" "  under the stand-in: neither scope is named"
+hasnt "$T/claude.last" "else-agent" "  nor read by the judge"
+# another scope's re: line that spans the word and its real neighbours: only the real tail shows it
+cp "$P/other-conf/.claude/words.txt" "$T/else-words.span"; printf 're:claude/host/[0-9-]+-spanned\n' >> "$P/other-conf/.claude/words.txt"
+mark; check "$(PICKUP_HOST=node-agent S spanned --from node --repo "$P/demo" --file "$T/clean.md" --no-start)" 0 "a pattern of else's over the word and the topic after it: seeded"
+check "$(git -C "$P/demo" for-each-ref --format='%(refname:short)' "refs/heads/claude/*/$TODAY-spanned")" "claude/node1/$TODAY-spanned" "  under the next stand-in, which the pattern does not take"
+cp "$T/else-words.span" "$P/other-conf/.claude/words.txt"
+# the makers beside pickup: one rule, so the names they plan are the ones pickup makes
+check "$(python3 "$(dirname "$0")/host_word_makers.py" "$B" "$P/demo" "$P/other-conf" "$T/torn-plain.json" 2>&1 | tail -3)" "ok" \
+  "a ship's plan, a blueprint's step, orca's worktree, tidy's branches and a stopped run's comment take the same word"
 
 echo
 [ "$fails" -eq 0 ] && echo "all seed --from tests pass" || { echo "$fails seed --from test(s) FAILED"; exit 1; }

@@ -132,6 +132,10 @@
   page's owed narrowing stays owed, since this answer names no audience, and an answer naming no Team for such a page
   leaves the pin as it was until the next deploy, sent with `--team`, is judged. The suite's stand-in refuses any field
   `create_version` does not take, and the hidden `deploy` as a tool. Not yet proven on a live second host.
+- scope-host-names (2026-12-23): keel's own commits (a Save, a take-in, a stood memo, a step marked at a landing, a stop
+  doc, a pull's rebase) take the core's `commit_identity`, and stop where the scope registry does not read. A stand-in branch still
+  belongs to the one wake host it stands in for: a marked one at once, a bare one where the hosts ref shows no other maker.
+  Beside a core from before the rule keel commits by git's own identity and reads a wake host's branch by its name.
 - sheep_gate reads the turn it is about to report (cr-s2-redo S7): where sessionpipe's worker reads a Claude Code
   transcript, the person's and the assistant's words in its last 32 MB meet the rule the event's raw text meets, so
   an open session whose own reply names a private path no longer reports that turn. A sent prompt and a Stop's last

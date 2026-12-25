@@ -78,6 +78,24 @@ here="$(cd "$(dirname "$0")/.." && pwd)"   # this module: lib/atlaslib.py finds 
 # atlas <python>: run a snippet with atlaslib imported, the rest of the arguments in sys.argv[1:].
 atlas() { local code=$1; shift; python3 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); import atlaslib
 $code" "$here/lib" "$@"; }
+# commit_id <checkout>: the GIT_* settings of a commit or a rebase there, one per line, none where git's own serve (or
+# with a core from before the rule); exit 1, the core's own reason on stderr, where they cannot be told.
+commit_id() {
+  atlas 'c = atlaslib.core()
+try:
+    names = c.commit_identity(sys.argv[1]) if hasattr(c, "commit_identity") else {}
+except c.HostWordError as e:
+    sys.exit("knowledge-commit: nothing committed in %s — %s (regatta check)" % (sys.argv[1], e))
+print("\n".join("%s=%s" % kv for kv in names.items()))' "$1"
+}
+# commit_in <checkout> <git's words>: a commit under the identity the repo may have (the core's commit_identity: a neutral
+# stand-in in an open repo where git's own names a confidential scope); refused where the scope registry does not read.
+commit_in() {
+  local top=$1 id l who=(); shift
+  id=$(commit_id "$top") || return 1
+  while IFS= read -r l; do [ -z "$l" ] || who+=("$l"); done <<< "$id"   # a name may hold spaces
+  env ${who[@]+"${who[@]}"} git -C "$top" "$@"
+}
 # The role, the configured name and the checkout, one per line; nothing for a name that is not one
 # of the two. A configured role whose path is missing prints an empty third line.
 resolved=$(atlas '
@@ -381,13 +399,16 @@ refuse_busy() {
 # rebase_own <dir> <onto>: rebase <dir>'s branch. On a failure it ends only a rebase it can prove its
 # own (none open just before, and the open one's orig-head is the HEAD it started from), then proves
 # HEAD is back there. A rebase it cannot prove is left as git has it; no commit is ever dropped.
-# 0: rebased. 1: not rebased, the reason on stderr.
+# 0: rebased. 1: not rebased, the reason on stderr, and in $rebase_why where it is no conflict. The rebase writes a new
+# committer, so it runs under the commit's identity too (commit_id).
 rebase_own() {
   local d=$1 head op orig now
+  rebase_why=""
+  commit_id "$d" >/dev/null || { rebase_why="whose name its commits may carry cannot be told (above), so nothing was rebased"; return 1; }
   head=$(git -C "$d" rev-parse HEAD)
   op=$(busy "$d")
   if [ -n "$op" ]; then echo "  a $op is in progress in $d, not started here; left as git has it" >&2; return 1; fi
-  git -C "$d" rebase -q "$2" >/dev/null 2>&1 && return 0
+  commit_in "$d" rebase -q "$2" >/dev/null 2>&1 && return 0
   if [ "$(busy "$d")" = rebase ]; then
     orig=$(cat "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-merge)/orig-head" \
                "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-apply)/orig-head" 2>/dev/null | head -1 || true)
@@ -410,8 +431,12 @@ if [ "${1:-}" = "--open" ]; then
   fi
   git -C "$repo" check-ignore -q .claude/worktrees/x \
     || { echo "knowledge-commit: $which does not ignore .claude/worktrees/ — a worktree there would be committed as a gitlink; add it to its .gitignore first" >&2; exit 1; }
-  host=$(atlas 'c = atlaslib.core(); print(c.host_name() if c else "")')
-  [ -n "$host" ] || { echo "knowledge-commit: --open names its branch by this host, and the regatta core that knows it is missing or refuses to load (regatta check)" >&2; exit 1; }
+  host=$(atlas 'c = atlaslib.core()
+try:
+    print(c.own_word(sys.argv[1]) if hasattr(c, "own_word") else c.host_name() if c else "")   # none: a core from before it
+except c.HostWordError as e:
+    sys.exit("knowledge-commit: %s" % e)' "$repo" || true)
+  [ -n "$host" ] || { echo "knowledge-commit: --open names its branch by this host, and the regatta core that knows it is missing or refuses to load, or the scope registry does not read (regatta check)" >&2; exit 1; }
   b="claude/$host/$(date +%Y-%m-%d)-$slug"
   git -C "$repo" worktree add -q "$wt" -b "$b" main >&2
   echo "$wt"; exit 0
@@ -454,7 +479,7 @@ if [ "${1:-}" = "--in" ]; then
   done
   if [ $# -gt 0 ]; then git -C "$wt" add -- "$@"; else git -C "$wt" add -A; fi
   head0=$(git -C "$wt" rev-parse HEAD)
-  git -C "$wt" diff --cached --quiet || git -C "$wt" commit -q "${msgargs[@]}"
+  git -C "$wt" diff --cached --quiet || commit_in "$wt" commit -q "${msgargs[@]}"
   # This run's own commit, if it made one: it carries the caller's message, so it is never the branch's own (G21).
   mine=; [ "$(git -C "$wt" rev-parse HEAD)" = "$head0" ] || mine=$(git -C "$wt" rev-parse HEAD)
   # The primary's in_place dirt first, committed and pushed by the straight form (item 3).
@@ -514,7 +539,7 @@ if [ "${1:-}" = "--in" ]; then
     tr=()
     while IFS= read -r v; do [ -n "$v" ] && tr+=(--trailer "Co-Authored-By: $v"); done \
       < <(git -C "$wt" log --format='%(trailers:key=Co-Authored-By,valueonly,separator=%x0a)' "$mb..HEAD" | awk 'NF && !seen[$0]++')
-    if ! { git -C "$wt" reset -q --soft "$mb" && git -C "$wt" commit -q "${msgargs[@]}" ${tr[@]+"${tr[@]}"}; }; then
+    if ! { git -C "$wt" reset -q --soft "$mb" && commit_in "$wt" commit -q "${msgargs[@]}" ${tr[@]+"${tr[@]}"}; }; then
       git -C "$wt" reset -q --soft "$tip" 2>/dev/null || true
       echo "$(basename "$repo"): NOT launched — folding $b's checkpoint commits failed; the branch is back at ${tip:0:8}" >&2; exit 1
     fi
@@ -528,7 +553,7 @@ if [ "${1:-}" = "--in" ]; then
   if [ "$online" = 1 ] && [ "$(cat "$asked" 2>/dev/null || true)" = "$(git -C "$wt" rev-parse HEAD)" ] \
      && git -C "$wt" cherry "$base" HEAD | grep '^+' >/dev/null; then :
   elif ! rebase_own "$wt" "$base"; then
-    echo "$(basename "$repo"): NOT launched — $b does not rebase cleanly on $base; resolve in $wt" >&2; exit 1
+    echo "$(basename "$repo"): NOT launched — ${rebase_why:-$b does not rebase cleanly on $base; resolve in $wt}" >&2; exit 1
   fi
   pull_merged() {
     # Fetch, discard the owner's answers on the primary that this branch carried, fast-forward.
@@ -847,9 +872,9 @@ else
   if [ "${REDACTIONS_RELEASE:-}" = 1 ]; then
     # The hook's release exemption belongs only to these notes. --only gives the hook and
     # commit their selected paths while preserving unrelated changes in the caller's index.
-    git -C "$repo" --literal-pathspecs commit -q --only "${msgargs[@]}" -- "$@"
+    commit_in "$repo" --literal-pathspecs commit -q --only "${msgargs[@]}" -- "$@"
   else
-    git -C "$repo" commit -q "${msgargs[@]}"
+    commit_in "$repo" commit -q "${msgargs[@]}"
   fi
   git -C "$repo" log -1 --format='%h %s' | sed "s|^|$(basename "$repo") |"
 fi
@@ -868,7 +893,7 @@ if [ -n "$(git -C "$repo" rev-list main..origin/main)" ]; then
     exit 0
   fi
   if ! rebase_own "$repo" origin/main; then
-    echo "$(basename "$repo"): committed, NOT pushed — main diverged from origin and the rebase conflicts; resolve by hand" >&2
+    echo "$(basename "$repo"): committed, NOT pushed — ${rebase_why:-main diverged from origin and the rebase conflicts; resolve by hand}" >&2
     exit 0
   fi
 fi

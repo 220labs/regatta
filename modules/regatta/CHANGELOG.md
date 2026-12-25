@@ -93,6 +93,21 @@
   `notes_of` reads each writer's newest note, `settle` judges close, reopen, stand or closed-under-me from them, and `note`
   (`note_owed` for one that stopped) posts and settles in one call. `subject_mark` and `subject_of` take `writer` and
   `state`; `unmark_subject` breaks a quoted settle marker too. Nothing calls `note` yet (S35). `owner_login` is the core's.
+- scope-host-names (2026-12-23): `common.host_word(repo)` is this host as a branch, an attribution line or a pull
+  request of an open repo may name it: a neutral stand-in (`node`, `host`, `node1` …, the first that names no
+  confidential scope) where the host's name holds a confidential scope's, the host's own name otherwise and in a
+  scope's own repo. `commit_identity(repo)` gives git the same stand-in where the name or address it would write
+  names a scope, and `commit_env(repo)` the whole environment (or the one handed to it), without a stand-in the process
+  has from a run begun in an open repo where REPO is a scope's own; there `commit_identity` gives git's own names, so a
+  caller that only adds its settings puts that stand-in off too (where git has none there, the work is saved under it). All read the registry once and raise `HostWordError`
+  when it does not read; `commit_names(repo, fallback)` gives a fixed name of the caller's then
+  (`COMMIT_FALLBACKS`), after asking again for `wait` seconds where one is given; a process that wears such a name puts it
+  off once the registry reads. `own_word(repo)` marks the stand-in
+  as one host's (`node-x1a2b3c4d`), for a branch whose topic every host uses alike, and `standin_hosts(repo, word, hosts)` tells
+  whose a stand-in may be (a builder's row under its own mark, its machine under the bare word), where `may_stand_in(repo, word)` says it is one. `regatta host-word [--own]
+  [repo [host]]` prints the word and `regatta commit-identity [repo [fallback]]` the settings, for a shell caller. The core's
+  check fails a module line that names a branch by `host_name()`.
+
 - launched-by-export (2026-12-23): `common.session_launched_by` and `common.session_launch_env` spell and validate
   sessionpipe's launcher (`<harness>:<id>`, the harness a lowercase letter first and up to 40 characters), reset
   inherited lineage and caller ids, and omit subagent and self links.

@@ -890,7 +890,7 @@ def commit_left(repo, main, path, name, gitdir, deadline, merged=False, status_z
     cp.ROOT, cp.MAIN = str(path), main
     held = cp.end_held(state)  # a run push --end held back: what it left is half-done too, kept local with it
     fallback = (f"wip: left by session {sid[:8]}, committed at session start "
-                f"({cp.common.host_name()}, {time.strftime('%Y-%m-%d %H:%M')})")
+                f"({cp.host_word(path) or 'a host unnamed here'}, {time.strftime('%Y-%m-%d %H:%M')})")
     try:
         note, made = cp.checkpoint(None, [e["prompt"] for e in queue], fallback,
                                    claude_made_it=False, session=sid)

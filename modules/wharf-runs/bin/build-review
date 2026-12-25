@@ -995,6 +995,20 @@ def core():
     return _CORE[0]
 
 
+def commit_as(wt):
+    """Every commit this process makes for WT (a park's, a preparation's and its rebase's) carries no
+    name of a confidential scope into an open repo: the core's commit_identity, set once for its git children. A torn
+    registry gives a fixed name that is no host's, as a review's record is never lost to it; so does a core that is
+    there and does not load (a config it refuses), which has judged nothing."""
+    common, word = core(), "build-review"
+    if hasattr(common, "commit_names"):   # else no core, or one from before the rule
+        os.environ.update(common.commit_names(wt, word))
+    elif common is None and _core_path().find_hooks():
+        print("build-review: the core does not load, so commits here are made as %s" % word, file=sys.stderr)
+        os.environ.update({"GIT_%s_%s" % (who, k): val for who in ("AUTHOR", "COMMITTER")
+                           for k, val in (("NAME", word), ("EMAIL", "%s@%s" % (word, word)))})
+
+
 def log_path():
     """review-gate.jsonl's folder, found as review-gate's log_path() finds it, so the two logs sit together."""
     if os.environ.get("BUILD_REVIEW_LOG"):
@@ -11612,6 +11626,8 @@ def main(argv):
         except (OSError, ValueError) as ex:   # a UnicodeError and a JSON one are ValueErrors
             print("build-review: no loop text: %s" % ex, file=sys.stderr)
             return 2
+    if getattr(a, "worktree", None) or getattr(a, "repo", None):   # `stands` names the repo, and may push a round ref
+        commit_as(getattr(a, "worktree", None) or a.repo)
     if a.verb == "start":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:

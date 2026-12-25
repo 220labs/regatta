@@ -23,6 +23,11 @@
   a records change where `bootstrap.sh`'s usage does not name the flag, said in one line. `tests/atlas.sh` has the
   cases.
 
+- scope-host-names (2026-12-23): `knowledge-commit --open` names its branch by the core's `own_word`, its commits
+  take `commit_identity`, and it makes neither where the scope registry does not read. Its rebase onto a main
+  that moved takes it too, as do `knowledge-home init` and the session-end vault commit and rebase. A refusal gives the core's own reason, and
+  a core from before the rule leaves the host's name and git's own identity.
+
 - memory-links-cases (2026-12-22): `knowledge-home` takes three of the memory-links landing's four S3 findings. `adopt --all`'s
   unheld summary counts, unnamed, the held-back repos whose old notes are gone and not in the vault's git history;
   `"repos": null` in a confidential scope reads as no members, as the core reads it, never as a registry that does

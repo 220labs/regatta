@@ -52,6 +52,8 @@ if [ "${1:-}" = --records ]; then exit "$rc"; fi
 HOME="$T/choice-home" python3 "$B/../tests/choice.py" "$B" "$T"; rc=$?
 check "$rc" 0 "choice scaffold, blanks, lint, line, status and page"
 if [ "${1:-}" = --choice ]; then exit "$rc"; fi
+check "$(HOME="$T/choice-home" python3 "$B/../tests/host_word_saves.py" "$B" "$B/../../regatta/hooks" "$T" 2>&1 | tail -3)" ok \
+  "a host named after a confidential scope: a stand-in on keel's commits in an open repo, the wake host's branch still its own"
 # backdate <seconds> <path>…: each mtime moved back, the order among them kept — where a case once
 # slept a second so later files would read newer (suite-time, 2026-10-23)
 backdate() { python3 -c 'import os, sys

@@ -187,6 +187,17 @@ prrun "$T/carry2.out" carry "$OLD" "origin/main"
 has "$T/carry2.out" "RUN code.py differs" "pr carry: a head whose code differs runs the whole line"
 has "$T/carry2.out" "EXIT 1" "  exit 1"
 
+echo "== a host whose git address names a confidential scope: the rebase commits as a stand-in (scope-host-names)"
+fresh ah
+branch claude/t/ah; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"
+git -C "$R" commit -qam "Branch: beta"; ship claude/t/ah
+git -C "$W" pull -q; printf '\n- [delta] **Delta** — main.\n' >> "$W/TODO.md"; main_commit "TODO: delta"
+pull 7 claude/t/ah "$(tip claude/t/ah)"
+printf '{"scopes": {"zeta": {"confidential": true, "repos": []}}}' > "$T/scoped.json"
+CLAUDE_REPOS_JSON="$T/scoped.json" GIT_COMMITTER_EMAIL="t@"zeta-agent.tail.test prrun "$T/ah.out" restack 7
+has "$T/ah.out" "EXIT 0" "restacked, exit 0"
+check "$(git -C "$O" log -1 --format='%an %ae %cn %ce' claude/t/ah)" "t t@t node node@node" "  the committer stands in, the author stays"
+
 echo "== a DIRTY PR whose push the guard refuses: one mark, its failure said, one more try, then tried already"
 fresh ad
 branch claude/t/ad; printf '\n- [beta] **Beta** — the branch.\n' >> "$R/TODO.md"; printf 'x = 2\n' > "$R/code.py"

@@ -158,6 +158,19 @@ class Course(unittest.TestCase):
         c.save(self.state)
         return i, self.state["numbers"][i["key"]]
 
+    def test_a_host_named_after_a_confidential_scope_stands_in(self):
+        # the fixture's host is testhost; a scope of that name keeps it out of the branch and the commit
+        registry = self.root / "registry.json"
+        registry.write_text('{"scopes": {"testhost": {"confidential": true, "repos": []}}}')
+        _, branch = c.location({}, self.repo, 1780000000)
+        self.assertRegex(branch, r"^claude/node-x[0-9a-f]{8}/")   # marked: another such host's Course is another branch
+        with patch.dict(os.environ, GIT_AUTHOR_NAME="testhost", GIT_AUTHOR_EMAIL="t"):
+            sha = c.commit(self.repo, self.branch, self.git("rev-parse", "refs/heads/" + self.branch), "x\n", "Course")
+        self.assertNotIn("testhost", self.git("cat-file", "commit", sha))
+        registry.write_text('{"scopes":')
+        with self.assertRaises(c.Refused):
+            c.location({}, self.repo, 1780000000)
+
     def test_idea_go_way_and_hold_use_the_offered_lease_and_owner_road(self):
         i, row = self.idea_page()
         for answer, wanted in (("A", "go"), ("B", "way:design"), ("C", "hold"), ("D", "kill")):

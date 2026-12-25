@@ -4408,6 +4408,16 @@ def rotation(argv):
     return 0
 
 
+def said_from(t, host):
+    """HOST, which put this finish, as its prompt and a pull request may name it: a stopped run's comment quotes the
+    prompt, and a checkpoint does. The core's host_word for the branch's repo; "another-host", one word as `--from=`
+    needs, where the scope registry does not read."""
+    try:
+        return host and common.host_word(t.primary, host)
+    except common.HostWordError:
+        return "another-host"
+
+
 def finish_prompt(branch, by=None, merge=False, hold=None, sent_from=None, land_by=None):
     """The prompt the run starts with (the header's). `--from=<host>`: a run that host sent here, whose
     approval is that host's at /finish step 11.4 (D2-A, the header's Where); one word, so /finish's
@@ -4601,6 +4611,7 @@ def landing(t, by, rule):
 FINISH_TOOLS = ("wharf-runs/bin/pickup", "wharf-runs/bin/check", "wharf-runs/bin/autofinish-run",
                 "wharf-runs/bin/rc-hosts", "keel/bin/keel", "keel/bin/paste-paths", "keel/bin/owed",
                 "atlas/bin/knowledge-commit", "wharf/libexec/pr", "wharf/libexec/pr rerun-red", "wharf/bin/review-gate",
+                "regatta/bin/regatta commit-identity",
                 "wharf-runs/bin/build-review covers", "wharf-runs/bin/build-review landing-review",
                 "wharf-runs/bin/main_red.py compare",
                 "wharf/bin/todo-md touched",   # a read: the open bugs on the files the branch changed (issue-loop S27)
@@ -4679,7 +4690,7 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
         # `regatta pr merge` among them, which no deny pattern matched (the B14b landing review)
         for tool in FINISH_TOOLS:
             allow += ["Bash(%s/modules/%s*)" % (root, tool), "Bash(python3 %s/modules/%s*)" % (root, tool)]
-    prompt = finish_prompt(t.branch, by, merge, hold=hold, sent_from=sent_from, land_by=land_by)
+    prompt = finish_prompt(t.branch, by, merge, hold=hold, sent_from=said_from(t, sent_from), land_by=land_by)
     ho, owed = getattr(t, "handover", None) or handover_of(by, by, None)
     if ho:
         handover = common.load_source("handover", os.path.join(HERE, "handover.py"))
@@ -5455,18 +5466,22 @@ def comment(t, st, outcome, gate, lines):
     pr = common.find_pr(s, t.branch)
     if not pr:
         return None, "no comment: no open pull request for %s" % t.branch
+    try:   # a comment on an open repo's pull request names no confidential scope, nor a host named after one
+        host = common.host_word(t.primary)
+    except common.HostWordError:
+        host = "its host"
     if st.get("mode") == "vendor":
         body = ("**vendor build %s** — branch `%s`, session `%s`, tip `%s`.\n\n%s\n\n"
                 "Host: `%s`; log: `%s`.\n\nNext move: %s." % (
                     outcome, t.branch, st["session"], st.get("tip") or t.tip,
                     # fenced: the reason may quote the builder's own words, whose @name or #N would ping or link
                     "```\n%s\n```" % "\n".join(lines)[:COMMENT_CAP].replace("```", "` ` `"),
-                    common.host_name(), st.get("log") or "unavailable",
+                    host, st.get("log") or "unavailable",
                     st.get("vendor_next") or "retry not confirmed; inspect the run and dispatch again"))
         return post_comment(s, pr, body)
     what = {"never-started": "never started", DIED: "runner died"}.get(outcome) or "stopped at %s" % gate
     head = ("**autofinish %s** — `%s`, session `%s`, tip `%s`, rule %s, started by %s at %s."
-            % (what, finish_prompt(t.branch, st.get("by"), st.get("merge"), st.get("hold"), st.get("from"), st.get("land_by")), st["session"], str(st.get("tip") or t.tip)[:7], st.get("rule"), st.get("by"),
+            % (what, finish_prompt(t.branch, st.get("by"), st.get("merge"), st.get("hold"), said_from(t, st.get("from")), st.get("land_by")), st["session"], str(st.get("tip") or t.tip)[:7], st.get("rule"), st.get("by"),
                st.get("started")))
     quoted = "\n".join(lines)
     if len(quoted) > COMMENT_CAP:
@@ -5476,7 +5491,7 @@ def comment(t, st, outcome, gate, lines):
         body = head + "\n\n" + why + ".\n\n" + ("```\n%s\n```" % quoted) + (
             "\n\nThe sweep may judge this branch once more — not once this PR is out of `WIP:`, nor "
             "a branch the runner had already curated locally; a second death on this tip waits for a prompt. "
-            "The transcript, if any, is session `%s` on %s." % (st["session"], common.host_name()))
+            "The transcript, if any, is session `%s` on %s." % (st["session"], host))
     else:
         body = head + "\n\n" + ("```\n%s\n```" % quoted if outcome == "never-started" else quoted) + (
             # G1 too: a held or capped loop's ⚠ line may name the check before the review (round 2's verifier);
@@ -5489,7 +5504,7 @@ def comment(t, st, outcome, gate, lines):
                 and LIMIT_RE.search(lines[0]) and not LOGIN_RE.search(lines[0])
                 else "The lander retries after the shared main-red helm card clears." if gate == "main-red"
                 else "Nothing retries on this tip. A new commit can be started again.",
-                st["session"], common.host_name()))
+                st["session"], host))
     if st.get("stop_line"):
         body += "\n\n" + st["stop_line"]
     return post_comment(s, pr, body)
@@ -8574,12 +8589,38 @@ def ship_refusal(t, digest):
         return "--by ship: %s is not in %s's repo %s" % (t.path, where, rec["pin"].get("repo"))
     here = helmlib.host()
     tasks = plan.get("tasks") or {}
-    mine = {blueprintlib.branch_of(bp, st, here) for st in bp["steps"]}
-    mine |= {x.get("seeded_branch") for k, x in tasks.items() if isinstance(x, dict) and x.get("ship") == name
-             and (not x.get("repo") or same_repo(x["repo"], rec["pin"].get("repo")))}
-    if t.branch not in mine - {None}:
-        return "--by ship: %s is no step branch of %s" % (t.branch, where)
-    return None
+    mine = {br for st in bp["steps"] for br in blueprintlib.branches_of(bp, st, here)}
+    ours = {k: x for k, x in tasks.items() if isinstance(x, dict) and x.get("ship") == name
+            and (not x.get("repo") or same_repo(x["repo"], rec["pin"].get("repo")))}
+    mine |= {x.get("seeded_branch") for x in ours.values()}
+    # the branch the plan records: the one a step's worker began on, and all there is while the scope registry is torn
+    kept = {st["id"]: blueprintlib.kept_branch(bp, st, here, ours.get(st["id"]) or {}) for st in bp["steps"]}
+    mine |= set(kept.values())
+    # a claude-code step with no seed recorded on it: the bare stand-in may be another host's branch of the same day and step
+    # id, unless a step of the pinned blueprint names it by its own `branch:`
+    mine -= {br for st in bp["steps"] for br in mine if br and blueprintlib.shared_name(bp, st, here, ours.get(st["id"]) or {}, br)} \
+        - {st["raw"].get("branch") for st in bp["steps"]}
+    if t.branch in mine - {None} or begun_here(t, "%s/%s" % (pid, name), bp, blueprintlib):
+        return None
+    if any(not kept[st["id"]] and st["kind"] != "decision" and st["raw"].get("provider") != "shell" for st in bp["steps"]):
+        why = Refusal("--by ship: whether %s is a step branch of %s cannot be told: the scope registry does not read, so "
+                      "the next step waits for a run to end and that file to read" % (t.branch, where))
+        why.store_unread = True
+        return why
+    return "--by ship: %s is no step branch of %s" % (t.branch, where)
+
+
+def begun_here(t, ship, bp, blueprintlib):
+    """True when T is a worktree SHIP (`<plan>/<name>`) made for one of its steps, still on the stand-in the step began
+    under though the registry gives this host another word now. The name alone is no proof: another ship's step may
+    share its day and id. wharf's mark is: it is written where the worktree is made, never where one is taken up."""
+    try:
+        with open(os.path.join(t.gitdir or "", "wharf-ship"), encoding="utf-8") as f:
+            made_by = f.read().strip()
+    except (OSError, ValueError):
+        return False
+    return made_by == ship and any(blueprintlib.stood_in(bp, st, t.branch) for st in bp["steps"]
+                                   if st["kind"] != "decision" and st["raw"].get("provider") != "shell")
 
 
 def _boardsign():
@@ -8879,6 +8920,9 @@ def run_main(args):
         why = ship_refusal(t, args.digest)
         if why:
             print("autofinish-run: %s" % why, file=sys.stderr)
+            if getattr(why, "store_unread", False):
+                args.refused_why = why   # a claimed finish goes back to the queue, never ended on a file mid-write
+                return why.rc
             return 2
     t.stay = None
     typed = args.by == "typed" and not args.queue   # cold_prompt's budget; a claimed job has nobody waiting
@@ -13440,7 +13484,7 @@ def start_here(t, args, prev, by, via):
             lander_after_start(t, args, prev)
     return report_verdict(t, kind, detail, bound, "state %s; log %s" % (os.path.join(t.state_dir, STATE), t.runlog),
                           "started: %s — window \"%s\", session %s, account %s; state %s; log %s" % (
-                              finish_prompt(t.branch, by, args.merge, hold=hold, sent_from=args.sent_from,
+                              finish_prompt(t.branch, by, args.merge, hold=hold, sent_from=said_from(t, args.sent_from),
                                             land_by=st["land_by"]), t.session, sid,
                               label or "unchanged", os.path.join(t.state_dir, STATE), t.runlog))
 

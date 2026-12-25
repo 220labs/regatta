@@ -239,8 +239,8 @@ def inside(p, root):
     return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+def git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
 
 
 def repo_root(path):
@@ -1785,7 +1785,12 @@ def cmd_init(sname, dry=False):
         say(f"  ✗ {b}")
     if write and wrote:
         git(top, "add", "--", *wrote)
-        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — docs/, the PR workflow, memory/, dreams/ and evolve/ ignored ({PROG} init)")
+        try:
+            env = common.commit_env(top) if hasattr(common, "commit_env") else None   # none: a core from before the rule
+        except common.HostWordError as e:
+            print(f"{PROG} init: not committed in {top} — {e}", file=sys.stderr)
+            return 1
+        r = git(top, "commit", "-q", "-m", f"Knowledge: {sname}'s home — docs/, the PR workflow, memory/, dreams/ and evolve/ ignored ({PROG} init)", env=env)
         if r.returncode != 0:
             print(f"{PROG} init: not committed in {top} — {(r.stderr or r.stdout).strip()}", file=sys.stderr)
             return 1

@@ -578,7 +578,7 @@ check "$(rcpt "$L" 3)" "attempt confirmed ended:ended 1" "  its receipts: one tr
 check "$(rcptf "$L" store kind actor branch job_id)" "direct build tick $BR None" "  a direct build's, with the word its one-shot carried"
 check "$(rcptf "$L" end_tip)" "$(git -C "$T/repo" rev-parse "refs/heads/$BR")" "  and the commit the branch ended at"
 has "$T/claude.calls" "--model opus --effort high" "tier passed"
-has "$T/claude.calls" "claude -p You are an unattended session" "--headless is claude -p"
+has "$T/claude.calls" "claude -p You are an unattended session started by dispatch on $(hostname -s) at" "--headless is claude -p, the prompt naming this host"
 has "$T/env.calls" "CLAUDE_UNATTENDED=dispatch" "  its environment read"
 hasnt "$T/env.calls" "REGATTA_QUEUE_ACTOR" "  the word its one-shot carried for the put never reaches the session (queue-root-cause S14)"
 hasnt "$T/env.calls" "AUTOFINISH_SWEEP" "  nor the sweep's mark (S15)"
@@ -1199,6 +1199,18 @@ grep -q "^DISPATCH_SHIP=wp$" "$T/env.calls"; check "$?" "0" "  under its new nam
 grep -q "^DISPATCH_TASK=demo$" "$T/env.calls"; check "$?" "0" "  and its task name, so its plan report arrives"
 grep -q "^DISPATCH_MANAGER=\|^DISPATCH_SKIPPER=" "$T/env.calls"; check "$?" "1" "  and no skipper, under either name"
 
+echo "a host whose git address names a confidential scope: the session's own commits stand in (scope-host-names)"
+printf '{"scopes": {"qz-sealed": {"confidential": true, "repos": []}}}\n' > "$T/standin-reg.json"
+"$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
+: > "$T/env.calls"
+mkdir -p "$T/hostbin"; printf '#!/bin/sh\necho x-qz-sealed-1\n' > "$T/hostbin/hostname"; chmod +x "$T/hostbin/hostname"
+SEALED=qz-sealed.test   # apart from its @: the publish gate reads this file
+CLAUDE_REPOS_JSON="$T/standin-reg.json" GIT_AUTHOR_EMAIL="t@$SEALED" GIT_COMMITTER_EMAIL="t@$SEALED" \
+  PATH="$T/hostbin:$PATH" DISPATCH_LOG="$T/standin.log" DISPATCH_LABEL=$PL "$B/dispatch" $BR --repo "$T/repo" --headless >/dev/null 2>&1
+check "$(grep '^GIT_\(AUTHOR\|COMMITTER\)_' "$T/env.calls" | grep -c '=node\(@node\)\{0,1\}$') $(grep -c '^GIT_.*qz-sealed' "$T/env.calls")" "4 0" "the four names git reads, none of them the scope's"
+check "$(grep -o 'session started by dispatch on [^ ]* at' "$T/claude.calls" | tail -1)" "session started by dispatch on node at" \
+  "  and its first prompt, which the checkpoint hook quotes in a pushed commit, says the stand-in"
+
 echo "--background allow: a headless run without the switch, to compare side by side"
 "$B/dispatch" $BR --repo "$T/repo" --at "$FUT 04:10" >/dev/null; P=$(pl); PL=$(basename "$P" .plist)
 : > "$T/env.calls"
@@ -1423,6 +1435,7 @@ CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "fini
 check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith(("exec env ", "/bin/sh -c "))), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \
   '1 {"remoteControlAtStartup":false,"permissions":{"denyInsteadOfPrompting":true}}' \
   "  and started with no inward --settings: its one merges Remote Control off and denyInsteadOfPrompting"
+hasnt "$T/out" "unbound variable" "  its commits' identity is asked for the worktree it stands in"
 printf 'off\n' > "$(cfg_own wharf-runs/deny-prompting)"
 CLAUDE_REPOS_JSON="$T/origin-repos.json" "$B/dispatch" --start "go" "$WTS" "finish · spawn" --dry-run > "$T/out" 2>&1; check "$?" "0" "  with wharf-runs/deny-prompting off"
 check "$(python3 -c 'import shlex, sys; line = next((l for l in open(sys.argv[1]) if l.startswith(("exec env ", "/bin/sh -c "))), ""); toks = shlex.split(line); vals = [toks[i + 1] for i, t in enumerate(toks) if t == "--settings" and i + 1 < len(toks)]; print(len(vals), *vals)' "$T/out")" \

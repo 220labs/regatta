@@ -1385,7 +1385,7 @@ for spelling in ("blocks", chr(34) + "blocks" + chr(34), chr(39) + "blocks" + ch
         return 0, json.dumps({"tasks": [{"id": "work"}]}), ""
     commit = Mock(side_effect=AssertionError("a pinned rejoin must not push a rewrite"))
     fetch = Mock(side_effect=AssertionError("a pinned rejoin must not fetch a rewrite"))
-    with patch.multiple(s, blueprintlib=lambda: bl, forced_detach=lambda: None, sender=lambda: "sender",
+    with patch.multiple(s, blueprintlib=lambda: bl, forced_detach=lambda: None, sender=lambda *a: "sender",
                         resolve_repo=lambda repo: Path("."), from_branch=lambda *a: rel,
                         show=lambda *a: source, destination=lambda *a: ("shop", "dock", "yardhost", "yard-alias"),
                         machine=lambda: "testhost", laid_by=lambda: {"mode": "attended"}, remote=remote,

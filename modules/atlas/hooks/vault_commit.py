@@ -75,9 +75,16 @@ GIT_ENV = {**os.environ, "LC_ALL": "C"}   # git's words in English: its refusals
 LOCK_WAIT = 10   # seconds one SessionEnd waits for another's sweep and push on this Mac (main())
 
 
+def identity(repo):
+    """What a commit or a rebase in REPO adds to git's environment: the core's commit_identity, so an open repo's
+    history holds no name of a confidential scope; a fixed name where the registry does not read; {} with no core."""
+    core = atlaslib.core()
+    return core.commit_names(repo, "vault-commit") if hasattr(core, "commit_names") else {}
+
+
 def git(repo, *args, timeout=20):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout,
-                          env=GIT_ENV)
+    env = {**GIT_ENV, **identity(repo)} if args[0] in ("commit", "rebase") else GIT_ENV
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def names(out):

@@ -121,8 +121,8 @@ TEMPLATES = MOD / "templates" / "code" / "git-hooks"
 FETCH_WORKERS = 8  # concurrent `git fetch` jobs for `--fetch`: bounded so GitHub/SSH does not saturate
 
 
-def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+def git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, env=env)
 
 
 def _fetch_one(repo: Path) -> str:
@@ -457,7 +457,11 @@ def hook_branch(repo, target, template):
     for b in git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/claude/").stdout.split():
         if git(repo, "show", f"{b}:{rel.as_posix()}").stdout == want:
             return f"already on branch {b} — launch it"
-    topic = f"claude/{common.host_name()}/{dt.date.today():%Y-%m-%d}-pre-push"
+    # the topic is every host's; an older core (installed plugins, unpinned) lacks the rule
+    word, ident, why = common.outbound_names(repo, own=True) if hasattr(common, "outbound_names") else (common.host_name(), {}, None)
+    if why:
+        return f"no branch made: {why}"
+    topic = f"claude/{word}/{dt.date.today():%Y-%m-%d}-pre-push"
     wt = repo / ".claude" / "worktrees" / "pre-push"
     if wt.exists():
         return f"worktree {wt.relative_to(repo)} already exists; finish or remove it first"
@@ -473,9 +477,10 @@ def hook_branch(repo, target, template):
     (wt / rel).write_bytes(template.read_bytes())
     (wt / rel).chmod(0o755)
     git(wt, "add", str(rel))
-    r = git(wt, "commit", "-q", "-m", "Pre-push guard: the current template from wharf\n\n"
-            "Refreshed by `repos --hooks`; byte-identical to templates/code/git-hooks/pre-push.\n\n"
-            "Co-Authored-By: Claude <noreply@anthropic.com>")
+    msg = ("Pre-push guard: the current template from wharf\n\n"
+           "Refreshed by `repos --hooks`; byte-identical to templates/code/git-hooks/pre-push.\n\n"
+           "Co-Authored-By: Claude <noreply@anthropic.com>")
+    r = git(wt, "commit", "-q", "-m", msg, env={**os.environ, **ident})
     if r.returncode:
         return f"commit failed: {r.stderr.strip()[-160:]}"
     if git(repo, "remote", "get-url", "origin").returncode != 0:

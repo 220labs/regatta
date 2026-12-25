@@ -728,6 +728,43 @@
   no longer fails the walk of the others, and the first `rev-list` that stalls ends the walk.
   A failed read of the doc's move is a wait; an object damaged here, or a pack whose delta base this clone lost, stays
   the owner's hold; a relay trailer is quoted cut, so its words never read as a failed read. `open_steps`' docstrings (autofinish-run's and the sweep's) name the `stop doc:` hold.
+- scope-host-names (2026-12-23): a plain `pickup seed`, `brief`, `restamp` and `next` in an open repo write the core's
+  stand-in for a host named after any confidential scope, in the branch, the Seeded-By, Briefed-By or Restamped-By line
+  and the commit identity; a torn registry refuses them. `seed --from` judges the host against every confidential scope,
+  not its source alone, and probes other scopes' scans with the seed's real tail, so a `re:` line over the word and its
+  neighbours is met. The ship plan, a blueprint's step branch, `wharf`, `tidy`'s branches and a stopped run's comment
+  take the same word, `tidy`'s commits the same identity; orca's worktree, an Orca step's branch and `tidy`'s report and
+  stray-brief branches carry the host's mark (`own_word`), and a pull request under a stand-in is repaired only where
+  the fleet list was read and each host the word may stand for (`standin_hosts`) was read whole, a builder under its own
+  mark included. A branch already named by the host is still found, briefed and restamped, and a step under way keeps
+  it, its worktree's folder gone or not; the plan records it under that name, so its ship's mode still holds the
+  landing. A dispatched run's first prompt, which the checkpoint hook quotes in its commits, says the same word, as do
+  `/move`'s first prompt and commit and the `--from=` a finish's prompt and a stopped run's comment name. A requeue's
+  commit and every commit `build-review`, `check --ci` (its merge or rebase onto main), dispatch's merges of main and
+  the vendor launcher make take the identity, and so does the session a dispatched run starts, which asks again for 6 s
+  where the registry does not read, and wears the fixed name `dispatch`, with a line in the log, where the core does not
+  load (`build-review` its own, the same way); the requeue's subject and brief (docs/node-identity-redo-2026-12-22.md,
+  S6) and tidy's report text (issue [tidy-report-host]) still name the host, as their readers need it. `pickup`'s list
+  and show name a branch under this host's own marked word as this machine's, and pickup asks the other machines about
+  one under the bare word, which any such host may have made. A requeue's commit, `build-review` and `check --ci` work
+  beside a core from before the rule; the module's other tools need a core that has it, unguarded, as the module already
+  calls newer core names without a guard (`subject_mark`, `role_home`). A claude-code step not begun has the bare word
+  every such host shares, so work found under it neither ends the step nor is recorded as its branch until its own seed
+  is, nor does a launch, a ship's merge yes or the sibling read take it for the step's; a record of the step on another
+  branch changes none of that, and a name some step of the pinned blueprint gives as its `branch:` stands. `check` runs
+  a local file without the stand-in identity a dispatched run wears. The vendor launcher wears a stand-in whole or not
+  at all, and its check's commands run without the vendor's names. While the registry does not read, a step's recorded
+  branch stands and a launch with a predecessor whose branch cannot be told is not started, nor ended on the others.
+  Every Orca start records the branch its worker is on, so a step goes on under the stand-in it was begun under after a
+  registry edit, and the spawn gate judges that branch; a step seeded as claude-code on its blueprint's day and then
+  moved to `provider: orca` goes on on its seed's branch too, where this clone holds it, and the plan names the branch
+  its worker is on. A worktree on a stand-in the registry gives this host no more is taken up only where that record or
+  the ship's own mark on the folder says it is the step's, on another host too, and never for a step with a `branch:` of
+  its own; a ship's merge yes covers such a branch by the same two. While the registry does not read, that yes covers
+  the branch the plan records, and a claimed landing it cannot tell goes back to the queue. A pinned ship's branches are
+  named for its pin's repo, not a path in `repo:`. A seed cut off mid-call is found under the host's own name first, and
+  under any stand-in only on a host that may have worn one. `run-vendor` asks again for 6 s too.
+
 - vendor-held-rows (2026-12-22): `vendor-builds.jsonl` holds held and refused vendor builds, not clean ones alone: one
   row with `outcome: held` and its `why` for a run that ends held (`no result` and `red` included), one stopped by an
   owner's fence that could not say (its run record still ends `limit`), a start refused after its slot was taken, a

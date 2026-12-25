@@ -7,7 +7,8 @@ or `… is git`** (github-optional S2, the owner's A2 and A3, 2026-10-24; the fo
 `forge()`: main's committed `.claude/workflow.json` `"forge"`, else the registry, else detected —
 a github.com origin is always `github`). There is no pull request, and the gate CI stands for on
 GitHub is the whole check line passed for the exact tree that lands:
-1. `git rebase main` on `none`; `git fetch -q origin && git rebase origin/main` on `git`.
+1. `git rebase main` on `none`; `git fetch -q origin && git rebase origin/main` on `git`; step 5's identity before
+   `git rebase`, asked again by `<home>/modules/regatta/bin/regatta commit-identity` where it is not in view.
 2. `check <this worktree> --verify` — `VERIFIED` when the whole line passed for this commit's tree
    (this is step 1's check on this road: never a second run of `check-road.md`'s `check`); otherwise run
    `check <this worktree> --full` (unattended.md's nohup form when unattended; `/finish --local` in a repo that declares CI is attended only, and adds `--local-why`) and verify again. A

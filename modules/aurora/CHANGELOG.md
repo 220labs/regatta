@@ -38,6 +38,16 @@
   `week-digest` with no host in `wharf/transcript-mirror` but a host's folder in the mirror reports that host, its 0
   sessions and pull age (`state: hosts`), never `not-configured` (evolve-mirror-readers).
 
+- scope-host-names (2026-12-23): the records branches of `scope-pass`, `evolve` and `weekly-run` name the host by
+  the core's `own_word` and commit under its `commit_identity`; the brief-review bench hands pickup's
+  `outbound_host` its own tail, so the two stay one rule. Two hosts that share a stand-in keep a records branch each,
+  as the stand-in there carries a mark of its host. An embark run goes on on the branch the day's worktree has, whatever
+  the word says by then. The charts section says the same word for a worktree opened by hand.
+  Beside a core from before the rule the records branches and the charts section go on by the host's own name and git's own identity.
+  A day whose records began before the host's word changed (the update, or a registry edit that names its scope) goes on
+  on a second branch, that day alone.
+  The night's charts whose commit fails are a `FAILED charts` line and a bulletin, never `DRY none`.
+
 - Evolve's coverage grades a source by its output's freshness, not its presence (evolve-coverage-honest). `evolve
   open` carries findings that sit only on a complete receipt's records branch (local, else origin's; once its PR lands,
   the archived refs and the primary branch, as reconcile reads them; a deleted branch is no error), and a quiet re-run

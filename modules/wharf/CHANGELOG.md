@@ -150,6 +150,18 @@
   said, in fixed words (its own name stores and topics). A confidential repo's parked branches are named where its
   idle ones are, with no reason; a guard-listed confidential repo's are counted alone, as is a job a confidential
   scope asked for in an open repo. A guard-listed repo in an open scope is listed in full, as its other branches are.
+- scope-host-names (2026-12-23): on a host named after a confidential scope the checkpoint hook's WIP
+  pull request's body carries the core's `host_word`, its branch recipe and a spawned worktree's `claude/*` name its
+  `own_word` (two such hosts may open one name on one day), its own commits
+  `commit_identity`; a torn registry names no branch and renames none, and a checkpoint is still made, by `checkpoint`. A spawned
+  worktree takes the next free name where origin has its own already. `/finish` runs its commits and rebases
+  under `regatta commit-identity`, asked again for each sibling repo. `repos`'
+  branch and commit ask it too, the worker agents' branch recipe for the word with the host's mark (it stops where the registry does not read), as do the subject of a dead session's checkpoint
+  and the two lines `pr ready` writes on a pull request. `pr restack`'s rebase commits as the stand-in, as does
+  `finish-stuck-rebase`'s replay, and `/new-project` asks the identity before a new repo's first commit.
+  `github-repo --automerge-lander-hold` names its branch by `own_word` and commits as the stand-in. Beside a core from
+  before the rule the hook, `pr`, `repos` and `github-repo` work by the host's own name and git's own identity.
+
 - `github-repo`'s first push may take 30 minutes, not two: it carries a whole history, and one cut at that bound says the push
   failed, with no traceback (test-env S21, 2026-12-22).
 

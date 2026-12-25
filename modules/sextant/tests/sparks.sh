@@ -285,6 +285,10 @@ check "$(cfgland '{}' SPARKS_LAND=merge) $(cfgland '{}' SPARKS_LAUNCH=merge)" "m
 check "$(python3 -c 'import importlib.machinery as m, importlib.util as u, sys
 l = m.SourceFileLoader("sparks", sys.argv[1]); r = u.module_from_spec(u.spec_from_loader("sparks", l)); l.exec_module(r)
 print(callable(getattr(r, "launch_vault", None)))' "$B/sparks")" "True" "launch_vault is there by that name"
+# a host named after a confidential scope files into an open repo under a stand-in (the core's host_word), its git
+# address too; an ordinary host as itself; a torn registry files nothing. No audio: launch_git, on a scratch origin
+check "$(python3 "$(dirname "$0")/host_word_launch.py" "$B/sparks" "$T" 2>&1 | tail -3)" "ok" \
+  "a host named after a confidential scope: a stand-in in the branch, the commit and the pull request; a torn registry files nothing"
 export SPARKS_ROUTE=1 SPARKS_LAUNCH=merge SPARKS_PROJECTS="$P" SPARKS_REPOS="$T/repos.json" SPARKS_FAKE_MERGE=1 SPARKS_HOST=
 printf '{"deny": ["vault/me/"]}' > "$T/route-config.json"; export SPARKS_CONFIG="$T/route-config.json"
 rm -f "$T/in"/*   # the failure cases above leave their audio for a retry, by design

@@ -796,6 +796,29 @@ def identity_args(wt, cli):
             cfg += ["-c", "%s=%s" % (key, val)]
     return cfg
 
+
+def launcher_names(wt, cli):
+    """The core's commit_names for the launcher's own process. GIT_* names win over identity_args' `-c`, so where neither git
+    nor the environment gives any, the vendor's stand in place of the stand-in: they name no scope either. Never a mix of
+    the two: the core takes a stand-in off again, in a scope's own repo, only by all four of its names."""
+    names = v.common.commit_names(wt, "vendor-build", wait=6)
+    if names and len(identity_args(wt, cli)) == 4 and not any(os.environ.get(k) for k in names):
+        return vendor_names(cli)
+    return names
+
+
+def vendor_names(cli):
+    """The four git settings of a commit made as CLI's vendor."""
+    return dict(zip(("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"), vendor_identity(cli) * 2))
+
+
+def check_env(env, cli):
+    """ENV for `check`, without the vendor's names launcher_names gave this process: GIT_* names beat the ones a suite
+    sets in its own git config. A stand-in's `check` takes off by itself."""
+    mine = vendor_names(cli)
+    return {k: x for k, x in env.items() if k not in mine} if all(env.get(k) == x for k, x in mine.items()) else env
+
+
 CHECK_RETRY_S = int(os.environ.get("VENDOR_CHECK_RETRY_S", "30"))
 # builder-check-timeout (logbook #1388, 2026-12-03: a build whose review ended clean was discarded `failed` when the
 # check, bounded by what was left of the build's cap, met it on a loaded host): the check's CI window is what is left of
@@ -4468,7 +4491,7 @@ def run(a):
                         raise check_cap_pending() from None
                     raise
                 args += ["--ci-wait", str(max(0, min(CHECK_CI_WAIT_MIN, int((left - CHECK_CAP_MARGIN) // 60))))]
-                p = subprocess.Popen(args, env=env, start_new_session=True)
+                p = subprocess.Popen(args, env=check_env(env, a.cli), start_new_session=True)
                 try:
                     rc = p.wait(timeout=remaining())
                 except BaseException as ex:
@@ -5618,6 +5641,7 @@ def main():
             print("pid %s%s" % (live.get("pid", "?"), " (%s)" % live["why"] if live.get("why") else ""))
             return 0
         return 3
+    os.environ.update(launcher_names(args.worktree, args.cli))   # each commit from here on, its children's too
     if args.merge_run:
         def stopped_once(signum, frame):
             # a second signal inside the undo would cut it short and leave the conflicted merge open with no mark. A

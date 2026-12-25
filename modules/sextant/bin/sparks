@@ -1233,8 +1233,8 @@ def launch_git(name, meta, path, content, title, key, pending=False):
     parent = str(PurePosixPath(path).parent)
     if parent != "." and git(repo, "cat-file", "-t", f"{base}:{parent}").stdout.strip() != "tree":
         return None, f"{parent}/ does not exist on {name}'s {main}"
-    why = taken(repo, base, path)
-    if why:
+    word, ident, why = common.outbound_names(repo) if hasattr(common, "outbound_names") else (common.host_name(), {}, None)
+    if why := why or taken(repo, base, path):   # the word: what an open repo may call this host (older core: its name)
         return None, f"{why} ({name})"
 
     blob = run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=content).stdout.strip()
@@ -1247,12 +1247,12 @@ def launch_git(name, meta, path, content, title, key, pending=False):
         tree = git(repo, "write-tree", env=env).stdout.strip()
     msg = (f"Memo: {title}\n\nFiled by sparks from a {CFG['source']} (D18): {path}\n\n"
            "Co-Authored-By: Claude <noreply@anthropic.com>\n")
-    commit = run(["git", "-C", str(repo), "commit-tree", tree, "-p", base], input=msg).stdout.strip()
+    commit = run(["git", "-C", str(repo), "commit-tree", tree, "-p", base], input=msg, env={**os.environ, **ident}).stdout.strip()
     if not commit:
         return None, f"git commit-tree failed in {name}"
 
     tail = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", slug(title, dt.date.today()))[:40].strip("-") or key[:8]
-    branch = f"claude/{common.host_name()}/{dt.date.today():%Y-%m-%d}-memo-{tail}"
+    branch = f"claude/{word}/{dt.date.today():%Y-%m-%d}-memo-{tail}"
     if git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}", timeout=60).returncode == 0:
         branch += f"-{key[:6]}"
     push = git(repo, "push", "-q", "origin", f"{commit}:refs/heads/{branch}", timeout=120)
@@ -1269,7 +1269,7 @@ def launch_git(name, meta, path, content, title, key, pending=False):
         tok = common.token()
         if not slug_ or not tok:
             return {"state": "branch", "url": None, "branch": branch}, "no GitHub token or repo — the branch is pushed, no PR"
-        body = (f"A {CFG['source']}, filed by `sparks` (D18) from `{common.host_name()}`.\n\n"
+        body = (f"A {CFG['source']}, filed by `sparks` (D18) from `{word}`.\n\n"
                 f"Adds `{path}` and nothing else.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         pr = common.open_pr(slug_, branch, main, f"Memo: {title}", body, tok)
         if not pr:

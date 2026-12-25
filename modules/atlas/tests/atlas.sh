@@ -129,6 +129,36 @@ grep -q "usage: knowledge-commit <mylayer|myvault>" "$T/u.err"; check $? 0 "  th
 "$KC" ../mylayer -m x >/dev/null 2>&1; check $? 2 "  a path trick: refused"
 wt=$("$KC" mylayer --open probe 2>/dev/null); check "$wt" "$L/.claude/worktrees/probe" "--open by the configured name: the layer's worktree"
 check "$("$KC" layer --open probe 2>/dev/null)" "$wt" "  the role word reaches the same repo"
+HWN=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())' "$ROOT/modules/regatta/hooks")
+printf '{"scopes": {"%s": {"confidential": true, "repos": []}}}\n' "$HWN" > "$T/hw-reg.json"
+wth=$(CLAUDE_REPOS_JSON="$T/hw-reg.json" "$KC" mylayer --open hostword 2>/dev/null)
+check "$(git -C "$wth" branch --show-current | sed 's/-x[0-9a-f]\{8\}\/.*//')" "claude/node" "--open on a host a confidential scope is named as: a stand-in in the branch (scope-host-names)"
+HWA="t@$HWN.test"; echo h > "$wth/docs/hostword.md"
+CLAUDE_REPOS_JSON="$T/hw-reg.json" GIT_AUTHOR_EMAIL="$HWA" GIT_COMMITTER_EMAIL="$HWA" "$KC" mylayer --in "$wth" -m "Docs: hostword" >/dev/null 2>&1
+check "$(git -C "$L" log --all -1 --format='%an %cn' -- docs/hostword.md)" "node node" "  its commit's author and committer stand in too, where git's address names the host"
+printf '{"scopes":' > "$T/hw-reg.json"; CLAUDE_REPOS_JSON="$T/hw-reg.json" "$KC" mylayer --open hosttorn >/dev/null 2>"$T/hw.err"; r=$?
+grep -q "or the scope registry does not read" "$T/hw.err"; check $? 0 "  a torn registry: --open says so, no traceback"
+check "$r $([ -e "$L/.claude/worktrees/hosttorn" ] && echo made || echo none)" "1 none" "  a torn registry: refused, no worktree made"
+# rebase_own alone, on a repo whose upstream moved: a rebase writes a new committer
+git init -q -b main "$T/hwr"; git -C "$T/hwr" commit -q --allow-empty -m base; git -C "$T/hwr" checkout -q -b up
+echo u > "$T/hwr/u"; git -C "$T/hwr" add u; git -C "$T/hwr" commit -qm up; git -C "$T/hwr" checkout -q main
+echo m > "$T/hwr/m"; git -C "$T/hwr" add m; git -C "$T/hwr" commit -qm mine
+{ echo 'set -euo pipefail'; echo "here=\"$ROOT/modules/atlas\""
+  sed -n -e '/^atlas() {/,/"\$@"; }$/p' -e '/^commit_id() {/,/^}/p' -e '/^commit_in() {/,/^}/p' -e '/^busy() {/,/^}/p' -e '/^rebase_own() {/,/^}/p' "$KC"
+  echo 'rebase_own "$1" up || { echo "$rebase_why"; exit 1; }'; } > "$T/hwr.sh"
+check "$(CLAUDE_REPOS_JSON="$T/hw-reg.json" bash "$T/hwr.sh" "$T/hwr" 2>/dev/null)" "whose name its commits may carry cannot be told (above), so nothing was rebased" "  and no rebase, in its own words"
+CLAUDE_REPOS_JSON="$T/hw-reg.json" bash "$T/hwr.sh" "$T/hwr" 2>&1 >/dev/null | grep -q "nothing committed in $T/hwr — the scope registry cannot be read"
+check $? 0 "    under the core's own reason"
+printf '{"scopes": {"%s": {"confidential": true, "repos": []}}}\n' "$HWN" > "$T/hw-reg.json"
+CLAUDE_REPOS_JSON="$T/hw-reg.json" GIT_COMMITTER_EMAIL="$HWA" bash "$T/hwr.sh" "$T/hwr" >/dev/null 2>"$T/hwr.err"; check $? 0 "a rebase onto a main that moved, on that host"
+check "$(git -C "$T/hwr" log -2 --format='%s %cn %ce' | head -1)" "mine node node@node" "  its committer stands in"
+# a core from before the rule (modules install apart): git's own identity, and the registry blamed for nothing
+mkdir -p "$T/hwo/modules"; cp -R "$ROOT/modules/atlas" "$ROOT/modules/regatta" "$T/hwo/modules/"
+printf '\nfor _n in ("commit_identity", "own_word", "HostWordError"):\n    del globals()[_n]\n' >> "$T/hwo/modules/regatta/hooks/common.py"
+sed "s|^here=.*|here=\"$T/hwo/modules/atlas\"|" "$T/hwr.sh" > "$T/hwo.sh"
+git -C "$T/hwr" checkout -q up; git -C "$T/hwr" commit -q --allow-empty -m up2; git -C "$T/hwr" checkout -q main
+CLAUDE_REPOS_JSON="$T/hw-reg.json" GIT_COMMITTER_EMAIL="$HWA" bash "$T/hwo.sh" "$T/hwr" >/dev/null 2>"$T/hwo.err"; check "$? $(cat "$T/hwo.err")" "0 " "a rebase beside a core from before the rule"
+check "$(git -C "$T/hwr" log -1 --format='%s %ce')" "mine $HWA" "  by git's own identity"
 mv "$(cfg_own atlas/layer)" "$T/layer-key"
 "$KC" mylayer -m x >/dev/null 2>"$T/m.err"; check $? 2 "no layer key (overlay): its old name is unknown"
 grep -q "atlas/layer holds no name and path" "$T/m.err"; check $? 0 "  and the refusal names the missing key"

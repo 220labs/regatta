@@ -123,13 +123,13 @@ def git(repo, *args, env=None, timeout=120):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, env=e)
 
 
-def git_group(repo, *args):
+def git_group(repo, *args, env=None):
     """git() whose time limit ends its children too: `worktree add` leaves the writing to a child, which would go on
     filling the folder its caller is taking back. Its output is only ever a message, so a byte that is no UTF-8 is
     replaced: a hook that prints one never undoes a commit that stands."""
     cmd = ["git", "-C", str(repo), *args]
     with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          errors="replace", env=git_env(), start_new_session=True) as p:
+                          errors="replace", env=dict(git_env(), **(env or {})), start_new_session=True) as p:
         try:
             out, err = p.communicate(timeout=GIT_SECONDS)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -1073,7 +1073,12 @@ def automerge_lander_hold(target, dry=False):
         if (_blob(repo, b) == patched.encode()
                 and git(repo, "merge-base", "--is-ancestor", base_tip, b).returncode == 0):
             return True, f"{repo.name}: already on branch {b}"
-    topic = f"claude/{common.host_name()}/{dt.date.today():%Y-%m-%d}-automerge-lander-hold"
+    # no confidential scope's name in an open repo's branch or commit, and no other host's word: the topic is always the
+    # same. An older core (installed plugins, unpinned) lacks the rule: the host's own name, git's own identity
+    word, ident, why = common.outbound_names(repo, own=True) if hasattr(common, "outbound_names") else (common.host_name(), {}, None)
+    if why:
+        return False, f"{repo.name}: refused — no branch can be named: {why}"
+    topic = f"claude/{word}/{dt.date.today():%Y-%m-%d}-automerge-lander-hold"
     wt = repo / ".claude" / "worktrees" / "automerge-lander-hold"
     if wt.exists():
         return False, f"{repo.name}: worktree {wt.relative_to(repo)} already exists; finish or remove it first"
@@ -1086,7 +1091,7 @@ def automerge_lander_hold(target, dry=False):
         return True, f"{repo.name}: would patch {common.AUTOMERGE_YML} ({shape} shape) on a claude/* branch from {base}"
     why, made = "not finished", []
     try:
-        why = _commit_repair(repo, wt, topic, base_tip, patched, shape, made)
+        why = _commit_repair(repo, wt, topic, base_tip, patched, shape, made, ident)
     finally:  # a call that raised (a timeout) takes its own back too
         if why and made:
             _drop_repair(repo, wt, topic)
@@ -1095,9 +1100,10 @@ def automerge_lander_hold(target, dry=False):
     return True, f"{repo.name}: committed on {topic} ({shape} shape); review and land in {wt}"
 
 
-def _commit_repair(repo, wt, topic, base_tip, patched, shape, made):
+def _commit_repair(repo, wt, topic, base_tip, patched, shape, made, ident):
     """Commit PATCHED on TOPIC in the new worktree WT; None, or why not (the caller then takes its own back once MADE
-    names the branch: `git branch` alone makes it, and fails on one another call made since the check)."""
+    names the branch: `git branch` alone makes it, and fails on one another call made since the check). IDENT: the
+    stand-in's GIT_* settings the commit takes over git's own (common.commit_identity), or {}."""
     def said(r):
         return r.stderr.strip()[-160:] or f"git exited {r.returncode}"
     r = git(repo, "branch", "--no-track", topic, base_tip)
@@ -1124,7 +1130,7 @@ def _commit_repair(repo, wt, topic, base_tip, patched, shape, made):
                   "ci: read lander-hold where automerge.yml reads hold\n\n"
                   f"Patched by `github-repo --automerge-lander-hold` ({shape} shape): `lander-hold`\n"
                   "in the payload's HOLD and the live re-read before arming.\n\n"
-                  "Co-Authored-By: Claude <noreply@anthropic.com>")
+                  "Co-Authored-By: Claude <noreply@anthropic.com>", env=ident)
     return f"commit failed: {said(r)}" if r.returncode else None
 
 

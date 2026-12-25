@@ -3299,6 +3299,32 @@ else
   echo "  --   wharf absent: the quality gate not run"
 fi
 
+# A host may be named after a confidential scope: what names it in an open repo asks host_word (scope-host-names)
+echo "host_word: this host in a branch, an attribution line and a commit's identity (scope-host-names)"
+check "$(python3 -I "$M/tests/host_word.py" rule "$M/hooks" 2>&1)" "ok" \
+  "  a neutral stand-in in an open repo, the host's own name in a scope's, nothing on a torn registry"
+check "$(python3 -I "$M/tests/host_word.py" roads "$ROOT" 2>&1)" "" "  no module line names a branch by the real host (else: <file>:<line>)"
+mkdir -p "$T/hw/modules/x/bin"
+cat > "$T/hw/modules/x/bin/t" <<'PY'
+b = "claude/%s/%s" % (common.host_name(), day)
+t = f"claude/{common.host_name()}/x"
+PY
+check "$(python3 -I "$M/tests/host_word.py" roads "$T/hw" | cut -d: -f1,2 | tr '\n' ' ')" "modules/x/bin/t:1 modules/x/bin/t:2 " "    and the scan sees both spellings"
+printf '{"scopes": {"zeta": {"confidential": true, "repos": []}}}\n' > "$T/hw/reg.json"; printf '{"scopes":' > "$T/hw/torn.json"
+check "$(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word "$T/hw" zeta-agent) $(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word "$T/hw" studio)" "node studio" \
+  "  regatta host-word <repo> <host>: the word, for a shell caller"
+check "$(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word --own "$T/hw" zeta-agent | sed 's/-x[0-9a-f]\{8\}$/ marked/') $(CLAUDE_REPOS_JSON="$T/hw/reg.json" "$RG" host-word --own "$T/hw" studio)" \
+  "node marked studio" "    --own: the stand-in marked as that host's"
+out=$(CLAUDE_REPOS_JSON="$T/hw/torn.json" "$RG" host-word "$T/hw" studio 2>"$T/hw/err"); r=$?
+check "$r $out" "1 " "    a torn registry: exit 1, no word"
+check "$(grep -c 'registry cannot be read' "$T/hw/err")" 1 "    and why"
+git init -q "$T/hw/repo"
+CI() { CLAUDE_REPOS_JSON="$T/hw/$1.json" GIT_AUTHOR_NAME=t GIT_COMMITTER_NAME="$2" GIT_AUTHOR_EMAIL=t GIT_COMMITTER_EMAIL=t "$RG" commit-identity "$T/hw/repo" 2>/dev/null; }
+check "$(CI reg zeta-agent | cut -d= -f1 | tr '\n' ' ')$(CI reg zeta-agent | grep -c '=node')" "GIT_AUTHOR_EMAIL GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_NAME 4" \
+  "  regatta commit-identity <repo>: a stand-in's four settings where git's own name a scope"
+out=$(CI reg t); r=$?; check "$r $out" "0 " "    nothing where they name none"
+out=$(CI torn t); r=$?; check "$r $out" "1 " "    a torn registry: exit 1"
+
 # Python 3.15 removed load_module(); common.load_source is the one loader of a peer's file, and a file that runs
 # without the core keeps a copy that must stay its body (code-quality S4)
 echo "load_source: the core's loader of a peer's file, and its copies (code-quality S4)"

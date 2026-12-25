@@ -46,6 +46,8 @@
   was counted as no escape (s9-defects; the suite compares the two readers).
 - redo-remedy-flip (2026-12-23): `day-report` shows a run that ended `remedied` with exit 0 (park-prevention S3's Claude
   remedy, its hold cleared) as done, its step back with its builder, not as a failure. `day_report_cases.py`.
+- scope-host-names (2026-12-23): the day report reads a branch under a stand-in host word as the owner's only where
+  every host's records were read, since the word hides which host made it.
 - `day-report`: a done build whose launch was refused (parked with no hand-over) reads `done`, no longer
   `done; its landing handed over` (handover-switch-off; `tests/day_report_cases.py`).
 - `trim report` prints "Bug fixes by arm" and `--json` carries it under `fixes` (fix-odds S2, `lib/fixes.py`): for each

@@ -1904,7 +1904,10 @@ def restack_tree(primary, ref, sha, base, dry, red=False, before_push=None, refr
         if driven:
             return 1, (f"{', '.join(driven[:8])} changed on both sides, with a merge attribute git's plain merge "
                        f"does not have: `/finish` rebases it"), None
+        # and the committer the rebase writes, which names no confidential scope in an open repo (common.commit_names)
         editors = {"GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"}
+        if hasattr(common, "commit_names"):   # an older core (installed plugins, unpinned) lacks it
+            editors.update(common.commit_names(primary, "pr-restack"))
         # A keel doc rebases by plain text, as GitHub merges it: keel's driver would derive a Status the carry's
         # plain-merge judge never reproduces, refusing a PR the plain merge restacked (round 4's review)
         plain_keel = ("merge.keel.driver=git merge-file --diff-algorithm=histogram %A %O %B 2>/dev/null; r=$?; "
@@ -3245,6 +3248,17 @@ def board_merge(args, slug, tok, pr, branch, base):
         print(f"pr: merged; the report after it did not finish ({type(e).__name__}: {str(getattr(e, 'code', e))[:160]})")
 
 
+def here_word():
+    """This host as a pull request of this checkout may name it (common.host_word: a stand-in where an open repo would
+    show a confidential scope's name); its own name with an older core (installed plugins, unpinned)."""
+    if not hasattr(common, "host_word"):
+        return common.host_name()
+    try:
+        return common.host_word(git("rev-parse", "--show-toplevel") or ".")
+    except common.HostWordError:
+        return "an unnamed host"
+
+
 def main_branch():
     top = git("rev-parse", "--show-toplevel")
     for root in (Path(top), Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")).parent):
@@ -3677,7 +3691,7 @@ def record_local_pass(slug, pr, head, unstarted, verdict, tok):
         reasons = "\n".join(f"- `{c}`: {w}" for c, w in unstarted.items())
         body = (f"{mark}\n**This head is landing on a local pass, not on GitHub's CI.** GitHub never started the job "
                 f"behind each required check below, so it gave no verdict on this tree:\n{reasons}\n\n"
-                f"`check --verify` on `{common.host_name()}` read the whole check line passed for head `{head[:12]}` "
+                f"`check --verify` on `{here_word()}` read the whole check line passed for head `{head[:12]}` "
                 f"(tree `{tree[:12]}`):\n```\n{verdict.strip()}\n```\n"
                 f"Each such check is posted `success` on the head by this token, its link this comment; `pr merge` "
                 f"then merges this head, and says so in its own output if GitHub refuses.")
@@ -4262,7 +4276,7 @@ def main():
         body = with_claims(strip_ask_pin(body), up, branch, report=from_file).rstrip()
         import landing_steps
         body = landing_steps.with_closes(body, up, tok, slug)   # a step's issue closes at the merge
-        body += f"\n\n---\nFrom `{common.host_name()}`, curated by `/finish`."
+        body += f"\n\n---\nFrom `{here_word()}`, curated by `/finish`."
         # the keel's no stays on the PR once written: a later `pr ready` (a re-landing) carries it, never strips it
         if keel_no and (keel_said_no() or (pr and keel_no in (pr.get("body") or ""))):
             body += "\n\n" + keel_no

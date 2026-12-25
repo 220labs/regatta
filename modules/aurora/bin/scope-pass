@@ -350,7 +350,7 @@ def resolve(scope, day):
         if conf and words_error(info) and not why:   # judged whatever stopped it first: proof reads it
             why = f"{anchor}'s {info['words-error']} — the scan would hold nothing of that family"
     info.setdefault("main", "main")
-    info["records-branch"] = records_branch(day)
+    info["records-branch"] = records_branch(day, top)
     return info, why
 
 
@@ -365,10 +365,17 @@ def repo_names(keys, repos):
     return list(dict.fromkeys(out))
 
 
-def records_branch(day):
-    """The anchor's records branch for DAY on this host (kl-s5 D1-B): one a day, whatever the scope —
-    the anchor is the scope's own repo, and the name carries no term of it."""
-    return f"claude/{common.host_name()}/{day}-scope-pass"
+def records_branch(day, top):
+    """The anchor TOP's records branch for DAY on this host (kl-s5 D1-B): one a day, whatever the scope —
+    the anchor is the scope's own repo, and the name carries no term of it: in an open scope's anchor a host
+    named after a confidential scope is a stand-in, marked as its own (common.own_word). No anchor, or a registry that does not
+    read: a name no branch can have, as the pass does not run then (why)."""
+    try:
+        rule = getattr(common, "own_word", lambda _top: common.host_name())   # none: a core from before the rule
+        word = rule(top) if top else "<no anchor>"
+    except common.HostWordError:
+        word = "<no host word>"
+    return f"claude/{word}/{day}-scope-pass"
 
 
 def label(info):
@@ -1261,7 +1268,7 @@ def vault_commit(info, day, paths, what):
 def branch_refs(top, day):
     """The refs that may hold DAY's records branch: this host's local branch first, then any host's
     on origin as last fetched, then any host's local one."""
-    out = [f"refs/heads/{records_branch(day)}"]
+    out = [f"refs/heads/{records_branch(day, top)}"]
     for pat in ("refs/remotes/origin/claude/*/%s-scope-pass", "refs/heads/claude/*/%s-scope-pass"):
         r = git(top, "for-each-ref", "--format=%(refname)", pat % day)
         out += [l for l in r.stdout.split() if l not in out]
@@ -1320,7 +1327,7 @@ def records_pr(info, day, verb):
     pr = common.find_pr(slug, br, tok)
     if not pr and verb == "open":
         pr = common.open_pr(slug, br, main, f"Dream: {day} (scope-pass record)",
-                            f"The scope pass's dream and its receipt for {day}, from `{common.host_name()}`'s "
+                            f"The scope pass's dream and its receipt for {day}, from `{br.split('/')[1]}`'s "
                             f"`scope-pass record`: `dreams/` alone. It lands by this repository's own merge "
                             f"policy (kl-s5 D1-B).", tok)
         if not pr:
@@ -1345,10 +1352,14 @@ def anchor_commit(info, day, rels):
     removed once committed (the module docstring says why), so a later record reads them from the
     branch (anchor_text); a copy the checkout tracks stays (S2 landing review, finding 11)."""
     import tempfile
-    top, br = info["anchor"], records_branch(day)
+    top, br = info["anchor"], records_branch(day, info["anchor"])
     here = [r for r in rels if (top / r).is_file()]
     ref = f"refs/heads/{br}"
     old = git(top, "rev-parse", "-q", "--verify", ref + "^{commit}").stdout.strip()
+    _word, ident, why = common.outbound_names(top) if hasattr(common, "outbound_names") else (None, {}, None)
+    if why:
+        print(f"{PROG} record: nothing committed in {top}: {why}", file=sys.stderr)
+        return False
     if has_origin(top):   # what origin's main holds now: a landing this Mac has not fetched is a landing
         try:
             subprocess.run(["git", "-C", str(top), "fetch", "-q", "origin", info["main"]], capture_output=True,
@@ -1374,7 +1385,7 @@ def anchor_commit(info, day, rels):
     made = False   # a new commit: after a landing, only that is worth a push (a tracked copy is no news)
     if here:
         with tempfile.TemporaryDirectory(prefix="scope-pass-") as tmp:
-            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            env = {**os.environ, **ident, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
 
             def g(*a):
                 return subprocess.run(["git", "-C", str(top), *a], capture_output=True, text=True, env=env)
@@ -1408,8 +1419,8 @@ def anchor_commit(info, day, rels):
         return True   # no origin: the branch stays local (proof says so)
     if landed and not made:
         return True   # landed, nothing new: pushing the old tip would bring back the branch its merge deleted
-    # the branch is record's own (its host is in its name): a fresh start after a landing replaces what origin
-    # had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
+    # the branch is record's own (its host, or its stand-in's mark, is in its name): a fresh start after a landing replaces
+    # what origin had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
     try:
         r = subprocess.run(["git", "-C", str(top), "push", "-q", "origin", f"+{ref}:{ref}"],
                            capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})

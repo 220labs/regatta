@@ -489,8 +489,8 @@ def waves(blocks):
 
 
 def load(path, text=None, key=None, accepted=()):
-    """The blueprint, validated: {path, meta, steps (file order), by_id, waves, preamble, sections,
-    warnings, yard_warnings}. Raises BlueprintError with every problem found. `key`: the registry key
+    """The blueprint, validated: {path, meta, repo (the one it was read as), steps (file order), by_id, waves, preamble,
+    sections, warnings, yard_warnings}. Raises BlueprintError with every problem found. `key`: the registry key
     its repo is read as, in place of `repo:` (a pinned ship's pin: the yard never resolves a caller's
     path). `accepted`: digests a plan has accepted — a ship already in flight under one of them has a
     `host:` the yard rule refuses only warned of (yard_warnings), since refusing it would stop a ship
@@ -638,7 +638,7 @@ def load(path, text=None, key=None, accepted=()):
         warnings.append("%d work steps and none waits on another (depends_on, directly or through a decision): "
                         "nothing orders their work — a chain names each step's predecessor in depends_on (the step rule: the "
                         "driver is a blueprint with depends_on); siblings meant to run in parallel may ignore this" % len(work))
-    return {"path": str(path), "meta": meta, "name": name, "steps": steps, "blocks": steps, "by_id": by_id, "waves": w,
+    return {"path": str(path), "meta": meta, "repo": repo, "name": name, "steps": steps, "blocks": steps, "by_id": by_id, "waves": w,
             "preamble": pre, "sections": sections_text, "warnings": warnings, "yard_warnings": yard_warnings}
 
 
@@ -774,10 +774,97 @@ def host_label(st, here):
 
 def branch_of(blueprint, st, here):
     """claude/<host>/<created>-<id>, unless the step names its branch. A decision has none, nor a
-    shell step unless it names one (a launch acts on its predecessor's branch)."""
+    shell step unless it names one (a launch acts on its predecessor's branch), nor any step whose host word cannot
+    be told (step_word). An Orca step's stand-in carries its host's mark: two ships may share the day and the id. A
+    claude-code step's is the bare one its seed gets, and pickup refuses a topic open under any host."""
     if st["kind"] == "decision" or (st["raw"].get("provider") == "shell" and not st["raw"].get("branch")):
         return None
-    return st["raw"].get("branch") or "claude/%s/%s-%s" % (host_label(st, here), blueprint["meta"]["created"], st["id"])
+    if st["raw"].get("branch"):
+        return st["raw"]["branch"]
+    word = step_word(read_as(blueprint), host_label(st, here), own=st["raw"].get("provider") == "orca")
+    return "claude/%s/%s-%s" % (word, blueprint["meta"]["created"], st["id"]) if word else None
+
+
+def read_as(blueprint):
+    """The repo a blueprint's branches are of: the one load() read it as (a pinned ship's pin, where `repo:` may be a path
+    on the caller's Mac), else its `repo:`."""
+    return blueprint.get("repo") or blueprint["meta"].get("repo")
+
+
+def branches_of(blueprint, st, here):
+    """Every name a branch of ST may go by, for a reader that finds one made before its host had a stand-in: branch_of's,
+    and the same under each of the host's own words (the core's host_words). An Orca step's leave out the bare stand-in,
+    which may be another host's: one it was seeded on, as claude-code, is known by the plan's record (wharf's step_names)."""
+    br = branch_of(blueprint, st, here)
+    if not br or st["raw"].get("branch"):
+        return {br} - {None}
+    host = host_label(st, here)
+    if st["raw"].get("provider") == "orca":
+        return {br, "claude/%s/%s" % (host, br.split("/", 2)[2])}
+    try:
+        import common
+        words = common.host_words(common.PROJECTS / str(read_as(blueprint) or ""), host)
+    except Exception:  # noqa: BLE001  # cq: broad-except no core on the path, or one from before the rule, as step_word's
+        words = {host}
+    return {br} | {"claude/%s/%s" % (w, br.split("/", 2)[2]) for w in words}
+
+
+def stood_in(blueprint, st, name):
+    """True when branch NAME is ST's under a stand-in: the word its host had may be another one after a registry edit, or
+    none to be told, and the step goes on under the name it began on."""
+    if st["raw"].get("branch"):
+        return False
+    try:
+        import common
+        standin = common.is_standin
+    except Exception:  # noqa: BLE001  # cq: broad-except no core on the path, or one from before the rule, as step_word's
+        return False
+    m = re.fullmatch(r"claude/([^/]+)/(.+)", str(name or ""))
+    return bool(m and m.group(2) == "%s-%s" % (blueprint["meta"]["created"], st["id"]) and standin(m.group(1)))
+
+
+def kept_branch(blueprint, st, here, have):
+    """The branch the plan records for ST, whose plan task is HAVE: an Orca step's worker's, else the one seeded, else the
+    one the plan has already, under any name of branches_of, or with no word to be told; else branch_of's. A step under
+    way keeps the name it is on, so what reads the plan by branch (a mode, a landing) still finds it."""
+    br = branch_of(blueprint, st, here)
+    if have.get("seeded_branch") and not (st["raw"].get("provider") == "orca" and have.get("orca_branch")):
+        return have["seeded_branch"]
+    if st["raw"].get("branch") or st["kind"] == "decision" or st["raw"].get("provider") == "shell":
+        return br
+    known = [b for b in (have.get("orca_branch"), have.get("branch")) if b]
+    if not br:   # the scope registry does not read
+        return known[0] if known else None
+    names = branches_of(blueprint, st, here)
+    if stood_in(blueprint, st, have.get("orca_branch")):   # begun under a word the registry gives no more
+        names.add(have["orca_branch"])
+    return next((b for b in known if b in names), have.get("seeded_branch") or br)
+
+
+def shared_name(blueprint, st, here, have, name):
+    """True when NAME is only the bare stand-in a seed of ST would get, and HAVE, the plan's task, records no seed or
+    worker on it: every host named after a scope gives a step of that day and id the same name, so work found under it may
+    be another host's."""
+    if name in (have.get("seeded_branch"), have.get("orca_branch")) or not stood_in(blueprint, st, name):
+        return False
+    word = name.split("/")[1]
+    return "-x" not in word and word != host_label(st, here)   # a marked word is one host's, and a machine may be called `node`
+
+
+def step_word(repo, host, own=False):
+    """HOST as a branch of REPO (a registry key or a path) may carry it: the core's host_word (with OWN its own_word),
+    None where the scope registry does not read, or the core is older than the rule. HOST itself with no core on the
+    path."""
+    try:
+        import common
+    except Exception:  # noqa: BLE001  # cq: broad-except no core on the path, as owner_key's
+        return host
+    if not hasattr(common, "host_word"):
+        return None
+    try:
+        return (common.own_word if own else common.host_word)(common.PROJECTS / str(repo or ""), host)
+    except common.HostWordError:
+        return None
 
 
 def owner_key():
@@ -790,10 +877,12 @@ def owner_key():
         return "owner"
 
 
-def plan_fields(blueprint, st, here, repo):
+def plan_fields(blueprint, st, here, repo, have=None):
     """The plan.json task a step is (bin/helm task's keys): what the plan keeps that Orca has no slot for.
     A task names its step (`step`, helm-vocabulary D2 Revised: the step is the description, the
     task its execution) and its doer as `by` (D3-A; `owner` before rename S5).
+    HAVE is the plan's task as it stands: its branch is kept_branch's, None while that is only a shared_name, as the plan's
+    readers match a branch to its task by name.
     The `block` alias serves older API callers; helmlib.save_plan writes only `step`."""
     s = st["raw"]
     t = {"title": s.get("title") or st["id"], "ship": blueprint["name"], "step": st["id"], "block": st["id"], "repo": repo,
@@ -801,7 +890,9 @@ def plan_fields(blueprint, st, here, repo):
     if st["kind"] == "decision":
         t.update(kind="human", by=owner_key(), provider="memo")
         return t
-    t.update(kind="session", provider=s["provider"], host=host_label(st, here), branch=branch_of(blueprint, st, here))
+    br = kept_branch(blueprint, st, here, have or {})
+    t.update(kind="session", provider=s["provider"], host=host_label(st, here),
+             branch=None if shared_name(blueprint, st, here, have or {}, br) else br)
     for k in ("agent", "done_when", "owns", "live"):
         if s.get(k) is not None:
             t[k] = s[k]
@@ -1364,12 +1455,9 @@ def diff(blueprint, here, plan_tasks, orca, answered=None, ended=None, cancelled
     # a pinned ship's tasks carry its pin's repo key (wharf's ship_repo), not a `repo:` path
     repo = repo or blueprint["meta"]["repo"]
     for st in steps:
-        want = plan_fields(blueprint, st, here, repo)
-        want.pop("block", None)  # compatibility alias, never a persisted field
         have = plan_tasks.get(st["id"])
-        if have and have.get("seeded_branch"):
-            # bin/pickup seed names the branch by the day it ran: read back, never predicted again
-            want["branch"] = have["seeded_branch"]
+        want = plan_fields(blueprint, st, here, repo, have)
+        want.pop("block", None)  # compatibility alias, never a persisted field
         t = mapped.get(st["id"])
         if have is None:
             rows.append(("add", st["id"], "plan task %s (%s)%s" % (st["id"], want.get("provider"),
@@ -1399,7 +1487,7 @@ def _account_text(account):
 
 def _start_text(blueprint, st, here):
     s = st["raw"]
-    br = branch_of(blueprint, st, here)
+    br = branch_of(blueprint, st, here) or "<no branch: the scope registry does not read>"
     if s["provider"] == "orca":
         model, effort = run_of(s)
         mm = (" --model %s" % model if model else "") + (" --effort %s" % effort if effort and model else "")

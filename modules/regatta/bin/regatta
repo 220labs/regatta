@@ -40,6 +40,19 @@ the shims an old path keeps while its file moves. Stdlib, Python 3.9.
                                 Seeded-By value (`<marker>/<session> on <host>`) reads as its marker. Exit 1: no
                                 such scope here (an open one, two sharing the marker); 2: the argument is no marker,
                                 or the registry does not read (stderr says which)
+    regatta host-word [--own] [repo [host]]
+                                this host's name (or <host>'s) as a branch or a commit line of <repo> (default:
+                                here) may carry it (common.host_word): itself, or a neutral stand-in where the repo
+                                is open and the name holds a confidential scope's. --own: for a branch whose topic
+                                every host uses alike, the stand-in marked as this host's (common.own_word). Exit 1:
+                                it cannot be told (stderr says why)
+    regatta commit-identity [repo [fallback]]
+                                the GIT_AUTHOR_* and GIT_COMMITTER_* settings, one per line, a commit in <repo> needs so
+                                its identity names no confidential scope (common.commit_identity): a stand-in's, or in
+                                a scope's own repo git's own where the caller wears a stand-in; nothing where git's own
+                                serve as they are. A line is one setting, and its value may hold spaces. Exit 1 as
+                                host-word's, or with <fallback> (a fixed word of the caller's) that word's settings, for
+                                a commit that must not be lost (commit_names)
     regatta <name> [args…]      run a tool kept off PATH (C1: `pr`, `helm`) from its module
 
 Why a CLI and not one more name on PATH per tool: a plugin's `bin/` is appended last to the Bash
@@ -762,7 +775,24 @@ def main(argv):
         return 0
     if cmd == "scope-of" and len(rest) == 1:
         return scope_of(rest[0])
-    if cmd in ("root", "has", "which", "check", "shim", "weekly-host", "role", "session-name", "scope-of"):
+    if cmd == "host-word" and len(rest) - (rest[:1] == ["--own"]) <= 2:
+        own = rest[:1] == ["--own"]
+        try:
+            print((common.own_word if own else common.host_word)(*(rest[own:] or [os.getcwd()])))
+        except common.HostWordError as e:
+            print("regatta host-word: %s" % e, file=sys.stderr)
+            return 1
+        return 0
+    if cmd == "commit-identity" and len(rest) <= 2:
+        try:
+            names = common.commit_names(*rest) if len(rest) == 2 else common.commit_identity(rest[0] if rest else os.getcwd())
+            print("".join("%s=%s\n" % kv for kv in sorted(names.items())), end="")
+        except common.HostWordError as e:
+            print("regatta commit-identity: %s" % e, file=sys.stderr)
+            return 1
+        return 0
+    if cmd in ("root", "has", "which", "check", "shim", "weekly-host", "role", "session-name", "scope-of", "host-word",
+               "commit-identity"):
         print("regatta %s: wrong arguments — `regatta help`" % cmd, file=sys.stderr)
         return 2
     p = common.tool(cmd)

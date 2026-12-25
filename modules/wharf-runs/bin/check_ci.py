@@ -2217,6 +2217,7 @@ class CI:
         self.hold(pr, common)   # before any push: held already where check or /finish took it, else held now
         if CURATED in (pr.get("body") or ""):
             print("check: rebasing onto origin/main, then pushing with a lease on %s" % remote[:12], flush=True)
+            self.commit_as(common)
             try:
                 self.git("-c", "core.editor=true", "rebase", "--no-autostash", "origin/main", timeout=REBASE_TIMEOUT)
             except Deadline:
@@ -2556,10 +2557,17 @@ class CI:
         lock = lock if os.path.isabs(lock) else os.path.join(self.wt, lock)
         return head == before and not os.path.exists(lock) and not started and not changed
 
+    def commit_as(self, common: object) -> None:
+        """What a merge or a rebase here writes on the branch names no confidential scope in an open repo: the core's
+        commit_names, set once for this process's git calls (planmerge's too)."""
+        if hasattr(common, "commit_names"):   # else a core from before the rule
+            os.environ.update(common.commit_names(self.wt, "check"))
+
     def merge_origin_main(self, common: object) -> "int | None":
         """Merge origin/main into this branch (planmerge settles plan headers); None when merged, else failed()'s rc."""
         before_merge = self.git("rev-parse", "HEAD")
         merging = self.git("rev-parse", "origin/main")   # the sha merged, read once: a fetch may move the name
+        self.commit_as(common)
         try:
             # -m: git's own subject names the branch, and so its host (node-identity-redo R7)
             self.git("merge", "--no-edit", "-m", "Merge origin/main: the check runs on current main", "origin/main")

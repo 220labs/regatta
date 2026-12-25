@@ -1167,6 +1167,229 @@ def scope_of_marker(marker, path=None, reg=None):
     return hits[0] if len(hits) == 1 else None
 
 
+# The host word (scope-host-names, 2026-12-23): a machine may be named after a confidential scope, and a branch name,
+# a `… on <host>` line and a node's git address all carry its name. Whatever makes one of those for a repo asks here,
+# never host_name(): in an open repo such a host is a neutral stand-in, in a confidential scope's own repo it is itself.
+# What stays on this machine or in a private store (run records, queue rows, ssh) keeps host_name(): it routes by it.
+HOST_STANDINS = ("node", "host")   # preferred words; numbered ones follow, where a scope is itself named so
+
+
+class HostWordError(RuntimeError):
+    """No host word can be told: the registry does not read, or every stand-in is refused. Nothing is to be made."""
+
+
+def own_name_rx(name):
+    """NAME, a confidential scope's, on non-alphanumeric edges, any case: pickup's review scan and the host word read a
+    scope's name by it, and scope-pass's term_rx has the same edges."""
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])", re.I)
+
+
+def names_scope(text, scopes):
+    """True when TEXT holds the name of one of SCOPES, as written or as host_name() would fold it (`a_b` is `a-b` in a
+    host's name)."""
+    return any(own_name_rx(w).search(text) for n in scopes for w in {n, re.sub(r"[^A-Za-z0-9-]", "-", n).strip("-")} if w)
+
+
+def neutral_word(scopes, refuses=None):
+    """The first stand-in that names none of SCOPES, and that REFUSES(word) gives no reason against (pickup's scans of
+    a reviewed seed). A name takes at most one numbered word, so the count covers the names; REFUSES may still use the
+    words up, which raises with its last reason."""
+    last = None
+    for word in (*HOST_STANDINS, *("node%d" % (i + 1) for i in range(len(scopes) + 1))):
+        if names_scope(word, scopes):
+            continue
+        why = refuses(word) if refuses else None
+        if not why:
+            return word
+        last = "; the last, %s, %s" % (word, why)
+    raise HostWordError("no outbound host stand-in is free of every confidential scope's names and scan%s" % (last or ""))
+
+
+def _outbound_scopes(repo, path=None):
+    """The confidential scopes whose names may not leave in REPO's branches and commits, from one checked parse of the
+    registry (PATH, else repos_json()): every one of them, or none where REPO is in a confidential scope by its git
+    checkout. A folder and a checkout that disagree read as an open repo. HostWordError on a torn registry."""
+    reg, torn = read_registry(path)
+    if torn:
+        raise HostWordError("the scope registry cannot be read, so whether this host's name may leave cannot be told "
+                            "(fails closed)")
+    scopes = confidential_scopes(reg=reg or {})
+    if scopes:
+        mine, split = scope_resolver(reg).target(str(repo))
+        if mine and not split:
+            return {}
+    return scopes
+
+
+def host_word(repo, host=None, path=None):
+    """HOST (this one's name) as a branch, an attribution line or a pull request of REPO may carry it: itself, or where
+    REPO is open and HOST names a confidential scope, a neutral stand-in. HostWordError where it cannot be told."""
+    host = host or host_name()
+    scopes = _outbound_scopes(repo, path)
+    return neutral_word(scopes) if names_scope(host, scopes) else host
+
+
+def own_word(repo, host=None, path=None):
+    """host_word for a branch whose topic every host's own pass uses alike (a day's records, a report, the backlog): a
+    stand-in carries a mark of HOST (`node-x1a2b3c4d`), so two hosts that share the word never share such a branch, and
+    the one that made it knows it again. The mark is as scope_marker's: eight hex of a digest, unkeyed, so whoever
+    guesses the host's name can confirm it."""
+    return _own_word(host or host_name(), _outbound_scopes(repo, path))
+
+
+def _own_word(host, scopes):
+    if not names_scope(host, scopes):
+        return host
+    return "%s-%s" % (neutral_word(scopes), own_mark(host))
+
+
+def own_mark(host):
+    """The mark own_word puts behind its stand-in for HOST. A registry edit may change the word, never the mark."""
+    return "x" + hashlib.sha256(("host:" + host.lower()).encode("utf-8")).hexdigest()[:8]
+
+
+def host_words(repo, host=None, path=None):
+    """The host words of a branch host_word named in REPO, for a reader that finds its own: HOST and its bare stand-in
+    (a branch made before the rule, or before the registry named the scope, keeps the host's name). HOST alone where
+    the word cannot be told. Two hosts named after scopes share a stand-in, so a match by it is no proof of the maker.
+    The marked word of a branch own_word named is not among them: its reader asks own_word too."""
+    host = host or host_name()
+    try:
+        return {host, host_word(repo, host, path)}
+    except HostWordError:
+        return {host}
+
+
+def standin_hosts(repo, word, hosts, path=None):
+    """Those of HOSTS a branch of REPO that carries WORD may be of: host_word or own_word gives it for them, all judged on
+    one registry snapshot. Several hosts may share the bare word; a marked one is one host's. Under the bare word a
+    builder's row is given as its machine, which that word cannot tell it from; under a builder's own mark it is the row
+    itself, as its worktrees are not its machine's. HostWordError as theirs."""
+    scopes = _outbound_scopes(repo, path)
+    made = {}   # an ordered set
+    for h in hosts:
+        machine = split_builder_row(h)[0]
+        if h != machine and names_scope(h, scopes) and word == _own_word(h, scopes):
+            made[h] = None
+        elif word == _own_word(machine, scopes) or \
+                (names_scope(h, scopes) or names_scope(machine, scopes)) and word == neutral_word(scopes):
+            made[machine] = None
+    return list(made)
+
+
+def may_stand_in(repo, word, path=None):
+    """True when WORD on a branch of REPO may stand for a host named after a scope, though a machine be called WORD too:
+    it is one of the stand-ins and REPO is open beside a confidential scope. HostWordError as host_word's."""
+    return is_standin(word) and bool(_outbound_scopes(repo, path))
+
+
+def is_standin(word):
+    """True when WORD, a branch's host word, is one neutral_word gives, own_word's mark behind it or not: it names no
+    machine."""
+    return re.fullmatch(r"(?:node\d*|host)(?:-x[0-9a-f]{8})?", str(word or "")) is not None
+
+
+# the names a tool commits by where the registry does not read (commit_names), and dispatch's `case` that puts one off
+COMMIT_FALLBACKS = ("build-review", "check", "checkpoint", "dispatch", "pr-restack", "requeue", "vault-commit", "vendor-build")
+
+
+def standin_identity(word):
+    """The GIT_* names of a commit made as stand-in WORD: both address parts are the word, as a fixed domain could
+    itself name a scope. Built, never written as one address: the publish gate reads this file."""
+    return {"GIT_AUTHOR_NAME": word, "GIT_COMMITTER_NAME": word,
+            "GIT_AUTHOR_EMAIL": word + "@" + word, "GIT_COMMITTER_EMAIL": word + "@" + word}
+
+
+def commit_identity(repo, path=None):
+    """What to add to the environment of a commit in REPO: {} to commit as git would, or a stand-in's identity where
+    REPO is open and git's author or committer names a confidential scope (a node's address may be
+    `<login>@<its tailnet name>`). Where git has none to give, {}: the commit refuses by itself, unless the host's own
+    name is one that stands in. In a scope's own repo, git's own names where this process wears a stand-in from a run
+    begun in an open one, so adding them puts it off; where git has none there, {} leaves the stand-in on and the work is
+    saved under it (added settings cannot unset one; commit_env's can, and that commit refuses). HostWordError as
+    host_word's."""
+    scopes = _outbound_scopes(repo, path)
+    return _identity(repo, scopes) if scopes else _own_identity(repo)
+
+
+def _ident_env(env=None):
+    """The git settings and identity of ENV (this process's), as a commit made in it will read them, never a hook's own repo."""
+    return {k: v for k, v in (os.environ if env is None else env).items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX")}
+
+
+def _worn(env):
+    """The four settings of the stand-in ENV commits as, a fallback's included, or {} where its names are the caller's own."""
+    word = env.get("GIT_AUTHOR_NAME") or ""
+    worn = standin_identity(word)
+    return worn if (is_standin(word) or word in COMMIT_FALLBACKS) and all(env.get(k) == v for k, v in worn.items()) else {}
+
+
+def _own_identity(repo, env=None):
+    """The GIT_* names git itself has for a commit in REPO, where this process wears a stand-in; {} where it wears none,
+    or git has no name to give. ENV as _ident_env's."""
+    env = _ident_env(env)
+    worn = _worn(env)
+    if not worn:
+        return {}
+    env = {k: v for k, v in env.items() if k not in worn}
+    names = {}
+    for who in ("AUTHOR", "COMMITTER"):
+        m = re.match(r"(.+) <(.+)> \d+ [+-]\d{4}$", _git_out(repo, "var", "GIT_%s_IDENT" % who, env=env) or "")
+        if not m:
+            return {}
+        names.update({"GIT_%s_NAME" % who: m.group(1), "GIT_%s_EMAIL" % who: m.group(2)})
+    return names
+
+
+def _identity(repo, scopes, env=None):
+    if not scopes:
+        return {}
+    env = _ident_env(env)
+    # a fallback this process took while the registry did not read is no answer now that it does: git's names are judged
+    held = _worn(env) if env.get("GIT_AUTHOR_NAME") in COMMIT_FALLBACKS else {}
+    bare = {k: v for k, v in env.items() if k not in held}
+    who = [_git_out(repo, "var", k, env=bare) for k in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")]
+    text = "\n".join(re.sub(r" \d+ [+-]\d{4}$", "", w or host_name()) for w in who)
+    if names_scope(text, scopes):
+        return standin_identity(neutral_word(scopes))
+    return _own_identity(repo, env) if held else {}
+
+
+def commit_env(repo, env=None):
+    """The whole environment of a commit in REPO: ENV (this process's; a tool that commits in another hands that one, as
+    git's settings there name the committer), with commit_identity's names. Where REPO needs no
+    stand-in (a scope's own), one this process has from a run begun in an open repo is dropped, so git's own names serve.
+    HostWordError as its."""
+    scopes = _outbound_scopes(repo)
+    env = dict(os.environ if env is None else env)
+    env.update(_identity(repo, scopes, env))
+    worn = {} if scopes else _worn(env)
+    return {k: v for k, v in env.items() if k not in worn}
+
+
+def commit_names(repo, fallback, wait=0):
+    """commit_identity(REPO), or stand-in FALLBACK's where the registry does not read: for a tool whose commit must not
+    be lost to a torn file. FALLBACK is a fixed word of the tool's (COMMIT_FALLBACKS), never a host's name. A tool that
+    keeps the answer for a whole run asks again for WAIT seconds first: a registry caught mid-write reads a moment later."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            return commit_identity(repo)
+        except HostWordError:
+            if time.monotonic() >= end:
+                return standin_identity(fallback)
+            time.sleep(1)
+
+
+def outbound_names(repo, own=False):
+    """(host_word, or with OWN own_word, commit_identity, None) for a tool that names a branch of REPO and commits on it,
+    or (None, {}, why) where they cannot be told."""
+    try:
+        return (own_word if own else host_word)(repo), commit_identity(repo), None
+    except HostWordError as e:
+        return None, {}, str(e)
+
+
 # The spawn (confidential-reach S6): the one write out of a confidential scope is a seed whose brief
 # `pickup seed --from` reviewed, with docs/handoff/<date>-<topic>.review beside it (S5). dispatch asks
 # spawn_gate() before it writes anything, and again on the tree it launches; the queue asks it again at
