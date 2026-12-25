@@ -86,12 +86,22 @@
   week-digest never count it as the owner's.
 - `limit`: a key marked `# builders: inherit` (headroom) names a builder row as differing only where it has a line of its
   own; one without reads its host's (memory-refusal-silent).
+- `secrets paste NAME KEY [--host]` writes (secrets-paste-split S6). After the hidden read it shows the old and the new
+  value's length and last four characters and asks `[y/N]`; on a yes it reads the file again, puts the value in place of
+  KEY's old one, reads the file back and clears the clipboard (not over ssh). No other byte changes, no line is added and
+  no file is made. Ctrl-C, Ctrl-Z, a hangup, TERM and QUIT wait until the write is read back. The exits: 0 written, 2
+  refused, 3 the file changed while asking, 4 the write or its read-back failed (restore the file from Drive's history),
+  5 `no-key`, 6 `by-hand`, 130 stopped before the write. `--dry-run` stays as the rehearsal and stops before the question.
+- `secrets paste` drops what is queued on its terminal on every way out: a refusal of the caller (an agent's shell, an
+  unattended run, no terminal) and a stop inside its own clean-up left a paste for the shell. A refused run started with
+  `&` says its refusal and ends, where the flush had stopped it without a word. The echo stays off until the write and the
+  clipboard's clear are done, so a value pasted again meanwhile never shows.
 - `secrets paste` (secrets-paste-split S5) judges the vault file before the prompt. The file must hold one plain line for KEY,
   `KEY=` or `KEY=value` (`export ` may stand before it), and KEY as a word on no other line but a comment. No such line, or
   no file for this host, is refused `no-key` (exit 5); any other shape `by-hand` (exit 6), with the line's number and never
   its text. A file Drive has not fetched is `not-downloaded`, one that is not UTF-8 `unreadable`. The dry run's line gains
   the old value's length and last four characters, or "no value yet". A refusal of NAME, KEY or the file drops what was
-  typed or pasted ahead of it, as one after the prompt does (one of the caller does not). It still writes nothing.
+  typed or pasted ahead of it, as one after the prompt does.
 - `secrets check` prints a name only when `.env.example` holds it: the others are a count (`3 names not in .env.example`),
   since a line of a value over several lines reads as a name and is part of a secret. A per-host key with an empty line
   reads "empty on this host", and "not on this host" is left for one with no line. A vault file or a `.env.example` that is
@@ -100,13 +110,13 @@
   for a second time and the two must match (`no-match`), so a piece of a paste begun before the prompt is not taken for
   the value. A one-line paste holding a Ctrl-D byte is refused for that byte (`control`), no longer as several lines. A
   value that starts with KEY and `=` is refused `key-in-value`, one with a character other than letters, digits and
-  `_./:@%+,=-` `not-plain`, and `--host` with a NAME that already ends in this host `host-twice`. It still writes nothing.
+  `_./:@%+,=-` `not-plain`, and `--host` with a NAME that already ends in this host `host-twice`.
 - `secrets paste NAME KEY [--host] --dry-run` (secrets-paste-split S1): the owner's read of one vault value, in a
   terminal, at a prompt with the echo off. The terminal's own paste markers bound the read, so the lines of a paste do
-  not stay queued for the owner's shell (the usage text names the four cases where they can); a value of more than one
+  not stay queued for the owner's shell (the usage text names the cases where they can); a value of more than one
   line, 1,000 bytes or more, with whitespace, a quote, a backslash, a control character or one outside ASCII, or typed
   text beside the paste, is refused. It prints the length and the last
-  four characters and writes nothing: the write is a later step. An agent's shell, an unattended run and a run with no terminal
+  four characters. An agent's shell, an unattended run and a run with no terminal
   are refused.
 
 - Topic notes (issue-loop S34): one logbook issue several writers can hold. `topic_issue` finds a topic's open stall issue,
