@@ -9919,6 +9919,37 @@ def decision_modes_html():
                 '<button type="button" data-mode="%s">%s</button>' % (m, m) for m in ("ask", "auto", "dnd", "yolo")))
 
 
+def decision_priority_html(off: str = "") -> str:
+    """The priority switch (course-priority-steps-s3-redo S4): the doc's run priority, which its Save writes as the
+    `Priority:` line. The page's script marks the doc's own. OFF: why it sets nothing here, the buttons disabled."""
+    return '<div class="cmode cprio" id="prio"><span class="cl">Priority</span><span class="modes">%s</span><span class="cm2">%s</span></div>' % (
+        "".join('<button type="button" data-prio="%s"%s>%s</button>' % (p, " disabled" if off else "", p) for p in PRIORITIES),
+        html.escape(off, quote=False) if off else "the build and the landing run at the word you set here; it goes with your next answer, note or feedback")
+
+
+def priority_off(sheep: "dict | None", unanswered: bool) -> str:
+    """Why the page's priority switch sets nothing, or "" where it does: only a spacesheep page sends a Save that
+    `saves_priority` reads (keel build and keel serve do not), no road takes in a landed page's Save or one off a
+    claude/* branch, a Team page needs `keel/owner-viewers`, the lookout drains only a page with an open D-item,
+    helm's rolling page starts no build, and `keel priority` reads no brief's line."""
+    if not sheep:
+        return "this page is not on spacesheep, so a Save here sets no priority"
+    rel = str(sheep.get("rel") or "")
+    if rel.startswith("docs/handoff/"):
+        return "a brief's own priority sets nothing"
+    if rel == COURSE_REL:
+        return "no build starts from this page"
+    if sheep.get("branch") == LANDED:
+        return "this doc has landed: its priority sets nothing"
+    if not str(sheep.get("branch") or "").startswith("claude/"):
+        return "this page's branch is no claude/* one, so a Save here sets no priority"
+    if sheep.get("team") and not any(n.strip() for n in (_config_lines(OWNER_VIEWERS_KEY) or [])):
+        return "%s is unset, so no Save on a Team page sets a priority" % OWNER_VIEWERS_KEY
+    if not unanswered:
+        return "no decision is open here, so a Save starts nothing: set the doc's Priority: line on GitHub instead"
+    return ""
+
+
 def ui_tokens():
     """{theme: {token: #hex}} from tokens.css's three blocks: dark over light, night over dark (a layer, as the page
     applies it: data-theme="dark" with data-night)."""
@@ -10466,6 +10497,13 @@ JS = r"""
     el.classList.remove("kr-flash"); void el.offsetWidth; el.classList.add("kr-flash");
   }
 
+  // the doc's run priority (course-priority-steps-s3-redo S4): lit at the doc's word on every load. A click is a word of
+  // its own, which the next Save with words in it carries once; nothing of it is kept past a reload
+  var prioBtns = Array.prototype.slice.call(document.querySelectorAll(".cprio button[data-prio]"));
+  var prio = M.priority || "normal", prioSet = false, prioGen = 0, prioFlight = 0, waiting = {};   // waiting: the answers sent that no receipt covers
+  function showPrio(){ prioBtns.forEach(function(b){ b.classList.toggle("on", b.dataset.prio === prio); }); }
+  prioBtns.forEach(function(b){ b.addEventListener("click", function(){ if (b.disabled) return; prio = b.dataset.prio; prioSet = true; prioGen++; showPrio(); refresh(); }); });
+  showPrio();
   function current(){
     var items = {};
     M.items.forEach(function(it){ items[it.id] = $("ans-" + it.id).value; });
@@ -10541,9 +10579,9 @@ JS = r"""
     }
     KDC.syncAll();
     var cur = JSON.stringify(current());
-    var dirty = lastSaved === null || cur !== lastSaved;
+    var dirty = lastSaved === null || cur !== lastSaved || prioSet;
     $("save").disabled = !dirty && store !== null;
-    dirtyNow = pristine !== null && cur !== (lastSaved === null ? pristine : lastSaved);
+    dirtyNow = prioSet || pristine !== null && cur !== (lastSaved === null ? pristine : lastSaved);
     show();
   }
   function changed(){ refresh(); saveDraft(); }
@@ -10707,26 +10745,41 @@ JS = r"""
       if (sent.feedback && fb.indexOf(sent.feedback) === 0) fb = fb.slice(sent.feedback.length);
       doc.feedback = fb.trim();
       // a Save with nothing in it would wake the session for nothing (code review 2026-10-04)
-      if (!Object.keys(edited).length && !doc.comments.length && !doc.feedback.trim()) { flash("Nothing to save yet: answer, note or write feedback first.", "Nothing new"); return; }
+      // the switch needs words beside it that are not on their way already: no road reads a Save whose words the doc has (R5)
+      var norm = function(s){ return s.trim().replace(/\s+/g, " "); };
+      var fresh = M.items.some(function(it){
+        var k = it.id;
+        return k in edited && (!prioSet || (norm(edited[k]) && norm(edited[k]) !== norm(it.answer)
+          && (!(k in waiting) || norm(edited[k]) !== norm(waiting[k]))));
+      });
+      if (!fresh && !doc.comments.length && !doc.feedback.trim()) {
+        flash(prioSet ? "Nothing to save yet: the priority goes with your next answer, note or feedback."
+                      : "Nothing to save yet: answer, note or write feedback first.", "Nothing new"); return; }
+      if (prioSet) doc.priority = prio;
     }
     if (!store) { saveDraft(); say("Kept in this browser only; the store is out of reach. Use Copy answers.", "Local", "warn");
                   showText(asText(), "Not sent: the store is out of reach."); return; }
     $("save").disabled = true;
-    var sending = current(), before = base;
+    var sending = current(), before = base, pgen = prioGen;
+    prioSet = false;   // out with this Save: words typed while it is in flight carry it no second time
+    if (doc.priority) prioFlight++;
     say("Sending your answers, notes and feedback…", "Saving…", "busy");
     store.doc("answers/current").set(doc).then(function(res){
+      if (doc.priority) prioFlight--;
       // what went out, not what the boxes hold now: words typed while the Save was in flight (the
       // bridge may take 5 s) are still unsaved, and their draft stays (code review 2026-10-20)
       lastSaved = JSON.stringify(sending);
       if (live) {  // what went out is never sent again, and a reload must not bring it back
         sending.comments.forEach(function(c){ sent.notes[c.quote + "\u0000" + c.text] = true; });
         sent.feedback = sending.feedback;
+        Object.keys(doc.items).forEach(function(k){ if (doc.items[k].trim()) waiting[k] = doc.items[k]; });
         if (JSON.stringify(current()) === lastSaved) { try { localStorage.removeItem(draftKey); } catch (e) {} }
         else saveDraft();
       }
       var n = answered(), k = doc.comments.length, parts = [n + " answer" + (n === 1 ? "" : "s")];
       if (k) parts.push(k + " note" + (k === 1 ? "" : "s"));
       if (doc.feedback.trim()) parts.push("the feedback");
+      if (doc.priority) parts.push("priority " + doc.priority);
       if (res && res.sent) {  // the page's room has it; the session has not said it took it (receipt below)
         markSent(doc.savedAt);
         say("Handed to spacesheep at " + stamp() + ": " + parts.join(", ") + ". The session takes it into the doc "
@@ -10737,9 +10790,11 @@ JS = r"""
       refresh();
       if (res && res.closed) $("save").disabled = true;
     }, function(e){
+      if (doc.priority) prioFlight--;
       say("Not saved (" + (e && e.code ? e.code : "error") + "). The draft stays here; Copy answers still works."
           + (before.tone === "idle" ? "" : " Before that: " + before.text), "Failed", "error");
       showText(asText(), "Not saved (" + (e && e.code ? e.code : "error") + ").");   // the words on screen at once
+      if (doc.priority && prioGen === pgen) prioSet = true;
       $("save").disabled = false;
     });
   });
@@ -10826,7 +10881,10 @@ JS = r"""
       var s = $("card-" + it.id); if (s && window.KDC && KDC.sync) KDC.sync(s);
     });
     if (moved) { if (base) pristine = JSON.stringify(base); refresh(); }
-    if (ids.indexOf(M.receipt_id) >= 0) takeReceipt(receipt());
+    var r = ids.indexOf(M.receipt_id) >= 0 ? receipt() : null;
+    if (r && takeReceipt(r)) {   // every Save of ours is answered: the switch shows the doc's word
+      waiting = {}; if (!prioSet && !prioFlight && /^(low|normal|high|force)$/.test(r.priority || "")) { prio = r.priority; showPrio(); }
+    }
   });
 
   // memo serve (the fallback where a doc has no page): the page posts to the local server, which
@@ -11373,7 +11431,7 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
         tail = [l for l in lines[feedback_line + 1:] if l.strip() != "---"]
         existing_feedback = "\n".join(tail).strip()
     note_at = {k: v for k, v in (ctx.get("note_at") or {}).items() if v is not None}   # decision_html's, per item id
-    data = {"slug": slugify(title), "title": title,
+    data = {"slug": slugify(title), "title": title, "priority": doc_priority(lines),
             "items": [{"id": it["id"], "title": it["title"], "answer": it["answer"] or "", "shape": it["shape"],
                        "recommended": it["recommended"], "picks": it["shape"] == "new" or choice_open(it),
                        "noteAt": note_at.get(it["id"], it["start"]), "noteDoc": it["id"] in note_at,
@@ -11422,7 +11480,8 @@ def _render_form(text, source_name, post=None, sheep=None, figs=None, draw=True,
     toc = course_toc(ctx, items, tiers)
     # the summary and the mode switch under the doc's head, as the prototype: after its Status rows, else its title,
     # never past its first section
-    head = course_summary(items) + (decision_modes_html() if new and djs else "")
+    head = course_summary(items) + (decision_modes_html() if new and djs else "") + (
+        decision_priority_html(priority_off(sheep, any(not answered(it, lines) for it in items))) if djs else "")
     lead = parts[0] if parts else ""
     h1 = lead.find("</h1>")
     if h1 >= 0:
@@ -14594,7 +14653,8 @@ DEPLOY_MIN = 6
 # decision.js's data-elsewhere (a question answered elsewhere is no open one).
 # 25 (2026-12-22, keel-form-save): the owner's relayed letter drawn as the card's pick, its words box empty.
 # 26 (2026-12-22, course-priority S1): a conditional recommendation taken as written (R, Take it as written).
-PAGE_FMT = 26
+# 27 (2026-12-25, course-priority-steps-s3-redo S4): the Course page's Priority switch.
+PAGE_FMT = 27
 # The receipt (2026-10-20, the owner: "I don't think I've ever seen a receipt"). ss.emit returns nothing,
 # so all a Save could say was "handed over"; nothing ever came back. Now a pull that takes the page's
 # Saves answers on two paths: a live_push `replace` of the page's hidden RECEIPT_ID block, which every

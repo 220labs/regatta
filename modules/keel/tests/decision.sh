@@ -359,7 +359,36 @@ print("PASS")
 PY2
 mkdir "$T/prio"
 check "$(python3 "$T/priority.py" "$B/keel" "$T/prio" 2>&1)" "PASS" "course-priority-steps-s3-redo S1: a Save sets the header's Priority line by time: the newest owner's word, never a Save read again, one older than an edit, a guest's, a refused one or one whose page commit is gone; normal takes the line out"
-has "$T/page.html" '<div class="cmode" id="modes"><span class="cl">Skipper mode</span>' "the mode switch"
+cat > "$T/prio_switch.py" <<'PY2'
+import sys
+from importlib.machinery import SourceFileLoader as L
+from unittest.mock import patch
+m = L("k", sys.argv[1]).load_module()
+doc = "# T\n\nStatus: proposed\n\n## Decisions\n\n- **D1 — Which?**\n  - A — one\n  - B — two\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n"
+hi = doc.replace("Status: proposed", "Status: proposed\nPriority: high")
+page = lambda text, rel="docs/t.md", branch="claude/t", team=None: m.render_form(
+    text, "t.md", sheep={"rel": rel, "sha": "a" * 40, "branch": branch, "team": team})[0]
+off = lambda h: 'data-prio="high" disabled' in h
+h = page(hi)
+assert '"priority": "high"' in h and "it goes with your next answer" in h and not off(h)
+assert '"priority": "normal"' in page(doc)
+done = doc.replace("Answer:", "Answer: A")
+empty = "# T\n\nStatus: proposed\n\n## Plan\n\nText.\n"
+for h, why in ((m.render_form(doc, "t.md")[0], "not on spacesheep"),
+               (m.render_form(doc, "t.md", post="/answers")[0], "not on spacesheep"),
+               (page(doc, branch="main"), "has landed"), (page(doc, branch="feature/x"), "no claude/* one"),
+               (page(done), "no decision is open here"), (page(empty), "no decision is open here"),
+               (page(doc, "docs/handoff/t.md"), "a brief's own"), (page(doc, m.COURSE_REL), "no build starts"),
+               (page(doc, team="t-crew"), "keel/owner-viewers is unset")):
+    assert off(h) and why in h, why
+with patch.object(m, "_config_lines", lambda k: ["sam"] if k == m.OWNER_VIEWERS_KEY else None):
+    assert not off(page(doc, team="t-crew"))
+open(sys.argv[2], "w").write(m.JS)
+print("PASS")
+PY2
+check "$(python3 "$T/prio_switch.py" "$B/keel" "$T/page.js" 2>&1)" "PASS" "course-priority-steps-s3-redo S4: data.priority carries the doc's word; the switch is enabled on a claude/* spacesheep page with an open item (and a Team page with keel/owner-viewers set) and disabled with why elsewhere"
+has "$T/page.html" '<div class="cmode cprio" id="prio"><span class="cl">Priority</span>' "the priority switch…"
+has "$T/page.html" '<div class="cmode" id="modes"><span class="cl">Skipper mode</span>' "…beside the mode switch"
 has "$T/page.html" '<div class="takeall" id="takeall" hidden></div>' "Accept all's second question, waiting"
 check "$(python3 -c 'import sys; h=open(sys.argv[1]).read(); print(h.index("window.KDC = {}") < h.index("var KDC = window.KDC || {"))' "$T/page.html")" "True" "the component's script before the page's"
 "$B/keel" ui list > "$T/list.out"; has "$T/list.out" "decision.js" "keel ui list names the component's files"
@@ -376,6 +405,7 @@ lacks "$T/bare.html" 'id="take-D1"' "…and no Take, nor Accept all, whose guard
 lacks "$T/bare.html" 'data-act="takecond"' "…nor the conditional's Take"
 has "$T/bare.html" 'conditional, so no mode takes it</em></span>' "…and its conditional line says nothing of a take, which only the component's CSS would hide"
 lacks "$T/bare.html" 'id="acceptall"' "…(Accept all)"
+lacks "$T/bare.html" 'id="prio"' "…nor the priority switch"
 
 # A doc with no checkout is tiered by its decision lines.
 cp "$T/doc.md" "$O/d.md"; "$B/keel" build "$O/d.md" -o "$O/d.html" > /dev/null
@@ -1245,7 +1275,7 @@ assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).buttons 
 errs, _ = m.lint(later, strict=True)
 assert not [e for e in errs if "disagree" in e], errs
 print("  ok   a later option run is context: it cannot duplicate letters or add an unlisted set member")
-assert m.PAGE_FMT == 26
+assert m.PAGE_FMT == 27
 lines, items, _ = m.parse(item(3, "any", "none", answer="= recommended"))
 assert Rows(m.decision_html(items[0], {"lines": lines, "anchors": {}})).flags == ["none"]
 # A title-only decision's note goes to Open feedback through real merge, as before S3, and the pick stays.
@@ -1574,6 +1604,102 @@ function run(mode) {
 }
 ['chrome', 'safari-keep', 'safari-body'].forEach(run);
 console.log('  ok   a click on a one-way conditional\'s Take it as written, then Return, confirms that card, the focus left on the button or not; a held Return never does');
+JS
+  node - "$T/page.js" <<'JS' || fails=$((fails+1))
+const assert = require('assert'), src = require('fs').readFileSync(process.argv[2], 'utf8');
+const cut = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert(i >= 0 && j > i, a); return src.slice(i, j); };
+const body = cut('  var store = null, lastSaved', '  var notes = {}')
+  + cut("  // the doc's run priority", '  function answered(){')
+  + cut('  function saveDraft(){', '  function stamp(){')
+  + cut('  function takeReceipt(r', '  // memo serve')
+  + cut('  $("save").addEventListener("click"', '\n  M.items.forEach(');
+let clock = 0;
+function page(priority, o = {}) {
+  const box = v => ({ value: v, on: {}, defaultValue: v, disabled: false, addEventListener(n, f) { this.on[n] = f; } });
+  const ids = { 'ans-D1': box(o.answer || ''), 'ans-D2': box(''), feedback: box(''), save: box('') };
+  const btns = ['low', 'normal', 'high', 'force'].map(w => Object.assign(box(''), {
+    disabled: !!o.disabled, dataset: { prio: w }, classList: { toggle(c, on) { this.on = on; } }
+  }));
+  const p = { ids, out: [], says: [], draft: o.draft || null, ls: o.ls || { last: '' }, rc: null,
+    on: () => btns.filter(b => b.classList.on).map(b => b.dataset.prio).join() };
+  const store = { doc: () => ({ set: d => { p.out.push(JSON.parse(JSON.stringify(d)));
+    return { then: (ok, no) => p.hold ? p.hold.push(ok, no) : ok({ sent: true }) }; } }) };
+  const api = new Function('M', '$', 'document', 'localStorage', 'theStore', 'P',
+    `var live=true,notes={},unplaced=[],draftKey='d',main=null,base={tone:'idle'},closed,window={};
+     function Date(){this.toISOString=()=>'T'+String(theStore.n=(theStore.n||0)+1+${++clock * 100}).padStart(8,'0');}
+     function refresh(){} function changed(){saveDraft();} function receipt(){return P.rc;} function clearNotes(){notes={};}
+     function answered(){return 1;} function stamp(){return 'now';} function openNote(){}
+     function flash(t){P.says.push(t);} function say(t,w){P.says.push(w+' | '+t);}
+     function markSent(a){P.ls.last=a;} function lastSent(){return P.ls.last;} function when(){return '';} function showText(){}
+     ${body}; store=theStore; pristine=JSON.stringify(current()); apply(loadDraft());
+     return {asText,changed,dirty:()=>prioSet||JSON.stringify(current())!==(lastSaved===null?pristine:lastSaved)};`)(
+    { items: [{ id: 'D1', answer: o.answer || '' }, { id: 'D2', answer: '' }], priority, receipt_id: 'r' },
+    i => ids[i] || null,
+    { querySelectorAll: () => btns, addEventListener: (n, f) => { p.push = r => { p.rc = r; f({ detail: { mode: 'patch', ids: ['r'] } }); }; } },
+    { getItem: () => p.draft, setItem: (k, v) => { p.draft = v; }, removeItem: () => { p.draft = null; } }, store, p);
+  return Object.assign(p, api, {
+    prio: w => btns.find(b => b.dataset.prio === w).on.click(),
+    type: (i, v) => { ids[i].value = v; api.changed(); },
+    save: () => { ids.save.on.click(); return p.says[p.says.length - 1]; }
+  });
+}
+let p = page('normal'), q;
+p.prio('high'); assert(/the priority goes with your next answer/.test(p.save()) && !p.out.length); assert(p.dirty());
+p.type('ans-D1', 'A'); assert(/priority high/.test(p.save())); assert.equal(p.out[0].priority, 'high');
+p.type('feedback', 'more'); p.save(); assert(!('priority' in p.out[1]));
+p.prio('low'); assert(/the priority goes with/.test(p.save()) && p.out.length === 2);
+p.type('ans-D1', 'A '); assert(/the priority goes with/.test(p.save()) && p.out.length === 2);
+// 10436, 10435, 10530, 11536: receipt moves switch to doc's word, not Unsaved; reopened shows doc's word
+p = page('normal'); p.prio('high'); p.type('ans-D1', 'A'); p.save();
+p.push({ at: 'x', saves: [p.ls.last], what: 'D1', priority: 'low' });
+assert.equal(p.on(), 'low'); assert(!p.dirty()); assert(!/stayed|asked/.test(p.says.pop()));
+q = page('low', { ls: p.ls, draft: p.draft }); assert.equal(q.on(), 'low'); assert(!q.dirty());
+// 10545: unsent switch is forgotten by reload, nothing stored in draft, never comes back
+p = page('normal'); p.prio('high'); p.type('ans-D1', 'A'); p.save(); p.prio('low'); p.type('feedback', 'x');
+assert(!/priority|prio/.test(p.draft || ''));
+q = page('force', { ls: p.ls, draft: p.draft }); assert.equal(q.on(), 'force');
+q.type('ans-D2', 'B'); q.save(); assert(!('priority' in q.out[0]));
+q = page('force', { ls: q.ls, draft: q.draft }); assert.equal(q.on(), 'force');
+// 10561: an answer the pull kept out goes again with the switch once its receipt clears waiting
+p = page('normal'); p.type('ans-D1', 'A'); p.save();
+p.push({ at: 'x', saves: [p.ls.last], what: 'D1', kept: ['D1 (a newer comment answers it)'], priority: 'normal' });
+p.prio('high'); p.save(); assert.deepEqual([p.out[1].items, p.out[1].priority], [{ D1: 'A' }, 'high']);
+// refused Save: switch back to doc's word, sent again only when clicked again
+p = page('normal'); p.prio('high'); p.type('ans-D1', 'A'); p.save();
+p.push({ at: 'x', saves: [], refused: [{ saved: p.ls.last, why: 'no' }], priority: 'normal' });
+assert.equal(p.on(), 'normal'); p.save(); assert(!('priority' in p.out[1]));
+// older receipt with no priority leaves the switch; an unsent click survives a receipt
+p = page('high'); p.type('ans-D1', 'A'); p.save();
+p.push({ at: 'x', saves: [p.ls.last], what: 'D1' }); assert.equal(p.on(), 'high');
+p.prio('force'); p.push({ at: 'y', saves: [p.ls.last], what: 'D1', priority: 'low' }); assert.equal(p.on(), 'force');
+// click on lit word is a word; disabled button sets nothing; in-flight and failed Saves
+p = page('high'); p.prio('high'); p.type('ans-D1', 'A'); p.save(); assert.equal(p.out[0].priority, 'high');
+p = page('normal', { disabled: true }); p.prio('high'); assert.equal(p.on(), 'normal'); assert(!p.dirty());
+p = page('normal'); p.hold = []; p.prio('high'); p.type('ans-D1', 'A'); p.save(); p.type('feedback', 'x'); p.save();
+assert.deepEqual(p.out.map(d => d.priority), ['high', undefined]);
+p.hold = []; p.prio('low'); p.type('ans-D2', 'B'); p.save(); p.hold[1]({ code: 'x' }); p.hold = null; p.save();
+assert.deepEqual(p.out.slice(2).map(d => d.priority), ['low', 'low']);
+// cleared answered decision or internal-whitespace-only edit carries no fresh words for a priority Save
+p = page('normal', { answer: 'A B' }); p.type('ans-D1', ''); p.prio('high');
+assert(/the priority goes with your next answer/.test(p.save()) && !p.out.length && p.dirty());
+p.type('ans-D1', 'A  B'); assert(/the priority goes with your next answer/.test(p.save()) && !p.out.length);
+p.type('ans-D2', 'A B'); p.save(); assert.equal(p.out[0].priority, 'high');
+p.type('ans-D2', 'A  B'); p.prio('low'); assert(/the priority goes with your next answer/.test(p.save()) && p.out.length === 1);
+// earlier receipt while a priority Save is in flight: keeps lit word on success and restores prioSet on failure
+p = page('normal'); p.type('ans-D1', 'A'); p.save(); const t1 = p.ls.last;
+p.hold = []; p.type('ans-D2', 'B'); p.prio('high'); p.save();
+p.push({ at: 'x', saves: [t1], what: 'D1', priority: 'normal' }); assert.equal(p.on(), 'high');
+p.hold[1]({ code: 'timeout' }); p.hold = null; p.save(); assert.equal(p.out[2].priority, 'high');
+p = page('normal'); p.type('ans-D1', 'A'); p.save(); const t2 = p.ls.last;
+p.hold = []; p.type('ans-D2', 'B'); p.prio('high'); p.save();
+p.push({ at: 'x', saves: [t2], what: 'D1', priority: 'normal' }); assert.equal(p.on(), 'high');
+p.hold[0]({ sent: true }); assert.equal(p.on(), 'high');
+// out-of-order rejection of an older Save after a newer Save sent the same word must not re-arm prioSet
+p = page('normal'); p.hold = []; p.prio('high'); p.type('ans-D1', 'A'); p.save();
+p.prio('high'); p.type('ans-D2', 'B'); p.save();
+p.hold[2]({ sent: true }); p.hold[1]({ code: 'timeout' }); p.hold = null;
+p.type('feedback', 'note'); p.save(); assert.deepEqual(p.out.map(d => d.priority), ['high', 'high', undefined]);
+console.log('  ok   course-priority-steps-s3-redo S4: switch state (10436, 10435, 10530, 10545, 10561, refused, sent once, in flight, failed, older receipt, whitespace/cleared, in-flight receipt)');
 JS
 else
   echo "  skip the controller state: no node"

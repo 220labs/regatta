@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The Course page carries a Priority switch (`low`, `normal`, `high`, `force`) beside Skipper mode, lit at the doc's
+  current `Priority:` word on every load (`M.priority`), with nothing stored in the browser's draft or `localStorage`.
+  A click goes out once with the next Save carrying a fresh answer, note or feedback (never one whose answers are already
+  on their way; restored if the Save fails), and a switch-only Save is refused with a sentence saying so; a pushed
+  receipt updates the switch to the doc's word unless the owner has an unsent click. The switch is disabled with its
+  reason wherever a Save sets nothing: non-spacesheep pages (`keel build`, `keel serve`), briefs (`docs/handoff/`),
+  helm's rolling page, landed or non-`claude/*` branches, Team pages with `keel/owner-viewers` unset, and pages with no
+  open decision. `PAGE_FMT` 27 redeploys existing pages (course-priority-steps-s3-redo S4).
+
 - `keel sheep pull` takes in a page's Approve: a Save with `approve: true`, the seal of the text its page drew (its SHA-256,
   now in the page's data) and no words. It counts only from a viewer `keel/owner-viewers` lists, where the pull takes
   nothing else in, the doc's text is the one the page drew and the doc is approvable. The pull then writes

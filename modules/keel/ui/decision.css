@@ -232,3 +232,10 @@
   .dq .keep { margin-left: 0; }
   .dq[data-pick="any"] .opt .box { grid-column: 3; grid-row: 1; }
 }
+
+/* the priority switch (course-priority-steps-s3-redo S4), beside the mode switch */
+.modes button[disabled], .modes button[disabled]:hover { color: var(--graphite); cursor: not-allowed; opacity: .6; }
+.modes button.on[data-prio="low"] { color: var(--graphite); }
+.modes button.on[data-prio="normal"] { color: var(--ink); }
+.modes button.on[data-prio="high"] { color: var(--irr); }
+.modes button.on[data-prio="force"] { color: var(--held); }
