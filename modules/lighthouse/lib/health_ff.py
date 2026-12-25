@@ -212,15 +212,16 @@ def locks(repo, now):
     return [str(p.relative_to(gd)) for p in found if lock_held(repo, p, now, lambda at: git_idle(repo, at))]
 
 
-def lock_held(repo, p, now, idle):
+def lock_held(repo, p, now, idle, links=False):
     """False once no lock stands at P: none was there, or a leftover one was removed. A leftover is a plain file past
-    LOCK_AGE whose writer IDLE(its mtime) says is gone; every doubt leaves it, held."""
+    LOCK_AGE whose writer IDLE(its mtime) says is gone; every doubt leaves it, held. A second name of the same file is a
+    doubt too, unless LINKS."""
     try:
         before = p.lstat()
     except FileNotFoundError:
         return False
-    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or now - before.st_mtime <= LOCK_AGE
-            or not idle(before.st_mtime)):
+    if (not stat.S_ISREG(before.st_mode) or (before.st_nlink != 1 and not links)
+            or now - before.st_mtime <= LOCK_AGE or not idle(before.st_mtime)):
         return True
     # Re-read just before removal: a replaced or refreshed lock belongs to a later operation.
     try:
@@ -270,14 +271,15 @@ def upkeep_idle(_since=None):
 def free_store_locks(repo, now):
     """Remove STORE_LOCKS a killed upkeep left, so git's own upkeep runs again (the fetch this pass makes next starts
     it). One that stays is no cause to hold the checkout back: none of them stops a fast-forward, nor a fetch unless
-    fetch.writeCommitGraph is on."""
+    fetch.writeCommitGraph is on. A clone of a local repo hard-links its whole store, a leftover lock with it: each copy
+    then holds a name of the one file, and taking this one's away leaves the other's."""
     gd = repo / ".git"
     for name in STORE_LOCKS:
         p = gd / name
         if os.path.realpath(p.parent) != os.path.join(os.path.realpath(gd), os.path.dirname(name)):
             continue   # a store shared by link: another checkout's to judge
         try:
-            lock_held(repo, p, now, upkeep_idle)
+            lock_held(repo, p, now, upkeep_idle, links=True)
         except OSError as exc:   # a store this login may not write
             print("ff %s: %s not judged (%s)" % (repo.name, name, type(exc).__name__))
 

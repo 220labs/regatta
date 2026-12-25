@@ -466,6 +466,20 @@ class Checkout(unittest.TestCase):
                 self.assertEqual(self.inspect()[:2], (None, 0))
                 self.assertTrue(p.exists())
 
+    def test_a_store_lock_a_local_clone_hard_linked_is_freed_here_alone(self):
+        p = self.lock("objects/maintenance.lock", 7200)
+        twin = self.root / "local-clone"
+        cmd("clone", "-q", self.repo, twin)
+        other = twin / ".git/objects/maintenance.lock"
+        self.assertEqual(p.stat().st_ino, other.stat().st_ino, "git clone of a local path links the lock too")
+        with patch.object(ff, "upkeep_idle", return_value=False):
+            self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertTrue(p.exists())
+        with patch.object(ff, "upkeep_idle", return_value=True):
+            self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertFalse(p.exists())
+        self.assertTrue(other.exists())
+
     def test_a_store_lock_behind_a_link_is_left(self):
         real = self.root / "shared-store"
         (self.repo / ".git" / "objects").rename(real)

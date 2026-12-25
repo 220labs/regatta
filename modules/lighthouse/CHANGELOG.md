@@ -6,7 +6,8 @@
   the commit-graph's and pack index's), past an hour and with no git upkeep running. Beside such a lock every
   `git maintenance run --auto` exits 0 having done nothing: one Mac's regatta checkout went four weeks so, to 789 packs and
   188,692 loose objects, and each history question took 150 ms where 17 do, which made the fleet queue's sweep an hour long.
-  A lock that may be live stays and holds the fast-forward back no more than before. Issue [sweep-serial-judge].
+  A lock that may be live stays and holds the fast-forward back no more than before. A lock that a clone of a local repo
+  hard-linked is freed too, in each copy by its own pass (2026-12-25). Issue [sweep-serial-judge].
 
 - The overlay's `bootstrap.sh --check --own-repo` prints an address in this host's `regatta/guarded`, on which `scopes
   check` now fails, as a `--` line: no records branch can clear it. One in the registry's own `guarded` still fails.
