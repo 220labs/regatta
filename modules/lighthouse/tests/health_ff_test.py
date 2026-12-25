@@ -445,6 +445,73 @@ class Checkout(unittest.TestCase):
         self.assertTrue(p.exists())
         self.unchanged()
 
+    def test_old_store_locks_removed_so_gits_own_upkeep_runs_again(self):
+        def upkeep():
+            cmd("-C", self.repo, "-c", "maintenance.commit-graph.auto=-1", "maintenance", "run", "--auto", "--task=commit-graph")
+            return (self.repo / ".git/objects/info/commit-graphs/commit-graph-chain").exists()
+        paths = [self.lock(n, 7200) for n in ff.STORE_LOCKS]
+        self.assertFalse(upkeep(), "git's upkeep does nothing beside a leftover lock, and exits 0")
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log), patch.object(ff, "upkeep_idle", return_value=True):
+            self.assertEqual(ff.inspect(self.repo, self.now)[:2], (None, 0))
+        self.assertTrue(all(not p.exists() for p in paths))
+        for n in ff.STORE_LOCKS:
+            self.assertIn("removed stale git lock %s\n" % n, log.getvalue())
+        self.assertTrue(upkeep())
+
+    def test_a_store_lock_that_may_be_live_stays_and_holds_nothing_back(self):
+        for age, idle in ((0, True), (3600, True), (-10, True), (7200, False)):
+            with self.subTest(age=age, idle=idle), patch.object(ff, "upkeep_idle", return_value=idle):
+                p = self.lock("objects/maintenance.lock", age)
+                self.assertEqual(self.inspect()[:2], (None, 0))
+                self.assertTrue(p.exists())
+
+    def test_a_store_lock_behind_a_link_is_left(self):
+        real = self.root / "shared-store"
+        (self.repo / ".git" / "objects").rename(real)
+        (self.repo / ".git" / "objects").symlink_to(real)
+        p = self.lock("objects/maintenance.lock", 7200)
+        with patch.object(ff, "upkeep_idle", return_value=True):
+            self.assertEqual(self.inspect()[:2], (None, 0))
+        self.assertTrue(p.exists())
+
+    def test_upkeep_census(self):
+        # any age counts: a detached `maintenance run` forks after it took the lock, so its holder is the younger
+        app = "/Applications/Some App.app/Contents/git-core/git"
+        for comms, rc, args, want in (
+                ("", None, None, False),
+                ("  7 python3\n  8 /opt/x/claude\n", None, None, True),   # no git: its arguments are never asked for
+                ("  7 git\n", 0, "/usr/bin/git fetch -q origin\n", True),
+                ("  7 git\n", 1, "", False),
+                ("  7 git\n", 0, "", False),
+                ("  7 git\n 12 git\n", 0, "git status\n/x/git-core/git maintenance run --auto --detach\n", False),
+                ("  7 git\n", 0, "git -C /other -c gc.auto=1 gc --quiet\n", False),
+                ("  7 git-pack-object\n", 0, "/x/git-core/git-pack-objects --all\n", False),
+                ("  7 %s\n" % app, 0, app + " maintenance run --auto\n", False),
+                ("  7 %s\n" % app, 0, app + " status\n", True)):
+            replies = [subprocess.CompletedProcess([], 0, comms, "")]
+            if rc is not None:
+                replies.append(subprocess.CompletedProcess([], rc, args, ""))
+            with self.subTest(comms=comms, rc=rc, args=args), patch.object(ff, "run", side_effect=replies) as run:
+                self.assertEqual(ff.upkeep_idle(0), want)
+                self.assertEqual(run.call_count, len(replies))
+        with patch.object(ff, "run", return_value=subprocess.CompletedProcess([], 1, "  7 python3\n", "")):
+            self.assertFalse(ff.upkeep_idle(), "a refused census is no permission")
+
+    def test_upkeep_census_sees_a_live_one_past_an_exported_width(self):
+        far = self.root / ("d" * 100)
+        far.mkdir()
+        cmd("init", "-q", str(far))
+        with patch.dict(os.environ, {"COLUMNS": "79"}), \
+                subprocess.Popen(["git", "-C", str(far), "pack-objects", "--stdout", "-q"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as live:   # waits on its stdin
+            try:
+                self.assertFalse(ff.upkeep_idle())
+                self.assertIsNone(live.poll())
+            finally:
+                live.stdin.close()
+                live.wait(timeout=10)
+
     def test_git_operation_left(self):
         (self.repo / ".git" / "rebase-merge").mkdir()
         self.assertEqual(self.inspect()[0], "git busy")

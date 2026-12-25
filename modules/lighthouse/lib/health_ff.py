@@ -56,7 +56,8 @@ def run(args, timeout=CALL_TIMEOUT, **kw):
         if left < timeout:
             timeout = left
             capped = True
-    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    # no COLUMNS: a piped ps cuts its lines to an exported width
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV and k != "COLUMNS"}
     env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")   # C: git's own words, which in_the_way reads
     try:
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -208,26 +209,77 @@ def locks(repo, now):
     for root, dirs, files in os.walk(refs, followlinks=False):
         dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
         found += [Path(root) / f for f in files if f.endswith(".lock")]
-    held = []
-    for p in found:
+    return [str(p.relative_to(gd)) for p in found if lock_held(repo, p, now, lambda at: git_idle(repo, at))]
+
+
+def lock_held(repo, p, now, idle):
+    """False once no lock stands at P: none was there, or a leftover one was removed. A leftover is a plain file past
+    LOCK_AGE whose writer IDLE(its mtime) says is gone; every doubt leaves it, held."""
+    try:
+        before = p.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or now - before.st_mtime <= LOCK_AGE
+            or not idle(before.st_mtime)):
+        return True
+    # Re-read just before removal: a replaced or refreshed lock belongs to a later operation.
+    try:
+        after = p.lstat()
+        if (before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_ino, after.st_mtime_ns, after.st_size):
+            return True
+        p.unlink()
+        print("ff %s: removed stale git lock %s" % (repo.name, p.relative_to(repo / ".git")))
+    except FileNotFoundError:
+        pass
+    return False
+
+
+# The locks git's own upkeep takes in the object store. A killed one leaves its lock, and from then on every
+# `git maintenance run --auto` in that repo exits 0 having done nothing and said nothing: one Mac's checkout went four
+# weeks so, to 789 packs and 188,692 loose objects, each history question took 150 ms for 17, and the fleet queue's
+# sweep an hour for minutes (issue sweep-serial-judge). Five more checkouts on two Macs held one.
+STORE_LOCKS = ("objects/maintenance.lock", "objects/info/commit-graph.lock",
+               "objects/info/commit-graphs/commit-graph-chain.lock", "objects/pack/multi-pack-index.lock")
+UPKEEP = {"maintenance", "gc", "repack", "pack-objects", "multi-pack-index", "commit-graph", "prune", "prune-packed"}
+
+
+def upkeep_idle(_since=None):
+    """True only after a successful process census with no git upkeep running, whatever its age or repo. An age proves
+    nothing here, unlike git_idle: a detached `maintenance run` takes its lock and then forks, so the process that
+    holds it is younger than it. Any other git, a fetch or a status, never takes these locks (a fetch does the
+    commit-graph's under fetch.writeCommitGraph, off by default, and never for an hour).
+    The program is read from comm, whose whole rest of the line is one path, spaces and all; only a git's own arguments
+    are then read, so a process that merely quotes a git command holds nothing."""
+    ps = run(["ps", "-ww", "-axo", "pid=,comm="])
+    if ps.returncode or not ps.stdout.strip():
+        return False
+    pids = []
+    for line in ps.stdout.splitlines():
+        pid, _, comm = line.strip().partition(" ")
+        name = Path(comm.strip()).name
+        if name == "git" or name.startswith("git-"):
+            pids.append(pid)
+    if not pids:
+        return True
+    ps = run(["ps", "-ww", "-o", "args=", "-p", ",".join(pids)])
+    if ps.returncode or not ps.stdout.strip():
+        return False   # all gone since, or refused: the next pass asks again
+    return not any(Path(w).name.removeprefix("git-") in UPKEEP for w in ps.stdout.split())
+
+
+def free_store_locks(repo, now):
+    """Remove STORE_LOCKS a killed upkeep left, so git's own upkeep runs again (the fetch this pass makes next starts
+    it). One that stays is no cause to hold the checkout back: none of them stops a fast-forward, nor a fetch unless
+    fetch.writeCommitGraph is on."""
+    gd = repo / ".git"
+    for name in STORE_LOCKS:
+        p = gd / name
+        if os.path.realpath(p.parent) != os.path.join(os.path.realpath(gd), os.path.dirname(name)):
+            continue   # a store shared by link: another checkout's to judge
         try:
-            before = p.lstat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or now - before.st_mtime <= LOCK_AGE or not git_idle(repo, before.st_mtime):
-            held.append(str(p.relative_to(gd)))
-            continue
-        # Re-read just before removal: a replaced or refreshed lock belongs to a later operation.
-        try:
-            after = p.lstat()
-            if (before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_ino, after.st_mtime_ns, after.st_size):
-                held.append(str(p.relative_to(gd)))
-                continue
-            p.unlink()
-            print("ff %s: removed stale git lock %s" % (repo.name, p.relative_to(gd)))
-        except FileNotFoundError:
-            pass
-    return held
+            lock_held(repo, p, now, upkeep_idle)
+        except OSError as exc:   # a store this login may not write
+            print("ff %s: %s not judged (%s)" % (repo.name, name, type(exc).__name__))
 
 
 _MERGE_LEFTOVER = re.compile(r"\.merge_file_[A-Za-z0-9]{6}")
@@ -382,6 +434,7 @@ def inspect(repo, now):
     if gd.is_symlink() or not gd.is_dir():
         return "not a primary repo", None, "not a repo or linked worktree — left"
     held = locks(repo, now)
+    free_store_locks(repo, now)
     head = git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
     branch = head.stdout.strip()
     busy = next((m for m in BUSY if (gd / m).exists()), None)
