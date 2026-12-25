@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- builder-sweep-priority (2026-12-25): a builder's queue sweep on a Mac runs at the normal priority, as the owner's has
+  since 2026-12-24. In the Background class, at load 30 to 40, a builder's pass had 0.03 s of processor time in 45 s
+  against 8.8 s for the owner's, and ran for over 40 minutes. A Mac that has builders takes it with `builder-host make
+  <vendor>` run again between two passes (it says `owed` while one runs). Issue [sweep-serial-judge].
 - waiter-end-lock (2026-12-24): when a landing's waiter ends its run, the reason is written under the run record's lock.
   Written without it, a start receipt being saved at that moment could drop it: the end then read "claude exited by
   itself", which can relaunch a landing that was ended on purpose, and turned the landing suite red at random.
@@ -42,8 +46,8 @@
   by a store that is not its repo's, is told to nobody. Nothing calls it before S7 (`tests/test_redrive_ask.py`).
 - sweep-normal-priority (2026-12-24): the queue's sweep job runs at launchd's normal priority (`ProcessType: Standard`), no
   longer in the background class, where its thousands of git calls ran up to 120 times slower on a loaded Mac and a pass
-  took about an hour. The poll job stays in the background class, and so does the sweep `builder-host make` writes for
-  a Mac's builder user. A host takes the change at its next dispatch, which loads the changed job again and so ends a sweep
+  took about an hour. The poll job stays in the background class; the sweep `builder-host make` writes for
+  a Mac's builder user left it with builder-sweep-priority, above. A host takes the change at its next dispatch, which loads the changed job again and so ends a sweep
   that is running then; the next one starts within 10 minutes. A Linux node reloads it once too, its priority unchanged.
 - ci-wait-auth-blip (2026-12-24): a CI wait rides out a GitHub sign-in refused after an earlier read of the same check
   was answered, for up to 15 minutes inside its window, unless the refusal names a missing permission or SAML; a write
