@@ -24,6 +24,16 @@
   is not read: that page is the plain form. The page drawn for readers comes later; until then a good line changes no page
   (reader-page S5).
 
+- `sheep_gate` no longer darkens an open Claude Code session for a path in an event's text (sheep-own-files,
+  2026-12-23). An event whose only private text is the session's own auto-memory folder (its slug's, or its main
+  checkout's for a worktree), or that sits only in the brief of a subagent's PreToolUse, is held back alone, with no
+  marker (the subagent's result repeats the brief and is judged as any event). Any other private path, in an event or
+  in the turn's own words, cuts the session to the bare status row for good: folder, repo, branch, model,
+  machine and state, the title and branch as they were before; no prompt, output, message or tool event, and nothing to the control
+  daemon. A held-back Stop, StopFailure or SessionEnd sends its text-free form, so no row stands at working. A private
+  folder, a council arm, an unread policy, Codex and Antigravity are as before. Cases: `tests/sheep_row.sh`, groups
+  `own`, `cut` and `again` (a bare event sessionpipe put back is handed over again); the probe against sessionpipe 0.5.0, 0.22.0 and 0.22.1: `docs/sheep-own-2026-12-23.md`.
+
 - `keel options <doc> [--write]` rewrites an open decision whose options are only a table's rows: `- A — …` bullets, the
   table kept under them with its rows led by the letter (a one-column table goes; a table of bare letters gives each
   bullet its second cell and stays whole). Without `--write` it prints the change. It writes only what keel's own

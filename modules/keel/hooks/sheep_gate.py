@@ -8,7 +8,7 @@ Codex's hooks.json, Antigravity's hooks.json (the harness is the argv's second-l
 sessionpipe's own command is the argv after this script. The gate reads the hook's stdin JSON
 and, when the event is private, exits 0 having sent nothing of it: sessionpipe never runs on it, so
 no outbox line, no sink (the one thing a newly fenced session sends is its text-free end, "Close"
-below). Otherwise it runs sessionpipe's command with the same stdin bytes; its
+below; what a Claude Code session still sends when only an event's text is private: "Own" and "Cut"). Otherwise it runs sessionpipe's command with the same stdin bytes; its
 stdout (a PermissionRequest answer) passes through, its exit code does not — a script under
 hooks/ never exits non-zero (AGENTS.md), and a crashing sessionpipe must not block a tool or
 erase a prompt. Antigravity 1.5.2 reads `{}` as a deny. For it the gate prints nothing
@@ -56,8 +56,8 @@ lossy (the vault and `.personal` slug alike), which only ever drops more.
 An event is also dropped when its raw text names a private path (a confidential root also in its
 slug form, the folder its transcripts and memory sit under in any login dir, an Orca profile's
 included) or an auto-memory file (`~/.claude/projects/<slug>/memory/…` links into
-the vault/memory): a household session reading
-or writing there stops reporting from its first dropped event. A session that `cd`s into the vault
+the vault/memory). What it costs the session after that: a Claude Code session whose folders are all open
+goes on as "Own" and "Cut" below say; every other session stops reporting from its first dropped event. A session that `cd`s into the vault
 stays blocked even after it leaves; what it sent before stays sent — `sheep forget-private` is the
 deletion path.
 
@@ -70,8 +70,8 @@ alone, with a sentence's full stop no part of a name: `_text_prefix`'s substring
 own. A UserPromptSubmit's own `prompt` and a Stop's `last_assistant_message` meet that rule too (`_own_words`):
 the worker sends the first from the event, and the second from its transcript row, which may be written only
 after this read. No cursor is kept: older text was judged at an earlier event, if one read it in time. Past
-TURN_SECONDS this event is dropped, as each one is until the slow text lies further back than TURN_BYTES, and
-the session is not marked, unless it sends status alone anyway; a transcript that is missing or does not read
+TURN_SECONDS this event is held back ("Own" below: a turn's end in its bare form), as each one is until the slow
+text lies further back than TURN_BYTES, and the session is not marked, unless it sends status alone anyway; a transcript that is missing or does not read
 is judged by the event alone, since sessionpipe reads none either. Residual: words *about* private content
 that name no private path leave, redacted for secrets only; a repo that only a glob entry covers, where its
 folder's name holds a space or a quote; the session's title, which is sent as it is; a Codex or Antigravity
@@ -107,20 +107,82 @@ with no marker and a cursor of 0; a Stop job sessionpipe queued before the drop 
 the transcript's end when it runs; Codex's ungated `notify` entry never meets the gate.
 Policy-unreadable drops (including a core import failure or another policy exception) leave
 no marker: the next event is judged afresh (B, the owner, 2026-11-04). During that unreadable
-moment sessionpipe's cursor replay is not blocked. A verified private path or text match
-still fences the session for good on the roads that pass a hook: its Stop-block Session-tab
+moment sessionpipe's cursor replay is not blocked. A verified private path or text match (for an
+open Claude Code session the path alone: "Cut") still fences the session for good on the roads that pass a hook: its Stop-block Session-tab
 delivery and its permission requests (phone approvals). sessionpipe's daemon also reaches a
 session with no hook between: its resume road (`claude -p --resume <id>` in the session's start
 folder) and its waiter road (`sessionpipe wait`, which reads the answer from the transcript) post
 the answer back unjudged, and its fork road is the fork residual above. Closing those needs
 sessionpipe to refuse a session by id (an upstream ask). A root named only as the start of a
 longer name (`know.`, `know-wt/…`, a Codex cwd `know-topic`) drops that event, as before this
-branch, with no lasting marker: a later open Stop sends its turns, as main did, unless the turn's own
+branch, with no lasting marker (beside an open session's own memory it cuts: "Own"): a later open Stop sends its turns, as main did, unless the turn's own
 text names the root itself (`know.` at a sentence's end is one).
 Changing HOME or an absolute XDG_STATE_HOME moves the store: carry the markers with it.
 Builders pin SHEEP_POLICY_HOME to the original absolute home before installing a scratch
 HOME. Guarded roots, confidential roots and ~ expansion keep that policy home; delivery
 and marker stores remain pinned separately. A malformed policy home drops every event.
+
+Own (sheep-own-files, 2026-12-23; the owner: "sessions shouldn't be tripping on their own files"): two texts of a
+Claude Code session whose folders are all open hold back the event that carries them and nothing else; no marker, and
+the next open event goes whole:
+- the auto-memory folder of the session's own project, under any login dir: the slug its transcript is filed under or
+  its main checkout's (of a linked worktree git's own files must agree on both sides, and that checkout be open).
+  Anything else private beside it, or a `..` path part that may climb out of it (the folder is a link into the vault:
+  a `/..` after its path on the same line, whatever stands between, since a name may hold a space; or any in a
+  tool's input that names it, a file's own text there aside), and the event cuts the session, as below. A `..` elsewhere in a listing, a matched line or
+  an answer climbs nowhere;
+- the brief of a subagent (`Agent`, once `Task`) in its PreToolUse, which often repeats the run's list of closed
+  folders. Its result is judged as any event, and Claude Code repeats the brief in it, so that event cuts the session.
+No shell command is read to guess what it does: the text alone decides, and an unclear one cuts.
+A turn's or the session's end held back (TURN_ENDS; also one that names a root only as the start of a longer name, or
+whose turn was not judged in time) still sends its bare form, or the row would stand at working: STATUS_KEYS that name
+nothing private, the session's start folder and no `transcript_path`, so the worker reads no text and keeps its cursor
+and its title. Its git finds no repository (GIT_DIR, as for "Close"), so the row keeps the repo and branch the worker
+learnt from an open event, never a branch made since; only for the first event of a session that had sent nothing is
+git asked, or its row would name no repo. The next open Stop then sends the turn's words
+from the transcript, and never a tool's input or output, which sessionpipe takes from events alone: proved against the
+real 0.5.0, 0.22.0 and 0.22.1 workers (docs/sheep-own-2026-12-23/). The session's own memory folder is no hit in the
+turn's words (turn_reasons, OWN), where all else private cuts: they are read again at every event, so one mention would
+hold back all that follow, and holding a Stop back only puts the same words off to the next. So the path of an own
+memory file, said in a prompt or an answer, does leave, as words about its content do, and so does its text once a later
+tool event shows it without naming the folder: a copy read under another path, a background call's output, a `cd` to the
+project's folder and then `memory/x` (residuals).
+A bare event, here or under "Cut", meets the session's lock too: where another worker holds it past 0.5.0's wait (about
+6 s: a slow sink, or a worker cut off, whose lock stands 5 min), its own worker puts it on a queue no other one reads. So
+a detached child follows each bare event and hands it over again after each wait of AGAIN, git hidden, unless the session's
+own turn has moved on since; a notification, a compaction or a subagent's event does not say so (_moves, _send_again).
+Residuals: a prompt or a notification held back shows nothing until the next open event, and stops no older end; a phone message to a session
+whose Stop was held back waits for its next open Stop, or 30 min on 0.5.0, since the daemon hears of no bare event ("Cut"
+says why); a bare event still put back after the last go leaves the row to the session's next event or, for its end, to
+the board's own timeout; one handed over again carries the time of that go; and a prompt sent at the very moment of a
+go, or of a dropped end's bare form ("Cut"), may reach the board first.
+
+Cut (the same step; the owner: "keep bare rows"): any other private path in the text of such a session's event, or in
+its turn's words, guarded names and `_secrets` included, cuts the session to status for good, where it went dark
+before (at a status scope's path it went to "Status" below, whose title stays live). The row stays, and what leaves from then on is what "Status" below lets go, in the bare form above:
+- its title is the last one the worker learnt from an open event, so one written from the private text never shows; a
+  session cut before it had one has none, and one sent before the cut stays as it is. Its model is the event's own or the last one learnt;
+- its repo and branch are likewise the last ones learnt before the cut, and git is asked at the cutting event alone,
+  where the session had sent nothing. Residual: one that had sent nothing, or tool events alone (they teach the worker
+  neither), and is cut by a tool event shows no repo and no branch;
+- no status event reaches sessionpipe's control daemon, as for "Close": the session had been open, and the daemon would
+  answer a waiting phone message from a fork of it. Nor one a worker puts back on the queue: each bare form runs on a
+  state folder of its own (_private_view). Residual: a message sent to the listed row later may still be
+  answered from a fork, as for a dark session;
+- the session's queued jobs are dropped, as at a fence, since one would read the real transcript: at the cut, again
+  from a detached child once no worker of an open event is left (_settle_queue), and at each later event. One that a
+  worker runs before that is the residual "Close" names, the title it learns included. Where a dropped job was the end
+  of the session's last turn and what cut it came from beside that turn (a background subagent's event), that end goes
+  in the bare form instead, or the row would stand at working (_end_dropped). Residual: a dropped prompt is not sent
+  again, so the row shows that turn only at its end;
+- a key that names something private is left out, and a folder that does (one named like a guarded one) gives way to
+  the last one sent; with none to name, nothing goes (row_folder).
+Two stores remember it, sheep-status and `sheep-cut`. While the second does not read, an open session's STATUS_EVENTS go
+in the bare form, the rest stay back and nothing is marked, and one that would cut darkens the session, as before. A private folder later still darkens
+the session whole, and a session in a closed scope's folder, one that enters it later included, goes dark at a guarded
+path in its text or its turn's words (its own memory and a subagent's brief included), as before;
+so does one in an open repo whose name goes on from a closed one's (`knowledge` beside `know`): its transcript's own
+folder makes it a status session from its first event.
 
 Status (sheep-status-only, 2026-11-24; the owner, 2026-11-23: "spacesheep is secure enough that we can
 actually share the real value for these fields. Names of features are fine to share"). Two verdicts:
@@ -159,9 +221,10 @@ it up. The event that makes the lasting marker now also ends the row, once: the 
 sends one event, and no later or concurrent one does. What leaves a fenced session is that end alone:
 - SessionEnd for Claude Code and Codex, Stop for Antigravity (it has no session end; the board reads the
   turn as over), holding the session id, the event name and one folder. That is the folder of the
-  session's last SENT event, never the fencing event's. It is judged again at the fence and, by a policy read
-  afresh, after the wait below; so are the fencing event's transcript folder and $CLAUDE_PROJECT_DIR, since the
-  worker fills in what it learnt of the start folder. One closed since names nothing: no end goes. The hook
+  session's last SENT event (one beside its own turn changes nothing: _moves), never the fencing event's. It
+  is judged again at the fence and, by a policy read afresh, after the wait below; so are the fencing event's
+  transcript folder and $CLAUDE_PROJECT_DIR, since the worker fills in what it learnt of the start folder. One
+  closed since names nothing: no end goes. The hook
   also runs in that folder (`/` where it is gone), since sessionpipe notes the one it stands in. No prompt,
   message, tool input or output, and no desktop link of the end's own;
 - no `transcript_path`: sessionpipe reads turn text only from the path an event names, so an end without
@@ -185,7 +248,7 @@ detached child, until SETTLE_S after the session last sent something (a worker o
 text, and one a worker is seen to hold (0.22.0 shows it) is waited for, QUIET_S at most.
 A session that had sent nothing sends no end: note_sent keeps, beside the markers (`sheep-sent`), the id
 and the folder of each session that sent an event; a sent SessionEnd or the end removes it. A drop with no
-lasting marker (an unread policy, a prefix match) ends nothing. Residuals, each leaving the row to the
+lasting marker (an unread policy; a prefix match, bar an open Claude Code session's: "Own") ends nothing. Residuals, each leaving the row to the
 board's own timeout: a hook or its child killed between marker and end; an unwritable store; a session last
 heard before this change; a session lock 0.5.0 leaves for 5 min when it cuts a worker off; a job 0.5.0 has
 off the queue at that moment, run after the end; a Codex session with a null transcript, which 0.22.0 gives
@@ -299,7 +362,11 @@ PRIVATE_UNREAD = _GUARDED is None and (_overlay() or os.path.lexists(_GUARDED_FI
 _VAULTS = _config_lines("lighthouse/vaults")
 SECRETS_SEGMENTS = tuple("/%s/_secrets" % v for v in _VAULTS) if _VAULTS else ("/_secrets",)
 # An auto-memory path: every project's memory folder links into the vault/memory/<project>.
-MEMORY = re.compile(r"/\.claude[^/\"]*/projects/[^/\"]+/memory(?:/|\")", re.I)
+# Ended by anything but a longer name (`memory-old`, `memory.md`): a `cd` there, a quote, a sentence's end too.
+MEMORY_END = r"(?![\w-]|\.\w)"
+MEMORY = re.compile(r"/\.claude[^/\"]*/projects/[^/\"]+/memory" + MEMORY_END, re.I)
+# The same where a hit darkens the session for good (every road but an open Claude Code session's): no wider than it was.
+MEMORY_DARK = re.compile(r"/\.claude[^/\"]*/projects/[^/\"]+/memory(?:/|\")", re.I)
 
 
 def _fold(p):
@@ -566,6 +633,21 @@ def _slug_reason(folder, sessions=False):
     return None
 
 
+def _strings(value):
+    """Every string in a decoded JSON value, its keys included."""
+    pending, strings = [value], []
+    while pending:
+        part = pending.pop()
+        if isinstance(part, str):
+            strings.append(part)
+        elif isinstance(part, dict):
+            pending.extend(part.keys())
+            pending.extend(part.values())
+        elif isinstance(part, list):
+            pending.extend(part)
+    return strings
+
+
 def _text_rules(sessions, prose=False):
     """What `_text_reason` looks for, compiled once for a caller with many texts: (regex, whether it reads
     case-folded text, why) for the closed entries, and (regex, why) for the rest, which reads folded text.
@@ -589,24 +671,14 @@ def _text_rules(sessions, prose=False):
     return entries, [(re.compile(rx), why) for rx, why in names]
 
 
-def _text_reason(raw, sessions=False, rules=None):
-    """A private path or an auto-memory file named anywhere in the event's raw text. RULES: _text_rules(SESSIONS),
-    from a caller that judges many texts."""
+def _text_reason(raw, sessions=False, rules=None, memory=MEMORY):
+    """A private path or an auto-memory file (MEMORY's pattern) named anywhere in the event's raw text. RULES:
+    _text_rules(SESSIONS), from a caller that judges many texts."""
     text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
     # Match actual JSON strings, including paths whose characters the harness escaped.
     scope_text = text
     try:
-        pending, strings = [json.loads(text)], []
-        while pending:
-            part = pending.pop()
-            if isinstance(part, str):
-                strings.append(part)
-            elif isinstance(part, dict):
-                pending.extend(part.keys())
-                pending.extend(part.values())
-            elif isinstance(part, list):
-                pending.extend(part)
-        scope_text = "\n".join(strings)
+        scope_text = "\n".join(_strings(json.loads(text)))
     except (ValueError, RecursionError):
         pass
     entries, names = rules or _text_rules(sessions)
@@ -618,7 +690,7 @@ def _text_reason(raw, sessions=False, rules=None):
     for rx, why in names:
         if rx.search(low):
             return why
-    if MEMORY.search(text):
+    if memory.search(text):
         return "the event names an auto-memory file (it lives in the vault)"
     return None
 
@@ -764,15 +836,17 @@ def _own_words(hook, event):
     return [said] if isinstance(said, str) else []
 
 
-def turn_reasons(path, said=()):
+def turn_reasons(path, said=(), own=None, memory=MEMORY):
     """[why the turn's own text is dark, why it is closed], each None when it is not (module docstring). SAID: the
-    words the event itself holds, judged also where the transcript does not read. Raises TurnSlow past TURN_SECONDS."""
+    words the event itself holds, judged also where the transcript does not read. OWN: _own_memory's, for a session
+    whose own memory folder is no hit in its words. MEMORY: _text_reason's. Raises TurnSlow past TURN_SECONDS."""
     def slow(*_):
         raise TurnSlow
 
     def judge(text):
+        text = _less_own(text, own)
         for i, level in enumerate(levels):
-            why[i] = why[i] or _text_reason(text, level, rules[i])
+            why[i] = why[i] or _text_reason(text, level, rules[i], memory)
         return why[0]
 
     levels, why = (DARK, True), [None, None]
@@ -812,6 +886,14 @@ def turn_reasons(path, said=()):
         signal.signal(signal.SIGALRM, before)
 
 
+def _filed_under(transcript):
+    """The project folder a transcript is filed under: the path part after its nearest `projects`, since a Remote Control
+    session's lies deeper (`<slug>/<id>/remote-control/<id>.jsonl`); the file's own folder where there is none."""
+    folders = Path(str(transcript)).parts[:-1]
+    return next((slug for above, slug in reversed(list(zip(folders, folders[1:]))) if above == "projects"),
+                Path(str(transcript)).parent.name)
+
+
 def private_reason(cwd=None, transcript_path=None, project_dir=None, *, sessions=False):
     """Why these paths must not leave the machine, or None. SESSIONS honors publish=all."""
     for p in (cwd, project_dir):
@@ -819,8 +901,97 @@ def private_reason(cwd=None, transcript_path=None, project_dir=None, *, sessions
         if why:
             return why
     if transcript_path:
-        return _slug_reason(Path(str(transcript_path)).parent.name, sessions)
+        return _slug_reason(_filed_under(transcript_path), sessions) \
+            or _slug_reason(Path(str(transcript_path)).parent.name, sessions)
     return None
+
+
+SUBAGENT_TOOLS = ("Agent", "Task")   # Claude Code's subagent tool, by its name and its older one
+# A `..` that is a whole path part. The memory folder is a link into the vault, so one after it may lead anywhere.
+CLIMB = re.compile(r"(?:^|[\s/'\"`=:;|&(){},<>\\])\.\.(?:$|[\s/'\"`;|&(){},<>\\])")
+CLIMB_ON = r"[^\n]{0,4096}?/\.\.(?![\w.-])"   # one that may go on from the path before it: a path's length at most
+
+
+def _clear(raw):
+    """True when RAW names nothing private at either level, not even as the start of a longer name."""
+    return not any(rule(raw, level) for level in (DARK, True) for rule in (_text_reason, _text_prefix))
+
+
+def _main_checkout(start):
+    """The main checkout START is in, itself or by a linked worktree, read from git's own files, or None. It must
+    know the worktree too (`<gitdir>/gitdir` names its .git file back), so a `.git` file alone claims no repo."""
+    for folder in (start, *start.parents):
+        dot = folder / ".git"
+        if not os.path.lexists(dot):
+            continue
+        if os.path.isdir(dot):   # never raises, as a link into a closed folder would; a session started below its top, or in a worktree that is gone
+            return folder
+        try:
+            kind, _, named = dot.read_text(encoding="utf-8").partition(":")
+            if kind != "gitdir":
+                return None
+            git = folder / named.strip()
+            common = Path(os.path.realpath(git / (git / "commondir").read_text(encoding="utf-8").strip()))
+            back = os.path.realpath(git / (git / "gitdir").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):   # a submodule, a torn file
+            return None
+        return common.parent if common.name == ".git" and back == os.path.realpath(dot) else None
+    return None
+
+
+def _own_slugs(event):
+    """The folder names Claude Code may file the session's own auto-memory under: its transcript folder's and its main
+    checkout's, where that checkout is open too."""
+    here = _filed_under(event.get("transcript_path") or "")
+    if not here:
+        return []
+    cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else os.getcwd()
+    starts = [Path(p) for p in (os.environ.get("CLAUDE_PROJECT_DIR"), cwd) if p]
+    start = next((f for p in starts for f in (p, *p.parents) if slug(f) == here), None)
+    main = _main_checkout(start) if start else None
+    if main and not any(_path_reason(str(main), level) for level in (DARK, True)):
+        return [here, slug(main)]
+    return [here]
+
+
+def _own_memory(event):
+    """What matches the session's own auto-memory folder in a text, or None where its transcript names no folder."""
+    slugs = _own_slugs(event)
+    return re.compile(r"(/\.claude[^/\"]*/projects/(?:%s)/)memory%s" % ("|".join(map(re.escape, slugs)), MEMORY_END)) if slugs else None
+
+
+# The keys of a tool's input that hold prose or a file's text, where a `..` leads nowhere; any other may hold a path.
+NO_PATHS = ("content", "old_string", "new_string", "edits", "new_source", "description")
+
+
+def _less_own(text, own):
+    """TEXT, an event or a list of words, without the session's OWN memory folder: only the word `memory` goes, so
+    whatever else the match holds is still judged. TEXT as it is where a `..` may climb out of that folder: a `/..` after
+    its path on the line; any in the same string of a tool's input, where a `cd` may come before it; and one in another
+    key of that input (NO_PATHS aside) where a key, or the event's cwd, names the folder."""
+    if own is None or not own.search(text):
+        return text
+    try:
+        value = json.loads(text)
+        call = value.get("tool_input") if isinstance(value, dict) else None
+        said, given = _strings(value), _strings(call)
+        paths = _strings([v for k, v in call.items() if k not in NO_PATHS]) if isinstance(call, dict) else []
+        named = [*paths, *_strings(value.get("cwd"))] if paths else []
+    except (ValueError, RecursionError):
+        said, given, paths, named = [], [text], [], []
+    climbs = any(own.search(s) and CLIMB.search(s) for s in given) \
+        or any(CLIMB.search(s) for s in paths) and any(own.search(s) for s in named) \
+        or any(re.search(own.pattern + CLIMB_ON, s) for s in said)
+    return text if climbs else own.sub(r"\1_", text)
+
+
+def own_text(hook, event, raw):
+    """True when all that is private in a Claude Code event's text is the session's own (module docstring, "Own"): its
+    auto-memory folder, or the brief it hands a subagent. The caller found something private in it."""
+    if hook == "PreToolUse" and event.get("tool_name") in SUBAGENT_TOOLS:
+        if _clear(json.dumps({k: v for k, v in event.items() if k != "tool_input"}, ensure_ascii=False)):
+            return True
+    return _clear(_less_own(raw.decode("utf-8", "replace"), _own_memory(event)))
 
 
 def harness(argv):
@@ -937,10 +1108,11 @@ def _session_key(name, sid):
 
 
 MADE = "made"   # _session_marker's answer to the one call that made the marker: true, and told from a found one
+UNREAD = "unread"   # its answer where the store does not read or cannot be made: true too, but no marker was found
 
 
 def _session_marker(name, event, dropped, store):
-    """Read a lasting marker, or record one (MADE for the call that made it), across sender instances.
+    """Read a lasting marker, or record one (MADE for the call that made it; UNREAD), across sender instances.
 
     Match the supported adapters' id precedence and facts' safeId spelling, including case
     aliases on case-insensitive filesystems (_session_id, _session_key), so two ids sharing
@@ -965,11 +1137,11 @@ def _session_marker(name, event, dropped, store):
             except (FileNotFoundError, NotADirectoryError):
                 return False   # no store, or one that a file in its path makes impossible
             if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-                return True   # something else sits where the store goes: fail closed
+                return UNREAD   # something else sits where the store goes: fail closed
             if not os.access(root, os.X_OK):
                 root.chmod(stat.S_IMODE(st.st_mode) | 0o700)   # the owner's own store: repair, create nothing
             if not os.access(root, os.X_OK):
-                return True   # it exists and cannot be searched: it may hold this session's denial
+                return UNREAD   # it exists and cannot be searched: it may hold this session's denial
             try:
                 (root / key).lstat()   # any entry, even a broken link, is a denial
                 return True
@@ -978,11 +1150,11 @@ def _session_marker(name, event, dropped, store):
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         st = root.lstat()
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-            return True
+            return UNREAD
         if not os.access(root, os.W_OK | os.X_OK):
             root.chmod(stat.S_IMODE(st.st_mode) | 0o700)
             if not os.access(root, os.W_OK | os.X_OK):
-                return True
+                return UNREAD
         marker = root / key
         try:
             marker.lstat()   # any entry, even a broken link, is a denial
@@ -995,7 +1167,7 @@ def _session_marker(name, event, dropped, store):
             return True        # another event already marked this session
         return MADE
     except OSError:
-        return True
+        return UNREAD
 
 
 def _write_whole(path, text):
@@ -1015,8 +1187,8 @@ def _sent_file(name, event):
 
 def sent_record(name, event):
     """What the gate last sent for the event's session: {"key", "id": the id as that event spelt it, "cwd": its
-    folder}, or {} for a session that sent nothing (or whose record does not read: it then gets no end, never a
-    wrong one). The file's mtime is when it last sent."""
+    folder, "moved", "by", "prompt": when its own turn last moved on (_moves), the event that said so and its prompt's id}, or {} for a session that sent nothing (or whose
+    record does not read: it then gets no end, never a wrong one). The file's mtime is when it last sent."""
     path = _sent_file(name, event)
     try:
         rec = json.loads(path.read_text(encoding="utf-8")) if path else {}
@@ -1025,21 +1197,36 @@ def sent_record(name, event):
     return rec if isinstance(rec, dict) and all(isinstance(rec.get(k), str) for k in ("key", "id", "cwd")) else {}
 
 
+# Claude Code's events beside the main thread's turn: none begins it, carries it on or ends it.
+BESIDE = ("Notification", "SubagentStart", "SubagentStop", "PreCompact", "PostCompact")
+
+
+def _moves(name, event):
+    """Whether the event says the session's own turn moved on: not one BESIDE it, a compaction's SessionStart, nor any a
+    subagent's call sent (it alone carries an `agent_id`)."""
+    return name != "claude-code" or not (event.get("hook_event_name") in BESIDE or event.get("source") == "compact"
+                                         or isinstance(event.get("agent_id"), str))
+
+
 def note_sent(name, event):
     """Record that the event is about to go, before it goes: a fence recorded meanwhile then finds a session to end.
-    A write that fails costs the session its end, nothing else."""
+    The record's "moved" as this event leaves it, or None where none is kept: a write that fails costs the session its
+    end and a put-back event its second go, nothing else."""
     path = _sent_file(name, event)
     if path is None or (name == "codex" and event.get("transcript_path", "") is None):
-        return   # Codex's null transcript is an unsaved session: 0.22.0 gives it no row to end (0.5.0 does)
+        return None   # Codex's null transcript is an unsaved session: 0.22.0 gives it no row to end (0.5.0 does)
     key, sid = _session_id(name, event)
-    now = {"key": key, "id": sid, "cwd": places(name, event)[0]}
+    rec, moves = sent_record(name, event), _moves(name, event)
+    now = {"key": key, "id": sid, "cwd": places(name, event)[0], "moved": time.time_ns() if moves else 0,
+           "by": event.get("hook_event_name") if moves else None, "prompt": event.get("prompt_id") if moves else None}
     try:
-        if now == sent_record(name, event):
+        if rec and not moves:   # its time alone: a record written back could undo another hook's newer one
             os.utime(path)
-        else:
-            _write_whole(path, json.dumps(now))
+            return rec.get("moved", 0)
+        _write_whole(path, json.dumps(now))
     except (OSError, ValueError):
-        pass
+        return None
+    return now["moved"]
 
 
 def forget_sent(name, event):
@@ -1077,6 +1264,7 @@ def end_event(name, event, rec):
 
 
 SETTLE_S = 20.0   # past the 15 s a sessionpipe worker lives (0.5.0 and 0.22.0), its start on a loaded host included
+AGAIN = (SETTLE_S, 60.0, 240.0)   # the waits before each look at a bare event put back: past a cut-off worker's 5 min lock
 QUIET_S = 60.0    # how long after that a child waits for a worker to finish a job of the session's own
 VIEW_KEEP_S = 3600   # a private view outlives any worker on it: 0.22.0's may start another, 15 s each
 
@@ -1097,9 +1285,10 @@ def _sessionpipe_state():
         os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state"), "sessionpipe"))
 
 
-def _drop_queued(name, event, state):
+def _drop_queued(name, event, state, ends=None):
     """Remove the session's own jobs from sessionpipe's queue; True while a worker holds one (a `.running` file:
-    0.22.0's; 0.5.0's worker takes a job off the queue, unseen) or may have just taken it. A job that does not read is left alone."""
+    0.22.0's; 0.5.0's worker takes a job off the queue, unseen) or may have just taken it. A job that does not read is
+    left alone. ENDS, a list: the event of each turn's or session's end removed is added to it."""
     mine, held = _session_key(name, _session_id(name, event)[1]), False
     try:
         files = os.listdir(os.path.join(state, "jobs"))
@@ -1110,10 +1299,13 @@ def _drop_queued(name, event, state):
             with open(os.path.join(state, "jobs", file), encoding="utf-8") as f:
                 head, _, rest = f.read().partition("\n")
             job = json.loads(head)   # 0.22.0 may keep the event under the job's own line
-            sid = _session_id(name, json.loads(rest or job["stdin"]))[1] if job.get("harness") == name else None
+            queued = json.loads(rest or job["stdin"]) if job.get("harness") == name else {}
+            sid = _session_id(name, queued)[1]
             if isinstance(sid, str) and _session_key(name, sid) == mine:
                 if file.endswith(".json"):
                     os.unlink(os.path.join(state, "jobs", file))
+                    if ends is not None and queued.get("hook_event_name") in TURN_ENDS:
+                        ends.append(queued)
                 else:
                     held = True
         except FileNotFoundError:
@@ -1124,9 +1316,10 @@ def _drop_queued(name, event, state):
 
 
 def _private_view(state, key):
-    """A state folder for the end alone: a link to each entry of sessionpipe's STATE but its queue and its daemon's
-    socket, so the end's worker shares the session's lock, facts and outbox and finds no other job. Raises OSError.
-    Views of earlier ends go here, not after their own end: a worker may still hold a lock through one."""
+    """A new state folder for one event the daemon must not hear of (a fenced session's end, a bare status event): a link
+    to each entry of sessionpipe's STATE but its queue and its daemon's socket, so the event's worker shares the session's
+    lock, facts and outbox and finds no other job, nor another worker its own. Raises OSError.
+    Views of events long over go here, not after their own: a worker may still hold a lock through one."""
     import shutil   # here, not above: every hook event pays this module's imports, an end is once a session
     root = _state_root() / "regatta" / "sheep-end"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1138,7 +1331,7 @@ def _private_view(state, key):
             continue
     for shared in ("cursors", "facts", "locks", "outbox"):   # one made in the view would be lost with it
         os.makedirs(os.path.join(state, shared), mode=0o700, exist_ok=True)
-    view = root / ("%s.%d" % (key, os.getpid()))
+    view = root / ("%s.%d.%d" % (key, os.getpid(), time.time_ns()))   # one per event: none in use is ever old
     view.mkdir(mode=0o700)
     for entry in os.listdir(state):
         if entry not in ("jobs", "control.sock"):
@@ -1160,11 +1353,14 @@ def _detach():
     stdout to its end), False in the hook."""
     if os.fork():
         return False
-    os.setsid()
-    os.chdir("/")
-    null = os.open(os.devnull, os.O_RDWR)
-    for fd in (0, 1, 2):
-        os.dup2(null, fd)
+    try:
+        os.setsid()
+        os.chdir("/")
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+    except OSError:
+        os._exit(0)   # never on as a second hook
     return True
 
 
@@ -1304,7 +1500,7 @@ STATUS_KEYS = ("session_id", "sessionId", "cwd", "model", "prompt_id", "hook_eve
 # What a status session's outbox may hold (sessionpipe's tier-0 DATA_ALLOW): `sheep forget-private`
 # forgets a closed session whose outbox holds anything else (status_only).
 STATUS_DATA = {"session.started": {"source"}, "session.heartbeat": set(), "session.ended": {"reason"},
-               "turn.started": {"turn_id"}, "turn.ended": {"turn_id", "reason", "ms"},
+               "turn.started": {"turn_id", "submitted_by"}, "turn.ended": {"turn_id", "reason", "ms"},
                "attention.needed": {"attention_id", "kind"}, "attention.cleared": {"attention_id", "how"}}
 TITLE_MAX = 1000   # sessionpipe keeps 120; a bound on what the shadow holds
 
@@ -1407,15 +1603,196 @@ def status_transcript(event):
     return str(shadow)
 
 
-def status_event(hook, event):
-    """The event a status session sends instead of EVENT, as bytes, or None to send nothing."""
+def _start_folder(event):
+    """The folder the session started in, as its transcript's first row with one says, or None."""
+    try:
+        with open(event["transcript_path"], "rb") as fh:
+            lines = fh.readlines(1 << 20)
+    except (OSError, KeyError, TypeError, ValueError):
+        return None
+    for line in lines:
+        try:
+            cwd = json.loads(line).get("cwd") if b'"cwd"' in line else None
+        except (ValueError, AttributeError, RecursionError):
+            continue   # a torn row, as sessionpipe skips it
+        if isinstance(cwd, str):
+            return cwd
+    return None
+
+
+def row_folder(name, event, bare, closed):
+    """The folder an open session's status event may name, or None: the event's own, else the last one sent, where that
+    one is open (CLOSED: at most a status scope's) and not dark even as the start of a longer name. In the BARE form the
+    worker has no transcript to take the row's folder from, so the session's start folder comes first."""
+    def may_go(cwd):
+        raw = json.dumps([cwd], ensure_ascii=False)
+        return isinstance(cwd, str) and cwd and not (_path_reason(cwd, DARK if closed else True) or _text_reason(raw, DARK)
+                                                     or _text_prefix(raw, DARK))
+
+    here = [places(name, event)[0], sent_record(name, event).get("cwd")]
+    return next((c for c in ([_start_folder(event)] if bare else []) + here if may_go(c)), None)
+
+
+def status_event(hook, event, *, bare=False):
+    """The event a status session sends instead of EVENT, as bytes, or None to send nothing. BARE: it names no
+    transcript, so the worker reads none, and keeps its cursor and the title it knows."""
     if hook not in STATUS_EVENTS:
         return None
     out = {k: event[k] for k in STATUS_KEYS if isinstance(event.get(k), str)}
-    shadow = status_transcript(event)
+    shadow = None if bare else status_transcript(event)
     if shadow:
         out["transcript_path"] = shadow
     return json.dumps(out).encode("utf-8")
+
+
+# The events that end a turn or the session: withheld, each still sends its status form, or the row stays at working.
+TURN_ENDS = ("Stop", "StopFailure", "SessionEnd")
+CUT = "sheep-cut"   # the store of the sessions an event's text cut to status (beside sheep-status's)
+
+
+def _end_dropped(argv, name, event, ends):
+    """Send, in the bare form, the turn's or session's end among ENDS, the jobs dropped at a cut: only where EVENT, the
+    one that found them, is beside the session's own turn and that end is the last the turn said of itself."""
+    rec = sent_record(name, event)
+    by = rec.get("by") or "SessionEnd"   # a sent SessionEnd leaves no record
+    end = next((e for e in ends if e["hook_event_name"] == by
+                and (by == "SessionEnd" or e.get("prompt_id") == rec.get("prompt"))), None)   # not an older turn's
+    if end is None or _moves(name, event):
+        return
+    now = _reread()   # a detached child may come long after its hook read the policy
+    if now.confidential_roots(DARK) is not None and not now.PRIVATE_UNREAD and not now.private_reason(
+            places(name, end)[0], end.get("transcript_path"), os.environ.get("CLAUDE_PROJECT_DIR"), sessions=DARK) \
+            and _sent_at(name, event) in (rec.get("moved") or 0, 0 if by == "SessionEnd" else None):
+        # No prompt went meanwhile. A SessionEnd's own hook drops the record as it returns, and an event beside the turn
+        # may write a new one, whose stamp is 0.
+        now.status_road([*argv[:-1], by], name, end)
+
+
+def _settle_queue(argv, name, event):
+    """Drop the jobs a cut session left in sessionpipe's queue: one would read the real transcript, the private turn
+    included. Again in a detached child once no worker of the last open event can put one back (as close_session)."""
+    wait, state, ends = _unsettled(name, event), _sessionpipe_state(), []
+    held = _drop_queued(name, event, state, ends)
+    try:
+        child = bool(held or wait) and _detach()
+    except OSError:
+        child = False   # no process to spare: the session's next events drop what is there
+    if not child:   # the child is on its way first: a send that fails or hangs here leaves no job behind
+        _end_dropped(argv, name, event, ends)
+        return
+    try:
+        time.sleep(wait)
+        until, ends = time.monotonic() + QUIET_S, []
+        while _drop_queued(name, event, state, ends) and time.monotonic() < until:
+            time.sleep(0.25)
+        _end_dropped(argv, name, event, ends)
+    finally:
+        os._exit(0)
+
+
+def _sent_at(name, event):
+    """When the session's own turn last moved on (_moves); 0 where nothing says, as for one whose end went."""
+    return sent_record(name, event).get("moved") or 0
+
+
+def _runs(claim):
+    """Whether the worker that renamed a job to CLAIM (0.22.0's `<job>.json.<pid>.running`) is still there."""
+    try:
+        os.kill(int(claim.name.split(".")[-2]), 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, ValueError, IndexError):
+        pass
+    return True
+
+
+def _send_again(argv, name, event, payload, how, sent):
+    """See a bare event through (module docstring, "Own"): a detached child looks at the event's own queue once its worker
+    is over, and hands PAYLOAD to ARGV again, as HOW (its environment and the folder it names), where that worker had put
+    it back. SENT: what note_sent said of this event, None for a session's end; another _sent_at since says the turn moved
+    on, and this event is stale."""
+    jobs = Path(how["env"]["SESSIONPIPE_STATE"]) / "jobs"
+    try:
+        if not _detach():
+            return
+    except OSError:
+        return   # no process to spare: the session's next event moves the row
+    try:
+        for wait in AGAIN:
+            time.sleep(wait)
+            queued = sorted(jobs.glob("*"))   # one listing: a job may be renamed between two
+            if any(job.suffix == ".running" and _runs(job) for job in queued):
+                continue   # 0.22.0's worker has it, and may yet put it back
+            back = [job for job in queued if job.suffix in (".json", ".running")]   # a killed worker's claim too
+            if not back or _sent_at(name, event) != (sent or 0) or session_dropped(name, event, False):
+                return
+            now = _reread()   # a folder closed since: nothing may name it, as at a fence's end
+            if now.confidential_roots(DARK) is None or now.PRIVATE_UNREAD \
+                    or now.row_folder(name, json.loads(payload), False, True) != how["cwd"] \
+                    or now.private_reason(None, event.get("transcript_path"), os.environ.get("CLAUDE_PROJECT_DIR"), sessions=DARK):
+                return
+            try:
+                for job in back:
+                    job.unlink()
+            except FileNotFoundError:
+                continue   # a worker claimed it since the listing: look again
+            if sent is not None:   # a worker more: SETTLE_S runs from here, as for any sent event
+                os.utime(_sent_file(name, event))
+            cwd = how["cwd"] if os.path.isdir(how["cwd"]) else "/"   # a worktree may be gone since
+            subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, cwd=cwd,
+                             env=dict(how["env"], GIT_DIR=os.path.join(os.devnull, "none"))).communicate(payload)
+    finally:
+        os._exit(0)
+
+
+def status_road(argv, name, event, *, cut=None, closed=False, withheld=False):
+    """Send what a Claude Code session may that does not send EVENT in full, and return True; False when EVENT goes in
+    full. CUT: the cut marker's answer where EVENT's text names something private, which makes the session status for
+    good. CLOSED: its folder's scope sends status. WITHHELD: this event alone stays back."""
+    cut = cut or _session_marker(name, event, False, CUT)
+    # A cut store that does not read makes this event status, and no lasting marker of a session that named nothing.
+    status = session_status(name, event, bool(closed or cut in (True, MADE))) or cut
+    if not status and not withheld:
+        return False
+    if cut == MADE and _sent_file(name, event):
+        _settle_queue(argv, name, event)
+    elif cut is True and _sent_file(name, event):
+        ends = []
+        _drop_queued(name, event, _sessionpipe_state(), ends)
+        _end_dropped(argv, name, event, ends)
+    if argv[-1] not in (STATUS_EVENTS if status else TURN_ENDS):
+        return True
+    # The desktop link is not learnt.
+    env, folder = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_HOST_SESSION_ID"}, None
+    bare = bool(cut) or not status
+    if cut or not closed:
+        # An open folder's session: what little goes is judged too, since the text beside it was not clear.
+        folder = row_folder(name, event, bare, closed)
+        if folder is None:
+            return True   # no folder it may name
+        event = {**{k: v for k, v in event.items()
+                    if k not in STATUS_KEYS or not isinstance(v, str) or _clear(json.dumps([v], ensure_ascii=False))}, "cwd": folder}
+        for k in ("PWD", "OLDPWD"):
+            env.pop(k, None)
+    if bare:   # it was open, so a phone message may wait on it: the daemon would answer from a fork
+        env.pop("CLAUDE_CODE_SESSION_ATTENDED", None)   # with no transcript the worker judges by it alone: keep what it knew
+        env.update(SESSIONPIPE_SOCKET=os.path.join(os.devnull, "none"),
+                   SESSIONPIPE_STATE=str(_private_view(_sessionpipe_state(), _session_key(name, str(_session_id(name, event)[1])))))
+        if cut is True or sent_record(name, event):   # the row has its repo and branch: one made since is not learnt
+            env["GIT_DIR"] = os.path.join(os.devnull, "none")
+    payload = status_event(argv[-1], event, bare=bare)
+    sent, ends = note_sent(name, event), argv[-1] == "SessionEnd"
+    if session_dropped(name, event, False):
+        return True   # fenced since the check above: that hook sends the end
+    # stdout discarded: SessionStart's line offers the Session tab, whose waiter reads the transcript;
+    # a status session has no road in.
+    subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env,
+                     cwd=(folder if os.path.isdir(folder) else "/") if folder else None).communicate(payload)
+    if ends:
+        forget_sent(name, event)
+    if bare and sent is not None:   # with no record no later event would show: not sent again
+        _send_again(argv, name, event, payload, dict(env=env, cwd=folder), None if ends else sent)
+    return True
 
 
 def main(argv, data):
@@ -1439,27 +1816,45 @@ def main(argv, data):
         # Dark: nothing leaves, for good. Closed: a confidential scope whose sessions send status only.
         dropped = council_arm(folders) \
             or any(private_reason(p, sessions=DARK) for p in folders) \
-            or private_reason(None, transcript, project_dir, sessions=DARK) \
-            or _text_reason(data, DARK)
-        closed = None
-        if not dropped:
-            closed = any(private_reason(p, sessions=True) for p in folders) \
-                or private_reason(None, transcript, project_dir, sessions=True) \
-                or _text_reason(data, True)
-            if isinstance(transcript, str) and argv[-1] != NO_TURN_EVENT:
+            or private_reason(None, transcript, project_dir, sessions=DARK)
+        closed = not dropped and (any(private_reason(p, sessions=True) for p in folders)
+                                  or private_reason(None, transcript, project_dir, sessions=True)
+                                  # a repo whose name goes on from a closed one's: its own path alone says so, at every event
+                                  or transcript and _text_reason(json.dumps([transcript], ensure_ascii=False), True))
+        cut, hit, withheld = None, False, False
+        scanned = isinstance(transcript, str) and argv[-1] != NO_TURN_EVENT
+        if name == "claude-code" and not dropped and not closed:
+            # Every folder open: the text alone never darkens the session (module docstring, "Own" and "Cut").
+            if _text_reason(data, DARK) or _text_reason(data, True):
+                withheld = own_text(argv[-1], event, data)
+                hit = not withheld
+            else:
+                withheld = bool(_text_prefix(data, DARK) or _text_prefix(data, True))
+            if scanned and not hit:
                 try:
-                    dropped, turn_closed = turn_reasons(transcript, _own_words(argv[-1], event))
-                    closed = closed or turn_closed
+                    hit = any(turn_reasons(transcript, _own_words(argv[-1], event), _own_memory(event)))
                 except TurnSlow:
-                    if not closed and not session_status(name, event, False):
-                        return   # not judged in time: this event only. A status session sends no turn text: as before
-        if not dropped and _text_prefix(data, DARK):
-            return   # main's substring denial: this event only, no lasting marker
-        if not dropped:
-            if not closed and _text_prefix(data, True):
-                return   # the same, for a status scope's root named as the start of a longer name
-            if closed and name != "claude-code":
-                dropped = closed   # only Claude Code has a status road: another harness's status session sends nothing
+                    withheld = True   # not judged in time: this event only
+        elif not dropped:
+            dropped = _text_reason(data, DARK, memory=MEMORY_DARK)
+            if not dropped:
+                closed = closed or _text_reason(data, True, memory=MEMORY_DARK)
+                if scanned:
+                    try:
+                        dropped = turn_reasons(transcript, _own_words(argv[-1], event), memory=MEMORY_DARK)[0]
+                    except TurnSlow:
+                        pass   # Claude Code alone is scanned, and this one sends status: no turn text, as before
+            if not dropped and _text_prefix(data, DARK):
+                return   # main's substring denial: this event only, no lasting marker
+            if not dropped:
+                if not closed and _text_prefix(data, True):
+                    return   # the same, for a status scope's root named as the start of a longer name
+                if closed and name != "claude-code":
+                    dropped = closed   # only Claude Code has a status road: another harness's status session sends nothing
+        if hit:
+            cut = _session_marker(name, event, True, CUT)
+            if cut == UNREAD:
+                dropped = "a cut that cannot be kept"   # the next event would go whole: dark, then
     except Exception:
         return   # B also covers a policy evaluation that raises
     # Another hook may have fenced the session while this event read its policy.
@@ -1471,19 +1866,7 @@ def main(argv, data):
                 _claim(named[1])   # a launch fenced at its first event leaves its name to no child
             close_session(argv, name, event)
         return
-    if name == "claude-code" and session_status(name, event, bool(closed)):
-        status = status_event(argv[-1], event)
-        if status is None:
-            return
-        # stdout discarded: SessionStart's line offers the Session tab, whose waiter reads the transcript;
-        # a status session has no road in. The desktop link is not learnt either.
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_HOST_SESSION_ID"}
-        note_sent(name, event)
-        if session_dropped(name, event, False):
-            return   # fenced since the check above: that hook sends the end
-        subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env=env).communicate(status)
-        if argv[-1] == "SessionEnd":
-            forget_sent(name, event)
+    if name == "claude-code" and status_road(argv, name, event, cut=cut, closed=closed, withheld=withheld):
         return
     if name == "codex" and argv[-1] == "PermissionRequest" and os.environ.get("PLAN_HARNESS") == "codex":
         return   # the run's own approver answers; no owner attention, no approval decision here
@@ -1495,6 +1878,8 @@ def main(argv, data):
     note_sent(name, event)
     if session_dropped(name, event, False):
         return   # fenced since the check above: that hook sends the end
+    if name == "claude-code" and status_road(argv, name, event):
+        return   # another hook cut it to status since
     subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out).communicate(named or data)
     if argv[-1] == "SessionEnd":
         forget_sent(name, event)

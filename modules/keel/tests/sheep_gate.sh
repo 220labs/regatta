@@ -15,6 +15,7 @@ fails=0
 unset CLAUDE_REPOS_JSON CLAUDE_PROJECT_DIR REGATTA_HOME ACCOUNTS_FILE CODEX_HOME GEMINI_CLI_HOME
 unset PLAN_HARNESS REGATTA_COUNCIL_ARM REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 unset SESSIONPIPE_STATE SESSIONPIPE_CONFIG SESSIONPIPE_SOCKET SHEEP_POLICY_HOME
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR   # a git hook's: the fixtures' commits would land in its repository
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
 export HOME="$T/home" REGATTA_CONFIG="$T/config"
 export XDG_STATE_HOME="$T/state" XDG_CONFIG_HOME="$T/xdg-config"
@@ -83,7 +84,7 @@ PY
 allreg pages
 check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "status status status" "pages: cwd, text and slug send status only (the default)"
 allreg invalid
-check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "dropped dropped dropped" "invalid block: sessions remain closed"
+check "$(sg "{\"cwd\":\"$P/know\"}") $(sg "$e1") $(sg "$e3")" "dropped status dropped" "invalid block: sessions remain closed; an open session that only names the repo is cut to status"
 allreg all
 sed 's/"team": "crew"/"team": ""/' "$REGATTA_CONFIG/wharf/repos.json" > "$T/bad-team.json"
 check "$(CLAUDE_REPOS_JSON="$T/bad-team.json" sg "{\"cwd\":\"$P/know\"}")" dropped "all with an invalid Team is no sessions grant"
@@ -99,7 +100,7 @@ for g in '["know"]' '"know"' '[1]'; do
 r = json.load(open(sys.argv[1])); r["guarded"] = json.loads(sys.argv[3])
 json.dump(r, open(sys.argv[2], "w"))' "$REGATTA_CONFIG/wharf/repos.json" "$T/guarded-reg.json" "$g"
   check "$(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "{\"cwd\":\"$P/know\"}") $(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "$e1") $(CLAUDE_REPOS_JSON="$T/guarded-reg.json" sg "$e3")" \
-    "dropped dropped dropped" "all: the registry's guarded $g fences cwd, text and slug"
+    "dropped $([ "$g" = '["know"]' ] && echo status || echo dropped) dropped" "all: the registry's guarded $g fences cwd and slug, and its text cuts an open session to status (an unread list drops all)"
 done
 # …while the default road (pages, board, helm's guarded()) keeps its closed scopes named under it.
 check "$(CLAUDE_REPOS_JSON="$T/guarded-reg.json" python3 - "$H" <<'PY'
@@ -645,6 +646,8 @@ with repro_tx.open("a") as f:
 subprocess.run([node, str(t / "pipe.js"), "claude-code", "Stop"],
                input=json.dumps(dict(session_id="repro", cwd=str(projects / "open"),
                                      transcript_path=str(repro_tx))).encode(), env=env, check=True)
+def marked(store, sid):
+    return (Path(env["XDG_STATE_HOME"]) / "regatta" / store / hashlib.sha256(("claude-code/" + sid).encode()).hexdigest()).is_dir()
 def ends():
     return [json.loads(l) for p in sorted(t.glob("instance-*/outbox/ends")) for l in p.read_text().splitlines()]
 check(sent() == "open-turn-1\ndropped-confidential-turn\nopen-turn-2\n",
@@ -732,7 +735,9 @@ subprocess.run([sys.executable, str(hooks / "sheep_gate.py"), node,
                 str(t / "pipe.js"), "claude-code", "PreToolUse"],
                input=json.dumps(payload).encode(), env=env, cwd=projects / "open", check=True)
 send("text-drop", text="turn-after-private-tool")
-check(sent() == before, "a raw-text drop without a transcript blocks the later Stop")
+check("turn-after-private-tool" not in sent() and marked("sheep-cut", "text-drop") and not marked("sheep-gate", "text-drop"),
+      "a private path in the text alone, with no transcript named: the later Stop sends no turn, and the session is not dark")
+before = sent()
 
 # Marker contents are never parsed: even a damaged entry is a denial. The store
 # itself failing to open also denies, and restoring it keeps earlier denials.
@@ -1223,13 +1228,14 @@ if mode == "status":
     check(run(None) == "sent" and run(None, path=folder) == "sent", "a missing transcript, or one that is a folder: as before")
     stuck = slow % "g.TURN_SECONDS = 0.2\ng._spoken = lambda row: time.sleep(20)"
     began = time.monotonic()
-    check(run(naming, sid="turn-slow", code=stuck) == "dropped" and marked("turn-slow") == [] and time.monotonic() - began < 10,
-          "a transcript not read in time: this event dropped, the session unmarked")
+    check(run(naming, sid="turn-slow", code=stuck) == "status" and marked("turn-slow") == [] and time.monotonic() - began < 10
+          and set(json.loads((T / "ran.in").read_bytes())) == {"cwd", "session_id"} and run(naming, "PostToolUse", code=stuck) == "dropped",
+          "a transcript not read in time: this event held back (a Stop's bare form goes), the session unmarked")
     check(run([ask, ok], sid="turn-slow") == "sent", "  …and its next event is judged afresh")
     swallowed = slow % ("g.TURN_SECONDS = 0.2\nreal = g.os.path.realpath\n"
                         "g._spoken = lambda row: setattr(g.os.path, 'realpath', lambda p: time.sleep(20) or real(p)) or (g._real('/x'), '%s/a')[1]" % know)
     began = time.monotonic()
-    check(run(naming, sid="turn-slow2", code=swallowed) == "dropped" and marked("turn-slow2") == [] and time.monotonic() - began < 10,
+    check(run(naming, "PostToolUse", sid="turn-slow2", code=swallowed) == "dropped" and marked("turn-slow2") == [] and time.monotonic() - began < 10,
           "  …also where a path lookup's own handler catches every Exception")
     check(run(naming, "PostToolUse", sid="turn-slow3", code=stuck, extra=dict(tool_input=dict(file_path=know + "/a"))) == "dropped"
           and marked("turn-slow3") == ["sheep-status"] and run([ask, ok], sid="turn-slow3") == "status"
@@ -1262,14 +1268,22 @@ elif mode == "dark":
                          ("a memory file", "wrote %s/.claude/projects/-x-open/memory/a.md" % home),
                          ("  …in another case", "wrote %s/.claude/Projects/-x-open/Memory/a.md" % home)):
         sid = "turn-dark-%d" % count
-        check(run([ask, said(words)], sid=sid) == "dropped" and marked(sid) == ["sheep-gate"], label + " in a reply: dropped, for good")
+        check(run([ask, said(words)], sid=sid) == "status" and marked(sid) == ["sheep-status"], label + " in a reply: status, for good")
     folder_last = "deeprow, notes are in %s/.claude/projects/-x-open/memory" % home
-    check(run([ask, said(folder_last)]) == run([ask, said(folder_last)], code=deep) == "dropped",
+    check(run([ask, said(folder_last)]) == run([ask, said(folder_last)], code=deep) == "status",
           "the memory folder as a reply's last word, also in a row nested past Python's reader")
     check(run([ask, said("the word memory, and a secrets note")]) == "sent", "the plain words: sent")
+    mine = "%s/.claude/projects/%s/memory" % (home, g.slug(projects / "open"))
+    for label, words in (("a file in it", "wrote %s/a.md" % mine), ("the folder as the last word", "deeprow, notes are in %s" % mine)):
+        sid = "turn-own-%d" % count
+        check(run([ask, said(words)], sid=sid) == run([ask, said(words)], sid=sid, code=deep) == "sent" and marked(sid) == [],
+              "the session's own memory folder in a reply, %s: no hit" % label)
+    for label, words in (("a guarded path", "%s/a.md and %s/a.md" % (mine, vault)), ("another project's", "%s/a.md, %s/a.md" % (mine, mine.replace("open", "x"))),
+                         ("a way up", "%s/../../x" % mine)):
+        check(run([ask, said(words)]) == "status", "  …and %s beside it: status" % label)
 elif mode == "glob":
     bare = slow % """g.os.chdir("/"); g._confidential_policy = lambda s=False: ((), (g.Path("*klondike"),), ())"""
-    check(run([ask, said("see klondike")], code=bare) == "dropped" and run([ask, ok], code=bare) == "sent",
+    check(run([ask, said("see klondike")], code=bare) == "status" and run([ask, ok], code=bare) == "sent",
           "an entry with no literal start: every line is parsed")
     check(run([ask, said("see %s/klondike/a" % projects)]) == "status", "a repo that a glob entry takes")
     check(run([ask, said("see %s/open/a" % projects)]) == "sent", "  …and one it does not: sent")
@@ -1294,7 +1308,7 @@ elif mode == "suffix":
     dashed = ",".join("%s/open/my-docs/a-file-%d.py" % (projects, i) for i in range(3000))
     check(run([user(dashed), ok], code=stars) == "sent"
           and [run([user(dashed + ",%s/%s/x" % (projects, repo)), ok], code=stars) for repo in ("a-b-blink", "a-bc-delm", "q-bz-jet")]
-          == ["dropped"] * 3, "  …also for entries with more than one star inside, which still take their repos")
+          == ["status"] * 3, "  …also for entries with more than one star inside, which still take their repos")
 elif mode == "open":
     check(run([ask, said("I read %s/plan.md" % know)]) == "sent", "no confidential scope: the same reply is sent")
 elif mode == "torn":

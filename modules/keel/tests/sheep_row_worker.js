@@ -1,16 +1,18 @@
 // A stand-in for sessionpipe's hook and worker (sheep_row.sh): what 0.22.0's worker.js takes from an event for the
 // three harnesses the gate fronts. fromHook's id and transcript (only a string path is one), facts (a title is the
-// transcript's first ask, learnt on every event but a tool's and kept), and runJob's turn text: read from the
+// transcript's first ask, for Claude Code its newest custom or AI title before that, learnt on every event but a tool's
+// and kept), and runJob's turn text: read from the
 // session's cursor on, at a turn's or session's end, only where the event names a transcript. Then its sweep: every
 // `.json` job left in the queue is run, whatever its session. No filter by tier.
 //   node sheep_row_worker.js <harness> <Event>   (STUB_STATE: where given.jsonl and outbox.jsonl go; STUB_PUT_BACK,
-//   "<from>:<to>": a job another worker had off the queue, put back as this event starts, as 0.5.0 does)
+//   "<from>:<to>": a job another worker had off the queue, put back as this event starts, as 0.5.0 does; STUB_LOCK, a
+//   file: while it stands another worker holds the session's lock, so this event goes back on its own queue, unsent)
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert');
 const {spawnSync} = require('node:child_process');
 const [name, event] = process.argv.slice(2);
 const EVENTS = {
   'codex': ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'Interrupt', 'SessionEnd'],
-  'claude-code': ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd'],
+  'claude-code': ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'StopFailure', 'Notification', 'SessionEnd'],
   'antigravity': ['PreInvocation', 'PostInvocation', 'PostToolUse', 'Stop'],
 };
 assert((EVENTS[name] || []).includes(event), name + ' has no ' + event);
@@ -19,8 +21,14 @@ const add = (file, row) => fs.appendFileSync(path.join(root, file), JSON.stringi
 add('given.jsonl', {name, event, raw, at: Date.now(), dir: process.cwd(), pwd: process.env.PWD ?? null,
                     host: process.env.CLAUDE_CODE_HOST_SESSION_ID ?? null, project: process.env.CLAUDE_PROJECT_DIR ?? null,
                     state: process.env.SESSIONPIPE_STATE, git: process.env.GIT_DIR ?? null,
+                    attended: process.env.CLAUDE_CODE_SESSION_ATTENDED ?? null,
                     daemon: fs.existsSync(process.env.SESSIONPIPE_SOCKET || path.join(root, 'control.sock'))});
 if (process.env.STUB_PUT_BACK) fs.renameSync(...process.env.STUB_PUT_BACK.split(':'));
+if (process.env.STUB_LOCK && fs.existsSync(process.env.STUB_LOCK)) {
+  fs.mkdirSync(path.join(process.env.SESSIONPIPE_STATE, 'jobs'), {recursive: true});
+  fs.writeFileSync(path.join(process.env.SESSIONPIPE_STATE, 'jobs', `${process.pid}.json`), JSON.stringify({harness: name, event, stdin: raw}));
+  process.exit(0);
+}
 const ag = name === 'antigravity';
 if (ag) process.stdout.write('{}\n');
 const id = ag ? s.conversationId ?? s.session_id ?? s.sessionId : s.session_id ?? s.sessionId;
@@ -32,6 +40,8 @@ const mapped = {
   PostToolUse: ['tool.ended', {tool: s.tool_name ?? s.toolCall?.name, input: s.tool_input, output: s.tool_response}],
   PreInvocation: ['session.started', {source: 'unknown'}],
   Stop: ['turn.ended', {turn_id: s.turn_id, reason: 'stop'}],
+  StopFailure: ['turn.ended', {turn_id: s.turn_id, reason: 'error', error: s.error}],
+  Notification: ['attention.needed', {kind: s.notification_type}],
   Interrupt: ['turn.ended', {turn_id: s.turn_id, reason: 'interrupt'}],
   SessionEnd: ['session.ended', {reason: s.reason ?? 'other'}],
 }[event];
@@ -50,13 +60,16 @@ const asks = (j) => ag ? j.type === 'USER_INPUT' : name === 'codex' ? j.payload?
 if (!['PreToolUse', 'PostToolUse', 'PostInvocation'].includes(event)) {
   const meta = lines.find((j) => j.type === 'session_meta')?.payload, first = lines.find(asks);
   if (meta?.cwd) facts.session.cwd = meta.cwd;
-  if (first) facts.session.title = said(first).split('\n')[0];
+  if (first) facts.ask ??= said(first).split('\n')[0];
+  const named = (type, key) => lines.filter((j) => j.type === type).at(-1)?.[key];
+  const title = named('custom-title', 'customTitle') ?? named('ai-title', 'aiTitle') ?? facts.ask;
+  if (transcript && title) facts.session.title = title;
 }
 const cwd = (ag ? s.workspacePaths?.[0] : s.cwd) ?? process.cwd();
 const session = {...facts.session, id, cwd};
 const line = (type, data) => add('outbox.jsonl', {type, harness: name, session, data});
 line(...mapped);
-if (transcript && /^(turn|session)\.ended$/.test(mapped[0]) && lines.length > facts.line) {
+if (transcript && /^(turn|session)\.ended$/.test(mapped[0]) && lines.slice(facts.line).some(said)) {
   line('turn.transcript', {text: lines.slice(facts.line).map(said).join('\n')});
   facts.line = lines.length;
 }
