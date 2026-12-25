@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """park-wakes-redo S3: `dispatch-queue lift --cleared --dry-run` lists every park of the stores a host reaches, from
 committed entries alone, and changes nothing. The cases run the verb itself on synthetic refs and repos.
+S4: the ledger's conditional operation on a park (redrive.py's `operation`, `commit`, `apply`), through the store's own
+write on those refs, and the breaker's replay of its log. A migration's cases are test_scope_queue.sh's.
 
 Run by test_queue.sh, inside its scratch HOME, config dir and queue home:
     python3 test_redrive.py DISPATCH_QUEUE T
@@ -364,5 +366,306 @@ with patch.object(q.common, "read_registry", tearing):
     got = q.redrive_lib().survey(SimpleNamespace(**vars(q)), NOW)
 ok([r["key"] for r in got["parks"]] == ["cross-next"] and not got["partial"],
    "  a predecessor in another repo, judged by the registry's one read (%d, %s)" % (len(reads), got["notes"] + got["unread"]))
+
+print("S4: one conditional operation, or the entry as it was")
+rd, qb, S, clock = q.redrive_lib(), q.queue_blame(), q.Fleet(str(T / "queue.git")), [NOW]
+A, B, W10 = "a" * 40, "b" * 40, 600
+patch.object(q, "now", lambda: clock[0]).start()
+patch.object(q, "handback_bounds", lambda: {"wait": W10, "wait_max": 7200, "park": 5}).start()
+said = []
+patch.object(q, "event", lambda kind, **kw: said.append((kind, kw))).start()
+
+
+def ns():
+    return SimpleNamespace(**vars(q))
+
+
+def at(k="r", s=S):
+    return s.entries()[k]
+
+
+def put(e):
+    fleet({"r": e})
+    q._FRESH.clear()
+
+
+def go(act, e=None, s=S, dry=False, **kw):
+    return rd.commit(ns(), s, rd.operation(ns(), s, "r", e or at(s=s), act, **kw), dry=dry)
+
+
+def refused(e, act, why, note, **kw):
+    put(e)
+    was = at()
+    got = go(act, was, **kw)
+    ok(got.startswith(why) and at() == was, "  %s: %s, and the entry as it was" % (note, got))
+
+
+def blip(**kw):
+    park = dict({"code": "other", "why": "HTTP 503 from the routing service", "at": NOW - 3600, "wake": None}, **kw.pop("park", {}))
+    ran = [{"i": 0, "n": 5, "host": "buildbox", "at": 1, "end": 2, "outcome": "failed", "cls": "unknown", "code": "other", "session": "s1"}]
+    return entry("blip", 5, park=park, **dict(dict(history=ran, step_since=0, needs=["keep"], priority="high", attempts=3), **kw))
+
+
+def stop(code="G1", **kw):
+    return entry("stop", 5, "finish", dict({"code": code, "wake": "lander", "at": NOW - 3600}, **kw.pop("park", {})), **kw)
+
+
+def rid():
+    return at()["redrive"]["held"]
+
+
+put(blip(vendor_end_session="s1", refused_by={"buildbox": 9}, host="buildbox", pin_kind="typed",
+         after=[{"branch": "x"}]))
+was = at()
+ok(go("wake", was, tip=A, why="it answers again", dry=True) == "dry" and at() == was, "  a dry proposal writes nothing")
+ok(go("wake", was, tip=A, why="it answers again") == "queued", "  a proved wake is taken")
+e = at()
+ok(e["state"] == "queued" and e["job_id"] == was["job_id"] and all(e[f] == was[f] for f in (
+    "history", "step_since", "priority", "queued_at", "host", "pin_kind", "after", "lease_n", "needs")), "  the same step, its place, rank, pin and history kept")
+ok(e["attempts"] == 0 and e["woke_n"] == 1 and e["woke"]["wake"] == "redrive" and e["actor"] == "sweep"
+   and not {"tip", "park", "vendor_end_session", "refused_by", "vendor_wake"} & set(e), "  its end's words and claim counters go, and no resume is claimed")
+ok([kw.get("tip") for k, kw in said] == [A, A], "  its events say the commit it proved")
+ok(e["redrive"]["tries"] == {A + " other": {"n": 1, "waits": 0, "at": NOW}}, "  one try is spent in the same write")
+ok(go("wake", was, tip=A) == "moved" and go("wake", tip=A).startswith("refused: not parked"), "  a second mover of the same read loses")
+put(blip(vendor_pending_built=True, history=[]))
+go("wake", tip=A, why="again")
+ok(at().get("vendor_wake") == "redrive transient: again" and "woke" not in at(), "  a build an end proved resumes, and a step that never ran is not said to have run")
+end = {"outcome": "held", "built": True, "end_reason": "HTTP 503 from the routing service", "ended": NOW - 3600, "failure_class": "unknown"}
+for built in (True, False):
+    e = blip(state="running", running_on="buildbox", claimed_by="buildbox", session="s2", provider="codex")
+    e.pop("park")
+    cond = {"id": e["id"], "job_id": e["job_id"], "lease_n": 5}
+    fleet({"r": e})
+    q._FRESH.clear()
+    got = S.do([q.vendor_end_settle("r", e, dict(end, built=built), e["repo"], "buildbox", "r", cond, {}, end["end_reason"], False)], "held", defer=False)
+    clock[0] = NOW + 7200
+    ok(at()["state"] == "parked" and go("wake", tip=A, why="again") == "queued" and at().get("vendor_wake") == ("redrive transient: again" if built else None),
+       "  a held run's wake resumes only what it built: %s (%s)" % (built, got))
+    clock[0] = NOW
+put(blip(vendor_wake="remedy merge: settled"))
+go("wake", tip=A, why="again")
+ok(at().get("vendor_wake") == "redrive transient: again", "  so does one whose earlier wake still owes its resume")
+
+with patch.object(hc, "leaks", lambda text, registry=None: "a scope's name" if "zephyrine" in text else ""):
+    put(blip(park={"code": "zephyrine-503"}, vendor_pending_built=True))
+    go("wake", tip=A, why="zephyrine answers")
+ok(at().get("vendor_wake") == "redrive transient: transient", "  a name in the code or the reason never reaches the builder (%s)" % at().get("vendor_wake"))
+torn = dict(blip(), redrive=[1])
+ok([rd.apply(q, dict(torn), rd.operation(ns(), S, "r", torn, act, tip=A, result="failed"))[1][:22] for act in ("wake", "close")]
+   == ["refused: it does not r"] * 2, "  a record that does not read is refused, not raised")
+
+for park in (None, {}):
+    torn = dict(blip(), redrive={"held": {"start": {"rid": "a" * 32, "park": park}}})
+    ok(rd.apply(q, dict(torn), rd.operation(ns(), S, "r", torn, "close", rid="a" * 32, result="failed"))[1].startswith("refused"), "  nor is a hold with a park like %s" % park)
+
+put(blip(vendor_pending_built=True))
+go("wake", tip=A)
+ok(at().get("vendor_wake") == "redrive transient", "  one with no reason said names its row alone")
+
+print("  what no pass may move")
+refused(blip(park={"code": "cap", "cls": "person"}), "wake", "refused: it waits for the owner", "the owner's park", tip=A)
+refused(blip(park={"why": "open for the owner: docs/x.md D1"}), "wake", "refused: it waits for the owner", "the owner's words over a transient's", tip=A)
+refused(blip(park={"code": "no-commit"}), "wake", "refused: no wake of a park like this", "a row with no wake", tip=A)
+refused(stop(), "wake", "refused: no wake", "a finish has no wake", tip=A)
+refused(blip(), "start", "refused: no start", "a build has no start", tip=A)
+refused(stop(park={"wake": None}), "start", "refused: no start", "a stop that is not the lander's", tip=A)
+refused(blip(), "wake", "refused: malformed", "a tip that is no commit", tip="main")
+refused(blip(), "lift", "refused: malformed", "an act off the list", tip=A)
+for f, v in (("person", True), ("migration", "id-blip"), ("fields", {"state": "queued"}), ("queued_op_at", 1), ("keep_on", "buildbox"), ("hold_off", "hostz"), ("actor", "person"), ("code", "G1"), ("by", "person"), ("at", None), ("rid", "x")):
+    refused(blip(), "wake", "refused: ", "a wake carrying %s" % f, tip=A, **{f: v})
+refused(blip(), "wake", "moved", "another job's", tip=A, job_id="f" * 32)
+refused(blip(redrive={"tries": {A + " other": {"n": "0"}}}), "wake", "refused: it does not read", "a spend that does not read", tip=A)
+refused(blip(park={"at": None}), "wake", "refused: its park carries no time", "a park with no time", tip=A)
+refused(blip(park={"at": NOW - W10 + 1}), "wake", "refused: not due", "one second early", tip=A)
+for more in ({"running_on": "buildbox"}, {"park": {"live_on": "buildbox"}}):
+    refused(blip(**more), "wake", "refused: a run of it", "a run that may be live", tip=A)
+SNAP = {"ref": "refs/wip/x", "sha": B, "behind": False}
+for more in ({"vendor_snapshot": dict(SNAP, pushed=True)}, {"vendor_snapshot": SNAP}, {"vendor_snapshot_completion": {"sha": B}},
+             {"vendor_snapshot_behind": True}, {"host": "buildbox", "pinned_why": "held work"}):
+    refused(blip(**more), "wake", "refused: it holds work", "work not taken in (%s)" % ", ".join(more), tip=A)
+refused(stop(land_put={"at": NOW - 3600, "n": 1, "started": True}), "start", "refused: another put", "a landing already put", tip=A)
+refused(blip(woke_n=2), "wake", "refused: its wakes are spent", "WAKE_MAX is tighter than three tries", tip=A)
+hard = [{"i": i, "n": i, "host": "h%d" % i, "cls": "unknown", "code": "x"} for i in range(5)]
+refused(blip(history=hard), "wake", "refused: its step's attempts", "a spent step", tip=A)
+put(blip())
+with patch.object(S, "push", lambda *a, **kw: ("down", "no answer")):
+    try:
+        S.do([rd.operation(ns(), S, "r", at(), "wake", tip=A)], "x")
+        ok(False, "  an unanswered op raises")
+    except q.Unreachable:
+        ok(not q.outbox_ops(), "  a home that does not answer: raised, never outboxed, whatever its caller asked")
+ok(rd.commit(ns(), S, dict(rd.operation(ns(), S, "r", at(), "wake", tip=A), store="scope=1")).startswith("refused"), "  another store's op is not this one's")
+
+with patch.object(S, "do", side_effect=OSError("no space left")):
+    ok(go("wake", at(), tip=A) == "unconfirmed", "  nor does a disk that refused the write")
+
+cut = [{"i": i, "n": i, "host": "h%d" % i, "cls": "unfinished", "code": "cut"} for i in range(3)]
+refused(blip(history=cut), "wake", "refused: its step's unfinished", "a step past its unfinished runs", tip=A)
+put(stop(history=cut))
+ok(go("start", tip=A) == "reserved", "  a landing's three stops are no such step")
+
+print("  reservations: one winner, and an end for that one alone")
+put(stop())
+was, other = at(), q.Fleet(S.url)
+real, said[:] = other.push, []
+
+
+def beaten(*a, **kw):
+    """The other client commits between this one's read and its push."""
+    with patch.object(other, "push", real):
+        ok(go("start", was, tip=A) == "reserved", "  the first client's start is reserved")
+        return real(*a, **kw)
+
+
+with patch.object(other, "push", beaten):
+    ok(go("start", was, s=other, tip=A) == "moved", "  the second client's push loses, reads again and is refused")
+ok(at()["state"] == "parked" and [k for k, _ in said] == ["redrive-accepted"], "  still parked, one accepted event (%s)" % said)
+ok(go("start", tip=A).startswith("busy: a start of it is reserved"), "  its end unknown: no second start")
+one = rid()["start"]["rid"]
+ok(go("close", rid="0" * 32, result="failed") == "stale" and go("close", rid=one, result="sent").startswith("refused"),
+   "  another reservation's end, or a send's word, closes nothing")
+ok(go("close", rid=one, result="wait") == "closed" and at()["redrive"]["tries"][A + " G1"] == {"n": 0, "waits": 1, "at": NOW},
+   "  a confirmed wait gives the try back and keeps the delay")
+ok(go("start", tip=A).startswith("refused: not due"), "  so the next start waits")
+clock[0] = NOW + 2 * W10
+for n in (1, 2, 3):
+    ok(go("start", tip=A) == "reserved" and go("close", rid=rid()["start"]["rid"], result="failed" if n < 3 else "started") == "closed", "  try %d" % n)
+    clock[0] += 7200
+ok(go("start", tip=A).startswith("refused: its 3 tries are spent"), "  the fourth is refused")
+ok([k for k, _ in said][-1] == "redrive-started", "  a start confirmed is an event of its own")
+e = at()
+ok(go("start", tip=B) == "reserved" and at()["redrive"]["tries"][A + " G1"] == e["redrive"]["tries"][A + " G1"], "  a new commit has its own three")
+go("close", rid=rid()["start"]["rid"], result="failed")
+clock[0] += 7200
+ok(go("start", tip=A).startswith("refused: its 3 tries are spent"), "  back at the old commit its count stands")
+put(stop())
+push = S.push
+with patch.object(S, "push", lambda *a, **kw: (push(*a, **kw), ("down", "the reply was lost"))[1]):
+    ok(go("start", tip=A) == "unconfirmed" and "start" in rid(), "  a reply lost after the write: unconfirmed, the reservation there")
+ok(go("start", tip=A).startswith("busy") and go("send").startswith("busy"), "  and nobody may start on it, or ask about it")
+one = rid()["start"]["rid"]
+S.do([{"op": "unpark", "key": "r", "person": True, "at": NOW}], "its put took the park", defer=False)
+said[:] = []
+ok(go("close", rid=one, result="started") == "closed" and (said[-1][1]["code"], said[-1][1]["tip"]) == ("G1", A),
+   "  a start closed after its park went says the stop and the commit it was for")
+
+print("  one second, two parks: an old proof, refund or receipt is no word on the new one")
+park = {"code": "G1", "wake": "lander", "at": NOW - 3600, "cls": "person", "by": "buildbox", "why": "words of stop"}
+clock[0] = NOW
+
+
+def repark():
+    got = S.do([{"op": "unpark", "key": "r", "person": True, "at": NOW - 3600}], "answered", defer=False) + S.do(
+        [{"op": "set", "key": "r", "fields": {"state": "parked", "park": dict(park)}}], "parked again", defer=False)
+    ok(got == ["queued", "set"], "  parked again in the same second (%s)" % got)
+
+
+put(stop(park=park))
+repark()
+was = at()
+ok(go("start", tip=A) == "reserved", "  a start is reserved on the first park")
+one = rid()["start"]["rid"]
+repark()
+ok(at()["park"] == was["park"] and at()["park_gen"] == was["park_gen"] + 1, "  the two parks read alike, bar their number")
+ok(go("start", dict(at(), park_gen=was["park_gen"]), tip=A) == "moved", "  the first park's proof is refused on the second")
+ok(go("close", rid=one, result="wait") == "closed" and at()["redrive"] == {"tries": {A + " G1": {"n": 0, "waits": 1, "at": NOW}}, "held": {}, "closed": [one]},
+   "  its confirmed wait gives the try back all the same: the budget is the commit's, not the park's")
+ok(go("close", rid=one, result="wait") == "stale" and at()["redrive"]["tries"][A + " G1"]["n"] == 0, "  once")
+clock[0] += 2 * W10
+was = at()
+ok(go("start", tip=A) == "reserved", "  so the new park's own start may go")
+S.do([{"op": "set", "key": "r", "fields": {"lease_n": 6}}], "a number a put raised", defer=False)
+clock[0] += 7200
+ok(go("start", was, tip=A) == "moved" and go("start", tip=A).startswith("busy") and go("send").startswith("busy"),
+   "  a changed lease refuses the old read; with no run of it, the old start stands")
+S.do([{"op": "set", "key": "r", "fields": {"history": [{"i": 0, "n": 6, "host": "buildbox", "cls": "host", "code": "disk"}]}}], "a later run", defer=False)
+copied = {}
+rd.carry(copied, at())
+first = rid()["start"]["rid"]
+ok("start" not in copied["redrive"]["held"] and go("start", tip=A) == "reserved", "  a later run settles it, on a copy without that history too")
+ok(first in at()["redrive"]["closed"] and rid()["start"]["rid"] != first, "  the start it replaced is listed as let go")
+many = {"redrive": {"held": {}, "closed": [first] + ["%032d" % i for i in range(15)]}}
+old = {"redrive": {"held": {"start": {"rid": first, "at": 1, "park": {"lease": 5}}}, "closed": ["%032d" % i for i in range(20, 30)]}}
+rd.carry(old, many)
+ok(old["redrive"]["held"] == {} and len(old["redrive"]["closed"]) == 16, "  nor does a merge whose list is cut bring one back")
+
+put(entry("ask", 5, park={"code": "no-commit", "at": NOW - 10}))
+clock[0] = NOW
+ok(go("send") == "reserved" and at()["state"] == "parked" and at()["redrive"]["relays"] == {A + " no-commit": {"n": 1, "waits": 0, "at": NOW}}
+   and "tries" not in at()["redrive"], "  a first ask is due at once, on a budget of its own, and the job stays parked")
+one = rid()["send"]["rid"]
+ok(go("send").startswith("refused: not due"), "  the next waits the first bound")
+clock[0] += W10
+ok(go("send") == "reserved" and go("close", rid=one, result="sent") == "stale", "  a late word of the first is no receipt of the second")
+ok(go("close", rid=rid()["send"]["rid"], result="sent") == "closed" and rd.receipt(q, at()), "  a proved delivery is the park's receipt")
+clock[0] += 7200
+ok(go("send").startswith("refused: delivered already"), "  and no second ask goes out")
+S.do([{"op": "unpark", "key": "r", "person": True, "at": NOW}], "answered", defer=False)
+ok("redrive_receipt" not in at() and at()["redrive"]["relays"][A + " no-commit"]["n"] == 2, "  the receipt goes with the park, the count stays")
+new = {f: v for f, v in entry("ask", 1).items() if f in ("repo", "branch", "topic", "tip")}
+S.do([{"op": "put", "key": "r", "person": True, "entry": dict(new, id="id-2", key="r", state="queued", kind="build", queued_at=NOW, put_at=NOW,
+                                                              job_id="e" * 32, step=1, step_since=0, history=[], lease_n=0)}], "put again", defer=False)
+ok(at()["id"] == "id-2" and at()["job_id"] == entry("ask", 5)["job_id"] and at()["redrive"]["relays"][A + " no-commit"]["n"] == 2,
+   "  a person's put over the job keeps its count")
+nxt = dict(at(), next={"id": "id-3", "branch": new["branch"], "repo": new["repo"]})
+q.ledger_take_next(nxt, nxt["next"], "-", NOW)
+ok(nxt["redrive"] == at()["redrive"] and nxt["step"] == 2, "  so does its next step")
+put(entry("ask", 5, tip=None, park={"code": "no-commit", "at": NOW - 10}, redrive={"relays": {A + " no-commit": {"n": 3, "waits": 0, "at": 1}}}))
+ok(go("send").startswith("refused: its 3 tries are spent"), "  a tip nobody read opens no new budget")
+refused(entry("ask", 5, tip=None, park={"code": "no-commit"}, redrive={"relays": {"odd": {"n": 1, "waits": 0, "at": 1}}}), "send",
+        "refused: it does not read", "a budget whose key does not read")
+put(entry("ask", 5, park={"code": "land", "wake": "landed"}, history=[{"outcome": "built", "kind": "build:claude"}]))
+ok(go("send").startswith("refused: built work"), "  built work is never asked about")
+
+print("  the breaker's replay: only leaving the park frees the job's evidence")
+
+
+def replay(act, tie=False):
+    """The breaker's state from the log of three builds: r parked as its own fault, then ACT, then failures on one host."""
+    t, moves, es = 1000, [], {}
+
+    def op(o, when):
+        got, _ = q.apply_changes(es, [dict(o, actor="sweep")], lines := [])
+        moves.extend(dict(m, at=when, host="laptop", key="fleet:" + str(m.get("key")), **({"n": m["lease_n"]} if m.get("move") == "claim" else {})) for m in lines)
+        return got[0][1]
+
+    def fail(k, when, cls="host", code="disk", **kw):
+        op({"op": "claim", "key": k, "host": "buildbox", "at": when}, when)
+        return op({"op": "settle", "key": k, "host": "buildbox", "n": es[k]["lease_n"], "job_id": es[k]["job_id"], "outcome": "failed",
+                   "cls": cls, "code": code, "at": when, **kw}, when)
+    for i, k in enumerate(("r", "s2", "s3")):
+        e = entry(k, 0, state="queued", key=k, history=[], step=1, step_since=0, lease_n=0, put_at=t, needs=[])
+        op({"op": "put", "key": k, "entry": dict(e, job_id="%032x" % (i + 1))}, t)
+    ok(fail("r", t + 1, "job", "other", park_why="HTTP 503 from the routing service") == "parked", "  settled into its park")
+    clock[0] = t + 2 * W10
+    if act == "send":
+        es["r"]["park"]["code"] = "no-commit"
+    got = op(rd.operation(ns(), S, "r", es["r"], act, **({"tip": A} if act == "wake" else {})), clock[0])
+    line = moves[-1]
+    ok(line["word"] == "redrive" and line["by"] == "sweep" and line["act"] == act and line["job_id"] == es["r"]["job_id"], "  its line says the pass moved it (%s: %s)" % (act, got))
+    parked = dict(qb.fold_moves(moves, entries=None, now=clock[0])["job_parks"])
+    if act == "wake":
+        at_wake = len(moves) - 1
+        for i, k in enumerate(("r", "s2", "s3")):
+            fail(k, clock[0] + (0 if tie else 10) + i)
+        if tie:   # another host claimed it in the wake's own second, and its line sorts first
+            moves[at_wake], moves[at_wake + 1] = moves[at_wake + 1], moves[at_wake]
+    return parked, qb.fold_moves(moves, entries=None, now=clock[0] + 60)
+
+
+parked, st = replay("send")
+ok(parked == {"r": "job"}, "  an ask leaves it parked, and its evidence with it (%s)" % parked)
+parked, st = replay("wake")
+ok(parked == {}, "  the wake frees it")
+ok(st["health"]["buildbox|build:claude"]["state"] == "open", "  so its next failure on a sick host counts: the third trips the breaker")
+ok(replay("wake", tie=True)[1]["health"]["buildbox|build:claude"]["state"] == "open", "  a claim of the wake's own second, folded first, changes none of that")
+trial = [{"at": 5, "key": "fleet:r", "move": "claim", "claimed_by": "buildbox", "kind": "build", "arm": "claude", "n": 6, "job_id": "d", "state": "claimed"},
+         {"at": 5, "key": "fleet:r", "word": "redrive", "act": "wake", "state": "queued"}]
+cleared = []
+with patch.object(qb, "clear_trial_for_key", lambda st, k: cleared.append(k)):
+    qb.fold_moves(trial, entries=None, now=9)
+    ok(not cleared, "  a wake's line of a later claim's second clears no trial of that claim")
+    qb.fold_moves([dict(trial[1], at=6)], entries=None, now=9)
+ok(cleared, "  and one of its own second does")
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

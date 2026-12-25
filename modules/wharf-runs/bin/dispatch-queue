@@ -395,7 +395,7 @@ host, unknown, lost, unfinished, never a wait or an arm fault — or a third cut
 cancelled, superseded); `relayed` reads as parked for its answer, `ended` as landing, done or parked by its outcome
 (ledger_state). Its words: `settle` (the one end of a lease, naming the job, the lease number and its holder, R7; a
 class off the closed list reads unknown, R3; built only with its tip read back from origin, R4), `prove`, `cancel`,
-`unpark` and `land` (the lander's: a built park made its landing in place, fenced on that park, at the proved tip). `remove` of one that is not done is refused (R1, R2). A put over one: a parked job only by a person's put or
+`unpark`, `redrive` (a pass's conditional wake or reservation on a park, redrive.py's) and `land` (the lander's: a built park made its landing in place, fenced on that park, at the proved tip). `remove` of one that is not done is refused (R1, R2). A put over one: a parked job only by a person's put or
 its own wake (built work only by its landing's put or a person's --replace, park-prevention S5), a live one's holder's own --next waits as its next step and a person's --replace once its run settles,
 any other put is busy, a landing busy, a done job's key takes a new job with the lease number carried, and a queued
 one goes on as the same job (R6). Every ledger entry needs `keep`, which only code on LEDGER_PROTOCOL meets (R20). Nothing
@@ -2501,7 +2501,7 @@ class Fleet:
             # with no word of the outbox (the fourth review's item 11)
             self.contended = True
             self.offline = "the lease lost %d times (other hosts writing): %s" % (TRIES, (last.splitlines() or [""])[-1][:160])
-        if not defer or any(op.get("op") == "claim" for op in ops):
+        if not defer or any(op.get("op") in ("claim", REDRIVE) for op in ops):
             # A cached register cannot prove this host was not retired since the last fetch,
             # even for an entry only its own outbox holds. Claims always need the home's CAS.
             raise Unreachable(last)
@@ -2907,6 +2907,32 @@ def release_local_fallback(e):
         event("scope-local-release-unread", key=e.get("key"), why=str(x))
 
 
+def fallback_spend(st: Any, k: str, e: dict[str, Any], mine: dict[str, Any]) -> dict[str, Any]:
+    """park-wakes-redo S4: the fields of job K's spend and reservations its local fallback MINE takes along, so the copy that
+    runs counts on and brings them back whole (migrate_local's `set`). They are those of the store's copy, which nobody
+    claims (a re-key writes the replaced fallback's there first), read from the write's own round: a fetch after it could
+    fail, and the put is made. A copy that does not show E is unread: said, and every redrive of the job is refused
+    until the fallback goes home (redrive.py's `reread`). Its run goes on."""
+    was, key = getattr(st, "offline", None), st.down_key() if hasattr(st, "down_key") else None
+    mark = _DOWN.get(key)
+    try:
+        prior = _as_dict(st.view()[0].get(k))
+    except (Unreachable, Torn):
+        prior = {}
+    st.offline = was   # the put landed: its caller says so by this, and the home's mark is the write's too
+    _DOWN.pop(key, None)
+    if mark is not None:
+        _DOWN[key] = mark
+    if prior.get("id") != e["id"]:
+        event("scope-spend-unread", key=k, store=st.name)
+        prior = {"redrive": {"tries": None, "unread": []}}
+    out = {f: mine[f] for f in ("redrive", "park_gen") if f in mine}
+    redrive_lib().carry(out, prior)
+    if "redrive" in out and ledger(mine):   # a run's number says which reservation it settles: one numbering for both copies
+        out["lease_n"] = max(_whole(mine.get("lease_n")), _whole(prior.get("lease_n")))
+    return out
+
+
 def local_fallback_put(loc, st, put, drop_unread=False):
     """Reserve shared branch ownership before making a local fallback claimable. A durable local intent recovers
     a crash on either side of the shared CAS; an unread or busy shared store never grants local ownership.
@@ -2963,8 +2989,14 @@ def local_fallback_put(loc, st, put, drop_unread=False):
         try:
             result = None
             if rekey:
+                # the local entry's spend is the job's: the store's older copy takes it in the same write (fallback_spend
+                # reads it back, after a crash too), bar a done job's or another branch's, which the new job never takes
                 fields = {f: None for f in rekey if f not in reservation}
+                if ledger_state(rekey) != "done" and (rekey.get("branch"), rekey.get("repo")) == (e.get("branch"), e.get("repo")):
+                    fields.update({f: rekey.get(f) for f in ("redrive", "park_gen")})
                 fields.update(reservation)
+                if "unread" in _as_dict(fields.get("redrive")):   # the store's own reads: it stands until `reread`
+                    fields = {f: v for f, v in fields.items() if f not in ("redrive", "park_gen")}
                 result = st.do([{"op": "set", "key": k, "migration": rekey["id"], "fields": fields, "mover": True,
                                  "cond": {"id": rekey["id"], "state": TRANSFERRING, "local_owner": rekey.get("from")}}],
                                "re-key local ownership of %s" % k, defer=False)[0]
@@ -2978,9 +3010,10 @@ def local_fallback_put(loc, st, put, drop_unread=False):
         if result not in ("queued", "replaced"):
             undo()
             return result
+        fields = dict(fallback_spend(st, k, e, _as_dict(loc._read().get(k))),
+                      state="queued", fallback_pending=None, fallback_replaces=None)
         result = loc.do([{"op": "set", "key": k, "migration": e["id"],
-                          "cond": {"id": e["id"], "state": TRANSFERRING},
-                          "fields": {"state": "queued", "fallback_pending": None, "fallback_replaces": None}}], "activate local fallback %s" % k)[0]
+                          "cond": {"id": e["id"], "state": TRANSFERRING}, "fields": fields}], "activate local fallback %s" % k)[0]
         if result != "set":
             raise Unreachable("local fallback ownership could not be activated")
         return "queued"
@@ -6532,6 +6565,10 @@ def vendor_end_settle(k: str, e: dict, rec: dict, repo: str, h: str, qid: str,
     return op
 
 
+# the marks by which an entry says a run of its step left a build on the branch, or a wake's resume is still owed
+BUILT_MARKS = ("vendor_pending_built", "vendor_retry_built", "vendor_limit_built", "vendor_wake")
+
+
 def vendor_park(op, e, code, cls=None, reason=None, rec=None):
     """OP, a vendor hold's settle of job E, with its park (park-prevention S2): its scanned sentence and the wake of
     CODE's row, none once the step's wakes have queued it holdcode's WAKE_MAX times (a person's, carded: no loop).
@@ -6549,6 +6586,8 @@ def vendor_park(op, e, code, cls=None, reason=None, rec=None):
     op["park"] = {"reason": reason or "its vendor build ended %s: %s" % (outcome, pw), "why": why, "wake": wake}
     if cls:
         op["park"]["cls"] = cls
+    if _as_dict(rec).get("built") or any(e.get(f) for f in BUILT_MARKS):
+        op["park"]["vendor_built"] = True   # park-wakes-redo S4: a redrive of this park resumes the build (ledger_woke)
     return op
 
 
@@ -6737,6 +6776,7 @@ def queue_blame() -> Any:
 
 
 _REDRIVE: list[Any] = []
+REDRIVE = "redrive"   # redrive.py's conditional operation on a park: judged there, never outboxed (park-wakes-redo S4)
 
 
 def redrive_lib() -> Any:
@@ -7469,6 +7509,11 @@ def _op_move_blame_fields(
     kind: Optional[str], op: dict[str, Any], before: Optional[dict[str, Any]], after: Optional[dict[str, Any]],
     line: dict[str, Any],
 ) -> None:
+    if kind == REDRIVE:
+        # park-wakes-redo S4 (R5): the pass's own word, on the park it was judged on, whether or not it left it
+        line.update(word=kind, by=op.get("by"), act=op.get("act"), result=op.get("result"), rid=op.get("rid"),
+                    job_id=_as_dict(after).get("job_id"), lease=(before or {}).get("lease_n"), code=op.get("code"),
+                    tip=op.get("tip"))
     if kind in ("put", "unpark") and op.get("person"):
         line["person"] = True
     if line.get("move") == "claim" and isinstance(after, dict):
@@ -7575,7 +7620,8 @@ HANDBACK_CLS = "handback"   # the park's class: a hand-back's, woken by its caus
 HANDBACK_LIMITS = {"wait": "wharf-runs/handback-wait", "wait_max": "wharf-runs/handback-wait-max",
                    "park": "wharf-runs/handback-park"}
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
-                 "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries")
+                 "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries",
+                 "redrive", "park_gen")
 CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
 
 
@@ -7860,6 +7906,9 @@ def ledger_carry(new, cur, op, fresh=False):
     its waits too, unless it is a person's word (R6: no put clears a park, restarts a budget or lowers a lease number).
     FRESH, a put of another kind or another tip (apply_op's fresh_tip): the old step's waits say nothing of it, so its
     backoff, its cut run's continue and its host skips stay behind, as today's queued road drops refused_by for it."""
+    # park-wakes-redo S4: the job's machine tries are its own, a person's put included; first, as NEW's own record is
+    # judged by NEW's own history, which the loop replaces
+    redrive_lib().carry(new, cur)
     for f in ("job_id", "step", "step_since", "history", "not_before", "continue", "next", "replace", "expiries",
               "handbacks"):
         if f in ("replace", "next") and (op.get("replace") or op.get("person")):
@@ -9034,7 +9083,7 @@ def ledger_replace(entries, k, cur, live=None, keep_on=None, t=None, ran_on=None
     if ledger(rep) and rep.get("job_id") == cur.get("job_id"):
         # the same job going on (a resume's answer held behind its run, S3): its attempts as they stand now, the settled
         # one included, and the holder's recorded --next, never the copy taken when the answer came (S3's review)
-        for f in ("history", "step", "step_since"):
+        for f in ("history", "step", "step_since", "redrive", "park_gen"):
             if f in cur:
                 rep[f] = copy.deepcopy(cur[f])
         if isinstance(cur.get("next"), dict):
@@ -9981,6 +10030,8 @@ def _ledger_settle_after(
                     wake=op["park"].get("wake"), why=op["park"].get("why") or op.get("park_why"))
         if op["park"].get("pending"):
             cur["park"]["pending"] = True   # vendor_pending_op's park: pending_park keeps its resume mark
+        if op["park"].get("vendor_built"):
+            cur["park"]["vendor_built"] = True   # vendor_park's proof of a build, gone with the park
         settle_fields(cur, op, claim=False)
         if op["park"].get("claude"):
             try:
@@ -10222,12 +10273,39 @@ def pending_park(e):
     return park.get("code") in PENDING_PARKS or bool(park.get("pending"))
 
 
+def ledger_woke(cur: dict[str, Any], op: dict[str, Any], t: int, redrive: bool) -> bool:
+    """CUR's fields as a proved wake OP (the sweep's, or a REDRIVE's) queues its step again at T, for ledger_unpark; True
+    where the next run goes on from an earlier one's requeue marks."""
+    # park-prevention S2: a proved wake queues the same step again, never with the held attempt's tip (a
+    # later built park would read that tip as the job's and refuse its landing's put at the new one), its
+    # end's words or a spent retry's. `vendor_wake` makes the next run a resume (run-vendor: the build is on
+    # the branch, the loop goes on from its check), and `woke_n` counts the wakes vendor_end_op bounds
+    # A redrive wakes parks of every cause: it resumes only a build an end proved (an earlier wake's resume word, still
+    # owed, says so too), and says `woke` only of a step that ran, as BASE_WAKE does
+    built = not redrive or bool(park_of(cur).get("vendor_built")) or any(cur.get(f) for f in BUILT_MARKS)
+    ran = not redrive or any(a.get("session") for a in step_attempts(cur))
+    went_on = not ran and bool(cur.get("continue") or cur.get("requeued_from") or cur.get("requeued_at"))
+    for f in ("tip", "vendor_end_session", "vendor_next", "vendor_retry_why", "vendor_retry_built", "vendor_wake"):
+        cur.pop(f, None)
+    if ran:
+        cur["woke"] = {"wake": op.get("wake"), "at": t, "why": str(op.get("why") or "")[:200]}
+    cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
+    if built:
+        said = str(op.get("why") or op.get("wake") or "")
+        if redrive:   # run-vendor words it by its first word; the park's row, as its code is a run's own word, unscanned
+            said = ": ".join(["redrive " + hold_mod().describe(cur, park_of(cur))["row"]] + [str(op["why"])] * bool(op.get("why")))
+        cur["vendor_wake"] = said[:200]
+    step_fresh(cur)   # its claims so far were the held runs', never refusals: no queue-stuck count carried
+    return went_on
+
+
 def ledger_unpark(cur, op, st, t):
-    """(changed, result) for an unpark word OP on ledger entry CUR in state ST at T: a person's, or the park's own wake
-    proved true (ledger_op)."""
+    """(changed, result) for an unpark word OP on ledger entry CUR in state ST at T: a person's, the park's own wake
+    proved true (ledger_op), or a redrive its own reducer judged (redrive.py's wake, park-wakes-redo S4)."""
+    redrive = op.get("op") == REDRIVE
     if st != PARKED:
         return False, "not parked"
-    if not op.get("person") and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
+    if not op.get("person") and not redrive and not (op.get("wake") and op.get("wake") == park_of(cur).get("wake")):
         return False, "refused: a person, or its own wake"
     if op.get("changed_brief"):
         if not op.get("person") or cur.get("kind") == FINISH:
@@ -10243,17 +10321,8 @@ def ledger_unpark(cur, op, st, t):
         cur["base_woke"] = {"at": t, "why": str(op.get("why") or "")[:200], "tips": str(op.get("tips") or "")[:200]}
         cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
         step_fresh(cur)
-    elif not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
-        # park-prevention S2: a proved wake queues the same step again, never with the held attempt's tip (a
-        # later built park would read that tip as the job's and refuse its landing's put at the new one), its
-        # end's words or a spent retry's. `vendor_wake` makes the next run a resume (run-vendor: the build is on
-        # the branch, the loop goes on from its check), and `woke_n` counts the wakes vendor_end_op bounds
-        for f in ("tip", "vendor_end_session", "vendor_next", "vendor_retry_why", "vendor_retry_built"):
-            cur.pop(f, None)
-        cur["woke"] = {"wake": op.get("wake"), "at": t, "why": str(op.get("why") or "")[:200]}
-        cur["woke_n"] = int(_num(cur.get("woke_n"))) + 1
-        cur["vendor_wake"] = str(op.get("why") or op.get("wake") or "")[:200]
-        step_fresh(cur)   # its claims so far were the held runs', never refusals: no queue-stuck count carried
+    elif redrive or not op.get("person") and op.get("wake") in hold_mod().SWEEP_WAKES:
+        went_on = ledger_woke(cur, op, t, redrive)
     else:
         # a person's word starts the step afresh: no earlier wake's resume word or count (the S2 build review);
         # an answer's wake is no CI resume, so an earlier CI wake's resume word goes (its count stays the step's)
@@ -10776,7 +10845,7 @@ def ledger_resume(entries, op, cur):
     why = resume_shape(new, op, True)
     if why:
         return False, why
-    for f in ("job_id", "step", "step_since", "history"):
+    for f in ("job_id", "step", "step_since", "history", "redrive", "park_gen"):
         if f in cur:
             new[f] = copy.deepcopy(cur[f])
     new["lease_n"] = max(ledger_lease(cur, op), _whole(new.get("lease_n")))
@@ -10803,6 +10872,8 @@ def apply_op(entries, op):
         keep_cut_hosts(entries[k], before, op)
         if op.get("actor") in ACTORS:
             stamp_actor(entries[k], before, op)
+    if changed and entries.get(k):
+        number_park(entries[k], before)
     tip = _as_dict(before.get("park")).get("tip") if op.get("same_end") else op.get(AT_TIP)
     if changed and tip and entries.get(k) and kind_stops(op):
         stamp_park_tip(entries[k], before, tip)
@@ -10810,8 +10881,19 @@ def apply_op(entries, op):
 
 
 def kind_stops(op):
-    """Whether OP's commit is a stop's: any op's but the four that put or wake an entry (op_moves says theirs)."""
-    return op.get("op") not in ("put", "resume", "unpark", "land")
+    """Whether OP's commit is a stop's: any op's but those that put or wake an entry (op_moves says theirs)."""
+    return op.get("op") not in ("put", "resume", "unpark", "land", REDRIVE)
+
+
+def number_park(e: dict[str, Any], before: dict[str, Any]) -> None:
+    """park-wakes-redo S4: `park_gen` numbers entry E's parks, as one second can hold two; a park only reworded (its
+    tip, its live host) is the same one. A proved delivery (`redrive_receipt`) leaves with the park it was made for."""
+    was, park = _as_dict(before.get("park")), _as_dict(e.get("park"))
+    if e.get("state") == PARKED and (before.get("state") != PARKED or [was.get(f) for f in ("at", "code")] != [park.get(f) for f in ("at", "code")]):
+        e["park_gen"] = max(_whole(before.get("park_gen")), _whole(e.get("park_gen"))) + 1
+    elif e.get("state") == PARKED:
+        return
+    e.pop("redrive_receipt", None)
 
 
 def stamp_park_tip(e, before, tip):
@@ -10866,6 +10948,8 @@ def stamp_actor(e, before, op):
         return
     elif act != "person" and e.get("kind") == FINISH and before.get("state") in LIVE and e.get("state") == "queued":
         return
+    elif kind == REDRIVE and before.get("state") == e.get("state"):
+        return   # a reservation or its end: whose word the park stands by is unchanged
     elif kind == "set":
         was, st = before.get("state"), e.get("state")
         if was == st and not op.get("mover"):
@@ -10893,6 +10977,8 @@ def _apply_op(entries, op):
     if cur and cur.get("state") == TRANSFERRING and kind != "claim" and op.get("migration") != cur.get("id") \
             and not (cur.get("local_owner") and op.get("fallback") == cur.get("id")):
         return False, "busy transferring to its scope's queue"
+    if kind == REDRIVE:
+        return redrive_lib().apply(SimpleNamespace(**globals()), cur, op) if cur else (False, "gone")
     if kind == "put":
         new = dict(op["entry"])
         held = _as_dict((cur or {}).get("work"))
@@ -31753,6 +31839,8 @@ def migrate_local(h=None):
                         else:
                             loc.sync(k)   # an earlier reservation's fsync may have failed before the shared put
                         drop["cond"]["state"] = TRANSFERRING
+                        if own_fallback:
+                            redrive_lib().reread(new, cur)
                         try:
                             r = st.do([{"op": "set", "key": k, "migration": e["id"],
                                         "cond": {"id": e["id"], "state": TRANSFERRING, "local_owner": h},

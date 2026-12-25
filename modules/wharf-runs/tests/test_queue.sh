@@ -5554,9 +5554,9 @@ python3 "$(dirname "$0")/test_park_rows.py" "$QB" "$T" > "$T/rows.out" 2>&1
 check "$?" "0" "S2's cases (tests/test_park_rows.py)"
 cat "$T/rows.out"
 qreset
-echo "park-wakes-redo S3, every park listed by hand: lift --cleared --dry-run"
+echo "park-wakes-redo S3 and S4, every park listed by hand (lift --cleared --dry-run) and the ledger's conditional operation"
 python3 "$(dirname "$0")/test_redrive.py" "$QB" "$T" > "$T/redrive.out" 2>&1
-check "$?" "0" "S3's cases (tests/test_redrive.py)"
+check "$?" "0" "S3's and S4's cases (tests/test_redrive.py)"
 cat "$T/redrive.out"
 qreset
 echo "queue-no-eat S5, the reservation and the returning host: R7-R10, fixture races, reserve-ttl, uncertain, shadow, salvage"

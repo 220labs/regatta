@@ -1137,6 +1137,219 @@ class ConfirmedFixes(unittest.TestCase):
         self.assertNotIn(self.key, self.loc.entries())
         self.assertEqual(self.st.entries()[self.key]["id"], self.e["id"])
 
+    def redriven(self, topic, n=3):
+        """A queued job of the local store whose machine tries (N) and asks are spent, an ask of it not yet confirmed."""
+        self.key, tip = "vault--" + topic, "a" * 40
+        held = {"send": {"rid": "c" * 32, "tip": tip, "at": 9, "host": "laptop", "park": {"id": topic, "job": "d" * 32, "lease": 2, "gen": 1,
+                                                                                         "at": 5, "code": "other", "tip": tip}}}
+        row = {tip + " other": {"n": n, "waits": 1, "at": 9}}
+        self.e = dict(self.e, id=topic, key=self.key, branch="claude/laptop/2026-11-16-" + topic, job_id="d" * 32, step=1, step_since=0,
+                      history=[], lease_n=2, park_gen=1, tip=tip, redrive={"tries": row, "relays": dict(row), "held": held})
+        return tip
+
+    def redrive(self, store, act, **kw):
+        rd, ns = q.redrive_lib(), SimpleNamespace(**vars(q))
+        return rd.commit(ns, store, rd.operation(ns, store, self.key, store.entries()[self.key], act, **kw))
+
+    def test_no_copy_of_a_moved_job_grants_a_fourth_try(self):
+        for cut in ("none", "before", "after"):
+            with self.subTest(cut=cut):
+                tip = self.redriven("redrive9-" + cut)
+                self.local_put()
+                real, was = self.st.do, self.loc.entries()[self.key]["redrive"]
+                def publish(ops, *a, **kw):
+                    self.assertEqual(self.redrive(self.loc, "close", rid="c" * 32, result="failed"), "busy transferring to its scope's queue")
+                    if cut != "before":
+                        got = real(ops, *a, **kw)
+                    if cut != "none":
+                        raise PowerLoss
+                    return got
+                with patch.object(self.st, "do", side_effect=publish):
+                    with contextlib.suppress(PowerLoss):
+                        q.migrate_local("laptop")
+                if cut != "none":
+                    self.assertEqual(self.loc.entries()[self.key]["state"], q.TRANSFERRING)
+                    self.assertEqual(self.redrive(self.loc, "wake", tip=tip), "busy transferring to its scope's queue")
+                    q.migrate_local("laptop")
+                self.assertNotIn(self.key, self.loc.entries())
+                self.assertEqual(self.st.entries()[self.key]["redrive"], was, "each count, its delay and the open ask, unchanged")
+                park = {"code": "other", "why": "HTTP 503 from the routing service", "at": 5, "tip": tip, "by": "buildbox"}
+                self.st.do([{"op": "set", "key": self.key, "fields": {"state": "parked", "park": park}}], "parked again at that tip")
+                self.assertEqual(self.redrive(self.st, "wake", tip=tip), "refused: its 3 tries are spent")
+                self.assertEqual(self.redrive(self.st, "send"), "refused: its 3 tries are spent")
+                self.assertEqual(self.redrive(self.st, "close", rid="c" * 32, result="failed"), "closed", "the ask's end finds it here")
+
+    def test_a_local_fallback_takes_the_spend_along_and_brings_it_back(self):
+        tip = self.redriven("redrive9-fallback", n=2)
+        spend = self.e["redrive"]
+        self.assertEqual(self.st.do([{"op": "put", "key": self.key, "entry": self.e}], "the shared job"), ["queued"])
+        put = {"op": "put", "key": self.key, "person": True,
+               "entry": {**{f: self.e[f] for f in ("key", "repo", "branch", "tip")}, "id": "fallback", "state": "queued", "from": "laptop",
+                         "put_at": q.now(), "queued_at": q.now(), "args": [], "env": {}}}
+        # a home that answers the write and no fetch after it: the put is made, and says so
+        with patch.object(self.st, "entries", side_effect=q.Unreachable("down")):
+            self.assertEqual(q.local_fallback_put(self.loc, self.st, put, drop_unread=True), "queued")
+        local = self.loc.entries()[self.key]
+        self.assertEqual((local["redrive"], local["park_gen"]), (spend, 1))
+        spent = dict(spend, tries={tip + " other": {"n": 3, "waits": 1, "at": 30}}, held={})
+        self.loc.do([{"op": "set", "key": self.key, "fields": {"redrive": spent, "park_gen": 4}}], "spent here, its ask closed")
+        # a second put here re-keys the store's copy, whose spend is the older one: the local one stands, over a power cut too
+        again, real = dict(put, entry=dict(put["entry"], id="again")), self.loc.do
+        def cut(ops, why, *a, **kw):
+            if why.startswith("activate"):
+                raise PowerLoss
+            return real(ops, why, *a, **kw)
+        with patch.object(self.loc, "do", side_effect=cut), self.assertRaises(PowerLoss):
+            q.local_fallback_put(self.loc, self.st, again)
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, again), "queued")
+        self.assertEqual(self.loc.entries()[self.key]["redrive"], spent)
+        q.migrate_local("laptop")
+        self.assertNotIn(self.key, self.loc.entries())
+        got = self.st.entries()[self.key]
+        self.assertEqual((got["id"], got["redrive"], got["park_gen"]), ("again", spent, 4))
+
+    def test_a_cut_after_a_plain_reserve_keeps_the_stores_newer_spend(self):
+        tip = self.redriven("redrive9-reserve", n=1)
+        self.st.do([{"op": "put", "key": self.key, "entry": self.e}], "the shared job")
+        put = lambda i: {"op": "put", "key": self.key, "person": True, "entry": {**{f: self.e[f] for f in ("key", "repo", "branch", "tip")}, "id": i,
+                         "state": "queued", "from": "laptop", "put_at": q.now(), "queued_at": q.now(), "args": [], "env": {}}}
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, put("first")), "queued")
+        # the shared copy left that fallback meanwhile (its host was retired), and spent more
+        newer = dict(self.st.entries()[self.key], id="elsewhere", state="queued", lease_n=6, park_gen=4,
+                     redrive={"tries": {tip + " other": {"n": 2, "waits": 1, "at": 40}}, "held": {}})
+        for f in ("local_owner", "fallback_store", "fallback_url", "fallback_local", "fallback_pending"):
+            newer.pop(f, None)
+        base = self.st.fetch()
+        entries = self.st.read(base)
+        entries[self.key] = newer
+        self.assertEqual(self.st.push(self.st.write(entries, "moved on"), base)[0], "ok")
+        real = self.loc.do
+        def cut(ops, why, *a, **kw):
+            if why.startswith("activate"):
+                raise PowerLoss
+            return real(ops, why, *a, **kw)
+        with patch.object(self.loc, "do", side_effect=cut), self.assertRaises(PowerLoss):
+            q.local_fallback_put(self.loc, self.st, put("second"))
+        q.migrate_local("laptop")
+        got = self.st.entries()[self.key]
+        self.assertEqual((got["id"], got["redrive"]["tries"][tip + " other"]["n"], got["park_gen"]), ("second", 2, 4))
+
+    def test_a_start_a_later_run_settled_stays_settled_over_an_older_copy(self):
+        tip = "a" * 40
+        start = {"start": {"rid": "b" * 32, "tip": tip, "at": 9, "host": "laptop", "park": {"id": "x", "job": "d" * 32, "lease": 2, "gen": 1,
+                                                                                         "at": 5, "code": "G1", "tip": tip}}}
+        for n, theirs in enumerate((None, {"tries": {tip + " G4": {"n": 1, "waits": 0, "at": 3}}}, {"held": start})):
+            with self.subTest(older=theirs):
+                self.redriven("redrive9-settled%d" % n, n=1)
+                self.e.update(lease_n=3, history=[{"i": 0, "n": 3, "host": "laptop", "cls": "host", "code": "disk"}],
+                              redrive=dict(self.e["redrive"], held=start))
+                older = dict(self.e, id="older", put_at=1, history=[], lease_n=2)
+                older.pop("redrive")
+                self.assertEqual(self.st.do([{"op": "put", "key": self.key, "entry": dict(older, **({"redrive": theirs} if theirs else {}))}],
+                                            "an older put"), ["queued"])
+                self.local_put()
+                q.migrate_local("laptop")
+                got = self.st.entries()[self.key]
+                self.assertEqual((got["id"], got["redrive"]["held"], got["redrive"]["tries"][tip + " other"]["n"]), (self.e["id"], {}, 1))
+
+    def test_another_branchs_fallback_gives_a_new_job_nothing(self):
+        self.redriven("redrive9-branch")
+        self.st.do([{"op": "put", "key": self.key, "entry": self.e}], "the shared job")
+        put = lambda i, branch: {"op": "put", "key": self.key, "person": True, "entry": dict({f: self.e[f] for f in (
+            "key", "repo", "tip", "state", "put_at", "queued_at", "args", "env")}, id=i, branch=branch, job_id=i * 32, step=1, step_since=0,
+            history=[], lease_n=0, **{"from": "laptop"})}
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, put("e", self.e["branch"])), "queued")
+        # its run's end while the home does not answer: a tombstone here, the shared reservation standing
+        p = self.loc.dir / (self.key + ".json")
+        p.write_text(json.dumps(dict(json.loads(p.read_text()), state="ended", outcome="failed", kind="finish", ended_at=9)))
+        self.assertTrue(q.ledger_tomb(self.loc.entries()[self.key]))
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, put("f", self.e["branch"].replace("laptop", "buildbox"))), "queued")
+        for store in (self.loc, self.st):
+            self.assertFalse({"redrive", "park_gen"} & set(store.entries()[self.key]), store.name)
+
+    def test_a_done_fallbacks_spend_is_no_new_jobs(self):
+        self.redriven("redrive9-done")
+        self.e["redrive"]["held"] = {}
+        self.st.do([{"op": "put", "key": self.key, "entry": self.e}], "the shared job")
+        new = lambda i: {"op": "put", "key": self.key, "person": True, "entry": dict({f: self.e[f] for f in (
+            "key", "repo", "branch", "tip", "state", "put_at", "queued_at", "args", "env")}, id=i, job_id=i * 32, step=1, step_since=0,
+            history=[], lease_n=0, **{"from": "laptop"})}
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, new("e")), "queued")
+        local = self.loc.entries()[self.key]
+        self.assertEqual((local["redrive"], local["lease_n"]), (self.e["redrive"], 2), "with its lease number, which settles a start")
+        self.loc.do([{"op": "set", "key": self.key, "fields": {"state": "done", "proof": {"road": "cancelled"}}}], "cancelled")
+        self.assertEqual(q.local_fallback_put(self.loc, self.st, new("f")), "queued")
+        for store in (self.loc, self.st):
+            self.assertFalse({"redrive", "park_gen"} & set(store.entries()[self.key]), store.name)
+
+    def test_a_spend_nobody_read_back_stops_the_redrives_alone(self):
+        got = q.fallback_spend(SimpleNamespace(view=lambda: ({}, "down"), name="scope=x"), "k", {"id": "a"}, {"park_gen": 1})
+        self.assertEqual((sorted(got), got["redrive"]["tries"]), (["park_gen", "redrive"], None))
+        with self.assertRaises(ValueError):
+            q.redrive_lib().spent(got, "tries", "other", "a" * 40)
+
+    def test_a_spend_nobody_read_back_is_read_as_the_fallback_goes_home(self):
+        for second in (False, True):   # a second put here re-keys the store's copy, which keeps its own record then too
+            with self.subTest(second=second):
+                tip = self.redriven("redrive9-home%d" % second, n=2)
+                spend = self.e["redrive"]
+                self.st.do([{"op": "put", "key": self.key, "entry": self.e}], "the shared job")
+                put = lambda i: {"op": "put", "key": self.key, "person": True, "entry": {**{f: self.e[f] for f in ("key", "repo", "branch", "tip")},
+                                 "id": i, "state": "queued", "from": "laptop", "put_at": q.now(), "queued_at": q.now(), "args": [], "env": {}}}
+                said, real = [], q.event
+                with patch.object(self.st, "view", side_effect=q.Torn("cut")), patch.object(q, "event", lambda kind, **kw: (said.append(kind), real(kind, **kw))):
+                    self.assertEqual(q.local_fallback_put(self.loc, self.st, put("one")), "queued")
+                    if second:
+                        self.assertEqual(q.local_fallback_put(self.loc, self.st, put("two")), "queued")
+                self.assertIn("scope-spend-unread", said)
+                with self.assertRaises(ValueError):
+                    q.redrive_lib().spent(self.loc.entries()[self.key], "tries", "other", tip)
+                self.assertEqual(self.st.entries()[self.key]["redrive"], spend)
+                q.migrate_local("laptop")
+                self.assertNotIn(self.key, self.loc.entries())
+                got = self.st.entries()[self.key]
+                self.assertEqual((got["id"], got["state"], got["redrive"], got["park_gen"]), ("two" if second else "one", "queued", spend, 1))
+        rd, tip = q.redrive_lib(), "a" * 40
+        row = lambda n: {"tries": {tip + " other": {"n": n, "waits": 0, "at": n}}, "relays": {}, "held": {}}
+        got = {"redrive": {"tries": None, "unread": [row(2)]}, "park_gen": 1}
+        rd.reread(got, {"redrive": row(1), "park_gen": 3})
+        self.assertEqual((got["redrive"], got["park_gen"]), (row(2), 3), "what the fallback spent itself counts too")
+        for mine, theirs in ((row("x"), row(1)), (row(1), {"tries": None, "unread": []})):
+            got = {"redrive": {"tries": None, "unread": [mine]}}
+            rd.reread(got, {"redrive": theirs})
+            self.assertIn("unread", got["redrive"], "one that still does not read opens no budget")
+
+    def test_a_put_over_an_older_shared_copy_keeps_the_higher_counts(self):
+        tip = self.redriven("redrive9-over", n=1)
+        shared = dict(self.e, id="older", put_at=1, redrive={"tries": {tip + " other": {"n": 2, "waits": 0, "at": 20}, tip + " no-brief": {"n": 1, "waits": 0, "at": 3}}})
+        rd, new = q.redrive_lib(), dict(self.e)
+        self.assertEqual(self.st.do([{"op": "put", "key": self.key, "entry": shared}], "an older put"), ["queued"])
+        self.local_put()
+        q.migrate_local("laptop")
+        got = self.st.entries()[self.key]["redrive"]
+        self.assertNotIn("closed", got)
+        self.assertEqual(got["tries"], {tip + " other": {"n": 2, "waits": 1, "at": 20}, tip + " no-brief": {"n": 1, "waits": 0, "at": 3}})
+        self.assertEqual((got["relays"], got["held"]), (self.e["redrive"]["relays"], self.e["redrive"]["held"]))
+        start = lambda rid, lease: {"start": {"rid": rid, "at": lease, "park": {"lease": lease}}}
+        for shut, other in ((["mine"], []), ([], ["mine"])):
+            got = {"redrive": {"held": start("mine", 7), "closed": shut}}
+            rd.carry(got, {"redrive": {"held": start("mine", 7) if shut else {}, "closed": other, "more": 1}})
+            self.assertEqual((got["redrive"]["held"], got["redrive"]["closed"]), ({}, ["mine"]), "one closed in either copy stays closed")
+        for mine, theirs in ((7, 3), (3, 7)):
+            got = {"redrive": {"held": start("mine", mine)}, "park_gen": mine}
+            rd.carry(got, {"redrive": {"held": start("theirs", theirs)}, "park_gen": theirs})
+            self.assertEqual((got["redrive"]["held"]["start"]["park"]["lease"], got["park_gen"]), (7, 7), "the later reservation stays")
+        rd.carry(new, dict(shared, redrive={"tries": {tip + " other": {"n": 1}}}))
+        with self.assertRaises(ValueError):
+            rd.spent(new, "tries", "other", tip)
+        flat = len(json.dumps(new))
+        for _ in range(3):
+            rd.carry(new, dict(new, redrive=dict(new["redrive"], more=1)))
+        self.assertLess(len(json.dumps(new)), flat + 60, "a record merged again does not grow")
+        rd.carry(new, shared)
+        with self.assertRaises(ValueError):
+            rd.spent(new, "tries", "other", tip)   # nor does a later copy that reads forget it
+
     def test_transfer_recovers_after_peer_consumed_it_and_receipt_is_old(self):
         self.local_put()
         real = self.st.do

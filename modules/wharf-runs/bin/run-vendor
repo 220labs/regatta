@@ -4585,8 +4585,10 @@ def run(a):
                            "check and review rounds go on from this tip.")
             elif resuming and wake_resume:
                 # park-prevention S3: a remedy's return is a wake too, its hold settled by a Claude remedy run
-                held_for = ("its hold, which a Claude remedy run settled since" if str(state["vendor_wake"]).startswith(
-                    "remedy ") else "CI, which has answered since")
+                # and so is the queue's own redrive of a stop whose cause has gone (park-wakes-redo S4)
+                held_for = {"remedy": "its hold, which a Claude remedy run settled since",
+                            "redrive": "a stop whose cause has gone since"}.get(
+                                str(state["vendor_wake"]).split(" ", 1)[0], "CI, which has answered since")
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and held for " + held_for
                            + " (" + str(state["vendor_wake"])[:200] + "). Read what the branch "
                            "holds and finish what the brief still asks; commit nothing when nothing is left, and the "

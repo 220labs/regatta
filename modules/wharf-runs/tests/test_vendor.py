@@ -6784,6 +6784,17 @@ sys.exit(m.main())
         self.assertIn("held for CI, which has answered since (CI green on bbbbbbbb", prompt)
         self.assertNotIn("usage limit", prompt)
 
+    def test_a_build_the_queue_redrove_resumes_and_is_not_told_of_ci(self):
+        # park-wakes-redo S4: the redrive's own word, as ledger_woke writes it
+        self.small_seed()
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        d = self.state(); d.update(vendor_wake="redrive other: the routing service answers again"); self.record.write_text(json.dumps(d))
+        r = self.launch(NO_COMMIT="1", CLEAN_REVIEWS="1", BUILD_ANSWER="Nothing left to add.")
+        self.assertEqual(self.state()["outcome"], "clean", r.stdout + r.stderr)
+        self.assertIn("held for a stop whose cause has gone since (redrive other: the routing", self.calls()[0]["prompt"])
+
     def test_a_later_steps_retry_over_an_earlier_build_still_must_commit(self):
         # the failed run committed nothing (no vendor_retry_built), though the branch holds an earlier step's build
         self.small_seed()

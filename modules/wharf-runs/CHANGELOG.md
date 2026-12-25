@@ -28,6 +28,15 @@
   replay keeps a stop older than the end origin holds as evidence alone, and an end or an
   answer that never saw origin's newer stop leaves it standing. A vendor's split hand-over stands under an attended stop and its go-on (`tests/test_attended_loop.py`,
   `tests/test_split_handover.py`).
+- park-wakes-redo S4 (2026-12-24): the ledger takes one conditional operation on a parked job, `redrive`, and nothing sends
+  it yet. It wakes a build into its same step, or reserves one landing start or one ask, only while the entry is
+  exactly as the proposal read it. A wake or a start spends one of three tries of that commit and that stop code, an ask one of three
+  of its own; both counts stay through a wake, a new park, a person's put, the next step and a move between stores. A
+  reservation is closed by its own id alone, and stays closed when two copies of the job meet, and only a confirmed wait gives its try back. Refused: an owner's park, a run that may be
+  live, work origin lacks, a spent step (its unfinished runs too), a wake past `WAKE_MAX`, a try before its delay, and anything that does not
+  read, or an ask over a start still going. It never waits in an outbox, and no answer from the queue's home lets nothing start. The
+  breaker frees a job's evidence only when it leaves the park. A build so resumed is told of a stop whose cause has gone,
+  not of CI (`bin/redrive.py`, `tests/test_redrive.py`, `tests/test_scope_queue.sh`).
 - park-wakes-redo S3 (2026-12-24): `dispatch-queue lift --cleared --dry-run [--json]` lists every park in the stores a host
   reaches, oldest first and uncapped: the job, its code, who moves next and by what handler, the proof it needs, the
   move, why it stays, its card's deadline and what the owner owes. It reads committed entries only. A store or entry that

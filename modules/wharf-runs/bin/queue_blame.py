@@ -514,6 +514,7 @@ def _apply_park(entry: dict[str, Any], now: int, reason: str, cls: str, code: st
         "reason": str(reason)[:200], "cls": cls, "code": str(code or "")[:120],
         "at": now, "by": by or "-", "wake": None, "by_evidence": True, "poison": True,
     }
+    entry["park_gen"] = _whole(entry.get("park_gen")) + 1   # park-wakes-redo S4: parked again in one write, another park
     last = (entry.get("history") or [{}])[-1]
     if isinstance(last, dict) and last.get("tip") and last.get("n") == entry.get("lease_n"):
         entry["park"]["tip"] = last["tip"]   # queue-root-cause S17: where this job's own last attempt ended, by its settle
@@ -677,7 +678,7 @@ def _trip_breaker(
                 and len(counted(ee)) < lim["attempts"] and len(failed(ee)) < lim["attempts_hard"]
                 and len([x for x in counted(ee) if x.get("cls") == "unfinished"]) <= lim["unfinished"]):
             ee["state"] = QUEUED
-            for f in ("park", "arm_busy_since", "arm_shut_since"):   # parked, it waited on no arm: the sweep stamps anew
+            for f in ("park", "redrive_receipt", "arm_busy_since", "arm_shut_since"):   # parked, it waited on no arm: the sweep stamps anew
                 ee.pop(f, None)
             state["job_parks"].pop(ek, None)
             state["log"].append({"at": now, "key": ek, "move": "unparked", "why": "a host that failed it was the cause"})
@@ -967,6 +968,16 @@ def fold_moves(
                 shadow[k]["state"] = QUEUED
                 shadow[k].pop("park", None)
             state["job_parks"].pop(k, None)
+            continue
+        if word == "redrive" and k:
+            # park-wakes-redo S4: only a wake (or a proof) leaves the park; an ask, a wait or a reserved start keeps it
+            if m.get("state") in (QUEUED, DONE):
+                if m.get("act") == "wake" and claimed_at.get(k) != at:   # a claim of that second is newer, as at a put
+                    clear_trial_for_key(state, k)
+                if k in shadow:
+                    shadow[k]["state"] = m["state"]
+                    shadow[k].pop("park", None)
+                state["job_parks"].pop(k, None)
             continue
         if word == "poison-park" and k:
             clear_trial_for_key(state, k)

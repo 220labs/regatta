@@ -1,20 +1,24 @@
 """The queue's park pass (docs/park-wakes-redo-2026-12-22.md): what each parked job would do next, and why it stays.
 
-dispatch-queue loads it and hands itself in as Q. Today it is the reader, `lift --cleared --dry-run` (S3), and
-one parked job's ask to its scope's skipper (S6, `tell_skipper`), which nothing calls before S7. The reader lists every
-park in the stores this host reaches, with holdcode's row for it (`describe`). It reads committed entries only: an outbox
-prediction or a last fetch proves nothing, so a store that does not answer is named as unread, never shown from a copy.
-It writes no queue entry, card, stand or cached judgement; the listing sends nothing. Every text an entry carries is scanned
+dispatch-queue loads it and hands itself in as Q. Three parts: the conditional operation a pass will commit (S4, below
+the listing), which no pass sends before S5, though its `carry` runs at every put over a ledger job; one parked job's ask
+to its scope's skipper (S6, `tell_skipper`), which nothing calls before S7; and the reader, `lift --cleared --dry-run`
+(S3): every park in the stores this host reaches, with holdcode's row for it (`describe`). The reader takes committed
+entries only: an outbox prediction or a last fetch proves nothing, so a store that does not answer is named as unread,
+never shown from a copy. It writes no queue entry, card, stand or cached judgement; the listing sends nothing. Every text an entry carries is scanned
 (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import hashlib
 import json
 import os
 import re
 import shlex
 import time
+import uuid
 from typing import Any
 
 WITHHELD = "(withheld: its text did not pass the scan)"
@@ -362,3 +366,285 @@ def listing(q: Any, as_json: bool = False) -> int:
     for x in got["unread"]:
         print("PARTIAL — not read: %s: %s" % (x["what"], x["why"]))
     return 4 if got["partial"] else 0
+
+
+# ---- the conditional operation (S4): what a pass may commit to a parked job, and what the ledger refuses ------------
+# An entry keeps `redrive`: `tries` (wakes and starts) and `relays` (sends), each {"<tip> <code>": {n, waits, at}}, and
+# `held`, the one reservation of a start and of a send not yet closed. They ride with the job through a wake, a put over
+# it, its next step and a migration. `redrive_receipt`, a send's proved delivery, is one park's and goes with it.
+# `closed`, the last reservations let go (closed, settled or replaced): a copy of the job that still holds one of them does
+# not bring it back in a merge.
+OP, TRIES, NO_TIP, CLOSED_KEEP = "redrive", 3, "unknown", 16
+BY = ("sweep", "tick")   # the pass's own word (R5), or the tug's; never a person's
+SHA = re.compile(r"[0-9a-f]{40}")
+# holdcode's rows each act may take, every other refused. A row here is a kind an act fits, not a proof: its caller brings
+# that, and S14 the one restart that G11, `failed` and `died` share
+WAKE_ROWS = ("transient", "no-brief", "review-held")
+START_ROWS = ("G1", "G1r", "G4", "no-landing", "nothing-to-land", "G11", "failed", "died")
+BOOK = {"wake": "tries", "start": "tries", "send": "relays"}   # act: the budget it spends
+KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result"}
+CLOSES = {"start": ("started", "failed", "wait"), "send": ("sent", "failed")}   # `wait` alone refunds (a stand's, a switch's)
+
+
+def mark(q: Any, e: dict) -> "dict | None":
+    """Which park of which job E holds, None where it holds none. `gen` tells apart two parks of one second."""
+    park = e.get("park")
+    if e.get("state") != q.PARKED or not isinstance(park, dict):
+        return None
+    return {"id": e.get("id"), "job": e.get("job_id"), "lease": q._whole(e.get("lease_n")), "gen": q._whole(e.get("park_gen")),
+            "at": park.get("at"), "code": str(park.get("code") or "other"), "tip": str(park.get("tip") or e.get("tip") or NO_TIP)}
+
+
+def receipt(q: Any, e: dict) -> "dict | None":
+    """The delivery proved for the park E holds now; an earlier park's never counts."""
+    got = e.get("redrive_receipt")
+    return got if isinstance(got, dict) and got.get("park") == mark(q, e) is not None else None
+
+
+def spent(e: dict, book: str, code: str, tip: str) -> dict:
+    """{n, waits, at} of E's budget BOOK for CODE at TIP; for a tip nobody read, the most spent at any (an unread tip
+    resets nothing; asks made while it was unread are not counted at the tip read later). ValueError where it does not read: unknown is never unspent."""
+    if "unread" in (e.get("redrive") or {}):
+        raise ValueError("two copies' spend did not merge")
+    rows = (e.get("redrive") or {}).get(book) or {}
+    rows = [r for k, r in rows.items() if (k.split(" ", 1)[1] == code if tip == NO_TIP else k == "%s %s" % (tip, code))]
+    if not all(isinstance(r[f], int) and not isinstance(r[f], bool) and r[f] >= 0 for r in rows for f in ("n", "waits", "at")):
+        raise ValueError("its spend does not read")
+    return {f: max([r[f] for r in rows], default=0) for f in ("n", "waits", "at")}
+
+
+def next_at(q: Any, e: dict, book: str, code: str, tip: str) -> "int | None":
+    """When the budget lets E's next try go, None once its three are spent. A send's first is due at once; a wake's or a
+    start's waits the first bound from the park, and every try or refunded wait after doubles it, up to the most. It
+    raises ValueError, TypeError, AttributeError or a LookupError on a park or a spend that does not read (`_act` refuses those)."""
+    r, lim, relay = spent(e, book, code, tip), q.handback_bounds(), book == "relays"
+    if r["n"] >= TRIES:
+        return None
+    turn = r["n"] + r["waits"] - relay
+    return 0 if turn < 0 else max(0 if relay else e["park"]["at"], r["at"]) + min(lim["wait"] * 2 ** min(turn, 20), lim["wait_max"])
+
+
+def _ran_since(e: dict, lease: int) -> bool:
+    """Whether a run of a lease later than LEASE is in E's history. E's lease number alone says no run: a put raises it to
+    its store's highest."""
+    return any(isinstance(a, dict) and isinstance(a.get("n"), int) and a["n"] > lease for a in e.get("history") or [])
+
+
+def _let_go(rec: dict, act: str) -> None:
+    """RECORD's reservation of ACT out of `held` and into `closed`."""
+    rec["closed"] = ((rec.get("closed") or []) + [rec["held"][act]["rid"]])[-CLOSED_KEEP:]
+    del rec["held"][act]
+
+
+def _record(e: dict) -> Any:
+    """A copy of E's record, a start that a later run in E's history settled let go: a copy may leave that history behind."""
+    rec = copy.deepcopy(e.get("redrive"))
+    with contextlib.suppress(LookupError, TypeError, AttributeError):   # one that does not read goes on as it is
+        if _ran_since(e, rec["held"]["start"]["park"]["lease"]):
+            _let_go(rec, "start")
+    return rec
+
+
+def carry(new: dict, cur: dict) -> None:
+    """NEW goes on as CUR's job: it keeps CUR's spend and reservations. Where NEW brings its own (a migrated copy), the
+    higher of each count and the later of each act's reservations, so no copy hands back a try."""
+    gens = [e["park_gen"] for e in (new, cur) if isinstance(e.get("park_gen"), int)]
+    if gens:
+        new["park_gen"] = max(gens)
+    was, own = _record(cur), _record(new)
+    if was is None or own is None or was == own:
+        if was is not None or own is not None:
+            new["redrive"] = own if was is None else was
+        return
+    out = copy.deepcopy(was)
+    try:
+        if "unread" in was or "unread" in own:
+            raise ValueError("one of them did not merge before")
+        for book in ("tries", "relays"):
+            rows = out.setdefault(book, {})
+            for key, r in (own.get(book) or {}).items():
+                rows[key] = {f: max(r[f], rows[key][f]) for f in r} if key in rows else copy.deepcopy(r)
+        closed = [r for r in own.get("closed") or [] if r not in (was.get("closed") or [])]
+        closed = (was.get("closed") or []) + closed
+        if closed:
+            out["closed"] = closed[-CLOSED_KEEP:]   # what is kept; the holds below are judged by all of them
+        held = out["held"] = {a: h for a, h in (out.get("held") or {}).items() if h["rid"] not in closed}
+        for act, h in (own.get("held") or {}).items():
+            if h["rid"] in closed:
+                continue
+            if act not in held or (h["park"]["lease"], h["at"]) > (held[act]["park"]["lease"], held[act]["at"]):
+                held[act] = copy.deepcopy(h)
+    except (LookupError, TypeError, ValueError, AttributeError):
+        parts = []   # each record once, flat: a copy merged with its source again and again must not grow
+        for x in (was, own):
+            parts += [p for p in (x["unread"] if isinstance(x, dict) and isinstance(x.get("unread"), list) else [x]) if p not in parts]
+        out = {"tries": None, "unread": parts}   # a put never fails on it, and every redrive is refused (spent)
+    new["redrive"] = out
+
+
+def reread(new: dict, cur: dict) -> None:
+    """NEW, a job's local fallback going home, may hold a spend that never read its store's (fallback_spend's mark). CUR, the
+    store's copy, stood frozen meanwhile and reads now: NEW takes its spend, and what it brought itself is merged over it.
+    One that still does not merge, or a CUR that does not read either, stays unread."""
+    own, theirs = (e.get("redrive") if isinstance(e.get("redrive"), dict) else {} for e in (new, cur))
+    if not isinstance(own.get("unread"), list) or "unread" in theirs:
+        return
+    del new["redrive"]
+    carry(new, cur)
+    for part in own["unread"]:
+        carry(new, dict(new, redrive=part))
+
+
+def operation(q: Any, s: Any, k: str, e: dict, act: str, why: str = "", by: str = "sweep", **more: Any) -> dict:
+    """ACT on entry E of store S, as one committed read gave it: `wake` and `start` name the live `tip` they proved;
+    `close` names the reservation's `rid` and its `result`. The whole entry is the condition."""
+    on = mark(q, e) or {}
+    code, tip, row = on.get("code") or "other", on.get("tip"), OP   # ROW stands in WHY's place, never the code: a run's own word, unscanned
+    if act == "close":   # a start's put may have taken its park
+        with contextlib.suppress(LookupError, TypeError, AttributeError):   # a record that does not read: apply refuses it
+            code, tip = next(((str(h["park"]["code"]), h["tip"]) for h in e["redrive"]["held"].values() if h["rid"] == more["rid"]), (code, tip))
+    if act in ("send", "close") and SHA.fullmatch(str(tip or "")):
+        more.setdefault("tip", tip)   # for its log lines alone: the reducer takes a send's from the park, a close's from its hold
+    if e.get("state") == q.PARKED and isinstance(e.get("park"), dict):
+        row = q.hold_mod().describe(e, e["park"])["row"]
+    return dict({"op": OP, "act": act, "key": k, "store": s.name, "job_id": e.get("job_id"), "code": code, "at": q.now(), "by": by,
+                 "actor": by, "host": q.host_name(), "why": q.hold_mod().park_why(why, row) if why else "",
+                 "was": copy.deepcopy(e), "rid": uuid.uuid4().hex}, **more)
+
+
+def commit(q: Any, s: Any, op: dict, dry: bool = False) -> str:
+    """OP written to S, never outboxed: its result, or `unconfirmed` where no answer came, which lets nothing go out. Only
+    `reserved` lets its caller start or send. DRY says the proposal, unjudged, and writes nothing."""
+    def said(what: str, **kw: Any) -> None:
+        q.event("redrive-" + what, key="%s:%s" % (s.name, op["key"]), by=op["by"], act=op["act"], code=op["code"], why=op["why"],
+                tip=op.get("tip"), **kw)
+    if op["store"] != s.name:
+        return "refused: another store's"
+    if dry:
+        said("dry")
+        return "dry"
+    try:
+        got = s.do([op], "redrive %s by %s on %s" % (op["act"], op["by"], op["host"]), defer=False)[0]
+    except (q.Unreachable, q.Torn, OSError) as x:   # OSError: a host-local store's own disk
+        said("unconfirmed", error=type(x).__name__)
+        return "unconfirmed"
+    if got in ("queued", "reserved"):
+        said("accepted", rid=op["rid"])
+    elif got == "closed":
+        said("started" if op["result"] == "started" else "closed", rid=op["rid"], result=op["result"])
+    return got
+
+
+def apply(q: Any, cur: dict, op: dict) -> "tuple[bool, str]":
+    """apply_op's answer for OP on the ledger entry CUR, judged on a copy: a refusal, or an op or a record that does not
+    read, leaves CUR as it was."""
+    new = copy.deepcopy(cur)
+    try:
+        got = _close(q, new, op) if op["act"] == "close" else _act(q, new, op)
+    except (LookupError, TypeError, ValueError, AttributeError) as x:
+        got = "refused: it does not read (%s)" % type(x).__name__
+    if got not in ("queued", "reserved", "closed"):
+        return False, got
+    cur.clear()
+    cur.update(new)
+    return True, got
+
+
+def _fenced(q: Any, cur: dict, op: dict) -> str:
+    """Why OP is no redrive of the job CUR holds, "" when it is one. A field another op reads never rides on it."""
+    if set(op) - KEYS or op["by"] not in BY or op["actor"] != op["by"] or not q._whole(op["at"]) or not re.fullmatch(r"[0-9a-f]{32}", op["rid"]):
+        return "refused: malformed"
+    return "" if q.ledger(cur) and op["job_id"] == cur["job_id"] else "moved"
+
+
+def _starting(q: Any, cur: dict) -> bool:
+    """Whether a start of CUR is reserved with its end unknown. A run of a later lease settles it."""
+    held = ((cur.get("redrive") or {}).get("held") or {}).get("start")
+    return bool(held) and not _ran_since(cur, held["park"]["lease"])
+
+
+def _unsafe(q: Any, cur: dict, act: str, row: str) -> str:
+    """Why a wake or a start of parked CUR waits, "" when nothing on the entry stops it."""
+    park, finish = cur["park"], cur.get("kind") == q.FINISH
+    if row not in (WAKE_ROWS if act == "wake" else START_ROWS) or finish != (act == "start") or (finish and park.get("wake") != "lander"):
+        return "refused: no %s of a park like this (%s)" % (act, row)
+    if cur.get("running_on") or cur.get("claimed_by") or park.get("live_on"):
+        return "refused: a run of it may still be live"
+    snap, done = cur.get("vendor_snapshot"), cur.get("vendor_snapshot_completion")
+    if q._parked_held(q.landing_pin_typed(cur)) or q.vendor_unsaved(cur) or (snap and not snap.get("consumed")) \
+            or (done and not (done.get("consumed") or done.get("superseded"))):
+        return "refused: it holds work not yet taken in"
+    if q.land_put_of(cur).get("started") or cur.get("replace"):
+        return "refused: another put of it stands"
+    if act == "wake" and q._whole(cur.get("woke_n")) >= q.hold_mod().WAKE_MAX:
+        return "refused: its wakes are spent"
+    if len(q.step_counted(cur)) >= q.queue_limit("wharf-runs/step-attempts") or len(q.step_failed(cur)) >= q.queue_limit("wharf-runs/step-hard"):
+        return "refused: its step's attempts are spent"
+    if act == "wake" and sum(a.get("cls") == "unfinished" for a in q.step_counted(cur)) > q.queue_limit("wharf-runs/step-unfinished"):
+        return "refused: its step's unfinished runs are spent"   # a landing's stops are unfinished too: three starts a code
+    return ""
+
+
+def _act(q: Any, cur: dict, op: dict) -> str:
+    act, was = op["act"], op["was"]
+    book = BOOK.get(act)
+    why = _fenced(q, cur, op) if book else "refused: malformed"
+    if why:
+        return why
+    if q.moved_fields(was, cur):
+        return "moved"
+    now = mark(q, cur)
+    if now is None:
+        return "refused: not parked"
+    if op["code"] != now["code"]:
+        return "refused: malformed"
+    d, at = q.hold_mod().describe(cur, cur["park"]), op["at"]
+    if d["actor"] == q.hold_mod().OWNER:
+        return "refused: it waits for the owner"
+    if not q._whole(now["at"]):
+        return "refused: its park carries no time"
+    if act == "send":
+        # the third start is spent the moment it is reserved: no ask goes out over one still going
+        tip, why = now["tip"], "refused: built work is no ask" if d["deadline"] is None else "refused: delivered already" if receipt(q, cur) else ""
+    else:
+        tip, why = op["tip"], _unsafe(q, cur, act, d["row"])
+        if not SHA.fullmatch(tip):
+            return "refused: malformed"
+    if why or _starting(q, cur):
+        return why or "busy: a start of it is reserved, its end not known"
+    due = next_at(q, cur, book, now["code"], tip)
+    if due is None:
+        return "refused: its %d tries are spent" % TRIES
+    if at < due:
+        return "refused: not due before %d" % due
+    rec, r = cur.setdefault("redrive", {}), spent(cur, book, now["code"], tip)
+    rec.setdefault(book, {})["%s %s" % (tip, now["code"])] = dict(r, n=r["n"] + 1, at=at)
+    if act == "wake":
+        return q.ledger_unpark(cur, dict(op, wake=OP), q.PARKED, at)[1]
+    if act in rec.setdefault("held", {}):
+        _let_go(rec, act)
+    rec["held"][act] = {"rid": op["rid"], "tip": tip, "at": at, "host": op["host"], "park": now}
+    return "reserved"
+
+
+def _close(q: Any, cur: dict, op: dict) -> str:
+    """The end of the one reservation OP names, let go whatever its end. A start outlives its park (its put may have taken
+    it), so a refund rests on the reservation alone, as the budget is no park's; only a receipt needs that very park still there.
+    The try stays spent on every other end."""
+    why = _fenced(q, cur, op)
+    if why:
+        return why
+    held = (cur.get("redrive") or {}).get("held") or {}
+    act = next((a for a, h in held.items() if h["rid"] == op["rid"]), None)
+    if act is None:
+        return "stale"
+    if op["result"] not in CLOSES[act] or op["code"] != held[act]["park"]["code"]:
+        return "refused: malformed"
+    h = held[act]
+    if op["result"] == "wait":
+        r = spent(cur, "tries", h["park"]["code"], h["tip"])
+        cur["redrive"]["tries"]["%s %s" % (h["tip"], h["park"]["code"])] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
+    if op["result"] == "sent" and h["park"] == mark(q, cur):
+        cur["redrive_receipt"] = {"park": h["park"], "rid": op["rid"], "at": op["at"]}
+    _let_go(cur["redrive"], act)
+    return "closed"

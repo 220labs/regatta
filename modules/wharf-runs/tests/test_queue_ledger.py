@@ -1517,10 +1517,14 @@ r = apply(E, resume_op(k, "r1-copy"))
 ok(r == (True, "queued") and E[k]["id"] == before["id"] and E[k]["lease_n"] == before["lease_n"]
    and E[k]["replace"]["id"] == "r1-copy" and E[k]["replace"]["job_id"] == before["job_id"],
    "a running ledger job: the answer waits as its replacement, the same job, its run and lease kept (S3: %s)" % (r,))
-E = {"repo--r2": job("r2", state="relayed", outcome="relayed", lease_n=4)}
+SPEND = {"tries": {"a other": {"n": 3, "waits": 0, "at": 1}}, "relays": {}, "held": {}}
+E[k].update(redrive=SPEND, park_gen=2)   # park-wakes-redo S4: spent while its answer waited
+q.ledger_replace(E, k, E[k], t=500)
+ok(E[k]["id"] == "r1-copy" and (E[k].get("redrive"), E[k].get("park_gen")) == (SPEND, 2), "  its machine tries as they stand when the answer takes over")
+E = {"repo--r2": job("r2", state="relayed", outcome="relayed", lease_n=4, redrive=SPEND, park_gen=2)}
 r = apply(E, resume_op("repo--r2", "r2-copy"))
 ok(r == (True, "queued") and E["repo--r2"]["id"] == "r2-copy" and E["repo--r2"]["job_id"] == "job-r2"
-   and E["repo--r2"]["lease_n"] == 4,
+   and E["repo--r2"]["lease_n"] == 4 and (E["repo--r2"].get("redrive"), E["repo--r2"].get("park_gen")) == (SPEND, 2),
    "  a relayed ledger job reads as parked: its answer is its wake, the same job queued (S3: %s)" % (r,))
 E = {"repo--r3": job("r3", lease_n=6)}
 r = apply(E, resume_op("repo--r3", "r3-copy"))
