@@ -64,8 +64,8 @@ class ReviewLoop(unittest.TestCase):
                 self.assertEqual((p.returncode, p.stdout), (2, b""))
                 self.assertIn(b"no loop text", p.stderr)
 
-    def test_the_mode_is_named_and_build_alone(self):
-        for args in ((), ("--mode", "attended")):
+    def test_a_builds_text_is_printed_for_its_named_mode_alone(self):
+        for args in ((), ("--mode", "attended"), ("--mode", "guest")):   # the default is a person's own session's
             with self.subTest(args=args):
                 p = self.prompt("/w", *args, stdin=json.dumps(BUILDS["plain"][2]))
                 self.assertEqual((p.returncode, p.stdout), (2, b""))
@@ -75,6 +75,15 @@ class ReviewLoop(unittest.TestCase):
                           ("@nothing@ x", "no value for nothing"), ("# only a note", "any line")):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, why):
                 review_loop.render({"build"}, {}, text)
+
+    def test_a_near_miss_of_a_mark_or_a_slot_refuses_for_every_reader(self):
+        for text in ("[Attended] x", "[attended]x", " [guest] x", "[ours ] x", "[build] [ours] x", "x [guest] y", "[] x",
+                     "@Base@ x", "@base x", "@p-review@ x", "[guest] @Base@ x"):
+            for readers in ({"build"}, {"attended", "guest"}):
+                with self.subTest(text=text), self.assertRaisesRegex(ValueError, "does not read in"):
+                    review_loop.render(readers, {"base": "b"}, "fine\n" + text)
+        self.assertEqual(review_loop.render({"attended", "ours"}, {}, "[build ours] a\n[guest] b\n[attended] a list, [] too"),
+                         "a a list, [] too")
 
     def test_a_value_that_looks_like_a_mark_or_a_slot_is_printed_as_it_is(self):
         self.assertEqual(review_loop.render({"build"}, {"a": "@b@", "b": "[build] no"}, "@a@ one\n[build] two @b@"),

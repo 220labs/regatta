@@ -27,7 +27,7 @@
     build-review picks <verdict file> <worktree>
     build-review cap [<worktree>] [--phase build|finish|attended]
     build-review lane <worktree>
-    build-review prompt <worktree> --mode build
+    build-review prompt <checkout> [--mode attended|build]
     build-review start <checkout> [--go-on "<the user's words>"]
     build-review narrow <worktree> [--phase build|finish|attended] [--json]
     build-review limit KEY
@@ -136,6 +136,7 @@ session goes on with its next round while the cap leaves one, or to record the g
 read, and never past another loop's stop. Every trip here is the user's (trip_road), never a split or the rule's continue. A
 cap or a held stop holds no landing; an armed hit does, as a build's does, until the go-on.
 `compare` leaves these loops out, and its clean trailer (`source=attended`) ends no step.
+`prompt <checkout>` prints the text such a session follows (S13), from the template a build's prompt is read from.
 
 `round` refuses a round past the cap with exit 3 and the cap's words, and `end` then takes
 `--outcome cap`. A record already ended, or kept by another session (a run that died before `end`), is
@@ -11615,13 +11616,15 @@ def main(argv):
     st.add_argument("worktree", metavar="checkout")
     st.add_argument("--go-on", metavar="WORDS", help="the user's own words, after a stop: they alone open another loop")
     pt = sub.add_parser("prompt")
-    pt.add_argument("worktree")
-    pt.add_argument("--mode", choices=("build",), required=True)
+    pt.add_argument("worktree", metavar="checkout")
+    pt.add_argument("--mode", choices=(ATTENDED, "build"), default=ATTENDED,
+                    help="build is dispatch's: its values are read as JSON on stdin")
     a = ap.parse_args(argv)
     if a.verb == "prompt":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:
-            print(loop.build_prompt(a.worktree, json.loads(sys.stdin.read())))
+            print(loop.build_prompt(a.worktree, json.loads(sys.stdin.read())) if a.mode == "build"
+                  else loop.attended_prompt(sys.modules[__name__], a.worktree))
             return 0
         except (OSError, ValueError) as ex:   # a UnicodeError and a JSON one are ValueErrors
             print("build-review: no loop text: %s" % ex, file=sys.stderr)

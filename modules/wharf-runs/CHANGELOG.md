@@ -39,6 +39,11 @@
   first `pr` call starts), then `ended` with the outcome, gate and end commit, or `failed` where nothing ran (a refused
   claim or start, a failed detach, a job that never loaded). `kind` says `finish` or `yard`, and the new `by` who started
   it. A yard that goes back to `/finish` ends its try, and `/finish`'s is one of its own. No landing's course changes.
+- attended-review-split S13 (2026-12-24, docs/attended-review-split-2026-12-22.md): `build-review prompt CHECKOUT` prints
+  the review loop for a person's own session, from the template a build's prompt reads: the same plan, verifier, bar and
+  cap, every command with `--phase attended` against the repo's main, and the user's word at a stop. `--mode attended` is
+  the default; dispatch's `--mode build` prints what it did. The template refuses a misspelt mark or slot by its line and
+  an unknown slot by its name (`tests/test_review_loop.py`).
 - attended-review-split S12 (2026-12-24, docs/attended-review-split-2026-12-22.md): an attended review loop may end `cap`,
   `held` or `diverging`, and then only the user's word opens another. The end writes `stop` on the branch's round ref, or
   is refused; `build-review start` reads it there, origin's copy first, and `start --go-on "<the user's words>"` answers

@@ -186,15 +186,20 @@ no brief (node-identity-redo S11).
 Ordinary finish puts retain prepared landings on their source host (a host that claims no finish, or whose landing switch is off for a handed one, refuses them, until the finish entry carries the evidence: TODO.md [overhead-s7-finish-host]), because those puts do not transport the receipt and source objects. Vendor hand-over's
 existing evidence transport remains available.
 
-The loop's text is one template, `lib/review-loop.md`. Dispatch puts what `build-review prompt WORKTREE --mode build`
-prints in a build's prompt, handing its own values over as JSON on stdin, and starts no run where that fails.
+The loop's text is one template, `lib/review-loop.md`, each line marked with who reads it. Dispatch puts what
+`build-review prompt WORKTREE --mode build` prints in a build's prompt, handing its own values over as JSON on stdin, and
+starts no run where that fails.
 
 A person's own session can run the same loop before `/finish`, as the phase `attended`
 (docs/attended-review-split-2026-12-22.md S11). `build-review start CHECKOUT` opens it against the repo's main, and
 refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, an origin that is not
 the registry's `owner_account`'s, and a branch with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show`
-take `--phase attended`, as review-gate's `plan` and `merge` do. `/finish` reviews the branch however the loop ended. No
-skill or prompt runs it yet.
+take `--phase attended`, as review-gate's `plan` and `merge` do. `/finish` reviews the branch however the loop ended.
+
+`build-review prompt CHECKOUT` prints that loop for the session to follow, from any folder of the checkout: the wrap-up and
+the pull request's text first, then `start`, the rounds with `--phase attended`, the check, and what to ask the user at a
+stop. It is a build's text less its preparation, park and next dispatch. It refuses, saying why, a checkout whose origin
+is not ours, as `start` does, a folder outside git, and a host without wharf's `review-gate`. No skill names it yet.
 
 A loop that ends `cap`, `held` or `diverging` writes a `stop` on the branch's round ref, and `start` then opens no other,
 in any session, worktree or clone that reads that ref, until the user says so: `build-review start CHECKOUT --go-on "<their

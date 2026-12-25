@@ -1,11 +1,13 @@
-"""The attended phase of build-review, `start` (attended-review-split S11), and its stop (S12): real git, a scratch config dir, registry and
+"""The attended phase of build-review, `start` (attended-review-split S11), its stop (S12) and its text, `prompt` (S13): real git, a scratch config dir, registry and
 logs; no reviewer, no network. Run by test_build_review.sh, or alone."""
+import argparse
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -88,7 +90,7 @@ class AttendedLoop(unittest.TestCase):
         """(exit code, everything printed) of one call, as its own process would answer."""
         self.br._SYNCED.clear()
         out = io.StringIO()
-        flag = [] if phase == "build" or verb == "start" else ["--phase", phase]
+        flag = [] if phase == "build" or verb in ("start", "prompt") else ["--phase", phase]
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             rc = self.br.main([verb, str(at or self.repo), *[str(a) for a in args], *flag])
         return rc, out.getvalue()
@@ -410,6 +412,170 @@ class AttendedLoop(unittest.TestCase):
         self.assertTrue(ours())
         (self.t / "repos.json").write_text("{torn")
         self.assertFalse(ours())
+
+    # ---- the text
+
+    def text_for(self, origin=None, at=None):
+        """The text for this session, a guest's too: its refusal is lifted here, as S4 will."""
+        loop = self.common.load_source("attended_test_loop", str(ROOT / "modules/wharf-runs/lib/review_loop.py"))
+        if origin:
+            self.git("remote", "add", "origin", "https://github.com/%s.git" % origin, at=at)
+            self.git("update-ref", "refs/remotes/origin/main", "main", at=at)
+        with patch.object(loop, "foreign", return_value=None):
+            return loop.attended_prompt(self.br, str(at or self.repo))
+
+    def test_the_text_is_a_builds_loop_and_none_of_its_ends(self):
+        values = {k: "V" for k in ("brief", "p_check", "p_review", "rv_answer", "rv_cap", "rv_file", "rv_gate", "rv_main", "rv_route")}
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(values))):
+            build = self.call("prompt", "--mode", "build")
+        text = self.call("prompt")
+        for same in ("`verdict: WRONG` only for a defect this branch's diff brings in", "`class: A|B|C|D`",
+                     "at most the diff's cap from", "one narrow round over the fix is granted", "wharf-runs/build-review-bar",
+                     "finish the wrap-up before the last whole review", "spawn one fresh reviewer-high"):
+            self.assertIn(same, build)
+            self.assertIn(same, text)
+        plain = text.replace("never a new dispatch", "")
+        for path in (str(self.repo), str(ROOT)):   # a checkout may be named for one of these words
+            plain = plain.replace(path, "/x")
+        for ends in ("build-review prepare", "build-review park", "build-review redesign", "build-review split", "dispatch",
+                     "hand-over line", "WAITING line", "brief's steps", "prose-only", "landing-brief.md", "D-item", "D11",
+                     "exits 6", "coverage", "--phase build"):
+            self.assertNotIn(ends, plain)
+        self.assertNotRegex(text, r"@[a-z_]+@|\[(build|attended|ours|guest)")
+        order = [text.index(w) for w in ("its title and body to a file", "Commit all of it", "build-review start", "Then each round (b)",
+                                         "(c) when", "(d) run", "(e) record", "Then (f)", "--outcome cap", "--go-on '<their words>'")]
+        self.assertEqual(order, sorted(order))
+        for user in ("tell the user which findings are open and why the loop stopped", "only on the user's word"):
+            self.assertIn(user, text)
+
+    def test_every_command_the_text_prints_parses(self):
+        gate = self.common.load_source("attended_test_gate", str(ROOT / "modules/wharf/bin/review-gate"))
+
+        class Parsed(Exception):
+            pass
+
+        real = argparse.ArgumentParser.parse_args
+
+        def stop(parser, args=None, namespace=None):
+            raise Parsed(real(parser, args, namespace))
+
+        for origin in ("our-org/thing", "some-one/theirs"):
+            self.repo = self.new_repo()
+            text, seen = self.text_for(origin), []
+            for line in re.findall(r"`(/[^`]*/(?:build-review|review-gate) [^`]+)`", text):
+                words = shlex.split(re.sub(r"<[^>]*>", "1", line).replace("green|red", "green"))
+                if words[1:] == ["round"]:   # the verb by its name, no command
+                    continue
+                name, args = os.path.basename(words[0]), words[1:]
+                with self.subTest(line=line), patch.object(argparse.ArgumentParser, "parse_args", stop), \
+                        patch.object(sys, "argv", words), self.assertRaises(Parsed) as got:
+                    self.br.main(args) if name == "build-review" else gate.main()
+                a = got.exception.args[0]
+                verb = a.verb if name == "build-review" else a.cmd
+                seen.append(verb)
+                if verb != "start":
+                    self.assertEqual(a.phase, "attended", line)
+                if name == "build-review":
+                    self.assertEqual(a.worktree, str(self.repo), line)
+                else:
+                    self.assertEqual((a.base, a.repo), ("origin/main", str(self.repo)), line)   # from any folder
+            self.assertEqual(set(seen), {"start", "cap", "round", "narrow", "end", "plan", "merge"})
+
+    def test_the_check_is_ci_where_origin_is_ours_and_the_repos_own_in_a_guest_clone(self):
+        words = lambda wt: ("bin/check %s --ci --ci-no-merge --out" % wt, "/finish still reviews the landing",
+                            "run the repository's own test command", "nothing reviews after this loop")
+        for origin, ours in ((None, True), ("our-org/thing", True), ("some-one/theirs", False)):
+            self.repo = self.new_repo()
+            text = self.text_for(origin)
+            self.assertEqual([w in text for w in words(self.repo)], [ours, ours, not ours, not ours], origin)
+
+    def test_a_finished_step_is_marked_after_a_clean_end_in_this_checkout(self):
+        text = self.text_for("our-org/thing")
+        keel = re.search(r"`(/\S+/keel) (step [^`]+)`", text)
+        self.assertLess(text.index("--outcome clean"), keel.start())
+        self.assertLess(text.index("Leave the brief on the branch"), text.index("build-review start"))
+        for said in ("after any other end leave them open", "mark the finished steps as after a clean end, then /finish"):
+            self.assertIn(said, text)
+        doc = self.repo / "plan-2026-12-20.md"
+        doc.write_text("# P\n\n## Action plan\n\n- **S1 — a** — b · session `worker` | project `thing` | — · after: —"
+                       " · lines: 10 · status: not started\n", encoding="utf-8")
+        words = keel[2].replace("<doc>", doc.name).replace("<S>", "S1").replace("<branch>", "claude/w")
+        r = subprocess.run([sys.executable, keel[1], *shlex.split(words)], cwd=self.t, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)   # from another folder
+        self.assertIn("status: done", doc.read_text(encoding="utf-8"))
+        self.assertNotIn(" step /", self.text_for("some-one/theirs", at=self.new_repo()))
+
+    def test_the_roads_the_text_waits_on_are_open_at_a_cap_of_one(self):
+        text = self.call("prompt")
+        for said in ("an UNRUN line above it names a command to run", "INTERRUPTED and PENDING are no verdict",
+                     "no round is recorded before its check answers", "ask them before you record the round",
+                     "never the answer as it was written, with no client, person or private name",
+                     "leave those items out of (c) and of the round's counts", "a `DONE n/m` only where n is m",
+                     "or none at all, means the check is run by hand as AGENTS.md says, its result this round's green or red",
+                     "add what they decide to the intent file", "their later answer goes into the intent file too",
+                     "on it alone add what they decide to the intent file"):
+            self.assertIn(said, text)
+        held = ("end", "--outcome", "held", "--why", "q")
+        one = {"name": "small", "build_loop": True, "round_cap": 1}
+        with patch.object(self.br, "review_lane", return_value=one):
+            for road in ("unanswered", "asked", "waiting"):
+                with self.subTest(road=road), self.as_session(road):
+                    self.repo = self.new_repo()
+                    self.call("start")
+                    self.reviewed()
+                    if road == "unanswered":   # nothing real, a small fix in passing: recorded once, with its green
+                        self.work("app.py", "value = 2\n")
+                        self.call(*CLEAN)
+                        self.call(*END)
+                        continue
+                    if road == "asked":   # fixed and checked before the record: the narrow round is granted
+                        self.work("app.py", "value = 2\n")
+                        self.assertIn("one narrow round over the fix is granted", self.call(*self.found()))
+                        self.call("narrow")
+                        self.reviewed()
+                        self.call(*CLEAN)
+                        self.call(*END)
+                        continue
+                    self.call(*self.found(fixed="0"), "--left", "1")
+                    self.call(*held)
+                    self.call(*CLEAN, rc=3)
+                    self.assertIn("attended loop opened", self.call("start", "--go-on", "use the first form"))
+
+    def test_the_text_reads_the_repos_main_from_any_folder(self):
+        self.assertNotIn(" fetch ", self.call("prompt"))   # no remote: nothing to fetch
+        (self.repo / "sub").mkdir()
+        self.assertEqual(self.call("prompt", at=self.repo / "sub"), self.call("prompt"))
+        self.assertIn("git diff main...HEAD", self.call("prompt"))
+        self.git("update-ref", "refs/remotes/origin/main", "main")   # left over from a remote that is gone
+        self.assertNotIn(" fetch ", self.call("prompt"))
+        self.git("remote", "add", "origin", "https://github.com/our-org/thing.git")
+        text = self.call("prompt")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        new = self.call("prompt")   # origin's main never fetched here: the base `start` reads, and the text again after a fetch
+        self.assertIn("fetch origin +refs/heads/main:refs/remotes/origin/main` (never fetched here: where that brings "
+                      "origin/main, print this text again", new)
+        self.assertIn("git diff main...HEAD", new)
+        self.assertNotIn("git diff origin/main", new)
+        self.assertIn("main...HEAD", self.call("start"))
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.assertIn("run `git -C %s fetch origin +refs/heads/main:refs/remotes/origin/main` so that origin/main is current"
+                      % self.repo, text)
+        self.assertIn("git diff origin/main...HEAD", text)
+        d = self.repo.rename(self.repo.with_name(self.repo.name + " it's"))
+        self.assertIn("build-review start %s`" % shlex.quote(str(d)), self.call("prompt", at=d))
+
+    def test_no_text_is_refused_by_name(self):
+        plain = Path(tempfile.mkdtemp(dir=self.t))
+        self.assertIn("%s is no git checkout" % plain, self.call("prompt", rc=2, at=plain))
+        real = self.common.tool
+        with patch.object(self.common, "tool", side_effect=lambda n: None if n == "review-gate" else real(n)):
+            self.assertIn("review-gate is not installed here", self.call("prompt", rc=2))
+        with patch.object(self.br, "core", return_value=None):
+            self.assertIn("core does not load", self.call("prompt", rc=2))
+        self.git("remote", "add", "origin", "https://github.com/some-one/theirs.git")
+        why = "origin is no repo the registry lists as its owner's"
+        self.assertIn(why, self.call("prompt", rc=2))
+        self.assertIn(why, self.call("start", rc=2))   # one read for both
 
     # ---- the slice
 
