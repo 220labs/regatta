@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""step-report — who moved each step of the queue, from the queue's own records (queue-root-cause S20-S27).
+
+  step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--json]
+
+Today it says how much of each input the scope may read; the measures are S21 to S27's. Read-only.
+
+  --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
+            confidential scope's name, its own lines alone
+  --logs    a folder holding queue.jsonl and attempts.jsonl (default: this host's); one it lacks is `null`, not zero
+  --moves   the moves log, as `dispatch-queue moves --json` prints it
+
+The words of the counts are lib/step_report.py's. What it prints names no repo, scope, path or text of a line.
+Exit 1: a fault of its own; 2: the arguments; 3: the registry is absent, torn or malformed, or lacks the scope; 4: an
+input does not read.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import NoReturn, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load plumb's lib finds the core
+import find_core  # noqa: E402
+
+find_core.require()
+import common  # noqa: E402
+import step_report  # noqa: E402
+
+LOGS = ("queue", "attempts")
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, "step-report: the arguments do not read (--help)\n")   # argparse's words repeat what was typed
+
+
+def log_counts(fence: step_report.Fence, folder: Path, kind: str) -> Optional[dict[str, int]]:
+    """The counts of FOLDER's KIND log, None where it holds none; a folder or a link that does not read is no such answer."""
+    path = folder / (kind + ".jsonl")
+    try:
+        os.stat(folder)
+        os.lstat(path)
+    except (OSError, ValueError) as x:
+        if isinstance(x, FileNotFoundError) and os.path.isdir(folder):
+            return None
+        raise step_report.Refused("an input does not read", 4) from None
+    return fence.slice(step_report.json_lines(path)).counts
+
+
+def measure(a: argparse.Namespace) -> dict:
+    fence = step_report.Fence(common, a.scope)
+    inputs: dict[str, list[Optional[dict[str, int]]]] = {k: [] for k in (*LOGS, "moves")}
+    for folder in a.logs or [Path.home() / "Library" / "Logs" / "claude-weekly"]:
+        for kind in LOGS:
+            inputs[kind].append(log_counts(fence, folder, kind))
+    for path in a.moves:
+        inputs["moves"].append(fence.slice(step_report.json_lines(path)).counts)
+    kind = "fleet" if a.scope == step_report.OPEN else "confidential" if a.scope in fence.secret else "open"
+    return {"v": 1, "scope_kind": kind, "inputs": inputs}
+
+
+def main() -> int:
+    p = Parser(prog="step-report", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+               allow_abbrev=False)
+    p.add_argument("--scope", default=step_report.OPEN)
+    p.add_argument("--logs", action="append", type=Path)
+    p.add_argument("--moves", action="append", type=Path, default=[])
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    try:
+        out = measure(a)
+    except step_report.Refused as x:
+        print("step-report: %s" % x, file=sys.stderr)
+        return x.code
+    except Exception as x:  # cq: broad-except a traceback would print the input's path
+        print("step-report: failed (%s)" % type(x).__name__, file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(out, sort_keys=True))
+        return 0
+    for kind, slices in out["inputs"].items():
+        for i, counts in enumerate(slices, 1):
+            print("%s %d: %s" % (kind, i, "not here" if counts is None else ", ".join("%s %d" % x for x in counts.items())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

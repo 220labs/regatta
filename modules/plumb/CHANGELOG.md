@@ -15,6 +15,10 @@
   or for real; `retest_triggers` lists every path that alone fires it for every module, behind an earlier same-module reason
   too; `tier2_paths` gives the ten paths that lead driver conflicts at the week's k. A re-test that cannot be judged is unknown
   for its landing alone, and exits 2.
+- `step-report` (new; queue-root-cause S20) reads the queue's events, moves log and attempt receipts through one fence
+  (`lib/step_report.py`): each line's owner by its store, repo and spawn marker, a line whose owner is unknown, ambiguous
+  or disputed counted and left out, a confidential scope's lines read by its own name alone. It prints counts only, for
+  now; the measures follow in S21 to S27. An absent, torn or malformed registry is refused (`tests/step-report.sh`).
 - `trim report` says under its Scorecard how many drawn arms that did not start their build were drawn again, by cause and
   by arms (wharf-runs' `dispatch-queue rotation redraws --cached`, this host's last fetch; queue-root-cause S37), since
   those assignments are not random.
