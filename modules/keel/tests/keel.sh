@@ -486,8 +486,10 @@ MP="$(cd "$(dirname "$M")" && pwd -P)/m.md"
 BLOB=https://github.com/owner/repo/blob/claude/x/docs/m.md
 run line "$M" > "$T/u1.out" 2> "$T/u1.err"; rc=$?
 check "$(wc -l < "$T/u1.out" | tr -d ' ')" "1" "line: exactly one line on stdout"
-check "$(sed -E 's#^\[course\]\(http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]+/\) — #FORM — #' "$T/u1.out")" "FORM — [m.md]($MP#L1)" "line: the form, then the file name linked absolute with #L1"
+NOTE_RE=' \(course local to [^()]*: picks typed in chat are taken too\)$'   # chat-picks-gate-redo S1: a local course says so
+check "$(sed -E "s#^\[course\]\(http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]+/\) — #FORM — #; s#$NOTE_RE##" "$T/u1.out")" "FORM — [m.md]($MP#L1)" "line: the form, then the file name linked absolute with #L1"
 check "$rc" "1" "line: exit 1 while GitHub lacks the branch — the github part is owed (idea-redaction, 2026-10-04)"
+check "$(grep -cE "$NOTE_RE" "$T/u1.out")" "1" "…and memo serve's 127.0.0.1 form carries the local-course note"
 has "$T/u1.err" "keel line: no github — docs/m.md is not on GitHub yet" "…and stderr says why"
 lacks "$T/u1.out" "github.com" "…printing no GitHub link at all"
 has "$T/u1.err" "the form is memo serve's (no page)" "…the form is memo serve's where the doc has no page (no CLI here; 2026-10-14)"
@@ -602,7 +604,7 @@ check "$(git -C "$G/transport-clone" rev-parse origin/claude/x)" "$(git -C "$G/h
 check "$([ -e "$G/transport-clone/.git/objects/pack/tmp_idx_fixture" ] || [ -L "$G/transport-clone/.git/objects/pack/tmp_idx_fixture" ]; echo "$?")" "1" "…without copying a temporary pack index"
 rm -f "$G/gh.git/objects/pack/tmp_idx_fixture"
 run url "$M" > "$T/u2.out" 2> "$T/u2.err"; rc=$?
-check "$(cat "$T/u2.out")" "[course]($FORM) | [github]($BLOB) — [m.md]($MP#L1)" "url (line's old name): the running form reused, then GitHub's read view, then the file"
+check "$(sed -E "s#$NOTE_RE##" "$T/u2.out")" "[course]($FORM) | [github]($BLOB) — [m.md]($MP#L1)" "url (line's old name): the running form reused, then GitHub's read view, then the file"
 check "$rc" "0" "…exit 0: every part owed is there"
 lacks "$T/u2.out" "/edit/" "…never the edit page"
 check "$(holds)" "True" "origin_holds: True once pushed"
@@ -2113,6 +2115,11 @@ gitc "$G/sh" worktree add -q --detach "$T/shdet" HEAD
 srun line "$T/shdet/docs/s.md" > "$T/s2x.out" 2> "$T/s2x.err"; rc=$?
 check "$rc:$(cat "$T/s2x.out")" "0:[course](https://spacesheep.dev/@sam/memo) | [github](https://github.com/owner/repo/blob/claude/sh/docs/s.md) — [s.md]($(cd "$T/shdet/docs" && pwd -P)/s.md#L1)" "line on a detached copy at claude/sh's tip: that branch's page and GitHub link"
 lacks "$T/s2x.err" "detached HEAD" "  …and no part is dropped as detached"
+mkdir -p "$SPACESHEEP_CONFIG_DIR"; printf '{"pid": %s, "port": 4999, "site": "https://spacesheep.dev"}\n' "$$" > "$SPACESHEEP_CONFIG_DIR/mirror.json"
+srun line "$T/shdet/docs/s.md" > "$T/s2xm.out" 2>&1
+has "$T/s2xm.out" "[course](http://localhost:4999/@sam/memo) | " "  …with a mirror, its local course too"
+lacks "$T/s2xm.out" "picks typed in chat" "  …and no word that chat picks are taken: an answer committed there reaches no branch (chat-picks-gate-redo S1)"
+rm -f "$SPACESHEEP_CONFIG_DIR/mirror.json"
 # …but only the line's own read and deploy roads take a detached copy: a take-in, a stand or a void there reaches no
 # branch, as no checkpoint commits a detached HEAD, so they keep main's refusal (the landing review, 2026-12-07)
 srun sheep pull --write "$T/shdet/docs/s.md" > "$T/s2xp.out" 2>&1; rc=$?
@@ -2451,6 +2458,34 @@ has "$T/s2r.out" "[course](https://spacesheep.dev/@sam/memo) | " "…not in a Re
 lacks "$T/s2r.out" "[space]" "…and no space link repeats it"
 CLAUDE_UNATTENDED=1 srun line "$SM" > "$T/s2u.out" 2>/dev/null
 has "$T/s2u.out" "[course](https://spacesheep.dev/@sam/memo) | " "…nor in an unattended run"
+# chat-picks-gate-redo S1: a course on this host's localhost opens nowhere else, so the line says picks typed in chat
+# are taken and stderr gives the command for this doc; the internet course, and a host without helm, say neither
+srun line "$SM" > /dev/null 2> "$T/s2c.err"
+check "$(grep -cE "$NOTE_RE" "$T/s2m.out")" "1" "line: a course at the mirror says it is local and that chat picks are taken"
+has "$T/s2c.err" "answer $SM D<n> <letter> --from Sam --source 'Sam, chat'\`" "…and stderr gives ask answer's form for the doc it was handed"
+lacks "$T/s2c.err" "--force" "…with no force flag"
+lacks "$T/s2r.out" "course local to" "…while a course on the internet adds no note, in a Remote Control session"
+lacks "$T/s2u.out" "course local to" "…nor in an unattended run"
+REGATTA_UNATTENDED=1 srun line "$SM" > "$T/s2q.out" 2>&1
+has "$T/s2q.out" "[course](http://localhost:4999/@sam/memo) | " "…under REGATTA_UNATTENDED alone the course is still local"
+lacks "$T/s2q.out" "picks typed in chat" "…with no note, since ask refuses that caller"
+mkdir -p "$T/nohelm"
+cat > "$T/nohelm/keel" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", os.environ["REAL_KEEL"]).load_module()
+c = m._common()
+real = c.tool
+c.tool = lambda name: None if name == "ask" else real(name)
+sys.exit(m.line_one(sys.argv[2]))
+PY
+chmod +x "$T/nohelm/keel"
+(export REAL_KEEL="$B/keel"; B="$T/nohelm"; srun line "$SM") > "$T/s2h.out" 2> "$T/s2h.err"
+has "$T/s2h.out" "[course](http://localhost:4999/@sam/memo) | " "line on a host without helm's ask: the same local course"
+lacks "$T/s2h.out" "course local to" "…with no note"
+lacks "$T/s2h.err" "the course link opens on" "…and no command on stderr"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); s = sys.argv[2]; i = s.index(" (course"); print(m.hands_doc(s), m.hands_doc("**" + s[:i] + "**" + s[i:]), m.hands_doc(s[:i] + " *" + s[i + 1:] + "*"), m.hands_doc(s + " and more"), m.hands_doc(s.replace("taken too", "refused")))' "$B/keel" "$(tail -1 "$T/s2m.out")")" "True True True False False" "hands_doc reads past the note, markup around it too, and past no other words"
 # the pin lives in srun's state dir: the check must compare against it, not just the URL's shape
 slf() { MEMO_SHEEP_STATE="$S/state" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(" / ".join(m.line_findings(sys.argv[3], sys.argv[2])) or "ok")' "$B/keel" "$SM" "$1"; }
 SLINE=$(tail -1 "$T/s2m.out")

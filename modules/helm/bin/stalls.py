@@ -311,7 +311,8 @@ def facts(records, ad, same, watcher_gone, guarded, waiting=None):
     words = (waiting or "THIS SESSION IS WAITING FOR YOU — ").strip()
     if "," not in words.split(" THIS SESSION")[0]:
         words = words.split(", ", 1)[-1]
-    link = _re.compile(r"^(?:\[[^\]]*\]\([^)]*\)|https?://\S+|<[^>]+>)(?:\s*[|·—-]\s*(?:\[[^\]]*\]\([^)]*\)|https?://\S+))*$")
+    link = _re.compile(r"^(?:\[[^\]]*\]\([^)]*\)|https?://\S+|<[^>]+>)(?:\s*[|·—-]\s*(?:\[[^\]]*\]\([^)]*\)|https?://\S+))*"
+                       r"(?:\s*\(course local to [^()]*\))?$")   # keel line's note of a local course (its lib/chat_picks.py)
 
     def ends_waiting(text):
         lines = [x.strip() for x in (text or "").splitlines() if x.strip()]

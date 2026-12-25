@@ -272,7 +272,8 @@ check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoade
 # `keel line`: course with a mirror, github, space — the page owed like an unfenced repo's
 mkdir -p "$SPACESHEEP_CONFIG_DIR"; printf '{"pid": %s, "port": 4999, "site": "https://spacesheep.dev"}\n' "$MCP_PID" > "$SPACESHEEP_CONFIG_DIR/mirror.json"
 srun line "$CD" > "$T/l1.out" 2> "$T/l1.err"
-check "$(cat "$T/l1.out")" "[course](http://localhost:4999/@sam/sp-t1) | [github](https://github.com/owner/crew/blob/claude/x/docs/d.md) | [space](https://spacesheep.dev/@sam/sp-t1) — [d.md]($(cd "$P/crew/docs" && pwd -P)/d.md#L1)" "line: course at the mirror, github, space on the internet"
+check "$(sed -E 's# \(course local to [^()]*: picks typed in chat are taken too\)$##' "$T/l1.out")" "[course](http://localhost:4999/@sam/sp-t1) | [github](https://github.com/owner/crew/blob/claude/x/docs/d.md) | [space](https://spacesheep.dev/@sam/sp-t1) — [d.md]($(cd "$P/crew/docs" && pwd -P)/d.md#L1)" "line: course at the mirror, github, space on the internet"
+check "$(grep -c ' (course local to [^()]*: picks typed in chat are taken too)$' "$T/l1.out")" "1" "…saying the mirror's course is local to this host (chat-picks-gate-redo S1)"
 lacks "$T/l1.err" "never mirrored" "…and owes no fence"
 rm -f "$SPACESHEEP_CONFIG_DIR/mirror.json"
 check "$(kpy 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); o = m.line_plan(sys.argv[2])["owed"]; print(o["space"], o["course"])' "$CD")" "None None" "line's plan owes the page and the form, as for an unfenced repo"

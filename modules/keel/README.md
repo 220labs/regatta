@@ -69,6 +69,7 @@ for its existing owner provenance check; with that peer absent it refuses withou
 | `skills/figure` | draw that figure from Python: the emitter (bound labels, measured text, fixedPoint arrows), the palette and panel grid. Off the allowlist for now |
 | `vendor/mermaid/` | the Mermaid pin (version, sha256, MIT license): fetched once into the cache; it draws each fence at build time, in headless Chrome, and the page carries the pictures, never the library |
 | `ui/`, `keel ui` | the shared foundation of the Course page and helm's board (helm-ui S10): the helm council's tokens (`tokens.css`: paper and ink, the flag's blue, four tiers, five statuses, ship hues, the sky strip, every text pair at 4.5:1 or better in both themes), its hand-drawn art (`art.js`, `art/`: a buoy per tier, flags, the sloop, the finish, the fireworks) and the fx layer (`fx.js`, `fx.css`: the rainbow press light, settling buoys, the save strip's motion, ticking counts, the fireworks, reduced motion, `?fx=<show>&t=<ms>` frozen frames), the decision component (helm-ui S8: `decision.css`, `decision.js` as `window.KDC`, drawn by `decision_html(item, ctx)`), and the Action plan's step cards and the Requirements rows (keel-requirements S1 and S4: `plan.css`, drawn by `step_card_html` and `req_row_html`). Inlined into the Course page, which is built on its tokens since S9 (until then under `@layer foundation`); helm's board takes it through `foundation_head()` from S3; `keel ui list`, `cat`, `write <dir>`, `sheet [<file>]` (the whole set on one page) and `check` (the files, 156 contrast pairs over light, dark and night, the drawings against `art.js` with node, and in headless Chrome a frame per effect at 1440 and the still sheet at 720 and a true 390, both themes, and under reduced motion; `--shots <dir>` keeps a PNG of each) |
+| `lib/chat_picks.py` | picks the owner types in chat: the `ask answer` form that records one, and `keel line`'s note that a local course's picks are taken there |
 | `lib/scope_publish.py` | whether a confidential scope's doc may go to its Team (`scope_sheep`'s block, the guarded names and `rules/` kept out), the CLI's Team floor, and the check of a deploy's answer against the Team |
 | `tests/check.sh` | the fifteen suites; no network |
 
@@ -106,7 +107,7 @@ renew an old Void; a `Picked.` or `Design pass.` history release still counts wh
 
 Peers, each optional and found through the core's `tool()` (the design's G9–G11, G24, G33):
 helm's `asklib.py`, `surfaces.py` and `ask` (without them no relay check and no listener
-reminder; a relayed answer reads as the owner's), wharf-runs' `dispatch-rc` (no run told alive),
+reminder, a relayed answer reads as the owner's, and `keel line` says nothing of picks typed in chat), wharf-runs' `dispatch-rc` (no run told alive),
 atlas's `docs-index` (no record banner stamped), lighthouse's `claude-settings` (`sheep gate`
 refuses to write settings), wharf-runs' `hail` and `harness` (the lookout reaches no session and
 records the event as if none were live), `pickup`, `dispatch` and `autofinish` (no run starts: a

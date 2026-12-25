@@ -1661,9 +1661,10 @@ sys.path.insert(0, sys.argv[1])
 import stalls
 W = "THIS SESSION IS WAITING FOR YOU — D2"
 recs = [{"session_id": s, "state": "idle", "cwd": c, "native": {}} for s, c in
-        (("link", "/p/r"), ("bold", "/p/r"), ("quoted", "/p/r"), ("guard", "/p/secret/.claude/worktrees/t"), ("other", "/p/r"),
+        (("link", "/p/r"), ("noted", "/p/r"), ("bold", "/p/r"), ("quoted", "/p/r"), ("guard", "/p/secret/.claude/worktrees/t"), ("other", "/p/r"),
          ("marked", "/p/r"), ("unspaced", "/p/r"))]
 texts = {"link": "Done.\nOWNER, " + W + "\n[course](https://x) | [github](https://y) — [d.md](/p/d.md#L1)",
+         "noted": "OWNER, " + W + "\n[course](http://localhost:1/x) — [d.md](/p/d.md#L1) (course local to h1: picks typed in chat are taken too)",
          "bold": "**OWNER, " + W + "**", "quoted": "OWNER, " + W + "\nand then more prose",
          "guard": "OWNER, " + W, "other": "SOMEONE ELSE, " + W, "marked": "Built.\n**\U0001F6D1 OWNER, " + W + "**",
          "unspaced": "Built.\n\U0001F6D1OWNER, " + W}
@@ -1672,8 +1673,8 @@ print([w["session_id"] for w in stalls.facts([], ad, lambda st: False, lambda st
       [w["session_id"] for w in stalls.facts([], ad, lambda st: False, lambda st: True, (), "THIS SESSION IS WAITING FOR YOU — ")["waiting"]])
 PY
 )
-  check "$fx" "['link', 'bold', 'marked', 'unspaced'] ['link', 'bold', 'guard', 'other', 'marked', 'unspaced']" \
-    "  the WAITING line as common.ending reads it: link lines after it, markup and its mark (🛑, spaced or not) around it; a guarded repo's reply unread; the owner's address from config (landing review 15, 16; marks 2026-10-29)"
+  check "$fx" "['link', 'noted', 'bold', 'marked', 'unspaced'] ['link', 'noted', 'bold', 'guard', 'other', 'marked', 'unspaced']" \
+    "  the WAITING line as common.ending reads it: link lines after it, keel line's note on one too, markup and its mark (🛑, spaced or not) around it; a guarded repo's reply unread; the owner's address from config (landing review 15, 16; marks 2026-10-29)"
   pb=$(ASK_BOARD_CMD="echo overview: /x/index.html — 3 need Sam" python3 -c 'import sys; from importlib.machinery import SourceFileLoader; SourceFileLoader("ask_mod", sys.argv[1]).load_module().poll_board()' "$B/ask" 2>&1)
   check "$pb" "ask poll: board — overview: 3 need Sam" "ask poll renders and deploys the board (its 5-minute job), its line without the overview's fixed path"
   pb=$(ASK_BOARD_CMD="false" python3 -c 'import sys; from importlib.machinery import SourceFileLoader; SourceFileLoader("ask_mod", sys.argv[1]).load_module().poll_board()' "$B/ask" 2>&1); check "$?" "0" "  a board that fails is one line, never the poll's"

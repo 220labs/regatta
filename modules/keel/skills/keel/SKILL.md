@@ -44,7 +44,8 @@ the internet page and no `space` repeats it, and a doc without D-items goes with
 `python3 <bin>/keel line <doc>` does the work and prints exactly that line on
 stdout; put it in the reply as it is, never retyped or built by hand. Labels exactly `course`, `local`,
 `github`, `space` (`course` was `form` until 2026-10-17; the owner: "rename it to course, which is what
-it's named now"); no "(read)", no talk of phones. What each part is:
+it's named now"); no "(read)", no talk of phones. Where `course` opens on this host alone and helm can record a pick, `line` ends with
+`(course local to <host>: picks typed in chat are taken too)`: keep it. What each part is:
 
 - `course` — the doc's spacesheep page, which `line` creates or updates (`keel sheep`), when the
   doc has D-items: the page *is* the form since 2026-10-14 (option buttons, notes, Accept all, one

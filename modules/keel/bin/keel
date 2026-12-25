@@ -13459,7 +13459,8 @@ def link(memo):
 # it is left out, and a doc without D-items goes without `local`. Every page link is left out where
 # `never_mirrored` says so. `github` the read (blob) view, one link, never the
 # edit page; the file name links the absolute path with #L1, which VS Code opens as text, not preview.
-# Other formats (a claude.ai artifact) follow `space` as more `|` links. `line` prints it and
+# Other formats (a claude.ai artifact) follow `space` as more `|` links. After the file link of a local
+# course, lib/chat_picks.py's LINE_NOTE may stand: a reader of the line allows it. `line` prints it and
 # `line_findings` is the one reader of a line against its doc: bin/paste-paths' Stop hook and
 # hooks/checkpoint.py both call it, so what the hooks demand is exactly what `line` can print
 # (`hands_doc` asks only whether a reply carries the shape, and demands nothing). Until 2026-10-07 the spec
@@ -13960,7 +13961,16 @@ def line_one(memo, deadline=None):
         print("keel line: no space — the course link is the page on the internet already: %s" % NO_LOCAL, file=sys.stderr)
     elif owed["space"] is None:
         miss("space", "the page did not deploy (above)")
-    print((" | ".join(parts) + " — " if parts else "") + file_link(plan))
+    # a course on this host's localhost (`web` holds its internet address), and a pick typed in chat can be recorded here:
+    # helm's `ask` is installed and takes the owner's answer (attended), onto a branch (a detached HEAD's commit reaches none)
+    local = served or (page == "course" and web)
+    takes = local and plan.get("attached") and not light_unattended() and _common().tool("ask")
+    picks = load_lib("chat_picks") if takes else None
+    host = _common().host_name() if picks else ""
+    print((" | ".join(parts) + " — " if parts else "") + file_link(plan) + (picks.LINE_NOTE % host if picks else ""))
+    if picks:
+        form = picks.command_form(tool_cmd("ask"), (_config_lines("regatta/owner") or ["owner"])[0], str(p))
+        print(picks.line_hint(host, WHO, form), file=sys.stderr)
     if served:
         print(line_form_text(p, page_link, form_hail, form_hail_why, session=form_sid), file=sys.stderr)
     elif page_link or web:  # the page takes notes and feedback even without D-items: someone must collect them
@@ -14053,8 +14063,8 @@ LINE_DATED_DOC_RE = re.compile(r"-\d{4}-\d{2}-\d{2}\.md$")  # docs/<topic>-<date
 def hands_doc(reply):
     """True when a prose line of `reply` has the hand-over line's own shape: `line`'s file link (an
     absolute .md path, #L1, its name as the text) ending the line, after a ` | ` chain, ` — ` before it,
-    that holds one of LINE_LABELS at least; or a dated doc's alone on its line, all `line` prints for a new
-    doc on a branch not pushed yet. The shape alone, so no git: paste-paths asks this of a closing line
+    that holds one of LINE_LABELS at least (`line`'s note of a local course may follow); or a dated doc's
+    alone on its line, all `line` prints for a new doc on a branch not pushed yet. The shape alone, so no git: paste-paths asks this of a closing line
     that says nothing is owed (a doc handed with no D-item still waits on the owner's reading). Never
     looser: a link to github or to a file inside prose is no hand-over, nor a README cited on its own line."""
     from urllib.parse import unquote
@@ -14070,7 +14080,8 @@ def hands_doc(reply):
                 continue
             if raw.strip() == m.group(0) and LINE_DATED_DOC_RE.search(base):
                 return True
-            if prose[m.end():].strip(" *_."):
+            tail = prose[m.end():]
+            if tail.strip(" *_.") and load_lib("chat_picks").past_note(tail).strip(" *_."):
                 continue
             chain = LINE_CHAIN_RE.search(prose[:m.start()])
             if chain and any(a.strip() in LINE_LABELS for a, _ in LINE_LINK_RE.findall(chain.group(1))):

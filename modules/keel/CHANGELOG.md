@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `keel line` says that picks typed in chat are taken where its course link opens on this host alone (the local mirror, or
+  `keel serve`'s form): ` (course local to <host>: picks typed in chat are taken too)` after the file link, and on stderr
+  helm's `ask answer` for that doc, with no force flag. `hands_doc` reads past the note. Nothing is said where helm is not
+  installed, in an unattended run or on a detached copy, whose commit no branch holds. The form lives in the new `lib/chat_picks.py` (chat-picks-gate-redo S1).
+
 - In a doc with a `Reader copy:` line, a comment and a code fence stand on lines of their own, and `keel lint` fails any
   other. A comment starts its line with `<!--` and ends at its first `-->`, which ends a line. Refused, each by its line: one
   that never closes, holds another or has text after it; a `<!--` inside a line, quoted in backticks too; half a comment's

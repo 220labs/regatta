@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chat-picks-gate-redo S1: the board still sees a session as waiting on the owner when the hand-over line under its WAITING
+  line ends in `keel line`'s new note of a local course (`stalls.py`'s `facts`).
 - park-wakes-redo S6 (2026-12-24): `asklib.scope_road(repo, bound)` finds the one skipper who hears of queued work in a
   repo: the bound one where it is that scope's and live, else the scope's on its yard (`yard_skipper`, one read over the
   yard's own ssh alias, which starts and notes nothing). A standing record that names another scope is no longer read as
