@@ -21,6 +21,8 @@ dependency by bare name.
 | `bin/hand` | a step a session hands the owner, watched: `hand new` stores the script and prints one line to hand (an absolute path, an id and the script's digest), the owner pastes it in a terminal, and `hand wait ID` in the background wakes the session on its start and its end (exit, last output lines), so the owner types nothing back; the road for any loop or multi-line paste (a vault value stays on `secrets paste`). Where sessions run as another user than the owner's terminal, `regatta/hand-dir` names a shared folder and the line carries it (`--in`); `hand shared` says which |
 | `bin/regatta` | `root`, `has <module>`, `which <tool>`, `check`, `shim <path>`, and `regatta <name>` for a tool kept off PATH |
 | `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |
+| `bin/agy-kit` | the small Antigravity kit on one person's Mac: linked notes, the UI trial and Spacesheep, from a signed release (`--from`, `--check`, `rollback`, `remove`; below) |
+| `libexec/agy-release` | `regatta agy-release REV VERSION OUT`: the files of a kit release from one published revision, ready to sign (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |
 
 `cost tokens [--provider google|openai] [--model M] [--at YYYY-MM-DD] --input N --output N [--cache N]` prices the
@@ -385,10 +387,36 @@ node for a confidential scope or repo: only the node's own keys name it). When
 sending a repo, `helm send` checks access for the named scope and every confidential scope taking that repo (an open
 umbrella taking the repo does not refuse a confidential scope's send to its own yard).
 
+## The Antigravity kit
+
+For a person who works in Antigravity and has no Regatta: atlas's `linked-notes` with `/remember` and `/recall`, lighthouse's
+`agy-proof`, one always-on rule and Spacesheep. `templates/agy/README.md` is what that person reads, and ships in the release.
+
+- **A release** holds the files `templates/agy/release.txt` lists and no other, taken from Git's objects at one revision.
+  `SHA256SUMS` covers every file and is signed with `ssh-keygen -Y sign -n agy-kit`, so a Mac's own `ssh-keygen` and `shasum` can check it before
+  anything of it runs. The person gets the key by another road; the kit pins it at the first install and refuses any other.
+- **Whole or not at all.** A missing or unlisted file, a link, a path out of the folder, a changed byte or an older version
+  refuses the release before a file is written. A new one is staged, verified again and switched to by one rename; the one before
+  it stays for `agy-kit rollback`. An upgrade
+  or a rollback killed at any point leaves the old release current or the new one, each with its own way back.
+- **What is a person's stays theirs.** The kit replaces a file only while it holds what the kit wrote. `remove` leaves notes,
+  the Spacesheep sign-in and the trial's records. `/sheep` brings itself up to date, so one the kit put there and that still carries
+  the package's mark counts as the kit's. A move of the pin keeps what the person set on the MCP entry, an off switch included.
+- **Nothing comes in from the environment.** The kit's paths are fixed, and its launchers pass on a short list of variables, the
+  marks of an unattended run among them.
+- **Spacesheep** is pinned by version, tarball digest and tree digest (`SHEEP_PIN`; the three move together). Its own installer
+  runs in a scratch home folder, without the three official skills, whose install would also start a daily refresh. The kit takes the MCP
+  entry and `/sheep` it made there, so no other tool's file is within its reach. The text of `/sheep` is fetched from
+  spacesheep.dev and is not pinned. The launcher refuses the commands that would install, update, connect or disconnect other tools,
+  report sessions or leave a background job behind.
+- **`--check` opens no note**: `linked-notes check` does, and the kit names that command instead of running it.
+
 ## Check
 
 `bash modules/regatta/tests/check.sh` — scratch paths only; it runs `tests/flare.sh` and
-`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub).
+`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub), and `tests/agy-kit.sh` (stand-ins for macOS, curl, Node and
+the Spacesheep package). With `AGY_KIT_SPACESHEEP_TGZ` naming the pinned npm tarball, that last one also runs the package itself
+against a server on loopback: run it so when the pin moves.
 
 ## Without GitHub
 

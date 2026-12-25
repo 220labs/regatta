@@ -12,6 +12,11 @@
   (`github-repo`) refuses there too. A list of registry keys, or of folders above them, reads as before; a ghq layout's
   `github.com/<owner>/<name>` is listed by registering that key. `common.guard_kinds()` says what each line is.
 - The model table gains navigate's four rows (`navigate.fast`, `.research`, `.notes`, `.brief`), each `skip` when off.
+- `bin/agy-kit` and `libexec/agy-release` (agy-kit S6, 2026-12-24): the small Antigravity kit, installed on one person's Mac from
+  a signed release. It verifies the whole release before writing, stages it, refuses one that does not start, switches by one link and keeps the one before
+  for `rollback`; `--check` is offline and writes nothing; `remove` leaves what is the person's. It puts in atlas's linked notes
+  and their two skills, one global rule, lighthouse's UI trial and the pinned Spacesheep command line, which it connects to
+  Antigravity alone: that package's installer runs in a scratch home folder, and the kit takes only what it made there. The Messages reader stays `owed`. `tests/agy-kit.sh` has the cases.
 - `common.scope_paths()`: a git that runs out of time or refuses the repo no longer takes a confidential scope's linked
   worktrees out of every fence built on it. They are then read from git's own records (`worktree_records()`), which adds
   no wait on a disk that answers and has no time bound of its own on a mount that does not. A worktree path holding a

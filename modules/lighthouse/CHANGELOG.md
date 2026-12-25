@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `bin/agy-proof`: under `agy-kit`'s launcher (`AGY_KIT_COMMAND`) the commands it prints name that launcher (agy-kit S6).
 - `health --ff-only` frees a checkout's object store of the locks a killed git upkeep left (`objects/maintenance.lock` and
   the commit-graph's and pack index's), past an hour and with no git upkeep running. Beside such a lock every
   `git maintenance run --auto` exits 0 having done nothing: one Mac's regatta checkout went four weeks so, to 789 packs and

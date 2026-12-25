@@ -53,8 +53,9 @@ from pathlib import Path
 UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
 FIXTURE = 1   # what a trial proves: raise it when a proof is added or changed, and every older record is owed again
 MARK = "agy-proof"
-# what a hint prints: no Mac has the bare name on its PATH, and a trial is found again only in the state it was made in
-SELF = "".join(f"{k}={shlex.quote(os.path.abspath(os.path.expanduser(os.environ[k])))} " for k in ("REGATTA_STATE",)
+# what a hint prints: no Mac has the bare name on its PATH, and a trial is found again only in the state it was made in.
+# agy-kit's launcher sets that state itself, and names itself here
+SELF = os.environ.get("AGY_KIT_COMMAND") or "".join(f"{k}={shlex.quote(os.path.abspath(os.path.expanduser(os.environ[k])))} " for k in ("REGATTA_STATE",)
                if os.environ.get(k)) + "python3 " + shlex.quote(os.path.abspath(__file__))
 AGAIN = ": delete answer.txt, then the first prompt in a new conversation"
 NO_HOOK = "no hook ran: trust the folder, then make a new trial. If it stays so, this app runs no project hook"

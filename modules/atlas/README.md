@@ -17,7 +17,7 @@ loop that consolidates all three, is a module of its own and builds on this one.
 | `bin/docs-index` | the docs map: charts say what is, records say why (`check`, `banner`, `move`, `relink`, `due`, `reads`) |
 | `bin/knowledge-home` | where a repo's auto-memory lives by the registry: a confidential scope's in its knowledge repo, the rest in the vault (`where`, `adopt`, `adopt --all`, `init`, `check`) |
 | `bin/linked-notes` | one person's notes per project, on their own Mac, and approved links that let another project recall one (`register`, `remember`, `share`, `unshare`, `recall`, `check`); one stdlib file, no core needed |
-| `templates/agy/skills/` | `/remember` and `/recall` for Antigravity, which run `linked-notes`: templates an installer fills in, not skills of this plugin |
+| `templates/agy/skills/` | `/remember` and `/recall` for Antigravity, which run `linked-notes`: templates the core's `agy-kit` fills in, not skills of this plugin |
 | `bin/layer-check` | the knowledge layer's closed-set, ratchet, `docs/` and config freezes, and line budgets (`rules/` ≤ 250; `--vault`: `me/` ≤ 100; `--overlay`: config freeze alone) |
 | `bin/routine` + `skills/routine` (`/routine`) | a scheduled cloud routine's prompt kept in git, in step with the live routine |
 | `bin/skill-frontmatter` | does each skill's and agent's frontmatter parse |

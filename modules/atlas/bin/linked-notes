@@ -65,7 +65,8 @@ from pathlib import Path
 
 # the core's unattended_caller(), and the two marks a session carries that nobody watches (traps-guards)
 UNATTENDED = ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")
-SELF = shlex.quote(os.path.abspath(__file__))   # in every command a person is told to run: the kit puts no name on PATH
+# in every command a person is told to run: agy-kit's launcher names itself, as no name of the kit's is on PATH
+SELF = os.environ.get("AGY_KIT_COMMAND") or shlex.quote(os.path.abspath(__file__))
 LIMIT = 4096       # bytes of one note, and of one listing
 TITLES = 8
 STORE_MAX = 1 << 20   # bytes read of projects.json, an index, or a project's own note a hand made long
@@ -336,7 +337,9 @@ def is_repository(at):
 
 
 def outside(store):
-    """Refuse to write notes a `git add` could commit: the folder around the store may have become a repository since."""
+    """Refuse to write notes a `git add` could commit: the folder around the store may have become a repository since.
+
+    An installed agy-kit calls this by name with a later release's file: the name, `store.root` and Refused stay."""
     at = above(store.root, is_repository)
     if at:
         raise Refused(f"the notes folder lies inside the repository {at}: notes stay out of every repository")

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `bin/linked-notes`: under `agy-kit`'s launcher (`AGY_KIT_COMMAND`) the commands it prints name that launcher, which clears an inherited
+  `LINKED_NOTES`; before, a pasted one could write to another notes folder (agy-kit S6).
 - The session start's Open line counts the approved plans on main with no step begun, where keel lists them
   (keel-approve-split S1).
 - `bin/linked-notes` (agy-kit S5, 2026-12-24): local notes per project, and links that let another registered project
