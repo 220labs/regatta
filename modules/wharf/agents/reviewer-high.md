@@ -23,6 +23,12 @@ or `no findings — report: <the path>`. That file is the only report you write:
 the whole report as your final message instead, its first line saying the write failed. No path in
 the brief: the report is your final message, as always.
 
+**Scratch work stays in the session's scratch folder.** Every probe, copy or throwaway `HOME` goes there
+(`mktemp -d "<the scratch folder>/x.XXXXXX"`), never under a name of its own straight in the temp root (`/tmp/<name>`),
+where nothing ties it to your session; change a command a brief or a test's header gives you to match, unless
+it needs another root (a short path for a Unix socket, `/var/tmp` where `/tmp` is crowded): then a `mktemp -d` there,
+removed before your final message. Before that message, remove too each clone or copy of the checkout you made.
+
 **Method.** Read the project's `AGENTS.md` and `CLAUDE.md` first — their trap catalogue and
 verification habits are the checklist; rule: engineering is the general one. Where the catalogue
 is split into path-scoped files (`.claude/rules/*.md`, an index of them in `AGENTS.md`'s Traps),

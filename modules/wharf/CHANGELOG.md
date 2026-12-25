@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- node-scratch-tidy-redo S7 (2026-12-25): the reviewers' shared body keeps scratch work in the session's scratch folder,
+  never under a name of its own in the temp root, and has a reviewer remove its clones before its final message.
 - `scopes check` fails on an address in a guard list (`regatta/guarded`, the registry's `guarded`), which fences no
   contents (bar a clone's under that very path, for `github.com/…` with no scheme) and may hide every repo name on the host. It gives the line's place, never its text, and asks for the registry
   key. A path that names no registry key is a note (names-open S14).
