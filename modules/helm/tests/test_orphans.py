@@ -1,6 +1,6 @@
-"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6, S7): every
-input against every fault on a fake, the readers over their tools' raw output, and the verb. A stub queue, a stub GitHub
-answer, scratch checkouts and mirrors; nothing leaves the machine."""
+"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6–S8):
+every input against every fault on a fake, the classes on built snapshots, the readers over their tools' raw output, and
+the verb. A stub queue, a stub GitHub answer, scratch checkouts and mirrors; nothing leaves the machine."""
 import ast
 import contextlib
 import dataclasses
@@ -60,7 +60,10 @@ import orphanlib as lib  # noqa: E402
 
 COMMON = helmlib._common()
 KEEL = COMMON.load_source("keel_for_test_orphans", str(ROOT / "modules/keel/bin/keel"))
+REVIEW = COMMON.load_source("build_review_for_test_orphans", str(ROOT / "modules/wharf-runs/bin/build-review"))
 B = "claude/box/2026-12-01-one"
+BRIEF = "docs/" + "handoff/2026-12-01-one.md"
+STOP_DOC = "docs/" + "handoff/2026-12-01-one-ask.md"
 DAY = 86400
 AT = 1_700_000_000   # when a branch's first commit in a mirror was made
 PLAN = "docs/plan.md"
@@ -120,7 +123,7 @@ def soon():
 def good():
     return {"guard": lib.Guard(None), "queue": (lib.Entry(B, "done", "cancelled", 5.0),),
             "prs": (lib.PR(7, B, SHA, ("hold",)),), "mirror": lib.Mirror(BASE), "head": lib.Head(time.time() - 3 * DAY),
-            "docs": lib.Docs(())}
+            "docs": lib.Docs((), False)}
 
 
 def fake(**faults):
@@ -174,7 +177,7 @@ class Rule(unittest.TestCase):
                     some[name] = lambda repo, deadline, pr, mirror: (torn if pr.number == 2 else whole)(repo, deadline)
                     rows = lib.classify(lib.gather("demo", some, soon()))
                     self.assertEqual([(r.kind, r.input, r.age is None) for r in rows], [
-                        ("read", None, False), ("unread", name, name == "head"), ("read", None, False)])
+                        ("unowned", None, False), ("unread", name, name == "head"), ("unowned", None, False)])
 
     def test_the_docs_of_an_unread_head_are_not_asked_for(self):
         some, asked = fake(head=FAULTS["timeout"]), []
@@ -187,12 +190,15 @@ class Rule(unittest.TestCase):
             return lib.Item(PLAN, n, "Which", True, waits, False, "A")
         some, docs = fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2, 3))), {
             1: (item(1, False), item(2, True), item(3, True)), 2: (item(1, False),), 3: ()}
-        some["docs"] = lambda repo, deadline, pr, mirror: lib.Docs(docs[pr.number])
+        some["docs"] = lambda repo, deadline, pr, mirror: lib.Docs(docs[pr.number], False)
         rep = lib.report([lib.gather("demo", some, soon())])
         self.assertEqual([(r["class"], r["open"], r["because"]) for r in rep["rows"]], [
-            ("waits-on-owner", 2, ""), ("read", 0, ""), ("read", 0, "")])
-        self.assertIn("demo #1 claude/x/1: waits-on-owner (2 open); head 3 d old, no queue entry", rep["lines"])
-        self.assertIn("orphans: 1 of these PR(s) with a question open for the owner", rep["lines"])
+            ("waits-on-owner", 2, "2 item(s) open in the docs it changed"),
+            ("unowned", 0, "no item of its own and no fix round"),
+            ("unowned", 0, "no item of its own and no fix round")])
+        self.assertIn("demo #1 claude/x/1: waits-on-owner — 2 item(s) open in the docs it changed; head 3 d old, "
+                      "no queue entry", rep["lines"])
+        self.assertIn("orphans: 1 waits-on-owner, 2 unowned", rep["lines"])
 
     def test_the_table_is_closed(self):
         fields = {f.name for f in dataclasses.fields(lib.Snapshot)} - {"repo", "at"}
@@ -208,7 +214,8 @@ class Rule(unittest.TestCase):
         self.assertFalse(names & {"open", "subprocess", "urllib", "Path", "os", "__import__"})
         mods = {a.name for n in walk if isinstance(n, ast.Import) for a in n.names} | \
                {n.module for n in walk if isinstance(n, ast.ImportFrom)}
-        self.assertEqual(mods, {"time", "dataclasses", "typing", "adoptlib"})
+        self.assertEqual(mods, {"re", "time", "dataclasses", "typing", "adoptlib"})
+        self.assertNotIn("at", lib.Item._fields)
         # no clock but snapshot.at
         for f in tree.body:
             if isinstance(f, ast.FunctionDef) and f.name not in ("read", "gather"):
@@ -246,11 +253,30 @@ class Rule(unittest.TestCase):
         self.assertEqual(clock[1:], [1])
 
 
+def shot(prs, queue=(), docs=None, heads=None, at=400.0):
+    """A Snapshot at 1000 of PRS, whose candidates' heads are at AT and hold no doc bar what DOCS and HEADS give."""
+    ask_prs = lib.candidates(queue, prs)
+    return lib.Snapshot("demo", 1000.0, lib.Guard(None), tuple(queue), tuple(prs), lib.Mirror(BASE),
+                        tuple((p.number, (heads or {}).get(p.number, lib.Head(at))) for p in ask_prs),
+                        tuple((p.number, (docs or {}).get(p.number, lib.Docs((), False))) for p in ask_prs))
+
+
+def item(title, pick="", waits=False, n=1, doc=PLAN, said=True, retired=False):
+    return lib.Item(doc, n, title, said, waits, retired, pick)
+
+
+def cap(pick="", topic="one", **kw):
+    return item("Cap park: %s's build review stopped at its cap with 2 real finding(s) left" % topic, pick,
+                **dict({"doc": BRIEF}, **kw))
+
+
+def redesign(pick="", dated="2026-12-01-one", **kw):
+    return item("Redesign? %s at 0a1b2c3d4: the build's review loop is not converging" % dated, pick, **kw)
+
+
 class Candidates(unittest.TestCase):
     def rows(self, prs, queue=()):
-        return lib.classify(lib.Snapshot("demo", 1000.0, lib.Guard(None), tuple(queue), tuple(prs), lib.Mirror(BASE),
-                                         *(tuple((p.number, own) for p in lib.candidates(queue, prs)) for own in (
-                                             lib.Head(self.at), lib.Docs(())))))
+        return lib.classify(shot(prs, queue, at=self.at))
 
     def setUp(self):
         self.at = 400.0
@@ -275,6 +301,125 @@ class Candidates(unittest.TestCase):
     def test_the_age_is_never_below_zero(self):
         self.at = 1300.0   # a committer's clock ahead of this host's
         self.assertEqual([r.age for r in self.rows([self.pr()])], [0])
+
+
+class Classes(unittest.TestCase):
+    """R8's classes and R10's agreement rule, on built snapshots."""
+
+    def one(self, *items, fix=False, branch=B, head=None):
+        row, = lib.classify(shot([lib.PR(7, branch, SHA, ("hold",))], docs={7: lib.Docs(items, fix)},
+                                 heads={7: head} if head else None))
+        return row.kind, row.because, row.answer
+
+    def test_each_class_in_its_order(self):
+        torn = lib.Unread("head", "torn")
+        self.assertEqual(self.one(cap(waits=True), head=torn), ("unread", "torn", ""))
+        # an open item of anybody's, in a doc the branch changed, goes before its own answer
+        self.assertEqual(self.one(cap("B"), item("Which road", waits=True)), (
+            "waits-on-owner", "1 item(s) open in the docs it changed", "cap-park B"))
+        self.assertEqual(self.one(cap("B"), fix=True), ("retired", "the answer stops the branch", "cap-park B"))
+        self.assertEqual(self.one(cap("A")), ("run-owed", "the answer asks for a run", "cap-park A"))
+        self.assertEqual(self.one(item("Which road", "B", doc=BRIEF), fix=True), (
+            "answered", "an answer that neither stops it nor asks for a run", "other B"))
+        # a voided answer or a generated blank closed by reply alone does not count; an ordinary reply-only closure does
+        self.assertEqual(self.one(cap("B", retired=True), fix=True), ("run-owed", "its brief holds park's fix round", ""))
+        self.assertEqual(self.one(cap("", said=False), fix=True), ("run-owed", "its brief holds park's fix round", ""))
+        self.assertEqual(self.one(item("Which road", "", doc=BRIEF, said=False), fix=True), (
+            "answered", "an answer that neither stops it nor asks for a run", "other ?"))
+        self.assertEqual(self.one(), ("unowned", "no item of its own and no fix round", ""))
+        self.assertEqual({k for k, _ in lib.STOPS | lib.RUNS}, {"cap-park", "redesign"})
+
+    def test_an_answer_beside_an_open_item_is_labelled(self):
+        def line(*items):
+            return lib.report([shot([lib.PR(7, B, SHA, ("hold",))], docs={7: lib.Docs(items, False)})])["lines"][0]
+        self.assertIn("— 1 item(s) open in the docs it changed (standing answer: cap-park A); ",
+                      line(cap("A"), redesign(waits=True, n=2)))
+        self.assertIn("— the answer asks for a run (cap-park A); ", line(cap("A")))
+
+    def test_a_letter_keel_cannot_read(self):
+        for one, want in ((cap(), "cap-park ?"), (redesign(), "redesign ?"), (cap("D"), "cap-park D"),
+                          (item("Which", "recommended", doc=BRIEF), "other recommended"),
+                          (item("Which", "set A + B", doc=BRIEF), "other set A + B")):
+            with self.subTest(want=want):
+                self.assertEqual(self.one(one, fix=True)[:1] + self.one(one, fix=True)[2:], ("answered", want))
+
+    def test_another_branchs_item_is_not_its_own(self):
+        for one in (redesign("A", "2026-12-01-one-s2"), redesign("A", "2026-12-02-one"),
+                    redesign("A", "2026-12-01-two", doc=BRIEF), cap("B", "one-s2"), item("Which road", "A")):
+            with self.subTest(one=one):
+                self.assertEqual(self.one(one)[0], "unowned")
+        sibling = redesign("A", "2026-12-01-two", n=9)   # in the same step doc, answered and higher
+        self.assertEqual(self.one(redesign("B", n=2), sibling), ("run-owed", "the answer asks for a run", "redesign B"))
+
+    def test_the_branchs_stop_doc(self):
+        self.assertEqual(self.one(item("Which road", "A", doc=STOP_DOC)), (
+            "answered", "an answer that neither stops it nor asks for a run", "other A"))
+        self.assertFalse(lib.is_brief(B, STOP_DOC))   # it holds no fix round
+        self.assertEqual(self.one(item("Which road", "A", doc=STOP_DOC), cap("B")), (
+            "answered", "answers disagree, check before acting",
+            "%s#D1 other A, %s#D1 cap-park B" % (STOP_DOC, BRIEF)))
+
+    def test_equal_and_conflicting_classes(self):
+        # equal classes agree, and still list every source in path and numeric order
+        for items, cls, why, ans in (
+                ((cap("C", n=10), cap("B", n=2)), "retired", "the answers stop the branch",
+                 "%s#D2 cap-park B, %s#D10 cap-park C" % (BRIEF, BRIEF)),
+                ((redesign("A", n=2), cap("B", n=1)), "retired", "the answers stop the branch",
+                 "%s#D1 cap-park B, %s#D2 redesign A" % (BRIEF, PLAN)),
+                ((redesign("B", n=1), cap("A", n=2)), "run-owed", "the answers ask for a run",
+                 "%s#D2 cap-park A, %s#D1 redesign B" % (BRIEF, PLAN)),
+                ((item("One", "A", doc=BRIEF, n=1), item("Two", "B", doc=STOP_DOC, n=2)), "answered",
+                 "answers that neither stop it nor ask for a run", "%s#D2 other B, %s#D1 other A" % (STOP_DOC, BRIEF))):
+            for order in (items, items[::-1]):
+                with self.subTest(cls=cls, order=len(order)):
+                    self.assertEqual(self.one(*order), (cls, why, ans))
+        # conflicting classes give answered with the warning and no winner, in either order
+        for items, ans in (
+                ((cap("A", n=1), cap("B", n=2)), "%s#D1 cap-park A, %s#D2 cap-park B" % (BRIEF, BRIEF)),
+                ((cap("B", n=1), cap("A", n=2)), "%s#D1 cap-park B, %s#D2 cap-park A" % (BRIEF, BRIEF)),
+                ((cap("C", n=1), cap("A", n=2)), "%s#D1 cap-park C, %s#D2 cap-park A" % (BRIEF, BRIEF)),
+                ((cap("A", n=1), cap("C", n=2)), "%s#D1 cap-park A, %s#D2 cap-park C" % (BRIEF, BRIEF)),
+                ((redesign("A", n=2, doc=BRIEF), cap("A", n=1)), "%s#D1 cap-park A, %s#D2 redesign A" % (BRIEF, BRIEF)),
+                ((redesign("A", n=1), cap("A", n=1)), "%s#D1 cap-park A, %s#D1 redesign A" % (BRIEF, PLAN)),
+                ((cap("A", n=1), item("Which", "B", doc=BRIEF, n=2)), "%s#D1 cap-park A, %s#D2 other B" % (BRIEF, BRIEF))):
+            for order in (items, items[::-1]):
+                with self.subTest(ans=ans):
+                    self.assertEqual(self.one(*order), ("answered", "answers disagree, check before acting", ans))
+
+    def test_a_branch_with_no_date(self):
+        branch = "claude/box/tuning"
+        brief = "docs/" + "handoff/2026-12-05-tuning.md"
+        for one in (redesign("A", "tuning"), cap("B", "tuning", doc=brief)):
+            self.assertEqual(self.one(one, branch=branch)[0], "retired")
+        self.assertEqual(self.one(item("x", "A", doc=brief.replace(".md", "-ask.md")), branch=branch)[0], "answered")
+        for wrong in (item("x", "A", doc="docs/" + "handoff/2026-12-05-fine-tuning.md"), redesign("A", "2026-12-05-tuning")):
+            self.assertEqual(self.one(wrong, branch=branch)[0], "unowned")
+
+    def test_the_backlog_of_2026_12_24(self):
+        """The shapes behind docs/held-orphans-steps-2026-12-24/classify.out, by its counts."""
+        shapes = [((cap("B"),), False)] * 8 + [((redesign("A"),), False)] * 4 + [((cap("A"),), False)] * 2 \
+            + [((), True)] * 2 + [((cap(waits=True),), False), ((item("Which", waits=True, doc=BRIEF),), False)] \
+            + [((item("Which", doc=BRIEF),), False)] + [((), False)] * 4
+        prs = [lib.PR(n, B, SHA, ("hold",)) for n in range(len(shapes))]
+        rep = lib.report([shot(prs, docs={n: lib.Docs(*s) for n, s in enumerate(shapes)})])
+        self.assertEqual(rep["lines"][-2:], [
+            "orphans: 23 hold PR(s) with no live queue entry in 1 repo(s) read; 0 repo(s) unread",
+            "orphans: 2 waits-on-owner, 12 retired, 4 run-owed, 1 answered, 4 unowned"])
+
+    def test_the_lists_are_build_reviews(self):
+        means = {"cap-park": {k: kind for k, (kind, _) in REVIEW.CAP_ANSWERS.items()}, "redesign": REVIEW.REDESIGN_LETTERS}
+        got = {(k, x): word for k, letters in means.items() for x, word in letters.items()}
+        self.assertEqual({k for k, word in got.items() if (k[0], word) in (
+            ("cap-park", "split"), ("cap-park", "stop"), ("redesign", "split"))}, lib.STOPS)
+        self.assertEqual(set(got) - lib.STOPS, lib.RUNS)
+        self.assertEqual({w for (k, _), w in got.items()}, {"fix", "split", "stop", "continue", "land"})
+        for mark in (REVIEW.PARK_HEAD, "#" + REVIEW.PARK_HEAD):   # park_mark's two
+            self.assertTrue(lib.PARK_RE.search("a\n" + REVIEW.park_section({}, {}, 0, None, "s", head_mark=mark)))
+        self.assertFalse(lib.PARK_RE.search("# Build fix round\n#### Build fix round\n## Build fix rounds\n"))
+        it, = KEEL.parse(REVIEW.park_item(4, "one", 2, "why"))[1]
+        self.assertEqual((lib.about(B, BRIEF, it["title"]), [x for x, _ in it["options"]]), ("cap-park", ["A", "B", "C"]))
+        for branch in (B, "claude/box/tuning"):
+            self.assertEqual(lib.about(branch, PLAN, REVIEW.hit_title(branch, "0a1b2c3d4e") + ": x"), "redesign")
 
 
 class Read(unittest.TestCase):
@@ -539,12 +684,12 @@ class Read(unittest.TestCase):
             with self.subTest(words=words, branch=branch):
                 self.pages = [[pull(1), pull(7, branch, head={"ref": branch, "sha": sha}), pull(8)]]
                 one, bad, other = lib.classify(self.got())
-                self.assertEqual((one.kind, bad.kind, bad.input, bad.age, other.kind), ("read", "unread", "head", None, "read"))
+                self.assertEqual((one.kind, bad.kind, bad.input, bad.age, other.kind), ("unowned", "unread", "head", None, "unowned"))
                 self.assertIn(words, bad.because)
                 self.assertNotIn(branch, bad.because)
                 rc, out = self.verb()
                 self.assertEqual(rc, 3)
-                self.assertIn("demo #7 %s: unread (head: %s); head's age not read, %s\n" % (
+                self.assertIn("demo #7 %s: unread — head: %s; head's age not read, %s\n" % (
                     branch, bad.because, "its last entry is done" if branch == B else "no queue entry"), out)
                 self.assertIn("in 4 repo(s) read; 0 repo(s) unread\norphans: ", out)
                 rep = json.loads(self.verb("--json")[1])
@@ -577,7 +722,7 @@ class Read(unittest.TestCase):
         with patch.dict(os.environ, caller):
             before = dict(os.environ)
             with patch.object(reads.subprocess, "run", run):
-                self.assertEqual([r.kind for r in lib.classify(self.got())], ["read"])
+                self.assertEqual([r.kind for r in lib.classify(self.got())], ["unowned"])
             self.assertEqual(dict(os.environ), before)
         self.assertTrue(seen)
         for env, config in seen:
@@ -596,13 +741,13 @@ class Read(unittest.TestCase):
             (7, B, versions), (8, eight, ({PLAN: ask("A")},)))]]
         self.shot = self.got()
         one, other = lib.classify(self.shot)
-        self.assertEqual((other.kind, other.waits), ("read", 0))
+        self.assertEqual((other.kind, other.waits), ("unowned", 0))
         return one
 
     def says(self, want, *versions):
         """That demo's PR 7 waits for the owner (WANT) with VERSIONS on its branch; the one item's Item."""
         row = self.row(*versions)
-        self.assertEqual((row.kind, row.waits), ("waits-on-owner", 1) if want else ("read", 0), row)
+        self.assertEqual((row.kind, row.waits), ("waits-on-owner", 1) if want else ("unowned", 0), row)
         items = dict(self.shot.docs)[7].items
         return items[0] if items else None
 
@@ -627,7 +772,7 @@ class Read(unittest.TestCase):
         put("demo", "main", {"README.md": "one", PLAN: ask("A")})
         self.assertEqual(self.row({PLAN: ask("A") + ask(n=2)[4:]}).waits, 1)
         put("demo", "main", {"README.md": "one", PLAN: ask()})
-        self.assertEqual(self.row({PLAN: None}).kind, "read")   # main's own question, in a doc the branch removed
+        self.assertEqual(self.row({PLAN: None}).kind, "unowned")   # main's own question, in a doc the branch removed
         put("demo", "main", {"README.md": "one"})
         # a sibling's question in the plan, and one in an older brief, beside the branch's own answered one
         row = self.row({PLAN: ask("A") + ask(n=2)[4:], "docs/" + "handoff/2026-11-01-old.md": ask(), "a.md": ask("B")})
@@ -642,7 +787,7 @@ class Read(unittest.TestCase):
         sha = put("demo", B, {"tool.py": "7"})
         put("demo", "main", {"README.md": "one"}, {PLAN: ask()}, {PLAN: ask("A") + ask(n=2)[4:]})
         self.pages = [[pull(head={"ref": B, "sha": sha})]]
-        self.assertEqual([(r.kind, r.waits) for r in lib.classify(self.got())], [("read", 0)])
+        self.assertEqual([(r.kind, r.waits) for r in lib.classify(self.got())], [("unowned", 0)])
 
     def test_a_no_pick_answer_holds_until_it_is_released(self):
         words, took = {PLAN: ask("none of these")}, KEEL.YOLO_ANSWER % ("2026-12-02", "B")
@@ -732,7 +877,7 @@ class Read(unittest.TestCase):
         self.pages = [[pull(head={"ref": B, "sha": sha})]]
         with patch.dict(os.environ, GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="log.showSignature", GIT_CONFIG_VALUE_0="true",
                         GIT_CONFIG_KEY_1="gpg.program", GIT_CONFIG_VALUE_1=str(T / "gpg")):
-            self.assertEqual([(r.kind, r.because) for r in lib.classify(self.got())], [("waits-on-owner", "")])
+            self.assertEqual([(r.kind, r.waits) for r in lib.classify(self.got())], [("waits-on-owner", 1)])
 
     def test_a_read_that_fails_leaves_that_branch_unread(self):
         text, real = ask("none of these"), subprocess.run
@@ -803,6 +948,99 @@ class Read(unittest.TestCase):
             self.assertLess(bound, 100, verb)   # keel's own is 120 s for the batch, and none for the others
             self.assertEqual(env, dict(dict.fromkeys(reads.CALLER_VARS), **reads.READ_VARS))
 
+    def park(self, n=1, answer="", topic="one", under=""):
+        text = REVIEW.park_item(n, topic, 2, "why")
+        return text.replace("➤ Answer:\n", "➤ Answer: %s\n%s" % (answer, under))
+
+    def hit(self, n=1, answer="", dated="2026-12-01-one", under=""):
+        return ("- **D%d — Redesign? %s at 0a1b2c3d4: the loop is not converging** (x)\n  - A — split and redo\n"
+                "  - B — continue\n  - C — land as is\n\n  Reversible: no\n\n  ➤ Answer: %s\n%s" % (n, dated, answer, under))
+
+    def test_fix_round_heading_depths_and_fences(self):
+        for mark in ("##", "###"):
+            row = self.row({BRIEF: "# x\n\n%s Build fix round 2026-12-02\n\nfix it\n" % mark})
+            self.assertEqual((row.kind, row.because, row.answer), ("run-owed", "its brief holds park's fix round", ""))
+        for fence in ("```", "~~~"):
+            row = self.row({BRIEF: "# x\n\n%s\n## Build fix round 2026-12-02\n%s\n" % (fence, fence)})
+            self.assertEqual(row.kind, "unowned")
+        for doc in ("docs/" + "handoff/2026-12-01-two.md", STOP_DOC):
+            self.assertEqual(self.row({doc: "# x\n\n## Build fix round 2026-12-02\n"}).kind, "unowned")
+
+    def test_standing_answers_and_reply_closures_through_keel(self):
+        void, applied = "  > **Void.** another road was taken\n", "  > **Applied.** done\n"
+        fix = "## Build fix round 2026-12-02\n\nfix it\n\n"
+        blank, a, b = self.park(), self.park(answer="A"), self.park(answer="B")
+        for versions, want in (
+                ((b,), ("retired", "cap-park B")), ((a,), ("run-owed", "cap-park A")),
+                ((blank,), ("waits-on-owner", "")), ((a + "  > **Reopened.** the base moved\n",), ("waits-on-owner", "")),
+                ((self.park(under=applied),), ("unowned", "")), ((fix + self.park(under=applied),), ("run-owed", "")),
+                ((a, a + self.hit(2, under=void)), ("run-owed", "cap-park A")), ((blank, fix + blank + void), ("run-owed", "")),
+                ((b, b + void), ("unowned", "")), ((blank + void, b + void), ("retired", "cap-park B")),
+                ((ask("", applied)[4:],), ("answered", "other ?")),
+                ((ask("as recommended")[4:],), ("answered", "other recommended")),
+                ((ask("A + B").replace("  Reversible", "  Pick: any\n\n  Reversible")[4:],), ("answered", "other set A + B"))):
+            with self.subTest(want=want):
+                row = self.row(*({BRIEF: "# x\n\n" + v} for v in versions))
+                self.assertEqual((row.kind, row.answer), want)
+        # a session's non-pick words hold nothing: answered with unknown pick
+        row = self.row(({BRIEF: "# x\n\n" + self.park(answer="none of these")}, OURS))
+        self.assertEqual((row.kind, row.answer), ("answered", "cap-park ?"))
+        # judged condition on a generated item resolves to its letter
+        cond = "# x\n\n" + self.park(answer="B - once the base has landed")
+        it, = KEEL.parse(cond)[1]
+        grant = KEEL._conditions().candidate(KEEL, it["answer"], it["options"])[2]
+        for judged, want in ((grant, ("retired", "cap-park B")), ("0" * 16, ("waits-on-owner", ""))):
+            row = self.row({BRIEF: cond + "  > **Picked.** B, taken in (judged %s)\n" % judged})
+            self.assertEqual((row.kind, row.answer), want)
+
+    def test_two_docs_437_and_no_dating_git_calls(self):
+        seen, real = [], subprocess.run
+
+        def spy(cmd, *a, **kw):
+            if cmd[0] == "git" and str(helmlib.ask_mirror(PROJECTS / "demo")) in cmd:
+                seen.append(cmd)
+            return real(cmd, *a, **kw)
+        blank = {BRIEF: "# b\n\n" + self.park(), PLAN: "# p\n\n" + self.hit()}
+        park_a, red_a = {BRIEF: "# b\n\n" + self.park(answer="A")}, {PLAN: "# p\n\n" + self.hit(answer="A")}
+        want_two = ("answered", "answers disagree, check before acting", "%s#D1 cap-park A, %s#D1 redesign A" % (BRIEF, PLAN))
+        with patch.object(subprocess, "run", spy):
+            for order in ((blank, park_a, red_a), (blank, red_a, park_a)):
+                row = self.row(*order)
+                self.assertEqual((row.kind, row.because, row.answer), want_two)
+            # #437 replay: Cap park D1 A, then Redesign? D2 blank, then Redesign? D2 A
+            c1 = {BRIEF: "# b\n\n" + self.park(1, "A")}
+            c2 = {BRIEF: "# b\n\n" + self.park(1, "A") + "\n" + self.hit(2)}
+            c3 = {BRIEF: "# b\n\n" + self.park(1, "A") + "\n" + self.hit(2, "A")}
+            self.assertEqual((self.row(c1).kind, self.row(c1).answer), ("run-owed", "cap-park A"))
+            self.assertEqual((self.row(c1, c2).kind, self.row(c1, c2).answer), ("waits-on-owner", "cap-park A"))
+            row = self.row(c1, c2, c3)
+            want_437 = "%s#D1 cap-park A, %s#D2 redesign A" % (BRIEF, BRIEF)
+            self.assertEqual((row.kind, row.because, row.answer), ("answered", "answers disagree, check before acting", want_437))
+            self.registry({"repos": {"demo": {"github": "example/demo"}}, "scopes": {}})
+            rc, out = self.verb()
+            self.assertEqual(rc, 0)
+            self.assertIn("demo #7 %s: answered — answers disagree, check before acting (%s);" % (B, want_437), out)
+            jrow = next(r for r in json.loads(self.verb("--json")[1])["rows"] if r.get("repo") == "demo" and r["pr"] == 7)
+            self.assertEqual((jrow["class"], jrow["because"], jrow["answer"], jrow["open"]), (
+                "answered", "answers disagree, check before acting", want_437, 0))
+            self.registry(REGISTRY)
+            # permute order in file, renumber repeated titles, reuse a number, restore a brief
+            permuted = self.row({BRIEF: "# b\n\n" + self.hit(2, "A") + "\n" + self.park(1, "A")})
+            self.assertEqual((permuted.kind, permuted.answer), ("answered", want_437))
+            renumbered = self.row({BRIEF: "# b\n\n" + self.park(1, "A") + "\n" + self.park(2, "B")},
+                                  {BRIEF: "# b\n\n" + self.park(2, "A") + "\n" + self.park(3, "B")})
+            self.assertEqual((renumbered.kind, renumbered.because, renumbered.answer), (
+                "answered", "answers disagree, check before acting", "%s#D2 cap-park A, %s#D3 cap-park B" % (BRIEF, BRIEF)))
+            reused = self.row(c1, {BRIEF: "# b\n\n" + ask("B")[4:]})
+            self.assertEqual((reused.kind, reused.answer), ("answered", "other B"))
+            restored = self.row(park_a, {BRIEF: None}, dict(park_a, **red_a))
+            self.assertEqual((restored.kind, restored.because, restored.answer), want_two)
+        self.assertTrue(seen)
+        for cmd in seen:
+            self.assertNotIn("rev-list", cmd)
+            self.assertNotIn("--raw", cmd)
+            self.assertFalse(any(str(w).endswith("^@") for w in cmd), cmd)
+
     # ---- the verb
 
     def test_the_verb_reads_whole_and_writes_nothing(self):
@@ -814,8 +1052,10 @@ class Read(unittest.TestCase):
         self.assertEqual((T / "queue.calls").read_text(), "list --all --json\n")   # once a pass, and the one verb asked
         lines = out.splitlines()
         self.assertEqual(rc, 0)
-        self.assertRegex(lines[0], r"^demo #7 %s: read; head \d+ d old, its last entry is done$" % B)
-        self.assertEqual(lines[-1], "orphans: 4 hold PR(s) with no live queue entry in 4 repo(s) read; 0 repo(s) unread")
+        self.assertRegex(lines[0], r"^demo #7 %s: unowned — no item of its own and no fix round; head \d+ d old, its last entry is done$" % B)
+        self.assertEqual(lines[-2:], [
+            "orphans: 4 hold PR(s) with no live queue entry in 4 repo(s) read; 0 repo(s) unread",
+            "orphans: 4 unowned"])
 
     def test_a_fenced_repos_row_names_nothing(self):
         rc, out = self.verb("--json")
@@ -832,8 +1072,15 @@ class Read(unittest.TestCase):
         self.pages = [[pull(head={"ref": B, "sha": put("sealed", B, {PLAN: ask()})})]]
         said += [self.verb()[1], self.verb("--json")[1]]
         self.assertRegex(said[-2], r"(?m)^a confidential repo's PR: waits-on-owner; head \d+ d old, no queue entry$")
+        # conflicting standing answers in a fenced repo show only class, age and entry
+        self.pages = [[pull(head={"ref": B, "sha": put("sealed", B, {BRIEF: "# b\n\n" + self.park(1, "A") + "\n" + self.hit(2, "A")})})]]
+        said += [self.verb()[1], self.verb("--json")[1]]
+        self.assertRegex(said[-2], r"(?m)^a confidential repo's PR: answered; head \d+ d old, no queue entry$")
         self.assertEqual([sorted(r) for r in json.loads(said[-1])["rows"] if "fence" in r],
                          [["age_s", "class", "entry", "fence"]] * 2)
+        for text in said[-2:]:
+            for secret in ("sealed", "transcripts", BRIEF, "cap-park", "redesign", "disagree"):
+                self.assertNotIn(secret, text)
         for text in said:
             for name in ("sealed", "transcripts"):
                 self.assertNotIn(name, text)
@@ -868,7 +1115,9 @@ class Read(unittest.TestCase):
         self.registry(dict(REGISTRY, repos=dict(REGISTRY["repos"], other={"forge": "none"})))
         rc, out = self.verb()
         self.assertEqual(rc, 0)
-        self.assertTrue(out.rstrip().endswith("in 3 repo(s) read; 0 repo(s) unread; 1 not on GitHub"), out)
+        self.assertEqual(out.splitlines()[-2:], [
+            "orphans: 3 hold PR(s) with no live queue entry in 3 repo(s) read; 0 repo(s) unread; 1 not on GitHub",
+            "orphans: 3 unowned"])
         for row in ({"github": ["example/other"]}, "torn"):   # a torn row says nothing of where the repo is
             with self.subTest(row=row):
                 self.registry(dict(REGISTRY, repos=dict(REGISTRY["repos"], other=row)))

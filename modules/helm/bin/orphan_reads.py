@@ -1,5 +1,5 @@
-"""Held orphans, the readers (held-orphans-steps S1, S6, S7): one for each name in orphanlib.INPUTS, and the sweep over the
-repos cloned here. Every reader returns its value or raises; none returns less than it was asked for, because a
+"""Held orphans, the readers (held-orphans-steps S1, S6, S7, S8): one for each name in orphanlib.INPUTS, and the sweep
+over the repos cloned here. Every reader returns its value or raises; none returns less than it was asked for, because a
 candidate is judged by what is *not* there (no live entry), so a row dropped here would make one up.
 
 What a raise says is printed for a confidential or guarded repo too, so no message here names a repo, a scope, a branch
@@ -315,19 +315,22 @@ class Readers:
         return keel
 
     def docs(self, repo, deadline, pr, mirror):
-        """The D-items of the docs PR's head added or changed since it left main. Git lists the docs from both trees, so each
-        stands at the head, and one that does not read then is a failed read."""
+        """The D-items of the docs PR's head added or changed since it left main, and whether its brief holds park's fix
+        round. Git lists the docs from both trees, so each stands at the head, and one that does not read then is a failed
+        read."""
         keel = self._once("keel", self._keel)
         keel.subprocess.deadline = deadline
         names = _git(repo, deadline, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
                      "%s...%s" % (mirror.base, pr.sha))[1]
-        items = []
+        items, fix_round = [], False
         for rel in (os.fsdecode(n) for n in names.split(b"\0") if n.endswith(b".md")):
             if not helmlib.not_an_ask(rel):
                 text = _text_at(repo, deadline, "%s:%s" % (pr.sha, rel))
+                if orphanlib.is_brief(pr.branch, rel) and orphanlib.PARK_RE.search(_unfenced(keel, text)):
+                    fix_round = True
                 if "➤ Answer" in text:   # the poll's own rule: no such mark, no ask
                     items += self._items(keel, repo, pr, rel, text)
-        return orphanlib.Docs(tuple(items))
+        return orphanlib.Docs(tuple(items), fix_round)
 
     @staticmethod
     def _items(keel, repo, pr, rel, text):
@@ -351,6 +354,12 @@ class Readers:
                 not keel.answered(it, lines) or it["id"] in holds, it["id"] in void,
                 {"letter": pick, "set": "set %s" % pick, "recommended": cls}.get(cls) or ""))
         return out
+
+
+def _unfenced(keel, text):
+    lines = text.split("\n")
+    mask = keel.fence_mask(lines)
+    return "\n".join(line for k, line in enumerate(lines) if k not in mask)
 
 
 def _parse(keel, text):

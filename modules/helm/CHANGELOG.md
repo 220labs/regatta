@@ -83,6 +83,16 @@
   dropped, no other field moves, and beside a keel without the detector nothing is flagged. The flag is in a board's
   version and not in a card's hash, so no snoozed card wakes.
 
+- held-orphans-steps S8: `helm orphans` gives every readable row its final class and reason (`waits-on-owner`, `retired`,
+  `run-owed`, `answered` or `unowned`) and prints the per-class breakdown after the totals. Closed, non-void standing
+  answers about the branch (generated `Redesign?`/`Cap park:` titles naming it, and ordinary items in its topic's dated
+  brief or `-ask` stop doc; a generated blank closed by reply alone is ignored, while an ordinary reply-only closure
+  counts as `other`) decide by their common class without dating any answer: mixed classes yield `answered` with
+  "answers disagree, check before acting" and list every source, D-number, kind and pick in path and numeric order on
+  unfenced rows. With no standing own answer, an unfenced `##`/`### Build fix round` heading in the branch's brief gives
+  `run-owed`, else `unowned`. Fenced rows stay closed to fence, class, age and entry state; unread repos and branches
+  still exit 3.
+
 - held-orphans-steps S7: `helm orphans` says which branches wait for the owner. A row reads `waits-on-owner (N open)`, and
   `open` holds the count in `--json`, where a doc the branch added or changed since it left main has an open D-item by keel's own word:
   no answer, a last `Reopened.`, or a no-pick answer nobody released. A template's, a test's and the backlog's items ask

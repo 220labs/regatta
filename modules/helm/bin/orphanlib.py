@@ -1,8 +1,8 @@
-"""Held orphans, the rule (held-orphans-steps S1, S6, S7): an open `hold` PR no live queue entry speaks for, judged on one
-snapshot of its repo that was read whole, or not judged at all.
+"""Held orphans, the rule (held-orphans-steps S1, S6, S7, S8): an open `hold` PR no live queue entry speaks for, judged
+on one snapshot of its repo that was read whole, or not judged at all.
 
     gather(repo, reads, deadline)   a whole Snapshot, or the Unread that names the input and why
-    classify(snapshot)              one Row a candidate, from the snapshot alone
+    classify(snapshot)              one Row a candidate, with its class, from the snapshot alone
 
 An input is the repo's or, by OF_BRANCH, one branch's own. The first that does not read stops the repo; the second is
 kept in the snapshot as its Unread, and stops that branch's row alone.
@@ -11,6 +11,7 @@ This file reads nothing itself: each name in INPUTS has one reader, in orphan_re
 raises. A new input is one name here, one Snapshot field, one reader and its row in the suite's fault table. Nothing
 here writes a queue entry, a PR or a card; `helm orphans` prints what classify says. Python 3.9, stdlib only.
 """
+import re
 import time
 from dataclasses import dataclass
 from typing import NamedTuple, Optional
@@ -59,6 +60,7 @@ class Item(NamedTuple):
 
 class Docs(NamedTuple):
     items: tuple   # each Item of the docs the head added or changed since it left main, by doc and place
+    fix_round: bool   # the branch's brief holds the section build-review's park writes
 
 
 # In reading order. The queue goes before the PRs: a landing that ends between the two leaves its PR off the later list,
@@ -66,6 +68,13 @@ class Docs(NamedTuple):
 # pass. A type in a tuple is a tuple of them.
 INPUTS = {"guard": Guard, "queue": (Entry,), "prs": (PR,), "mirror": Mirror, "head": Head, "docs": Docs}
 OF_BRANCH = ("head", "docs")   # read for each candidate
+
+# What a letter means for the branch in the two items build-review generates: its CAP_ANSWERS (A one more fix round, B
+# split and redo, C stop here) and REDESIGN_LETTERS (A split, B continue, C land). The suite binds both, and PARK_HEAD.
+STOPS = {("cap-park", "B"), ("cap-park", "C"), ("redesign", "A")}
+RUNS = {("cap-park", "A"), ("redesign", "B"), ("redesign", "C")}
+PARK_RE = re.compile(r"(?m)^#{2,3} Build fix round\b")   # build-review's PARK_HEAD, a hash deeper in a stopped landing's brief
+CLASSES = ("unread", "waits-on-owner", "retired", "run-owed", "answered", "unowned")   # the first that holds
 
 
 @dataclass(frozen=True)
@@ -95,9 +104,10 @@ class Row(NamedTuple):
     number: int
     branch: str
     sha: str
-    kind: str   # "unread" where an input of the branch did not read, "waits-on-owner" with an item open, else "read"
-    input: Optional[str]   # that input's name, None on a row that read
-    because: str   # and why it did not read, "" on a row that read
+    kind: str   # one of CLASSES
+    input: Optional[str]   # the failing input's name on an unread row, None on a row that read
+    because: str   # why it has that class, or why its input did not read
+    answer: str   # the standing own answer(s), "" with none
     waits: Optional[int]   # how many items of its docs wait for the owner; None on an unread row
     age: Optional[float]   # its head's, in seconds; None where the head did not read
     entry: Optional[str]   # its newest entry's state, None with no entry
@@ -162,6 +172,75 @@ def candidates(queue, prs):
                  if HOLD in pr.labels and pr.branch.startswith(BRANCHES) and pr.branch not in live)
 
 
+def _names(branch):
+    """(dated, topic): the branch's last part, and that without its date, as build-review reads both: a branch with no
+    date has one name for the two."""
+    dated = branch.rsplit("/", 1)[-1]
+    return dated, re.sub(r"^\d{4}-\d{2}-\d{2}-", "", dated)
+
+
+def is_brief(branch, doc, ask=""):
+    """True when DOC is a dispatch brief of BRANCH, by its topic; ASK: the suffix of keel's stop doc for it instead."""
+    return bool(re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s%s\.md" % (re.escape(_names(branch)[1]), ask), doc))
+
+
+def generated(title):
+    """The title's lead of an item build-review writes, "" for any other."""
+    return next((lead for lead in ("Redesign?", "Cap park: ") if title.startswith(lead)), "")
+
+
+def about(branch, doc, title):
+    """What the item TITLE of DOC asks about BRANCH itself: "redesign", "cap-park" or "other", None for an item that is
+    not its own. A generated item names its branch in its title, as a step's Redesign? item sits in the step's doc beside
+    its siblings'; any other is the branch's own in its brief, or in the stop doc keel makes beside that."""
+    dated, topic = _names(branch)
+    lead = generated(title)
+    if lead == "Redesign?":
+        return "redesign" if title.startswith("Redesign? %s at " % dated) else None
+    if lead:
+        return "cap-park" if title.startswith("Cap park: %s's " % topic) else None
+    return "other" if is_brief(branch, doc) or is_brief(branch, doc, "-ask") else None
+
+
+def _answer_class(kind, pick):
+    if (kind, pick) in STOPS:
+        return "retired"
+    if (kind, pick) in RUNS:
+        return "run-owed"
+    return "answered"
+
+
+def judge(branch, head, docs):
+    """(class, input, because, answer, waits) of a candidate, by the first of CLASSES that holds."""
+    for got in (head, docs):
+        if isinstance(got, Unread):
+            return "unread", got.input, got.why, "", None
+    opened = sum(i.waits for i in docs.items)
+    own = sorted((i.doc, i.n, kind, i.pick) for i in docs.items for kind in (about(branch, i.doc, i.title),)
+                 if kind and not i.waits and not i.retired and (i.said or kind == "other"))
+    if len(own) == 1:
+        answer = "%s %s" % (own[0][2], own[0][3] or "?")
+    else:
+        answer = ", ".join("%s#D%d %s %s" % (doc, n, kind, pick or "?") for doc, n, kind, pick in own)
+    if opened:
+        return "waits-on-owner", None, "%d item(s) open in the docs it changed" % opened, answer, opened
+    if own:
+        classes = {_answer_class(kind, pick) for _, _, kind, pick in own}
+        if len(classes) > 1:
+            return "answered", None, "answers disagree, check before acting", answer, 0
+        cls = next(iter(classes))
+        reasons = {
+            "retired": ("the answer stops the branch", "the answers stop the branch"),
+            "run-owed": ("the answer asks for a run", "the answers ask for a run"),
+            "answered": ("an answer that neither stops it nor asks for a run",
+                         "answers that neither stop it nor ask for a run"),
+        }
+        return cls, None, reasons[cls][len(own) > 1], answer, 0
+    if docs.fix_round:
+        return "run-owed", None, "its brief holds park's fix round", "", 0
+    return "unowned", None, "no item of its own and no fix round", "", 0
+
+
 def classify(snapshot):
     """One Row a candidate, by PR number."""
     last, heads, docs = {}, dict(snapshot.head), dict(snapshot.docs)
@@ -170,14 +249,11 @@ def classify(snapshot):
             last[e.branch] = e
     rows = []
     for pr in candidates(snapshot.queue, snapshot.prs):
-        e, head, doc = last.get(pr.branch), heads[pr.number], docs[pr.number]
-        torn = next((x for x in (head, doc) if isinstance(x, Unread)), None)
-        waits = None if torn else sum(i.waits for i in doc.items)
+        e, head = last.get(pr.branch), heads[pr.number]
         age = None if isinstance(head, Unread) else max(0, snapshot.at - head.at)
         why = "no queue entry" if e is None else "its last entry is %s%s" % (e.state, " (%s)" % e.said if e.said else "")
-        rows.append(Row(snapshot.repo, pr.number, pr.branch, pr.sha, *(
-            ("unread", torn.input, torn.why) if torn else ("waits-on-owner" if waits else "read", None, "")),
-                        waits, age, e.state if e else None, why, snapshot.guard.fence))
+        rows.append(Row(snapshot.repo, pr.number, pr.branch, pr.sha, *judge(pr.branch, head, docs[pr.number]),
+                        age, e.state if e else None, why, snapshot.guard.fence))
     return tuple(rows)
 
 
@@ -190,7 +266,8 @@ def public(row):
     if row.fence:
         return {"fence": row.fence, "class": row.kind, "age_s": age, "entry": row.entry}
     return {"repo": row.repo, "pr": row.number, "branch": row.branch, "head": row.sha, "class": row.kind,
-            "input": row.input, "because": row.because, "open": row.waits, "age_s": age, "entry": row.entry, "why": row.why}
+            "input": row.input, "because": row.because, "answer": row.answer, "open": row.waits,
+            "age_s": age, "entry": row.entry, "why": row.why}
 
 
 def public_unread(u):
@@ -220,18 +297,19 @@ def report(results, skipped=0, unreached=0):
             lines.append("a %s repo's PR: %s; %s, %s" % (r["fence"], r["class"], age_said(r["age_s"]),
                                                          "its last entry is %s" % r["entry"] if r["entry"] else "no queue entry"))
         else:
-            more = "%s: %s" % (r["input"], r["because"]) if r["input"] else "%d open" % r["open"] if r["open"] else ""
-            lines.append("%s #%d %s: %s%s; %s, %s" % (r["repo"], r["pr"], r["branch"], r["class"],
-                                                      " (%s)" % more if more else "", age_said(r["age_s"]), r["why"]))
+            why = "%s: %s" % (r["input"], r["because"]) if r["input"] else r["because"]
+            said = "standing answer: " if r["open"] else ""   # beside an open item, the answer is another item's
+            lines.append("%s #%d %s: %s — %s%s; %s, %s" % (
+                r["repo"], r["pr"], r["branch"], r["class"], why,
+                " (%s%s)" % (said, r["answer"]) if r["answer"] else "", age_said(r["age_s"]), r["why"]))
     for u in unread:
         who = u.get("repo") or ("a repo" if u["fence"] == "unknown" else "a %s repo" % u["fence"])
         lines.append("%s: unread, none of its PRs judged (%s: %s)" % (who, u["input"], u["why"]))
     lines.append("orphans: %d hold PR(s) with no live queue entry in %d repo(s) read; %d repo(s) unread%s" % (
         len(rows), len(shots), len(unread), "; %d not on GitHub" % skipped if skipped else ""))
-    for kind, said in (("waits-on-owner", "with a question open for the owner"), ("unread", "unread, each by its own branch")):
-        n = sum(r["class"] == kind for r in rows)
-        if n:
-            lines.append("orphans: %d of these PR(s) %s" % (n, said))
+    counts = [(c, sum(r["class"] == c for r in rows)) for c in CLASSES]
+    if rows:
+        lines.append("orphans: %s" % ", ".join("%d %s" % (n, c) for c, n in counts if n))
     if unreached:
         lines.append("orphans: %d confidential scope(s) queue where this host does not read: a build of an open repo put "
                      "there is not seen" % unreached)
