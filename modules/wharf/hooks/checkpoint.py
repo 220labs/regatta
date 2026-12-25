@@ -121,6 +121,7 @@ how); state lives in the per-worktree git dir, so each worktree has its own lock
 
 Stdlib only. Never blocks a turn: any failure is reported and the hook exits 0.
 """
+import copy
 import datetime
 import hashlib
 import json
@@ -1066,6 +1067,8 @@ class CarryContext:
     """One checkout the command acts in: the session's cwd, or the target of a leading `cd`
     or `git -C`. Lazy — most commands never need a git call."""
 
+    away = ()  # the folders the shell may stand in after a `cd` under the NAS root, the session's own first (at)
+
     def __init__(self, root, branch=None, gitdir=None, main=None):
         self.root = Path(root)
         self._branch, self._gitdir, self._top, self._wts = branch, gitdir, None, None
@@ -1223,19 +1226,23 @@ class CarryContext:
         tok = token.lstrip("<>")
         if not tok or not PATHISH_RE.search(tok):
             return None
-        p = Path(os.path.expanduser(tok))
-        if not p.is_absolute():
-            p = self.root / p
-        p = nas_form(p)
+        return next(filter(None, (self._hit_from(d, os.path.expanduser(tok)) for d in dict.fromkeys(self.away or [self.root]))), None)
+
+    def _hit_from(self, folder, tok):
+        """worktree_hit for `tok` read from `folder`."""
+        p = nas_form(Path(folder) / tok)
         if p is None:   # no worktree of the workflow's lives on the NAS
             return None
         try:
             p = p.resolve()
-        except OSError:
+        except (OSError, RuntimeError):   # up to 3.12 a link loop raises RuntimeError
             return None
+        # after a `cd` into the NAS `folder` may lie in another worktree, the deepest around it: its own files are no carry
+        around = (Path(folder), *Path(folder).parents)
+        own = next((w for w, _ in self.worktrees() if w in around), None) if self.away else None
         for path, branch in self.worktrees():
             if p == path or path in p.parents:
-                if path == self.toplevel or not branch.startswith("claude/"):
+                if path in (self.toplevel, own) or not branch.startswith("claude/"):
                     return None
                 r = subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
                                    text=True, timeout=10)
@@ -1443,26 +1450,63 @@ def positionals(args, with_arg=VERB_OPT_WITH_ARG):
 
 
 def no_lookup(path: "str | os.PathLike") -> bool:
-    """True when `path` (absolute) lies under the NAS root, the config dir's `lighthouse/nas`: the hook judges it by
+    """True when `path` lies under the NAS root, the config dir's `lighthouse/nas`: the hook judges it by
     its text and never stats, resolves or runs git there. On 2026-10-11 one wedged share left every lookup into it
     asleep in the kernel and the session waiting on its hooks (the home repo's NAS-hang record, its D1 A). The rule
     is the core's hooks/nolookup.py, which lighthouse's secrets_guard shares. The NAS holds no checkout of the
-    workflow's, so such a path is judged as one outside every checkout. True too for a path that only passes
-    through the root on the way (`<root>/x/../../y`): nas_form() gives the text the hook may look up instead."""
-    return nolookup is not None and nolookup.under(path)
+    workflow's, so such a path is judged as one outside every checkout (on_nas). True too for a path that only passes
+    through the root on the way (`<root>/x/../../y`), and for one past a link loop, near the root or not, where the
+    walk's text differs from the typed one: nas_form() gives the text the hook may look up instead."""
+    return nas_look(path) != os.fspath(path)
+
+
+def walks() -> bool:
+    """Whether the core has the walk (nolookup.land). On an older one the hook runs the lines it had before."""
+    return hasattr(nolookup, "land")
+
+
+def _joined(path: "str | os.PathLike") -> str:
+    """`path` for the core's walk: a relative one from the hook's folder, where a lookup would take it from."""
+    p = os.fspath(path)
+    return p if not p or os.path.isabs(os.path.expanduser(p)) else os.path.join(os.getcwd(), p)
+
+
+def nas_look(path: "str | os.PathLike") -> "str | None":
+    """The text the hook may look up for `path`, None where a lookup would meet the NAS root: the core's walk, or an
+    older core's `under` and `fold`."""
+    p = os.fspath(path)
+    if walks():
+        look = nolookup.walk(_joined(p))[0]
+        return p if look == _joined(p) else look
+    return p if nolookup is None or not nolookup.under(p) else nolookup.fold(p, os.path.realpath)
+
+
+def on_nas(path: "str | os.PathLike") -> bool:
+    """True when `path` ends under the NAS root, so in no checkout. No text to look up is not that yet: past a link loop
+    that runs through the root, the text left may lie in a checkout off it."""
+    return nolookup.land(_joined(path))[1] if walks() else nas_look(path) is None
 
 
 def nas_form(path: "str | os.PathLike") -> "str | os.PathLike | None":
-    """`path` as the hook may look it up: itself off the NAS root; where it only passes through the root on the way,
-    its text with each passage cut out and the parts outside kept as typed (the core's nolookup.fold), so the lookup
-    never walks the share and a link before or after a passage still resolves; None where the path ends under the
-    root, which is judged by its text alone (no_lookup)."""
-    if not no_lookup(path):
-        return path
-    folded = nolookup.fold(path, os.path.realpath)
-    if folded is None:
-        return None
-    return Path(folded) if isinstance(path, Path) else folded
+    """`path` as the hook may look it up: itself off the NAS root; where it only passes through the root on the way, the
+    folder it comes out in and what stood after it, so the lookup never walks the share and a link before or after a
+    passage still resolves; None where a lookup would meet the root, and the path is judged by its text alone
+    (real_text; on_nas says whether it ends there)."""
+    look = nas_look(path)
+    if look is None or look == os.fspath(path):
+        return None if look is None else path
+    return Path(look) if isinstance(path, Path) else look
+
+
+def real_text(path: "str | os.PathLike", folder: bool = False) -> str:
+    """The real path, or under the NAS root the text the path lands in, in the root's one spelling: the same for a path
+    and for the folder it is judged against, however either reaches the root. A link under the root is never followed,
+    and past a link loop it is the text left. On an older core (walks): the typed text, folded, for a path under the root,
+    and for a `folder` the path is judged against its real path."""
+    if walks():
+        return nolookup.land(_joined(path))[0]
+    look = path if folder else nas_form(path)
+    return os.path.normpath(path) if look is None else os.path.realpath(look)
 
 
 # whitelisted()'s answer for a shape whose folder lies under the NAS root: every step is git there, in no checkout of
@@ -1492,9 +1536,28 @@ def resolve_dir(base_root, path):
 
 def at(ctx, path, fallback):
     """A context for `path` as written in the command, relative to ctx's checkout; `fallback`
-    (the session's) when the path cannot be resolved."""
+    (the session's) when the path cannot be resolved. A `cd` that ends under the NAS root cannot be known to have worked,
+    so it stays the session's too, with the folders the shell may stand in (`away`): a relative word after it (`..`, `-`,
+    `-P <dir>`, `<dir>`) may lead back into the checkout, and only an absolute one is read afresh."""
+    expanded = os.path.expanduser(path)
+    if ctx.away and not os.path.isabs(expanded):
+        home, failed, stood, there, text = ctx.away
+        real, text = os.path.join(there, expanded), os.path.normpath(os.path.join(text, expanded))
+        ctx = copy.copy(ctx)
+        ctx.away = [home, str(resolve_dir(failed, path) or home), str(resolve_dir(stood, path) or stood),
+                    *(str(resolve_dir(home, d) or (d if on_nas(d) else home)) for d in (real, text))]
+        return ctx
     p = resolve_dir(ctx.root, path)
-    return CarryContext(p) if p is not None else fallback
+    if p is not None:
+        return CarryContext(p)
+    there = os.path.join(str(ctx.root), expanded)
+    if walks() and path and not UNRESOLVABLE_RE.search(path) and on_nas(there):
+        fallback, home = copy.copy(fallback), str(fallback.root)
+        # the session's folder; then where each reading of the words after it stands: a `cd` that leads nowhere falls back
+        # to the session's folder (the hook's reading before the walk), or leaves the shell where it stood, for a second
+        # such `cd` where it stood before the first (not where the first may have led); or this one worked, and a `..` goes by the real folder, or by the text as the shell's own does
+        fallback.away = [home, home, ctx.away[2] if ctx.away else str(ctx.root), there, os.path.normpath(there)]
+    return fallback
 
 
 def carry_sources(command, root, default=None):
@@ -1576,7 +1639,14 @@ def carry_sources(command, root, default=None):
         if cdir and (applies or sink):
             # `git -C ../other diff … | git apply` / `git -C ../other show HEAD:x > x`: the
             # content comes from the sibling worktree -C names, into this checkout
-            hit = ctx.worktree_hit(cdir)
+            if ctx.away and here.away:   # each reading of the `-C` from its own reading of the `cd` before it
+                hits = list(map(ctx._hit_from, ctx.away, here.away))
+            else:
+                hits = list(map(ctx.worktree_hit, dict.fromkeys(here.away or [cdir])))
+            if ctx.away:   # and the whole `-C` from each folder the shell may stand in, the session's own among them
+                chain = os.path.join(*map(os.path.expanduser, cdirs))
+                hits += [ctx._hit_from(d, chain) for d in dict.fromkeys(ctx.away)]
+            hit = next(filter(None, hits), None)
             if hit:
                 note(ctx, "apply", [hit])
     return found
@@ -1639,11 +1709,11 @@ def is_write(tool, tool_input, toplevel, branch, merging):
     if tool not in WRITE_TOOLS:
         return False
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-    look = nas_form(os.path.expanduser(path)) if path else path
-    if look is None:
+    p = os.path.expanduser(path) or "."
+    if on_nas(p):
         return False   # under the NAS root: outside every checkout, never resolved
     try:  # the scratchpad, auto-memory etc. live outside the checkout and stay writable
-        Path(look).resolve().relative_to(toplevel)
+        Path(real_text(p)).relative_to(toplevel)   # past a link loop its text: Path.resolve() raises there up to 3.12
     except ValueError:
         return False
     return not (branch == MAIN and merging)  # conflict-resolution edit mid-merge
@@ -2068,8 +2138,13 @@ def whitelisted(command, cwd):
     if UNRESOLVABLE_RE.search(xpath):
         return None
     xp = Path(os.path.expanduser(xpath))
-    if nas_form(xp if xp.is_absolute() else Path(cwd) / xp) is None:
-        return NAS_SHAPE
+    full = xp if xp.is_absolute() else Path(cwd) / xp
+    if on_nas(full):
+        # `git -C` follows a link before a `..` after it; the shell's `cd` folds that `..` by its text, so
+        # `cd <link into the NAS>/../d` lands beside the link, and that folder is judged
+        xpath = os.path.normpath(full)
+        if parts[0].startswith("git ") or on_nas(xpath):
+            return NAS_SHAPE
     xdir = resolve_dir(cwd, xpath)
     if xdir is None:
         return None
@@ -2259,8 +2334,8 @@ def cd_dirs(command, cwd):
                 dirs.append(d)
             elif arg and not UNRESOLVABLE_RE.search(arg):
                 there = os.path.join(here, os.path.expanduser(arg))
-                if nas_form(there) is None:   # under the NAS root: its text, so a later relative cd starts there
-                    here = os.path.normpath(there)
+                if on_nas(there):   # under the NAS root: its text, so a later relative cd starts there
+                    here = real_text(there)
     return dirs
 
 
@@ -2347,12 +2422,10 @@ def in_records(path):
     """True when `path` (a Write/Edit target) is under a record folder, links resolved."""
     if not path:
         return False
-    p = os.path.expanduser(path)
-    look = nas_form(p)
-    p = os.path.normpath(p) if look is None else os.path.realpath(look)   # the NAS root's by its text alone
+    p = real_text(os.path.expanduser(path))   # the NAS root's by its text alone
     if p.endswith(AF_STATE) or p.endswith(AF_YES) or AF_YES[1] + "/" in p:
         return True
-    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in map(os.path.realpath, record_roots()))
+    return any(p == r or p.startswith(r.rstrip("/") + "/") for r in (real_text(x, True) for x in record_roots()))
 
 
 def records_re():
@@ -2389,12 +2462,10 @@ def in_force(path):
     """True when `path` (a Write/Edit target) is under the force mark's folder, links resolved."""
     if not path:
         return False
-    p = os.path.expanduser(path)
-    look = nas_form(p)
-    p = os.path.normpath(p) if look is None else os.path.realpath(look)   # the NAS root's by its text alone
+    p = real_text(os.path.expanduser(path))   # the NAS root's by its text alone
     home = os.environ.get("HOME") or str(Path.home())
     for r in [force_root()] + [os.path.join(home, d) for d in QUEUE_DIRS + (OVERRULE_DIR,)]:
-        r = os.path.realpath(r)
+        r = real_text(r, True)
         if p == r or p.startswith(r.rstrip("/") + "/"):
             return True
     return False
@@ -2739,8 +2810,10 @@ def unattended_live(command, cwd):
             if hit or w.startswith("-") or UNRESOLVABLE_RE.search(w):
                 continue
             look = nas_form(here / os.path.expanduser(w))
-            if look is None:
-                continue   # under the NAS root: judged by the text alone (the command's own regex match above)
+            if look is None:   # under the NAS root: judged by the text alone (the command's own regex match above)
+                if not on_nas(here / os.path.expanduser(w)):   # past a link loop that runs through it: its folder's repo
+                    dirs.append(nearest_dir(here / os.path.expanduser(w)))
+                continue
             f = Path(os.path.realpath(look))
             if not f.is_file():
                 if "/" in w:  # not there (yet): its repo still judges the path as typed
@@ -2901,14 +2974,16 @@ PUSH_OPT_WITH_ARG = {"--repo", "--receive-pack", "--exec", "-o", "--push-option"
 
 
 def _raw_step_dir(base_raw, path):
+    """The folder a step goes to, as typed: a later `..` is folded from this text. Its lookups take nas_form's."""
     if not path or UNRESOLVABLE_RE.search(path):
         return None
     exp = os.path.expanduser(path)
     raw = os.path.normpath(exp if os.path.isabs(exp) else os.path.join(str(base_raw), exp))
-    if no_lookup(raw):   # folded: a folder under the NAS root ends the walk, as one that does not resolve
+    look = nas_form(raw)
+    if look is None:   # folded: a folder under the NAS root ends the walk, as one that does not resolve
         return None
     try:
-        res = Path(raw).resolve()
+        res = Path(look).resolve()
     except (OSError, RuntimeError):
         return None
     return Path(raw) if res.is_dir() else None
@@ -3029,8 +3104,9 @@ def _record_bash_steps(command, cwd, session):
             g_raw = _raw_step_dir(g_raw, cdir)
             if g_raw is None:
                 break
-        if g_raw is not None:
-            _record_git_step(verb, args, g_raw, session)
+        look = None if g_raw is None else nas_form(g_raw)
+        if look is not None:   # a step on the share records nothing; the walk goes on
+            _record_git_step(verb, args, Path(look), session)
 
 
 def remember_claim(session_target, target, session):
@@ -3065,10 +3141,14 @@ def nearest_dir(path):
     (no_lookup)."""
     try:
         p = Path(os.path.expanduser(path))
-        p = nas_form(p) if p.is_absolute() else None
-        if p is None:
+        if not p.is_absolute():
             return None
-        d = p.parent
+        d = p.parent   # the folder's own: the name itself may link into the root
+        while nas_form(d) is None:
+            if on_nas(d):
+                return None
+            d = d.parent   # past a link loop that runs through the root: the first folder that can be looked up
+        d = nas_form(d)
         while not d.is_dir():
             if d.parent == d:
                 return None
@@ -3116,6 +3196,8 @@ def in_place(workflow, toplevel, path):
     look = nas_form(os.path.expanduser(path)) if path else None
     if not in_place_entries(workflow) or look is None:
         return False
+    if walks() and no_lookup(os.path.expanduser(path)):   # a link there, or past a link loop, is not followed, so no record is proven
+        return False
     try:
         rel = Path(look).resolve().relative_to(Path(toplevel).resolve())
     except (ValueError, OSError, RuntimeError):
@@ -3146,10 +3228,11 @@ def in_git_dir(path, cwd="."):
     norm = os.path.abspath(raw if os.path.isabs(raw) else os.path.join(cwd or ".", raw))
     if ".git" in os.path.normpath(norm).split(os.sep):
         return True
-    if no_lookup(norm):   # abspath folded its `..`: only a path that ends under the root
-        return False   # under the NAS root the text decides, as above
+    look = nas_form(norm)
+    if look is None:   # under the NAS root the text decides: a link elsewhere that leads to a .git there, by its name
+        return ".git" in real_text(norm).split(os.sep)
     try:
-        real = os.path.realpath(norm)
+        real = os.path.realpath(look)
     except (OSError, ValueError):   # a NUL or a lone surrogate: fail closed, as an unreadable path does
         return True
     return ".git" in os.path.normpath(real).split(os.sep)
@@ -3165,8 +3248,18 @@ def handle_file_write(tool_input, cwd, session):
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if in_git_dir(path, str(cwd)):
         return deny(git_dir_reason(path))
-    if path and nas_form(os.path.join(str(cwd), os.path.expanduser(path))) is None:
-        return None   # under the NAS root: outside every checkout, and a lookup there can freeze (no_lookup)
+    typed = str(Path(cwd) / os.path.expanduser(path))   # no `/` or `/.` at the end, `..` kept
+    if path and nas_form(typed) is None:   # a lookup would meet the NAS root, and can freeze there (no_lookup)
+        if ".git" in real_text(typed).split(os.sep):   # a link and a `..` may land in one
+            return deny(git_dir_reason(path))
+        # the name alone may link into the root, or a `..` a tool folds first may leave it: that folder's checkout
+        # decides, as for any link; with neither, the file is outside every checkout
+        folders = [os.path.dirname(p) for p in (typed, os.path.normpath(typed))]
+        folder = next((d for d in folders if nas_form(d) is not None),
+                      next((d for d in folders if not on_nas(d)), None))
+        if folder is None:
+            return None
+        path = os.path.join(folder, os.path.basename(typed))
     d = nearest_dir(path)
     if d is None:
         return SAME_CHECKOUT
@@ -3202,7 +3295,7 @@ def handle_file_write(tool_input, cwd, session):
     claim(target.state, session, target.effective_branch)
     try:
         raw_dir = _raw_step_dir(".", os.path.dirname(os.path.expanduser(path)))
-        record_branch_session(target.state, _top_arg_for(target, raw_dir), target.effective_branch, session)
+        record_branch_session(target.state, _top_arg_for(target, raw_dir and Path(nas_form(raw_dir))), target.effective_branch, session)
     except Exception:  # cq: broad-except broad-silent a recording never changes the verdict
         pass
     remember_claim(session_target, target, session)
@@ -3240,7 +3333,9 @@ def off_workflow(branch, busy):
 def env_link_line(toplevel):
     """A gitignored .env doesn't follow a worktree; scripts that read it then fail. Only
     worth saying in a project that has one."""
-    if (Path(toplevel) / ".env").exists():
+    env = os.path.join(toplevel, ".env")
+    look = nas_form(env)
+    if os.path.lexists(env) if look is None else os.path.exists(look):   # a link into the NAS by its name alone
         return "   ln -s \"$PWD/.env\" .claude/worktrees/<topic>/.env\n"
     return ""
 
@@ -4871,8 +4966,9 @@ def adoption_target(tool, tool_input, cwd):
         if not path.is_absolute():
             path = base / path
         root = Path(os.path.normpath(str(path))).parent.parent
-        if not no_lookup(root) and no_workflow_reason(root):   # the NAS holds no checkout (no_lookup)
-            return root
+        look = nas_form(root)
+        if look is not None and no_workflow_reason(look):   # the NAS holds no checkout (no_lookup)
+            return look
     return None
 
 

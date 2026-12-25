@@ -21,12 +21,14 @@
   caller's next lookup went (vendor-nas-write-guard-redo S3).
 - `topic_join()`, `topic_opened()` and `issue_shared()` (issue-loop S36): a second writer joins a topic's open issue, its
   `topic-shared` label first and then its note. `topic_issue`'s `seen` also holds each issue's title and whether it is shared.
-- `nolookup.walk(path)`, called by lighthouse's hooks alone so far (vendor-nas-write-guard-redo S2): a realpath that stops at the NAS root. It
+- `nolookup.walk(path)`, called by lighthouse's hooks and wharf's checkpoint (vendor-nas-write-guard-redo S2, S4): a realpath that stops at the NAS root. It
   gives the text a hook may look up (None where the path ends under the root, or where a lookup past a link loop would
   still meet it) and the text it is judged by, one spelling however the path reaches the root. `under` and `fold` are
   unchanged. Limits: the key (`lighthouse/nas`) names the mount or a folder above it; one naming a folder below the mount
   has its parent looked up by every hook that walks, and one whose parent is reached through the root itself has the
   root's own name, and what that way passes below it, looked up once a process.
+- Past a link loop `nolookup.walk` also gives no text to look up where `realpath`'s answer, up to Python 3.12, is a link
+  into the root, which a second lookup would follow (vendor-nas-write-guard-redo S4).
 - `common.scope_paths()` reads a worktree path that is not UTF-8 as it stands (`surrogateescape`). It raised, so one such
   worktree in a confidential scope's repo stopped `scopes write` at every session start.
 - `tests/classes.sh` holds a gated `libexec/<name>` tool to `autofinish_exclude` as it does a `bin/<name>` one

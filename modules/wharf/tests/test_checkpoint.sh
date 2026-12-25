@@ -3528,9 +3528,11 @@ for k in [k for k in os.environ if k.startswith(("DISPATCH_", "CLAUDE_CODE_SESSI
 sys.path.insert(0, sys.argv[1])
 import checkpoint as c
 t = sys.argv[2]
-out = [c.nas_form(t + "/nasroot/a/../../u/l/../y") == t + "/u/l/../y", c.nas_form(t + "/l/../nasroot/s/../../y") == t + "/y",
-       c.nas_form(t + "/nasroot/a/../../l/../nasroot/b/../../y") == t + "/y", c.nas_form(t + "/l/../nasroot/y"), c.nas_form(t + "/l/../y") == t + "/l/../y",
-       c.nas_form(t + "/nas-u/L/../../nasroot/y") == t + "/nas-w/nasroot/y"]
+def lands(p, want):   # the same place: the walk may hand a path back as given, where main's fold cut a passage out
+    return os.path.realpath(c.nas_form(t + p)) == os.path.realpath(t + want)
+out = [lands("/nasroot/a/../../u/l/../y", "/u/l/../y"), lands("/l/../nasroot/s/../../y", "/y"),
+       lands("/nasroot/a/../../l/../nasroot/b/../../y", "/y"), c.nas_form(t + "/l/../nasroot/y"), c.nas_form(t + "/l/../y") == t + "/l/../y",
+       lands("/nas-u/L/../../nasroot/y", "/nas-w/nasroot/y")]
 sys.stdin = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "session_id": "sessA-0000", "cwd": sys.argv[3],
                                     "tool_input": {"file_path": t + "/nas-u/L/../../nasroot/x.md"}}))
 buf = io.StringIO()
@@ -3538,10 +3540,22 @@ with contextlib.redirect_stdout(buf):
     c.main()
 print(" ".join(map(str, out + ["deny" if '"deny"' in buf.getvalue() else "allow"])))
 PY
-ok "  nas_form cuts each passage through the root, keeps the parts outside as typed and resolves a .. after a link before it: a Write there is judged where it lands" \
+ok "  nas_form's text lands where the path does past each passage through the root, a .. after a link before it resolved: a Write there is judged where it lands" \
   '[ "$(REGATTA_CONFIG="$NASC" python3 "$T/nas_form.py" "$MOD/hooks" "$T" "$R" 2>&1)" = "True True True None True True deny" ]'
 ok "  …and with no lighthouse/nas the same Write looks there up, as before (no key, no skip)" \
   'REGATTA_CONFIG="$T/nas-nokey" python3 "$T/nas_spy.py" "$MOD/hooks" "$T" "$NASR" "$(jq -nc --arg n "$NASR" '"'"'[[false, "Write", {file_path: ($n + "/projects/repo/x.md")}]]'"'"')" "$R" 2>&1 | grep -q "looked up: .*/nasroot"'   # by its tail: a Mac's /var resolves to /private/var
+# the shapes near the root in a tree of their own (checkpoint_nas.py), its long half once for each spelling of the key, at once
+python3 "$MOD/tests/checkpoint_nas.py" generated real > "$T/nas-gen-real" 2>&1 & NASGEN_REAL=$!
+python3 "$MOD/tests/checkpoint_nas.py" generated lnk > "$T/nas-gen-lnk" 2>&1 & NASGEN_LNK=$!
+for part in census fixed; do
+  got=$(python3 "$MOD/tests/checkpoint_nas.py" "$part" 2>&1)
+  ok "checkpoint near the NAS root, $part: ${got%%$'\n'*}" '[ "$got" = ok ]'
+done
+wait "$NASGEN_REAL" "$NASGEN_LNK"
+for by in real lnk; do
+  got=$(cat "$T/nas-gen-$by")
+  ok "  its verdicts over the seeded paths, the key by $by, nothing looked up under the root: ${got%%$'\n'*}" '[ "$got" = ok ]'
+done
 echo "worktree_allow.py: worktrees never ask, and an unattended run refuses every other permission prompt (unattended-ask-deny)"
 WA_HOOK="$MOD/hooks/worktree_allow.py"
 wa_req() { jq -nc --arg t "$1" --argjson i "$2" --arg c "${3:-$VW}" \

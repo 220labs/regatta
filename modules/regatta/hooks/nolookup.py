@@ -11,7 +11,7 @@ and are never looked up, though neither ends under the root. fold() gives the te
 path: each passage through the root cut out and every part outside it kept as typed, since a fold of the whole text
 drops a `..` after a link (`<root>/a/../../u/link/../f` read as `/u/f`, where realpath takes the link first).
 
-walk() is the one spelling the hooks move to, lighthouse's first (docs/vendor-nas-write-guard-redo-2026-12-24.md): a
+walk() is the one spelling the hooks move to, lighthouse's first, then wharf's checkpoint (docs/vendor-nas-write-guard-redo-2026-12-24.md): a
 realpath that stops at the root, land() where a path ends by it. It reads each link outside the root itself, never the root's own name or anything
 below, so every spelling that leads there (a link above the root or elsewhere, a `..` after a link) ends in one text.
 
@@ -100,6 +100,21 @@ def _spelled_roots() -> list:
     return _SPELLED
 
 
+def _clear(text: str) -> bool:
+    """Whether a lookup of the text a link loop left stays off the root, and so does a second one on realpath's answer:
+    up to Python 3.12 realpath gives the loop's rest folded and unread, which may be a link into the root."""
+    for _ in range(4):
+        if _steps(text, 0, True)[0] is None:
+            return False
+        try:
+            was, text = text, os.path.realpath(text)
+        except (OSError, ValueError, RuntimeError):   # nothing a caller's own realpath would answer
+            return True
+        if text == was:
+            return True
+    return True
+
+
 def walk(path: "str | os.PathLike") -> "tuple[str | None, str]":
     """Walk the path's parts as realpath takes them, stopping at the NAS root: (the text a hook may look up, None where
     the path ends under the root; the text it is judged by).
@@ -114,7 +129,8 @@ def walk(path: "str | os.PathLike") -> "tuple[str | None, str]":
     caller's to join), else the folder the last passage came out in and what stood after it, kept as typed (a wildcard,
     a link before its `..`); the folder's own name may hold a `[` or a `*`, so that text is a path, not a pattern to
     glob. A link that leads back to itself ends the reading of links: the rest is text, and that text is what may be
-    looked up. It is None where that lookup would still meet the root, by the loop's own links or by one after it.
+    looked up. It is None where that lookup would still meet the root, by the loop's own links or by one after it,
+    or where a second lookup, on realpath's answer, would (_clear). land() tells such a None from a path under the root.
     Where a `..` folded the loop out, what is left is walked anew, since a shell's `cd` opens that.
 
     The key must name the mount or a folder above it: the key's parent is resolved, once a process, so with a key that
@@ -190,7 +206,7 @@ def _steps(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tu
     if loop and not inside:
         if again and not (cur + os.sep).startswith(loop + os.sep):
             return _steps(cur, again - 1)
-        return (cur if _steps(cur, 0, True)[0] is not None else None), cur, True
+        return (cur if _clear(cur) else None), cur, True
     if past:
         return (None if inside or cut else raw), cur, False
     if inside or cut is None:

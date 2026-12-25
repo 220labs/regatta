@@ -429,8 +429,8 @@ core's `hooks/nolookup.py`, which the guard loads by its path: it follows each l
 at the root's name, so a link that leads there is the same path. A `.env` there is refused by its name,
 including when no Drive secrets folder is mounted. Write the key by its real path: a session on the share is
 then known by its folder.
-`vendor_hook`'s own `.git` refusal, which runs before both guards for a Codex or Antigravity write, makes the same skip;
-wharf's checkpoint makes it for the key's own spelling of the root alone. The guard's checks also run in a forked child under a
+`vendor_hook`'s own `.git` refusal, which runs before both guards for a Codex or Antigravity write, makes the same skip,
+and so does wharf's checkpoint. The guard's checks also run in a forked child under a
 5-second budget: past it the parent uses literal rules and the child's completed policy snapshots, says so
 on stderr and exits without filesystem discovery, fence logging or waiting for the child. A fork that fails
 checks in place, unbounded, as before.

@@ -134,7 +134,8 @@ check((nas.walk(TILDE)[0], os.path.realpath(nas.walk(TILDE)[1])), (TILDE, HOME),
 key(ROOT)
 os.symlink("up/..", REAL + "/up")
 for name, target in (("A", "A/../u/L/../../A"), ("G1", "G2/../u/L/../../G1"), ("G2", "G1"), ("B", "B/x"), ("C", "nasroot/../C"),
-                     ("V1", "V1/../V2/z"), ("V2", "V2/../V1/z"), ("Z", "loop/x")):
+                     ("V1", "V1/../V2/z"), ("V2", "V2/../V1/z"), ("Z", "loop/x"), ("Y1", "Y1/../Y2/.."),
+                     ("Y2", "Y1/Y2/Y2/Y3/Y3"), ("Y3", "Y1/.."), ("Y4", "nasroot/share")):   # no two alike but in case
     os.symlink(target, os.path.join(REAL, name))
 for i in range(12):
     os.symlink("q%d" % i, REAL + "/q%d" % i)
@@ -165,17 +166,21 @@ for p, want, what in (
     got = nas.walk(os.path.join(T, p))
     check(got, tuple(os.path.join(T, p) if w == "as given" else w for w in want), what)
 # up to Python 3.12 realpath reads what is left past V as TO, a link into the root, below which a caller's next lookup of
-# that answer would go; past W it reads the loop's own rest again. land() gives the text left, which no kernel opens
+# that answer would go; past Y5 it reads the loop's own rest again. land() gives the text left, which no kernel opens
 os.symlink("w/r", REAL + "/K")
-for name, target in (("V", "V/../K/.."), ("W", "W/x"), ("TO", "nasroot/share")):
+for name, target in (("V", "V/../K/.."), ("Y5", "Y5/x"), ("TO", "nasroot/share")):
     os.symlink(target, os.path.join(REAL, name))
 spy.seen.clear()
-for p, want in (("real/V/V/TO", REAL + "/V/TO"), ("real/W/y", REAL + "/W/x/y"), ("real/loop/x", REAL + "/loop/x")):
+for p, want in (("real/V/V/TO", REAL + "/V/TO"), ("real/Y5/y", REAL + "/Y5/x/y"), ("real/loop/x", REAL + "/loop/x")):
     check(nas.land(os.path.join(T, p)), (want, False), "land past a loop: the text left, " + p)
 for p, want, what in (("lnk/u/L/closed/x", (R + "/share/closed/x", True), "under the root"), ("lnk/nasroot", (R, True), "the root itself"),
                       ("real/up/up/u/L/x", (REAL + "/up/u/L/x", False), "no lookup, and yet not under the root"),
                       ("lnk/u/T/r", (REAL + "/w/r", False), "through the root and out"), ("lnk/u/v", (REAL + "/u/v", False), "never near it")):
     check(nas.land(os.path.join(T, p)), want, "land: " + what)
+LEFT, TEXT = nas.walk(REAL + "/Y1/Y1/Y4/Y1/..")   # up to Python 3.12 realpath folds the loop out and leaves Y4, a link into the root
+check(TEXT, REAL + "/Y1/Y4", "a loop that folds out before a link into the root: the text left")
+os.path.lexists(os.path.join(os.path.realpath(LEFT or REAL), "x"))
+check(spy.take()[:2], (0, 0), "  and a lookup below realpath's answer stays off the root")
 check(nas.walk("w/../x"), ("w/../x", "w/../x"), "a relative path is the caller's to join")
 check(nas.walk(TILDE), (TILDE, HOME), "a home path: handed back as given")
 check(nas.walk(REAL + "/w/\0/x"), (REAL + "/w/\0/x",) * 2, "a NUL byte")
@@ -240,12 +245,12 @@ except OSError:   # a Mac's link holds 1,023 bytes
 for i in range(40):   # each link names the one before it twice, or passes through the root at every step
     os.symlink("d%d/../d%d" % (i - 1, i - 1) if i else "w", REAL + "/d%d" % i)
     os.symlink(("e%d/../" % (i - 1) if i else "") + "n/../" * passes + "w", REAL + "/e%d" % i)
-    os.symlink(("g%d/" % (i - 1) if i else "w/") + "x/" * (1900 if passes == 780 else 400), REAL + "/g%d" % i)
+    os.symlink(("far%d/" % (i - 1) if i else "w/") + "x/" * (1900 if passes == 780 else 400), REAL + "/far%d" % i)
 LONG = R + "/s/../../u"
 LONG += "/v/.." * ((4000 - len(LONG)) // 5) + "/f"
 for p, links, most, what in ((LONG, 0, 5, "a path of 4,000 bytes"), (REAL + "/d39/r", 40, 5, "links nested 40 deep"),
                              (REAL + "/e39/r", 41, 5, "links nested 40 deep, %d passages each" % passes),
-                             (REAL + "/g39/r", 40, 2, "links that lead far past the text a kernel takes")):
+                             (REAL + "/far39/r", 40, 2, "links that lead far past the text a kernel takes")):
     read, asked, readlink = [], [], os.readlink
     os.readlink = lambda f: (asked.append(len(f)), readlink(f), read.append(f))[1]   # a read that raised was of no link
     nas.walk(p)

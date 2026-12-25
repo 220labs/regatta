@@ -15,6 +15,28 @@
   takes `intent_ref` off the same preparation.
 - ship-other-project-redo S3 (2026-12-24): a stopped landing's fix-round brief carries the build's `Steps:` and `Ship:` lines,
   and a return's `Built in:` and `Review:` lines, beside its `Tier:` line (`/finish`'s review loop).
+- vendor-nas-write-guard-redo S4 (2026-12-24): the checkpoint hook judges every path by the core's `nolookup.walk` and `land`, so one
+  that reaches the NAS root (`lighthouse/nas`) by a link, by another spelling of the folder above it or by a `..` after a
+  link is no longer looked up there, and a `PLANS_DIR` on the NAS is no longer looked up at every unattended write. A
+  record folder there is found by either spelling of the root's parent. A path past a link loop that runs through the root is judged
+  by the text left, never taken for the NAS; and `<checkout>/<loop>/../f` is refused from that checkout's own main too,
+  where on Python 3.9, a Mac's own, the hook crashed and let it pass. On a core without the walk the hook does what it did. Limits:
+  a checkout on the share is outside the workflow by a link too, as one typed is; a record folder is not known by the
+  target of a root that is itself a link (the key must name the target); the check on an unattended run's commands still
+  folds a `cd` by its text; and with a key set, `cd <dir>/<loop>/.. && git commit` is judged by the folder left on every
+  Python, as it was on newer ones (on 3.9, by the session's checkout). `cd <link into the NAS>/../<dir> && git commit`
+  is judged by the checkout beside the link, where the shell's `cd` lands, as long as the path ends under the root with its links
+  followed: past a link to the root itself, or with more `..`, it is judged where the link leads, as past any other link (issue
+  [cd-dotdot-link]). A folder missing on the NAS is not known to be: `cd <link>/<missing> && git …` is
+  allowed, and fails by itself, but `cd <link>/<missing>; cd <a worktree another session holds> && python3 -c …` runs, and so does an
+  unattended run's live script after `cd <link>/<missing>;`, as after a typed NAS path (issue [cd-into-nas-may-fail]); a path past a link loop whose text ends on the NAS or outside the checkout
+  is judged there (no kernel opens it), and a Write through a link to a file, or to nothing, on the NAS is judged as on it; a path through the NAS root and out no longer proves an in-place record (`in_place`), since a link on
+  the share is not followed, and nor does one past a link loop; and after a `cd` into the NAS, typed or by a link, whatever takes
+  from a sibling worktree (`cp`, `git show … >`, `cherry-pick`, `merge`) counts as taken into the session's checkout until an absolute
+  `cd`: refused on main, recorded as a carry elsewhere. So does one after a further relative `cd` into another worktree, which
+  the hook judged by that worktree before. A relative word after that `cd` is read from the folders the shell may stand in, whether
+  the `cd` worked or failed; a second absolute `cd` into the NAS keeps only the folder it stood in before the first, and an
+  absolute one that fails elsewhere keeps none. A refusal in a checkout whose `.env` links to the NAS no longer looks there.
 - attended-review-split S11 (2026-12-24): `review-gate plan` and `merge` take `--phase attended`, for the loop
   `build-review start` opens. It is routed as a build's, and a docs-only branch keeps its reviewer.
 - attended-review-split S12 (2026-12-24): the finish skill sends an attended review loop's divergence hit to the user who
