@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -58,9 +59,25 @@ class Host(view.World):
         """The entries' lines alone, spaces folded."""
         return [" ".join(x.split()) for x in self.ask(caller)[1].splitlines() if re.match(r" {0,2}\d+  ", x)]
 
-    def token(self, caller: str = "open") -> str:
-        found = re.findall(r"^plan  ([a-z]+)$", self.ask(caller)[1], re.M)
+    def token(self, caller: str = "open", *args: str) -> str:
+        found = re.findall(r"^plan  ([a-z]+)$", self.ask(caller, *(args and (*ASK, *args)))[1], re.M)
         return str(found[0]) if len(found) == 1 else "none"
+
+    def settle(self, caller: str, *args: str) -> tuple[list[str], str, str]:
+        """(the contacts the list would become, what still waits, all that was said) with the owner's answers."""
+        out = self.ask(caller, *ASK, *args)[1]
+        waits = re.findall(r"^(?:to settle before an apply: )?(.*)$", next((
+            x for x in out.splitlines() if x.startswith(("to settle", "nothing to settle"))), "refused"))[0]
+        return [" ".join(x.split()[1:]) for x in re.findall(r"^  entry .*$", out, re.M)], waits, out
+
+    def names(self, caller: str, entry: int, chat: int) -> list[str]:
+        """The names the contacts would be written under, as they are, with one chat bound."""
+        script = ("import json, sys; sys.path.insert(0, sys.argv[1]); import commslib, comms_imessage as m; who = commslib.caller_scope(); "
+                  "p = m.plan(commslib.load_book(reg=who.reg), who); a = m.Answers(frozenset({(int(sys.argv[2]), int(sys.argv[3]))})); "
+                  "print(json.dumps([x['name'] for x in m.settle(p, a).contacts]))")
+        r = subprocess.run([sys.executable, "-c", script, str(suite.MOD / "lib"), str(entry), str(chat)], capture_output=True,
+                           encoding="utf-8", cwd=self.repo[caller], env=self.env, timeout=60, stdin=subprocess.DEVNULL)
+        return list(json.loads(r.stdout or "[]")) or [r.stderr]
 
     def sql(self, db: str, *asks: str) -> None:
         c = sqlite3.connect(self.root / db)
@@ -342,14 +359,223 @@ def guard_cases(h: Host) -> None:
     check("a list nested too deep to read refuses", h.ask()[0], 2)
 
 
-CASES = (entry_cases, token_cases, book_cases, refusal_cases, guard_cases)
+def settle_cases(h: Host) -> None:
+    """The owner's answers, and the contacts the list would become."""
+    h.put()
+    names, waits, _ = h.settle("open")
+    check("what an entry grants is bound without a word; the entry that reaches nothing waits", (names, waits),
+          (["1: Jane Example #2", "1: Jane Example (2) #62", "2: Climbing #3"], "entries 3"))
+    names, waits, out = h.settle("open", "--bind", "3=#9,#16", "--bind", "3=#15")
+    check("bound to other chats: named by title, (2) where it is taken, by the entry's where a chat has none", (names[3:], waits),
+          (["3: Unlisted Friend #9", "3: Both Listed #15", "3: Climbing (2) #16"], "nothing to settle"))
+    check("or let go", (h.settle("open", "--drop", "3")[1], "let go: entries 3\n" in h.settle("open", "--drop", "3")[2]), ("nothing to settle", True))
+
+    h.sql("books/AddressBook-v22.abcddb", "insert into ZABCDRECORD values (30, 'sam', 'sample', null)",
+          "insert into ZABCDPHONENUMBER select 30, '%s'" % rig_suite.ANON_PHONE, "delete from ZABCDPHONENUMBER where ZOWNER = 11")
+    twin, sam = old("Twin", "acme"), view.OLD["acme"][0]
+    h.put_old("acme", [sam, twin, old("SAM SAMPLE", "acme"), twin, old("Old Friend", "acme")])
+    sams = ["1: Sam Sample #4, #63", "1: Sam Sample (2) #61"]
+    check("two rows of the store with one key are one contact, and a repeated entry waits for nothing", h.settle("acme")[:2],
+          (sams, "entries 2, 5; chats #14, #17, #18"))
+    names, waits, _ = h.settle("acme", "--bind", "2=#17,#18", "--bind", "1=#14", "--drop", "5")
+    check("both people of a shared name", (names, waits), (
+        ["1: Sam Sample #4, #63", "1: sam sample (2) #14", "1: Sam Sample (3) #61", "2: Twin #17", "2: Twin (2) #18"], "nothing to settle"))
+    check("an answer for its chats alone leaves the entry waiting", h.settle("acme", "--drop", "#17,#18", "--drop", "#14", "--drop", "5")[1], "entries 2")
+    check("and one for the entry leaves its other chat", h.settle("acme", "--bind", "2=#17", "--drop", "#14,5")[1], "chats #18")
+    names, waits, out = h.settle("acme", "--drop", "2", "--drop", "#14", "--drop", "5")
+    check("an entry let go takes its repeats and its chats along, and the preview says what opens", (names, waits, [
+        x in out for x in ("let go: entries 2, 4, 5; chats #14, #17, #18\n", "hides #14, #17, #18 no more: it may be seen outside",
+                           "a chat that entries 2, 5 name and that is not here now is seen outside once it is\n")]),
+          (sams, "nothing to settle", [True] * 3))
+    names, waits, out = h.settle("acme", "--drop", "#61,#14,2,5")
+    check("a chat an entry grants can be let go; its card hides it still", (names, waits, "#61 stays hidden while a listed chat on its Contacts card is in Messages" in out, "hides #14, #17, #18 no" in out),
+          (sams[:1], "nothing to settle", True, True))
+    check("one entry let go, its chat bound to another", h.settle("acme", "--drop", "1,2,5", "--bind", "4=#4")[0], ["4: Sam Sample #4, #63"])
+    check("a chat an entry let go had listed waits while another entry that names it stands",
+          [h.settle("acme", "--drop", x)[1] for x in ("1,2,5", "1,2,5,#4,#14,#61,#63")], ["nothing to settle"] * 2)
+    h.put_old("acme", [sam, old("sam sample", "acme"), old("SAM SAMPLE", "acme")])
+    check("and a repeat of both stands with the other", [h.settle("acme", *x)[:2] for x in (
+        ("--drop", "1"), ("--drop", "1,2"), ("--drop", "1,#61", "--bind", "2=#4"))],
+        [(["2: sam sample #14"], "chats #4, #61, #63"), ([], "nothing to settle"), (["2: Sam Sample #4, #63", "2: sam sample (2) #14"], "nothing to settle")])
+    h.put_old("acme", [sam, sam])
+    check("an entry whose every chat is let go by number waits for its own answer", [h.settle("acme", "--drop", x)[1] for x in (
+        "#4,#14,#61,#63", "#4,#14,#61,#63,1")], ["entries 1", "nothing to settle"])
+    check("a copy that is bound stands: what it names waits", h.settle("acme", "--drop", "1,#14", "--bind", "2=#4")[1], "chats #61")
+    check("the whole list let go", h.settle("acme", "--drop", "all")[:2], ([], "nothing to settle"))
+
+
+def opening_cases(h: Host) -> None:
+    """Chats several entries name, what an answer opens, names comms refuses, and a host that was missed."""
+    lookalike = {**old("Climbing", "acme", "grp_x"), "kind": "crowd"}
+    h.put()
+    h.put_old("acme", [old("Climbing", "acme", "grp_climbing"), {k: v for k, v in lookalike.items() if k != "id"}])
+    check("a closed entry's title names the group another entry lists", h.settle("acme", "--drop", "1", "--bind", "2=#16")[1], "chats #3")
+    later = "  a chat that entries %s name and that is not here now is seen outside once it is\n"
+    h.put_old("acme", [view.OLD["acme"][0], view.OLD["acme"][1], old("Twin", "acme"), {"kind": "person", "scope": "acme"}, old("Gone", "acme", "grp_gone")])
+    check("a chat that may come is said of each entry that could name it, listed ones let go too", [later % x in h.settle("acme", "--drop", y)[2] for x, y in (
+        ("1, 3, 5", "1,2,3,4,5"), ("3, 5", "2,3,4,5"))], [True, True])
+    away, back = ("update chat set style = %d where ROWID = 61" % n for n in (0, 45))
+    h.sql("chat.db", away)
+    h.put_old("acme", [view.OLD["acme"][0]])
+    check("also of one whose chats are let go by number and that is bound to another, not of one that keeps a chat", [
+        later % "1" in h.settle("acme", "--drop", *x)[2] for x in (("#4,#63", "--bind", "1=#16"), ("1",), ("#14", "--bind", "1=#16"))], [True, True, False])
+    h.sql("chat.db", back)
+    h.put_old("acme", [lookalike, {**lookalike, "kind": "herd"}, {"kind": "person", "scope": "acme"}])
+    check("a chat two entries name waits for both, or for its own answer", [h.settle("acme", "--drop", x)[1] for x in ("1,3", "1,2,3", "1,3,#3,#16")],
+          ["entries 2; chats #3, #16", "nothing to settle", "entries 2"])
+    closes = "entries 3 close iMessage outside the scope no more\n"
+    check("an entry that closes iMessage opens it, let go or bound", [closes in h.settle("acme", *x)[2] for x in ((), ("--drop", "3"), ("--bind", "3=#9"))],
+          [False, True, True])
+    h.sql("chat.db", "insert into chat values (74, 'any;+;74', 43, 'grp_seven', 'Harbour @ 7', 'iMessage')",
+          "insert into chat values (75, 'any;+;75', 43, 'grp_season', 'Season 2024-25', 'iMessage')",
+          "insert into chat values (71, 'any;+;71', 43, null, 'No Id', 'iMessage')")
+    h.put_old("acme", [old("Harbour @ 7", "acme", "grp_seven"), {"name": "No Id", "kind": "group", "scope": "acme"}, old("Gone", "acme", "grp_gone")])
+    names, waits, _ = h.settle("acme", "--bind", "2=#75", "--drop", "#71", "--drop", "3")
+    check("a group whose title comms refuses as a name; a chat with no key is let go; a group that is gone", (names, waits),
+          (["1: Group (2) #74", "2: Season 2024-25 #75"], "nothing to settle"))
+    joined = "\U0001f469\u200d\U0001f91d\u200d\U0001f469 Folks " + "x" * 60
+    h.put_old("acme", [old(joined, "acme")])
+    check("an unnamed chat takes its entry's whole name, not the one shown", h.names("acme", 1, 13), [joined])
+    h.sql("chat.db", "insert into chat values (72, 'any;+;72', 43, 'grp_unseen', '\u200b\u2060', 'iMessage')")
+    check("a contact titled by unseen characters reads as such", h.settle("acme", "--bind", "1=#72")[0], ["1: (unnamed) #72"])
+    h.put_old("acme", [{"kind": "person", "scope": "acme"}])
+    check("an unnamed entry's unnamed chat", h.settle("acme", "--bind", "1=#13")[:2], (["1: Person (2) #13"], "nothing to settle"))
+
+    h.put("public")
+    h.put_book("public", [*view.BOOK["public"], contact("Acme launch", "public", group_key("grp_climbing")), contact("Sam Sample", "public", person_key(view.SAM_MAIL))])
+    check("a missed host with two scopes: each settles its own; a shared contact's name is taken, not one this list's key closes",
+          (h.settle("acme")[0], h.settle("beta")[0]),
+          (["1: Sam Sample #4, #63", "1: Sam Sample (2) #61", "2: Acme launch (2) #5", "3: Both Listed #8"], ["1: Beta sync #7"]))
+    h.put()
+    both = contact("Both Listed", "public", "Both Listed")
+    h.book["public"].write_text(json.dumps({"v": 1, "accounts": [], "contacts": [{**both, "handles": {**both["handles"], "mail": view.JANE_MAIL}}]}))
+    h.book["acme"].write_text(json.dumps({"v": 1, "scope": "acme", "accounts": [], "contacts": [{**both, "scopes": ["acme"]}]}))
+    check("the name of a shared contact that the old import's handle closed is taken: the plan opens it again",
+          h.settle("acme")[0][-1], "3: Both Listed (2) #8")
+    h.book["public"].unlink()
+    h.book["acme"].write_text(json.dumps({"v": 1, "scope": "acme", "accounts": [], "contacts": [contact("Friend", "acme", person_key(rig_suite.UNLISTED_MAIL))]}))
+    check("a chat whose key a scope's book holds, switched or not, is not there to list outside", "no such chat: #9\n" in h.settle("open", "--bind", "3=#9")[2], True)
+    count = "chats this list grants now that the book would not list: 1\n"
+    before = h.settle("open", "--drop", "3")
+    h.book["acme"].write_text(json.dumps({"v": 1, "scope": "acme", "accounts": [], "contacts": [contact("Friend", "acme", person_key(view.JANE_MAIL))]}))
+    after = h.settle("open", "--drop", "3")
+    check("one the old list grants is counted, naming neither it nor the scope, until its entry is let go",
+          (count in before[2], count in after[2], len(before[0]) - len(after[0]), "acme" in after[2], count in h.settle("open", "--drop", "1,3")[2]),
+          (False, True, 1, False, False))
+    check("a session is not told of it", "would not list" in h.ask("open", terminal=False)[1], False)
+
+
+def not_taken(h: Host, label: str, words: str, *args: str, caller: str = "acme", terminal: bool = True) -> None:
+    rc, out = h.ask(caller, *ASK, *args, terminal=terminal)
+    check(label + ": refused, with no plan", (rc, words in out, "plan  " in out), (2, True, False))
+
+
+def answer_cases(h: Host) -> None:
+    """The answers that are refused."""
+    refused = partial(not_taken, h)
+    h.put()
+    h.sql("chat.db", "insert into chat values (71, 'any;+;71', 43, null, 'No Id', 'iMessage')")
+    h.put_old("acme", [*view.OLD["acme"], old("Twin", "acme"), {"name": "No Id", "kind": "group", "scope": "acme"}])
+    refused("one chat for two entries", "#17 is bound twice, to entries 3 and 4", "--bind", "4=#17", "--bind", "3=#17")
+    refused("a chat an entry grants, for another", "#4 is bound twice, to entries 1 and 4", "--bind", "4=#4")
+    refused("the same chat by its other number", "#63 is bound twice, to entries 3 and 4", "--drop", "1", "--bind", "3=#4", "--bind", "4=#63")
+    refused("a chat bound and let go", "#17 is let go, and entry 4 lists it", "--bind", "4=#17", "--drop", "#17")
+    refused("one of two numbers of a listed chat let go", "#63 is let go, and entry 1 lists it", "--drop", "#63")
+    refused("an entry bound and let go", "entry 4 is both", "--bind", "4=#17", "--drop", "4")
+    refused("a chat with no key", "#71 cannot be on the book", "--bind", "5=#71")
+    refused("a chat no entry names, let go", "no entry names #9:", "--drop", "#9")
+    for n in ("0", "6"):
+        refused("an unknown place", "has no entry " + n, "--drop", n)
+        refused("an unknown place bound", "has no entry " + n, "--bind", n + "=#17")
+    for option in ("--bind", "--drop"):
+        said = [h.ask("acme", *ASK, option, x + str(n)) for x in ["4=#" if option == "--bind" else "#"] for n in (7, 999, 1)]
+        check("a chat beta hides, one that is not there and the one with yourself read alike, " + option,
+              [(rc, re.sub(r"#\d+", "#N", out)) for rc, out in said], [(2, "comms: refused: no such chat: #N\n")] * 3)
+    refused("a chat acme hides, from outside", "no such chat: #8", "--bind", "3=#8", caller="open")
+
+
+def unread_answer_cases(h: Host) -> None:
+    refused = partial(not_taken, h)
+    h.put()
+    for bad in (("--bind", "4"), ("--bind", "4=17"), ("--bind", "4=#17,"), ("--bind", "Twin=#17"), ("--drop", ""), ("--drop", "Twin"), ("--drop", "#"),
+                ("--drop", "\u0664"), ("--drop", "all,4"), ("--drop", "all", "--bind", "4=#17")):
+        refused("an answer that does not read (%s)" % (bad,), "refused: --" + bad[0][2:], *bad)
+    refused("a session's answer", "at the owner's terminal", "--drop", "4", terminal=False)
+    rc, out = h.ask("acme", "migrate", "--check", "--drop", "4")
+    check("an answer without its rig", (rc, "add --rig imessage" in out), (2, True))
+    rc, out = h.ask("acme", "migrate", "--rig", "telegram", "--check", "--bind", "4=#17")
+    check("an answer to Telegram's switch", (rc, "add --rig imessage" in out), (2, True))
+
+
+def answered_token_cases(h: Host) -> None:
+    """What the token covers once there are answers, no Contacts store, and a book that was lost."""
+    refused = partial(not_taken, h)
+    h.put()
+    h.put_old("acme", [*view.OLD["acme"], old("Twin", "acme"), old("Old Friend", "acme")])
+    answers = ("--bind", "4=#17,#18", "--drop", "5")
+    first = h.token("acme", *answers)
+    check("the token: the same for the same answers in any order, and it repeats what is bound already",
+          h.token("acme", "--drop", "5", "--bind", "4=#18", "--bind", "4=#17"), first)
+    seen = [first, *(h.token("acme", *x) for x in ((), answers[:2], ("--bind", "4=#17", "--drop", "#18,5"), ("--drop", "4,5"), ("--drop", "all"),
+                                                     (*answers, "--bind", "4=#9")))]
+    bound = (*answers, "--bind", "4=#9")
+    offered = [re.findall(r"^  #9 ", h.settle("acme", *x)[2], re.M) for x in (answers, bound)]
+    check("a chat just bound is no longer among those that could be", offered, [["  #9 "], []])
+    h.sql("chat.db", "update handle set id = '%s' where ROWID = 6" % ("moved" + rig_suite.AT + rig_suite.DOMAIN))
+    h.sql("books/AddressBook-v22.abcddb", "update ZABCDEMAILADDRESS set ZADDRESS = '%s' where ZADDRESS = '%s'" % (
+        "moved" + rig_suite.AT + rig_suite.DOMAIN, rig_suite.UNLISTED_MAIL))
+    seen.append(h.token("acme", *bound))
+    check("and another for each other answer, and for another key behind a bound number", (len(set(seen)), {len(x) for x in seen}), (8, {16}))
+
+    (h.root / "books").rename(h.root / "books.away")
+    refused("a bind with no Contacts store", "no Contacts store", "--bind", "4=#9")
+    out = h.ask("acme")[1]
+    check("which the preview says, and offers none", ("no chat can be bound" in out, "could be bound" in out, "--bind" in out, "let go with --drop" in out),
+          (True, False, False, True))
+    _, waits, out = h.settle("acme", "--drop", "1,3,4,5")
+    check("where an entry can still be let go, and its chats may be here", (waits, "which chats entries 1, 3, 4, 5 name: they may be here" in out),
+          ("nothing to settle", True))
+    (h.root / "books.away").rename(h.root / "books")
+
+    h.put("acme")
+    h.run("acme", "chats")
+    h.book["acme"].unlink()
+    h.old["acme"].unlink()
+    check("a lost book with no old list: only --drop all settles it", [h.settle("acme", *x)[1] for x in ((), ("--drop", "all"))], ["--drop all", "nothing to settle"])
+    for unread in (False, True):
+        h.put("public")
+        h.put_old("public", [*view.OLD["public"], old("NatEight Card", "public")])
+        shared = contact("Shared", "acme", "NatEight Card" if unread else person_key(rig_suite.NAT8_HANDLE))
+        h.put_book("public", [*view.BOOK["public"], shared])
+        h.run("open", "chats")
+        h.book["public"].write_text(json.dumps({"v": 1, "accounts": [view.ACCOUNT], "contacts": [shared]}))
+        if unread:
+            refused("a lost public book whose shared contact of a scope's has no key", "contact 1 in the lost book", caller="open")
+            rc, out = h.ask("open", terminal=False)
+            check("a session is not told which", (rc, "refused: a contact in the lost book" in out), (2, True))
+        else:
+            check("a lost public book: what a shared contact hid for a scope is not granted, nor there to bind",
+                  (h.rows()[3], "no such chat: #10\n" in h.settle("open", "--bind", "4=#10")[2]), ("4 NatEight Card reaches no chat you can see", True))
+    lost = "what it hid for a confidential scope may be lost with it"
+    h.book["public"].write_text(json.dumps({"v": 1, "accounts": [view.ACCOUNT], "contacts": []}))
+    said = [lost in h.ask()[1]]
+    h.book["public"].unlink()
+    check("and with its contacts or the file gone, the preview says that is not known", [*said, lost in h.ask()[1]], [True, True])
+    reg = json.loads(h.registry.read_text())
+    h.registry.write_text(json.dumps({**reg, "scopes": {"venture": reg["scopes"]["venture"]}}))
+    out = h.ask()[1]
+    check("which a host with no confidential scope is not told", ("holds no record of it now" in out, lost in out), (True, False))
+
+
+CASES = (entry_cases, token_cases, book_cases, refusal_cases, guard_cases, settle_cases, opening_cases,
+         answer_cases, unread_answer_cases, answered_token_cases)
 
 
 def on_a_host(root: Path) -> tuple[list[tuple[str, object, object]], str]:
     """One group of cases, on a host of its own, since they change its store: (what it found, all it was told)."""
     root.mkdir()
     h = Host(root)
-    CASES[int(root.name[-1])](h)
+    CASES[int(root.name.rsplit("-", 1)[1])](h)
     return results, "".join(h.heard)
 
 

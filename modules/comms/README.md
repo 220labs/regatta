@@ -16,7 +16,7 @@ comms contact accept ID
 comms drafts [--json]
 comms sends --report [--days N] [--json]
 comms migrate --check|--apply
-comms migrate --rig imessage --check
+comms migrate --rig imessage --check [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
 comms migrate --rig telegram [--rollback] --check
 comms migrate --rig telegram [--rollback] --apply --plan TOKEN
 ```
@@ -82,7 +82,22 @@ imessage-rig's own rules; then the other chats that could be bound, what on the 
 is still to settle, and a plan token. The token is sixteen letters over the list, the book file, what would go wrong with it, and the
 key behind each chat an entry names. Any other caller sees counts. Exit `1` means the list is not on the book, `0` that it is; `2` where it
 cannot be judged: no Messages store, a list or book that does not read, another scope's list torn or its checkout missing,
-another list's book lost, a session across scopes. No verb applies a plan yet.
+another list's book lost, a session across scopes. No verb applies an iMessage list's plan yet.
+
+What the preview leaves open is settled there, at the terminal, and the answers are typed again each time (quote a `#`, which
+a shell may read as a comment). A chat an entry grants is bound to it without a word. An entry that lists nothing, or nothing any
+more, needs an answer of its own unless it is a repeat, and so does each chat an entry only names:
+
+- `--bind '2=#24,#17'` lists chats for entry 2, beside those it grants: one it names, or any other shown.
+- `--drop '#24'` lets a chat go, whichever entries name it. `--drop 2` lets an entry go, with a repeat of it alone and each chat no other
+  entry names: one that a standing entry names waits for its own answer. `--drop all` lets the whole list go; a lost book whose old list holds nothing needs it.
+
+The preview then shows the contacts the list would become, one for each key: named after the chat, `(2)` and on where the name is
+taken, `Group (2)` or `Person (2)` where comms takes no such name. It says what is let go and, for a scope's list, what that
+opens outside, and the token covers the answers. Refused: a chat bound to two entries, or bound and let go (two numbers of the store
+may be one chat to the book), a chat with no key, an entry that is not there, any bind with no Contacts store, and, as a missing one,
+a chat another scope hides or, in the public list's preview, one a scope's book holds a key for: of those the list grants now, the preview gives the count alone. In the preview of a public list whose book was lost, what a shared contact there hid for a
+confidential scope stays hidden; it refuses where such a contact has no key.
 
 ## Where the book lives
 

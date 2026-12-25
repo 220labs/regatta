@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settling an iMessage list's plan (imessage-book-split S9): `comms migrate --rig imessage --check` takes `--bind '2=#24,#17'` and
+  `--drop '#24'`, `--drop 2` or `--drop all` at the owner's terminal, and shows the contacts the list would become, what a drop opens
+  and what still waits. The plan token covers the answers. It still writes nothing.
+
 - iMessage's account and `read: all` (imessage-book-split S7): `imessage_units` says in the public list's `notes` that the setting is
   not followed there, for imessage-rig's `check` to print. `API` stays 1.
 

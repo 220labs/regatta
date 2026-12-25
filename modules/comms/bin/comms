@@ -16,6 +16,9 @@
   comms migrate --check|--apply                   preview migration, or apply at the owner's terminal
   comms migrate --rig imessage --check            what each entry of this folder's old iMessage list grants and hides,
                                                   with a plan token at the owner's terminal and counts elsewhere
+    [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
+                                                  settle it there: list chats for an entry, or let go of a chat, an entry
+                                                  or the whole list; still writes nothing
   comms migrate --rig telegram [--rollback] --check
                                                   what switching Telegram's list to the book, or back, changes; a plan
                                                   token at the owner's terminal
@@ -111,6 +114,8 @@ def cmd_accounts(a: argparse.Namespace) -> int:
 
 
 def cmd_migrate(a: argparse.Namespace) -> int:
+    if (a.bind or a.drop) and a.rig != "imessage":
+        raise commslib.Refused("refused: --bind and --drop settle an iMessage list: add --rig imessage")
     if a.rig == "telegram":
         return _migrate_telegram(a)
     if a.rollback or a.plan is not None:
@@ -129,8 +134,9 @@ def _preview_imessage(a: argparse.Namespace) -> int:
     if a.apply:
         raise commslib.Refused("refused: an iMessage list is previewed with --check; no apply moves it yet")
     import comms_imessage
+    answers = comms_imessage.read_answers(a.bind, a.drop)
     caller, book = _open_book()
-    lines, code = comms_imessage.preview(book, caller)
+    lines, code = comms_imessage.preview(book, caller, answers)
     for line in lines:
         print(line)  # each name was scrubbed alone: over the whole line a long `#N` would read as a phone number
     return code
@@ -339,6 +345,8 @@ def build_parser() -> SafeParser:
     mig.add_argument("--rig", choices=("imessage", "telegram"))
     mig.add_argument("--rollback", action="store_true")
     mig.add_argument("--plan", metavar="TOKEN")
+    mig.add_argument("--bind", action="append", default=[], metavar="ENTRY=#N[,#N...]")
+    mig.add_argument("--drop", action="append", default=[], metavar="ENTRY|#N|all")
     mig.set_defaults(fn=cmd_migrate)
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)
