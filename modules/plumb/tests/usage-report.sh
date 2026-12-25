@@ -3395,6 +3395,34 @@ python3 -c 'import json,sys; json.dump({"session": "x-end", "repo": sys.argv[2] 
 xr export > /dev/null 2>&1
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ended"))' "$XO/runs/x-end.json" 2>&1)" "1790003600" "  a run record's ended leaves with it"
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("end_reason"))' "$XO/runs/x-end.json" 2>&1)" "hit a usage limit" "  …and the cut its end names, never the text around it"
+# work-sizing S9: a run's planning fields and a review line's sizes leave validated, none of their text with them (each
+# validator's own cases, and the peer's side: tests/trim_inputs.py)
+cat > "$T/sizing.py" <<'PY'
+import json, sys
+mode, XW, XD, XO, NP = sys.argv[1:]
+RUN, LOG = "/run-seed-runs/x-size.json", "/build-review.jsonl"
+pair, a = {"version": 1, "code": 15, "tests": 6, "units": 0.1}, "a" * 24
+if mode == "write":
+    work = {"version": 1, "original_id": a, "bundle_id": a, "kind": "step", "members": ["docs/x.md#S5", "a QUOTED.md#S6"], "first_put_at": 1790000000,
+            "planned": dict(pair, note="QUOTED"), "shared_work": "QUOTED"}
+    json.dump({"session": "x-size", "repo": NP + "/harbor", "started": 1790000000, "put_at": 1790000000, "fix_round": True, "work": work, "pr_ref": "o/r#7",
+               "why": {"kind": "task", "ref": "QUOTED words", "by": "next"}, "relation": "QUOTED", "tip": "QUOTED"}, open(XW + RUN, "w"))
+    with open(XD + LOG, "a") as f:
+        f.write(json.dumps({"project": "harbor", "repo": NP + "/harbor", "branch": "claude/x/sized", "session": "x-size", "started": 1, "phase": "build",
+                            "hold_cause": "QUOTED", "pre_size": {"tip": "QUOTED"}, "landed_pair": dict(pair, tests=None), "first_review_pair": pair,
+                            "coverage": {"split_band": "lt300", "band_version": 1}, "rounds": [{"size_pair": dict(pair, note="QUOTED"), "split_cap": True}]}) + "\n")
+else:
+    run = json.load(open(XO + "/runs/x-size.json"))
+    line = next(d for d in map(json.loads, open(XO + LOG)) if d["branch"] == "claude/x/sized")
+    print(run["put_at"], run["fix_round"], run["why"], run["work"]["original_id"] == a, run["work"]["planned"] == pair, run["pr_ref"], run["relation"], "tip" in run)
+    print(line["hold_cause"], line["landed_pair"], line["first_review_pair"] == pair, line["coverage"]["split_band"], line["rounds"] == [{"size_pair": pair, "split_cap": None}],
+          "pre_size" in line, "QUOTED" in json.dumps([run, line]))
+PY
+cp "$XD/build-review.jsonl" "$T/br.keep" 2>/dev/null || rm -f "$T/br.keep"
+python3 "$T/sizing.py" write "$XW" "$XD" "$XO" "$NP"; xr export > /dev/null 2>&1
+check "$(python3 "$T/sizing.py" read "$XW" "$XD" "$XO" "$NP" 2>&1)" "1790000000 None {'kind': 'task', 'ref': None, 'by': 'next'} True True o/r#7 None False
+None None True lt300 True False False" "  a run's plan, reason and links, and a review's sizes, leave validated: unknown as null, no text of theirs"
+rm -f "$XW/run-seed-runs/x-size.json"; if [ -f "$T/br.keep" ]; then mv "$T/br.keep" "$XD/build-review.jsonl"; else rm -f "$XD/build-review.jsonl"; fi
 # a source that does not read keeps its last exported copy (the pull's --delete would drop it on the Mac too)
 check "$(grep -c x-open "$XO/builder-rotation.jsonl")" "1" "  (before: the builder rows exported)"
 chmod 000 "$XW/builder-rotation.jsonl" "$XW/run-seed-runs/x-end.json"

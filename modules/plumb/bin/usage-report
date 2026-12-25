@@ -2764,7 +2764,7 @@ def fence_records(records, out, reg, fence, hit, hot, known=(), cache=None, noma
                         dropped += 1
                         continue
                     else:
-                        out_d = _strip_gate_item_text(d) if name == "review-gate.jsonl" else d
+                        out_d = sizing(_strip_gate_item_text(d) if name == "review-gate.jsonl" else d)
                 try:
                     raw = (json.dumps(out_d, ensure_ascii=False) + "\n").encode("utf-8")
                 except (TypeError, ValueError, UnicodeEncodeError, RecursionError):
@@ -2937,7 +2937,8 @@ def push_send(c, src, sent=None, parsed=None, taint_state=None):
 # <data>/*/ globs reaches it here: it sits one folder deeper than any host's own.
 # What a run record keeps in the export: the keys trim's collect reads of it (runs(), kind(), plan_of, the stand-in
 # walk), overhead's Collector (`ended`, a build's stop) and fixes' (`end_reason`, as run_end's phrase alone: the text
-# may hold a run's own words; `built`, whether a vendor's run committed its build), never its paths, pids or screen names
+# may hold a run's own words; `built`, whether a vendor's run committed its build), never its paths, pids or screen names.
+# Its planning fields leave too, each through its validator alone (RUN_INPUTS)
 RUN_KEYS = ("session", "branch", "repo", "topic", "started", "ended", "model", "effort", "effort_run", "arm_source",
             "manager", "plan", "brief", "end_reason", "built")
 # the ends trim's bug-fix table tells from a run that finished, in dispatch's, dispatch-rc's and run-vendor's own words, at
@@ -2956,6 +2957,172 @@ def run_end(why):
     if re.match(r"host \S+ is retired", why):
         return "lease moved"
     return next((p for p in RUN_END_OPENS if why.startswith(p)), None) or next((p for p in RUN_END_HOLDS if p in why), None)
+
+
+# work-sizing's inputs (docs/work-sizing-2026-12-18.md S9): what a run record says of its start, the links between the
+# runs of one piece of work, and the sizes review-gate, build-review and the lander stamp. One validator a field, for the
+# export, the push and trim's local reads alike, so a row reads the same whichever host holds it: closed words, counts,
+# digests and references. A value that does not read is None (unknown, never zero); an absent key stays absent.
+SIZE_VERSION, BAND_VERSION, WORK_VERSION = 1, 1, 1
+SPLIT_BANDS = ("docs", "lt100", "lt300", "lt1000", "ge1000")
+HOLD_CAUSES = ("size", "dnd-publish", "dnd-delete", "dnd-money", "dnd-yolo-answer", "review", "check", "ask", "binary",
+               "unreadable", "policy", "other")      # autofinish's; tests/trim_inputs.py compares the lists with their writers'
+WHY_KINDS = ("issue", "step", "task", "none", *getattr(common, "SESSION_VERBS", ("finish", "probe", "work")))
+WHY_BY = ("dispatch", "next", "skipper", "yard", "sweep", "override", "brief", "typed", "yolo", "dnd", "chain", "ship", "handed",
+          "lander", "tidy")
+SHADOW_WORDS = ("seek-neighbour", "within", "seek-cut")
+SLUG_REF = r"[\w.-]{1,100}/[\w.-]{1,100}#[1-9]\d{0,9}"
+ISSUE_REF = SLUG_REF + r"(?: \[[\w-]{1,24}\])?"
+REPO_PATH = r"[\w.@+-][\w./@+-]{0,199}"        # relative: no leading `/` or `~`; `..` is refused beside it
+DOC_REF = r"(?:[\w.-]{1,100}:)?[\w.@+-][\w./@+-]{0,199}\.md"
+STEP_REF = r"(?:%s|doc:[0-9a-f]{24})#S\d{1,4}[a-z]?" % DOC_REF
+MORE_REF = r"(?:%s|doc:[0-9a-f]{24})#more" % DOC_REF       # briefdocs' mark: the brief names steps of this doc not read
+
+
+def _shaped(pattern):
+    """A reader of a string in PATTERN's shape whole, holding no `..`, else None."""
+    whole = re.compile(pattern, re.A)
+    return lambda x: x if isinstance(x, str) and whole.fullmatch(x) and ".." not in x else None
+
+
+def _word(*words):
+    return lambda x: x if isinstance(x, str) and x in words else None
+
+
+def _whole(low, high=10 ** 9):
+    return lambda x: x if type(x) is int and low <= x < high else None       # `type`: JSON's true is no count
+
+
+def _read(d, readers):
+    """The keys of D that READERS names, each through its reader: an absent one stays absent."""
+    return {k: read(d[k]) for k, read in readers.items() if k in d}
+
+
+_count, _epoch, _hex24 = _whole(0), _whole(1, 2 ** 32), _shaped(r"[0-9a-f]{24}")
+_oid, _step_ref, _member = _shaped(r"[0-9a-f]{40}|[0-9a-f]{64}"), _shaped(STEP_REF), _shaped(
+    ISSUE_REF + r"|(?:issue|task):[0-9a-f]{24}|unspecified|" + STEP_REF + "|" + MORE_REF)
+
+
+def size_pair(p):
+    """A `(code, tests)` stamp: both counts, or both null (a size its writer could not read), else None."""
+    if not isinstance(p, dict) or type(p.get("version")) is not int or p["version"] != SIZE_VERSION or not {"code", "tests"} <= set(p):
+        return None
+    code, tests, units = _count(p["code"]), _count(p["tests"]), p.get("units")
+    if None in (code, tests) and (p["code"], p["tests"]) != (None, None):
+        return None
+    ok = code is not None and type(units) in (int, float) and 0 <= units < 10 ** 9
+    return {"version": SIZE_VERSION, "code": code, "tests": tests, "units": units if ok else None,
+            **_read(p, {"source": _word("brief", "plan", "legacy", "estimate", "handoff", "course", "bug-prior", "unknown")})}
+
+
+def work_member(m):
+    """A member's reference, or its digest where it is in no form that may leave (a doc's name with a space, a path
+    outside the repo); a step keeps its id (or `more`), so a digested one still tells S1 from S2."""
+    if _member(m):
+        return m
+    doc, _, sid = m.rpartition("#")
+    step = doc and re.fullmatch(r"S\d{1,4}[a-z]?|more", sid, re.A)
+    digest = hashlib.sha256((doc if step else m).encode("utf-8", "replace")).hexdigest()[:24]
+    return "doc:%s#%s" % (digest, sid) if step else "task:" + digest
+
+
+def planned_pair(p):
+    """The plan inside a frozen `work`: its pair, and what the bundle dial said of it."""
+    pair = size_pair(p)
+    return pair and dict(pair, **_read(p, {
+        "ceiling": _word("shadow", "1", "2", "3"), "advice": _word(*SHADOW_WORDS), "doc_lines": _count,
+        "shadow": lambda x: _read(x, dict.fromkeys(("1", "2", "3"), _word(*SHADOW_WORDS))) if isinstance(x, dict) else None}))
+
+
+def frozen_work(w):
+    """A record's `work` as dispatch froze it (runwhy's version 1), or None where its identity or members do not read. A
+    plan or first put that does not read is None alone: the identity stands."""
+    if not isinstance(w, dict) or type(w.get("version")) is not int or w["version"] != WORK_VERSION:
+        return None
+    ident = {"original_id": _hex24(w.get("original_id")), "bundle_id": _hex24(w.get("bundle_id")),
+             "kind": _word("bug", "step", "task")(w.get("kind"))}
+    ms = w.get("members")
+    if None in ident.values() or not isinstance(ms, list) or not 0 < len(ms) <= 100 or not all(isinstance(m, str) and m for m in ms):
+        return None
+    return {"version": WORK_VERSION, **ident, "members": [work_member(m) for m in ms],
+            **_read(w, {"first_put_at": _epoch, "planned": planned_pair})}
+
+
+def run_why(why, hot=()):
+    """A run record's `why`: its kind, who asked, and its reference only where it is one (an issue, a step of a doc in the
+    repo). A task's words stay here, and so does the launching session, or a skipper's short id, where HOT holds it."""
+    if not isinstance(why, dict) or not _word(*WHY_KINDS)(why.get("kind")):
+        return None
+    ref, by, sid = why.get("ref"), why.get("by"), why.get("session")
+    ids = r"S\d{1,4}[a-z]?(?:(?:, ?| and | & )S\d{1,4}[a-z]?)*"
+    shape = {"issue": ISSUE_REF, "step": r"%s (?:of|in) %s|%s %s|%s" % (ids, DOC_REF, DOC_REF, ids, STEP_REF)}.get(why["kind"])
+    if why["kind"] == "issue" and isinstance(ref, str):
+        ref = (re.match(ISSUE_REF + r"(?![\w#])", ref, re.A) or [None])[0]     # the words after it stay here
+    if isinstance(by, str) and by.startswith("skipper:"):
+        short = by[len("skipper:"):]
+        by = by if re.fullmatch(r"[0-9a-f]{1,8}", short) and not any(h.startswith(short) for h in hot) else "skipper"
+    else:
+        by = _word(*WHY_BY)(by)
+    out = {"kind": why["kind"], "ref": _shaped(shape)(ref) if shape else None, "by": by}
+    return dict(out, session=sid) if isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid) and sid not in hot else out
+
+
+def review_road(r):
+    """review-gate's stamp of the road a diff took."""
+    if not isinstance(r, dict):
+        return None
+    effort = _word("low", "medium", "high", "xhigh", "max", "the project's own")
+    return _read(r, {"lane": _word("full", "small", "docs"), "tier": _word("small", "medium", "large", "unknown"),
+                     "why": _word("size", "docs", "gated", "floor", "principal", "unread", "skipped"),
+                     "build_loop": lambda x: x if isinstance(x, bool) else None, "round_cap": _count,
+                     "reviewer": effort, "code_review": effort, "floor": _shaped(REPO_PATH), "gated": _shaped(REPO_PATH)})
+
+
+# what ties one run, loop or finish to the work it belongs to (the S5 replacement contract), all optional: the original
+# work's id and its parent's by a closed relation, the tip a build handed over and the head that landed, the fix brief's blob
+# and whose round it is, the pull request and the split's child step
+LINKS = {"original_id": _hex24, "parent_original_id": _hex24, "relation": _word("retry", "merge", "split"),
+         "build_tip": _oid, "landed_head": _oid, "fix_blob": _oid, "fix_kind": _word("build", "landing"),
+         "pr_ref": _shaped(SLUG_REF), "split_ref": _step_ref}
+RUN_INPUTS = {"put_at": _epoch, "why": run_why, "work": frozen_work, "fix_round": _whole(1, 2), **LINKS}
+SIZE_STAMPS = {**dict.fromkeys(("size_pair", "first_review_pair", "landed_pair", "planned_pair", "actual_pair"), size_pair),
+               "band_version": _whole(BAND_VERSION, BAND_VERSION + 1), "split_band": _word(*SPLIT_BANDS), "split_cap": _count,
+               **dict.fromkeys(("band", "loop_band", "loop_split_band"), _word(*SPLIT_BANDS)),
+               **dict.fromkeys(("loop_bands", "loop_split_bands"), lambda x: x if isinstance(x, list) and all(map(_word(*SPLIT_BANDS), x)) else None),
+               "loop_split_unread": lambda x: x if isinstance(x, bool) else None,
+               **dict.fromkeys(("landing_road", "split_landing_road"), _word("finish", "yard")), "hold_cause": _word(*HOLD_CAUSES), "review_road": review_road,
+               "work": frozen_work, **LINKS}
+
+
+def run_inputs(d, hot=()):
+    """The RUN_INPUTS a run record D holds, validated; HOT: the sessions no export names."""
+    return _read(d, dict(RUN_INPUTS, why=lambda x: run_why(x, hot)))
+
+
+def sizing(d, inner=False):
+    """A record line with its sizing stamps validated, its rounds' and its coverage's too, and the lander's own snapshot
+    (`pre_size`) gone; every other key as it stands. A band whose version is not ours reads as no band, and one with no
+    version as the older `band` alone; a round of another version takes its narrow cap and the loop's band words along."""
+    if not isinstance(d, dict):
+        return d
+
+    def foreign(x):
+        return isinstance(x, dict) and x.get("band_version") is not None and SIZE_STAMPS["band_version"](x["band_version"]) is None
+
+    out = {**{k: v for k, v in d.items() if k != "pre_size"}, **_read(d, SIZE_STAMPS)}
+    if out.get("band_version") is None:
+        lost = ("split_band", "split_cap", "split_landing_road") + (("band", "landing_road") if foreign(d) else ())
+        out.update((k, None) for k in lost if k in out)
+    if inner and isinstance(d.get("narrow"), dict):
+        out["narrow"] = {**d["narrow"], **_read(d["narrow"], {"split_cap": (lambda x: None) if foreign(d) else _count})}
+    if not inner:
+        if isinstance(d.get("rounds"), list):
+            out["rounds"] = [sizing(r, True) for r in d["rounds"]]
+            if any(map(foreign, d["rounds"])):
+                out.update((k, None) for k in ("loop_band", "loop_bands", "loop_split_band", "loop_split_bands") if k in out)
+        if "coverage" in d:
+            out["coverage"] = sizing(d["coverage"], True)
+    return out
 
 
 def _entry_parts(raw):
@@ -3437,7 +3604,7 @@ def export_jsonl(src, judge, hot=(), branch_fenced=False, secret=False, known=No
                 if branch_fenced and secret and known is not None and sess not in known:
                     dropped += 1
                     continue
-                out_d = _strip_gate_item_text(d) if src.name == "review-gate.jsonl" else d
+                out_d = sizing(_strip_gate_item_text(d) if src.name == "review-gate.jsonl" else d)
                 out.append(json.dumps(out_d))   # ASCII escapes: a lone surrogate in a row's text writes as its escape, never a raise
             else:
                 dropped += 1
@@ -3581,10 +3748,11 @@ def export_dlog(src, judge, hot=()):
 
 
 def export_run(f, judge, hot=()):
-    """A run record as the export writes it (RUN_KEYS only), or False when it may not leave (row_ok, its file name's
-    text), None when it is not there; raises OSError or ValueError when it does not read."""
+    """A run record as the export writes it (RUN_KEYS, and RUN_INPUTS validated), or False when it may not leave (row_ok,
+    its file name's text), None when it is not there; raises OSError or ValueError when it does not read. A record the
+    scope refuses is refused before its inputs are read; an input that then says what the scope hides stays here alone."""
     try:
-        d = json.loads(f.read_text(encoding="utf-8"))
+        raw = d = json.loads(f.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     if isinstance(d, dict) and d.get("tip", "") is None:
@@ -3595,12 +3763,17 @@ def export_run(f, judge, hot=()):
     if not isinstance(d.get("session"), str) or not d["session"] or d["session"] in hot or not row_ok(judge, d) \
             or not judge[1](f.name):
         return False
-    return d
+    if isinstance(d.get("manager"), str) and d["manager"] in hot:
+        d["manager"] = "skipper"        # sent by a session no export names: that one was, not which
+    inputs = run_inputs(raw, hot)
+    if inputs and not row_ok(judge, dict(inputs, repo=d.get("repo"))):
+        inputs = {k: v for k, v in inputs.items() if row_ok(judge, {"repo": d.get("repo"), k: v})}
+    return dict(d, **inputs)
 
 
 def export_build(c, out, dest=None, held=(), parsed=None, lines=None):
     """Write the export under `out`: calls/ (push_copy's fenced day CSVs), builder-rotation.jsonl,
-    finisher-rotation.jsonl, build-review.jsonl and review-gate.jsonl (judged row by row), runs/<record>.json (RUN_KEYS only) and
+    finisher-rotation.jsonl, build-review.jsonl and review-gate.jsonl (judged row by row), runs/<record>.json (export_run) and
     dispatch/<log> (the lines trim reads). Returns {part: kept} with `dropped`, or None when the fence refuses
     (the caller then writes nothing).
 

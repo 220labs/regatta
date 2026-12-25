@@ -554,6 +554,10 @@ A node's `tick --export` writes its fenced copy under `<data>/export/<host>/`, i
 beside the gate and rotation logs. Loop rows retain their rounds and findings only when their repo, text and
 session pass the export fence; a confidential loop also fences that session's calls and other records. The night
 pull reads this export alone, with deletion, so a loop log removed by a newer fence leaves its night copy too.
+A run record leaves with its plan (`put_at`, `why`, `work`, `fix_round`) and the optional links between the runs of one
+piece of work; they and the sizing stamps on loop, gate and rotation rows pass one set of validators (`RUN_INPUTS`,
+`SIZE_STAMPS`), which `trim` reads its local rows through too: closed words, counts, references and digests, what does not
+read as null.
 Its embedded-path verdicts are kept beside the held list, outside the pulled folder, under the fence and disk
 prints, so an unchanged line is judged once.
 

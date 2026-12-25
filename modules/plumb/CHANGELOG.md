@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `usage-report`'s export carries a run record's `put_at`, `why`, `work`, `fix_round` and the links between the runs of one
+  piece of work, and the export, the push and `trim`'s own reads take these and the sizing stamps of review-gate,
+  build-review and the lander through one set of validators: closed words, counts, references and digests, unknown as
+  null (work-sizing S9). `trim`'s pull requests carry their head, their repository and a `(code, tests)` pair, null where
+  GitHub's file list does not prove it. A build that ran on an exporting node now has its put time from that record, so
+  `trim`'s overhead report reads more landings' wall time; a record sent by a
+  fenced session names it as `skipper`, no longer by its id, so its landings leave `trim report`'s G2; a
+  skipper's share priced before it was fenced stands. A GitHub answer without a pull request's file list no longer stops a
+  collect, and takes no size the ledger already holds. No other figure moves.
 - `day-report` reads the host from the card of a landing that waits for room (`queue-no-room`, wharf-runs).
 - `knowledge-numbers` G6 leaves out `keel open`'s approved plans: a plan ready to build is no open doc (keel-approve-split S1).
 - `landing-report` gives G3 the evidence GitHub states directly (landing-conflicts S10): every force-push event of a landed PR,
