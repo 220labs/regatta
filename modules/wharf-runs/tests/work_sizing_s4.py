@@ -200,23 +200,23 @@ class WorkSizingS4(unittest.TestCase):
         self._reg(work={"repos": [str(self.repo)], "ops_mode": "yolo"})
         self.assertIsNone(af.handed_held(str(self.repo), str(wt), "main", branch=branch))
 
-        # Exact inclusive cap: 150 code + 400 tests passes; 151 code or 401 tests holds as `size`.
+        # Exact inclusive cap: 450 code + 1200 tests passes; 451 code or 1201 tests holds as `size`.
         wt_eq, br_eq = self._wt("bl-bug-11-eq", {
-            "src/app.py": "base\n" + "c\n" * 150,
-            "tests/test_eq.py": "t\n" * 400,
+            "src/app.py": "base\n" + "c\n" * 450,
+            "tests/test_eq.py": "t\n" * 1200,
         })
         self.assertIsNone(af.handed_held(str(self.repo), str(wt_eq), "main", branch=br_eq))
 
         wt_oc, br_oc = self._wt("bl-bug-12-oc", {
-            "src/app.py": "base\n" + "c\n" * 151,
-            "tests/test_oc.py": "t\n" * 400,
+            "src/app.py": "base\n" + "c\n" * 451,
+            "tests/test_oc.py": "t\n" * 1200,
         })
         h_oc = af.handed_held(str(self.repo), str(wt_oc), "main", branch=br_oc)
         self.assertEqual(af.hold_cause(h_oc), "size")
 
         wt_ot, br_ot = self._wt("bl-bug-13-ot", {
-            "src/app.py": "base\n" + "c\n" * 150,
-            "tests/test_ot.py": "t\n" * 401,
+            "src/app.py": "base\n" + "c\n" * 450,
+            "tests/test_ot.py": "t\n" * 1201,
         })
         h_ot = af.handed_held(str(self.repo), str(wt_ot), "main", branch=br_ot)
         self.assertEqual(af.hold_cause(h_ot), "size")

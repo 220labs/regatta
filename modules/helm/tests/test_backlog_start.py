@@ -2642,7 +2642,7 @@ class Riders(PassBase):
         self.assertNotIn("Do not broaden scope beyond this bug", brief)
         for line in ("`Covers: ` and the `Rider:` line's text after `Rider: `", "copied whole, its key included",
                      "`Duplicate: <ref> of example/logbook#12`", "`Left: <ref> — <why>`",
-                     "small change in the same place", "grown by one fix's cap for each rider you fix"):
+                     "small change in the same place", "grown by a rider's share for each rider you fix"):
             self.assertIn(line, brief)
         # a rider never reads at sea by the brief's own keys, only through its lead (Sources.ride)
         self.assertEqual(s.brief_keys(brief, "demo", []), {"bug:k12", "bug:example/logbook#12"})

@@ -2684,7 +2684,7 @@ check "$(LV "$(wtp $M m-live-pub)")" "held: a public publish (new2.md goes to th
 check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("autofinish", sys.argv[1]).load_module(); print(m.allowlist_added(sys.argv[2], "HEAD", "0" * 40))' "$B/autofinish" "$(wtp $M m-live-pub)" 2>&1)" \
   "(None, '.helloworld/allowlist.txt did not read')" "  an allowlist that does not read is a hold, never an empty list (round 2)"
 # the issue loop's S6: a deployed fix branch starts as rule L --by sweep, which landing() judges as a hand-over
-mk $M bl-bug-9-live bin/f.py "$(seq 1 160)" "Deployed: the pack to Drive"
+mk $M bl-bug-9-live bin/f.py "$(seq 1 460)" "Deployed: the pack to Drive"
 printf '{"id": "ship-s1", "mode": "dnd", "tasks": {"l": {"branch": "%s"}}}\n' "$(br bl-bug-9-live)" > "$PLANS_DIR/ship-s1/plan.json"
 case "$(LV "$(wtp $M bl-bug-9-live)")" in "held: a fix over the size cap"*) r=1;; *) r=0;; esac
 check "$r" "1" "  a deployed fix branch over the size cap → held, as its rule L start holds it"

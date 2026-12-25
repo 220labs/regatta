@@ -147,6 +147,9 @@ try:
 
     code_cap = int(af.FIX_MAX_INSERTED * af.size_split.CODE_RATIO)
     test_cap = int(af.FIX_MAX_INSERTED * af.size_split.TEST_RATIO)
+    check((code_cap, test_cap), (450, 1200), "the size cap is 450 code and 1200 test inserted lines")
+    check(tuple(af.size_split.scaled_caps(af.FIX_RIDER)), (150, 400), "  and a fixed rider adds 150 and 400, never a whole cap")
+    rider = int(af.FIX_RIDER * af.size_split.CODE_RATIO)   # what one fixed rider adds to the code cap
     big = wt("bl-bug-4-big", lambda w: (add_line("src/x.py", "y\n" * code_cap)(w),
                                        write(w, "tests/test_x.py", "y\n" * test_cap)))
     check(af.handed_held(R, str(big), MAIN), None,
@@ -161,16 +164,16 @@ try:
     over_test = wt("bl-bug-5-test", lambda w: write(w, "tests/test_big.py", "y\n" * (test_cap + 1)))
     starts(af.handed_held(R, str(over_test), MAIN), "a fix over the size cap (%d inserted test lines, the cap %d)" % (test_cap + 1, test_cap),
            "  one more test line holds too")
-    doc_code = wt("bl-bug-5-doc", lambda w: (add_line("src/x.py", "y\n" * 140)(w),
+    doc_code = wt("bl-bug-5-doc", lambda w: (add_line("src/x.py", "y\n" * (code_cap - 10))(w),
                                              write(w, "docs/tests-guide.md", "y\n" * 11)))
-    starts(af.handed_held(R, str(doc_code), MAIN), "a fix over the size cap (151 inserted code lines, the cap 150)",
+    starts(af.handed_held(R, str(doc_code), MAIN), "a fix over the size cap (%d inserted code lines, the cap %d)" % (code_cap + 1, code_cap),
            "  docs/tests-guide.md counts as code against the size cap")
     reg(work={"repos": [R], "ops_mode": "dnd"})
     starts(af.handed_held(R, str(over), MAIN), "a fix over the size cap", "  and in dnd")
     over_plain = wt("plain-over", add_line("src/x.py", "y\n" * (code_cap + 1)))
     check(af.handed_held(R, str(over_plain), MAIN), None, "  a plain branch has no size cap")
 
-    print("the size cap grows by one fix's cap for each rider the fix names fixed (the issue loop's S23)")
+    print("the size cap grows by a rider's share for each rider the fix names fixed (the issue loop's S23)")
     reg(work={"repos": [R], "ops_mode": "yolo"})
 
     # claim-lines-edges: the riders the cap counts are those the starter's marker on the lead lists (GitHub, every
@@ -240,14 +243,14 @@ try:
     try:
         one = riders("bl-bug-20-one", code_cap + 50, 21)
         check(af.handed_held(R, str(one), MAIN), None, "a fix naming one fixed rider the starter's marker lists lands past the lead's cap")
-        rider_mix = riders("bl-bug-71-mix", 285, 72, test_lines=790)
+        rider_mix = riders("bl-bug-71-mix", 585, 72, test_lines=1590)
         check(af.handed_held(R, str(rider_mix), MAIN), None,
-              "  1 fixed rider grows both caps to 300 code and 800 test (290 code + 790 test pass)")
+              "  1 fixed rider grows both caps to 600 code and 1600 test (590 code + 1590 test pass)")
         own = riders("bl-bug-22-own", code_cap + 50, 22)
         capped(own, "%d)" % code_cap, "  its own bug's Covers line grows nothing")
         twice = riders("bl-bug-23-twice", 2 * code_cap + 50, 24)
-        capped(twice, "%d: %d and as much for each of 1 fixed riders)" % (2 * code_cap, code_cap),
-               "  one rider grows it by one fix's cap, no more")
+        capped(twice, "%d: %d and %d more for each of 1 fixed riders)" % (code_cap + rider, code_cap, rider),
+               "  one rider grows it by a rider's share, no more")
         for label, w in (("no marker at all", riders("bl-bug-41-nobrief", code_cap + 50, 42, carried=())),
                          ("a ref the marker never listed", riders("bl-bug-43-other", code_cap + 50, 44, carried=(45,))),
                          ("a ref off the logbook", riders("bl-bug-46-elsewhere", code_cap + 50, 47, ref="any/repo")),
@@ -292,7 +295,7 @@ try:
         API["fail"] = 0
         nm = riders("bl-bug-72-newer", 2 * code_cap + 50, 73, 74, carried=(73,))
         LATER[72] = [(branch("bl-bug-72-newer"), [("example/logbook", n, "k%d" % n) for n in (73, 74, 75)], BOT)]
-        capped(nm, "%d: %d and as much for each of 1 fixed riders)" % (2 * code_cap, code_cap),
+        capped(nm, "%d: %d and %d more for each of 1 fixed riders)" % (code_cap + rider, code_cap, rider),
                "round desk1: a newer trusted marker listing more riders does not grow the cap (the oldest counts)")
         ed = riders("bl-bug-76-edited", code_cap + 50, 77)
         check(af.handed_held(R, str(ed), MAIN), None, "  the starter's marker as posted counts (its control)")
@@ -312,7 +315,7 @@ try:
         af.fix_logbook = lambda: "example/logbook"
         many = riders("bl-bug-25-many", 3 * code_cap, *range(26, 36))
         af.fix_group_max = lambda: 2
-        capped(many, "%d:" % (3 * code_cap), "  at most helm/bug-group-max riders count")
+        capped(many, "%d:" % (code_cap + 2 * rider), "  at most helm/bug-group-max riders count")
         af.fix_group_max = lambda: 0
         starts(af.handed_held(R, str(one), MAIN), "a fix over the size cap", "  a cap of 0 (or one unread) grows nothing")
         af.fix_group_max = real_max

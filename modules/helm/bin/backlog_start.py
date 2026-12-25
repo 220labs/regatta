@@ -219,7 +219,7 @@ def bug_head(i, riders):
     return lines + [
         "Riders: the open bugs on this bug's file, or linked to it by a Related line, each `Rider:` line names, "
         "quoted below with why it rides. Fix a rider only when it is "
-        "the same defect or a small change in the same place, inside this fix's size cap grown by one fix's cap for "
+        "the same defect or a small change in the same place, inside this fix's size cap grown by a rider's share for "
         "each rider you fix; leave the rest, leave unrelated docs and files untouched, and follow AGENTS.md.",
         "Pull request: its body and the fix commit's message name each bug at column 0: `Covers: ` and the `Rider:` "
         "line's text after `Rider: ` for each one fixed (copied whole, its key included where it has one), "

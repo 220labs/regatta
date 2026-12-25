@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix-size-cap (2026-12-24): a bug fix's brief says each rider grows the size cap by a rider's share, not by a whole cap.
 - chat-picks-gate-redo S1: the board still sees a session as waiting on the owner when the hand-over line under its WAITING
   line ends in `keel line`'s new note of a local course (`stalls.py`'s `facts`).
 - park-wakes-redo S6 (2026-12-24): `asklib.scope_road(repo, bound)` finds the one skipper who hears of queued work in a
