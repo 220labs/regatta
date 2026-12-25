@@ -5,8 +5,9 @@
 # `open`), `bare` an anchor with no `records` (none needed: a pull request lands the dream), `np` one
 # whose in_place lacks dreams/, `ne` one that has dreams/ but not evolve/ (evolve where refuses it), `sealq` its confidential twin, `ghost` an anchor not cloned. where says what
 # the pass reads and when it may not run; check holds a confidential scope's repos, paths and words;
-# record (Evolve S2) puts the dream on the anchor's records branch, pushed with a ready pull request
-# (SCOPE_PASS_PR stands in for GitHub), and the draft — its heading made
+# listing counts
+# the files each of its repos has here, in the one layout it reads; record (Evolve S2) puts the dream
+# on the anchor's records branch, pushed with a ready pull request (SCOPE_PASS_PR stands in for GitHub), and the draft — its heading made
 # export-safe, scanned, judged, its SHA-256 the receipt — as the vault's inbox file, or holds it back
 # inside the anchor; proof
 # says which; weekly-run --scope runs it with a stand-in session. No network, no `claude`, no real
@@ -339,6 +340,148 @@ except subprocess.TimeoutExpired:
     print("hung")
 PY
 check "$(CLAUDE_REPOS_JSON="$forms" python3 "$T/long.py" "$S" "$f")" "1 read" "long runs of slashes, folders, tags, dots, colons and names: read to the end inside 60 s"
+
+echo "listing — the files each repo of a confidential scope has here (names-open S17)"
+# Repos in the suite's own projects folder, under a registry of theirs, $L: scope `odd` holds one repo a layout. The reasons
+# are compared whole, so a fixture that never got made fails its row (`bare-clone`, whose reason a missing one has too, apart).
+L="$T/lst.json"; O="$T/off"; mkdir -p "$O"   # $O: what stands outside the projects folder
+mk() { mkdir -p "$1"; git -C "$1" init -q -b main; echo a > "$1/a.md"; git -C "$1" add -A; git -C "$1" commit -qm a; }
+wt() { git -C "$1" worktree add -q --detach "$2"; }
+mk "$P/whole"; echo p > "$P/whole/plan é.md"; git -C "$P/whole" add -A; git -C "$P/whole" commit -qm b
+wt "$P/whole" "$P/whole/wt/in"; echo d > "$P/whole/wt/in/in-draft.md"; wt "$P/whole" "$O/out"; echo d > "$O/out/out-draft.md"
+wt "$P/whole" "$P/whole/wt/gone"; rm -rf "$P/whole/wt/gone"
+echo '*.log' > "$P/whole/.git/info/exclude"; echo i > "$P/whole/ignored.log"
+mk "$P/linked-ignore"; ln -s nowhere "$P/linked-ignore/.gitignore"
+mk "$P/away"; mk "$P/hidden-one"
+for r in wt-lost wt-mount wt-bare rec-empty rec-odd rec-shut recs-shut wt-shut; do mk "$P/$r"; done
+wt "$P/wt-lost" "$O/lost"; rm -rf "$O/lost"; wt "$P/wt-mount" "$O/mount"; rm -rf "$O/mount"; mkdir "$O/mount"
+wt "$P/wt-bare" "$P/wt-bare/w"; rm "$P/wt-bare/w/.git"
+for r in rec-empty rec-odd rec-shut recs-shut; do wt "$P/$r" "$P/$r/w"; done
+: > "$P/rec-empty/.git/worktrees/w/gitdir"; echo "$P/rec-odd/w" > "$P/rec-odd/.git/worktrees/w/gitdir"
+wt "$P/wt-shut" "$O/shut/w"
+mk "$P/sparse"; mkdir "$P/sparse/in" "$P/sparse/far"; echo x > "$P/sparse/in/x.md"; echo y > "$P/sparse/far/y.md"; git -C "$P/sparse" add -A
+git -C "$P/sparse" commit -qm b; git -C "$P/sparse" sparse-checkout set --cone --sparse-index in 2>/dev/null
+tree=$(git -C "$P/sparse" rev-parse HEAD:far); rm -f "$P/sparse/.git/objects/$(echo "$tree" | cut -c1-2)/$(echo "$tree" | cut -c3-)"
+git clone -q -n "$P/whole" "$P/no-index"; mk "$P/wt-no-index"; wt "$P/wt-no-index" "$P/wt-no-index/w"; rm "$P/wt-no-index/.git/worktrees/w/index"
+mkdir -p "$O/dirs/x"; for r in apart apart-git; do g="$O/dirs/$r"; [ "$r" = apart ] || g="$O/dirs/x/.git"
+  git init -q -b main --separate-git-dir "$g" "$P/$r"; echo a > "$P/$r/a.md"; git -C "$P/$r" add -A; git -C "$P/$r" commit -qm a; wt "$P/$r" "$P/$r-wt"; done
+mk "$P/plain-src"; wt "$P/plain-src" "$P/plain-wt"
+mk "$P/super"; git -C "$P/super" -c protocol.file.allow=always submodule --quiet add "$P/plain-src" sub
+mk "$P/bare-set"; wt "$P/bare-set" "$P/bare-set-wt"; git -C "$P/bare-set" config core.bare true
+mk "$P/tree-off"; git -C "$P/tree-off" config core.worktree "$O"
+git clone -q --bare "$P/plain-src" "$P/bare-clone"
+echo b > "$P/plain-src/b.md"; git -C "$P/plain-src" add -A; git -C "$P/plain-src" commit -qm b; git clone -q --depth 1 "file://$P/plain-src" "$P/shallow"
+mkdir -p "$P/new-workdir/.git"; for x in config refs objects info packed-refs; do ln -s "$P/plain-src/.git/$x" "$P/new-workdir/.git/$x"; done
+cp "$P/plain-src/.git/HEAD" "$P/plain-src/.git/index" "$P/new-workdir/.git/"
+ln -s "$P/plain-src" "$P/a-link"; mk "$P/dir-shut"; mkdir "$P/dir-shut/d"; mk "$P/repo-shut"
+shut=("$P/rec-shut/.git/worktrees/w/gitdir" "$P/recs-shut/.git/worktrees" "$O/shut" "$P/dir-shut/d" "$P/repo-shut"); chmod 000 "${shut[@]}"
+odd="a layout the listing does not read"; rec="a worktree's record"
+want="a-link: $odd
+apart-git-wt: $odd
+apart-git: $odd
+apart-wt: $odd
+apart: $odd
+bare-clone: no checkout here
+bare-set-wt: $odd
+bare-set: git rev-parse could not read it
+dir-shut: a folder in it does not open
+new-workdir: $odd
+no-checkout: no checkout here
+no-index: a checkout with no index
+plain-wt: $odd
+rec-empty: $rec does not read
+rec-odd: $rec does not read
+rec-shut: $rec or folder does not open
+recs-shut: $rec or folder does not open
+repo-shut: its folder does not open
+shallow: $odd
+sparse: git ls-files could not read it
+super/sub: $odd
+tree-off: $odd
+wt-bare: $odd
+wt-lost: a worktree outside it is not there (mount its disk or \`git worktree repair\` it; \`git worktree prune\` drops one that is gone)
+wt-mount: git rev-parse could not read it
+wt-no-index: a checkout with no index
+wt-shut: $rec or folder does not open"
+python3 - "$CLAUDE_REPOS_JSON" "$L" "$P" "$want" <<'PY'
+import json, sys
+src, out, projects, want = sys.argv[1:]
+d, bad = json.load(open(src)), [l.split(":")[0] for l in want.split("\n")]
+good = ["linked-ignore", "hidden-one", "super"]
+d["repos"].update({k: {} for k in ["whole", "away", *good, *bad]}, **{"hid": {"github": "own/unsaid"}, "team/hid": {}})
+d["repos"]["shut-one"] = {}; d["guarded"] = ["hidden-one", "unsaid", "shut-one"]
+d["scopes"]["far"] = {"file": "l", "repos": ["/srv/x/projects/hid"], "confidential": True}
+d["scopes"]["far-slash"] = {"file": "l", "repos": ["/srv/x/projects/hid/"], "confidential": True}
+d["scopes"]["far-child"] = {"file": "l", "repos": ["/srv/x/projects/hid/sub"], "confidential": True}
+d["scopes"]["far-case"] = {"file": "l", "repos": ["/srv/x/projects/HID"], "confidential": True}
+d["scopes"]["far-open"] = {"file": "l", "repos": ["/srv/x/projects/other"], "confidential": True}
+off = out.rsplit("/", 1)[0] + "/off"
+d["scopes"]["slash"] = {"file": "l", "repos": [off + "/anchor//"], "confidential": True}
+d["scopes"]["shut"] = {"file": "l", "repos": ["shut-one", "whole"], "confidential": True}
+d["scopes"]["nested"] = {"file": "l", "repos": ["team/hid"], "confidential": True}
+d["scopes"]["good"] = {"file": "l", "repos": [projects + "/whole", "/srv/x/projects/away", *good], "confidential": True}
+d["scopes"]["odd"] = {"file": "l", "repos": bad, "confidential": True}
+d["scopes"]["empty"] = {"file": "l", "confidential": True}
+json.dump(d, open(out, "w"))
+json.dump(dict(d, guarded="hidden-one"), open(out + ".torn-guard", "w"))
+# apart: the core's own_word resolves every scope's paths, so one of these stops resolve() for each scope beside it
+json.dump(dict(d, scopes={n: {"file": "l", "repos": [p], "confidential": True} for n, p in
+                          {"loop": off + "/loop/hid", "nul": "/srv/a\0b"}.items()}), open(out + ".no-path", "w"))
+PY
+ls_() { CLAUDE_REPOS_JSON="$L" "$S" listing "$1" > "$T/ls.out" 2> "$T/ls.err"; }
+GIT_INDEX_FILE=/nonexistent ls_ good; rc=$?
+check "$rc $(sed '$d' "$T/ls.out" | LC_ALL=C sort | tr '\n' ';')" "0 (a guard-listed repo): 1 file(s);away: 1 file(s);linked-ignore: 2 file(s);super: 3 file(s);whole: 4 file(s);" \
+  "each repo once: worktrees in and out with their drafts, a gone one, a linked .gitignore, an anchor by its path, one by another home's path, a submodule as its folder's name"
+check "$(sed -n '$p' "$T/ls.out" | sed 's/[0-9.]* s of git/N s/') $(grep -c 'a\.md\|draft\|plan\|hidden' "$T/ls.out" "$T/ls.err" | tr '\n' ' ')" "5 repo(s), 0 unlistable, N s $T/ls.out:0 $T/ls.err:0 " \
+  "  the total and git's seconds; no file's name, nor the guard-listed repo's"
+ls_ odd; rc=$?
+check "$rc $([ -f "$P/bare-clone/HEAD" ] || echo "no bare clone made")$(cat "$T/ls.err")$(sed '$d; s/: unlistable, /: /' "$T/ls.out" | LC_ALL=C sort)" "1 $(echo "$want" | LC_ALL=C sort)" "every other layout, a record or a folder that does not read: unlistable, each saying why; exit 1"
+chmod 700 "${shut[@]}"
+said=$(for x in far far-slash far-child far-case far-open nested; do ls_ "$x"; echo "$? $(sed '$d' "$T/ls.out" | sort -u)"; done)
+check "$said" "1 (a guard-listed repo): unlistable, no checkout here
+1 (a guard-listed repo): unlistable, no checkout here
+1 (a guard-listed repo): unlistable, no checkout here
+1 (a guard-listed repo): unlistable, no checkout here
+1 /srv/x/projects/other: unlistable, no checkout here
+1 team/hid: unlistable, no checkout here" "  an anchor by another home's path, guard-listed by its GitHub name: not named by its path either, with a slash at its end, a folder below it or another letter case; an unguarded one, and another repo of that last name, are"
+mk "$O/anchor"; ln -s loop "$O/loop"
+ls_ slash; check "$? $(sed '$d' "$T/ls.out")" "0 $O/anchor//: 1 file(s)" "  a plain clone by its path with slashes at the end: listed"
+L="$L.no-path" ls_ loop; rc=$?   # Python before 3.13 cannot read the scope (2), a later one lists it unnamed (1), beside the registered key it matches
+check "$({ [ "$rc" = 2 ] && grep -q 'does not resolve' "$T/ls.err"; } || [ "$rc $(sed '$d' "$T/ls.out")" = "1 (a guard-listed repo): unlistable, its folder does not open
+(a guard-listed repo): unlistable, no checkout here" ] || echo "rc $rc: $(cat "$T/ls.out")") $(grep -c 'Traceback\|hid' "$T/ls.out" "$T/ls.err" | tr '\n' ' ')" \
+  " $T/ls.out:0 $T/ls.err:0 " "  a path through a symlink loop: said in our words or unlistable, no traceback and no name"
+L="$L.no-path" ls_ nul; check "$? $(grep -c 'does not resolve' "$T/ls.err") $(grep -c Traceback "$T/ls.err")" "2 1 0" "  a path no system call takes: exit 2 in our words"
+mk "$P/shut-one"; chmod 000 "$P/shut-one"; ls_ shut; rc=$?; chmod 700 "$P/shut-one"
+check "$rc $(sed '$d' "$T/ls.out")$(cat "$T/ls.err")" "1 (a guard-listed repo): unlistable, its folder does not open
+whole: 4 file(s)" "  an anchor whose folder does not open, guard-listed: a row like any other, unnamed, and the rest listed"
+CLAUDE_REPOS_JSON="$L.torn-guard" "$S" listing node > "$T/ls.out" 2>&1; check "$(sed -n 1p "$T/ls.out"); $(sed '1d;$d; s/:.*//' "$T/ls.out" | sort -u)" \
+  "the guard list does not read, so no repo is named; (a repo not named)" "  a guard list that does not read: no repo named, and why"
+ls_ empty; check "$? $(sed 's/[0-9.]* s of git/N s/' "$T/ls.out")" "0 0 repo(s), 0 unlistable, N s" "  a scope that lists no repo: none"
+ls_ pub; check "$? $(cat "$T/ls.out")" "0 pub is an open scope: nothing to list" "  an open scope: one line, exit 0"
+ls_ nope; rc=$?; CLAUDE_REPOS_JSON="$T/torn.json" "$S" listing node > /dev/null 2> "$T/err"; check "$rc $? $(grep -c 'torn.json cannot be read' "$T/err")" "2 2 1" "  no such scope, a torn registry: exit 2"
+# git's stand-in: logs each call the listing makes with the road it has out, and sleeps in ls-files where told to
+mkdir -p "$T/gitbin"; { echo '#!/bin/sh'; echo "real='$(command -v git)' log='$T/git.calls'"; cat <<'EOS'
+case " $* " in *" core.fsmonitor=false "*) printf '%s\n' "$GIT_ALLOW_PROTOCOL $GIT_NO_LAZY_FETCH $5" >> "$log"
+  [ -z "${SLEEP_GIT:-}" ] || [ "$5" != ls-files ] || exec sleep "$SLEEP_GIT" ;; esac
+exec "$real" "$@"
+EOS
+} > "$T/gitbin/git"; chmod +x "$T/gitbin/git"
+PATH="$T/gitbin:$PATH" ls_ good; check "$? $(LC_ALL=C sort -u "$T/git.calls" | tr '\n' ';')" "0 none 1 ls-files;none 1 rev-parse;" "git is asked for a layout and for files alone, with no transport and no lazy fetch"
+t0=$SECONDS; : > "$T/git.calls"; PATH="$T/gitbin:$PATH" SLEEP_GIT=20 SCOPE_PASS_LIST_SECONDS=5 ls_ good; rc=$?
+check "$rc $(grep -c "unlistable, past the run's 5 s of git" "$T/ls.out") $([ $((SECONDS - t0)) -lt 15 ] && echo ended) $(grep -c ls-files "$T/git.calls")" "1 5 ended 1" "git asleep past the bound: that repo unlistable, and each one after it, git not asked again"
+cat > "$T/listing.py" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("scope_pass", SourceFileLoader("scope_pass", sys.argv[1]))
+sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
+info, _ = sp.resolve("good", "2026-03-01")
+open(sys.argv[2], "w").write('{"repos": {')   # torn once resolve() has read it
+files = sp.Listing(info["registry"], "good", 30.0)
+print(*files.repos, "|", *(ascii(n) for n in sorted(files.ask("whole").names)), "|", len(files.ask("away").names), files.ask("open"))
+PY
+check "$(CLAUDE_REPOS_JSON="$L" python3 "$T/listing.py" "$S" "$L")" "whole away linked-ignore hidden-one super | 'a.md' 'in-draft.md' 'out-draft.md' 'plan \\xe9.md' | 1 Listed(names=None, why='not a repo of the scope')" \
+  "the registry torn after resolve() read it: the same repos, each name as git has it"
 
 echo "check --judge --json — a brief leaving the node (confidential-reach S5)"
 # The judge is the gate's scope.brief row, read from a table of the suite's own; `claude` is a stand-in

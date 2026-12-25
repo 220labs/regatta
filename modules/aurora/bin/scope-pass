@@ -9,6 +9,12 @@
                                         clean scan then goes to a judge (the draft: record's `scope.upstream`; another FILE: `scope.brief`), exit 1
                                         on its `leak`; 2 when either cannot tell; --json: one verdict
                                         object on stdout, the lines on stderr
+    scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here, or
+                                        why it cannot be listed, and git's seconds, SCOPE_PASS_LIST_SECONDS (30) at
+                                        most; never a file's name. Exit 1 where one is unlistable, 2 no such
+                                        scope, or a path in the registry that does not
+                                        resolve (before Python 3.13 a symlink loop is
+                                        one); an open scope has none
     scope-pass record SCOPE [--day D]   land the pass: the dream on the anchor's records branch, pushed, its
                                         pull request opened and made ready; the draft, scanned and
                                         (confidential) judged, as the vault's inbox file with one log.md line
@@ -156,6 +162,7 @@ import hashlib
 import json
 import os
 import bisect
+import collections
 import contextlib
 import html
 import re
@@ -176,7 +183,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
-import common  # noqa: E402  scope_registry, scope_members, scope_match, PROJECTS, tool
+import common  # noqa: E402  read_registry, scope_members, scope_match, PROJECTS, tool
 
 PROG = "scope-pass"
 SITE = "scope.brief"   # the gate's row for the judge (check --judge)
@@ -287,14 +294,22 @@ def where_vault():
     return (None if v == "MISSING" else Path(v)), kv.get("vault-name") or "vault"
 
 
-def resolve(scope, day):
-    """Everything the pass needs, and why it is not ready (None when it is)."""
-    if common.registry_unreadable():
+def registered(scope):
+    """The registry, read once, and SCOPE's entry in it; ends the run where either is not there to read."""
+    reg, torn = common.read_registry()   # one read: resolve(), and the listing, take this copy
+    if torn:
         die(f"the registry {common.repos_json()} cannot be read — no scope can be (fails closed)", 2)
-    repos, scopes = common.scope_registry()
+    reg = reg or {}
+    scopes = reg.get("scopes") or {}
     if scope not in scopes:
         die(f"no scope {scope!r} in the registry — it has {', '.join(sorted(scopes)) or 'none'}", 2)
-    s = scopes[scope] if isinstance(scopes[scope], dict) else {}
+    return reg, scopes[scope] if isinstance(scopes[scope], dict) else {}
+
+
+def resolve(scope, day):
+    """Everything the pass needs, and why it is not ready (None when it is)."""
+    reg, s = registered(scope)
+    repos = reg.get("repos") or {}
     members = [k for k in common.scope_members(s, repos) if k in repos]
     listed = s.get("repos") if isinstance(s.get("repos"), list) else []
     first = listed[0] if listed else None
@@ -303,8 +318,10 @@ def resolve(scope, day):
     vault, vname = where_vault()
     conf = s.get("confidential") is True
     words = top / ".claude" / "words.txt" if top else None
+    login = s.get("login")
     info = {
-        "scope": scope, "confidential": conf, "login": common.scope_login(scope), "members": members,
+        "scope": scope, "confidential": conf, "registry": reg, "members": members,
+        "login": login if isinstance(login, str) and login else None,   # as common.scope_login, which reads the file
         "anchor-name": anchor, "anchor": top, "dream": top / "dreams" / f"{day}.md" if top else None,
         "draft": top / "dreams" / f"{day}-upstream.md" if top else None,
         "vault": vault, "vault-name": vname,
@@ -313,13 +330,12 @@ def resolve(scope, day):
         "words": words if words and words.is_file() else None,
         "repo-names": repo_names(dict.fromkeys(members + ([anchor] if anchor else [])), repos),
     }
-    # the scope's paths, matched against the registry as it reads now, once: a matcher built later
-    # re-reads it, and a torn read then would pass every path hit (S2 landing review, finding 3). The
-    # anchor's checkout is one of its paths whenever the anchor is registered: a matcher that misses it
-    # was built from a torn read, and the pass fails closed.
-    info["match"] = common.scope_match(scope) if conf else (lambda p: False)
+    # the scope's paths, matched against that same copy: a matcher that read the file again could meet a
+    # torn one and pass every path hit (S2 landing review, finding 3). The anchor's checkout is one of its
+    # paths whenever the anchor is registered: a matcher that misses it holds too little, and fails closed.
+    info["match"] = common.scope_match(scope, reg=reg) if conf else (lambda p: False)
     if conf and top and anchor in repos and not info["match"](str(top)):
-        die(f"the scope's paths read back without its anchor ({common.repos_json()} torn mid-read?) — fails closed", 2)
+        die("the scope's paths read back without its anchor — fails closed", 2)
     info["memory"] = (([top / "memory"] if top else []) if conf else
                       [vault / "memory" / k.rsplit("/", 1)[-1] for k in members] if vault else [])
     info["memory"] = [m for m in info["memory"] if m and m.is_dir()]
@@ -706,13 +722,17 @@ def hits_in(info, text, own_name=False, strict=True, plain=False):
     return sorted(out, key=lambda h: h[0])   # stable: per line, the names before the paths
 
 
-def scan_limit():
-    """SCOPE_PASS_SCAN_SECONDS as a finite positive number of seconds; anything else is the default 60."""
+def seconds(var, default):
+    """The variable VAR as a finite positive number of seconds; anything else is DEFAULT."""
     try:
-        v = float(os.environ.get("SCOPE_PASS_SCAN_SECONDS") or 60)
+        v = float(os.environ.get(var) or default)
     except ValueError:
-        return 60.0
-    return v if 0 < v < 86400 else 60.0
+        return default
+    return v if 0 < v < 86400 else default
+
+
+def scan_limit():
+    return seconds("SCOPE_PASS_SCAN_SECONDS", 60.0)
 
 
 @contextlib.contextmanager
@@ -818,6 +838,161 @@ def leak_hits(info, text):
         if hits_in(info, text, own_name=True, strict=False, plain=True):
             return True
         raise
+
+
+class Unlisted(Exception):
+    """A repo whose files cannot be listed. Its text is the reason, never git's own words, which may name a file."""
+
+
+Listed = collections.namedtuple("Listed", "names why")   # names None: the repo cannot be listed, and WHY
+ODD = "a layout the listing does not read"
+
+
+class Listing:
+    """The file names each repo of the confidential SCOPE has on disk here, for one run (names-open S17). REG is
+    resolve()'s copy of the registry, never the file. `repos`: each registered key the scope alone takes, one it
+    lists by a path in another home too, and its anchor. `ask(key)`: a Listed, read once a run, its names as git
+    writes them from the repo's top. LIMIT bounds git's seconds over the run; past it a repo not yet listed is
+    unlistable.
+
+    One layout is read, the plain one: the registry folder reached by no link, `.git` a folder in it with its own
+    refs, not shallow, and each linked worktree on that same `.git`. In the odd ones git leaves files out and exits
+    0, so plain() refuses whatever is not this; never add a branch that reads another."""
+
+    def __init__(self, reg, scope, limit):
+        self.limit, self.spent, self.got = limit, 0.0, {}
+        alone = dict(reg, scopes={scope: reg["scopes"][scope]})   # the core's one rule, asked of this scope
+        first = (alone["scopes"][scope].get("repos") or [])[:1]
+        anchor = [common.repo_key(e) for e in first if e and not common.is_glob(e)]
+        self.repos = list(dict.fromkeys(anchor + [k for k in reg.get("repos") or {} if common.confidential_takes(alone, k)]))
+        # nothing is fetched, a clone's missing objects included; a replace ref or a graft changes nothing read
+        self.env = dict(common._git_clean_env(), GIT_ALLOW_PROTOCOL="none", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
+                        GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, LC_ALL="C")
+
+    def ask(self, key):
+        if key not in self.got:
+            try:
+                if key not in self.repos:
+                    raise Unlisted("not a repo of the scope")
+                self.got[key] = Listed(self.files(key), None)
+            except Unlisted as e:
+                self.got[key] = Listed(None, str(e))
+        return self.got[key]
+
+    def git(self, folder, *a, warned=None):   # cq: git-wrapper its own environment, one clock over the run, a reason in our words
+        """git's stdout as bytes; Unlisted where it fails, runs out of time, warns of WARNED or says `error:`, as
+        ls-files does before it leaves a sparse index's unread folder out and exits 0."""
+        late, t0 = f"past the run's {self.limit:g} s of git", time.monotonic()
+        if self.spent >= self.limit:
+            raise Unlisted(late)
+        try:
+            r = subprocess.run(["git", "-C", folder, "-c", "core.fsmonitor=false", *a], env=self.env,
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=self.limit - self.spent)
+        except subprocess.TimeoutExpired:
+            raise Unlisted(late) from None
+        except (OSError, ValueError):
+            raise Unlisted("git did not start") from None
+        finally:
+            self.spent += time.monotonic() - t0
+        if r.returncode or re.search(rb"^error: ", r.stderr, re.M):
+            raise Unlisted(f"git {a[0]} could not read it")
+        if warned and warned in r.stderr:
+            raise Unlisted("a folder in it does not open")
+        return r.stdout
+
+    def plain(self, folder, git_dir):
+        """FOLDER is a working tree of its own, of the whole repo at GIT_DIR, by git's own word, and has an index,
+        which git reads as an empty one where it is absent (a clone cut off, `clone -n`); else Unlisted."""
+        said = self.git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+                        "--is-shallow-repository", "--git-path", "index")
+        want = b"\n".join([os.fsencode(folder), os.fsencode(git_dir), b"false", b""])
+        if not said.startswith(want):
+            raise Unlisted(ODD)
+        try:
+            if not here(os.fsdecode(said[len(want):-1])):
+                raise Unlisted("a checkout with no index")
+        except (OSError, ValueError):
+            raise Unlisted("its index does not open") from None
+
+    def checkout(self, key):
+        """The folder of KEY's plain checkout; a doubled slash inside a path, or a closing one, says nothing (never `..`, a link's to read)."""
+        top = str(Path(os.path.realpath(common.PROJECTS)) / key)
+        refs = os.path.join(top, ".git", "refs")
+        try:
+            if not here(os.path.join(top, ".git")):
+                raise Unlisted("no checkout here")
+            if os.path.realpath(refs) != refs:
+                raise Unlisted(ODD)
+        except (OSError, ValueError):
+            raise Unlisted("its folder does not open") from None
+        self.plain(top, os.path.join(top, ".git"))
+        return top
+
+    def trees(self, top):
+        """TOP and each linked worktree, by the records in its git dir: `git worktree list` drops one it cannot
+        read without a word. One that is not there is taken as gone where it was inside TOP (one moved by hand reads
+        so too, a stated cut); elsewhere its disk may only be unmounted, and the repo is unlistable."""
+        out, home = [top], os.path.join(top, ".git", "worktrees")
+        try:
+            for record in sorted(os.listdir(home)) if here(home) else []:
+                with open(os.path.join(home, record, "gitdir"), "rb") as f:
+                    link = f.read().rstrip(b"\n")
+                if not link.endswith(b"/.git"):
+                    raise Unlisted("a worktree's record does not read")
+                folder = os.path.realpath(os.path.join(home, record, os.fsdecode(link[:-len(b"/.git")])))
+                if here(folder):
+                    self.plain(folder, os.path.join(top, ".git"))
+                    out.append(folder)
+                elif not folder.startswith(top + os.sep):
+                    raise Unlisted("a worktree outside it is not there (mount its disk or `git worktree repair` it; "
+                                   "`git worktree prune` drops one that is gone)")
+        except (OSError, ValueError):
+            raise Unlisted("a worktree's record or folder does not open") from None
+        return out
+
+    def files(self, key):
+        """Every file git tracks or would add in KEY's checkout and its worktrees. A name ending in a slash is a
+        repo of its own inside it (a worktree's folder), not a file; a submodule stands as its folder's name."""
+        out = set()
+        for tree in self.trees(self.checkout(key)):
+            raw = self.git(tree, "ls-files", "-co", "--exclude-standard", "-z", warned=b"could not open directory")
+            out.update(os.fsdecode(n) for n in raw.split(b"\0") if n and not n.endswith(b"/"))
+        return frozenset(out)
+
+
+def here(path):
+    """PATH is there, a link to nowhere too. Any error but its absence is the caller's, never a no."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def cmd_listing(info):
+    if not info["confidential"]:
+        print(f"{info['scope']} is an open scope: nothing to list")
+        return 0
+    try:
+        files = Listing(info["registry"], info["scope"], seconds("SCOPE_PASS_LIST_SECONDS", 30.0))
+    except (OSError, RuntimeError, ValueError):   # as the core's _guard_repo_key; the words may name a guard-listed repo's path
+        die("listing: a path in the registry does not resolve (a symlink loop?), so no repo of the scope is listed", 2)
+    withhold, short = common.repo_name_guard((info["registry"], False)), 0
+    unnamed = "(a guard-listed repo)"
+    if withhold.unreadable:
+        unnamed = "(a repo not named)"
+        print("the guard list does not read, so no repo is named")
+    for key in files.repos:
+        got = files.ask(key)
+        short += got.names is None
+        # an anchor by a path in another home is asked by each tail of it too, by the guard's own rule for a key (a child,
+        # another letter case): it may know the repo by its GitHub name alone
+        parts = [p for p in os.path.normpath(key).split("/") if p] if key.startswith("/") else []
+        same = ["/".join(parts[i:]) for i in range(len(parts))]
+        print(f"{unnamed if withhold(key, *same) else key}: "
+              + (f"unlistable, {got.why}" if got.names is None else f"{len(got.names)} file(s)"))
+    print(f"{len(files.repos)} repo(s), {short} unlistable, {files.spent:.1f} s of git")
+    return 1 if short else 0
 
 
 def cmd_where(info, why):
@@ -1794,13 +1969,16 @@ def proof_verdict(info, day):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "record", "proof", "receipt"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "listing", "record", "proof", "receipt"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     cmd, scope = sys.argv[1], sys.argv[2]
     day = arg("--day") or dt.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         die(f"--day {day}: not yyyy-mm-dd", 2)
+    if cmd == "listing":   # the registry alone: resolve() probes the anchor's folder, which may not open
+        reg, s = registered(scope)
+        return cmd_listing({"scope": scope, "confidential": s.get("confidential") is True, "registry": reg})
     info, why = resolve(scope, day)
     try:
         return run(cmd, info, why, day)

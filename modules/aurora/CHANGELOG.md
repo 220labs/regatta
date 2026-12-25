@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `scope-pass listing <scope>` counts the files each repo of a confidential scope has here, its linked worktrees' and
+  untracked ones included, or says why a repo cannot be listed (names-open S17). Only a plain clone is read: a link, a git dir
+  apart, a shallow clone, a worktree as the repo's folder, no index or a worktree's record that does not read makes the repo
+  unlistable, never short. Nothing is fetched and no file is named; `SCOPE_PASS_LIST_SECONDS` (30) bounds its git calls' time. No scan reads
+  it yet, so `check`, `record` and `proof` answer as before. `resolve()` reads the registry once.
 - cr-s4-redo S2: Ring 0 (`lib/reconcilelib.py`) takes in wharf's `lib/scope_wall.py`, the wall around a confidential scope's file writes.
 - launched-by-export: a typed `weekly-run` names the session that typed it in `SESSIONPIPE_LAUNCHED_BY`, never that
   session's own launcher; launchd's runs name none, nor does one typed inside a confidential scope for a folder outside it.
