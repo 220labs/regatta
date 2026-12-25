@@ -2033,7 +2033,7 @@ def cmd_queue(a):
         if r["state"] == "put" and not refresh_after(top, r, pickup, failed):
             r["state"], r["why"] = "held", "its brief's After: line could not be refreshed"
             continue
-        put_row(top, r, dispatch, failed, size_why=size_why)
+        put_row(top, r, dispatch, failed, size_why=size_why, doc=head["doc"])
     for f in failed:
         print("⚠ " + f, file=sys.stderr)
     if failed:
@@ -2043,7 +2043,7 @@ def cmd_queue(a):
     return 1 if failed else 0
 
 
-def put_row(top, r, dispatch, failed, size_why=None):
+def put_row(top, r, dispatch, failed, size_why=None, doc=""):
     """Row R's put: `dispatch <branch> --after …` for each wait, the plan's waits typed as well (a seed made another
     road, with no After: line, waits as the plan says). --queue-only: a topic another branch's entry holds (a second
     host's --ship seeding this step at once) is refused and the row held, never a one-shot that builds the step beside
@@ -2059,6 +2059,7 @@ def put_row(top, r, dispatch, failed, size_why=None):
     # step on the scope's yard or makes this session every step's skipper, both unsaid (the landing review after
     # typed-send's rebase)
     penv = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_SESSION_ID"}
+    penv[SHIP_STEP_ENV] = "%s %s %s" % (r["branch"], r["id"], doc)   # the put's step identity (step_identity)
     try:
         d = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=penv, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
@@ -2240,6 +2241,32 @@ def own_lines(text):
 def brief_ship(text):
     m = SHIP_RE.search(own_lines(text))
     return (m.group("doc"), m.group("step")) if m else None
+
+
+SHIP_STEP_ENV = "DISPATCH_SHIP_STEP"   # put_row's word to its put: "<branch> S<n> <doc>", for a brief with no Ship: line
+
+
+def step_identity(text, key, branch):
+    """queue-root-cause S25: {kind, ship, repo, doc, step} of the ship's doc step BRANCH builds in the repo of registry key
+    KEY, or None: the brief TEXT's own `Ship:` line, else the step `dispatch --ship` hands its put of this very branch.
+    A doc in another clone (`R:<path>`) is R's step. SHIP is shipid.py's id of the doc in its own repo: a run's
+    DISPATCH_SHIP is the same for a doc of the build's repo alone."""
+    import shipid  # noqa: PLC0415
+    ship = brief_ship(text)
+    if not ship:
+        b, sid, doc = (os.environ.get(SHIP_STEP_ENV, "").split(" ", 2) + ["", "", ""])[:3]
+        ship = (doc, sid) if doc and b == branch else None
+    if not ship:
+        return None
+    far = shipforeign.ship_word(ship)
+    if far:
+        key, doc, sid = far
+    else:
+        names = shipid.step_names("Steps: %s of %s" % (ship[1], ship[0])) if ":" not in ship[0] else []
+        if not names or not key:
+            return None
+        doc, sid = names[0].rsplit(" ", 1)
+    return {"kind": "doc", "ship": shipid.ship_id(key, doc=doc), "repo": key, "doc": doc, "step": sid}
 
 
 def brief_built(text: str) -> Optional[str]:

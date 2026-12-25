@@ -298,7 +298,10 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            none: not known. No gate reads it. A stop's line (a settle, a landing's
                                            result, an expiry, a park), its `ended` or `finished` event, its park's card
                                            event and the park itself (`park.tip`) say the commit it ended at alike
-                                           (stop_tip), and a landing stopped at a gate its `gate`
+                                           (stop_tip), and a landing stopped at a gate its `gate`.
+                                           A line of an entry that builds a ship's doc step says which as
+                                           `cohort`: {kind, ship, repo, doc, step}, with the `id` and `at`
+                                           of the step's first put (keep_cohort)
     dispatch-queue mine QID [--label L] [--job-id J] [--json|--entry|--peek]
                                            the fired job's check: still its claim? exit 0 yes, 3 no, 4 unreadable;
                                            --json prints the entry on yes (a finish's job reads its rights there);
@@ -3005,6 +3008,7 @@ def local_fallback_put(loc, st, put, drop_unread=False):
                 if "unread" in _as_dict(fields.get("redrive")):   # the store's own reads: it stands until `reread`
                     fields = {f: v for f, v in fields.items() if f not in ("redrive", "park_gen")}
                 result = st.do([{"op": "set", "key": k, "migration": rekey["id"], "fields": fields, "mover": True,
+                                 **settled_cohort(loc._read().get(k), e["id"]),
                                  "cond": {"id": rekey["id"], "state": TRANSFERRING, "local_owner": rekey.get("from")}}],
                                "re-key local ownership of %s" % k, defer=False)[0]
                 result = "replaced" if result == "set" else None   # moved or gone: no reservation of its own to re-key
@@ -7975,6 +7979,7 @@ HANDBACK_LIMITS = {"wait": "wharf-runs/handback-wait", "wait_max": "wharf-runs/h
 LEDGER_FIELDS = ("job_id", "lease_n", "step", "step_since", "history", "park", "proof", "next", "replace",
                  "not_before", "nohost_since", "continue", "head", "heads", "pr", "launched_at", "done_at", "expiries",
                  "redrive", "park_gen")
+COHORT = "cohort"   # queue-root-cause S25: which ship's doc step an entry builds, and the step's first put
 CLAIM_FIELDS = ("claimed_by", "claimed_at", "running_on", "job", "started", "recovery_request", "recovery_cancel")
 
 
@@ -10741,7 +10746,7 @@ MODE_RANK = {"ask": 0, "default": 1, "dnd": 2, "yolo": 3}
 RESUMED = "--resumed"   # the queue flag S2 writes and S7 made known (FLAGS): no host claims a resumed entry before then
 RESUME_COPY = ("args", "env", "needs", "mode", "host", "pin_kind", "pin_why", "prefer", "pinned_why", "priority", "arm_need",
                "brief_class", "confined", "spawn", "account", "model_why", "account_why", "size_why", "vendor_retries", "shape",
-               "vendor_snapshot_behind", "work")
+               "vendor_snapshot_behind", "work", COHORT)
 
 
 def arg_items(args):
@@ -11221,9 +11226,12 @@ def apply_op(entries, op):
     k = op.get("key")
     before = dict(entries.get(k) or {})
     changed, result = _apply_op(entries, op)
-    if changed and entries.get(k):
-        keep_cut_hosts(entries[k], before, op)
-        if op.get("actor") in ACTORS:
+    if entries.get(k) and (changed or op.get("op") == "resume" and result == "kept"):
+        if changed:
+            keep_cut_hosts(entries[k], before, op)
+        keep_cohort(entries[k], before, op)   # a second answer: the entry stands, the newest brief may be another step's
+        changed = changed or entries[k].get(COHORT) != before.get(COHORT)
+        if changed and op.get("actor") in ACTORS:
             stamp_actor(entries[k], before, op)
     if changed and entries.get(k):
         number_park(entries[k], before)
@@ -11272,10 +11280,137 @@ def keep_cut_hosts(e, before, op):
         e["requeued_sessions"] = cuts
 
 
+def cohort_reads(c):
+    """Whether C is a step identity as put_cohort writes one: any host may write an entry or a line."""
+    return isinstance(c, dict) and all(isinstance(c.get(f), str) and c[f] for f in ("kind", "ship", "repo", "doc", "step", "id")) \
+        and isinstance(c.get("at"), int) and not isinstance(c["at"], bool)
+
+
+def cohort_step(c):
+    """The step C names, whichever of its puts C was read from."""
+    return c["repo"], c["doc"], c["step"]
+
+
+def step_keys(steps, repo_key):
+    """[[repo, doc, step], …] of a put's STEPS (its brief's `Steps:` lines) in the repo of REPO_KEY, `R:<path>` a doc of R's: what
+    cohort_step says of the same step. Lists, since an outbox keeps an op as JSON."""
+    out = []
+    for doc, _, sid in (x.rpartition(" ") for x in steps or () if isinstance(x, str)):
+        far, sep, path = doc.partition(":")
+        out.append([far, path, sid] if sep else [repo_key, doc, sid])
+    return out
+
+
+def names_other_step(names, c):
+    """Whether NAMES (step_keys) holds steps and C's is none of them."""
+    return bool(names) and list(cohort_step(c)) not in names
+
+
+def keep_cohort(e, before, op):
+    """queue-root-cause S25 (R16, G1): entry E's step identity after OP. The first accepted put's stands through every later
+    put, retry, resume, landing and held --next or --replace of the same step; a put that names no ship takes the branch's,
+    unless its brief names other steps (the op's `names`; its `steps` in an older host's op), and one that names another
+    step brings its own. A landing's put is the step the branch stands at until that one landed: its newest brief may be
+    the next step's. A held copy settles its own as it is recorded, so it is that step's first put from there on. None is a
+    judged put of no ship's step, no key an older host's. A `set` that says the identity (settled_cohort) is taken as said."""
+    if op.get("op") == "set" and COHORT in op:
+        e[COHORT] = copy.deepcopy(op[COHORT])
+        return
+    put = _as_dict(op.get("entry")).get("id") if op.get("op") == "put" else op.get("copy_id") if op.get("op") == "resume" else None
+    held = [h for h in (e.get("next"), e.get("replace")) if isinstance(h, dict)]
+    if before and (before.get("repo"), before.get("branch")) == (e.get("repo"), e.get("branch")):
+        cohort_over(e, held, before, op, put)
+    for x in [e] + held:
+        if put and x.get("id") == put and op.get("names") is not None:
+            x.setdefault(COHORT, None)
+
+
+def settled_cohort(e, i):
+    """{COHORT: …} for the `set` that writes local entry E, put as I, over this host's own reservation: the identity its own
+    put settled, None included, which the set's fields cannot say. {} where E is another entry or holds no word."""
+    e = _as_dict(e)
+    return {COHORT: e[COHORT]} if e.get("id") == i and COHORT in e else {}
+
+
+def step_landed(e):
+    """Whether entry E's step is proved on main."""
+    return e.get("state") == DONE and _as_dict(e.get("proof")).get("road") == "landed"
+
+
+def step_ran(e):
+    """Whether entry E's own step had a run, not one it waited behind, took over or was cancelled before: a session of its step
+    since its put (a carried history holds the last put's). A landing's step is the branch's whether or not it ran."""
+    return e.get("kind") == FINISH or e.get("state") == "running" or any(
+        a.get("session") and _num(a.get("at")) >= max(_num(e.get("put_at")), _num(_as_dict(e.get(COHORT)).get("at"))) and (_whole(a.get("step")) or 1) == (_whole(e.get("step")) or 1)
+        for a in history_of(e))
+
+
+def rebriefed(x, said, names, put):
+    """Build entry X's identity once OP has it run the branch's newest brief (a resume, a changed brief's unpark): SAID, what
+    put_cohort read of that brief, else its own unless the brief's NAMES are other steps. A queued entry an answer leaves in
+    place is its new step's first put, not PUT, the copy that was never put."""
+    if names is None:
+        x[COHORT] = None   # the newest brief did not read: no step, never the one before
+    elif cohort_reads(said):
+        x[COHORT] = dict(said, id=x.get("id") if said["id"] == put else said["id"])
+    elif cohort_reads(x.get(COHORT)) and names_other_step(names, x[COHORT]):
+        x[COHORT] = None
+
+
+def cohort_over(e, held, before, op, put):
+    """keep_cohort's, for entry E and its HELD copies over BEFORE, an entry of the same branch. PUT is the id OP puts."""
+    waited = [h for h in (before.get("next"), before.get("replace")) if isinstance(h, dict)]
+    known = {}
+    for c in [before.get(COHORT)] + [h.get(COHORT) for h in waited]:
+        if cohort_reads(c):
+            known.setdefault(cohort_step(c), c)
+    base, names = before.get(COHORT), op.get("names")
+    if names is None:
+        names = step_keys(op.get("steps"), common.repo_key(str(repo_path(e.get("repo") or "")))) if op.get("steps") else []
+    if put and e.get("id") == put != before.get("id") and e.get("kind") == FINISH \
+            and not step_landed(before) and not (op.get("migration") and COHORT in e):
+        own = e.get(COHORT)
+        logged = COHORT in e and (own is None or cohort_reads(own) and own["id"] != put)   # an earlier put's: the log's word
+        if logged and not step_ran(before):
+            pass   # the branch holds none of BEFORE's work: the step that ran last, as the log has it
+        elif (before.get("state") == DONE or before.get("state") == PARKED and before.get("outcome") != "built") and not step_ran(before):
+            e.setdefault(COHORT, None)   # cancelled unstarted, and no run in the log: the brief's word, or none
+        elif COHORT in before and (base is None or cohort_reads(base)):
+            e[COHORT] = copy.deepcopy(base)
+        elif not logged:
+            e[COHORT] = None   # over work still to land this is no step's first put: the brief it read is the next step's
+    if op.get("op") in ("resume", "unpark") and "names" in op:
+        # the copy the answer put, or the entry it left waiting: never the live run a copy waits behind
+        x = ([h for h in held if h.get("id") == put] + [e])[0]
+        if x.get("kind") != FINISH and x.get("state") not in LIVE:
+            rebriefed(x, _as_dict(op.get("fallback")).get(COHORT) if put else op.get(COHORT), op["names"], put)
+    for x in [e] + held:
+        own = x.get(COHORT)
+        if cohort_reads(own):
+            x[COHORT] = dict(known.get(cohort_step(own), own))
+        elif COHORT not in x and cohort_reads(base):
+            mine = put and x.get("id") == put
+            # a held copy an older host recorded says no step: none, never the step it waited behind
+            old = not mine and (x is not e or x.get("id") in [h.get("id") for h in waited])
+            x[COHORT] = None if old or (mine and names_other_step(names, base)) else dict(base)
+
+
+def say_cohort(line, before, after):
+    """The step identity the moves log's LINE carries: the entry's that left for a departure, the held put's for a held
+    one, else the entry's as it now stands."""
+    e = before if line.get("move") == "depart" else after
+    if line.get("move") == "held":
+        e = _as_dict(after).get(line.get("held"))
+    c = _as_dict(e).get(COHORT)
+    if cohort_reads(c):
+        line[COHORT] = dict(c)
+
+
 def moved_fields(before, after):
-    """The fields that differ between BEFORE and AFTER, a heartbeat's and the mover's own name (`actor`) left out."""
+    """The fields that differ between BEFORE and AFTER, a heartbeat's, the mover's own name (`actor`) and the step's identity
+    (`cohort`) left out."""
     return sorted(f for f in set(before) | set(after) if before.get(f) != after.get(f)
-                  and f != "actor" and f not in HEARTBEAT and not f.startswith("inelig_"))
+                  and f not in ("actor", COHORT) and f not in HEARTBEAT and not f.startswith("inelig_"))
 
 
 def stamp_actor(e, before, op):
@@ -12114,6 +12249,7 @@ def apply_changes(entries, ops, moves=None):
             m.update(op_mark(op))
             if m.get("key") and entries.get(m["key"]):
                 entries[m["key"]]["actor"] = m["actor"]   # the job this settle parked or freed, as its line says
+                say_cohort(m, None, entries[m["key"]])
         res.append((changed, result))
         after = entries.get(k)
         action = "removed" if after is None else "replaced" if before.get("id") != after.get("id") else \
@@ -12126,6 +12262,7 @@ def apply_changes(entries, ops, moves=None):
             got = op_moves(op, before, dict(after) if after is not None else None, action)
             for m in got:
                 m.update(op_mark(op))
+                say_cohort(m, before, after)
             if op.get("queued_op_at"):
                 for m in got:
                     m["deferred_at"] = op["queued_op_at"]
@@ -13098,6 +13235,8 @@ def moves_rows(data):
             # version or a hand edit wrote never stops `moves` on every host (the landing review)
             if "steps" in x and not (isinstance(x["steps"], list) and all(isinstance(y, str) for y in x["steps"])):
                 x.pop("steps")
+            if COHORT in x and not cohort_reads(x[COHORT]):
+                x.pop(COHORT)
             if x.get("actor") not in ACTORS:
                 x["actor"] = "unknown"
             out.append(x)
@@ -13232,19 +13371,115 @@ def moves_writers(s, sha):
     return writers
 
 
-def ledger_seed(store, k):
+def log_rows(store):
+    """The moves log's lines in STORE as last fetched, oldest first; [] for a node-local folder, which keeps none, and
+    where the log does not read."""
+    try:
+        return ref_moves(store, store.cached(), now() - LOG_DAYS * 86400) if isinstance(store, Fleet) else []
+    except Exception:   # noqa: BLE001  # cq: broad-except an unread log seeds nothing, and never fails a put
+        return []
+
+
+def ledger_seed(store, k, rows=None):
     """The highest lease number the moves log's claim lines give K in STORE (S2): an older writer's commit dropped
     leases.json while it was in the fleet, so the file alone may read lower than a number the key carried. 0 where
-    the log does not read (the round's leases.json still bounds it)."""
+    the log does not read (the round's leases.json still bounds it). ROWS: the log's lines, where the caller read them."""
+    want = "%s:%s" % (store.name, k)
+    return max([_whole(x.get("n")) for x in (log_rows(store) if rows is None else rows)
+                if x.get("move") == "claim" and x.get("key") == want] + [0])
+
+
+def first_cohort(rows, own):
+    """The first put the log's ROWS hold of the step OWN names, as an identity, or None: a ship run again after the step's
+    entry left. A line from before S25 names its steps alone; a landing's `steps` are the newest brief's, so it dates none."""
+    for x in rows:
+        c = x.get(COHORT)
+        if c and cohort_step(c) == cohort_step(own):
+            return c
+        if not c and x.get("steps") and x.get("move") == "put" and x.get("kind") != FINISH and x.get("id") and isinstance(x.get("repo"), str) \
+                and list(cohort_step(own)) in step_keys(x["steps"], common.repo_key(str(repo_path(x["repo"])))):
+            return dict(own, id=x["id"], at=x["at"])
+    return None
+
+
+def last_cohort(rows, store, e):
+    """{own, steps, landed, ended, ran} of the step the log's ROWS last gave E's key in STORE while it held E's branch, for a put after
+    its step's entry left: its identity (none where unsaid) and the `steps` its build's put line names (a landing's line has
+    the newest brief's). A step that took the key from another says its own, or none, on the line that follows.
+    For a landing it is the last step that RAN, where one did: one that ENDED before its start left nothing to land.
+    LANDED is read whether or not the line names a step: any host may write the proof."""
+    want, cur, ran = "%s:%s" % (store.name, e["key"]), None, None
+    for x in rows:
+        if x.get("key") != want or x["move"] == "held":
+            continue
+        if x["move"] == "put":
+            mine = (x.get("repo"), x.get("branch")) == (e["repo"], e["branch"])
+            ran = ran if mine else None
+            cur = {"steps": (ran or {}).get("steps") if x.get("kind") == FINISH else x.get("steps")} if mine else None
+        if cur is None:
+            continue
+        handed = x["move"] == "depart" and x.get("action") == "replaced"
+        said, own = x.get(COHORT), cur.get("own")
+        if cur is ran and x["move"] != "depart" and (
+                said and own and cohort_step(said) != cohort_step(own) or x.get("op") in ("unpark", "resume") and bool(said) != bool(own)):
+            cur = {}   # an answer changed the entry's step in place: what ran stays the step before
+        if x.get(COHORT):
+            cur["own"] = x[COHORT]
+        if "landed" in (x.get("road"), _as_dict(x.get("proof")).get("road")) or handed and x.get("op") == "prove":
+            cur["landed"] = True   # a prove hands the key on for a landed step alone
+        if x.get("road") == "cancelled" or x["move"] == "depart" and x.get("state") == "queued" \
+                or x["move"] == "word" and x.get("state") == PARKED and x.get("was") in ("queued", "claimed"):
+            cur["ended"] = True
+        if x["move"] == "start" or x.get("kind") == FINISH or cur.get("landed"):
+            ran = cur
+        if handed:
+            cur = {}
+    return dict((ran if ran is not None and e.get("kind") == FINISH else cur) or {}, ran=ran is not None)
+
+
+def brief_alone(ship, repo, branch, own):
+    """Whether no brief of BRANCH's topic, at its tip or on its -raw backup, names other steps than OWN's: the newest may be
+    the next step's. SHIP is shipqueue."""
+    m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
+    key = common.repo_key(repo)
+    for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch) if m else ():
+        for text in [t for r in (ref + "-raw", ref) for t in ship.briefs_at(repo, r, m.group(1)) or []]:
+            said = ship.step_identity(text, key, "")
+            if names_other_step(step_keys(brief_step_names(text), key) or said and [list(cohort_step(said))], own):
+                return False
+    return True
+
+
+def put_cohort(store, e, repo, text, rows, folder=None):
+    """queue-root-cause S25: put entry E given the ship's doc step its brief TEXT names, or the one `dispatch --ship` hands its
+    put (shipqueue's step_identity), with the step's first put: STORE's log's (ROWS), else E itself. A landing asks the log
+    first, since the branch's newest brief may be the next step's, unless the step the log names landed, there or in FOLDER
+    (the local one it is put in, which keeps no log); over a run of no known step it is that brief's only where the run's
+    own put line names the step. TEXT None is a brief that did not read: a build's put then says no step. Returns the
+    steps the brief names (step_keys), for the op, or None where it could not be judged: what the queue holds of the step wins at the write (keep_cohort). Never raises: a log field never fails the put."""
     try:
-        if not isinstance(store, Fleet):
-            return 0
-        sha = store.cached()
-        want = "%s:%s" % (store.name, k)
-        return max([_whole(x.get("n")) for x in ref_moves(store, sha, now() - LOG_DAYS * 86400)
-                    if x.get("move") == "claim" and x.get("key") == want] + [0])
-    except Exception:   # noqa: BLE001  # cq: broad-except an unread log seeds nothing, leases.json still bounds the number
-        return 0
+        key, fin = common.repo_key(repo), e.get("kind") == FINISH
+        names, at = step_keys(brief_step_names(text), key), last_cohort(rows, store, e)
+        landed, ran = at.get("landed"), at["ran"]
+        last = None if fin and not ran and at.get("ended") or text is None and not fin else at.get("own")
+        here = _as_dict(folder.entries().get(e["key"])) if folder is not None else {}
+        landed = landed or step_landed(here) and (here.get("repo"), here.get("branch")) == (e["repo"], e["branch"])
+        stands = last and fin and not landed
+        ship = common.load_source("queue_ship", str(HERE / "shipqueue.py"))
+        own = None if stands else ship.step_identity(text or "", key, e["branch"])
+        if own:
+            own.update(id=e["id"], at=e["put_at"])
+            if not fin or landed or (list(cohort_step(own)) in step_keys(at.get("steps"), key) if ran
+                                     else brief_alone(ship, repo, e["branch"], own)):
+                e[COHORT] = first_cohort(rows, own) or own
+        elif last and (stands or not names_other_step(names, last)):
+            e[COHORT] = last
+        if fin and ran and not landed or text is None and not fin:
+            e.setdefault(COHORT, None)
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except a log field never fails the put
+        event("cohort-unread", key=e.get("key"), host=host_name(), why="%s: %s" % (type(x).__name__, x))
+        return None
+    return None if text is None else names
 
 
 def audit_departures(store, departures, why, commit=None, prepared=False):
@@ -20802,10 +21037,15 @@ def put_steps(repo, branch, cwd=None):
     landing review, round 1). Both put roads (a build's and a finish's) pass through enqueue, so both name them. Never
     raises: a log field never fails the put (round 2's item 8: a brief's stray byte made it exit 5)."""
 
+    return brief_step_names(put_brief(repo, branch, cwd))
+
+
+def put_brief(repo, branch, cwd=None):
+    """The text of the brief put_steps reads, "" for none, None where git did not answer for it."""
     try:
-        return _put_steps(repo, branch, cwd)
-    except Exception:
-        return []
+        return _put_brief(repo, branch, cwd)
+    except Exception:   # noqa: BLE001  # cq: broad-except a log field never fails the put
+        return None
 
 
 def brief_step_names(text):
@@ -20826,38 +21066,53 @@ def brief_step_names(text):
     return out[:20]
 
 
-def landing_brief_steps(cwd, branch):
-    """The steps of the brief a prepared build saved in CWD's worktree (`<git dir>/claude/landing-brief.md`), when that
-    worktree is on BRANCH; [] otherwise."""
+def landing_brief(cwd, branch):
+    """The brief a prepared build saved in CWD's worktree (`<git dir>/claude/landing-brief.md`), when that worktree is on
+    BRANCH; "" otherwise."""
     if not cwd:
-        return []
+        return ""
     try:
         r = subprocess.run(["git", "-C", cwd, "rev-parse", "--absolute-git-dir", "--abbrev-ref", "HEAD"],
                            capture_output=True, text=True, timeout=10, env=_env())
     except (OSError, subprocess.TimeoutExpired):
-        return []
+        return ""
     lines = r.stdout.splitlines() if r.returncode == 0 else []
     if len(lines) != 2 or lines[1] != branch:
-        return []
+        return ""
     try:
-        return brief_step_names((Path(lines[0]) / "claude" / "landing-brief.md").read_text(encoding="utf-8", errors="replace"))
+        return (Path(lines[0]) / "claude" / "landing-brief.md").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return []
+        return ""
 
 
-def _put_steps(repo, branch, cwd=None):
+def answer_brief(repo, branch):
+    """put_brief at the tip an answered run builds: origin's now, or the local head where that holds it. None: not known."""
+    try:
+        if no_origin(repo):
+            return put_brief(repo, branch)
+        head = "refs/heads/" + branch
+        sha = _fetch_ref_sha(repo, head, end=time.monotonic() + 30)
+        if not sha:
+            return None if sha is None else put_brief(repo, branch)
+        return _put_brief(repo, branch, refs=(head if git_in(repo, "merge-base", "--is-ancestor", sha, head)[0] == 0 else sha,))
+    except Exception:   # noqa: BLE001  # cq: broad-except a log field never fails the answer
+        return None
+
+
+def _put_brief(repo, branch, cwd=None, refs=None):
     m = re.fullmatch(r"claude/[^/]+/\d{4}-\d{2}-\d{2}-(.+)", branch or "")
     if not m or not repo:
-        return []
-    topic = m.group(1)
-    for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
+        return ""
+    topic, read = m.group(1), False
+    for ref in refs or ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
         try:
             r = subprocess.run(["git", "-C", repo, "ls-tree", "--name-only", ref, "--", "docs/handoff/"],
                                capture_output=True, text=True, timeout=10, env=_env())
         except (OSError, subprocess.TimeoutExpired):
-            return []
+            return None
         if r.returncode != 0:
             continue
+        read = True
         briefs = sorted(x for x in r.stdout.splitlines()
                         if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic), x))
         if not briefs:
@@ -20866,9 +21121,9 @@ def _put_steps(repo, branch, cwd=None):
             r = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (ref, briefs[-1])],
                                capture_output=True, timeout=10, env=_env())
         except (OSError, subprocess.TimeoutExpired):
-            return []
-        return brief_step_names(r.stdout.decode("utf-8", "replace") if r.returncode == 0 else "")
-    return landing_brief_steps(cwd, branch)
+            return None
+        return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+    return landing_brief(cwd, branch) or ("" if read else None)
 
 
 def remote_pin_refusal(repo, branch, pin, probe, feats, store, confined=False):
@@ -21462,9 +21717,14 @@ def cmd_enqueue(a, ctx):
             raise Refused("dispatch-queue: --after takes another claude/* branch, or REPO:BRANCH for one in another "
                           "repo, not %s" % ", ".join(bad))
         e["after"] = recs
+    # the log of the store the step is put in: a scope's put that falls back to this host's folder is in the scope's too
+    logged = shared_store if shared_store is not None else store
+    text, rows = put_brief(repo, a.branch, a.cwd if a.kind == FINISH else None), log_rows(logged)
+    steps, names = brief_step_names(text), \
+        put_cohort(logged, e, repo, text, rows, None if logged is store else store)
     put = {"op": "put", "key": k, "entry": e, **put_tip(e, (pin or prefer) in ("", h), pinned_why, repo)}
     if ledger(e):
-        put["seed_n"] = ledger_seed(store, k)
+        put["seed_n"] = ledger_seed(store, k, rows)
     if getattr(a, "person", False):
         put["person"] = True
     if getattr(a, "wake", ""):
@@ -21473,7 +21733,8 @@ def cmd_enqueue(a, ctx):
         put["only_here"] = True   # apply_op's fallback to the live run's host: a node-local folder prefers none (laptop_prefer)
     if fin is None and getattr(a, "next_start", False):
         put["next_start"] = True
-    steps = put_steps(repo, a.branch, a.cwd if a.kind == FINISH else None)
+    if names is not None:
+        put["names"] = names   # keep_cohort's: never a line's or the entry's field
     if steps:
         put["steps"] = steps   # S1: the moves log's put line names its steps (op_moves); never the entry's field
     if not (store.name.startswith("local=") and store.name != "local=_spawn"
@@ -21979,12 +22240,14 @@ def cmd_resume(a, ctx):
     ceiling, where = resume_ceiling(repo, a.branch, guarded)
     fallback, fsaid = resume_fallback(repo, a.branch, h, t, needs, eid, a.by or "", confined)
     seed_n = None
+    text, rows = answer_brief(repo, a.branch), log_rows(store)
+    names = put_cohort(store, fallback, repo, text, rows)
     if ledger_ready(store)[0]:
         # queue-no-eat S2: the absent case's entry is a ledger job's first put, as cmd_enqueue's (R20): its job id, step
         # and the need older code never meets; its lease number from the key's high-water mark (resume_op)
         fallback.update(job_id=uuid.uuid4().hex, step=1, step_since=0, history=[], lease_n=0,
                         needs=keep_needs(fallback.get("needs")))
-        seed_n = ledger_seed(store, k)
+        seed_n = ledger_seed(store, k, rows)
     if isinstance(store, Scope) and spawn:
         # a spawn out of the scope, in its store: judged as one at claim (claim_refusal), as cmd_enqueue marks it
         fallback["spawn"] = True
@@ -21993,7 +22256,7 @@ def cmd_resume(a, ctx):
     as_build = parked_finish and answer_wants_build(
         repo, a.branch, guarded, max(_num(cur.get("put_at")), _num(cur.get("freed_at"))), cur.get("id"))   # freed_at: its build settled into it
     pin, held = {}, False
-    op = {"op": "resume", "key": k, "repo": repo_word(repo), "branch": a.branch, "copy_id": eid, "ceiling": ceiling,
+    op = {"op": "resume", "key": k, "names": names, "repo": repo_word(repo), "branch": a.branch, "copy_id": eid, "ceiling": ceiling,
           "from": h, "at": t, "fallback": fallback}
     if as_build:
         held = pin_build(fallback, cur)
@@ -22120,8 +22383,12 @@ def cmd_resume(a, ctx):
                 raise resume_refused("the branch's entry in %s moved since it was read" % store.name, FOR_NOW)
             tmp = {k: copy.deepcopy(now_here)} if src is not None else {}
             changed, r = resume_op(tmp, op, tmp.get(k))
+            if tmp.get(k) and (changed or r == "kept"):
+                keep_cohort(tmp[k], now_here or {}, op)   # the put below is no answer: its entry says the step already
+                changed = changed or tmp[k].get(COHORT) != (now_here or {}).get(COHORT)
             if changed and tmp[k].get("id") != (src or {}).get("id"):
-                put = {"op": "put", "key": k, "entry": tmp[k], "guard": a.by or "", **({AT_TIP: op[AT_TIP]} if AT_TIP in op else {})}
+                put = {"op": "put", "key": k, "entry": tmp[k], "guard": a.by or "", "names": op["names"],
+                       **({AT_TIP: op[AT_TIP]} if AT_TIP in op else {})}
                 if src is None:
                     put["absent"] = True   # the move: into an empty key, a tombstone or a relayed build only, both stores
                 elif src.get("state") in LIVE:
@@ -22896,7 +23163,7 @@ REPUT_SPENT = "It was put again once already and ended again with nothing run: i
 REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "pin_kind", "prefer", "confined", "args",
                 "env", "mode", "account", "pin_why", "pinned_why", "model_why", "account_why", "size_why", "arm_need",
                 "brief_class", "after", "spawn", "note", "wip_step", "wip_unjudged", "requeued_sessions",
-                "vendor_snapshot_behind", "work")
+                "vendor_snapshot_behind", "work", COHORT)
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox|"
@@ -26893,6 +27160,11 @@ def cmd_park_answer(a, ctx, cancel=False):
           "why": (getattr(a, "why", None) or "the owner's %s answer" % verb)[:300]}
     if changed_brief:
         op["changed_brief"] = True
+    if not cancel and e.get("kind") != FINISH and (changed_brief or not pending_park(e)):   # a pending one goes on with its own step's run
+        repo, new = str(repo_path(e.get("repo") or "")), {f: e.get(f) for f in ("id", "key", "repo", "branch")}
+        new.update(key=k, put_at=op["at"])
+        names = put_cohort(s, new, repo, answer_brief(repo, e.get("branch")), log_rows(s))
+        op.update({"names": names, COHORT: new.get(COHORT)})   # keep_cohort's; names None: not known
     if getattr(a, "dry_run", False):
         print("would %s %s%s" % (verb, a.qid, " with its changed brief" if changed_brief else ""))
         return 0
@@ -28265,9 +28537,11 @@ def cmd_requeue(a, ctx):
         else:
             ne = entry_of_record(st, h, t, keep_priority=limit, login=login)
             none_pin(ne, st.get("wt") or st["repo"], h)
+            text = put_brief(st["repo"], ne["branch"])   # no log read: a run no entry held has no line, and a lid may be closing
+            names = put_cohort(fleet, ne, st["repo"], text, [])
             if not lid and not limit:
                 ne["refused_by"] = {h: t}   # by hand: this Mac skips it the hour, as the op's skip does
-            op = {"op": "put", "key": ne["key"], "entry": ne, "hold": hold}
+            op = {"op": "put", "key": ne["key"], "entry": ne, "hold": hold, "names": names}
         store = stores_of.get(str(path)) or fleet
         owed.append([outbox_add(op) if open_fleet(store) else store.ob_add(op), op, path, st])
     # (1, 2) every run ended at once, its reason `requeued`: the fire path's end, claim and landing pass it by
@@ -32338,7 +32612,7 @@ def migrate_local(h=None):
                         if own_fallback:
                             redrive_lib().reread(new, cur)
                         try:
-                            r = st.do([{"op": "set", "key": k, "migration": e["id"],
+                            r = st.do([{"op": "set", "key": k, "migration": e["id"], **settled_cohort(new, e["id"]),
                                         "cond": {"id": e["id"], "state": TRANSFERRING, "local_owner": h},
                                         "fields": dict(new, local_owner=None, fallback_store=None, fallback_url=None,
                                                        fallback_local=None, fallback_pending=None)} if own_fallback else

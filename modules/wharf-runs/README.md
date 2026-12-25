@@ -517,6 +517,13 @@ nothing restores: a tug verdict without its receipt reads dry until it is publis
 written once every live host speaks queue protocol 4 (queue-root-cause S29). `dispatch-queue moves`
 (`dispatch --queue --moves`) reads the log, `--audit` each host's copy against the ref, and a torn
 hosts row, which holds the protocol switch S2 waits on, is cleared by retiring its host.
+Each line of an entry that builds a step of a doc's ship says which as `cohort` (queue-root-cause S25): the ship's `kind`
+(`doc`) and id (`shipid.py`'s), the doc's `repo` key, the `doc`, the `step`, and the `id` and `at` of the step's first put.
+A re-put, a retry, a landing or a ship run again keeps that first put for as long as the log holds a line of the step.
+A landing is the step that last ran on its branch, whatever the newest brief names, until that step is proved landed; where
+that step is not known it names none. A landing of work the queue never saw is
+its brief's step, where the topic's briefs name no other. A step whose brief has a `Steps:` line and no `Ship:` line, put by
+hand, carries no `cohort`: its put line's `steps` name it.
 
 A tug verdict is published, never set by hand (queue-root-cause S29): `dispatch-queue tug publish tug-s1|tug-s2 --project
 SCOPE --result pass|fail|off --rollout T --since T --until T --why TEXT`, attended only. It locks the key on the fleet's

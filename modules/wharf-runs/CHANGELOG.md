@@ -48,6 +48,11 @@
   read, or an ask over a start still going. It never waits in an outbox, and no answer from the queue's home lets nothing start. The
   breaker frees a job's evidence only when it leaves the park. A build so resumed is told of a stop whose cause has gone,
   not of CI (`bin/redrive.py`, `tests/test_redrive.py`, `tests/test_scope_queue.sh`).
+- queue-root-cause S25 (2026-12-24): every line of the moves log for a step of a doc's ship names that step and its first
+  put (`cohort`: kind, ship, repo, doc, step, id, at), so the share of shipped steps that reach main can be counted from any
+  part of the log, a step that never started included. The identity comes from the brief's `Ship:` line, or from
+  `dispatch --ship` for a brief without one, and stays through a held `--next` or `--replace`, a resume, a retry, the
+  build's landing and a ship run again. No gate reads it (`tests/test_queue_cohort.py`).
 - park-wakes-redo S3 (2026-12-24): `dispatch-queue lift --cleared --dry-run [--json]` lists every park in the stores a host
   reaches, oldest first and uncapped: the job, its code, who moves next and by what handler, the proof it needs, the
   move, why it stays, its card's deadline and what the owner owes. It reads committed entries only. A store or entry that

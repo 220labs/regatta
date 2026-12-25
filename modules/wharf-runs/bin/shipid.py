@@ -67,7 +67,7 @@ def step_names(text):
 
 
 def brief_steps(repo, branch, deadline=None, margin=0):
-    """The `Steps:` of BRANCH's newest brief in the clone REPO, as the put reads them (dispatch-queue's _put_steps): its
+    """The `Steps:` of BRANCH's newest brief in the clone REPO, as the put reads them (dispatch-queue's _put_brief): its
     local head, and origin's where the local head holds no brief; the text decoded with "replace", as the put's (a
     brief's stray byte once made it exit 5). [] for a brief with no Steps line, or none on any ref; None when no ref
     of the branch is here, git did not answer or DEADLINE less MARGIN is near (the steps are not told yet)."""
