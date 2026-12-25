@@ -1682,7 +1682,9 @@ and the run ends `pending`, which the queue requeues for a later look at CI and
 then parks on its `ci` wake (builder-ci-only, 2026-11-28; vendor-pending-retry).
 A refusal that clears by itself (a rate limit, an HTTP 5xx, the network) is waited
 out within the window, a rate limit at 60, 120, then 300 s, and counts as none of
-the four; the wait reads CI every 15 s for its first ten minutes, then every 60 s
+the four; so is a sign-in refused after a read of the same check was answered, for
+15 minutes at most and never one that names a missing permission (ci-wait-auth-blip,
+2026-12-24); the wait reads CI every 15 s for its first ten minutes, then every 60 s
 (vendor-ci-wait, 2026-12-15). run-vendor bounds the check's `--ci-wait` by what is
 left of the build's time cap, and a cap that ends inside the check ends the build
 `pending` with its work kept, never `failed`. Each input's watcher enforces its bound while CI waits; if no watcher

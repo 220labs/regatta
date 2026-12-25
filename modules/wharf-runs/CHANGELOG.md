@@ -12,6 +12,9 @@
   took about an hour. The poll job stays in the background class, and so does the sweep `builder-host make` writes for
   a Mac's builder user. A host takes the change at its next dispatch, which loads the changed job again and so ends a sweep
   that is running then; the next one starts within 10 minutes. A Linux node reloads it once too, its priority unchanged.
+- ci-wait-auth-blip (2026-12-24): a CI wait rides out a GitHub sign-in refused after an earlier read of the same check
+  was answered, for up to 15 minutes inside its window, unless the refusal names a missing permission or SAML; a write
+  is still asked once, and an auth refusal that ends a check names its HTTP status (`tests/test_check_ci.sh`).
 - queue-root-cause S33 (2026-12-24): a landing's tries leave receipts in `attempts.jsonl` too, direct, claimed from the
   queue, resumed or run by the yard: `attempt`, `confirmed` once its session is seen to take its prompt (or the yard's
   first `pr` call starts), then `ended` with the outcome, gate and end commit, or `failed` where nothing ran (a refused

@@ -121,11 +121,17 @@ REFUSED_TRIES = 3   # refused gh reads in a row tried again on the road (patient
 # On the road (--builder's alone until checks-ci-only, 2026-12-22): a refusal that clears by itself (GitHub's rate limits, an HTTP 5xx, the network) is waited out
 # while the --ci-wait window lasts, never counted against REFUSED_TRIES (vendor-ci-wait, 2026-12-15: of the stall alerts
 # of 2026-12-01..15 that quoted PENDING CI, most named `gh pr checks` or `gh pr view` refused on a rate limit, each a
-# vendor build ended PENDING and requeued for half an hour although GitHub answered again within minutes). An auth
-# refusal or an unclassified one keeps REFUSED_TRIES, then PENDING with its cause. A rate limit pauses longer: GitHub's
-# secondary limits ask a minute or more, and a poll every 15 s only feeds it
+# vendor build ended PENDING and requeued for half an hour although GitHub answered again within minutes). An
+# unclassified refusal keeps REFUSED_TRIES, then PENDING with its cause, as an auth one does that is no blip
+# (SignInRefused). A rate limit pauses longer: GitHub's secondary limits ask a minute or more, and a poll every 15 s
+# only feeds it
 TRANSIENT_REFUSALS = ("rate limit", "server error", "network")
-REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)\)$")
+REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)(?:, HTTP \d{3})?\)$")
+# s a sign-in refused in the middle of a check is waited out, refusals in a row, inside the --ci-wait window
+# (ci-wait-auth-blip, 2026-12-24: two builds ended PENDING on one after hours of answered reads, and lost 40 to 90 min
+# to the requeue). A Linux builder's sign-in is renewed by its queue sweep (dispatch-rc's builder_gh_refresh), so one
+# whose token expires mid-build is refused until the next sweep
+AUTH_BOUND = _knob("CHECK_CI_AUTH_BOUND", (900.0,))[0]
 
 
 # One call's timeout, and the pauses before a timed-out call is tried again (the last repeats).
@@ -179,7 +185,7 @@ class HeadMoved(Unavailable):
 class Timeout(Unavailable):
     """A call that did not answer in time: the one transient failure (a swapping laptop's gh, #648's
     landing, 2026-11-10). Refused commands, unreadable answers, auth errors and the rest stay final, bar
-    the refused gh reads on the road, tried REFUSED_TRIES times in a row (patient)."""
+    the refused gh reads on the road, tried REFUSED_TRIES times in a row or waited out by their shape (patient)."""
 
 
 class Deadline(Unavailable):
@@ -187,9 +193,15 @@ class Deadline(Unavailable):
 
 
 class WaitedOut(Deadline):
-    """The --ci-wait window ended while patient() waited out a refusal that clears by itself (TRANSIENT_REFUSALS): the
+    """The --ci-wait window ended while patient() waited out a refusal that clears by itself (TRANSIENT_REFUSALS, or a
+    sign-in's blip): the
     window's end, as a Deadline is to every reader, its words the refusal's (vendor-ci-wait's landing review: raised as a
     plain refusal, a cancelled run's red stood FAILED where the window's end leaves it PENDING)."""
+
+
+class SignInRefused(Unavailable):
+    """GitHub refused the sign-in of a gh read, in words that name no missing permission: a blip where an earlier read
+    of this check was answered (patient). A write's refusal is never one: it may not be tried twice."""
 
 
 class RateLimited(Unavailable):
@@ -291,6 +303,11 @@ GH_REFUSALS = (
         r"error connecting to|could not resolve host|no such host|connection refused"
         r"|connection reset|tls handshake timeout|i/o timeout|network is unreachable", re.I)),
 )
+# An auth refusal that says what the sign-in lacks: the same token is refused again, so it is no blip
+NO_PERMISSION_RE = re.compile(
+    r"resource not accessible|insufficient[_ ]scopes|required scopes|needs the .{1,80} scope|must have admin rights"
+    r"|\bsaml\b", re.I)
+AUTH_STATUS_RE = re.compile(r"\bhttp(?:/\d+(?:\.\d+)?)?\s+(4\d\d)\b", re.I)
 
 
 def gh_refusal(stderr: object) -> object:
@@ -305,11 +322,23 @@ def gh_refusal(stderr: object) -> object:
 
 
 def refused_why(args: tuple, returncode: int, stderr: object = "") -> str:
-    """A refused command's Unavailable message: the call words, exit code, and gh's fixed refusal shape when known."""
+    """A refused command's Unavailable message: the call words, exit code, and gh's fixed refusal shape when known, an
+    auth one with the last HTTP status gh said (401 or 403 tells a refused sign-in from a refused request)."""
     shape = gh_refusal(stderr) if args and Path(str(args[0])).name == "gh" else None
     if shape:
+        status = AUTH_STATUS_RE.findall(str(stderr)) if shape == "auth" else ()
+        if status:
+            shape += ", HTTP " + status[-1]
         return "command refused: %s (exit %d, %s)" % (call_words(args), returncode, shape)
     return "command refused: %s (exit %d)" % (call_words(args), returncode)
+
+
+def refusal(args: tuple, returncode: int, stderr: object = "") -> Unavailable:
+    """The exception a refused command raises: SignInRefused for a gh read whose sign-in alone was refused."""
+    why = refused_why(args, returncode, stderr)
+    blip = (refused_shape(Unavailable(why)) == "auth" and ghpoll.is_read(args)
+            and not NO_PERMISSION_RE.search(str(stderr or "")))
+    return SignInRefused(why) if blip else Unavailable(why)
 
 
 def internal(e: BaseException) -> str:
@@ -395,6 +424,8 @@ class CI:
         self.on_road = False   # CI is this branch's road: check()'s gates are behind it
         self.jobs = []   # complete()'s local inputs: a signal to this helper stops their groups too (main())
         self.refused = 0   # refused gh reads tried again on the road (patient)
+        self.read_answered = False   # a gh read of this check was answered: its sign-in worked
+        self.auth_since = None   # when the sign-in refusals in a row began, on the monotonic clock (patient)
         self.rate_waited = False   # one rate-limit wait for the whole CI road, never an outer retry loop
         self.polls = ghpoll.Polls(self.rest_read)
         self.local_red = []   # complete()'s local inputs that exited non-zero by themselves within their bound: a red
@@ -492,7 +523,9 @@ class CI:
                 raise RateLimited(refused_why(args, p.returncode, "rate limit"), pause)
         if p.returncode not in ok:
             # the call, exit code and fixed gh shape only: output stays captured (a refused remote may echo credentials)
-            raise Unavailable(refused_why(args, p.returncode, p.stderr))
+            raise refusal(args, p.returncode, p.stderr)
+        if not p.returncode and ghpoll.is_read(args):
+            self.read_answered = True
         return p if raw else p.stdout.strip()
 
     def patient(self, call, *args, **kwargs):
@@ -509,16 +542,26 @@ class CI:
             try:
                 answer = call(*args, **kwargs)
                 self.refused = 0   # an answer ends the run of refusals: only refusals in a row end the road
+                self.auth_since = None
                 return answer
             except Unavailable as e:
                 if isinstance(e, Deadline) and waited_out is not None:
                     raise WaitedOut(str(waited_out)) from None
                 # on the road a refused gh read is tried again too, REFUSED_TRIES times in a row, so a blip
                 # never ends a check PENDING; one that clears by itself (TRANSIENT_REFUSALS: a rate limit, a
-                # 5xx, the network) while the window lasts, as a timeout is (vendor-ci-wait)
+                # 5xx, the network) while the window lasts, as a timeout is (vendor-ci-wait), and a sign-in refused
+                # after an answered read for AUTH_BOUND of it (ci-wait-auth-blip): each try starts gh afresh, which
+                # reads the sign-in as it then stands
                 road = self.on_road and str(e).startswith("command refused: gh ")
                 shape = refused_shape(e) if road else None
-                transient = shape in TRANSIENT_REFUSALS
+                blip = road and self.read_answered and isinstance(e, SignInRefused)
+                if blip:
+                    if self.auth_since is None:
+                        self.auth_since = time.monotonic()
+                    auth_left = self.auth_since + AUTH_BOUND - time.monotonic()
+                    if auth_left <= 0:
+                        raise
+                transient = blip or shape in TRANSIENT_REFUSALS
                 if isinstance(e, RateLimited) and not road:
                     raise   # run() already spent this call's one rate-limit wait; the road reads
                     # it again below while the window lasts, as every transient refusal (vendor-ci-wait)
@@ -538,7 +581,7 @@ class CI:
                         raise WaitedOut(str(waited_out)) from None
                     raise
                 steps = RATE_BACKOFF if shape == "rate limit" else BACKOFF
-                pause = min(steps[min(tries, len(steps) - 1)], left)
+                pause = min(steps[min(tries, len(steps) - 1)], left, *([auth_left] if blip else []))
                 print("check: a CI call %s; trying again in %ds" % (
                     "did not answer" if isinstance(e, Timeout) else "was refused (%s)" % shape if transient
                     else "was refused", round(pause)), flush=True)
@@ -565,7 +608,7 @@ class CI:
             except ValueError:
                 status = None
             if status != 304:
-                raise Unavailable(refused_why(args, p.returncode, p.stderr))
+                raise refusal(args, p.returncode, p.stderr)
         return p
 
     def rest(self, path, timeout=None):
@@ -982,7 +1025,7 @@ class CI:
                 raise NoRoad("no required checks")
             if "HTTP 404" in said:
                 return self.branch_rule()
-            raise Unavailable(refused_why(args, p.returncode, said))
+            raise refusal(args, p.returncode, said)
         return p.stdout
 
     def branch_rule(self) -> str:
@@ -1808,7 +1851,7 @@ class CI:
         if p.returncode:
             gone = NO_LOG_RE.search(p.stderr)
             if not gone:
-                raise Unavailable(refused_why(("gh", "api"), p.returncode, p.stderr))
+                raise refusal(("gh", "api"), p.returncode, p.stderr)
             return "", gone[1]
         text = ESCAPES_RE.sub("", p.stdout)
         return "\n".join(STAMP_RE.sub("", s, count=1).rstrip() for s in text.splitlines()).strip(), ""

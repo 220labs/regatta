@@ -224,7 +224,7 @@ elif a[:5] == ['pr', 'edit', '17', '--remove-label', 'ci-asked']:
     d.update(asked=False, labels=labels); save()
 elif a == ['pr', 'ready', '17']:
     if not d.get('held') or '<!-- wharf-runs check --ci -->' not in d.get('body', ''): invalid()
-    if d.get('ready_refused'): sys.exit(1)
+    if d.get('ready_refused'): print(d.get('ready_stderr', ''), file=sys.stderr); sys.exit(1)
     d['draft'] = False; save()
 elif a[:2] == ['pr', 'create']:
     expected = ['pr', 'create', '--draft', '--head', branch, '--base', 'main',
@@ -1352,6 +1352,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                     self.env['CHECK_CI_WAIT_S'] = wait_s
                 else:
                     self.env.pop('CHECK_CI_WAIT_S', None)
+                self.env['CHECK_CI_AUTH_BOUND'] = '0'   # a sign-in's blip has its own cases below
                 self.set_state(pr=True, **state)
                 (self.root / 'local').unlink(missing_ok=True)
                 p = self.run_check('--builder', *args)
@@ -1400,14 +1401,102 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertIn('was refused (rate limit); trying again', p.stdout)
         self.assertEqual(json.loads(self.state.read_text())['errs'], 5)
         self.assertFalse((self.root / 'local').exists())
-        # an auth refusal does not clear by itself: REFUSED_TRIES, then PENDING with its cause
-        self.set_state(pr=True, checks_errors=5, checks_stderr='HTTP 401: Bad credentials')
+        # an auth refusal that names a missing permission does not clear by itself: REFUSED_TRIES, then PENDING with
+        # its cause and its HTTP status
+        self.set_state(pr=True, checks_errors=5,
+                       checks_stderr='gh: Resource not accessible by personal access token (HTTP 403)')
         p = self.run_check('--builder')
         self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
         last = (self.out / 'summary').read_text().splitlines()[-1]
-        self.assertTrue(last.startswith('PENDING CI — command refused: gh api (exit 1, auth)'), last)
+        self.assertTrue(last.startswith('PENDING CI — command refused: gh api (exit 1, auth, HTTP 403)'), last)
         self.assertTrue(last.endswith('the queue looks at CI again by itself'), last)
         self.assertEqual(json.loads(self.state.read_text())['errs'], 4)
+
+    def test_a_sign_in_refused_mid_check_is_waited_out(self):
+        # ci-wait-auth-blip (2026-12-24): two builds ended PENDING on an auth refusal after hours of answered reads; one
+        # that clears is waited out past REFUSED_TRIES (3), each try a gh of its own, and the verdict after it stands
+        self.builder_contract()
+        self.env['CHECK_CI_BACKOFF'] = '0'
+        for args, done in ((('--builder',), 'DONE 2/2\n'), ((), 'DONE 3/3\n')):
+            self.set_state(pr=True, checks_errors=5, checks_stderr='gh: Bad credentials (HTTP 401)')
+            p = self.run_check(*args)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertTrue((self.out / 'summary').read_text().endswith(done), p.stdout)
+            self.assertIn('was refused (auth); trying again', p.stdout)
+            self.assertEqual(json.loads(self.state.read_text())['errs'], 5)
+        # still refused past the bound: PENDING, naming the call and the HTTP status, nothing of what gh said
+        self.env['CHECK_CI_AUTH_BOUND'] = '0.5'
+        self.set_state(pr=True, checks_error=True,
+                       checks_stderr='< HTTP/2.0 401 Unauthorized\n< X-Made-Up: headerword\ngh: Bad credentials (HTTP 401)')
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        summary = (self.out / 'summary').read_text()
+        self.assertTrue(summary.splitlines()[-1].startswith(
+            'PENDING CI — command refused: gh api (exit 1, auth, HTTP 401)'), summary)
+        for word in ('headerword', 'credentials', 'fakekey'):
+            self.assertNotIn(word, p.stdout + p.stderr + summary)
+        # a write is asked once, however its sign-in was refused
+        self.set_state(pr=True, draft=True, ready_refused=True, ready_stderr='gh: Bad credentials (HTTP 401)')
+        self.calls.unlink()
+        p = self.run_check('--builder')
+        self.assertEqual(p.returncode, 75, p.stdout + p.stderr)
+        self.assertIn('PENDING CI — command refused: gh pr ready (exit 1, auth, HTTP 401)', p.stdout)
+        self.assertEqual(len([e for e in self.events() if e[:3] == ['gh', 'pr', 'ready']]), 1)
+
+    def test_a_sign_in_blip_is_bounded_and_needs_an_answered_read(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.assertEqual(m.AUTH_BOUND, 900.0)
+        self.out.mkdir()
+        tick, pauses = [0], []
+        def sleep(seconds): pauses.append(seconds); tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
+        def ask(stderr, answered=True, minutes=120, **state):
+            """The pauses of one checks read refused with STDERR, and what it raised (None: it was answered)."""
+            self.set_state(pr=True, pushed=True, checks_stderr=stderr, **(state or dict(checks_error=True)))
+            tick[0], pauses[:] = 0, []
+            ci = m.CI(self.wt, self.out, minutes, False)
+            ci.slug, ci.on_road = 'example/checks', True
+            if answered:
+                ci.rest('pulls/17')
+            self.assertEqual(ci.read_answered, answered)
+            try:
+                ci.patient(ci.checks, 17, head='some-head')
+            except m.Unavailable as e:
+                again = len(pauses)
+                if isinstance(e, m.SignInRefused) and answered:
+                    # the next read of the same refusal has no second bound of its own
+                    with self.assertRaises(m.SignInRefused):
+                        ci.patient(ci.checks, 17, head='some-head')
+                    self.assertEqual(len(pauses), again)
+                return list(pauses), e
+            self.assertIsNone(ci.auth_since)
+            return list(pauses), None
+        blip = 'gh: Bad credentials (HTTP 401)'
+        tries = [15.0, 30.0, 60.0]   # REFUSED_TRIES, as any refusal nothing says will clear
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            self.assertEqual(ask(blip, checks_errors=2), ([15.0, 30.0], None))
+            for said in (blip, 'gh: Forbidden (HTTP 403)'):
+                got, e = ask(said)
+                self.assertEqual((sum(got), got[:4]), (900.0, tries + [60.0]))
+                self.assertNotIsInstance(e, m.Deadline)
+                self.assertEqual(str(e), 'command refused: gh api (exit 1, auth, HTTP %s)' % said[-4:-1])
+            # the window the wait has ends it first, in the refusal's words
+            got, e = ask(blip, minutes=5)
+            self.assertEqual(sum(got), 300.0)
+            self.assertIsInstance(e, m.WaitedOut)
+            self.assertEqual(str(e), 'command refused: gh api (exit 1, auth, HTTP 401)')
+            # no read answered yet: this host is signed out
+            self.assertEqual(ask(blip, answered=False)[0], tries)
+            # what the sign-in lacks is no blip
+            for said in ('gh: Resource not accessible by integration (HTTP 403)', 'gh: Must have admin rights (HTTP 403)',
+                         'GraphQL: insufficient scopes', 'gh: Resource protected by organization SAML enforcement. (HTTP 403)',
+                         'gh: Forbidden (HTTP 403)\ngh: This API operation needs the "read:org" scope.'):
+                with self.subTest(said=said):
+                    got, e = ask(said)
+                    self.assertEqual(got, tries)
+                    self.assertNotIsInstance(e, m.SignInRefused)
+                    self.assertIn('(exit 1, auth', str(e))
 
     def test_rate_limit_pauses_and_the_wait_polls_slower_past_its_first_minutes(self):
         # vendor-ci-wait: a rate limit pauses at RATE_BACKOFF (60, 120, then 300 s), and a wait reads CI every 15 s for
@@ -4339,8 +4428,8 @@ First step description.
             ('gh: API rate limit exceeded for acct (HTTP 403)', 'command refused: gh api (exit 1, rate limit)'),
             ('HTTP 429 Too Many Requests', 'command refused: gh api (exit 1, rate limit)'),
             ('gh: To get started with GitHub CLI, please run:  gh auth login', 'command refused: gh api (exit 1, auth)'),
-            ('HTTP 401: Bad credentials', 'command refused: gh api (exit 1, auth)'),
-            ('HTTP 403: Resource not accessible by personal access token', 'command refused: gh api (exit 1, auth)'),
+            ('HTTP 401: Bad credentials', 'command refused: gh api (exit 1, auth, HTTP 401)'),
+            ('HTTP 403: Resource not accessible by personal access token', 'command refused: gh api (exit 1, auth, HTTP 403)'),
             ('error connecting to api.github.com', 'command refused: gh api (exit 1, network)'),
             ('gh: token expired for api.github.com', 'command refused: gh api (exit 1, auth)'),
             ('gh: revoked access token', 'command refused: gh api (exit 1, auth)'),
@@ -5371,6 +5460,7 @@ First step description.
         self.tearDown(); self.doCleanups(); self.setUp()
         self.builder_contract()
         self.env.update(CHECK_CI_BACKOFF='0', CHECK_CI_RATE_BACKOFF='0', CHECK_CI_RATE_PAUSE_MAX='0')
+        self.env['CHECK_CI_AUTH_BOUND'] = '0'   # refused past its bound: the wait itself has its own case
         self.set_state(pr=True, pr_head=self.g('rev-parse', 'main'), labels=[dict(name='hold')], checks_error=True,
                        checks_stderr='HTTP 401: Bad credentials')
         p = self.run_check('--builder')

@@ -192,7 +192,7 @@
 #                KeyError at check_ci.py:<n> in hold`); uncommitted work, no gh or a branch already landed is REFUSED.
 #                A call that times out (60 s) is tried again after 15, 30, then 60 s while the
 #                --ci-wait window lasts, a gh read, the fetch or the push only (check_ci.py's patient), and so is a
-#                refused gh read, a few times; a red already
+#                refused gh read, a few times (a sign-in refused mid-check, for 15 min); a red already
 #                read on this tree stays red (FAILED) unless a later read reads it green (a rerun). A checkout with no
 #                CI road runs the local line, its reason said once, after `headroom check` is asked:
 #                over this host's headroom limits (memory, swap, battery, disk; its exit 3), nothing runs: `check: no CI road
