@@ -242,6 +242,16 @@ class HostNotReady(LimitStop):
     a plain Held a person reads, and the owner's unknowns are OwnerUnsure."""
 
 
+class GithubLimit(LimitStop):
+    """GitHub's hourly limit refused `build-review prepare`'s read of the PR hold and its reset was not reached in time
+    (exit 75; logbook #6223): no fault of the build or this host. It rides the limit road, but every host waits, since
+    they share the account: until RESET, the epoch GitHub named (0: none that reads)."""
+
+    def __init__(self, why, reset):
+        super().__init__(why)
+        self.reset = reset
+
+
 def host_not_ready(why):
     """True when a reviewer pre-flight's refusal WHY is a host fault, so a requeue elsewhere answers it: any refusal
     but a hold's own words (`held…`: the vendor fence, an origin marker), anything the owner's fence says (its unknowns

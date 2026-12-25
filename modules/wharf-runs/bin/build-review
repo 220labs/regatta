@@ -883,7 +883,7 @@ APPROACH = "approach"
 APPROACH_ENDS = ("patched", "withheld", "replaced", "discarded", "split", "lost")
 EARLY_FINDINGS = 3   # the confirmed, tagged findings a judge is asked on, vendorredesign.MIN_FINDINGS
 TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|approach|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
-LANDING_TRANSIENT = ("usage limit:", "owner unsure:", "host not ready:", "pending CI:")
+LANDING_TRANSIENT = ("usage limit:", "owner unsure:", "host not ready:", "github limit:", "pending CI:")
 RESTARTS = ("clean", "continue", "land", "split", REDESIGN)   # the kinds a count starts after
 STEP_ENDS = ("clean", "land", "split")              # the kinds a step's count ends at
 ANSWERS_HIT = ("continue", "land", "split")         # the kinds that answer an armed hit before them
@@ -1538,7 +1538,7 @@ def build_hold_cause(outcome, why="", rounds=()):
             return "dnd-publish"
         # what stopped it, said first: a pending or red check; a tool of the loop that refused (run-vendor's
         # "build-review prepare: …"); main that would not merge, or moved (run-vendor's and check's own wordings)
-        lead = re.sub(r"^\s*(?:(?:held|failed):\s*)*", "", low)
+        lead = re.sub(r"^\s*(?:(?:held|failed|github limit):\s*)*", "", low)
         if re.match(r"(?:pending (?:ci|check)|(?:the )?checks? (?:is |was |still )?(?:red|failed)|main-red)\b", lead):
             return "check"
         if (re.match(r"build-review [\w-]+:", lead)
@@ -5544,6 +5544,10 @@ def landing_owed(wt, branch, base):
 HOLD_READ_TIMEOUT_S = 15
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}   # a proxy there is a vendor box's door, never the launcher's road
 HOLD_READ_WAITS_S = (5, 15)   # the pauses before the PR-hold read's second and third tries
+# the longest one PR-hold read waits for GitHub's hourly limit to reset: run-vendor asks for its whole hour
+# (BUILD_REVIEW_HOLD_LIMIT, seconds); any other caller's is a session's one Bash call, which ends at 30 minutes
+HOLD_LIMIT_MAX_S = 25 * 60
+HOLD_LIMIT_PAD_S = 5          # past the reset its headers name, a whole second
 
 
 def hold_read_waits():
@@ -5557,6 +5561,12 @@ def hold_read_waits():
         return HOLD_READ_WAITS_S
 
 
+def hold_limit_max():
+    """HOLD_LIMIT_MAX_S, or BUILD_REVIEW_HOLD_LIMIT where it reads as seconds."""
+    raw = os.environ.get("BUILD_REVIEW_HOLD_LIMIT", "")
+    return int(raw) if re.fullmatch(r"[0-9]{1,6}", raw, re.A) else HOLD_LIMIT_MAX_S
+
+
 def token_source():
     """Where the core's token() found the token it answers, in its own order (said in a refusal, never the token)."""
     for var in ("GH_TOKEN", "GITHUB_TOKEN"):
@@ -5566,8 +5576,10 @@ def token_source():
 
 
 def github_get(common, path, tok, timeout=None):
-    """One GET of GitHub's API as (status, body, what it got): `HTTP <status>` with GitHub's message and a spent rate
-    limit's reset, `network refused (<reason>)` or `network timed out after N s`; status 0 when no answer came. The
+    """One GET of GitHub's API as (status, body, what it got, limit reset): `HTTP <status>` with GitHub's message and a
+    spent hourly limit's reset, `network refused (<reason>)` or `network timed out after N s`; status 0 when no answer
+    came. The reset is None unless a 403 or 429 says by its own headers that the hourly limit is spent: then the epoch
+    they name, or 0 where that does not read. The
     core's api() keeps the status but drops the network's reason and the rate-limit headers, and the old refusal printed
     neither, so a vendor build's park said only that the hold did not read (logbook #1765). The host's proxies are used
     (the environment's, a Mac's system ones), bar a loopback one: a vendor box's door (vendorbox, fence's proxy) is a
@@ -5588,28 +5600,33 @@ def github_get(common, path, tok, timeout=None):
         with opener.open(req, timeout=timeout) as r:
             raw = r.read()
             try:
-                return r.status, (json.loads(raw) if raw else None), "HTTP %d" % r.status
+                return r.status, (json.loads(raw) if raw else None), "HTTP %d" % r.status, None
             except ValueError:
-                return r.status, None, "HTTP %d with a body that is not JSON" % r.status
+                return r.status, None, "HTTP %d with a body that is not JSON" % r.status, None
     except urllib.error.HTTPError as e:
         msg = ""
         with contextlib.suppress(Exception):
             body = json.loads(e.read() or b"null")
             msg = str(body.get("message") or "") if isinstance(body, dict) else ""
-        spent = ""
-        if (e.headers or {}).get("X-RateLimit-Remaining") == "0":
+        spent, reset = "", None
+        # a permission 403 may take the hour's last request: its message, which names no rate limit, tells it apart
+        if (e.code == 429 or e.code == 403 and (not msg or "rate limit" in msg.lower())) and (
+                e.headers or {}).get("X-RateLimit-Remaining") == "0":
+            spent, reset = ", its hourly rate limit spent", 0
             with contextlib.suppress(TypeError, ValueError, OverflowError, OSError):
-                spent = ", its rate limit spent until %s UTC" % time.strftime(
-                    "%H:%M", time.gmtime(int(e.headers.get("X-RateLimit-Reset"))))
-        return e.code, None, "HTTP %d%s%s" % (e.code, " (%s)" % " ".join(msg.split())[:160] if msg else "", spent)
+                at = int(e.headers.get("X-RateLimit-Reset"))
+                spent, reset = "%s until %s UTC" % (spent, time.strftime("%H:%M", time.gmtime(at))), at
+        return (e.code, None, "HTTP %d%s%s" % (e.code, " (%s)" % " ".join(msg.split())[:160] if msg else "", spent),
+                reset)
     except urllib.error.URLError as e:
         if isinstance(e.reason, (socket.timeout, TimeoutError)):
-            return 0, None, "network timed out after %d s" % timeout
-        return 0, None, "network refused (%s)" % (" ".join(str(e.reason).split())[:160] or type(e.reason).__name__)
+            return 0, None, "network timed out after %d s" % timeout, None
+        return (0, None, "network refused (%s)" % (" ".join(str(e.reason).split())[:160] or type(e.reason).__name__),
+                None)
     except (socket.timeout, TimeoutError):
-        return 0, None, "network timed out after %d s" % timeout
+        return 0, None, "network timed out after %d s" % timeout, None
     except Exception as e:  # noqa: BLE001  # cq: broad-except a reset connection or http.client error reads as refused
-        return 0, None, "network refused (%s)" % (" ".join(str(e).split())[:160] or type(e).__name__)
+        return 0, None, "network refused (%s)" % (" ".join(str(e).split())[:160] or type(e).__name__), None
 
 
 def hold_read_transient(st, got):
@@ -5620,7 +5637,9 @@ def hold_read_transient(st, got):
 def preparation_hold(wt, branch):
     """An already-ready PR must stay held before a history rewrite is published. Every refusal names what the read
     got (the HTTP status and GitHub's message, a refused or timed-out network, or no token) and where the token came
-    from; a failure a short wait may clear is tried again, up to three tries (hold_read_waits)."""
+    from; a failure a short wait may clear is tried again, up to three tries (hold_read_waits). GitHub's hourly limit is
+    waited out instead, to the reset its headers name (logbook #6223): never past hold_limit_max() in all, so a reset
+    that lies beyond it is refused at once, as landingready.GithubLimit, for the caller to wait out."""
     import landingready
     from urllib.parse import quote
     common = core()
@@ -5633,17 +5652,28 @@ def preparation_hold(wt, branch):
                                    "GITHUB_TOKEN, the login's git credentials or gh auth token)")
     path = "/repos/%s/pulls?state=open&head=%s:%s" % (slug, slug.split("/")[0], quote(branch, safe=""))
     waits = list(hold_read_waits())
+    limit_until = time.monotonic() + hold_limit_max()
     tries = 0
     while True:
         tries += 1
-        st, prs, got = github_get(common, path, tok)
+        st, prs, got, reset = github_get(common, path, tok)
         if st == 200 and not isinstance(prs, list) and got == "HTTP 200":   # parsed, but no list ("not JSON" kept)
             got = "HTTP 200 with a body that is not a list"
-        if (st == 200 and isinstance(prs, list)) or not waits or not hold_read_transient(st, got):
+        if st == 200 and isinstance(prs, list):
+            break
+        pause = reset + HOLD_LIMIT_PAD_S - time.time() if reset else 0
+        if pause > 0:   # a reset still to come; one that has passed takes the short tries
+            if time.monotonic() + pause > limit_until:
+                break
+            print("build-review: %s: the PR hold is read again in %d min" % (got, pause // 60 + 1),
+                  file=sys.stderr, flush=True)
+        elif waits and hold_read_transient(st, got):
+            pause = waits.pop(0)
+        else:
             break
         # prepare's SIGTERM only marks STOP, and a sleep resumes after it (PEP 475): a stop ends the retries here, as
         # git() would raise it, so the rollback runs and the refusal names the stop
-        until = time.monotonic() + waits.pop(0)
+        until = time.monotonic() + pause
         while True:
             if landingready.STOP and not landingready.DEFER:
                 raise landingready.Stopped("preparation stopped by signal %d" % landingready.take_stop())
@@ -5651,9 +5681,11 @@ def preparation_hold(wt, branch):
             if left <= 0:
                 break
             time.sleep(min(left, 0.25))
+        tok = common.token() or tok   # an hour on, the login's may have been replaced
     if st != 200 or not isinstance(prs, list):
-        raise landingready.Refused("the PR hold does not read: %s, with a token from %s%s" % (
-            got, token_source(), ", after %d tries" % tries if tries > 1 else ""))
+        why = "the PR hold does not read: %s, with a token from %s%s" % (
+            got, token_source(), ", after %d tries" % tries if tries > 1 else "")
+        raise landingready.Refused(why) if reset is None else landingready.GithubLimit(why, reset)
     if not prs:
         return
     pr = prs[0]
@@ -12356,6 +12388,11 @@ def main(argv):
             finally:
                 if old is not None:
                     signal.signal(signal.SIGTERM, old)
+        except landingready.GithubLimit as ex:
+            # 75, as `check`'s no verdict: nothing is wrong with the build, and a later try answers (run-vendor's br_call)
+            print("build-review: preparation held: %s" % ex, file=sys.stderr)
+            print(json.dumps({"github_reset": ex.reset}))
+            return 75
         except (landingready.Refused, OSError, ValueError, subprocess.TimeoutExpired) as ex:
             print("build-review: preparation held: %s" % ex, file=sys.stderr)
             return 2
@@ -13615,7 +13652,7 @@ def main(argv):
         # --landing-read; never a stop before the first review turn, such as prepare, merging main or the first check,
         # nor a signal's) and before `round` ran leaves no round trailer; write `landing-held` so the next `/finish`
         # holds instead of re-dispatching on the same code. Exclude transient queue-retried waits (`usage limit:`,
-        # `owner unsure:`, `host not ready:`, `pending CI:`).
+        # `owner unsure:`, `host not ready:`, `github limit:`, `pending CI:`).
         why_s = (a.why or "").strip()
         if not any(why_s.startswith(p) for p in LANDING_TRANSIENT):
             head_now = git(a.worktree, "rev-parse", "HEAD") or ""

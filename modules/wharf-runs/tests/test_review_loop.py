@@ -18,15 +18,15 @@ import review_loop
 # printed for them before the text moved into the template (its own line, run through bash). A change to a build's words
 # is made on purpose: the failing case prints the new digests to put here.
 BUILDS = {
-    "plain": ("27fef183f72bc5139939d9bacbfda97a150f3299c26ad41b3763b618728a0349", "/w/repo/.claude/wt", dict(
+    "plain": ("d189ee4611f95a544fd064fa20ebb2a5dc214c528041e04519363213dfaf1400", "/w/repo/.claude/wt", dict(
         brief="/w/repo/.claude/wt/docs/handoff/b.md", p_check="/r/bin/check", p_review="/r/bin/build-review",
         rv_answer="A run on a branch whose loop stopped: read `/r/bin/build-review answer /w`.", rv_cap="2",
         rv_file=" A small defect is filed: `/r/bin/todo-md route /w`.", rv_gate="/r/bin/review-gate", rv_main="main",
         rv_route="`/r/libexec/pr route`")),
-    "bare": ("0b4f25c546528406338e9603dcd5a48c796df05fd1a9076fe1243d86296d9805", "/w/other", dict(
+    "bare": ("8fcc555ded6e7fe9fed4df3d86e9c752f7c9fb872c3df0696e75b42a82cc8bc1", "/w/other", dict(
         brief="/w/other/b.md", p_check="check", p_review="build-review", rv_answer="Answer.", rv_cap="1", rv_file="",
         rv_gate="review-gate", rv_main="master", rv_route="wharf's `pr route`")),
-    "odd": ("38e1d693cd67ba593e127faecbd47bb8db485bf79c35ce3f1c08032de085b65a", "/w/a b/@base@", dict(
+    "odd": ("eb344083621abbb75c6504d8e73a81be902440c14d69602675d5f3881c37e33f", "/w/a b/@base@", dict(
         brief="/w/a b/@wt@ & \\1 $HOME `x`.md", p_check="/r o/check", p_review="/r o/build-review",
         rv_answer="Two\nlines — “quoted” \"text\" @rv_cap@.", rv_cap="2,3", rv_file=" [build] # no mark", rv_gate="/r o/gate",
         rv_main="release/1.x", rv_route="`/r o/pr route`")),

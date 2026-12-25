@@ -6467,11 +6467,15 @@ VENDOR_NEXT = {"held": "resolve the hold and dispatch again",
                          "or this one after its hour where its worktree holds the work",
                "host": "re-queued, the declared reviewer is not ready on that host; its work kept, another builder host takes "
                        "it back, or this one after its hour where its worktree holds the work",
+               "github": "re-queued on GitHub's hourly limit, its work kept; it runs again by itself after the reset",
                "pending": "wait not confirmed: no matching queue entry; inspect the check and dispatch again"}
 # account-drain S5 (R16): a vendor build stopped on a usage limit goes back queued, its work kept, as a Claude build's
 # `--why limit` requeue does. The host whose login met the limit skips it this long (`refused_by`, `refused_until`), a
 # ledger entry's too, settled `wait`, which spends none of the step's budget
 VENDOR_LIMIT_WAIT = 3600
+# a build GitHub's hourly limit stopped (vendorlib.GithubLimit) waits, on every host, to the reset its record names: at
+# least the first of these past its end (a reset a host's clock puts in the past), at most the second (the limit is hourly)
+GITHUB_LIMIT_WAIT = (300, 3900)
 # vendor-pending-retry (2026-12-05): a vendor build whose CI gave no verdict (CheckPending: a refused gh read or slow CI)
 # requeues as a fleet-wide timed wait (~30 min out) with its work and sticky built flag kept, at most twice, then parks
 VENDOR_PENDING_WAIT = 1800
@@ -7016,7 +7020,8 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     a dirty worktree's included: the work is this host's until it runs again here, which takes it back after the wait
     (and skips it another hour while its login stays spent: dispatch's limit refusal before any turn). Unpinning under a
     published snapshot left this worktree's edits behind as dirt a later claim here meets, and read a worktree both
-    dirty and ahead of origin as dirty alone (the S5 build review's narrow round)."""
+    dirty and ahead of origin as dirty alone (the S5 build review's narrow round).
+    GitHub's hourly limit is the account's, no host's: no host skips it, and every one waits for the reset (not_before)."""
     snapshot = recovery.get("vendor_snapshot")
     if (isinstance(snapshot, dict) and not snapshot.get("pushed")) or rec.get("checkpoint_error") or retirement_owed:
         waited = (rescue_why or rec.get("checkpoint_error") or (snapshot or {}).get("push_note")
@@ -7026,7 +7031,14 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     t = now()
     unsure = rec.get("failure_code") == "vendor-owner-unsure"
     host = rec.get("failure_code") == "vendor-host-not-ready"
-    fields = dict(fields, vendor_next=VENDOR_NEXT["unsure" if unsure else "host" if host else "limit"])
+    github = rec.get("failure_code") == "vendor-github-limit"
+    until = None
+    if github:
+        least, most = GITHUB_LIMIT_WAIT
+        ended, reset = int(_num(rec.get("ended"))) or t, int(_num(rec.get("github_reset")))
+        until = min(max(reset + 10, ended + least), ended + most) if reset else ended + VENDOR_LIMIT_WAIT
+    fields = dict(fields, vendor_next=VENDOR_NEXT[
+        "unsure" if unsure else "host" if host else "github" if github else "limit"])
     fields.update(free_fields(e, repo, h, t, qid))
     fields.update(dict.fromkeys(VENDOR_WAIT_FIELDS))   # the next claim's wait starts afresh
     fields.update(state="queued", session="", started=None, requeued_from=h, requeued_at=t, vendor_limit_at=t)
@@ -7036,10 +7048,13 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     fields["vendor_limit_built"] = bool(rec.get("built") or e.get("vendor_limit_built")
                                         or e.get("vendor_retry_built") or e.get("vendor_pending_built"))
     fields.update(vendor_pending_built=None, vendor_retry_why=None, vendor_retry_built=None)
-    # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
-    fields["refused_by"] = dict(_as_dict(e.get("refused_by")), **{h: t})
-    fields["refused_until"] = dict(_as_dict(e.get("refused_until")), **{h: t + VENDOR_LIMIT_WAIT})
+    if not github:
+        # this host alone skips it the wait (its login met the limit); any other host takes it at once, a ledger job too
+        fields["refused_by"] = dict(_as_dict(e.get("refused_by")), **{h: t})
+        fields["refused_until"] = dict(_as_dict(e.get("refused_until")), **{h: t + VENDOR_LIMIT_WAIT})
     if not ledger(e):
+        if github:
+            fields["not_before"] = until
         return {"op": "set", "key": k, "fields": fields, "cond": cond}
     # queued again: never the stopped attempt's tip, outcome or end on the job (a later park or landing would read that
     # tip as the job's), as the failure retry's settle drops them; vendor_next stays for the caller's record
@@ -7047,8 +7062,9 @@ def vendor_limit_op(k, e, rec, repo, h, qid, cond, fields, why, recovery, retire
     # an owner's fence that could not say (vendorlib.OwnerUnsure) and a reviewer this host cannot start
     # (vendorlib.HostNotReady) ride this road with their own codes: the same wait, the same kept work, but a card that
     # never reads as a spent plan
-    code = "vendor owner unsure" if unsure else "vendor host not ready" if host else "vendor limit"
-    return settle_op(k, e, cond, "limit", "wait", code, why, int(_num(rec.get("ended"))) or None, rf,
+    code = ("vendor owner unsure" if unsure else "vendor host not ready" if host else "vendor github limit" if github
+            else "vendor limit")
+    return settle_op(k, e, cond, "limit", "wait", code, why, int(_num(rec.get("ended"))) or None, rf, until=until,
                      tip=said_tip(rec.get("tip")).get(AT_TIP))
 
 

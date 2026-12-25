@@ -50,7 +50,7 @@ class ForNow(v.Refused):
 
 # the end comment's prefix for a `limit` end, by the stop's class: a spent plan says "usage limit: " (the default), the
 # stops that ride its road without being one say their own cause, so no reader takes them for a spent plan
-END_PREFIX = {v.OwnerUnsure: "owner unsure: ", v.HostNotReady: "host not ready: "}
+END_PREFIX = {v.OwnerUnsure: "owner unsure: ", v.HostNotReady: "host not ready: ", v.GithubLimit: "github limit: "}
 
 
 class CheckPending(v.Held):
@@ -3222,6 +3222,7 @@ def run(a):
             return "--built", ",".join("%s:%s" % (quote(doc, safe="/._-"), s) for doc, s in targets) or "-"
 
         def br_call(*args):
+            nonlocal deadline
             # Preparation writes commits too. Keep the same fallback as commit_dirty,
             # without changing the repo's Git config or replacing an explicit
             # author/committer environment (a round ref's identity is build-review's own).
@@ -3238,7 +3239,12 @@ def run(a):
             if args[0] == "prepare":
                 # the launcher's stop reaches prepare as SIGTERM, never subprocess.run's SIGKILL, so its rollback and
                 # finishing marker run (run_stoppable); the other verbs keep subprocess.run, which their cases stand in for
+                call_env["BUILD_REVIEW_HOLD_LIMIT"] = "3900"   # 65 min for GitHub's limit: no Bash call ends this one
+                began = time.monotonic()
                 rc, out, err = run_stoppable([sys.executable, br, *args], call_env)
+                # it may wait an hour for GitHub's limit (preparation_hold): no time of the build's, whose cap would
+                # else end it before its review
+                deadline += time.monotonic() - began
             else:
                 r = subprocess.run([sys.executable, br, *args], env=call_env, capture_output=True, text=True)
                 rc, out, err = r.returncode, r.stdout, r.stderr
@@ -3263,6 +3269,14 @@ def run(a):
                 if rc:
                     raise ForNow("the Cap park answer changed since preflight: a Claude run judges it (%s)" %
                                  (err.strip() or out.strip())[-300:])
+            if args[0] == "prepare" and rc:
+                # what it said while it waited for GitHub's limit is no part of why it refused
+                err = err[max(0, err.rfind("build-review: preparation held: ")):]
+                if rc == 75:
+                    reset = 0
+                    with contextlib.suppress(ValueError, TypeError, KeyError, OverflowError):
+                        reset = int(json.loads(out)["github_reset"])
+                    raise v.GithubLimit("build-review prepare: " + err.strip(), reset)
             if rc:
                 error = v.Held if args[0] == "prepare" else v.Refused
                 raise error("build-review %s: %s" % (args[0], err.strip() or out.strip()))
@@ -4903,7 +4917,8 @@ def run(a):
                            "holds and finish what the brief still asks; commit nothing when nothing is left, and the "
                            "launcher's check and review rounds go on from this tip.")
             elif resuming:
-                stopped_on = "waiting on a check verdict" if pending_resume and not limit_resume else "on a usage limit"
+                stopped_on = "waiting on a check verdict" if pending_resume and not limit_resume else (
+                    "on a usage limit, GitHub's hourly limit or a host that was not ready")
                 prompt += ("\n\nThe build is already on this branch: the run before committed it and stopped later %s, "
                            "in its check and review loop. Read what the branch holds and finish what the "
                            "brief still asks; commit nothing when nothing is left, and the launcher's check and review "
@@ -5330,11 +5345,17 @@ def run(a):
                 # a reviewer this host cannot start (vendorlib.HostNotReady): the same wait, its own code, a host's fault
                 elif isinstance(ex, v.HostNotReady):
                     state["failure_class"], state["failure_code"] = "wait", "vendor-host-not-ready"
+                # GitHub's hourly limit (vendorlib.GithubLimit): the same wait, to the reset the queue reads here
+                elif isinstance(ex, v.GithubLimit):
+                    state["failure_class"], state["failure_code"] = "wait", "vendor-github-limit"
+                    state["github_reset"] = ex.reset
             exit_code = 1   # a clean end refused after the loop set 0 is no success
             # No vendor ran yet (the launcher's fetch failed, a blip, a limit before the first turn): a wait the next
             # fire retries, never a lost build and never a Claude retry; no review record is ended, so the next fire's
             # loop starts clean.
-            before_turn = (outcome in ("failed", "limit") and not state.get("turns")
+            # GitHub's limit is none of these: a landing round meets it before its first review, and dispatch's exit-4
+            # road knows a login's limit alone, so the queue's end settles it with its reset
+            before_turn = (outcome in ("failed", "limit") and not isinstance(ex, v.GithubLimit) and not state.get("turns")
                            and not prepared and not review_turns
                            and not why.startswith("launcher stopped by signal") and not state.get("ending"))
             if before_turn:

@@ -65,6 +65,16 @@ class Stopped(Refused):
     rollback and the finally run and the refusal names the stop, never a conflict (round 2's verifier, item 1)."""
 
 
+class GithubLimit(Refused):
+    """GitHub's hourly limit still refuses the PR-hold read (build-review's preparation_hold): RESET is the epoch its
+    headers name, 0 where they name none that reads. `prepare` exits 75 on it, and a vendor build's queue entry waits
+    for the reset."""
+
+    def __init__(self, why, reset):
+        super().__init__(why)
+        self.reset = reset
+
+
 STOP = []   # build-review prepare's SIGTERM handler appends the signal; git() raises Stopped once and clears it
 DEFER = []  # while non-empty (stops_deferred), git() leaves a pending stop for the block's owner to take
 

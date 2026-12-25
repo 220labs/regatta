@@ -4589,7 +4589,7 @@ class LandingReadyTests(unittest.TestCase):
         common = SimpleNamespace(repo_slug=lambda remote: "o/r", token=lambda: "x")
         answer = [(200, [{"draft": True}], "HTTP 200")]
         with patch.object(br, "core", return_value=common), \
-                patch.object(br, "github_get", side_effect=lambda *a, **k: answer[0]), \
+                patch.object(br, "github_get", side_effect=lambda *a, **k: answer[0] + (None,)), \
                 patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": "0 0"}):
             br.preparation_hold(self.wt, self.branch)
             answer[0] = (503, None, "HTTP 503")
@@ -4656,7 +4656,8 @@ class LandingReadyTests(unittest.TestCase):
 
     def github(self, *answers):
         """A stand-in for GitHub's API on a local port, answering each GET with the next of ANSWERS (status, body,
-        headers, delay; the last repeats); returns (its base URL, the requests it took)."""
+        headers, delay; the last repeats; a callable is asked as its request comes); returns (its base URL, the requests
+        it took)."""
         import http.server
         import threading
         seen = []
@@ -4664,7 +4665,8 @@ class LandingReadyTests(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append((self.path, self.headers.get("Authorization")))
-                st, body, headers, delay = answers[min(len(seen), len(answers)) - 1]
+                answer = answers[min(len(seen), len(answers)) - 1]
+                st, body, headers, delay = answer() if callable(answer) else answer
                 time.sleep(delay)
                 raw = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(st)
@@ -4730,10 +4732,10 @@ class LandingReadyTests(unittest.TestCase):
             ([(401, {"message": "Bad credentials"}, {}, 0)], 1,
              r"^the PR hold does not read: HTTP 401 \(Bad credentials\), with a token from the login's git credentials or gh$"),
             ([(404, {"message": "Not Found"}, {}, 0)], 1, r"does not read: HTTP 404 \(Not Found\), with a token from"),
-            # a spent rate limit and GitHub's 5xx are tried three times, the reset said
+            # GitHub's 5xx, and a spent rate limit whose reset has passed, are tried three times, the reset said
             ([(403, {"message": "API rate limit exceeded for user ID 1."},
                {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "0"}, 0)], 3,
-             r"does not read: HTTP 403 \(API rate limit exceeded for user ID 1\.\), its rate limit spent until "
+             r"does not read: HTTP 403 \(API rate limit exceeded for user ID 1\.\), its hourly rate limit spent until "
              r"00:00 UTC, with a token from .*, after 3 tries$"),
             ([(502, None, {}, 0)], 3, r"does not read: HTTP 502, .*after 3 tries$"),
             # a transient failure that clears reads on its next try
@@ -4761,7 +4763,8 @@ class LandingReadyTests(unittest.TestCase):
                  r"does not read: HTTP 200 with a body that is not JSON, "),
                 ([(403, {"message": "API rate limit exceeded"},
                    {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1" + "0" * 20}, 0)],
-                 r"does not read: HTTP 403 \(API rate limit exceeded\), with a token from .*after 3 tries$")):
+                 r"does not read: HTTP 403 \(API rate limit exceeded\), its hourly rate limit spent, with a token from "
+                 r".*after 3 tries$")):
             api, seen = self.github(*answers)
             with self.subTest(words=words), patch.object(br, "core", return_value=self.hold_common(api)):
                 with self.assertRaisesRegex(ready.Refused, words):
@@ -4773,6 +4776,79 @@ class LandingReadyTests(unittest.TestCase):
                                                        r"the login's git credentials or gh$"):
                 br.preparation_hold(self.wt, self.branch)
         self.assertEqual(len(seen), 1)
+
+    def spent(self, ahead, st=403, msg="API rate limit exceeded for user ID 1."):
+        """The spent hour's answer, its reset AHEAD seconds past the request (a slow start never makes it a past one),
+        kept in self.resets."""
+        self.resets = []
+
+        def answer():
+            self.resets.append(int(time.time()) + ahead)
+            return st, {"message": msg}, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(self.resets[-1])}, 0
+        return answer
+
+    def test_a_spent_hourly_limit_is_waited_out_to_its_reset(self):
+        # logbook #6223: a finished build parked on a limit whose reply said when it ends, after three short tries
+        for st in (403, 429):
+            api, seen = self.github(self.spent(3, st), (200, [], {}, 0))
+            err = io.StringIO()
+            with self.subTest(st=st), patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": ""}), \
+                    patch.object(br, "HOLD_LIMIT_PAD_S", 1), contextlib.redirect_stderr(err), \
+                    patch.object(br, "core", return_value=self.hold_common(api)):
+                br.preparation_hold(self.wt, self.branch)
+                self.assertGreaterEqual(time.time(), self.resets[0] + 1)
+            self.assertEqual(len(seen), 2)
+            self.assertIn("hourly rate limit spent until", err.getvalue())
+
+    def test_a_limit_that_does_not_clear_is_refused_with_its_reset(self):
+        # its first hour ends and the next one is spent too: that reset lies past the longest wait, so it is refused at
+        # once, typed, for the caller to wait out; so is a first reset beyond it, a session's 25 minutes or a vendor's 65
+        for aheads, longest, hits in (((3, 4500), "3900", 2), ((4500,), "3900", 1), ((1800,), "", 1)):
+            api, seen = self.github(*[self.spent(n) for n in aheads])
+            began = time.monotonic()
+            with self.subTest(aheads=aheads), patch.dict(os.environ, {
+                    "BUILD_REVIEW_HOLD_WAITS": "30 30", "BUILD_REVIEW_HOLD_LIMIT": longest}), \
+                    patch.object(br, "HOLD_LIMIT_PAD_S", 1), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(br, "core", return_value=self.hold_common(api)):
+                with self.assertRaises(ready.GithubLimit) as cm:
+                    br.preparation_hold(self.wt, self.branch)
+            late = self.resets[-1]
+            self.assertIn("its hourly rate limit spent until %s UTC, with" % time.strftime("%H:%M", time.gmtime(late)),
+                          str(cm.exception))
+            self.assertEqual((cm.exception.reset, len(seen)), (late, hits))
+            self.assertLess(time.monotonic() - began, 25)
+
+    def test_the_hourly_limits_end_is_no_ask_whatever_its_request_id_holds(self):
+        why = "github limit: build-review prepare: build-review: preparation held: HTTP 403 (request ID D812:3B0A:12)"
+        self.assertEqual(br.build_hold_cause("held", why), "other")
+
+    def test_a_permission_403_is_refused_at_once(self):
+        # its own headers may show the hour spent too: it took the last request
+        msg = "Resource not accessible by personal access token"
+        for answer in ((403, {"message": msg}, {"X-RateLimit-Remaining": "41"}, 0),
+                       self.spent(1200, msg=msg)):
+            api, seen = self.github(answer)
+            with patch.dict(os.environ, {"BUILD_REVIEW_HOLD_WAITS": "30 30"}), \
+                    patch.object(br, "core", return_value=self.hold_common(api)):
+                with self.assertRaisesRegex(ready.Refused, r"HTTP 403 \(Resource not accessible by personal access "
+                                                           r"token\), with a token from [^,]*$") as cm:
+                    br.preparation_hold(self.wt, self.branch)
+            self.assertNotIsInstance(cm.exception, ready.GithubLimit)
+            self.assertEqual(len(seen), 1)
+
+    def test_a_stop_during_the_limits_wait_ends_it_at_once(self):
+        import threading
+        api, seen = self.github(self.spent(1200))
+        self.addCleanup(lambda: ready.take_stop())
+        stop = threading.Timer(1, ready.STOP.append, (15,))
+        self.addCleanup(stop.cancel)
+        began = time.monotonic()
+        with patch.object(br, "core", return_value=self.hold_common(api)), contextlib.redirect_stderr(io.StringIO()):
+            stop.start()
+            with self.assertRaisesRegex(ready.Stopped, "stopped by signal 15"):
+                br.preparation_hold(self.wt, self.branch)
+        self.assertLess(time.monotonic() - began, 20)
+        self.assertEqual((len(seen), ready.STOP), (1, []))
 
     def test_a_stop_ends_the_pr_hold_retries(self):
         # prepare's SIGTERM handler only marks STOP (a sleep resumes after it): the retries end on the stop, never
@@ -4842,6 +4918,18 @@ class LandingReadyTests(unittest.TestCase):
             rc = br.main(["prepare", str(self.wt), "--message-file", str(message)])
         self.assertEqual(rc, 2)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.raw)
+
+    def test_prepare_cli_says_a_spent_github_limit_with_its_own_exit(self):
+        message = self.t / "message"
+        message.write_text(MESSAGE)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(br, "preparation_hold", side_effect=ready.GithubLimit("the PR hold does not read: x", 1234)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = br.main(["prepare", str(self.wt), "--message-file", str(message), "--brief", str(self.brief)])
+        self.assertEqual((rc, json.loads(out.getvalue())), (75, {"github_reset": 1234}), err.getvalue())
+        self.assertIn("preparation held: the PR hold does not read: x", err.getvalue())
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.raw)
+        self.assertFalse((self.gd / "finishing").exists())
 
     def test_preparation_keeps_the_course_doc_available_to_divergence(self):
         self.brief.write_text("Steps: S7 of docs/plan.md\n")

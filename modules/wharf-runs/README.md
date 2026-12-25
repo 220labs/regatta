@@ -177,7 +177,10 @@ Before the last whole build review, complete the wrap-up and run `build-review p
 holds the final subject, why and co-author trailer. Preparation keeps checkpoints on `<branch>-raw`,
 saves the brief's intent in the git directory, removes that brief and its sidecars, curates one completed
 change without changing its wrap-up tree, rebases and publishes with an exact lease. It refuses a remote
-edit this build lacks, a rebase conflict or a failed final message scan. A later whole round repeats
+edit this build lacks, a rebase conflict or a failed final message scan. It reads the open PR's hold first and waits
+for GitHub's hourly limit to reset, up to 25 minutes (65 for a vendor launcher, `BUILD_REVIEW_HOLD_LIMIT` in seconds);
+a later reset exits 75 with its time on stdout: a vendor build is queued again for it, a Claude build sleeps to it and
+prepares again. A later whole round repeats
 preparation without `--brief`; a narrow round retains its existing slice. Vendor launchers do this
 before their whole reviews too. Prepared checks use `--ci-no-merge`; nothing here readies or merges a PR.
 The vault (an `in_place` path `pr route` reads as tracked) keeps its checks and whole review on its existing

@@ -5764,6 +5764,70 @@ sys.exit(m.main())
         self.assertFalse(q.refusal_active(entry, "buildbox", int(time.time())), "a peer can resume the build")
         self.assertFalse(q.bad_args(entry))
 
+    def prepare_end(self, rc, out, err):
+        """The state a build ends in whose `build-review prepare` answers RC, OUT and ERR."""
+        launcher = v.common.load_source("vendor_fixture_github_limit", B / "run-vendor")
+        args = SimpleNamespace(worktree=self.wt, cli="codex", model=v.MODEL, effort="xhigh", origin="",
+                               record=self.record, brief=self.brief, preflight=False, next=False, timeout=90)
+        with patch.object(launcher, "run_stoppable", return_value=(rc, out, err)) as asked:
+            self.assertEqual(launcher.run(args), 1)
+        self.assertEqual(asked.call_args.args[0][2], "prepare")
+        self.assertEqual(asked.call_args.args[1]["BUILD_REVIEW_HOLD_LIMIT"], "3900", "the vendor road's 65 minutes")
+        return self.state()
+
+    def test_a_landing_round_githubs_limit_stops_before_its_first_review_waits_for_the_reset_too(self):
+        # no turn ran, but dispatch's exit-4 road knows a login's limit alone: the queue's end settles it (exit 1)
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "builder work").returncode, 0)
+        self.brief.write_text("# build\n\n## Fix round 2026-12-18\n\nReview: landing codex %s\n\nReview the whole diff.\n"
+                              % v.git(self.wt, "rev-parse", "HEAD"))
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "Review: landing round").returncode, 0)
+        state = self.prepare_end(75, '{"github_reset": 1234}', "build-review: preparation held: spent")
+        self.assertEqual((state["outcome"], state["failure_code"], state["github_reset"], state["turns"], state["exit"]),
+                         ("limit", "vendor-github-limit", 1234, 0, 1), state["end_reason"])
+
+    def test_githubs_hourly_limit_at_the_preparation_requeues_the_build_for_its_reset(self):
+        # logbook #6223: a finished build whose PR-hold read met the spent hour parked for a person
+        q = v.common.load_source("vendor_fixture_github_limit_queue", B / "dispatch-queue")
+        reset = int(time.time()) + 1800
+        held = "build-review: preparation held: the PR hold does not read: HTTP 403, its hourly rate limit spent until 10:00 UTC"
+        state = self.prepare_end(75, json.dumps({"github_reset": reset}) + "\n",
+                                 "build-review: HTTP 403: the PR hold is read again in 9 min\n" + held + "\n")
+        self.assertEqual((state["outcome"], state["failure_class"], state["failure_code"], state["github_reset"]),
+                         ("limit", "wait", "vendor-github-limit", reset), state["end_reason"])
+        self.assertTrue(state["built"])
+        self.assertTrue(state["end_reason"].startswith("build-review prepare: " + held), state["end_reason"])
+        self.assertNotIn("hold_code", state)
+        self.assertFalse(state["retry_vendor"])
+        for ledger in (True, False):
+            entry = dict(id="entry", session=state["session"], state="running", repo=str(self.repo),
+                         branch="claude/laptop/build", running_on="laptop", claimed_by="laptop", claimed_at=10,
+                         args=[], env={}, needs=["codex"], **(dict(job_id="limit-job", step=1, lease_n=1) if ledger else {}))
+            with self.subTest(ledger=ledger), \
+                    patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": int(time.time())}):
+                op = q.vendor_end_op("shop/build", entry, state, str(self.repo), "laptop", "fleet:shop/build")
+                self.assertTrue(q.apply_op({"shop/build": entry}, op)[0])
+                self.assertEqual((entry["state"], entry["not_before"]), ("queued", reset + 10))
+                self.assertEqual(entry["vendor_next"], q.VENDOR_NEXT["github"])
+                self.assertIs(entry["vendor_limit_built"], True)
+                self.assertNotIn("park", entry)
+                self.assertFalse(q.refusal_active(entry, "laptop", reset + 11), "no host is at fault")
+                if ledger:
+                    self.assertEqual((op["cls"], op["code"]), ("wait", "vendor github limit"))
+                    self.assertEqual(q.step_counted(entry), [])
+        # a reset this host's clock puts in the past, one past the hour and one that does not read are each bounded
+        for named, wait in ((state["ended"] - 60, 300), (state["ended"] + 9000, 3900), (0, 3600), (None, 3600)):
+            entry = dict(id="entry", session=state["session"], state="running", running_on="laptop", args=[], env={},
+                         job_id="limit-job", step=1, lease_n=1)
+            with patch.object(q, "free_fields", return_value={"running_on": None, "freed_at": 1}):
+                op = q.vendor_end_op("shop/build", entry, dict(state, github_reset=named), str(self.repo), "laptop", "q")
+            self.assertEqual(op["until"] - state["ended"], wait, named)
+
+    def test_any_other_refused_preparation_still_holds(self):
+        state = self.prepare_end(2, "", "build-review: preparation held: the PR hold does not read: HTTP 403 (no access)\n")
+        self.assertEqual((state["outcome"], state["failure_code"]), ("held", "vendor-held"))
+        self.assertNotIn("github_reset", state)
+
     def test_a_reviewer_preflight_a_person_settles_still_holds(self):
         # the owner's unknown limits is a person's to read, never a host fault another host would answer
         why = "agy pre-flight: own login: limits unknown (fixture)"

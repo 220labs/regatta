@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- hold-read-waits-reset (2026-12-25, issue [hold-read-waits-reset]): a build whose read of its pull request's hold meets GitHub's spent
+  hourly limit waits for the reset the reply names, where three short tries used to park it for a person. A vendor
+  build waits up to 65 minutes and, still refused, is queued again by itself for the reset, its work kept; a Claude
+  build waits up to 25 in the call, then sleeps to the reset and prepares again (`build-review prepare` exits 75).
 - finish-evidence-redo S6 (2026-12-25): a fix round its review loop prepared lands on any host, whatever that host's
   landing switch says. The preparation takes the round's brief off the tip, where the queue and the claim looked for it;
   the put and the claim now also judge it against the preparation's own brief commit, from the evidence on origin or the
