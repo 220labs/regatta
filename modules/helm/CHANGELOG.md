@@ -82,6 +82,12 @@
   dropped, no other field moves, and beside a keel without the detector nothing is flagged. The flag is in a board's
   version and not in a card's hash, so no snoozed card wakes.
 
+- held-orphans-steps S6: `helm orphans` checks each PR's head in the ask poll's mirror and shows that head's age, in place
+  of the PR's own. A row reads `read`, or `unread` with the input and why: a branch the mirror lacks or holds at another
+  head leaves its own row unread, the others judged. A missing, torn, partial or non-bare mirror, or one with no main,
+  leaves its repo unread. Either makes the verb exit 3. Nothing is fetched. A caller's `git -c` and `GIT_DIR` are
+  dropped, and six config keys are pinned over a login's. A fenced repo's row shows its class, age and entry's state alone.
+
 - held-orphans-steps S1: `helm orphans [--json]` lists each open `hold` PR from a `claude/` branch that no live queue
   entry speaks for, with its age and why: no entry, or how its last one ended. A repo is judged on one snapshot, read
   whole or not at all: a torn registry, a host with no queue home, an unreadable queue store, an entry with no

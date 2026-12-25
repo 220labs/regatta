@@ -1,14 +1,14 @@
-"""Held orphans, the readers (held-orphans-steps S1): one for each name in orphanlib.INPUTS, and the sweep over the
+"""Held orphans, the readers (held-orphans-steps S1, S6): one for each name in orphanlib.INPUTS, and the sweep over the
 repos cloned here. Every reader returns its value or raises; none returns less than it was asked for, because a
 candidate is judged by what is *not* there (no live entry), so a row dropped here would make one up.
 
 What a raise says is printed for a confidential or guarded repo too, so no message here names a repo, a scope, a branch
-or an address. The sweep writes nothing: git's config, the registry, `dispatch-queue list` and GitHub's pulls are read.
+or an address. The sweep writes nothing: git's config, the registry, `dispatch-queue list`, GitHub's pulls and the ask
+poll's bare mirror are read. The mirror is the poll's to refresh; nothing here fetches.
 Not seen from here: an entry in another host's node-local store (a confidential scope that names no shared queue, a
 spawn's), and an open repo's spawn in a scope's queue with no store here, which the report counts.
 """
 import contextlib
-import datetime
 import json
 import os
 import re
@@ -23,9 +23,17 @@ PAGE = 100        # GitHub's largest page
 PAGES = 100       # a list still full at this page is cut, not whole
 API_S = 15
 QUEUE_S = 90
+GIT_S = 30
 DEADLINE = 300    # one pass by hand, every repo cloned here
 WORD = re.compile(r"[a-z][a-z-]{0,30}")   # a queue word shown as it is
 REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")   # a hook's caller sets them, and they win over `git -C`
+CALLER_VARS = REPO_VARS + ("GIT_CONFIG_PARAMETERS",)   # the last is a caller's `git -c`, which wins over PINS
+READ_VARS = {"GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"}   # a doc may be named `:a.md`
+# a login's own values would list a doc's old path, garble the raw rows, change what `-m` prints, print no row for a root
+# commit, quote a path, or refuse the mirror to keel's git, which names no --git-dir: S7 reads the docs in this environment
+PINS = {"log.follow": "false", "log.showSignature": "false", "log.diffMerges": "separate", "log.showRoot": "true",
+        "core.quotePath": "false", "safe.bareRepository": "all"}
+PARTIAL = re.compile(r"remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone")   # helmlib.mirror_partial's
 STAMPS = ("event_at", "done_at", "ended_at", "put_at", "queued_at")
 
 
@@ -36,6 +44,42 @@ def _raise(why):
 def _left(deadline, cap):
     left = deadline - time.time()
     return min(cap, left) if left >= 1 else _raise("no time left to read it")
+
+
+@contextlib.contextmanager
+def _mirror_env():
+    """This process's environment as a read of the mirror needs it, for keel's own git too: no caller's repository, and
+    no blob fetched from origin (git 2.44 and later; the `mirror` reader refuses a partial one, whatever git it is), and
+    PINS over any login's config and the caller's."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    pins = {"GIT_CONFIG_COUNT": str(n + len(PINS))}
+    for k, (key, value) in enumerate(PINS.items(), n):
+        pins.update({"GIT_CONFIG_KEY_%d" % k: key, "GIT_CONFIG_VALUE_%d" % k: value})
+    kept = {k: os.environ.get(k) for k in CALLER_VARS + tuple(READ_VARS) + tuple(pins)}
+    for k in CALLER_VARS:
+        os.environ.pop(k, None)
+    os.environ.update(READ_VARS, **pins)
+    try:
+        yield
+    finally:
+        for k, v in kept.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+def _mirror(repo):
+    return helmlib.ask_mirror(helmlib._common().PROJECTS / repo)
+
+
+def _git(repo, deadline, *args, ok=(0,)):
+    """(exit, stdout as bytes) of a read-only git in REPO's mirror. Raises for an exit not in OK."""
+    with _mirror_env():
+        r = subprocess.run(["git", "-C", str(_mirror(repo)), "--git-dir", "."] + list(args),
+                           capture_output=True, timeout=_left(deadline, GIT_S), stdin=subprocess.DEVNULL)
+    if r.returncode not in ok:
+        _raise("git %s in the ask poll's mirror: exit %d" % (args[0], r.returncode))
+    return r.returncode, r.stdout
 
 
 def _origin(repo, deadline):
@@ -60,7 +104,7 @@ class Readers:
         self._kept = {}
 
     def inputs(self):
-        return {"guard": self.guard, "queue": self.queue, "prs": self.prs}
+        return {"guard": self.guard, "queue": self.queue, "prs": self.prs, "mirror": self.mirror, "head": self.head}
 
     def _once(self, name, fn, *args):
         if name not in self._kept:
@@ -184,6 +228,39 @@ class Readers:
                 return tuple(out)
         _raise("the list of open PRs is cut at page %d" % PAGES)
 
+    # ---- mirror
+
+    def mirror(self, repo, deadline):
+        """Main's commit in the ask poll's mirror of REPO, once that is a bare clone holding every blob: an old partial one
+        reads a doc it lacks as a failed read, or fetches it."""
+        top = _mirror(repo)
+        if not os.path.isdir(top) or os.path.islink(top):
+            _raise("the ask poll holds no mirror of it here")
+        if _git(repo, deadline, "rev-parse", "--is-bare-repository")[1].strip() != b"true":
+            _raise("the ask poll's mirror is no bare clone")
+        keys = [row.split(b"\n")[0].decode("utf-8", "replace") for row in _git(
+            repo, deadline, "config", "--local", "--list", "-z")[1].split(b"\0")]
+        if any(PARTIAL.fullmatch(k) for k in keys) or any(
+                n.endswith(".promisor") for n in os.listdir(top / "objects" / "pack")):
+            _raise("the ask poll's mirror is a partial clone")
+        for name in ("main", "master"):   # the poll's own rule
+            rc, out = _git(repo, deadline, "rev-parse", "-q", "--verify", "refs/heads/%s^{commit}" % name, ok=(0, 1))
+            if rc == 0:
+                return orphanlib.Mirror(out.decode().strip())
+        _raise("the ask poll's mirror holds no main")
+
+    # ---- head
+
+    def head(self, repo, deadline, pr, mirror):
+        """When PR's head was committed, where the mirror's branch stands at the head GitHub names."""
+        ref = "refs/heads/" + pr.branch
+        rows = _git(repo, deadline, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", ref)[1]
+        for name, sha, at in (row.rsplit(" ", 2) for row in rows.decode("utf-8", "replace").splitlines()):
+            if name == ref:   # the pattern takes the branches below it too
+                return orphanlib.Head(float(at)) if sha == pr.sha else _raise(
+                    "the ask poll's mirror holds another head of the branch")
+        _raise("the ask poll's mirror does not hold the branch")
+
 
 def _path(e):
     word = _text(e, "repo") or _raise("a queue entry names no repo")
@@ -210,11 +287,7 @@ def _pr(x):
         _raise("an open PR came with no labels")
     if not isinstance(x.get("number"), int):
         _raise("an open PR came with no number")
-    try:
-        opened = datetime.datetime.fromisoformat((_text(x, "created_at") or "").replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        _raise("an open PR came with no opening time")
-    return orphanlib.PR(x["number"], branch, sha, tuple(n["name"] for n in labels), opened)
+    return orphanlib.PR(x["number"], branch, sha, tuple(n["name"] for n in labels))
 
 
 def _here(repo):

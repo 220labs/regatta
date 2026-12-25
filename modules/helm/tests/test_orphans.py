@@ -1,6 +1,6 @@
-"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1): every
+"""The held orphans' read rule and `helm orphans` (bin/orphanlib.py, bin/orphan_reads.py; held-orphans-steps S1, S6): every
 input against every fault on a fake, the readers over their tools' raw output, and the verb. A stub queue, a stub GitHub
-answer and scratch checkouts; nothing leaves the machine."""
+answer, scratch checkouts and mirrors; nothing leaves the machine."""
 import ast
 import contextlib
 import dataclasses
@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,7 @@ ENV = patch.dict(os.environ, {
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "HELM_DISPATCH_QUEUE": str(T / "queue"),
 })
 ENV.start()
-for k in ("STALLS_DEADLINE", "GIT_DIR", "GIT_WORK_TREE"):
+for k in ("STALLS_DEADLINE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "ASK_CACHE_DIR", "GIT_NO_LAZY_FETCH"):
     os.environ.pop(k, None)
 sys.path.insert(0, str(ROOT / "modules/regatta/tests"))
 import own_config  # noqa: E402
@@ -57,7 +58,35 @@ import orphanlib as lib  # noqa: E402
 
 COMMON = helmlib._common()
 B = "claude/box/2026-12-01-one"
-SHA = "a" * 40
+DAY = 86400
+AT = 1_700_000_000   # when a branch's first commit in a mirror was made
+
+
+def put(repo, branch, *versions):
+    """BRANCH of REPO's mirror afresh from main, one commit for each of VERSIONS, {path: text}, a minute apart; its
+    head's sha."""
+    out = []
+    for n, files in enumerate(versions):
+        out.append("commit refs/heads/%s\nauthor A <a> %d +0000\ncommitter A <a> %d +0000\ndata 1\nx\n" % (
+            branch, AT - 9 * DAY, AT + 60 * n))   # written days before, as a rebased commit is
+        if not n and branch != "main":
+            out.append("from refs/heads/main^0\n")
+        out += ["M 100644 inline %s\ndata %d\n%s\n" % (path, len(text), text) for path, text in files.items()]
+    git(repo, "fast-import", "--quiet", "--force", input="".join(out).encode())
+    return git(repo, "rev-parse", "refs/heads/" + branch).decode().strip()
+
+
+def git(repo, *args, **kw):
+    kw = kw if "input" in kw else dict(kw, stdin=subprocess.DEVNULL)
+    return subprocess.run(["git", "-C", str(helmlib.ask_mirror(PROJECTS / repo)), "--git-dir", "."] + list(args), check=True,
+                          stdout=subprocess.PIPE, **kw).stdout
+
+
+for n in REPOS:
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(helmlib.ask_mirror(PROJECTS / n))], check=True,
+                   stdin=subprocess.DEVNULL)
+    BASE = put(n, "main", {"README.md": "one"})
+    SHA = put(n, B, {"tool.py": "pass"})   # the same in each: a commit's name is its content's
 FAULTS = {   # R1's closed list: what a reader that meets each one does
     "exception": RuntimeError("/srv/%s" % B),
     "timeout": subprocess.TimeoutExpired(["git", B], 5),
@@ -75,13 +104,13 @@ def soon():
 
 def good():
     return {"guard": lib.Guard(None), "queue": (lib.Entry(B, "done", "cancelled", 5.0),),
-            "prs": (lib.PR(7, B, SHA, ("hold",), time.time() - 3 * 86400),)}
+            "prs": (lib.PR(7, B, SHA, ("hold",)),), "mirror": lib.Mirror(BASE), "head": lib.Head(time.time() - 3 * DAY)}
 
 
 def fake(**faults):
     """The suite's fake: a stub for each input, answering good()'s value or meeting the fault given for it."""
     def stub(name, value):
-        def run(repo, deadline):
+        def run(repo, deadline, *of):
             got = faults.get(name, value)
             if isinstance(got, Exception):
                 raise got
@@ -92,7 +121,7 @@ def fake(**faults):
 
 def pull(n=7, branch=B, labels=("hold",), **more):
     return dict({"number": n, "head": {"ref": branch, "sha": SHA}, "labels": [{"name": x} for x in labels],
-                 "draft": True, "created_at": "2026-12-01T00:00:00Z"}, **more)
+                 "draft": True}, **more)
 
 
 def entry(branch=B, repo="demo", state="done", **more):
@@ -106,12 +135,28 @@ class Rule(unittest.TestCase):
             for fault, f in FAULTS.items():
                 with self.subTest(input=name, fault=fault):
                     got = lib.gather("demo", fake(**{name: f}), soon())
+                    if name in lib.OF_BRANCH:   # its row alone, named by the input
+                        row, = lib.report([got])["rows"]
+                        self.assertEqual((row["pr"], row["class"], row["input"], row["age_s"]), (7, "unread", name, None))
+                        self.assertTrue(row["because"])
+                        self.assertNotIn(B, row["because"])
+                        continue
                     self.assertIsInstance(got, lib.Unread)
                     self.assertEqual((got.repo, got.input), ("demo", name))
                     self.assertNotIn(B, got.why)
                     rep = lib.report([got, other])
                     self.assertEqual([r["repo"] for r in rep["rows"]], ["other"])
                     self.assertEqual([u["input"] for u in rep["unread"]], [name])
+
+    def test_one_branch_unread_leaves_the_others(self):
+        for fault, f in FAULTS.items():
+            with self.subTest(fault=fault):
+                some = fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2, 3)))
+                whole, torn = some["head"], fake(head=f)["head"]
+                some["head"] = lambda repo, deadline, pr, mirror: (torn if pr.number == 2 else whole)(repo, deadline)
+                rows = lib.classify(lib.gather("demo", some, soon()))
+                self.assertEqual([(r.kind, r.input, r.age is None) for r in rows],
+                                 [("read", None, False), ("unread", "head", True), ("read", None, False)])
 
     def test_the_table_is_closed(self):
         fields = {f.name for f in dataclasses.fields(lib.Snapshot)} - {"repo", "at"}
@@ -128,9 +173,10 @@ class Rule(unittest.TestCase):
         mods = {a.name for n in walk if isinstance(n, ast.Import) for a in n.names} | \
                {n.module for n in walk if isinstance(n, ast.ImportFrom)}
         self.assertEqual(mods, {"time", "dataclasses", "typing", "adoptlib"})
-        classify = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == "classify")
         # no clock but snapshot.at
-        self.assertNotIn("time", {n.id for n in ast.walk(classify) if isinstance(n, ast.Name)})
+        for f in tree.body:
+            if isinstance(f, ast.FunctionDef) and f.name not in ("read", "gather"):
+                self.assertNotIn("time", {n.id for n in ast.walk(f) if isinstance(n, ast.Name)}, f.name)
 
     def test_a_missing_reader_and_a_wrong_member(self):
         some = fake()
@@ -150,14 +196,30 @@ class Rule(unittest.TestCase):
         with patch.object(lib.time, "time", lambda: clock[0]):
             got = lib.gather("demo", slow, 150.0)
         self.assertEqual((got.input, got.why), ("prs", "it answered past the deadline"))
+        # the first branch answers past it, and the second is not asked for
+        clock[0], some = 100.0, fake(prs=tuple(lib.PR(n, "claude/x/%d" % n, SHA, ("hold",)) for n in (1, 2)))
+
+        def first(repo, deadline, pr, mirror):
+            clock.append(pr.number)   # the clock then reads 200
+            return lib.Head(40.0)
+        some["head"] = first
+        with patch.object(lib.time, "time", lambda: 200.0 if len(clock) > 1 else clock[0]):
+            rows = lib.classify(lib.gather("demo", some, 150.0))
+        self.assertEqual([(r.kind, r.because) for r in rows], [
+            ("unread", "it answered past the deadline"), ("unread", "no time left to read it")])
+        self.assertEqual(clock[1:], [1])
 
 
 class Candidates(unittest.TestCase):
     def rows(self, prs, queue=()):
-        return lib.classify(lib.Snapshot("demo", 1000.0, lib.Guard(None), tuple(queue), tuple(prs)))
+        return lib.classify(lib.Snapshot("demo", 1000.0, lib.Guard(None), tuple(queue), tuple(prs), lib.Mirror(BASE),
+                                         tuple((p.number, lib.Head(self.at)) for p in lib.candidates(queue, prs))))
+
+    def setUp(self):
+        self.at = 400.0
 
     def pr(self, n=7, branch=B, labels=("hold",)):
-        return lib.PR(n, branch, SHA, labels, 400.0)
+        return lib.PR(n, branch, SHA, labels)
 
     def test_who_is_one(self):
         self.assertEqual([r.number for r in self.rows([
@@ -172,6 +234,10 @@ class Candidates(unittest.TestCase):
         self.assertEqual((row.entry, row.why, row.age), ("done", "its last entry is done (cancelled)", 600))
         row, = self.rows([self.pr()])
         self.assertEqual((row.entry, row.why), (None, "no queue entry"))
+
+    def test_the_age_is_never_below_zero(self):
+        self.at = 1300.0   # a committer's clock ahead of this host's
+        self.assertEqual([r.age for r in self.rows([self.pr()])], [0])
 
 
 class Read(unittest.TestCase):
@@ -316,7 +382,7 @@ class Read(unittest.TestCase):
                 ("HTTP none", (0, None)), ("HTTP 502", (502, {"message": "x"})), ("HTTP 200", (200, {})),
                 ("no head", [pull(), pull(head=None)]), ("no head", [pull(head={"ref": B})]), ("no head", [None]),
                 ("no labels", [dict(pull(), labels=None)]), ("no labels", [dict(pull(), labels=[{}])]),
-                ("no number", [pull(n=None)]), ("no opening time", [pull(created_at=None)])):
+                ("no number", [pull(n=None)])):
             with self.subTest(words=words, page=page):
                 self.pages = [page]
                 self.unread("prs", words)
@@ -365,6 +431,107 @@ class Read(unittest.TestCase):
                 self.assertEqual((u["input"], u["fence"]), ("guard", "unknown"))
                 self.assertTrue(u["why"].startswith(case + " does not read"), u)
 
+    # ---- mirror
+
+    def test_no_whole_mirror_leaves_the_repo_unread_once(self):
+        top = helmlib.ask_mirror(PROJECTS / "demo")
+
+        def config(key, value):
+            return lambda d: subprocess.run(["git", "-C", str(d), "config", key, value], check=True)
+        for words, harm in (
+                ("holds no mirror", shutil.rmtree), ("exit 128", lambda d: shutil.rmtree(d / "objects")),
+                ("no bare clone", config("core.bare", "false")), ("partial", config("remote.origin.promisor", "true")),
+                ("partial", config("remote.origin.partialclonefilter", "blob:none")),
+                ("partial", lambda d: (d / "objects/pack/pack-1.promisor").write_text("")),
+                ("exit 128", lambda d: (d / "config").write_text("[torn")),
+                ("FileNotFoundError", lambda d: shutil.rmtree(d / "objects/pack")),
+                ("holds no main", lambda d: git("demo", "update-ref", "-d", "refs/heads/main"))):
+            for prs in ([pull(1), pull(2, "claude/box/2026-12-01-two")], []):   # with no candidate it is unread too
+                with self.subTest(words=words, prs=len(prs)):
+                    self.pages = [prs]
+                    shutil.copytree(top, T / "kept.git")
+                    try:
+                        harm(top)
+                        self.unread("mirror", words)
+                        rc, out = self.verb("--json")
+                        rep = json.loads(out)
+                        self.assertEqual((rc, [u["repo"] for u in rep["unread"]]), (3, ["demo"]))
+                        self.assertNotIn("demo", [r.get("repo") for r in rep["rows"]])
+                    finally:
+                        shutil.rmtree(top, ignore_errors=True)
+                        (T / "kept.git").rename(top)
+
+    def test_a_mirror_of_master_and_a_linked_one(self):
+        top = helmlib.ask_mirror(PROJECTS / "demo")
+        git("demo", "branch", "-m", "main", "master")
+        self.addCleanup(git, "demo", "branch", "-m", "master", "main")
+        self.assertEqual(self.got().mirror, lib.Mirror(BASE))
+        top.rename(T / "elsewhere.git")
+        self.addCleanup((T / "elsewhere.git").rename, top)
+        top.symlink_to(T / "elsewhere.git")
+        self.addCleanup(top.unlink)
+        self.unread("mirror", "holds no mirror")
+
+    # ---- head
+
+    def test_a_head_that_is_not_the_one_github_names(self):
+        two, below = "claude/box/2026-12-01-two", "claude/box/2026-12-01"
+        ref = "refs/heads/%s/deep" % below
+        git("demo", "update-ref", ref, SHA)   # BELOW is a folder of names there, and no branch
+        self.addCleanup(git, "demo", "update-ref", "-d", ref)
+        lost = "refs/heads/claude/box/lost"   # a ref whose commit is gone
+        (helmlib.ask_mirror(PROJECTS / "demo") / lost).write_text("b" * 40 + "\n")
+        self.addCleanup(git, "demo", "update-ref", "--no-deref", "-d", lost)
+        for words, branch, sha in (("another head", B, BASE), ("does not hold", two, SHA), ("does not hold", below, SHA),
+                                   ("exit 128", lost[len("refs/heads/"):], "b" * 40)):
+            with self.subTest(words=words, branch=branch):
+                self.pages = [[pull(1), pull(7, branch, head={"ref": branch, "sha": sha}), pull(8)]]
+                one, bad, other = lib.classify(self.got())
+                self.assertEqual((one.kind, bad.kind, bad.input, bad.age, other.kind), ("read", "unread", "head", None, "read"))
+                self.assertIn(words, bad.because)
+                self.assertNotIn(branch, bad.because)
+                rc, out = self.verb()
+                self.assertEqual(rc, 3)
+                self.assertIn("demo #7 %s: unread (head: %s); head's age not read, %s\n" % (
+                    branch, bad.because, "its last entry is done" if branch == B else "no queue entry"), out)
+                self.assertIn("in 4 repo(s) read; 0 repo(s) unread\norphans: ", out)
+                rep = json.loads(self.verb("--json")[1])
+                row, = (r for r in rep["rows"] if r["class"] == "unread" and "fence" not in r and r["repo"] == "demo")
+                self.assertEqual((row["pr"], row["input"], row["because"], row["age_s"]), (7, "head", bad.because, None))
+                fenced = [r for r in rep["rows"] if "fence" in r]
+                self.assertEqual({k for r in fenced for k in r}, {"fence", "class", "age_s", "entry"})
+
+    def test_the_age_is_the_heads(self):
+        sha = put("demo", B, {"a": "a"}, {"a": "b"})
+        self.addCleanup(put, "demo", B, {"tool.py": "pass"})
+        self.pages = [[pull(head={"ref": B, "sha": sha})]]
+        row, = lib.classify(self.got())
+        self.assertAlmostEqual(row.age, time.time() - AT - 60, delta=30)
+
+    def test_a_callers_git_does_not_reach_the_mirror(self):
+        caller = {"GIT_DIR": str(PROJECTS / "other/.git"), "GIT_COMMON_DIR": str(PROJECTS / "other/.git"),
+                  "GIT_CONFIG_PARAMETERS": "'safe.bareRepository'='explicit' 'core.bare'='false'", "GIT_CONFIG_COUNT": "1",
+                  "GIT_CONFIG_KEY_0": "core.quotePath", "GIT_CONFIG_VALUE_0": "true"}
+        seen, real = [], subprocess.run
+
+        def run(cmd, *a, **kw):
+            if str(helmlib.ask_mirror(PROJECTS / "demo")) in cmd:
+                n = int(os.environ["GIT_CONFIG_COUNT"])
+                seen.append(({k: os.environ.get(k) for k in reads.CALLER_VARS + tuple(reads.READ_VARS)}, dict(
+                    (os.environ["GIT_CONFIG_KEY_%d" % k], os.environ["GIT_CONFIG_VALUE_%d" % k]) for k in range(n))))
+                self.assertLessEqual(kw["timeout"], reads.GIT_S)
+            return real(cmd, *a, **kw)
+        with patch.dict(os.environ, caller):
+            before = dict(os.environ)
+            with patch.object(reads.subprocess, "run", run):
+                self.assertEqual([r.kind for r in lib.classify(self.got())], ["read"])
+            self.assertEqual(dict(os.environ), before)
+        self.assertTrue(seen)
+        for env, config in seen:
+            self.assertEqual(env, {"GIT_DIR": None, "GIT_WORK_TREE": None, "GIT_COMMON_DIR": None,
+                                   "GIT_CONFIG_PARAMETERS": None, "GIT_NO_LAZY_FETCH": "1", "GIT_LITERAL_PATHSPECS": "1"})
+            self.assertEqual(config, reads.PINS)   # over the caller's own core.quotePath, counted before them
+
     # ---- the verb
 
     def test_the_verb_reads_whole_and_writes_nothing(self):
@@ -376,17 +543,22 @@ class Read(unittest.TestCase):
         self.assertEqual((T / "queue.calls").read_text(), "list --all --json\n")   # once a pass, and the one verb asked
         lines = out.splitlines()
         self.assertEqual(rc, 0)
-        self.assertRegex(lines[0], r"^demo #7 %s: opened \d+ d ago, its last entry is done$" % B)
+        self.assertRegex(lines[0], r"^demo #7 %s: read; head \d+ d old, its last entry is done$" % B)
         self.assertEqual(lines[-1], "orphans: 4 hold PR(s) with no live queue entry in 4 repo(s) read; 0 repo(s) unread")
 
     def test_a_fenced_repos_row_names_nothing(self):
         rc, out = self.verb("--json")
         fenced = [r for r in json.loads(out)["rows"] if "fence" in r]
         self.assertEqual(sorted(r["fence"] for r in fenced), ["confidential", "guarded"])
-        self.assertEqual({k for r in fenced for k in r}, {"fence", "age_s", "entry"})
+        self.assertEqual({k for r in fenced for k in r}, {"fence", "class", "age_s", "entry"})
         said = [out, self.verb()[1]]
         self.pages = [(502, None)]
         said += [self.verb()[1], self.verb("--json")[1]]
+        self.pages = [[pull(head={"ref": B, "sha": BASE})]]   # each row unread: a fenced one says so, and not why
+        said += [self.verb()[1], self.verb("--json")[1]]
+        self.assertIn("a confidential repo's PR: unread; head's age not read, no queue entry\n", said[-2])
+        self.assertEqual([sorted(r) for r in json.loads(said[-1])["rows"] if "fence" in r],
+                         [["age_s", "class", "entry", "fence"]] * 2)
         for text in said:
             for name in ("sealed", "transcripts"):
                 self.assertNotIn(name, text)

@@ -44,8 +44,9 @@
                                      #   yard reads a ship's task, every task's status the queue's and main's word;
                                      #   --dry-run writes nothing; refused (2) while helm/adopt says off. The tick runs
                                      #   it on a scope's yard after wharf's: dry while helm/adopt says dry, acting on on
-    helm orphans [--json]           # open hold PRs with no live queue entry, each with why (bin/orphanlib.py,
-                                     #   held-orphans-steps S1); writes nothing; exit 3 where a repo did not read
+    helm orphans [--json]           # open hold PRs with no live queue entry, each with its head's age and why
+                                     #   (bin/orphanlib.py, held-orphans-steps S1, S6); writes nothing; exit 3 where a
+                                     #   repo or a branch did not read
     helm tick [--dry-run] [--json]   # every stall on both Macs (bin/stalls.py, S1–S7), gated, acted on
                                      # when armed (bin/stalls_tick.py; chain-manager E1/E3, D4 = C)
     helm tick --arm [--by WHO] | --disarm | --status   # the tick's switch; 3 h dry after arming
@@ -1029,8 +1030,9 @@ def cmd_adopt(a):
 
 
 def cmd_orphans(a):
-    """`helm orphans`: each open hold PR here that no live queue entry speaks for, and why (bin/orphanlib.py). Writes
-    nothing. Exit 0 with every repo read whole, 3 with one unread, or with the guard unread and none judged."""
+    """`helm orphans`: each open hold PR here that no live queue entry speaks for, its head's age and why
+    (bin/orphanlib.py). Writes nothing. Exit 0 with every repo and branch read whole, 3 with one unread, or with the guard
+    unread and none judged."""
     import orphan_reads
     import orphanlib
     try:
@@ -1043,7 +1045,7 @@ def cmd_orphans(a):
         res = {"rows": [], "unread": [orphanlib.public_unread(e)], "read": 0, "skipped": 0, "unreached": 0,
                "lines": ["orphans: no repo judged (%s)" % e]}
     print(json.dumps(res, ensure_ascii=False, sort_keys=True) if a.json else "\n".join(res["lines"]))
-    return 3 if res["unread"] else 0
+    return 3 if res["unread"] or any(r["class"] == "unread" for r in res["rows"]) else 0
 
 
 def wharf_alone(dry: bool) -> tuple:
