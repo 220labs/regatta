@@ -243,6 +243,8 @@ fi
 # a TERM waits for the sleep in hand before its trap runs: 0.2 s steps, not 1 s, as test_dispatch's stub
 if [ -n "${STUB_CODEX_HOLD:-}" ]; then trap 'exit 143' TERM; i=0; while [ $i -lt 4500 ]; do sleep 0.2; i=$((i+1)); done; fi   # 4500 steps, about 15 min: a counter, as dash has no SECONDS
 [ -z "${STUB_CODEX_TURN:-}" ] || sleep "$STUB_CODEX_TURN"
+# a turn that lasts until the suite writes this file (inside the arm's box, which the seatbelt lets it read): 240 s at most
+if [ -n "${STUB_CODEX_UNTIL:-}" ]; then i=0; while [ ! -e "$STUB_CODEX_UNTIL" ] && [ $i -lt 2400 ]; do sleep 0.1; i=$((i+1)); done; fi
 [ -n "${STUB_CODEX_CMD:-}" ] && echo '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"ls","exit_code":0}}'
 echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"DONE"}}'
 echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
@@ -2500,9 +2502,11 @@ HARNESS_SLOT_WAIT=-5 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --h
   --prompt x --timeout 60 --council q1e-neg:arms > /dev/null 2>"$T/err"
 check "$?" 2 "  HARNESS_SLOT_WAIT=-5: refused"
 has "$T/err" "HARNESS_SLOT_WAIT must be a finite, non-negative number" "    naming the variable, not a flag"
+# A loaded runner takes seconds to start each process (two waiters timed out [2/2], 2026-12-25), so no case below
+# that needs a slot taken races a short bound: the slot is freed once a waiter is seen polling, its bound wide.
 rm -f "$T/cap.seen"
-( STUB_CAP_SEEN="$T/cap.seen" HARNESS_SLOT_POLL=0.05 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
-    --prompt x --timeout 60 --wait-slot 5 --council q1w-free:arms --json > "$T/q1w-free.json" 2>"$T/err"
+( STUB_CAP_SEEN="$T/cap.seen" HARNESS_SLOT_POLL=0.05 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H_LIMIT=240 H run --harness codex --mode research --repo "$T/scratch" --cwd "$CP" \
+    --prompt x --timeout 300 --wait-slot 120 --council q1w-free:arms --json > "$T/q1w-free.json" 2>"$T/err"
   echo "$?" > "$T/q1w-free.rc" ) &
 W_FREE=$!
 ( while kill -0 "$W_FREE" 2>/dev/null && { [ ! -f "$T/cap.seen" ] || [ "$(wc -l < "$T/cap.seen")" -lt 3 ]; }; do sleep 0.02; done
@@ -2511,27 +2515,65 @@ FREE_PID=$!
 wait "$W_FREE" "$FREE_PID" 2>/dev/null
 check "$(cat "$T/q1w-free.rc")/$(jget "$T/q1w-free.json" '(d["state"], d["native"].get("waited", 0) >= 0.1)')" "0/('completed', True)" \
   "  --wait-slot: a slot frees during the wait, the arm runs and records waited"
-# two waiters and one free slot: one takes the slot and runs, the other keeps waiting (never both past the cap)
+# two waiters and one free slot: one takes the slot and runs, the other keeps waiting (never both past the cap).
+# In order, each step seen before the next: both waiting; the slot freed; one waiter's codex on its record; the other
+# polling twice more; then its bound ended by moving its wall clock past it (clock.py), and only then the winner's turn
 CP2="$RR/arms/b/box/copy"; mkdir -p "$CP2"; cp "$CP/AGENTS.md" "$CP2/AGENTS.md"; mkhome "$RR/arms/b/box"
 printf '{"qid": "q-test", "at": %d, "pid": %d}\n' "$(date +%s)" "$$" > "$CL/q-test.t1.json"
-rm -f "$T/cap1.seen" "$T/cap2.seen"
-( STUB_CAP_SEEN="$T/cap1.seen" STUB_CODEX_TURN=7 HARNESS_SLOT_POLL=0.15 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research \
-    --repo "$T/scratch" --cwd "$CP" --prompt x --timeout 60 --wait-slot 5 --council q1w-two1:arms --json > "$T/two1.json" 2>"$T/two1.err"
-  echo "$?" > "$T/two1.rc" ) &
-W1=$!
-( STUB_CAP_SEEN="$T/cap2.seen" STUB_CODEX_TURN=7 HARNESS_SLOT_POLL=0.15 STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch H run --harness codex --mode research \
-    --repo "$T/scratch" --cwd "$CP2" --prompt x --timeout 60 --wait-slot 5 --council q1w-two2:arms --json > "$T/two2.json" 2>"$T/two2.err"
-  echo "$?" > "$T/two2.rc" ) &
-W2=$!
-( while kill -0 "$W1" 2>/dev/null && kill -0 "$W2" 2>/dev/null && { [ ! -f "$T/cap1.seen" ] || [ ! -f "$T/cap2.seen" ] || [ "$(wc -l < "$T/cap1.seen")" -lt 3 ] || [ "$(wc -l < "$T/cap2.seen")" -lt 3 ]; }; do sleep 0.05; done
-  rm -f "$CL/q-test.t1.json" ) &
-FREE_PID=$!
-wait "$W1" "$W2" "$FREE_PID" 2>/dev/null
-check "$(sort "$T/two1.rc" "$T/two2.rc" | tr '\n' '/')" "0/2/" \
+cat > "$T/clock.py" <<'PY'
+# clock.py FLAG HARNESS ARGS: harness, its time.time() 1000 s ahead once FLAG exists, so a slot wait's bound has passed.
+# Research mode re-runs itself with a clean environment (fence.reexec_clean): that execve comes back through here
+import os, runpy, sys, time
+me, flag = os.path.abspath(sys.argv[0]), sys.argv[1]
+real, execve = time.time, os.execve
+time.time = lambda: real() + (1000 if os.path.exists(flag) else 0)
+os.execve = lambda path, argv, env: execve(path, argv[:1] + [me, flag] + argv[1:], env)
+sys.argv = sys.argv[2:]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+two() {   # two N COPY: waiter N in the background; its real bound (120 s) is only for a run that goes wrong
+  STUB_CAP_SEEN="$T/cap$1.seen" STUB_CODEX_UNTIL="${2%/copy}/release" HARNESS_SLOT_POLL=0.15 \
+    STUB_DISPATCH_CAP=$CAP CLAUDE_UNATTENDED=dispatch python3 "$T/bounded.py" 240 "$T/clock.py" "$T/jump$1" "$B/harness" run --harness codex \
+    --mode research --repo "$T/scratch" --cwd "$2" --prompt x --timeout 300 --wait-slot 120 --council "q1w-two$1:arms" \
+    --json > "$T/two$1.json" 2>"$T/two$1.err"
+  echo "$?" > "$T/two$1.rc"
+}
+polled() { cat "$T/cap$1.seen" 2>/dev/null | wc -l | tr -d ' '; }   # polled N: waiter N's `dispatch --cap` calls so far
+ran() {   # the waiters whose codex is on a run record, one number a line
+  python3 - "$HARNESS_RUNS_DIR" <<'PY'
+import glob, json, sys
+for p in glob.glob(sys.argv[1] + "/codex-*.json"):
+    try:
+        r = json.load(open(p))
+    except (OSError, ValueError):
+        continue
+    for n in "12":
+        if r.get("council") == "q1w-two%s:arms" % n and r.get("pid"):
+            print(n)
+PY
+}
+rm -f "$T/cap1.seen" "$T/cap2.seen" "$T/jump1" "$T/jump2"
+two 1 "$CP" & W1=$!
+two 2 "$CP2" & W2=$!
+# 3 polls: harness's early count, then at least two of the wait's own
+while kill -0 "$W1" 2>/dev/null && kill -0 "$W2" 2>/dev/null && { [ "$(polled 1)" -lt 3 ] || [ "$(polled 2)" -lt 3 ]; }; do sleep 0.05; done
+rm -f "$CL/q-test.t1.json"
+while { kill -0 "$W1" 2>/dev/null || kill -0 "$W2" 2>/dev/null; } && [ -z "$(ran)" ]; do sleep 0.1; done
+if [ "$(ran | head -1)" = 2 ]; then LOSER=1; WL=$W1; else LOSER=2; WL=$W2; fi
+n=$(polled $LOSER); kept=no
+while kill -0 "$WL" 2>/dev/null && ! ran | grep -qx $LOSER && [ "$(polled $LOSER)" -lt $((n + 2)) ]; do sleep 0.05; done
+if kill -0 "$WL" 2>/dev/null && ! ran | grep -qx $LOSER; then kept=yes; : > "$T/jump$LOSER"; fi
+while kill -0 "$WL" 2>/dev/null && ! ran | grep -qx $LOSER; do sleep 0.05; done
+: > "${CP%/copy}/release"; : > "${CP2%/copy}/release"
+wait "$W1" "$W2" 2>/dev/null
+check "$(sort "$T/two1.rc" "$T/two2.rc" | tr '\n' '/')$kept" "0/2/yes" \
   "  two waiters and one free slot: one runs (0), the other keeps waiting until its bound expires (2)"
-cat "$T/two1.err" "$T/two2.err" > "$T/two.err"
-has "$T/two.err" "(waited " "    the waiter that did not get the slot reports its waited time"
-rm -f "$CL/q-test.t1.json" "$T/cap.seen" "$T/cap1.seen" "$T/cap2.seen" "$T/q1w-free.rc"
+has "$T/two$LOSER.err" "this Mac's cap is" "    the waiter that did not get the slot is refused by the cap"
+# 1000 s and more: the moved clock ended the wait, not 120 real seconds (a shim the harness lost passes slowly otherwise)
+check "$(grep -cE '\(waited 1[0-9]{3}\.[0-9] s\)' "$T/two$LOSER.err")" 1 "    and reports its waited time, its bound ended by the moved clock"
+rm -f "$CL/q-test.t1.json" "$T/cap.seen" "$T/cap1.seen" "$T/cap2.seen" "$T/q1w-free.rc" "$T/jump1" "$T/jump2" \
+  "${CP%/copy}/release" "${CP2%/copy}/release"
 LK="$HD/Library/Caches/run-seed/start.lock"; mkdir -p "$LK"
 ( sleep 3 & echo $! > "$LK/pid" )   # an orphan: launchd reaps it, so it reads as gone once it ends
 t0=$(date +%s)
