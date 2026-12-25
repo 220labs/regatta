@@ -13,6 +13,9 @@
 # first pass of the hour; it acts only on weekly_host("backlog") and starts nothing until `helm/backlog-arm` says on (or bugs, bugs alone):
 #   --plist-backlog | --schedule-backlog | --remove-backlog   the same three for that job
 #   --plist-scope | --schedule-scope | --remove-scope   the confidential scope documents' own five-minute job
+# and the dry tug's pass of one scope, every ten minutes (queue-root-cause S2). It is printed alone: a person loads it, on
+# whichever berths may run it, and the lease on the scope's queue ref lets one of them through at a time:
+#   --plist-tug SCOPE   its label and command hold the scope's word, never a confidential scope's name
 # A landing's end on that host kickstarts it (wharf-runs' autofinish-run), so the next step need not wait the hour.
 # Nothing here runs by itself: the job exists only after someone runs --schedule (or the overlay's).
 #
@@ -23,6 +26,7 @@
 #   HELM_LABEL       the job's label                 (default dev.regatta.helm.ask-poll)
 #   HELM_LOG         the job's log file              (default ask-poll.log in the core's log dir)
 #   HELM_BACKLOG_LABEL  the starter's label          (default dev.regatta.helm.backlog); its log is backlog.log
+#   HELM_TUG_LABEL   the dry tug's label, before `.<the scope's word>` (default dev.regatta.helm.tug); its log is tug.log
 # An overlay that had the job under its own label passes that label and log, so the job is
 # replaced in place, never doubled. The plist records the path of the bin/ask it was installed
 # from: from a linked worktree it names the main checkout instead (as the core's install.sh
@@ -49,10 +53,10 @@ bplist="$la/$blabel.plist"
 slabel=${HELM_SCOPE_LABEL:-dev.regatta.helm.scope-console}
 splist="$la/$slabel.plist"
 
-write_plist() {  # <out> [backlog]: the plist, to a file or - for stdout; backlog: the starter's job
-  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" "${2:-}" "$blabel" "$slabel" <<'PY'
+write_plist() {  # <out> [backlog | scope | tug <scope>]: the plist, to a file or - for stdout; backlog: the starter's job
+  python3 - "$job" "$label" "${HELM_LOG:-}" "$1" "${2:-}" "$blabel" "$slabel" "$here/bin" "${3:-}" <<'PY'
 import os, plistlib, sys
-here, label, log, out, kind, blabel, slabel = sys.argv[1:8]
+here, label, log, out, kind, blabel, slabel, own, scope = sys.argv[1:10]
 sys.path.insert(0, os.path.join(here, "lib"))
 import find_core
 sys.path.insert(0, find_core.hooks())
@@ -61,6 +65,15 @@ if kind == "backlog":
     label, log = blabel, ""
 if kind == "scope":
     label, log = slabel, str(common.LOG_DIR / "scope-console.log")
+if kind == "tug":
+    sys.path.insert(0, own)  # cq: path-load the installer loads its own module for the scope's word and the period
+    import tug
+    try:
+        word = tug.scope_word(scope)
+    except tug.Stop as x:
+        sys.exit("helm: %s" % x)
+    label = "%s.%s" % (os.environ.get("HELM_TUG_LABEL") or "dev.regatta.helm.tug", word)
+    log = str(common.LOG_DIR / "tug.log")
 if not log:
     common.LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = str(common.LOG_DIR / ("backlog.log" if kind == "backlog" else "ask-poll.log"))
@@ -89,6 +102,9 @@ if kind == "backlog":
 if kind == "scope":
     common.LOG_DIR.mkdir(parents=True, exist_ok=True)
     plist["ProgramArguments"] = ["/usr/bin/python3", os.path.join(here, "bin", "scope_job.py")]
+if kind == "tug":
+    plist.update(ProgramArguments=["/usr/bin/python3", os.path.join(here, "libexec", "helm"), "tug", "--dry", "--project", word],
+                 StartInterval=tug.PERIOD_S)
 if out == "-":
     sys.stdout.buffer.write(plistlib.dumps(plist))
 else:
@@ -136,6 +152,7 @@ PY
   --plist) write_plist - ;;
   --plist-backlog) write_plist - backlog ;;
   --plist-scope) write_plist - scope ;;
+  --plist-tug) write_plist - tug "${2:-}" ;;
   --schedule-scope|--remove-scope)
     python3 - "$here/bin" <<'PY'
 import sys
@@ -189,5 +206,5 @@ PY
     echo "helm: removed $label"
     ;;
   "") echo "helm: the plugin needs no install; --schedule adds the ask poll, --check says what is found" ;;
-  *) echo "usage: install.sh [--check | --plist | --schedule | --remove | --plist-backlog | --schedule-backlog | --remove-backlog | --plist-scope | --schedule-scope | --remove-scope]" >&2; exit 2 ;;
+  *) echo "usage: install.sh [--check | --plist | --schedule | --remove | --plist-backlog | --schedule-backlog | --remove-backlog | --plist-scope | --schedule-scope | --remove-scope | --plist-tug SCOPE]" >&2; exit 2 ;;
 esac

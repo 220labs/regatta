@@ -9,6 +9,7 @@ not say that the fleet took it, nor which window earned it. The receipt does: tu
 queue ref, which every write of that ref carries.
 
     {"scopes":  {<word>: {"s1": ROW, "s2": ROW}},     in the scope's own store
+     "passes":  {<word>: {"host", "at", "until"}},    in the scope's own store: the host whose tug pass runs (S2)
      "writing": {<key>: {"id", "host", "until"}}}     in the fleet's store: one publication of a key at a time
 
 One file on each host holds every scope's line of a key, and `regatta limit` reads and writes a peer's in two unlocked
@@ -28,6 +29,7 @@ FILE = "tug.json"
 FIELDS = {"wharf-runs/tug-s1": "s1", "wharf-runs/tug-s2": "s2"}   # each writer's one field; tug-live is no verdict
 RESULTS = ("pass", "fail", "off")
 CHILD_S = 15 * 60   # each `regatta limit` call's bound: killed past it
+PASS_SKEW = 300     # how far ahead another host's clock may stand and its pass lease still hold
 LEASE_S = 45 * 60   # a key's lock, longer than both calls together, so a taken-over writer has stopped writing
 
 
@@ -112,6 +114,27 @@ def unlock(doc: dict[str, Any], key: str, pid: str) -> dict[str, Any]:
 def holds(doc: dict[str, Any], key: str, pid: str, now: int) -> bool:
     cur = doc.get("writing", {}).get(key) or {}
     return cur.get("id") == pid and cur["until"] > now
+
+
+def pass_holder(doc: dict[str, Any], word: str, host: str, now: int, period: int) -> dict[str, Any] | None:
+    """The lease row of another host that holds scope WORD's tug pass at NOW, or None: none held, HOST's own, one run out,
+    or one that does not read or ends past what any holder may take (a clock ahead). This lease guards who runs a pass
+    and no verdict, so a torn row is taken over and never makes the document unreadable."""
+    rows = doc.get("passes")
+    row = rows.get(word) if isinstance(rows, dict) else None
+    if not isinstance(row, dict) or not isinstance(row.get("host"), str) or not row["host"] or not _epoch(row.get("until")):
+        return None
+    return row if row["host"].lower() != host.lower() and now < row["until"] <= now + 2 * period + PASS_SKEW else None
+
+
+def take_pass(doc: dict[str, Any], word: str, host: str, now: int, period: int) -> dict[str, Any]:
+    """DOC with scope WORD's pass leased to HOST for two PERIODs, so a holder silent that long loses it; Held where
+    another host's lease stands."""
+    cur = pass_holder(doc, word, host, now, period)
+    if cur:
+        raise Held("%s runs this scope's pass" % cur["host"])
+    rows = doc.get("passes") if isinstance(doc.get("passes"), dict) else {}
+    return dict(doc, passes=dict(rows, **{word: {"host": host, "at": now, "until": now + 2 * period}}))
 
 
 def put(doc: dict[str, Any], word: str, field: str, row: dict[str, Any]) -> dict[str, Any]:

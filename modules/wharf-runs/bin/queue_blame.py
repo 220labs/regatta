@@ -680,7 +680,7 @@ def _trip_breaker(
         if (strike and ee.get("state") == PARKED and isinstance(ee.get("park"), dict) and ee["park"].get("by_evidence")
                 and len(counted(ee)) < lim["attempts"] and len(failed(ee)) < lim["attempts_hard"]
                 and len([x for x in counted(ee) if x.get("cls") == "unfinished"]) <= lim["unfinished"]):
-            ee["state"] = QUEUED
+            ee["state"], ee["queued_since"] = QUEUED, now   # dispatch-queue's stamp_queued sees the breaker's own key alone
             for f in ("park", "redrive_receipt", "arm_busy_since", "arm_shut_since"):   # parked, it waited on no arm: the sweep stamps anew
                 ee.pop(f, None)
             state["job_parks"].pop(ek, None)

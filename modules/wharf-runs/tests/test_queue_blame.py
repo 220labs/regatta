@@ -1384,6 +1384,7 @@ for tp in ("stu2", "stu3"):
 sole_after = entry_of("sole1")
 ok(sole_after["state"] == "queued" and sole_after.get("park") is None and len(q.step_counted(sole_after)) == 0,
    "  breaker opening on studio strikes its attempts on sole1 and unparks sole1 back to queued")
+ok(sole_after.get("queued_since") == now + 5, "  and stamps when, though the settle's key is another's (%s)" % sole_after.get("queued_since"))
 eu = [x for x in raw_moves() if x.get("word") == "evidence-unpark"]
 ok(len(eu) == 1 and caused(eu[0], "stu3"), "  the unpark's line is the operation of the settle that opened the breaker (S31: %s)" % eu)
 rc_au_c, out_au_c, err_au_c = cli("audit", "--no-eat", "--json", *CTX)

@@ -179,6 +179,13 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            sent, with the window of an owed miss report, marks that report alone
                                            (that window's fail, where it was not verified, is published again with
                                            it); none, on an off whose receipt is gone, says that none was owed
+    dispatch-queue tug pass --project SCOPE --period S [--dry-run]
+                                           helm's tug, one pass's read: takes the scope's pass lease on its queue ref
+                                           for two periods, then prints its entries as JSON (--dry-run: no lease).
+                                           Exit 5: another host holds it; 2: not for this host; 4: could not tell
+    dispatch-queue tug moves --project SCOPE [--since T]
+                                           the moves log of the store the scope's entries live in, fetched now, as JSON
+                                           with the span it was read whole for and the lines that do not read
     dispatch-queue tug receipt --project SCOPE [--json]
                                            exit 0 where the receipts agree with this host's switches, else 3 and why
     dispatch-queue claim-floor             this host's claim floor (wharf-runs/claim-floor): the lowest priority it
@@ -7359,6 +7366,8 @@ def cmd_tug(a: Any, ctx: Any) -> int:
     `tug receipt`, whether the receipts let the scope act. A publication's exit says what stands: 2 changed no verdict,
     so what stood before it stands, dry included; 3 was not verified, so the scope is dry; 4 could not tell. A receipt's
     3 is dry or unread."""
+    if a.action in ("pass", "moves"):
+        return tug_read(a)
     publishing = a.action == "publish"
     if publishing and (common.unattended_caller() or caller_unattended() or job_caller()):
         raise Refused("dispatch-queue tug publish: an attended session publishes a verdict, its --dry-run too")
@@ -7379,6 +7388,146 @@ def cmd_tug(a: Any, ctx: Any) -> int:
                   "and `*:off` on tug-live holds every scope")
         print("dispatch-queue tug: could not tell: %s%s" % (said, stands if publishing else ""), file=sys.stderr)
         return 4 if publishing else 3
+
+
+TUG_PASS_HELD = 5   # `tug pass`: another host holds the scope's pass
+# what helm's tug derives a step from, beside its park's row and its holds
+TUG_FIELDS = ("id", "job_id", "kind", "state", "lease_n", "branch", "topic", "pr", "head", "launched_at", "put_at", "queued_at",
+              "queued_since", "redrawn_at", "freed_at", "handed_back_at", "requeued_at", "not_before", "after_clear_at", "wip_clear_at", "claimed_at", "started", "seen_at",
+              "ended_at", "relayed_at")
+
+
+def tug_read(a: Any) -> int:
+    """`tug pass` and `tug moves`, the two reads helm's dry tug makes of a queue ref (queue-root-cause S2). The one thing
+    either writes is the pass lease."""
+    reg, torn = common.read_registry()
+    if torn:
+        raise Refused("dispatch-queue tug: the registry does not read here", 4)
+    fleet, store, word = tug_store(reg, a.project, 2)
+    try:
+        return tug_pass(a, reg, fleet, store, word) if a.action == "pass" else tug_moves(a, store, word)
+    except tugpublish().Held as x:
+        print("dispatch-queue tug pass: %s" % x, file=sys.stderr)
+        return TUG_PASS_HELD if getattr(x, "tug_other", False) else 2
+    except (Unreachable, Torn) as x:   # git's own text names a scope's repo
+        print("dispatch-queue tug %s: could not tell: %s" % (
+            a.action, "the queue ref of scope %s does not read" % word if isinstance(store, Scope) else x), file=sys.stderr)
+        return 4
+
+
+def tug_pass(a: Any, reg: Any, fleet: Any, store: Any, word: str) -> int:
+    """The scope's pass lease taken, then its entries as one fresh read of the ref holds them (no outbox laid over: a
+    deferred op is no move yet), each with its park's row (holdcode.describe) and what holds it here."""
+    tp, h = tugpublish(), host_name()
+    if not 60 <= a.period <= 3600:
+        raise Refused("dispatch-queue tug pass: --period is 60 to 3600 seconds")
+    if isinstance(store, Scope):
+        berths = common.confidential_scopes(reg=reg or {}).get(store.scope, {}).get("berths") or []
+        if h.lower() not in [str(b).strip().lower() for b in berths]:
+            raise tp.Held("this host is no berth of scope %s" % word)
+    held: list[Any] = []
+
+    def take(doc: dict[str, Any]) -> dict[str, Any]:
+        held[:] = [tp.pass_holder(doc, word, h, now(), a.period)]
+        return tp.take_pass(doc, word, h, now(), a.period)
+    if not a.dry_run:
+        try:
+            store.read(store.fetch())
+            take(tug_doc(store))   # another's lease costs a fetch, never a round of the protocol's reads
+            behind = protocol_hosts(fleet, TUG_PROTOCOL, store)[1]
+            if behind:
+                raise tp.Held("not every live host speaks protocol %d, and an older one's write drops the lease: %s" % (
+                    TUG_PROTOCOL, ", ".join("%s (%s)" % x for x in behind)))
+            tug_change(store, take, "tug pass %s" % word)
+        except tp.Held as x:
+            if not held[0] and tug_moving(x):
+                raise Unreachable(str(x))   # a ref too busy to write is no "not for this host"
+            x.tug_other = bool(held[0])
+            raise
+    tip = store.fetch()
+    at = now()   # after the fetch: a put it brings in is no move after this read
+    entries = store.read(tip)
+    mine, other, stray = {}, 0, 0
+    for k, e in entries.items():
+        names = [store.scope] if isinstance(store, Scope) else tug_scopes(e, reg)
+        if names == [a.project] or [queue_blame().tug_word(common, n, reg)[0] for n in names] == [word]:
+            mine[k] = e
+        other += len(names) > 1
+        stray += not names
+    rows_ = [(store, k, e) for k, e in mine.items() if ledger_state(e) != DONE]
+    floor, health, lholds = start_floors(), store_blame(store, entries=entries), admission_holds()
+    with _wip_list_quiet():
+        out = [tug_entry(s, k, e, _list_json_row(s, k, e, floor, {}, at, health, lholds=lholds)) for s, k, e in rows_]
+    print(json.dumps({"word": word, "host": h, "at": at, "entries": out, "two_scopes": other, "no_scope": stray,
+                      "reserve_s": reserve_ttl_s()},
+                     sort_keys=True))
+    return 0
+
+
+def tug_moving(x: Exception) -> bool:
+    """Whether Held X is tug_change's own: nothing was written, for the ref's sake and no rule's."""
+    return str(x).startswith(("the queue ref kept moving", "the queue home refused"))
+
+
+def tug_scopes(e: dict[str, Any], reg: Any) -> list[str]:
+    """Every scope of REG that lists open-fleet entry E's repo, each judged alone (the fence trap)."""
+    word = str(e.get("repo") or "")
+    key, repos = common.repo_key(str(repo_path(word))) or word, (reg or {}).get("repos") or {}
+    return [n for n, sc in ((reg or {}).get("scopes") or {}).items()
+            if isinstance(sc, dict) and common.scope_of_repo(key, reg={"scopes": {n: sc}, "repos": repos})[0] == n]
+
+
+def tug_entry(s: Any, k: str, e: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """One entry as `tug pass` prints it: TUG_FIELDS, its park as holdcode describes it, its repo's name and slug, and what
+    holds it: `held` for every host, `held_here` by this host's own word (never a step's state: another berth's differs),
+    `barred` where no host may claim it at all (claimable's first three)."""
+    out = {f: e.get(f) for f in TUG_FIELDS if e.get(f) is not None}
+    parked = ledger_state(e) == PARKED and not (e.get("kind") == FINISH and e.get("state") == "ended" and not e.get("outcome"))
+    if parked:
+        park = park_of(e)
+        said = hold_mod().describe(e, park) or {}
+        # an answer's wake counts only where the row says the owner's answer frees it: a free ask waits for a person's put
+        deaf = park.get("wake") == "answer" and said.get("proof") != hold_mod().ROWS["ask"]["proof"]
+        out["park"] = {"row": said.get("row"), "wake": None if deaf else park.get("wake"), "actor": said.get("actor"), "says": said.get("move"),
+                       "at": _whole(park.get("at")) or _whole(e.get("relayed_at")) or _whole(e.get("ended_at"))}
+    slug = None
+    repo = repo_path(e.get("repo") or "/nonexistent")
+    if e.get("pr"):
+        rc, remote = git_in(str(repo), "config", "--get", "remote.origin.url")
+        slug = common.repo_slug(remote.strip()) if rc == 0 else None
+    out.update(key=k, ledger=ledger(e), after=bool(e.get("after")), repo=repo.name, slug=slug, ledger_state=ledger_state(e),
+               uncertain=bool(row.get("uncertain")), unseen_s=row.get("unseen_s"),
+               barred="diverged" if str(e.get("pinned_why") or "").startswith("diverged work:") else "redraw" if e.get("redraw_owed")
+               else "migrating" if e.get("migrate_parked") else None,
+               # a stored open-PR hold stands until the sweep drops it and stamps when, whatever this host counts now
+               held=[w for w in ("wip_hold", "finish_hold") if row.get(w) or (w == "wip_hold" and _stored_wip_hold(e))],
+               floor_clear_at=floor_lapsed_at(e),
+               held_here=[w for w in ("start_hold", "login_hold") if row.get(w)])
+    return out
+
+
+def tug_moves(a: Any, store: Any, word: str) -> int:
+    """The moves log for the week's score: every line of the store the scope's entries live in from --since on, `from` and
+    `to` the span the log is whole for (audit_floor: what every host still keeps), and `torn`, the lines that
+    hold no move: moves_rows skips such a line without a word, so they are counted here against the files."""
+    to = now()
+    sha = store.fetch()
+    rows_ = ref_moves(store, sha, a.since)
+    first = log_day(a.since) if a.since else ""
+    listed = store.gitb("ls-tree", "-r", "-z", "--name-only", sha, "--", LOG_DIR + "/") if sha else None
+    if listed is not None and listed.returncode != 0:
+        raise Torn("the moves log of %s does not list" % sha[:10])
+    torn = 0
+    for name in (listed.stdout.decode("utf-8", "surrogateescape").split("\0") if listed else []):
+        parts = name.split("/")
+        if len(parts) != 3 or not LOG_DAY.fullmatch(parts[1]) or parts[1] < first:
+            continue
+        body = store.gitb("cat-file", "blob", "%s:%s" % (sha, name))
+        if body.returncode != 0:
+            raise Torn("the moves log's %s does not read" % parts[1])
+        torn += len([x for x in body.stdout.splitlines() if x.strip()]) - len(moves_rows(body.stdout))
+    print(json.dumps({"word": word, "from": max(a.since, audit_floor(to)), "to": to, "torn": torn, "rows": rows_}, sort_keys=True))
+    return 0
 
 
 def tug_receipt(a: Any, store: Any) -> int:
@@ -9591,7 +9740,7 @@ def ledger_to_finish(cur, finish, tip, ran_on="-", t=None, meta=None):
         cur[CARRIED] = "build"
     else:
         cur.pop(CARRIED, None)
-    for f in ("after", "arm_need", "after_clear_at", "stranded_since", "arm_busy_since", "arm_shut_since", "vendor_retries", "vendor_started", "vendor_retry_why",
+    for f in ("after", "arm_need", "after_clear_at", "wip_clear_at", "stranded_since", "arm_busy_since", "arm_shut_since", "vendor_retries", "vendor_started", "vendor_retry_why",
               "vendor_retry_built", "vendor_limit_built", "vendor_pending_retries", "vendor_pending_built",
               "vendor_pending_at", "vendor_retry_at", "vendor_end_session", "vendor_next", "outcome", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind", "ran_tip",
@@ -11248,6 +11397,7 @@ def apply_op(entries, op):
     changed, result = _apply_op(entries, op)
     if entries.get(k) and (changed or op.get("op") == "resume" and result == "kept"):
         if changed:
+            stamp_queued(entries[k], before, op)
             keep_cut_hosts(entries[k], before, op)
         keep_cohort(entries[k], before, op)   # a second answer: the entry stands, the newest brief may be another step's
         changed = changed or entries[k].get(COHORT) != before.get(COHORT)
@@ -11259,6 +11409,16 @@ def apply_op(entries, op):
     if changed and tip and entries.get(k) and kind_stops(op):
         stamp_park_tip(entries[k], before, tip)
     return changed, result
+
+
+def stamp_queued(e, before, op):
+    """queue-root-cause S2: `queued_since`, when a move put entry E back in the queue on its old put (a wake, a requeue, a
+    freed reservation, a settle, a waiting --next that takes the key) or raised a queued landing over the floor: the dry
+    tug's clock for its claim starts there. A put and a resume write `put_at` themselves. queue_blame's breaker frees other keys' parks and stamps its own."""
+    if op.get("op") not in ("put", "resume") and before and e.get("state") == "queued" and (
+            before.get("state") != "queued" or e.get("id") != before.get("id")
+            or (e.get("priority") != before.get("priority") and floor_refusal(before) and not floor_refusal(e))):
+        e["queued_since"] = _whole(op.get("at")) or now()
 
 
 def kind_stops(op):
@@ -18185,6 +18345,13 @@ def floor_refusal(e):
                 "raise it with `autofinish-run <worktree> --priority high`" % (FLOOR_WHY, p, LOW_AGE // 60))
     return ("%s (priority %s): no host claims a landing below %s; raise it with `autofinish-run <worktree> --priority high`"
             % (FLOOR_WHY, p, FINISH_FLOOR))
+
+
+def floor_lapsed_at(e: dict[str, Any]) -> Optional[int]:
+    """When age alone let E, a low landing carried from its build, past the landing floor; None where it did not."""
+    if not e.get(CARRIED) or floor_refusal(e) or not floor_refusal(dict(e, queued_at=now())):
+        return None
+    return _whole(e.get("queued_at")) + LOW_AGE
 
 
 HELD_NODE = "node-up tenancy is pending: this host claims nothing until its handover completes"
@@ -27765,12 +27932,12 @@ def after_stamp(k: str, e: dict, t: float) -> dict:
 def wip_clear_op(k: str, e: dict) -> Optional[dict]:
     """The op dropping E's stored `wip_hold` once its repo's open PRs are back under the limit, or None. No claim drops it
     while the builder host is down, and helm's starved card reads a held entry as no demand. A count that did not read
-    keeps it."""
+    keeps it. `wip_clear_at` is when the hold lifted: the tug's clock for its claim starts there."""
     if not _stored_wip_hold(e) or wip_limit_hold(e):
         return None
     if entry_wip_step(e) and open_pr_count(str(_wip_repo_root(str(e.get("repo") or "/nonexistent"))), warn=False)[0] is None:
         return None
-    return {"op": "set", "key": k, "fields": {"wip_hold": None},
+    return {"op": "set", "key": k, "fields": {"wip_hold": None, "wip_clear_at": now()},
             "cond": {"id": e.get("id"), "state": "queued", "wip_hold": e.get("wip_hold")}}
 
 
@@ -33235,12 +33402,13 @@ def main(argv=None):
     lm.add_argument("--effective", action="store_true")
     lm.add_argument("--json", action="store_true")
     tg = sub.add_parser("tug")
-    tg.add_argument("action", choices=("publish", "receipt"))
+    tg.add_argument("action", choices=("publish", "receipt", "pass", "moves"))
     tg.add_argument("key", nargs="?")
     tg.add_argument("--project", required=True)   # the scope
     tg.add_argument("--result", default="")
     for name in ("--rollout", "--since", "--until"):   # UTC epochs
         tg.add_argument(name, type=int, default=0)
+    tg.add_argument("--period", type=int, default=0)   # pass: the caller's period, in seconds
     tg.add_argument("--why", default="")
     tg.add_argument("--report", choices=("owed", "sent", "none"), default="")
     tg.add_argument("--over", action="store_true")   # regatta limit's own

@@ -5623,6 +5623,10 @@ print(json.dumps([raced, kept]))
 PY
 mkdir -p "$T/tugrace"
 check "$(python3 "$T/tugrace.py" "$QB" "$T/tugrace" 2>&1 | tail -1)" '[["ok"], true]' "a hosts row in every window never holds the tug's receipts: the work copy rides on the first try alone"
+echo "queue-root-cause S2, the dry tug's two reads: a scope's pass lease with its entries, and its own store's moves log"
+python3 "$(dirname "$0")/test_tug_pass.py" "$QB" "$T" > "$T/tug-pass.out" 2>&1
+check "$?" "0" "S2's cases (tests/test_tug_pass.py)"
+cat "$T/tug-pass.out"
 qreset; rm -f "$(cfg_own wharf-runs/queue-repo)"
 
 echo "the real-launcher guard (launchd-home-guard): the job install and the sweep and poll refuse a temp HOME's plist"

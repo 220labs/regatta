@@ -30,7 +30,7 @@ rc=0
 export PLAN_NO_BACKLOG=1
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
-SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_orphans.py vsce_pin.py"
+SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
 SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
@@ -116,6 +116,7 @@ label() {
     test_doc_pages.py) echo "doc pages" ;;   # helm-course-links: a card links the doc's page, whichever host deployed it
     test_doc_watch.py) echo "doc watch" ;;   # confidential-doc-watch: confidential pages open beyond their Team
     test_tug_score.py) echo "tug score" ;;   # queue-root-cause S28: the tug's dry week against the ledger
+    test_tug.py) echo "tug, dry" ;;   # queue-root-cause S2: the pass, its log and the week's report
     test_orphans.py) echo "held orphans" ;;   # held-orphans-steps S1: the read rule, `helm orphans`
     vsce_pin.py) echo "vsce pin" ;;   # marketplace.yml's hand-named vsce held to the extension's lock
     *) return 1 ;;

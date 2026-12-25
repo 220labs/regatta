@@ -9,7 +9,8 @@ predictions  the dry tug's log, a row per step per pass: `scope`, `job` and `id`
              `deadline`, epoch seconds
 moves        the moves log's rows, from the store the scope's entries live in, from before the week too. `dispatch-queue
              moves --json` prints the home store's alone, not one of a scope with its own queue
-passes       a row per pass: `scope`, `at`, `took_s`, `period_s`
+passes       a row per pass: `scope`, `at`, `took_s`, `period_s`; `failed` for one that read no queue, with `cut` where
+             its own time bound ended it
 read         (from, to): what the caller vouches it read whole of all three
 
 A decision is one job at one lease until the next action on that job. The tug repeats itself every pass, so a
@@ -43,8 +44,10 @@ HOLE_S = 3600
 # how long before a pass's read a claim it did not see may be stamped: a line is stamped before its write is pushed, on
 # another host's clock
 STAMP_S = 300
-# every word a prediction may use: what one ledger line can show. A fix run, a review round and a rebuild all show as
-# `build`. A run's own words (its start, its end, its finish's result) are nobody's next move and have none
+# every word a prediction may use: what one ledger line can show. A fix run, a review round and a rebuild show as `build`
+# when they come by a put, and as `resume` when a resume or an unpark starts them over the park: the tug's table
+# (holdcode.tug_row) says `resume` for a parked build, which matches both. A run's own words (its start, its end, its
+# finish's result) are nobody's next move and have none
 MOVES = ("build", "land", "resume", "claim", "requeue", "park", "cancel", "prove")
 # the codes of a settle that buries a run found dead
 DEAD = ("died", "yard-died", "end-unproved")
@@ -169,17 +172,21 @@ def decisions(predictions, acts, cutoff):
 
 
 def coverage(passes, since, cutoff, torn):
-    """The week's passes: how many, how many were `slow` (past their period), the `holes` ([from, to]) between their
-    starts, and `over`, 24 hours of the week more than half filled by slow ones, or with no other pass, or None. TORN
+    """The week's passes: how many, how many `failed`, how many were `slow` (past their period; a cut one is, whatever its
+    clock says), the `holes` ([from, to]) between the starts of those that read (a failed or a cut one fills none), and `over`, 24 hours of the week more than half filled by slow ones, or with no other pass, or None. TORN
     rows may each be a pass on time, so with any the second rule is not judged."""
-    until, rows = since + WEEK_S, sorted(passes, key=lambda p: p["at"])
+    def late(p):
+        return bool(p.get("cut")) or p["took_s"] > p["period_s"]
+    until, rows = since + WEEK_S, sorted((p for p in passes if p.get("cut") or not p.get("failed")), key=lambda p: p["at"])
     mine = [p for p in rows if since <= p["at"] < until]
     starts = [since] + [p["at"] for p in mine] + [until]
     limits = [max(HOLE_S, 2 * p["period_s"]) for p in mine[:1] + mine] or [HOLE_S]
-    holes = [[a, b] for a, b, most in zip(starts, starts[1:], limits) if b - a > most]
+    read = [p for p in mine if not p.get("cut")]
+    holes = [[a, b] for a, b, most in zip([since] + [p["at"] for p in read], [p["at"] for p in read] + [until],
+                                          [max(HOLE_S, 2 * p["period_s"]) for p in read[:1] + read] or [HOLE_S]) if b - a > most]
     spans, seen = [], since   # the slow passes' own time, overlaps counted once
     for p in rows:
-        if p["took_s"] > p["period_s"]:
+        if late(p):
             a, seen = max(seen, p["at"]), max(seen, min(cutoff, p["at"] + p["took_s"]))
             spans += [(a, seen)] if a < seen else []
     # some fullest 24 hours start where a slow pass does or end where one does, so no others need a look
@@ -189,7 +196,7 @@ def coverage(passes, since, cutoff, torn):
     # where the running stretch with no pass on time began: a tug always late, with idle time between
     chain = since if starts[1] - since <= limits[0] else starts[1]
     for p, after, most in zip(mine, starts[2:], limits[1:]):
-        if p["took_s"] <= p["period_s"]:
+        if not late(p):
             chain = p["at"] + 1
         else:
             end = after if after - p["at"] <= most else min(after, p["at"] + p["took_s"])
@@ -197,7 +204,9 @@ def coverage(passes, since, cutoff, torn):
                 over = over or [chain, chain + DAY_S]
         if after - p["at"] > most:
             chain = after
-    return {"count": len(mine), "slow": sum(p["took_s"] > p["period_s"] for p in mine), "holes": holes, "over": over}
+    failed = sum(bool(p.get("failed")) and since <= p["at"] < until for p in passes)
+    return {"count": len(mine) + sum(bool(p.get("failed")) and not p.get("cut") and since <= p["at"] < until for p in passes),
+            "failed": failed, "slow": sum(late(p) for p in mine), "holes": holes, "over": over}
 
 
 def good_prediction(p):

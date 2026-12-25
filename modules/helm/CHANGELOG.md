@@ -269,6 +269,14 @@
   parked at its review cap resumes, as no Save's take-in wakes it. `= recommended`, as the page's Take button writes
   it, counts as the letter or set it names, and the queue read keeps to the resume's deadline.
   `tests/ask_s3_review.py` and `tests/test_ask.sh` cover dry-run parity, the same pick resuming and a different one refused.
+- queue-root-cause S2: the dry tug. `helm tug --dry --project SCOPE` runs one pass over a scope's steps: each gets its next
+  move, who makes it and by when, from the queue ref, GitHub's pull requests and the ask poll's answers. The pass logs
+  them under the core's log dir (`tug/<scope's word>/<day>.jsonl`, kept 35 days) and moves nothing. It takes the scope's
+  lease on the queue ref first, is cut a minute before its ten-minute period ends, and logs a failed pass too, with its
+  time and GitHub's quota. `--peek` prints the same table with no lease and no log. `helm tug --report --since T` scores a
+  week against the queue's ledger; `--log DIR` adds another berth's log, and `--publish --rollout T` writes the verdict
+  (`off` for the middle band, nothing for an unread week), for an attended caller only. `install.sh --plist-tug SCOPE`
+  prints the ten-minute job; nothing here loads it. `bin/tug.py`, `tests/test_tug.py`.
 - idea-entry S4 review fixes: replacement proposals retire obsolete Go/way answers and get a fresh seven-day
   window; held and killed ideas keep their words. Unselected proposal metadata no longer accumulates as feedback.
   Off-page hold/kill shares the normal Go lease builder. Canonical template identifiers survive scope-word

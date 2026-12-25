@@ -321,6 +321,20 @@
   A check that passes but leaves files behind holds the split, its hit open; a stopped hand-over keeps a
   principal-worker run's row for the typed `/finish`. An end origin never answers leaves the review record open: a held
   end would have published the split with no landing queued.
+- queue-root-cause S2: `dispatch-queue tug pass --project SCOPE --period S` takes a scope's pass lease (`passes` in
+  `tug.json`, on the scope's own queue ref, for two periods) and prints its entries, each with its park's row and what holds it.
+  Exit 5 says another host holds the lease; `--dry-run` takes none. It is refused while a live host's protocol is
+  below 4, since that host's writes drop the file. `dispatch-queue tug moves --project SCOPE [--since T]` prints the
+  moves log of the store the scope's entries live in, with the span it is whole for and the lines that do not read.
+  `holdcode.tug_row` gives every park, and every state no park describes, the ledger word of its next move, its mover and
+  its bound. Seven rows are new, for builds that `describe` called `unclassified` (`build-died`, `cut`, `host` and its
+  like, `diverged`, `built`, `handed`, `cap fix-round`) and for `pending` and `landed`; an owner's question on one stays the
+  owner's (bar `landed`). `tug pass`, the `lift --cleared --dry-run` listing and the ledger's redrive operation (which nothing
+  sends yet) read them: a `built` or `handed` park of class person leaves the listing's owner rows, and a redrive refuses
+  a `built` or `handed` park as built work. No settlement changes. The sweep stamps `wip_clear_at` when it lifts an open-PR
+  hold, every move that puts an entry back in the queue on its old put, or raises a queued landing over the
+  floor, stamps `queued_since`,
+  and `clock check` takes the tug's job for a script. `tests/test_tug_pass.py`, `tests/test_park_rows.py`.
 - ship-other-project-redo S3 (2026-12-24): the return of a ship's step built in another project. A brief in the doc's
   repo with a `Built in: F:<branch>` line is told at its fire to build nothing: it is handed each
   `docs/ship-carry/<stem>/S<m>-from-S<n>.md` its build left on F's origin/main, to commit under the doc's own `carry/`,

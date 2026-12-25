@@ -35,6 +35,9 @@ Since park-wakes-redo S2 the same table describes every park of the queue, whoev
 row, its cause, the proof that would free it, the next move, who makes it and when its card is owed (its `actor`, never
 the right-hand column above, which is settlement's word). It decides nothing:
 settlement reads `road` and `wake` of the codes above alone, as before.
+
+Since queue-root-cause S2 it is the tug's table too: `tug_row` gives a park's row, or an unparked state's (STATES), the
+ledger word of its next move, who makes it and by when. helm's `bin/tug.py` predicts by it; nothing acts on it.
 """
 import re
 import sys
@@ -310,6 +313,84 @@ _add("budget", 9, SKIPPER, "its step's attempts are spent", _NO_PROOF, _REDO)
 _add("remedy-spent", 9, SKIPPER, "its one Claude remedy ran and it holds again", _NO_PROOF, _REDO)
 _add("wake-spent", 9, SKIPPER, "no wake of its cause is left to this step", _NO_PROOF, _REDO)
 _add("unclassified", 9, SKIPPER, "a machine failure no row names", _NO_PROOF, _REDO)
+# queue-root-cause S2: the build ends of its pilot table (draft-probes/pilot_table.py) no row above named
+_add("build-died|cut", 3, SWEEP_ACT, "its run died or was cut before it ended", "its branch as that run left it",
+     "the build goes on from its branch", on="build")
+_add("host|worktree|start-merge-run|vendor-for-now", 3, SWEEP_ACT, "its host could not run it", "another host that can claim it",
+     "the same step again, that host left out", on="build")
+_add("diverged", 3, SWEEP_ACT, "its worktree and origin's branch hold different work", "the local copy kept on a backup ref",
+     "the same step again from origin's tip", on="build")
+_add("pending", 0, SWEEP_ACT, "its check gave no verdict inside the run's wait", "the tip's CI verdict", "the same step again")
+_add("cap fix-round", 0, SWEEP_ACT, "its review loop hit its cap with a fix round owed", "that round's brief on the branch",
+     "one fix round, then the review again", on="build")
+_add("built|handed", 7, LANDER, "its landing is not put yet", "the build proved on origin", "its landing is put", wake="landed",
+     deadline=None, on="build")
+_add("landed", 0, SWEEP_ACT, "its work is on main", "landed.py's proof", "that proof settles it")
+_BUILD_ENDS = {"died": "build-died", "failed": "build-died"}   # a build's end under a code whose row is a finish's
+_ENDED = ("build-died", "cut", "host", "worktree", "start-merge-run", "vendor-for-now", "diverged", "pending", "cap fix-round",
+          "landed")
+_TAKEN = ("built", "handed")   # their park is a `person` one by class, and its landing takes it all the same
+
+# queue-root-cause S2: the tug's columns on every row, and a row for each state no park describes. The tug derives these
+# each pass and, dry, only logs them; until its takeover (S6, S7) each move is still its row's `actor`'s.
+#   word    what the queue's ledger shows when the move is made (helm's tug_score.MOVES), "" for the kind's own (a build
+#           resumes, a finish's landing is put again), None where the move is the run's own or a wait: never predicted
+#   mover   who makes it: the tug itself, or whom it waits on
+#   bound   seconds from the state's start to that ledger line
+#   says    the tug's own sentence, where the row's `move` speaks of another road than its word
+# The words and the machine's 2 hours were read off the moves log of 2026-12-10..24, what followed each park.
+TUG, RUN, HOST, GITHUB, BEFORE = "tug", "run", "host", "github", "predecessor"
+MOVE_BOUND, CHECK_BOUND, MAIN_BOUND, RUN_BOUND = 2 * 3600, 90 * 60, 24 * 3600, 24 * 3600
+for _row in ROWS.values():
+    _who = _row["actor"] if _row["actor"] in (OWNER, SKIPPER) else TUG
+    _row.update(word="", mover=_who, bound=MOVE_BOUND if _who == TUG else OVERDUE)
+for _codes, _word in (
+        ("land|no-handover|vendor-clean|built-declined|launch-declined|land-ended|built|handed|review-transient|round-ref-unread", "land"),
+        ("G1r", "build"),   # its fix round is a build's put over the finish
+        ("landed|nothing-to-land|pr-closed|tip-held|landing-proof-missing|branch-gone", "prove"),
+        ("stuck-key|pr-held|hold-no-record|store-unread|apply-retry", "resume"),   # the hand-back's own wake unparks it, no put
+        ("head moved", "cancel"), ("finish-pending|ended", None)):
+    for _code in _codes.split("|"):
+        ROWS[_code]["word"] = _word
+for _code in ("nothing-to-land", "landing-proof-missing", "branch-gone"):
+    ROWS[_code]["says"] = "landed.py's proof settles it"
+for _codes, _bound in (("ci|pending", CHECK_BOUND), ("main-red|review-held", MAIN_BOUND)):
+    for _code in _codes.split("|"):
+        ROWS[_code]["bound"] = _bound
+STATES = {name: {"word": word, "mover": mover, "bound": bound, "move": move} for name, word, mover, bound, move in (
+    ("queued", "claim", HOST, MOVE_BOUND, "a host with room claims it"),
+    ("waits", None, BEFORE, OVERDUE, "the branch it waits on lands"),
+    ("room", None, HOST, OVERDUE, "the hold on it lifts, then a host claims it"),
+    ("diverged work", None, OWNER, OVERDUE, "a person settles its two copies, then a put"),
+    ("redraw", None, TUG, MOVE_BOUND, "the dispatch host's sweep draws its arm again"),
+    ("migrating", None, OWNER, OVERDUE, "a person's put, or its wake, clears the job parked in its scope's store"),
+    ("claimed", None, HOST, 30 * 60, "its run starts"),
+    ("expired", "requeue", TUG, MOVE_BOUND, "its reservation is freed and it is queued again"),
+    ("running", None, RUN, RUN_BOUND, "its run ends"),
+    ("dead", "requeue", TUG, MOVE_BOUND, "its dead run is buried and it is queued again"),
+    ("dead-landing", "land", TUG, MOVE_BOUND, "its dead run is buried and its landing put again"),
+    ("ending", None, RUN, MOVE_BOUND, "its run's outcome settles it"),
+    ("landing", "prove", GITHUB, CHECK_BOUND, "GitHub merges it on green, and that merge settles it"),
+    ("merged", "prove", TUG, MOVE_BOUND, "its merge settles it"),
+    ("red", "land", TUG, MOVE_BOUND, "its red is read against main's, then its landing goes again with the output"),
+    ("stuck", "park", TUG, MOVE_BOUND, "its closed or conflicting pull request ends this landing"),
+    ("answered", "", TUG, MOVE_BOUND, "its answer wakes it"),
+    ("moving", None, HOST, MOVE_BOUND, "its migration ends"))}
+
+
+def tug_row(name: str, finish: bool = False, park: "dict | None" = None) -> dict:
+    """The tug's word, mover, bound and move for NAME, a row of STATES or ROWS (`unclassified` for neither, so no step is
+    without one), its "" resolved. PARK is the park as `describe` read it, its `actor`, `move` and `wake`: an answer's wake
+    unparks either kind, another actor than the row's takes the move and its bound, and one that owes no move has no word."""
+    row, park = STATES.get(name) or ROWS.get(name) or ROWS["unclassified"], park or {}
+    out = {"word": row["word"], "mover": row["mover"], "bound": row["bound"], "move": row.get("says") or park.get("move") or row["move"]}
+    if out["word"] == "":
+        out["word"] = "land" if finish and park.get("wake") != "answer" and name != "answered" else "resume"
+    who = None if not park.get("actor") else park["actor"] if park["actor"] in (OWNER, SKIPPER) else TUG
+    if who and who != out["mover"]:
+        out.update(mover=who, bound=MOVE_BOUND if who == TUG else OVERDUE)
+    return dict(out, word=None) if out["move"].startswith("none is owed") else out
+
 
 # what the queue wrote before the closed table (park-prevention S2): its code is read from the end's words
 _LEGACY = {"vendor held": "held", "vendor-held": "held", "vendor cap": "cap", "vendor failed": "failed",
@@ -514,6 +595,8 @@ def _row_of(e: dict, park: dict) -> str:
     if code in _LEGACY:
         said = park.get("why") or _END_PREFIX_RE.sub("", str(park.get("reason") or ""))
         code = code_of(_LEGACY[code], said, "ci" if code == "vendor-ci-pending" else None)
+    if on == "build":
+        code = _BUILD_ENDS.get(code, code)
     refused = e.get("wf_refused")
     if on == "finish" and code == "G11" and isinstance(refused, list) and str(park.get("by") or "-").lower() in refused:
         return "workflow-scope"
@@ -532,11 +615,11 @@ def _row_of(e: dict, park: dict) -> str:
     if code == "unproved":
         opened, blank, held = _open_parts(words)
         return "ask" if opened or (held and not blank) else code
-    if (not row or code in ("other", "review-held") or code in asks) and asks.get(code, _OWNER_RE).search(words):
+    if (not row or code in ("other", "review-held") + _ENDED + _TAKEN or code in asks) and asks.get(code, _OWNER_RE).search(words):
         return "ask"
     if on == "finish" and _line_asks(e, code):
         return "ask"
-    if not row and cls == "person":
+    if (not row or code in _ENDED) and cls == "person":
         return "person"
     if code in ("other", "merge") and _MERGE_LEFT_RE.search(words):
         return "merge-left"   # before a spent budget: a redo would leave that worktree's work behind
@@ -544,7 +627,7 @@ def _row_of(e: dict, park: dict) -> str:
         return "budget"   # its attempts are spent, whatever its last one said
     if code == "other" and _OWNER_STOP_RE.search(words):
         return "person"
-    if code == "other" or not row:
+    if code in ("other",) + _ENDED or not row:
         if _POLICY_RE.search(words):
             return "policy"
         if _TRANSIENT_RE.search(words):

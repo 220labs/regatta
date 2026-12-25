@@ -445,5 +445,63 @@ for rc, n, actor in ((None, 1, "lander"), (0, 1, "lander"), (None, q.LAND_PUT_TR
     e["land_put"] = {"at": e["park"]["at"], "n": n, "rc": rc, "started": True}
     ok(read(e)["actor"] == actor and "read the queue" in read(e)["blocked"] and (actor == "owner") == (q.land_words(e)[0] == "person"),
        "  an older host's started put, try %d with rc %s, is the %s's, as the queue's own words say" % (n, rc, actor))
+print("queue-root-cause S2: the tug's columns, and the 38 rows of its pilot table each with a row, a word and a mover")
+WORDS = ("build", "land", "resume", "claim", "requeue", "park", "cancel", "prove")   # helm's tug_score.MOVES
+for name, row in list(hc.ROWS.items()) + list(hc.STATES.items()):
+    ok(row.get("move") and row.get("mover") and isinstance(row.get("bound"), int) and row["bound"] > 0
+       and row.get("word") in WORDS + ("", None), "%s has a move, a mover, a bound and a ledger word" % name)
+M, P = ("tug",), ("owner", "skipper")
+PILOT = (   # code, kind, the row, the ledger word, the pilot's mover (M a script, P a person), why this table's differs
+    ("landed", "finish", "landed", "prove", M, ""), ("nothing-to-land", "finish", "nothing-to-land", "prove", M, ""),
+    ("branch-gone", "build", "branch-gone", "prove", M, "the landed row: a branch gone with no proof is a person's to settle"),
+    ("died", "build", "build-died", "resume", M, ""), ("cut", "build", "cut", "resume", M, ""),
+    ("unproved", "build", "unproved", "resume", M, "the landed row: what a run left unproved is judged, never redone blind"),
+    ("failed", "build", "build-died", "resume", M, ""), ("no-landing", "finish", "no-landing", "land", M, ""),
+    ("other", "build", "other", "resume", M, "the landed row: an end no code names is judged first"),
+    ("host", "build", "host", "resume", M, ""), ("diverged", "build", "diverged", "resume", M, ""),
+    ("merge-conflict", "build", "wake-spent", "resume", M, "with no retry left on it: the budget was spent"),
+    ("merge", "build", "merge", "resume", M, ""), ("sandbox", "build", "sandbox", "resume", M, ""),
+    ("scope-word", "build", "scope-word", "resume", M, ""),
+    ("budget", "build", "budget", "resume", M, "S7 takes the one budget; until then a spent one is judged"),
+    ("no-brief", "build", "no-brief", "resume", P, "the landed row: a brief that lands since wakes it"),
+    ("refused-for-good", "build", "refused-for-good", "resume", P, ""),
+    ("land", "build", "land-ended", "land", M, "an end not settled yet: its landing's put or a person"),
+    ("launch-declined", "build", "launch-declined", "land", M, "the landed row: its run declined to launch, and said why"),
+    ("built", "build", "built", "land", M, ""), ("handed", "build", "handed", "land", M, ""), ("G1", "finish", "G1", "land", M, ""),
+    ("G11", "finish", "G11", "land", M, ""), ("G9", "finish", "G9", "land", M, ""),
+    ("ci", "build", "wake-spent", "resume", M, "with no retry left on it: the budget was spent"),
+    ("pending", "build", "pending", "resume", M, ""), ("waiting", None, "landing", "prove", M, "no park: the state itself"),
+    ("G1r", "finish", "G1r", "build", M, ""),
+    ("cap-review", "build", "cap-review", "resume", M, "park's question at the cap is the owner's until S11's rounds"),
+    ("cap fix-round", "build", "cap fix-round", "resume", M, ""), ("cap", "build", "cap", "resume", M, "as cap-review"),
+    ("review-held", "build", "review-held", "resume", P, "the landed row: the next review of its tip wakes it"),
+    ("G4", "finish", "G4", "land", P, "the landed row: the sweep asks keel again"), ("ask", "build", "ask", "resume", P, ""),
+    ("relayed", "build", "relayed", "resume", P, ""), ("held", "finish", "held", "land", P, ""),
+    ("stop", "finish", "stop", "land", P, "the landed row: the sweep's redo of a stop"))
+ok(len(PILOT) == 38, "every row of the pilot's table is here (%d)" % len(PILOT))
+for code, kind, name, word, who, differs in PILOT:
+    got = name if kind is None else hc.describe({"kind": kind, "state": q.PARKED}, {"code": code, "cls": "job", "at": 1})["row"]
+    t = hc.tug_row(got, kind == "finish")
+    ok((got, t["word"]) == (name, word) and (bool(differs) or t["mover"] in who),
+       "  %s: %s, %s by %s%s" % (code, got, t["word"], t["mover"], " (%s)" % differs if differs else ""))
+    ok(not differs or t["mover"] not in who or kind is None, "    and the reason it gives for another mover still holds")
+ok(not set(hc.ROWS) & set(hc.STATES), "no state hides a park's row of its name")
+for code in ("failed", "died", "cut", "diverged", "host", "pending", "landed"):
+    e, park = {"kind": "build", "state": q.PARKED}, {"code": code, "at": 1}
+    ok(hc.describe(e, dict(park, cls="job", why="open for the owner: docs/x.md D3"))["row"] == "ask"
+       and hc.describe(e, dict(park, cls="person"))["row"] == "person", "  a %s the owner holds stays the owner's" % code)
+    ok(code == "pending" or [hc.describe(e, dict(park, cls="job", why=w))["row"] for w in (
+        "the vendor checkpoint refused: the turn changed git's hooks", "HTTP 503 from the review service")] == ["policy", "transient"],
+       "  and its words still name a refusal by rule and a passing fault")
+for code in ("stuck-key", "pr-held", "hold-no-record", "store-unread", "apply-retry"):
+    ok(hc.tug_row(code, True)["word"] == "resume", "  a landing handed back as %s is unparked, no put" % code)
+ok(hc.describe({"kind": "build", "state": q.PARKED}, {"code": "built", "cls": "person", "at": 1})["row"] == "built",
+   "  a built one parks as a person's by class, and its landing takes it")
+spent = hc.describe({"kind": "build", "state": q.PARKED, "land_put": {"at": 1, "n": hc.LAND_TRIES, "started": False}},
+                    {"code": "land", "cls": "person", "at": 1})
+ok((spent["row"], hc.tug_row(spent["row"], False, spent)["mover"]) == (spent["row"], spent["actor"]) and spent["actor"] == "owner",
+   "a park whose own reading names another actor is that one's (%s)" % spent["row"])
+ok(hc.tug_row("ask", True, {"wake": "answer"})["word"] == "resume" and hc.tug_row("no such row")["mover"] == "skipper",
+   "an answer unparks a landing too, and a name no row has is the skipper's, never nobody's")
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

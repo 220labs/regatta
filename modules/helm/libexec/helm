@@ -47,6 +47,10 @@
     helm orphans [--json]           # open hold PRs with no live queue entry, each with its head's age and why
                                      #   (bin/orphanlib.py, held-orphans-steps S1, S6); writes nothing; exit 3 where a
                                      #   repo or a branch did not read
+    helm tug --dry --project SCOPE [--peek] [--json]   # the dry tug (bin/tug.py, queue-root-cause S2): each step's next
+                                     #   move, mover and deadline, logged here; moves nothing. --peek: printed alone
+    helm tug --report --project SCOPE --since T [--log DIR]... [--publish --rollout T]   # that week from T scored against
+                                     #   the queue's ledger; --publish writes tug-s2, an attended caller's word only
     helm tick [--dry-run] [--json]   # every stall on both Macs (bin/stalls.py, S1–S7), gated, acted on
                                      # when armed (bin/stalls_tick.py; chain-manager E1/E3, D4 = C)
     helm tick --arm [--by WHO] | --disarm | --status   # the tick's switch; 3 h dry after arming
@@ -1048,6 +1052,15 @@ def cmd_orphans(a):
     return 3 if res["unread"] or any(r["class"] == "unread" for r in res["rows"]) else 0
 
 
+def cmd_tug(a):
+    """`helm tug`: the dry tug's pass, and its week's report (bin/tug.py)."""
+    import tug
+    if a.report and not a.since:
+        print("helm tug --report: --since T, the first second of the week it scores", file=sys.stderr)
+        return 2
+    return tug.main(a)
+
+
 def wharf_alone(dry: bool) -> tuple:
     """`helm tick --wharf-only`: wharf's pass of the tick, alone, under the same gates as cmd_tick's — dry unless
     the tick is armed past its dry hours, and not run while the studio brake holds. ask poll runs it as its own
@@ -1893,6 +1906,12 @@ def main(argv=None):
     s.add_argument("key", choices=("skipper-wake", "helm/skipper-wake", "adopt", "helm/adopt"))
     s = sp.add_parser("adopt"); s.add_argument("--dry-run", action="store_true"); s.add_argument("--json", action="store_true")
     s = sp.add_parser("orphans"); s.add_argument("--json", action="store_true")
+    s = sp.add_parser("tug"); s.add_argument("--project", required=True); s.add_argument("--json", action="store_true")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--dry", action="store_true"); g.add_argument("--report", action="store_true")
+    s.add_argument("--peek", action="store_true"); s.add_argument("--publish", action="store_true")
+    s.add_argument("--since", type=int, default=0); s.add_argument("--rollout", type=int, default=0)   # UTC epochs
+    s.add_argument("--log", action="append", default=[])
     # `new` and `overview` are the verbs' names before rename S5, answered until S8 (bin/plan execs here)
     s = sp.add_parser("ship", aliases=["new"]); s.add_argument("topic"); s.add_argument("--id"); s.add_argument("--space")
     s.add_argument("--repo"); s.add_argument("--due", help="YYYY-MM-DD, an ISO time, or 3d / 40h from now")
@@ -2041,6 +2060,8 @@ def main(argv=None):
         return 0
     if a.cmd == "adopt":
         return cmd_adopt(a)
+    if a.cmd == "tug":
+        return cmd_tug(a)
     if a.cmd == "orphans":
         return cmd_orphans(a)
     if a.cmd == "limit":
