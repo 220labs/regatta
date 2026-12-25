@@ -18,6 +18,10 @@ Since 2026-09-29 answers also arrive as commits made in GitHub's editor on the d
 silent on failure) and, when GitHub has commits this checkout lacks, names them with the
 `memo pull` line. It never rebases — that is `memo pull`'s job.
 
+Since 2026-12-24 a prompt of picks only (`D1: B / D2: A`) gets a note too: they are the owner's answer
+if the owner typed them, and helm's `ask answer` records them (chat_picks_note; the grammar and the
+text are lib/chat_picks.py's, the rule README's "Picks typed in chat are the answer").
+
 Stdlib only; never blocks a turn.
 """
 import json
@@ -48,7 +52,11 @@ def _config_line(name):
 def _keel_cmd():
     """`keel` as the message names it: this module's own bin/keel, under `~` when it is there (the
     overlay's shim came first until B14b, 2026-10-23, which deleted it)."""
-    p = Path(__file__).resolve().parent.parent / "bin" / "keel"
+    return _tilde(Path(__file__).resolve().parent.parent / "bin" / "keel")
+
+
+def _tilde(p: Path) -> str:
+    """`p` under `~` when it is inside a home folder, else as it is."""
     import pwd
     s = str(p)
     for home in (str(Path.home()), pwd.getpwuid(os.getuid()).pw_dir):   # the login's own when HOME moved
@@ -132,6 +140,27 @@ def github_ahead(cwd: str):
         return None
 
 
+def chat_picks_note(prompt: str) -> str:
+    """The note beside a prompt that holds picks and nothing else, or "". Silent for an unattended caller (`ask` refuses
+    it the owner's route), with no helm to record the picks, and with no core. A launcher's brief or another session's
+    wrapper opens on words, which are no pick line, so the grammar alone leaves it out."""
+    lib = str(Path(__file__).resolve().parent.parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)  # cq: path-load this module's own lib/, before the core can be found
+    import chat_picks
+    if not chat_picks.picks_only(prompt):   # asked before the core is loaded: "responded" needs none, nor a whole config
+        return ""
+    import find_core
+    if not find_core.add():
+        return ""
+    import common
+    ask = common.tool("ask")
+    picks = chat_picks.prompt_picks(prompt)
+    if not picks or not ask or common.unattended_caller():
+        return ""
+    return chat_picks.prompt_note(picks, _tilde(ask), _config_line("regatta/owner"))
+
+
 def main() -> int:
     try:
         data = json.load(sys.stdin)
@@ -140,6 +169,10 @@ def main() -> int:
     # The VS Code extension prefixes which file is open (and any selection or diagnostics): noise, not a doc the owner named — it listed
     # the answered doc twice in the first live /keel run (2026-09-29) and inflates the word count.
     prompt = IDE_NOISE_RE.sub("", str(data.get("prompt", "")))
+    note = chat_picks_note(prompt)
+    if note:   # nothing but picks: no "responded" among them
+        print(note)
+        return 0
     if len(prompt.split()) > MAX_WORDS or not PATTERN.search(prompt):
         return 0
     cwd = data.get("cwd") or "."

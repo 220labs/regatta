@@ -3054,10 +3054,10 @@ def pr_findings(prose: str) -> list[str]:
 
 
 def _outside_fences(text: str):
-    """(line, outside a fenced block) — hooks/common.py's one fence rule."""
-    lines = text.splitlines()
-    for raw, inside in zip(lines, _common().fenced(lines)):
-        yield raw, not inside
+    """(line, outside a fenced block) — lib/chat_picks.py's, which reads the core's one fence rule."""
+    _common()   # finds the core for it, and keel's lib/; no core is an ImportError the callers' own guards take
+    from chat_picks import _outside_fences as outside
+    return outside(text)
 
 
 def prose_only(text: str) -> str:
@@ -3667,12 +3667,12 @@ def _common():
     """The regatta core's common.py (lib/find_core.py: the checkout this module sits in, else the config dir's `home`, else the plugin's installPath; never a copy). No core is an ImportError the callers' own guards take."""
     # Loaded once: fence_mark and scan() call this per line, and find_core reads the home file
     # and installed_plugins.json each time (1,521 lookups in one `keel open`, review of B4).
-    if "common" in sys.modules:
-        return sys.modules["common"]
     import os
     lib = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib")
-    if lib not in sys.path:
+    if lib not in sys.path:   # before the core is asked for: a caller that loaded it itself still gets lib/chat_picks.py
         sys.path.insert(0, lib)
+    if "common" in sys.modules:
+        return sys.modules["common"]
     import find_core
     try:
         hooks = find_core.hooks()

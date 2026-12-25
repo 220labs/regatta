@@ -61,7 +61,7 @@ for its existing owner provenance check; with that peer absent it refuses withou
 | `bin/paste-paths` | the Stop-hook reply lint: absolute paths and working SSH commands in a paste, a command handed inline with no fenced block, the hand-over line on a D-list, the closing and WAITING lines, the relay of an unattended run's ask |
 | `bin/owed` | is a thing a reply listed as owed already done? read-only |
 | `bin/sheep` | sessionpipe on this Mac with the private repos gated out |
-| `hooks/doc_answers.py` | UserPromptSubmit: a prompt that says a doc is answered fetches the branch first |
+| `hooks/doc_answers.py` | UserPromptSubmit: a prompt that says a doc is answered fetches the branch first; a prompt of picks only gets a note (below) |
 | `hooks/sheep_gate.py` | the gate in front of every sessionpipe hook entry: private repos stay on the machine; a confidential scope's Claude Code session sends its status (folder, repo, branch, title, model, machine, state: no prompt, assistant text, tool event or transcript turn) unless a valid `sheep.publish: all` opens it whole; guarded names, secrets, council arms, an invalid block and unread policy still send nothing; of an open Claude Code session, an event that names only its own auto-memory folder is held back alone, as is a subagent's start whose brief names a private path (its result repeats the brief and is judged as any event), and any other private path in an event's or the turn's text cuts the session to that status for good, its title as it was; a turn's end held back goes without its text; the event that fences a session which had sent something ends its row once, with no text; a Codex or Antigravity session whose launcher set `PLAN_SESSION_NAME` and `PLAN_SESSION_LAUNCH` shows that name from its first event (on sessionpipe 0.5.0 a Codex row until its turn ends); where sessionpipe would read the transcript, the turn's own words are judged by the same rule first (the last 32 MB, within 2 s, else that event is held back); a Codex tool refreshes its session's activity (once a minute), and Codex runs with their own auto-approver send no owner permission notification |
 | `skills/keel` (`/keel`) | hand a doc's D-list over and take the answers back |
 | `keel render` | a PNG per ```` ```mermaid ```` fence and per Excalidraw figure, offline in headless Chrome, so a session looks at its diagram before the hand-over; a figure's `docs/<stem>/<name>.excalidraw` → its committed `.svg`, in the doc's `Figure style:` (soft, clean, sketch) and `Figure palette:` (course, the page's dark theme; deck, white for outside; excalidraw). The page inlines a linked `.svg`, sanitised, with no library; `lint` fails a stale one. Excalidraw's drawing library, `@excalidraw/utils` (MIT, 19.6 MB), is fetched once into keel's cache folder, beside Mermaid's, and sha-pinned |
@@ -69,7 +69,7 @@ for its existing owner provenance check; with that peer absent it refuses withou
 | `skills/figure` | draw that figure from Python: the emitter (bound labels, measured text, fixedPoint arrows), the palette and panel grid. Off the allowlist for now |
 | `vendor/mermaid/` | the Mermaid pin (version, sha256, MIT license): fetched once into the cache; it draws each fence at build time, in headless Chrome, and the page carries the pictures, never the library |
 | `ui/`, `keel ui` | the shared foundation of the Course page and helm's board (helm-ui S10): the helm council's tokens (`tokens.css`: paper and ink, the flag's blue, four tiers, five statuses, ship hues, the sky strip, every text pair at 4.5:1 or better in both themes), its hand-drawn art (`art.js`, `art/`: a buoy per tier, flags, the sloop, the finish, the fireworks) and the fx layer (`fx.js`, `fx.css`: the rainbow press light, settling buoys, the save strip's motion, ticking counts, the fireworks, reduced motion, `?fx=<show>&t=<ms>` frozen frames), the decision component (helm-ui S8: `decision.css`, `decision.js` as `window.KDC`, drawn by `decision_html(item, ctx)`), and the Action plan's step cards and the Requirements rows (keel-requirements S1 and S4: `plan.css`, drawn by `step_card_html` and `req_row_html`). Inlined into the Course page, which is built on its tokens since S9 (until then under `@layer foundation`); helm's board takes it through `foundation_head()` from S3; `keel ui list`, `cat`, `write <dir>`, `sheet [<file>]` (the whole set on one page) and `check` (the files, 156 contrast pairs over light, dark and night, the drawings against `art.js` with node, and in headless Chrome a frame per effect at 1440 and the still sheet at 720 and a true 390, both themes, and under reduced motion; `--shots <dir>` keeps a PNG of each) |
-| `lib/chat_picks.py` | picks the owner types in chat: the `ask answer` form that records one, and `keel line`'s note that a local course's picks are taken there |
+| `lib/chat_picks.py` | picks the owner types in chat: their grammar, the `ask answer` form that records one, the note beside a prompt of picks only, and `keel line`'s note that a local course's picks are taken there |
 | `lib/scope_publish.py` | whether a confidential scope's doc may go to its Team (`scope_sheep`'s block, the guarded names and `rules/` kept out), the CLI's Team floor, and the check of a deploy's answer against the Team |
 | `tests/check.sh` | the fifteen suites; no network |
 
@@ -107,7 +107,7 @@ renew an old Void; a `Picked.` or `Design pass.` history release still counts wh
 
 Peers, each optional and found through the core's `tool()` (the design's G9–G11, G24, G33):
 helm's `asklib.py`, `surfaces.py` and `ask` (without them no relay check and no listener
-reminder, a relayed answer reads as the owner's, and `keel line` says nothing of picks typed in chat), wharf-runs' `dispatch-rc` (no run told alive),
+reminder, a relayed answer reads as the owner's, and `keel line` and `doc_answers` say nothing of picks typed in chat), wharf-runs' `dispatch-rc` (no run told alive),
 atlas's `docs-index` (no record banner stamped), lighthouse's `claude-settings` (`sheep gate`
 refuses to write settings), wharf-runs' `hail` and `harness` (the lookout reaches no session and
 records the event as if none were live), `pickup`, `dispatch` and `autofinish` (no run starts: a
@@ -128,6 +128,14 @@ read 2026-10-24):
 | Free | the spacesheep page: the form, comments, versions, and its Save (`live_events`, not listed as paid: assumed on Free, unverified). Each publish goes in the core's `sheep/deploys.jsonl`, shared with helm; keel never skips a page, warns at 90 % of this Mac's part of the 400-a-day cap (360 on one machine, 180 on two), once per crossing, and names a refusal for the cap as one. In the checkpoint's hook the warning is the row's `note`, which the turn's 🐑 note shows, and the plan is read from its cache only. helm's redeploys pause first, at 75 %. A conversation in a page's threads (`sheep wait`, `sheep reply`) is the only one on Free: a comment publishes nothing, so it counts against no cap. The Session tab's Talk needs Pro, so `sheep check` reads a dead control daemon here as expected, not a failure |
 | Pro | the same with a 2,000-a-day cap; sessionpipe's session reporting (Pro's session hooks), which `sheep gate` keeps the private repos out of |
 | Max | nothing more for keel |
+
+## Picks typed in chat are the answer
+
+Since 2026-12-24: picks the owner types in the owner's own session (`D1: B / D2: A`) are the answer. The session records
+each in the form [keel's skill](skills/keel/SKILL.md) gives ("An answer given in chat"), then says they are taken; it never
+sends the owner to a page, GitHub or a commit to enter them again. `hooks/doc_answers.py` says so beside a prompt that holds
+picks and nothing else, before the reply: a question, a lead-in or a request beside them is no pick. It cannot tell who
+typed, so the note grants nothing, and it stays silent in an unattended run and where helm is not installed.
 
 ## paste-paths: paste blocks that would fail in the owner's terminal
 

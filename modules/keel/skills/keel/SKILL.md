@@ -21,7 +21,8 @@ read from the session's transcript). Typed sessions only: an unattended run, one
 included (`CLAUDE_UNATTENDED`, `REGATTA_UNATTENDED` or `AUTOFINISH_CALLER_UNATTENDED` set), is refused and
 relays. Pass the letter alone (`B`), or for a `Pick: any` item the set
 (`A + C` or `none`), with nothing after: an answer that picks none reopens the item. Where helm is not
-installed, only the owner's own edit on GitHub or the local form records the answer.
+installed, only the owner's own edit on GitHub or the local form records the answer. The rule and the hook that
+reminds a session of it: README, "Picks typed in chat are the answer".
 
 **When a memo channel fails** (a page that will not load, a Save that does not arrive, a mirror
 that is down), take the D-answers in chat and record them as above.

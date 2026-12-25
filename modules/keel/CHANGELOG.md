@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A prompt that holds picks and nothing else (`D1: B / D2: A`, a bullet each, `D2 B, as recommended`) gets a note before the
+  reply (`hooks/doc_answers.py`): the picks, helm's `ask answer` that records one, and to say they are taken. It names no doc
+  and grants nothing, since a prompt hook cannot tell who typed. Silent in an unattended run, on a launcher's brief or
+  another session's wrapper, on a prompt with any other line, and where helm or the core is not installed. README states
+  the rule once ("Picks typed in chat are the answer"). The pick grammar and the fence reader are in `lib/chat_picks.py`,
+  which `paste-paths` reads the fence rule from (chat-picks-gate-redo S3).
+
 - The lookout, its pass and its watch, drops a page as unasked only when helm's poll scanned that page's repo. A doc open at
   the last pass that `asks.json` lacks stays watched while its repo is in the file's `partial`, or missing from the
   `scanned` of a file that is not `whole`; a page subscribed on this host is not dropped as old by such a poll either. A

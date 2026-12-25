@@ -8529,5 +8529,119 @@ git -C "$DN" -c user.name=t -c user.email=t@t add -A
 git -C "$DN" -c user.name=t -c user.email=t@t commit -qm "Keel: docs/a.md marked done by keel landing --mark"
 printf '{"prompt": "responded", "cwd": "%s"}' "$DN" | python3 "$B/../hooks/doc_answers.py" > "$T/da.out" 2>&1
 lacks "$T/da.out" "keel serve's Save committed" "another Keel: commit is never read as serve's Save"
+
+echo "a prompt of picks only gets a note before the reply (chat-picks-gate-redo S3)"
+cat > "$T/ask-hook.py" <<'PY'
+import json, os, subprocess, sys
+# <hook> <prompt> [NAME=value …]: the hook's stdout on that prompt; its stderr and a non-zero exit are said too
+env = dict(os.environ, **dict(a.split("=", 1) for a in sys.argv[3:]))
+r = subprocess.run([sys.executable, sys.argv[1]], input=json.dumps({"prompt": sys.argv[2], "cwd": "/"}), env=env,
+                   capture_output=True, text=True)
+print(r.stdout + r.stderr + ("exit %d" % r.returncode if r.returncode else ""), end="")
+PY
+HOOK="$B/../hooks/doc_answers.py"
+pn() { python3 "$T/ask-hook.py" "$HOOK" "$@"; }
+pn 'D2: A / D1: B' > "$T/pn.out"
+has "$T/pn.out" "picks only (D1: B, D2: A). If Sam typed it, they are the answer" "a picks-only prompt: the note names the picks, and whose they are if the owner typed them"
+has "$T/pn.out" "/ask answer <doc> D<n> <letter> --from Sam --source 'Sam, chat'\`" "  the command's form, no doc named"
+has "$T/pn.out" "then say they are taken" "  record, then say they are taken"
+has "$T/pn.out" "Read a box that holds words before answering over it" "  a box that holds words is read first"
+has "$T/pn.out" "gives no leave to record them" "  and it grants nothing"
+lacks "$T/pn.out" "--force" "  with no force flag"
+lacks "$T/pn.out" ".md" "  and no doc's name"
+mv "$(cfg_own regatta/owner)" "$T/owner.kept"
+pn 'D1: B' > "$T/pn.out"
+mv "$T/owner.kept" "$(cfg_own regatta)/owner"
+has "$T/pn.out" "If the owner typed it" "with no owner named: the owner, in words"
+has "$T/pn.out" "--from owner --source 'owner, chat'" "  and the name ask reads as the owner's route"
+for tag in ide_opened_file ide_selection ide_diagnostics; do
+  pn "<$tag>The user opened notes.md
+why D9: C?</$tag>
+D1: B" > "$T/pn.out"
+  has "$T/pn.out" "picks only (D1: B)" "picks under the editor's <$tag> block get the note, and the block's words none"
+done
+WORDY="$(python3 -c 'print("\n".join("- D%d: B, as recommended" % i for i in range(1, 31)))')"
+pn "$WORDY" > "$T/pn.out"
+has "$T/pn.out" "D29: B, D30: B)" "  thirty bullets, past the responded prompt's word count, too"
+check "$(pn 'why D1: B?')" "" "a question gets no note"
+check "$(pn 'D1: B
+and fix the typo in S2')" "" "a pick beside a request gets none"
+check "$(pn 'D1: B
+```
+fix the login bug
+```')" "" "  and so does a pick above a fenced block"
+check "$(pn '<agent-message>
+D1: B
+</agent-message>')" "" "another session's wrapper is no pick line: silent"
+check "$(pn 'You are an unattended session started by dispatch on host-x.
+D1: B')$(pn 'Task: build S3
+D1: B')" "" "a launcher's brief: silent"
+for name in CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED; do
+  check "$(pn 'D1: B' "$name=dispatch")" "" "an unattended caller ($name): silent"
+done
+cat > "$T/nohelm/doc_answers.py" <<'PY'
+import os, runpy, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.environ["REAL_HOOK"]), "..", "lib"))
+import find_core
+find_core.add()
+import common
+real = common.tool
+common.tool = lambda name: None if name == "ask" else real(name)
+runpy.run_path(os.environ["REAL_HOOK"], run_name="__main__")
+PY
+REAL="$HOOK"
+check "$(HOOK="$T/nohelm/doc_answers.py"; pn 'D1: B' "REAL_HOOK=$REAL")" "" "a host without helm's ask: silent"
+sed -i.bak 's/None if name == "ask" else real(name)/real(name)/' "$T/nohelm/doc_answers.py" && rm -f "$T/nohelm/doc_answers.py.bak"
+check "$(HOOK="$T/nohelm/doc_answers.py"; pn 'D1: B' "REAL_HOOK=$REAL" | grep -c 'picks only')" 1 "  (the same stand-in with ask found gives the note)"
+mkdir -p "$T/nocore/modules/keel" "$T/nocore/config"; cp -R "$B/../hooks" "$B/../lib" "$T/nocore/modules/keel/"
+mkdir -p "$T/nocore/torn/regatta"; cp "$(cfg_own home)" "$T/nocore/torn/home"
+printf 'relative/path\n' > "$T/nocore/torn/regatta/projects"
+check "$(pn 'responded
+D1: B' "REGATTA_CONFIG=$T/nocore/torn" | grep -c 'says the answers are in a doc')" 1 "responded beside a pick keeps its own note, a core that refuses its config or not"
+check "$(HOOK="$T/nocore/modules/keel/hooks/doc_answers.py"; pn 'D1: B' "REGATTA_CONFIG=$T/nocore/config" "REGATTA_HOME=" "CLAUDE_CONFIG_DIR=$T/nocore/config")" "" "a host with no core: silent, and no error"
+
+# the grammar, with the held branch's cases (R5)
+cat > "$T/picks.py" <<'PY'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import find_core
+find_core.add()
+import chat_picks as c
+P = c.prompt_picks
+bad = []
+for text, want in (
+        ("D1: B / D2: B / D3: A", {"D1": "B", "D2": "B", "D3": "A"}), ("D2 B", {"D2": "B"}), ("D4-C", {"D4": "C"}),
+        ("D1: B, D2: B, and D3: A", {"D1": "B", "D2": "B", "D3": "A"}), ("D1=B, and D2-A", {"D1": "B", "D2": "A"}),
+        ("- D1: B\n- D2: A", {"D1": "B", "D2": "A"}), ("1. D1: B\n\n2) D2: A\r\n", {"D1": "B", "D2": "A"}),
+        ("D1: B/D2: C/D3: A", {"D1": "B", "D2": "C", "D3": "A"}), ("D1: B!", {"D1": "B"}), ("D1: B / D2: A.", {"D1": "B", "D2": "A"}),
+        ("D2 B, as recommended", {"D2": "B"}), ("D1: A, as recommended\nD2 B please", {"D1": "A", "D2": "B"}),
+        ("D1: A\nD1: B\nD2: A", {"D2": "A"}), ("D1: A\nD1: B", {}), ("", {}), (None, {}),
+        ("Why D1: A, not B?", {}), ("I don't like D1: A.", {}), ("not D1: A, please", {}), ("Compare D1: A and D1: B for me", {}),
+        ("Explain D2: B.", {}), ("D1 B/C? not sure", {}), ("> I recommend D1: B", {}), ("D1 A good idea, but let me think", {}),
+        ("see D1 A good idea", {}), ("I think D1 B is the cheaper one", {}), ("if I pick\nD1: A\nwhat happens to S3?", {}),
+        ("Compare:\nD1: A / D2: B\nvs\nD1: B / D2: A\nwhich is cheaper?", {}), ("Not these:\nD1: A\nD2: B", {}),
+        ("D1: B\nand fix the typo in S2", {}), ("```\nD1: B\n```", {}), ("D1: A + C", {}), ("D1: K", {}), ("D1: b", {})):
+    if P(text) != want:
+        bad.append("%r: %r" % (text, P(text)))
+    if want and not c.picks_only(text):
+        bad.append("picks_only refuses %r" % text)
+for text in ("D1: B\n```\nfix the login bug\n```", "D1: B\n```\nD2: A", "```\nD1: B\n```", "D1: Aand D2: B", "D1 A pleaseD2: B",
+             "D1: B\nwhy?", " \n", ""):
+    if c.picks_only(text):
+        bad.append("picks_only takes %r" % text)
+many = ["D%d%sB" % (i, "  ") for i in range(1, 2001)]
+for text, n in (("  ".join(many), 2000), ("  ".join(many) + " (I think)", 0), ("    ".join(many) + " (I think)", 0),
+                (", and ".join(many) + " x", 0), (" ".join(m + ", as recommended" for m in many) + " x", 0)):
+    start = time.time()
+    c.picks_only(text)
+    got = len(P(text))
+    if got != n or time.time() - start >= 1:
+        bad.append("2,000 picks: read %d of %d in %.2f s" % (got, n, time.time() - start))
+cut = lambda s: c._CMD_TAGS.sub("", c._TAGGED.sub("", s))
+if cut("<ide_diagnostics>D9: A</ide_diagnostics><bash-stdout>D8: A</bash-stdout><command-args>D1: B</command-args>") != "D1: B":
+    bad.append("the tags cut what was typed, or leave what was not")
+print("; ".join(bad) or "ok")
+PY
+check "$(python3 "$T/picks.py" "$B/../lib")" "ok" "the pick grammar: the typed shapes, nothing in prose or a fence, 2,000 picks in under a second"
 echo
 if [ "$fails" = 0 ]; then echo "all green"; else echo "$fails failing"; exit 1; fi
