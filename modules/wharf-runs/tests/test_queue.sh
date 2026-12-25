@@ -45,6 +45,8 @@ echo "the claim asks for login room first (queue-root-cause S4): tests/test_clai
 python3 "$(dirname "$0")/test_claim_admission.py" || exit 1
 echo "the commit a put or a wake found its branch at (queue-root-cause S16): tests/test_queue_tips.py"
 python3 "$(dirname "$0")/test_queue_tips.py" || exit 1
+echo "a parked job told to its scope's own skipper, over Talk alone (park-wakes-redo S6): tests/test_redrive_ask.py"
+python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
 echo "the receipts of each try to start a build or a landing (queue-root-cause S18, S33): tests/test_attempts.py"
 python3 "$(dirname "$0")/test_attempts.py" || exit 1
 echo "the builder kick road (kicklib.kick_builders, ssh_target): tests/test_builder_kick.py"

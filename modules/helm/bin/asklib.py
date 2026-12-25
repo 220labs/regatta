@@ -269,6 +269,26 @@ print(p)
 '''
 
 
+# Read-only, on a scope's yard: the record of argv[2]'s standing skipper there (skipper_dir()'s `<host>-<scope>.json`), {}
+# where it is missing, torn, another scope's or host's (`a` + `b-c` and `a-b` + `c` spell one file) or its pid is gone.
+# Then PEER_PROBE's own line for its session. Nothing is started and nothing written.
+PEER_STANDING = r'''
+import json, os, sys
+from pathlib import Path
+host, scope = sys.argv[1:3]
+rec = {}
+try:
+    got = json.loads((Path.home() / "Library/Logs/claude-weekly/manager" / ("%s-%s.json" % (host, scope))).read_text())
+    os.kill(int(got["pid"]), 0)
+    if isinstance(got["session"], str) and got.get("scope") == scope and str(got.get("host") or host).lower() == host:
+        rec = {k: got.get(k) for k in ("session", "name", "account", "space", "plan")}
+except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    pass
+print(json.dumps(rec))
+sys.argv[1:] = [rec.get("session") or ""]
+''' + PEER_PROBE
+
+
 def peer_alias(host):
     """The message alias for HOST (fleet name or configured ssh alias), or None for an unknown
     host or this host."""
@@ -503,7 +523,7 @@ def skipper_dir():
     return Path(os.environ.get("ASK_MANAGER_DIR") or _home() / "Library/Logs/claude-weekly/manager")
 
 
-def standing_skipper(host=None, scope=None):
+def standing_skipper(host=None, scope=None, read=None):
     """This Mac's standing skipper as the ctx fields relay() needs, or None (stray-manager M5, B1).
     With a scope, the scope's skipper instead (skipper-resilience S5): `<skipper_dir>/<host>-<scope>.json`,
     which bin/skipperlib.py's runner writes just before it execs claude (or claude-host). Without, the record is
@@ -511,7 +531,7 @@ def standing_skipper(host=None, scope=None):
     bin/manager's runner was to write (stray-manager B2, superseded by the scope skippers: read, never
     written). Either is live when its pid is alive and the registry's record of its session has a live
     pid too — a crashed one leaves a record that reads as none. No record: None, and every caller does
-    what it did before the seam."""
+    what it did before the seam. READ: the session registry's reader, this login's own (registry) by default."""
     h = host or this_host()
     if not h:
         return None
@@ -522,15 +542,78 @@ def standing_skipper(host=None, scope=None):
     sid = rec.get("session") if isinstance(rec, dict) else None
     if not sid or not pid_alive(rec.get("pid")):
         return None
-    reg = registry(sid)
+    if scope and rec.get("scope") not in (None, scope):
+        return None   # `a` + `b-c` and `a-b` + `c` spell one file: another scope's skipper
+    reg = (read or registry)(sid)
     if not reg or not pid_alive(reg.get("pid")):
         return None
-    out = {"manager": sid, "manager_host": h, "space": rec.get("space"), "plan": rec.get("plan"),
+    return _standing_ctx(rec, h, scope)
+
+
+def _standing_ctx(rec: dict, host: str, scope: "str | None") -> dict:
+    """A live standing record REC as the ctx fields relay() needs."""
+    out = {"manager": rec["session"], "manager_host": host, "space": rec.get("space"), "plan": rec.get("plan"),
            "manager_account": rec.get("account") or "",
-           "manager_name": rec.get("name") or ("skipper · %s" % (scope or h)), "standing": True}
+           "manager_name": rec.get("name") or ("skipper · %s" % (scope or host)), "standing": True}
     if scope:
         out["scope"] = scope
     return out
+
+
+def yard_skipper(scope: str, yard: "str | None", key: "str | None" = None) -> "tuple[dict | None, str | None]":
+    """(ctx, None) of SCOPE's skipper live on YARD, its configured yard (this host or one reached by the yard's own ssh
+    alias), else (None, why). The yard is judged by the one yard rule (typedask.typed_yard), KEY the repo's registry key.
+    It starts no session and notes nothing there (`helm skipper --moved` does both)."""
+    _beside()
+    import typedask
+    yard, alias, why = typedask.typed_yard(scope, yard, this_host(), key)
+    if why:
+        return None, why
+    none = "scope %s has no live skipper on its yard %s" % (scope, yard)
+    if not alias:
+        sk = standing_skipper(host=this_host(), scope=scope, read=_newest_record)   # Orca profiles too, as PEER_PROBE
+        return (dict(sk, stand_in=True), None) if sk else (None, none)
+    out, why = peer_ssh(alias, [yard.lower(), scope], PEER_STANDING)
+    if out is None:
+        return None, why
+    try:
+        rec, probe = [json.loads(x) for x in out.strip().splitlines()[-2:]]
+        live = bool(rec.get("session") and probe.get("record") and probe.get("alive") is True)
+    except (ValueError, AttributeError):
+        return None, "ssh %s: the probe printed no record" % alias
+    return (dict(_standing_ctx(rec, yard, scope), stand_in=True), None) if live else (None, none)
+
+
+def scope_road(repo: object, bound: "dict | None" = None, reg: "dict | None" = None) -> tuple:
+    """(ctx, state) of the one skipper who hears of queued work in REPO, for relay()'s `resolved`; (None, why) when there
+    is none. REPO's scope is the only one that lists it (stalls.typed_scope): with two, or a registry that does not read,
+    nobody can be told apart. BOUND, the skipper the work itself names, is taken only where it is marked that scope's
+    own, its host may still serve it (the one yard rule), its registry reads it live and it has a page to be reached on;
+    else the scope's skipper on its yard. REG: the registry the caller judged the work by. Never resolve(): its last
+    resort is this host's standing skipper, another scope's."""
+    _beside()
+    import stalls
+    scope, why, yard, key = stalls.typed_scope({"repo": repo}, reg)
+    if not scope:
+        return None, why
+    if bound and bound.get("scope") == scope and bound.get("manager") and bound.get("space") and _may_serve(scope, bound, key, reg):
+        st = ("live", "its session here") if _live_in_registries(bound["manager"]) else skipper_state(bound)
+        if st[0] == "live":
+            return dict(bound, stand_in=True), st
+    ctx, why = yard_skipper(scope, yard, key)
+    return (ctx, ("live", "the scope's skipper on its yard")) if ctx else (None, why)
+
+
+def _may_serve(scope: str, bound: dict, key: "str | None", reg: "dict | None") -> bool:
+    """Whether the host of BOUND, a skipper named when the work was put, has access to SCOPE (and to KEY's repo) still."""
+    c, here = _common(), this_host()
+    return bool(c and c.scope_yard_allowed(scope, bound.get("manager_host") or here, reg=reg, key=key, me=here)[0])
+
+
+def _beside() -> None:
+    """This folder on the path before a sibling is imported, lazily: keel's Stop lint and ask_guard load this file alone, by path."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
 
 
 def ship_scope(plan):
@@ -540,9 +623,7 @@ def ship_scope(plan):
     if not plan:
         return None
     try:
-        # lazily, and from beside this file: keel's Stop lint and ask_guard load it alone, by path
-        if str(HERE) not in sys.path:
-            sys.path.insert(0, str(HERE))
+        _beside()
         import leaselib
         rec = leaselib.read(plan)
     except Exception:   # noqa: BLE001 — Unreadable, no core, a bad id: no scope
@@ -1052,7 +1133,8 @@ class Talk:
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 res = json.loads(r.read().decode() or "{}")
-            return ("sent", "talk: %s" % (res.get("id") or "ok")) if res.get("ok", True) else ("unreachable", "talk: %s" % res)
+            taken = isinstance(res, dict) and res.get("ok", True) and not res.get("error")
+            return ("sent", "talk: %s" % (res.get("id") or "ok")) if taken else ("unreachable", "talk: %s" % res)
         except urllib.error.HTTPError as e:
             try:
                 err = json.loads(e.read().decode() or "{}")

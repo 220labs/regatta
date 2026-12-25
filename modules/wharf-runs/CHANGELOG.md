@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- park-wakes-redo S6 (2026-12-24): `redrive.tell_skipper` tells a parked job's own scope skipper about it, in `ask relay`'s
+  line. The skipper is the one the job's put named, where that is marked the scope's own and live, else the scope's on its
+  yard. Only Talk's `sent` counts as delivered: the file queue, a SendMessage hint, a refusal or a crash never does. The
+  line says why the park stays, the proof it needs and the mode it was put in. The run's own sentence stays off it. A job put from inside a confidential scope, or held
+  by a store that is not its repo's, is told to nobody. Nothing calls it before S7 (`tests/test_redrive_ask.py`).
 - sweep-normal-priority (2026-12-24): the queue's sweep job runs at launchd's normal priority (`ProcessType: Standard`), no
   longer in the background class, where its thousands of git calls ran up to 120 times slower on a loaded Mac and a pass
   took about an hour. The poll job stays in the background class, and so does the sweep `builder-host make` writes for

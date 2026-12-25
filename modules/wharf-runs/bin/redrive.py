@@ -1,16 +1,19 @@
 """The queue's park pass (docs/park-wakes-redo-2026-12-22.md): what each parked job would do next, and why it stays.
 
-dispatch-queue loads it and hands itself in as Q. Today it is the reader alone, `lift --cleared --dry-run` (S3): every
+dispatch-queue loads it and hands itself in as Q. Today it is the reader, `lift --cleared --dry-run` (S3), and
+one parked job's ask to its scope's skipper (S6, `tell_skipper`), which nothing calls before S7. The reader lists every
 park in the stores this host reaches, with holdcode's row for it (`describe`). It reads committed entries only: an outbox
 prediction or a last fetch proves nothing, so a store that does not answer is named as unread, never shown from a copy.
-It writes no queue entry, card, stand or cached judgement, and sends nothing. Every text an entry carries is scanned
+It writes no queue entry, card, stand or cached judgement; the listing sends nothing. Every text an entry carries is scanned
 (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shlex
 import time
 from typing import Any
 
@@ -226,6 +229,105 @@ def survey(q: Any, t: float) -> dict:
         notes.append("%d queued jobs wait on another branch; whether it ended unlanded needs every store read" % unjudged)
     rows.sort(key=lambda r: (r["at"], r["store"], r["key"]))
     return {"parks": rows, "stores": stores, "notes": notes, "partial": bool(unread), "unread": unread}
+
+
+# ---- the ask (S6): one parked job told to its scope's own skipper, over the one road that wakes them -----------------
+def request_id(e: dict) -> str:
+    """One id per park, the same for every host and try. It names the park, never the reservation a try is made under. A
+    listener's session knows a repeat by the whole line, which changes only where what the queue says of the park does."""
+    p = e["park"]
+    said = [e.get("job_id") or e.get("id"), e.get("branch"), e.get("lease_n"), e.get("park_gen"), p.get("at"), p.get("code"),
+            p.get("tip") or e.get("tip")]
+    return hashlib.sha256(json.dumps(said).encode()).hexdigest()[:16]
+
+
+def _mode(q: Any, e: dict) -> str:
+    """`ask relay`'s own field for the mode E was put in, the most careful of its carriers, "" where none reads."""
+    env = e["env"] if isinstance(e.get("env"), dict) else {}
+    said = [e.get("mode"), env.get("DISPATCH_MODE")] + [v for f, v in q.arg_items(e.get("args")) if f == "--mode"]
+    mode = min((m for m in said if m in q.MODE_RANK), key=q.MODE_RANK.get, default="")
+    return " — mode: %s%s" % (mode, " (nobody answers but the owner: card it)" if mode == "ask" else "") if mode else ""
+
+
+def ask_text(q: Any, store: str, k: str, e: dict, say: Any, on: str = "") -> str:
+    """`ask relay`'s ASK line for parked E: what the listing's table says of it, and why it stays. The run's own sentence
+    never goes out, only that the listing shows it: which repos are guarded is each host's own list, and the line leaves
+    the machine. No clock is read, and no value of E's can pass for a field. ON: the one host whose listing shows it."""
+    def plain(v: object) -> str:
+        return say(v).replace("\u2014", "-").replace("\u2013", "-")
+    r = row(q, store, k, e, plain, 0)
+    ref, tip = "queue:%s:%s" % (store, r["key"]), str(e["park"].get("tip") or (e.get("kind") != q.FINISH and e.get("tip")) or "")   # stop_tip: a landing leaves the tip it was given
+    topic = q.topic_of(e.get("branch") or "")
+    task = " --task " + shlex.quote(topic) if topic and plain(topic) == topic else ""
+    return ("ASK %s %s — a parked %s waits for its scope's skipper: %s — Reversible: unmarked — Recommended: %s%s — doc: %s — "
+            "from: the queue's park pass — evidence: code %s (row %s); branch %s; tip %s; job %s lease %d; parked at %s; it "
+            "stays because %s; what would move it: %s — request: %s — reply: this line approves nothing and moves nothing: "
+            "`dispatch-queue lift --cleared --dry-run`%s shows the park and the run's own words; put the remedy or a redo "
+            "proposal in a doc on that branch, and what the owner must decide goes with bin/ask relay <doc> <Dn>%s" % (
+                plain(os.path.basename(str(e.get("repo") or "").rstrip("/"))), ref, r["entry"], r["cause"], r["move"], _mode(q, e),
+                ref, r["code"], r["row"], r["branch"], tip[:12] if re.fullmatch(r"[0-9a-f]{40}", tip) else "unread", r["job"],
+                r["lease"], time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(r["at"])) if r["at"] else "an unrecorded time",
+                r["stays"], r["proof"], request_id(e), " on " + plain(on) if on else "", task))
+
+
+def _bound(ask: Any, e: dict) -> dict:
+    """The skipper E's own put named, as relay()'s fields, with the scope it was marked for. Never this process's
+    environment: a sweep inherits whoever started it."""
+    env = e["env"] if isinstance(e.get("env"), dict) else {}
+    named = {f: ask.helmlib.env(w, env) for f, w in (("manager", "skipper"), ("manager_host", "skipper_host"),
+                                                     ("manager_account", "skipper_account"))}
+    return dict(named, scope=env.get("DISPATCH_SKIPPER_SCOPE"), space=env.get("DISPATCH_PLAN_SPACE"))
+
+
+def _fenced_off(q: Any, s: Any, e: dict, reg: dict) -> str:
+    """Why E's words may reach no skipper, or "": an entry put from inside a confidential scope for another repo has none
+    (dispatch's skipper_env), nor has one a confidential scope's own store holds for a repo that is not its own."""
+    own = getattr(s, "scope", None)
+    if e.get("confined") or e.get("spawn") or own == "_spawn":   # that folder's entries drop the word
+        return "it was put from inside a confidential scope: no session is its skipper"
+    repo = str(q.repo_path(e.get("repo") or "/nonexistent"))
+    if q.after_fence(repo, s, False, q.common.scope_resolver(reg)):
+        return "its repo is a confidential scope's, and this store is not that scope's own"
+    held = [n for n in q.common.confidential_scopes(reg=reg) if own in (n, q.scope_word(n))]
+    if held and not any(q.common.scope_of_repo(e.get("repo"), reg={"scopes": {n: reg["scopes"][n]}})[0] for n in held):
+        return "a confidential scope's store holds it, and its repo is not that scope's"
+    return ""
+
+
+def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool, str]":
+    """(delivered, why): parked E's proposal sent to the live skipper of its repo's one scope. Delivered is Talk's own
+    `sent` (it took the message; whether the skipper's listener was up it does not say) and nothing else: no road that
+    waits for a prompt or a model's tool call is tried, and a refusal, a timeout or a crash is not delivered. It reserves
+    nothing, writes nothing on the queue and tries once: the caller (S7) holds the reservation before it and records what
+    this returns. Who hears it is judged by the one registry read the fence was."""
+    try:
+        registry = q.common.read_registry()
+        if registry[1]:
+            return False, "the scope registry does not read: no scope's skipper can be told"
+        reg = registry[0] or {}
+        say = scanner(q, registry)
+        if q.ledger_state(e) != q.PARKED or not isinstance(e.get("park"), dict):
+            return False, "it is not parked"
+        d = q.hold_mod().describe(e, e["park"])
+        if d["actor"] == q.hold_mod().OWNER or d["deadline"] is None:
+            return False, "it is the owner's" if d["deadline"] is not None else "it is built work"
+        off = _fenced_off(q, s, e, reg)
+        if off:
+            return False, off
+        ask, why = q.helm_ask()
+        if not ask:
+            return False, say(why)
+        ctx, state = ask.asklib.scope_road(e.get("repo"), _bound(ask, e), reg)
+        if not ctx:
+            return False, say(state)
+        text = ask_text(q, store_said(q, s, say, registry), k, e, say, "" if isinstance(s, q.Fleet) else q.host_name())
+        name, verdict, detail, tried = ask.asklib.relay(
+            ctx, text, [n for n in ask.surfaces.row("ask.relay") if n == "talk"], resolved=(ctx, state))
+        if (name, verdict) == ("talk", "sent"):
+            return True, say(detail)
+        return False, say("; ".join([str(detail)] + ["%s: %s" % x for x in tried]))
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except a peer's crash or exit is no delivery, never the pass's end
+        return False, "the ask failed (%s)" % type(x).__name__
 
 
 def _lines(r: dict, t: float) -> "list[str]":

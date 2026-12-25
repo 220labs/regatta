@@ -70,7 +70,8 @@ Read `README.md` first. For an agent:
   not. A scope's skipper never reads the file queue: `asklib.relay` skips that road when `resolve()`
   hands it a relay in place of a missing skipper (the ctx's `stand_in`; the re-hail keeps the road,
   as a try). Test a relay rule through `bin/ask relay` too: it passes relay() a ctx already resolved,
-  which a raw-ctx case never exercises (the fifth finish review's fix review). A skipper's own relay (`SKIPPER_SCOPE`) goes to no skipper and writes no ship event: its
+  which a raw-ctx case never exercises (the fifth finish review's fix review). Queued work with no run to ask for it (a parked
+  job, park-wakes-redo S6) goes by its repo's one scope instead (`asklib.scope_road`), never through `resolve()`. A skipper's own relay (`SKIPPER_SCOPE`) goes to no skipper and writes no ship event: its
   escalation is the owner's. The
   brief starts the sidecar once and stands down on its exit 4 (the note above); a task in mode `ask`
   is never re-hailed to the skipper nor counted toward its deafness. The skipper runs with

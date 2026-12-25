@@ -899,14 +899,14 @@ from typedask import (SCOPED_RAISE, TYPED_DEAF, TYPED_STILL, scoped_run, typed_a
                       typed_answered, typed_moved_gone, typed_open_asks, typed_yard, yard_wait)
 
 
-def typed_scope(st):
+def typed_scope(st, reg=None):
     """(scope, why none, yard, key) of the run's repo: by its registry key (a nested repo's is its path under the
     projects folder, never its basename), from one read, and only when exactly one scope lists it — the first of
     two (an umbrella `*` before a confidential scope) is no fence's answer (AGENTS.md's fence trap). The scope's yard
-    comes from the same read (D1-B's road)."""
+    comes from the same read (D1-B's road), or from REG, the registry a caller that judged by it already read."""
     try:
         c = helmlib._common()
-        reg_d, torn = c.read_registry()
+        reg_d, torn = c.read_registry() if reg is None else (reg, False)
         if torn:
             return None, "the registry does not read", None, None
         repos, scopes = (reg_d.get("repos") or {}, reg_d.get("scopes") or {}) if isinstance(reg_d, dict) else ({}, {})

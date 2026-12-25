@@ -1743,6 +1743,22 @@ live sk-d skipper-dock; live sm-1 skipper
 check "$(python3 -c "import sys; sys.path.insert(0, '$B'); import asklib; s = asklib.standing_skipper(scope='dock'); print(s['manager'], s['manager_name'], s['scope'], s['standing'])")" "sk-d skipper · dock dock True" \
   "standing_skipper(host, scope): the scope's record, <host>-<scope>.json"
 check "$(python3 -c "import sys; sys.path.insert(0, '$B'); import asklib; print(asklib.standing_skipper()['manager'], asklib.standing_skipper(scope='nosuch'))")" "sm-1 None" "  without a scope, <host>.json as before; a scope with no record: None"
+printf '{"session": "sk-d", "scope": "quay", "pid": %d}' $$ > "$SMD/testhost-ferry.json"
+check "$(python3 -c "import sys; sys.path.insert(0, '$B'); import asklib; print(asklib.standing_skipper(scope='ferry'))")" "None" "  a record that names another scope: None"
+rm -f "$SMD/testhost-ferry.json"
+# park-wakes-redo S6: scope_road and yard_skipper are driven whole by wharf-runs' test_redrive_ask.py; here, Talk's own no
+cat > "$T/talk_no.py" <<'PY'
+import io, sys
+sys.path.insert(0, sys.argv[1])
+import asklib
+out = []
+for body in (b'{"id": "m1"}', b'{}', b'{"ok": false}', b'{"error": "no listener"}', b'[]'):
+    asklib.urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(body)
+    out.append(asklib.BACKENDS["talk"].send({"space": "sp", "manager": "sk-d"}, "ASK")[0])
+print(" ".join(out))
+PY
+check "$(SPACESHEEP_KEY=k SPACESHEEP_URL=https://talk.example python3 "$T/talk_no.py" "$B")" \
+  "sent sent unreachable unreachable unreachable" "  a Talk reply that says no, or is no object, is never sent"
 # the road is the ship's lease, never a path: the scope a ship's skipper.json names
 "$HM" $SHIP s5 --id s5p > /dev/null; "$HM" $SHIP s5x --id s5q > /dev/null
 python3 -c "import sys; sys.path.insert(0, '$B'); import leaselib; leaselib.write_yard('s5p', 'dock', 'testhost', 'laid by the suite')"

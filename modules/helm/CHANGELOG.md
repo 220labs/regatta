@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- park-wakes-redo S6 (2026-12-24): `asklib.scope_road(repo, bound)` finds the one skipper who hears of queued work in a
+  repo: the bound one where it is that scope's and live, else the scope's on its yard (`yard_skipper`, one read over the
+  yard's own ssh alias, which starts and notes nothing). A standing record that names another scope is no longer read as
+  this one's, and a Talk reply that is an error or no object is no longer `sent`.
 - keel-table-options S3 (2026-12-23): the denial an unattended run gets for `AskUserQuestion` asks for the D-item's
   options as `- A — …` bullets, the trade-offs table under them. Cases: `ask relay` refuses an open item whose options
   are only a table's rows, and still relays a bulleted item beside an answered one.
