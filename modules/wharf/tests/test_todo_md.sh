@@ -966,7 +966,8 @@ rm -f "$P/open/src/prose2.md"
 out=$(cd "$P/open/src" && PATH=/nonexistent "$(command -v python3)" "$TM" route 2>&1); check "$?" 4 "route with no git to find the checkout stops with exit 4, never the TODO.md road's 1"
 gh_reset; one k-held A "the cache is stale" > "$T/f.json"; (cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null)
 mk k-old > "$T/o.json"; (cd "$P/open" && "$TM" file --json "$T/o.json" >/dev/null)
-setst 'i=d["repos"]["synthetic/logbook"]["issues"]["2"]; i["created_at"]=i["updated_at"]="2026-11-01T00:00:00Z"'
+# older than the loop, and under the day past which a re-filing is a sighting
+setst 'import datetime as dt; i=d["repos"]["synthetic/logbook"]["issues"]["2"]; i["created_at"]=i["updated_at"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%SZ")'
 python3 -c 'import json,sys; h=json.load(open(sys.argv[1])); h["finding"]="the lock never frees"; o=json.load(open(sys.argv[2])); f=lambda k: {"finding": "defect "+k, "where": "bin/"+k, "found": "r", "class": "A", "size": "s", "auto": "yes", "reversible": "yes", "done_means": "d", "key": k, "body": "e"}; print(json.dumps([h]+o+[f(k) for k in ("r-one","r-two","r-three")]))' "$T/f.json" "$T/o.json" > "$T/f7.json"
 mkdir -p "$T/outbox"; hold_lock 4
 (cd "$P/open" && REGATTA_BUG_LOCK_WAIT=1 "$TM" file --json "$T/f7.json" --loop L7 >/dev/null); wait $lk
@@ -2118,6 +2119,28 @@ for age in 0 3; do
   (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KL2 >/dev/null)
   case $age in 0) want="['bug', 'latent']|0";; *) want="['bug']|1";; esac
   check "$(st24 'I["1"]["labels"]')|$(st24 'len(I["1"]["comments"])')" "$want" "  a latent bug's own words again, $age day(s) after it was filed"
+done
+# so does an open live bug, and a held one (backlog-flow S3: the desk's clocks read it), each in its own state
+for own in "bug" "bug,held" "bug,held,ops:auto,ops:failed"; do for age in 0 3; do
+  s24
+  fnd k-own "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KO1 >/dev/null)
+  setst "import datetime as dt; i=d[\"repos\"][\"synthetic/logbook\"][\"issues\"][\"1\"]; i[\"labels\"]=\"$own\".split(\",\"); i[\"created_at\"]=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=$age)).strftime(\"%Y-%m-%dT%H:%M:%SZ\")"
+  out=$(cd "$P/open" && "$TM" file --json "$T/f.json" --loop KO2 2>&1)
+  case $age in 0) want=0;; *) want=1;; esac
+  check "$(st24 'I["1"]["state"]')|$(st24 '",".join(I["1"]["labels"])')|$(st24 'len(I["1"]["comments"])')|$(st24 'len(I)')" "open|$own|$want|1" \
+    "  an open bug ($own) found again by its own words, $age day(s) after it was filed"
+done; done
+# a failed attempt's bug the desk expired opens again, held; one a run has takes no sighting
+for own in "bug,held,ops:auto,ops:failed" "bug,latent,ops:auto"; do
+  s24
+  fnd k-own "stale entries survive a reload" "bin/cache.py:40" > "$T/f.json"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KF1 >/dev/null)
+  setst "import datetime as dt; t=lambda d:(dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=d)).strftime(\"%Y-%m-%dT%H:%M:%SZ\"); i=d[\"repos\"][\"synthetic/logbook\"][\"issues\"][\"1\"]; i.update(state=\"closed\", state_reason=\"not_planned\", labels=\"$own,expired\".split(\",\"), created_at=t(40), closed_at=t(5), updated_at=t(5))"
+  (cd "$P/open" && "$TM" file --json "$T/f.json" --loop KF2 >/dev/null 2>&1)
+  case $own in (*failed) want="open|$own|1";; (*) want="closed|$own,expired|0";; esac
+  check "$(st24 'I["1"]["state"]')|$(st24 '",".join(I["1"]["labels"])')|$(st24 'len(I["1"]["comments"])')" "$want" \
+    "  an expired bug ($own) found again by its own words"
 done
 # a comment GitHub never lets this login edit holds neither the reopen nor the entry
 s24

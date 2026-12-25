@@ -37,6 +37,10 @@
   takes `intent_ref` off the same preparation.
 - ship-other-project-redo S3 (2026-12-24): a stopped landing's fix-round brief carries the build's `Steps:` and `Ship:` lines,
   and a return's `Built in:` and `Review:` lines, beside its `Tier:` line (`/finish`'s review loop).
+- backlog-flow S3 (2026-12-24): `todo-md file` posts a `Seen again` on any open bug of its repo over a day old when the
+  same finding is filed again, not only on a latent one. A live or held bug's clock in lighthouse's `ops bound` reads it;
+  before, the second filing printed `filed already` and left no trace. A bug labelled `ops:failed` counts too, open or
+  expired.
 - vendor-nas-write-guard-redo S4 (2026-12-24): the checkpoint hook judges every path by the core's `nolookup.walk` and `land`, so one
   that reaches the NAS root (`lighthouse/nas`) by a link, by another spelling of the folder above it or by a `..` after a
   link is no longer looked up there, and a `PLANS_DIR` on the NAS is no longer looked up at every unattended write. A

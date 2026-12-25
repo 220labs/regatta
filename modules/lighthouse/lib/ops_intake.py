@@ -463,3 +463,47 @@ def cmd_intake_check(o: Any, a: Any) -> int:
             bits.append("(%s)" % r["skip"])
         print("  ".join(bits))
     return 1
+
+
+def pending_rows(o: Any, cst: Dict[str, Any], st: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """({key: {row, tries}}, offset): the state's queue with the open issue rows intake.jsonl gained past its offset
+    merged in (the last row per issue; a new body or label starts its tries again), less what is classified at that
+    body and label, and what intake-state.json no longer holds open. An issue over a pass's CLASSIFY_MAX stays queued."""
+    path = o.intake_file()
+    off = cst.get("offset") or 0
+    chunk = b""
+    try:
+        if path.stat().st_size < off:
+            off = 0   # the file was replaced or cut: read it again, `done` keeps what was classified
+        with open(path, "rb") as fh:
+            fh.seek(off)
+            chunk = fh.read()
+    except FileNotFoundError:
+        off = 0
+    end = chunk.rfind(b"\n") + 1   # a torn last line waits for the next pass
+    queue = {k: q for k, q in (cst.get("pending") or {}).items() if isinstance(q, dict) and isinstance(q.get("row"), dict)}
+    for line in chunk[:end].splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get("event") not in ("seen", "opened", "reopened", "edited") \
+                or r.get("state") != "open" or not r.get("repo") or not isinstance(r.get("number"), int):
+            continue
+        key = "%s#%d" % (r["repo"], r["number"])
+        old = (queue.get(key) or {}).get("row") or {}
+        same = (old.get("body_sha"), old.get("label")) == (r.get("body_sha"), r.get("label"))
+        q = queue.get(key) if same else None
+        # `held` (judged under that label once) stays with the same words: the label's own row asks for no second reading
+        queue[key] = dict({"row": r, "tries": q["tries"] if q else 0}, **{"held": True} if q and q.get("held") else {})
+    done, aside = cst.get("done") or {}, cst.get("aside") or {}   # `aside`: what a held bug was judged at, while it is held
+    out = {}
+    for key, q in queue.items():
+        r = q["row"]
+        card = (((st.get("repos") or {}).get(r.get("repo")) or {}).get("open") or {}).get(str(r.get("number")))
+        if card is None or card.get("latent"):
+            continue   # closed or dropped since, or latent: live again, its row brings it back
+        if [r.get("body_sha"), r.get("label")] in (done.get(key), aside.get(key) if card.get("held") else None):
+            continue
+        out[key] = q
+    return out, off + end

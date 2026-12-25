@@ -1794,7 +1794,7 @@ has "$(cat "$T/out")" "refused: arming lets the desk write to GitHub unattended"
 (export REGATTA_UNATTENDED=1; unset LIGHTHOUSE_DESK; cls arm) > "$T/out" 2>&1
 check "$? $(test -e "$AF" && echo there || echo absent)" "2 absent" "…under REGATTA_UNATTENDED too"
 cls arm > "$T/out" 2>&1; check "$? $(test -e "$AF" && echo there || echo absent)" "2 absent" "…and in the desk's own job (LIGHTHOUSE_DESK set)"
-has "$(cat "$T/out")" "never arms itself" "…saying why"
+has "$(cat "$T/out")" "desk's own job never runs" "…saying why"
 echo other-host > "$(cfg_own lighthouse/ops-host)"
 (unset LIGHTHOUSE_DESK; cls arm) > "$T/out" 2>&1; check "$? $(test -e "$AF" && echo there || echo absent)" "2 absent" "…and off the ops host"
 echo "$HOSTNAME_" > "$(cfg_own lighthouse/ops-host)"

@@ -82,6 +82,14 @@
   the tidy census alone. `--check` fails a home without its jobs and only notes a standby's. The new `--role-home ROLE HOST
   --cut DATE` moves a home, with what the new one must not begin again. A registry with no line for a role keeps it on its
   old key (`aurora/host`, the intake config's `host`).
+- backlog-flow S3 (2026-12-24): `ops bound` holds each repo's live bugs to what its fixer closes. The ingest job's new
+  pass counts a repo's live, latent and held bugs and the ones a merged pull request fixed in 14 days (its bound, at
+  least 40). Over the bound it moves the bugs seen longest ago to `latent`; it closes a latent bug unseen for 14 days and
+  a held one of importance 1 to 3 unseen for 28 as not planned, labelled `expired`; and it labels proven fixes `fixed`. A
+  latent bug is no longer classified or laid. Nothing is written until `ops bound --arm`; until then its rows say `would`,
+  and `ops bound` prints the counts. Four live limits: `lighthouse/bug-bound-days`, `bug-bound-floor`, `bug-latent-days`,
+  `bug-held-days`. A bug labelled `held` is no longer laid, and is judged anew once the label goes. `ops judge` and `ops land`
+  take the pass's own comments for no word on a bug, and the pass leaves alone a bug they follow. `ops digest` shows the counts. A second `ops arm` while armed now says so and leaves the file alone.
 - `vendor_hook` looks nothing up for a Codex or Antigravity write typed under the NAS root (`lighthouse/nas`). Its own
   `.git` refusal resolved every path with `realpath` before the guards ran, so a wedged share froze a vendor session
   that secrets_guard and checkpoint would have left alone. It now asks the core's `hooks/nolookup.py`, as they do: `.git`

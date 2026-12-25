@@ -4,7 +4,7 @@ beside those changes (issue-loop S28, docs/issue-loop-2026-11-21.md). Loaded by 
   which bugs   an open `bug` of the logbook, filed by the machine account or the owner, no alarm, none a fix run has or
                failed (ops:takeable, ops:auto, ops:failed), none `ops land` follows, its head's `Repo:` a target it may
                close for and cloned here, and the first file its `Where:` names changed on origin/main after it was filed
-               (after the last comment on it or its reopening, too: a commit before that is not its fix). One whose
+               (after the last comment on it, `ops bound`'s left out, or its reopening, too: a commit before that is not its fix). One whose
                file never changed is not read. One read is read again only once its file changed since, a week later at
                the soonest; one whose words or changes did not read, or that no vendor answered, after a week
   the read     one turn with the bug's text, the machine account's and the owner's comments, newest first, and each
@@ -180,6 +180,18 @@ def share(parts: list, room: int) -> list:
     return out
 
 
+def state_file(o: Any) -> Path:
+    return o.common.LOG_DIR / "ops-judge.json"
+
+
+def owes_fix(o: Any, slug: str, n: int, now: float) -> bool:
+    """Whether a read of bug N of logbook SLUG found its fix and the hand-over to `ops land` still waits for its lock."""
+    st = ops_land.read_json(state_file(o))
+    owed = st.get("owed") if st.get("log") == slug else None
+    e = owed.get(str(n)) if isinstance(owed, dict) else None
+    return isinstance(e, dict) and e.get("verdict") == "fixed" and now - (o.num(e.get("at")) and e["at"] or 0) <= WEEK
+
+
 def held(o: Any, clone: Path, names: list, path: str, rev: str) -> list:
     """Those of NAMES a file at REV holds: one under modules/ for a bug whose own file PATH is there, else any file."""
     under = ["--", "modules/"] if path.startswith("modules/") else []
@@ -191,7 +203,7 @@ class Judge:
 
     def __init__(self, o: Any, now: float) -> None:
         self.o, self.now, self.rows = o, now, []
-        self.path = o.common.LOG_DIR / "ops-judge.json"
+        self.path = state_file(o)
         reg, torn = o.common.read_registry()
         if torn:
             raise o.Refused("the registry does not read")
@@ -280,10 +292,11 @@ class Judge:
     def prompt(self, b: SimpleNamespace) -> "tuple[str, list]":
         """(the read's prompt, the commits a `fixed` may cite: the listed ones whose change it shows whole), or ("", [])
         where its file did not change since the last word on the bug: a commit before a comment or a reopen is not its
-        fix, whoever made it. A stranger's words go to no vendor."""
+        fix, whoever made it, bar `ops bound`'s of a move or an expiry. A stranger's words go to no vendor."""
         said = sorted(((self.o.epoch(c.get("updated_at") or c.get("created_at")) or self.now, str(c.get("body") or "").strip(),
                         ops_land.filer_of(c, self.me, self.owner)) for c in self.o.gh_lines(
-                            "repos/%s/issues/%d/comments?per_page=100" % (self.log, b.n))), reverse=True)
+                            "repos/%s/issues/%d/comments?per_page=100" % (self.log, b.n))
+                        if not (ops_land.bound_said(c) and ops_land.filer_of(c, self.me, self.owner) != "other")), reverse=True)
         base = self.base(b, max([b.at, self.land.gh.reopened_at(self.log, b.n)] + [at for at, _text, _by in said]))
         b.bases = [self.base(b, b.at), base]
         span = ["%s..%s" % (base, b.main), "--", b.path]

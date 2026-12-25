@@ -75,6 +75,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+# the last line of a comment of `ops bound`'s: `moved` or `expired`, and when (lib/ops_bound.py, MARK)
+BOUND_MARK = re.compile(r"<!-- ops-bound: (moved|expired) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->")
 # days after a bug was taken (ops:auto) with no pull request: the attempt failed. Counted from the desk's first sight of
 # ops:auto, which S10's starter puts on before its seed, so the run's wait in the fleet queue is inside it, and a fix at
 # normal priority waits behind everything a person started: two weeks, not days (the build review, round 1)
@@ -612,19 +614,25 @@ def logbook_routed(key: str, reg: dict, log: str, common: object) -> bool:
     return len(vals) == 1 and routes(json.loads(next(iter(vals))))
 
 
-def left_names(body: str, slug: str, number: int, key: str) -> bool:
-    """True when the first column-0 claim line of BODY that lists bug NUMBER of logbook SLUG, by its ref or its KEY,
-    in the list right after its keyword (CLAIM_HEAD), is a `Left:`: a hand fix whose newest word on its own bug left
-    it closes nothing by its Lead line (wharf's pr writes none then; this is the desk's own check of the merged body).
-    The first line decides, as claims() reads a body (pr ready writes the newest word first): an older `Left:` a later
-    `Covers:` took back leaves the Lead line standing (review round desk2)."""
+def claim_on(body: str, slug: str, number: int, key: str) -> "str | None":
+    """The keyword (`Covers`, `Duplicate`, `Left`) of the first column-0 claim line of BODY that lists bug NUMBER of
+    logbook SLUG, by its ref or its KEY, in the list right after its keyword (CLAIM_HEAD), or None: the newest word on
+    the bug decides it."""
     for line in str(body or "").replace("\r\n", "\n").split("\n"):
         head = CLAIM_HEAD.match(line.rstrip())
         hl = head.group(0) if head else ""
         if any(s.casefold() == str(slug).casefold() and int(n) == int(number) for s, n in re.findall(_REF, hl)) \
                 or (key and key in re.findall(_KEY, hl)):
-            return line.startswith("Left:")   # the newest word on the bug decides it
-    return False
+            return line.split(":", 1)[0]
+    return None
+
+
+def left_names(body: str, slug: str, number: int, key: str) -> bool:
+    """True when the first claim line of BODY that names bug NUMBER of logbook SLUG, by its ref or its KEY (claim_on), is
+    a `Left:`: a hand fix whose newest word on its own bug left it closes nothing by its Lead line (wharf's pr writes none then; this is the desk's own check of the merged body).
+    The first line decides, as claims() reads a body (pr ready writes the newest word first): an older `Left:` a later
+    `Covers:` took back leaves the Lead line standing (review round desk2)."""
+    return claim_on(body, slug, number, key) == "Left"
 
 
 def lead_line(body):
@@ -938,13 +946,16 @@ class Pass:
 
     def reworded(self, b: dict) -> Optional[float]:
         """The time of the newest comment but the desk's own on bug B since `ops judge` read it, 0 for none, None when they
-        do not read. Its fix is a vendor's word, so a later one on the bug outweighs it."""
+        do not read. Its fix is a vendor's word, so a later one on the bug outweighs it, a stranger's that ends on the
+        bound's marker included."""
+        me, owner = getattr(self, "trusted", (None, None))
         try:
             cs = self.o.gh_lines("repos/%s/issues/%d/comments?per_page=100" % (b["slug"], b["number"]))
         except self.o.Refused:
             return None
         at = [self.o.epoch(c.get("updated_at") or c.get("created_at")) or self.now for c in cs
-              if not re.search(r"<!-- ops-desk: [^\n]* -->\s*\Z", str(c.get("body") or ""))]
+              if not re.search(r"<!-- ops-desk: [^\n]* -->\s*\Z", str(c.get("body") or ""))
+              and not (bound_said(c) and filer_of(c, me, owner) != "other")]
         return max([t for t in at if t > b["seen"]] or [0])
 
     def ride(self, key, b, tslug):
@@ -1389,6 +1400,11 @@ def read_json(path):
     return d if isinstance(d, dict) else {}
 
 
+def bound_said(c: dict) -> bool:
+    """Whether comment C is `ops bound`'s own of a move or an expiry: it says nothing of whether the bug still stands."""
+    return bool(re.search(BOUND_MARK.pattern + r"\s*\Z", str(c.get("body") or "")))
+
+
 @contextlib.contextmanager
 def lock_held(o: Any) -> Iterator[bool]:
     """The land lock for one act of classify's, or False where another pass holds it: `ops judge` joins a bug under it."""
@@ -1400,10 +1416,11 @@ def lock_held(o: Any) -> Iterator[bool]:
             lock.close()
 
 
-def handed(o: Any, key: str) -> dict:
+def handed(o: Any, key: str, whole: bool = False) -> dict:
     """S27: the bug KEY as this file's state has it now, where a merged pull request names it (`Lead:`, `Covers:`, the
-    judge's guess) and its close waits for proof, so a label would start a second run; else {}."""
-    bugs = read_json(state_file(o)).get("bugs")
+    judge's guess) and its close waits for proof, so a label would start a second run; else {}. WHOLE: a file that does
+    not read is o.Refused, not an empty one."""
+    bugs = (read_state(o) if whole else read_json(state_file(o))).get("bugs")
     b = bugs.get(key) if isinstance(bugs, dict) else None
     return b if isinstance(b, dict) and b.get("hand") and b.get("state") not in ENDED else {}
 
@@ -1454,9 +1471,13 @@ def write_rows(path, rows):
 
 
 def read_state(o: Any) -> dict:
-    """ops-land.json for another pass than land's own: {} where there is none, o.Refused where it does not read, so a
-    torn file is never written back as an empty one."""
-    path = state_file(o)
+    """ops-land.json for another pass than land's own (`read_whole`)."""
+    return read_whole(o, state_file(o))
+
+
+def read_whole(o: Any, path: Path) -> dict:
+    """The state file at PATH: {} where there is none, o.Refused where it does not read, so a torn file is never taken for
+    an empty one, nor written back as one."""
     try:
         st = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -1594,38 +1615,52 @@ def armed(o):
     return False, "not armed (%s says so)" % p
 
 
-def cmd_arm(o, a):
-    """`ops arm`: the desk labels, comments, closes and reopens (S7), the owner's word on the ops host; `--off` takes it
-    back, from anyone there; `--check` says which, exit 0 armed, 3 not. The file is the ops host's own, so on another
-    host each refuses and names where to run it (exit 2); a host rule that does not read leaves `--off` writing here."""
+def owner_only(o: Any, verb: str, act: str) -> "str | None":
+    """Why this caller may not run VERB, which ACT says the effect of, or None: the owner's word, attended, on the ops
+    host."""
     code, why = o.ops_host()
     if code == 3:
-        print("ops arm: refused: %s; the switch is that host's own file, so run `ops arm%s` there" % (
-            why, " --check" if a.check else " --off" if a.off else ""), file=sys.stderr)
+        return "%s; run `%s` there" % (why, verb)
+    who = o.common.unattended_caller()
+    if who:
+        return "%s, the owner's word alone, and this caller is unattended (%s)" % (act, who)
+    if os.environ.get("LIGHTHOUSE_DESK"):
+        return "the desk's own job never runs `%s` (LIGHTHOUSE_DESK is set)" % verb
+    return why if code else None
+
+
+def cmd_arm(o, a):
+    """`ops arm`: the desk labels, comments, closes and reopens (S7), the owner's word on the ops host; `--off` takes it
+    back, from anyone there; `--check` says which, exit 0 armed, 3 not."""
+    return switch(o, a, "ops arm", arm_file(o), lambda: armed(o), "", "armed: the desk labels takeable bugs, links and closes "
+                  "their fixes, sends bugs whose file changed to a vendor to read, and closes one whose code is gone", "off: the desk labels, comments and closes nothing")
+
+
+def switch(o: Any, a: Any, verb: str, p: Any, armed_now: Any, on: str, said_on: str, said_off: str) -> int:
+    """VERB's switch, file P, on the ops host: ON is the flag that arms. The file is that host's own, so on another host
+    each refuses and names where to run it (exit 2); a host rule that does not read leaves `--off` writing here. Arming
+    what is armed changes nothing: the bound's clocks start at `at`."""
+    code, why = o.ops_host()
+    if code == 3:
+        print("%s: refused: %s; the switch is that host's own file, so run `%s%s` there" % (
+            verb, why, verb, " --check" if a.check else " --off" if a.off else on), file=sys.stderr)
         return 2
+    ok, unarmed = armed_now()
     if a.check:
-        ok, why = armed(o)
-        print("ops arm: armed (%s)" % arm_file(o) if ok else "ops arm: %s" % why)
+        print("%s: armed (%s)" % (verb, p) if ok else "%s: %s" % (verb, unarmed))
         return 0 if ok else 3
     if not a.off:
-        who = o.common.unattended_caller()
-        if who:
-            print("ops arm: refused: arming lets the desk write to GitHub unattended, the owner's word alone, and this "
-                  "caller is unattended (%s)" % who, file=sys.stderr)
+        why = owner_only(o, verb + on, "arming lets the desk write to GitHub unattended")
+        if why:
+            print("%s: refused: %s" % (verb, why), file=sys.stderr)
             return 2
-        if os.environ.get("LIGHTHOUSE_DESK"):
-            print("ops arm: refused: the desk's own job never arms itself (LIGHTHOUSE_DESK is set)", file=sys.stderr)
-            return 2
-        if code:
-            print("ops arm: refused: %s" % why, file=sys.stderr)
-            return 2
-    p = arm_file(o)
+        if ok:
+            print("%s: armed already (%s)" % (verb, p))
+            return 0
     os.makedirs(p.parent, exist_ok=True)
     tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
-    tmp.write_text(json.dumps({"armed": not a.off, "at": o.iso(time.time()), "by": "ops arm" + (" --off" if a.off else "")},
+    tmp.write_text(json.dumps({"armed": not a.off, "at": o.iso(time.time()), "by": verb + (" --off" if a.off else on)},
                               sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, p)
-    print("ops arm: %s (%s)" % ("off: the desk labels, comments and closes nothing" if a.off
-                                 else "armed: the desk labels takeable bugs, links and closes their fixes, sends bugs whose file "
-                                 "changed to a vendor to read, and closes one whose code is gone", p))
+    print("%s: %s (%s)" % (verb, said_off if a.off else said_on, p))
     return 0

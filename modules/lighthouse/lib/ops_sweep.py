@@ -520,26 +520,30 @@ def say(rows: list, summary: str, code: int, kept: bool) -> int:
     return code
 
 
-def run(o: Any, now: Optional[float] = None) -> int:
-    """The ingest job's pass, under its own lock, whose text is when the last pass began: a failed one waits its hour too, as
-    it spends the same reads."""
+def hourly(o: Any, name: str, every: int, act: Any, now: Optional[float] = None) -> int:
+    """ACT's exit code: an ingest job's pass of `ops NAME`, under its own lock, whose text is when the last pass began, at
+    most once in EVERY s: a failed one waits its time too, as it spends the same reads."""
     now = time.time() if now is None else now
-    path = o.common.LOG_DIR / "sweep.lock"
+    path = o.common.LOG_DIR / ("%s.lock" % name)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+", encoding="utf-8") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            print("ops sweep: another pass holds %s; this one skipped" % path)
+            print("ops %s: another pass holds %s; this one skipped" % (name, path))
             return 0
         lock.seek(0)
         last = lock.read().strip()
-        if re.fullmatch(r"[0-9]{1,12}", last) and 0 <= now - int(last) < SWEEP_EVERY:
+        if re.fullmatch(r"[0-9]{1,12}", last) and 0 <= now - int(last) < every:
             return 0
         lock.truncate(0)
         lock.write("%d\n" % now)
         lock.flush()
-        return say(*sweep(o), kept=False)
+        return act()
+
+
+def run(o: Any, now: Optional[float] = None) -> int:
+    return hourly(o, "sweep", SWEEP_EVERY, lambda: say(*sweep(o), kept=False), now)
 
 
 def cmd(o: Any, a: Any) -> int:

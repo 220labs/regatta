@@ -948,11 +948,11 @@ class Sweep(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             for obj, name, value in ((ops, "intake_lock", io.StringIO), (ops, "ingest", lambda **_: ([], "read", None, 1)),
                                      (ops, "run_classify", said("classify")), (ops, "run_land", said("land")),
-                                     (S, "run", said("sweep", 3)), (ops.ops_prs, "run_prs", said("prs")),
+                                     (S, "run", said("sweep", 3)), (ops.ops_bound, "run", said("bound")), (ops.ops_prs, "run_prs", said("prs")),
                                      (ops.ops_s13, "run_recur", lambda _: [])):
                 stack.enter_context(patch.object(obj, name, value))
             self.assertEqual(self.main("ingest")[0], 3)
-        self.assertEqual(order, ["classify", "land", "sweep", "prs"])
+        self.assertEqual(order, ["classify", "land", "sweep", "bound", "prs"])
 
 
 if __name__ == "__main__":

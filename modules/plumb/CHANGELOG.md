@@ -45,6 +45,7 @@
   or disputed counted and left out, a confidential scope's lines read by its own name alone. It prints counts only, for
   now; the measures follow in S21 to S27. An absent, torn or malformed registry is refused (`tests/step-report.sh`).
 - The day report reads `ops judge`'s close of a bug whose code is gone as a closer's, not as nobody's (issue-loop S28).
+- The day report reads `ops bound`'s close of an unseen bug as a closer's too (backlog-flow S3).
 - `trim report` says under its Scorecard how many drawn arms that did not start their build were drawn again, by cause and
   by arms (wharf-runs' `dispatch-queue rotation redraws --cached`, this host's last fetch; queue-root-cause S37), since
   those assignments are not random.

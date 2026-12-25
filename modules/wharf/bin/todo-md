@@ -1725,17 +1725,18 @@ def seen_rec(a, dest, op):
 
 
 def resting_holder(a, key, rows, op):
-    """The one issue of ROWS (key_hits') when it is this repo's bug at rest, which its own key's return puts back (R9):
-    closed as expired in the last 30 days, or open and `latent` for over a day with OP's own words (a call run again
-    is no sighting of the bug it has just filed). Else None: a key any other issue holds is in use as before."""
+    """The one issue of ROWS (key_hits') when it is this repo's bug whose clock its own key's return starts again (R8,
+    R9, R19): closed as expired in the last 30 days, or open (live, held or latent) for over a day with OP's own words (a
+    call run again is no sighting of the bug it has just filed). Else None: a key any other issue holds is in use as
+    before."""
     it, tg = rows[0] if len(rows) == 1 else {}, gate_mod()
     labels = _label_names(it.get("labels"))
-    if "bug" not in labels or labels & set(SAME_SKIP) or cand_repo(it) != key:
+    if "bug" not in labels or tg.off_road(labels, SAME_SKIP) or cand_repo(it) != key:
         return None
     made = tg.parse_iso_ts(it.get("created_at"))
-    latent = (it.get("state") == "open" and "latent" in labels and made is not None and time.time() - made > 86400
-              and a.has_op(str(it.get("body") or ""), op))
-    return it if latent or tg.is_recent_expired(it) else None
+    again = (it.get("state") == "open" and made is not None and time.time() - made > 86400
+             and a.has_op(str(it.get("body") or ""), op))
+    return it if again or tg.is_recent_expired(it) else None
 
 
 def own_verdict(f, holder):
@@ -1754,8 +1755,10 @@ def seen_verdict(a, dest, key, f, op, end, shown=True, holder=None):
         print("judge: [%s] went to %s before: not judged again" % (f["key"], bug_said(where, rec["number"], rec.get("key"))))
         return {"seen_on": rec["number"], "seen_key": rec.get("key"), "verdict": "recorded", "tried": True}
     if holder and a.has_op(str(holder.get("body") or ""), op):
-        print("judge: [%s] is %s, %s: a Seen again comment puts it back" % (
-            f["key"], bug_said(where, holder["number"], None), "latent" if holder.get("state") == "open" else "closed as expired"))
+        print("judge: [%s] is %s, %s" % (f["key"], bug_said(where, holder["number"], None), (
+            "closed as expired: a Seen again comment puts it back" if holder.get("state") != "open" else
+            "latent: a Seen again comment puts it back" if "latent" in _label_names(holder.get("labels")) else
+            "open: a Seen again comment says it was found again")))
         return own_verdict(f, holder)
     try:
         cands, note = same_candidates(a, dest, key, f)
@@ -2028,7 +2031,7 @@ def send_seen(a, e):
         # an expiry closes `not planned` (R18): one closed as completed or a duplicate was closed by a person or the
         # desk's proof, `expired` left on it or not, and is never reopened (build review round 2)
         expired_ok = (data.get("state") == "closed" and "expired" in labels and "bug" in labels
-                      and not (labels & set(SAME_SKIP))
+                      and not gate_mod().off_road(labels, SAME_SKIP)
                       and data.get("state_reason") not in ("completed", "duplicate"))
         # closed at another time than this entry read beside `expired`: a person's close since, which a retry never
         # undoes, whether or not the comment or the reopen before it was answered

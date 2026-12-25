@@ -35,6 +35,13 @@ lighthouse/login-grant  host  none  bin/account login-grant {host}
 # the most logbook issues one pass of `ops sweep` closes (issue-loop S30; lib/ops_sweep.py): a whole number, 0 pauses it. A
 # value that does not read closes nothing.
 lighthouse/sweep-max  plain  50  bin/ops sweep --limit
+# the bound on the bugs the fixer may take (backlog-flow S3; lib/ops_bound.py), whole numbers: the days whose fixes a repo's
+# bound counts, the least it is, the days an unseen latent bug stays open, and those an unseen held one does (`off`: for
+# good). One that does not read stops the pass: nothing moves or closes.
+lighthouse/bug-bound-days  plain  14  bin/ops bound --limit bound-days
+lighthouse/bug-bound-floor  plain  40  bin/ops bound --limit bound-floor
+lighthouse/bug-latent-days  plain  14  bin/ops bound --limit latent-days
+lighthouse/bug-held-days  plain  28  bin/ops bound --limit held-days
 # the most bugs `ops judge` has a vendor read in any seven days (issue-loop S28; lib/ops_judge.py): a whole number, 0 pauses
 # it, its closes too (a bug `ops land` already follows for it still closes on proof). A value that does not read reads nothing.
 lighthouse/judge-max  plain  100  bin/ops judge --limit

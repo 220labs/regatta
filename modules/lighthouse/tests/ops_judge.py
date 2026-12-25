@@ -324,6 +324,27 @@ class Verdicts(Case):
         said = self.comments[1][0]["body"]
         self.assertTrue(day_fixed.proof_of(said, day_fixed.AFTER_CLOSE), said)
 
+    def moved(self, n, at):
+        self.comment(n, "Moved to `latent`: demo has 90 live bugs.\n\n" + ops.ops_bound.MARK % ("moved", iso(at)), at=at)
+
+    def test_the_bounds_own_comment_is_no_word_on_the_bug(self):
+        self.answers[1] = "VERDICT: fixed " + self.fix
+        self.bug(labels=("bug", "latent"))
+        self.moved(1, T0 + 20 * H)   # the fix is on main since T0 + 1 h
+        self.go()
+        self.assertEqual((len(self.asked), sorted(self.followed())), (1, ["log#1"]))
+        self.assertNotIn("Moved to `latent`", str(self.asked[0]))
+        self.moved(1, self.now + 60)   # one that lands after the hand-over
+        self.now += H
+        p = L.Pass(ops.OPS, self.now, True, self.followed())
+        p.trusted = (self.comments[1][-1]["user"]["login"], None)
+        self.assertEqual(p.reworded(p.bugs["log#1"]), 0)
+        self.comment(1, "It still fails.", at=self.now)
+        self.assertEqual(p.reworded(p.bugs["log#1"]), self.now)
+        self.moved(1, self.now + 60)   # a stranger's, with the desk's comment pasted below
+        self.comments[1][-1]["user"]["login"] = "stranger"
+        self.assertEqual(p.reworded(p.bugs["log#1"]), self.now + 60)
+
     def test_an_owed_verdict_ends_with_its_issue_or_after_a_week(self):
         self.answers[1], self.locked = "VERDICT: fixed " + self.fix, True
         self.bug()
@@ -600,7 +621,7 @@ class Verdicts(Case):
         with contextlib.ExitStack() as st:
             st.enter_context(patch.object(ops, "gh_write", lambda method, path, body: put.append(body)))
             for name, value in (("ops_config", lambda: ({"dry": True}, None)), ("gate_down", lambda: None),
-                                ("load_intake_state", lambda: {"repos": {"log": {"open": {"1": 1}}}}), ("run_gate", gate),
+                                ("load_intake_state", lambda: {"repos": {"log": {"open": {"1": {"kind": "bug", "label": "bug"}}}}}), ("run_gate", gate),
                                 ("ladder", lambda labels, f: (1, "")), ("judge_caps", lambda *a: {}), ("would_of", lambda *a: "lay"),
                                 ("is_public_twin", lambda *a, **k: False), ("extra_repos", lambda *a, **k: {}),
                                 ("held_classes", lambda *a: []), ("published_of", lambda *a: "no"), ("repo_paths", lambda *a: None)):

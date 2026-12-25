@@ -160,6 +160,12 @@ def target_own_state(data: dict[str, Any], fallback_state: str | None = None) ->
     return "latent" if "latent" in labels else "live"
 
 
+def off_road(labels: set[str], skip: tuple[str, ...]) -> set[str]:
+    """The labels of SKIP (todo-md's SAME_SKIP) among a bug's LABELS that keep a sighting off it. Its one attempt failed:
+    no run has it, so its own key's return still counts, open or expired (backlog-flow R9, R19)."""
+    return labels & (set(skip) - ({"ops:auto", "ops:failed"} if "ops:failed" in labels else set()))
+
+
 def parse_iso_ts(raw: Any) -> float | None:
     """Parse a GitHub ISO-8601 timestamp into POSIX seconds, or None if missing/malformed."""
     if not isinstance(raw, str) or not raw.strip():

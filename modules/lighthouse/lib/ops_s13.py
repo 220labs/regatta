@@ -489,7 +489,7 @@ def digest(o: Any, days: float, now: Any = None) -> dict[str, Any]:
     """The logged week's counts: verdicts, land outcomes, recovery vs disposition closes, and recurrence."""
     now = time.time() if now is None else now
     every = o.read_verdicts(now - days * 86400)
-    rows = [r for r in every if "amends" not in r]
+    rows = [r for r in every if "amends" not in r and r.get("event") != "bound"]
     d: dict[str, Any] = {
         "days": days, "verdicts": len(rows), "issues": len({r.get("key") for r in rows}),
         "by_rung": {}, "by_kind": {}, "by_would": {}, "refused": {},
@@ -519,6 +519,7 @@ def digest(o: Any, days: float, now: Any = None) -> dict[str, Any]:
     d["run_effective_usd"] = round(d["run_usd"] * ratio, 4) if ratio else None
     outcomes, recur = digest_s13(o, now - days * 86400)
     d["outcomes"], d["recur"] = outcomes, recur
+    d["bound"] = o.ops_bound.digest(o, every, now - days * 86400)
     return d
 
 
@@ -544,4 +545,8 @@ def cmd_digest(o: Any, a: Any) -> int:
     out, rc = d.get("outcomes") or {}, d.get("recur") or {}
     print("  closed:  %d recovery, %d disposition" % (out.get("recovery", 0), out.get("disposition", 0)))
     print("  recur:   %d filed, %d commented" % (rc.get("filed", 0), rc.get("commented", 0)))
+    for _, r in sorted(d["bound"]["repos"].items()):
+        print("  bound:   %s%s" % (o.ops_bound.line(r), "" if r.get("armed") else " (not armed)"))
+    if d["bound"]["events"]:
+        print("  bound:   %s" % ", ".join("%s %d" % kv for kv in sorted(d["bound"]["events"].items())))
     return 0
