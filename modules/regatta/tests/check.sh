@@ -2505,7 +2505,7 @@ def rendered():
     yield "clock", ck and ck.PROMPT_HEAD + "\n\n    regatta check"
     sk = load("modules/helm/bin/skipperlib.py", "tpl_skipperlib")
     yield "skipper brief", sk and sk.BRIEF.format(holder=sk.holder("regatta"), scope="regatta", host="host-a",
-                                                  helm="helm", ask="ask", screen="skipper-regatta")
+                                                  helm="helm", ask="ask", screen="skipper-regatta", queue="dispatch-queue")
     # read, not loaded: run-vendor's own imports are not all public. The name's line is matched too, so a reworded head fails
     sb = src("modules/wharf-runs/bin/run-vendor",
              r'return \("%s\\n\\n"\s+"(A vendor build\'s builder \(%s\) could not commit or check its work on %s)')

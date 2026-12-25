@@ -3,10 +3,12 @@
 dispatch-queue loads it and hands itself in as Q. Four parts. The reader, `lift --cleared --dry-run` (S3): every park in
 the stores this host reaches, with holdcode's row for it (`describe`). It takes committed entries only: an outbox
 prediction or a last fetch proves nothing, so a store that does not answer is named as unread, never shown from a copy. It
-writes no queue entry, card, stand or cached judgement and sends nothing. One parked job's ask to its scope's skipper (S6,
-`tell_skipper`), which nothing calls before S7. The conditional operation a pass commits (S4), whose `carry` runs at every
-put over a ledger job. And the pass (S5, last): the sweep's and `lift --cleared`'s one selection, under one switch, brake,
-time bound and cap. It moves the rows HANDLERS names and no other, and none is named yet: each later step adds its own.
+writes no queue entry, card, stand or cached judgement and sends nothing; an ask's proof may read the account's plan anew
+(the core's `plan.json`, over the network, once an hour at most). One parked job's ask to its scope's skipper (S6,
+`tell_skipper`), which the pass alone calls, under its own reservation (S7, `ask_skipper`). The conditional operation a
+pass commits (S4), whose `carry` runs at every put over a ledger job. And the pass (S5, last): the sweep's and
+`lift --cleared`'s one selection, under one switch, brake, time bound and cap. It moves the rows HANDLERS names and no
+other: today the parks no machine can move, whose skipper is asked. Each later step adds its own.
 Every text an entry carries is scanned (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
@@ -188,16 +190,33 @@ def _deadline(d: dict, at: float, t: float) -> str:
 def _stays(q: Any, e: dict, park: dict, d: dict, owner: bool) -> str:
     """Why this listing moves nothing: the row's own reason first, then a run that may still be going."""
     why = "it waits for the owner" if owner else d["blocked"] or "%s makes that move, once its proof reads" % d["handler"]
-    if d["blocked"]:
-        why = (why + "; " + d["blocked"] if owner else why) + (QUEUE_WORD if e.get("kind") == q.FINISH else "")
+    if d["handler"] == q.hold_mod().ASK_HANDLER:
+        why = "; ".join(w for w in (d["blocked"], "the park pass moves nothing here: its scope's skipper is asked" if e.get("state") == q.PARKED else
+                                    "its host's sweep has still to park it: its scope's skipper is asked after that") if w)
+    elif d["blocked"] and owner:
+        why += "; " + d["blocked"]
+    if d["blocked"] or d["handler"] == q.hold_mod().ASK_HANDLER:
+        why += QUEUE_WORD if e.get("kind") == q.FINISH else ""
     return why + ("; a run of it may still be live" if e.get("running_on") or park.get("live_on") else "")
+
+
+def described(q: Any, e: dict, park: "dict | None") -> "dict | None":
+    """holdcode's word on E's PARK, and its skipper's to answer once the pass's own tries for it are spent (R4): no wake or
+    start of this code is left at this commit, whatever its row says."""
+    hc, on = q.hold_mod(), mark(q, e)
+    d = hc.describe(e, park)
+    if d and on and d["actor"] not in (hc.OWNER, hc.SKIPPER) and d["deadline"] is not None:
+        with contextlib.suppress(LookupError, TypeError, ValueError, AttributeError):   # a spend that does not read is not spent
+            if spent(e, "tries", on["code"], on["tip"])["n"] >= TRIES:
+                d = dict(d, blocked="the pass's %d tries of it are spent" % TRIES, **hc.asked_of(e))
+    return d
 
 
 def row(q: Any, store: str, k: str, e: dict, say: Any, t: float, after: "list | None" = None) -> dict:
     """One park as the listing says it; AFTER: a queued E's predecessors, proved ended unlanded (no park of its own)."""
     hc = q.hold_mod()
     park = None if after else q.park_of(e)
-    d = hc.describe(e, park)
+    d = described(q, e, park)
     park = park if isinstance(park, dict) else {}
     at = q._num(e.get("queued_at") if after else park.get("at") or (e.get("relayed_at") if e.get("state") == q.RELAYED else 0))
     owner, job = d["actor"] == hc.OWNER, str(e.get("job_id") or e.get("id") or "")
@@ -225,7 +244,7 @@ def survey(q: Any, t: float, held: str = "") -> dict:
             try:
                 if q.ledger_state(e) == q.PARKED:
                     rows.append(row(q, store, k, e, say, t))
-                    asked += [(rows[-1], s, k, e)] if rows[-1]["row"] in HANDLERS and _mine(q, rows[-1]) else []
+                    asked += [(rows[-1], s, k, e)] if e.get("state") == q.PARKED and rows[-1]["row"] in HANDLERS and _mine(q, rows[-1]) else []
                 elif e.get("state") != "queued" or not e.get("after") or q._num(e.get("after_clear_at")):
                     continue   # the stamp: every predecessor was proved landed, and is judged no more
                 elif not whole or held or time.monotonic() >= until:
@@ -284,18 +303,24 @@ def ask_text(q: Any, store: str, k: str, e: dict, say: Any, on: str = "") -> str
     def plain(v: object) -> str:
         return say(v).replace("\u2014", "-").replace("\u2013", "-")
     r = row(q, store, k, e, plain, 0)
-    ref, tip = "queue:%s:%s" % (store, r["key"]), str(e["park"].get("tip") or (e.get("kind") != q.FINISH and e.get("tip")) or "")   # stop_tip: a landing leaves the tip it was given
+    ref, tip = "queue:%s:%s" % (store, r["key"]), stop_tip(q, e)
+    ends = [a for a in q.step_attempts(e) if a.get("cls") != "wait" and (a.get("outcome") == "failed" or a.get("cls") in q.STEP_COUNTED)]
+    try:
+        tries = "%d" % spent(e, "tries", str(e["park"].get("code") or "other"), tip)["n"]
+    except (LookupError, TypeError, ValueError, AttributeError):   # a count alone: the ask still goes out
+        tries = "an unread number of"
+    saved = "; it holds work not yet taken in, which a redo would leave behind" if _unsaved(q, e) else ""
     topic = q.topic_of(e.get("branch") or "")
     task = " --task " + shlex.quote(topic) if topic and plain(topic) == topic else ""
     return ("ASK %s %s — a parked %s waits for its scope's skipper: %s — Reversible: unmarked — Recommended: %s%s — doc: %s — "
-            "from: the queue's park pass — evidence: code %s (row %s); branch %s; tip %s; job %s lease %d; parked at %s; it "
-            "stays because %s; what would move it: %s — request: %s — reply: this line approves nothing and moves nothing: "
-            "`dispatch-queue lift --cleared --dry-run`%s shows the park and the run's own words; put the remedy or a redo "
-            "proposal in a doc on that branch, and what the owner must decide goes with bin/ask relay <doc> <Dn>%s" % (
+            "from: the queue's park pass — evidence: code %s (row %s); branch %s; tip %s; job %s lease %d; parked at %s; its "
+            "step failed %d times and the pass tried it %s times%s; it stays because %s; what would move it: %s — request: %s — "
+            "reply: this line approves nothing and moves nothing: `dispatch-queue lift --cleared --dry-run`%s shows the park and the run's own words; write the remedy or a redo "
+            "as one item of your own D-list for the owner, never on that branch, and relay it: bin/ask relay <doc> <Dn>%s" % (
                 plain(os.path.basename(str(e.get("repo") or "").rstrip("/"))), ref, r["entry"], r["cause"], r["move"], _mode(q, e),
                 ref, r["code"], r["row"], r["branch"], tip[:12] if re.fullmatch(r"[0-9a-f]{40}", tip) else "unread", r["job"],
                 r["lease"], time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(r["at"])) if r["at"] else "an unrecorded time",
-                r["stays"], r["proof"], request_id(e), " on " + plain(on) if on else "", task))
+                len(ends), tries, saved, r["stays"], r["proof"], request_id(e), " on " + plain(on) if on else "", task))
 
 
 def _bound(ask: Any, e: dict) -> dict:
@@ -322,12 +347,13 @@ def _fenced_off(q: Any, s: Any, e: dict, reg: dict) -> str:
     return ""
 
 
-def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool, str]":
+def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool | None, str]":
     """(delivered, why): parked E's proposal sent to the live skipper of its repo's one scope. Delivered is Talk's own
     `sent` (it took the message; whether the skipper's listener was up it does not say) and nothing else: no road that
     waits for a prompt or a model's tool call is tried, and a refusal, a timeout or a crash is not delivered. It reserves
-    nothing, writes nothing on the queue and tries once: the caller (S7) holds the reservation before it and records what
-    this returns. Who hears it is judged by the one registry read the fence was."""
+    nothing, writes nothing on the queue and tries once: the caller (`ask_skipper`) holds the reservation before it and records
+    what this returns. None for delivered: another host's try may still arrive, as the skipper E's put named is gone and this
+    host has no road to the scope's yard, or nobody is live on that yard and the named one sits where this host cannot ask. Who hears it is judged by the one registry read the fence was."""
     try:
         registry = q.common.read_registry()
         if registry[1]:
@@ -336,7 +362,7 @@ def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool, str]":
         say = scanner(q, registry)
         if q.ledger_state(e) != q.PARKED or not isinstance(e.get("park"), dict):
             return False, "it is not parked"
-        d = q.hold_mod().describe(e, e["park"])
+        d = described(q, e, e["park"])
         if d["actor"] == q.hold_mod().OWNER or d["deadline"] is None:
             return False, "it is the owner's" if d["deadline"] is not None else "it is built work"
         off = _fenced_off(q, s, e, reg)
@@ -345,9 +371,12 @@ def tell_skipper(q: Any, s: Any, k: str, e: dict) -> "tuple[bool, str]":
         ask, why = q.helm_ask()
         if not ask:
             return False, say(why)
-        ctx, state = ask.asklib.scope_road(e.get("repo"), _bound(ask, e), reg)
+        named = _bound(ask, e)
+        ctx, state = ask.asklib.scope_road(e.get("repo"), named, reg)
         if not ctx:
-            return False, say(state)
+            another = ask.asklib.no_scope_road(e.get("repo"), None, reg) or (
+                isinstance(s, q.Fleet) and ask.asklib.NO_SKIPPER in str(state) and ask.asklib.bound_out_of_reach(e.get("repo"), named, reg))
+            return None if another else False, say(state)
         text = ask_text(q, store_said(q, s, say, registry), k, e, say, "" if isinstance(s, q.Fleet) else q.host_name())
         name, verdict, detail, tried = ask.asklib.relay(
             ctx, text, [n for n in ask.surfaces.row("ask.relay") if n == "talk"], resolved=(ctx, state))
@@ -413,7 +442,13 @@ WAKE_ROWS = ("transient", "no-brief", "review-held")
 START_ROWS = ("G1", "G1r", "G4", "no-landing", "nothing-to-land", "G11", "failed", "died")
 BOOK = {"wake": "tries", "start": "tries", "send": "relays"}   # act: the budget it spends
 KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result"}
-CLOSES = {"start": ("started", "failed", "wait"), "send": ("sent", "failed")}   # `wait` alone refunds (a stand's, a switch's)
+CLOSES = {"start": ("started", "failed", "wait"), "send": ("sent", "failed", "wait")}   # `wait` alone refunds (a stand's, a switch's)
+
+
+def stop_tip(q: Any, e: dict) -> str:
+    """The commit parked E stopped at, NO_TIP where nobody read it: a landing's entry goes on naming the tip it was given,
+    and a budget kept under that one would start afresh with each new put."""
+    return str(e["park"].get("tip") or (e.get("kind") != q.FINISH and e.get("tip")) or NO_TIP)
 
 
 def mark(q: Any, e: dict) -> "dict | None":
@@ -422,7 +457,7 @@ def mark(q: Any, e: dict) -> "dict | None":
     if e.get("state") != q.PARKED or not isinstance(park, dict):
         return None
     return {"id": e.get("id"), "job": e.get("job_id"), "lease": q._whole(e.get("lease_n")), "gen": q._whole(e.get("park_gen")),
-            "at": park.get("at"), "code": str(park.get("code") or "other"), "tip": str(park.get("tip") or e.get("tip") or NO_TIP)}
+            "at": park.get("at"), "code": str(park.get("code") or "other"), "tip": stop_tip(q, e)}
 
 
 def receipt(q: Any, e: dict) -> "dict | None":
@@ -593,6 +628,16 @@ def _starting(q: Any, cur: dict) -> bool:
     return bool(held) and not _ran_since(cur, held["park"]["lease"])
 
 
+def _unsaved(q: Any, cur: dict) -> bool:
+    """Whether CUR's entry says it holds work no run has taken in: a snapshot (one that does not read too), a mark, or a
+    host's own copy."""
+    def untaken(field: str, *ends: str) -> bool:
+        got = cur.get(field)
+        return bool(got) and not (isinstance(got, dict) and any(got.get(end) for end in ends))
+    return bool(q._parked_held(q.landing_pin_typed(cur)) or q.vendor_unsaved(cur) or untaken("vendor_snapshot", "consumed")
+                or untaken("vendor_snapshot_completion", "consumed", "superseded"))
+
+
 def _unsafe(q: Any, cur: dict, act: str, row: str) -> str:
     """Why a wake or a start of parked CUR waits, "" when nothing on the entry stops it."""
     park, finish = cur["park"], cur.get("kind") == q.FINISH
@@ -600,9 +645,7 @@ def _unsafe(q: Any, cur: dict, act: str, row: str) -> str:
         return "refused: no %s of a park like this (%s)" % (act, row)
     if cur.get("running_on") or cur.get("claimed_by") or park.get("live_on"):
         return "refused: a run of it may still be live"
-    snap, done = cur.get("vendor_snapshot"), cur.get("vendor_snapshot_completion")
-    if q._parked_held(q.landing_pin_typed(cur)) or q.vendor_unsaved(cur) or (snap and not snap.get("consumed")) \
-            or (done and not (done.get("consumed") or done.get("superseded"))):
+    if _unsaved(q, cur):
         return "refused: it holds work not yet taken in"
     if q.land_put_of(cur).get("started") or cur.get("replace"):
         return "refused: another put of it stands"
@@ -675,8 +718,9 @@ def _close(q: Any, cur: dict, op: dict) -> str:
         return "refused: malformed"
     h = held[act]
     if op["result"] == "wait":
-        r = spent(cur, "tries", h["park"]["code"], h["tip"])
-        cur["redrive"]["tries"]["%s %s" % (h["tip"], h["park"]["code"])] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
+        book = BOOK[act]
+        r = spent(cur, book, h["park"]["code"], h["tip"])
+        cur["redrive"][book]["%s %s" % (h["tip"], h["park"]["code"])] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
     if op["result"] == "sent" and h["park"] == mark(q, cur):
         cur["redrive_receipt"] = {"park": h["park"], "rid": op["rid"], "at": op["at"]}
     _let_go(cur["redrive"], act)
@@ -687,7 +731,10 @@ def _close(q: Any, cur: dict, op: dict) -> str:
 MODE, PER_PASS = "wharf-runs/redrive", "wharf-runs/redrive-per-pass"
 BRAKE_FILE, BRAKE_KEY = ".studio-brake", "wharf-runs/brake-label"   # what wharf's brake_refusal reads (a case holds the two equal)
 PASS_BUDGET = 120   # s: no row's proof starts past it; one under way ends by the bound it is given, or by its own calls'
+ASK_S = 100   # s: one ask's own bounds together: two ssh reads, Talk's status and the post
 FIRST_S = 30   # s: what the one park every pass looks at has for its proof, however long the stores took
+NAMED_MISSED, NAMED_KEEP = "redrive-missed.json", 500   # {a park's request_id: {at, gone}}, this host's own
+NAMED_AGAIN = 24 * 3600   # s: a host that did not say whether the named skipper is there may be a laptop asleep
 UNTRIED = "0" * 40   # a commit nobody tried: what the ledger refuses there, it refuses at every tip
 
 
@@ -701,7 +748,79 @@ class Handler(NamedTuple):
     effect: Optional[Callable[..., Optional[str]]] = None
 
 
-HANDLERS: "dict[str, tuple[Handler, ...]]" = {}   # a holdcode row: its moves, the first the ledger would take now made. A step adds its own once whole
+def ask_due(q: Any, s: Any, k: str, e: dict, until: float) -> "dict | str":
+    """An ask's proof: that no machine has a move left for parked E (bar a breaker that may still free it, which the line
+    says), and that this host has a road to its scope's skipper, as the three tries are every host's together: no ssh is
+    made, and whether anyone is there is not asked. The account's plan is read last, over the network once an hour at most,
+    by the same call the send makes. The ledger judges the rest (`_act`): one delivery a park, the first ask at once."""
+    d = described(q, e, q.park_of(e))
+    if d["actor"] != q.hold_mod().SKIPPER:
+        return d["blocked"] or "its own move still stands, so nobody is asked"
+    if d["move"].startswith("none is owed"):
+        return "nobody is asked, as nothing is owed: " + d["cause"]
+    others = "another host asks" if isinstance(s, q.Fleet) else "nobody else reads its own store"
+    ask, why = q.helm_ask()
+    if not ask or not ask.asklib.sheep_key() or not ask.asklib.talk_url():
+        return why or "this host has no Talk key or address: " + others
+    road = getattr(ask.asklib, "no_scope_road", None)
+    if road is None:
+        return "the helm installed here is older than this pass: " + others
+    registry = q.common.read_registry()
+    if registry[1]:
+        return "the scope registry does not read: no scope's skipper can be told"
+    reg = registry[0] or {}
+    off = _fenced_off(q, s, e, reg) or road(e.get("repo"), _bound(ask, e), reg)
+    if off:
+        return off
+    off = _named_missed(q, e) and (road(e.get("repo"), None, reg) or ask.asklib.bound_out_of_reach(e.get("repo"), _bound(ask, e), reg))
+    if off:
+        return "the skipper its put named was not there when this host asked, and " + off
+    refused = getattr(q.common, "sheep_talk_refusal", None)   # an older core has none, as asklib's Talk.available reads it
+    no_talk = refused(ask.asklib.sheep_plan()) if refused else None
+    if no_talk:
+        return "%s: %s" % (no_talk.split(" \u2014 ")[0], others)   # the rest of that line is of a relay's file road, never tried here
+    return {"why": d["cause"]}
+
+
+def _named_missed(q: Any, e: dict) -> bool:
+    """Whether this host found the skipper E's put named not there (`_miss_named`), for this very park, and the word stands."""
+    got = q._jread(NAMED_MISSED).get(request_id(e))
+    return isinstance(got, dict) and (got.get("gone") is True or q.now() - q._num(got.get("at")) < NAMED_AGAIN)
+
+
+def _miss_named(q: Any, e: dict) -> None:
+    """Kept on this host alone: the skipper E's put named was not there. Asking again would only put off the hosts that have a
+    road to the yard or to that skipper, as each try given back delays the next for all. One read as ended is asked for no more; one whose host
+    did not say is asked for again after NAMED_AGAIN."""
+    ask, _ = q.helm_ask()
+    new = {"at": q.now(), "gone": ask.asklib.skipper_state(_bound(ask, e))[0] == "gone"}
+
+    def keep(d: dict) -> None:
+        d[request_id(e)] = new
+        for old in sorted(d, key=lambda r: q._num(q._as_dict(d[r]).get("at")))[:-NAMED_KEEP]:
+            del d[old]
+    q._jupdate(NAMED_MISSED, keep)
+
+
+def ask_skipper(q: Any, s: Any, k: str, e: dict, op: dict) -> str:
+    """An ask's effect, its reservation OP confirmed: E told to its scope's skipper. `failed` is every end that is not
+    Talk's own `sent`, a timed-out post among them, which may have arrived: the next try says the same line word for word.
+    `wait`, its try given back, where this host turned out to have nobody it could tell: it keeps that, and stays from then on."""
+    sent, why = tell_skipper(q, s, k, e)
+    q.event("redrive-ask", key="%s:%s" % (s.name, k), rid=op["rid"], sent=bool(sent), why=why)
+    if sent is None:
+        _miss_named(q, e)
+    return "sent" if sent else "wait" if sent is None else "failed"
+
+
+ASK = Handler("send", ask_due, ask_skipper)
+# the rows with nothing but an ask: holdcode's skipper rows (a case holds the two equal), and a vendor hold its remedy missed
+ASK_ROWS = ("no-commit", "prompt-cap", "other", "landing-timeout", "landing-stopped", "landing-proof-missing", "review-stopped", "unproved",
+            "review-unread", "never-started", "reservation expired", "unclaimed", "retired", "refused-for-good", "refused for good", "no-host",
+            "no-branch", "queue-refused", "max-depth", "principal", "vendor-preflight", "work-unreadable", "budget", "remedy-spent",
+            "wake-spent", "unclassified", "merge", "sandbox")
+# a holdcode row: its moves, the first the ledger would take now made. A step adds its own once whole, with ASK after it
+HANDLERS: "dict[str, tuple[Handler, ...]]" = {name: (ASK,) for name in ASK_ROWS}
 
 
 def brake(q: Any) -> str:
@@ -897,7 +1016,7 @@ def act(q: Any, s: Any, k: str, op: dict, h: Handler) -> "tuple[str, bool]":
     except Exception as x:   # noqa: BLE001  # cq: broad-except nothing goes out on a read that failed
         why = "its reservation did not read back (%s)" % type(x).__name__
     if why:
-        settle(q, s, k, op["rid"], "wait" if op["act"] == "start" else "failed")   # a hold is no try of a start's
+        settle(q, s, k, op["rid"], "wait")   # a hold is no try: nothing went out
         return "held: " + why, True
     try:
         result = h.effect(q, s, k, e, op)
@@ -992,6 +1111,9 @@ def _walk(q: Any, got: dict) -> None:
             if got["held"]:
                 got["left"] = len(rows) - i
                 break
+            if got["mode"] == "on" and h.act == "send" and i and time.monotonic() + ASK_S > until:
+                late, got["unexamined"] = list(rows[i][:3]), len(rows) - i   # the next pass starts here, where it always goes out
+                break
             result, spent_one = act(q, s, k, op, h) if got["mode"] == "on" else (commit(q, s, op, dry=True), False)
             used += spent_one
             got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=result))
@@ -1030,11 +1152,11 @@ def _said(got: dict) -> "list[str]":
 
 
 def sweep(q: Any) -> bool:
-    """The sweep's call: whether a pass ran. With no row to move none does: a second fetch of each store, every time, would
-    tell nobody anything."""
-    if HANDLERS:
-        print("".join("redrive: %s\n" % x for x in _said(run(q))), end="")
-    return bool(HANDLERS)
+    """The sweep's call: whether a pass ran. Switched off none does, and nothing is read."""
+    if q.queue_limit(MODE) == "off":
+        return False
+    print("".join("redrive: %s\n" % x for x in _said(run(q))), end="")
+    return True
 
 
 def by_hand(q: Any, as_json: bool = False) -> int:
@@ -1044,6 +1166,6 @@ def by_hand(q: Any, as_json: bool = False) -> int:
         print(json.dumps(got, sort_keys=True))
     else:
         moved = 0 if got["mode"] != "on" else sum(m["result"] in ("queued", "started", "sent") for m in got["moves"])
-        print("\n".join(_said(got) + ["%s is %s: %d moved, %d proposed, %d stay%s" % (
-            MODE, got["mode"], moved, len(got["moves"]), got["stay"], "" if HANDLERS else "; no cause has its proof built yet")]))
+        print("\n".join(_said(got) + ["%s is %s: %d moved, %d proposed, %d stay" % (
+            MODE, got["mode"], moved, len(got["moves"]), got["stay"])]))
     return 3 if got["held"] else 4 if got["unread"] else 0

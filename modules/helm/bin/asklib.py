@@ -560,6 +560,9 @@ def _standing_ctx(rec: dict, host: str, scope: "str | None") -> dict:
     return out
 
 
+NO_SKIPPER = "has no live skipper on its yard"
+
+
 def yard_skipper(scope: str, yard: "str | None", key: "str | None" = None) -> "tuple[dict | None, str | None]":
     """(ctx, None) of SCOPE's skipper live on YARD, its configured yard (this host or one reached by the yard's own ssh
     alias), else (None, why). The yard is judged by the one yard rule (typedask.typed_yard), KEY the repo's registry key.
@@ -569,7 +572,7 @@ def yard_skipper(scope: str, yard: "str | None", key: "str | None" = None) -> "t
     yard, alias, why = typedask.typed_yard(scope, yard, this_host(), key)
     if why:
         return None, why
-    none = "scope %s has no live skipper on its yard %s" % (scope, yard)
+    none = "scope %s %s %s" % (scope, NO_SKIPPER, yard)
     if not alias:
         sk = standing_skipper(host=this_host(), scope=scope, read=_newest_record)   # Orca profiles too, as PEER_PROBE
         return (dict(sk, stand_in=True), None) if sk else (None, none)
@@ -596,12 +599,49 @@ def scope_road(repo: object, bound: "dict | None" = None, reg: "dict | None" = N
     scope, why, yard, key = stalls.typed_scope({"repo": repo}, reg)
     if not scope:
         return None, why
-    if bound and bound.get("scope") == scope and bound.get("manager") and bound.get("space") and _may_serve(scope, bound, key, reg):
-        st = ("live", "its session here") if _live_in_registries(bound["manager"]) else skipper_state(bound)
+    if _binds(scope, bound, key, reg):
+        st = _bound_state(bound)
         if st[0] == "live":
             return dict(bound, stand_in=True), st
     ctx, why = yard_skipper(scope, yard, key)
     return (ctx, ("live", "the scope's skipper on its yard")) if ctx else (None, why)
+
+
+def no_scope_road(repo: object, bound: "dict | None" = None, reg: "dict | None" = None) -> str:
+    """Why this host has no road to any skipper scope_road could name, "" where it has one, whether or not anyone is live
+    there: the registries and aliases here alone, no ssh. A caller asks it before it spends a try every host shares."""
+    _beside()
+    import stalls
+    import typedask
+    scope, why, yard, key = stalls.typed_scope({"repo": repo}, reg)
+    if not scope:
+        return why
+    if _binds(scope, bound, key, reg) and (_live_in_registries(bound["manager"]) or (   # here, whatever host name its put recorded
+            peer_alias(bound["manager_host"]) if elsewhere(bound) else _bound_state(bound)[0] == "live")):
+        return ""
+    return typedask.typed_yard(scope, yard, this_host(), key)[2] or ""
+
+
+def bound_out_of_reach(repo: object, bound: "dict | None", reg: "dict | None" = None) -> str:
+    """Why this host cannot ask after BOUND, a skipper scope_road would take first: it sits on a host with no ssh alias here,
+    and may be live there. "" for any other. The registries and aliases here alone, as no_scope_road reads them."""
+    _beside()
+    import stalls
+    scope, _, _, key = stalls.typed_scope({"repo": repo}, reg)
+    if not scope or not _binds(scope, bound, key, reg) or not elsewhere(bound) or _live_in_registries(bound["manager"]) \
+            or peer_alias(bound["manager_host"]):
+        return ""
+    return "its host %s has no ssh alias here" % bound["manager_host"]
+
+
+def _bound_state(bound: dict) -> tuple:
+    """skipper_state of BOUND, a session in any of this host's registries (Orca's profiles too) read first."""
+    return ("live", "its session here") if _live_in_registries(bound["manager"]) else skipper_state(bound)
+
+
+def _binds(scope: str, bound: "dict | None", key: "str | None", reg: "dict | None") -> bool:
+    """Whether BOUND, the skipper the work names, is marked SCOPE's own, has a page, and is on a host that may serve it."""
+    return bool(bound and bound.get("scope") == scope and bound.get("manager") and bound.get("space") and _may_serve(scope, bound, key, reg))
 
 
 def _may_serve(scope: str, bound: dict, key: "str | None", reg: "dict | None") -> bool:

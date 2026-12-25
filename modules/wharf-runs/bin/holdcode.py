@@ -187,8 +187,8 @@ def wake_of(code):
 # park-wakes-redo S2 (R1): every other park's row, and what describes each one beside its `road` and `wake`:
 #   kind      the plan's park kind 1-9, 0 for an owner's park or one an existing wake holds
 #   actor     who makes the next move: owner, skipper, sweep, lander, or launcher (run-vendor's remedy road)
-#   handler   the function that makes it today (dispatch-queue's, or autofinish-run's for a lander road), "" until its
-#             step lands: nothing may act on a row that names none
+#   handler   the function that makes it today (dispatch-queue's, autofinish-run's for a lander road, or redrive.py's
+#             ask_skipper), "" until its step lands: nothing may act on a row that names none
 #   cause, proof, move   what stopped it, what shows that gone, what follows then
 #   deadline  seconds from the park to its card (R13): 0 at once, None never (D4-C: built work is shown, not carded).
 #             Main's own earlier cards stand until S8
@@ -200,6 +200,10 @@ _NO_PROOF = "none a machine can read"
 _REDO = "offer the scope's skipper a redo from main, with the evidence"
 _ANSWER = "the owner's answer, committed"
 _RELAND = "offer the scope's skipper its landing again, with the evidence, never a rebuild"   # _REDO on a finish
+_READ = "read its branch first: a finished build there wants its landing. With none, " + _REDO
+_AGAIN = "offer the scope's skipper a put of the same step, once a host can take it: nothing in the step failed"
+_REDOS = (_REDO, _READ, _AGAIN)
+ASK_HANDLER = "ask_skipper"   # redrive.py's: the skipper's rows are asked about, and nothing else moves them (S7)
 
 
 def _add(codes: str, kind: int, actor: str, cause: str, proof: str, move: str, handler: str = "",
@@ -221,8 +225,8 @@ _add("ci", 0, SWEEP_ACT, "CI gave no verdict inside the build's wait", "the tip'
      handler="ci_wake")
 _add("cap|cap-review", 0, OWNER, "its review loop hit its cap", _ANSWER, "the owner decides the capped loop")
 _add("ask", 0, OWNER, "it asked the owner", _ANSWER, "the answer wakes it")
-_add("no-commit", 9, SKIPPER, "a fresh build turn committed nothing", _NO_PROOF, _REDO)
-_add("prompt-cap", 9, SKIPPER, "a review prompt passes its CLI's message cap, its brief cut to nothing", _NO_PROOF, _REDO)
+_add("no-commit", 9, SKIPPER, "a fresh build turn committed nothing", _NO_PROOF, _READ)
+_add("prompt-cap", 9, SKIPPER, "a review prompt passes its CLI's message cap, its brief cut to nothing", _NO_PROOF, _READ)
 _add("other", 9, SKIPPER, "a vendor hold no code names", _NO_PROOF, _REDO)
 # `other`'s two causes only its launcher's words tell (_own_words)
 _add("transient", 3, SWEEP_ACT, "a service failed under it", "a fresh good read of the same service", "the same step again")
@@ -293,7 +297,7 @@ _add("no-brief", 5, SWEEP_ACT, "origin's branch held no brief", "its brief on or
      expires=BRIEF_TTL, on="build")
 _add("review-held", 6, SWEEP_ACT, "its review loop ended held", "its red check matched on main, then main green",
      "the build again, every gate run", on="build")
-_add("review-stopped", 9, SKIPPER, "its review loop never closed", _NO_PROOF, _REDO, on="build")
+_add("review-stopped", 9, SKIPPER, "its review loop never closed", _NO_PROOF, _READ, on="build")
 _add("round-ref-unread", 3, SWEEP_ACT, "its round ref could not be read", "that ref reads and holds no armed hit",
      "the hand-over asked again", on="build")
 _add("review-transient", 6, LANDER, "its review loop ended held by a fault nobody decides", "the held build's own record",
@@ -302,11 +306,12 @@ _add("after", 8, SKIPPER, "the branch it waits on ended unlanded", "that branch 
 _add("relayed|waiting|person", 0, OWNER, "it stopped for a person", _ANSWER, "the owner's answer or put")
 _add("merge-left|branch-gone|head moved", 0, OWNER, "its branch or worktree is in a state only a person settles",
      "a person's word", "the owner settles it, then a put")
-_add("unproved|review-unread", 9, SKIPPER, "its build's end could not be proved", _NO_PROOF, _REDO)
-_add("never-started|reservation expired|unclaimed", 9, SKIPPER, "no host started it", _NO_PROOF, _REDO)
+_add("unproved|review-unread", 9, SKIPPER, "its build's end could not be proved", _NO_PROOF, _READ)
+_add("never-started|reservation expired|unclaimed", 9, SKIPPER, "no host started it", _NO_PROOF, _AGAIN)
 _add("retired", 9, SKIPPER, "its step was on a retired host's disk", _NO_PROOF, _REDO)
-_add("refused-for-good|refused for good|no-host|no-branch|queue-refused|max-depth|principal|vendor-preflight", 9, SKIPPER,
+_add("refused-for-good|refused for good|no-branch|queue-refused|principal|vendor-preflight", 9, SKIPPER,
      "it cannot run as put", _NO_PROOF, _REDO)
+_add("no-host|max-depth", 9, SKIPPER, "it cannot run as put", _NO_PROOF, _AGAIN)
 _add("work-unreadable", 9, SKIPPER, "its work record does not read: the brief's Work: line, or the one its entry carries",
      _NO_PROOF, _REDO)
 _add("budget", 9, SKIPPER, "its step's attempts are spent", _NO_PROOF, _REDO)
@@ -330,6 +335,10 @@ _BUILD_ENDS = {"died": "build-died", "failed": "build-died"}   # a build's end u
 _ENDED = ("build-died", "cut", "host", "worktree", "start-merge-run", "vendor-for-now", "diverged", "pending", "cap fix-round",
           "landed")
 _TAKEN = ("built", "handed")   # their park is a `person` one by class, and its landing takes it all the same
+_NO_START = ("never-started", "reservation expired")   # ends the budget counts though nothing of the step ran
+for _name, _row in ROWS.items():
+    if _row["actor"] == SKIPPER and _name != "after":   # a dead predecessor's ask is S18's
+        _row["handler"] = ASK_HANDLER
 
 # queue-root-cause S2: the tug's columns on every row, and a row for each state no park describes. The tug derives these
 # each pass and, dry, only logs them; until its takeover (S6, S7) each move is still its row's `actor`'s.
@@ -439,6 +448,8 @@ _MERGE_LEFT_RE = re.compile(r"a merge (?:run was left alive|is already open) in 
 _OWNER_STOP_RE = re.compile(r"the owner stopped this branch at its build review's cap park\b")
 _OWNER_STOPPED = {"cause": "the owner stopped this branch at its cap park", "proof": "a person's put",
                   "move": "none is owed: only the owner's new word starts it again"}
+# a vendor's `red`, parked as `other`: its build is pushed, and a redo from main would drop it
+_STAYED_RED_RE = re.compile(r"the check stayed red after (?:its )?one fix turn\b")
 # dispatch's refusals that name their own way out, by the sentence's opening (the park keeps its `FAILED: ` and 200
 # characters) and what is said of each; the pin's last, as any other words of its sentence say more
 _REFUSED = tuple((re.compile(r"^(?:FAILED: )?refused for good, " + rx, re.M), dict(zip(("cause", "proof", "move"), said))) for rx, *said in (
@@ -716,6 +727,19 @@ def _land_words(put: dict) -> "tuple[dict, str]":
     return {}, ""
 
 
+def asked_of(e: dict) -> dict:
+    """What a row says once no machine has a move left for E: its skipper is asked, a build's redo or a finish's landing."""
+    return {"actor": SKIPPER, "handler": ASK_HANDLER, "proof": _NO_PROOF, "move": _RELAND if e.get("kind") == "finish" else _REDO}
+
+
+def _never_ran(e: dict, park: dict) -> bool:
+    """Whether E's budget went on starts alone: no end of this step, bar a wait, is one a host ran."""
+    since = e["step_since"] if isinstance(e.get("step_since"), int) else 0
+    return park.get("code") in _NO_START and all(
+        a.get("code") in _NO_START for a in _rows_in(e, "history")
+        if a.get("cls") != "wait" and (a["i"] if isinstance(a.get("i"), int) else 0) >= since)
+
+
 def describe(e: dict, park: "dict | None") -> "dict | None":
     """R1: what is said of entry E's PARK (dispatch-queue's park_of), or, with no PARK, of a queued E whose `after`
     branch the caller proved ended unlanded (None for one with no `after`): its row, `row` its name, `code` and `wake`
@@ -729,6 +753,13 @@ def describe(e: dict, park: "dict | None") -> "dict | None":
     blocked = "" if row["handler"] or row["actor"] == OWNER else "the queue has no handler for it yet"
     if name in REMEDY:   # remedy_turn takes a hold as it ends, never one parked already
         blocked = REMEDY_PAST if REMEDY_READY else REMEDY_WAIT
+        if REMEDY_READY:
+            row = dict(row, **asked_of(e))
+    if name == "budget" and _never_ran(e, park):
+        row = dict(row, cause="no host started it, and its step's attempts are spent", move=_AGAIN)
+    if name == "other" and _STAYED_RED_RE.search(_own_words(park)):
+        row = dict(row, cause="its check stayed red after its one fix turn, its build pushed",
+                   move="keep its branch: offer the scope's skipper a fix round on it, never a redo from main")
     if name == "ask" or name in _REFUSALS:
         row = dict(row, **_ask_words(park, _own_words(park)))
     if name == "unproved" and _open_parts(_own_words(park))[1]:
@@ -736,14 +767,15 @@ def describe(e: dict, park: "dict | None") -> "dict | None":
                    move="the scaffold is filled or dropped on its branch, then a person's put")
     if name == "person" and _OWNER_STOP_RE.search(_own_words(park)):
         row = dict(row, **_OWNER_STOPPED)
-    if park.get("pending") is True and row["move"] == _REDO:   # vendor_pending_op's: the next run resumes its work
+    if park.get("pending") is True and row["move"] in _REDOS:   # vendor_pending_op's: the next run resumes its work
         row = dict(row, cause="its check gave no verdict after its waits", proof="a person's put",
                    move="a person's put resumes the build, its work kept")
-    if e.get("kind") == "finish" and row["move"] == _REDO:   # its build is done, whatever stopped the landing
+    if e.get("kind") == "finish" and row["move"] in _REDOS:   # its build is done, whatever stopped the landing
         row = dict(row, move=_RELAND)
     if park.get("by_evidence") is True and row["actor"] != OWNER:   # queue_blame's open breaker frees it by itself
         row = dict(row, proof="its host's breaker open: the failed attempts were the host's",
-                   move=row["move"] if row["actor"] == SKIPPER else "the same step again")
+                   move=row["move"] + "; only once that breaker can free it no more, or the job may run twice"
+                   if row["actor"] == SKIPPER else "the same step again")
         blocked = "only that breaker frees it by itself"
     put = e.get("land_put")
     if row["handler"] == "land_put_step" and isinstance(put, dict) and put.get("at") == park.get("at"):

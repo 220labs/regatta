@@ -18,6 +18,15 @@
 - waiter-end-lock (2026-12-24): when a landing's waiter ends its run, the reason is written under the run record's lock.
   Written without it, a start receipt being saved at that moment could drop it: the end then read "claude exited by
   itself", which can relaunch a landing that was ended on purpose, and turned the landing suite red at random.
+- park-wakes-redo S7 (2026-12-25): with `wharf-runs/redrive` on, the park pass asks a scope's own skipper about each park no
+  machine can move, over Talk: the cause, how often it was tried and what to offer. One reserved ask at a time, three at
+  most for a job, stop code and commit, a delivery recorded only on Talk's `sent`, and the job stays parked. In `dry`, the
+  default, each ask is logged and none is sent, so the sweep reads its stores once more each time; `off` reads nothing.
+- park-wakes-redo S7 (2026-12-25): what a park is offered fits its cause. A build that committed nothing or could not be proved is
+  read first, as its branch may hold a finished build; a step no host started gets the same step again; a vendor's red
+  end keeps its branch. A parked merge or sandbox hold is its skipper's, as a remedy only takes a hold as it ends. A landing whose
+  stop nobody read keeps one budget of asks, whatever tip it is given next, and an ask or a start the brake or the
+  switch stops after its reservation gets its try back.
 - fix-size-cap (2026-12-24): a bug fix waits for a person's yes only past 450 inserted code lines or 1,200 test lines,
   up from 150 and 400: the old cap would have held 22 of the first 59 fixes landed, this one 6. Each extra bug a fix
   also settles still adds 150 and 400. The review tiers and the small-code rule keep their own 150 and 400.

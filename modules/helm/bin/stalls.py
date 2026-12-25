@@ -2064,24 +2064,32 @@ def queue_log():
     return Path(os.environ.get("HOME") or Path.home()) / "Library/Logs/claude-weekly/queue.jsonl"
 
 
+def _after_words(ent):
+    """The predecessors a queue entry waits on, each as its card names it: BRANCH, or REPO:BRANCH (dispatch-queue's after_label)."""
+    after = ent.get("after") if isinstance(ent.get("after"), list) else []
+    return ["%s:%s" % (a["repo"], a.get("branch")) if a.get("repo") else a.get("branch") for a in after if isinstance(a, dict)]
+
+
 def judge_after_cards(host, now, queued=None):
     """S6, raised: one stall per queued step and predecessor its claim carded on this host (dispatch-queue's
     after_holds writes the card to queue.jsonl), naming both branches; the newest card of each in the last
-    AFTER_CARD_DAYS, and only while the queue still holds the step (QUEUED, the pass's one read: a queue that
-    does not read holds it, so the card stays). The entry itself stays queued: a person — or the skipper —
+    AFTER_CARD_DAYS, and only while the queue still holds the step, waiting on that predecessor (QUEUED, the pass's
+    one read: a queue that does not read holds it, so the card stays). The entry itself stays queued: a person — or the skipper —
     lands or re-seeds the predecessor, or cancels the step and dispatches it again without --after."""
+    last = {}
     try:
-        lines = queue_log().read_text().splitlines()[-5000:]
+        with queue_log().open(errors="replace") as fh:   # the whole log, as judge_stuck_cards: a card is written once, and
+            for line in fh:                              # the park pass logs a line a park at every sweep
+                if not any('"%s"' % c in line for c in AFTER_CARDS):
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("event") == "card" and e.get("card") in AFTER_CARDS and e.get("after") and e.get("key"):
+                    last[(e["key"], e["after"])] = e
     except OSError:
         return []
-    last = {}
-    for line in lines:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and e.get("event") == "card" and e.get("card") in AFTER_CARDS and e.get("after") and e.get("key"):
-            last[(e["key"], e["after"])] = e
     by_qid = None
     out = []
     for (k, pred), e in sorted(last.items()):
@@ -2100,6 +2108,8 @@ def judge_after_cards(host, now, queued=None):
         rule = ("waits on %s, which will not land by itself" % pred if e["card"] == "after-gone"
                 else "has waited past the queue's bound on %s" % pred)
         ent = by_qid.get(k) if isinstance(by_qid.get(k), dict) and by_qid[k].get("branch") == br else {}
+        if ent and (ent.get("state") != "queued" or _num(ent.get("after_clear_at")) or pred not in _after_words(ent)):
+            continue   # it runs, ran, was put again without that predecessor, or every predecessor of it has landed
         st = {"repo": ent.get("repo") or e.get("repo"), "topic": br.rsplit("/", 1)[-1], "branch": br}
         extra = {"repo_path": ent.get("repo") or e.get("repo") or None, "qid": k,
                  "job_id": ent.get("job_id") or None, "tip": ent.get("tip") or None,

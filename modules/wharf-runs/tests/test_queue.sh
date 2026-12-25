@@ -45,7 +45,7 @@ echo "the claim asks for login room first (queue-root-cause S4): tests/test_clai
 python3 "$(dirname "$0")/test_claim_admission.py" || exit 1
 echo "the commit a put or a wake found its branch at (queue-root-cause S16): tests/test_queue_tips.py"
 python3 "$(dirname "$0")/test_queue_tips.py" || exit 1
-echo "a parked job told to its scope's own skipper, over Talk alone (park-wakes-redo S6): tests/test_redrive_ask.py"
+echo "a parked job told to its scope's own skipper, over Talk alone, and the pass that reserves that ask (park-wakes-redo S6, S7): tests/test_redrive_ask.py"
 python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
 python3 "$(dirname "$0")/test_queue_cohort.py" || exit 1
@@ -3197,7 +3197,9 @@ qreset; mkdir -p "$T/hA"; HOME="$T/hA" enq kh2
 check "$(qpy hold alpha,beta,laptop alpha)" "3 [3] 0" "  the entry put on another host a second ago: the hold fetches, and sees it (the S8 review: 0 from the cached view)"
 check "$(qpy midpass)" "2 2" "a kick heard while the sweep ran: one more hold and claim before the pass ends"
 check "$(qpy midpass-audit)" "3 3" "  a kick heard while the hourly audit ran: its own hold and claim after the audit"
+echo off > "$(cfg_own wharf-runs/redrive)"   # the park pass ends in a look for kicks of its own, a third claim here
 check "$(qpy midpass-torn)" "0 2 1" "  pass 2: a torn ref at that flush skips it, never the second claim or poll_tend"
+rm -f "$(cfg_own wharf-runs/redrive)"
 qreset; enq kh3
 check "$(qpy hold-fresh)" "3" "  pass 2: the hold fetches past a cached view a CAS round left 5 s fresh"
 qreset; enq kh4; echo alpha > "$(cfg_own wharf-runs/dispatch-host)"
@@ -5519,8 +5521,10 @@ os.killpg(caller.pid, 9)
 caller.wait()
 ok(gone(child), "a group kill of the caller leaves no child running")
 PY
+echo off > "$(cfg_own wharf-runs/redrive)"   # its sweeps count each fetch, and the park pass reads the store once more
 python3 "$T/repack.py" "$QB" "$T/queue.git" "$T" > "$T/repack.out" 2>&1
 check "$?" "0" "queue clone repack cases"
+rm -f "$(cfg_own wharf-runs/redrive)"
 cat "$T/repack.out"
 qreset
 fi   # part 1

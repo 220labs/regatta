@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- park-wakes-redo S7 (2026-12-25): a skipper's brief says what to do with an ASK about a parked job (its doc reads
+  `queue:<store>:<key>`): no `ask answer`, as no D-item stands behind it, but one item in the owner's D-list with the remedy or redo.
+  `asklib.no_scope_road(repo, bound)` says, with no ssh, why a host has no road to a scope's skipper.
+  The stall for a step whose predecessor will not land reads the whole queue log, not its last 5,000 lines: the park pass now
+  logs a line a park at every sweep, which pushed that card out within hours. It is raised only while the step still waits on
+  that predecessor: none for a step that runs, ran, was put again without it, or whose predecessors all landed.
 - fix-size-cap (2026-12-24): a bug fix's brief says each rider grows the size cap by a rider's share, not by a whole cap.
 - chat-picks-gate-redo S1: the board still sees a session as waiting on the owner when the hand-over line under its WAITING
   line ends in `keel line`'s new note of a local course (`stalls.py`'s `facts`).

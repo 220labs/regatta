@@ -1471,6 +1471,7 @@ class AfterCardReads(unittest.TestCase):
         self.now = time.time()
         self.card = {"at": self.now - 60, "event": "card", "card": "after-gone", "key": "fleet:demo--step",
                      "repo": "demo", "branch": "claude/test/step", "after": "claude/test/pre"}
+        self.waits = [{"branch": self.card["after"]}]
         # Keep QueueRead and Holds real; only dispatch-queue's process is synthetic.
         self.reader = stalls.queue_reader()
         self.assertIsNotNone(self.reader)
@@ -1489,7 +1490,7 @@ class AfterCardReads(unittest.TestCase):
         return rows, queued, launch
 
     def test_only_the_cards_own_unread_store_costs_its_identity(self):
-        entry = dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", job_id="job-1", tip="1" * 40)
+        entry = dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", job_id="job-1", tip="1" * 40, after=self.waits)
         # its store lists the last fetch it had: the card stays, that fetch's job and tip do not
         rows, _, _ = self.judge([self.card], [entry], unread=True, bad=[{"store": "fleet", "keys": None}])
         self.assertEqual([(r["job_id"], r["tip"]) for r in rows], [(None, None)])
@@ -1498,6 +1499,24 @@ class AfterCardReads(unittest.TestCase):
         rows, _, _ = self.judge([self.card], [entry], unread=True, first=("demo", other),
                                 bad=[{"store": "local=x", "keys": ["demo--other"]}])
         self.assertEqual([(r["job_id"], r["tip"]) for r in rows], [("job-1", "1" * 40)])
+
+    def test_a_card_under_a_long_log_still_stands(self):
+        entry = dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", job_id="job-1", tip="1" * 40, after=self.waits)
+        said = [{"at": self.now, "event": "redrive-dry", "act": "send", "key": "fleet:p%d" % (i % 60)} for i in range(6000)]
+        for kind in self.stalls.AFTER_CARDS:
+            with self.subTest(card=kind):
+                rows, _, _ = self.judge([dict(self.card, card=kind)] + said, [entry])
+                self.assertEqual([r["job_id"] for r in rows], ["job-1"])
+
+    def test_a_card_whose_step_waits_no_more_is_skipped(self):
+        entry = dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", job_id="job-1", tip="1" * 40, after=self.waits)
+        other = {"branch": self.card["after"], "repo": "lib"}
+        for want, card, kw in ((1, {}, {}), (0, {}, {"after_clear_at": self.now}), (0, {}, {"state": "running"}), (0, {}, {"state": "parked"}),
+                               (0, {}, {"after": None}), (0, {}, {"after": [{"branch": "claude/test/new"}]}), (0, {}, {"after": [other]}),
+                               (1, {"after": "lib:" + self.card["after"]}, {"after": [other]}), (1, {}, {"queued_at": self.now})):
+            with self.subTest(card=card, entry=kw):
+                rows, _, _ = self.judge([dict(self.card, **card)], [dict(entry, **kw)])
+                self.assertEqual(len(rows), want)
 
     def test_no_eligible_after_card_does_not_read_queue(self):
         for cards in ([], [dict(self.card, card="queue-failed")],
@@ -1510,7 +1529,7 @@ class AfterCardReads(unittest.TestCase):
 
     def test_eligible_cards_share_one_queue_read_and_keep_subject_fields(self):
         cards = [self.card, dict(self.card, key="fleet:demo--next", branch="claude/test/next", card="after-overdue")]
-        entries = [dict(repo="demo", branch=c["branch"], qid=c["key"], state="queued",
+        entries = [dict(repo="demo", branch=c["branch"], qid=c["key"], state="queued", after=self.waits,
                         job_id="job-" + str(i), tip=str(i + 1) * 40) for i, c in enumerate(cards)]
         rows, queued, launch = self.judge(cards, entries)
         self.assertEqual(len(rows), 2)

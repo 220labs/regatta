@@ -147,7 +147,7 @@ ok("no handler" in by["d"]["stays"] and "base_wakes makes that move" in by["b"][
    and "lander tick" in by["a"]["stays"] and "lander tick" not in by["d"]["stays"], "  why each stays, a finish's with who may still move it")
 rc, text, _ = lift("--cleared", "--dry-run")
 ok(rc == 0 and "10 parked (2 for the owner), 0 queued behind a dead branch, 1 built" in text and text.count("proof it needs: ") == 11
-   and "the skipper (no handler yet)" in text and "the owner (" not in text and "nothing was moved" in text, "  the text says the same, built work counted apart")
+   and "the skipper (ask_skipper)" in text and "another host asks" in text and "the owner (" not in text and "nothing was moved" in text, "  the text says the same, built work counted apart")
 now = state()
 ok(now == was, "  nothing written: no ref, log, card or judgement (%s)" % sorted(set(now[0]) ^ set(was[0])))
 
@@ -696,7 +696,7 @@ was = state()
 rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
-ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 0 stay; no cause has its proof built yet" in verb()[1], "  with no line the switch is dry, and no cause is enabled")
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 1 stay" in verb()[1], "  with no line the switch is dry, and a host with no Talk key asks nobody")
 for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
@@ -810,7 +810,7 @@ with handlers(transient=moves()):
     ok(kept_states() == {"z": "queued", "k": "queued", "c": "parked", "m": "parked"} and q.Local("plain").entries()["y"]["state"] == "queued", "  and only those moved")
     ok({e["actor"] for k, e in S.entries().items() if e["state"] == "queued"} == {"sweep"}, "  by the sweep, whoever ran it")
     setting("redrive", "off")
-    ok(by_sweep()["held"].endswith("is off") and not asked, "  off: nothing is asked")
+    ok(by_hand()[1]["held"].endswith("is off") and by_sweep() is None and not asked, "  off: nothing is asked")
 here.unlink()
 setting("redrive", "on")
 
@@ -1029,7 +1029,7 @@ for what, change, words in (("another park", {"park_gen": 2}, "its park changed"
             patch.object(rd, "_mine", lambda q_, d: mine.pop(0) if mine else True):
         got = by_sweep()
     ok(not sent and words in got["moves"][0]["result"], "  a start whose park became %s after its reservation: %s" % (what, got["moves"][0]["result"]))
-for act_, n in (("start", 0), ("send", 1)):
+for act_ in ("start", "send"):
     sent = []
     put(stop(park_gen=1))
     with handlers(G1=moves(act=act_, effect=started("sent"))), patch.object(rd, "commit", pulled):
@@ -1037,7 +1037,7 @@ for act_, n in (("start", 0), ("send", 1)):
     BRAKE.unlink()
     e = at()
     ok(not sent and "held: the studio brake" in got["moves"][0]["result"] and not e["redrive"]["held"]
-       and [r["n"] for r in e["redrive"]["tries" if act_ == "start" else "relays"].values()] == [n], "  a brake between the reservation and the %s: nothing goes out" % act_)
+       and [r["n"] for r in e["redrive"]["tries" if act_ == "start" else "relays"].values()] == [0], "  a brake between the reservation and the %s: nothing goes out, and its try is given back" % act_)
 sent = []
 put(stop(park_gen=1))
 push = q.Fleet.push
@@ -1132,8 +1132,10 @@ for fault in (RuntimeError("no"), SystemExit(2)):
     with patch.object(rd, "sweep", side_effect=fault):
         said.clear()
         ok(sweeping()[0] == 0 and "redrive-error" in [k for k, _ in said], "  one that raises or exits ends no sweep (%s)" % type(fault).__name__)
+setting("redrive", "off")
 with patch.object(rd, "run", side_effect=AssertionError("read")):
-    ok(sweeping()[0] == 0 and not [k for k, _ in said if k == "redrive-pass"], "  with no cause enabled it reads nothing")
+    said.clear()
+    ok(sweeping()[0] == 0 and not [k for k, _ in said if k.startswith("redrive")], "  switched off it reads nothing")
 setting("redrive")
 setting("redrive-per-pass")
 

@@ -144,10 +144,11 @@ is_row(running(state=q.PARKED, park={"code": "failed", "cls": "budget"}), "budge
 print("kinds 2, 3, 4 and 9, a vendor's holds; the remedies disabled, live and spent")
 for code, kind in (("merge", 2), ("sandbox", 4)):
     e = vendor(code, "held: origin/main does not merge cleanly")
-    d = is_row(e, code, kind, "launcher", "a %s hold" % code)
+    d = is_row(e, code, kind, "skipper", "a %s hold parked past its remedy" % code)
     with patch.object(hc, "REMEDY_READY", False):
         off = read(e)
-    ok(off["blocked"] == hc.REMEDY_WAIT and d["blocked"] == hc.REMEDY_PAST, "  parked, no switch gives it a remedy")
+    ok(off["blocked"] == hc.REMEDY_WAIT and off["actor"] == "launcher" and d["blocked"] == hc.REMEDY_PAST and "redo from main" in d["move"],
+       "  no switch gives it a remedy: its skipper is offered a redo, and while remedies are off it waits for them")
     e["remedies"] = [{"code": code, "outcome": "queued"}]
     ok(read(e)["row"] == code, "  a remedy only queued is not spent")
     e["remedies"] += [{"code": code, "outcome": "held"}]
@@ -167,12 +168,12 @@ for code, words in (("other", "HTTP 503 again"), ("merge", "held: x"), ("sandbox
 for by in (True, None):
     e = running(state=q.PARKED, park={"code": "failed", "cls": "budget", "by_evidence": by})
     ok(("breaker" in read(e)["proof"], "breaker" in read(e)["blocked"]) == (bool(by),) * 2, "  a breaker frees a park by evidence alone")
-for code, actor in (("sandbox", "launcher"), ("no-commit", "skipper"), ("review-unread", "skipper")):
+for code, actor in (("sandbox", "skipper"), ("no-commit", "skipper"), ("review-unread", "skipper")):
     e = running(state="queued", eligible=["laptop"], history=[
         {"n": n, "step": 1, "host": "laptop", "cls": "unknown", "code": code, "outcome": "failed", "i": n, "at": n, "end": n} for n in (1, 2, 3)])
     parked = qblame.check_poison(qblame.new_state(("laptop",)), {K: e}, K, e, 1000, qblame.LIMITS)
     d = is_row(e, code, {"sandbox": 4}.get(code, 9), actor, "three %s ends on its only host" % code)
-    ok(parked and e["park"].get("by_evidence") is True and "breaker" in d["proof"] and "breaker" in d["blocked"],
+    ok(parked and e["park"].get("by_evidence") is True and "breaker" in d["proof"] and "breaker" in d["blocked"] and "run twice" in d["move"],
        "  its host's breaker is the way out named")
 for words in ("held: a merge run was left alive in this worktree (x): a person ends that session, resets the worktree",
               "held: a merge is already open in this worktree",
@@ -206,7 +207,7 @@ is_row(vendor("no-commit", 'the builder committed nothing; answer: "HTTP 503, op
 is_row(vendor("prompt-cap", "held: the review prompt passes its CLI's message cap"), "prompt-cap", 9, "skipper", "a prompt no cut fits")
 is_row(vendor("ci", "PENDING CI"), "ci", 0, "sweep", "a CI wait")
 is_row(vendor("ci", "PENDING CI", woke_n=hc.WAKE_MAX), "wake-spent", 9, "skipper", "a CI wait past its wakes")
-for old, words, name, actor in (("vendor held", "does not merge cleanly", "merge", "launcher"),
+for old, words, name, actor in (("vendor held", "does not merge cleanly", "merge", "skipper"),
                                 ("vendor-ci-pending", "PENDING CI", "wake-spent", "skipper")):
     ok((lambda d: (d["row"], d["actor"]))(hc.describe({}, {"code": old, "why": words})) == (name, actor),
        "  a legacy `%s` park reads by its words" % old)
@@ -324,12 +325,24 @@ for code in sorted(c for c, r in hc.ROWS.items() if r["on"] in ("", "finish") an
     ok("redo from main" not in d["move"], "  a finish parked `%s` is offered no redo" % code)
 for code, cls in (("never-started", "budget"), ("unclaimed", "host"), ("reservation expired", "host"), ("refused-for-good", "job")):
     e = running("finish", state=q.PARKED, park={"code": code, "cls": cls})
-    ok("never a rebuild" in read(e)["move"] and "redo from main" in read(dict(e, kind="build"))["move"],
-       "  a finish parked `%s` is landed again, a build redone" % code)
+    again = "redo from main" if code == "refused-for-good" else "a put of the same step"
+    ok("never a rebuild" in read(e)["move"] and again in read(dict(e, kind="build"))["move"],
+       "  a finish parked `%s` is landed again, a build gets %s" % (code, again))
+def spent(*ends, code="never-started"):
+    return read(running(state=q.PARKED, park={"code": code, "cls": "budget"}, step_since=3, history=[
+        {"i": i, "outcome": "failed", "cls": c, "code": w} for i, (c, w) in enumerate((("job", "no-branch"),) + ends, 2)]))
+ok(all("a put of the same step" in spent(("host", "never-started"), ("lost", "reservation expired"), ("wait", "cap"), code=c)["move"]
+       for c in ("never-started", "reservation expired")), "  a budget spent on starts alone gets the same step, an earlier step's end aside")
+ok("redo from main" in spent(("host", "died"), ("host", "never-started"))["move"], "  one end a host ran among them: a redo")
 with patch.object(common, "OWNER_NAME", "D’Arcy"):
     ok(hc._hands_over("D’Arcy must decide") and hc._hands_over("D'Arcy must decide"), "  a curly apostrophe names the owner too")
 is_row(finished("stopped"), "stopped", 1, "sweep", "a stop with no gate")
 is_row(running(state=q.PARKED, park={"code": "refused for good", "cls": "job"}), "refused for good", 9, "skipper", "the spaced code")
+
+for code in ("no-commit", "unproved"):
+    ok(read(running(state=q.PARKED, park={"code": code, "cls": "job"}))["move"].startswith("read its branch first"), "  `%s` may hold a finished build: read first" % code)
+d = is_row(vendor("other", "the check stayed red after one fix turn: fix it and dispatch again", outcome="red"), "other", 9, "skipper", "a vendor's red end")
+ok("never a redo" in d["move"] and "stayed red" in d["cause"], "  its pushed build is kept (%s)" % d["move"])
 
 print("kinds 2, 5, 6, 7, 8 and 9, dispatch's and the queue's own")
 e = settled(running(), "failed", "job", "merge-conflict", "main does not merge")
