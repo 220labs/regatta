@@ -688,6 +688,7 @@ import tempfile
 import threading
 import time
 import traceback
+import typing
 import urllib.parse
 import uuid
 
@@ -2807,34 +2808,49 @@ def newest_tip(where, tips, head):
     return next((x for x in held if all(is_ancestor(where, y, x) for y in held)), None)
 
 
-_FEEDBACK_MARKER = []
+_KEEL_READERS = {}
+
+
+def keel_reader(name: str, fallback: typing.Callable) -> typing.Callable:
+    """keel's own function NAME, loaded once, or FALLBACK where keel or the function does not read."""
+    if name not in _KEEL_READERS:
+        fn = None
+        try:
+            kb = common.tool("keel")
+            fn = getattr(common.load_source("keel_for_feedback", str(kb)), name, None) if kb else None
+        except Exception:   # noqa: BLE001  # cq: broad-except keel that does not read falls back
+            fn = None
+        _KEEL_READERS[name] = fn or fallback
+    return _KEEL_READERS[name]
 
 
 def feedback_marker():
     """keel's own test of a line that opens a feedback section (`is_feedback_marker`: any heading level, numbered, a
-    `Feedback from <owner>` heading or a bold lead), loaded once; the plain `## Open feedback` heading where keel does
-    not read, which refuses more answers, never fewer (the fix round's review)."""
-    if not _FEEDBACK_MARKER:
-        fn = None
-        try:
-            kb = common.tool("keel")
-            fn = getattr(common.load_source("keel_for_feedback", str(kb)), "is_feedback_marker", None) if kb else None
-        except Exception:   # noqa: BLE001  # cq: broad-except keel that does not read falls back to the plain heading
-            fn = None
-        _FEEDBACK_MARKER.append(fn or (lambda ln: ln.rstrip().lower() == "## open feedback"))
-    return _FEEDBACK_MARKER[0]
+    `Feedback from <owner>` heading or a bold lead); the plain `## Open feedback` heading where keel does not read, which
+    refuses more answers, never fewer (the fix round's review)."""
+    return keel_reader("is_feedback_marker", lambda ln: ln.rstrip().lower() == "## open feedback")
 
 
-def outside_dlist(text):
+def header_priority(lines: list) -> list:
+    """[(word, line index)] of the header's `Priority:` lines, by keel's own reader; none where keel does not read, which
+    refuses more answers, never fewer."""
+    return keel_reader("priority_rows", lambda lines: [])(lines)
+
+
+def outside_dlist(text: str, blanks: bool = True) -> list:
     """TEXT's lines bar every D-item's block (its header line to the next D-item's header or heading), the doc's
-    `Status:` line, which keel restamps as items are answered, and its feedback section (keel's marker, to the next
-    heading): what the owner's answers never change. One keel Save, or one edit on GitHub, answers every item the owner took, with its notes and
-    feedback, in one commit (round 2 of the resumed run: an answer to the waited item and another was refused)."""
-    out, inside, feedback = [], False, False
+    `Status:` line, which keel restamps as items are answered, the header's `Priority:` line, which the same Save may set
+    (course-priority-steps D1-A), and its feedback section (keel's marker, to the next heading): what the owner's answers
+    never change. One keel Save, or one edit on GitHub, answers every item the owner took, with its notes and feedback, in
+    one commit (round 2 of the resumed run: an answer to the waited item and another was refused). BLANKS False leaves
+    out the blank lines above the first `## ` too."""
+    out, inside, feedback, header = [], False, False, True
     item = re.compile(WAIT_ITEM_HEAD % r"D\d+")
     marker = feedback_marker()
     lines = text.split("\n")
-    for ln, fence in zip(lines, common.fenced(lines)):
+    priority = {i for _, i in header_priority(lines)}
+    for i, (ln, fence) in enumerate(zip(lines, common.fenced(lines))):
+        header = header and (bool(fence) or not ln.startswith("## "))
         if fence:
             pass   # a `#` line inside a fenced block is no heading: the item's block goes on (round 1)
         elif marker(ln):
@@ -2843,14 +2859,22 @@ def outside_dlist(text):
             inside, feedback = False, False
         elif item.match(ln):
             inside = True
-        if not (inside or feedback or ln.startswith("Status:")):
+        if not (inside or feedback or ln.startswith("Status:") or i in priority
+                or header and not (blanks or fence or ln.strip())):
             out.append(ln)
     return out
 
 
+def answers_only(was: str, now: str) -> bool:
+    """Whether the doc's text NOW differs from WAS by the owner's answers alone (outside_dlist). Where the header's
+    `Priority:` line changed, a blank line set or taken out beside it is part of that change (keel's set_priority)."""
+    moved = [w for w, _ in header_priority(was.split("\n"))] != [w for w, _ in header_priority(now.split("\n"))]
+    return outside_dlist(was, not moved) == outside_dlist(now, not moved)
+
+
 def answer_commits(t, base, head, rel, item=None):
     """A refusal unless every commit in BASE..HEAD is one plain commit changing nothing but REL (the waited doc) and,
-    with ITEM, the doc changed nowhere but its D-list's answers (outside_dlist), else None: the answer's commits alone
+    with ITEM, the doc changed nowhere but its D-list's answers (answers_only), else None: the answer's commits alone
     (`keel pull`, an answer on GitHub, other items answered in the same Save included) — never an edit of the plan
     riding with it (round 2). Whether ITEM itself is answered is the predicate's (item_answered)."""
     rc, out, err = quiet_git(t.path, "rev-list", "--parents", "%s..%s" % (base, head))
@@ -2874,7 +2898,7 @@ def answer_commits(t, base, head, rel, item=None):
         now = quiet_git(t.path, "show", "%s:%s" % (head, rel))
         if was[0] or now[0]:
             return Refusal("%s could not be read at %s or %s: the unblocked road waits" % (rel, base[:7], head[:7]))
-        if outside_dlist(was[1]) != outside_dlist(now[1]):
+        if not answers_only(was[1], now[1]):
             return Refusal("%s changed outside its D-list since the stop (%s): more than %s's answer, the sweep's to "
                            "judge" % (rel, base[:7], item))
     return None

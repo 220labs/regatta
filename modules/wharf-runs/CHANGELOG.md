@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- course-priority-steps-s3-redo S2 (2026-12-25): a landing that waits for a D-item's answer restarts by itself where the
+  same Save, or the same edit on GitHub, also changed the doc's `Priority:` line. It was refused as "changed outside its
+  D-list", and waited until its card 3 hours later. Any other edit of the doc still refuses.
 - park-wakes-redo S6 (2026-12-24): `redrive.tell_skipper` tells a parked job's own scope skipper about it, in `ask relay`'s
   line. The skipper is the one the job's put named, where that is marked the scope's own and live, else the scope's on its
   yard. Only Talk's `sent` counts as delivered: the file queue, a SendMessage hint, a refusal or a crash never does. The

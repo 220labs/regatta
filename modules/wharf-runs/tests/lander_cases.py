@@ -3392,6 +3392,26 @@ for marker in ("### Open feedback", "## Feedback from the owner", "## 2. Open fe
 fb_was = "# Doc\n\n1. **D1 — one**\n  ➤ Answer:\n\n### Open feedback\n\n## After\n\nText.\n"
 check(m.outside_dlist(fb_was) == m.outside_dlist(fb_was + "more plan\n"), False,
       "  the feedback section ends at the next heading: plan text after it is outside the D-list")
+# course-priority-steps D1-A: one Save carries the answer and a changed Priority switch, written by keel's own set_priority
+keel_m = m.common.load_source("keel_for_priority", str(m.common.tool("keel")))
+with_priority = lambda text, word: "\n".join(keel_m.set_priority(text.split("\n"), word))
+with_answer = lambda text: text.replace("➤ Answer:\n", "➤ Answer:\n  A\n")
+for shape, top_lines in (("a Status paragraph", "# Doc\n\nStatus: building\nVerdict: firm\n\n"), ("a listed Status", "# Doc\n\n- Status: building\n"),
+                   ("no Status", "# Doc\nWords.\n\n")):
+    pr_was = top_lines + "## Decisions\n\n1. **D1 — one**\n  ➤ Answer:\n\n## Plan\n\nPriority: low\n"
+    high = with_priority(pr_was, "high")
+    check((high != pr_was, m.answers_only(pr_was, with_answer(high)), m.answers_only(high, with_answer(with_priority(high, "force"))),
+           m.answers_only(high, with_answer(with_priority(high, "normal")))), (True, True, True, True),
+          "  %s: a Priority line set, changed or taken out beside the answer rides with it" % shape)
+    check([m.answers_only(pr_was, with_answer(x)) for x in (high.replace("# Doc", "# Doc, a plan changed"), high.replace("## Plan\n", "## Plan\nmore\n"),
+                                                         high.replace("Priority: low", "Priority: force"), high.replace("## Plan\n\n", "## Plan\n"))],
+          [False] * 4, "  any other edit beside it still refuses: the title, the plan, a Priority line that is no header's, a blank below the header")
+check(m.answers_only("# Doc\nWords.\n\n## A\n", "# Doc\n\nWords.\n\n## A\n"), False, "  a blank line alone in the header, no Priority changed: refused as before")
+with open(os.path.join(W, "docs", "wait.md"), "w") as f:
+    f.write(with_priority(doc_text, "high") + "  B\n")
+git(W, "commit", "-q", "-am", "one Save answers D2 and sets the priority")
+check(judge("lander", "unblocked"), (0, ""), "  the waited item's answer and a changed priority in one commit: the landing restarts")
+git(W, "reset", "-q", "--hard", stop_tip)
 fetched = []
 fake_asklib = type(sys)("asklib")
 fake_asklib.ask_answered = lambda task, ask, **kw: fetched.append(kw.get("fetch"))
