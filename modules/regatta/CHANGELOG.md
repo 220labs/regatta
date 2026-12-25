@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `hooks/nolookup.py`: the old text walker (`_walk` and `_spelled`) is retired; `under()` and `fold()` are now wrappers
+  of `walk()` (vendor-nas-write-guard-redo S5). Limit: a lighthouse or wharf from before S3 or S4 on this core judges a
+  path it no longer looks up by its typed text, so it can lose a refusal it gave by following a local link into the
+  root (a closed folder, a `.git`): update lighthouse and wharf with the core. One checkout holds no such pair.
 - `own_word()`, `host_word()` and `commit_env()` answer where a confidential scope lists an absolute path through a
   symlink loop, which stopped them for every repo before Python 3.13: such an entry places no repo there. Every fence still
   judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and
@@ -42,8 +46,7 @@
   `topic-shared` label first and then its note. `topic_issue`'s `seen` also holds each issue's title and whether it is shared.
 - `nolookup.walk(path)`, called by lighthouse's hooks and wharf's checkpoint (vendor-nas-write-guard-redo S2, S4): a realpath that stops at the NAS root. It
   gives the text a hook may look up (None where the path ends under the root, or where a lookup past a link loop would
-  still meet it) and the text it is judged by, one spelling however the path reaches the root. `under` and `fold` are
-  unchanged. Limits: the key (`lighthouse/nas`) names the mount or a folder above it; one naming a folder below the mount
+  still meet it) and the text it is judged by, one spelling however the path reaches the root. Limits: the key (`lighthouse/nas`) names the mount or a folder above it; one naming a folder below the mount
   has its parent looked up by every hook that walks, and one whose parent is reached through the root itself has the
   root's own name, and what that way passes below it, looked up once a process.
 - Past a link loop `nolookup.walk` also gives no text to look up where `realpath`'s answer, up to Python 3.12, is a link

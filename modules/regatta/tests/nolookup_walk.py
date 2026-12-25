@@ -1,12 +1,12 @@
-"""nolookup.walk: a realpath that stops at the NAS root (docs/vendor-nas-write-guard-redo-2026-12-24.md S2: R3-R5, R15).
+"""nolookup.walk: a realpath that stops at the NAS root (docs/vendor-nas-write-guard-redo-2026-12-24.md S2, S5: R3-R5, R10, R13, R15).
 
 The generated case, over tests/lib/nas_paths.py's seeded paths, with the key and the judged folders each spelled by the
 link above the root and by the real path: the walk looks nothing up at or under the root; its text is the real path
-wherever the path meets no link that lies there; and whether that text is inside a folder agrees with main's reading
-(fold, then realpath or the folded text) and with the real path, but where a link under the root decides it. Then the
-edges, each once: loops, a key whose real folder holds the home, a missing part, a folder that cannot be searched, a
-long chain, a NUL byte, what is kept as typed, and the cost of long paths and nested links beside realpath's. Prints
-`ok`, else each failure.
+wherever the path meets no link that lies there; whether that text is inside a folder agrees with main's reading
+(frozen in tests/lib/nas_main.py) and with the real path, but where a link under the root decides it; and fold/under
+agree with walk. Then the edges, each once: the old walkers gone, under/fold wrappers, loops, a key whose real folder
+holds the home, a missing part, a folder that cannot be searched, a long chain, a NUL byte, what is kept as typed, and
+the cost of long paths and nested links beside realpath's. Prints `ok`, else each failure.
 
     python3 -I nolookup_walk.py [<the core's hooks dir>]
 """
@@ -22,6 +22,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "hooks"))
 sys.path[:0] = [HOOKS, HERE, os.path.join(HERE, "lib")]
+import nas_main  # noqa: E402
 import nas_paths  # noqa: E402
 import nolookup as nas  # noqa: E402
 import own_config  # noqa: E402
@@ -54,16 +55,46 @@ def key(path, home=None):
         with open(f, "w") as out:
             out.write(path + "\n")
     os.environ["HOME"] = home or os.path.join(T, "real", "home")
-    nas._ROOTS = nas._SPELLED = None
+    nas._ROOTS = nas._SPELLED = nas_main._ROOTS = None
 
 
 def main_reads(p):
-    look = nas.fold(p, os.path.realpath) if nas.under(p) else p
+    look = nas_main.fold(p, os.path.realpath) if nas_main.under(p) else p
     return os.path.realpath(look) if look is not None else os.path.normpath(p)
 
 
 def walk_reads(p):
     return nas.land(p)[0]
+
+
+def real_met(spy, p):
+    """Independent check: whether walking `p` as truth() does (realpath, then text-folding past a loop and re-walking)
+    ever steps at or under R."""
+    spy.take()
+    cur, was = p, None
+    for _ in range(20):
+        if cur == was:
+            return False
+        was, parts, stepped = cur, cur.split(os.sep), None
+        for i in range(2, len(parts) + 1 if "loop" in parts else 0):
+            head = os.path.realpath(os.sep.join(parts[:i]))
+            if sum(spy.take()[:2]):
+                return True
+            if os.path.islink(head):
+                stepped = head
+                for x in parts[i:]:
+                    if x not in ("", "."):
+                        stepped = os.path.dirname(stepped) if x == ".." else os.path.join(stepped, x)
+                        if stepped == R or stepped.startswith(R + os.sep):
+                            return True
+                break
+        if stepped is None:
+            cur = os.path.realpath(cur)
+            if sum(spy.take()[:2]):
+                return True
+        else:
+            cur = stepped
+    return False
 
 
 def generated(key_by, spy, rows):
@@ -74,13 +105,15 @@ def generated(key_by, spy, rows):
     real_walls = [nas_paths.truth(spy, w)[0] for w in walls]
     spy.take()
     main_walls, walk_walls = [main_reads(w) for w in walls], [walk_reads(w) for w in walls]
-    count, looked = dict.fromkeys(("lookups", "text", "real", "lost", "gained"), 0), 0
+    count, looked = dict.fromkeys(("lookups", "text", "real", "lost", "gained", "fold", "under"), 0), 0
     first = {}
-    for p, (true, inner) in rows:
+    for p, (true, inner), met in rows:
         spy.take()
-        ours, text = walk_reads(p), nas.walk(p)[1]
+        ours, (look, text) = walk_reads(p), nas.walk(p)
+        folded, folded_r, is_under = nas.fold(p), nas.fold(p, os.path.realpath), nas.under(p)
         bad = {"lookups": sum(spy.take()[:2]), "text": not inner and (text != true or ours != true),
-               "real": False, "lost": False, "gained": False}
+               "real": False, "lost": False, "gained": False,
+               "fold": folded != look or folded_r != look, "under": is_under != met}
         mains = main_reads(p)
         looked += spy.take()[0] > 0
         for rw, mw, ww in zip(real_walls, main_walls, walk_walls):
@@ -120,22 +153,28 @@ pathlib.Path(LINK).is_symlink()
 check(spy.take()[:2], (0, 0), "control: a look at a link itself, pathlib's too, does not go where it leads")
 os.lstat(LINK + os.sep)
 check(spy.take()[:2], (1, 0), "control: with a slash after its name it does")
-ROWS = [(p, nas_paths.truth(spy, p)) for p in nas_paths.paths(T)]
+ROWS = [(p, nas_paths.truth(spy, p), real_met(spy, p)) for p in nas_paths.paths(T)]
 check(len(ROWS) > 5000, True, "the seeded paths")
 for by in ("real", "lnk"):
     check(generated(by, spy, ROWS) > 100, True, "control: main's reading looks under the root, the key by " + by)
 
 # ------------------------------------------------------------------ the edges
+check((hasattr(nas, "_walk"), hasattr(nas, "_spelled")), (False, False), "one walker: _walk and _spelled are gone")
 key(None)
 TILDE, HOME = os.path.join("~", "x"), os.path.join(REAL, "home", "x")   # the publish gate reads a spelled one as real
+TILDE_IN = os.path.join("~", "..", "nasroot", "share", "x")
+TILDE_PASS = os.path.join("~", "..", "nasroot", "..", "w", "r")
 check(nas.walk(ROOT + "/share/x"), (ROOT + "/share/x",) * 2, "no key: every path as given")
+check((nas.fold(ROOT + "/share/x"), nas.under(ROOT + "/share/x")), (ROOT + "/share/x", False), "  and fold/under match")
 check(nas.land(T + "/lnk/u/L/x"), (R + "/share/x", False), "  and land is realpath")
 check((nas.walk(TILDE)[0], os.path.realpath(nas.walk(TILDE)[1])), (TILDE, HOME), "  a home path expanded in the judged text alone")
+check((nas.fold(TILDE), nas.under(TILDE)), (os.path.expanduser(TILDE), False), "  fold expands a home path, under is False")
 key(ROOT)
 os.symlink("up/..", REAL + "/up")
 for name, target in (("A", "A/../u/L/../../A"), ("G1", "G2/../u/L/../../G1"), ("G2", "G1"), ("B", "B/x"), ("C", "nasroot/../C"),
                      ("V1", "V1/../V2/z"), ("V2", "V2/../V1/z"), ("Z", "loop/x"), ("Y1", "Y1/../Y2/.."),
-                     ("Y2", "Y1/Y2/Y2/Y3/Y3"), ("Y3", "Y1/.."), ("Y4", "nasroot/share")):   # no two alike but in case
+                     ("Y2", "Y1/Y2/Y2/Y3/Y3"), ("Y3", "Y1/.."), ("Y4", "nasroot/share"),
+                     ("loopgit", "loop/../repo/.git")):   # no two alike but in case
     os.symlink(target, os.path.join(REAL, name))
 for i in range(12):
     os.symlink("q%d" % i, REAL + "/q%d" % i)
@@ -179,12 +218,28 @@ for p, want, what in (("lnk/u/L/closed/x", (R + "/share/closed/x", True), "under
     check(nas.land(os.path.join(T, p)), want, "land: " + what)
 LEFT, TEXT = nas.walk(REAL + "/Y1/Y1/Y4/Y1/..")   # up to Python 3.12 realpath folds the loop out and leaves Y4, a link into the root
 check(TEXT, REAL + "/Y1/Y4", "a loop that folds out before a link into the root: the text left")
+check(nas.under(REAL + "/Y1/Y1/Y4/Y1/.."), LEFT is None, "  and under is True only where that realpath would reach the root")
 os.path.lexists(os.path.join(os.path.realpath(LEFT or REAL), "x"))
 check(spy.take()[:2], (0, 0), "  and a lookup below realpath's answer stays off the root")
+# under() is False for off-root loops even when walk()[0] differs from raw, and True where a loop reaches the root
+for p in ("real/loop/x", "real/loop/./x", "real/loop//x", "real/loop/", "real/loop/../w/r",
+          "lnk/loop/x", "real/Z/y", "real/B/../repo", "real/V1/../repo", "real/X0/x", "real/loopgit/config"):
+    check(nas.under(os.path.join(T, p)), False, "under on an off-root loop: " + p)
+check(nas.under(os.path.join("~", "..", "loop", "x")), False, "under on a home path to an off-root loop")
+for p in ("real/A/x", "real/G1/x", "real/C/x/y", "real/up/up/u/L/x", "real/loop/../u/L/closed",
+          "lnk/nasroot/../loop/x", "lnk/nasroot/../loop/../w/r"):
+    check(nas.under(os.path.join(T, p)), True, "under on a root-reaching loop: " + p)
 check(nas.walk("w/../x"), ("w/../x", "w/../x"), "a relative path is the caller's to join")
 check(nas.walk(TILDE), (TILDE, HOME), "a home path: handed back as given")
+check((nas.fold(TILDE), nas.under(TILDE)), (os.path.expanduser(TILDE), False), "  fold expands it, under is False")
+check((nas.fold(TILDE_IN), nas.under(TILDE_IN)), (None, True), "  a home path into the root")
+check((nas.fold(TILDE_PASS), nas.under(TILDE_PASS)), (REAL + "/w/r", True), "  a home path passing through the root")
+check((nas.fold("w/../x"), nas.under("w/../x")), ("w/../x", False), "  fold/under on a relative path")
+check((nas.fold(pathlib.Path(ROOT + "/share/x")), nas.under(pathlib.Path(ROOT + "/share/x"))), (None, True), "  fold/under on Path under the root")
+check((nas.fold(pathlib.Path(TILDE)), nas.under(pathlib.Path(TILDE))), (os.path.expanduser(TILDE), False), "  fold/under on Path with home")
 check(nas.walk(REAL + "/w/\0/x"), (REAL + "/w/\0/x",) * 2, "a NUL byte")
 check((nas.walk(""), nas.walk(None)), (("", ""), ("", "")), "no path")
+check((nas.fold(""), nas.fold(None), nas.under(""), nas.under(None)), ("", "", False, False), "  fold/under on empty or None")
 
 os.makedirs(REAL + "/shut/in")
 os.symlink(REAL + "/w", REAL + "/shut/in/lk")

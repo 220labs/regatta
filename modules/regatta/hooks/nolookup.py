@@ -4,24 +4,24 @@ On 2026-10-11 one wedged autofs share under the NAS root left every lookup into 
 uninterruptible, until a reboot. lighthouse's secrets_guard `realpath`ed each path a Bash command named, so its
 PreToolUse hook slept there too, and the session waited on its hook for hours (the home repo's NAS-hang
 record of 2026-10-11, its D1 A). So a path under the root is judged by its text alone, in
-secrets_guard and in wharf's checkpoint: no stat, realpath, glob or git touches it. That holds for the path as
-typed, once `..` is folded, and at each step a lookup would take on the way: realpath walks a path's parts
-in order, so `<root>/<share>/../../x` and `<home>/x/../<root's name>/<share>/../../y` both pass through the share
-and are never looked up, though neither ends under the root. fold() gives the text a hook may look up for such a
-path: each passage through the root cut out and every part outside it kept as typed, since a fold of the whole text
-drops a `..` after a link (`<root>/a/../../u/link/../f` read as `/u/f`, where realpath takes the link first).
+secrets_guard, in lighthouse's vendor_hook and in wharf's checkpoint: no stat, realpath, glob or git touches it.
 
-walk() is the one spelling the hooks move to, lighthouse's first, then wharf's checkpoint (docs/vendor-nas-write-guard-redo-2026-12-24.md): a
-realpath that stops at the root, land() where a path ends by it. It reads each link outside the root itself, never the root's own name or anything
-below, so every spelling that leads there (a link above the root or elsewhere, a `..` after a link) ends in one text.
+walk() is how a hook knows: it takes the path's parts in order as realpath does, reading each part outside the root
+as a link or taking it as it is, and stops reading at the part that reaches the root. From there the path is text
+until a `..` leaves by the root's parent. So every spelling that leads to the root ends in one text (the root's
+parent as resolved, then the root's own name, then what was typed below it): the key's own, a link above the root,
+a link elsewhere that points into it, a `..` after a link. A hook compares that text on both sides, the path's and
+the folder's, and looks up only what walk() hands it for that: the path as typed where it never meets the root, the
+root's parent and what stood after the last passage where it only passes through. land() gives where a path ends by
+it (its real path, or walk()'s text where a hook may not look it up) and whether that lies under the root.
 
 The root is the config dir's `lighthouse/nas`, publish's NAS mount: a file whose first line is the path (a
 leading `~` the home folder), or a link to the folder, whose target is read and never followed. No key means no
 root, and every path is looked up as before. A root that is relative, `/`, the home folder or above it is
-dropped, since it would put every path the hooks judge out of reach. Other spellings of the same folder (its
-form under the system's data volume, another case on a case-insensitive disk, another user's home, a link
-elsewhere that points into it, a glob whose wildcard matches the root's name) are not seen by under() and fold():
-secrets_guard's time budget bounds those. walk() sees the links, not the others.
+dropped, since it would put every path the hooks judge out of reach. Not seen here: the root's own name is never
+read, so a root that is itself a link is known by its name alone; a link under the root is never followed; the
+folder's form under the system's data volume, another case on a case-insensitive disk and a glob whose wildcard
+matches the root's name are other spellings still, which secrets_guard's time budget bounds.
 
 Stdlib only, nothing read at import. lighthouse's secrets_guard loads this file by its path, without the core's
 common, because every tool call pays for what it imports.
@@ -144,21 +144,21 @@ def land(path: "str | os.PathLike") -> "tuple[str, bool]":
     not look it up. Past a link loop the text too, never realpath's reading of what is left: that reads the loop's own
     rest again (`B -> B/x`), and up to Python 3.12 it can end at a link into the root, below which the caller's next
     lookup of the answer would go. A text off the root may still have no lookup (walk's None past a loop)."""
-    look, text, looped = _steps(path)
+    look, text, looped = _steps(path)[:3]
     if look is None or looped:
         return text, _inside(text, _spelled_roots())
     return os.path.realpath(look), False
 
 
-def _steps(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tuple[str | None, str, bool]":
-    """walk()'s two texts, and whether what is left of the path stands past a link loop. From Python 3.13 on realpath reads
-    links past a loop: `past` walks the text that way, to see whether it meets the root. `again`: how many more loops
-    folded out by a `..` are walked anew."""
+def _steps(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tuple[str | None, str, bool, bool]":
+    """walk()'s two texts, whether what is left of the path stands past a link loop, and whether any step reached the NAS
+    root. From Python 3.13 on realpath reads links past a loop: `past` walks the text that way, to see whether it meets
+    the root. `again`: how many more loops folded out by a `..` are walked anew."""
     rs = _spelled_roots()
     raw = os.fspath(path) if path else ""
     p = os.path.expanduser(raw)
     if not rs or not p.startswith(os.sep):
-        return raw, p, False
+        return raw, p, False, False
     parts = [x for x in p.split(os.sep) if x not in ("", ".")]
     cur, inside, i = os.sep, False, 0
     loop = ""        # the loop met: from there on every part is text
@@ -205,86 +205,32 @@ def _steps(path: "str | os.PathLike", again: int = 8, past: bool = False) -> "tu
                     pending = x, pending
     if loop and not inside:
         if again and not (cur + os.sep).startswith(loop + os.sep):
-            return _steps(cur, again - 1)
-        return (cur if _clear(cur) else None), cur, True
+            look, text, looped, met = _steps(cur, again - 1)
+            return look, text, looped, bool(exits) or met
+        ok = _clear(cur)
+        return (cur if ok else None), cur, True, bool(exits) or not ok
     if past:
-        return (None if inside or cut else raw), cur, False
+        return (None if inside or cut else raw), cur, False, bool(inside or cut)
     if inside or cut is None:
-        return (None if inside else raw), cur, False
+        return (None if inside else raw), cur, False, inside
     rest, pending = [], cut[1]
     while pending:
         part, pending = pending
         rest += [] if isinstance(part, tuple) else [part]
-    return os.path.join(cut[0], *rest, *parts[cut[2]:]), cur, False
+    return os.path.join(cut[0], *rest, *parts[cut[2]:]), cur, False, True
 
 
 def _inside(cur: str, rs: list) -> bool:
     return any(cur == r or cur.startswith(r + os.sep) for r in rs)
 
 
-def _spelled(real: str, rs: list, resolve) -> str:
-    """`real`, a resolved path, in the root's own spelling where it lies at or below the root's parent as resolved
-    (a root under a folder the system reaches through a link, as a Mac's temp folders), so the walk sees a passage it
-    really takes. The root's parent lies outside the root, so resolving it never walks the share."""
-    for r in rs:
-        parent = os.path.dirname(r)
-        try:
-            rp = resolve(parent)
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if rp != parent and (real == rp or real.startswith(rp.rstrip(os.sep) + os.sep)):
-            return parent + real[len(rp):]
-    return real
-
-
-def _walk(path: "str | os.PathLike", resolve=None) -> "tuple[bool, list, bool, str]":
-    """Walk the path's parts as realpath takes them, `..` folded as it comes: (whether a step reached the NAS root,
-    the parts outside every passage through it as typed, whether the walk ends under it, the text walked). A
-    passage starts at the part that enters the root and ends at the `..` that leaves it; it leaves from the root's
-    parent and comes back there (only a part named like the root enters it from its parent, only a `..` from the
-    root itself leaves), so cutting it moves the walk nowhere. With `resolve`, a part that enters the root after
-    a `..` in the kept text is taken only once that text is resolved: a link before the `..` may land it
-    elsewhere (`<parent>/u/link/../../<root's name>`), so the walk goes on from where the text really is."""
-    rs = roots()
-    p = os.path.expanduser(str(path)) if path else ""
-    if not rs or not p.startswith(os.sep):
-        return False, [], False, p
-    parts = [x for x in p.split(os.sep) if x not in ("", ".")]
-    cur, kept, reached, inside = os.sep, [], False, False
-    for i, part in enumerate(parts):
-        nxt = os.path.dirname(cur) if part == ".." else os.path.join(cur, part)
-        now = _inside(nxt, rs)
-        if now and not inside and resolve is not None and ".." in kept:
-            try:   # the kept text lies outside the root by its text: no passage of it walks the share
-                real = _spelled(resolve(os.sep + os.sep.join(kept)), rs, resolve)
-            except (OSError, ValueError, RuntimeError):
-                real = None
-            if real is not None:   # resolved: no `..` left before this part, so the next walk resolves later text only
-                return _walk(os.path.join(real, *parts[i:]), resolve)
-        cur, was, inside = nxt, inside, now
-        reached = reached or inside
-        if not was and not inside:
-            kept.append(part)
-    return reached, kept, inside, p
-
-
 def under(path: "str | os.PathLike") -> bool:
-    """True when the path's text reaches the NAS root: at any step of a walk through its parts as realpath takes
-    them, `..` folded as it comes, so as typed, folded, and passing through on the way. A relative path never
-    does: the caller joins it to its folder first."""
-    return _walk(path)[0]
+    """True when a step of the path's walk reaches the NAS root (walk). A relative path never does: the caller joins
+    it to its folder first."""
+    return _steps(path)[3]
 
 
 def fold(path: "str | os.PathLike", resolve=None) -> "str | None":
-    """The text a hook may look up for `path`: each passage through the NAS root cut out and every part outside the
-    root kept as typed, so a link before, between or after the passages still resolves as realpath takes it
-    (`<root>/a/../../u/link/../f` is `/u/link/../f`, never `/u/f`, which a fold of the whole text gives). The path
-    itself, home expanded, where it never reaches the root; None where it ends under the root, judged by its text
-    alone. Inside a passage nothing is looked up, so a link there is not followed. `resolve` (the hooks pass
-    os.path.realpath; this module looks nothing up by itself) settles a `..` after a link before the root, which
-    the text alone would read as entering it (`<parent>/u/link/../../<root's name>/f`): that part is resolved
-    first, and the rest walked from where it lands."""
-    reached, kept, inside, text = _walk(path, resolve)
-    if not reached:
-        return text
-    return None if inside else os.sep + os.sep.join(kept)
+    """The text a hook may look up for `path`, home expanded, None where it ends under the root (walk). `resolve` is an
+    older caller's and unused: the walk reads its own links."""
+    return walk(os.path.expanduser(path) if path else "")[0]
