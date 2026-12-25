@@ -24,7 +24,11 @@ It also stamps the session's run record (docs/vendor-github-parity-redo-2026-12-
 run_context writes, for the session's own process, whether it runs unattended (the core's unattended_caller) and
 the session's start folder (CLAUDE_PROJECT_DIR, else the event's cwd), which the gh gate reads back through its
 ancestors (R19). A later start event (compact, clear, resume) carries the folder a `cd` left, and a record keeps every
-folder it was given, so that cwd would fence a confidential repo's own session out of its scope. The session is CLAUDE_PID when it is
+folder it was given, so that cwd would fence a confidential repo's own session out of its scope. Beside the folder goes the
+registry's key of the repository it is in (the core's start_key; S14), read as the session starts, before it has run
+anything: the record keeps a folder's first answer, so a later event's changes nothing, and an event at_start() does not
+know for a process's first gives none, since the session has had the disk (it matters where the start itself stamped
+nothing). The session is CLAUDE_PID when it is
 this hook's ancestor and Claude Code's session registry lists it with the same start; else nothing is stamped,
 which reads as the strictest context where no session above it is stamped, and as the sessions above it say where
 one is.
@@ -83,6 +87,24 @@ def session_pid(rc, procs, env):
     return pid if listed and " ".join(e["procStart"].split()) == " ".join(start.split()) else None
 
 
+def at_start(event):
+    """Whether EVENT comes before the session's process has run anything: `startup`, or a `resume` or `fork` with no
+    `prompt_id`, which one typed inside a running session (`/resume`, `/branch`) carries (CLI 2.1.358). All else is late."""
+    source = event.get("source") if isinstance(event, dict) else None
+    return source == "startup" or (source in ("resume", "fork") and not event.get("prompt_id"))
+
+
+def start_key(common, rc, where):
+    """The key WHERE is recorded with, or None. Never raises: a key that cannot be made costs the record its key alone,
+    not the record (without one a session reads as the session above it)."""
+    try:
+        read_key = getattr(rc, "start_key", None)   # a core older than S14 (plugins are not pinned) has none
+        key = common.repo_key(read_key(where)) if read_key else None
+        return os.path.realpath(key) if key and os.path.isabs(key) else key   # a link put there later moves no key
+    except Exception:  # cq: broad-except no key fences every confidential scope, never a wider answer
+        return None
+
+
 def stamp(event):
     """Write the session process's run record (header); never raises."""
     try:
@@ -91,7 +113,9 @@ def stamp(event):
         pid = session_pid(rc, procs, os.environ)
         if pid:
             where = os.environ.get("CLAUDE_PROJECT_DIR") or (event.get("cwd") if isinstance(event, dict) else None)
-            rc.stamp(pid, {"unattended": common.unattended_caller(), "folder": where, "session": True}, procs=procs)
+            key = start_key(common, rc, where) if at_start(event) else None
+            rc.stamp(pid, {"unattended": common.unattended_caller(), "folder": where, "key": key, "session": True},
+                     procs=procs)
     except Exception:  # cq: broad-silent the hook's boundary: no record reads strictest (or as a stamped session above it), and the session still starts
         pass
 

@@ -1437,7 +1437,9 @@ check "$(fout "$OUT" "git commit -m 'close ~/.claude/history.jsonl to every sess
 check "$(FRJ="$FD/open.json" stores Read file_path "$OUT")$(FRJ=/no/such stores Bash cat "$OUT")" " 4 pass  4 pass " "  and everything where no scope is confidential, or there is no registry"
 check "$(fout "$OUT" "mdfind plan" "mdfind -name plan" "mdfind -onlyin '$FP' plan" "mdfind -onlyin '$IN' plan" "mdfind -onlyin ~ plan" "mdfind -onlyin '$OUT' -onlyin '$FP' plan" "cd '$FP' && mdfind -onlyin . plan" "cd '$FP' && mdfind -onlyin \"\$PWD\" plan" "mdfind -0 plan | xargs -0 cat" "/usr/bin/mdfind plan" "mdfind -onlyin ~/projects/node-kn* plan" "mdfind -onlyin ../node-kn* plan")" \
   "deny deny deny deny deny deny deny deny deny deny deny deny" "mdfind from outside: refused with no -onlyin, or with one that holds the scope"
-check "$(fout "$OUT" "D=~/projects; mdfind -onlyin \"\$D\" plan" "mdfind -onlyin \"\$(dirname '$OUT')\" plan" "mdfind -onlyin ~/{projects,x} plan" "mdfind -onlyin '' plan") $(fout "$OUT" "mdfind -onlyin \"$HV/projects/open\" plan" "mdfind -onlyin . plan")" \
+# in assignments: macOS's bash 3.2 brace-expands a `{a,b}` inside "$(…)" and hands check a fourth word (traps-portable.md)
+out=$(fout "$OUT" "D=~/projects; mdfind -onlyin \"\$D\" plan" "mdfind -onlyin \"\$(dirname '$OUT')\" plan" "mdfind -onlyin ~/{projects,x} plan" "mdfind -onlyin '' plan"); out2=$(fout "$OUT" "mdfind -onlyin \"$HV/projects/open\" plan" "mdfind -onlyin . plan")
+check "$out $out2" \
   "deny deny deny deny pass pass" "  or with one the guard cannot read; a folder behind the home's variable is read"
 check "$(fout "$OUT" "mdfind -onlyin ../op* plan" "mdfind -onlyin '$OUT' plan" "mdfind -name x -onlyin docs" "man mdfind" "git commit -m 'mdfind plan'") $(FRJ="$FD/open.json" fout "$OUT" "mdfind plan") $(FRJ=/no/such fout "$OUT" "mdfind plan")" \
   "pass pass pass pass pass pass pass" "  in an open folder it passes, as a mention does, and any of it where no scope is confidential"
@@ -2038,8 +2040,11 @@ if mode != "unlisted":
     with open(os.path.join(cc, "sessions", "%d.json" % pid), "w") as f:
         json.dump({"pid": pid, "procStart": "1" if mode == "otherstart" else rc.Processes().start(pid)}, f)
 env = {**os.environ, "CLAUDE_PID": str(pid), "CLAUDE_CONFIG_DIR": cc}
-r = subprocess.run([sys.executable, hook], input='{"hook_event_name": "SessionStart", "cwd": "/work/here"}',
-                   capture_output=True, text=True, env=env)
+for n in range(2 if mode == "moved" else 1):   # moved: a second start event, after a `git init` in the start folder
+    event = json.dumps({"hook_event_name": "SessionStart", "cwd": "/work/here", "source": "compact" if n else "startup"})
+    r = subprocess.run([sys.executable, hook], input=os.environ.get("SESS_EVENT", event), capture_output=True, text=True, env=env)
+    if mode == "moved":
+        subprocess.run(["git", "init", "-q", env["CLAUDE_PROJECT_DIR"]], check=True)
 if other:
     other.kill()
     other.wait()
@@ -2056,6 +2061,33 @@ out=$(SESS_MODE=listed sess); pid=${out%% *}
 check "$(rec "$pid")" "None ['/work/here'] False True" "  an attended session: no marker"
 out=$(SESS_MODE=listed sess CLAUDE_PROJECT_DIR=/work/start); pid=${out%% *}
 check "$(rec "$pid")" "None ['/work/start'] False True" "  a start event after a cd: the session's start folder, never the event's cwd"
+keys() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["keys"])' "$TP/rr/$1.json" 2>&1; }
+check "$(keys "$pid")" "{'/work/start': None}" "  a start folder that is not there: recorded with no key (S14)"
+TPR="$(cd "$TP" && pwd -P)"; mkdir -p "$TPR/projects/open/sub" "$TPR/cfg/regatta" "$TPR/away"; echo "$TPR/projects" > "$TPR/cfg/regatta/projects"
+git init -q "$TPR/projects/open"; git init -q "$TPR/away"; ln -s "$TPR/away" "$TPR/lk"
+out=$(SESS_MODE=listed sess REGATTA_CONFIG="$TPR/cfg" CLAUDE_PROJECT_DIR="$TPR/projects/open/sub" GIT_DIR="$TPR/away/.git"); pid=${out%% *}
+check "$(keys "$pid")" "{'$TPR/projects/open/sub': 'open'}" "  its folder's repository as the registry keys it, whatever GIT_DIR the session has"
+out=$(SESS_MODE=listed sess REGATTA_CONFIG="$TPR/cfg" CLAUDE_PROJECT_DIR="$TPR/lk"); pid=${out%% *}
+check "$(keys "$pid")" "{'$TPR/lk': '$TPR/away'}" "  outside the projects folder: the real path"
+out=$(SESS_MODE=moved sess REGATTA_CONFIG="$TPR/cfg" CLAUDE_PROJECT_DIR="$TPR/projects/open/sub"); pid=${out%% *}
+check "$(keys "$pid") $([ -d "$TPR/projects/open/sub/.git" ] && echo moved)" "{'$TPR/projects/open/sub': 'open'} moved" "  a later start event, the session's own git init between them: the first key stands"
+mkdir "$TPR/projects/open/new"
+first() {   # <event>: the key a record first made at EVENT holds
+  local out; out=$(SESS_MODE=listed sess REGATTA_CONFIG="$TPR/cfg" CLAUDE_PROJECT_DIR="$TPR/projects/open/new" SESS_EVENT="$1")
+  python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["keys"].values())' "$TP/rr/${out%% *}.json" 2>&1
+}
+for e in '{"source":"startup"}' '{"source":"resume"}' '{"source":"fork"}'; do
+  check "$(first "$e")" "open" "  a process's first event reads the key: $e"
+done
+for e in '{"source":"resume","prompt_id":"p1"}' '{"source":"fork","prompt_id":"p1"}' '{"source":"clear"}' '{"source":"compact"}' '{"source":"later-cli"}' '{"source":["startup"]}' '{}' '[]' 'not json'; do
+  check "$(first "$e")" "None" "  a first record made at any other: no key, the session may have had the disk: $e"
+done
+mkdir -p "$TPR/old"; cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$TPR/old/"; printf '\ndel start_key\n' >> "$TPR/old/regatta/hooks/run_context.py"
+out=$(H="$TPR/old/lighthouse/hooks"; SESS_MODE=listed sess REGATTA_HOME="$TPR/old/regatta" CLAUDE_PROJECT_DIR="$TPR/projects/open"); pid=${out%% *}
+check "$(rec "$pid") $(keys "$pid")" "None ['$TPR/projects/open'] False True {'$TPR/projects/open': None}" "  a core with no start_key: the record is written all the same, with no key"
+mkdir -p "$TPR/bad"; cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$TPR/bad/"; printf '\ndef repo_key(repo):\n    raise RuntimeError("Symlink loop")\n' >> "$TPR/bad/regatta/hooks/common.py"
+out=$(H="$TPR/bad/lighthouse/hooks"; SESS_MODE=listed sess REGATTA_HOME="$TPR/bad/regatta" REGATTA_UNATTENDED=dispatch CLAUDE_PROJECT_DIR="$TPR/projects/open" SESS_EVENT='{"source":"startup"}'); pid=${out%% *}
+check "$(rec "$pid") $(keys "$pid")" "REGATTA_UNATTENDED=dispatch ['$TPR/projects/open'] False True {'$TPR/projects/open': None}" "  a key that cannot be made (a projects link that loops): the record and its marker are written all the same"
 out=$(SESS_MODE=sibling sess); check "$(ls "$TP/rr" 2>/dev/null | wc -l | tr -d ' ')" "0" "  CLAUDE_PID no ancestor of the hook: nothing stamped"
 out=$(SESS_MODE=unlisted sess); check "$(ls "$TP/rr" 2>/dev/null | wc -l | tr -d ' ')" "0" "  the registry does not list it: nothing stamped"
 out=$(SESS_MODE=otherstart sess); check "$(ls "$TP/rr" 2>/dev/null | wc -l | tr -d ' ')" "0" "  the registry lists another start (a reused pid): nothing stamped"

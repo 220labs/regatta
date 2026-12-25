@@ -15,17 +15,24 @@ stricter of the two.
 What stays outside (R5): a process of the same login that writes a session's record itself, for its own detached
 process or over its session's (nothing binds a record to its writer), reads as that record says.
 
+A record also holds, for each folder it names, the key of the repository that folder was in at its first stamp
+(docs/vendor-github-parity-redo-2026-12-21.md S14, R10): the run owns the disk, so a key read at a later call is one the
+run may have moved (`git init` in its start folder, a nested `.git` removed). `start_key()` reads it and the stamper, which
+holds the core, hands `stamp()` the registry's own key of it. A folder with no key fences every confidential scope.
+
 Ancestors are read in the formats Claude Code's session registry writes: `/proc/<pid>/stat`'s start in clock ticks on
 Linux, and one `ps -A` (by its path, in a fixed environment) on macOS, its `lstart` in UTC.
 
     REGATTA_RUN_RECORDS=DIR   a stamp's folder (the suites'); a stamp sent elsewhere only leaves the real folder without
-                              its record, which reads strictest. A read never takes it: only `read(root=…)` names another.
+                              its record, which reads strictest where no session above it is stamped, else as that
+                              session's says. A read never takes it: only `read(root=…)` names another.
 
 Stdlib only; never raises to a caller of read(), which fails closed.
 """
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import time
@@ -127,6 +134,75 @@ def ancestors(pid=None, procs=None):
     return chain(pid, procs)[0]
 
 
+# ---- the start's key: whose repository a folder is in ----------------------------------------------------------------
+
+def _git_stands(at):
+    """Whether AT holds a `.git` that may be a repository's: an empty folder is none, to git either, and nothing else in
+    one is read. One that cannot be looked at stands."""
+    dot = os.path.join(at, ".git")
+    try:
+        return not stat.S_ISDIR(os.lstat(dot).st_mode) or bool(os.listdir(dot))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _nearest(folder):
+    """The nearest folder on FOLDER's real way up where a `.git` stands, or None."""
+    at = os.path.realpath(folder)
+    while not _git_stands(at):
+        if os.path.dirname(at) == at:
+            return None
+        at = os.path.dirname(at)
+    return at
+
+
+def _git_top(folder, seconds):
+    """The real path of the top git names for FOLDER, "" where it names none; None when git did not run or answer in
+    time. Its environment is PATH, the login's home and the C locale alone: a GIT_DIR of the session's would name any
+    folder. The answer is bytes with one newline off, since a name may end in a carriage return."""
+    try:
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": login_home(), "LC_ALL": "C"}
+        p = subprocess.Popen(["git", "-C", folder, "rev-parse", "--show-toplevel"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError):   # KeyError: a uid with no password entry
+        return None
+    try:
+        out = p.communicate(timeout=seconds)[0]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # its children too, and no wait: one stuck in the kernel never ends
+        except OSError:
+            pass
+        return None
+    out = out[:-1] if out.endswith(b"\n") else out
+    return os.path.realpath(os.fsdecode(out)) if p.returncode == 0 and out else ""
+
+
+def start_key(folder, seconds=2):
+    """The top of the repository FOLDER is in, in FOLDER's own spelling: what git names, only where that is also the
+    nearest folder that holds a `.git`. FOLDER itself where neither finds one. None, no key, for anything else (a
+    damaged or a bare one in the way, a folder that is gone, a git that did not answer). Never raises."""
+    if not (isinstance(folder, str) and os.path.isabs(folder)):
+        return None
+    top = _git_top(folder, seconds)
+    if top is None or not os.path.isdir(folder):   # git first: where the disk does not answer it, nothing here asks again
+        return None
+    try:
+        near = _nearest(folder)
+        if top == "" and near is None:
+            return folder
+        if not top or not near or not os.path.samefile(top, near):   # samefile: a Mac may be given another letter case
+            return None
+        at = folder
+        while os.path.realpath(at) != top and os.path.dirname(at) != at:
+            at = os.path.dirname(at)
+        return at if os.path.realpath(at) == top else top
+    except (OSError, ValueError):
+        return None
+
+
 # ---- records --------------------------------------------------------------------------------------------------------
 
 def _valid(rec, pid, start):
@@ -140,10 +216,14 @@ def _valid(rec, pid, start):
         return None
     if not isinstance(fence_all, bool) or not isinstance(rec.get("session"), bool):
         return None
-    return {"unattended": u, "folders": folders, "fence_all": fence_all, "session": rec["session"]}
+    keys = rec.get("keys", {})   # none in a record older than the field: no folder of it has a key
+    if not isinstance(keys, dict) or not all(k is None or (isinstance(k, str) and k) for k in keys.values()):
+        return None
+    return {"unattended": u, "folders": folders, "keys": {f: keys.get(f) for f in folders}, "fence_all": fence_all,
+            "session": rec["session"]}
 
 
-DAMAGED = {"unattended": UNREADABLE, "folders": [], "fence_all": True, "session": False}   # it only narrows
+DAMAGED = {"unattended": UNREADABLE, "folders": [], "keys": {}, "fence_all": True, "session": False}   # it only narrows
 ABSENT = object()   # _parse's answer where no file stands for the pid
 
 
@@ -198,16 +278,18 @@ def _found(root, pid, start):
 
 def strictest(records):
     """The context of RECORDS (each as _valid gives it), the strictest of them all; with none that is a session's, the
-    strictest there is: unattended (NO_RECORD names why) and every confidential scope fenced. `folders`: each folder a record names, every
-    one of which a scope must hold to be open; `fence_all`: True when a record names none, or no record matched."""
+    strictest there is: unattended (NO_RECORD names why) and every confidential scope fenced. `folders`: each folder a
+    record names; `keys`: the repository each was in at its first stamp, every one of which a scope must hold to be open;
+    `fence_all`: True when a record names no folder or one with no key, or no record matched."""
     if not any(r.get("session") for r in records):
-        return {"recorded": False, "unattended": NO_RECORD, "folders": [], "fence_all": True}
+        return {"recorded": False, "unattended": NO_RECORD, "folders": [], "keys": [], "fence_all": True}
     labels = [r["unattended"] for r in records if r["unattended"]]
-    folders = []
+    folders, keys = [], []
     for r in records:
         folders += [f for f in r["folders"] if f not in folders]
-    return {"recorded": True, "unattended": labels[0] if labels else None, "folders": folders,
-            "fence_all": any(r["fence_all"] or not r["folders"] for r in records)}
+        keys += [k for k in dict.fromkeys(r["keys"].values()) if k and k not in keys]
+    return {"recorded": True, "unattended": labels[0] if labels else None, "folders": folders, "keys": keys,
+            "fence_all": any(r["fence_all"] or not r["folders"] or None in r["keys"].values() for r in records)}
 
 
 def read(pid=None, root=None, procs=None):
@@ -225,8 +307,10 @@ def read(pid=None, root=None, procs=None):
 def stamp(pid, fields, root=None, procs=None, now=None):
     """Write the record of PID's process: FIELDS' `unattended` (a label, or None for attended;
     anything else, a missing key included, is recorded unattended as BAD_MARKER), `folder` (an absolute
-    path, or None: every confidential scope fenced) and `session` (True from a launcher's stamp of the session process;
-    a record without it only narrows). A record already standing for the same process keeps the stricter of the two.
+    path, or None: every confidential scope fenced), `key` (the registry's key of start_key(folder): `common.repo_key`'s,
+    its real path where that is absolute; None or a missing one fences as no folder does) and `session` (True from a
+    launcher's stamp of the session process; a record without it only narrows). A record already standing for the same
+    process keeps the stricter of the two, and a folder it names keeps its first key, none included.
     Returns True when written; False when PID cannot be read or the folder cannot hold a record."""
     procs = procs or Processes()
     start = procs.start(pid)
@@ -249,11 +333,13 @@ def stamp(pid, fields, root=None, procs=None, now=None):
     old = _standing(root, pid, start)
     rec = {"v": 1, "pid": pid, "start": start, "at": int(now if now is not None else time.time()),
            "unattended": (old or {}).get("unattended") or u,
-           "folders": list((old or {}).get("folders") or []),
+           "folders": list((old or {}).get("folders") or []), "keys": dict((old or {}).get("keys") or {}),
            "fence_all": bool(old and old["fence_all"]) or where is None,
            "session": bool(old and old["session"]) or fields.get("session") is True}
     if where and where not in rec["folders"]:
+        key = fields.get("key")
         rec["folders"].append(where)
+        rec["keys"][where] = key if isinstance(key, str) and key else None
     tmp = os.path.join(root, ".%d.%d.tmp" % (pid, os.getpid()))
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)

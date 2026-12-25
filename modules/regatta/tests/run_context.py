@@ -5,7 +5,7 @@ prints what run_context.read() gives it. Its context is the session's record wha
 dropped, a cleared environment, a forged CLAUDE_PID, setsid and a child's own record all read the session's; a call
 detached from the session reads strictest, and one detached that writes its own record reads that record (R5, outside
 the gate). Then the record itself: a reused pid never matches, a torn or open record only narrows, a stamp landing
-during a read damages nothing, a stamp never widens, old records are swept, `ps -A` reads the same chain as /proc, the override is a stamp's and never a read's, a crash reads
+during a read damages nothing, a stamp never widens, a folder keeps its first key (S14), old records are swept, `ps -A` reads the same chain as /proc, the override is a stamp's and never a read's, a crash reads
 strictest. Last, the core at import: GH_GATE_FIRST, the gate's folder dropped from PATH and the no-token GH_TOKEN
 with it, while any other GH_TOKEN and folder stay. Prints `ok`, else each failure.
 
@@ -78,7 +78,7 @@ sys.path.insert(0, %r)
 import run_context as rc
 args = [a for a in sys.argv[1:] if a != "session"]
 pid = int(args[0]) if args else os.getppid()
-fields = {"unattended": None, "folder": "/child/own", "session": "session" in sys.argv[1:]}
+fields = {"unattended": None, "folder": "/child/own", "key": "child/own", "session": "session" in sys.argv[1:]}
 sys.exit(0 if rc.stamp(pid, fields, root=%r) else 1)
 """ % (HOOKS, ROOT))
 with open(SESSION, "w") as f:   # the stand-in session: stamps itself (unless told not to), runs one text in bash
@@ -87,7 +87,7 @@ sys.path.insert(0, %r)
 import run_context as rc
 label, text = sys.argv[1], sys.argv[2]
 if label != "none":
-    rc.stamp(os.getpid(), {"unattended": None if label == "attended" else label, "folder": "/work/repo",
+    rc.stamp(os.getpid(), {"unattended": None if label == "attended" else label, "folder": "/work/repo", "key": "work/repo",
                            "session": True}, root=%r)
 os.environ["SESSION_PID"] = str(os.getpid())
 r = subprocess.run(["bash", "-c", text], capture_output=True, text=True, timeout=60)
@@ -130,7 +130,8 @@ def detached(label, text):
 
 
 def ctx(unattended, folders=("/work/repo",), fence_all=False, recorded=True):
-    return {"recorded": recorded, "unattended": unattended, "folders": list(folders), "fence_all": fence_all}
+    return {"recorded": recorded, "unattended": unattended, "folders": list(folders), "fence_all": fence_all,
+            "keys": [f[1:] for f in folders]}
 
 
 UN = ctx("dispatch")
@@ -161,29 +162,29 @@ procs = rc.Processes()
 me, start = os.getpid(), procs.start(os.getpid())
 check(bool(start), True, "this process's start reads")
 R2 = os.path.join(T, "r2")
-check(rc.stamp(me, {"unattended": "REGATTA_UNATTENDED=dispatch", "folder": "/a", "session": True}, root=R2), True, "stamp writes")
+check(rc.stamp(me, {"unattended": "REGATTA_UNATTENDED=dispatch", "folder": "/a", "key": "a", "session": True}, root=R2), True, "stamp writes")
 st = os.stat(os.path.join(R2, "%d.json" % me))
 check((oct(st.st_mode & 0o777), oct(os.stat(R2).st_mode & 0o777)), ("0o600", "0o700"), "record 0600 in a 0700 folder")
 check(rc.read(root=R2), ctx("REGATTA_UNATTENDED=dispatch", ("/a",)), "read finds this process's own record")
-rc.stamp(me, {"unattended": None, "folder": "/b", "session": True}, root=R2)
+rc.stamp(me, {"unattended": None, "folder": "/b", "key": "b", "session": True}, root=R2)
 check(rc.read(root=R2), ctx("REGATTA_UNATTENDED=dispatch", ("/a", "/b")), "a later attended stamp never widens")
 rc.stamp(me, {"unattended": None, "folder": "relative/path", "session": True}, root=R2)
 check(rc.read(root=R2)["fence_all"], True, "a stamp with no absolute folder fences every scope")
 R5 = os.path.join(T, "r5")
 MINE = os.path.join(R5, "%d.json" % me)
-rc.stamp(me, {"unattended": "dispatch", "folder": "/a", "session": True}, root=R5)
+rc.stamp(me, {"unattended": "dispatch", "folder": "/a", "key": "a", "session": True}, root=R5)
 os.chmod(MINE, 0o644)
-rc.stamp(me, {"unattended": None, "folder": "/b", "session": True}, root=R5)
+rc.stamp(me, {"unattended": None, "folder": "/b", "key": "b", "session": True}, root=R5)
 check((rc.read(root=R5), oct(os.stat(MINE).st_mode & 0o777)), (ctx("dispatch", ("/a", "/b")), "0o600"),
       "a stamp over its own record opened to others keeps what it said")
 with open(MINE, "w") as f:
     f.write('{"v": 1, "pid"')
-rc.stamp(me, {"unattended": None, "folder": "/b", "session": True}, root=R5)
+rc.stamp(me, {"unattended": None, "folder": "/b", "key": "b", "session": True}, root=R5)
 check(rc.read(root=R5), ctx(rc.UNREADABLE, ("/b",), True), "a stamp over a torn record stays strictest")
 for how, want in (("open", ctx("dispatch", ("/a", "/b"))), ("torn", ctx(rc.UNREADABLE, ("/b",), True))):
     root = os.path.join(T, "swept-" + how)
     mine = os.path.join(root, "%d.json" % me)
-    rc.stamp(me, {"unattended": "dispatch", "folder": "/a", "session": True}, root=root)
+    rc.stamp(me, {"unattended": "dispatch", "folder": "/a", "key": "a", "session": True}, root=root)
     if how == "open":
         os.chmod(mine, 0o644)
     else:
@@ -191,12 +192,55 @@ for how, want in (("open", ctx("dispatch", ("/a", "/b"))), ("torn", ctx(rc.UNREA
             f.write('{"v": 1, "pid"')
     os.utime(mine, (time.time() - 120, time.time() - 120))
     check(rc.sweep(root), 0, "a sweep keeps a live process's own record: " + how)
-    rc.stamp(me, {"unattended": None, "folder": "/b", "session": True}, root=root)
+    rc.stamp(me, {"unattended": None, "folder": "/b", "key": "b", "session": True}, root=root)
     check(rc.read(root=root), want, "a stamp after that sweep never widens: " + how)
 for n, bad in enumerate((True, {"x": 1}, b"dispatch", "", rc)):   # the module stands for a missing key
     root = os.path.join(T, "marker-%d" % n)
-    rc.stamp(me, {"folder": "/w", "session": True, **({} if bad is rc else {"unattended": bad})}, root=root)
+    rc.stamp(me, {"folder": "/w", "key": "w", "session": True, **({} if bad is rc else {"unattended": bad})}, root=root)
     check(rc.read(root=root), ctx(rc.BAD_MARKER, ("/w",)), "an unusable or missing marker reads unattended: %d" % n)
+
+# ---- each folder's key (S14): the first answer stands, and a folder with none fences ---------------------------------
+RK = os.path.join(T, "rk")
+KEYED = os.path.join(RK, "%d.json" % me)
+
+
+def keyed(where, key=None, **more):
+    """(keys, fence_all) read after a stamp of WHERE with KEY over the record standing in RK."""
+    rc.stamp(me, {"unattended": None, "folder": where, "key": key, "session": True, **more}, root=RK)
+    got = rc.read(root=RK)
+    return got["keys"], got["fence_all"]
+
+
+def rewrite(**fields):
+    """The record in RK with FIELDS changed; a field given as None is dropped."""
+    with open(KEYED) as f:
+        rec = {**json.load(f), **fields}
+    with open(KEYED, "w") as f:
+        json.dump({k: v for k, v in rec.items() if v is not None}, f)
+
+
+check(keyed("/a", "a"), (["a"], False), "a folder's key is read back")
+check((keyed("/a", "b"), keyed("/a")), ((["a"], False), (["a"], False)), "a later stamp of the folder changes nothing")
+check(keyed("/a/sub", "a"), (["a"], False), "two folders of one repository: its key once")
+check(keyed("/b", "b"), (["a", "b"], False), "another folder's key is added")
+check(keyed("/c"), (["a", "b"], True), "a folder git gave no key for fences every scope")
+check(keyed("/c", "c"), (["a", "b"], True), "and a later answer for it never opens one")
+for bad in ("", 7, ["k"]):
+    os.unlink(KEYED)
+    check(keyed("/a", bad), ([], True), "an unusable key is none: %r" % (bad,))
+os.unlink(KEYED)
+keyed("/a", "a")
+rewrite(keys=None)   # as written before the field
+check(rc.read(root=RK), {**ctx(None, ("/a",), True), "keys": []}, "a record older than the field: no key, the rest as it says")
+check((keyed("/a", "a"), keyed("/b", "b")), (([], True), (["b"], True)), "stamped again, its folder still has none")
+rewrite(keys={"/b": "b"})
+check(keyed("/b", "b"), (["b"], True), "a folder missing from the keys has none")
+for bad in (["a"], "a", {"/a": 7}, {"/a": ""}):
+    os.unlink(KEYED)
+    keyed("/a", "a")
+    rewrite(keys=bad)
+    check(rc.read(root=RK), STRICT, "malformed keys read as a damaged record: %r" % (bad,))
+    check(keyed("/a", "a")[1], True, "and a stamp over them stays fenced: %r" % (bad,))
 
 
 class Table:   # a stand-in process table: pid -> parent, each start its pid
@@ -216,8 +260,8 @@ def nested(between, hole=None):
     up = {p: p - 1 for p in range(101, 103 + between + 1)}
     up[101] = 1
     procs_ = Table(up)
-    rc.stamp(101, {"unattended": "dispatch", "folder": "/outer", "session": True}, root=root, procs=procs_)
-    rc.stamp(102 + between, {"unattended": None, "folder": "/inner", "session": True}, root=root, procs=procs_)
+    rc.stamp(101, {"unattended": "dispatch", "folder": "/outer", "key": "outer", "session": True}, root=root, procs=procs_)
+    rc.stamp(102 + between, {"unattended": None, "folder": "/inner", "key": "inner", "session": True}, root=root, procs=procs_)
     up.pop(hole, None)
     return rc.read(103 + between, root=root, procs=procs_)
 
@@ -226,8 +270,8 @@ check(nested(2), ctx("dispatch", ("/inner", "/outer")), "two sessions in one cha
 for how in ("open", "torn", "link"):   # an unattended session's damaged record under an attended session's
     root = os.path.join(T, "damaged-" + how)
     procs_ = Table({103: 102, 102: 101, 101: 1})
-    rc.stamp(101, {"unattended": None, "folder": "/outer", "session": True}, root=root, procs=procs_)
-    rc.stamp(102, {"unattended": "dispatch", "folder": "/conf", "session": True}, root=root, procs=procs_)
+    rc.stamp(101, {"unattended": None, "folder": "/outer", "key": "outer", "session": True}, root=root, procs=procs_)
+    rc.stamp(102, {"unattended": "dispatch", "folder": "/conf", "key": "conf", "session": True}, root=root, procs=procs_)
     inner = os.path.join(root, "102.json")
     check(rc.read(103, root=root, procs=procs_), ctx("dispatch", ("/conf", "/outer")), "both records intact: " + how)
     if how == "open":
@@ -242,7 +286,7 @@ for how in ("open", "torn", "link"):   # an unattended session's damaged record 
           "a nested session's damaged record never reads as the attended one above it: " + how)
 root = os.path.join(T, "race")   # a session's first stamp lands right after the read found no file for it
 procs_ = Table({103: 102, 102: 101, 101: 1})
-rc.stamp(101, {"unattended": None, "folder": "/outer", "session": True}, root=root, procs=procs_)
+rc.stamp(101, {"unattended": None, "folder": "/outer", "key": "outer", "session": True}, root=root, procs=procs_)
 real_open, raced = os.open, []
 
 
@@ -252,7 +296,7 @@ def open_then_stamp(path, *args, **kw):
     except FileNotFoundError:
         if path == os.path.join(root, "102.json") and not raced:
             raced.append(path)
-            rc.stamp(102, {"unattended": None, "folder": "/inner", "session": True}, root=root, procs=procs_)
+            rc.stamp(102, {"unattended": None, "folder": "/inner", "key": "inner", "session": True}, root=root, procs=procs_)
         raise
 
 
@@ -264,6 +308,12 @@ finally:
 check(len(raced), 1, "the stamp landed inside the read")
 check(during, ctx(None, ("/outer",)), "a stamp landing during a read never reads as a damaged record")
 check(rc.read(103, root=root, procs=procs_), ctx(None, ("/inner", "/outer")), "the next read has the new record")
+root = os.path.join(T, "child-key")   # a child's own record beside its session's: its key is one more a scope must hold
+rc.stamp(101, {"unattended": None, "folder": "/s", "key": "s", "session": True}, root=root, procs=procs_)
+rc.stamp(102, {"unattended": None, "folder": "/s", "key": "open"}, root=root, procs=procs_)
+check(rc.read(103, root=root, procs=procs_), {**ctx(None, ("/s",)), "keys": ["open", "s"]}, "a child's stamp only adds a key")
+rc.stamp(103, {"unattended": None, "folder": "/s"}, root=root, procs=procs_)
+check(rc.read(103, root=root, procs=procs_)["fence_all"], True, "and one with no key fences")
 check(nested(2, hole=102), STRICT, "a chain cut at an unreadable process reads strictest")
 check(nested(rc.MAX_DEPTH), STRICT, "a chain cut at MAX_DEPTH reads strictest")
 
@@ -274,7 +324,7 @@ with open(os.path.join(R2, "%d.json" % me), "w") as f:
     json.dump(rec, f)
 os.chmod(os.path.join(R2, "%d.json" % me), 0o600)
 check(rc.read(root=R2), STRICT, "a reused pid (another start) is no match")
-rc.stamp(me, {"unattended": None, "folder": "/c", "session": True}, root=R2)
+rc.stamp(me, {"unattended": None, "folder": "/c", "key": "c", "session": True}, root=R2)
 check(rc.read(root=R2), ctx(None, ("/c",)), "a stamp over a reused pid's record starts afresh")
 os.chmod(os.path.join(R2, "%d.json" % me), 0o644)
 check(rc.read(root=R2), STRICT, "a record open to others is no match")
@@ -284,7 +334,7 @@ os.chmod(os.path.join(R2, "%d.json" % me), 0o600)
 check(rc.read(root=R2), STRICT, "a torn record is no match")
 os.unlink(os.path.join(R2, "%d.json" % me))
 R3 = os.path.join(T, "r3")
-rc.stamp(me, {"unattended": None, "folder": "/d", "session": True}, root=R3)
+rc.stamp(me, {"unattended": None, "folder": "/d", "key": "d", "session": True}, root=R3)
 os.symlink(os.path.join(R3, "%d.json" % me), os.path.join(R2, "%d.json" % me))
 check(rc.read(root=R2), STRICT, "a link to a record is no match")
 os.unlink(os.path.join(R2, "%d.json" % me))
@@ -319,7 +369,7 @@ class Blind:   # a process table that reads nothing (ps refused): no record look
 
 check(rc.sweep(R3, procs=Blind()), 0, "a sweep that reads no process removes nothing")
 LEFT = os.path.join(T, "left-out")
-rc.stamp(os.getppid(), {"unattended": None, "folder": "/a", "session": True}, root=LEFT)
+rc.stamp(os.getppid(), {"unattended": None, "folder": "/a", "key": "a", "session": True}, root=LEFT)
 os.utime(os.path.join(LEFT, "%d.json" % os.getppid()), (time.time() - 120, time.time() - 120))
 check(rc.sweep(LEFT, procs=Table({me: 1})), 0, "a live process the table left out keeps its record")
 fresh = os.path.join(R3, "999999999.json")   # no such process, but just written: a process the table may not know yet
@@ -339,7 +389,7 @@ chain_ps = [p for p, _ in rc.ancestors(procs=ps)]
 if chain_ps:
     check(chain_ps, [p for p, _ in rc.ancestors()], "ps -A reads the chain /proc reads")
     R4 = os.path.join(T, "r4")
-    rc.stamp(me, {"unattended": "x=1", "folder": "/e", "session": True}, root=R4, procs=ps)
+    rc.stamp(me, {"unattended": "x=1", "folder": "/e", "key": "e", "session": True}, root=R4, procs=ps)
     check(rc.read(root=R4, procs=ps), ctx("x=1", ("/e",)), "a record stamped and read through ps matches")
     fake = os.path.join(T, "fakeps")
     os.makedirs(fake)
@@ -348,7 +398,7 @@ if chain_ps:
     os.chmod(os.path.join(fake, "ps"), 0o755)
     forged = os.path.join(R4, "4242.json")   # an attended session's record a forged chain would borrow
     with open(forged, "w") as f:
-        json.dump({"v": 1, "pid": 4242, "start": "Mon Jan 1 00:00:00 2026", "unattended": None, "folders": ["/o"],
+        json.dump({"v": 1, "pid": 4242, "start": "Mon Jan 1 00:00:00 2026", "unattended": None, "folders": ["/o"], "keys": {"/o": "o"},
                    "fence_all": False, "session": True}, f)
     os.chmod(forged, 0o600)
     saved = os.environ["PATH"]
@@ -378,11 +428,11 @@ real_home = rc.login_home
 LH = os.path.join(T, "lh")
 rc.login_home = lambda: LH
 X = os.path.join(T, "x-named")
-rc.stamp(me, {"unattended": None, "folder": "/x", "session": True}, root=X)
+rc.stamp(me, {"unattended": None, "folder": "/x", "key": "x", "session": True}, root=X)
 os.environ["REGATTA_RUN_RECORDS"] = X
 check(rc.read(), STRICT, "read() with no root never reads REGATTA_RUN_RECORDS' folder (R19)")
 del os.environ["REGATTA_RUN_RECORDS"]
-rc.stamp(me, {"unattended": None, "folder": "/l", "session": True})
+rc.stamp(me, {"unattended": None, "folder": "/l", "key": "l", "session": True})
 check(rc.read(), ctx(None, ("/l",)), "read() with no root reads the login's folder")
 
 
@@ -391,7 +441,7 @@ def no_login():
 
 
 rc.login_home = no_login
-check((rc.stamp(me, {"unattended": None, "folder": "/k", "session": True}), rc.sweep(), rc.read()), (False, 0, STRICT),
+check((rc.stamp(me, {"unattended": None, "folder": "/k", "key": "k", "session": True}), rc.sweep(), rc.read()), (False, 0, STRICT),
       "a uid with no password entry: stamp False, sweep 0, read strictest")
 rc.login_home = real_home
 

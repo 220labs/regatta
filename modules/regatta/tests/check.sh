@@ -3492,7 +3492,10 @@ check "$(python3 -I "$M/tests/nolookup_walk.py" "$M/hooks" 2>&1)" "ok" \
 
 echo "run_context: a session's record, read through the caller's ancestors, never its environment (vendor-github-parity-redo S9)"
 check "$(python3 -I "$M/tests/run_context.py" "$M/hooks" 2>&1)" "ok" \
-  "  probe a2's texts on a stand-in session; reused pid, torn, open, link, sweep, ps -A, override, crash; the core's gate drop"
+  "  probe a2's texts on a stand-in session; reused pid, torn, open, link, sweep, ps -A, override, crash; keys; the core's gate drop"
+echo "start_key: whose repository a session's start folder is in, read once at the stamp (vendor-github-parity-redo S14)"
+check "$(python3 -I "$M/tests/start_key.py" "$M/hooks" 2>&1)" "ok" \
+  "  probe k1's and k4's layouts on a real git, the run's own moves after the stamp, GIT_DIR, a sleeping and an absent git"
 echo "gh_core: every module tool that starts gh imports the core, which drops the gate at import, or is named (R4)"
 check "$(python3 -I "$M/tests/gh_core.py" "$ROOT" 2>&1)" "ok" \
   "  each tool starting gh without the core in its text is named with why; no stale row"

@@ -38,6 +38,12 @@
   the token lost; `filing_writer()` names a subject line's writer, or none where the config can name no login whose notes
   count; `line_writer()` takes a queue card's line that names none for the card's own.
 
+- vendor-github-parity-redo S14 (dormant until the gh gate's fence, S11): the run record keeps whose repository each folder
+  it names was in. `run_context.start_key(folder)` gives the top git names, only where that is also the nearest folder
+  holding a `.git`; the folder itself where neither finds one; else none, a git past two seconds included. That git gets
+  `PATH`, the login's home and the C locale alone. `stamp()` takes the registry's `key` of it, and a folder's first answer
+  stands, none included, so nothing a run does to its disk moves it. `read()` returns `keys`, and `fence_all` where a
+  folder has no key, a record written before the field among them. `tests/start_key.py` holds the design's layouts.
 - vendor-github-parity-redo S9 (dormant until S4): new `hooks/run_context.py`, a session's run record.
   `stamp(pid, fields)` writes a 0600 record keyed on the process's pid and start in the login's
   `.local/state/regatta/run-context/`; `read()` gives the strictest of every record the reader's ancestors hold

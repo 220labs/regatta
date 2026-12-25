@@ -128,6 +128,11 @@
   a read that fails closes nothing. A writer's note that comes in as an issue closes reopens it (`sweep-owed.json` keeps
   what is left to check), and an issue that mentions the owner waits out helm's quiet hours. The ingest job runs it after `land`, once an hour, writing only once armed; `lighthouse/sweep-max`
   (new, 50) caps a pass, and `--dry-run` prints the verdicts anywhere.
+- vendor-github-parity-redo S14: the SessionStart hook (`tool_path.py`) stamps, beside the start folder, the registry's key
+  of the repository it is in (the core's `run_context.start_key`), a real path outside the projects folder. Only a
+  process's first event gives one (`startup`, a `resume` or `fork` with no `prompt_id`): by any other the session has had the disk.
+  Nothing reads it yet (the gh gate's fence, S11). A session start runs one more git, two seconds at most. `tests/hooks.sh`'s
+  `mdfind` case no longer fails on a Mac's bash 3.2, which split its brace into a fourth argument.
 - vendor-github-parity-redo S9: the SessionStart hook (`tool_path.py`) stamps the session's run record through the
   core's `run_context`: `CLAUDE_PID` when it is the hook's ancestor and Claude Code's session registry lists it with
   the same start, its unattended marker and its start folder; else nothing, which reads strictest

@@ -38,7 +38,7 @@ from the secrets folders, the live settings file and the repos a login may not o
 | `bin/vendor-hooks` | `apply`, `check`, `homes`, `sessions`, `profile`: that one named entry and a rules pointer in every Codex and Antigravity home this Mac has (`install.sh --vendor`), then keel's `sheep gate` where a hooks file reads never hooked; `sessions` is sheep's verdict on those files; `profile` is what a person asks before editing in Antigravity's UI |
 | `bin/agy-proof` | does the Antigravity app or IDE on this Mac load rules and obey hooks? `make [--global]` a scratch project and three prompts to paste, `read` one row per proof (`ok`, `owed`, `FAIL`) into a record, `check` whether the installed build is the one proven, `clean` |
 | `hooks/design_route.py` | a new design artifact is made on the primary login, and shared as it is made |
-| `hooks/tool_path.py` | the package managers' bin dirs on every session's Bash PATH; stamps the session's run record (the core's `run_context`) |
+| `hooks/tool_path.py` | the package managers' bin dirs on every session's Bash PATH; stamps the session's run record, its start folder's repository with it (the core's `run_context`) |
 | `tests/check.sh` | every suite; scratch dirs only, no network |
 | `tests/parity.sh` | each guard rule, a deny and an allow case, against Claude Code's, Codex's and Antigravity's payloads (`parity_rules.py`, the table): a rule a CLI cannot meet is a red row |
 
