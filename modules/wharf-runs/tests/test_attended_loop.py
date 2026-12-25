@@ -684,7 +684,7 @@ class AttendedLoop(unittest.TestCase):
         stop = {"kind": "stop", "source": "attended", "outcome": "held"}
         cap = {"kind": "cap", "source": "build"}
         lifts = [{"kind": k} for k in ("clean", "land", "split", "continue")] + [{"kind": "continue", "by": "user"}]
-        never = [{"kind": k} for k in ("round", "park", "redesign-auto", "road", "replayed", "dispatched")] + [
+        never = [{"kind": k} for k in ("round", "park", "redesign-auto", "approach", "road", "replayed", "dispatched")] + [
             {"kind": "round", "source": "finish"}, {"kind": "continue", "by": "rule"}, {"kind": "cap", "source": "finish"}]
         for s in (stop, cap):
             for after in never:

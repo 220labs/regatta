@@ -576,6 +576,20 @@ no builder gives itself a cap. After one, each round that still found something 
 than them (a key at 0 leaves the other to judge, both at 0 none; a pilot of 0 lines counts, one unread gives no signal)
 keeps a `bloat` signal and logs its own `diverge-early` line, rules BLOAT, in every mode but `off`; `suspect` previews
 it as `bloat`. It too is recorded, never acted on, and permits nothing: a replacement's own budget is stricter.
+Before a judge may say whether to replace the code (S16), `reserve_approach` writes `Build-review: approach step=<project>:<doc>#S<n>,…
+reviewed=<sha> arm=treatment|control gated=yes|no signal=E1|E|- session=S nonce=X` on origin's round ref, on the tip it
+read, and reads it back: one writer wins, and an origin that does not answer means no judge. A brief of no step is
+`<project>:@<branch>`. It counts no round, restarts, ends and answers nothing and grants no cap, and it is spent
+from then on, on every host, past continues, step ends and a replay, whatever became of the judge (the ref is one branch's: a step built again on
+another may be judged again, in the same arm). It shares
+early-redesign-max with the redesigns: one it led to is the same chance, any other is one of its own, and the design pass
+of a split is the remainder's. It takes a whole build review, round 1 or 2 of the step (no fix round after its end), its check green, its head HEAD in a
+clean worktree, three or more confirmed findings tagged S1 or S2 (EARLY_FINDINGS), the early signal on them (round 1's
+count is the ref's, its tags unknown) or the
+fixer's own proposal, and none of the owner's exceptions (owners_trip). The arm is a hash of the step
+(`wharf-runs/diverge-early-ab-share`, 0.5, the treatment's share); gated is landing_floor's word or an in_place repo,
+the A/B's own stratum. `approach_row` makes its one log line (`kind: early-redesign`). No verb runs either yet (S2's to
+wire), and under `diverge-early-mode` `off` or `shadow`, the only words there are, nothing is reserved.
 `redesign` (S2) writes the `Redesign?` D-item for the branch's armed hit into DOC (default: the Course doc the branch's
 brief names, on its `Steps:` or `Task:` line or in a `keel step` call, else the brief), from the evidence the round ref holds: the next free D<n>, three
 options (A split and redo, B continue one more cap, C land as is), `Reversible: no` and no `➤ Recommended:` line (D1-A:
@@ -812,11 +826,14 @@ DIVERGE = {"wharf-runs/diverge-floor": (5, "count"), "wharf-runs/diverge-ratio":
            "wharf-runs/diverge-r2-delta-floor": (3, "count"),
            # an accepted early redesign's: how many a step takes, and the size its replacement is said to bloat at (S7)
            "wharf-runs/early-redesign-max": (1, "budget"), "wharf-runs/early-redesign-bloat-ratio": (1.25, "ratio"),
-           "wharf-runs/early-redesign-bloat-lines": (100, "count")}
+           "wharf-runs/early-redesign-bloat-lines": (100, "count"),
+           # the share of steps whose judge's verdict acts, by approach_arm's hash (S16)
+           "wharf-runs/diverge-early-ab-share": (0.5, "share")}
 COUNT_MAX = {"count": 100000, "budget": 2}   # the highest whole number each kind of count takes
+RATIO_MAX = {"ratio": 1000, "share": 1}
 MODES = ("shadow", "arm")
 EARLY_MODES = ("off", "shadow")   # no code acts on an early signal yet, so no other word reads
-DIVERGE_KINDS = ("diverge", "diverge-early")   # the log's lines about one round, never a loop's own line
+DIVERGE_KINDS = ("diverge", "diverge-early", "early-redesign")   # the log's lines about one round, never a loop's own line
 # split (D11-B): a first trip continues one more cap by itself, a second trip or a flat loop after it lands and splits;
 # ask (D1-A): every trip is the owner's Redesign? item. Either way D11's exceptions are the owner's
 ROADS = ("split", "ask")
@@ -847,7 +864,14 @@ TRAILER = "Build-review:"
 # a redesign-auto (early-redesign S7) is an accepted early redesign: the count restarts, the step does not end, and no
 # armed hit is answered (publish_redesign writes none over one)
 REDESIGN = "redesign-auto"
-TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
+# an approach (early-redesign S16) reserves the step's one early redesign decision before a judge starts: it counts no
+# round, restarts, ends and answers nothing, grants no cap, and stays spent whatever became of the judge (reserve_approach)
+APPROACH = "approach"
+# how a reservation ends, on its log line (approach_row): the judge said patch; its redesign or split was advice alone (a
+# control step, triage, a gated path); a replacement was promoted, or dropped; the split road took it; no judge answered
+APPROACH_ENDS = ("patched", "withheld", "replaced", "discarded", "split", "lost")
+EARLY_FINDINGS = 3   # the confirmed, tagged findings a judge is asked on, vendorredesign.MIN_FINDINGS
+TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|approach|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
 LANDING_TRANSIENT = ("usage limit:", "owner unsure:", "host not ready:", "pending CI:")
 RESTARTS = ("clean", "continue", "land", "split", REDESIGN)   # the kinds a count starts after
 STEP_ENDS = ("clean", "land", "split")              # the kinds a step's count ends at
@@ -2506,7 +2530,7 @@ def narrow_slice(g):
 
 def diverge_limit(key):
     """One of DIVERGE's keys as the rules read it, at each call (a `regatta limit set` holds from the next round): a
-    count a whole number from 0 to its kind's COUNT_MAX, a ratio a number from 0 to 1000, the mode shadow or arm;
+    count a whole number from 0 to its kind's COUNT_MAX, a ratio a number from 0 to 1000 (a share to 1), the mode shadow or arm;
     anything else is the default, said on stderr."""
     default, kind = DIVERGE[key]
     w, why = config_words(key)
@@ -2520,10 +2544,10 @@ def diverge_limit(key):
                 return got
         if kind in COUNT_MAX and v.isdecimal() and int(v) <= COUNT_MAX[kind]:
             return int(v)
-        if kind == "ratio" and re.fullmatch(r"\d+(\.\d+)?", v) and float(v) <= 1000:
+        if kind in RATIO_MAX and re.fullmatch(r"\d+(\.\d+)?", v) and float(v) <= RATIO_MAX[kind]:
             return float(v)
     what = "is no whole number from 0 to %d" % COUNT_MAX[kind] if kind in COUNT_MAX else {
-        "mode": "is neither shadow nor arm", "ratio": "is no number from 0 to 1000"}.get(kind) or \
+        "mode": "is neither shadow nor arm", **{k: "is no number from 0 to %d" % top for k, top in RATIO_MAX.items()}}.get(kind) or \
         "is none of %s" % ", ".join(WORDS[kind])
     print("build-review: %s %s — the default, %s" % (key, why or what, default), file=sys.stderr)
     return default
@@ -10774,6 +10798,222 @@ def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) 
         return stop(4, "origin holds it at %s, but the record did not save (%s)" % (sha[:9], ex))
     print("build-review: early redesign recorded at %s: the next round is the rules' round 1, with one more cap" % sha[:9])
     return 0
+
+
+# ---------------------------------------------------------------------------- the step's one decision (early-redesign S16)
+
+def step_identity(wt: str, brief: str) -> "tuple[str, set[str]]":
+    """(identity, units) of what BRIEF, the text the run was started on, builds: the project with each Course doc and the
+    steps of it as the brief names them (a group's together), or with the branch where it names none. The same on every host,
+    round and retry. units: each step apart (`<doc>#S5`), or the branch. ValueError where a step named is not in the tree,
+    or the brief or keel does not read."""
+    branch = where(wt)[1]
+    docs, k = {}, keel()
+    top = git(wt, "rev-parse", "--show-toplevel") or str(wt)
+    own, steps = briefdocs_mod().own_text(brief, k), briefdocs_mod().brief_steps(brief, k)
+    import vendorredesign  # noqa: PLC0415  its judge's criteria come from the same brief: one word on what does not read
+    lost = vendorredesign._unread(own, steps)
+    if lost:   # none read is no brief of no step, and some read are not its steps
+        raise ValueError("the brief's steps do not read: %s" % ", ".join(lost))
+    lines = {sid for _, sid in briefdocs_mod().work_steps(own, brief)}
+    # a `keel step` call beside a step line may stamp what an earlier step still owes: the line's steps are the brief's
+    for doc, sid in [x for x in steps if x[1] in lines] or steps:
+        # each by itself: two spellings of one doc are one target, and one step that does not resolve is an identity unread
+        got = briefdocs_mod().step_targets("Steps: %s of %s" % (sid, doc), k, top)
+        if not got:
+            raise ValueError("%s of %s is not in the tree" % (sid, doc))
+        docs.setdefault(quote(got[0][0], safe="/._-"), set()).add(got[0][1])
+    said = "+".join("%s#%s" % (doc, ",".join(sorted(ids, key=lambda x: (len(x), x)))) for doc, ids in sorted(docs.items()))
+    said = "%s:%s" % (quote(project(), safe="._-"), said or "@" + quote(branch, safe="/._-"))
+    return said, approach_units(said)
+
+
+def approach_units(identity: str) -> "set[str]":
+    """A step_identity's units, read back from a trailer."""
+    out = set()
+    for part in identity.partition(":")[2].split("+"):
+        doc, _, ids = part.partition("#")
+        out |= {"%s#%s" % (doc, x) for x in ids.split(",")} if ids else {doc}
+    return out
+
+
+def step_ended(ts: "list[dict]", units: "set[str]") -> bool:
+    """Whether a build loop of any step of UNITS ended on TS, the trailers up to the count's step: a round after it is a fix
+    round, over code already ended on. A loop whose rounds say what its run was started on (`built=`) is judged by that, any
+    other by `steps=`, the newest brief's. By the ids alone, for a trailer names one doc for them all, or none: another
+    doc's step of that number asks no judge either. A brief of no step meets the loops that name none; an attended loop is
+    no build's."""
+    ids, told = {x.partition("#")[2] for x in units} - {""}, False
+    for t in ts:
+        if t["kind"] not in ("round", *STEP_ENDS) or t.get("source") == ATTENDED:
+            continue
+        told = told or bool(t.get("built"))
+        named = set(re.findall(r"S\d+(?=,|$)", str(t.get("built") or t.get("steps") or "")))
+        if (t.get("built") or not told) and (ids & named or not (ids or named)):
+            return True
+        told = told and t["kind"] not in STEP_ENDS
+    return False
+
+
+def approaches_spent(ts: "list[dict]", units: "set[str]") -> int:
+    """How many of its early redesign chances the step has used, as the round ref tells: each reservation (`approach`) of any
+    of UNITS, however long ago, or of the count's step whatever it names; an early redesign, or a split of the step, that no
+    reservation led to. A redesign after a reservation is that one's completion, one chance; a reservation after a redesign
+    is a second."""
+    step, used, waiting = len(ts) - len(step_trailers(ts)), 0, 0
+    for i, t in enumerate(ts):
+        if t["kind"] == APPROACH and (i >= step or units & approach_units(str(t.get("step") or ""))):
+            used, waiting = used + 1, waiting + 1
+        elif t["kind"] == REDESIGN and (waiting or i >= step):
+            used, waiting = used + (not waiting), max(waiting - 1, 0)
+        elif t["kind"] in STEP_ENDS:
+            if t["kind"] == "split" and not waiting and units & {"%s#%s" % (t.get("doc"), x) for x in str(t.get("from")).split(",")}:
+                used += 1
+            waiting = 0
+    return used
+
+
+def split_remainder(wt: str, units: "set[str]") -> "str | None":
+    """The first of UNITS that is the rest of a split, else None: the split's design pass was that step's chance."""
+    for doc, _, sid in (x.partition("#") for x in sorted(units)):
+        if sid and sid in keel().split_sections(head_text(wt, unquote(doc))):
+            return sid
+    return None
+
+
+def approach_arm(identity: str, share: float) -> str:
+    """The step's arm of the half-and-half: a hash of its identity alone, so every host, round and retry gives the same."""
+    draw = int(hashlib.sha256(identity.encode("utf-8")).hexdigest()[:13], 16) / 16 ** 13
+    return "treatment" if draw < share else "control"
+
+
+def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: str, units: "set[str]", brief: str, report: str, check: str,
+                        reviewed: str, proposed: bool, mode: str) -> "tuple[str, dict]":
+    """(why, {signal, count_round}) of a round reviewed and verified, not yet fixed or recorded: why no judge may rule on it,
+    "" where one may. It is an ordinary build review, round 1 or 2 of the step, of the code at HEAD with its check green;
+    REPORT, the verifier's, holds EARLY_FINDINGS confirmed findings tagged S1 or S2; the early signal fires on them, or the
+    fixer PROPOSED; nothing is the owner's or a stop's."""
+    counted, since, short, _, _ = count_rounds(wt, d, branch, tip, None)
+    before, n = open_rounds(ts), len(counted) + 1
+    signal = {"signal": "", "count_round": n}
+    split, unread = split_to_resume(wt, branch)
+    report = carried_text(report, lambda: standing_split(ts))[0]   # as `round` reads it: an S1 is never carried
+    for bad, why in (
+            (short, "the count does not read (%s)" % short),
+            (armed_round(ts), "an armed hit stands, and only its own answer lifts it"),
+            (split or unread, "a split is owed first (%s)" % (unread or "the run makes no round")),
+            (open_stops(ts), "a stop or a cap stands on the branch"),
+            (step_ended(ts[:len(ts) - len(step_trailers(ts))], units), "a loop of this step ended before: a fix round is no first or second review"),
+            (n > 2, "round %d of the count: only the first two are early" % n),
+            (any(t["kind"] == "continue" for t in step_trailers(ts)), "the step was continued: no first or second review"),
+            (any(t.get("source") != "build" or t.get("narrow") or t.get("review") for t in before),
+             "the count holds a landing's or a narrow round"),
+            (d.get("rounds") and len(d["rounds"]) >= loop_cap(d, wt, "build"), "the loop is at its cap: only a narrow round follows"),
+            (check != "green", "the check of the reviewed code is %s" % (check or "not recorded"))):
+        if bad:
+            return why, signal
+    head, sizes = round_added(wt, d, branch, "build", int(time.time()))
+    if not (head == reviewed == git(wt, "rev-parse", "HEAD")) or dirty_paths(wt, prose=True) != []:
+        return "the evidence is stale: the newest review read %s, not a clean worktree at %s" % (
+            (head or "no logged head")[:12], reviewed[:12] or "no head"), signal
+    tagged = sum(b["sev"] in ("S1", "S2") for b in confirmed_blocks(report))
+    if tagged < EARLY_FINDINGS:
+        return "%d confirmed finding(s) tagged S1 or S2, fewer than %d" % (tagged, EARLY_FINDINGS), signal
+    early = judge_early(counted + [{"found": tagged, **sizes}], since, diverge_limit("wharf-runs/diverge-ratio"),
+                        diverge_limit("wharf-runs/diverge-lines"), mode)
+    signal["signal"] = early["rules"][0] if early else ""
+    if not (early or proposed):
+        return "no early signal and no proposal asks for a judge", signal
+    owner = owners_trip(wt, branch, {"findings": report, "source": "build", "tip": reviewed}, d, ts)
+    if not owner and LIVE_LINE_RE.search(brief):   # the run's own brief: HEAD's may be the next step's
+        owner = "a live system (the brief's Live: line)"
+    return ("the owner's: %s" % owner if owner else ""), signal
+
+
+def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str, check: str, reviewed: str,
+                     proposed: bool = False) -> dict:
+    """The step's one early redesign decision, reserved on the round ref before a judge starts (the header): {code, why} and,
+    on code 0 alone, what approach_row logs, with `tip`, the round ref's tip publish_redesign takes as its `expect`. BRIEF is
+    the text of the brief the run was started on, REPORT the verifier's, CHECK and REVIEWED the reviewed head's colour and
+    sha, PROPOSED whether a proposal of the fixer's stands. Code 2: refused, no judge. Code 4: origin was not read to hold
+    it, so no judge either, and the chance may be spent. A reservation that stands is spent, this session's own too: nothing
+    tells whether its judge ran. No verb runs it: S2 wires it before vendorredesign's judge."""
+    def no(code: int, why: str) -> dict:
+        return {"code": code, "why": why}
+
+    path, _, repo = where(wt, "build")
+    ref, d = round_ref(branch), load(path)
+    if not (d and session and d.get("branch") == branch and d.get("session") == session):   # round 1: no record yet
+        d = fresh_record(wt, branch, repo, session)
+    mode = diverge_limit("wharf-runs/diverge-early-mode")
+    base = base_ref(wt, repo)
+    for bad, why in ((mode in ("off", "shadow"), "wharf-runs/diverge-early-mode %s asks no judge" % mode),
+                     (not session or landing_session(wt, session), "no build session asks"),
+                     (d.get("ended"), "this session's loop ended"), (d.get("review") == LANDING, "a landing's review replaces no code"),
+                     (git(wt, "branch", "--show-current") != branch, "the worktree is not on %s" % branch),
+                     (not (ref and branch.startswith("claude/")) or git(wt, "remote", "get-url", "origin") is None,
+                      "its round ref has no origin to be reserved on")):
+        if bad:
+            return no(2, why)
+    tip, why = read_origin(wt, branch)
+    if why is None:
+        tip, why, _ = inspect_ref_tip(wt, branch)   # sync_ref takes this host's count where origin does not answer
+    ts = trailers(wt, tip) if why is None else None
+    if ts is None:
+        return no(4, "the round ref does not read (%s)" % (why or "git could not read it"))
+    try:
+        identity, units = step_identity(wt, brief) if (brief or "").strip() else ("", set())
+        rest = split_remainder(wt, units)
+    except Exception as err:  # noqa: BLE001  # cq: broad-except keel's and briefdocs' own classes: unread is no identity
+        return no(2, "the step does not read (%s)" % err)
+    if not identity:
+        return no(2, "the run has no brief: whose chance it is cannot be told")
+    used, budget = approaches_spent(ts, units) + bool(rest), diverge_limit("wharf-runs/early-redesign-max")
+    if used >= budget:
+        return no(2, "the step's early redesigns are spent (%d of %d, wharf-runs/early-redesign-max)%s" % (
+            used, budget, ": the design pass of the split into %s was its chance" % rest if rest else ""))
+    why, signal = approach_ineligible(wt, branch, d, ts, tip, units, brief, report, check, reviewed, proposed, mode)
+    if why:
+        return no(2, why)
+    got = {"step": identity, "reviewed": reviewed, "arm": approach_arm(identity, diverge_limit("wharf-runs/diverge-early-ab-share")),
+           # an unread lane or path rule is gated, as every narrowing that does not read
+           "gated": bool(landing_floor(wt, base=base) or in_place(wt, repo, base)), **signal}
+    # the nonce: two runs of one session in one second would else write one sha, and both read it back as theirs
+    sha, why = trailer_commit(wt, tip, "Review loop: one early redesign decision reserved at %s" % reviewed[:9],
+                              "%s step=%s reviewed=%s arm=%s gated=%s signal=%s session=%s nonce=%s" % (
+                                  APPROACH, identity, reviewed, got["arm"], "yes" if got["gated"] else "no",
+                                  got["signal"] or "-", session, os.urandom(4).hex()))
+    if not sha:
+        return no(2, why)
+    if ref_tip(wt, ref) != tip:   # asked last: a push now would spend the chance on a tip that moved
+        return no(2, "the round ref moved while the round was judged")
+    held, said, code = push_commit(wt, branch, sha, tip)
+    if code:
+        return no(4, "origin was not read to hold the reservation (%s)" % said)
+    if held != sha:
+        read_origin(wt, branch)
+        if ancestor(wt, sha, held):
+            return no(4, "origin holds the reservation at %s, but another host wrote over it" % sha[:9])
+        return no(2, "origin did not take the reservation (%s)" % said)
+    if git(wt, "update-ref", "-m", "build-review: approach", ref, sha, tip) is None:
+        read_origin(wt, branch)   # another writer beside this call: its commits joined with origin's, as any sync joins them
+        return no(4, "origin holds the reservation at %s, but this host's round ref moved meanwhile" % sha[:9])
+    return {"code": 0, "why": "", "tip": sha, "mode": mode, "branch": branch, "session": session,
+            **{k: d[k] for k in ("project", "repo", "agent") if d.get(k)}, **got}
+
+
+def approach_row(got: dict, ruled: "dict | None", outcome: str, why: str = "", sizes: "dict | None" = None) -> dict:
+    """The one log line of a reservation GOT (reserve_approach's, code 0) once its decision is settled, for `log`: RULED is
+    vendorredesign.judge's answer, None where the judge gave none; OUTCOME one of APPROACH_ENDS, WHY it in words; SIZES
+    rebuild's `pilot` and `candidate`. It holds `repo` beside a vendor's `agent`: without the repo usage-report's push would
+    judge it by the bare project name. It has no `rounds` and no `ended`: no reader takes it for a loop's own line."""
+    if outcome not in APPROACH_ENDS:
+        raise ValueError("%s is no outcome of a reservation: %s" % (outcome, ", ".join(APPROACH_ENDS)))
+    role = (ruled or {}).get("role") or {}
+    return {"kind": "early-redesign", "at": int(time.time()), **{k: v for k, v in got.items() if k not in ("code", "why", "tip")},
+            "reservation": got["tip"], "verdict": (ruled or {}).get("verdict"), "valid": (ruled or {}).get("valid"),
+            **{k: role.get(k) for k in ("provider", "model", "effort", "fallback")}, "outcome": outcome, "why": why,
+            **{k: (sizes or {}).get(k) for k in ("pilot", "candidate")}}
 
 
 def park(wt, d, branch, repo, session, dry=False):

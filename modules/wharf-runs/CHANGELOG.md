@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- early-redesign S16 (2026-12-25): `build-review` can reserve a step's one early redesign decision on origin's round ref
+  before a judge starts (`reserve_approach`, a `Build-review: approach` commit). One host wins, an uncertain write asks
+  no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash
+  (`wharf-runs/diverge-early-ab-share`, new, 0.5), notes the gated stratum, and `approach_row` makes the log line
+  (`kind: early-redesign`). Nothing calls it yet, and `diverge-early-mode` `shadow` reserves nothing.
 - builder-sweep-priority (2026-12-25): a builder's queue sweep on a Mac runs at the normal priority, as the owner's has
   since 2026-12-24. In the Background class, at load 30 to 40, a builder's pass had 0.03 s of processor time in 45 s
   against 8.8 s for the owner's, and ran for over 40 minutes. A Mac that has builders takes it with `builder-host make

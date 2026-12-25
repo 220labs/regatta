@@ -8810,6 +8810,12 @@ ck("this host's own hit stands after origin's redesign", (kinds, sizes, bool(m.a
 print("\n".join(bad) or "ok")
 PYREDO
 check "$(python3 "$T/redo.py" "$B/build-review" "$T" "$ERM" 2>&1)" "ok" "the sizes, the budget, the publisher's refusals, races and lost answers, and the replay"
+echo "== early-redesign S16: one decision reserved before a judge, its arm and its log line (approach_cases.py)"
+check "$(br limit diverge-early-ab-share)" "0.5" "half the steps are treated"
+ABS="$(cfg_own wharf-runs/diverge-early-ab-share)"; printf '1.5\n' > "$ABS"
+has "$(br limit diverge-early-ab-share)" "is no number from 0 to 1 — the default, 0.5" "  a share above one is the default, said on stderr"
+printf '0.25\n' > "$ABS"; check "$(br limit diverge-early-ab-share)" "0.25" "  and one below it is read"; rm -f "$ABS"
+check "$(python3 "$(dirname "$0")/approach_cases.py" "$B/build-review" "$T" 2>&1)" "ok" "who may ask, one winner, a lost answer, both orders with S7's redesign, the arm and the row"
 # the signal on real rounds: suspect previews it, the round keeps and logs it, nothing else moves
 redo_at() { git -C "$1" update-ref "$(rref "$1")" "$(printf 'Review loop: early redesign\n\nBuild-review: redesign-auto session=x pre=- pre_added=%s\n' "$2" | git -C "$1" commit-tree "$(git -C "$1" mktree </dev/null)" -p "$(rref "$1")")"; }
 SGL=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-redo.jsonl"

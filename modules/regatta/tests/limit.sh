@@ -591,6 +591,7 @@ for bad in "run-cap host-a:0" "run-cap host-a:abc" "run-cap host-a:1000" "claim-
            "diverge-mode host-a:maybe" "diverge-floor host-a:x" "diverge-ratio host-a:-1" \
            "diverge-early-mode host-a:triage" "diverge-r1-floor host-a:x" "diverge-r2-delta host-a:-1" \
            "early-redesign-max host-a:3" "early-redesign-bloat-ratio host-a:-1" "early-redesign-bloat-lines host-a:x" \
+           "diverge-early-ab-share host-a:1.5" "diverge-early-ab-share host-a:half" \
            "bug-file-max host-a:0" "bug-file-max host-a:03" "bug-file-max host-a:3.0" \
            "bug-file-max host-a:1000" "bug-file-max host-a:many"; do
   out=$("$L" limit set --why t $bad 2>&1); rc=$?

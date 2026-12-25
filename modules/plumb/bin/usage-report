@@ -1608,7 +1608,7 @@ EXPORT_DIR = "export"
 # night host's own dial log stays in its home, so a reader of the dial log reads that beside `*/<name>`, and
 # reads each change once: `limit` writes a row on the host that made it and the host it changed alike.
 RECORDS = ("build-review.jsonl", "review-gate.jsonl", "limit-changes.jsonl")
-DIVERGE_KINDS = ("diverge", "diverge-early")   # build-review.jsonl's lines about one round, never a loop (overhead.py's own copy)
+DIVERGE_KINDS = ("diverge", "diverge-early", "early-redesign")   # build-review.jsonl's lines about one round, never a loop (overhead.py's own copy)
 LIMIT_LOG = ".local/state/regatta/limits.jsonl"   # the core's libexec/limit, under the home folder of the host
 MISSING_RE = re.compile(r"No such file or directory", re.I)   # rsync's word (exit 23, openrsync's 1) for a source that is not there
 
