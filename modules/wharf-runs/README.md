@@ -1039,8 +1039,8 @@ tip (`.git/claude/merge-runs.json`); a vendor build's Claude remedy run (`run-ve
 tip, under a ledger slot of its own. Its resolver is a Claude merge run (`sonnet`, started by `dispatch
 --start`) or, on a builder row, one turn of the build's own CLI. The launcher, never the resolver, proves the
 worktree's state, runs the conflicted modules' suites through `check --only`, then asks a judge of another model to
-read main's, the branch's and the merge's diffs against the merge base (`bin/remedy.py`, queue-no-eat S14, D4-A of
-`docs/queue-no-eat-2026-11-16.md`): Opus over the Claude merge run; on a builder row, the other vendor's CLI first
+read main's, the branch's and the merge's diffs against the merge base (a file only one side changed: from that
+side's version to the merge's; `bin/remedy.py`, queue-no-eat S14, D4-A of `docs/queue-no-eat-2026-11-16.md`): Opus over the Claude merge run; on a builder row, the other vendor's CLI first
 where declared, else another model on the builder's own CLI, never Claude (run-vendor's `MERGE_JUDGES`). A change
 of Gemini effort alone is no different model. A merge whose decided diffs no one prompt holds is read in up to 24
 pieces, one turn each, every one of which must pass; a later judge of `MERGE_JUDGES` that is ready there joins where

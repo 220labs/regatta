@@ -102,6 +102,7 @@
   failed turn; later turns are the server's to stop. A reading older than the home's sign-in file is none, and a full
   5-hour window ends its hold at its own reset, though the server's "limit reached" locks the week with it. The host's
   `takes` drops `codex` while a hold stands. Under draw-override `claude` a Codex build claims as before.
+- judge-one-side-file review fixes (2026-12-24): classification preserves undecodable pathname bytes, and Git's executable is resolved before large reads so PATH lookup cannot mask the optional whole-view overflow fallback; genuine permission failures still stop the judge. A one-sided file's label says that a `+` line may restore what the changed side deleted, that the merge undoes all of that side's change, or that the side added the file; the reading rule stands once in the prompt, and one Git call a side reads many such files. Trailing spaces and carriage returns in such a file's diff stay visible (a return as `␍`), a name holding a line break cannot pose as a section of the prompt, and a both-changed file whose name is not UTF-8 is read through Git's own quoted diff on the hunk view, which a vendor judge's cap can measure.
 - queue-root-cause S36 (2026-12-24, D3-B): a build whose drawn vendor arm does not start it is drawn again among the arms
   with room. Past `wharf-runs/redraw-shut` (30 min with the arm's breakers open) or `wharf-runs/redraw-busy` (2 h without
   a start) the dispatch host's sweep moves it, by the odds of its brief, to an arm some host says it would start a
@@ -151,6 +152,7 @@
   a landing, a pinned entry and a scope's own, which the word is not about. For the sweep of a later step, `arm_room` says
   whether some host would start a build on the arm it has, or as a newcomer on another arm, where work the host would
   start first is no room. No build moves by it yet (S36).
+- judge-one-side-file (2026-12-24): the merge judge reads safe one-sided files from their changed side to the merge, with labelled comparisons that expose extra edits and deletions without repeating a large added file; an optional whole view past every cap by its path headers or refused by Git's argument limit falls back to the decided paths, and classification batches tree and ancestor reads by encoded pathname bytes before splitting.
 - queue-issues S9: `dispatch-queue moves --cached-code` exits 5 where the queue's home did not answer and the lines are
   this host's last fetch. Without the flag it exits 0, as before.
 - finish-evidence-redo S3 (2026-12-24): a finish entry may name in its rights the commit its prepared build's evidence is in
