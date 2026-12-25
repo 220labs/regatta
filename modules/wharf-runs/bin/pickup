@@ -284,8 +284,10 @@ import inspect
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1604,6 +1606,102 @@ def collect(root, fetch=True, only=None, seeds_only=False):
     branches.sort(key=lambda b: b["active"], reverse=True)
     return {"root": root, "main": main, "branches": branches, "notes": notes,
             "host": common.host_name(), "unread": unread}
+
+
+# ---- named-by (docs/pickup-named-by-redo-2026-12-22.md) --------------------------------------
+
+NAMED_BY_CALL_SECONDS, NAMED_BY_MAX_BYTES, NAMED_BY_PATHSPEC = 0.5, 1024 * 1024, ":(top,glob)docs/**/*.md"
+NAMED_BY_SAFE_BYTES = re.compile(rb"^[A-Za-z0-9/._-]+$")
+NAMED_BY_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+def named_by_safe_name(value: object) -> bool:
+    """True for an ordinary ASCII path or branch name ([A-Za-z0-9/._-], no empty/. /.. segments)."""
+    raw = value if isinstance(value, bytes) else value.encode("ascii", "replace") if isinstance(value, str) else b""
+    return bool(raw and NAMED_BY_SAFE_BYTES.fullmatch(raw) and all(s not in (b"", b".", b"..") for s in raw.split(b"/")))
+
+def named_by_needle(tail: str) -> object:
+    """Compiled bytes pattern for literal YYYY-MM-DD-topic with ASCII token boundaries."""
+    return (re.compile(rb"(?<![A-Za-z0-9_-])" + re.escape(tail.encode("ascii")) + rb"(?![A-Za-z0-9_-])")
+            if isinstance(tail, str) and named_by_safe_name(tail) else None)
+
+def _named_by_feed(st: list, needle: object, raw: bytes) -> object:
+    """Advance [in_header, bad_mode, path, line_no] by one diff line; return (path, line) or None."""
+    line = raw[:-1] if raw.endswith(b"\n") else raw
+    if line.startswith(b"diff --git "):
+        st[:] = [True, False, None, 0]
+    elif line.startswith(b"@@ "):
+        m = NAMED_BY_HUNK.match(line) if st[2] else None
+        st[0], st[3] = False, int(m.group(1)) if m else 0
+    elif st[0]:
+        if (line.startswith((b"new file mode ", b"new mode ")) or (line.startswith(b"index ") and len(line.split(b" ")) >= 3)):
+            st[1] = st[1] or line.rsplit(b" ", 1)[-1] not in (b"100644", b"100755")
+        elif line.startswith(b"+++ "):
+            p = line[6:]
+            st[2] = p.decode("ascii") if (not st[1] and line.startswith(b"+++ b/") and p.startswith(b"docs/")
+                                          and p.endswith(b".md") and named_by_safe_name(p)) else None
+    elif st[2] and st[3] > 0:
+        if line.startswith(b">") and needle.search(line[1:]):
+            return (st[2], st[3])
+        st[3] += line.startswith((b">", b" "))
+    return None
+
+def named_by_in_diff(root: Path, base: str, tip: str, needle: object, deadline: float,
+                     call_seconds: float = NAMED_BY_CALL_SECONDS, max_bytes: int = NAMED_BY_MAX_BYTES) -> object:
+    """First safe (path, line) added in docs/**/*.md on BASE...TIP matching NEEDLE, or None."""
+    now = time.monotonic()
+    if (not (isinstance(base, str) and isinstance(tip, str) and named_by_safe_name(base) and named_by_safe_name(tip))
+            or base[0] == "-" or tip[0] == "-" or needle is None or call_seconds <= 0 or max_bytes <= 0 or deadline - now <= 0):
+        return None
+    call_end = min(deadline, now + call_seconds)
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+    argv = ["git", "-C", str(root), "diff", "-U0", "--no-renames", "--inter-hunk-context=0", "--no-color", "--no-ext-diff",
+            "--no-textconv", "--no-relative", "--output-indicator-new=>", "--output-indicator-old=-",
+            "--output-indicator-context= ", "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{tip}", "--", NAMED_BY_PATHSPEC]
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+    except OSError:
+        return None
+    st, buf, total = [False, False, None, 0], b"", 0
+    try:
+        with selectors.DefaultSelector() as sel:
+            fd = proc.stdout.fileno(); sel.register(fd, selectors.EVENT_READ)
+            while True:
+                wait = call_end - time.monotonic()
+                if wait <= 0 or not sel.select(wait):
+                    return None
+                try:
+                    chunk = os.read(fd, min(65536, max_bytes - total + 1))
+                except OSError:
+                    return None
+                if not chunk:
+                    break
+                over = total + len(chunk) > max_bytes
+                chunk = chunk[:max_bytes - total] if over else chunk
+                total += len(chunk)
+                lines = (buf + chunk).split(b"\n"); buf = lines.pop()
+                for ln in lines:
+                    hit = _named_by_feed(st, needle, ln)
+                    if hit:
+                        return hit
+                if over:
+                    return None
+        wait = call_end - time.monotonic()
+        if buf and wait > 0:
+            try:
+                return _named_by_feed(st, needle, buf) if proc.wait(timeout=wait) == 0 else None
+            except subprocess.TimeoutExpired:
+                return None
+        return None
+    finally:
+        proc.stdout.close()
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+        proc.wait()
 
 
 # ---- choosing -----------------------------------------------------------------------------

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- pickup-named-by-redo S1 (2026-12-25, docs/pickup-named-by-redo-2026-12-22.md): `pickup` gains its single-tip document
+  diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
+  with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command
+  calls it yet (`tests/test_pickup.sh`).
 - early-redesign S16 (2026-12-25): `build-review` can reserve a step's one early redesign decision on origin's round ref
   before a judge starts (`reserve_approach`, a `Build-review: approach` commit). One host wins, an uncertain write asks
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash

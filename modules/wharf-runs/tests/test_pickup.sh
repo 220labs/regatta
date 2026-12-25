@@ -3112,5 +3112,73 @@ check "$(printf '%s\n' "$sw_out" | tail -1 | awk '{print $1, $2, $3, $4, $5}')" 
 [ "$(printf '%s\n' "$sw_out" | tail -1 | awk '{print $1, $2, $3, $4, $5}')" = "True True True True True" ] || printf '%s\n' "$sw_out" | python3 -c 'import sys
 for line in sys.stdin: print("         | " + line.rstrip("\n")[:600])'
 
+echo "named-by S1 (docs/pickup-named-by-redo-2026-12-22.md): single-tip document diff reader"
+cat > "$T/named_by.py" <<'PY'
+import importlib.machinery, importlib.util, os, subprocess, sys, time
+from pathlib import Path
+pickup_path, t_root = sys.argv[1], Path(sys.argv[2])
+loader = importlib.machinery.SourceFileLoader("pk_nb", pickup_path)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_nb", loader)); loader.exec_module(m)
+repo = t_root / "nb-repo"; repo.mkdir()
+g = lambda *a, inp=None, env=None: subprocess.run(
+    [b"git", b"-C", os.fsencode(repo), *[x if isinstance(x, bytes) else x.encode() for x in a]],
+    input=inp, capture_output=True, env=env, check=True).stdout
+g("init", "-q", "-b", "main")
+(repo / ".git/info").mkdir(exist_ok=True); (repo / ".git/info/attributes").write_text("*.md diff=md\n")   # git reads no attribute from a bare commit
+TAIL, FULL = "2026-10-07-alpha-more", "claude/laptop/2026-10-07-alpha-more"
+needle, bad, dl = m.named_by_needle(TAIL), [], lambda s=5.0: time.monotonic() + s
+def commit(parent, files, drop=()):
+    idx = repo / ".git" / "nb-idx"; idx.unlink(missing_ok=True); env = dict(os.environ, GIT_INDEX_FILE=str(idx))
+    if parent: g("read-tree", parent, env=env)
+    for rel in drop: g("update-index", "--force-remove", rel, env=env)
+    for rel, spec in files.items():
+        mode, data = spec if isinstance(spec, tuple) else (b"100644", spec)
+        blob = g("hash-object", "-w", "--stdin", inp=data if isinstance(data, bytes) else data.encode()).strip()
+        g("update-index", "--add", "--cacheinfo", mode + b"," + blob + b"," + (rel if isinstance(rel, bytes) else rel.encode()), env=env)
+    tree = g("write-tree", env=env).strip(); idx.unlink(missing_ok=True)
+    return g("commit-tree", tree, "-m", "c", *(["-p", parent] if parent else [])).strip().decode()
+multi = "".join(f"line {i}\n" for i in range(1, 41))
+main_sha = commit(None, {"docs/inherited.md": f"top\n{TAIL}\nend\n", "docs/old.md": f"head\n{TAIL}\ntail\n", "docs/multi.md": multi})
+g("update-ref", "refs/heads/main", main_sha)
+m_lines = multi.splitlines(True); m_lines[1:2] = ["a\n", "b\n", "c\n"]; m_lines[35] = f"hit {TAIL}\n"
+pad = ("x" * 63 + "\n") * 17000
+cases = [
+    ("replay-full", commit(main_sha, {"docs/record/beta-slots-2026-10-13.md": f"# Beta\nalpha-more\n\nfrom `{FULL}`, redone\n\n`{TAIL}`\n"}), ("docs/record/beta-slots-2026-10-13.md", 4)),
+    ("bare-tail", commit(main_sha, {"docs/record/bare.md": f"intro\nThe `{TAIL}` work\n\nlater {FULL}\n"}), ("docs/record/bare.md", 2)),
+    ("handoff", commit(main_sha, {"docs/handoff/2026-10-13-beta.md": f"Task: check\nref `{TAIL}`\n"}), ("docs/handoff/2026-10-13-beta.md", 2)),
+    ("top-doc", commit(main_sha, {"docs/top.md": f"see docs/handoff/{TAIL}.md\n"}), ("docs/top.md", 1)),
+    ("non-doc", commit(main_sha, {"README.md": f"{TAIL}\n", "docs/note.txt": f"{TAIL}\n", "sub/docs/a.md": f"{TAIL}\n"}), None),
+    ("inherited", commit(main_sha, {"docs/inherited.md": f"top\n{TAIL}\nend\nmore\n"}), None),
+    ("deleted", commit(main_sha, {"docs/inherited.md": "top\nend\n"}, drop=("docs/old.md",)), None),
+    ("binary+sym", commit(main_sha, {"docs/bin.md": b"\x00\x01 " + TAIL.encode() + b"\n", "docs/sym.md": (b"120000", TAIL.encode())}), None),
+    ("longer+case", commit(main_sha, {"docs/long.md": f"{TAIL}-extra\n{TAIL}2\n{TAIL}_v2\nx{TAIL}\n{TAIL.upper()}\n"}), None),
+    ("later-hunk", commit(main_sha, {"docs/multi.md": "".join(m_lines)}), ("docs/multi.md", 36)),
+    ("move-hostile", commit(main_sha, {"docs/moved.md": f"head\n{TAIL}\ntail\n"}, drop=("docs/old.md",)), ("docs/moved.md", 2)),
+    ("legacy-bytes", commit(main_sha, {"docs/legacy.md": b"caf\xe9\n\xcf\xf0\xe8\xe2\xe5\xf2 " + TAIL.encode() + b"\n"}), ("docs/legacy.md", 2)),
+    ("unsafe-only", commit(main_sha, {"docs/has space.md": f"{TAIL}\n", "docs/a\tb.md": f"{TAIL}\n", b"docs/bad\xff.md": f"{TAIL}\n"}), None),
+    ("unsafe-skip", commit(main_sha, {"docs/00 has space.md": f"{TAIL}\n", "docs/01-ok.md": f"{TAIL}\n"}), ("docs/01-ok.md", 1)),
+    ("forged-hdr", commit(main_sha, {"docs/forged.md": f"++ b/docs/fake.md\n+++ b/docs/fake.md\n@@ -0,0 +1 @@\n{TAIL}\n"}), ("docs/forged.md", 4)),
+    ("orphan-fail", commit(None, {"docs/orphan.md": f"{TAIL}\n"}), None), ("bad-ref", "no-such-ref", None), ("dash-ref", "-bad", None), ("unsafe-ref", "bad ref\x1b", None),
+    ("overflow-late", commit(main_sha, {"docs/big-late.md": pad + f"{TAIL}\n"}), None), ("overflow-early", commit(main_sha, {"docs/big-early.md": f"head\n{TAIL}\n" + pad}), ("docs/big-early.md", 2)),
+]
+assert b"docs/bad\xff.md" in g("ls-tree", "-r", "-z", "--name-only", dict((n, c) for n, c, _ in cases)["unsafe-only"]).split(b"\x00")
+for k, v in [("diff.renames", "copies"), ("diff.renameLimit", "1"), ("diff.context", "10"), ("diff.interHunkContext", "10"), ("diff.noprefix", "true"),
+             ("diff.mnemonicPrefix", "true"), ("color.diff", "always"), ("diff.external", "/bin/false"), ("diff.md.textconv", "/bin/false"), ("core.quotepath", "false")]: g("config", k, v)
+os.environ["GIT_DIFF_OPTS"] = "-U10 --stat"
+eq = lambda n, got, want: bad.append(f"{n}: {got!r} != {want!r}") if got != want else None
+# only the timeout cases are about time: a loaded runner must not decide the others
+for label, tip, want in cases: eq(label, m.named_by_in_diff(repo, "main", tip, needle, dl(20), call_seconds=20), want)
+eq("expired", m.named_by_in_diff(repo, "main", cases[0][1], needle, time.monotonic() - 1), None)
+stub = t_root / "nb-bin"; stub.mkdir(); (stub / "git").write_text("#!/bin/sh\nif [ -n \"$NB_EARLY\" ]; then printf 'diff --git a/docs/h.md b/docs/h.md\\n+++ b/docs/h.md\\n@@ -0,0 +1 @@\\n>%s\\n' \"$NB_EARLY\"; fi\nsleep 30\n"); (stub / "git").chmod(0o755)
+old_path = os.environ["PATH"]; os.environ["PATH"] = f"{stub}:{old_path}"
+t0 = time.monotonic(); eq("timeout", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(20), call_seconds=0.15), None); eq("timeout-fast", time.monotonic() - t0 < 10, True)
+t0 = time.monotonic(); eq("deadline", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(0.15), call_seconds=20), None); eq("deadline-fast", time.monotonic() - t0 < 10, True)
+os.environ["NB_EARLY"] = TAIL; t0 = time.monotonic(); eq("early-before-hang", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(20), call_seconds=20), ("docs/h.md", 1)); eq("early-fast", time.monotonic() - t0 < 10, True)
+os.environ["PATH"] = old_path; os.environ.pop("NB_EARLY", None); os.environ.pop("GIT_DIFF_OPTS", None)
+print("OK" if not bad else "FAIL: " + "; ".join(bad))
+PY
+nb_out="$(python3 "$T/named_by.py" "$B/pickup" "$T" 2>&1)"
+check "$nb_out" "OK" "named-by S1: replay, docs/handoff/top, inheritance, deletion, binary, bounds, hunks, move, legacy, unsafe, fail, timeout, overflow"
+
 echo
 [ "$fails" -eq 0 ] && echo "all pickup tests pass" || { echo "$fails pickup test(s) FAILED"; exit 1; }
