@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `bin/sparks`: the comment on the redaction taxonomy names the live `sparks.redact` row's threshold (0.5) beside the
+  bench's 0.3, which it had given as the row's.
 - Sparks no longer drops an intake command for a pass ("could not start (PermissionError)") when macOS refuses the
   worker's own setpgid a moment before the group its parent set shows: the worker waits for the group, up to a second.
 - Sparks no longer logs "could not start (BlockingIOError)" for an intake command that ran: it keeps the exit code.

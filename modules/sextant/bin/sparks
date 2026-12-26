@@ -761,8 +761,8 @@ def to_note(transcript, redacted=False, written=False):
 
 # ---------------------------------------------------------------- redaction (idea-redaction E1)
 
-# The taxonomy is the only thing a marker shows. Same words as bench/redaction/run.py, whose
-# numbers (0 of 50 missed at p >= 0.3) are what the sparks.redact row's threshold rests on.
+# The taxonomy is the only thing a marker shows. Same words as bench/redaction/run.py (0 of 50 missed at p >= 0.3 in
+# the bench; the live sparks.redact row uses threshold 0.5, the owner's S2 answer of 2026-10-05).
 CATS = {
     "secret": "a credential, password, key, recovery code, or an account, card, passport, ID or case number, a phone number or e-mail",
     "money": "money tied to a person: salary, debts, savings, runway, an equity split, what they paid",
