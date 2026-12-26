@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `libexec/agy-rehearse` stops on a Ctrl-C, a TERM or a closed window that lands while Python finalises a command it ran (it went on
+  to the end and could exit 0), and no longer stands still for good on one that lands as it starts to wait for a command.
 - vendor-github-parity-redo S12 (2026-12-26): the run record keeps the run's own repository and branch, each
   `[OWNER/NAME, branch]` pair a stamp gives (`own`), and `own_unknown`, which stays once a session's stamp gave none, its
   first came late (`late`) or a record older than the field stood. `run_context.start_own(folder)` reads the origin and the branch, two seconds each.

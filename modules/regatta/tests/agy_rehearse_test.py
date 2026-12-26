@@ -525,10 +525,96 @@ class Parts(unittest.TestCase):
         self.assertEqual((e.exception.code, made[0].returncode), (128 + signal.SIGTERM, -signal.SIGKILL))
         self.assertLess(time.monotonic() - begun, 30)
 
+    def test_a_signal_in_a_finaliser(self):
+        """Python drops the exit that is raised there: the next command does not start, and after the last one the exit code tells."""
+        real = subprocess.Popen.__del__
+        for commands in (2, 1):
+            mod, here = Rehearsal.module(), self.folder()
+            for n in mod.STOPS:
+                self.addCleanup(signal.signal, n, signal.getsignal(n))
+                signal.signal(n, signal.SIG_DFL)
+
+            def gone(p):
+                real(p)
+                if p.args[0] == "touch":   # and none that an earlier case left to be collected
+                    os.kill(os.getpid(), signal.SIGINT)
+
+            def go(*_):
+                with unittest.mock.patch.object(subprocess.Popen, "__del__", gone):
+                    mod.tool("touch", str(here / "0"))
+                for i in range(1, commands):
+                    mod.tool("touch", str(here / str(i)))
+            with unittest.mock.patch.object(mod, "go", go), unittest.mock.patch.object(sys, "argv", ["agy-rehearse", "x"]), \
+                    unittest.mock.patch.object(sys, "unraisablehook") as dropped:
+                try:
+                    code = mod.main()
+                except SystemExit as e:
+                    code = e.code
+            self.assertEqual((code, [p.name for p in here.iterdir()]), (128 + signal.SIGINT, ["0"]))
+            dropped.assert_called()
+
+    def test_a_signal_as_a_wait_takes_its_lock(self):
+        """Popen's wait() leaves its lock taken there, and waiting once more would never end."""
+        class Stuck(BaseException):
+            pass
+
+        class Lock:
+            def __init__(self, lock):
+                self.lock, self.release = lock, lock.release
+
+            def acquire(self, *how):
+                got = self.lock.acquire(*how)
+                if not sent:
+                    sent.append(signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return got
+
+            def __enter__(self):
+                self.acquire()
+
+            def __exit__(self, *_):
+                self.lock.release()
+
+        def start(*cmd, **how):
+            made.append(real(*cmd, **how))
+            made[0]._waitpid_lock = Lock(made[0]._waitpid_lock)
+            return made[0]
+
+        def stuck(*_):
+            raise Stuck
+        real = subprocess.Popen
+        for n in (*Rehearsal.module().STOPS, signal.SIGALRM):
+            self.addCleanup(signal.signal, n, signal.getsignal(n))
+        signal.signal(signal.SIGALRM, stuck)
+        self.addCleanup(signal.alarm, 0)
+        for run in (lambda m: m.tool("true"), lambda m: m.starts(self.folder())):
+            mod, made, sent = Rehearsal.module(), [], []
+            signal.signal(signal.SIGTERM, mod.stopped)
+            signal.alarm(30)
+            with unittest.mock.patch.object(mod.subprocess, "Popen", start), self.assertRaises(SystemExit) as e:
+                run(mod)
+            self.assertEqual(e.exception.code, 128 + signal.SIGTERM)
+
+    def test_a_signal_before_the_kill(self):
+        """One between the time limit and the kill waits for the kill: the command would run on, and its wait with it."""
+        mod, real, begun = Rehearsal.module(), os.killpg, time.monotonic()
+        for n in mod.STOPS:
+            self.addCleanup(signal.signal, n, signal.getsignal(n))
+        signal.signal(signal.SIGTERM, mod.stopped)
+
+        def kill(*how):
+            os.kill(os.getpid(), signal.SIGTERM)
+            real(*how)
+        with unittest.mock.patch.object(mod.os, "killpg", kill), self.assertRaises(SystemExit) as e:
+            with mod.started(("sleep", "20")) as p:
+                p.communicate(timeout=0.2)
+        self.assertEqual((e.exception.code, p.returncode), (128 + signal.SIGTERM, -signal.SIGKILL))
+        self.assertLess(time.monotonic() - begun, 15)
+
     def test_a_disk_that_starts_no_program(self):
         mod = Rehearsal.module()
         mod.starts(self.folder())
-        with unittest.mock.patch.object(mod.subprocess, "run", side_effect=PermissionError(13, "Permission denied")), \
+        with unittest.mock.patch.object(mod.subprocess, "Popen", side_effect=PermissionError(13, "Permission denied")), \
                 self.assertRaisesRegex(mod.Refused, "no program starts from"):
             mod.starts(self.folder())
 

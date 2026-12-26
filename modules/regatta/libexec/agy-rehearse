@@ -52,6 +52,7 @@ SUMS, SIG = "SHA256SUMS", "SHA256SUMS.sig"
 LONG_AGO = 10 ** 18   # an access time in 2001, one second before the write time: the next read moves it on a relatime disk too
 SHOWN = 5
 STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+HEARD: List[int] = []   # the signals that stopped() got
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}")   # bin/agy-kit's
 # the kit's `owed` rows that a good release has too, by how they start
 OWED = ("Antigravity UI: ", "Spacesheep sign-in, with your own account", "Spacesheep sign-in is not confirmed",
@@ -148,7 +149,10 @@ def starts(run: Path) -> None:
     p.write_text("#!/bin/sh\n")
     p.chmod(0o700)
     try:
-        subprocess.run([str(p)], check=True, timeout=60)
+        with started((str(p),)) as r:
+            r.communicate(timeout=60)
+        if r.returncode:
+            raise subprocess.CalledProcessError(r.returncode, str(p))
     except (OSError, subprocess.SubprocessError) as e:
         raise Refused(f"no program starts from the disk of {run}: name another disk's folder in TMPDIR ({e})")
 
@@ -172,7 +176,10 @@ def recorded(run: Path) -> bool:
 @contextlib.contextmanager
 def started(cmd: Tuple[str, ...], **how: Any) -> Iterator[subprocess.Popen]:
     """CMD in a session of its own, ended with all it started when this tool is stopped. A signal waits while CMD is being started:
-    one that landed there would leave it running, with nobody to end it."""
+    one that landed there would leave it running, with nobody to end it.
+    None starts after a signal whose exit was lost (stopped)."""
+    if HEARD:
+        sys.exit(128 + HEARD[0])
     old = signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
 
     def free() -> None:
@@ -183,9 +190,14 @@ def started(cmd: Tuple[str, ...], **how: Any) -> Iterator[subprocess.Popen]:
                 free()
                 yield p
             finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)   # none comes between the time limit and the kill
                 if p.returncode is None:   # a signal or the time limit
                     with contextlib.suppress(ProcessLookupError, PermissionError):   # a Mac's word for a group that is only its ended leader
                         os.killpg(p.pid, signal.SIGKILL)
+                    # reaped here: Popen's own wait would stand still for good on its lock, where the signal came just as wait() had taken it
+                    with contextlib.suppress(ChildProcessError):
+                        os.waitpid(p.pid, 0)
+                    p.returncode = -signal.SIGKILL
     finally:
         free()
 
@@ -546,7 +558,9 @@ def go(a: argparse.Namespace, run: Path) -> None:
 
 
 def stopped(got: int, _: object) -> None:
-    """A closed window or a Ctrl-C: the scratch folder goes all the same, whatever signal comes while it does. A closed window sends two."""
+    """A closed window or a Ctrl-C: the scratch folder goes all the same, whatever signal comes while it does. A closed window sends two.
+    Python drops an exception that is raised in a finaliser, and each command's Popen has one. So the signal is kept too, for started() and main()."""
+    HEARD.append(got)
     for n in STOPS:
         signal.signal(n, signal.SIG_IGN)
     sys.exit(128 + got)
@@ -586,7 +600,7 @@ def main() -> int:
                 clear(run)
         except OSError as e:
             print(f"agy-rehearse: {run} is still there: {e}", file=sys.stderr)
-    return 0
+    return 128 + HEARD[0] if HEARD else 0
 
 
 if __name__ == "__main__":
