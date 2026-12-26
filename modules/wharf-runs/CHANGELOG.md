@@ -40,6 +40,15 @@
   no judge, and a lost answer stays spent across hosts, continues and a replay. It draws the step's A/B arm from a hash
   (`wharf-runs/diverge-early-ab-share`, new, 0.5), notes the gated stratum, and `approach_row` makes the log line
   (`kind: early-redesign`). Nothing calls it yet, and `diverge-early-mode` `shadow` reserves nothing.
+- owed-redraw-host-off S3 (2026-12-25, logbook #4990): a stand-in (a non-builder host while the dispatch host's `builds`
+  lane reads off) now runs the no-carrier turn (`vendor_no_row_op`) too, behind `row_claims_vendor`: it turns a vendor
+  road to Claude (`firm`, never waiting in an outbox) only where main's test finds no carrier and every unretired builder
+  row of that vendor on the hosts ref refuses the repo (or none is there). A claiming row (its feature off too), the
+  row of the host a build is pinned to that holds the repo in `claims_pinned` (its feature off too), a confidential
+  scope repo or `Scope`/`Local` store entry (omitted from open hosts-ref claims), no rows, a torn registry or
+  retirement register, a torn vendor row or a row with no claims leaves the build alone, and a pass with nothing to
+  turn reads no switch. A turn the queue home gave no answer to is logged `no-carrier-dropped` and judged again next
+  sweep (`tests/test_queue_s5.py`, `tests/test_queue_ledger.py`).
 - ship-other-project-redo S5 (2026-12-25): a pair of branches that a run cut short, a cancel or the queue's cap left half made
   is put right by the next attended `dispatch --ship`; until now its step was held and a person put the build by hand. A build seed with no
   queue entry is put again, its return seeded first where none stands; under a return that is queued already the build

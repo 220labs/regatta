@@ -4108,7 +4108,7 @@ ok(all(op is None and len(said) == 1 and "owed %d times" % q.OWED_ROUNDS in said
 plant_switch(ON)
 ok(standing_in(old_owed, qid="Q5") == (None, [], 0), "  with the lane on the mark is the dispatch host's: no card from here")
 plant_switch(OFF)
-# the five judges that are no stand-in's: each answers on the dispatch host and gives None here, that host's lane off
+# the four judges that are no stand-in's: each answers on the dispatch host and gives None here, that host's lane off
 PRIN = dict(aged, repo=got["repo"], branch="b")
 FREE = dict(id="f", state="queued", repo=got["repo"], branch="b", needs=["agy"], args=["--needs", "agy"], arm_need="agy", env={"DISPATCH_ARM": DEAD})
 store, blank = q.Fleet(URL), {}
@@ -4116,8 +4116,7 @@ view = ({}, set(), {"rows": {}, "bad": set(), "unreadable": None, "offline": Non
 JUDGES = {"redraw_op's principal turn": lambda: q.redraw_op("Q", "k", PRIN, TICK[0]),
           "vendor_stranded": lambda: q.vendor_stranded(FREE),
           "arm_stamp_op": lambda: q.arm_stamp_op(store, "Q", "k", FREE, TICK[0], blank),
-          "no_room_redraw_op": lambda: q.no_room_redraw_op(store, {"k": FREE}, [], TICK[0], blank),
-          "vendor_no_row_op": lambda: q.vendor_no_row_op("k", FREE, TICK[0])}
+          "no_room_redraw_op": lambda: q.no_room_redraw_op(store, {"k": FREE}, [], TICK[0], blank)}
 for name, judge in JUDGES.items():
     said = {}
     for host in ("buildbox", "laptop"):
@@ -4131,8 +4130,18 @@ for name, judge in JUDGES.items():
                 st.enter_context(patch.object(obj, attr, return_value=back))
             said[host] = judge()
     ok(said["buildbox"] and said["laptop"] is None, "  %s: the dispatch host's alone, never a stand-in's (got %s)" % (name, said))
+# S3: vendor_no_row_op runs on a stand-in too, firm, where every unretired builder row of that vendor refuses the repo
+said = {}
+for host in ("buildbox", "laptop"):
+    TICK[0] += 1
+    with patch.object(q, "host_name", return_value=host), patch.object(q, "builder_repo_hosts", return_value=[]), \
+            patch.object(q, "row_claims_vendor", return_value=False):
+        said[host] = q.vendor_no_row_op("k", FREE, TICK[0])
+ok(said["buildbox"] and not said["buildbox"].get("firm") and said["laptop"] and said["laptop"].get("firm") is True
+   and said["laptop"]["fields"]["needs"] == [] and "DISPATCH_ARM" not in said["laptop"]["fields"]["env"],
+   "  vendor_no_row_op: turns on both seats, firm on the stand-in (got %s)" % (said,))
 # a judge new to the seat names itself here, where a reviewer reads which guards it has against an older copy of the keys
-SEAT_JUDGES = {"owed_redraw_op"}
+SEAT_JUDGES = {"owed_redraw_op", "vendor_no_row_op"}
 tree = ast.parse(Path(QB).read_text())
 asks = {getattr(f, "name", "module level") for f in tree.body for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == "sweep_seat"}
 ok(asks == SEAT_JUDGES, "sweep_seat is asked by its listed judges alone (got %s)" % sorted(asks))

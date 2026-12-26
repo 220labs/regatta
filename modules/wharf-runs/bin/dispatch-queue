@@ -25908,7 +25908,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                 done = list(zip(firm, s.do(firm, "sweep by %s" % h, defer=False) or []))
             except (Unreachable, Torn) as x:
                 for o in firm:
-                    event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
+                    event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "no-carrier-dropped" if o.get("no_carrier") else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
         if ops or done:
             if ops:
                 done += zip(ops, s.do(ops, "sweep by %s" % h) or [])
@@ -28089,9 +28089,9 @@ def vendor_stranded(e):
     fetch of the hosts ref, bounded as the switch read's, once per process (a re-draw is not undone, so never from a
     copy this host fetched hours ago: the landing review); False when a view that read says a builder may claim it;
     None when the fetch fails, or the ref, the retirement register, the features file or the registry does not read
-    here: an unread answer leaves the draw, and the entry's stamp, standing, read once a process. Judged where the
-    no-carrier turn is (carry_judge_here; None elsewhere): a stale registry elsewhere would leave out the one builder
-    that may claim. Never raises."""
+    here: an unread answer leaves the draw, and the entry's stamp, standing, read once a process. Judged on the
+    owner's seat alone (carry_judge_here; None elsewhere, a stand-in included): a stale registry elsewhere would leave
+    out the one builder that may claim. Never raises."""
     if (_CLAIM_VIEW and _CLAIM_VIEW[0] is None) or not carry_judge_here():
         return None
     try:
@@ -28194,7 +28194,7 @@ def redraw_op(qid, k, e, t):
     builders that cannot claim the repo meet it; and its ops never wait in the outbox (`firm`, the sweep's write).
     The no-carrier turn (vendor_no_row_op) comes before those guards: where no builder row can run the arm at all, a
     started, owed or host-placed entry is turned too, since no wait brings it a carrier."""
-    no_row = vendor_no_row_op(k, e, t)
+    no_row = None if (isinstance(qid, str) and qid.startswith(("scope=", "local=")) and not carry_judge_here()) else vendor_no_row_op(k, e, t)   # a stand-in leaves Scope and Local entries alone, as main did: open claims omit confidential repos
     if no_row:
         return no_row
     env0 = e.get("env")
@@ -29374,12 +29374,95 @@ def carry_judge_here():
     return sweep_line() == ""
 
 
+def _cached_retired_hosts() -> "Optional[set[str]]":
+    """Active retired hosts from the local queue or hosts ref without a network fetch; None when torn."""
+    try:
+        return {_low(h) for h in retirement_view(cached=True)}
+    except Unreachable:
+        url = home()
+        if not url:
+            return set()
+        try:
+            hs = Hosts(url)
+            sha = hs.cached()
+            return {_low(h) for h in active_retirements(hs.register_at(sha))} if sha else set()
+        except Unreachable:
+            return set()
+        except Torn:
+            return None
+    except Torn:
+        return None
+
+
+def _row_host_name(h: object, row: object) -> str:
+    """Lower-cased host name from hosts-ref row ROW or its key H."""
+    if isinstance(row, dict) and isinstance(row.get("host"), str) and row["host"].strip():
+        return row["host"].strip().lower()
+    return h.strip().lower() if isinstance(h, str) and h.strip() else ""
+
+
+def _row_claims_repo(row: object, repo: str, pin: str = "", host: str = "") -> Optional[bool]:
+    """Whether hosts-ref ROW takes REPO by `claims` / `claims_pinned`: True, False, or None when it cannot tell."""
+    rh = _row_host_name(host, row)
+    pinned = bool(pin and rh == pin.strip().lower())
+    words = [repo]
+    if repo and os.path.isabs(repo):
+        w = repo_word(repo)
+        if w != repo:
+            words.append(w)
+    results = [row_claims(row, w, pinned_here=pinned) for w in words]
+    if True in results:
+        return True
+    if False in results:
+        return False
+    return None
+
+
+def row_claims_vendor(repo: str, need: str, host: str = "") -> Optional[bool]:
+    """Whether an unretired vendor builder row on the cached hosts ref says it takes REPO for NEED: True; False where
+    rows read and every unretired row of that vendor refuses it, or none is there; None where it cannot be told (no
+    rows, a torn registry or retirement register, a repo in a confidential scope whose name claim_words omits from the
+    open hosts ref, a torn row of that vendor, or a row whose row_claims is None). HOST, the entry's pin: that row counts
+    without a sign of the vendor (its feature off) only where it takes the repo; a plain host's, with no claims, is no word."""
+    if not isinstance(repo, str) or not repo.strip() or not isinstance(need, str) or not need.strip():
+        return None
+    reg, torn = common.read_registry()
+    if torn or common.scope_resolver(reg or {}).scopes(str(repo_path(repo))):
+        return None
+    rows = hosts_rows_cached()
+    if not rows:
+        return None
+    retired = _cached_retired_hosts()
+    if retired is None:
+        return None
+    need_low = (need or "").strip().lower()
+    kind = VENDOR_KINDS.get(need_low)
+    pinned_host = str(host or "").strip().lower()
+    said: Optional[bool] = False
+    for h, row in rows.items():
+        rh = _row_host_name(h, row)
+        if not rh or rh in retired:
+            continue
+        feats = row.get("features") if isinstance(row, dict) else None
+        lower = {n.lower() for n in feats if isinstance(n, str)} if isinstance(feats, list) else set()
+        of_vendor = (kind and common.split_builder_row(rh)[1] == kind) or (need_low and need_low in lower)
+        if not of_vendor and not (pinned_host and rh == pinned_host):
+            continue
+        got = _row_claims_repo(row, repo, pinned_host, host=rh)
+        if got is True:
+            return True
+        if got is None and (of_vendor or not isinstance(row, dict)):
+            said = None
+    return said
+
+
 def vendor_no_row_op(k, e, t):
     """Recover a queued vendor road no builder carries, including resumed/owed entries.
     This is a routing correction, independent of draw-override and retry budgets.
     The set's why enters the queue's moves history once; it spends no attempt.
-    Judged on the owner's own keys, as owed_redraw_op is, on the dispatch host alone (carry_judge_here), so a stale
-    copy never retires an arm the owner's fresh registry admits.
+    Judged on the owner seat (sweep_seat) as on main; on a stand-in (dispatch host's builds lane off) a missing need
+    turns only where row_claims_vendor says False (never None: a claiming row, no rows, a torn register or a row with
+    no claims leaves it), and the op is firm so it never waits in an outbox.
     """
     if e.get("state") != "queued" or e.get("kind") == FINISH or e.get("running_on"):
         return None
@@ -29396,7 +29479,7 @@ def vendor_no_row_op(k, e, t):
     vendors = set(e["needs"]) & {"codex", AGY_NEED}
     if not vendors and not env.get("DISPATCH_ARM"):
         return None   # no vendor road to judge: the coin is never loaded for a plain Claude entry
-    if not carry_judge_here():
+    if sweep_line() is None:
         return None
     try:
         c = coin_mod()
@@ -29405,9 +29488,18 @@ def vendor_no_row_op(k, e, t):
         need = c.need_of(env["DISPATCH_ARM"]) if env.get("DISPATCH_ARM") else None
         if need:
             vendors.add(need)
-        missing = [n for n in sorted(vendors) if builder_repo_hosts(e.get("repo") or "", [n]) == []]
+        repo = e.get("repo") or ""
+        missing = [n for n in sorted(vendors) if builder_repo_hosts(repo, [n]) == []]
         if not missing:
             return None
+        seat = sweep_seat(t, c)
+        if not seat:
+            return None
+        if seat == "stand-in":
+            host = str(e.get("host") or "")
+            missing = [n for n in missing if row_claims_vendor(repo, n, host) is False]
+            if not missing:
+                return None
         why = "no builder row carries this repo for %s; returned to Claude without a vendor arm" % ",".join(missing)
         fields = vendor_fallback_fields(e)
     except Exception as x:  # noqa: BLE001  # cq: broad-except a coin that will not load turns nothing; the sweep goes on
@@ -29425,9 +29517,12 @@ def vendor_no_row_op(k, e, t):
                   redrawn_at=t, redrawn_from=env.get("DISPATCH_ARM"), redraw_why=why,
                   refused_by={}, refused_until={}, **VENDOR_RETRY_CLEAR)
     fields.update({f: None for f in e if f.startswith("inelig_")})
-    return {"op": "set", "key": k, "why": why, "fields": fields,
-            "cond": {f: e.get(f) for f in ("id", "state", "running_on", "env", "args", "needs", "host",
-                                          "redraw_owed", "history", "lease_n")}}
+    op = {"op": "set", "key": k, "why": why, "fields": fields,
+          "cond": {f: e.get(f) for f in ("id", "state", "running_on", "env", "args", "needs", "host",
+                                        "redraw_owed", "history", "lease_n")}}
+    if seat == "stand-in":
+        op.update(firm=True, no_carrier=True)   # no_carrier: the sweep's word for it where the home gave no answer
+    return op
 
 
 def vendor_fallback_op(k, e, cond, why):

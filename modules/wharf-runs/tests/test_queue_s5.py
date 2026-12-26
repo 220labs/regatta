@@ -93,6 +93,9 @@ def reset():
     own(HOOK).unlink(missing_ok=True)
     q._FRESH.clear()
     q._DOWN.clear()
+    q._SWITCH.clear()
+    q._ROWS_AT.clear()
+    q._SEAT.clear()
 
 
 def cli(*args, host="laptop", at=None, **env):
@@ -109,7 +112,8 @@ def fleet():
 
 @contextlib.contextmanager
 def dispatch_host(h):
-    """The fixture names buildbox the dispatch host, and the no-carrier turn judges there alone: name H instead."""
+    """The fixture names buildbox the dispatch host, and the no-carrier turn judges there, or on a stand-in while its
+    builds lane is off: name H instead."""
     path = q.common.CONFIG / "wharf-runs/dispatch-host"
     old = path.read_bytes() if path.exists() else None
     path.write_text(h + "\n")
@@ -963,6 +967,106 @@ def test_vendor_repo_carry():
                     ok(q.builder_repo_hosts(rk, ["agy"]) == [], "a vendor row the bound leaves out still proves none")
             registry.write_text("{")
             ok(q.vendor_no_row_op(e["key"], e, 10030) is None, "an unread registry proves no missing carrier")
+            # owed-redraw-host-off S3: when the dispatch host's builds lane reads off on the hosts ref, another
+            # non-builder host runs vendor_no_row_op (firm, behind row_claims_vendor), and two hosts sweeping settle once
+            standin_inv = {"laptop": ["keep"], "buildbox-codex": ["codex"]}
+            feat_path.write_text("laptop:keep\nbuildbox-codex:codex\n")
+            registry.write_text(json.dumps({"repos": {rk: {"hosts": ["laptop", "buildbox-codex"]}},
+                                            "scopes": {"shop": {"repos": [rk]}}}))
+            subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], check=True)
+            seed_hosts(names=tuple(standin_inv), features=standin_inv)
+            reseed_off = lambda tag: fleet().do([{"op": "set", "key": e["key"],
+                                                  "fields": {"id": "no-row-off-" + tag, "state": "queued",
+                                                             "host": "", "pin_kind": "", "pinned_why": None,
+                                                             "needs": ["agy", q.KEEP_NEED], "arm_need": "agy",
+                                                             "args": ["--needs", "agy"],
+                                                             "env": {"DISPATCH_ARM": "neon-high:6:2099-01-01:0"},
+                                                             "redraw_owed": "neon-high:6:2099-01-01:0",
+                                                             "redraw_owed_at": 1, "owed_rounds": 1}}],
+                                                "reseed for switched-off dispatch host", defer=False)
+            reseed_off("1")
+            # lane on (finishes off only): laptop's sweep leaves it alone
+            rc, out, err = cli("switch", "off", "worker2", "--lane", "finishes", host="laptop")
+            assert rc == 0, (rc, out, err)
+            q._SWITCH.clear(); q._SEAT.clear(); q._ROWS_AT.clear()
+            with patch.dict(os.environ, DISPATCH_HOST="laptop"):
+                ok(not q.carry_judge_here(), "finishes-only off on dispatch host leaves carry_judge_here False on peer")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10035)
+            assert rc == 0, (rc, out, err)
+            ok(entry("no-row-draw")["needs"] == ["agy", q.KEEP_NEED],
+               "finishes-only off on dispatch host: peer sweep leaves missing-carrier entry untouched")
+            # builds lane off on dispatch host: two stand-ins sweeping settle once, firm
+            rc, out, err = cli("switch", "off", "worker2", "--lane", "builds", host="laptop")
+            assert rc == 0, (rc, out, err)
+            q._SWITCH.clear(); q._SEAT.clear(); q._ROWS_AT.clear()
+            cur_off = fleet().entries()[e["key"]]
+            with patch.dict(os.environ, DISPATCH_HOST="laptop"):
+                ok(not q.carry_judge_here(), "carry_judge_here stays False on peer even with builds lane off")
+                op_a = q.vendor_no_row_op(e["key"], cur_off, 10040)
+            with patch.dict(os.environ, DISPATCH_HOST="otherbox"):
+                op_b = q.vendor_no_row_op(e["key"], cur_off, 10041)
+            ok(op_a is not None and op_a.get("firm") is True and op_b is not None and op_b.get("firm") is True,
+               "two stand-in sweeps both prepare firm missing-carrier ops")
+            with patch.dict(os.environ, DISPATCH_HOST="laptop"):
+                r_a = fleet().do([op_a], "no-row by laptop", defer=False)
+                r_b = fleet().do([op_b], "no-row by otherbox", defer=False)
+            settled = fleet().entries()[e["key"]]
+            ok(r_a == ["set"] and r_b == ["moved"] and settled["needs"] == [q.KEEP_NEED]
+               and "DISPATCH_ARM" not in settled["env"] and settled.get("redraw_owed") is None and not q.bad_args(settled),
+               "concurrent missing-carrier sweeps settle once (%s, %s)" % (r_a, r_b))
+            # torn switch file leaves today's rule: laptop turns nothing
+            reseed_off("2")
+            g = ["git", "--git-dir=%s" % URL]
+            blob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input=b"{torn", capture_output=True, check=True).stdout.decode().strip()
+            # the seeded host rows stay: the switch file alone is torn, so nothing but the seat holds the entry
+            kept = [x for x in subprocess.run(g + ["ls-tree", q.HOSTS_REF], capture_output=True, text=True,
+                                              check=True).stdout.splitlines() if x.split("\t", 1)[1] != q.SWITCH_FILE]
+            tree = subprocess.run(g + ["mktree"], input="\n".join(kept + ["100644 blob %s\t%s" % (blob, q.SWITCH_FILE)]) + "\n",
+                                  capture_output=True, text=True, check=True).stdout.strip()
+            commit = subprocess.run(g + ["commit-tree", tree, "-m", "torn switch"], capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(g + ["update-ref", q.HOSTS_REF, commit], check=True)
+            q._SWITCH.clear(); q._SEAT.clear(); q._ROWS_AT.clear()
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10045)
+            assert rc == 0, (rc, out, err)
+            ok(entry("no-row-draw")["needs"] == ["agy", q.KEEP_NEED],
+               "torn switch: peer sweep leaves missing-carrier entry untouched")
+            q.Hosts(URL).fetch()
+            q._SWITCH.clear(); q._SEAT.clear(); q._ROWS_AT.clear()
+            with patch.dict(os.environ, DISPATCH_HOST="laptop"):
+                ok(q.hosts_rows_cached() and q.builder_repo_hosts(rk, ["agy"]) == [] and q.row_claims_vendor(rk, "agy") is False
+                   and q.vendor_no_row_op(e["key"], entry("no-row-draw"), 10046) is None,
+                   "  the torn switch alone holds it: the rows read and refuse the repo")
+            # restore clean hosts ref, switch worker2 builds off, and verify real cli("sweep") on laptop settles it
+            subprocess.run(g + ["update-ref", "-d", q.HOSTS_REF], check=True)
+            seed_hosts(names=tuple(standin_inv), features=standin_inv)
+            rc, out, err = cli("switch", "off", "worker2", host="laptop")
+            assert rc == 0, (rc, out, err)
+            hook("exit 1\n")
+            cli("sweep", *CTX, "--cap", "0", host="laptop", at=10048)
+            own(HOOK).unlink()
+            dropped = [x["event"] for x in events() if x["event"].endswith("-dropped") and e["key"] in str(x.get("key"))]
+            ok(dropped[-1:] == ["no-carrier-dropped"] and entry("no-row-draw")["needs"] == ["agy", q.KEEP_NEED],
+               "a turn the home refused is dropped under its own word, the entry left for the next sweep (got %s)" % dropped)
+            moves_before = sum("no builder row carries this repo" in m.get("why", "") for m in q.ref_moves(fleet(), fleet().fetch()))
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10050)
+            assert rc == 0, (rc, out, err)
+            got_cli = entry("no-row-draw")
+            ok(got_cli["needs"] == [q.KEEP_NEED] and "DISPATCH_ARM" not in got_cli["env"] and not got_cli.get("redraw_owed"),
+               "real cli sweep on laptop settles missing-carrier entry when worker2 is switched off")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="otherbox", at=10055)
+            assert rc == 0, (rc, out, err)
+            moves_after = sum("no builder row carries this repo" in m.get("why", "") for m in q.ref_moves(fleet(), fleet().fetch()))
+            ok(moves_after == moves_before + 1, "second peer sweep adds no duplicate move (%d -> %d)" % (moves_before, moves_after))
+            # and a builder row sweeping via CLI while worker2 is off still turns nothing
+            only.write_text("codex\n")
+            try:
+                reseed_off("3")
+                rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10060)
+                assert rc == 0, (rc, out, err)
+                ok(entry("no-row-draw")["needs"] == ["agy", q.KEEP_NEED],
+                   "builder row CLI sweep turns nothing even while dispatch host is switched off")
+            finally:
+                only.unlink()
     finally:
         if old_features is None:
             feat_path.unlink()
@@ -1271,11 +1375,217 @@ def test_partial_inventory_and_malformed_arms():
             feat_path.write_bytes(old_features)
 
 
+def test_stand_in_older_registry():
+    print("owed-redraw-host-off S3: stand-in no-carrier turn defers to claiming, mute, torn or pinned rows")
+    reset()
+    feat_path = q.common.CONFIG / "wharf-runs/features"
+    saved = {p: (p.read_bytes() if p.exists() else None) for p in (feat_path,)}
+    p_repo = own(q.common.PROJECTS / "carry-repo")
+    registry = T / "standin-older-registry.json"
+    feat_path.write_text("laptop:keep\nworker2:keep\nbuildbox-codex:codex\nbuildbox-antigravity:agy\n")
+    if p_repo.exists():
+        shutil.rmtree(own(p_repo))
+    p_repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(p_repo)], check=True, stdin=subprocess.DEVNULL)
+    (p_repo / "README").write_text("x\n")
+    subprocess.run(["git", "-C", str(p_repo), "add", "README"], check=True, stdin=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", str(p_repo), "commit", "-qm", "init"], check=True, stdin=subprocess.DEVNULL)
+    subprocess.run(["git", "-C", str(p_repo), "branch", branch("standin-old-1")], check=True, stdin=subprocess.DEVNULL)
+
+    def seed_rows(agy_claims, agy_feats=("agy",), extra=None):
+        hs = q.Hosts(URL)
+        agy_row = {"features": list(agy_feats), "builder": True}
+        if agy_claims is not None:
+            agy_row.update(claims=list(agy_claims), claims_pinned=[])
+        rows = [
+            ("laptop", {"features": ["keep"]}),
+            ("worker2", {"features": ["keep"]}),
+            ("buildbox", {"features": ["keep"]}),
+            ("buildbox-codex", {"features": ["codex"], "claims": ["other"], "claims_pinned": []}),
+            ("buildbox-antigravity", agy_row),
+        ]
+        for h, row in list(rows) + list((extra or {}).items()):
+            hs.put(h, dict(row, host=h, at=10000, protocol=q.LEDGER_PROTOCOL, load={}, mem={}, limits={},
+                           headroom={"room": True}, slots={"busy": 0, "cap": 3}, runs=[]), refresh=False)
+        q._SWITCH.clear()
+        q._SEAT.clear()
+        q._ROWS_AT.clear()
+        if q._BERTH:
+            q._BERTH[0]._REF_HOSTS.clear()
+
+    def seed_entry(owed=False, host="", pin_kind="", pinned_why=None):
+        fields = {"id": "standin-old-id", "state": "queued", "host": host, "pin_kind": pin_kind,
+                  "pinned_why": pinned_why, "needs": ["agy", q.KEEP_NEED], "arm_need": "agy",
+                  "args": ["--needs", "agy"], "env": {"DISPATCH_ARM": "neon-high:6:2099-01-01:0"}}
+        if owed:
+            fields.update({"redraw_owed": "neon-high:6:2099-01-01:0", "redraw_owed_at": 10000, "owed_rounds": 1})
+        else:
+            fields.update({"redraw_owed": None, "redraw_owed_at": None, "owed_rounds": 0})
+        fleet().do([{"op": "set", "key": ek, "fields": fields}],
+                   "seed stand-in old-registry entry", defer=False)
+
+    try:
+        rc, out, err = cli("enqueue", "--repo", str(p_repo), "--branch", branch("standin-old-1"), *CTX, host="worker2", at=10000)
+        assert rc == 0, (rc, out, err)
+        ek = next(k for k, v in fleet().entries().items() if v.get("branch") == branch("standin-old-1"))
+        seed_entry(owed=False)
+        seed_rows(["carry-repo"])
+        rc, out, err = cli("switch", "off", "worker2", "--lane", "builds", host="laptop")
+        assert rc == 0, (rc, out, err)
+        q._SWITCH.clear(); q._SEAT.clear(); q._ROWS_AT.clear()
+        with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(registry), DISPATCH_HOST="laptop"), dispatch_host("worker2"):
+            # Older registry on stand-in omits buildbox-antigravity from the repo's hosts
+            registry.write_text(json.dumps({"repos": {"carry-repo": {"hosts": ["laptop", "buildbox-codex"]}},
+                                            "scopes": {"shop": {"repos": ["carry-repo"]}}}))
+            cur = fleet().entries()[ek]
+            ok(q.builder_repo_hosts("carry-repo", ["agy"]) == [],
+               "stand-in's older registry sees no carrier in builder_repo_hosts")
+            ok(q.row_claims_vendor("carry-repo", "agy") is True and q.vendor_no_row_op(ek, cur, 10010) is None,
+               "stand-in leaves missing-carrier entry alone while agy builder's row claims carry-repo")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10015)
+            assert rc == 0, (rc, out, err)
+            kept = fleet().entries()[ek]
+            ok(kept["needs"] == ["agy", q.KEEP_NEED] and kept["env"].get("DISPATCH_ARM") == "neon-high:6:2099-01-01:0",
+               "real stand-in CLI sweep preserves vendor arm when builder's row claims carry-repo")
+            seed_rows(["carry-repo"], agy_feats=())
+            ok(q.row_claims_vendor("carry-repo", "agy") is True
+               and q.vendor_no_row_op(ek, fleet().entries()[ek], 10016) is None,
+               "stand-in also defers to a builder row whose feature is momentarily off while its claims keep carry-repo")
+            # Older registry on stand-in lacks carry-repo entirely ('is in no scope')
+            seed_rows(["carry-repo"])
+            registry.write_text(json.dumps({"repos": {}, "scopes": {"shop": {"repos": ["other"]}}}))
+            cur = fleet().entries()[ek]
+            ok(q.vendor_no_row_op(ek, cur, 10020) is None,
+               "stand-in leaves build alone on old registry lacking repo when builder row claims it")
+            rc, out, err = cli("sweep", *CTX, "--cap", "0", host="laptop", at=10025)
+            assert rc == 0, (rc, out, err)
+            still = fleet().entries()[ek]
+            ok(still["needs"] == ["agy", q.KEEP_NEED] and still["env"].get("DISPATCH_ARM") == "neon-high:6:2099-01-01:0",
+               "real stand-in CLI sweep keeps vendor arm when registry lacks repo")
+            # Dispatch host's own registry decides there, overriding stale builder claims
+            registry.write_text(json.dumps({"repos": {"carry-repo": {"hosts": ["laptop", "buildbox-codex"]}},
+                                            "scopes": {"shop": {"repos": ["carry-repo"]}}}))
+            with patch.dict(os.environ, DISPATCH_HOST="worker2"):
+                op_dh = q.vendor_no_row_op(ek, cur, 10030)
+                ok(op_dh is not None and not op_dh.get("firm") and op_dh["fields"]["needs"] == [q.KEEP_NEED]
+                   and "DISPATCH_ARM" not in op_dh["fields"]["env"],
+                   "dispatch host turns missing-carrier entry even when stale builder row still claims carry-repo")
+            # Stand-in turns when builder row refuses carry-repo, or when claiming builder row is retired
+            seed_rows(["other"])
+            op_unclaimed = q.vendor_no_row_op(ek, cur, 10040)
+            ok(q.row_claims_vendor("carry-repo", "agy") is False and op_unclaimed is not None
+               and op_unclaimed.get("firm") is True and op_unclaimed["fields"]["needs"] == [q.KEEP_NEED]
+               and "DISPATCH_ARM" not in op_unclaimed["fields"]["env"],
+               "stand-in turns build (firm) when builder row on hosts ref refuses carry-repo")
+            seed_rows(["carry-repo"])
+            fleet().do([{"op": "retire", "host": "buildbox-antigravity",
+                         "record": {"retired": True, "at": 10045, "who": "owner", "from": "worker2", "why": "offline"}}],
+                       "retire agy builder", defer=False)
+            op_ret = q.vendor_no_row_op(ek, cur, 10050)
+            ok(q.row_claims_vendor("carry-repo", "agy") is False and op_ret is not None and op_ret.get("firm") is True
+               and op_ret["fields"]["needs"] == [q.KEEP_NEED] and "DISPATCH_ARM" not in op_ret["fields"]["env"],
+               "stand-in turns build (firm) when only claiming builder row is retired")
+            unret = fleet().do([{"op": "unretire", "host": "buildbox-antigravity",
+                                 "record": {"retired": False, "at": 10052, "who": "owner", "from": "worker2", "why": "back"}}],
+                               "unretire agy builder", defer=False)
+            assert unret == ["unretired"], unret
+            # Three-valued unknown cases: torn retirement register, no rows, mute row (no claims), torn vendor row
+            seed_rows(["other"])
+            with patch.object(q, "retirement_view", side_effect=q.Torn("torn register")):
+                ok(q.row_claims_vendor("carry-repo", "agy") is None and q.vendor_no_row_op(ek, cur, 10055) is None,
+                   "torn retirement register gives None and leaves build alone on stand-in")
+            with patch.object(q, "hosts_rows_cached", return_value={}), \
+                    patch.object(q, "builder_repo_hosts", return_value=[]):
+                ok(q.row_claims_vendor("carry-repo", "agy") is None and q.vendor_no_row_op(ek, cur, 10056) is None,
+                   "no rows gives None and leaves build alone on stand-in")
+            seed_rows(None)
+            ok(q.row_claims_vendor("carry-repo", "agy") is None and q.vendor_no_row_op(ek, cur, 10057) is None,
+               "builder row publishing no claims gives None and leaves build alone on stand-in")
+            torn_rows = dict(q.hosts_rows_cached(), **{"buildbox-antigravity": None})
+            with patch.object(q, "hosts_rows_cached", return_value=torn_rows), \
+                    patch.object(q, "builder_repo_hosts", return_value=[]):
+                ok(q.row_claims_vendor("carry-repo", "agy") is None and q.vendor_no_row_op(ek, cur, 10058) is None,
+                   "torn vendor builder row gives None and leaves build alone on stand-in")
+            # Build pinned to a host with no builder suffix is left where that host's row holds carry-repo in claims_pinned
+            seed_rows(["other"], extra={"custombox": {"features": ["agy"], "claims": [], "claims_pinned": ["carry-repo"]}})
+            pinned_e = dict(cur, host="custombox", pin_kind="typed", pinned_why="local device")
+            ok(q.row_claims_vendor("carry-repo", "agy", "custombox") is True
+               and q.vendor_no_row_op(ek, pinned_e, 10060) is None,
+               "build pinned to non-builder-suffix host is left where its row holds repo in claims_pinned")
+            op_unpinned = q.vendor_no_row_op(ek, cur, 10061)
+            # that host's vendor feature off for now: its claim still holds the build, and a plain host's row never does
+            seed_rows(["other"], extra={"custombox": {"features": [], "claims": [], "claims_pinned": ["carry-repo"]}})
+            ok(q.row_claims_vendor("carry-repo", "agy", "custombox") is True
+               and q.vendor_no_row_op(ek, pinned_e, 10062) is None,
+               "build pinned to a non-builder-suffix host is left while that host's vendor feature is off")
+            seed_rows(["other"], extra={"custombox": {"features": []}})
+            ok(q.row_claims_vendor("carry-repo", "agy", "custombox") is False
+               and (q.vendor_no_row_op(ek, pinned_e, 10063) or {}).get("firm") is True,
+               "build pinned to a plain host that publishes no claims is turned")
+            seed_rows(["other"], extra={"custombox": {"features": ["agy"], "claims": [], "claims_pinned": ["carry-repo"]}})
+            ok(q.row_claims_vendor("carry-repo", "agy", "") is False and op_unpinned is not None
+               and op_unpinned.get("firm") is True,
+               "same claims_pinned row does not hold back an unpinned build")
+            ok(q._row_claims_repo({"claims": [], "claims_pinned": ["carry-repo"]}, "carry-repo", "") is False,
+               "_row_claims_repo never treats claims_pinned as unpinned when row lacks host")
+            # A pass with nothing to turn reads no switch
+            registry.write_text(json.dumps({"repos": {"carry-repo": {"hosts": ["laptop", "buildbox-codex", "buildbox-antigravity"]}},
+                                            "scopes": {"shop": {"repos": ["carry-repo"]}}}))
+            q._SWITCH.clear(); q._SEAT.clear()
+            with patch.object(q, "switch_view", wraps=q.switch_view) as read:   # counted: a raise here is caught as no verdict
+                ok(q.vendor_no_row_op(ek, cur, 10070) is None and not read.called,
+                   "a pass with a carried vendor build reads no switch")
+                ok(q.vendor_no_row_op(ek, dict(cur, needs=[q.KEEP_NEED], arm_need=None, env={}), 10071) is None and not read.called,
+                   "a pass with a plain Claude build reads no switch")
+            # Confidential scope repos are omitted from open hosts-ref claims (claim_words): row_claims_vendor returns
+            # None and a stand-in leaves the entry alone; a torn registry and Scope-store entries stay untouched too
+            registry.write_text(json.dumps({"repos": {"acme-app": {"github": "example/acme-app"}},
+                                            "scopes": {"acme": {"confidential": True, "berths": ["laptop"],
+                                                                "repos": ["acme-app"]}}}))
+            conf_e = dict(cur, repo="acme-app", needs=["codex", q.KEEP_NEED], arm_need="codex",
+                          args=["--needs", "codex"], env={"DISPATCH_ARM": "gpt-big:3:2099-01-01:0"})
+            ok(q.builder_repo_hosts("acme-app", ["codex"]) == []
+               and q.row_claims_vendor("acme-app", "codex", "") is None
+               and q.vendor_no_row_op(ek, conf_e, 10072) is None,
+               "confidential scope repo gives None in row_claims_vendor and stays untouched on stand-in")
+            with patch.dict(os.environ, DISPATCH_HOST="worker2"):
+                op_conf_dh = q.vendor_no_row_op(ek, conf_e, 10073)
+                ok(op_conf_dh is not None and not op_conf_dh.get("firm"),
+                   "dispatch host still judges a confidential scope entry on its own authoritative registry")
+            registry.write_text("{")
+            ok(q.row_claims_vendor("carry-repo", "agy", "") is None,
+               "torn registry gives None in row_claims_vendor")
+            # A Scope or Local store entry whose repo is absent from the stand-in's older registry is left untouched on stand-in
+            registry.write_text(json.dumps({"repos": {},
+                                            "scopes": {"open": {"berths": ["laptop"], "repos": ["*"]}}}))
+            new_conf_e = dict(conf_e, repo="acme-new")
+            q._SWITCH.clear(); q._SEAT.clear()
+            ok((q.redraw_op("fleet:" + ek, ek, new_conf_e, 10074) or {}).get("firm") is True
+               and q.redraw_op("scope=deadbeef:" + ek, ek, new_conf_e, 10074) is None
+               and q.redraw_op("local=acme:" + ek, ek, new_conf_e, 10074) is None,
+               "stand-in leaves Scope and Local store entries untouched, though it turns the same entry in the fleet's store")
+            with patch.dict(os.environ, DISPATCH_HOST="worker2"):
+                ok(q.redraw_op("scope=deadbeef:" + ek, ek, new_conf_e, 10075) is not None
+                   and q.redraw_op("local=acme:" + ek, ek, new_conf_e, 10075) is not None,
+                   "dispatch host still judges Scope and Local store entries in redraw_op")
+            ok(q.row_claims_vendor("", "codex") is None and q.row_claims_vendor("carry-repo", "") is None,
+               "empty repo or need gives None in row_claims_vendor")
+    finally:
+        if p_repo.exists():
+            shutil.rmtree(own(p_repo))
+        for p, data in saved.items():
+            if data is None:
+                p.unlink(missing_ok=True)
+            else:
+                p.write_bytes(data)
+
+
 test_custom_host_inventory()
 test_malformed_arm_need()
 test_inherited_partial_inventory()
 test_partial_inventory_and_malformed_arms()
 test_vendor_repo_carry()
+test_stand_in_older_registry()
 test_r7_and_takeover()
 test_fixture_races()
 test_stale_info_start_retry_and_reserve_ttl()
