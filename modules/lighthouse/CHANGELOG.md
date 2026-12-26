@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The overlay's installer carries its overlay's edits up to 2026-12-26 (coding-scope S6's carry). A Mac that owes its
+  claude-host sitting fails `--check`, and `--schedule` ends with that sitting when run at a terminal there; a new
+  Brewfile or host page in the layer fails `--check`; the rule that lets a session run the core's `secrets paste --hand` is in place ahead of that flag; a role
+  closed on its own home fails `--check`; `--hooks` wires `scratch_allow.py` in every login dir, in one place, and
+  `--check` fails a login without it; `--schedule` leaves a reaper that is mid-pass alone; and a moved night no
+  longer dates trim's stamp, so a failed week's trim is tried again on the new home.
 - `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
   this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
