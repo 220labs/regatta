@@ -605,7 +605,9 @@ Each line of an entry that builds a step of a doc's ship says which as `cohort` 
 (`doc`) and id (`shipid.py`'s), the doc's `repo` key, the `doc`, the `step`, and the `id` and `at` of the step's first put.
 A re-put, a retry, a landing or a ship run again keeps that first put for as long as the log holds a line of the step.
 A landing is the step that last ran on its branch, whatever the newest brief names, until that step is proved landed; where
-that step is not known it names none. A landing of work the queue never saw is
+that step is not known it names none. Three shapes break this, each with two briefs on one branch: a start that was taken
+back still counts as a run; after an answer whose brief named other work or did not read, the landing can name the step before;
+and a landing put after the step landed, whose own brief did not read, names that step again. A landing of work the queue never saw is
 its brief's step, where the topic's briefs name no other. A step whose brief has a `Steps:` line and no `Ship:` line, put by
 hand, carries no `cohort`: its put line's `steps` name it.
 A landed job's `word` line, or its `depart` line where the step's `--next` took the key, says the merge as `landed`
