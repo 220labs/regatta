@@ -18796,7 +18796,7 @@ def claimable(e, h, t=None, fleet=False, floor=None, scope=None, health=None, vi
     if str(e.get("pinned_why") or "").startswith("diverged work:"):
         return e["pinned_why"]
     if e.get("redraw_owed"):
-        return "its arm %s's re-draw is owed to the dispatch host's sweep (a weight of 0, or a builder's copies said so)" % e["redraw_owed"]
+        return "its arm %s's re-draw is owed to the dispatch host's sweep, or a stand-in's while its builds lane is off (a weight of 0, or a builder's copies said so)" % e["redraw_owed"]
     if e.get("migrate_parked"):
         # a local copy whose branch's job is parked in its scope's store (migrate_local): no run of it beside that park
         return "its job is parked in %s: a person's put or its wake clears it there" % e["migrate_parked"]
@@ -26236,7 +26236,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             if freed:
                 ops.append(freed)
                 e = {f: v for f, v in e.items() if f != "wip_hold"}
-            rd = (redraw_op(qid, k, e, t) or arm_stamp_op(s, qid, k, e, t, st_blame)) if st == "queued" else None
+            rd = (redraw_op(qid, k, e, t, rewrote=bool(strip) or turned) or arm_stamp_op(s, qid, k, e, t, st_blame)) if st == "queued" else None
             if rd:
                 ops.append(dict(rd, qid=qid))
                 e = {f: v for f, v in dict(e, **rd["fields"]).items() if v is not None}
@@ -26319,7 +26319,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                 done = list(zip(firm, s.do(firm, "sweep by %s" % h, defer=False) or []))
             except (Unreachable, Torn) as x:
                 for o in firm:
-                    event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "no-carrier-dropped" if o.get("no_carrier") else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
+                    event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "no-carrier-dropped" if o.get("no_carrier") else "owed-redraw-dropped" if o.get("owed") else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
         if ops or done:
             if ops:
                 done += zip(ops, s.do(ops, "sweep by %s" % h) or [])
@@ -28600,7 +28600,7 @@ def wip_clear_op(k: str, e: dict) -> Optional[dict]:
             "cond": {"id": e.get("id"), "state": "queued", "wip_hold": e.get("wip_hold")}}
 
 
-def redraw_op(qid, k, e, t):
+def redraw_op(qid, k, e, t, rewrote=False):
     """The sweep's re-draw of a queued vendor arm's entry (S3 of docs/argon-builder-arm-2026-11-03.md), or None: an
     entry whose DISPATCH_ARM is a vendor arm (Argon's), unclaimed REDRAW_AGE after it could first be claimed, is drawn
     again as the draw's own fallback, Opus under the vendor's coin (`opus-high:2:…`, the row's `fallback`), the need its
@@ -28627,7 +28627,7 @@ def redraw_op(qid, k, e, t):
     if not isinstance(env0, dict):
         return None   # an entry is data any host may put: one whose env is no mapping is never re-drawn, nor crashes the sweep
     if e.get("redraw_owed"):
-        return None if e.get("running_on") else owed_redraw_op(qid, k, e, t)   # the owner's 0: re-drawn on the owner's odds
+        return None if e.get("running_on") else owed_redraw_op(qid, k, e, t, rewrote)   # the owner's 0: re-drawn on the owner's odds
     w = str(env0.get("DISPATCH_ARM") or "")
     if not ARM_WORD.fullmatch(w) or e.get("running_on") or e.get("pinned_why"):
         return None
@@ -29776,12 +29776,22 @@ def sweep_seat(t: float, c: Any) -> Optional[str]:
     builder row, another host is the dispatch host, and that host's builds lane reads off on the hosts ref as fetched now
     (a cached copy, or a file or entry that does not read, gives no seat). The switch is read once a pass, and never left
     as the view the claim after the pass judges lanes by. Only the judges test_queue_ledger.py lists may ask: every
-    other asks owner_sweep or carry_judge_here, which a stand-in never passes."""
+    other asks owner_sweep or carry_judge_here, which a stand-in never passes. No seat because the line or the switch
+    does not read is one `sweep-seat-unread` event a pass, or it would look like a pass that never asked."""
     dh = sweep_line(c)
-    if not dh:
-        return None if dh is None else "owner"
-    if any(os.path.lexists(common.CONFIG / "wharf-runs" / n) for n in ("only", "builder-source")):
-        return None   # past builder_row, so a link that does not resolve: a builder row all the same
+    if dh == "":
+        return "owner"
+    # a link that does not resolve is past builder_row: a builder row all the same, with no seat to lose
+    row = only_here() != (None, None) or c.builder_row() or any(
+        os.path.lexists(common.CONFIG / "wharf-runs" / n) for n in ("only", "builder-source"))
+    if dh is None:
+        if t not in _SEAT and not row and dispatch_host_read()[1]:
+            _SEAT.clear()
+            _SEAT[t] = None
+            event("sweep-seat-unread", why="wharf-runs/dispatch-host does not read")
+        return None
+    if row:
+        return None
     if t not in _SEAT:
         _SEAT.clear()
         kept = "v" in _SWITCH
@@ -29790,6 +29800,9 @@ def sweep_seat(t: float, c: Any) -> Optional[str]:
             _SWITCH.pop("v", None)
         got = None if v["unreadable"] or v["offline"] else switch_off(dh, "builds", v)
         _SEAT[t] = "stand-in" if got and got[1] is not None else None
+        unread = v["unreadable"] or v["offline"] or (got and got[1] is None and "the entry of %s does not read" % got[0])
+        if unread:
+            event("sweep-seat-unread", why="the dispatch host's builds lane: %s" % str(unread)[:200])
     return _SEAT[t]
 
 
@@ -29844,12 +29857,12 @@ def _row_claims_repo(row: object, repo: str, pin: str = "", host: str = "") -> O
     return None
 
 
-def row_claims_vendor(repo: str, need: str, host: str = "") -> Optional[bool]:
+def row_claims_vendor(repo: str, need: str, host: str = "", signed: bool = False) -> Optional[bool]:
     """Whether an unretired vendor builder row on the cached hosts ref says it takes REPO for NEED: True; False where
     rows read and every unretired row of that vendor refuses it, or none is there; None where it cannot be told (no
     rows, a torn registry or retirement register, a repo in a confidential scope whose name claim_words omits from the
     open hosts ref, a torn row of that vendor, or a row whose row_claims is None). HOST, the entry's pin: that row counts
-    without a sign of the vendor (its feature off) only where it takes the repo; a plain host's, with no claims, is no word."""
+    without a sign of the vendor (its feature off) only where it takes the repo; a plain host's, with no claims, is no word. SIGNED: never without that sign."""
     if not isinstance(repo, str) or not repo.strip() or not isinstance(need, str) or not need.strip():
         return None
     reg, torn = common.read_registry()
@@ -29872,7 +29885,7 @@ def row_claims_vendor(repo: str, need: str, host: str = "") -> Optional[bool]:
         feats = row.get("features") if isinstance(row, dict) else None
         lower = {n.lower() for n in feats if isinstance(n, str)} if isinstance(feats, list) else set()
         of_vendor = (kind and common.split_builder_row(rh)[1] == kind) or (need_low and need_low in lower)
-        if not of_vendor and not (pinned_host and rh == pinned_host):
+        if not of_vendor and (signed or not (pinned_host and rh == pinned_host)):
             continue
         got = _row_claims_repo(row, repo, pinned_host, host=rh)
         if got is True:
@@ -29987,8 +30000,8 @@ def arm_redraw_fields(e, road="dead", brief=""):
     them, typed ones too (vendor_fallback_fields' rule: only a vendor builder row has that feature, and it has no Claude
     login). ROAD `owed` (the owner's weight of 0, or a builder row's copies saying the switch ended or absent, a 0 or a
     firm fence) keeps its word and needs, marked `redraw_owed` (BRIEF, the class its draw was sized by, beside it), its
-    hand-backs counted (`owed_rounds`): no claim takes it (claimable) until the dispatch host's sweep judges it on the
-    owner's own keys (owed_redraw_op), never Claude by itself under draw-override `none`. Host, pin and history stay."""
+    hand-backs counted (`owed_rounds`): no claim takes it (claimable) until the dispatch host's sweep, or a stand-in's, judges it
+    (owed_redraw_op), never Claude by itself under draw-override `none`. Host, pin and history stay."""
     env = dict(e.get("env") or {})
     old = str(env.get("DISPATCH_ARM") or "")
     common_fields = {"state": "queued", "running_on": "", "claimed_by": "", "job": "", "session": "", "started": None,
@@ -30096,13 +30109,104 @@ def _owed_stuck(qid: str, e: "dict[str, Any]", owed: str, since: float, why: str
         logbook_card(OWED_CARD, qid, e, why)
 
 
-def owed_redraw_op(qid, k, e, t):
+def stand_in_unread(c: Any, brief: str) -> Optional[str]:
+    """Why this host, a stand-in, holds no owner's odds to weigh a word by, or None: with no odds key it would weigh by
+    the built-in default. A principal-worker word is weighed by its own key alone."""
+    return None if brief == c.PRINCIPAL_CLASS or not c.odds_unset() else "%s is not set on this host" % c.ODDS_KEY
+
+
+def stand_in_owed(c: Any, e: "dict[str, Any]") -> "tuple[Optional[str], Optional[str], str]":
+    """(word, step, why) a stand-in writes on owed entry E: word None no verdict (the mark stays), "" today's builder. The
+    rows of the verdict table (docs/owed-redraw-host-off-2026-12-25.md) in their order, the first that holds; a build
+    handed back OWED_ROUNDS times never gets here. The keys are this host's, as a put made on it draws by; no builder
+    host is asked, so no fallback word is drawn, nor a vendor whose builders' own rows all refuse the repo. A WHY that
+    starts `builder rotation fenced: ` may name a scope: stand_in_owed_op says it to this host's log alone."""
+    env, brief, branch = e["env"], str(e.get("redraw_brief") or ""), str(e.get("branch") or "")
+    owed, step0 = str(e["redraw_owed"]), str(env.get("DISPATCH_ARM_STEP") or "")
+    primary = os.path.realpath(str(repo_path(e.get("repo") or "")))
+    if common.split_builder_row(str(e.get("host") or ""))[1]:
+        return None, None, "it is pinned to a builder row, where no Claude run starts"
+    end, off = c.rotation_window()
+    if not end:
+        return "" if c.draw_firm(off, owner=False) else None, None, off
+    fenced, _, firm = c.fence_verdict(primary)
+    if fenced:   # "is in no scope" is no word of the owner's here: this host's registry may be the older copy
+        return "" if firm and not fenced.endswith(" is in no scope") else None, None, "builder rotation fenced: %s" % fenced
+    unread = stand_in_unread(c, brief) or c.fix_unread(branch, brief)
+    if unread:
+        return None, None, unread
+    # the pinned host's row counts with no sign of the vendor for the owed arm's own alone: for another it would let in one
+    # whose every row refuses the repo
+    pin, own = str(e.get("host") or ""), c.need_of(owed)
+    room = {a for a in c.ROADS if a not in c.AGENT_NEED or row_claims_vendor(e["repo"], c.AGENT_NEED[a], pin, signed=c.AGENT_NEED[a] != own) is not False}
+    arm = c.arm_of(owed, shape=False)
+    if arm and arm["agent"] in room and owed_arm_enabled(c, arm, c.judged_odds(branch, brief)[0]):
+        return c.word_of(dict(arm, until=end.isoformat())), step0 or None, \
+            "this host's odds still weigh %s; put back re-dated" % arm["name"]
+    own_step = step0 == "new" or step0.startswith("redrawn:")   # the step has no started arm to keep (no_room_draw's rule)
+    unknown: "list[Any]" = []
+    ran, unread = (None, None) if own_step else c.step_arm(primary, branch, cached=True, unknown=unknown)
+    if unknown:   # an arm a newer host has, say: no word that none started
+        unread = unread or "its newest started row does not read"
+    if unread or ran and (c.arm_of(ran["word"], shape=False) or {}).get("coin") != (arm or {}).get("coin"):
+        return None, None, "its step's arm does not read here: %s" % unread if unread else "its step started on another arm"
+    word, _, why = c.draw(primary, brief_class=brief, branch=branch, fresh=step0 == "new", room=room)
+    if word:
+        return word, "redrawn:odds0" if ran else step0 if own_step else None, why
+    if why.startswith("builder rotation fenced: "):   # the registry moved since the fence was read: the next pass judges
+        return None, None, why
+    if why.startswith("no arm with room "):   # the draw's words for ROOM: here it is claims, not load
+        return None, None, "for every arm its odds weigh, the builders' own rows refuse this repo or none is there"
+    return "" if c.draw_firm(why, owner=False) else None, None, why
+
+
+def stand_in_owed_op(c: Any, qid: str, k: str, e: "dict[str, Any]", t: float) -> "Optional[dict[str, Any]]":
+    """owed_redraw_op on a stand-in: stand_in_owed's verdict as the op, which never waits in an outbox (`firm`) and alone
+    spends the pass's slot; no verdict (one that raises, or a shape no claim takes, is none) keeps the mark, carded once
+    it is OWED_STALE old."""
+    owed, since = str(e.get("redraw_owed") or ""), _num(e.get("redraw_owed_at")) or t
+    fields, said = None, ""
+    try:
+        word, step, why = stand_in_owed(c, e)
+        if word is not None:
+            fields = owed_redraw_fields(c, e, owed, word, step, "a stand-in's re-draw of %s: %s" % (owed.split(":")[0] or "?", why), t)
+            why = bad_args({f: v for f, v in dict(e, **fields).items() if v is not None})
+            fields = None if why else fields
+    except Exception as x:   # cq: broad-except whatever one build's reads raise, the pass goes on to the next owed one
+        off = type(x).__name__ == "GateOff"
+        fields, why, said = None, "it meets only disabled build providers" if off else "a read of it raised %s" % type(x).__name__, ": %s" % x
+    if fields:
+        _OWED_PASS.clear()
+        _OWED_PASS[t] = 1
+        op = _owed_set(k, e, fields, t, since)
+        op["cond"]["host"] = e.get("host")   # the first row judged by the pin: a repin since is another build to judge
+        return dict(op, firm=True)
+    event("redraw-error", key=qid, why="no firm verdict here, a stand-in: %s%s" % (why, said))
+    if why.startswith("builder rotation fenced: "):
+        why = ("the scope registry here gives no firm word on this repo: it, its core or a scope's `rotation` does not read, or "
+               "the repo is in no scope")
+    return _owed_stuck(qid, e, owed, since, "the dispatch host's builds lane is switched off (`dispatch host on %s`), and "
+                       "this host, standing in for it, has no firm verdict on its re-draw since it was owed: %s"
+                       % (dispatch_host_read()[0], why)) if t - since >= OWED_STALE else None
+
+
+def _owed_set(k: str, e: "dict[str, Any]", fields: "dict[str, Any]", t: float, since: float) -> "dict[str, Any]":
+    """The op that settles owed entry E with FIELDS. Its cond holds the entry as read, the mark's own time too, so of two
+    hosts that judge one build the second gets `moved`."""
+    return {"op": "set", "key": k, "fields": fields,
+            "cond": {"id": e.get("id"), "state": "queued", "env": e.get("env"), "args": e.get("args"),
+                     "redraw_owed": e.get("redraw_owed"), "redraw_owed_at": e.get("redraw_owed_at"), "running_on": None},
+            "redraw": e.get("redraw_owed"), "owed": True, "age": t - since}
+
+
+def owed_redraw_op(qid, k, e, t, rewrote=False):
     """The sweep's re-draw of an entry handed back owed (arm_redraw_fields' `owed`), or None. Judged on the owner's own
     keys: on the dispatch host (`wharf-runs/dispatch-host`) alone where that line is set, else off any builder row (a
     builder row's keys are copies, never the owner's: buildercoin's builder_row), and at most one a sweep, since a draw
     may wait on the hosts ref and the fresh-builder probe (a sweep run long ages every bound that counts its interval).
-    A stand-in (sweep_seat: the dispatch host's builds lane is off) settles nothing yet: it cards the mark as below, a
-    word handed back OWED_ROUNDS times at once whatever fallback is allowed, and spends no slot of the pass.
+    A stand-in (sweep_seat: the dispatch host's builds lane is off) settles it by its own keys and narrower rules
+    (stand_in_owed), and cards a word handed back OWED_ROUNDS times at once, whatever fallback is allowed;
+    REWROTE, an op of this pass already rewrites E's args or env, leaves it to the next pass.
     The owner's odds here weighing the owed word's arm above 0, the window on and the repo not fenced: the builder's copy
     was stale, and the same word goes back re-dated, its forced mark kept (the owner's pick never rolled away). Else a
     draw as dispatch's put draws (its typed needs less every vendor need, its pin, the sized brief it was drawn for, its
@@ -30131,14 +30235,15 @@ def owed_redraw_op(qid, k, e, t):
     primary = os.path.realpath(str(repo_path(e.get("repo") or "")))
     brief = str(e.get("redraw_brief") or "")
     if rounds >= OWED_ROUNDS and (seat == "stand-in" or not c.fallback_allowed(brief)):
+        lane = "" if seat == "owner" else "; the dispatch host's builds lane is switched off, and a stand-in settles it no further%s" % (
+            ": the dispatch host's own next sweep runs today's builder%s" % ("" if brief == c.PRINCIPAL_CLASS and c._principal_fallback_on() else " where its draw-override says `claude`")
+            if c.fallback_allowed(brief) else "")
         return _owed_stuck(qid, e, owed, since,
                            "its arm %s was handed back owed %d times: a builder's copies weigh it 0 where the owner's odds do "
-                           "not (`regatta limit set … --with-builders` refreshes its weights, `builder-host make` its switch and registry; `dispatch-queue redraw %s <arm> --why …` settles it)"
-                           % (owed.split(":")[0] or "?", rounds, qid))
-    if seat == "stand-in":
-        return _owed_stuck(qid, e, owed, since, "the dispatch host's builds lane is switched off, and no other host "
-                           "settles an owed arm yet: it waits for that host's sweep (`dispatch host on %s`)" % dh) \
-            if t - since >= OWED_STALE else None
+                           "not (`regatta limit set … --with-builders` refreshes its weights, `builder-host make` its switch and registry; `dispatch-queue redraw %s <arm> --why …` settles it)%s"
+                           % (owed.split(":")[0] or "?", rounds, qid, lane))
+    if seat == "stand-in":   # its firm op is written before the pass's others: after one of them its cond would be `moved`
+        return None if rewrote else stand_in_owed_op(c, qid, k, e, t)
     if t not in _OWED_PASS:
         _OWED_PASS.clear()
     _OWED_PASS[t] = _OWED_PASS.get(t, 0) + 1
@@ -30187,10 +30292,7 @@ def owed_redraw_op(qid, k, e, t):
             return _owed_stuck(qid, e, owed, since, "its re-draw meets only disabled build providers since it was owed: %s" % x)
         return None
     why = "the owner's odds weigh %s 0: %s" % (owed.split(":")[0] or "?", why)
-    return {"op": "set", "key": k, "fields": owed_redraw_fields(c, e, owed, word, step, why, t),
-            "cond": {"id": e.get("id"), "state": "queued", "env": e.get("env"), "args": e.get("args"),
-                     "redraw_owed": e.get("redraw_owed"), "running_on": None},
-            "redraw": e.get("redraw_owed"), "owed": True, "age": t - since}
+    return _owed_set(k, e, owed_redraw_fields(c, e, owed, word, step, why, t), t, since)
 
 
 ARM_STAMPS = ("arm_busy_since", "arm_shut_since")

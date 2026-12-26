@@ -10,6 +10,7 @@ Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-
 Every name is synthetic. Deletes stay under T."""
 import argparse
 import ast
+import atexit
 import copy
 import importlib.machinery
 import json
@@ -3861,13 +3862,16 @@ ok(got.get("owed_rounds") == 1, "  the hand-back counted, owed_rounds 1 (got %s)
 coin = q.coin_mod()
 from contextlib import ExitStack
 TICK = [q.now()]
-def owed_op(e, *more, dh="", rows=None, odds=None, override=False, draw=None, tick=True):
+def owed_op(e, *more, dh="", rows=None, odds=None, override=False, draw=None, tick=True, seat="owner"):
     """redraw_op on E as the dispatch host's sweep sees it: a fresh sweep's t each call (owed_redraw_op re-draws one
-    owed entry a pass), no rotation window unless ROWS gives (end, why), the odds ODDS, the dispatch-host line DH."""
+    owed entry a pass), no rotation window unless ROWS gives (end, why), the odds ODDS, the dispatch-host line DH. SEAT
+    `stand-in`: laptop's sweep, buildbox the dispatch host, seated as the planted lane switch says."""
     TICK[0] += 1 if tick else 0
     with ExitStack() as st:
         st.enter_context(patch.object(q, "only_here", return_value=(None, None)))
-        st.enter_context(patch.object(q, "dispatch_host_read", return_value=(dh, False)))
+        if seat == "stand-in":
+            st.enter_context(patch.object(q, "host_name", return_value="laptop"))
+        st.enter_context(patch.object(q, "dispatch_host_read", return_value=("buildbox" if seat == "stand-in" else dh, False)))
         st.enter_context(patch.object(coin, "rotation_window", return_value=rows or (None, "builder rotation off: no key")))
         st.enter_context(patch.object(coin, "_read_odds", return_value=(odds, None, "odds")))
         st.enter_context(patch.object(coin, "claude_override", return_value=override))
@@ -3887,7 +3891,7 @@ f = op["fields"] if op else {}
 ok(op and op["op"] == "set" and f["env"].get("DISPATCH_ARM") == "gpt-big:3:2099-01-01:0"
    and f["env"].get("DISPATCH_ARM_STEP") == "new" and f["needs"] == ["keep", "codex"] and f["arm_need"] == "codex"
    and f["args"] == ["--needs", "codex"] and f["redraw_owed"] is None and f["redrawn_from"] == DEAD
-   and op["cond"]["redraw_owed"] == DEAD and seen.pop("primary") == os.path.realpath(str(q.repo_path(got["repo"])))
+   and op["cond"]["redraw_owed"] == DEAD and op["cond"]["redraw_owed_at"] == got["redraw_owed_at"] and not op.get("firm") and seen.pop("primary") == os.path.realpath(str(q.repo_path(got["repo"])))
    and seen == {"needs": [], "brief": "gpt-big", "fresh": True},
    "  off a builder row the sweep re-draws it on its sized brief, a --next its own coin (got %s, drew with %s)" % (op, seen))
 retried = dict(got, vendor_retry_why="codex failed", vendor_retry_built=True)
@@ -4090,7 +4094,26 @@ ok("switched off on laptop" in (q.switch_hold({}, "laptop") or ""), "  so a lane
 stood = q._SWITCH.get("v")
 ok(stood and seat()[0] == "stand-in" and q._SWITCH.get("v") is stood, "  and a view the process held before stays")
 plant_switch(OFF)
-# an owed build on a stand-in: nothing settled, no slot spent, one card per mark once OWED_STALE old
+# a pass with no seat because a read failed says so once; one whose lane is on, or that never asked, says nothing
+def unseated(asks=2):
+    """The sweep-seat-unread events of one pass in which ASKS owed builds asked for the seat on laptop."""
+    TICK[0] += 1
+    with patch.object(q, "host_name", return_value="laptop"), patch.object(q, "event") as ev:
+        for _ in range(asks):
+            q.sweep_seat(TICK[0], coin)
+    return [c.kwargs["why"] for c in ev.call_args_list if c.args[0] == "sweep-seat-unread"]
+for said, body, want in (("the lane on", ON, 0), ("the lane off", OFF, 0), ("a torn file", b"{not json", 1),
+                         ("a malformed entry", {"buildbox": {"off": "builds", "at": 1}}, 1)):
+    plant_switch(body)
+    ok(len(unseated()) == want, "  %s: %d seat event a pass (got %s)" % (said, want, unseated()))
+with patch.object(q, "switch_view", return_value={"rows": OFF, "bad": set(), "unreadable": None, "offline": "timed out"}):
+    ok(len(unseated()) == 1, "  a home that did not answer: one seat event a pass")
+with patch.object(q, "dispatch_host_read", return_value=("", True)):
+    ok(len(unseated()) == 1, "  a dispatch-host line that does not read: one seat event a pass")
+    with patch.object(q, "only_here", return_value=({"agy"}, None)):
+        ok(not unseated(), "  the same on a builder row, which has no seat to lose: no event")
+plant_switch(OFF)
+# an owed build on a stand-in whose keys give no verdict (no window key here): no slot spent, one card per mark once OWED_STALE old
 fresh_owed = dict(got, redraw_owed_at=TICK[0])
 with patch.object(q, "switch_view", wraps=q.switch_view) as sv:
     two = [standing_in(fresh_owed), standing_in(dict(fresh_owed, id="another"), tick=False, qid="Q2")]
@@ -4105,6 +4128,216 @@ ok(newer[2] == 1, "  a later mark of the same word is carded again (got %s)" % (
 spent_at = [standing_in(dict(fresh_owed, owed_rounds=q.OWED_ROUNDS, redraw_brief=b), qid="Q4" + b) for b in ("", "principal-worker")]
 ok(all(op is None and len(said) == 1 and "owed %d times" % q.OWED_ROUNDS in said[0] and n == 1 for op, said, n in spent_at),
    "  handed back OWED_ROUNDS times: carded at once, a fallback allowed or not (got %s)" % spent_at)
+ok(all("lane is switched off" in x[1][0] for x in spent_at) and ["own next sweep runs today" in x[1][0] for x in spent_at] == [False, True],
+   "  the card names the lane, and that host's own sweep where a fallback is allowed (got %s)" % [x[1] for x in spent_at])
+with patch.object(coin, "fallback_allowed", return_value=True):   # this host's own draw-override is no word of the dispatch host's
+    said = []
+    for b, on in (("", True), ("principal-worker", True), ("principal-worker", False)):
+        with patch.object(coin, "_principal_fallback_on", return_value=on):
+            said += standing_in(dict(fresh_owed, owed_rounds=q.OWED_ROUNDS, redraw_brief=b), qid="Q6%s%d" % (b, on))[1]
+ok(["where its draw-override says" in x for x in said] == [True, False, True], "  that sweep's today's builder is said to hang on its own draw-override, a principal build's apart while its own fallback is on (got %s)" % said)
+# S2: the verdict table of docs/owed-redraw-host-off-2026-12-25.md, row by row, on this host's own keys; four readers of
+# the builder inventory raise, since a stand-in asks no builder host
+GPT_OWED, UNTIL = "gpt-big:3:2000-01-01:0", "2099-01-01"
+def weigh(**arms):
+    return tuple(arms.get(a[0].replace("-", "_"), 0) for a in coin.ARMS)
+def owes(word=GPT_OWED, step="new", **kw):
+    env = dict({k_: v for k_, v in got["env"].items() if not k_.startswith("DISPATCH_ARM")}, DISPATCH_ARM=word, **({"DISPATCH_ARM_STEP": step} if step else {}))
+    need = coin.need_of(word)
+    return dict(dict(got, env=env, needs=[need, "keep"], args=["--needs", need], arm_need=need, redraw_owed=word, redraw_brief=None,
+                     redraw_owed_at=TICK[0], owed_rounds=1), **kw)
+def settled(e, odds, *more, rows=(end, "on"), gate=(None, {}), ran=(None, None), refs=None, tick=True):
+    """What laptop's sweep does with owed E by odds ODDS, window ROWS, fence GATE, step's arm RAN and hosts rows REFS:
+    (word or None, step, op, why it gave none, cards). The word "" is today's builder, None no op at all."""
+    boom, whys, cards = AssertionError("read the builder inventory"), [], []
+    def heard(name, **kw):
+        whys.append(kw.get("why")) if name == "redraw-error" else cards.append(kw["why"]) if name == "card" else None
+    with ExitStack() as st:
+        for obj, attr in ((coin, "builder_host"), (q, "builder_repo_hosts"), (q, "builder_verdicts"), (q, "berth_candidates")):
+            st.enter_context(patch.object(obj, attr, side_effect=boom))
+        for obj, attr, back in ((q, "vendor_no_row_op", None), (coin, "rotation_gate", gate), (coin, "vendor_wall", None),
+                                (coin, "step_arm", ran), (q, "hosts_rows_cached", refs or {}), (q, "cards_seen", {}), (q, "logbook_card", None)):
+            st.enter_context(patch.object(obj, attr, return_value=back))
+        st.enter_context(patch.object(q, "event", side_effect=heard))
+        op = owed_op(e, *more, rows=rows, odds=odds, tick=tick, seat="stand-in")
+    env = op["fields"]["env"] if op else {}
+    return (env.get("DISPATCH_ARM", "") if op else None), env.get("DISPATCH_ARM_STEP"), op, " ".join(map(str, whys)), cards
+OPUS, ENDED, FENCED = weigh(opus_high=1), (None, "builder rotation off: it ended 2020-01-01"), "its scope does not rotate (rotation: false)"
+NOWHERE, PIN = "qz-tide is in no scope", {"host": "boxc-codex"}
+first_owed = owes()
+word, step, op, _, _ = settled(first_owed, OPUS)
+after = dict(first_owed, **op["fields"]) if op else {}
+ok(op and word == "opus-high:0:%s:0" % UNTIL and step == "new" and after["needs"] == ["keep"] and "--needs" not in after["args"]
+   and op["firm"] is True and "host" in op["cond"] and op["cond"]["redraw_owed_at"] == first_owed["redraw_owed_at"] and "stand-in" in after["redraw_why"],
+   "S2: the vendors weigh 0 on a stand-in: a Claude word, firm, the mark's time in its cond (got %s)" % op)
+ok(op and q.bad_args({f: v for f, v in after.items() if v is not None}) is None and "is owed" not in (q.claimable(after, "laptop") or ""),
+   "  in a shape a claim takes")
+for said, args, kw, want in (
+        ("row 1: pinned to a builder row, the window ended", (owes(**PIN), OPUS), {"rows": ENDED}, None),
+        ("row 2: the window ended", (owes(), OPUS), {"rows": ENDED}, ""),
+        ("row 2: the window ended, the odds unset", (owes(), coin.ODDS_DEFAULT), {"rows": ENDED}, ""),
+        ("row 2: the window ended, the repo in no scope", (owes(), OPUS), {"rows": ENDED, "gate": (NOWHERE, {})}, ""),
+        ("row 3: no window key", (owes(), OPUS), {"rows": (None, "builder rotation off: no %s" % coin.ROTATION_KEY)}, None),
+        ("row 3: a malformed window key", (owes(), OPUS), {"rows": (None, "builder rotation off: it says 'x', not `until YYYY-MM-DD`")}, None),
+        ("row 4: rotation: false", (owes(), OPUS), {"gate": (FENCED, {})}, ""),
+        ("row 4: rotation: false, the odds unset", (owes(), coin.ODDS_DEFAULT), {"gate": (FENCED, {})}, ""),
+        ("row 5: the registry unread", (owes(), OPUS), {"gate": ("the scope registry does not read", {})}, None),
+        ("row 5: the repo in no scope", (owes(), OPUS), {"gate": (NOWHERE, {})}, None),
+        ("row 5: no scope, the odds unset", (owes(), coin.ODDS_DEFAULT), {"gate": (NOWHERE, {})}, None),
+        ("row 6: builder-odds unset", (owes(), coin.ODDS_DEFAULT), {}, None),
+        ("row 7: the owed arm still weighed", (owes(), weigh(opus_high=1, gpt_big=1)), {}, "gpt-big:3:%s:0" % UNTIL),
+        ("row 10: odds of 0 on every arm", (owes(), weigh()), {}, ""),
+        ("row 11: odds that do not read", (owes(), None), {}, None)):
+    word, step, op, why, cards = settled(*args, **kw)
+    ok(word == want and not cards and (op is None) == bool(why),
+       "  %s: %s (got %r, %s)" % (said, {None: "no verdict", "": "today's builder"}.get(want, "the same word, re-dated"), word, why))
+word, *_, why, _ = settled(owes(), OPUS, patch.object(coin, "fix_unread", return_value="the fix's odds do not read"))
+ok(word is None and "fix's odds" in why, "  row 6: a fix's own odds that could not be told: no verdict (got %r, %s)" % (word, why))
+word, *_, why, _ = settled(owes(), weigh(gpt_mid=1), patch.object(coin, "vendor_wall", return_value=coin.GUARDED))
+ok(word == "", "  row 10: a guarded repo whose odds weigh vendors alone: today's builder (got %r, %s)" % (word, why))
+shut = [patch.object(coin, "build_weights", side_effect=lambda ws: tuple(w_ if a[3] == "claude" else 0 for a, w_ in zip(coin.ARMS, ws)))]
+word, *_, why, _ = settled(owes(), weigh(gpt_mid=1), *shut)
+ok(word == "", "  row 10: every weighed provider switched off: today's builder (got %r, %s)" % (word, why))
+word, *_, why, _ = settled(owes(), OPUS, patch.object(coin, "draw", return_value=(None, None, "builder rotation fenced: %s \u2014 today's builder, no row" % NOWHERE)))
+ok(word is None and "qz-" in why, "  a draw that meets no scope is never firm (got %r, %s)" % (word, why))
+long_owed = owes(redraw_owed_at=TICK[0] - q.OWED_STALE - 60)
+for fence in (NOWHERE, "scope qz-tide's rotation is 'no', not true or false"):
+    *_, why, cards = settled(long_owed, OPUS, gate=(fence, {}))
+    ok(fence in why and len(cards) == 1 and "no firm word on this repo" in cards[0] and "qz-" not in cards[0],
+       "  a fence that is no firm word is said whole in this host's log, never on the card (got %s, %s)" % (why, cards))
+# each brief and branch by its own key: a principal's stands with builder-odds unset, a size's narrows it, a fix's replaces it;
+# written odds that equal the default are the owner's word
+def keyed(e, base, own, key, *more):
+    """settled() with KEY reading OWN and builder-odds BASE."""
+    odds = patch.object(coin, "_read_odds", side_effect=lambda key_=coin.ODDS_KEY, default=None: (own if key_ == key else base, "odds", "odds"))
+    word, step, *_ = settled(e, base, odds, *more)
+    return word and word.split(":")[0], step
+for said, got_word, want in (
+        ("a principal build, builder-odds unset", keyed(owes(DEAD, redraw_brief="principal-worker"), coin.ODDS_DEFAULT, weigh(opus_xhigh=1), coin.SIZE_KEYS["principal-worker"]), "opus-xhigh"),
+        ("a principal build whose arm builder-odds alone weigh", keyed(owes("neon-xhigh:10:2000-01-01:0", redraw_brief="principal-worker"), weigh(neon_xhigh=1), weigh(opus_xhigh=1), coin.SIZE_KEYS["principal-worker"]), "opus-xhigh"),
+        ("a sized brief", keyed(owes(redraw_brief="gpt-mid"), weigh(opus_high=1000, sonnet_high=1), weigh(sonnet_high=1), coin.SIZE_KEYS["gpt-mid"]), "sonnet-high"),
+        ("a bug fix, its own odds set", keyed(owes(branch="claude/laptop/2026-12-22-bl-bug-7-tide"), OPUS, weigh(gpt_mid=1), None,
+                                              patch.object(coin, "fix_weights", side_effect=lambda b: (weigh(gpt_mid=1), "fix", "fix") if "-bl-bug-" in b else None)), "gpt-mid"),
+        ("odds written as the default is", keyed(owes(), tuple(list(coin.ODDS_DEFAULT)), None, None), "gpt-big")):
+    ok(got_word == (want, "new"), "  %s: %s, its step kept new (got %s)" % (said, want, got_word))
+# row 8 and the step's word (row 9): a step's started arm is kept to; a re-drawn or a new step has none to look up
+ran = {"word": DEAD, "session": "s1", "host": "boxa", "ts": "x", "fallback": False}
+for said, step0, got_ran, want in (("the step started on another arm", None, (ran, None), (None, None)),
+                                   ("the step's rows do not read", None, (None, "no answer"), (None, None)),
+                                   ("the step ran on the owed arm", None, (dict(ran, word=GPT_OWED), None), ("opus-high", "redrawn:odds0")),
+                                   ("itself a re-draw, its newest start another's", "redrawn:odds0", (ran, None), ("opus-high", "redrawn:odds0")),
+                                   ("a kept step with no started row", "kept:abc123", (None, None), ("opus-high", None))):
+    word, step, _, why, _ = settled(owes(step=step0), OPUS, ran=got_ran)
+    ok((word and word.split(":")[0], step) == want, "  %s: %s (got %r, %r, %s)" % (said, want, word, step, why))
+# a started row this host cannot read is no word that none started: an arm a newer host has, or a row with no session
+STEP_ARM, at_step = coin.step_arm, dict(ran, branch=got["branch"], arm="opus-high", coin=0, until=UNTIL)
+for said, row, want in (("an arm this host does not know", {"arm": "moon-high", "coin": 17}, None), ("no session", {"session": None}, None),
+                        ("one that never started", {"arm": "moon-high", "coin": 17, "never_started": True}, "opus-high")):
+    word, step, _, why, _ = settled(owes(step=None), OPUS, patch.object(coin, "step_arm", STEP_ARM), patch.object(coin, "same_repo", return_value=True),
+                                    patch.object(coin, "local_rows", return_value=[]), patch.object(coin, "fleet_rows", return_value=([dict(at_step, **row)], None)))
+    ok((word and word.split(":")[0]) == want and (want or "started row does not read" in why), "  the step's newest row, %s: %s (got %r, %s)" % (said, want, word, why))
+with patch.object(coin, "judged_odds", return_value=(weigh(), "odds")):
+    cached = patch.object(coin, "step_arm", side_effect=lambda *a, **kw: (None, None) if kw.get("cached") is True else (None, "fetched"))
+    ok(settled(owes(step=None), OPUS, cached)[0], "  the step's rows are read from the last fetch, no network")
+# a vendor whose builders' own rows all refuse the repo is not drawn, nor given its own word back
+def agy_row(claims):
+    return {"boxa-agy": dict({"host": "boxa-agy", "features": ["agy"]}, **({} if claims is None else {"claims": claims, "claims_pinned": []}))}
+one, beside = weigh(neon_high=1), weigh(neon_high=1000, sonnet_high=1)
+with patch.object(q, "_cached_retired_hosts", return_value=set()), patch.object(q.common, "read_registry", return_value=({}, None)):
+    for said, e, odds, claims, want in (
+            ("its one weighed vendor refuses the repo", owes(), one, ["other"], None),
+            ("the same, the owed arm that vendor's own", owes(DEAD), one, ["other"], None),
+            ("a Claude arm weighed beside it", owes(), beside, ["other"], "sonnet-high"),
+            ("the same, the owed arm that vendor's own", owes(DEAD), beside, ["other"], "sonnet-high"),
+            ("a row that takes the repo", owes(), one, ["tide"], "neon-high"),
+            ("a row that cannot tell", owes(), one, None, "neon-high")):
+        word, _, _, why, cards = settled(dict(e, repo="tide", redraw_owed_at=TICK[0] - q.OWED_STALE - 60), odds, refs=agy_row(claims))
+        ok((word and word.split(":")[0]) == want and len(cards) == (want is None) and all("own rows refuse this repo" in c for c in cards), "  %s: %s (got %r, %s, %s)" % (said, want, word, why, cards))
+    # a plain-named vendor host takes the builds pinned to it (claims_pinned): the pin is asked with the repo
+    refs = dict(agy_row(["other"]), custombox={"host": "custombox", "features": ["agy"], "claims": [], "claims_pinned": ["tide"]})
+    for said, odds in (("alone", one), ("beside a Claude arm", beside)):
+        for host, want in (("custombox", "neon-high"), ("", "sonnet-high" if odds is beside else None)):
+            word, *_, why, _ = settled(dict(owes(DEAD), repo="tide", host=host), odds, refs=refs)
+            ok((word and word.split(":")[0]) == want, "  its vendor weighed %s, pinned to %s: %s (got %r, %s)" % (said, host or "none", want, word, why))
+    refs["boxc-codex"] = {"host": "boxc-codex", "features": ["codex"], "claims": ["other"], "claims_pinned": []}
+    for said, odds, want in (("alone", weigh(gpt_big=1), None), ("beside a Claude arm", weigh(gpt_big=1000, opus_high=1), "opus-high")):
+        word, *_, why, _ = settled(dict(owes(DEAD), repo="tide", host="custombox"), odds, refs=refs)
+        ok((word and word.split(":")[0]) == want, "  pinned to custombox, another vendor whose rows refuse the repo weighed %s: %s (got %r, %s)" % (said, want, word, why))
+    refs["custombox"]["features"] = ["codex", "agy"]
+    for said, odds in (("alone", one), ("beside a Claude arm", beside)):
+        word, *_, why, _ = settled(dict(owes(), repo="tide", host="custombox"), odds, refs=refs)
+        ok((word and word.split(":")[0]) == "neon-high", "  pinned to a custombox that runs both, its other vendor weighed %s: neon-high (got %r, %s)" % (said, word, why))
+# no fallback word: a principal build whose builder this host's registry leaves out keeps the vendor's word, never Opus
+word, _, op, why, _ = settled(owes(DEAD, redraw_brief="principal-worker"), weigh(neon_xhigh=1))
+ok(word == "neon-xhigh:10:%s:0" % UNTIL and op["fields"]["needs"] == ["keep", "agy"], "  a principal build: the vendor's word, never Opus (got %r, %s)" % (word, why))
+# a build with no verdict, or whose reads raise, never costs the next one its turn; the card says no more than the raise's kind
+aged_owed = dict(owes(), redraw_owed_at=TICK[0] - q.OWED_STALE - 60)
+for said, how in (("no verdict", {"rows": (None, "builder rotation off: no key")}), ("a raise", {})):
+    more = [patch.object(coin, "rotation_window", side_effect=coin.role_gate().GateOff("qz-off"))] if not how else []
+    first = settled(aged_owed, OPUS, *more, **how)
+    second, third = settled(owes(), OPUS, tick=False), settled(owes(), OPUS, tick=False)
+    ok(first[0] is None and len(first[4]) == 1 and "qz-off" not in first[4][0] and ("disabled build providers" in first[4][0]) is (not how) and second[0] and third[0] is None and not third[3],
+       "  %s first: carded, and the next owed build settled in the same pass, one a pass (got %s, %r, %r)" % (said, first[3:], second[0], third[0]))
+word, _, op, why, _ = settled(owes(), OPUS, patch.object(q, "bad_args", return_value="no shape"))
+ok(op is None and "no shape" in why and not q._OWED_PASS.get(TICK[0]), "  a shape no claim takes is no verdict (got %s)" % why)
+# R14: the settle with the lane on, an unreadable switch and on a builder row
+for said, body, more in (("the lane on", ON, []), ("a torn switch file", b"{not json", []),
+                         ("a builder row", OFF, [patch.object(q, "only_here", return_value=({"agy"}, None))])):
+    plant_switch(body)
+    ok(settled(owes(), OPUS, *more)[2] is None, "  %s: nothing settled" % said)
+plant_switch(OFF)
+# two hosts read one owed build before either writes: the first write lands, the second gets `moved`
+ref_was = subprocess.run(QGIT + ["rev-parse", "-q", "--verify", q.REF], capture_output=True, text=True).stdout.strip()
+q._FRESH.clear(); q._DOWN.clear()
+two = q.Fleet(URL)
+two.do([dict(op="put", key="owed-two", entry=dict(owes(), key="owed-two", id="owed-two"))], "seed", defer=False)
+cur = two.entries()["owed-two"]
+ops = [dict(settled(cur, odds)[2], key="owed-two") for odds in (OPUS, weigh(sonnet_high=1))]
+res = [q.Fleet(URL).do([o], "sweep", defer=False) for o in ops]
+q._FRESH.clear()
+now_owed = q.Fleet(URL).entries()["owed-two"]
+ok(res == [["set"], ["moved"]] and now_owed["env"]["DISPATCH_ARM"].startswith("opus-high:") and not now_owed.get("redraw_owed"),
+   "  two hosts settle one owed build once (got %s)" % res)
+# laptop's own sweep, by this host's keys as written: a write the home refuses is dropped under its own word, never outboxed
+subprocess.run(QGIT + ["update-ref", "-d", q.REF], check=True)
+q._FRESH.clear()
+q.Fleet(URL).do([dict(op="put", key="owed-two", entry=dict(owes(), key="owed-two", id="owed-swept", redraw_owed_at=now))], "seed", defer=False)
+subprocess.run(["git", "-C", str(REPO), "branch", "-f", got["branch"]], check=True)   # one that is gone would park it
+rotation, refuse = keyf / "builder-rotation", own(T / "queue.git/hooks/pre-receive")
+rotation_was = rotation.read_bytes() if rotation.exists() else None
+rotation.write_text("until 2020-01-01\n")
+def unplant():   # on any exit: test_queue.sh runs more suites on this home and config
+    refuse.unlink() if refuse.exists() else None
+    rotation.write_bytes(rotation_was) if rotation_was is not None else rotation.unlink() if rotation.exists() else None
+atexit.register(unplant)
+refuse.parent.mkdir(exist_ok=True)
+refuse.write_text("#!/bin/sh\nexit 1\n"); refuse.chmod(0o755)
+swept = [cli("sweep", *CTX, "--cap", "0")]
+refuse.unlink()
+held = json.loads(subprocess.run(QGIT + ["show", q.REF + ":queue/owed-two.json"], capture_output=True, check=True).stdout)
+swept.append(cli("sweep", *CTX, "--cap", "0"))
+done = json.loads(subprocess.run(QGIT + ["show", q.REF + ":queue/owed-two.json"], capture_output=True, check=True).stdout)
+logged = [json.loads(x)["event"] for x in (q.logdir() / "queue.jsonl").read_text().splitlines()]
+ok(held.get("redraw_owed") == GPT_OWED and "owed-redraw-dropped" in logged, "  a settle the home refused is dropped and said, the mark kept (got %s)" % (swept[0],))
+ok(not done.get("redraw_owed") and "DISPATCH_ARM" not in done["env"] and done["needs"] == ["keep"] and "vendor-redraw" in logged,
+   "  the next sweep of a stand-in whose window ended writes today's builder (got %s, %s)" % (swept[1], done.get("redraw_why")))
+# an op of the pass already rewrites the build (its inherited login goes): the settle waits a pass, its slot the next build's
+login = ["--account", "acct-b", "--account-why", sorted(q.INHERITED_ACCOUNT_WHYS)[0]]
+seed = [dict(owes(), key=k_, id=k_, redraw_owed_at=now) for k_ in ("owed-aa", "owed-bb")]
+seed[0] = dict(seed[0], args=seed[0]["args"] + login)
+q._FRESH.clear()
+q.Fleet(URL).do([dict(op="put", key=e_["key"], entry=e_) for e_ in seed], "seed", defer=False)
+marks = []
+for _ in range(2):
+    cli("sweep", *CTX, "--cap", "0")
+    marks.append([json.loads(subprocess.run(QGIT + ["show", "%s:queue/%s.json" % (q.REF, k_)], capture_output=True, check=True).stdout) for k_ in ("owed-aa", "owed-bb")])
+ok("--account" not in marks[0][0]["args"] and [bool(x.get("redraw_owed")) for m in marks for x in m] == [True, False, False, False],
+   "  a build whose login this pass strips is settled the next pass, another in this one (got %s)" % [[x.get("redraw_owed") for x in m] for m in marks])
+unplant()
+atexit.unregister(unplant)
+subprocess.run(["git", "-C", str(REPO), "branch", "-q", "-D", got["branch"]], check=True)
+subprocess.run(QGIT + (["update-ref", q.REF, ref_was] if ref_was else ["update-ref", "-d", q.REF]), check=True)
+q._FRESH.clear()
 plant_switch(ON)
 ok(standing_in(old_owed, qid="Q5") == (None, [], 0), "  with the lane on the mark is the dispatch host's: no card from here")
 plant_switch(OFF)

@@ -88,6 +88,17 @@
   registry does not read. `build-review covers <checkout> --handoff` says whether a loop ended clean on exactly what HEAD
   holds, prose and tests included, and its last review read it: the read before a publication no `/finish` follows.
   `--session codex:<id>` or `antigravity:<id>` keeps the loop of a person's session in those CLIs under its own key.
+- owed-redraw-host-off S2 (2026-12-25, logbook #4990): a queued build owed a new vendor arm is settled while the dispatch
+  host's `builds` lane is off, where until now a stand-in only carded it. The stand-in goes by its own keys, as a put made
+  on it does (`stand_in_owed`): the same word back where its odds still weigh that arm, a new draw where they do not,
+  today's builder where the window ended, the scope does not rotate or the odds weigh nothing the build may roll. It asks
+  no builder host, draws no Opus fallback word, and draws no vendor whose builders' own rows all refuse the repo.
+  Without a firm verdict (no `builder-odds` or `builder-rotation` here, the repo in no scope of this registry, a step
+  started on another arm, a read that raises) the mark stays, the pass goes on to the next owed build, and the
+  `queue-arm-owed` card comes after an hour. The write never waits in an outbox, and on both kinds of host its condition
+  now holds the mark's own time, so two hosts settle one build once. New events: `owed-redraw-dropped` (the queue home
+  gave no answer) and `sweep-seat-unread` (no stand-in judged, because the lane switch or `wharf-runs/dispatch-host`
+  does not read) (`tests/test_queue_ledger.py`).
 - hold-read-waits-reset (2026-12-25, issue [hold-read-waits-reset]): a build whose read of its pull request's hold meets GitHub's spent
   hourly limit waits for the reset the reply names, where three short tries used to park it for a person. A vendor
   build waits up to 65 minutes and, still refused, is queued again by itself for the reset, its work kept; a Claude

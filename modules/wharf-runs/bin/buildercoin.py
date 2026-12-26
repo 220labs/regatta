@@ -467,6 +467,12 @@ def read_odds():
     return w, why
 
 
+def odds_unset() -> bool:
+    """Whether builder-odds is absent or empty here, so its weights are the built-in default (the very tuple _read_odds
+    hands back then), no word of the owner's."""
+    return _read_odds()[0] is ODDS_DEFAULT
+
+
 def _read_odds(key=ODDS_KEY, default=ODDS_DEFAULT):
     """(weights, text, why) of KEY, DEFAULT where it is absent or empty; (None, None, why) where it does not read. One
     reader for builder-odds and the size keys (SIZE_KEYS), so `regatta limit` takes the same values for each."""
@@ -1050,12 +1056,13 @@ def fleet_rows(branch, cached=False, copies=None):
     return rows, why or None
 
 
-def step_of(rows, primary, branch):
+def step_of(rows, primary, branch, unknown=None):
     """The step's arm in ROWS (any host's), or None: walking PRIMARY's BRANCH newest first, the first row whose run
     started gives it — {word, session: the step's first started session, host, ts, fallback: that run was Opus's}; a never-started row is passed
     over (a draw that never started does not stick), bar one that opened a step (a --next's, `step: new`), which ends
     the walk: that step has no started draw yet; so does a started row whose word does not read here (an arm a newer
-    host has: its step is unknown, never the step before's)."""
+    host has: its step is unknown, never the step before's). UNKNOWN, a list, takes that row: None alone does not tell it
+    from a step with no started draw."""
     mine = sorted((r for r in rows if r.get("branch") == branch and same_repo(r, primary)),
                   key=lambda r: str(r.get("ts") or ""))
     for r in reversed(mine):   # reversed(sorted()): of a tie in whole seconds the row written last comes first
@@ -1065,24 +1072,29 @@ def step_of(rows, primary, branch):
             continue
         w = row_word(r)
         if not w:
+            if unknown is not None:
+                unknown.append(r)
             return None
         first = r.get("kept_from") if isinstance(r.get("kept_from"), str) and r.get("kept_from") else r.get("session")
         first = str(first or "")
         if not STEP_RE.fullmatch("kept:" + first):
+            if unknown is not None:
+                unknown.append(r)
             return None
         return {"word": w, "session": first, "host": r.get("host"), "ts": r.get("ts"),
                 "fallback": r.get("fallback") is True}
     return None
 
 
-def step_arm(primary, branch, fleet=True, cached=False):
+def step_arm(primary, branch, fleet=True, cached=False, unknown=None):
     """(found, why): the step's arm for a run of PRIMARY's BRANCH (step_of) over this host's rows and, with FLEET, every
-    other host's on the hosts ref; WHY says a fleet that did not answer (then this host's rows alone decided)."""
+    other host's on the hosts ref; WHY says a fleet that did not answer (then this host's rows alone decided).
+    UNKNOWN as step_of takes it."""
     rows, why = local_rows(), None
     if fleet:
         more, why = fleet_rows(branch, cached)
         rows = rows + more
-    return step_of(rows, primary, branch), why
+    return step_of(rows, primary, branch, unknown), why
 
 
 def _fallback_name(coin: int, brief_class: str = "") -> str:
@@ -1184,8 +1196,9 @@ def draw(primary, needs=(), pin="", brief_class="", origin="", branch="", fresh=
     """(word, step, why): the arm drawn for a build of this repo, as DISPATCH_ARM's word, and DISPATCH_ARM_STEP's (or
     None); None and why not. NEEDS and PIN are the run's own (dispatch's --needs and --pin): a vendor arm's builder host
     must meet them too, or it falls back. BRANCH: the step's arm is kept where one started (the header's "One arm per
-    step"); FRESH (a --next) opens a new step, its own coin. ROOM (the queue's no_room_draw): the agents a host has room
-    for now, as the caller read it; every other agent's arms weigh 0, no step's arm is looked up (the caller did) and no
+    step"); FRESH (a --next) opens a new step, its own coin. ROOM: the agents the caller lets it draw
+    (the queue's no_room_draw: those a host has room for now; stand_in_owed: those whose builders' rows do not all
+    refuse the repo); every other agent's arms weigh 0, no step's arm is looked up (the caller did) and no
     builder host is asked for."""
     word, why = _draw(primary, needs, pin, brief_class, origin, branch, fresh, room)
     if isinstance(word, tuple):

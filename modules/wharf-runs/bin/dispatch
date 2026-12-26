@@ -7993,7 +7993,7 @@ record_dispatched() {
 # gives, off a builder row; or the entry's own brief or flags leave the coin) goes back with no arm, today's builder,
 # as no coin runs for it; `owed` (4: the owner's weight of 0, or on a builder row, whose keys are copies, the switch
 # ended or absent, a 0 or a firm fence) keeps its word, marked for the dispatch host's sweep to judge on the owner's
-# own keys (dispatch-queue's owed_redraw_op), never Claude by itself under draw-override `none` (buildercoin's
+# own keys, or a stand-in's on its own while that host's builds lane is off (dispatch-queue's owed_redraw_op), never Claude by itself under draw-override `none` (buildercoin's
 # OVERRIDE_KEY). A word whose window ended is no death: `arm` re-dates it. An exit 5 (a builder row's own copy that
 # does not read) takes the host-failure road in run_vendor; other drops keep the draw-stands road. Nothing is drawn here.
 # Exits: the entry handed back, or a wait the cap's words say.
@@ -8007,7 +8007,7 @@ arm_redraw() {
     esac
   fi
   if [ "$arm_drop_kind" = owed ]; then
-    echo "== builder coin: $arm_dead cannot fire here ($arm_drop_why) — back to the fleet, its re-draw owed to the dispatch host's sweep"
+    echo "== builder coin: $arm_dead cannot fire here ($arm_drop_why) — back to the fleet, its re-draw owed to the dispatch host's sweep, or a stand-in's while its builds lane is off"
   else
     echo "== builder coin: $arm_dead is dead here ($arm_drop_why) — back to the fleet with no arm, today's builder"
   fi
