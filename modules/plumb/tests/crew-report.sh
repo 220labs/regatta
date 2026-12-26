@@ -1840,7 +1840,7 @@ else ok "fence: a checkout only the scope's glob matches is named nowhere"; fi
 MD="$(cfg_own wharf/transcripts)"; ND="$(cfg_own wharf-runs/nodes)"; MK="$(cfg_own wharf/transcript-mirror)"
 mkdir -p "$MD"; printf '%s\n' peer-a node-b box-s box-t qz-box agent@fort_box.example.net '# not' old-peer > "$MK"
 mkdir -p "$ND/fort"; printf 'qz\n' > "$ND/fort/scope"; printf 'agent@fort_box.example.net\n' > "$ND/fort/ssh"
-printf '{"repos": {"mira": {}, "miro": {}, "qzrepo": {}}, "scopes": {"qz": {"repos": ["qzrepo", "%s/ci/projects/qzfar"], "confidential": true, "yard": "qz-mac"}}}\n' /home > "$T/mrepos.json"
+printf '{"repos": {"mira": {}, "miro": {}, "qzrepo": {}}, "scopes": {"qz": {"repos": ["qzrepo", "%s/qxci/projects/qzfar"], "confidential": true, "yard": "qz-mac"}}}\n' /home > "$T/mrepos.json"
 python3 - "$HOME" "$MD" <<'PYM'
 import json, os, sys
 home, top = sys.argv[1:]
@@ -1857,41 +1857,41 @@ live = "/.claude/projects/-Users-zed-projects-"
 put(top + "/peer-a" + live + "mira--claude-worktrees-t/far1aaaa-1.jsonl", "far1aaaa-1", far + "/projects/mira/.claude/worktrees/t", "14")
 put(top + "/peer-a/projects/transcripts/mira/2026-04-14-far1aaaa.jsonl", "far1aaaa-1", far + "/projects/mira", "14", uuids=["m001", "m002"])   # the archive's copy
 put(top + "/peer-a" + live + "qzrepo/sec1.jsonl", "sec1", far + "/projects/qzrepo", "14")
-put(top + "/node-b/.claude/projects/-home-ci-projects-miro/lin1.jsonl", "lin1", os.sep + "home/ci/projects/miro", "15", times=("10:00", "10:07"))
+put(top + "/node-b/.claude/projects/-home-qxci-projects-miro/lin1.jsonl", "lin1", os.sep + "home/qxci/projects/miro", "15", times=("10:00", "10:07"))
 # node-b's other name has only an archived copy left; a folder in a login dir is no project, whatever repo it is named after
-put(top + "/node-b/projects/transcripts/miro/2026-04-15-lin2bbbb.jsonl", "lin2bbbb-2", os.sep + "home/ci/projects/miro", "15", uuids=["m101", "m102"], times=("10:01", "10:02"))
+put(top + "/node-b/projects/transcripts/miro/2026-04-15-lin2bbbb.jsonl", "lin2bbbb-2", os.sep + "home/qxci/projects/miro", "15", uuids=["m101", "m102"], times=("10:01", "10:02"))
 put(top + "/peer-a" + live + "mira/mem.jsonl", "mem", far + "/.claude/projects/-Users-zed-projects-qzrepo/memory", "16")
 put(top + "/peer-a" + live + "mira/moved.jsonl", "moved", far + "/projects/mira", "16", times=())
-put(top + "/node-b/.claude/projects/-home-ci-projects-miro/both.jsonl", "both", os.sep + "home/ci/projects/miro", "16", times=())
+put(top + "/node-b/.claude/projects/-home-qxci-projects-miro/both.jsonl", "both", os.sep + "home/qxci/projects/miro", "16", times=())
 put(top + "/old-peer" + live + "mira/past.jsonl", "past", far + "/projects/mira", "01", times=())
 # far-g's one more, there alone this week: node-b's folder holds more of other-name's, so it is still other-name's
-put(top + "/node-b/.claude/projects/-home-ci-projects-miro/gone.jsonl", "gone", os.sep + "home/ci/projects/miro", "16", times=())
+put(top + "/node-b/.claude/projects/-home-qxci-projects-miro/gone.jsonl", "gone", os.sep + "home/qxci/projects/miro", "16", times=())
 # sdk1's host goes by sdk-host, its folder by box-s: a session no one typed in tells whose folder it is too
-put(top + "/box-s/.claude/projects/-home-ci-projects-miro/sdk1.jsonl", "sdk1", os.sep + "home/ci/projects/miro", "16", entry="sdk-cli", times=())
+put(top + "/box-s/.claude/projects/-home-qxci-projects-miro/sdk1.jsonl", "sdk1", os.sep + "home/qxci/projects/miro", "16", entry="sdk-cli", times=())
 # a session `pickup` moved here from far-c: a fork under its own id, its rows still under the old one
 # tie1 and tie2 tie for box-t; peer-a's old folder holds two of its sessions and one of far-u's
 for box, sid in (("box-t", "tie1"), ("box-t", "tie2"), ("old-a", "pa1"), ("old-a", "pa2"), ("old-a", "fu1")):
-    put(top + "/%s/.claude/projects/-home-ci-projects-miro/%s.jsonl" % (box, sid), sid, os.sep + "home/ci/projects/miro", "16", times=())
-with open(top + "/node-b/.claude/projects/-home-ci-projects-miro/gone.jsonl", "a") as f:
+    put(top + "/%s/.claude/projects/-home-qxci-projects-miro/%s.jsonl" % (box, sid), sid, os.sep + "home/qxci/projects/miro", "16", times=())
+with open(top + "/node-b/.claude/projects/-home-qxci-projects-miro/gone.jsonl", "a") as f:
     f.write("[" * 200000 + "\n")   # nested past the parser's depth: one line lost, never the report
 # an open repo's session that went into a repo its scope lists as that host spells it: no row may name it
-put(top + "/node-b/.claude/projects/-home-ci-projects-miro/went.jsonl", "went", os.sep + "home/ci/projects/qzfar", "16", times=("13:00", "13:04"))
-went = top + "/node-b/.claude/projects/-home-ci-projects-miro/went.jsonl"
+put(top + "/node-b/.claude/projects/-home-qxci-projects-miro/went.jsonl", "went", os.sep + "home/qxci/projects/qzfar", "16", times=("13:00", "13:04"))
+went = top + "/node-b/.claude/projects/-home-qxci-projects-miro/went.jsonl"
 with open(went) as f:
     lines = [json.loads(x) for x in f]
 lines[0]["message"]["content"] = "<command-name>/qz-invoice</command-name>"   # the session's first line, a command of that repo's
 with open(went, "w") as f:
     f.writelines(json.dumps(x) + "\n" for x in lines)
 # the same, into a checkout of the scope's that stands in no projects folder: no row, and no command named
-off = top + "/node-b/.claude/projects/-home-ci-projects-miro/off.jsonl"
-put(off, "off", os.sep + "home/ci/work/qzrepo", "16", times=("17:00", "17:04"))
+off = top + "/node-b/.claude/projects/-home-qxci-projects-miro/off.jsonl"
+put(off, "off", os.sep + "home/qxci/work/qzrepo", "16", times=("17:00", "17:04"))
 with open(off) as f:
     lines = [json.loads(x) for x in f]
 lines[0]["message"]["content"] = "<command-name>/off-invoice</command-name>"
 with open(off, "w") as f:
     f.writelines(json.dumps(x) + "\n" for x in lines)
 # a prompt with no cwd is its transcript's repo's, whatever scope is confidential
-bare = top + "/node-b/.claude/projects/-home-ci-projects-miro/bare.jsonl"
+bare = top + "/node-b/.claude/projects/-home-qxci-projects-miro/bare.jsonl"
 put(bare, "bare", None, "17", times=("15:00", "15:03"))
 with open(bare) as f:
     lines = [{k: v for k, v in json.loads(x).items() if k != "cwd"} for x in f]
@@ -1958,8 +1958,8 @@ day,host,session,project,entry,calls,cost
 2026-04-16,far-u,fu1,miro,cli,1,0.10
 2026-04-16,far-u,zz16,miro,cli,6,0.60
 CSV
-printf '2026-04-16,far-x,zz17,%s/ci/projects/qzfar,cli,2,0.50\n' /home >> "$T/mirror.csv"   # keyed by a path the scope lists: far-x unnamed
-printf '2026-04-16,far-y,zz18,%s/ci/work/qzrepo,cli,1,0.25\n2026-04-16,far-z,zz19,fleet/qzrepo,cli,1,0.25\n' /home >> "$T/mirror.csv"   # …nor by its repo kept elsewhere
+printf '2026-04-16,far-x,zz17,%s/qxci/projects/qzfar,cli,2,0.50\n' /home >> "$T/mirror.csv"   # keyed by a path the scope lists: far-x unnamed
+printf '2026-04-16,far-y,zz18,%s/qxci/work/qzrepo,cli,1,0.25\n2026-04-16,far-z,zz19,fleet/qzrepo,cli,1,0.25\n' /home >> "$T/mirror.csv"   # …nor by its repo kept elsewhere
 printf '{"chrome": "%s/no-such-chrome"}\n' "$T" > "$T/mir.json"
 mrun() { CLAUDE_REPOS_JSON="$T/mrepos.json" REAL_USAGE="$D/bin/usage-report" STUB_CSV="$T/mirror.csv" CREW_REPORT_USAGE_REPORT="$T/usage-mirror" runc "$T/mir.json" --week 2026-W16 "$@"; }
 out=$(mrun)
@@ -2007,6 +2007,29 @@ cr.common.read_registry, cr.common.overlay_installed = lambda path=None: (None, 
 d = cr.week_data(c, "2026-W16")   # no registry beside an overlay: nothing to fence by, so as torn
 assert not any("wharf/transcripts" in f for f in d["files"]) and d["mirror_unread"], d["mirror_unread"]
 PYM
+# push-p and the host behind push-q (its rows say pq-host) push some sessions and are not pulled: psh1 and psh2 have copies;
+# zz21 stayed home, zz22's copy aged out, zz23 is pq-host's own at home
+for f in push-p/psh1 push-q/psh2; do
+  mkdir -p "$(cfg_own "wharf/transcripts/${f%/*}/.claude/projects/-home-qxci-projects-miro")"
+  printf '{"type": "user", "uuid": "%s", "sessionId": "%s", "timestamp": "2026-04-16T19:00:00Z", "cwd": "%s/qxci/projects/miro", "entrypoint": "cli", "origin": {"kind": "human"}, "message": {"role": "user", "content": "far words"}}\n' \
+    "${f#*/}" "${f#*/}" /home > "$(cfg_own "wharf/transcripts/${f%/*}/.claude/projects/-home-qxci-projects-miro/${f#*/}.jsonl")"
+done
+cat >> "$T/mirror.csv" <<'CSV'
+2026-04-16,push-p,psh1,miro,cli,100,1.00
+2026-04-16,push-p,zz21,miro,cli,20,0.20
+2026-04-13,push-p,zz22,mira,cli,3,0.03
+2026-04-16,pq-host,psh2,miro,cli,200,2.00
+2026-04-16,pq-host,zz23,miro,cli,17,0.17
+CSV
+out=$(mrun)
+has "push: a pushing host is among the mirrored ones" "$out" "old-a, peer-a, push-p, push-q; login dirs"
+has "push: …its sessions at home and aged out are said, the one it sent not" "$out" "; push-p 23 calls, "
+has "push: …and one whose folder has another name" "$out" "; pq-host 17 calls, "
+has "push: …by a line true of both" "$out" "no transcript mirror here is known to hold them."
+for w in Peer-A other-name sdk-host; do lacks "push: a pulled host is as before ($w)" "$out" "$w"; done
+printf '%s\n' push-p push-q peer-a node-b box-s box-t > "$MK"
+out=$(mrun)
+for w in "; push-p " pq-host; do lacks "push: …the same host pulled is skipped whole ($w)" "$out" "$w"; done
 rm_own "$MD"; rm_own "$ND"; rm -f "$MK"
 
 exit $rc

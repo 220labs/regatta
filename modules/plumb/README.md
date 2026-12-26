@@ -324,15 +324,16 @@ regatta attribution list                          # the rows (the core's verb; t
 ```
 
 **Whose hosts.** The cost covers every host usage-report collects. The minutes cover this Mac and each host
-wharf's `tend --mirror` pulls transcripts from, read through the core's `mirror_transcripts`: another
+whose transcripts wharf's mirror holds, read through the core's `mirror_transcripts`: another
 username's session (a home under `/Users` or `/home`, or `/root`) lands on its repo's row, a session both hosts
 hold counts once, and a confidential scope's mirror is never read (a prompt typed in its repo from an open repo's
 mirrored session is on the `?` row). A host with interactive calls in the week (a
-dispatched build's too) and no mirror here is named on the `unmirrored_interactive:` line with the calls and cost of
+dispatched build's too) that is not pulled is named on the `unmirrored_interactive:` line with the calls and cost of
 its sessions no transcript read here holds (one `pickup` moved here once is held up to the day of its last prompt
 here; a confidential scope's, or its node's, as `(confidential)`), so a row short of minutes is not read as an idle
-week. A host counts as mirrored while `wharf/transcript-mirror` names it or a transcript of its is in the window read; one
-whose mirror folder has another name (its ssh alias), while a folder no host of the week has for its own name holds
+week. Only a host `wharf/transcript-mirror` names, its folder here, counts as pulled whole. One that pushes its own transcripts sends
+some of them, so its sessions that stayed home, or whose copies aged out, are on that line. A pulled host
+whose mirror folder has another name (its ssh alias) is known while a pulled folder no host of the week has for its own name holds
 more sessions with calls on it alone than on any other host. Where two hosts tie, or none of the folder's own host's
 sessions is held, the calls cannot tell whose folder it is: a tie names both, the other case may leave a host out.
 

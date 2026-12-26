@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `crew-report` skips only a pulled host whole on its `unmirrored_interactive:` line (`mirror-push-split` S7): a host that
+  pushes its own transcripts sends some of them, so its sessions that stayed home, or whose copies aged out, are counted
+  there, while the header still names it among the mirrored hosts.
 - `trim judge` and `trim advise` now blame a thinly read new cohort's escapes floor only when it is also worse than its
   reference — the old cohort, else the four-week baseline (overhead-roi S14, D6-A). A crossed floor at or below its
   reference blames nothing, and a loosening with no readable reference reads `thin`, without masking a failing

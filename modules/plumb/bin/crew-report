@@ -62,8 +62,9 @@ carries it too, so a prompt matching `machine_prompts` is dropped, a session ope
 
 Hosts: the cost covers every host usage-report collects, the minutes this Mac and each mirrored host.
 A host with interactive calls in the week (an entry that is no `sdk-*` or `cowork` one; a dispatched
-build's is `cli`, so it is in) and no mirror here is named on the `unmirrored_interactive:` line with the
-calls and cost of its sessions no transcript read here holds, so a short row is not read as an idle week; a
+build's is `cli`, so it is in) that `wharf/transcript-mirror` does not pull is named on the
+`unmirrored_interactive:` line with the calls and cost of its sessions no transcript read here holds (a host that
+pushes sends some and keeps the rest home), so a short row is not read as an idle week; a
 confidential scope's calls, or its node, are counted there as `(confidential)`.
 
 Time: one timeline per project; consecutive prompts no more than `gap_minutes` apart are time,
@@ -235,7 +236,7 @@ def login_dirs():
 def mirrored_files(since, snap):
     """(files, hosts, why) of the core's mirror_transcripts, for transcripts written since SINCE, judged by SNAP, the
     week's one registry read. HOSTS: those the mirror covers now, each named by `wharf/transcript-mirror` or with a file
-    among FILES; a folder left by a host no longer pulled is neither. WHY: why the mirror was not opened, a torn registry (or none beside an overlay) or a core older than the reader
+    among FILES (one that pushes, or its folder's last copies); a folder with neither is no host's. WHY: why the mirror was not opened, a torn registry (or none beside an overlay) or a core older than the reader
     (a plugin install); None when it was."""
     read = getattr(common, "mirror_transcripts", None)
     reg, torn = snap
@@ -679,15 +680,17 @@ def host_label(name):
 def unmirrored(c, rows, hosts, files, read, shut, shown):
     """{(host, project): [calls, cost]}: the week's interactive calls (no `sdk-*` entry, and no `cowork` one, whose
     transcripts no mirror carries; a dispatched build's is `cli`, so it is in) on a host that is not this one, under
-    either name it goes by, and has no mirror here. A host is mirrored by a folder of its own name among HOSTS or,
-    where the mirror's ssh name is not the host's own, by a folder no host of the week has for its own name that holds
+    either name it goes by, and is not pulled here whole. Only a pulled host (mirror_named) is: one that pushes sends
+    its open sessions alone, and each is judged by its own copy. A host is pulled by a folder of its own name among HOSTS or,
+    where the mirror's ssh name is not the host's own, by a pulled folder no host of the week has for its own name that holds
     more sessions with rows on it alone than on any other host: one folder is one host's (on a tie nobody's; where none
     of its own host's sessions is held the rows cannot tell, and the host a session moved from takes it). A session
     among the mirrored FILES is not counted, nor one in READ ({its digest: the day of its last prompt this report read},
     a fork's source among them, so one picked up here once) up to that day: those minutes are in a row. A row keyed by a
     path SHUT (the core's mirror_cwd_fence) takes, or by any key SHOWN (host_fence) hides, as usage-report's own rows
     are fenced, is CONFIDENTIAL's, not its host's: the project it folds to may tell no scope."""
-    here = {host_label(h) for h in hosts} | {host_label(common.host_name())}
+    pulled = mirror_named() & set(hosts)
+    here = pulled | {host_label(common.host_name())}
     own = getattr(usage_module(), "this_host", None)   # the name its rows carry, which may be the kernel's
     here |= {host_label(own())} if own else set()
     held = {}   # {session, or its first 8 characters (all an archived transcript's name holds): the folders with it}
@@ -701,7 +704,7 @@ def unmirrored(c, rows, hosts, files, read, shut, shown):
     named = set().union(*ran.values())
     claims = {}   # {folder: {host: how many sessions of that host alone it holds}}
     for sid, on in ran.items():
-        for folder in folders(sid) - named if len(on) == 1 else ():
+        for folder in (folders(sid) & pulled) - named if len(on) == 1 else ():
             by = claims.setdefault(folder, {})
             by[min(on)] = by.get(min(on), 0) + 1
     for by in claims.values():
@@ -2161,7 +2164,7 @@ def render(c, week, d, drain=("", None), scope=None):
             f"{h} {plural(n, 'call')}" + (f", {common.cost_text(v)}" if cost is not None else "")
             for h, (n, v) in sorted(d["unmirrored_interactive"].items()))
             + " — interactive calls (dispatched builds' too) in the cost, their minutes in no row: "
-            + (f"the transcript mirror was not opened, {d['mirror_unread']}." if d.get("mirror_unread") else "no transcript mirror here is known to be the host's."))
+            + (f"the transcript mirror was not opened, {d['mirror_unread']}." if d.get("mirror_unread") else "no transcript mirror here is known to hold them."))
     if scope is None:
         L.append("Not counted: " + ", ".join(f"{k} {v}" for k, v in skipped.items()) + ".")
     L.append("Sessions by first prompt: " + (", ".join(f"{k} {v}" for k, v in sorted(opened.items(), key=lambda x: -x[1])[:5]) or "none") + ".")
