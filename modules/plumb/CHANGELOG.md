@@ -12,6 +12,14 @@
   blocks go by its own prompts. A hand-off sent again after an `unknown` one keeps its row, unless the reply before the block handed off too. knowledge-numbers' cell says when a result is partial. JSON gains
   `peers` (each host's copy age and its sessions of the last 8 days) and `coverage`, the closing line that names what
   stays this host's alone (mirror-push-split S8).
+- `step-report` counts what became of each doc step first put in the window (queue-root-cause S43, `lib/step_outcomes.py`):
+  merged into main, by GitHub's time or by when the queue saw it; not merged, by where it stands; merge unknown, by why;
+  who answered it; whether a person moved it. All of it is read from the moves log's own lines, with no git and no GitHub. A
+  line whose step's doc is in another confidential scope's repo, or in one the registry cannot place, is left out and counted.
+  Its fence now takes a confidential scope's absolute entry outside this host's projects folder by every tail of its path
+  bar a bare `*`, in every input: such a line read as open before. An open repo with the same name as the tail now reads as the
+  scope's, and one in a folder of that name is left out as `conflict`. A capture also keeps what a landed proof says on an entry's departure
+  (`proved`), whose answer a wake carried (`answered`), and that a line's step was cut (`cohort_out`).
 - `trim judge` and `trim advise` now blame a thinly read new cohort's escapes floor only when it is also worse than its
   reference — the old cohort, else the four-week baseline (overhead-roi S14, D6-A). A crossed floor at or below its
   reference blames nothing, and a loosening with no readable reference reads `thin`, without masking a failing

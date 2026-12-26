@@ -16,7 +16,9 @@ carries the verdict's state in one `Trim:` line.
 lines to that scope's name alone. It prints counts, never a repo, a path or a line's text, and refuses (exit 3) where the
 scope registry does not read. The queue's own moves log keeps 14 days, so `step-report capture` saves a dated copy of this
 host's logs and of that log (`lib/step_capture.py`): `install.sh --schedule-captures` takes two a week, on every host and
-builder login that writes the queue. The report joins the captures it is given, one row a line, and says whether they hold
+builder login that writes the queue. Of the doc steps first put in the window it says how many merged into main, by GitHub's time or by a bound, where the
+rest stand, whose merge is not known, and who answered or moved them (`lib/step_outcomes.py`), each from the moves log's own lines.
+The report joins the captures it is given, one row a line, and says whether they hold
 the whole window: every host that wrote in it captured before it opened and ten minutes or more after it closed, its own
 ledger lines audited.
 `day-report` is the daily report of sessions (the issue loop's S5): the owner's own beside the ones a launcher started,

@@ -11,3 +11,4 @@ export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
 printf '[user]\n\tname = Suite\n\temail = suite\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
 mkdir -p "$T/Fixture-user/projects"
 python3 "$D/step_report_cases.py" "$T" "$D/../bin/step-report"
+python3 "$D/step_outcomes_cases.py" "$T" "$D/../bin/step-report"

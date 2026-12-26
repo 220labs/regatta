@@ -16,7 +16,9 @@ confidential scope its parts name, each read by the core's rules (`entry_takes`,
                where the word is two listed repos' and `placed` is one of them, it is that one
 
 A line is counted and left out where its owner is not known (`unowned`), its key's word is two repos' (`ambiguous`), or
-two confidential scopes own it, or its parts disagree (`conflict`). Open (`*`) and an open scope, an umbrella included,
+two confidential scopes own it, or its parts disagree (`conflict`). A scope's absolute entry outside this projects
+folder takes every tail of its path as a key too, bar a bare `*` (the core's `confidential_takes`): `/x/app` an open repo `app` as
+well, and a repo in a folder `app` is left out as `conflict`. Open (`*`) and an open scope, an umbrella included,
 read no confidential scope's line; a confidential scope is read by its own name alone, and reads only its own.
 A `direct` receipt says no more than its repo: attempts.py keeps no marker of a spawn that ran with no claim.
 No refusal says a name, a path or a line's text.
@@ -115,6 +117,11 @@ class Fence:
         self.common, self.scope, self.reg = common, scope, reg
         self.secret = common.confidential_scopes(reg=reg)
         self.resolver = common.scope_resolver(reg)
+        # each confidential scope alone, for confidential_takes: its entries as this host reads them, and with their case folded
+        own = common.owner_scopes(reg)
+        self.alone = {n: {"scopes": {n: {**own[n], "repos": [x for e in own[n].get("repos") or [] for x in (e, e.casefold())]}}}
+                      for n in self.secret}
+        self._owned: dict[str, frozenset[str]] = {}
         literal = [e for es in self.entries.values() for e in es if not common.is_glob(e)]
         try:
             self.listed = {common.repo_key(x.rstrip("/")) for x in [*reg.get("repos", {}), *literal]} - {None}
@@ -155,9 +162,24 @@ class Fence:
                    or self.common.entry_takes(e.casefold(), (full if e.startswith("/") else key).casefold())
                    for e in self.entries[scope])
 
+    def _taken(self, keys: Iterable[str], scope: Optional[str] = None) -> bool:
+        """True where a confidential scope's entry (SCOPE's alone, if named) takes one of KEYS as it stands here, not by a tail
+        of a path elsewhere."""
+        return any(self._takes(n, k) for k in keys for n in ([scope] if scope else self.secret))
+
+    def holds(self, key: str) -> bool:
+        """Whether the scope asked for lists the repo KEY here: a tail of its path elsewhere may be an open repo's name."""
+        return self._taken(self._names(key), self.scope)
+
     def _owners(self, keys: Iterable[str]) -> frozenset[str]:
-        keys = list(keys)
-        return frozenset(n for n in self.secret if any(self._takes(n, k) for k in keys))
+        out: set[str] = set()
+        for key in keys:
+            if key not in self._owned:
+                # a path is no key: a glob's tail would match anywhere in it
+                self._owned[key] = frozenset(n for n in self.secret if self._takes(n, key) or not key.startswith("/") and any(
+                    self.common.confidential_takes(self.alone[n], k) for k in {key, key.casefold()}))
+            out |= self._owned[key]
+        return frozenset(out)
 
     def _hits(self, words: Iterable[str], *tables: dict[str, set[str]]) -> set[str]:
         return {k for t in tables for w in words for k in t.get(w, ())}
@@ -261,7 +283,7 @@ class Fence:
             if len(same) > 1:
                 raise LeftOut("ambiguous")
             # a bare name the registry lists only nested (`org/name`) is that repo's, where no scope takes the bare one
-            key = next(iter(same), None) or ("/" not in key and not self._owners(names) and self._listed([word(key)], self.words)) or key
+            key = next(iter(same), None) or ("/" not in key and not self._taken(names) and self._listed([word(key)], self.words)) or key
             names.append(key)
         key = self._one(key)
         names += self._names(key)
@@ -346,6 +368,25 @@ class Fence:
         if owner is None and (key is None or not store):
             raise LeftOut("unowned")
         return Row(owner, store, key, bare, line)
+
+    def follows(self, row: Row) -> bool:
+        """Whether a line that gives ROW's key and no repo, as its entry's later ones do, is kept here."""
+        try:
+            return self.reads(self.row({"key": "%s:%s" % (row.store, row.key)}))
+        except (LeftOut, OSError, RuntimeError, ValueError):
+            return False
+
+    def doc_row(self, row: Row) -> Optional[Row]:
+        """The repo ROW's `cohort` names its doc in, judged as the line's own `repo` is, in ROW's store: it may be another
+        scope's. None where there is none or it does not resolve."""
+        cohort = row.line.get("cohort")
+        repo = cohort.get("repo") if isinstance(cohort, dict) else None
+        if not isinstance(repo, str) or not repo or re.search(r"\s", repo):
+            return None
+        try:
+            return self.row({"repo": repo, "store": row.store})
+        except (LeftOut, OSError, RuntimeError, ValueError):
+            return None
 
     def reads(self, row: Row) -> bool:
         """True when ROW is the scope's asked for."""

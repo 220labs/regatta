@@ -54,7 +54,7 @@ FIELDS = frozenset("""at t event key qid store host uid move op op_id actor by p
     entry_kind entry_id branch repo road word outcome result code cls gate session tip end_tip attempt attempts next_id ended_job
     live_id live_job running_on claimed_by holder action priority park_code park_cls park_poison built held arm put_at
     queued_at event_at deferred_at claim_s card issue spawn confined origin placed
-    dropped_replace closing offline""".split())
+    dropped_replace closing offline answered cohort_out""".split())
 CODES = ("outcome", "result", "code", "cls", "gate", "park_code")   # typed words, though the ledger spells some with spaces
 CODE = re.compile(r"\w[\w.-]*(?: \w[\w.-]*){0,2}")
 # what `moves --audit` says of each day it compared: the day, and the lines this host's copy has of it, held or some missing
@@ -67,6 +67,9 @@ WHOLE = ("clean", "noted")   # the audits that found this host's copy of the day
 COHORT = ("kind", "ship", "repo", "doc", "step", "id", "at")
 PARTS = {"drawn": ("from", "to", "cause"), "proof": ("road", "next_id", "next_job"),   # what is kept of a moves line's own dicts
          "landed": ("at", "pr", "head", "merge", "base", "tip", "sha")}
+# two words a cut line says of what was cut: `cohort_out`, its `cohort` was not this scope's to name or did not resolve;
+# `proved`, what a landed proof says of its merge on a departure, which PARTS keeps the road of (a new name: copies of one
+# line cut before and after this was kept must not disagree)
 STEP = re.compile(r"docs/(?!\S*\.\.)\S+ S\w+")
 Run = Callable[[list[str]], tuple[Optional[int], bytes]]
 
@@ -113,11 +116,8 @@ def told(fence: Fence, row: Row) -> Optional[bool]:
     cohort = row.line.get("cohort")
     if not isinstance(cohort, dict):
         return cohort is None
-    repo = words(cohort, COHORT).get("repo")
-    try:
-        return fence.row({"repo": repo, "store": row.store}).scope == row.scope if repo else None
-    except (LeftOut, OSError, RuntimeError, ValueError):
-        return None
+    doc = fence.doc_row(row)
+    return None if doc is None else doc.scope == row.scope
 
 
 def trimmed(fence: Fence, row: Row) -> Row:
@@ -144,6 +144,13 @@ def trimmed(fence: Fence, row: Row) -> Row:
     steps, cohort, own = row.line.get("steps"), row.line.get("cohort"), told(fence, row)
     if own and cohort is not None:
         line["cohort"] = words(cohort, COHORT)
+    elif not own:
+        line["cohort_out"] = True
+    proof = row.line.get("proof")
+    if isinstance(row.line.get("proved"), dict):
+        line["proved"] = words(row.line["proved"], PARTS["landed"])
+    elif row.line.get("move") == "depart" and isinstance(proof, dict) and proof.get("road") == "landed" and proof.keys() - {*PARTS["proof"]}:
+        line["proved"] = words(proof, PARTS["landed"])   # a proof cut before this was kept says its road alone, and gets none
     line.update({k: words(row.line[k], names) for k, names in PARTS.items() if isinstance(row.line.get(k), dict)})
     if isinstance(steps, list) and own:   # a step's text has lost its doc's repo: beside a cohort, its doc's alone are known
         line["steps"] = [s for s in steps if isinstance(s, str) and STEP.fullmatch(s)
@@ -178,7 +185,8 @@ def roots(fence: Fence, logs: Path) -> list[Path]:
         if isinstance(repo, str) and repo and not fence.common.is_glob(repo):
             git = fence.common.PROJECTS / repo / ".git"
             try:
-                if fence.row({"repo": repo, "store": "direct"}).scope != fence.scope:
+                row = fence.row({"repo": repo, "store": "direct"})
+                if row.scope != fence.scope or not fence.holds(row.repo or repo):
                     continue
             except (LeftOut, OSError, RuntimeError, ValueError):
                 continue

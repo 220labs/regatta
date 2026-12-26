@@ -4,8 +4,8 @@
   step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--since T] [--until T] [--days N] [--json]
   step-report capture [--scope NAME]
 
-Today it says how much of each input the scope may read, and whether a window is all there; the measures are S22 to
-S27's. Read-only: `capture` alone writes, a dated copy of what this host's logs and the moves log say, on this host.
+Today it says how much of each input the scope may read, whether a window is all there, and how many doc steps were first
+put in it and what became of them (lib/step_outcomes.py); the measures are S22 to S27's. Read-only: `capture` alone writes, a dated copy of what this host's logs and the moves log say, on this host.
 
   --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
             confidential scope's name, its own lines alone. `capture` without it takes `*` and each confidential scope
@@ -40,10 +40,13 @@ import find_core  # noqa: E402
 find_core.require()
 import common  # noqa: E402
 import step_capture  # noqa: E402
+import step_outcomes  # noqa: E402
 import step_report  # noqa: E402
 
 HERE = Path.home() / "Library" / "Logs" / "claude-weekly"
 DAYS = 14
+HEADS = {"steps": "doc steps first put", "merged": "merged", "not_merged": "not merged into main, by end", "unknown": "merge unknown",
+         "answers": "steps answered, by whom", "person": "steps a person moved", "cohort": "lines in the window left out, their step not readable or not this scope's"}
 
 
 class Parser(argparse.ArgumentParser):
@@ -107,10 +110,12 @@ def measure(a: argparse.Namespace, since: int, until: int) -> dict:
     fence = step_report.Fence(common, a.scope)
     folders = a.logs or [HERE, *(r for r in step_capture.roots(fence, HERE) if a.scope in fence.secret and r.is_dir())]
     read = step_capture.load(fence, folders, a.moves)
+    said = a.moves or any(c.counts["moves"] is not None for c in read.captures)   # else no moves log is here, which is not none put
     kind = "fleet" if a.scope == step_report.OPEN else "confidential" if a.scope in fence.secret else "open"
     return {"v": 1, "scope_kind": kind, "inputs": read.inputs, "window": {"since": since, "until": until},
             "captures": [{k: v for k, v in c._asdict().items() if k not in ("host", "scope", "home", "listed")} for c in read.captures],
             "rows": {k: sum(since <= (step_capture.stamp(r.line) or 0) < until for r in rows) for k, rows in read.rows.items()},
+            "steps": step_outcomes.counts(fence, read.rows["moves"], since, until) if said else None,
             "coverage": step_capture.coverage(read, since, until)}
 
 
@@ -146,6 +151,10 @@ def main() -> int:
     for kind, slices in out["inputs"].items():
         for i, counts in enumerate(slices, 1):
             print("%s %d: %s" % (kind, i, "not here" if counts is None else ", ".join("%s %d" % x for x in counts.items())))
+    if out["steps"] is None:
+        print("doc steps first put: not here")
+    for k, got in out["steps"].items() if out["steps"] else ():
+        print("%s: %s" % (HEADS[k], ", ".join("%s %d" % x for x in got.items()) or "0" if isinstance(got, dict) else got))
     got = out["coverage"]
     print("window: %s, %d capture(s), %s; moves %s; writers: %s; contradictory %d, lost %d, local %d" % (
         "complete" if got["complete"] else "NOT complete", len(out["captures"]),

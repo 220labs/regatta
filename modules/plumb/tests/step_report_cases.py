@@ -102,6 +102,7 @@ CASES = [
     ({"repo": "annex/" + TREE, "store": "fleet"}, ("annex co", "annex")),
     ({"repo": "/srv/deep/safe"}, ("vault", "/srv/deep/safe")),
     ({"key": "safe--t"}, ("vault", "/srv/deep/safe")),
+    ({"repo": "safe", "store": "fleet"}, ("vault", "/srv/deep/safe")),           # one spelling a repo
     ({"repo": str(T / "linked"), "store": "direct"}, ("vault", "acme-new")),      # git names its checkout
     ({"key": "fleet:tail--t"}, ("annex co", "tail")),                            # an entry spelt `tail/`, and `org//twice`
     ({"repo": THERE + "/tail", "store": "direct"}, ("annex co", "tail")),
