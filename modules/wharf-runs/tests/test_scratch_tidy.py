@@ -72,8 +72,9 @@ def entry_as(name, **kw):
 
 class Case(unittest.TestCase):
     def setUp(self):
-        # a slug holds the whole path, some twice over, and a file's name ends at 255 bytes
-        root = "/tmp" if len(os.path.realpath(tempfile.gettempdir())) > 60 and os.path.isdir("/tmp") else None
+        # a slug holds the whole path, some twice over: the longest one judged is twice the temp folder's length and about
+        # 125 more, and past 200 Claude Code would have cut it (a Mac login's own temp folder is 56)
+        root = "/tmp" if len(os.path.realpath(tempfile.gettempdir())) > 30 and os.path.isdir("/tmp") else None
         self.t = Path(os.path.realpath(tempfile.mkdtemp(prefix="scratch-tidy-case.", dir=root)))
         self.addCleanup(self.clear)
         self.tmp, self.usr, self.proc = self.t / "tmp", self.t / "usr", self.t / "proc"
