@@ -102,6 +102,9 @@
 - waiter-end-lock (2026-12-24): when a landing's waiter ends its run, the reason is written under the run record's lock.
   Written without it, a start receipt being saved at that moment could drop it: the end then read "claude exited by
   itself", which can relaunch a landing that was ended on purpose, and turned the landing suite red at random.
+- `dispatch-queue moves --store scope=HEX` reads a confidential scope's own moves log and its audit, and `moves --audit
+  --cached-code` exits 5 on this host's last fetch, as the listing does (queue-root-cause S21, for plumb's `step-report
+  capture`). `clock check` takes its job (`dev.regatta.plumb.step-capture`) for a script.
 - park-wakes-redo S7 (2026-12-25): with `wharf-runs/redrive` on, the park pass asks a scope's own skipper about each park no
   machine can move, over Talk: the cause, how often it was tried and what to offer. One reserved ask at a time, three at
   most for a job, stop code and commit, a delivery recorded only on Talk's `sent`, and the job stays parked. In `dry`, the

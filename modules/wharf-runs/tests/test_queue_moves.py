@@ -1161,6 +1161,11 @@ live = moves_exit("--cached-code")
 with mock.patch.object(q.Fleet, "fetch", down):
     ok(live[0] == 0 and live[1] and moves_exit("--cached-code") == (q.MOVES_CACHED, live[1]) and moves_exit() == live,
        "exit %d over the same lines; without the flag exit 0 (queue-issues S9)" % q.MOVES_CACHED)
+with mock.patch.object(q, "moves_audit", return_value=([], ["2026-12-25 h: 1 of this host's 2 line(s) are missing from the ref"])):
+    ok(moves_exit("--audit", "--cached-code")[0] == 3, "  an audit's finding is exit 3")
+    with mock.patch.object(q.Fleet, "fetch", down):
+        ok((moves_exit("--audit", "--cached-code")[0], moves_exit("--audit")[0]) == (q.MOVES_CACHED, 3),
+           "  of this host's last fetch it is exit %d too, and 3 where the caller did not ask" % q.MOVES_CACHED)
 with mock.patch.object(q, "cmd_moves", side_effect=RuntimeError("a bug")):
     ok((moves_exit("--cached-code")[0], moves_exit()[0]) == (4, 5), "  a crash is no cached read: exit 4 with the flag, 5 without")
 

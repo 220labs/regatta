@@ -289,12 +289,14 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            `wharf-runs/redrive` (off|dry|on, default dry), studio brake and
                                            `wharf-runs/redrive-per-pass` (3); an unattended caller is refused (2). Exit 3
                                            where the pass was held, 4 where a store or an entry did not read
-    dispatch-queue moves [--key K] [--writer H] [--since EPOCH] [--json] [--cached-code] | --audit
+    dispatch-queue moves [--key K] [--writer H] [--since EPOCH] [--json] [--cached-code] [--store S] | --audit
                                            S1 of docs/queue-no-eat-2026-11-16.md (queue-issues S1): the moves log,
                                            every host's line per put, claim, start, word, set and departure, oldest
                                            first; --cached-code exits 5 where the home did not answer and the lines
-                                           are this host's last fetch; --audit: this host's copy against the ref and which hosts' rows read
-                                           the queue protocol (exit 3 on a finding). `dispatch --queue --moves` too
+                                           are this host's last fetch; --store scope=HEX: a scope's own;
+                                           --audit: this host's copy against the ref and, for the fleet's, which
+                                           hosts' rows read the queue protocol (exit 3 on a finding, 5 first), under
+                                           --cached-code with a digest of the home it read. `dispatch --queue --moves` too
                                            Each line names who moved the entry (`actor`: person, session, tick or
                                            sweep; `unknown` on an older line) and its operation (`op_id`). Every verb
                                            that takes CTX takes --actor WORD, over REGATTA_QUEUE_ACTOR, over what the
@@ -26423,26 +26425,41 @@ def moves_audit(s, sha, leases_read=True, entries=None, snap=None):
 MOVES_CACHED = 5   # `moves --cached-code`: the lines printed are this host's last fetch (helm's issues writer reads it)
 
 
+def _audit_said(out: list[str], findings: list[str], old: bool) -> int:
+    """Print `moves --audit`'s lines; its exit. OLD: read from this host's last fetch, where the caller asked to be told."""
+    for x in out:
+        print(x)
+    for x in findings:
+        print("FINDING " + x)
+    return MOVES_CACHED if old else 3 if findings else 0   # an old read's findings are no news of the home's
+
+
 def cmd_moves(a, ctx):
     """S1 (queue-issues S1): the moves log, every host's, oldest first — one line each, or JSON lines (--json); --key
     matches a queue id or its key alone, --writer the writing host, --since an epoch. --audit: this host's copy against
-    the ref (moves_audit) and which hosts' rows read this protocol (protocol_ready), exit 3 on a finding. A home that
-    does not answer reads this host's last fetch, said on stderr and, under --cached-code, by exit MOVES_CACHED; no
-    home, or a ref that does not read, exits 4."""
-    url = home()
-    if not url:
+    the ref (moves_audit) and, on the fleet's store, which hosts' rows read this protocol (protocol_ready), exit 3 on a
+    finding. A home that does not answer reads this host's last fetch, said on stderr and, under --cached-code, by exit
+    MOVES_CACHED (an audit's too, over a finding); no home, or a ref that does not read, exits 4. --store reads a scope's
+    own ref in the fleet's place, by its marker's hex as a queue id says it."""
+    url, store = home(), getattr(a, "store", None)
+    store = "fleet" if store is None else store   # "" is a caller's unset variable, and no store
+    if not url and store == "fleet":
         print("dispatch-queue moves: no queue home here (wharf-runs/queue-repo)", file=sys.stderr)
         return 4
-    s = Fleet(url)
+    s = store_of(store)
+    if not isinstance(s, Fleet):
+        print("dispatch-queue moves: a node-local store keeps no moves log", file=sys.stderr)
+        return 4
+    said = (lambda x: "the queue ref of %s does not read" % s.name) if isinstance(s, Scope) else str   # git's text names its repo
     cached = False
     try:
         sha = s.fetch()
     except Unreachable as x:
         sha, cached = s.cached(), True
         if not sha:
-            print("dispatch-queue moves: the home did not answer (%s), and this host never fetched the queue" % x, file=sys.stderr)
+            print("dispatch-queue moves: the home did not answer (%s), and this host never fetched the queue" % said(x), file=sys.stderr)
             return 4
-        print("dispatch-queue moves: the home did not answer (%s); this host's last fetch:" % x, file=sys.stderr)
+        print("dispatch-queue moves: the home did not answer (%s); this host's last fetch:" % said(x), file=sys.stderr)
     if getattr(a, "audit", False):
         # the entries only here (the lease numbers and the register): a torn entry is a finding of the audit, never a
         # listing that says nothing (round 2's item 10)
@@ -26450,10 +26467,14 @@ def cmd_moves(a, ctx):
         try:
             entries = s.read(sha, cached=cached) or {}
         except (Torn, Unreachable) as x:
-            torn = str(x)
+            torn = said(x)
         out, findings = moves_audit(s, sha, leases_read=torn is None, entries=entries)
+        if getattr(a, "cached_code", False):   # for a reader that joins reads over time: a ledger of another home is another
+            out.insert(0, "home %s" % s.log_dir().parent.name)
         if torn:
             findings.append("the queue's entries do not read (%s): its lease numbers and register were not judged" % torn)
+        if store != "fleet":   # the protocol and the ledger's switch are the fleet's, and its own audit judges them
+            return _audit_said(out, findings, cached and getattr(a, "cached_code", False))
         try:
             hs = Hosts(url)
             try:
@@ -26491,18 +26512,14 @@ def cmd_moves(a, ctx):
                                                       ", unseen over %d h: counted as retired" % (queue_limit("wharf-runs/retire-floor") // 3600) if gone else ""))
         except (Unreachable, Torn) as x:
             findings.append("the hosts ref does not read (%s): which hosts are on protocol %d is unknown" % (x, QUEUE_PROTOCOL))
-        for x in out:
-            print(x)
-        for x in findings:
-            print("FINDING " + x)
-        return 3 if findings else 0
+        return _audit_said(out, findings, cached and getattr(a, "cached_code", False))
     try:
         rows = ref_moves(s, sha, a.since)
     except Torn as x:
-        print("dispatch-queue moves: %s" % x, file=sys.stderr)
+        print("dispatch-queue moves: %s" % said(x), file=sys.stderr)
         return 4
     want = (a.key or "").strip()
-    rows = [x for x in rows if (not want or x.get("key") in (want, "fleet:" + want))
+    rows = [x for x in rows if (not want or x.get("key") in (want, "%s:%s" % (s.name, want)))
             and (not getattr(a, "writer", None) or str(x.get("host")) == a.writer.lower())]
     for x in rows:
         if a.json:
@@ -33797,6 +33814,7 @@ def main(argv=None):
     ctxargs(mv)
     mv.add_argument("--key")
     mv.add_argument("--writer")
+    mv.add_argument("--store")
     mv.add_argument("--since", type=int, default=0)
     mv.add_argument("--json", action="store_true")
     mv.add_argument("--audit", action="store_true")
