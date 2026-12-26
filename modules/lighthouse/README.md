@@ -389,7 +389,8 @@ verb that needs it says so in one line and the rest runs (the design's G16–G18
 `account_guard`, `secrets_guard`, `connector_guard` and `design_route` are deny hooks. `secrets_guard` imports
 nothing from the core, so it guards where the core is missing too; `account_guard` and
 `design_route` fail closed when the core is missing or broken (a refusal naming the repair). They
-stop accidents, not intent: each header says what it does not see.
+stop accidents, not intent: each header says what it does not see. A refusal of `secrets_guard`'s for a vault's folder names the
+road a value goes in by: the core's `secrets paste --hand`, which hands the owner a step and never reads the value.
 
 `scratch_allow` is a separate Bash PreToolUse hook. It answers allow only for a command it
 proves stays in the current git worktree and the session's own scratch folder, which it computes

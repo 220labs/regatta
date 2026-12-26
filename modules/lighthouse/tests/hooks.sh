@@ -43,6 +43,29 @@ check "$(sg_path Read file_path "$T/sg/x/alpha_vault/_contacts/work.txt") $(sg_b
   "  and of a contact book in a vault's _contacts, Read and cat alike (work contacts, 2026-10-18)"
 check "$(sg_bash 'python3 tools/messenger.py contacts add work "Jane Doe" +15550000006')" 0 \
   "  the messaging tool's own contacts command passes: it reads the books in its own process"
+# The refusal's road for a value (secrets paste --hand): the core's tool by the path an allow rule names, in a checkout whose
+# path holds a brace. The vault goes by a variable: the publish gate reads a quoted path after its key's name as a credential.
+SGS="$SGV/_secrets"; SGH="$T/sg/b{x}"; mkdir -p "$SGH/modules/regatta/bin" "$T/sg/bcfg/regatta" "$T/sg/bcfg/lighthouse" "$T/sg/bare"
+: > "$SGH/modules/regatta/bin/secrets"; echo "$SGH" > "$T/sg/bcfg/home"; echo Owner > "$T/sg/bcfg/regatta/owner"; echo alpha_vault > "$T/sg/bcfg/lighthouse/vaults"
+sg_road() {   # CONFIG TOOL KEY VALUE, then variables for the guard: what the refusal says a value's road is, and its _contacts half
+  local cfg=$1 out; out=$(python3 -c 'import json,sys; print(json.dumps({"hook_event_name":"PreToolUse","cwd":sys.argv[1],"tool_name":sys.argv[2],"tool_input":{sys.argv[3]: sys.argv[4]}}))' "$SGR" "$2" "$3" "$4"); shift 4
+  out=$(printf '%s' "$out" | env SECRETS_GUARD_DIR="$SGS" REGATTA_CONFIG="$cfg" "$@" python3 "$SG" 2>/dev/null)
+  case "$out" in (*'"deny"'*) ;; (*) echo passed; return;; esac
+  case "$out" in
+    (*"hand Owner a paste step with \`'$SGH/modules/regatta/bin/secrets' paste --hand <file> <KEY>\`"*"the \`hand wait\` to run in the background"*"for a file in any other folder, name the key and the file and ask."*) printf hand;;
+    (*"paste --hand"*) printf 'another line';;
+    (*"by Owner's hand: name the key and the file and ask."*|*"by the owner's hand: name the key and the file and ask."*) printf ask;;
+  esac
+  case "$out" in (*"its own add verb or "*"'s hand. Don't retry"*) echo " contacts";; (*) echo;; esac
+}
+check "$(sg_road "$T/sg/bcfg" Read file_path "$SGS/app.env"), $(sg_road "$T/sg/bcfg" Bash command 'cat .env'), $(sg_road "$T/sg/bcfg" Edit file_path .env)" \
+  "hand contacts, hand contacts, hand contacts" "  each refusal hands the owner's road for a value, a brace in the checkout's path and all"
+check "$(sg_road "$T/sg/bcfg" Read file_path "$T/sg/x/alpha_vault/_contacts/work.txt")" "hand contacts" \
+  "  a contact book's keeps the sentence on its own road"
+check "$(sg_road "$T/sg/bare" Read file_path "$SGS/app.env") $(sg_road "$T/sg/bcfg" Bash command 'cat .env' SECRETS_GUARD_BUDGET=1 SECRETS_GUARD_STALL=8)" "ask contacts ask contacts" \
+  "  no checkout to name, or past the budget: a bare name matches no allow rule, so it says to ask, as before"
+check "$(for f in app app.env "'my app'"; do sg_bash "'$SGH/modules/regatta/bin/secrets' paste --hand $f API_KEY --host"; done | xargs)" "0 0 0" \
+  "  and the line it hands passes the guard, NAME with its .env too"
 check "$(sg_path Read file_path .env)" 1 "  and of a repo's .env, through its link"
 check "$(sg_path Edit file_path .env)" 1 "  Edit too"
 check "$(sg_path Write file_path "$SGV/_secrets/new.env")" 1 "  Write of a new file there too"

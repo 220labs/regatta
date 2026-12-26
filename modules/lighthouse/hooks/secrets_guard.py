@@ -303,7 +303,7 @@ from secrets_shell import (  # noqa: E402 — load the parser inside the supervi
     blank_single_quoted, is_redirect, segments, segments_with_seps, split_heredocs,
     unquoted_newlines_to_semicolons as unquoted_newlines_to_semicolons, verb_of,
 )
-from secrets_policy import read_policy as _policy_read, remember as _remember, expand_home as _expand_home, snapshot as _snapshot, worktrees as _worktrees, home_prefixes as _home_prefixes, resolved as _resolved, _rg_reads_git_dir  # noqa: E402 — supervised policy readers
+from secrets_policy import read_policy as _policy_read, remember as _remember, expand_home as _expand_home, snapshot as _snapshot, worktrees as _worktrees, home_prefixes as _home_prefixes, resolved as _resolved, value_road as _value_road, _rg_reads_git_dir  # noqa: E402 — supervised policy readers
 
 
 def expanduser(path):
@@ -420,8 +420,8 @@ def globbed(pattern: str) -> list:
 REASON = ("⛔ Drive's _secrets folder is closed to agents — no reads, no writes ({owner}, "
           "2026-09-25): {what}. Apps read their values themselves through the repo's .env "
           "link: run the app, don't open the file. Linking to it is fine (`ln -s`), and so are "
-          "`ls`, `stat`, `readlink` and `test`. A value goes in by {owner}'s hand: name the key and "
-          "the file and ask. The _contacts folder (work contact books, phone numbers) is closed "
+          "`ls`, `stat`, `readlink` and `test`. A value goes in by {owner}'s hand: {road} "
+          "The _contacts folder (work contact books, phone numbers) is closed "
           "the same way: the messaging tool that owns the books lists names and sends, and a "
           "number goes in by its own add verb or {owner}'s hand. Don't retry in another shape.")
 SETTINGS_REASON = ("⛔ {tool} of the live settings.json is refused: that file is applied from the declared "
@@ -2838,7 +2838,7 @@ def main(raw=None):
     for r, reason in walls():
         what = touches(tool, inp, cwd, r, data)
         if what:
-            _deny(reason.format(what=what, owner=OWNER))
+            _deny(reason.format(what=what, owner=OWNER, road=_value_road(module_tool("regatta", "secrets"), OWNER)))
             return
     why = vault_wall(data)   # last: the walls above keep their time on a large command
     if why:

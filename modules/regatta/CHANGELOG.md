@@ -11,6 +11,16 @@
   of `walk()` (vendor-nas-write-guard-redo S5). Limit: a lighthouse or wharf from before S3 or S4 on this core judges a
   path it no longer looks up by its typed text, so it can lose a refusal it gave by following a local link into the
   root (a closed folder, a `.git`): update lighthouse and wharf with the core. One checkout holds no such pair.
+- `secrets paste --hand NAME KEY [--host]` (secrets-paste-split S3): a session's half of a paste. It makes a quiet `hand` step
+  that runs `secrets paste NAME KEY` in the owner's terminal, prints the line to hand and the `hand wait` to run in the
+  background, and says what each exit asks of the session. It reads no value and opens no vault file. In a shared steps'
+  folder the step runs the `secrets` beside `regatta/hand-tool`, the owner's own copy.
+- `hand`: a step killed after an interrupt leaves the owner's terminal as it was before the step, bracketed paste off and
+  nothing queued. One killed while `secrets paste` held its stops left the terminal with no echo and no Backspace.
+- `hand`: a Ctrl-C that landed as the run asked whether the step had ended could leave the run waiting for good, with no end
+  recorded, so the session's watch never woke. The owner's signals are held over that question. Ctrl-\ ends a run with its
+  end recorded, as a closed window does, and a step no kill reaches is recorded as `not-killed` after 5 s. A Ctrl-C at
+  `hand`'s own "run again?" is a no, recorded.
 - `own_word()`, `host_word()` and `commit_env()` answer where a confidential scope lists an absolute path through a
   symlink loop, which stopped them for every repo before Python 3.13: such an entry places no repo there. Every fence still
   judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and

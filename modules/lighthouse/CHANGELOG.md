@@ -27,6 +27,9 @@
   counts unread push text as `out?`. Past the hook's budget no Git probe runs: only a selectorless call with no target or
   literal `origin` passes when the event cwd lies inside every enclosing scope by text. A Git probe that stalls refuses
   before that, and so does a remote with a `vcs` helper.
+- `secrets_guard`'s refusal hands the road for a value: `secrets paste --hand <file> <KEY>`, by the path an allow rule names,
+  in place of "name the key and the file and ask" (secrets-paste-split S3). Where no checkout gives that path, or past the
+  budget, and for a file in any other folder than `regatta/secrets`, it says to ask, as before.
 - `burst`'s drain no longer stops a runner that has just been given a job. Between taking a job and starting its Worker a
   listener reads idle to GitHub's busy list and to `pgrep` alike; the drain now also reads the listener's own log, and looks
   a second time with the listener frozen before it ends it. A listener that cannot be read is left up. Two CI jobs were lost

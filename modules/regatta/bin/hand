@@ -26,8 +26,10 @@ secrets paste): a tool for the owner's hand records that it ran, with safe statu
 
 The run is the owner's hand: an agent's, a vendor's or an unattended shell is refused, as `secrets paste`
 refuses them (one actor per step: a session never runs what it handed). A value from the vault never goes
-through here — that is `secrets paste`'s road; `--quiet` keeps no output for a step whose output should
-stay on the owner's screen alone.
+through here — that is `secrets paste`'s road, and `secrets paste --hand` makes the step that starts it: the value is
+read from the owner's terminal by that step, never by this tool, which sees a quiet step's last words alone; `--quiet`
+keeps no output for a step whose output should stay on the owner's screen alone. A step killed after an interrupt leaves
+the terminal as it was before the step: its echo, its line mode, bracketed paste off, nothing left queued.
 
 The line carries a digest of what the run uses (the script, its folder, `--quiet`), so the step's files
 changing between the hand-over and the paste refuse the run: the line in the chat is the copy they cannot
@@ -79,6 +81,7 @@ import signal
 import stat
 import subprocess
 import sys
+import termios
 import threading
 import time
 from pathlib import Path
@@ -104,6 +107,7 @@ SHARED = False   # main() sets it: DIR is a shared folder (shared_why)
 ID = re.compile(r"[a-z0-9]{6,16}")
 TAIL = 60
 KEEP_DAYS = 30
+STOPS = {signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM}   # what ends the owner's run
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 # The markers of an agent's shell, as secrets paste reads them (Claude Code, Codex, Antigravity, Gemini).
 AGENT_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_CI",
@@ -578,7 +582,7 @@ def foreign_copy():
 def ask(question):
     try:
         return input(question).strip().lower() in ("y", "yes")
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):   # recorded as a no: the session's watch ends on it
         return False
 
 
@@ -651,17 +655,18 @@ def cmd_run(sid, sum_):
     hung = []
 
     def on_hangup(signum, _frame):
-        # The owner's window closed (HUP) or the run was killed (TERM): end it as an interrupt, so the record still
+        # The owner's window closed (HUP), Ctrl-\ (QUIT) or the run was killed (TERM): end it as an interrupt, so the record still
         # gets its end. The first is final: a closed window sends two HUPs (the shell's and the kernel's).
-        for sig in (signal.SIGHUP, signal.SIGTERM):
+        for sig in STOPS - {signal.SIGINT}:
             signal.signal(sig, signal.SIG_IGN)
-        hung.append("hangup" if signum == signal.SIGHUP else "terminated")
+        hung.append({signal.SIGHUP: "hangup", signal.SIGQUIT: "quit"}.get(signum, "terminated"))
         raise KeyboardInterrupt
-    for sig in (signal.SIGHUP, signal.SIGTERM):
+    for sig in STOPS - {signal.SIGINT}:
         signal.signal(sig, on_hangup)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     t0, out, code, outcome = time.time(), Output(not m.get("quiet")), None, "ran"
     proc = master = None
+    was = terminal()
     try:
         event(sid, event="started", run=run)   # inside: a hangup from here on still leaves the run its end
         # bash, whatever the owner's shell: the session wrote the script for bash. stdin stays the terminal, so a
@@ -680,10 +685,16 @@ def cmd_run(sid, sum_):
         outcome = hung[0] if hung else "interrupted"
         if proc is not None:
             try:
-                proc.wait(timeout=5)
-            except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                proc.kill()
-                proc.wait()
+                ended = ends_within(proc, 5)
+            except KeyboardInterrupt:
+                ended = False
+            if not ended:
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)   # one more would cut the kill short, and the record
+                if not ends_within(proc, 0.25, subprocess.Popen.poll):   # a second Ctrl-C finds many a step at its end
+                    proc.kill()
+                    if not ends_within(proc, 5, subprocess.Popen.poll):   # asleep in the kernel, where no kill reaches it
+                        outcome = "not-killed"
+                    put_back(was)
             code = proc.returncode
     except OSError as e:
         outcome, code = "not-started", None
@@ -698,18 +709,42 @@ def cmd_run(sid, sum_):
     return code if isinstance(code, int) and code >= 0 else 1
 
 
+def terminal():
+    """The settings of the owner's terminal, which the step reads too, or None where they do not read."""
+    try:
+        return termios.tcgetattr(0)
+    except termios.error:
+        return None
+
+
+def put_back(was):
+    """The terminal as it was before a step that was killed, which could not restore it itself: `secrets paste` turns the
+    echo off and bracketed paste on. What is queued was typed for the step, so it goes, never to the owner's shell. A run
+    in the background is left alone: the terminal is its shell's, and touching it would stop this run before its record."""
+    try:
+        if os.tcgetpgrp(0) != os.getpgrp():
+            return
+    except OSError:   # not the terminal that controls this run, or gone: nothing stops the calls below
+        pass
+    for undo in (lambda: was and termios.tcsetattr(0, termios.TCSANOW, was), lambda: os.write(1, b"\x1b[?2004l"),
+                 lambda: termios.tcflush(0, termios.TCIFLUSH)):
+        try:
+            undo()
+        except (OSError, termios.error):   # the window is gone: nothing is left to restore
+            pass
+
+
 def record_end(sid, run, out, outcome, code, secs):
     """The run's end: its kept lines and its `ended` event, written with the owner's signals held, then one line."""
-    held = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
-    signal.pthread_sigmask(signal.SIG_BLOCK, held)   # nothing may cut the end record short once the run is over
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)   # nothing may cut the end record short once the run is over
     try:
         write_file(out_file(sid, run), out.tail())
     except OSError:
         pass
     event(sid, event="ended", run=run, outcome=outcome, exit=code, seconds=secs, lines=out.lines)
-    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+    for sig in STOPS:
         signal.signal(sig, signal.SIG_IGN)   # a signal held above is dropped, not raised, as it is unblocked
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, held)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
     try:
         print(f"── hand step {sid}: {outcome}, exit {code}, {secs} s" +
               (" — the session that handed it is watching" if watching(sid) else
@@ -719,6 +754,7 @@ def record_end(sid, run, out, outcome, code, secs):
 
 
 def feed(fd, data):
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)   # the main thread's to take: one landing here would raise inside its poll
     try:
         while data:
             data = data[os.write(fd, data):]
@@ -765,7 +801,6 @@ class Output:
 def pty_pair():
     """A pty for the step's output, sized as the owner's window where that reads."""
     import pty
-    import termios
     master, slave = pty.openpty()
     try:
         import fcntl
@@ -778,6 +813,27 @@ def pty_pair():
     return master, slave
 
 
+def polled(proc):
+    """proc.poll(), the owner's signals held over it: one that raised inside it would leave Popen's own lock taken, and the
+    wait after it would never end, nor the session's watch."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+    try:
+        return proc.poll()
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
+
+
+def ends_within(proc, seconds, ask=polled):
+    """Whether the step ends in that time: proc.wait(timeout=…) polls as unguarded as poll() does. ask: poll itself where the
+    caller holds the signals already, which `polled` would let go."""
+    end = time.monotonic() + seconds
+    while ask(proc) is None:
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def pump(master, proc, out, drain=2.0):
     """Copy the step's output until bash exits, then what is still buffered for at most `drain` seconds: a
     background child the step left holding the pty (`cmd &`, `ssh -f`) never keeps the run open."""
@@ -785,7 +841,7 @@ def pump(master, proc, out, drain=2.0):
     while True:
         # Polled before the select, every pass: a child that writes often never hides bash's end, and bash's last
         # output, written before it exits, is read by this pass's select or a later one, never skipped.
-        if ended is None and proc.poll() is not None:
+        if ended is None and polled(proc) is not None:
             ended = time.time()
         ready, _, _ = select.select([master], [], [], 0.1)
         if ready:
@@ -801,7 +857,9 @@ def pump(master, proc, out, drain=2.0):
             break
         if ended is not None:
             break   # bash is gone and nothing came within the last tick
-    return proc.wait()
+    while polled(proc) is None:   # a step that closed its output runs on
+        time.sleep(0.05)
+    return proc.returncode
 
 
 def main(argv):

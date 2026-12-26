@@ -3889,6 +3889,8 @@ mkdir -p "$T/hand-case" && python3 "$M/tests/hand.py" "$M/bin/hand" "$T/hand-cas
 
 echo "secrets paste: the owner's read, under a pty (tests/secrets_paste.py)"
 mkdir -p "$T/paste-case" && python3 "$M/tests/secrets_paste.py" "$M/bin/secrets" "$T/paste-case" || fails=$((fails+1))
+echo "secrets paste --hand: the step a session makes, and the owner's run of it (tests/secrets_hand.py)"
+mkdir -p "$T/hand-paste" && python3 "$M/tests/secrets_hand.py" "$M/bin/secrets" "$T/hand-paste" || fails=$((fails+1))
 out=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/hooks"); import common
 a, b = (common.load_source("paste_" + n, "%s/bin/%s" % (sys.argv[1], n)).AGENT_MARKERS for n in ("hand", "secrets"))
 print(bool(a) and a == b)' "$M")

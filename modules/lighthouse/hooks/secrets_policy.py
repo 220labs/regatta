@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import sys
@@ -232,6 +233,20 @@ def resolved(paths: list, resolve_fn: object, text_only: bool = False) -> tuple:
         rows.add(r)
         spelled |= path_spellings(f, r, resolve_fn, text_only)
     return sorted(rows), sorted(spelled - rows)
+
+
+ROAD = ("hand {owner} a paste step with `{secrets} paste --hand <file> <KEY>` (`--host` after them for this host's own file), "
+        "which prints the line to hand and the `hand wait` to run in the background. It writes the config dir's regatta/secrets "
+        "alone and knows a file there by its name: for a file in any other folder, name the key and the file and ask.")
+
+
+def value_road(secrets, owner):
+    """The refusal's sentence on how a value goes in. SECRETS: the core's tool by the path an allow rule names; a bare name,
+    where the guard found none, matches no rule, so the road is then to ask. Filled by replace, never format: a brace in
+    the path must not raise, which the hook's fail-open boundary would turn into an allow."""
+    if not os.path.isabs(secrets):
+        return "name the key and the file and ask."
+    return ROAD.replace("{owner}", owner).replace("{secrets}", shlex.quote(secrets))
 
 
 def _rg_reads_git_dir(top: str) -> bool:

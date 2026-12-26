@@ -220,6 +220,38 @@ ends = [e for e in events(sid10) if e.get("event") == "ended"]
 check(ends and ends[-1].get("outcome") == "hangup" and isinstance(ends[-1].get("exit"), int) and w.returncode == 1,
       f"a hangup mid-run records its end and wakes the watch ({ends[-1] if ends else 'no end'})")
 
+# a Ctrl-C that lands while the run asks whether the step ended: raised there it would keep Popen's lock, and the wait after it
+# would never end. The lock sends the signal itself, so no timing decides.
+STOPPED = """import importlib.machinery, importlib.util, os, signal, subprocess, sys, threading
+sys.dont_write_bytecode = True
+load = importlib.machinery.SourceFileLoader("hand_case", sys.argv[1])
+hand = importlib.util.module_from_spec(importlib.util.spec_from_loader("hand_case", load))
+load.exec_module(hand)
+signal.signal(signal.SIGINT, signal.default_int_handler)
+class Lock:
+    def __init__(self):
+        self.real = threading.Lock()
+    def acquire(self, *a):
+        got = self.real.acquire(*a)
+        os.kill(os.getpid(), signal.SIGINT)
+        return got
+    def release(self):
+        self.real.release()
+for ask in (hand.polled, lambda p: hand.ends_within(p, 5)):
+    p = subprocess.Popen(["sleep", "30"])
+    p._waitpid_lock = lock = Lock()
+    try:
+        ask(p)
+        print("no stop")
+    except KeyboardInterrupt:
+        print("free" if not lock.real.locked() else "taken")
+    p._waitpid_lock = threading.Lock()
+    p.kill()
+    p.wait()
+"""
+p = subprocess.run([sys.executable, "-c", STOPPED, HAND], capture_output=True, text=True, env=env(), timeout=60)
+check(p.stdout.split() == ["free", "free"], f"a Ctrl-C while the step's end is asked for leaves the wait able to end ({p.stdout + p.stderr[-300:]!r})")
+
 # the step's options are under the digest too: a folder or --quiet changed after the hand-over refuses the run
 rc, out, sid13, sm13 = new("echo opts\n", "--quiet")
 mp = os.path.join(DIR, sid13 + ".json")
