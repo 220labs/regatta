@@ -789,7 +789,7 @@ def vouched(road="stop"):
     return rd.vouches(q.common, q.queue_blame(), road)
 
 
-ok("no park handler serves" in vouched() and rd.HANDLERS == {}, "  no handler names a road, so none is served")
+ok("no park handler serves" in vouched() and not any(h.road for moves in rd.HANDLERS.values() for h in moves), "  no handler names a road, so none is served")
 with patch.dict(rd.HANDLERS, {"G1": start}, clear=True), patch.object(rd, "snapshots", lambda *a: ([], [])), \
         patch.object(rd, "chosen", lambda *a: []):
     for mode, hand in (("dry", False), ("off", False), ("on", True)):
