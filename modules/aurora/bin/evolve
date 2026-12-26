@@ -2324,9 +2324,9 @@ def carried_recs(sc, home, before, unread=None):
     return out
 
 
-def reconcile_carried(sc, day, own_fence):
-    """Read carried `*.findings.json` older than DAY from the scope's records home: its files, its HEAD, and the
-    records branches its complete receipts name (carried_recs), deduped by id, a later day's copy winning."""
+def carried_by_id(sc, day, own_fence):
+    """({id: finding}, [what git did not finish]): the carried `*.findings.json` older than DAY from the scope's records
+    home: its files, its HEAD, and the records branches its complete receipts name (carried_recs), a later day's copy winning."""
     home = sc.records_home if sc.vault_records else sc.anchor
     by_id, unread = {}, []
     if home and not own_fence(home):
@@ -2334,6 +2334,12 @@ def reconcile_carried(sc, day, own_fence):
             for fd in (rec.get("findings") if isinstance(rec, dict) and isinstance(rec.get("findings"), list) else []):
                 if isinstance(fd, dict) and isinstance(fd.get("id"), str):
                     by_id[fd["id"]] = fd
+    return by_id, unread
+
+
+def reconcile_carried(sc, day, own_fence):
+    """What the carried findings (carried_by_id) owe on DAY; `digest` names their whole content."""
+    by_id, unread = carried_by_id(sc, day, own_fence)
     routed, due_checks, cooldowns = [], [], []
     d_cur = dt.date.fromisoformat(day)
     for fid, fd in sorted(by_id.items()):
@@ -2351,7 +2357,8 @@ def reconcile_carried(sc, day, own_fence):
             left = cd - (d_cur - dt.date.fromisoformat(fday)).days
             if left > 0:
                 cooldowns.append({"id": fid, "proposal": prop, "days_left": left})
-    return {"carried_total": len(by_id), "routed": routed, "due_checks": due_checks, "cooldowns": cooldowns, "unread": unread}
+    return {"carried_total": len(by_id), "routed": routed, "due_checks": due_checks, "cooldowns": cooldowns, "unread": unread,
+            "digest": hashlib.sha256(json.dumps(by_id, sort_keys=True).encode()).hexdigest()}
 
 
 def _workflow_in_place(repo):

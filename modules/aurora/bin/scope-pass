@@ -3,11 +3,12 @@
 
     scope-pass where SCOPE [--day D]    what the pass reads and writes, one `<name> <value>` line each,
                                         and `ready yes|no — why`; exit 1 when not ready, 2 no such scope
-    scope-pass check SCOPE [FILE] [--judge] [--json]
+    scope-pass check SCOPE [FILE] [--judge | --own-name] [--json]
                                         exit 1, naming each line, where FILE (default: the pass's draft)
                                         names a confidential scope's repos, paths or words; --judge: a
                                         clean scan then goes to a judge (the draft: record's `scope.upstream`; another FILE: `scope.brief`), exit 1
-                                        on its `leak`; 2 when either cannot tell; --json: one verdict
+                                        on its `leak`; 2 when either cannot tell; --own-name: --judge's
+                                        scan, the scope's own name a hit too, and no judge; --json: one verdict
                                         object on stdout, the lines on stderr
     scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here and
                                         how many names its history holds, or why it cannot be listed; each open
@@ -420,11 +421,11 @@ class _ScanLate(BaseException):
 
 
 # Between a term's words: any run of whitespace, or a hard wrap whose next line opens with a quote,
-# comment or list marker (`> `, `# `, `// `, ` * `, `- `, `-- `), so a wrap inside a blockquote, a block
-# comment or a bullet cannot split a term past the scan (`*` and `-`: the finish review, 2026-11-03).
+# comment, list or diff marker (`> `, `# `, `// `, ` * `, `- `, `-- `, `+`), so a wrap inside a blockquote, a block
+# comment, a bullet or a quoted diff cannot split a term past the scan (`*` and `-`: the finish review, 2026-11-03).
 # One newline at most (a blank line is a paragraph break, which no name spans), and each marker one
 # character or `//`, never `#+` or `--` inside the `*`, which backtracked exponentially on a line of `#`s.
-WRAP = r"(?:[^\S\n]*\n(?:[^\S\n]*(?:>|#|//|\*|-))*[^\S\n]*|[^\S\n]+)"
+WRAP = r"(?:[^\S\n]*\n(?:[^\S\n]*(?:>|#|//|\*|\+|-))*[^\S\n]*|[^\S\n]+)"
 
 
 # Plain text a pattern must not match at all: it holds no name, so a match here (`[a-z]`, `--`, `\w\w`)
@@ -1478,7 +1479,7 @@ def fleet_names(info):
 
 
 
-def cmd_check(info, path, judged=False, as_json=False, day=None):
+def cmd_check(info, path, judged=False, as_json=False, day=None, own_name=False):
     p = Path(path) if path else info["draft"]
     if not p or not p.is_file():
         die(f"no file to check ({p})")
@@ -1529,7 +1530,7 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
               f"file (comments only) says there are none", file=sys.stderr)
         return done(2)
     try:
-        hits = hits_in(info, text, own_name=judged)
+        hits = hits_in(info, text, own_name=judged or own_name)
     except WordsError as e:
         v.update(scan="error", error="a re: line of the node's word list cannot hold anything")
         print(f"{PROG} check: {e} — no scan, no pass", file=sys.stderr)
@@ -2171,7 +2172,8 @@ def run(cmd, info, why, day):
         return cmd_where(info, why)
     if cmd == "check":
         rest = [a for a in sys.argv[3:] if not a.startswith("--") and a != arg("--day")]
-        return cmd_check(info, rest[0] if rest else None, "--judge" in sys.argv, "--json" in sys.argv, day)
+        return cmd_check(info, rest[0] if rest else None, "--judge" in sys.argv, "--json" in sys.argv, day,
+                         "--own-name" in sys.argv)
     if cmd == "record":
         return cmd_record(info, why, day)
     if cmd == "receipt":

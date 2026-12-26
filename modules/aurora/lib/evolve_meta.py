@@ -212,10 +212,12 @@ def not_landed(sl, found):
 
 
 class Judge:
-    """`scope-pass check --judge` over a packet's files, against every confidential scope, from one registry read."""
+    """`scope-pass check --judge` over a packet's files, against every confidential scope, from one registry read. ASK
+    False (scope_packet's): the same scan, the scope's own name a hit too, and no model asked. LIMIT: the seconds one check may take."""
 
-    def __init__(self, ctx, scratch):
+    def __init__(self, ctx, scratch, ask=True, limit=lambda: 900):
         self.ctx, self.scratch, self.seen = ctx, Path(scratch), {}
+        self.flags, self.limit = ["--json", "--judge" if ask else "--own-name"], limit
         self.env = dict(os.environ)
         reg_path = ctx.common.repos_json()   # None on a host with no registry
         if reg_path and Path(reg_path).is_file():
@@ -249,9 +251,9 @@ class Judge:
         verdict = True
         try:
             for scope in self.scopes:
-                argv = [sys.executable, self.ctx.scope_pass, "check", scope, f, "--json", "--judge"]
+                argv = [sys.executable, self.ctx.scope_pass, "check", scope, f, *self.flags]
                 try:
-                    r = sh(argv, env=self.env, timeout=900)
+                    r = sh(argv, env=self.env, timeout=self.limit())
                     rc = r.returncode
                 except (OSError, subprocess.TimeoutExpired) as e:
                     raise CannotTell("%s could not be judged (%s)" % (name, type(e).__name__))

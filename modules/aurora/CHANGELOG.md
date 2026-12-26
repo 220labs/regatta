@@ -32,6 +32,25 @@
   that does not read, or a missing wall. A login short of room costs its own model alone. It starts nothing, and no run
   reads a roster yet: weekly-run still refuses a list. It reads its four keys through the same reader, moved there with
   its words unchanged.
+- `scope-pass check` finds a name wrapped in a quoted diff: a `+` at a line's start is passed over as a `-` is.
+- `lib/scope_packet.py` prepares the weekly council's evidence once: a packet every arm gets with the same bytes, read
+  at one commit of each repo whatever moves meanwhile. It holds the opening, the lenses, the carried findings, the
+  scoped readers' answers, and each member's commit list (hash, date and subject of every one, its message up to the cap)
+  and net diff over the window. Every member is judged for every
+  listed model before any of it is read. A piece holding a credential's shape, a closed path or a confidential scope's
+  name, repo, path or word is withheld and counted, never quoted, and so is text not in UTF-8; it is read through JSON's escapes, a page's entities, an address's
+  percent escapes and a diff's first column,
+  and over the edge of two pieces of one file; a reader's answer is judged as it came, then loses this host's folders, and
+  a long prompt or question is clipped only after it was judged. A figure over every scope is left out. The window goes by commit
+  date, and the index says so, as it does of a clone behind what it has fetched from origin and of another host's transcripts
+  that came late, by `evolve coverage`'s own rule. A source that did
+  not answer, that a repo lacks, or that is a link out of its repo is listed as unread, and a promote line read
+  through a link is left out. An opening its manifest does not
+  match or whose lenses, profile or scope entry changed since, a confidential scope whose word list is not on this host, a
+  scope registry that is torn or changes meanwhile, or the vault among the scope's repos or inside one of them refuses the
+  packet. No run prepares one yet.
+- `scope-pass check --own-name`: `--judge`'s scan, the scope's own name a hit too, with no judge asked. `evolve open`'s
+  JSON names the carried findings by a digest.
 - `tests/scope-wall.sh` holds the boundary the weekly council's arms will run in: wharf's real box copy behind the core's
   real fence, with a stand-in for each vendor CLI. Unfenced, every write it tries (a tracked link, absolute and relative
   paths, new links, a new hard link, a mode, a rename) reaches the anchor, its index, the staging folder, the vault, the
