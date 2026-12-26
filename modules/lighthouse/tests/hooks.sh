@@ -1222,8 +1222,8 @@ check "$(fout "$IN" "git commit -m 'knowledge-commit and pbcopy: hail x --text y
   "pass pass pass pass pass pass pass pass" "  a commit message, a heredoc that is data, a search, a lookup or a print that names them passes"
 check "$(fout "$IN" "python3 -c 'import sys; print(sys.argv)' /x/$KC vault" "bash -c 'cat \"\$1\"' _ pbcopy" "node -e 'x' pbcopy" "bash -n /x/pbcopy.sh") $(fout "$IN" "bash -eu /x/$KC vault -m x" "bash -o pipefail /x/$KC vault -m x" "bash -euo pipefail -c 'pbcopy < a'")" \
   "pass pass pass pass deny deny deny" "  a word after -c or -e code is its argument, not a run; a shell's own options are passed over to its script"
-check "$(fout "$IN" "scope-pass record node" "python3 /x/modules/aurora/bin/scope-pass record node --day 2026-12-22" "hail-report --text x" "knowledge-commit.md" "git push" "git status")" \
-  "pass pass pass pass pass pass" "  scope-pass record passes (it calls knowledge-commit itself), and so does what is not listed"
+check "$(fout "$IN" "scope-pass record node" "python3 /x/modules/aurora/bin/scope-pass record node --day 2026-12-22" "hail-report --text x" "knowledge-commit.md" "git status")" \
+  "pass pass pass pass pass" "  scope-pass record passes (it calls knowledge-commit itself), and so does what is not listed"
 LISTED=("bulletin.py --post a b" "knowledge-commit vault -m x" "pbcopy < a" "hail abc123 --text hello")
 rm -rf "$FL"
 check "$(fout "$OUT" "${LISTED[@]}") $(fout "$FSCR/$SK/s-1" "${LISTED[@]}" >/dev/null; FPD="$OUT" fout "$IN" "pbcopy" >/dev/null; cut -f6 "$FL/fence.log" | sort | uniq -c | tr -s ' ')" "pass pass pass pass  5 in" \
@@ -1376,6 +1376,183 @@ for sib in secrets_out secrets_door; do for how in 'raise RuntimeError("x")' 'de
   check "$(SG="$OK/secrets_guard.py" fout "$IN" "${LISTED[@]}") $(okwalls | tr '\n' ' ')" "$want deny 1 deny " "  $sib.py ${how:-missing}: its rule alone is lost, the walls stand"
 done; done
 check "$(SG="$OK/secrets_guard.py" fbash "$OUT" "$NEXTC") $([ -e "$FL/fence.log" ] && echo logged || echo quiet)" "deny quiet" "  …and without secrets_door.py the door is shut and no row is written"
+
+echo "git push from inside a confidential scope: named and default destinations in the current checkout (cr-s2-redo S11)"
+GH="https://github.com/acct-o"; AT="@"   # apart, as the publish gate reads `user@host` as an e-mail
+for r in node-plain node-routes node-sole node-fdir; do
+  git init -q -b main "$FP/$r"; git -C "$FP/$r" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+done
+NP="$FP/node-plain"; NR="$FP/node-routes"; NS="$FP/node-sole"; NF="$FP/node-fdir"
+git -C "$IN" remote add origin "$GH/node-knowledge.git"; git -C "$IN" remote add elsewhere "https://github.com/acct-x/notes.git"
+git -C "$IN" remote add folder "$OUT"; git -C "$IN" remote add mirror "git${AT}gh-work:acct-o/Node-Routes.git"
+git -C "$IN" remote add ssh443 "ssh://git${AT}ssh.github.com:443/acct-o/node-knowledge.git"
+git -C "$IN" remote add wronghost "https://gitlab.com/acct-o/node-knowledge.git"
+DI="$(printf 'g\304\261thub.com')"   # a dotless i, which re.I reads as an i and git as another domain
+git -C "$IN" remote add dotless "https://$DI/acct-o/node-knowledge.git"; git -C "$IN" remote add dotssh "ssh://git${AT}$DI/acct-o/node-knowledge.git"
+git -C "$IN" remote add aliash "https://gh-work/acct-o/node-knowledge"
+git -C "$IN" remote add badpath "$GH/node-knowledge/tree/main"; git -C "$IN" remote add dotseg "$GH/node-knowledge/../../acct-x/leak.git"
+git -C "$IN" remote add query "$GH/node-knowledge?x=1"; git -C "$IN" remote add frag "$GH/node-knowledge#top"
+git -C "$IN" remote add helper "ext::sh"; git -C "$IN" remote add fileurl "file://$OUT"
+git -C "$IN" remote add cred "https://u:s3cr${AT}github.com/acct-x/notes.git"
+git -C "$IN" remote add double "$GH/node-knowledge.git"
+git -C "$IN" remote set-url --add --push double "$GH/node-knowledge.git"; git -C "$IN" remote set-url --add --push double "$GH/open.git"
+git -C "$OUT" remote add origin "$GH/open.git"
+git -C "$NP" remote add origin "https://git.example.com/any/plain.git"; git -C "$NP" remote add elsewhere "https://git.example.com/any/other.git"
+git -C "$NP" worktree add -q -b wt-plain "$FD/wt-plain"
+git -C "$NR" remote add origin "$GH/node-routes.git"; git -C "$NR" remote add elsewhere "$GH/open.git"
+git -C "$NS" remote add upstream "$GH/node-sole.git"   # sole non-origin remote
+git -C "$NF" remote add origin "$OUT"   # folder as an unnamed member's origin
+git init -q "$NP/nested"; git -C "$NP/nested" remote add origin "https://git.example.com/any/plain.git"   # unregistered nested repo
+git init -q "$FP/outer"; mkdir -p "$FP/outer/node-in"; git -C "$FP/outer" remote add origin "https://git.example.com/any/plain.git"
+cat > "$FD/push.json" <<'E'
+{"repos": {"node-knowledge": {"github": "Acct-O/node-knowledge"}, "node-routes": {"github": "acct-o/node-routes"},
+           "node-sole": {"github": "acct-o/node-sole"}, "node-plain": {}, "node-fdir": {}, "outer/node-in": {},
+           "node-bad": {"github": "acct-o/node-knowledge"}, "node-nl": {"github": "acct-o/node-knowledge"},
+           "node-head": {"github": "acct-o/node-knowledge"}, "node-vcs": {"github": "acct-o/node-knowledge"},
+           "node-old": {"github": "acct-o/node-knowledge"},
+           "open": {"github": "acct-o/open"}, "two-knowledge": {"github": "acct-o/two-knowledge"}},
+ "scopes": {"node": {"file": "n", "repos": ["node-*", "outer/node-in"], "confidential": true},
+            "two": {"file": "t", "repos": ["two-knowledge"], "confidential": true}, "atlas": {"file": "a", "repos": ["open"]}}}
+E
+sed 's/"atlas": {/"pair": {"file": "p", "repos": ["node-knowledge"], "confidential": true}, "atlas": {/' "$FD/push.json" > "$FD/pair.json"
+pout() { FRJ="$FD/push.json" fout "$@"; }
+LEASE="refs/heads/claude/topic"
+check "$(pout "$IN" "git push" "git push -u origin HEAD" "git push --set-upstream -q --quiet -n --dry-run --force-with-lease origin HEAD" "git push --force-with-lease=$LEASE:0123abcd -u origin claude/topic" "git push --force-with-lease=$LEASE: -u origin claude/topic" "git push --repo origin" "git push --repo=origin" "git push --repo='origin'" "git push -- origin HEAD" "git push mirror HEAD" "git push ssh443 HEAD" "  git push -u origin HEAD "$'\n')" \
+  "pass pass pass pass pass pass pass pass pass pass pass pass" "the scope's own named and default remotes: flags, finish lease, both --repo forms alone, another owned name, ssh.github.com"
+check "$(pout "$IN/trees/pass" "git push" "git push -u origin HEAD") $(pout "$FD/out/away" "git push") $(pout "$IN/memory" "git push") $(pout "$NP" "git push" "git push origin HEAD" "git push elsewhere HEAD") $(pout "$FD/wt-plain" "git push" "git push origin HEAD") $(pout "$NF" "git push") $(pout "$NP/nested" "git push") $(pout "$FP/outer/node-in" "git push")" \
+  "pass pass pass pass pass pass deny pass pass deny deny deny" "  worktrees, subfolders and unnamed member's own network origin pass; folder origin, nested repo and member below parent repo fail"
+check "$(pout "$IN" "git push elsewhere HEAD" "git push --repo elsewhere" "git push --repo=elsewhere" "git push -n elsewhere HEAD" "git push --dry-run elsewhere HEAD" "git push nosuch" "git push folder HEAD" "git push double HEAD" "git push wronghost HEAD" "git push aliash HEAD" "git push badpath HEAD" "git push dotseg HEAD" "git push query HEAD" "git push frag HEAD" "git push helper HEAD" "git push fileurl HEAD" "git push dotless HEAD" "git push dotssh HEAD")" \
+  "deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny" "foreign name, --repo, dry run, missing name, folder, second foreign push URL, wrong host, lookalike host, alias over https, bad path, query, fragment, helper, file URL: refused"
+check "$(pout "$IN" "git -C '$IN' push" "cd '$IN' && git push" "GIT_DIR='$IN/.git' git push" "git --git-dir '$IN/.git' push" "git --git-dir='$IN/.git' push" "git push $GH/node-knowledge.git HEAD" "git push --repo=$GH/node-knowledge.git" "git push git${AT}github.com:acct-o/node-knowledge.git HEAD" "git push ../open HEAD" "git push acct-o/node-knowledge HEAD")" \
+  "deny deny deny deny deny deny deny deny deny deny" "  S11 refuses every selector and direct address, even owned ones"
+check "$(pout "$IN" "git push --repo origin HEAD" "git push --repo origin --repo origin" "git push -uq origin HEAD" "git push -o ci.skip origin HEAD" "git push -f origin HEAD" "git push --no-verify origin HEAD" "git push origin -u" "git push -- -origin HEAD" "git push origin 'HEAD'" "git push origin HEAD 2>&1" "git push origin HEAD | cat" "git push <<< elsewhere" "git push ''")" \
+  "deny deny deny deny deny deny deny deny deny deny deny deny deny" "  unknown flags, flag combinations, --repo with operands, leading dash after --, quoted ref, redirects and pipes: refused"
+check "$(GIT_DIR="$IN/.git" pout "$IN" "git push") $(GIT_DIR="" pout "$IN" "git push") $(GIT_COMMON_DIR="" pout "$IN" "git push") $(GIT_WORK_TREE="" pout "$IN" "git push") $(pout "$IN" "FOO=1 git push")" \
+  "deny deny deny deny deny" "  inherited GIT_DIR, GIT_COMMON_DIR or GIT_WORK_TREE (even empty) and inline overrides: refused"
+# default remote order: branch.<name>.pushRemote, remote.pushDefault, branch.<name>.remote, origin; case, tag, detached, sole, empty, `.`, broken, newline, bad HEAD
+RT() { git -C "$NR" config "$1" "$2"; }
+RT branch.main.remote elsewhere; R1="$(pout "$NR" "git push" "git push origin")"
+RT remote.pushDefault origin; R2="$(pout "$NR" "git push")"
+RT remote.pushDefault elsewhere; RT branch.main.remote origin; R3="$(pout "$NR" "git push")"
+RT branch.main.pushRemote origin; R4="$(pout "$NR" "git push")"
+RT branch.main.pushRemote elsewhere; R5="$(pout "$NR" "git push")"
+git -C "$NR" checkout -q --detach; R6="$(pout "$NR" "git push")"; RT remote.pushDefault origin; R7="$(pout "$NR" "git push")"
+git -C "$NR" config --unset remote.pushDefault; git -C "$NR" checkout -q main; git -C "$NR" tag main
+R8="$(pout "$NR" "git push")"; git -C "$NR" tag -d main >/dev/null
+git -C "$NR" checkout -q -b Feature/Case; RT branch.Feature/Case.pushRemote elsewhere; R9="$(pout "$NR" "git push")"
+RT branch.Feature/Case.pushRemote origin; R9="$R9 $(pout "$NR" "git push")"; git -C "$NR" checkout -q main
+RT branch.main.pushRemote ""; R10="$(pout "$NR" "git push")"
+git -C "$NR" config --unset branch.main.pushRemote; RT branch.main.remote "."; R10="$R10 $(pout "$NR" "git push")"
+RT branch.main.remote "$GH/node-routes.git"; R10="$R10 $(pout "$NR" "git push")"   # address in default refused in S11
+git -C "$NR" config --unset branch.main.remote
+check "$R1 | $R2 | $R3 | $R4 | $R5 | $R6 | $R7 | $R8 | $R9 | $R10 | $(pout "$NS" "git push" "git push upstream HEAD")" \
+  "deny pass | pass | deny | pass | deny | deny | pass | deny | deny pass | deny deny deny | deny pass" \
+  "  default remote order, detached HEAD, same-name tag, branch case, empty/dot/URL default, and sole non-origin remote"
+# broken config, embedded newline in URL and rewrite config, failed HEAD read
+NB="$FP/node-bad"; git init -q -b main "$NB"; git -C "$NB" remote add origin "$GH/node-knowledge.git"
+printf '[broken\n' >> "$NB/.git/config"; R1="$(pout "$NB" "git push" "git push origin HEAD")"
+git init -q -b main "$FP/node-nl"; python3 -c 'import subprocess,sys; subprocess.run(["git","-C",sys.argv[1],"config","remote.origin.url",sys.argv[2]+"\n"+sys.argv[3]],check=True)' "$FP/node-nl" "$GH/node-knowledge.git" "$GH/node-routes.git"
+R2="$(pout "$FP/node-nl" "git push origin HEAD")"
+printf '[url "https://github.com/acct-o/"]\n\tpushInsteadOf = "https://a/\\nb/"\n' > "$FD/nl-rw.cfg"
+R3="$(GIT_CONFIG_GLOBAL="$FD/nl-rw.cfg" pout "$IN" "git push origin HEAD")"
+git init -q -b main "$FP/node-head"; git -C "$FP/node-head" remote add origin "$GH/node-knowledge.git"; printf 'corrupt\n' > "$FP/node-head/.git/HEAD"
+R4="$(pout "$FP/node-head" "git push")"
+check "$R1 | $R2 | $R3 | $R4" "deny deny | deny | deny | deny" "  broken config, embedded newline in URL or rewrite config, and failed HEAD read: refused"
+# the two reads above stop at rev-parse, so a git that fails one later probe alone; and a legacy remotes file, which get-url reads as origin
+mkdir -p "$T/failgit"; printf '#!/bin/sh\ncase " $* " in *"$FAIL_ON"*) exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/failgit/git"; chmod +x "$T/failgit/git"
+R1="$(for f in " no-such-verb " " symbolic-ref " " config -z --list "; do PATH="$T/failgit:$PATH" FAIL_ON="$f" pout "$IN" "git push" "git push origin HEAD"; done | tr '\n' ' ')"
+git init -q -b main "$FP/node-old"; git -C "$FP/node-old" remote add elsewhere "https://github.com/acct-x/notes.git"
+mkdir -p "$FP/node-old/.git/remotes"; printf 'URL: %s\n' "$GH/node-knowledge.git" > "$FP/node-old/.git/remotes/origin"
+check "$(echo $R1) | $(pout "$FP/node-old" "git push")" "pass pass deny pass deny deny | deny" "  a failed HEAD read or config read alone, and an origin only a legacy remotes file names: refused"
+# a remote handed to a git-remote-<vcs> helper, which get-url does not show; a probe that stalls inside the budget
+git init -q -b main "$FP/node-vcs"; git -C "$FP/node-vcs" remote add origin "$GH/node-knowledge.git"; R1="$(pout "$FP/node-vcs" "git push origin HEAD")"
+git -C "$FP/node-vcs" config remote.origin.vcs leakhelper; R2="$(pout "$FP/node-vcs" "git push origin HEAD" "git push")"
+git -C "$FP/node-vcs" config remote.origin.vcs ""; R3="$(pout "$FP/node-vcs" "git push origin HEAD")"
+mkdir -p "$T/stall"; printf '#!/bin/sh\ncase " $* " in *"${STALL_ON:- config -z --list }"*) sleep 8 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/stall/git"; chmod +x "$T/stall/git"
+RT remote.pushDefault elsewhere; rm -rf "$FL"; R4="$(PATH="$T/stall:$PATH" SECRETS_GUARD_BUDGET=4 pout "$NR" "git push" 2>/dev/null) $(cut -f3,6 "$FL/fence.log" | tr '\t' ,)"
+R5="$(PATH="$T/stall:$PATH" SECRETS_GUARD_BUDGET=6 SECRETS_GUARD_STALL=3 pout "$NR" "git push" 2>/dev/null)"; git -C "$NR" config --unset remote.pushDefault
+R5="$R5 $(SECRETS_GUARD_BUDGET=4 SECRETS_GUARD_STALL=2 pout "$NR" "git push" 2>/dev/null)"
+R6="$(PATH="$T/stall:$PATH" STALL_ON="/node-plain rev-parse " SECRETS_GUARD_BUDGET=3 FRJ="$FD/push.json" fraw "$FD/wt-plain" Bash '{"command": "git push origin HEAD"}' 2>/dev/null | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("could not read repository or remote" in r, "would send its text outside" in r)')"
+check "$R1 | $R2 | $R3 | $R4 | $R5 | $R6" "pass | deny deny | deny | deny git push,out | deny pass | True False" "  a remote with a vcs helper, and a Git probe that stalls within the budget (after a slow start or inside ownership too): refused"
+# rewritten named URLs and login config (GIT_CONFIG_GLOBAL preserved, GIT_CONFIG ignored)
+printf '[remote]\n\tpushDefault = elsewhere\n' > "$FD/route.cfg"
+printf '[url "https://github.com/acct-x/"]\n\tpushInsteadOf = https://github.com/acct-o/\n' > "$FD/rw-out.cfg"
+printf '[url "https://github.com/acct-o/node-knowledge.git"]\n\tpushInsteadOf = https://github.com/acct-x/notes.git\n' > "$FD/rw-in.cfg"
+check "$(GIT_CONFIG_GLOBAL="$FD/route.cfg" pout "$IN" "git push" "git push origin HEAD") $(GIT_CONFIG_GLOBAL="$FD/route.cfg" GIT_CONFIG=/dev/null pout "$IN" "git push") $(GIT_CONFIG_GLOBAL="$FD/rw-out.cfg" pout "$IN" "git push origin HEAD") $(GIT_CONFIG_GLOBAL="$FD/rw-in.cfg" pout "$IN" "git push elsewhere HEAD")" \
+  "deny pass deny deny pass" "  login config applies (GIT_CONFIG ignored): pushDefault and rewritten named URLs (own->foreign denied, foreign->own passes)"
+# multi-scope, open, scratch, torn/absent registry
+check "$(FRJ="$FD/pair.json" fout "$IN" "git push" "git push mirror HEAD") $(FRJ="$FD/pair.json" fout "$NR" "git push" "git push elsewhere")" \
+  "pass deny pass deny" "  a session inside two scopes sends only to what both own"
+PUSHES=("git push elsewhere HEAD" "cd '$OUT' && git push" "git push $GH/open.git HEAD")
+rm -rf "$FL"; pout "$FSCR/$SK/s-1" "git push elsewhere" >/dev/null
+check "$(pout "$OUT" "git push" "git push elsewhere" "git push $GH/node-knowledge.git HEAD") $(cut -f6 "$FL/fence.log") $(FRJ="$FD/torn-out.json" fout "$IN" "${PUSHES[@]}") $(FRJ=/no/such fout "$IN" "${PUSHES[@]}")" \
+  "pass pass pass in pass pass pass pass pass pass" "  open, torn and absent registry pass; scratch-folder session is judged inward (in), not by the out kind"
+# uncertain vs certain prefix, help, mentions, non-push git
+check "$(pout "$IN" 'git -C "$dir" stash push' 'git -C "$dir" log --grep push' "git -C '$IN' stash push" "git -C '$IN' log --grep push" "git push --help" "git push -h" "git -C '$IN' push --help" 'git -C "$dir" push --help' "git stash push -m x" "git log --grep push" "git commit -m 'git push elsewhere'" "git remote get-url --push elsewhere" "echo git push elsewhere" "git subtree split -P a")" \
+  "deny deny pass pass pass pass pass deny pass pass pass pass pass pass" "  uncertain prefix refuses with folder hint and typed-out passes; help, another verb and mentions pass"
+# all 12 findings from #2135's two build fix rounds + child-shell, eval, substitution, continued line, options before push, wrappers
+check "$(EMPTYV="" pout "$IN" 'git push $EMPTYV elsewhere HEAD' 'git push -- $EMPTYV elsewhere HEAD' "cd '$OUT' && true || cd -; git push" "cd '$OUT'; test -f x && cd '$IN'; git push" "cd '$OUT' || { echo no; cd '$IN'; }; git push" "pushd '$OUT' || popd; git push" "git rebase origin/main topic && git push" "git stash branch saved; git push" "git checkout topic && git push" "git checkout -- f && git push" "false || (cd '$IN' && git push)" "false || { cd '$IN' && git push; }")" \
+  "deny deny deny deny deny deny deny deny deny deny deny deny" "  #2135 round 1 findings (1/1, 1/3, 1/5, 1/9, 1/12): all compound and variable forms refused"
+check "$(pout "$IN" 'R=elsewhere; { R=origin; ls; } | cat; git push $R HEAD' 'R=elsewhere; R=origin | cat; git push $R HEAD' 'R=elsewhere; R=origin & git push $R HEAD' 'if false; then R=origin; fi; git push $R HEAD' 'R=elsewhere; R=origin bash -c "git push $R HEAD"' 'R=elsewhere; R=origin eval git push $R HEAD' "[ -d / ] || D='$IN'; git -C \"\$D\" push" "D=''; [ -d / ] || D='$IN'; git -C \"\$D\" push" "D='$IN'; bash -c 'git -C \"\$D\" push'" "R=origin; bash -c 'git push \$R HEAD'" "GIT_DIR='$IN/.git' bash -c 'unset GIT_DIR; git push'" "GIT_DIR='$IN/.git' bash -c 'env -u GIT_DIR git push'" "GIT_DIR='$IN/.git' bash -c 'env -i git push'" "R=origin; eval 'R=elsewhere'; git push \$R HEAD")" \
+  "deny deny deny deny deny deny deny deny deny deny deny deny deny deny" "  #2135 round 2 findings (2/1, 2/2, 2/5, 2/7, 2/8, 2/9): all refused"
+check "$(pout "$IN" "bash -c 'git push origin HEAD'" "timeout 60 git push origin HEAD" 'r="$(git push origin HEAD)"' "git add . && git push origin HEAD" "/usr/bin/git push origin HEAD" "eval git push origin HEAD" "if ! git push origin HEAD; then echo no; fi" "$(printf 'git \\\npush origin HEAD')" "git --attr-source HEAD push origin HEAD" "git --shallow-file /x push origin HEAD" "git -c push.default=current push origin HEAD" "git --work-tree . push origin HEAD" "echo origin | xargs git push")" \
+  "deny deny deny deny deny deny deny deny deny deny deny deny deny" "  child shell, wrapper, substitution, eval, if, continued line, options before push and xargs: refused"
+# round 1 item 4, round 2 item 2, and four-tool priority over bad push
+check "$(FRJ="$FD/push.json" fraw "$IN" Bash '{"command": "D=\"/a b\"; H=\"$D/bin/hail\"; \"$H\" --text x; git push elsewhere"}' | grep -c 'hail --text') $(FRJ="$FD/push.json" fraw "$IN" Bash '{"command": "H=hail; H=true bash -c \"$H a --text b\""}' | grep -c 'hail --text') $(FRJ="$FD/push.json" fraw "$IN" Bash '{"command": "git push \"$NO_SUCH\"; hail abc123 --text hello"}' | grep -c 'hail --text')" \
+  "1 1 1" "  existing four-tool denials (1/4, 2/2, and beside a bad push) keep their own denial"
+# fence.log, refusing scope, out?, sanitized denial, folder hint, timeout table
+rm -rf "$FL"; FRJ="$FD/pair.json" fout "$IN" "git push mirror HEAD" >/dev/null
+check "$(cut -f2,3 "$FL/fence.log")" "$(printf 'pair\tgit push')" "  the row names the refusing scope (pair)"
+rm -rf "$FL"; pout "$IN" "git push" "git push elsewhere THE-WORDS" "echo 'x; git push elsewhere" '$X a; git push' '$X a; git $Y push' >/dev/null
+check "$(cut -f2- "$FL/fence.log" | tr '\t\n' ',;')" "node,git push,-,s-1,out;node,git push,-,s-1,out?;node,git push,-,s-1,out;node,git push,-,s-1,out;" \
+  "  fence.log names the verb alone; unread push text is counted (out?), recognized pushes are denied (out)"
+PWHY() { FRJ="$FD/push.json" fraw "$IN" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1")" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`git push`" in r, "`node`" in r, "Owner" in r, "pickup seed --from node" in r, "git push -u origin claude/<branch>" in r, any(w in r for w in ("THE-WORDS", "s3cr", "fatal:")))'; }
+check "$(for r in dotless dotssh wronghost aliash badpath dotseg query frag helper fileurl folder double; do PWHY "git push $r HEAD"; done | sort | uniq -c | tr -s ' ')" " 12 True True True True False False" "  each refused address is refused as foreign, not as unreadable"
+check "$(PWHY "git push elsewhere THE-WORDS"; PWHY "git push cred THE-WORDS"; PWHY "git push nosuch"; PWHY "git -C '$IN' push"; PWHY "git push $GH/node-knowledge.git HEAD"; PWHY 'git -C "$dir" stash push')" \
+"True True True True False False
+True True True True False False
+True True True True True False
+True True True True True False
+True True True True True False
+True True True True True False" \
+  "  sanitized denial: foreign target gives handoff alone, unsupported/unreadable/uncertain gives separate-call hint, never args, creds or git errors"
+rm -rf "$FL"
+check "$(SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=3 pout "$IN" "git push" "git push -u origin HEAD" "git push elsewhere HEAD" "git push mirror HEAD" "git push $GH/node-knowledge.git HEAD" "git -C '$IN' push" "cd '$IN' && git push" "GIT_DIR='$IN/.git' git push" 2>/dev/null) $(SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=3 GIT_DIR="" pout "$IN" "git push" 2>/dev/null) $(SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=3 FPD="$IN" FTP="$SF/s-1.jsonl" pout "$OUT" "git push" 2>/dev/null) $(SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=3 FPD="$IN" FTP="$SF/s-1.jsonl" FRJ="$FD/pair.json" fout "$NR" "git push" 2>/dev/null) $([ -e "$FL/fence.log" ] && echo logged || echo quiet)" \
+  "pass pass deny deny deny deny deny deny deny deny deny quiet" "  timeout table: over budget allows only selectorless empty/origin when cwd is in every enclosing scope, with no log"
+# zero git probes on non-pushes, bounded work on a long bad line, internal parse error fails closed
+cat > "$T/no_git.py" <<'PY'
+import importlib.util as u, subprocess, sys, time, types
+s = u.spec_from_file_location("sg", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+import secrets_out
+old = types.SimpleNamespace(look_form=lambda p: "/x/repo", passed=lambda p: False)   # a core with no `land`
+assert secrets_out._safe_path(old, "/nas/a/../../x/repo") is None and secrets_out._safe_path(old, "/x/repo") == "/x/repo"
+orig, orig_parse = subprocess.Popen, secrets_out._parse_push
+def boom(*a, **k): raise AssertionError("git called: %r" % (a,))
+subprocess.Popen = boom   # subprocess.run starts through it too
+try:
+    for c in ("git status", "git log --grep push", "git stash push -m x", "git push --help", "echo git push elsewhere"):
+        assert secrets_out.judge(g.HELPERS, c, sys.argv[2], [("node", [sys.argv[2]])])[0] is None, c
+    t0 = time.monotonic()
+    assert secrets_out.judge(g.HELPERS, "git push " + "a" * 100000 + "!", sys.argv[2], [("node", [sys.argv[2]])])[0] == "out"
+    assert secrets_out.judge(g.HELPERS, "$X a; " + "git -a " * 8000, sys.argv[2], [("node", [sys.argv[2]])])[0] is None
+    assert secrets_out.PUSHES.search("git -a " * 8000) is None and time.monotonic() - t0 < 3.0
+    secrets_out._parse_push = lambda cmd: (_ for _ in ()).throw(ValueError("boom"))
+    assert secrets_out.judge(g.HELPERS, "git push origin HEAD", sys.argv[2], [("node", [sys.argv[2]])])[0] == "out"
+    class Held:   # a git asleep in the kernel: the kill does not end it, so a wait for it never returns
+        killed = False
+        def __init__(self, *a, **k): pass
+        def communicate(self, timeout=None): raise subprocess.TimeoutExpired("git", timeout)
+        def kill(self): Held.killed = True
+        def wait(self, *a, **k): raise AssertionError("waited for a held git")
+        __exit__ = wait
+        def __enter__(self): return self
+    subprocess.Popen = Held
+    assert secrets_out._git(g.HELPERS, sys.argv[2], None, "config", "-z", "--list") is None and Held.killed
+finally:
+    subprocess.Popen, secrets_out._parse_push = orig, orig_parse
+print("ok")
+PY
+check "$(python3 "$T/no_git.py" "$SG" "$IN")" "ok" "  no git work on non-pushes; a long bad line and a run of git options are bounded; an internal parse error denies; a held git is never waited for"
 
 echo "each login's text stores, and mdfind (cr-s2-redo S4)"
 HT='~'; HV='$HOME'; HB='${HOME}'; STW="$FH/seat-z"; mkdir -p "$STW"; cp "$FD/acc.json" "$FD/acc-kept.json"   # a login the registry keeps off the .claude* names
@@ -1539,7 +1716,10 @@ for cwd, tool, inp in json.loads(sys.argv[2]):
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            g.main(json.dumps({"hook_event_name": "PreToolUse", "cwd": cwd, "tool_name": tool, "tool_input": inp, "session_id": "s-1"}))
+            ev = {"hook_event_name": "PreToolUse", "cwd": cwd, "tool_name": tool, "tool_input": inp, "session_id": "s-1"}
+            if len(sys.argv) > 3:
+                ev["transcript_path"] = sys.argv[3]
+            g.main(json.dumps(ev))
     except LookedUp as e:
         out.append(str(e)); continue
     out.append("deny" if '"deny"' in buf.getvalue() else "pass")
@@ -1554,6 +1734,10 @@ NASCASES=$(python3 -c 'import json,sys; n, h, o, t = sys.argv[1:5]; b = lambda c
 check "$(FENV env SECRETS_GUARD_DIR="$SGV/_secrets" python3 "$T/nas_spy.py" "$SG" "$NASCASES" 2>&1)" \
   "pass pass pass pass pass pass pass deny pass pass pass deny deny" \
   "  nothing under the root is stat'd, resolved, globbed or handed to git: as typed, left by .., passed through, a walk, a glob, a cwd there, a link past it"
+git init -q "$NAS/projects/repo"; git -C "$NAS/projects/repo" remote add origin "$GH/node-knowledge.git"
+NASPUSH=$(python3 -c 'import json,sys; n = sys.argv[1]; print(json.dumps([[n + "/projects/repo", "Bash", {"command": "git push"}], [n + "/a/../../projects/node-knowledge", "Bash", {"command": "git push"}]]))' "$NAS")
+check "$(FENV env CLAUDE_REPOS_JSON="$FD/push.json" CLAUDE_PROJECT_DIR="$IN" python3 "$T/nas_spy.py" "$SG" "$NASPUSH" "$SF/s-1.jsonl" 2>&1)" \
+  "deny deny" "  a push from a cwd under or passing through the NAS root is refused with zero lookups or git calls on the mount"
 NASEMPTY=$(python3 -c 'import json,sys; n, o = sys.argv[1:]; b = lambda c: [o, "Bash", {"command": c}]; print(json.dumps([
   [o, "Read", {"file_path": n + "/projects/repo/.env"}], [o, "Edit", {"file_path": n + "/share/.env.production"}],
   b("cd %s/projects/repo && cat .env" % n), b("cd %s/projects/repo && cat .env.example" % n),

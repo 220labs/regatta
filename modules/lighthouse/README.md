@@ -522,10 +522,17 @@ list of commands that send text out and name no file path: atlas's `bulletin.py 
 `pbcopy`, and wharf-runs' `hail` with `--text` or `--file`; each by its file name, after a `cd`, a pipe, `bash -c` or
 `regatta` too. Reading forms pass, and so does a tool that runs one of them itself (`scope-pass record`). The refusal
 names the way to hand work out, `pickup seed --from <scope>`. Its `fence.log` line has the kind `out`, the cwd `-` and
-the tool's name; the fence's own lines say `in`, and `out?` marks text that names a listed tool and could not be
+the tool's name; the fence's own lines say `in`, and `out?` marks text that names a listed tool or a `git push` and could not be
 read whole, whose command stands in a variable it cannot tell, or that hands a listed tool a list (`"$@"`) or a
 variable set to its sending flag, which passes. It holds past the budget (without a log line), and stops accidents: a script that posts by
 itself is not seen.
+
+`git push` from inside passes only as one literal call by itself, in the current checkout, to a configured remote (named,
+or Git's default) whose every push address belongs to each enclosing scope: a repo the registry names under `github`, or
+the checkout's own `origin` where it names none. A folder selector (`cd … &&`, `-C`, `--git-dir`, `GIT_DIR`), a direct
+address, a variable, a wrapper or any joined command is refused with a hint to push by itself. A foreign address is
+refused with the hand-out road. Past the budget no Git runs: only a push with no target, or to `origin`, passes there,
+from a folder inside every enclosing scope. A Git query that stalls within the budget refuses.
 
 **Every CLI, one rule set** (since 2026-10-29, the owner's D2-A in docs/codex-agy-gaps-2026-10-29.md): a Codex
 or Antigravity session, hand-started or Orca's, meets `secrets_guard` and wharf's checkpoint through its own

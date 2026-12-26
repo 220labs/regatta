@@ -242,8 +242,8 @@ def _gate() -> tuple:
         raw = sys.stdin.read()
     except (OSError, ValueError):   # fails open, as main's own read always did
         sys.exit(0)
-    global PARENT
-    PARENT = os.getpid()
+    global PARENT, STARTED
+    PARENT, STARTED = os.getpid(), time.monotonic()
     try:
         r, w = os.pipe()
         pid = os.fork()
@@ -287,7 +287,7 @@ def _gate() -> tuple:
     return raw, None, True
 
 
-PARENT = None   # the process that forked the checks (fence_log asks)
+PARENT = STARTED = None   # the process that forked the checks (fence_log asks), and when (secrets_out's probes end before it gives up)
 POLICY = {}   # completed policy reads from the child; fallback never reopens their sources
 RAW, VERDICT_W, TEXT_ONLY = _gate() if __name__ == "__main__" else (None, None, False)
 
@@ -2655,9 +2655,9 @@ def fence(data):
                                        anchor=str(_path_key("projects", Path.home() / "projects") / anchor))
     if tool == "Bash" and fences.within:
         import secrets_out   # here, never at the top of the hook: a broken copy costs the out kind, not every guard
-        kind, sent, why = secrets_out.judge(HELPERS, inp.get("command") or "", cwd, fences.within)
+        kind, sent, why, scope = secrets_out.judge(HELPERS, inp.get("command") or "", cwd, fences.within)
         if kind:
-            fence_log(fences.within[0][0], sent, "-", data.get("session_id"), kind)
+            fence_log(scope, sent, "-", data.get("session_id"), kind)
         return why
     return None
 
