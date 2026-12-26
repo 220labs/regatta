@@ -4,6 +4,7 @@
 
 - Sparks no longer drops an intake command for a pass ("could not start (PermissionError)") when macOS refuses the
   worker's own setpgid a moment before the group its parent set shows: the worker waits for the group, up to a second.
+- Sparks no longer logs "could not start (BlockingIOError)" for an intake command that ran: it keeps the exit code.
 - `bin/navigate`, the navigator, and its suite move in from the layer (coding-scope S5). The organization profiles are read
   through the config dir's `sextant/organizations` (else the overlay's `organizations/` until its links make the key), and a
   folder that cannot be read is an error: no meeting reads as the owner's own for want of the profiles. The Google client

@@ -2327,7 +2327,7 @@ def intake_command(command, fh, timeout=60):
                     os.killpg(child, signal.SIGKILL)  # a straggler must not outlive the leader
                 except (ProcessLookupError, PermissionError):
                     pass
-                error = os.read(errors, 100)
+                error = open(errors, "rb", 0, closefd=False).read(100)  # None where the other end closes late
                 if error:
                     name, _, number = error.decode(errors="replace").partition(":")
                     if number.isdigit():  # OSError(errno, …) is the errno's own subclass: NotADirectoryError…

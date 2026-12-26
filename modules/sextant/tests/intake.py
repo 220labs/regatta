@@ -40,10 +40,10 @@ class IntakeTests(unittest.TestCase):
     def command(self, code, label="fixture"):
         return {"command": [sys.executable, "-c", code], "label": label}
 
-    def pass_command(self, *args, fast_timeout=False, slow_start=False, late_group=False):
+    def pass_command(self, *args, fast_timeout=False, slow_start=False, late_group=False, late_close=False):
         self.config.write_text(json.dumps(self.cfg))
         command = [sys.executable, str(SPARKS), *args]
-        if fast_timeout or slow_start or late_group:
+        if fast_timeout or slow_start or late_group or late_close:
             harness = self.root / "timeout.py"
             harness.write_text(
                 "import fcntl, os, runpy, sys, time\nfrom pathlib import Path\n"
@@ -69,6 +69,13 @@ class IntakeTests(unittest.TestCase):
                  "        raise PermissionError(1, 'the other side is setting it')\n"
                  "os.setpgid, os.getpgrp = setpgid, lambda: stale.pop() if stale else real_getpgrp()\n"
                  if late_group else "") +
+                # the error pipe's other end still open once the command has ended: an empty read, not its end
+                ("real_pipe, held = os.pipe, []\n"
+                 "def pipe():\n"
+                 "    ends = real_pipe()\n"
+                 "    held.append(os.dup(ends[1]))\n"
+                 "    return ends\n"
+                 "os.pipe = pipe\n" if late_close else "") +
                 "sys.argv = sys.argv[1:]\n"
                 "module = runpy.run_path(sys.argv[0], run_name='intake_test')\n"
                 "original = module['intake_command']\n"
@@ -282,6 +289,14 @@ class IntakeTests(unittest.TestCase):
         self.cfg["intake"] = [self.command("open(%r, 'w')" % str(self.marker))]
         self.assertIn("nothing new", self.run_pass("-v", late_group=True))
         self.assertTrue(self.marker.exists(), self.log.read_text())
+
+    def test_an_error_pipe_that_closes_late_keeps_the_exit_code(self):
+        self.cfg["intake"] = [self.command("raise SystemExit(7)", "failed")]
+        self.run_pass(late_close=True)
+        self.assertIn("failed: exit 7 — pass continues", self.log.read_text())
+        self.cfg["intake"] = [{"label": "absent", "command": [str(self.root / "no-such-program")]}]
+        self.run_pass(late_close=True)
+        self.assertIn("absent: could not start (FileNotFoundError)", self.log.read_text())
 
     def test_unencodable_tilde_word_is_an_invalid_entry(self):
         # expanduser's pwd lookup raises on a lone surrogate after "~": the entry, never the pass
