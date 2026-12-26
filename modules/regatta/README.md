@@ -26,6 +26,7 @@ dependency by bare name.
 | `libexec/agy-release` | `regatta agy-release REV VERSION OUT [--reader]`: the files of a kit release from one published revision, ready to sign (below) |
 | `libexec/agy-rehearse` | `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]`: that release tried in two empty homes before anyone gets it (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |
+| `libexec/gh-calls` | `regatta gh-calls [--hour RESET]`: this user's local GitHub reply counts, largest first, beside GitHub's last Used value (below) |
 
 `cost tokens [--provider google|openai] [--model M] [--at YYYY-MM-DD] --input N --output N [--cache N]` prices the
 Gemini 4 families' (Argon, Carbon, Neon, Hydrogen) and Codex's token totals per model (`--model`: `gemini-4-neon-high`,
@@ -458,6 +459,32 @@ ask it before they call GitHub (hookwatch keeps a copy of its reading, as it loa
 origin's GitHub slug until github-optional S4.
 
 ## GitHub's REST limit
+
+`common.api()` and wharf-runs' ghpoll REST road keep best-effort reply counts in
+`regatta/gh-calls/<uid>/calls.sqlite3` in the user's cache folder, beside the ETag bodies below (`REGATTA_GH_CALLS_DIR`
+names another folder for one process or a suite; it must be the user's alone, 0700, or nothing is recorded). `regatta gh-calls` reads the current windows in full
+and names each earlier one it still keeps, a line each;
+`regatta gh-calls --hour RESET` reads the window whose `X-RateLimit-Reset` epoch the report prints.
+Each resource/window lists programs and routes by counted replies, then free replies, largest first,
+with their total, the last observed `X-RateLimit-Used`, and the difference (`unseen`, clamped at zero).
+GraphQL replies already sent through `common.api()` are recorded too; their Used value is points,
+so the report prints it beside the reply count without inferring an unseen count.
+This is this Unix user's view on this machine; multiple credentials may contribute, and calls outside the
+two readers remain unseen. A window is GitHub's reset time, which need not be a wall-clock hour boundary.
+
+The core owns the recorder and read-only command because both API readers share it. Only the reset,
+resource, Used, program basename with a known plain verb, placeholder route, counted/free totals and
+observation time are stored. Queries and bodies never reach the record; owners, repos, ids, SHAs and
+whole branch/ref/content tails become placeholders. Unknown routes lose their tail too, including
+for confidential repositories. A 304 or a rate-limit refusal with zero remaining allowance is free, GraphQL's
+(a 200 whose `errors` name the limit) included.
+A permission 403 that consumes the last allowance is counted: the error message is classified in memory,
+and only the resulting flag reaches the recorder. Counts with
+missing or malformed rate headers are dropped. Writes prune resets older than 48 hours, reuse freed
+pages, cap the database at about 2 MiB, wait at most 20 ms for each lock and never for the disk; a full, busy or
+unwritable record drops the observation, and a damaged one (a power cut can tear it) is removed so that the next
+reply starts a new one. The report opens the database read-only, waits up to two seconds for a writer, says so and
+exits 1 when it cannot read the record, and makes no API call.
 
 `common.api`, the core's one REST caller, makes a GET of an open registry repo conditional on the ETag of its
 last answer (gh-etag, 2026-12-10). GitHub answers an unchanged resource with 304, which costs nothing of a login's

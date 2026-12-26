@@ -33,8 +33,8 @@ def rate_pause(text, now):
         return 60.0
 
 
-def response(text):
-    """gh api --include's last response (redirects may precede it)."""
+def responses(text):
+    """Every included reply in order; preceding redirects have no terminal body."""
     text = text.replace("\r\n", "\n")
     while True:
         match = re.match(r"HTTP/[\d.]+ (\d{3})[^\n]*\n", text)
@@ -43,10 +43,38 @@ def response(text):
         head, sep, body = text.partition("\n\n")
         if not sep:
             raise ValueError("missing HTTP headers")
-        if body.startswith("HTTP/"):
+        more = body.startswith("HTTP/")
+        yield int(match[1]), headers(head), "" if more else body
+        if more:
             text = body
             continue
-        return int(match[1]), headers(head), body
+        return
+
+
+def response(text):
+    """gh api --include's last response (redirects may precede it)."""
+    last = None
+    for last in responses(text):
+        pass
+    return last
+
+
+def record_reply(args, text, core):
+    """Observe only the REST road that already includes headers, before a refusal can raise."""
+    if args[:2] != ("gh", "api") or len(args) < 3 or "--include" not in args:
+        return
+    try:
+        common = core()
+        record = getattr(common, "gh_call_record", None)
+        classify = getattr(common, "gh_call_limited", None)
+        if record is not None:  # an older installed core leaves observation off
+            for status, h, body in responses(text):
+                if classify is not None and classify(status, body):
+                    record(status, args[2], h, limited=True)
+                else:
+                    record(status, args[2], h)
+    except Exception:  # noqa: BLE001  # cq: broad-except optional reply counts never change the CI verdict
+        pass
 
 
 def is_read(args):

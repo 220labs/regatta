@@ -2,10 +2,17 @@
 
 ## Unreleased
 
+- The GitHub call record holds up under threads and load: it never opens its database outside SQLite (which dropped
+  another thread's lock), replaces a damaged one, waits for no disk sync and no program, lives in the user's cache folder
+  (a file in the config dir fails a builder's check), loads once however many threads ask first, allows for a slow clock, and counts a GraphQL refusal at an exhausted limit as free. `regatta gh-calls` waits for
+  a writer, says when it cannot read the record, and lists the earlier windows it keeps (gh-call-record, 2026-12-26).
 - vendor-github-parity-redo S5 (2026-12-26): `run_context.session()` names the process of the nearest session a caller is in, for the mark
   of wharf's `gh-owner`.
+- GitHub call accounting keeps `build-review prepare` distinct and classifies exhausted-limit refusals from transient error messages, so a permission 403 consuming the final allowance is charged; error bodies stay off disk (gh-call-record review fixes, 2026-12-26).
+- `common.api()` records redirect replies before urllib consumes them, with one observation for each terminal reply; GitHub call attribution keeps established `pr` verbs including `restack` (gh-call-record review fixes, 2026-12-26).
 - `libexec/agy-rehearse` stops on a Ctrl-C, a TERM or a closed window that lands while Python finalises a command it ran (it went on
   to the end and could exit 0), and no longer stands still for good on one that lands as it starts to wait for a command.
+- `common.api()` records GitHub reply counts by reset, resource, program and redacted route; `regatta gh-calls` reads the local 48-hour record, largest first, beside GitHub's last Used value (gh-call-record, 2026-12-26).
 - vendor-github-parity-redo S12 (2026-12-26): the run record keeps the run's own repository and branch, each
   `[OWNER/NAME, branch]` pair a stamp gives (`own`), and `own_unknown`, which stays once a session's stamp gave none, its
   first came late (`late`) or a record older than the field stood. `run_context.start_own(folder)` reads the origin and the branch, two seconds each.

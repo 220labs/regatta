@@ -5335,17 +5335,21 @@ _ETAG_OPEN = {}          # {"sig": the registry file's stat when read, "open": i
 _ETAG_TAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]*"')   # an entity-tag a header can carry; any other is no file
 
 
+def _cache_base():
+    """This user's cache folder on this machine: never the config dir, whose files a builder's check lists."""
+    home = os.path.expanduser("~")
+    xdg = os.environ.get("XDG_CACHE_HOME") or ""
+    return (os.path.join(home, "Library", "Caches") if os.uname().sysname == "Darwin"
+            else xdg if os.path.isabs(xdg) else os.path.join(home, ".cache"))   # a relative one is ignored (XDG)
+
+
 def _etag_dir():
     on = os.environ.get("REGATTA_GH_ETAG", "")
     if on == "0" or (on != "1" and API != "https://api.github.com"):
         return None
     if config_line("regatta/gh-etag").strip().lower() == "off":
         return None
-    home = os.path.expanduser("~")
-    xdg = os.environ.get("XDG_CACHE_HOME") or ""
-    base = (os.path.join(home, "Library", "Caches") if os.uname().sysname == "Darwin"
-            else xdg if os.path.isabs(xdg) else os.path.join(home, ".cache"))   # a relative one is ignored (XDG)
-    return os.path.join(base, "regatta", "gh-etag")
+    return os.path.join(_cache_base(), "regatta", "gh-etag")
 
 
 def _etag_open(path):
@@ -5421,6 +5425,94 @@ def _etag_write(f, etag, raw):
                 os.remove(tmp)
 
 
+_GH_CALLS = None
+_GH_CALLS_LOAD = threading.Lock()   # load_source takes none: a second thread would run the module again
+
+
+def gh_calls_dir():
+    """This Unix user's record on this machine. Named by the user alone: a machine's name can change under
+    a Mac session, and asking for the stable one starts a program, which a reply must never wait on."""
+    named = os.environ.get("REGATTA_GH_CALLS_DIR")
+    return Path(named).expanduser() if named else Path(_cache_base()) / "regatta" / "gh-calls" / str(os.getuid())
+
+
+def gh_call_limited(status, body, graphql=False):
+    """Classify transient error JSON; a permission 403 can consume the final allowance. GraphQL
+    refuses an exhausted limit with a 200 whose `errors` say so."""
+    if status == 429:
+        return True
+    if status != 403 and not (graphql and status == 200):
+        return False
+    try:
+        data = json.loads(body)
+        if status == 200:
+            errors = data.get("errors") if isinstance(data, dict) else None
+            return any(isinstance(e, dict) and str(e.get("type")).startswith("RATE_LIMIT") for e in errors or ())
+        return isinstance(data, dict) and "rate limit" in str(data.get("message") or "").lower()
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
+def gh_call_record(status, path, headers, limited=False):
+    global _GH_CALLS
+    try:
+        if _GH_CALLS is None:
+            with _GH_CALLS_LOAD:
+                if _GH_CALLS is None:
+                    _GH_CALLS = load_source("regatta_gh_calls", Path(__file__).with_name("gh_calls.py"))
+        _GH_CALLS.record(gh_calls_dir(), status, path, headers, limited=limited)
+    except Exception:  # noqa: BLE001  # cq: broad-except a missing recorder must never cost an API answer
+        pass
+
+
+class _GhReplyObserver(urllib.request.BaseHandler):
+    # Observe the raw reply before HTTPErrorProcessor follows redirects or raises HTTPError.
+    handler_order = 0
+
+    def http_response(self, request, response):
+        limited = False
+        graphql = urllib.parse.urlsplit(request.full_url).path == "/graphql"
+        if (response.status == 403 or (graphql and response.status == 200)) \
+                and response.headers.get("X-RateLimit-Remaining") == "0":
+            # Classify once, in memory, and replay the same bytes to urllib's error handling and api().
+            import io
+            try:
+                raw = response.read()
+            except Exception:  # noqa: BLE001  # cq: broad-except optional classification cannot change the API status
+                if response.status == 200:
+                    raise  # as api()'s own read of the body would
+                raw = None
+            if raw is not None:
+                buffered = urllib.response.addinfourl(io.BytesIO(raw), response.headers, request.full_url, response.status)
+                buffered.msg = response.msg
+                response.close()
+                response = buffered
+                limited = gh_call_limited(response.status, raw, graphql)
+        if limited:
+            gh_call_record(response.status, request.full_url, response.headers, limited=True)
+        else:
+            gh_call_record(response.status, request.full_url, response.headers)
+        return response
+
+    https_response = http_response
+
+
+def _gh_urlopen(request, timeout):
+    """Keep urlopen's configured handlers, with observation confined to this request and its redirects."""
+    import copy
+    base = urllib.request._opener
+    if base is None:
+        base = urllib.request.build_opener()
+        urllib.request.install_opener(base)  # the same lazy default, including cached proxies, as urlopen
+    opener = urllib.request.OpenerDirector()
+    opener.addheaders = base.addheaders[:]
+    for handler in base.handlers:
+        # Each handler's parent must be this opener for redirects; leave the shared opener untouched.
+        opener.add_handler(copy.copy(handler))
+    opener.add_handler(_GhReplyObserver())
+    return opener.open(request, timeout=timeout)
+
+
 def api(method, path, body=None, tok=None, timeout=15, _plain=False):
     """One request. Returns (status, decoded JSON or None); status 0 means it never got an
     answer (no token, offline, timeout). A GET of an open repo is conditional on its last
@@ -5445,7 +5537,7 @@ def api(method, path, body=None, tok=None, timeout=15, _plain=False):
         headers["If-None-Match"] = kept["etag"]
     req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _gh_urlopen(req, timeout) as r:
             raw = r.read()
             got = json.loads(raw) if raw else None   # a body that does not parse is never kept
             etag = r.headers.get("ETag") if f and r.status == 200 and getattr(r, "headers", None) else None

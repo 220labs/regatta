@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - run-memory-cap (2026-12-26, logbook #6566): on a systemd machine each dispatched run's unit carries its own
   `MemoryMax` (`wharf-runs/run-memory-cap`, changed live with `regatta limit set`: by default a quarter of the machine's
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its
@@ -32,6 +33,7 @@
   judges as before. A reader that fetches nothing, a probe and a word that is no full sha ask for none, and a tip origin does not
   give still holds: it is asked for again only after the caller's GitHub recheck (`tips_asked` in `after-landed.json`)
   (`tests/test_landed_tips.py`).
+- `check_ci` records ghpoll's REST replies through the core's GitHub call recorder before handling refusals; 304s and exhausted-limit replies stay visible without changing the CI wait (gh-call-record, 2026-12-26).
 - remedy-wall S1 (2026-12-26, docs/remedy-wall-2026-12-26.md): a `sandbox` remedy's judge is asked whether the builder's
   snapshot is still there, repaired and not weakened (`remedy.QUESTIONS`, `judge --question sandbox`), where the merge's
   question refused honest repairs. The question goes through the size check, every scope, the pieces and each ask; the

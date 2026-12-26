@@ -637,6 +637,7 @@ class CI:
             if isinstance(stderr, bytes):
                 stderr = _decode_pipe(stderr, None)
         p = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+        ghpoll.record_reply(args, p.stdout, self._core)
         if args[0] == "gh" and p.returncode:
             pause = ghpoll.rate_pause(p.stdout + "\n" + p.stderr, time.time())
             if pause is not None:

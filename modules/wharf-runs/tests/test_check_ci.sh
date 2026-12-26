@@ -4846,6 +4846,36 @@ First step description.
         self.assertEqual(ps.stdout.strip(), '', 'the helper outlived its check')
 
 
+    def test_rest_reply_counts_precede_limit_refusal_and_leave_other_roads_alone(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        seen = []
+        core = types.SimpleNamespace(gh_call_record=lambda *a: seen.append(a))
+        ci = m.CI(self.wt, self.out, 1, False)
+        ci.common = core
+        path = 'repos/example/checks/branches/topic/secret?head=private'
+        args = ('gh', 'api', path, '--method', 'GET', '--include')
+        reset = int(time.time()) + 1800
+        for status, rc in ((200, 0), (304, 1), (403, 1)):
+            raw = ('HTTP/2.0 %d\nX-RateLimit-Reset: %d\nX-RateLimit-Resource: core\n'
+                   'X-RateLimit-Used: 5000\nX-RateLimit-Remaining: 0\n\n{}' % (status, reset))
+            proc = types.SimpleNamespace(returncode=rc, communicate=lambda **kw: (raw, ''))
+            with patch.object(m.subprocess, 'Popen', return_value=proc):
+                if status == 403:
+                    with self.assertRaises(m.RateLimited):
+                        ci._run_once(*args, ok=(0, 1), raw=True)
+                else:
+                    ci._run_once(*args, ok=(0, 1), raw=True)
+            self.assertEqual(len(seen), (200, 304, 403).index(status) + 1)
+            self.assertEqual(seen[-1], (status, path, m.ghpoll.headers(raw.split('\n\n')[0])))
+        m.ghpoll.record_reply(('gh', 'pr', 'view'), raw, lambda: core)
+        m.ghpoll.record_reply(('gh', 'api', path), raw, lambda: core)
+        m.ghpoll.record_reply(args, 'no headers', lambda: core)
+        m.ghpoll.record_reply(args, raw, lambda: None)  # older core
+        self.assertEqual(len(seen), 3)
+        core.gh_call_record = lambda *a: (_ for _ in ()).throw(OSError('unwritable'))
+        m.ghpoll.record_reply(args, raw, lambda: core)
+
     def ci_module(self):
         # loaded under the case's environment: its knobs (CHECK_CI_*) are read once, at load, and a
         # caller's shell that exported one must not reach the cases

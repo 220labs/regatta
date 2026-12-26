@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The tug's alarm regression intercepts the core's current `_gh_urlopen` transport and asserts that it was reached, preserving its check that an API read cannot swallow the pass deadline (gh-call-record, 2026-12-26).
 - held-orphans-steps S5 (2026-12-26): an input of the held-orphans sweep that has not read for 24 h raises one card, on the
   new key kind `orphans` (`[orphans, repo, branch, input]`, source `orphans`). `lander_tick.Streaks` keeps the streak in
   the tick's log: a `wait` line when the input first fails, a `whole` line when it reads again or nothing is left to read.

@@ -3481,6 +3481,9 @@ echo "gh-etag: common.api's GETs of an open repo are conditional on the last ETa
 check "$(python3 -I "$M/tests/gh_etag.py" "$M/hooks" 2>&1)" "ok" \
   "  a 304 reads as the kept body; a change, no ETag, a POST, a token, a spoilt file, a sealed repo, the off switches"
 
+python3 -I "$M/tests/gh_calls_test.py"
+check "$?" 0 "gh-calls: counted and free replies, private paths, concurrent writers, retention and read-only report"
+
 echo "repo_name_guard: shared naming policy, _ov_guarded and unchanged gather_fence (names-open S1)"
 check "$(python3 -I "$M/tests/repo_name_guard.py" "$M/hooks" 2>&1)" "ok" \
   "  config and registry guards, guarded child keys, aliases, D1-A scope labels, torn/missing after import, _ov_guarded, gather_fence"

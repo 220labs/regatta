@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -214,13 +215,17 @@ class Pass(Case):
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual((rc, "before its period ended" in err, "before its period ended" in self.rows()[-1]["failed"]), (4, True, True))
         self.assertTrue(self.rows()[-1]["cut"])
-        import urllib.request
-        with mock.patch.object(tug, "PASS_S", 1), mock.patch.object(self.c, "api", self.real_api), \
+        def stalls(*_, **__):   # the short alarm starts here: the queue's own start may take longer than it
+            signal.alarm(1)
+            time.sleep(20)
+
+        with mock.patch.object(tug, "PASS_S", 60), mock.patch.object(self.c, "api", self.real_api), \
                 mock.patch.object(self.c, "token", lambda *a: "x"), mock.patch.object(tug, "ASKS_FRESH_S", 0), \
-                mock.patch.object(urllib.request, "urlopen", lambda *a, **k: time.sleep(20)):
+                mock.patch.object(self.c, "_gh_urlopen", side_effect=stalls) as network:
             self.queue(entry("c", "landing", pr=7, launched_at=AT))
             with mock.patch.object(tug, "read_prs", lambda e, _, real=tug.read_prs: real(e, time.time() + 60)):
                 self.assertEqual(self.helm({"dry": True})[0], 4, "the core's api() takes no alarm for a failed read")
+        network.assert_called_once()
         self.assertTrue(self.rows()[-1]["cut"])
         self.queue(entry("a", "queued"))
         with tug.alone("shop"):
