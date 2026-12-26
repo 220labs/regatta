@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The whole list suite on the contact book (imessage-book-split S12): `tests/book.py` runs `tests/imessage.py`'s full
+  synthetic suite again after a real `comms migrate --rig imessage --apply` (scopes first, then the shared list),
+  with a case of the book's own where it differs from the old lists; `README.md` now describes the
+  switch and its reversal.
+
 - `window/` (agy-kit S8, 2026-12-25): `Regatta Messages.app`, the rig behind a window for the core's Antigravity kit. It holds the rig and the core in its
   signed body, asks before each `check`, `chats`, `read`, `allow` or `disallow`, takes at most 50 rows, refuses while the kit's registry is gone or edited,
   and answers in its window alone. The rig itself is unchanged.

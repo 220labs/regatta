@@ -13,7 +13,7 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
 | `bin/imessage-rig allow NAME\|#N [--scope public\|own]` | adds a named person or group to the shared `public` list or the caller's confidential scope list (attended callers only) |
 | `bin/imessage-rig disallow NAME\|#N [--scope public\|own]` | removes a chat from the shared `public` list or the caller's confidential scope list (attended callers only) |
 | `window/window.m`, `window/window.py` | `Regatta Messages.app`, the rig behind a window for a Mac with the core's Antigravity kit: it asks before each command, answers there and tells its caller nothing. The core's `agy-kit messages on` builds it (its README, "The Antigravity kit") |
-| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the keys' (`tests/keys.py`), the view's (`tests/view.py`) and the window program's (`tests/window.py`); macOS and Linux |
+| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the same list suite on comms' contact book after a synthetic apply (`tests/book.py`), the keys' (`tests/keys.py`), the view's (`tests/view.py`) and the window program's (`tests/window.py`); macOS and Linux |
 
 ## How the store and lists work
 
@@ -44,6 +44,19 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   still on its old list hides a group by its id, and any other entry of its closes in the same way. A list
   there that does not read, or a shared one without exactly one valid public iMessage account, refuses every
   verb but `check`.
+- **Moving to the book, and back:** `comms migrate --rig imessage` switches the caller's own list in two steps at the
+  owner's terminal (`--check` to preview and settle unmatched or hidden entries with `--bind` / `--drop`, then
+  `--apply --plan TOKEN` with the same answers). Move **scopes first**, each from inside its own folder on every host
+  that shares the book, and **the shared list last**, once; old lists stay in place, unread, and a switched list is
+  never imported again. To reverse a switch, run `comms migrate --rig imessage --rollback --check` (on every host that
+  shares the book first), again with an `--accept` for each change it names, then `comms migrate --rig imessage
+  --rollback --apply --plan TOKEN` with the last preview's token and the same `--accept` words, in reverse order:
+  **the shared list first**, once, then **each scope's**, from inside its own folder on every host. Only the switch record becomes `legacy`, so each host reads
+  its own old list again. Compared with the old lists, a person on the book stays listed when their card is
+  renamed or another card takes its name; a renamed group, listed either way, keeps its contact's name; a twin (shared name or national digits across country prefixes) can be
+  allowed individually by `#N`; a listed person's second or new address needs its own `allow` (and hides outside only
+  while a listed chat of that card is in the store); `disallow` takes a name with its spaces as listed, no extra ones,
+  and prints the same plain line whether the chat is in the store or gone, unless another contact still lists it.
 - **`check` and the contact book.** Before a list moves, one `owed` line names the preview for the caller's own list, `comms migrate
   --rig imessage --check` (the scopes' lists move first, the shared one last), and a broken old list still in force is to be
   repaired. For a list on the book `check` counts its entries and names, by their place in the book file, the contacts with no
@@ -76,7 +89,8 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
   - Public entries live under `"chats"` in `$REGATTA_CONFIG/imessage-rig/config.json`.
   - Confidential scope `X` keeps its entries in `.regatta/imessage-rig.json` inside `X`'s anchor
     checkout (the first member of `X`'s `repos` list, never falling back to a later member), kept
-    out of git via `.git/info/exclude`.
+    out of git via `.git/info/exclude` (along with its temporary write files; both `allow` and
+    `disallow` refuse where git cannot read the checkout).
   - Open sessions see and manage `public` chats (`self` + shared list, minus any chat listed in a
     confidential scope). Sessions inside confidential scope `X` see `public` and `X`'s `own` chats
     and manage `X`'s list only. Sessions spanning multiple or mixed scopes see `public` chats only

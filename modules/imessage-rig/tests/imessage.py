@@ -48,6 +48,7 @@ SECRETS = [
     "grp_climbing", "grp_acme", "grp_beta", "grp_lookalike", "grp_splittwin",
     "grp_nl_listed", "grp_nl_unlisted",
     "555" + "0000201", "555" + "0000202", "555" + "0000203", "8765" + "4321",
+    "sam.extra" + AT + DOMAIN, "grp_bc_1", "grp_bc_2",
 ]
 
 passed = 0
@@ -214,7 +215,8 @@ def git_init(repo: Path, gitcfg: Path) -> None:
                    check=True, env=e, timeout=15)
 
 
-def run_cases(T: Path, now: float) -> None:
+def run_cases(T: Path, now: float, on_book: bool = False) -> None:
+    book_mod = __import__("book") if on_book else None
     db_file = T / "messages" / "chat.db"
     books_dir = T / "books"
     ids = make_stores(db_file, books_dir, now)
@@ -285,17 +287,49 @@ def run_cases(T: Path, now: float) -> None:
         "IMESSAGE_RIG_BOOKS": str(books_dir),
         "IMESSAGE_RIG_APP": str(app_dir),
         "GIT_CONFIG_GLOBAL": str(gitcfg),
-        "PYTHONDONTWRITEBYTECODE": "1",  # no __pycache__ beside find_core or the core's common off a Mac
         "TZ": "UTC",
     })
+    if on_book:
+        # S4/S5/S6: on the book comms requires attended callers, and a scratch pycache keeps runs fast.
+        base_env["CLAUDE_CODE_SESSION_ATTENDED"] = "1"
+        base_env.pop("PYTHONDONTWRITEBYTECODE", None)
+        base_env["PYTHONPYCACHEPREFIX"] = str(T / "pycache")
+    else:
+        base_env["PYTHONDONTWRITEBYTECODE"] = "1"  # no __pycache__ beside find_core or the core's common off a Mac
 
     def run(*args, cwd=open_repo, **extra):
         e = dict(base_env)
-        e.update(extra)
+        for k, v in extra.items():
+            if v is None:
+                e.pop(k, None)
+            else:
+                e[k] = v
         r = subprocess.run([sys.executable, str(TOOL)] + list(args),
-                           capture_output=True, text=True, env=e, cwd=str(cwd), timeout=30)
+                           capture_output=True, text=True, env=e, cwd=str(cwd), timeout=30,
+                           stdin=subprocess.DEVNULL)
         transcripts.append(r.stdout + "\n" + r.stderr)
         return r.returncode, r.stdout, r.stderr
+
+    books: dict[str, Path] = {}
+    saved_books: dict[str, str] = {}
+    if on_book:
+        assert book_mod is not None
+        books = book_mod.switch_host(open_repo, acme_repo, beta_repo, rig_cfg, cfgdir, base_env, run)
+        saved_books = {k: p.read_text(encoding="utf-8") for k, p in books.items()}
+
+    def restore_book(unit: str) -> None:
+        if on_book:
+            books[unit].write_text(saved_books[unit])
+            books[unit].chmod(0o600)
+
+    def put_book(unit: str, contacts: list[dict]) -> None:
+        doc = json.loads(saved_books[unit])
+        doc["contacts"] = contacts
+        books[unit].write_text(json.dumps(doc))
+        books[unit].chmod(0o600)
+
+    def person_key(handle: str) -> str:
+        return "person:v1:" + hashlib.sha256(handle.encode("utf-8")).hexdigest()
 
     # 1. check: ready on good setup
     rc, out, _ = run("check")
@@ -305,7 +339,13 @@ def run_cases(T: Path, now: float) -> None:
     contains("check store ok", out, "ok    the store: 20 chats, 20 messages")
     contains("check own addresses ok", out, "ok    own addresses: 2 known")
     contains("check self chat ok", out, "ok    the chat with yourself: #1")
-    contains("check shared list ok", out, "ok    the shared list: 3 entries")
+    if on_book:
+        # S7: check reports book lists under `<list> on the comms book` and old lists as not in use.
+        contains("check shared book ok", out, "ok    the shared list on the comms book: 2 entries")
+        contains("check scopes book ok", out, "ok    confidential scope lists on the comms book: 6 entries")
+        contains("check old shared list not in use", out, "ok    the old shared list: not in use")
+    else:
+        contains("check shared list ok", out, "ok    the shared list: 3 entries")
 
     # 2. Names: 8- and 9-digit national matching, short code excluded, cross-country excluded
     rc, out, _ = run("chats", "--unlisted", "--json")
@@ -381,7 +421,7 @@ def run_cases(T: Path, now: float) -> None:
           run("disallow", "#%d" % ids["acme_launch"], IMESSAGE_RIG_DB=str(empty_db))[2])
     listed_cfg = rig_cfg.read_text(encoding="utf-8")
     _, _, both_allow = run("allow", "Both Listed", "--scope", "public")
-    _, both_dis_out, both_dis = run("disallow", "Both Listed")
+    both_dis_rc, both_dis_out, both_dis = run("disallow", "Both Listed")
     rig_cfg.write_text(listed_cfg)  # the same list for the missing-name run
     # Remove Both Listed from DB in missing fixture to prove byte-for-byte parity
     ec2 = sqlite3.connect(empty_db)
@@ -390,10 +430,51 @@ def run_cases(T: Path, now: float) -> None:
     ec2.close()
     check("open allow Both Listed matches missing name byte-for-byte",
           both_allow, run("allow", "Both Listed", "--scope", "public", IMESSAGE_RIG_DB=str(empty_db))[2])
-    _, miss_out, miss_err = run("disallow", "Both Listed", IMESSAGE_RIG_DB=str(empty_db))
+    miss_rc, miss_out, miss_err = run("disallow", "Both Listed", IMESSAGE_RIG_DB=str(empty_db))
+    # On the book --drop 3 left Both Listed off public's book, so both disallow calls refuse with exit 2;
+    # on old lists entry 3 is still in rig_cfg, so both remove it with exit 0.
+    want_both_rc = 2 if on_book else 0
     check("open disallow Both Listed matches missing name byte-for-byte",
-          (both_dis_out, both_dis), (miss_out, miss_err))
+          (both_dis_rc, both_dis_out, both_dis), (want_both_rc, miss_out, miss_err))
+    check("open disallow Both Listed missing exit matches", miss_rc, want_both_rc)
     rig_cfg.write_text(listed_cfg)
+    if on_book:
+        # Dual-listed book case (row 14 / X wins): #9 allowed in public then in acme.
+        check("dual-listed book setup: allow #9 in public then acme",
+              (run("allow", "Unlisted Friend", "--scope", "public")[0], run("allow", "Unlisted Friend", cwd=acme_repo)[0]),
+              (0, 0))
+        open_dual = {r["name"] for r in json.loads(run("chats", "--json")[1])}
+        open_dual_u = {c["name"] for c in json.loads(run("chats", "--unlisted", "--json")[1])["chats"]}
+        acme_dual = {r["name"]: r["scope"] for r in json.loads(run("chats", "--json", cwd=acme_repo)[1])}
+        check("dual-listed on book: X wins for open and own callers",
+              ("Unlisted Friend" in open_dual, "Unlisted Friend" in open_dual_u, acme_dual.get("Unlisted Friend")),
+              (False, False, "own"))
+        dual_empty = T / "dual-empty.db"
+        dual_empty.write_bytes(empty_db.read_bytes())
+        dc = sqlite3.connect(dual_empty)
+        dc.execute("delete from chat where ROWID = ?", (ids["unlisted_mail"],))
+        dc.commit()
+        dc.close()
+        for ref in ("Unlisted Friend", "#%d" % ids["unlisted_mail"]):
+            rc_dr, _, err_dr = run("read", "--chat", ref)
+            rc_dm, _, err_dm = run("read", "--chat", ref, IMESSAGE_RIG_DB=str(dual_empty))
+            check("row 14 dual-listed book open read %s matches missing byte-for-byte" % ref,
+                  (rc_dr, err_dr), (2, err_dm))
+            check("row 14 dual-listed book missing rc is 2 (%s)" % ref, rc_dm, 2)
+        rc_da, out_da, err_da = run("allow", "Unlisted Friend", "--scope", "public")
+        rc_dam, out_dam, err_dam = run("allow", "Unlisted Friend", "--scope", "public", IMESSAGE_RIG_DB=str(dual_empty))
+        check("dual-listed book open allow refuses, matching missing byte-for-byte",
+              (rc_da, out_da, err_da, rc_dam, out_dam), (2, "", err_dam, 2, ""))
+        dual_pub = books["public"].read_text(encoding="utf-8")
+        rc_dd, out_dd, err_dd = run("disallow", "Unlisted Friend")
+        books["public"].write_text(dual_pub)
+        books["public"].chmod(0o600)
+        rc_ddm, out_ddm, err_ddm = run("disallow", "Unlisted Friend", IMESSAGE_RIG_DB=str(dual_empty))
+        check("dual-listed book open disallow removes shared contact matching missing byte-for-byte",
+              (rc_dd, out_dd, err_dd), (0, out_ddm, err_ddm))
+        check("dual-listed book missing disallow exits 0", rc_ddm, 0)
+        restore_book("public")
+        restore_book("acme")
 
     # open allow/disallow attended & unattended & --scope own & unnamed
     rc, _, _ = run("allow", "Unlisted Friend", "--scope", "own")
@@ -405,6 +486,13 @@ def run_cases(T: Path, now: float) -> None:
         check("allow refused under " + var, rc, 2)
         rc, _, _ = run("disallow", "Jane Example", **{var: "1"})
         check("disallow refused under " + var, rc, 2)
+    if on_book:
+        # S5/S6: on the book allow and disallow ask comms who is attended (marker or terminal).
+        for label, val in (("0", "0"), ("unset", None)):
+            check("allow refused on book when CLAUDE_CODE_SESSION_ATTENDED is " + label,
+                  run("allow", "Unlisted Friend", "--scope", "public", CLAUDE_CODE_SESSION_ATTENDED=val)[0], 2)
+            check("disallow refused on book when CLAUDE_CODE_SESSION_ATTENDED is " + label,
+                  run("disallow", "Jane Example", CLAUDE_CODE_SESSION_ATTENDED=val)[0], 2)
     rc, _, _ = run("allow", "#%d" % ids["anon"])
     check("open allow unnamed #N refused", rc, 2)
     rc, _, _ = run("disallow", "#%d" % ids["anon"])
@@ -421,9 +509,21 @@ def run_cases(T: Path, now: float) -> None:
     rc, _, err = run("allow", "Twin")
     check("open allow twin refused", rc, 2)
     contains("twin refusal names both #N", err, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]))
-    rc, _, err = run("allow", "#%d" % ids["twin_a"], "--scope", "public")
-    check("open allow twin by #N refused: a twin never inherits a listing",
-          (rc, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err), (2, True))
+    if on_book:
+        # Design + S5: on the book a twin can be allowed individually by #N, and the second gets (2).
+        rc_ta, out_ta, _ = run("allow", "#%d" % ids["twin_a"], "--scope", "public")
+        listed_t = {r["id"]: r["name"] for r in json.loads(run("chats", "--json")[1])}
+        rc_tb, out_tb, _ = run("allow", "#%d" % ids["twin_b"], "--scope", "public")
+        check("open allow twins by #N succeeds individually on book",
+              (rc_ta, "allowed Twin (person) in public" in out_ta, ids["twin_a"] in listed_t, ids["twin_b"] in listed_t,
+               rc_tb, "allowed Twin (person) in public as Twin (2)" in out_tb),
+              (0, True, True, False, 0, True))
+        check("cleanup allowed twins on book",
+              (run("disallow", "#%d" % ids["twin_a"])[0], run("disallow", "#%d" % ids["twin_b"])[0]), (0, 0))
+    else:
+        rc, _, err = run("allow", "#%d" % ids["twin_a"], "--scope", "public")
+        check("open allow twin by #N refused: a twin never inherits a listing",
+              (rc, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err), (2, True))
     rc, _, _ = run("allow", "SplitTwin")
     check("outsider-with-a-twin sees only visible SplitTwin", rc, 0)
     rc, _, _ = run("disallow", "SplitTwin")
@@ -457,34 +557,66 @@ def run_cases(T: Path, now: float) -> None:
     check("inside X allow --scope public refused", rc, 2)
     rc, _, _ = run("disallow", "Jane Example", "--scope", "public", cwd=acme_repo)
     check("inside X disallow --scope public refused", rc, 2)
-    rc, _, _ = run("disallow", "Jane Example", cwd=acme_repo)
+    rc, _, err = run("disallow", "Jane Example", cwd=acme_repo)
     check("inside X disallow public chat without --scope refused and leaves public intact",
           (rc, "Jane Example" in run("chats")[1]), (2, True))
+    if on_book:
+        # S6: refusal names the chat's #N on the book.
+        contains("S6: inside X disallow public names #N", err, "Jane Example (#%d) is not listed in acme" % ids["jane"])
 
-    rc, _, _ = run("allow", "#%d" % ids["lookalike"], "--scope", "public")
-    check("open allow look-alike group by #N ok", rc, 0)
-    rc, out, _ = run("chats", "--json")
-    check("open chats after lookalike allow exits 0", rc, 0)
-    check("both Climbing groups listed by distinct id digests",
-          sum(1 for r in json.loads(out) if r["name"] == "Climbing"), 2)
-    rc, _, _ = run("disallow", "#%d" % ids["lookalike"])
-    check("open disallow look-alike group by #N removes only look-alike",
-          (rc, sum(1 for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Climbing")), (0, 1))
-    rc, out, _ = run("disallow", "Climbing")
-    check("open disallow by name resolves listed group despite unlisted lookalike",
-          (rc, "disallowed Climbing (group) from public" in out,
-           any(r["name"] == "Climbing" for r in json.loads(run("chats", "--json")[1]))),
-          (0, True, False))
-    rc, _, _ = run("allow", "#%d" % ids["climbing"], "--scope", "public")
-    check("re-allow Climbing #N ok", rc, 0)
+    if on_book:
+        # S5/S6: allow by name picks the unlisted look-alike as Climbing (2); disallow by title refuses when
+        # only a differently-named contact (Climbing (2)) shares the title with an unlisted chat (#3).
+        rc_an, out_an, _ = run("allow", "Climbing", "--scope", "public")
+        check("S5: allow Climbing takes unlisted look-alike as Climbing (2)",
+              (rc_an, "allowed Climbing (group) in public as Climbing (2)" in out_an), (0, True))
+        rc, out, _ = run("chats", "--json")
+        check("open chats after lookalike allow exits 0", rc, 0)
+        climb_names = {r["id"]: r["name"] for r in json.loads(out) if r["id"] in (ids["climbing"], ids["lookalike"])}
+        check("both Climbing groups listed under distinct contact names",
+              climb_names, {ids["climbing"]: "Climbing", ids["lookalike"]: "Climbing (2)"})
+        rc_d3, out_d3, _ = run("disallow", "Climbing")
+        rc_dt, _, err_dt = run("disallow", "Climbing")
+        check("S6: disallow Climbing removes contact Climbing, then title refuses with both #N",
+              (rc_d3, "disallowed Climbing (group) from public" in out_d3,
+               rc_dt, "#%d" % ids["climbing"] in err_dt, "#%d" % ids["lookalike"] in err_dt),
+              (0, True, 2, True, True))
+        rc_d16, out_d16, _ = run("disallow", "#%d" % ids["lookalike"])
+        check("open disallow look-alike group by #N removes Climbing (2)",
+              (rc_d16, "disallowed Climbing (2) (group) from public" in out_d16), (0, True))
+        rc, _, _ = run("allow", "#%d" % ids["climbing"], "--scope", "public")
+        check("re-allow Climbing #N ok", rc, 0)
+    else:
+        rc, _, _ = run("allow", "#%d" % ids["lookalike"], "--scope", "public")
+        check("open allow look-alike group by #N ok", rc, 0)
+        rc, out, _ = run("chats", "--json")
+        check("open chats after lookalike allow exits 0", rc, 0)
+        check("both Climbing groups listed by distinct id digests",
+              sum(1 for r in json.loads(out) if r["name"] == "Climbing"), 2)
+        rc, _, _ = run("disallow", "#%d" % ids["lookalike"])
+        check("open disallow look-alike group by #N removes only look-alike",
+              (rc, sum(1 for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Climbing")), (0, 1))
+        rc, out, _ = run("disallow", "Climbing")
+        check("open disallow by name resolves listed group despite unlisted lookalike",
+              (rc, "disallowed Climbing (group) from public" in out,
+               any(r["name"] == "Climbing" for r in json.loads(run("chats", "--json")[1]))),
+              (0, True, False))
+        rc, _, _ = run("allow", "#%d" % ids["climbing"], "--scope", "public")
+        check("re-allow Climbing #N ok", rc, 0)
 
     rc, _, _ = run("allow", "Unlisted Friend", cwd=acme_repo)
     check("inside X allow defaults to own list", rc, 0)
-    acme_list_text = (acme_repo / ".regatta" / "imessage-rig.json").read_text(encoding="utf-8")
-    contains("inside X wrote Unlisted Friend to acme list", acme_list_text, "Unlisted Friend")
-    st = subprocess.run(["git", "-C", str(acme_repo), "status", "--porcelain"],
-                        capture_output=True, text=True, check=True, timeout=15)
-    check("acme .regatta/imessage-rig.json excluded from git", ".regatta/imessage-rig.json" in st.stdout, False)
+    if on_book:
+        acme_book_text = books["acme"].read_text(encoding="utf-8")
+        contains("inside X wrote Unlisted Friend to acme book", acme_book_text, "Unlisted Friend")
+        scope_list = ".regatta/comms.json"
+    else:
+        acme_list_text = (acme_repo / ".regatta" / "imessage-rig.json").read_text(encoding="utf-8")
+        contains("inside X wrote Unlisted Friend to acme list", acme_list_text, "Unlisted Friend")
+        scope_list = ".regatta/imessage-rig.json"
+    # check-ignore, not status: status names an untracked folder alone, never the file in it.
+    check("acme %s excluded from git" % scope_list, subprocess.run(
+        ["git", "-C", str(acme_repo), "check-ignore", "-q", scope_list], env=base_env, timeout=15).returncode, 0)
     rc, _, _ = run("disallow", "Unlisted Friend", cwd=acme_repo)
     check("inside X disallow removes from acme list", rc, 0)
 
@@ -571,6 +703,11 @@ def run_cases(T: Path, now: float) -> None:
     reg_abs_ok = json.loads(saved_reg)
     reg_abs_ok["scopes"]["acme"]["repos"] = [str(abs_acme), "acme-second"]
     reg_file.write_text(json.dumps(reg_abs_ok))
+    if on_book:
+        # R3: a remembered scope whose anchor lacks comms.json refuses rather than falling back to the old list.
+        check("remembered scope without comms.json refuses rather than falling back", run("chats")[0], 2)
+        (abs_acme / ".regatta" / "comms.json").write_text(saved_books["acme"])
+        (abs_acme / ".regatta" / "comms.json").chmod(0o600)
     rc_ao, out_ao, _ = run("chats", "--json")
     rc_ax, out_ax, _ = run("chats", "--json", cwd=abs_acme)
     ax_rows = {r["name"]: r for r in json.loads(out_ax)}
@@ -583,43 +720,79 @@ def run_cases(T: Path, now: float) -> None:
     # Unreadable scope list on disk fails closed (narrows public closed, review note #1)
     acme_list_path = acme_repo / ".regatta" / "imessage-rig.json"
     saved_acme = acme_list_path.read_text(encoding="utf-8")
-    acme_list_path.write_text("{broken")
+    if on_book:
+        # R3/S7: torn old file fails nothing; torn book file fails closed and never falls back.
+        acme_list_path.write_text("{broken")
+        check("torn old X list ignored when X is on the book", (run("chats")[0], run("check")[0]), (0, 0))
+        acme_list_path.write_text(saved_acme)
+        books["acme"].write_text("{broken")
+    else:
+        acme_list_path.write_text("{broken")
     check("unreadable X list narrows public closed on chats (fail closed)", run("chats")[0], 2)
     check("unreadable X list refuses chats --unlisted", run("chats", "--unlisted")[0], 2)
     check("unreadable X list refuses allow", run("allow", "Unlisted Friend")[0], 2)
     check("unreadable X list refuses disallow", run("disallow", "Jane Example")[0], 2)
     check("unreadable X list refuses inside X", run("chats", cwd=acme_repo)[0], 2)
-    acme_list_path.write_text(saved_acme)
+    if on_book:
+        restore_book("acme")
+    else:
+        acme_list_path.write_text(saved_acme)
 
     # 9. Closed-by-shape entries (rows 57, 58, lists-example.json)
     saved_cfg = rig_cfg.read_text(encoding="utf-8")
-    rig_cfg.write_text(json.dumps({
-        "chats": [
-            {"name": "Jane Example", "kind": "person", "scope": "public"},
-            {"name": "Unlisted Friend", "kind": "person", "scope": "acme"},
-            {"name": "Climbing", "kind": "group", "scope": "public"},
-        ],
-        "ideas": {"inbox": str(inbox)},
-    }))
-    rc, out, _ = run("check")
-    check("check fails and names closed shared entries",
-          (rc != 0, "Unlisted Friend" in out, "Climbing" in out), (True, True, True))
-    check("closed shared entry not visible in chats",
-          any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json")[1])), False)
-    rig_cfg.write_text(saved_cfg)
+    if on_book:
+        # R2/R7/S7: closed/keyless book entries are reported by place (never by name) and grant nothing.
+        pub_base = json.loads(saved_books["public"])["contacts"]
+        put_book("public", pub_base + [
+            {"name": "Unlisted Friend", "kind": "person", "scopes": ["nowhere"], "handles": {"imessage": person_key(UNLISTED_MAIL)}},
+            {"name": "Climbing", "kind": "group", "scopes": ["public"], "handles": {"imessage": "Climbing"}},
+        ])
+        rc, out, _ = run("check")
+        check("check fails and names closed/keyless shared book entries by place",
+              (rc != 0, "contact 3 (closed)" in out, "contact 4 (no key)" in out, "Unlisted Friend" not in out),
+              (True, True, True, True))
+        check("closed shared entry not visible in chats",
+              any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json")[1])), False)
+        restore_book("public")
 
-    acme_list_path.write_text(json.dumps({
-        "scope": "acme",
-        "chats": [
-            {"name": "Sam Sample", "kind": "person", "scope": "acme"},
-            {"name": "Unlisted Friend", "kind": "person", "scope": "public"},
-        ],
-    }))
-    rc, out, _ = run("check", cwd=acme_repo)
-    check("check inside X fails and names closed X entry", (rc != 0, "Unlisted Friend" in out), (True, True))
-    check("closed X entry not visible inside X",
-          any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json", cwd=acme_repo)[1])), False)
-    acme_list_path.write_text(saved_acme)
+        acme_base = json.loads(saved_books["acme"])["contacts"]
+        put_book("acme", acme_base + [
+            {"name": "Unlisted Friend", "kind": "person", "scopes": ["public"], "handles": {"imessage": person_key(UNLISTED_MAIL)}},
+        ])
+        rc, out, _ = run("check", cwd=acme_repo)
+        check("check inside X fails and names closed X book entry by place",
+              (rc != 0, "contact 5 (closed)" in out, "Unlisted Friend" not in out), (True, True, True))
+        check("closed X entry not visible inside X",
+              any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json", cwd=acme_repo)[1])), False)
+        restore_book("acme")
+    else:
+        rig_cfg.write_text(json.dumps({
+            "chats": [
+                {"name": "Jane Example", "kind": "person", "scope": "public"},
+                {"name": "Unlisted Friend", "kind": "person", "scope": "acme"},
+                {"name": "Climbing", "kind": "group", "scope": "public"},
+            ],
+            "ideas": {"inbox": str(inbox)},
+        }))
+        rc, out, _ = run("check")
+        check("check fails and names closed shared entries",
+              (rc != 0, "Unlisted Friend" in out, "Climbing" in out), (True, True, True))
+        check("closed shared entry not visible in chats",
+              any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json")[1])), False)
+        rig_cfg.write_text(saved_cfg)
+
+        acme_list_path.write_text(json.dumps({
+            "scope": "acme",
+            "chats": [
+                {"name": "Sam Sample", "kind": "person", "scope": "acme"},
+                {"name": "Unlisted Friend", "kind": "person", "scope": "public"},
+            ],
+        }))
+        rc, out, _ = run("check", cwd=acme_repo)
+        check("check inside X fails and names closed X entry", (rc != 0, "Unlisted Friend" in out), (True, True))
+        check("closed X entry not visible inside X",
+              any(r["name"] == "Unlisted Friend" for r in json.loads(run("chats", "--json", cwd=acme_repo)[1])), False)
+        acme_list_path.write_text(saved_acme)
 
     # 10. Config `self` stand-in when message.account has no own addresses
     no_acct_db = T / "no-acct-chat.db"
@@ -681,22 +854,48 @@ def run_cases(T: Path, now: float) -> None:
     reg_gamma["scopes"]["gamma"] = {"file": "gamma-repo/g.code-workspace", "repos": ["gamma-repo"], "confidential": True}
     reg_file.write_text(json.dumps(reg_gamma))
     check("fresh confidential checkout starts without .regatta/", (gamma_repo / ".regatta").exists(), False)
-    rc, _, _ = run("allow", "Unlisted Friend", cwd=gamma_repo, GIT_DIR=str(open_repo / ".git"))
-    gamma_list = gamma_repo / ".regatta" / "imessage-rig.json"
-    st_gamma = subprocess.run(["git", "-C", str(gamma_repo), "status", "--porcelain"],
-                              capture_output=True, text=True, check=True, timeout=15)
-    check("first allow in fresh confidential checkout git-excludes list even with GIT_DIR set",
-          (rc, gamma_list.is_file(), "/.regatta/imessage-rig.json" in (gamma_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8"), st_gamma.stdout.strip()),
-          (0, True, True, ""))
-    check("what a write of it cut short would leave is out of git too, once", (subprocess.run(
-        ["git", "-C", str(gamma_repo), "check-ignore", "-q", ".regatta/.imessage-rig.json.ab12_x"], timeout=15).returncode,
-        run("disallow", "Unlisted Friend", cwd=gamma_repo)[0], (gamma_repo / ".git/info/exclude").read_text(encoding="utf-8").count("imessage-rig.json")), (0, 0, 2))
-    gamma_list.write_text(json.dumps({"scope": "gamma", "chats": [{"name": "Gone Friend", "kind": "person", "scope": "gamma"}]}))
-    gamma_exclude = gamma_repo / ".git" / "info" / "exclude"
-    gamma_exclude.write_bytes(b"# caf\xe9\n/.regatta/imessage-rig.json\n")
-    check("nor of the write that takes off a chat no longer there; an exclude file that is no UTF-8 is kept", (
-        run("disallow", "Gone Friend", cwd=gamma_repo)[0], gamma_exclude.read_bytes()),
-        (0, b"# caf\xe9\n/.regatta/imessage-rig.json\n/.regatta/.imessage-rig.json.*\n"))
+    if on_book:
+        assert book_mod is not None
+        # Design: while public is on the book, allow in an unswitched scope refuses and names the migration.
+        rc_un, _, err_un = run("allow", "Unlisted Friend", cwd=gamma_repo)
+        check("allow in unswitched scope refuses while public is on the book",
+              (rc_un, "comms migrate --rig imessage --check" in err_un), (2, True))
+        rc_ga, _ = book_mod.apply_unit(gamma_repo, base_env)
+        check("synthetic apply switches fresh gamma scope", rc_ga, 0)
+        gamma_exclude = gamma_repo / ".git" / "info" / "exclude"
+        open_exclude = open_repo / ".git" / "info" / "exclude"
+        gamma_exclude.write_text("", encoding="utf-8")
+        open_exclude_before = open_exclude.read_bytes()
+        rc, _, _ = run("allow", "Unlisted Friend", cwd=gamma_repo, GIT_DIR=str(open_repo / ".git"))
+        gamma_list = gamma_repo / ".regatta" / "comms.json"
+        st_gamma = subprocess.run(["git", "-C", str(gamma_repo), "status", "--porcelain"], env=base_env,
+                                  capture_output=True, text=True, check=True, timeout=15)
+        excl_text = gamma_exclude.read_text(encoding="utf-8")
+        check("first allow in fresh confidential book git-excludes comms.json even with GIT_DIR set",
+              (rc, gamma_list.is_file(), "/.regatta/comms.json" in excl_text, "/.regatta/.tmp-*" in excl_text,
+               open_exclude.read_bytes() == open_exclude_before, st_gamma.stdout.strip()),
+              (0, True, True, True, True, ""))
+        check("what a book write cut short would leave is out of git too", (subprocess.run(
+            ["git", "-C", str(gamma_repo), "check-ignore", "-q", ".regatta/.tmp-ab12"], env=base_env, timeout=15).returncode,
+            run("disallow", "Unlisted Friend", cwd=gamma_repo)[0]), (0, 0))
+        restore_book("memory")
+    else:
+        rc, _, _ = run("allow", "Unlisted Friend", cwd=gamma_repo, GIT_DIR=str(open_repo / ".git"))
+        gamma_list = gamma_repo / ".regatta" / "imessage-rig.json"
+        st_gamma = subprocess.run(["git", "-C", str(gamma_repo), "status", "--porcelain"], env=base_env,
+                                  capture_output=True, text=True, check=True, timeout=15)
+        check("first allow in fresh confidential checkout git-excludes list even with GIT_DIR set",
+              (rc, gamma_list.is_file(), "/.regatta/imessage-rig.json" in (gamma_repo / ".git" / "info" / "exclude").read_text(encoding="utf-8"), st_gamma.stdout.strip()),
+              (0, True, True, ""))
+        check("what a write of it cut short would leave is out of git too, once", (subprocess.run(
+            ["git", "-C", str(gamma_repo), "check-ignore", "-q", ".regatta/.imessage-rig.json.ab12_x"], env=base_env, timeout=15).returncode,
+            run("disallow", "Unlisted Friend", cwd=gamma_repo)[0], (gamma_repo / ".git/info/exclude").read_text(encoding="utf-8").count("imessage-rig.json")), (0, 0, 2))
+        gamma_list.write_text(json.dumps({"scope": "gamma", "chats": [{"name": "Gone Friend", "kind": "person", "scope": "gamma"}]}))
+        gamma_exclude = gamma_repo / ".git" / "info" / "exclude"
+        gamma_exclude.write_bytes(b"# caf\xe9\n/.regatta/imessage-rig.json\n")
+        check("nor of the write that takes off a chat no longer there; an exclude file that is no UTF-8 is kept", (
+            run("disallow", "Gone Friend", cwd=gamma_repo)[0], gamma_exclude.read_bytes()),
+            (0, b"# caf\xe9\n/.regatta/imessage-rig.json\n/.regatta/.imessage-rig.json.*\n"))
     reg_file.write_text(saved_reg)
 
     glob_books = T / "books[1]"
@@ -744,29 +943,61 @@ def run_cases(T: Path, now: float) -> None:
     check("phone/email contact and group labels are hidden from unlisted",
           (rc, any(c["id"] in (ids["anon"], ids["unlisted_mail"], 22) for c in json.loads(out)["chats"])),
           (0, False))
-    rig_cfg.write_text(json.dumps({
-        "chats": [
-            ANON_PHONE,
-            {"name": UNLISTED_MAIL, "kind": "person", "scope": "public"},
-            {"name": "Valid Looking", "kind": UNLISTED_MAIL, "scope": ANON_PHONE},
-        ],
-        "ideas": {"inbox": str(inbox)},
-    }))
-    rc, out, _ = run("check")
-    check("malformed phone/email entries (incl kind/scope) fail check without leaking",
-          (rc != 0, "non-object entry" in out, out.count("[redacted]") >= 3), (True, True, True))
-    rig_cfg.write_text(saved_cfg)
+    if on_book:
+        # R3/R7/S7: malformed phone/email entries in book fail check by place without leaking.
+        pub_base = json.loads(saved_books["public"])["contacts"]
+        put_book("public", pub_base + [
+            {"name": UNLISTED_MAIL, "kind": "person", "scopes": ["public"], "handles": {"imessage": ANON_PHONE}},
+            {"name": "Valid Looking", "kind": "person", "scopes": ["public"], "handles": {"imessage": UNLISTED_MAIL}},
+        ])
+        rc, out, _ = run("check")
+        check("malformed phone/email book entries fail check without leaking",
+              (rc != 0, "contacts 3, 4 (no key)" in out, UNLISTED_MAIL not in out, ANON_PHONE not in out),
+              (True, True, True, True))
+        restore_book("public")
 
-    acme_list_path.unlink()
-    acme_list_path.symlink_to(T / "missing-acme-list.json")
-    check("dangling scope list symlink fails closed on chats", run("chats", "--json")[0], 2)
-    rc, out, _ = run("check")
-    rc_x, out_x, _ = run("check", cwd=acme_repo)
-    check("dangling scope list symlink fails check",
-          (rc != 0, "FAIL  confidential scope lists: 1 unreadable" in out, rc_x != 0, "FAIL  scope acme list" in out_x),
-          (True, True, True, True))
-    acme_list_path.unlink()
-    acme_list_path.write_text(saved_acme)
+        # Dangling scope book symlink fails closed; dangling old list symlink is ignored.
+        acme_list_path.unlink()
+        acme_list_path.symlink_to(T / "missing-acme-list.json")
+        check("dangling old scope list symlink ignored when on book", run("chats", "--json")[0], 0)
+        acme_list_path.unlink()
+        acme_list_path.write_text(saved_acme)
+
+        books["acme"].unlink()
+        books["acme"].symlink_to(T / "missing-acme-book.json")
+        check("dangling scope book symlink fails closed on chats", run("chats", "--json")[0], 2)
+        rc, out, _ = run("check")
+        rc_x, out_x, _ = run("check", cwd=acme_repo)
+        check("dangling scope book symlink fails check",
+              (rc != 0, "FAIL  confidential scope lists on the comms book: 1 unreadable" in out,
+               rc_x != 0, "FAIL  scope acme list on the comms book" in out_x),
+              (True, True, True, True))
+        books["acme"].unlink()
+        restore_book("acme")
+    else:
+        rig_cfg.write_text(json.dumps({
+            "chats": [
+                ANON_PHONE,
+                {"name": UNLISTED_MAIL, "kind": "person", "scope": "public"},
+                {"name": "Valid Looking", "kind": UNLISTED_MAIL, "scope": ANON_PHONE},
+            ],
+            "ideas": {"inbox": str(inbox)},
+        }))
+        rc, out, _ = run("check")
+        check("malformed phone/email entries (incl kind/scope) fail check without leaking",
+              (rc != 0, "non-object entry" in out, out.count("[redacted]") >= 3), (True, True, True))
+        rig_cfg.write_text(saved_cfg)
+
+        acme_list_path.unlink()
+        acme_list_path.symlink_to(T / "missing-acme-list.json")
+        check("dangling scope list symlink fails closed on chats", run("chats", "--json")[0], 2)
+        rc, out, _ = run("check")
+        rc_x, out_x, _ = run("check", cwd=acme_repo)
+        check("dangling scope list symlink fails check",
+              (rc != 0, "FAIL  confidential scope lists: 1 unreadable" in out, rc_x != 0, "FAIL  scope acme list" in out_x),
+              (True, True, True, True))
+        acme_list_path.unlink()
+        acme_list_path.write_text(saved_acme)
 
     saved_regatta = acme_repo / ".regatta"
     bak_regatta = acme_repo / ".regatta.bak"
@@ -780,9 +1011,18 @@ def run_cases(T: Path, now: float) -> None:
     rig_cfg.symlink_to(T / "missing-config.json")
     check("dangling config symlink refuses chats", run("chats")[0], 2)
     rc, out, _ = run("check")
-    check("dangling config symlink fails check", (rc != 0, "FAIL  the shared list: config does not read" in out), (True, True))
+    want_cfg = "FAIL  the rig's config: config does not read" if on_book else "FAIL  the shared list: config does not read"
+    check("dangling config symlink fails check", (rc != 0, want_cfg in out), (True, True))
     rig_cfg.unlink()
     rig_cfg.write_text(saved_cfg)
+    if on_book:
+        books["public"].unlink()
+        books["public"].symlink_to(T / "missing-book.json")
+        check("dangling shared book symlink refuses chats", run("chats")[0], 2)
+        rc, out, _ = run("check")
+        check("dangling shared book symlink fails check", (rc != 0, "FAIL  the shared list on the comms book" in out), (True, True))
+        books["public"].unlink()
+        restore_book("public")
 
     other_db = T / "other-chat.db"
     other_db.write_bytes(db_file.read_bytes())
@@ -833,12 +1073,17 @@ def run_cases(T: Path, now: float) -> None:
     rc_d_d, _, _ = run("disallow", "Jane Example")
     beta_repo.unlink()
     beta_bak.rename(beta_repo)
+    want_anchor = ("FAIL  confidential scope lists on the comms book: 1 unreadable" if on_book
+                   else "FAIL  confidential scope lists: 1 unreadable")
+    want_err = ("a confidential scope's book does not read" if on_book else "failing closed")
     check("dangling anchor checkout fails closed as unreadable",
-          (rc_c != 0, "FAIL  confidential scope lists: 1 unreadable" in out_c, rc_l, "failing closed" in err_l, rc_a_d, rc_d_d),
-          (True, True, 2, True, 2, 2))
+          (rc_c != 0, want_anchor in out_c, rc_l, want_err in err_l, "beta" not in err_l, rc_a_d, rc_d_d),
+          (True, True, 2, True, True, 2, 2))
 
     rc_un, _, err_un = run("disallow", "#15", "--scope", "public")
     check("disallow refuses unlisted unnamed group", (rc_un, "not listed" in err_un), (2, True))
+    if on_book:
+        contains("S6: disallow unlisted unnamed names #15", err_un, "(#15) is not listed in public")
     vanished_db = T / "vanished-chat.db"
     vanished_db.write_bytes(db_file.read_bytes())
     vc = sqlite3.connect(vanished_db)
@@ -911,17 +1156,43 @@ def run_cases(T: Path, now: float) -> None:
     run_read_cases(
         T, now, db_file, empty_db, no_self_db, ids, open_repo, acme_repo, beta_repo,
         projects, gitcfg, reg_file, saved_reg, rig_cfg, saved_cfg, acme_list_path, saved_acme, run,
+        books=books, saved_books=saved_books,
     )
-    run_review_fix_cases(T, now, db_file, books_dir, rig_cfg, saved_cfg, run)
+    run_review_fix_cases(T, now, db_file, books_dir, rig_cfg, saved_cfg, run, books=books, saved_books=saved_books)
     run_landing_fix_cases(T, now, db_file, ids, acme_repo, rig_cfg, saved_cfg, acme_list_path, saved_acme,
-                          gitcfg, base_env, run)
+                          gitcfg, base_env, run, books=books, saved_books=saved_books)
+    if on_book:
+        assert book_mod is not None
+        book_mod.extra_book_cases(T, db_file, books_dir, open_repo, acme_repo, beta_repo,
+                                  books, saved_books, base_env, run)
 
     # 12. G4: no phone number, e-mail address, chat_identifier or guid in any output or list file
-    transcripts.append(rig_cfg.read_text(encoding="utf-8"))
-    transcripts.append(acme_list_path.read_text(encoding="utf-8"))
-    transcripts.append((beta_repo / ".regatta" / "imessage-rig.json").read_text(encoding="utf-8"))
-    transcripts.append(gamma_list.read_text(encoding="utf-8"))
-    all_text = "\n".join(transcripts)
+    cli_text = "\n".join(transcripts)
+    file_texts = [
+        rig_cfg.read_text(encoding="utf-8"),
+        acme_list_path.read_text(encoding="utf-8"),
+        (beta_repo / ".regatta" / "imessage-rig.json").read_text(encoding="utf-8"),
+        gamma_list.read_text(encoding="utf-8"),
+    ]
+    if on_book:
+        file_texts += [books[k].read_text(encoding="utf-8") for k in ("public", "acme", "beta")]
+        # Every key a fixture store can give, not only the restored books': a chat allowed and taken off again counts.
+        all_keys = {c["handles"]["imessage"] for k in ("public", "acme", "beta")
+                    for c in json.loads(books[k].read_text(encoding="utf-8"))["contacts"]}
+        for store in [db_file, *T.glob("*.db")]:
+            sc = sqlite3.connect(store)
+            try:
+                all_keys |= {person_key(h) for (h,) in sc.execute("select id from handle") if h}
+                all_keys |= {"group:" + digest12(i) for (i,) in sc.execute("select chat_identifier from chat") if i}
+            except sqlite3.DatabaseError:
+                pass  # a fixture that is no whole store
+            finally:
+                sc.close()
+        check("R7 the keys searched for hold a passing contact's and a group's",
+              {person_key(UNLISTED_MAIL), person_key(TWIN_A_PHONE), "group:" + digest12("grp_lookalike")} <= all_keys, True)
+        key_leaks = [k for k in sorted(all_keys) if k.rsplit(":", 1)[-1] in cli_text]
+        check("R7 zero book-key leaks across all CLI outputs", key_leaks, [])
+    all_text = cli_text + "\n" + "\n".join(file_texts)
     leaks = [s for s in SECRETS if s in all_text]
     check("G4 zero handle/address/guid leaks across all verbs and lists", leaks, [])
 
@@ -945,6 +1216,8 @@ def run_read_cases(
     acme_list_path: Path,
     saved_acme: str,
     run,
+    books=None,
+    saved_books=None,
 ) -> None:
     read_db = T / "read-chat.db"
     read_db.write_bytes(db_file.read_bytes())
@@ -1122,6 +1395,7 @@ def run_read_cases(
     run_read_allowlist_cases(
         T, db_file, empty_db, ids, open_repo, acme_repo, beta_repo, projects, gitcfg,
         reg_file, saved_reg, rig_cfg, saved_cfg, acme_list_path, saved_acme, run,
+        books=books, saved_books=saved_books,
     )
 
 
@@ -1142,7 +1416,10 @@ def run_read_allowlist_cases(
     acme_list_path: Path,
     saved_acme: str,
     run,
+    books=None,
+    saved_books=None,
 ) -> None:
+    on_book = bool(books)
     # Row 3, 6: open reads self and public
     check("row 3 open read self ok", run("read", "--chat", "self")[0], 0)
     check("row 3 open read self by #N ok", run("read", "--chat", "#%d" % ids["self"])[0], 0)
@@ -1243,36 +1520,72 @@ def run_read_allowlist_cases(
           run("read", "--chat", "Jane Example")[0], 0)
     reg_file.write_text(saved_reg)
 
-    acme_list_path.write_text("{broken")
+    if on_book:
+        acme_list_path.write_text("{broken")
+        check("row 66/67 torn old X list ignored when X is on the book", run("read", "--chat", "Jane Example")[0], 0)
+        acme_list_path.write_text(saved_acme)
+        books["acme"].write_text("{broken")
+    else:
+        acme_list_path.write_text("{broken")
     check("row 66 outside X read public fails closed when X list is unreadable",
           run("read", "--chat", "Jane Example")[0], 2)
     check("row 67 inside X read X fails closed when X list is unreadable",
           run("read", "--chat", "Sam Sample", cwd=acme_repo)[0], 2)
-    acme_list_path.write_text(saved_acme)
+    if on_book:
+        books["acme"].write_text(saved_books["acme"])
+        books["acme"].chmod(0o600)
+    else:
+        acme_list_path.write_text(saved_acme)
 
     # Rows 68, 69: closed-by-shape entry scope mismatch refuses read as not listed
-    rig_cfg.write_text(json.dumps({
-        "chats": [
-            {"name": "Jane Example", "kind": "person", "scope": "public"},
-            {"name": "Unlisted Friend", "kind": "person", "scope": "acme"},
-        ],
-    }))
-    rc_68, _, err_68 = run("read", "--chat", "Unlisted Friend")
-    check("row 68 non-public entry in shared list read refused not listed",
-          (rc_68, "not listed" in err_68), (2, True))
-    rig_cfg.write_text(saved_cfg)
+    if on_book:
+        ukey = "person:v1:" + hashlib.sha256(UNLISTED_MAIL.encode("utf-8")).hexdigest()
+        pub_doc = json.loads(saved_books["public"])
+        pub_doc["contacts"].append({"name": "Unlisted Friend", "kind": "person", "scopes": ["nowhere"], "handles": {"imessage": ukey}})
+        books["public"].write_text(json.dumps(pub_doc))
+        rc_68, _, err_68 = run("read", "--chat", "Unlisted Friend")
+        check("row 68 closed scope entry in shared book read refused not listed",
+              (rc_68, "not listed" in err_68), (2, True))
+        # R2: a shared contact naming a confidential scope hides from outside and grants nothing.
+        pub_doc["contacts"][-1]["scopes"] = ["acme"]
+        books["public"].write_text(json.dumps(pub_doc))
+        rc_68s, _, err_68s = run("read", "--chat", "Unlisted Friend")
+        check("row 68 shared contact naming acme hides from outside",
+              (rc_68s, "no such chat" in err_68s), (2, True))
+        books["public"].write_text(saved_books["public"])
 
-    acme_list_path.write_text(json.dumps({
-        "scope": "acme",
-        "chats": [
-            {"name": "Sam Sample", "kind": "person", "scope": "acme"},
-            {"name": "Unlisted Friend", "kind": "person", "scope": "public"},
-        ],
-    }))
-    rc_69, _, err_69 = run("read", "--chat", "Unlisted Friend", cwd=acme_repo)
-    check("row 69 non-X entry in X list read refused not listed",
-          (rc_69, "not listed" in err_69), (2, True))
-    acme_list_path.write_text(saved_acme)
+        acme_doc = json.loads(saved_books["acme"])
+        acme_doc["contacts"].append({"name": "Unlisted Friend", "kind": "person", "scopes": ["public"], "handles": {"imessage": ukey}})
+        books["acme"].write_text(json.dumps(acme_doc))
+        books["acme"].chmod(0o600)
+        rc_69, _, err_69 = run("read", "--chat", "Unlisted Friend", cwd=acme_repo)
+        check("row 69 non-X entry in X book read refused not listed",
+              (rc_69, "not listed" in err_69), (2, True))
+        books["acme"].write_text(saved_books["acme"])
+        books["acme"].chmod(0o600)
+    else:
+        rig_cfg.write_text(json.dumps({
+            "chats": [
+                {"name": "Jane Example", "kind": "person", "scope": "public"},
+                {"name": "Unlisted Friend", "kind": "person", "scope": "acme"},
+            ],
+        }))
+        rc_68, _, err_68 = run("read", "--chat", "Unlisted Friend")
+        check("row 68 non-public entry in shared list read refused not listed",
+              (rc_68, "not listed" in err_68), (2, True))
+        rig_cfg.write_text(saved_cfg)
+
+        acme_list_path.write_text(json.dumps({
+            "scope": "acme",
+            "chats": [
+                {"name": "Sam Sample", "kind": "person", "scope": "acme"},
+                {"name": "Unlisted Friend", "kind": "person", "scope": "public"},
+            ],
+        }))
+        rc_69, _, err_69 = run("read", "--chat", "Unlisted Friend", cwd=acme_repo)
+        check("row 69 non-X entry in X list read refused not listed",
+              (rc_69, "not listed" in err_69), (2, True))
+        acme_list_path.write_text(saved_acme)
 
     # Row 70: group renamed to a listed group's name refuses not listed by #N while listed group reads by name
     rc_70, _, err_70 = run("read", "--chat", "#%d" % ids["lookalike"])
@@ -1280,20 +1593,31 @@ def run_read_allowlist_cases(
     check("row 70 listed Climbing reads cleanly despite lookalike", run("read", "--chat", "Climbing")[0], 0)
 
     # Row 71: two contact cards with one listed name refused naming each #N
-    # A hand-written listing of the twin name reaches neither twin, by name or by #N.
-    rig_cfg.write_text(json.dumps(dict(json.loads(saved_cfg), chats=json.loads(saved_cfg)["chats"] + [
-        {"name": "Twin", "kind": "person", "scope": "public"}])))
-    rc_71, _, err_71 = run("read", "--chat", "Twin")
-    check("row 71 two contact cards with one listed name refused naming each #N",
-          (rc_71, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err_71), (2, True))
-    for key in ("twin_a", "twin_b"):
-        rc_t, _, err_t = run("read", "--chat", "#%d" % ids[key])
-        check("row 71 listed twin name never reads %s by #N" % key, (rc_t, "not listed" in err_t), (2, True))
-    check("row 71 twins not listed in chats",
-          [r["id"] for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Twin"], [])
-    check("row 71 a twin's stale listing can still be removed by #N",
-          run("disallow", "#%d" % ids["twin_a"])[0], 0)
-    rig_cfg.write_text(saved_cfg)
+    if on_book:
+        # Design: on the book, listing one twin by #N reads that twin alone by name or #N; the other stays unlisted.
+        check("row 71 allow twin_a by #N on book", run("allow", "#%d" % ids["twin_a"], "--scope", "public")[0], 0)
+        check("row 71 read Twin reads listed twin_a cleanly on book", run("read", "--chat", "Twin")[0], 0)
+        check("row 71 read twin_a by #N ok on book", run("read", "--chat", "#%d" % ids["twin_a"])[0], 0)
+        rc_tb, _, err_tb = run("read", "--chat", "#%d" % ids["twin_b"])
+        check("row 71 unlisted twin_b still refused not listed on book", (rc_tb, "not listed" in err_tb), (2, True))
+        check("row 71 only twin_a listed in chats on book",
+              [r["id"] for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Twin"], [ids["twin_a"]])
+        check("row 71 disallow twin_a by #N ok on book", run("disallow", "#%d" % ids["twin_a"])[0], 0)
+    else:
+        # A hand-written listing of the twin name reaches neither twin, by name or by #N.
+        rig_cfg.write_text(json.dumps(dict(json.loads(saved_cfg), chats=json.loads(saved_cfg)["chats"] + [
+            {"name": "Twin", "kind": "person", "scope": "public"}])))
+        rc_71, _, err_71 = run("read", "--chat", "Twin")
+        check("row 71 two contact cards with one listed name refused naming each #N",
+              (rc_71, "#%d, #%d" % (ids["twin_a"], ids["twin_b"]) in err_71), (2, True))
+        for key in ("twin_a", "twin_b"):
+            rc_t, _, err_t = run("read", "--chat", "#%d" % ids[key])
+            check("row 71 listed twin name never reads %s by #N" % key, (rc_t, "not listed" in err_t), (2, True))
+        check("row 71 twins not listed in chats",
+              [r["id"] for r in json.loads(run("chats", "--json")[1]) if r["name"] == "Twin"], [])
+        check("row 71 a twin's stale listing can still be removed by #N",
+              run("disallow", "#%d" % ids["twin_a"])[0], 0)
+        rig_cfg.write_text(saved_cfg)
 
     # Restore shared-xy-repo out of registry (no stray changes)
     if (projects / "shared-xy-repo").exists():
@@ -1313,10 +1637,13 @@ def run_landing_fix_cases(
     gitcfg: Path,
     base_env: dict[str, str],
     run,
+    books=None,
+    saved_books=None,
 ) -> None:
     """The landing review's fixes (2026-12-03): twins by number, both self chats, closed entries in
     another scope's list, numbers inside names, a linked config, concurrent edits, a removed folder,
     git that does not answer, and the fixture's own git_init under an inherited GIT_DIR."""
+    on_book = bool(books)
     t_ns = int((now - EPOCH) * 1e9)
     base_cfg = json.loads(saved_cfg)
 
@@ -1328,10 +1655,20 @@ def run_landing_fix_cases(
     def with_chats(extra: list) -> None:
         rig_cfg.write_text(json.dumps(dict(base_cfg, chats=base_cfg["chats"] + extra)))
 
+    def restore_book(unit: str) -> None:
+        if on_book:
+            books[unit].write_text(saved_books[unit])
+            books[unit].chmod(0o600)
+
     nat8 = {"name": "NatEight Card", "kind": "person", "scope": "public"}
 
     # 1. A listed 8-digit national card reads; a second country's number ending in those digits makes both twins.
-    with_chats([nat8])
+    if on_book:
+        # Design + S5: on the book a listed chat stays listed by key when another prefix matches the card;
+        # the foreign prefix never inherits the listing, and can be allowed individually by #N.
+        check("allow national card on book", run("allow", "#%d" % ids["nat8"], "--scope", "public")[0], 0)
+    else:
+        with_chats([nat8])
     check("listed national card reads by #N", run("read", "--chat", "#%d" % ids["nat8"])[0], 0)
     stranger_db = db_copy("stranger.db")
     stranger = "+35" + "9123" + "4567"
@@ -1344,13 +1681,24 @@ def run_landing_fix_cases(
     c.execute("insert into chat_message_join values (40, 40)")
     c.commit()
     c.close()
-    for cid in (40, ids["nat8"]):
-        rc, out, err = run("read", "--chat", "#%d" % cid, IMESSAGE_RIG_DB=str(stranger_db))
-        check("foreign-prefix twin #%d never inherits the card's listing" % cid,
+    if on_book:
+        check("listed national card still reads beside foreign-prefix twin on book",
+              run("read", "--chat", "#%d" % ids["nat8"], IMESSAGE_RIG_DB=str(stranger_db))[0], 0)
+        rc, out, err = run("read", "--chat", "#40", IMESSAGE_RIG_DB=str(stranger_db))
+        check("foreign-prefix twin #40 never inherits the card's listing",
               (rc, "not listed" in err, "stranger" in out), (2, True, False))
-    rc, _, err = run("allow", "#40", "--scope", "public", IMESSAGE_RIG_DB=str(stranger_db))
-    check("allow a foreign-prefix twin refused naming both", (rc, "#10, #40" in err), (2, True))
-    rig_cfg.write_text(saved_cfg)
+        rc_a, out_a, _ = run("allow", "#40", "--scope", "public", IMESSAGE_RIG_DB=str(stranger_db))
+        check("allow foreign-prefix twin by #N succeeds as (2) on book",
+              (rc_a, "allowed NatEight Card (person) in public as NatEight Card (2)" in out_a), (0, True))
+        restore_book("public")
+    else:
+        for cid in (40, ids["nat8"]):
+            rc, out, err = run("read", "--chat", "#%d" % cid, IMESSAGE_RIG_DB=str(stranger_db))
+            check("foreign-prefix twin #%d never inherits the card's listing" % cid,
+                  (rc, "not listed" in err, "stranger" in out), (2, True, False))
+        rc, _, err = run("allow", "#40", "--scope", "public", IMESSAGE_RIG_DB=str(stranger_db))
+        check("allow a foreign-prefix twin refused naming both", (rc, "#10, #40" in err), (2, True))
+        rig_cfg.write_text(saved_cfg)
 
     # 2. read --chat self reads every chat with yourself, merged by time.
     self_db = db_copy("two-self.db")
@@ -1370,21 +1718,43 @@ def run_landing_fix_cases(
     rc, out, _ = run("read", "--chat", "self", IMESSAGE_RIG_DB=str(self_db))
     contains("read self header names both #N", out, "== #1, #50 (you)")
 
-    # 3. A closed entry in acme's list still narrows public for an outside caller, by name.
-    for closed in ({"name": "Jane Example", "kind": "person"},
-                   {"name": "Jane Example", "kind": "person", "scope": "Acme"},
-                   {"name": "Jane Example", "kind": "group", "scope": "acme"}):
-        acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [closed])))
-        rc, _, err = run("read", "--chat", "Jane Example")
-        listed = [r["name"] for r in json.loads(run("chats", "--json")[1])]
-        check("closed acme entry %s narrows public" % sorted(closed.items()),
-              (rc, "Jane Example" in listed), (2, False))
-    acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [
-        {"kind": "person", "scope": "acme"}])))
-    rc, _, err = run("chats")
-    check("an unnamed closed acme entry fails outside callers closed", (rc, "failing closed" in err), (2, True))
-    check("an unnamed closed acme entry leaves acme's own caller reading", run("chats", cwd=acme_repo)[0], 0)
-    acme_list_path.write_text(saved_acme)
+    # 3. A closed entry in acme's list still narrows public for an outside caller.
+    if on_book:
+        # R2: a closed contact with a readable key hides its chat; a keyless entry closes iMessage outside except self.
+        jkey = "person:v1:" + hashlib.sha256(JANE_PHONE.encode("utf-8")).hexdigest()
+        acme_base = json.loads(saved_books["acme"])
+        for closed in ({"name": "Jane Example", "kind": "person", "scopes": ["public"], "handles": {"imessage": jkey}},
+                       {"name": "Sam Sample", "kind": "person", "scopes": ["acme"], "handles": {"imessage": jkey}}):
+            books["acme"].write_text(json.dumps({**acme_base, "contacts": acme_base["contacts"] + [closed]}))
+            books["acme"].chmod(0o600)
+            rc, _, _ = run("read", "--chat", "Jane Example")
+            listed = [r["name"] for r in json.loads(run("chats", "--json")[1])]
+            check("closed acme book entry %s %s with readable key narrows public" % (closed["name"], closed["scopes"]), (rc, "Jane Example" in listed), (2, False))
+        books["acme"].write_text(json.dumps({**acme_base, "contacts": acme_base["contacts"] + [
+            {"name": "Typed", "kind": "person", "scopes": ["acme"], "handles": {"imessage": "Typed"}}]}))
+        books["acme"].chmod(0o600)
+        open_chats = [r["name"] for r in json.loads(run("chats", "--json")[1])]
+        rc_chk, out_chk, _ = run("check")
+        check("keyless acme book entry closes iMessage outside except self",
+              (open_chats, run("read", "--chat", "self")[0], rc_chk, "closed to this caller" in out_chk),
+              (["(you)"], 0, 1, True))
+        check("keyless acme book entry leaves acme's own caller reading", run("chats", cwd=acme_repo)[0], 0)
+        restore_book("acme")
+    else:
+        for closed in ({"name": "Jane Example", "kind": "person"},
+                       {"name": "Jane Example", "kind": "person", "scope": "Acme"},
+                       {"name": "Jane Example", "kind": "group", "scope": "acme"}):
+            acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [closed])))
+            rc, _, _ = run("read", "--chat", "Jane Example")
+            listed = [r["name"] for r in json.loads(run("chats", "--json")[1])]
+            check("closed acme entry %s narrows public" % sorted(closed.items()),
+                  (rc, "Jane Example" in listed), (2, False))
+        acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=json.loads(saved_acme)["chats"] + [
+            {"kind": "person", "scope": "acme"}])))
+        rc, _, err = run("chats")
+        check("an unnamed closed acme entry fails outside callers closed", (rc, "failing closed" in err), (2, True))
+        check("an unnamed closed acme entry leaves acme's own caller reading", run("chats", cwd=acme_repo)[0], 0)
+        acme_list_path.write_text(saved_acme)
 
     # 4. A number inside a name is masked in output and in the list allow writes.
     num_db = db_copy("number-name.db")
@@ -1392,56 +1762,69 @@ def run_landing_fix_cases(
     c.execute("update chat set display_name = ? where ROWID = ?", ("Call " + "555" + "0000003" + " later", ids["grp_unnamed"]))
     c.commit()
     c.close()
-    rc, out, _ = run("chats", "--unlisted", IMESSAGE_RIG_DB=str(num_db))
+    _, out, _ = run("chats", "--unlisted", IMESSAGE_RIG_DB=str(num_db))
     contains("a number inside a group name is masked", out, "Call (number hidden) later")
     rc, _, _ = run("allow", "#%d" % ids["grp_unnamed"], "--scope", "public", IMESSAGE_RIG_DB=str(num_db))
-    check("allow writes the masked name", (rc, "Call (number hidden) later" in rig_cfg.read_text()), (0, True))
-    rig_cfg.write_text(saved_cfg)
+    written_list = books["public"] if on_book else rig_cfg
+    check("allow writes the masked name", (rc, "Call (number hidden) later" in written_list.read_text()), (0, True))
+    restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
 
-    # 5. allow writes through a linked config, never over the link.
+    # 5. allow writes through a linked config/book, never over the link.
     target = T / "linked-config.json"
-    target.write_text(saved_cfg)
-    rig_cfg.unlink()
-    rig_cfg.symlink_to(target)
+    link_path = books["public"] if on_book else rig_cfg
+    saved_link = saved_books["public"] if on_book else saved_cfg
+    target.write_text(saved_link)
+    target.chmod(0o600)
+    link_path.unlink()
+    link_path.symlink_to(target)
     rc = run("allow", "Unlisted Friend", "--scope", "public")[0]
     check("allow keeps a linked config a link and writes its target",
-          (rc, rig_cfg.is_symlink(), "Unlisted Friend" in target.read_text()), (0, True, True))
-    rig_cfg.unlink()
-    rig_cfg.write_text(saved_cfg)
+          (rc, link_path.is_symlink(), "Unlisted Friend" in target.read_text()), (0, True, True))
+    link_path.unlink()
+    restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
 
     # 6. Two allows at once both land (the list lock).
     lost = 0
     for _ in range(3):
-        rig_cfg.write_text(saved_cfg)
+        restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
         procs = [subprocess.Popen([sys.executable, str(TOOL), "allow", name, "--scope", "public"],
-                                  env=base_env, cwd=str(T), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                  env=base_env, cwd=str(T), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                  for name in ("Unlisted Friend", "NatEight Card")]
         for pr in procs:
             pr.communicate(timeout=60)
-        names = {e["name"] for e in json.loads(rig_cfg.read_text())["chats"]}
+        if on_book:
+            names = {e["name"] for e in json.loads(books["public"].read_text())["contacts"]}
+        else:
+            names = {e["name"] for e in json.loads(rig_cfg.read_text())["chats"]}
         lost += not {"Unlisted Friend", "NatEight Card"} <= names
     check("concurrent allows lose no entry", lost, 0)
-    rig_cfg.write_text(saved_cfg)
+    restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
 
     # 7. A removed folder inside a scope fails closed, never reads as open.
     gone = acme_repo / "gone"
     gone.mkdir()
     r = subprocess.run(["/bin/sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" "$3" allow "Unlisted Friend" --scope public',
                         "sh", str(gone), sys.executable, str(TOOL)],
-                       env=base_env, capture_output=True, text=True, timeout=30)
+                       env=base_env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     transcripts.append(r.stdout + "\n" + r.stderr)
     check("a removed caller folder fails closed",
-          (r.returncode, "cannot be read" in r.stderr, "Unlisted Friend" in rig_cfg.read_text()), (2, True, False))
+          (r.returncode, "cannot be read" in r.stderr, "Unlisted Friend" in written_list.read_text()), (2, True, False))
 
     # 8. git that cannot read the scope's checkout refuses the scope's list write.
     stub = T / "git-stub"
     stub.mkdir()
     (stub / "git").write_text("#!/bin/sh\nexit 128\n")
     (stub / "git").chmod(0o755)
-    before = acme_list_path.read_text()
+    scope_file = books["acme"] if on_book else acme_list_path
+    before = scope_file.read_text()
     rc, _, err = run("allow", "Unlisted Friend", cwd=acme_repo, PATH=str(stub) + os.pathsep + base_env.get("PATH", ""))
+    unread = "git cannot read the scope's checkout" + ("" if on_book else ": the list would not be kept out of git")
     check("allow refuses when git cannot read the scope's checkout",
-          (rc, "kept out of git" in err, acme_list_path.read_text() == before), (2, True, True))
+          (rc, unread in err, scope_file.read_text() == before), (2, True, True))
+    rc_d, _, err_d = run("disallow", "Sam Sample", cwd=acme_repo, PATH=str(stub) + os.pathsep + base_env.get("PATH", ""))
+    check("disallow refuses when git cannot read the scope's checkout",
+          (rc_d, unread in err_d, scope_file.read_text() == before), (2, True, True))
 
     # 10. Round two. With acme's checkout absent here, read refuses every unlisted chat as missing.
     books_dir = Path(base_env["IMESSAGE_RIG_BOOKS"])
@@ -1457,15 +1840,26 @@ def run_landing_fix_cases(
           run("read", "--chat", "Jane Example", CLAUDE_REPOS_JSON=str(absent_reg))[0], 0)
 
     # 11. Another scope's hand-typed variant of a name still hides the chat, and check names it.
-    for variant in ("sam sample ", "Sam  Sample"):
-        acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=[
-            {"name": variant, "kind": "person", "scope": "acme"}])))
+    if on_book:
+        # R1/R2: on the book identity is by key, not name; a contact with Sam's key under any name hides Sam.
+        skey = "person:v1:" + hashlib.sha256(SAM_PHONE.encode("utf-8")).hexdigest()
+        acme_base = json.loads(saved_books["acme"])
+        books["acme"].write_text(json.dumps({**acme_base, "contacts": [
+            {"name": "sam sample ", "kind": "person", "scopes": ["acme"], "handles": {"imessage": skey}}]}))
+        books["acme"].chmod(0o600)
         rc, out, _ = run("chats", "--unlisted", "--match", "Sam")
-        check("acme's %r hides Sam Sample from open callers" % variant, (rc, "Sam Sample" in out), (0, False))
-        if variant != variant.strip():
-            rc, out, _ = run("check", cwd=acme_repo)
-            check("check inside acme fails on %r" % variant, (rc, "not in its listed form" in out), (1, True))
-    acme_list_path.write_text(saved_acme)
+        check("acme's contact with Sam's key hides Sam Sample regardless of contact name", (rc, "Sam Sample" in out), (0, False))
+        restore_book("acme")
+    else:
+        for variant in ("sam sample ", "Sam  Sample"):
+            acme_list_path.write_text(json.dumps(dict(json.loads(saved_acme), chats=[
+                {"name": variant, "kind": "person", "scope": "acme"}])))
+            rc, out, _ = run("chats", "--unlisted", "--match", "Sam")
+            check("acme's %r hides Sam Sample from open callers" % variant, (rc, "Sam Sample" in out), (0, False))
+            if variant != variant.strip():
+                rc, out, _ = run("check", cwd=acme_repo)
+                check("check inside acme fails on %r" % variant, (rc, "not in its listed form" in out), (1, True))
+        acme_list_path.write_text(saved_acme)
 
     # 12. Two same-named cards sharing a landline stay two people; one handle two people match is unnamed.
     hh_books = T / "household-books"
@@ -1488,14 +1882,20 @@ def run_landing_fix_cases(
     c.commit()
     c.close()
     env_hh = {"IMESSAGE_RIG_DB": str(hh_db), "IMESSAGE_RIG_BOOKS": str(hh_books)}
-    rc, _, err = run("allow", "#51", "--scope", "public", **env_hh)
-    check("shared landline: two John Smith cards stay twins", (rc, "#51, #52" in err), (2, True))
+    rc, out, err = run("allow", "#51", "--scope", "public", **env_hh)
+    if on_book:
+        # Design + S5: on the book one John Smith can be allowed by #51 while #52 stays unlisted.
+        check("shared landline: allow #51 lists one John Smith by key on book",
+              (rc, "allowed John Smith (person) in public" in out, run("read", "--chat", "#52", **env_hh)[0]),
+              (0, True, 2))
+    else:
+        check("shared landline: two John Smith cards stay twins", (rc, "#51, #52" in err), (2, True))
     rows = {r["id"]: r["name"] for r in json.loads(run("chats", "--unlisted", "--json", **env_hh)[1])["chats"]}
     check("a landline two people hold and a bare number two cards match stay unnamed",
           (53 in rows, 80 in rows, rows.get(81)), (False, False, "Alice Alpha"))
     check("allow Alice's own chat; the bare number stays unread",
           (run("allow", "#81", "--scope", "public", **env_hh)[0], run("read", "--chat", "#80", **env_hh)[0]), (0, 2))
-    rig_cfg.write_text(saved_cfg)
+    restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
 
     # 13. Control characters print as U+FFFD; bidi stays.
     cc_db = db_copy("controls.db")
@@ -1534,20 +1934,34 @@ def run_landing_fix_cases(
     rc, out, _ = run("chats", "--unlisted", "--match", "Book", IMESSAGE_RIG_DB=str(oth_db))
     check("chats --unlisted never proposes a kind-other chat", (rc, "Book club" in out), (0, False))
 
-    # 16. disallow removes an entry no chat carries now (the card was renamed).
+    # 16. disallow when a card is renamed (Jane -> Janet).
     ren_books = T / "renamed-books"
     shutil.copytree(books_dir, ren_books)
     b = sqlite3.connect(ren_books / "AddressBook-v22.abcddb")
     b.execute("update ZABCDRECORD set ZFIRSTNAME = 'Janet' where Z_PK = 1")
+    if on_book:
+        # Design: even when another card takes Jane Example's name, #2 stays listed and the impostor stays unlisted.
+        b.execute("insert into ZABCDRECORD values (40, 'Jane', 'Example', null)")
+        b.execute("insert into ZABCDPHONENUMBER values (40, ?)", (ANON_PHONE,))
     b.commit()
     b.close()
-    rc, out, _ = run("disallow", "Jane Example", IMESSAGE_RIG_BOOKS=str(ren_books))
-    check("disallow removes a renamed card's stale entry",
-          (rc, "no chat carries the name now" in out, "Jane Example" in rig_cfg.read_text()), (0, True, False))
+    if on_book:
+        check("design: listed chat stays listed when card is renamed and another card takes its name",
+              (run("read", "--chat", "Jane Example", IMESSAGE_RIG_BOOKS=str(ren_books))[0],
+               run("read", "--chat", "#%d" % ids["anon"], IMESSAGE_RIG_BOOKS=str(ren_books))[0]),
+              (0, 2))
+        rc, out, _ = run("disallow", "Jane Example", IMESSAGE_RIG_BOOKS=str(ren_books))
+        check("S6: disallow on book names contact without main's stale suffix",
+              (rc, out.strip(), "no chat carries" in out, "Jane Example" in books["public"].read_text()),
+              (0, "disallowed Jane Example (person) from public", False, False))
+    else:
+        rc, out, _ = run("disallow", "Jane Example", IMESSAGE_RIG_BOOKS=str(ren_books))
+        check("disallow removes a renamed card's stale entry",
+              (rc, "no chat carries the name now" in out, "Jane Example" in rig_cfg.read_text()), (0, True, False))
     rc, _, err = run("disallow", "Nobody Listed", IMESSAGE_RIG_BOOKS=str(ren_books))
     check("disallow of a name neither listed nor carried keeps the missing-name refusal",
           (rc, err.startswith("imessage-rig: no such chat")), (2, True))
-    rig_cfg.write_text(saved_cfg)
+    restore_book("public") if on_book else rig_cfg.write_text(saved_cfg)
 
     # 9. The fixture's git_init never commits into an inherited GIT_DIR.
     host = T / "host-repo"
@@ -1576,7 +1990,10 @@ def run_review_fix_cases(
     rig_cfg: Path,
     saved_cfg: str,
     run,
+    books=None,
+    saved_books=None,
 ) -> None:
+    on_book = bool(books)
     # 1. Post-open sqlite3.Error handling across Store methods
     broken_view_db = T / "broken-view.db"
     bc = sqlite3.connect(broken_view_db)
@@ -1698,18 +2115,39 @@ def run_review_fix_cases(
     nb.commit()
     nb.close()
 
-    cfg_doc = json.loads(saved_cfg)
-    cfg_doc["chats"].append({"name": "Listed Group\nTwo", "kind": "group", "id": digest12("grp_nl_listed"), "scope": "public"})
-    rig_cfg.write_text(json.dumps(cfg_doc))
+    if on_book:
+        # S5/design: comms rejects newline in a contact name, so allow names #30 Group (2);
+        # a U+2028 line separator in a contact name still collapses onto one line in text and stays in --json.
+        rc_a30, out_a30, _ = run("allow", "#30", "--scope", "public", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
+        check("allow multi-line title comms rejects becomes Group (2)",
+              (rc_a30, "allowed Listed Group Two (group) in public as Group (2)" in out_a30), (0, True))
+        pub_doc = json.loads(saved_books["public"])
+        pub_doc["contacts"].append({"name": "Listed Group\u2028Two", "kind": "group", "scopes": ["public"],
+                                    "handles": {"imessage": "group:" + digest12("grp_nl_listed")}})
+        books["public"].write_text(json.dumps(pub_doc))
+        rc_nlc, out_nlc, _ = run("chats", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
+        nlc_lines = out_nlc.splitlines()
+        check("chats collapses multi-line listed group name onto one line",
+              (rc_nlc, any("Listed Group Two" in ln for ln in nlc_lines), any(ln.strip() == "Two" for ln in nlc_lines)),
+              (0, True, False))
+        rc_nlcj, out_nlcj, _ = run("chats", "--json", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
+        check("chats --json preserves raw multi-line listed group name",
+              (rc_nlcj, any(r["name"] == "Listed Group\u2028Two" for r in json.loads(out_nlcj))), (0, True))
+        books["public"].write_text(saved_books["public"])
+        books["public"].chmod(0o600)
+    else:
+        cfg_doc = json.loads(saved_cfg)
+        cfg_doc["chats"].append({"name": "Listed Group\nTwo", "kind": "group", "id": digest12("grp_nl_listed"), "scope": "public"})
+        rig_cfg.write_text(json.dumps(cfg_doc))
 
-    rc_nlc, out_nlc, _ = run("chats", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
-    nlc_lines = out_nlc.splitlines()
-    check("chats collapses multi-line listed group name onto one line",
-          (rc_nlc, any("Listed Group Two" in ln for ln in nlc_lines), any(ln.strip() == "Two" for ln in nlc_lines)),
-          (0, True, False))
-    rc_nlcj, out_nlcj, _ = run("chats", "--json", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
-    check("chats --json preserves raw multi-line listed group name",
-          (rc_nlcj, any(r["name"] == "Listed Group\nTwo" for r in json.loads(out_nlcj))), (0, True))
+        rc_nlc, out_nlc, _ = run("chats", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
+        nlc_lines = out_nlc.splitlines()
+        check("chats collapses multi-line listed group name onto one line",
+              (rc_nlc, any("Listed Group Two" in ln for ln in nlc_lines), any(ln.strip() == "Two" for ln in nlc_lines)),
+              (0, True, False))
+        rc_nlcj, out_nlcj, _ = run("chats", "--json", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
+        check("chats --json preserves raw multi-line listed group name",
+              (rc_nlcj, any(r["name"] == "Listed Group\nTwo" for r in json.loads(out_nlcj))), (0, True))
 
     rc_nlu, out_nlu, _ = run("chats", "--unlisted", IMESSAGE_RIG_DB=str(nl_db), IMESSAGE_RIG_BOOKS=str(nl_books))
     nlu_lines = out_nlu.splitlines()
@@ -1722,7 +2160,8 @@ def run_review_fix_cases(
     check("chats --unlisted --json preserves raw multi-line names",
           (rc_nluj, "Alice\nCard Smith" in nluj_names, "Line1\nLine2" in nluj_names),
           (0, True, True))
-    rig_cfg.write_text(saved_cfg)
+    if not on_book:
+        rig_cfg.write_text(saved_cfg)
 
 
 def main() -> int:
