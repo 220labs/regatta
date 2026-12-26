@@ -42,6 +42,15 @@ if [ -d "$M/bench" ]; then
   python3 "$M/bench/builders/test_bench.py" > "${TMPDIR:-/tmp}/plumb-builders.$$" 2>&1 \
     && echo "  ok   builders/test_bench.py" || { cat "${TMPDIR:-/tmp}/plumb-builders.$$"; rc=1; }
   rm -f "${TMPDIR:-/tmp}/plumb-builders.$$"
+  # stalls/: plan.stall's shadow bench; stdlib, no peer. Held off the publish allowlist until it scores
+  if [ ! -f "$M/bench/stalls/test_stalls.py" ]; then
+    echo "  skip: stalls/test_stalls.py, not in this copy"
+  else
+    python3 "$M/bench/stalls/test_stalls.py" > "${TMPDIR:-/tmp}/plumb-stalls.$$" 2>&1 \
+      && echo "  ok   stalls/test_stalls.py" || { cat "${TMPDIR:-/tmp}/plumb-stalls.$$"; rc=1; }
+    rm -f "${TMPDIR:-/tmp}/plumb-stalls.$$"
+    benches="$benches stalls/score.py"
+  fi
   # the void gate: synthetic runs, the writers it guards, and the real records where this checkout has them
   python3 "$M/bench/test_voidgate.py" > "${TMPDIR:-/tmp}/plumb-voidgate.$$" 2>&1 \
     && echo "  ok   bench/test_voidgate.py" || { cat "${TMPDIR:-/tmp}/plumb-voidgate.$$"; rc=1; }

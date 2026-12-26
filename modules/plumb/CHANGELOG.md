@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bench/stalls/score.py` (jev-gates-split S13): lists each stall helm's tick raised unsure while `plan.stall` runs in
+  shadow, once, with the classifier's label, p, provider and model, from the tick's own log (`STALLS_LOG`) or `--stalls`
+  files of several hosts. A log it cannot read exits 2, never reads as no stalls.
 - `crew-report` skips only a pulled host whole on its `unmirrored_interactive:` line (`mirror-push-split` S7): a host that
   pushes its own transcripts sends some of them, so its sessions that stayed home, or whose copies aged out, are counted
   there, while the header still names it among the mirrored hosts.
