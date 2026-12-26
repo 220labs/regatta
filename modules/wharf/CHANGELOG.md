@@ -6,6 +6,14 @@
   where no `.vscode/settings.json` stands and a lock is live, the indicator makes one, hidden from git by the same
   `info/exclude` line as in a repo with no window file. It is not made where git tracks or un-ignores the path, where `.vscode`
   is a link, or while the window's list holds an entry of yours; with no lock left it stays as `{}`.
+- mirror-push-split S5 (2026-12-26): when `wharf/transcript-mirror-to` is absent, `tend` and `tend --mirror` prune each
+  standing non-symlink `<host>` folder in `wharf/transcripts/` that no `wharf/transcript-mirror` line names (a pulled
+  host keeps today's pull-only prune): removing `mirror_fence != "quote"` folders, regular non-symlink `.jsonl` files
+  over 8 days old, and the project/archive subfolders that run emptied, while keeping `<host>/`, `<host>.at` and any
+  folder found empty. Torn or
+  overlay-missing registry, absent `mirror_fence`, a pull list with a bad line, or any link layer fails closed and deletes nothing (`WARN` in bare
+  `tend`, exit 1 under `--mirror`), and `--dry-run` deletes nothing. A host named only in a note, or as this
+  host's own name, is left whole with a WARN.
 - `review-gate` lets Jev decide confident pairs again: `jev-1.14.0`, the version `jev-latest` has answered as since
   2026-10-22, joins `TAKES` on its re-measurement (35,169 pairs beside Opus, 54.4% confident, 0.12% disagreements). A
   version outside `TAKES` stays shadow, and a merge now says so once on stderr, naming it.

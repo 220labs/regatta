@@ -10,7 +10,9 @@
   tend --list                   the checkouts a bare `tend` visits, one per line
   tend --mirror [--dry-run]     the transcript mirror alone (below), what the clock's hourly job runs;
                                 --dry-run prints each host's rsync line and pulls nothing (or, when
-                                wharf/transcript-mirror-to stands, counts the 8-day push window)
+                                wharf/transcript-mirror-to stands, counts the 8-day push window; for
+                                pushed-only folders in wharf/transcripts/, previews pruning without
+                                deleting anything)
   tend --mirror --counts        read-only 8-day window scan via openplace: counts and share only, with
                                 or without wharf/transcript-mirror-to; stages, sends and saves nothing
 
@@ -57,8 +59,17 @@ dropped), so this host's own name is skipped in any case and with any domain; an
 the name is pulled like any other host, so the list names the other hosts only. A host that does not answer is one
 `WARN mirror <host>` line: in a bare tend it never fails the tend (a laptop asleep at night), under
 --mirror it is exit 1. TEND_RSYNC and TEND_SSH replace rsync and ssh for the suite; TEND_MIRROR_TIMEOUT
-(1800 s) caps one host's pull. No key, no mirror and no line. Where wharf/transcript-mirror-to stands, neither
-a bare tend nor --mirror reads this list: that host pushes, once the transfer is built.
+(1800 s) caps one host's pull. Without wharf/transcript-mirror-to, each standing non-symlink `<host>`
+folder in `wharf/transcripts/` that no `wharf/transcript-mirror` line names (a pushed host on the weekly
+host) is also pruned: folders `mirror_fence != "quote"`, regular non-symlink `.jsonl` files over 8 days
+old (`MIRROR_WINDOW_SECS`), and the project/archive subfolders this run emptied are removed while keeping
+`<host>/`, `<host>.at` and any folder found empty (a push may have just made it); torn or overlay-missing
+registry, absent `mirror_fence`, a pull list with a bad line, or any link layer fails closed and deletes nothing (`--dry-run` deletes nothing); a folder whose name the pull
+list holds in a note, or as this host's own, is left whole with a WARN. Under --dry-run beside a pull list
+that reads, the prune's WARNs leave exit 0 (install.sh --schedule reads it). No key and no mirror folder, no
+mirror and no line.
+Where wharf/transcript-mirror-to stands, neither a bare tend nor --mirror reads the pull list or prunes
+`wharf/transcripts/`: that host pushes, once the transfer is built.
 """
 from __future__ import annotations
 
@@ -661,14 +672,23 @@ def mirror_counts() -> tuple[bool, list[str]]:
     return False, _format_counts(sessions, proj_bases, held_logins, scan_s, decode_s, git_s)
 
 
+def _plain(text: str) -> str:
+    """TEXT in lower case with each run of anything but a letter or digit made one `-`, and one at each end: a folder
+    whose plain name stands in a note's plain text is named there, whatever joins it to the words beside it."""
+    return "-" + re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") + "-"
+
+
 def mirror_hosts():
-    """([(destination, label)], problems) from wharf/transcript-mirror: one ssh destination per line, its host
-    part (lower-cased) the folder's label; this host's own name is skipped. A word that is no destination, or two
-    that share a label, is a problem and never pulled."""
+    """([(destination, label)], problems, unread, own) from wharf/transcript-mirror: one ssh destination per line, its
+    host part (lower-cased) the folder's label; this host's own name is skipped. A word that is no destination, or two
+    that share a label, is a problem and never pulled. UNREAD is the list's notes as _plain() text; OWN is this host's
+    own label when listed, else ''."""
     lines, why = common.config_read(MIRROR_KEY)
     if why:
-        return [], [f"{common.CONFIG / MIRROR_KEY} {why}"]
-    me, out, problems, labels = common.host_name(), [], [], set()
+        return [], [f"{common.CONFIG / MIRROR_KEY} {why}"], [], ""
+    if lines is None and (common.CONFIG / MIRROR_KEY).is_symlink():
+        return [], [f"{common.CONFIG / MIRROR_KEY} is a dangling link"], [], ""
+    me, out, problems, labels, unread, own = common.host_name(), [], [], set(), [], ""
     for n, line in enumerate(lines or []):
         if line.split() and line.split()[0].startswith(("#", "(")):
             if not out and not problems and not any(l.split("#", 1)[0].strip() for l in lines[:n]):
@@ -676,46 +696,90 @@ def mirror_hosts():
             # a note, by the core's rule (_split_note: a token opening with `#` or `(`); the overlay splits one word
             # per line (AGENTS.md's Traps: `host # why` is written `host`, `#`, `why`), so its words follow on lines of
             # their own and the list ends at the note's first line
+            unread.append(_plain(" ".join(lines[n:])))
             break
-        word = line.split("#", 1)[0].strip()
+        word, _, note = (part.strip() for part in line.partition("#"))
+        if note:
+            unread.append(_plain(note))
         if not word:
             continue
         m = DEST_RE.match(word)
         if not m or len(word.split()) > 1:
             problems.append(f"{common.CONFIG / MIRROR_KEY}: {word!r} is no ssh destination — not pulled")
             continue
-        host = m.group(1).lower()
-        host = host if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0]   # an address keeps its dots' parts
-        label = re.sub(r"[^a-z0-9-]", "-", host).strip("-")
+        label = _host_label(m.group(1))
         if not label or label == me:
+            own = own or label
             continue
         if label in labels:
             problems.append(f"{common.CONFIG / MIRROR_KEY}: {label} named twice — pulled once")
             continue
         labels.add(label)
         out.append((word, label))
-    return out, problems
+    return out, problems, unread, own
+
+
+def _overlay_installed() -> bool:
+    fn = getattr(common, "overlay_installed", None)
+    if fn is None:
+        return False
+    try:
+        return bool(fn(dangling_too=True))
+    except TypeError:
+        return bool(fn())
+
+
+def _is_link(path: Path) -> bool:
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return False
+        raise
+
+
+def _linked_to(target: Path) -> Optional[Path]:
+    """The first path from the config dir's wharf/ down to TARGET that is a link; else None."""
+    p = common.CONFIG / "wharf"
+    for part in ("",) + target.relative_to(p).parts:
+        p = p / part
+        if _is_link(p):
+            return p
+    return None
+
+
+def _scandir_sorted(path: Path) -> list[os.DirEntry[str]]:
+    with os.scandir(path) as it:
+        return sorted(it, key=lambda e: e.name)
 
 
 def linked(target):
     """The first folder from the config dir's wharf/ down to TARGET that is a link, or one of TARGET's own layers
     (projects, projects/transcripts, .claude*, .claude*/projects) that is; else None."""
-    p = common.CONFIG / "wharf"
-    for part in ("",) + target.relative_to(p).parts:
-        p = p / part
-        if p.is_symlink():
-            return p
+    top = _linked_to(target)
+    if top is not None:
+        return top
+    try:
+        st = os.lstat(target)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        raise
+    if not stat.S_ISDIR(st.st_mode):
+        return None
     layers = [target / "projects", target / "projects" / "transcripts"]
-    for d in sorted(target.glob(".claude*")) if target.is_dir() else []:
-        layers += [d, d / "projects"]
-    return next((d for d in layers if d.is_symlink()), None)
+    for e in _scandir_sorted(target):
+        if e.name.startswith(".claude"):
+            d = target / e.name
+            layers += [d, d / "projects"]
+    return next((d for d in layers if _is_link(d)), None)
 
 
 def under(target, d):
     """True when D is a folder inside TARGET by its real path, with no link between them."""
     try:
         rel = d.relative_to(target)
-        if any((target / Path(*rel.parts[:n + 1])).is_symlink() for n in range(len(rel.parts))):
+        if any(_is_link(target / Path(*rel.parts[:n + 1])) for n in range(len(rel.parts))):
             return False
         return os.path.realpath(d).startswith(os.path.realpath(target) + os.sep)
     except (OSError, ValueError):
@@ -780,23 +844,275 @@ def pull(cmd):
     return p.returncode, " ".join(tail[-2:])[-200:]
 
 
+def _pushed_hosts(pulled: set[str]) -> tuple[list[str], list[str], bool]:
+    """(host_labels, warn_lines, failed) for standing non-symlink <host> dirs in MIRROR_DIR not in PULLED.
+    Refuses symlinked wharf/ or MIRROR_DIR, symlinked <host> entries, and an unreadable MIRROR_DIR."""
+    mdir = getattr(common, "MIRROR_DIR", None)
+    if mdir is None:
+        return [], [], False
+    try:
+        st = os.lstat(mdir)
+        link = _linked_to(mdir)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):   # no mirror folder, behind a linked wharf/ too: no line
+            return [], [], False
+        return [], [f"WARN mirror: {mdir} does not stat: {exc} — not pruned"], True
+    if link is not None:
+        return [], [f"WARN mirror: {link} is a link — not pruned"], True
+    if not stat.S_ISDIR(st.st_mode):
+        return [], [f"WARN mirror: {mdir} is not a folder — not pruned"], True
+    pushed: list[str] = []
+    warns: list[str] = []
+    failed = False
+    try:
+        entries = _scandir_sorted(mdir)
+    except OSError as exc:
+        return [], [f"WARN mirror: {mdir} cannot be listed: {exc} — not pruned"], True
+    for e in entries:
+        if e.name in pulled:
+            continue
+        try:
+            est = e.stat(follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                failed = True
+                warns.append(f"WARN mirror {e.name}: {mdir / e.name} does not stat: {exc} — not pruned")
+            continue
+        if stat.S_ISLNK(est.st_mode):
+            if e.name.endswith(".at"):
+                continue
+            failed = True
+            warns.append(f"WARN mirror {e.name}: {mdir / e.name} is a link — not pruned")
+            continue
+        if stat.S_ISDIR(est.st_mode):
+            pushed.append(e.name)
+    return pushed, warns, failed
+
+
+def _pushed_roots(target: Path) -> tuple[list[tuple[Path, Path]], Optional[Path]]:
+    """([(above, root)], link_hit) for TARGET's archive and .claude* project layers, checking every
+    standing layer (including direct children of each root) for links before anything is deleted."""
+    top = linked(target)
+    if top is not None:
+        return [], top
+    roots: list[tuple[Path, Path]] = []
+    candidates: list[tuple[Path, Path]] = [(target / "projects", target / "projects" / "transcripts")]
+    for e in _scandir_sorted(target):
+        if e.name.startswith(".claude") and e.is_dir(follow_symlinks=False):
+            d = target / e.name
+            candidates.append((d, d / "projects"))
+    for above, root in candidates:
+        try:
+            rst = os.lstat(root)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                continue
+            raise
+        if stat.S_ISLNK(rst.st_mode) or (stat.S_ISDIR(rst.st_mode) and not under(target, root)):
+            return [], root
+        if not stat.S_ISDIR(rst.st_mode):
+            continue
+        try:
+            children = _scandir_sorted(root)
+        except FileNotFoundError:   # another tend's prune took the emptied root since the lstat above
+            continue
+        for child in children:
+            cp = root / child.name
+            try:
+                cst = child.stat(follow_symlinks=False)
+            except FileNotFoundError:   # another tend's prune took it between the listing and here
+                continue
+            if stat.S_ISLNK(cst.st_mode) or (stat.S_ISDIR(cst.st_mode) and not under(target, cp)):
+                return [], cp
+        roots.append((above, root))
+    return roots, None
+
+
+def _try_rmdir(target: Path, d: Path, stuck: list[Path]) -> bool:
+    """Remove D only when it is a standing empty non-symlink folder strictly under TARGET, itself behind no link."""
+    try:
+        if _linked_to(target) is not None or _is_link(d) or not under(target, d):
+            return False
+        os.rmdir(d)
+        return True
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST, errno.ENOTDIR):
+            stuck.append(d)
+        return False
+
+
+def _prune_quoted_dir(d: Path, cutoff: float, dry: bool, stuck: list[Path]) -> tuple[int, int, int]:
+    """Prune >8d regular non-symlink .jsonl files in D. Returns (aged_removed, remaining_jsonl, kept_entries)."""
+    try:
+        entries = _scandir_sorted(d)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return 0, 0, 0
+        stuck.append(d)
+        return 0, 0, 1
+    aged = remaining = kept = 0
+    for fe in entries:
+        try:
+            fst = fe.stat(follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                stuck.append(Path(fe.path))
+                kept += 1
+            continue
+        is_reg_jsonl = fe.name.endswith(".jsonl") and not stat.S_ISLNK(fst.st_mode) and stat.S_ISREG(fst.st_mode)
+        if is_reg_jsonl and fst.st_mtime < cutoff:
+            if dry:
+                aged += 1
+            else:
+                try:
+                    os.unlink(fe.path)
+                    aged += 1
+                except OSError as exc:
+                    if exc.errno != errno.ENOENT:
+                        stuck.append(Path(fe.path))
+                        kept += 1
+        else:
+            kept += 1
+            if is_reg_jsonl:
+                remaining += 1
+    return aged, remaining, kept
+
+
+def _format_prune_line(label: str, target: Path, remaining: int, fenced: int, aged: int, dry: bool) -> list[str]:
+    if not (fenced or aged):
+        return []
+    tail = "" if dry else " removed"
+    bits = ([f"{fenced} fenced folder(s){tail}"] if fenced else []) + (
+        [f"{aged} aged-out transcript(s){tail}"] if aged else [])
+    if dry:
+        return [f"mirror {label}: would prune {', '.join(bits)} in {target}"]
+    return [f"mirror {label}: {remaining} transcript(s) in {target}, {', '.join(bits)}"]
+
+
+def _became_link(target: Path, label: str, d: Path, stuck: list[Path], warns: list[str]) -> bool:
+    """True, said in WARNS or STUCK, when D is a link, or behind one (TARGET and the folders above it included), since
+    _pushed_roots() read it."""
+    try:
+        top = _linked_to(target)
+        bad_link = top is not None or _is_link(d) or not under(target, d)
+    except OSError:
+        stuck.append(d)
+        return True
+    if bad_link:
+        warns.append(f"WARN mirror {label}: {top or d} is a link — not pruned")
+    return bad_link
+
+
+def _remove_fenced_dir(target: Path, label: str, d: Path, stuck: list[Path], warns: list[str]) -> bool:
+    """Remove fenced folder D after rechecking it is not a link; returns True if removed."""
+    if _became_link(target, label, d, stuck, warns):
+        return False
+    try:
+        shutil.rmtree(d, ignore_errors=True)   # one entry that will not go never keeps the rest of a fenced folder
+        left = os.path.lexists(d)
+    except OSError:
+        left = True
+    if left:
+        stuck.append(d)
+    return not left
+
+
+def prune_pushed(target: Path, label: str, fence: Any, cutoff: float, dry: bool) -> tuple[bool, list[str]]:
+    """Prune one pushed-only <host> folder: remove mirror_fence != 'quote' folders, regular non-symlink
+    .jsonl files strictly older than CUTOFF (8d), and emptied project/archive subfolders while keeping
+    TARGET and <host>.at. Fails closed on link layers or unreadable folders; DRY deletes nothing."""
+    try:
+        roots, link = _pushed_roots(target)
+    except OSError as exc:
+        return True, [f"WARN mirror {label}: {exc} — not pruned"]
+    if link is not None:
+        return True, [f"WARN mirror {label}: {link} is a link — not pruned"]
+    fenced_n = aged_n = remaining_n = 0
+    stuck: list[Path] = []
+    warns: list[str] = []
+    for above, root in roots:
+        try:
+            children = _scandir_sorted(root)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                stuck.append(root)
+            continue
+        root_kept = False
+        for child in children:
+            d = root / child.name
+            try:
+                cst = child.stat(follow_symlinks=False)
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:
+                    stuck.append(d)
+                    root_kept = True
+                continue
+            if not stat.S_ISDIR(cst.st_mode):
+                root_kept = True
+                continue
+            if fence(str(d.relative_to(target) / "x.jsonl")) != "quote":
+                if dry or _remove_fenced_dir(target, label, d, stuck, warns):
+                    fenced_n += 1
+                else:
+                    root_kept = True
+                continue
+            if _became_link(target, label, d, stuck, warns):
+                root_kept = True
+                continue
+            a, rem, kept = _prune_quoted_dir(d, cutoff, dry, stuck)
+            aged_n += a
+            remaining_n += rem
+            # only what this run emptied goes: a folder found empty may be one a push has just made and not yet filled
+            if not (a and kept == 0 and (dry or _try_rmdir(target, d, stuck))):
+                root_kept = True
+        if children and not root_kept and not dry and _try_rmdir(target, root, stuck):
+            _try_rmdir(target, above, stuck)
+    lines = list(warns)
+    if stuck:
+        lines.append(f"WARN mirror {label}: {len(stuck)} path(s) would not go, {stuck[0]} first")
+    lines += _format_prune_line(label, target, remaining_n, fenced_n, aged_n, dry)
+    return bool(stuck or warns), lines
+
+
 def mirror(dry):
-    """(failed, lines) for the transcript mirror (the header's): one rsync per host the key names."""
-    hosts, problems = mirror_hosts()
+    """(failed, lines) for the transcript mirror (the header's): pull each host wharf/transcript-mirror names,
+    and prune each non-pulled <host> folder in MIRROR_DIR (newly fenced folders and >8-day transcripts)."""
+    hosts, problems, unread, own = mirror_hosts()
     lines = [f"WARN mirror: {p}" for p in problems]
-    if not hosts:
-        return bool(problems), lines
+    if not hosts and problems:
+        return True, lines
+    pushed, link_lines, dir_failed = _pushed_hosts({label for _, label in hosts})
+    lines.extend(link_lines)
+    failed = bool(problems) or dir_failed
+    if problems and pushed:   # a line that does not read may name one of these: a pulled host is never aged out here
+        lines.append(f"WARN mirror: {common.CONFIG / MIRROR_KEY} does not read whole, so no pushed host can be told — "
+                     f"nothing pruned")
+        pushed = []
+    held = [label for label in pushed if label == own or any(_plain(label) in text for text in unread)]
+    if held:   # the list holds the name, in a note or as this host's own: not told apart from a pulled host
+        failed = True
+        lines.append(f"WARN mirror: {common.CONFIG / MIRROR_KEY} holds {', '.join(held)} but does not read it as a host "
+                     f"to pull (a word in a note, or this host's own name) — not pruned")
+        pushed = [label for label in pushed if label not in held]
+    if not hosts and not pushed:
+        return failed, lines
     reg, torn = common.read_registry()
-    if torn:   # the fence fails closed: no scope's folders can be told, so nothing is pulled
-        return True, lines + [f"WARN mirror: the registry {common.repos_json()} does not read, so no confidential "
-                              f"scope's folders can be told — nothing pulled"]
+    if torn or (reg is None and _overlay_installed()):
+        reg_path = common.repos_json() or (common.CONFIG / "wharf" / "repos.json")
+        why = (f"the registry {reg_path} does not read" if torn
+               else f"the registry {reg_path} is missing beside an overlay")
+        act = "pulled or pruned" if (hosts and pushed) else ("pulled" if hosts else "pruned")
+        return True, lines + [f"WARN mirror: {why}, so no confidential scope's folders can be told — nothing {act}"]
     reg = reg or {}
-    if not hasattr(common, "mirror_filters"):   # a core older than the rule (a plugin install): nothing pulled
+    if hosts and not hasattr(common, "mirror_filters"):   # a core older than the rule (a plugin install): nothing pulled
         return True, lines + ["WARN mirror: the regatta core predates mirror_filters — update the regatta plugin; nothing pulled"]
-    filters, fence = common.mirror_filters(reg), common.mirror_fence(reg=reg)
+    if not hasattr(common, "mirror_fence"):   # a core older than the fence rule: fail closed, delete nothing
+        act = "pulled or pruned" if (hosts and pushed) else ("pulled" if hosts else "pruned")
+        return True, lines + [f"WARN mirror: the regatta core predates mirror_fence — update the regatta plugin; nothing {act}"]
+    filters = common.mirror_filters(reg) if hosts else []
+    fence = common.mirror_fence(reg=reg)
     rsync = shlex.split(os.environ.get("TEND_RSYNC") or "rsync")
     ssh = os.environ.get("TEND_SSH") or "ssh -o BatchMode=yes -o ConnectTimeout=15"
-    failed = bool(problems)
     for dest, label in hosts:
         target = common.MIRROR_DIR / label
         cmd = rsync + ["-rt", "--delete", "-e", ssh] + filters + [f"{dest}:./", f"{target}/"]
@@ -830,7 +1146,20 @@ def mirror(dry):
         except OSError as exc:   # a file where the folder goes, a full disk: this host's, never the tend's
             failed = True
             lines.append(f"WARN mirror {label}: {exc}")
+    if pushed:
+        cutoff = time.time() - MIRROR_WINDOW_SECS
+        for label in pushed:
+            p_failed, p_lines = prune_pushed(common.MIRROR_DIR / label, label, fence, cutoff, dry)
+            failed = failed or p_failed
+            lines.extend(p_lines)
+    if dry and hosts:   # the exit says whether the pull reads its hosts (install.sh --schedule); the prune's WARNs stand
+        return bool(problems), lines
     return failed, lines
+
+
+def _say(lines: list[str]) -> None:
+    """Print LINES: a folder's name from disk may hold bytes no strict stdout encodes, so those are escaped."""
+    print("\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8"), flush=True)
 
 
 def main():
@@ -861,7 +1190,7 @@ def main():
             else:
                 failed, lines = mirror(dry)
         if lines:
-            print("\n".join(lines), flush=True)
+            _say(lines)
         sys.exit(1 if failed else 0)
     if "--list" not in args and not any(not a.startswith("--") for a in args):
         # a bare tend's first step: a WARN line at most, never a failed tend (the header); when the push key
@@ -875,7 +1204,7 @@ def main():
         except Exception as exc:   # whatever the mirror meets, the repos are still tended
             lines = [f"WARN mirror: {type(exc).__name__}: {exc}"]
         if lines:
-            print("\n".join(lines), flush=True)
+            _say(lines)
     paths = [Path(a).expanduser().absolute() for a in args if not a.startswith("--")] or common.cloned_repos()
     if not paths:  # a broken repos.json must not pass for a clean tend
         sys.exit(f"FAILED tend: no repos — {common.repos_json() or 'the registry (CLAUDE_REPOS_JSON, or wharf/repos.json in the config dir)'} unreadable, or none cloned here")
