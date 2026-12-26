@@ -64,6 +64,22 @@ class Polls:
     def __init__(self, read):
         self.read = read
         self.cache = {}
+        self.allowances = {}   # low-budget pauses by reset time; a header-less reply cannot erase one
+
+    def allowance(self, h):
+        try:
+            limit, remaining, reset = (int(h[k]) for k in (
+                "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset"))
+        except (KeyError, ValueError):
+            return
+        if limit > 0 and 0 <= remaining * 10 < limit:
+            step = min(300.0, 60.0 * limit / (10 * max(1, remaining)))
+            self.allowances[reset] = max(step, self.allowances.get(reset, 0.0))
+
+    def pause(self, now, since=0.0):
+        """Seconds to leave between two reads, the first one `since` seconds ago: none past the reset it waits for."""
+        self.allowances = {reset: step for reset, step in self.allowances.items() if reset > now}
+        return max((min(step, reset - now + since) for reset, step in self.allowances.items()), default=0.0)
 
     def get(self, path, timeout=None):
         previous = self.cache.get(path)
@@ -71,6 +87,8 @@ class Polls:
         p = self.read("gh", "api", path, "--method", "GET", "--include", *extra,
                       timeout=timeout, raw=True)
         status, h, body = response(p.stdout)
+        if status in (200, 304):
+            self.allowance(h)
         if status == 304:
             if not previous:
                 raise ValueError("304 without cached response")

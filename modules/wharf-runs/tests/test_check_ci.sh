@@ -39,7 +39,12 @@ def emit(v):
         v = dict(check_runs=[dict(name=r['name'], status='in_progress' if r['bucket'] == 'pending' else 'completed',
                                  conclusion=conclusion[r['bucket']], details_url=r['link']) for r in v])
     if rest_kind:
-        print('HTTP/2.0 200 OK\nContent-Type: application/json\n')
+        print('HTTP/2.0 200 OK\nContent-Type: application/json')
+        if rest_kind == 'checks' and d.get('poll_allowances'):
+            for key, value in d['poll_allowances'].pop(0).items():
+                print('X-RateLimit-' + key + ': ' + str(value))
+            save()
+        print()
     print(json.dumps(v))
 def invalid():
     with open(os.environ['CI_INVALID'], 'a') as f: f.write(repr([kind] + a) + '\n')
@@ -281,6 +286,8 @@ elif a == ['rest', 'checks']:
     if not d.get('pushed') and not d.get('pre_green'):
         emit([dict(name='mac-tests', bucket='pending', link='')]); sys.exit(0)
     d['polls'] = d.get('polls', 0) + 1; save()
+    if d.get('move_on_poll') == d['polls']:
+        d['moved'] = True; save()
     if d.get('rerunning') and d.get('rerun_replacements'):
         # Reruns create new jobs; an old cancelled check URL can linger while its replacement runs or ends.
         d['rerun_reads'] = d.get('rerun_reads', 0) + 1
@@ -408,6 +415,7 @@ class CheckCI(unittest.TestCase):
         self.env['CHECK_LOADAVG'] = '0.5 4'   # nor its CPU (check-fallback-load, 2026-11-30)
         # a refused gh read is tried again on the road before it is no verdict: no pause between the tries here
         self.env['CHECK_CI_BACKOFF'] = '0.05'
+        self.env['CHECK_CI_POLL'] = '0.05'   # real-clock cases need no minute-long sleeps
         self.env['GIT_AUTHOR_NAME'] = self.env['GIT_COMMITTER_NAME'] = 'Test'
         self.env['GIT_AUTHOR_EMAIL'] = self.env['GIT_COMMITTER_EMAIL'] = 'test@example.invalid'
         self.g('init', '-q', '-b', 'main')
@@ -1498,23 +1506,29 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                     self.assertNotIsInstance(e, m.SignInRefused)
                     self.assertIn('(exit 1, auth', str(e))
 
-    def test_rate_limit_pauses_and_the_wait_polls_slower_past_its_first_minutes(self):
-        # vendor-ci-wait: a rate limit pauses at RATE_BACKOFF (60, 120, then 300 s), and a wait reads CI every 15 s for
-        # its first ten minutes, then every 60 s, on a fake clock
+    def test_rate_limit_pauses_and_wait_read_counts(self):
+        # ci-wait-calls: pending and absent checks cost two reads a minute and a PR read every fifth poll.
         m = self.ci_module()
-        self.assertEqual((m.RATE_BACKOFF, m.POLL, m.POLL_FAST_S), ((60.0, 120.0, 300.0), (15.0, 60.0), 600.0))
+        self.assertEqual((m.RATE_BACKOFF, m.POLL), ((60.0, 120.0, 300.0), 60.0))
         self.out.mkdir()
-        self.set_state(pr=True, pushed=True, pending_polls=10 ** 6)
         from unittest.mock import patch
         tick, pauses = [0], []
         def sleep(seconds): pauses.append(seconds); tick[0] += seconds
         clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
-        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
-            ci = m.CI(self.wt, self.out, 11, False)
-            ci.slug = 'example/checks'
-            with self.assertRaises(m.Deadline):
-                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
-        self.assertEqual(pauses, [15.0] * 40 + [60.0])   # 600 s at 15, then the window's last minute at 60
+        for state in (dict(pending_polls=10 ** 6), dict(missing=True), dict(no_checks=True)):
+            with self.subTest(state=state):
+                self.set_state(pr=True, pushed=True, **state)
+                self.calls.unlink(missing_ok=True)
+                tick[0], pauses[:] = 0, []
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, 11, False)
+                    ci.slug = 'example/checks'
+                    with self.assertRaises(m.Deadline):
+                        ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+                self.assertEqual(pauses, [60.0] * 11)
+                reads = [e for e in self.events() if e[:2] == ['gh', 'api']]
+                self.assertEqual(len(reads), 25)   # 11 checks + 11 statuses + PR at 0, 5 and 10 min
+                self.assertEqual(sum(e[2].endswith('/pulls/17') for e in reads), 3)
         # and the refusals' pauses: a rate limit's own (run()'s one wait for the read, the limit's 60 s with no reset
         # header, then patient()'s RATE_BACKOFF), a 5xx's BACKOFF
         for stderr_msg, want in (('API rate limit exceeded (HTTP 403)', [60.0, 60.0, 120.0, 300.0]),
@@ -1527,6 +1541,569 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
                 ci.slug, ci.on_road = 'example/checks', True
                 self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 0)
             self.assertEqual(pauses, want, stderr_msg)
+
+    def test_wait_low_allowance_grows_pause_until_response_reset(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        tick, pauses = [0], []
+        def sleep(seconds): pauses.append(seconds); tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                      strftime=time.strftime, time=lambda: 1000 + tick[0])
+        # Half of the last tenth left: two minutes. Near exhaustion: capped at five minutes.
+        # Later replies omit headers; neither that nor a 304 is allowed to erase the pause before reset.
+        self.set_state(pr=True, pushed=True, pending_polls=10 ** 6, poll_allowances=[
+            dict(Limit=5000, Remaining=500, Reset=1600),
+            dict(Limit=5000, Remaining=250, Reset=1600),
+            dict(Limit=5000, Remaining=50, Reset=1600)])
+        with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+            ci = m.CI(self.wt, self.out, 15, False)
+            ci.slug = 'example/checks'
+            reads, real_checks = [], ci.checks
+            def checks(*args, **kwargs):
+                reads.append(tick[0])
+                return real_checks(*args, **kwargs)
+            with patch.object(ci, 'checks', checks), self.assertRaises(m.Deadline):
+                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+        self.assertEqual(reads, [0, 60, 180, 480, 600, 660, 720, 780, 840])
+        self.assertEqual(tick[0], 900)
+        self.assertFalse(any('rate_limit' in e[2] for e in self.events() if e[:2] == ['gh', 'api']))
+
+    def test_wait_low_allowance_on_pr_only_wakeup_delays_checks(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        moved = self.main_commit()
+        cases = [('pending', 11), ('pass', 11), ('fail', 11), ('moved', 11),
+                 ('deadline', 9), ('dirty', 15), ('dirty', 10), ('reset', 16)]
+        for status in (200, 304):
+            for result, minutes in cases:
+                with self.subTest(status=status, result=result, minutes=minutes):
+                    self.set_state(pr=True, pushed=True)
+                    self.g('update-ref', 'refs/remotes/origin/main', moved)
+                    tick, reads, heads = [0], [], []
+                    def sleep(seconds): tick[0] += seconds
+                    clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                                  strftime=time.strftime, time=lambda: 1000 + tick[0])
+                    def read(*args, **kwargs):
+                        path, started = args[2], tick[0]
+                        tick[0] += 1   # every endpoint takes a second, separating PR and check wakeups
+                        reply, headers = 200, ''
+                        if path.endswith('/pulls/17'):
+                            heads.append(started)
+                            body = dict(state='open', head=dict(sha='f' * 40 if result == 'moved' and started > 350
+                                                               else head),
+                                        mergeable_state='dirty' if result == 'dirty' else 'clean')
+                            headers = 'ETag: "pr"\r\n'
+                            if started == 301:
+                                reply = status
+                                headers += ('X-RateLimit-Limit: 5000\r\nX-RateLimit-Remaining: 10\r\n'
+                                            'X-RateLimit-Reset: 1600\r\n')
+                                if status == 304:
+                                    self.assertIn('If-None-Match: "pr"', args)
+                        elif '/check-runs?' in path:
+                            reads.append(started)
+                            runs = [] if result == 'dirty' and started >= 249 else [dict(
+                                name='mac-tests', status='completed' if result in ('pass', 'fail') and started > 350
+                                else 'in_progress', conclusion='failure' if result == 'fail' else 'success',
+                                details_url='')]
+                            body = dict(check_runs=runs)
+                        else:
+                            self.assertIn('/status?', path)
+                            body = dict(statuses=[])
+                        text = 'HTTP/2.0 %d\r\n%s\r\n%s' % (
+                            reply, headers, '' if reply == 304 else json.dumps(body))
+                        return subprocess.CompletedProcess(args, 0, text, '')
+                    with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                        ci = m.CI(self.wt, self.out, minutes, False)
+                        ci.slug = 'example/checks'
+                        with patch.object(ci.polls, 'read', read):
+                            if result == 'dirty' and minutes == 15:
+                                with self.assertRaises(m.Dirty):
+                                    ci.wait(17, head, ['mac-tests'])
+                            elif result in ('pending', 'deadline', 'dirty', 'reset'):
+                                with self.assertRaises(m.Deadline):
+                                    ci.wait(17, head, ['mac-tests'])
+                                self.assertEqual(tick[0], minutes * 60)
+                            else:
+                                self.assertEqual(ci.wait(17, head, ['mac-tests']), int(result != 'pass'))
+                    self.assertEqual(reads[:5], [1, 63, 125, 187, 249])
+                    self.assertEqual(heads[:2], [0, 301])
+                    self.assertEqual(reads[5:6], [] if result == 'deadline' else [551])
+                    if result in ('pending', 'moved', 'dirty', 'reset'):
+                        self.assertEqual(heads[:3], [t for t in (0, 301, 602) if t < minutes * 60])
+                    if result in ('pass', 'fail'):
+                        self.assertEqual(heads[-1], 553, 'a verdict still needs a fresh PR read')
+                    if result == 'reset':
+                        self.assertEqual(reads[6:8], [613, 675], 'normal cadence resumes at the reset')
+                    self.assertEqual(ci.head_moved, result == 'moved')
+                    self.assertEqual(ci.dirty_read, result == 'dirty' and minutes == 15)
+                    self.assertEqual(ci.existing_red, result == 'fail')
+
+    def test_wait_head_moves_between_pr_reads(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        # A pending wait catches the move on poll six; either verdict catches it at once, on poll three.
+        for state, seconds, polls in ((dict(pending_polls=10 ** 6), 300, 5),
+                                      (dict(pending_polls=2), 120, 3),
+                                      (dict(pending_polls=2, red=True), 120, 3)):
+            with self.subTest(state=state):
+                self.set_state(pr=True, pushed=True, move_on_poll=2, **state)
+                self.calls.unlink(missing_ok=True)
+                tick = [0]
+                def sleep(seconds): tick[0] += seconds
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=time.time)
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, 10, False)
+                    ci.slug = 'example/checks'
+                    self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 1)
+                self.assertTrue(ci.head_moved)
+                self.assertEqual(tick[0], seconds)
+                self.assertEqual(json.loads(self.state.read_text())['polls'], polls)
+                self.assertEqual(sum(e[:2] == ['gh', 'api'] and e[2].endswith('/pulls/17')
+                                     for e in self.events()), 2)
+
+    def test_wait_refreshes_head_before_early_no_answer(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        for cause in ('unstarted job', 'refused checks'):
+            with self.subTest(cause=cause):
+                self.set_state(pr=True, pushed=True, pending_polls=1,
+                               rows=[['fail', self.JOB + '30']], jobs={'30': self.UNSTARTED})
+                tick = [0]
+                def sleep(seconds):
+                    tick[0] += seconds
+                    state = json.loads(self.state.read_text())
+                    state['moved'] = True
+                    if cause == 'refused checks':
+                        state['checks_error'] = True
+                    self.state.write_text(json.dumps(state))
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=time.time)
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, 10, False)
+                    ci.slug = 'example/checks'
+                    self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 1)
+                self.assertTrue(ci.head_moved)
+                self.assertEqual(tick[0], 60)
+                self.assertIn('FAILED CI head moved or PR closed', (self.out / 'summary').read_text())
+
+    def test_wait_backoff_bounds_elapsed_head_staleness(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                self.set_state(pr=True, pushed=True, pending_polls=10 ** 6,
+                               poll_allowances=[dict(Limit=5000, Remaining=50, Reset=4600)])
+                tick, heads, reads = [0], [], []
+                def sleep(seconds):
+                    tick[0] += seconds
+                    if moved and tick[0] >= 60:
+                        state = json.loads(self.state.read_text())
+                        state['moved'] = True
+                        self.state.write_text(json.dumps(state))
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=lambda: 1000 + tick[0])
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, 10, False)
+                    ci.slug = 'example/checks'
+                    real_head, real_checks = ci.same_head, ci.checks
+                    def head(*args, **kwargs):
+                        heads.append(tick[0])
+                        return real_head(*args, **kwargs)
+                    def checks(*args, **kwargs):
+                        reads.append(tick[0])
+                        return real_checks(*args, **kwargs)
+                    with patch.object(ci, 'same_head', head), patch.object(ci, 'checks', checks):
+                        if moved:
+                            self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests']), 1)
+                        else:
+                            with self.assertRaises(m.Deadline):
+                                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+                self.assertEqual(heads, [0, 300])
+                self.assertEqual(reads, [0] if moved else [0, 300])
+                self.assertEqual(ci.head_moved, moved)
+                self.assertEqual(tick[0], 300 if moved else 600)
+
+    def test_dirty_confirmation_respects_check_backoff_and_deadline(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        moved = self.main_commit()
+        for backoff, minutes in ((False, 10), (True, 11), (True, 10)):
+            with self.subTest(backoff=backoff, minutes=minutes):
+                self.set_state(pr=True, pushed=True, dirty=True, main_moves_to=moved,
+                               poll_allowances=[dict(Limit=5000, Remaining=50, Reset=4600)] if backoff else [])
+                self.g('update-ref', 'refs/remotes/origin/main', self.g('merge-base', 'HEAD', 'main'))
+                tick, reads = [0], []
+                def sleep(seconds): tick[0] += seconds
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=lambda: 1000 + tick[0])
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, minutes, False)
+                    ci.slug, ci.pending = 'example/checks', minutes * 60
+                    ci.pushed = ci.local_all_passed = True
+                    ci.mark('ci-local-passed', '0')
+                    real_checks = ci.checks
+                    def checks(*args, **kwargs):
+                        reads.append(tick[0])
+                        return real_checks(*args, **kwargs)
+                    with patch.object(ci, 'checks', checks), patch.object(ci, 'check', lambda: ci.wait(
+                            17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])):
+                        self.assertEqual(m.settle(ci), m.PENDING if backoff and minutes == 10 else 75)
+                confirmed = not backoff or minutes > 10
+                self.assertEqual(ci.dirty_read, confirmed)
+                self.assertEqual(tick[0], 600 if backoff else 360)
+                self.assertEqual((self.out / 'ci-local-passed').exists(), not confirmed)
+                if confirmed:
+                    self.assertIn('PR #17 reads DIRTY', (self.out / 'ci-unavailable').read_text())
+                if backoff:
+                    self.assertEqual(reads, [0, 300, 600] if confirmed else [0, 300],
+                                     'conflict confirmation needs fresh checks within backoff and deadline')
+
+    def test_dirty_confirmation_rereads_checks_published_during_backoff(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        moved = self.main_commit()
+        for bucket, published, verdict in (('pass', 350, 0), ('fail', 330, 1), ('pending', 350, None)):
+            with self.subTest(bucket=bucket):
+                # The PR's conflict state and publication of checks vary independently in this race.
+                self.set_state(pr=True, pushed=True, merge_state='DIRTY', merge_states=['CLEAN'],
+                               main_moves_to=moved, no_checks=True,
+                               red=bucket == 'fail', pending_polls=10 ** 6 if bucket == 'pending' else 0,
+                               poll_allowances=[dict(Limit=5000, Remaining=50, Reset=4600)])
+                self.g('update-ref', 'refs/remotes/origin/main', self.g('merge-base', 'HEAD', 'main'))
+                tick, reads, heads = [0], [], []
+                def sleep(seconds):
+                    tick[0] += seconds
+                    if tick[0] >= published:
+                        state = json.loads(self.state.read_text())
+                        state['no_checks'] = False
+                        self.state.write_text(json.dumps(state))
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=lambda: 1000 + tick[0])
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, 11, False)
+                    ci.slug = 'example/checks'
+                    real_checks, real_head = ci.checks, ci.same_head
+                    def checks(*args, **kwargs):
+                        reads.append(tick[0])
+                        return real_checks(*args, **kwargs)
+                    def head(*args, **kwargs):
+                        heads.append(tick[0])
+                        return real_head(*args, **kwargs)
+                    with patch.object(ci, 'checks', checks), patch.object(ci, 'same_head', head):
+                        if verdict is None:
+                            with self.assertRaises(m.Deadline):
+                                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+                        else:
+                            self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'),
+                                                     ['mac-tests', 'linux-tests']), verdict)
+                self.assertEqual(reads, [0, 300, 600])
+                self.assertEqual(heads, [0, 300, 600] + ([] if verdict is None else [600]))
+                self.assertFalse(ci.dirty_read, 'a required context must prevent DIRTY confirmation')
+                self.assertEqual(ci.existing_red, bucket == 'fail')
+                self.assertEqual(tick[0], 660 if verdict is None else 600)
+
+    def test_dirty_observation_survives_pr_only_wakeup_with_read_durations(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        moved = self.main_commit()
+        cases = [(backoff, bucket, 11) for backoff in (False, True)
+                 for bucket in ('absent', 'pass', 'fail', 'pending')]
+        cases.append((True, 'absent', 10))
+        for backoff, bucket, minutes in cases:
+            with self.subTest(backoff=backoff, bucket=bucket, minutes=minutes):
+                self.set_state(pr=True, pushed=True, merge_state='CLEAN', main_moves_to=moved, no_checks=True,
+                               red=bucket == 'fail', pending_polls=10 ** 6 if bucket == 'pending' else 0,
+                               poll_allowances=[dict(Limit=5000, Remaining=50, Reset=4600)] if backoff else [])
+                self.g('update-ref', 'refs/remotes/origin/main', self.g('merge-base', 'HEAD', 'main'))
+                self.calls.unlink(missing_ok=True)
+                tick, reads, heads = [0], [], []
+                def sleep(seconds): tick[0] += seconds
+                clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep,
+                                              strftime=time.strftime, time=lambda: 1000 + tick[0])
+                with patch.dict(os.environ, self.env, clear=True), patch.object(m, 'time', clock):
+                    ci = m.CI(self.wt, self.out, minutes, False)
+                    ci.slug = 'example/checks'
+                    real_read = ci.polls.read
+                    def read(*args, **kwargs):
+                        path = args[2]
+                        if path.endswith('/pulls/17'):
+                            heads.append(tick[0])
+                        elif '/check-runs?' in path:
+                            reads.append(tick[0])
+                        # PR reads take one second; each of the two check endpoints takes one too.
+                        # Sleep alone must not determine whether a PR and checks land in one iteration.
+                        tick[0] += 1
+                        state = json.loads(self.state.read_text())
+                        state['merge_state'] = 'DIRTY' if tick[0] >= 100 else 'CLEAN'
+                        state['no_checks'] = bucket == 'absent' or tick[0] < 350
+                        self.state.write_text(json.dumps(state))
+                        return real_read(*args, **kwargs)
+                    confirmed = bucket == 'absent' and minutes == 11
+                    with patch.object(ci.polls, 'read', read):
+                        if confirmed:
+                            with self.assertRaises(m.Dirty):
+                                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+                        elif bucket in ('absent', 'pending'):
+                            with self.assertRaises(m.Deadline):
+                                ci.wait(17, self.g('rev-parse', 'HEAD'), ['mac-tests', 'linux-tests'])
+                        else:
+                            self.assertEqual(ci.wait(17, self.g('rev-parse', 'HEAD'),
+                                                     ['mac-tests', 'linux-tests']), int(bucket == 'fail'))
+                self.assertEqual(heads[:2], [0, 301])
+                self.assertIn(303 if backoff else 311, reads, 'fresh checks follow a PR-only wakeup')
+                if confirmed and backoff:
+                    self.assertEqual(heads, [0, 301, 602, 607], 'one fresh PR read, only to confirm the conflict')
+                self.assertTrue(all(b - a >= (300 if backoff else 60) for a, b in zip(reads, reads[1:])))
+                self.assertEqual(ci.dirty_read, confirmed)
+                self.assertEqual(ci.existing_red, bucket == 'fail')
+                fetches = [e for e in self.events() if e[:2] == ['git', 'fetch']]
+                self.assertEqual(len(fetches), 2 if confirmed else 1,
+                                 'confirmation needs two distinct PR observations and fresh absence reads')
+                if bucket in ('pending', 'absent') and not confirmed:
+                    self.assertEqual(tick[0], minutes * 60)
+                else:
+                    self.assertLess(tick[0], minutes * 60)
+
+    def timed_ci(self, m, minutes, answer):
+        """A CI whose GitHub reads each take a second of a simulated clock: answer(kind, started) gives a reply's body, or
+        raises. kind is pr, checks or status."""
+        tick, log = [0], []
+        def sleep(seconds): tick[0] += seconds
+        clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime,
+                                      time=lambda: 1000 + tick[0])
+        ci = m.CI(self.wt, self.out, minutes, False)
+        ci.slug, ci.on_road, ci.started = 'example/checks', True, 0
+        real = ci._run_once
+        def once(*args, **kwargs):
+            if args[:2] != ('gh', 'api'):
+                return real(*args, **kwargs)
+            started = tick[0]
+            if ci.deadline is not None and started >= ci.deadline:
+                raise m.Deadline(m.WAIT_EXPIRED)
+            kind = 'pr' if args[2].endswith('/pulls/17') else 'checks' if '/check-runs?' in args[2] else 'status'
+            tick[0] += 1
+            log.append((kind, started))
+            low = getattr(ci, 'low', lambda t: None)(started)   # (remaining, reset) of 5000, on every reply
+            head = 'X-RateLimit-Limit: 5000\nX-RateLimit-Remaining: %d\nX-RateLimit-Reset: %d\n' % low if low else ''
+            return subprocess.CompletedProcess(args, 0, 'HTTP/2.0 200 OK\n' + head + '\n' +
+                                               json.dumps(answer(kind, started)), '')
+        ci._run_once = once
+        return ci, clock, tick, log
+
+    def test_uncomputed_merge_state_is_read_again_at_the_next_checks_poll(self):
+        # GitHub answers UNKNOWN on the first PR read after main moves and computes the state from there: read again
+        # only at the routine PR read, a main that moves faster than that hid a conflict for the whole window
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head, moved = self.g('rev-parse', 'HEAD'), self.main_commit()
+        self.set_state(pr=True, pushed=True)
+        for every, fetch_refused in ((180, 0), (240, 0), (290, 0), (10 ** 6, 1)):
+            with self.subTest(every=every, fetch_refused=fetch_refused):
+                self.g('update-ref', 'refs/remotes/origin/main', moved)
+                asked, refusals = {}, [fetch_refused]
+                def answer(kind, t):
+                    if kind != 'pr':
+                        return dict(check_runs=[]) if kind == 'checks' else dict(statuses=[])
+                    ready = asked.setdefault(t // every, t + 5)
+                    state = 'dirty' if fetch_refused else 'unknown' if t < ready else 'dirty' if t >= 100 else 'clean'
+                    return dict(state='open', head=dict(sha=head), mergeable_state=state)
+                with patch.dict(os.environ, self.env, clear=True):
+                    ci, clock, tick, log = self.timed_ci(m, 60, answer)
+                    real_git = ci.git
+                    def git(*args, **kwargs):
+                        if args[0] == 'fetch' and refusals[0]:
+                            refusals[0] -= 1
+                            raise m.Unavailable('command refused: git fetch (exit 1)')
+                        return real_git(*args, **kwargs)
+                    with patch.object(m, 'time', clock), patch.object(ci, 'git', git), self.assertRaises(m.Dirty):
+                        ci.wait(17, head, ['mac-tests'])
+                self.assertLess(tick[0], 200 if fetch_refused else 700)
+                for kind in ('pr', 'checks'):
+                    at = [t for k, t in log if k == kind]
+                    self.assertTrue(all(b - a >= 60 for a, b in zip(at, at[1:])), (kind, at))
+
+    def test_red_in_hand_is_told_after_one_unanswered_pr_read(self):
+        # the PR is read before a red too, but once: a refusal waited out held the red to the window's end and lost
+        # its rows. An answer the wait already owes (no verdict, with its reason) is not held either.
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, pushed=True)
+        for refusal in (m.RateLimited('command refused: gh api (exit 1, rate limit)', 3600.0),
+                        m.Unavailable('command refused: gh api (exit 1, network)'),
+                        m.Timeout('command could not answer: gh api (timed out)')):
+            for cause in ('red', 'no answer'):
+                with self.subTest(refusal=str(refusal), cause=cause):
+                    (self.out / 'summary').unlink(missing_ok=True)
+                    def answer(kind, t):
+                        if kind == 'pr':
+                            if t:
+                                raise refusal
+                            return dict(state='open', head=dict(sha=head), mergeable_state='clean')
+                        if cause == 'no answer':
+                            raise m.Unavailable('hosted CI did not start')
+                        return dict(statuses=[]) if kind == 'status' else dict(check_runs=[dict(
+                            name='mac-tests', status='completed', conclusion='failure', details_url='')])
+                    with patch.dict(os.environ, self.env, clear=True):
+                        ci, clock, tick, log = self.timed_ci(m, 120, answer)
+                        with patch.object(m, 'time', clock):
+                            if cause == 'red':
+                                self.assertEqual(ci.wait(17, head, ['mac-tests']), 1)
+                                said = (self.out / 'summary').read_text()
+                                self.assertIn('rc=1 0s CI mac-tests', said)
+                                self.assertIn('FAILED 0/1 CI checks passed', said)
+                            else:
+                                with self.assertRaisesRegex(m.Unavailable, 'hosted CI did not start'):
+                                    ci.wait(17, head, ['mac-tests'])
+                    self.assertLess(tick[0], 10)
+                    self.assertEqual([k for k, _ in log].count('pr'), 2)
+                    self.assertFalse(ci.rate_waited, "the road's one rate-limit wait is not spent")
+
+    def test_low_allowance_pause_ends_at_its_reset(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, pushed=True)
+        def answer(kind, t):
+            if kind == 'pr':
+                return dict(state='open', head=dict(sha=head), mergeable_state='clean')
+            return dict(statuses=[]) if kind == 'status' else dict(check_runs=[dict(
+                name='mac-tests', status='completed' if t >= 80 else 'in_progress', conclusion='success', details_url='')])
+        for reset, second in ((10, 63), (70, 70), (200, 200)):   # never sooner than a minute, never past the reset
+            with self.subTest(reset=reset), patch.dict(os.environ, self.env, clear=True):
+                ci, clock, tick, log = self.timed_ci(m, 5, answer)
+                ci.low = lambda t: (10, 1000 + reset) if t < reset else (4990, 4600)
+                with patch.object(m, 'time', clock):
+                    self.assertEqual(ci.wait(17, head, ['mac-tests']), 0)
+                self.assertEqual([t for k, t in log if k == 'checks'][:2], [1, second])
+
+    def test_conflict_is_confirmed_on_a_fresh_pr_read(self):
+        # the PR read before an allowance pause is minutes old when the checks are read: the head may have moved, or
+        # the conflict gone, meanwhile
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head, moved = self.g('rev-parse', 'HEAD'), self.main_commit()
+        self.set_state(pr=True, pushed=True)
+        self.g('update-ref', 'refs/remotes/origin/main', moved)
+        for change in ('moved', 'clean', 'refused', None):
+            with self.subTest(change=change), patch.dict(os.environ, self.env, clear=True):
+                def answer(kind, t):
+                    if kind != 'pr':
+                        return dict(check_runs=[]) if kind == 'checks' else dict(statuses=[])
+                    if t >= 620 and change == 'refused':
+                        raise m.RateLimited('command refused: gh api (exit 1, rate limit)', 3600.0)
+                    return dict(state='open', head=dict(sha='f' * 40 if t >= 620 and change == 'moved' else head),
+                                mergeable_state='dirty' if t >= 270 and not (t >= 620 and change == 'clean') else 'clean')
+                ci, clock, tick, log = self.timed_ci(m, 15, answer)
+                ci.low = lambda t: (50, 4600) if t >= 295 else None
+                with patch.object(m, 'time', clock):
+                    if change == 'moved':
+                        self.assertEqual(ci.wait(17, head, ['mac-tests']), 1)
+                    else:
+                        with self.assertRaises(m.Deadline if change == 'clean' else m.Dirty):
+                            ci.wait(17, head, ['mac-tests'])
+                self.assertEqual(ci.head_moved, change == 'moved')
+                self.assertEqual(ci.dirty_read, change in ('refused', None))
+                self.assertEqual([t for k, t in log if k == 'pr'][:3], [0, 301, 602])
+                self.assertEqual(tick[0] < 900, change != 'clean')
+
+    def test_conflict_is_not_confirmed_on_a_pr_read_older_than_a_waited_checks_read(self):
+        # the PR is read, then the checks read of the same poll is refused for minutes: what the PR said is old by then
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head, moved = self.g('rev-parse', 'HEAD'), self.main_commit()
+        self.set_state(pr=True, pushed=True)
+        self.g('update-ref', 'refs/remotes/origin/main', moved)
+        for change in ('moved', 'clean', None):
+            with self.subTest(change=change), patch.dict(os.environ, self.env, clear=True):
+                def answer(kind, t):
+                    if kind != 'pr':
+                        if 61 <= t < 400:
+                            raise m.Unavailable('command refused: gh api (exit 1, server error, HTTP 502)')
+                        return dict(check_runs=[]) if kind == 'checks' else dict(statuses=[])
+                    return dict(state='open', head=dict(sha='f' * 40 if t >= 90 and change == 'moved' else head),
+                                mergeable_state='clean' if t >= 90 and change == 'clean' else 'dirty')
+                ci, clock, tick, log = self.timed_ci(m, 15, answer)
+                with patch.object(m, 'time', clock):
+                    if change == 'moved':
+                        self.assertEqual(ci.wait(17, head, ['mac-tests']), 1)
+                    else:
+                        with self.assertRaises(m.Deadline if change == 'clean' else m.Dirty):
+                            ci.wait(17, head, ['mac-tests'])
+                self.assertEqual(ci.head_moved, change == 'moved')
+                self.assertEqual(ci.dirty_read, change is None)
+                self.assertTrue([t for k, t in log if k == 'pr' and 400 <= t < 500], 'the PR is read again after the wait')
+
+    def test_a_signal_in_the_pr_read_after_a_red_keeps_the_reds_rows(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, pushed=True)
+        class Killed(BaseException):
+            pass
+        for then in ('killed', 'moved'):
+            with self.subTest(then=then), patch.dict(os.environ, self.env, clear=True):
+                (self.out / 'summary').unlink(missing_ok=True)
+                def answer(kind, t):
+                    if kind == 'pr':
+                        if t and then == 'killed':
+                            ci.say_reds()   # what stop() says on the signal
+                            raise Killed
+                        return dict(state='open', head=dict(sha='f' * 40 if t else head), mergeable_state='clean')
+                    return dict(statuses=[]) if kind == 'status' else dict(check_runs=[dict(
+                        name='mac-tests', status='completed', conclusion='failure', details_url='')])
+                ci, clock, tick, log = self.timed_ci(m, 60, answer)
+                with patch.object(m, 'time', clock):
+                    if then == 'killed':
+                        with self.assertRaises(Killed):
+                            ci.wait(17, head, ['mac-tests'])
+                    else:
+                        self.assertEqual(ci.wait(17, head, ['mac-tests']), 1)
+                said = (self.out / 'summary').read_text()
+                self.assertEqual('rc=1 0s CI mac-tests' in said, then == 'killed', said)
+                self.assertEqual(ci.reds, [], "another head's red is not kept")
+
+    def test_red_told_with_the_head_unread_is_corrected_by_the_next_answer(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        self.out.mkdir()
+        head = self.g('rev-parse', 'HEAD')
+        self.set_state(pr=True, pushed=True)
+        for new_head in (True, False):
+            with self.subTest(new_head=new_head), patch.dict(os.environ, self.env, clear=True):
+                (self.out / 'summary').unlink(missing_ok=True)
+                asked = []
+                def answer(kind, t):
+                    if kind == 'pr':
+                        asked.append(t)
+                        if len(asked) == 2:
+                            raise m.Unavailable('command refused: gh api (exit 1, network)')
+                        return dict(state='open', head=dict(sha='f' * 40 if new_head and len(asked) > 2 else head),
+                                    mergeable_state='clean')
+                    return dict(statuses=[]) if kind == 'status' else dict(check_runs=[dict(
+                        name='mac-tests', status='completed', conclusion='failure', details_url='')])
+                ci, clock, tick, log = self.timed_ci(m, 60, answer)
+                with patch.object(m, 'time', clock), patch.object(ci, 'unask_ci', lambda *a: None):
+                    self.assertEqual(ci.complete(17, head, ['mac-tests'], []), 1)
+                self.assertEqual(ci.head_moved, new_head)
+                last = (self.out / 'summary').read_text().splitlines()[-1]
+                self.assertTrue(last.startswith('FAILED CI head moved' if new_head else 'FAILED 0/1 CI checks'), last)
 
     def test_a_refusal_waited_out_to_the_windows_end_is_the_windows_end(self):
         # vendor-ci-wait's landing review: a rate limit still refused when the window ends is the window's end, a
@@ -2072,7 +2649,7 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.advance_main()
         self.set_state(pr=True, pr_head=old, dirty=True)
         m = self.ci_module()
-        rc, _ = self.run_main(m, minutes='2', merge='never')
+        rc, _ = self.run_main(m, minutes='11', merge='never')
         self.assertEqual(rc, 1)
         last = (self.out / 'summary').read_text().splitlines()[-1]
         self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
@@ -2412,10 +2989,10 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, ready=True, dirty=True, main_moves_to=moved)
         m = self.ci_module()
-        rc, tick = self.run_main(m, minutes='2')   # room for the second probe, a minute after the first
+        rc, tick = self.run_main(m, minutes='11')   # room for two routine PR probes after main moves
         self.assertEqual(rc, 75)
         self.assertIn('PR #17 reads DIRTY', (self.out / 'ci-unavailable').read_text())
-        self.assertEqual(tick, 60)   # two probes a minute apart confirm it, never the window
+        self.assertEqual(tick, 360)   # a suspected conflict is confirmed on the next minute, before the window
         self.assertFalse(any(e[:2] == ['git', 'push'] for e in self.events()))
 
     def test_dirty_under_ci_pending_owes_no_verdict(self):
@@ -2424,7 +3001,7 @@ First step description.
         self.set_state(pr=True, ready=True, dirty=True, main_moves_to=moved)
         self.env['CHECK_CI_PENDING'] = '600'
         m = self.ci_module()
-        rc, _ = self.run_main(m, minutes='2')
+        rc, _ = self.run_main(m, minutes='10')
         self.assertEqual(rc, 75)
         self.assertIn('PR #17 reads DIRTY', (self.out / 'ci-unavailable').read_text())
         self.assertTrue((self.out / 'ci-pushed').exists(), 'the DIRTY read came after the push: the case reaches the rule')
@@ -2436,10 +3013,10 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, dirty=True, main_moves_to=moved)
         m = self.ci_module()
-        rc, tick = self.run_main(m, minutes='2')
+        rc, tick = self.run_main(m, minutes='11')
         self.assertEqual(rc, 0, (self.out / 'summary').read_text())
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
-        self.assertEqual(tick, 60)
+        self.assertEqual(tick, 360)
         self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), moved)
         state = json.loads(self.state.read_text())
         self.assertFalse(state.get('leased'))
@@ -2452,7 +3029,7 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, dirty=True, main_moves_to=moved, dirty_checks_refused=True)
         m = self.ci_module()
-        rc, tick = self.run_main(m, minutes='2')
+        rc, tick = self.run_main(m, minutes='11')
         self.assertEqual(rc, 0, (self.out / 'summary').read_text())
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
         self.assertEqual(self.g('merge-base', 'HEAD', 'origin/main'), moved)
@@ -2464,7 +3041,7 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, dirty=True, main_moves_to=moved)
         m = self.ci_module()
-        rc, _ = self.run_main(m, minutes='2', merge='never')
+        rc, _ = self.run_main(m, minutes='11', merge='never')
         self.assertEqual(rc, 1)
         last = (self.out / 'summary').read_text().splitlines()[-1]
         self.assertTrue(last.startswith('FAILED main moved; PR #17 reads DIRTY'), last)
@@ -2475,7 +3052,7 @@ First step description.
         # the window as before; a clean one's CI answers), never an answer named by that read
         self.set_state(pr=True, merge_view_refused=True, no_checks_polls=1)
         m = self.ci_module()
-        rc, _ = self.run_main(m)
+        rc, _ = self.run_main(m, minutes='2')
         self.assertEqual(rc, 0, (self.out / 'summary').read_text())
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
         self.assertGreaterEqual(json.loads(self.state.read_text())['merge_views'], 1)
@@ -2491,7 +3068,7 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, dirty_views=1, main_moves_to=moved)
         m = self.ci_module()
-        rc, _ = self.run_main(m)
+        rc, _ = self.run_main(m, minutes='6')   # the stub clears its stale state at the next routine PR read
         self.assertEqual(rc, 0, (self.out / 'summary').read_text())
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
         self.assertNotIn('reads DIRTY', (self.out / 'summary').read_text())
@@ -2504,7 +3081,7 @@ First step description.
         self.set_state(pr=True, merge_state='DIRTY', no_checks_polls=2)
         m = self.ci_module()
         # Keep the normal per-call budget for real Git/Python starts; the fake clock drives the poll window.
-        rc, tick = self.run_main(m, call_timeout=60.0)
+        rc, tick = self.run_main(m, minutes='3', call_timeout=60.0)
         unavailable = self.out / 'ci-unavailable'
         self.assertEqual(rc, 0, unavailable.read_text() if unavailable.exists() else 'no CI green summary')
         self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
@@ -2776,6 +3353,7 @@ First step description.
         # 10 s, not 5: the window must outlast every stub call up to the push on a loaded host (as the case above);
         # the input sleeps well past it
         self.env.update(GATE_SLEEP='60', CHECK_PENDING_SECONDS='10')
+        self.env.pop('CHECK_CI_POLL')   # spend the window in the normal poll pause, rather than racing its last call
         for green in (False, True):
             with self.subTest(green=green):
                 if green:
@@ -2911,9 +3489,9 @@ First step description.
         # PENDING), even with no local inputs (every repo but regatta)
         moved = self.main_commit()
         self.set_state(pr=True, dirty=True, main_moves_to=moved, refuse_second_push=True)
-        self.env['CHECK_CI_PENDING'] = '600'
+        self.env['CHECK_CI_PENDING'] = '1200'
         m = self.ci_module()
-        rc, _ = self.run_main(m, minutes='2')
+        rc, _ = self.run_main(m, minutes='11')
         self.assertNotEqual(rc, m.PENDING)
         self.assertNotIn('PENDING', (self.out / 'summary').read_text() if (self.out / 'summary').exists() else '')
         self.assertFalse((self.out / 'ci-local-passed').exists())
@@ -2982,7 +3560,7 @@ First step description.
 
     def test_pending_and_missing_contexts_wait(self):
         # Drive the poller's clock in process: pending exit 8 must be accepted and an absent
-        # required context cannot turn green. No real 15-second sleeps or two-hour timeout.
+        # required context cannot turn green. No real minute-long sleeps or two-hour timeout.
         import importlib.util
         from unittest.mock import patch
         spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
@@ -2991,7 +3569,7 @@ First step description.
         for state in ({'pending_once': True}, {'missing': True}, {'no_checks': True}):
             self.set_state(pr=True, pushed=True, **state)
             with patch.dict(os.environ, self.env, clear=True):
-                ci = m.CI(self.wt, self.out, 1, False)
+                ci = m.CI(self.wt, self.out, 2 if state.get('pending_once') else 1, False)
                 ci.slug = 'example/checks'
                 tick = [0]
                 def sleep(seconds): tick[0] += seconds
@@ -3016,12 +3594,12 @@ First step description.
                 tick = [0]
                 def sleep(seconds): tick[0] += seconds
                 clock = types.SimpleNamespace(monotonic=lambda: tick[0], sleep=sleep, strftime=time.strftime, time=time.time)
-                argv = ['check_ci.py', str(self.wt), str(self.out), '1', '0']
+                argv = ['check_ci.py', str(self.wt), str(self.out), '3', '0']
                 with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', argv), \
                      patch.object(m, 'time', clock):
                     self.assertEqual(m.main(), 0)
                 self.assertEqual(json.loads(self.state.read_text())['polls'], 3)
-                self.assertEqual(tick[0], 15 if existing else 30)
+                self.assertEqual(tick[0], 60 if existing else 120)
                 self.assertTrue((self.out / 'summary').read_text().endswith('DONE 2/2\n'))
                 self.assertFalse((self.root / 'local').exists())
 
@@ -3206,9 +3784,9 @@ First step description.
                                rerun_status_lag=2 if road == 'status lags green' else 0)
                 m = self.ci_module()
                 if road == 'builder': self.env['CHECK_CI_BUILDER'] = '1'
-                rc, tick = self.run_main(m)
+                rc, tick = self.run_main(m, minutes='4')
                 self.assertEqual(rc, 0)
-                self.assertGreaterEqual(tick, 30)   # stale red rows waited for, not rerun again or fallen back
+                self.assertGreaterEqual(tick, 120)   # stale red rows waited for, not rerun again or fallen back
                 reruns = [e for e in self.events() if e[:3] == ['gh', 'run', 'rerun']]
                 self.assertEqual(reruns, [['gh', 'run', 'rerun', r, '--failed', '--repo', 'example/checks']
                                           for r in (['9', '90'] if road == 'two runs' else ['9'])])
@@ -3239,7 +3817,7 @@ First step description.
                         if outcome == 'timeout': raise m.Timeout('command could not answer: gh run rerun (timed out)')
                     return real(ci, *args, **kwargs)
                 with patch.object(m.CI, 'gh', gh):
-                    rc, tick = self.run_main(m)
+                    rc, tick = self.run_main(m, minutes='1' if outcome == 'stale' else '2')
                 self.assertEqual(rc, want)
                 self.assertEqual(writes, [] if outcome == 'other head' else [('run', 'rerun', '9', '--failed')])
                 if outcome == 'other head':
@@ -3277,7 +3855,7 @@ First step description.
                 self.set_state(pr=True, pushed=True, rows=[['fail', run]], jobs={'36': unrun}, run_jobs={'9': ['36']},
                                rerun_outcome=outcome, rerun_jobs_lag=1, rerun_jobs_lag_shape=shape,
                                rerun_status_lag=2 if outcome == 'green' else 0)
-                rc, tick = self.run_main(self.ci_module())
+                rc, tick = self.run_main(self.ci_module(), minutes='4')
                 self.assertEqual(rc, want)
                 self.assertEqual(len([e for e in self.events() if e[:3] == ['gh', 'run', 'rerun']]), 1)
                 self.assertFalse((self.root / 'local').exists())
@@ -3291,9 +3869,9 @@ First step description.
                 self.set_state(pr=True, pushed=True, rows=[['cancel', self.JOB + '36']],
                                jobs={'36': unrun}, run_jobs={'9': ['36']}, rerun_replacements={'36': '37'},
                                rerun_active_reads=99 if outcome == 'active' else 2, rerun_outcome=outcome)
-                rc, tick = self.run_main(self.ci_module())
+                rc, tick = self.run_main(self.ci_module(), minutes='1' if outcome == 'active' else '4')
                 self.assertEqual(rc, want)
-                self.assertEqual(tick, 60 if outcome == 'active' else 45)
+                self.assertEqual(tick, 60 if outcome == 'active' else 180)
                 state = json.loads(self.state.read_text())
                 self.assertEqual(state['jobs']['36'], unrun)   # the old job never becomes the replacement
                 self.assertEqual(state['rows'], [['cancel', self.JOB + '36']])   # gh keeps the stale URL
@@ -3323,7 +3901,7 @@ First step description.
                 self.set_state(pr=True, pushed=True, rows=[['cancel', self.JOB + '36']],
                                jobs={'36': unrun, '37': other}, run_jobs={'9': ['36', '37']},
                                run_jobs_refused=outcome == 'unreadable', rerun_outcome='green')
-                rc, _ = self.run_main(self.ci_module())
+                rc, _ = self.run_main(self.ci_module(), minutes='2')
                 self.assertEqual(rc, 0 if outcome == 'unrun' else 75)
                 self.assertEqual(sum(e[:3] == ['gh', 'run', 'rerun'] for e in self.events()),
                                  1 if outcome == 'unrun' else 0)
@@ -3368,7 +3946,7 @@ First step description.
 
     def test_void_cancel_beside_pending_is_cached_across_polls(self):
         # once a 29-suite cancel is judged void beside a pending context, wait() neither repeats its ~29 gh api
-        # calls on every 15 s poll nor flips to FAILED if a later poll's annotations read would be refused
+        # calls on every minute poll nor flips to FAILED if a later poll's annotations read would be refused
         from unittest.mock import patch
         unrun = dict(status='completed', conclusion='cancelled', runner_name='linux-1',
                      steps=[dict(name='Set up job', conclusion='cancelled')])
@@ -3389,9 +3967,9 @@ First step description.
                     raise m.Unavailable('command refused: gh api (exit 1)')
             return real_run(ci_self, *args, **kwargs)
         with patch.object(m.CI, 'run', counting_run):
-            rc, tick = self.run_main(m, minutes='1')
+            rc, tick = self.run_main(m, minutes='4')
         self.assertEqual(rc, 75)
-        self.assertGreaterEqual(tick, 45)
+        self.assertEqual(tick, 240)
         self.assertGreaterEqual(checks_calls[0], 4)
         # poll 1 reads the 29 jobs + annotations once; polls 2..N only poll runs/9 via run_going (no repeat of 29 calls)
         self.assertLess(api_calls[0], 45, 'repeated void-cancel reads across polls: %d calls' % api_calls[0])
@@ -3786,7 +4364,7 @@ First step description.
         m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         self.out.mkdir()
         with patch.dict(os.environ, self.env, clear=True):
-            ci = m.CI(self.wt, self.out, 1, False)
+            ci = m.CI(self.wt, self.out, 2, False)
             ci.slug = 'example/checks'
             tick = [0]
             def sleep(seconds): tick[0] += seconds
@@ -3906,7 +4484,8 @@ First step description.
         spec = importlib.util.spec_from_file_location('check_ci', B / 'check_ci.py')
         m = importlib.util.module_from_spec(spec)
         # setUp's short pause is for the real clock: on a fake one it would take a thousand calls to spend a window
-        env = {k: x for k, x in self.env.items() if (k, x) != ('CHECK_CI_BACKOFF', '0.05')}
+        env = {k: x for k, x in self.env.items() if (k, x) not in (
+            ('CHECK_CI_BACKOFF', '0.05'), ('CHECK_CI_POLL', '0.05'))}
         with patch.dict(os.environ, env, clear=True):
             spec.loader.exec_module(m)
         return m
@@ -4677,11 +5256,16 @@ First step description.
         ci.slug = 'example/checks'
         first = subprocess.CompletedProcess([], 0, 'HTTP/2.0 200 OK\nETag: "pr"\n\n{"state":"open"}', '')
         unchanged = subprocess.CompletedProcess([], 1,
-            'HTTP/2.0 304 Not Modified\nX-RateLimit-Remaining: 0\n\n', 'gh: Not Modified (HTTP 304)')
+            'HTTP/2.0 304 Not Modified\nX-RateLimit-Limit: 5000\nX-RateLimit-Remaining: 0\n'
+            'X-RateLimit-Reset: 1000\n\n', 'gh: Not Modified (HTTP 304)')
         with self.fake_popen(m, first, unchanged) as run:
             self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
             self.assertEqual(ci.rest('pulls/17'), dict(state='open'))
         self.assertFalse(ci.rate_waited)
+        self.assertEqual(ci.polls.pause(600), 300.0)
+        self.assertEqual(ci.polls.pause(999), 1.0, 'never past the reset')
+        self.assertEqual(ci.polls.pause(999, 100), 101.0, 'counted from the read before')
+        self.assertEqual(ci.polls.pause(1000), 0.0)
         self.assertIn('If-None-Match: "pr"', run.call_args.args[0])
 
     def test_rest_pull_filter_and_encoding(self):
@@ -5624,9 +6208,9 @@ First step description.
         moved = self.main_commit()
         self.set_state(pr=True, ready=True, labels=[dict(name='lander-hold')], dirty=True, main_moves_to=moved)
         mb = self.ci_module()
-        rc, tick = self.run_main(mb, minutes='2')
+        rc, tick = self.run_main(mb, minutes='11')
         self.assertEqual(rc, mb.PENDING)
-        self.assertEqual(tick, 60)
+        self.assertEqual(tick, 360)
         self.assertIn('PR #17 reads DIRTY', (self.out / 'summary').read_text())
         self.assertNotIn('ci-asked', self.labels_now())
         self.assertIsNone(mb.ask_pin(json.loads(self.state.read_text()).get('body', '')))

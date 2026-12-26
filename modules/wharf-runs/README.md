@@ -1072,7 +1072,7 @@ and an OSError, ValueError, TypeError, KeyError or AttributeError check_ci did n
 of this head is tried again after 15, 30, then 60 s while the `--ci-wait` window lasts (PR writes never are), and a red
 already read on the tree stays `FAILED` unless a later read reads it green (a rerun); a timeout or a pending read never
 clears it. A PR GitHub reads DIRTY (it conflicts with main) runs no CI, so `check` reads its REST `mergeable_state` (a read of its own,
-on a ready PR whose main moved, under `--ci-no-merge` on a moved main when the PR already holds this head, and in the wait while no required context reports) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
+on a ready PR whose main moved, under `--ci-no-merge` on a moved main when the PR already holds this head; in the wait, while no required context reports, the head read's own reply, so about every five minutes and confirmed a minute or more on) and says `check: PR #<n> reads DIRTY: …` at once rather than wait out the window: where the caller owns
 the branch (check's mark, a hold note or /finish's curation on it, never an unheld launch) it takes main once (a curated
 PR rebased onto origin/main and pushed with a lease on the head it read, a build's PR merged as on its start) and waits on
 the new head, a conflict aborted and `FAILED`; under `--ci-no-merge` it is `FAILED main moved; …`; anyone else's PR is
@@ -1825,8 +1825,9 @@ A refusal that clears by itself (a rate limit, an HTTP 5xx, the network) is wait
 out within the window, a rate limit at 60, 120, then 300 s, and counts as none of
 the four; so is a sign-in refused after a read of the same check was answered, for
 15 minutes at most and never one that names a missing permission (ci-wait-auth-blip,
-2026-12-24); the wait reads CI every 15 s for its first ten minutes, then every 60 s
-(vendor-ci-wait, 2026-12-15). run-vendor bounds the check's `--ci-wait` by what is
+2026-12-24); the wait reads the checks at most once a minute, the PR about every five
+minutes and before a verdict, and the checks up to five minutes apart while a reply says
+under a tenth of GitHub's allowance is left (ci-wait-calls, 2026-12-26). run-vendor bounds the check's `--ci-wait` by what is
 left of the build's time cap, and a cap that ends inside the check ends the build
 `pending` with its work kept, never `failed`. Each input's watcher enforces its bound while CI waits; if no watcher
 thread can start, the input is bounded before the CI wait. Timeout and signal

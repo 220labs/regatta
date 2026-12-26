@@ -68,6 +68,11 @@
   before node-up gives it up, and none runs in the `link-logins` call an `account-tokens` delivery waits 60 s for.
   `builder-host check` fails a Mac builder's sweep still installed at the `Background` class (`tests/node.sh`,
   `tests/test_builder_host.sh`).
+- A CI wait asks GitHub far less often (ci-wait-calls, 2026-12-26): the checks at most once a minute from its start,
+  the PR about every five minutes and before a verdict, and the checks up to five minutes apart while a reply's own
+  headers, the PR's included, say under a tenth of the allowance is left, never past its reset. A conflict is still
+  confirmed with fresh checks, a merge state GitHub has not computed yet is read again a minute on, and a red is told
+  after one try at the PR read; one that did not answer is asked once more, so a head that moved is still said.
 - finish-evidence-redo S6 (2026-12-25): a fix round its review loop prepared lands on any host, whatever that host's
   landing switch says. The preparation takes the round's brief off the tip, where the queue and the claim looked for it;
   the put and the claim now also judge it against the preparation's own brief commit, from the evidence on origin or the

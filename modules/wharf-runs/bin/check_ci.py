@@ -21,10 +21,11 @@ never a red one).
 
 A PR GitHub reads DIRTY (it conflicts with main) runs no CI (dirty-pr-ci-wait, 2026-12-03: four issue-loop runs each
 waited out the 120-minute window on one, then ran the whole line locally until their lifetime cut them). check reads the
-PR's REST mergeable_state (a read of its own: one that does not answer is no DIRTY, and main's road goes on) and says it at
+PR's REST mergeable_state (before a push a read of its own, where one that does not answer is no DIRTY and main's road
+goes on; in the wait, the head read's own reply) and says it at
 once, never after the window: where main moved and the PR
 reads DIRTY before any push (a ready PR, or under --ci-no-merge when the PR already holds this head), or where it reads DIRTY with no required context reported yet and this head
-lacks the fetched main on two probes a minute apart (GitHub computes the state after a push, so a head that holds
+lacks the fetched main on two PR probes a minute or more apart (GitHub computes the state after a push, so a head that holds
 main reads past a stale DIRTY, and a second probe past one read just as main moved on).
 Where the caller owns the branch (the PR carries check's mark, a hold note, or /finish's curation, and is no unheld
 launch, whose armed automerge would land a new head unreviewed; its head is in this checkout), check takes main once
@@ -123,8 +124,8 @@ REFUSED_TRIES = 3   # refused gh reads in a row tried again on the road (patient
 # of 2026-12-01..15 that quoted PENDING CI, most named `gh pr checks` or `gh pr view` refused on a rate limit, each a
 # vendor build ended PENDING and requeued for half an hour although GitHub answered again within minutes). An
 # unclassified refusal keeps REFUSED_TRIES, then PENDING with its cause, as an auth one does that is no blip
-# (SignInRefused). A rate limit pauses longer: GitHub's secondary limits ask a minute or more, and a poll every 15 s
-# only feeds it
+# (SignInRefused). A rate limit pauses longer: GitHub's secondary limits ask a minute or more, and a quicker
+# poll only feeds it
 TRANSIENT_REFUSALS = ("rate limit", "server error", "network")
 REFUSED_SHAPE_RE = re.compile(r"^command refused: gh .*\(exit -?\d+, ([a-z ]+)(?:, HTTP \d{3})?\)$")
 # s a sign-in refused in the middle of a check is waited out, refusals in a row, inside the --ci-wait window
@@ -142,11 +143,9 @@ UNASK_TIMEOUT = _knob("CHECK_CI_UNASK_TIMEOUT", (15.0,))[0] or 15.0
 BACKOFF = _knob("CHECK_CI_BACKOFF", (15.0, 30.0, 60.0))
 RATE_BACKOFF = _knob("CHECK_CI_RATE_BACKOFF", (60.0, 120.0, 300.0))
 RATE_PAUSE_MAX = _knob("CHECK_CI_RATE_PAUSE_MAX", (float("inf"),))[0]   # the suites' cap on run()'s one wait
-# s between the wait's reads: the first for POLL_FAST_S of the wait, the second after it (vendor-ci-wait): every read is
-# two or three gh calls on the login every build on a host shares, and a Linux run takes 30 min to hours, so a read a
-# minute past the first ten costs a verdict at most a minute and cuts a long wait's calls by three quarters
-POLL = _knob("CHECK_CI_POLL", (15.0, 60.0))
-POLL_FAST_S = 600.0
+# Seconds between checks from the first poll; routine PR reads happen every fifth poll (ci-wait-calls).
+POLL = _knob("CHECK_CI_POLL", (60.0,))[0]
+HEAD_PROBE = 300.0   # backoff must not stretch the routine head read past five minutes
 # A hosted job queued this long with no runner never started (hosted-ci-never-blocks): GitHub's pool gives one a
 # runner in seconds. A self-hosted queue is our runners' own load and is waited for (the core's job_not_started).
 QUEUE_BOUND = _knob("CHECK_CI_QUEUE_BOUND", (600.0,))[0]
@@ -155,6 +154,8 @@ REBASE_TIMEOUT = 600.0   # a long branch's rebase on a loaded laptop; one past i
 # s between the ready road's reads of an UNKNOWN merge state: GitHub computes it lazily after main moves, so a first
 # read is often UNKNOWN (docs/stuck-ships-2026-10-31/evidence.md: 46 of 49 PRs at one read); two more reads, then as before
 MERGE_STATE_RETRY = _knob("CHECK_CI_MERGE_STATE_RETRY", (5.0,))[0]
+UNSURE_STATES = ("", "UNKNOWN")   # mergeable_state not computed yet: no DIRTY and no clean either
+PR_FRESH = 15.0   # s a PR answer stays fresh enough to confirm a conflict: the checks read after it may be waited out
 DIRTY_PROBE = 60.0   # s between fetches that judge a DIRTY read in the wait; two in a row confirm it (a stale one)
 GREEN = ("success", "skipped", "neutral")
 TERMINAL = {"pass", "fail", "cancel", "skipping"}
@@ -428,8 +429,12 @@ class CI:
         self.auth_since = None   # when the sign-in refusals in a row began, on the monotonic clock (patient)
         self.rate_waited = False   # one rate-limit wait for the whole CI road, never an outer retry loop
         self.polls = ghpoll.Polls(self.rest_read)
+        self.pr_merge_state = None   # same_head's PR also answers the wait's conflict probe
+        self.pr_read_at = 0.0   # when that PR answered, on the monotonic clock
         self.local_red = []   # complete()'s local inputs that exited non-zero by themselves within their bound: a red
         self.dirty_probed = None
+        self.head_unread = False   # the wait's red was told although its last PR read did not answer
+        self.dirty_unsure = False   # the last probe could not tell (UNKNOWN, or main's tip unread)
         self.dirty_since = None   # the head a first probe found DIRTY and lacking main: a second probe confirms it
         self.skipped_said = False
         self.retaken = False   # main taken once on a DIRTY PR; a second DIRTY read is no further retake
@@ -1288,6 +1293,9 @@ class CI:
                         unchanged = self.same_head(number, head)
                     except Unavailable:
                         unchanged = False
+                    else:
+                        if not unchanged and self.head_unread:
+                            self.moved_head()   # the red was told with the head unread: this answer corrects it
                     if unchanged:
                         self.unask_ci(number, head)   # else release_ask() judges the ask by the live pin
         finally:
@@ -1711,7 +1719,7 @@ class CI:
             self.keep_ask()
 
     def merge_state(self, number: object) -> str:
-        """GitHub's mergeable_state for the PR, a read of its own, so main's head read (same_head) stays as it was:
+        """GitHub's mergeable_state for the PR, a read of its own for the roads before a push (the wait takes same_head's):
         "" when it does not answer or read (a refusal is no DIRTY, and the road goes on as before), the --ci-wait
         window's end excepted, which stands."""
         refused = self.refused
@@ -1742,16 +1750,34 @@ class CI:
 
     def same_head(self, number, head, timeout=None):
         pr = self.rest("pulls/%s" % number, timeout)
+        # Reuse this response for conflict detection too, keeping absent checks on the same PR-read cadence.
+        self.pr_merge_state = str(pr.get("mergeable_state") or "").upper()
+        self.pr_read_at = time.monotonic()
         return (pr.get("state") == "open" and (pr.get("head") or {}).get("sha") == head
                 and self.git("rev-parse", "HEAD") == (self.local_head or head))
+
+    def head_glance(self, number: object, head: str) -> "bool | None":
+        """same_head read once, waiting out no refusal (nor run()'s one rate-limit wait): None when it does not answer.
+        For an answer already in hand, which only a head read as moved may replace."""
+        waited, self.rate_waited = self.rate_waited, True
+        try:
+            return self.same_head(number, head)
+        except Unavailable:
+            return None
+        finally:
+            self.rate_waited = waited
+
+    def hold_reds(self, failures: list) -> None:
+        """The red rows for stop() to say, before any of their logs is read."""
+        rows = sorted(failures, key=lambda r: r.get("bucket") == "fail")
+        self.reds = [[row, "its log was not read; " + (row.get("link") or "no link")] for row in rows]
 
     def red_rows(self, failures: list) -> None:
         """The red rows in the summary, the failed ones last: run-vendor hands a fix turn the end of these rows and their
         logs, so what its cut drops is a cancelled job's. They are read first, as the cancelled take more calls and the
         wait may end meanwhile; what was read is said however this ends, stop() included. The n-th line's log is
         ci-<n>.log."""
-        rows = sorted(failures, key=lambda r: r.get("bucket") == "fail")
-        self.reds = [[row, "its log was not read; " + (row.get("link") or "no link")] for row in rows]
+        self.hold_reds(failures)
         try:
             for i, red in sorted(enumerate(self.reds, 1), key=lambda n: n[1][0].get("bucket") != "fail"):
                 red[1] = self.failure_lines(red[0], i)
@@ -1948,20 +1974,55 @@ class CI:
             return "cut; in `%s`, which had printed no case" % block
         return "cut; every command it printed had ended" if ended else "cut; its log names no case"
 
+    def moved_head(self) -> int:
+        self.head_moved = True
+        return self.failed("CI head moved or PR closed; rerun check for the current head")
+
     def wait(self, number, head, names, finish=True):
-        self.head_moved = False
+        try:
+            return self.wait_checks(number, head, names, finish)
+        except Unavailable as err:
+            if isinstance(err, (Deadline, Dirty)):
+                raise   # no read past the window, or after a confirmed conflict
+            if self.head_glance(number, head) is not False:
+                raise   # an unread head keeps the original no-answer reason
+            return self.moved_head()
+
+    def wait_checks(self, number, head, names, finish):
+        self.head_moved = self.head_unread = False
         began = time.monotonic()
         deadline = began + self.window_s
         if self.pending is not None:
             deadline = min(deadline, self.pending)   # --ci-pending: the window from check's start
         self.deadline = self.window_end = deadline
         print("check: CI PR #%s, head %s; waiting up to %s min" % (number, head[:12], self.minutes), flush=True)
+        poll = next_head_poll = 0
+        check_due = head_due = began
+        last_check = None
+        probe_pending = False   # a PR observation not yet judged against fresh required contexts
         while time.monotonic() < deadline:
             # Reads are tried again after a timeout (patient); the unrun-cancel rerun write is tried once.
-            # run() keeps each call inside the deadline, and a real red is returned at once.
-            if not self.patient(self.same_head, number, head):
-                self.head_moved = True
-                return self.failed("CI head moved or PR closed; rerun check for the current head")
+            # run() keeps each call inside the deadline, and a real red is returned after one try at the head.
+            probe_head = (poll >= next_head_poll or time.monotonic() >= head_due or
+                          (not probe_pending and (self.dirty_since is not None or self.dirty_unsure) and
+                           self.dirty_probed is not None and
+                           time.monotonic() >= check_due and
+                           time.monotonic() >= self.dirty_probed + DIRTY_PROBE))
+            if probe_head and not self.patient(self.same_head, number, head):
+                return self.moved_head()
+            if probe_head:
+                probe_pending = True
+                head_due, next_head_poll = time.monotonic() + HEAD_PROBE, poll + 5
+                if self.pr_merge_state not in ("DIRTY",) + UNSURE_STATES:
+                    self.dirty_since = None
+                if last_check is not None:
+                    # A PR-only response can lower the allowance before the next checks read.
+                    check_due = max(check_due, self.next_check(last_check))
+            if time.monotonic() < check_due:
+                # Conflict confirmation needs this poll's absence of required contexts too.
+                # Wait for fresh checks without shortening their allowance backoff.
+                self.wait_pause(check_due, head_due, deadline)
+                continue
             # Empty REST lists mean no checks yet. Missing contexts wait; an unreadable response is unavailable.
             rows = self.pend_going(self.patient(self.checks, number, head=head), head)
             groups = [[r for r in rows if r.get("name") == n] for n in self.judged_names(names, rows)]
@@ -1982,8 +2043,7 @@ class CI:
                     if all(g and all(r.get("bucket") in TERMINAL for r in g) for g in groups):
                         self.existing_red = False
                         if not self.patient(self.same_head, number, head):
-                            self.head_moved = True
-                            return self.failed("CI head moved or PR closed; rerun check for the current head")
+                            return self.moved_head()
                         accepted = any((head, m[1]) in self.cancel_reruns
                                        for m in (RUN_RE.search(str(r.get("link") or "")) for r in reds) if m)
                         try:
@@ -2001,53 +2061,83 @@ class CI:
                 self.void_cancels = {}
             if not failed:
                 if not any(groups):
-                    self.dirty_seen(number, head)   # no required context yet: a PR GitHub runs no CI for?
+                    if probe_pending:
+                        # An allowance pause or a checks read waited out leaves the PR's answer minutes old: ask once
+                        # more before confirming a conflict. No answer leaves the DIRTY already read standing.
+                        if (self.dirty_since is not None and
+                                (not probe_head or time.monotonic() - self.pr_read_at > PR_FRESH) and
+                                self.head_glance(number, head) is False):
+                            return self.moved_head()
+                        self.dirty_seen(number, head, self.pr_merge_state)
                 else:
-                    self.dirty_since = None
+                    self.dirty_since, self.dirty_unsure = None, False
                 self.queued_too_long(groups)
+            probe_pending = False   # consume each PR observation once, including when checks are present
             if failed or (not reds and all(g and all(r.get("bucket") in TERMINAL for r in g) for g in groups)):
-                # the newest verdict read is the one kept: a red stays red if CI goes quiet after
-                # it, and only a read verdict (a rerun read green) clears an earlier red, never pending
-                self.existing_red = failed
-                if not failed and not self.patient(self.same_head, number, head):
-                    self.head_moved = True
-                    return self.failed("CI head moved or PR closed; rerun check for the current head")
-                passed = sum(bool(g) and all(r["bucket"] == "pass" for r in g) for g in groups)
-                self.ci_passed = passed
-                if passed == len(names):
-                    for n in self.judged_names(names, rows):
-                        self.say(time.strftime("%H:%M") + " rc=0 0s CI " + n)
-                    if finish:
-                        self.say("DONE %d/%d" % (passed, len(names)))
-                    return 0
-                judged = self.judged_names(names, rows)
-                failures = [r for r in rows if (r.get("bucket") in {"fail", "cancel"} and (r.get("name") in judged
-                                                 or r.get("name") not in (LINUX_CTX, ROUND_CTX)))
-                            or (r.get("name") in judged and r.get("bucket") == "skipping")]
-                self.red_rows(failures)
-                return self.failed("%d/%d CI checks passed" % (passed, len(names)))
-            step = POLL[0] if time.monotonic() - began < POLL_FAST_S else POLL[-1]
-            time.sleep(min(step, max(0, deadline - time.monotonic())))
+                return self.wait_verdict(number, head, names, rows, groups, failed, finish)
+            poll += 1
+            last_check = time.monotonic()
+            check_due = self.next_check(last_check)
+            self.wait_pause(check_due, head_due, deadline)
         raise Deadline(WAIT_EXPIRED)
 
-    def dirty_seen(self, number: object, head: str) -> None:
+    def wait_verdict(self, number: object, head: str, names: list, rows: list, groups: list,
+                     failed: bool, finish: bool) -> int:
+        # The newest verdict read is the one kept: only a read green clears an earlier red, never pending.
+        self.existing_red = failed
+        judged = self.judged_names(names, rows)
+        failures = [r for r in rows if (r.get("bucket") in {"fail", "cancel"} and (r.get("name") in judged
+                                         or r.get("name") not in (LINUX_CTX, ROUND_CTX)))
+                    or (r.get("name") in judged and r.get("bucket") == "skipping")]
+        # A red is a verdict already: a PR read that does not answer must not hold it, nor lose its rows, nor may a
+        # signal during that read (stop() says them).
+        if failed:
+            self.hold_reds(failures)
+        held = self.head_glance(number, head) if failed else self.patient(self.same_head, number, head)
+        self.head_unread = held is None   # complete() reads it again
+        if held is False:
+            self.reds = []   # another head's
+            return self.moved_head()
+        passed = sum(bool(g) and all(r["bucket"] == "pass" for r in g) for g in groups)
+        self.ci_passed = passed
+        if passed == len(names):
+            for n in judged:
+                self.say(time.strftime("%H:%M") + " rc=0 0s CI " + n)
+            if finish:
+                self.say("DONE %d/%d" % (passed, len(names)))
+            return 0
+        self.red_rows(failures)
+        return self.failed("%d/%d CI checks passed" % (passed, len(names)))
+
+    def next_check(self, last_check: float) -> float:
+        """When the checks read after last_check is due: POLL on, or later while an allowance is low, up to its reset."""
+        return last_check + max(POLL, self.polls.pause(time.time(), time.monotonic() - last_check))
+
+    def wait_pause(self, check_due, head_due, deadline):
+        wake = min(check_due, head_due, deadline)
+        time.sleep(max(0, wake - time.monotonic()))
+
+    def dirty_seen(self, number: object, head: str, state: str) -> None:
         """Dirty when two probes DIRTY_PROBE s apart, each with no required context, read the PR DIRTY and find this
         head lacking main's fetched tip. A head that holds main cannot conflict with it, so that DIRTY is the state
         before this push; and one probe alone may meet a stale DIRTY just as main moves on (a probe that reads
-        otherwise, or a poll with a context, starts the count again: wait())."""
+        otherwise, or a poll with a context, starts the count again: wait()). A state GitHub has not computed yet says
+        neither: it keeps a first probe's DIRTY and is read again a minute on, not at the next routine PR read."""
         now = time.monotonic()
         if self.dirty_probed is not None and now - self.dirty_probed < DIRTY_PROBE:
             return
         self.dirty_probed = now
-        if self.merge_state(number) != "DIRTY":
-            self.dirty_since = None
+        self.dirty_unsure = state in UNSURE_STATES   # not computed yet: read again at the next checks poll
+        if state != "DIRTY":
+            if not self.dirty_unsure:
+                self.dirty_since = None
             return
         try:
             self.patient(self.git, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
         except Unavailable as e:
             if _transient_wait(e):
                 raise
-            self.dirty_since = None   # main's tip unread: no DIRTY told, the wait goes on as it did before
+            self.dirty_since, self.dirty_unsure = None, True   # main's tip unread: no DIRTY told, asked again
             return
         if self.git("merge-base", "--is-ancestor", "origin/main", head, ok=(0, 1, 128), raw=True).returncode == 0:
             self.dirty_since = None
