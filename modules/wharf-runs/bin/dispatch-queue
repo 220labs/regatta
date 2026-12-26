@@ -2737,6 +2737,26 @@ def same_url(a, b):
     return bool(a) and bool(b) and url_key(a) == url_key(b)
 
 
+def queue_repo_misplaced(name, qr, reg):
+    """Why the repo QR is not scope NAME's alone to queue in, by REG, or None."""
+    repos, conf = reg.get("repos") or {}, common.confidential_scopes(reg=reg)
+    if common.scope_of_repo(qr, reg={"scopes": {name: conf[name]}, "repos": repos})[0] != name:
+        return "scope %s's queue_repo %s is not one of its repos" % (name, qr)
+    for other, osc in conf.items():
+        if other != name and common.scope_of_repo(qr, reg={"scopes": {other: osc}, "repos": repos})[0] == other:
+            return "scope %s's queue_repo %s is another confidential scope's repo too" % (name, qr)
+    return None
+
+
+def origin_from(url, top):
+    """The origin URL of the checkout TOP as any folder may read it."""
+    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url) and not re.match(r"^[^/:]+:", url) and not os.path.isabs(url):
+        # a relative origin (`../acme.git`) is the repo's, not the caller's: git resolves it against the checkout, while
+        # a fetch from the store's clone would resolve it against whatever cwd the sweep or a session has (round 2)
+        return os.path.normpath(os.path.join(str(top), url))
+    return url
+
+
 def scope_store_url(name, reg):
     """(url, None) — scope NAME's shared queue as this host reaches it — or (None, why): the registry's
     `scopes.<name>.queue_repo` names one of the scope's own repos (scope_of_repo against that scope alone, the core's
@@ -2756,12 +2776,9 @@ def scope_store_url(name, reg):
         return None, "scope %s names no berths to claim from its queue" % name
     if not isinstance(qr, str) or not qr.strip() or qr.startswith("~") or ".." in qr.split("/"):
         return None, "scope %s's queue_repo is no repo key" % name
-    repos = reg.get("repos") or {}
-    if common.scope_of_repo(qr, reg={"scopes": {name: sc}, "repos": repos})[0] != name:
-        return None, "scope %s's queue_repo %s is not one of its repos" % (name, qr)
-    for other, osc in common.confidential_scopes(reg=reg).items():
-        if other != name and common.scope_of_repo(qr, reg={"scopes": {other: osc}, "repos": repos})[0] == other:
-            return None, "scope %s's queue_repo %s is another confidential scope's repo too" % (name, qr)
+    why = queue_repo_misplaced(name, qr, reg)
+    if why:
+        return None, why
     p = repo_path(qr)
     if not (p / ".git").exists():
         return None, "scope %s's queue_repo %s is not cloned here" % (name, qr)
@@ -2773,10 +2790,7 @@ def scope_store_url(name, reg):
         url = ""
     if not url:
         return None, "scope %s's queue_repo %s has no origin here" % (name, qr)
-    if not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url) and not re.match(r"^[^/:]+:", url) and not os.path.isabs(url):
-        # a relative origin (`../acme.git`) is the repo's, not the caller's: git resolves it against the checkout, while
-        # a fetch from the store's clone would resolve it against whatever cwd the sweep or a session has (round 2)
-        url = os.path.normpath(os.path.join(str(p), url))
+    url = origin_from(url, p)
     fleet = home()
     if fleet and url_key(url) == url_key(fleet):
         return None, "scope %s's queue_repo is the fleet's own home: a scope's entries never go there" % name
@@ -5241,6 +5255,372 @@ def stores(reg=None):
     fence trap: a tear between two reads listed no scope store and said no word)."""
     url = home()
     return ([Fleet(url)] if url else []) + [st for st, _ in scope_stores(reg).values() if st is not None] + local_stores()
+
+
+# ---- the stores, or why one may be missing: scratch-tidy's strict read (node-scratch-tidy-redo S12) --------------
+# stores() lists what it can and says nothing of the rest, which is right for a claim and wrong for a tool that removes a
+# folder no entry names. strict_stores() finds the same stores by the same rules and names each it could not be sure of. No
+# caller of the queue's own takes it, and it changes nothing they read.
+
+class Doubt(Exception):
+    """An input of the strict read that does not say what it is. Its words name no path, no scope and no repo."""
+
+
+ANY_REGISTRY = object()
+GIT_INDIRECT = r"^(include(if\..*)?\.path|core\.worktree|url\..*\.insteadof|remote\..*\.url)$"   # a git config's own ways to another path
+
+
+class Checked:
+    """Reads that tell "not there" from "does not read", and let nothing in the temp folder ROOT be read, by git or by us."""
+
+    def __init__(self, root):
+        self.root, self._login = os.path.realpath(root), None
+        self.turns = False   # a config read so far rewrites an address in some repositories and not in others
+        self.login_turns = False   # the login's own does: what a fetch into a clone not made yet may read
+
+    def whole(self, path):
+        """PATH from the root, its `..` left for find() to walk: folded as text, one behind a link names another place."""
+        try:
+            return str(path) if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+        except OSError:
+            raise Doubt("the folder this runs in is gone")
+
+    def find(self, path, what):
+        """(real path, its lstat) of PATH, or None where a part of it is not there. Each part is looked at in turn, through every
+        link: one that leads nowhere or in a round, a part that does not read or is no folder on the way, and any part in ROOT
+        is a Doubt."""
+        def parts(p):
+            return [n for n in reversed(p.split("/")) if n not in ("", ".")]
+        if not os.path.isabs(path):
+            raise Doubt("%s is named by no whole path" % what)
+        at, left, linked, hops = "/", parts(str(path)), None, 0   # linked: how many parts were left when a link was entered
+        try:
+            st = os.lstat(at)
+            while left:
+                name = left.pop()
+                new = os.path.dirname(at) if name == ".." else os.path.join(at, name)
+                if (new + "/").startswith(self.root.rstrip("/") + "/"):
+                    raise Doubt("%s leads into the temp folder" % what)
+                try:
+                    st = os.lstat(new)
+                except FileNotFoundError:
+                    if linked is not None and len(left) >= linked:
+                        raise Doubt("%s is behind a link that leads nowhere" % what)
+                    return None
+                if stat.S_ISLNK(st.st_mode):
+                    hops, to = hops + 1, os.readlink(new)
+                    if hops > 40:
+                        raise Doubt("%s is behind links that go round" % what)
+                    linked = len(left) if linked is None else min(linked, len(left))
+                    left += parts(to)
+                    at = "/" if to.startswith("/") else at
+                    st = os.lstat(at)
+                    continue
+                if left and not stat.S_ISDIR(st.st_mode):
+                    raise Doubt("%s lies below what is no folder" % what)
+                at = new
+        except (OSError, ValueError) as x:
+            raise Doubt("%s does not read (%s)" % (what, getattr(x, "strerror", None) or type(x).__name__))
+        return at, st
+
+    def folder(self, path, what):
+        """The real path of a folder that has to be there."""
+        got = self.find(path, what)
+        if got is None or not stat.S_ISDIR(got[1].st_mode):
+            raise Doubt("%s is no folder" % what)
+        return got[0]
+
+    def names(self, path, what):
+        """What a folder that has to be there lists, sorted."""
+        try:
+            return sorted(os.listdir(self.folder(path, what)))
+        except OSError as x:
+            raise Doubt("%s does not list (%s)" % (what, x.strerror))
+
+    def data(self, path, what):
+        """A file's bytes, None where it is not there."""
+        got = self.find(path, what)
+        if got is None:
+            return None
+        if not stat.S_ISREG(got[1].st_mode):
+            raise Doubt("%s is no file" % what)
+        try:
+            with open(got[0], "rb") as f:
+                return f.read()
+        except OSError as x:   # gone since the look, too
+            raise Doubt("%s does not read (%s)" % (what, x.strerror))
+
+    def lines(self, name, what):
+        """A config key's lines as the core reads one file of it, None where it is not there."""
+        raw = self.data(self.whole(common.CONFIG / name), what)
+        try:
+            text = None if raw is None else raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise Doubt("%s is not UTF-8" % what)
+        if text and "\0" in text:
+            raise Doubt("%s holds a NUL" % what)
+        return None if text is None else [l.strip() for l in text.splitlines() if l.strip()]
+
+    def git(self, top, what, *args, alone=False):  # cq: git-wrapper it stands in a checked folder, takes no GIT_ word of the caller's, and says a failure as a Doubt
+        """(exit, stdout) of a git run that stands in TOP. ALONE: with none of the login's configs read."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(PWD=top, LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1")
+        if alone:
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        try:
+            r = subprocess.run(["git"] + list(args), cwd=top, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise Doubt("%s: git did not answer" % what)
+        return r.returncode, os.fsdecode(r.stdout)
+
+    def config(self, path, what, within=(), some=False):
+        """Whether a git config is at PATH. It is parsed by itself first, then each file it may include, so a torn one is said
+        and none in ROOT is opened by a later git. SOME: it is read in some repositories alone."""
+        got = self.find(path, what)
+        if got is None:
+            return False
+        if got[0] in within:
+            raise Doubt("%s includes itself" % what)
+        self.data(got[0], what)   # git passes over one it may not open
+        rc, out = self.git("/", what, "config", "--file", got[0], "--no-includes", "--null", "--get-regexp", GIT_INDIRECT, alone=True)
+        if rc not in (0, 1):   # 1: it has none
+            raise Doubt("%s does not parse" % what)
+        for row in out.split("\0")[:-1]:
+            key, _, to = row.partition("\n")
+            if key.startswith(("url.", "remote.")):   # git looks an address up as a remote's name first
+                self.turns = self.turns or some
+                continue
+            to = os.path.join(os.path.dirname(path), os.path.expanduser(to))
+            if key == "core.worktree":
+                self.folder(to, what)
+            else:
+                self.config(to, what, tuple(within) + (got[0],), some or key.startswith("includeif."))
+        return True
+
+    def login(self):
+        """The login's own git configs, which every git here reads: looked at once."""
+        if self._login is None:
+            xdg, self._login = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"), ""
+            try:
+                for path in (os.path.join(xdg, "git", "config"), str(Path.home() / ".gitconfig")):
+                    self.config(path, "the login's git config")
+            except Doubt as x:
+                self._login = str(x)
+            self.login_turns = self.turns   # source() asks login() before any other config is read
+        if self._login:
+            raise Doubt(self._login)
+
+    def borrows(self, objects, what):
+        """Doubt where an object store, or one it borrows from, is not there or is in ROOT."""
+        todo, seen = [objects], set()
+        while todo:
+            at = self.folder(todo.pop(), what)
+            if at not in seen:
+                seen.add(at)
+                rows = (self.data(os.path.join(at, "info", "alternates"), what) or b"").splitlines()
+                todo += [os.path.join(at, os.fsdecode(l)) for l in rows if l.strip() and not l.startswith(b"#")]
+
+    def repo(self, dot, what, objects=False):
+        """(git folder, the one it shares) of DOT, a checkout's `.git` or a bare repository; None where nothing is there."""
+        got = self.find(dot, what)
+        if got is None:
+            return None
+        at = got[0]
+        if stat.S_ISREG(got[1].st_mode):
+            named = os.fsdecode(self.data(at, what) or b"").rstrip("\r\n")
+            if not named.startswith("gitdir: "):
+                raise Doubt("%s has a git file that names no folder" % what)
+            at = os.path.join(os.path.dirname(dot), named[len("gitdir: "):])
+        at = self.folder(at, what)
+        if not self.data(os.path.join(at, "HEAD"), what):
+            raise Doubt("%s has no HEAD" % what)
+        shared = self.data(os.path.join(at, "commondir"), what)
+        top = at if shared is None else self.folder(os.path.join(at, os.fsdecode(shared).rstrip("\r\n")), what)
+        if not self.config(os.path.join(top, "config"), what):
+            raise Doubt("%s has no git config" % what)
+        self.config(os.path.join(at, "config.worktree"), what)
+        if objects:   # git takes a folder without either for no repository, and reads the next name
+            self.folder(os.path.join(top, "refs"), what)
+            self.borrows(os.path.join(top, "objects"), what)
+        return at, top
+
+    def places(self, url, what):
+        """The paths a repository on this host may be at by URL, in git's own order; none for another host's. None is in ROOT."""
+        if re.match(r"[A-Za-z0-9+.-]*::", url):
+            raise Doubt("%s has an address git does not read by itself" % what)
+        if url.lower().startswith("file://"):
+            url = urllib.parse.unquote(url[len("file://"):], errors="surrogateescape")
+            url = url if url.startswith("/") else "//" + url
+        elif re.match(r"[A-Za-z][A-Za-z0-9+.-]*://|[^/]*:", url):
+            return []
+        url = url.rstrip("/") or "/"   # as git does before it tries each
+        out = [url + "/.git", url, url + ".git/.git", url + ".git"]
+        for path in out:
+            self.find(path, what)
+        return out
+
+    def source(self, url, clone, what):
+        """What a fetch of URL into the cache clone CLONE reads, one spelling a repository. The login's rewrites and the clone's
+        are applied, as the fetch applies them. A repository on this host is looked at first."""
+        its, at = "a queue's cache clone", []
+        self.login()
+        if self.find(os.path.join(clone, "HEAD"), its) is not None:
+            self.repo(clone, its, objects=True)
+            at = ["--git-dir", clone]   # as the fetch spells it: a condition on a repository's path may be written for a link
+        else:   # the queue makes it anew, around what is there
+            self.find(os.path.join(clone, "refs"), its)
+            left = [self.find(os.path.join(clone, n), its) for n in ("config", "commondir", os.path.join("objects", "info", "alternates"))]
+            if any(left) or self.login_turns:
+                raise Doubt("%s is not made yet, and may read another address" % its)
+        self.places(url, what)
+        rc, out = self.git("/", what, *at, "ls-remote", "--get-url", "--", url)
+        to = out[:-1]
+        if rc or not to.strip() or "\n" in to:
+            raise Doubt("%s has no address that reads" % what)
+        for path in self.places(to, what):
+            found = self.find(path, what)
+            if found and stat.S_ISDIR(found[1].st_mode) and not any(self.find(os.path.join(found[0], n), what) for n in ("HEAD", "objects", "refs")):
+                continue   # a folder that is no repository: git tries the next
+            got = self.repo(path, what, objects=True)
+            if got is not None:
+                return got[1]
+        return url_key(to)
+
+
+def strict_home(c):
+    """The queue home, as home() has it, or None for none; a Doubt where the key, or its live layer, does not say."""
+    what, name = "the queue's key", "wharf-runs/queue-repo"
+    base, layer = c.lines(name, what), c.lines("%s/%s" % (common.LIVE, name), what)
+    if base is not None and not base:
+        raise Doubt("%s is empty" % what)
+    lines = common.live_merge(layer, base) if layer and name in common.live_keys() else base
+    if lines and len(lines) > 1:
+        raise Doubt("%s has more than one line" % what)
+    return home_of(lines)
+
+
+def strict_registry(c, expected=ANY_REGISTRY):
+    """The registry from one read, {} for none; a Doubt where a fence could not be read from it, or it is not EXPECTED."""
+    what = "the scope registry"
+    p = Path(c.whole(os.environ.get("CLAUDE_REPOS_JSON") or common.CONFIG / "wharf" / "repos.json"))
+    c.find(c.whole(common.CONFIG / "regatta" / "owner"), "the core's config")   # shut or behind a dead link, the marker beside it reads as none
+    there = c.find(p, what) or common.overlay_installed(dangling_too=True)
+    try:
+        reg, torn = common.read_registry(p)
+    except RecursionError:
+        reg, torn = None, True
+    if torn or reg is None and there:
+        raise Doubt("%s does not read" % what)
+    for name, sc in ((reg or {}).get("scopes") or {}).items():
+        repos = sc.get("repos") if isinstance(sc, dict) and name == name.encode("utf-8", "replace").decode() else 0
+        if repos is not None and not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)) \
+                or not isinstance(sc.get("confidential", False), bool):
+            raise Doubt("%s has a scope no fence can be read from" % what)
+    if expected is not ANY_REGISTRY and (expected or {}) != (reg or {}):
+        raise Doubt("%s changed since it was read" % what)
+    return reg or {}
+
+
+def strict_scope(c, name, reg):
+    """Scope NAME's shared store, or None where it keeps this host's folder alone, by scope_store_url's rules; a Doubt where one
+    of them cannot be answered."""
+    sc, what = common.confidential_scopes(reg=reg)[name], "a scope's queue_repo"
+    qr, berths = sc.get("queue_repo"), sc.get("berths")
+    if "queue_repo" in sc and (not isinstance(qr, str) or not qr.strip() or qr.startswith("~") or ".." in qr.split("/")):
+        raise Doubt("%s is no repo key" % what)
+    if "berths" in sc and not (isinstance(berths, list) and all(isinstance(b, str) and b.strip() for b in berths)):
+        raise Doubt("a scope's berths are no list of hosts")
+    if not qr or not berths:
+        return None
+    if queue_repo_misplaced(name, qr, reg):
+        raise Doubt("%s is not that scope's alone" % what)
+    p, st = repo_path(qr), Scope(name, "")
+    got = c.find(p, what)
+    if got is None:
+        key = (c.lines("wharf-runs/host", "this host's name") or [""])[0].lower()   # unread, a builder's row would pass for another host
+        # the core may have kept a name from before the key read, so what it says now is spelled here as the core spells it
+        host = (_HOST or os.environ.get("DISPATCH_HOST") or re.sub(r"[^a-z0-9-]", "-", key).strip("-") or host_name()).lower()
+        me = {host, common.split_builder_row(host)[0].lower()}
+        if me & {b.strip().lower() for b in berths} or c.find(st.clone.parent, "a scope's queue folder") is not None:
+            raise Doubt("%s is not cloned here, where its queue is used" % what)
+        return None
+    c.login()
+    top, git = got[0], c.repo(os.path.join(got[0], ".git"), what)
+    if git is None:
+        raise Doubt("%s is no checkout" % what)
+    if c.git(top, what, "--git-dir", git[0], "rev-parse", "--show-toplevel") != (0, top + "\n"):
+        raise Doubt("%s is no checkout of its own" % what)
+    rc, out = c.git(top, what, "--git-dir", git[0], "remote", "get-url", "origin")
+    if rc or not out.strip():
+        raise Doubt("%s has no origin that reads" % what)
+    st.url = origin_from(out.strip(), p)
+    return st
+
+
+def strict_stores(temp_root, expected_registry=ANY_REGISTRY):
+    """([store], [(store id, why)]): stores()'s own, in its order, and each it may lack. No answer is one to remove by where the
+    second list holds a row; `scope=*` and `local=*` say that not even their names are known. TEMP_ROOT: no git runs on, and
+    nothing is read of, what is in it. EXPECTED_REGISTRY: the read_registry() dict (or None) the caller chose by. A store that is
+    returned was not asked anything yet."""
+    c, good, bad, fleet, known, read, named = Checked(temp_root), [], [], set(), True, [], []
+    try:
+        url = strict_home(c)
+        if url:
+            st = Fleet(url)
+            fleet = {c.source(url, str(st.clone), "the queue's home"), url_key(url)}
+            good.append(st)
+    except Doubt as x:
+        known = False
+        bad.append(("fleet", str(x)))
+    try:
+        reg = strict_registry(c, expected_registry)
+    except Doubt as x:
+        reg = {}
+        bad.append(("scope=*", str(x)))
+    names = list(common.confidential_scopes(reg=reg))
+    for name in names:
+        key = "scope=" + scope_hex(name)
+        try:
+            if [scope_hex(n) for n in names].count(scope_hex(name)) > 1:
+                raise Doubt("two scopes have one marker")
+            st, what = strict_scope(c, name, reg), "a scope's queue_repo"
+            if st is None:
+                continue
+            at = {url_key(st.url)}   # as scope_stores() compares it
+            named.append((st, at))   # one doubted below may still be another scope's
+            try:
+                at.add(c.source(st.url, str(st.clone), what))   # as it is fetched
+                read.append((st, at))
+            except Doubt:   # which repository it is stays unknown: each it may be counts
+                at.update(got[0] for got in (c.find(p, what) for p in c.places(st.url, what)) if got)
+                raise
+        except (Doubt, OSError, ValueError, RuntimeError) as x:   # the last three: the core's own look at an odd path
+            bad.append((key, str(x) if isinstance(x, Doubt) else "a scope's queue_repo does not read"))
+    for st, at in read:
+        if at & fleet or any(at & other for o, other in named if o is not st):
+            bad.append((st.name, "its queue_repo is another store's too"))
+        elif not known:
+            bad.append((st.name, "whether its queue_repo is the queue's home is not known"))
+        else:
+            good.append(st)
+    root = str(cache() / "queue-local")
+    try:
+        locals_ = c.names(root, "the local queues' folder") if c.find(root, "the local queues' folder") else []
+    except Doubt as x:
+        locals_ = []
+        bad.append(("local=*", str(x)))
+    for name in locals_:
+        st = Local(name)
+        try:
+            if name == OLD_LAND:   # drain_land's
+                continue
+            if st.scope != name:
+                raise Doubt("a local queue's folder has a name no queue id spells")
+            c.names(str(st.dir), "a local queue")
+            good.append(st)
+        except Doubt as x:
+            bad.append(("local=" + name, str(x)))
+    return good, bad
 
 
 def store_of(name):

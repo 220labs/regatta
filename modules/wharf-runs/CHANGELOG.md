@@ -42,6 +42,11 @@
   had no finding. Each reader resumes its own conversation at most once and leaves `code_review.incomplete.md`,
   `code_review.continue.md` and its own turn receipt; anything else holds the round as before
   (`tests/test_vendor.py`).
+- node-scratch-tidy-redo S12 (2026-12-26): `dispatch-queue` can find its stores strictly (`strict_stores`, internal, no caller yet): the
+  same stores a claim reads, and a reason for each one it cannot be sure of, where the ordinary read passes over it. The queue's key, the
+  registry, each scope's checkout and origin, the login's git config and the local folders are each read once; one that is torn, shut,
+  behind a dead link, shared by two scopes or in the temp folder is said, by words that name nothing. No git runs on what is in the temp
+  folder. Listing, claiming and the cached reads are unchanged.
 - review-unread-files-redo S1 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): when a vendor build's plain
   `reviewer` (whole or narrow round, Codex or Antigravity) ends its first turn with the exact literal line
   `INCOMPLETE: UNREAD [...]` naming existing checkout-relative regular files (no symlinks, parent components or `.git`

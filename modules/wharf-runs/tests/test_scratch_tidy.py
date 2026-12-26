@@ -455,6 +455,435 @@ class Judged(Case):
         self.assertIs(self.judged()["whole"], True)
 
 
+# The real dispatch-queue in one process: each line of stdin is a hook to run on it, then one strict_stores() call
+ASK = """
+import importlib.machinery, importlib.util, json, os, sys
+ld = importlib.machinery.SourceFileLoader("dispatch_queue", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dispatch_queue", ld))
+ld.exec_module(m)
+told = lambda sts: [[s.name, getattr(s, "url", None)] for s in sts]
+for line in sys.stdin:
+    ask, out = json.loads(line), {}
+    exec(ask["hook"], {"m": m, "os": os, "out": out})
+    if ask["plain"]:
+        plain = lambda: [told(m.stores()), [[s.name, k, e] for s, k, e in m.rows(all_=True)[0]], m.rows(all_=True)[1]]
+        out["before"] = plain()
+    good, bad = m.strict_stores(sys.argv[2], *ask["expected"])
+    if ask["plain"]:
+        out["after"] = plain()
+    print(json.dumps(dict(out, good=told(good), bad=bad)), flush=True)
+"""
+
+
+class Stores(Case):
+    """dispatch-queue's strict_stores(): every store there is, or why one may be missing."""
+    VAULT = "scope=" + hashlib.sha256(b"vault").hexdigest()[:8]
+    SECRET = {"confidential": True, "repos": ["hush"], "queue_repo": "hush", "yard": "node-a", "berths": ["node-a"]}
+    child = None
+
+    def setUp(self):
+        super().setUp()
+        self.key, self.run_seed = self.cfg / "wharf-runs" / "queue-repo", self.usr / "Library" / "Caches" / "run-seed"
+        self.here, self.env = self.run_seed / "queue-local", {}
+        self.fleet = self.bare("fleet")
+        self.key.write_text(self.fleet + "\n")
+        (self.here / "open").mkdir(parents=True)
+        (self.here / "open" / "shop--x.json").write_text(json.dumps({"state": "queued", "repo": "shop", "branch": "claude/a/x", "session": sid(7)}))
+        self.good = [["fleet", self.fleet], ["local=open", None]]
+
+    def bare(self, name, at=None):
+        d = (at or self.t / "origins") / (name + ".git")
+        d.mkdir(parents=True)
+        self.git(d, "init", "-q", "--bare")
+        return str(d)
+
+    def clone(self, *parts, origin=None):
+        """A checkout with an origin of its own, and that origin."""
+        top = self.projects.joinpath(*parts)
+        top.mkdir(parents=True, exist_ok=True)
+        self.git(top, "init", "-q")
+        self.git(top, "remote", "add", "origin", origin or self.bare(parts[-1]))
+        return top
+
+    def vault(self, **kw):
+        """One scope with a queue of its own, cloned here: its checkout."""
+        self.registry({"vault": dict(self.SECRET, **kw)}, ["hush"])
+        top = self.clone("hush")
+        self.good.insert(1, [self.VAULT, str(self.t / "origins" / "hush.git")])
+        return top
+
+    def ask(self, hook="", plain=False, expected=()):
+        if self.child is None:
+            env = dict(clean_env(), HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg))
+            env.update(self.env)
+            if "XDG_CONFIG_HOME" not in self.env:   # the runner's own
+                env.pop("XDG_CONFIG_HOME", None)
+            self.child = subprocess.Popen([sys.executable, "-B", "-c", ASK, str(MOD / "bin" / "dispatch-queue"), str(self.tmp)], env=env,
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(self.tmp))
+            self.addCleanup(lambda: (self.child.communicate(), None))
+        before = self.tree()
+        self.child.stdin.write(json.dumps({"hook": hook, "plain": plain, "expected": list(expected)}) + "\n")
+        self.child.stdin.flush()
+        out = json.loads(self.child.stdout.readline())
+        self.assertEqual(self.tree(), before)
+        for _, why in out["bad"]:
+            self.assertNotRegex(why, "vault|hush|mono|%s" % re.escape(str(self.t)))
+        return out
+
+    def whole(self, **kw):
+        out = self.ask(**kw)
+        self.assertEqual((out["good"], out["bad"]), (self.good, []))
+        return out
+
+    def lacks(self, *stores, why=".", **kw):
+        """Each of STORES is doubted, and nothing else is, and each other store is still there."""
+        out = self.ask(**kw)
+        self.assertEqual([b[0] for b in out["bad"]], list(stores), out)
+        self.assertRegex(" ".join(b[1] for b in out["bad"]), why)
+        gone = [s.rstrip("*") for s in stores]
+        self.assertEqual(out["good"], [g for g in self.good if not any(g[0] == s or s.endswith("=") and g[0].startswith(s) for s in gone)], out)
+
+    def broken(self, path, *stores):
+        """STORES are doubted where PATH leads nowhere, or is what it should not be; it reads again once PATH is back."""
+        aside = self.t / "aside-path"
+        folder = path.is_dir()
+        os.rename(path, aside)
+        os.symlink(aside, path)
+        self.whole()   # through a link that works
+        path.unlink()
+        os.symlink(self.t / "nowhere", path)
+        self.lacks(*stores, why="leads nowhere")
+        path.unlink()
+        os.symlink(path, path)
+        self.lacks(*stores, why="go round")
+        path.unlink()
+        path.write_text("x") if folder else path.mkdir()
+        self.lacks(*stores)
+        path.unlink() if folder else path.rmdir()
+        os.rename(aside, path)
+        if UID != 0:
+            mode = path.stat().st_mode & 0o777
+            path.chmod(0)
+            self.lacks(*stores)
+            path.chmod(mode)
+        self.whole()
+
+    def test_the_stores_an_ordinary_read_has(self):
+        top = self.vault()
+        self.git(top, "remote", "set-url", "origin", "../../origins/hush.git")   # git and the queue both read it from the checkout
+        for name in ("_spawn", "_land"):
+            (self.here / name).mkdir()
+        self.good.insert(2, ["local=_spawn", None])
+        out = self.whole(plain=True)
+        self.assertEqual(out["before"], out["after"])
+        self.assertEqual(out["before"][0], self.good)
+        self.assertEqual([r[2]["session"] for r in out["before"][1]], [sid(7)])
+        self.whole()   # the caches that read left stand in no way
+        self.assertFalse((self.t / "origins" / "hush.git" / "regatta").exists())
+
+    def test_the_queues_key(self):
+        live = self.cfg / "live" / "wharf-runs" / "queue-repo"
+        self.vault()
+        both = ("fleet", self.VAULT)   # a scope's store is not asked where it may be the queue's own home
+        self.broken(self.key, *both)
+        self.broken(self.key.parent, *both)
+        for text in (b"\xff\xfe\n", b"", b"\n", b"a/b\0\n", b"a/b\nc/d\n", b"x.git\n"):
+            self.key.write_bytes(text)
+            self.lacks(*both)
+        self.key.write_text(self.fleet + "\n")
+        live.parent.mkdir(parents=True)
+        live.write_text("else/where\n")   # no limits file declares the key, so its layer is none
+        self.broken(live, *both)
+        del self.good[0]
+        for text in (None, "off\n"):
+            self.key.unlink() if text is None else self.key.write_text(text)
+            self.whole()
+        self.key.write_text("acme/q\n")
+        self.good.insert(0, ["fleet", "https://github.com/acme/q.git"])
+        self.whole()
+
+    def test_one_read_of_each_input(self):
+        """What a second read would say is never asked: the key and the registry change as soon as each was read."""
+        self.vault()
+        hook = ("if 'real' not in vars(m):\n    m.real, m.reg = m.Checked.data, m.common.read_registry\n"
+                "def data(c, path, what):\n    got = m.real(c, path, what)\n    if str(path) == %r:\n        open(path, 'w').write('else/where\\n')\n    return got\n"
+                "def reg(p=None):\n    got = m.reg(p)\n    out['reads'] = out.get('reads', 0) + 1\n    open(p, 'w').write('{')\n    return got\n"
+                "m.Checked.data, m.common.read_registry = data, reg" % str(self.key))
+        self.assertEqual(self.whole(hook=hook)["reads"], 1)
+
+    def test_a_scopes_checkout(self):
+        """A checkout inside another's: what the outer one says never stands in for it."""
+        mono = self.projects / "mono"
+        mono.mkdir()
+        self.git(mono, "init", "-q")
+        self.registry({"vault": dict(self.SECRET, repos=["mono/hush"], queue_repo="mono/hush")}, ["mono", "mono/hush"])
+        top = self.clone("mono", "hush")
+        self.good.insert(1, [self.VAULT, str(self.t / "origins" / "hush.git")])
+        for outer in (False, True):
+            if outer:
+                self.git(mono, "remote", "add", "origin", self.bare("mono"))
+            for path in (mono, top / ".git", top / ".git" / "config"):   # git takes no HEAD that is a link to a file
+                self.broken(path, self.VAULT)
+            for name in ("HEAD", "config"):
+                text = (top / ".git" / name).read_bytes()
+                (top / ".git" / name).write_text("[broken\n")
+                self.lacks(self.VAULT)
+                (top / ".git" / name).unlink()
+                self.lacks(self.VAULT)
+                (top / ".git" / name).write_bytes(text)
+            os.rename(top / ".git", self.t / "kept")
+            self.lacks(self.VAULT, why="no checkout")
+            os.rename(self.t / "kept", top / ".git")
+            self.git(top, "config", "core.worktree", str(mono))
+            self.lacks(self.VAULT, why="of its own")
+            self.git(top, "config", "--unset", "core.worktree")
+            self.whole()
+        self.git(top, "remote", "remove", "origin")
+        self.lacks(self.VAULT, why="no origin")
+
+    def test_the_logins_git_config(self):
+        """Broken, it stops each store git reads, whatever the queue's key says; an include is part of it."""
+        self.vault()
+        self.env = {"XDG_CONFIG_HOME": str(self.t / "xdg")}
+        xdg = self.t / "xdg" / "git" / "config"
+        xdg.parent.mkdir(parents=True)
+        for path in (self.usr / ".gitconfig", xdg):
+            more = path.parent / "more"
+            for torn, text in ((path, "[broken\n"), (more, "[include]\n\tpath = more\n"), (more, '[includeIf "gitdir:/x/"]\n\tpath = more\n')):
+                path.write_text(text)
+                self.key.write_text(self.fleet + "\n")
+                if torn == more:
+                    self.whole()   # git passes over an include that is not there
+                    more.write_text("[broken\n")
+                self.lacks("fleet", self.VAULT)
+                kept = self.good.pop(0)
+                for off in ("off\n", None):
+                    self.key.unlink() if off is None else self.key.write_text(off)
+                    self.lacks(self.VAULT)
+                self.good.insert(0, kept)
+                torn.unlink()
+            path.write_text("")
+            self.key.write_text(self.fleet + "\n")
+            if UID != 0:
+                path.chmod(0)   # git itself passes over it
+                self.lacks("fleet", self.VAULT, why="does not read")
+            path.unlink()
+        self.git(self.usr, "config", "-f", ".gitconfig", "url.ssh://box/.insteadOf", "https://github.com/")
+        self.key.write_text("acme/q\n")
+        self.git(self.projects / "hush", "remote", "set-url", "origin", "ssh://github.com/acme/q")
+        self.good[0][1], self.good[1][1] = "https://github.com/acme/q.git", ""
+        self.lacks(self.VAULT, why="another store's")   # one repository by the names an ordinary read compares
+
+    def test_a_config_named_through_a_link(self):
+        """`link/..` is the folder above what the link leads to."""
+        (self.t / "far" / "x").mkdir(parents=True)
+        os.symlink(self.t / "far" / "x", self.t / "link")
+        os.symlink(self.cfg, self.t / "far" / "conf")
+        self.env = {"REGATTA_CONFIG": str(self.t / "link" / ".." / "conf")}
+        self.vault()
+        self.whole()
+
+    def test_what_the_registry_says_of_a_scope(self):
+        self.vault()
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        reg = self.cfg / "wharf" / "repos.json"
+        for kw in ({"queue_repo": None}, {"queue_repo": 5}, {"queue_repo": " "}, {"queue_repo": "~hush"}, {"queue_repo": "../hush"}, {"queue_repo": "h\0"},
+                   {"queue_repo": "shop"}, {"berths": None}, {"berths": "node-a"}, {"berths": ["node-a", " "]}, {"berths": [5]}):
+            with self.subTest(kw):
+                self.registry({"vault": dict(self.SECRET, **kw)}, ["hush"])
+                self.lacks(self.VAULT)
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": dict(other, repos=["den", "hu*"])}, ["hush", "den"])
+        self.clone("den")
+        self.good.insert(2, [den, str(self.t / "origins" / "den.git")])
+        self.lacks(self.VAULT, why="alone")   # beside a good one
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        self.whole()
+        out = self.ask(hook="m.kept, m.scope_hex = m.scope_hex, lambda n: '0'")
+        self.assertEqual((out["good"], [b[0] for b in out["bad"]]), ([self.good[0], self.good[3]], ["scope=0"] * 2))
+        self.whole(hook="m.scope_hex = m.kept")
+        (self.t / "origins" / "hush").mkdir()   # no repository: git looks on
+        for spelled in ("file://%s", "%s/", "%s"):
+            self.git(self.projects / "den", "remote", "set-url", "origin", spelled % (self.t / "origins" / "hush"))
+            self.lacks(self.VAULT, den, why="another store's")   # one repository by two spellings
+        torn = self.run_seed / "queue" / "scopes" / den[6:] / "clone.git"
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        self.lacks(den, self.VAULT, why="another store's")   # and where one of the two does not read
+        self.git(self.projects / "den", "remote", "set-url", "origin", self.good[2][1])
+        self.lacks(den)
+        self.git(self.projects / "den", "remote", "set-url", "origin", str(self.t / "origins" / "hush"))
+        shutil.rmtree(torn)
+        for part in ("HEAD", "refs"):
+            (self.t / "origins" / "hush" / part).mkdir()
+            self.lacks(den, self.VAULT)   # what may be one is not passed over, and the next may be the other's
+            (self.t / "origins" / "hush" / part).rmdir()
+        self.git(self.projects / "den", "remote", "set-url", "origin", self.fleet)
+        self.lacks(den, why="another store's")
+        self.registry({"vault": {k: v for k, v in self.SECRET.items() if k != "queue_repo"}, "cave": dict(other, berths=[])}, ["hush", "den"])
+        self.good = [self.good[0], self.good[3]]
+        self.whole()   # each keeps this host's folder alone
+        self.whole(expected=[json.loads(reg.read_text())])
+        self.lacks("scope=*", why="changed", expected=[None])
+        self.broken(reg, "scope=*")
+        for text in ("{", '{"scopes": {"a": 5}}', '{"scopes": {"a": {"confidential": 1}}}', '{"scopes": {"a": {"repos": [5]}}}', '{"scopes": {"\\ud800": {}}}'):
+            reg.write_text(text)
+            self.lacks("scope=*")
+        self.lacks("scope=*", hook="m.kept = m.common.read_registry\ndef deep(p):\n    raise RecursionError\nm.common.read_registry = deep")
+        reg.unlink()
+        self.ask(hook="m.common.read_registry = m.kept")
+        self.whole(expected=[None])
+        core = self.cfg / "regatta"
+        os.rename(core, self.t / "core")
+        os.symlink(self.t / "nowhere", core)   # whether an overlay is installed is not known
+        self.lacks("scope=*", why="leads nowhere")
+        core.unlink()
+        os.rename(self.t / "core", core)
+        self.whole()
+        (core / "overlay").write_text("x\n")
+        self.lacks("scope=*")
+
+    def test_a_checkout_that_is_not_here(self):
+        """No doubt where another host has the queue, and one on a berth, a builder's row of it too, or where this host used it."""
+        self.registry({"vault": self.SECRET}, ["hush"])
+        host = self.cfg / "wharf-runs" / "host"
+        for name in ("node-a", "node-a-codex", "NODE-A"):
+            host.write_text(name + "\n")
+            self.lacks(self.VAULT, why="not cloned", hook="m.common._host = None")
+        host.write_text("node-b\n")
+        self.whole(hook="m.common._host = None")
+        host.write_bytes(b"\xff")   # it may be a berth's
+        self.lacks(self.VAULT, why="host's name", hook="m.common._host = None")
+        host.write_text("node-a\n")
+        self.lacks(self.VAULT, why="not cloned", hook="m.common._host = 'kernel'")   # a name kept from when the key did not read
+        host.write_text("node-b\n")
+        (self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox").mkdir(parents=True)
+        self.lacks(self.VAULT, why="not cloned", hook="m.common._host = None")
+
+    def test_the_local_queues(self):
+        for path in (self.run_seed, self.here):
+            self.broken(path, *(["fleet"] if path == self.run_seed else []), "local=*")
+        self.broken(self.here / "open", "local=open")
+        (self.here / "a b").mkdir()
+        self.lacks("local=a b", why="no queue id")
+        shutil.rmtree(self.here)
+        self.good.pop()
+        self.whole()
+
+    def test_no_git_in_the_temp_folder(self):
+        """A stand-in `git` first on PATH writes down each call. The process itself stands in the temp folder."""
+        seen, tools, there = self.t / "calls", self.t / "tools", self.tmp / "there"
+        tools.mkdir()
+        (tools / "git").write_text("#!%s\nimport json, os, sys\nopen(%r, 'a').write(json.dumps([os.getcwd(), os.environ.get('PWD', '')] + sys.argv[1:] + "
+                                   "[v for k, v in os.environ.items() if k.startswith('GIT_')]) + '\\n')\n"
+                                   "os.execv(%r, ['git'] + sys.argv[1:])\n" % (sys.executable, str(seen), shutil.which("git")))
+        (tools / "git").chmod(0o755)
+        self.env = {"PATH": "%s:%s" % (tools, os.environ["PATH"]), "GIT_DIR": str(there), "GIT_CONFIG_GLOBAL": str(there)}
+        top, conf = self.vault(), self.usr / ".gitconfig"
+        inside = self.bare("in", there)
+        self.whole()
+        git = top / ".git"
+        for path in (top, git, git / "config", git / "HEAD"):
+            os.rename(path, there / "moved")
+            os.symlink(there / "moved", path)
+            self.lacks(self.VAULT, why="temp folder")
+            path.unlink()
+            os.rename(there / "moved", path)
+        for at in (there / "sep", self.t / "sep"):   # a git folder set apart, in the temp folder and out of it
+            os.rename(git, at)
+            git.write_text("gitdir: %s\n" % at)
+            if at.parent == there:
+                self.lacks(self.VAULT, why="temp folder")
+            else:
+                self.whole()
+            git.unlink()
+            os.rename(at, git)
+        self.git(top, "commit", "-q", "--allow-empty", "-m", "one")
+        os.rename(top, self.t / "main")
+        self.git(self.t / "main", "worktree", "add", "-q", "--detach", str(top))
+        self.whole()
+        shared = self.t / "main" / ".git" / "worktrees" / "hush" / "commondir"
+        text = shared.read_text()
+        shared.write_text(inside + "\n")
+        self.lacks(self.VAULT, why="temp folder")
+        shared.write_text(text)
+        self.git(top, "config", "core.worktree", str(there))
+        self.lacks(self.VAULT, why="temp folder")
+        self.git(top, "config", "--unset", "core.worktree")
+        more = shared.parent / "config.worktree"
+        for to in (self.t / "nowhere", there / "in.git" / "config"):
+            os.symlink(to, more)
+            self.lacks(self.VAULT, why="leads")
+            more.unlink()
+        os.symlink(inside, self.t / "lnk.git")
+        for url in ("%s/lnk/" % self.t, inside, "file://" + inside.replace("in.git", "%69n.git"), inside[:-4], "../" * 40 + inside[1:]):
+            self.git(top, "remote", "set-url", "origin", url)
+            self.lacks(self.VAULT, why="temp folder")
+        self.git(top, "remote", "set-url", "origin", "ext::sh -c x")
+        self.lacks(self.VAULT, why="by itself")
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        os.rename(Path(self.good[1][1]) / "refs", self.t / "refs")
+        self.lacks(self.VAULT, why="no folder")
+        os.rename(self.t / "refs", Path(self.good[1][1]) / "refs")
+        borrowed = Path(self.good[1][1]) / "objects" / "info" / "alternates"
+        borrowed.write_text(inside + "/objects\n")
+        self.lacks(self.VAULT, why="temp folder")
+        borrowed.unlink()
+        for text in ("[include]\n\tpath = %s/x\n" % there, '[url "%s"]\n\tinsteadOf = %s\n' % (inside, self.fleet)):
+            conf.write_text(text)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+        conf.unlink()
+        clone = self.run_seed / "queue" / "clone.git"
+        turned = '[includeIf "gitdir:**/clone.git"]\n\tpath = more\n'   # it holds in the clone alone
+        (self.usr / "more").write_text('[url "%s"]\n\tinsteadOf = %s\n' % (inside, self.fleet))
+        conf.write_text(turned)
+        self.lacks("fleet", self.VAULT, why="not made yet")
+        rewrites = (self.usr / "more").read_text()
+        (self.usr / "more").write_text('[remote "%s"]\n\turl = %s\n' % (self.fleet, inside))   # an address is a remote's name first
+        self.lacks("fleet", self.VAULT, why="not made yet")
+        (self.usr / "more").write_text(rewrites)
+        clone.mkdir(parents=True)
+        conf.unlink()
+        self.git(top, "config", "includeIf.gitdir:**/hush.path", str(self.usr / "more"))
+        self.whole()   # one cut short is the queue's to make, and the checkout's own rewrites are no fetch's
+        self.git(top, "config", "--unset", "includeIf.gitdir:**/hush.path")
+        for name in ("objects", "refs"):
+            os.symlink(there, clone / name)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            (clone / name).unlink()
+        for name in ("config", "commondir", "objects/info/alternates"):
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
+            (clone / name).write_text("")
+            self.lacks("fleet", self.VAULT, why="not made yet")
+            (clone / name).unlink()
+        shutil.rmtree(clone)
+        os.symlink(inside, clone)
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        clone.unlink()
+        self.bare("clone", clone.parent)
+        self.whole()
+        conf.write_text(turned)
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        os.rename(self.run_seed, self.t / "big")
+        os.symlink(self.t / "big", self.run_seed)
+        conf.write_text(turned.replace("**/clone.git", str(clone)))   # by the link's own path, as the fetch names it
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        self.run_seed.unlink()
+        os.rename(self.t / "big", self.run_seed)
+        conf.unlink()
+        for name, text in (("config", (clone / "config").read_text() + "[include]\n\tpath = %s/x\n" % there),
+                           ("objects/info/alternates", inside + "/objects\n"), ("commondir", inside + "\n")):
+            old = (clone / name).read_text() if (clone / name).exists() else None
+            (clone / name).write_text(text)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            (clone / name).unlink() if old is None else (clone / name).write_text(old)
+        self.whole()
+        calls = [json.loads(l) for l in seen.read_text().splitlines()]
+        self.assertTrue(calls)
+        for word in [w for c in calls for w in c]:
+            self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+
+
 class _Scoped(Case):
     SECRET = {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}
 
