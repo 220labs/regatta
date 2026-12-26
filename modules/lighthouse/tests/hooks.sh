@@ -1424,7 +1424,7 @@ check "$(pout "$IN/trees/pass" "git push" "git push -u origin HEAD") $(pout "$FD
 check "$(pout "$IN" "git push elsewhere HEAD" "git push --repo elsewhere" "git push --repo=elsewhere" "git push -n elsewhere HEAD" "git push --dry-run elsewhere HEAD" "git push nosuch" "git push folder HEAD" "git push double HEAD" "git push wronghost HEAD" "git push aliash HEAD" "git push badpath HEAD" "git push dotseg HEAD" "git push query HEAD" "git push frag HEAD" "git push helper HEAD" "git push fileurl HEAD" "git push dotless HEAD" "git push dotssh HEAD")" \
   "deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny deny" "foreign name, --repo, dry run, missing name, folder, second foreign push URL, wrong host, lookalike host, alias over https, bad path, query, fragment, helper, file URL: refused"
 check "$(pout "$IN" "git -C '$IN' push" "cd '$IN' && git push" "GIT_DIR='$IN/.git' git push" "git --git-dir '$IN/.git' push" "git --git-dir='$IN/.git' push" "git push $GH/node-knowledge.git HEAD" "git push --repo=$GH/node-knowledge.git" "git push git${AT}github.com:acct-o/node-knowledge.git HEAD" "git push ../open HEAD" "git push acct-o/node-knowledge HEAD")" \
-  "deny deny deny deny deny deny deny deny deny deny" "  S11 refuses every selector and direct address, even owned ones"
+  "pass pass pass pass pass pass pass pass deny deny" "  an own selector or direct address passes (S12, below); a folder and a bare owner/name do not"
 check "$(pout "$IN" "git push --repo origin HEAD" "git push --repo origin --repo origin" "git push -uq origin HEAD" "git push -o ci.skip origin HEAD" "git push -f origin HEAD" "git push --no-verify origin HEAD" "git push origin -u" "git push -- -origin HEAD" "git push origin 'HEAD'" "git push origin HEAD 2>&1" "git push origin HEAD | cat" "git push <<< elsewhere" "git push ''")" \
   "deny deny deny deny deny deny deny deny deny deny deny deny deny" "  unknown flags, flag combinations, --repo with operands, leading dash after --, quoted ref, redirects and pipes: refused"
 check "$(GIT_DIR="$IN/.git" pout "$IN" "git push") $(GIT_DIR="" pout "$IN" "git push") $(GIT_COMMON_DIR="" pout "$IN" "git push") $(GIT_WORK_TREE="" pout "$IN" "git push") $(pout "$IN" "FOO=1 git push")" \
@@ -1443,11 +1443,11 @@ git -C "$NR" checkout -q -b Feature/Case; RT branch.Feature/Case.pushRemote else
 RT branch.Feature/Case.pushRemote origin; R9="$R9 $(pout "$NR" "git push")"; git -C "$NR" checkout -q main
 RT branch.main.pushRemote ""; R10="$(pout "$NR" "git push")"
 git -C "$NR" config --unset branch.main.pushRemote; RT branch.main.remote "."; R10="$R10 $(pout "$NR" "git push")"
-RT branch.main.remote "$GH/node-routes.git"; R10="$R10 $(pout "$NR" "git push")"   # address in default refused in S11
+RT branch.main.remote "$GH/node-routes.git"; R10="$R10 $(pout "$NR" "git push")"   # an own address as the default
 git -C "$NR" config --unset branch.main.remote
 check "$R1 | $R2 | $R3 | $R4 | $R5 | $R6 | $R7 | $R8 | $R9 | $R10 | $(pout "$NS" "git push" "git push upstream HEAD")" \
-  "deny pass | pass | deny | pass | deny | deny | pass | deny | deny pass | deny deny deny | deny pass" \
-  "  default remote order, detached HEAD, same-name tag, branch case, empty/dot/URL default, and sole non-origin remote"
+  "deny pass | pass | deny | pass | deny | deny | pass | deny | deny pass | deny deny pass | deny pass" \
+  "  default remote order, detached HEAD, same-name tag, branch case, empty/dot/own URL default, and sole non-origin remote"
 # broken config, embedded newline in URL and rewrite config, failed HEAD read
 NB="$FP/node-bad"; git init -q -b main "$NB"; git -C "$NB" remote add origin "$GH/node-knowledge.git"
 printf '[broken\n' >> "$NB/.git/config"; R1="$(pout "$NB" "git push" "git push origin HEAD")"
@@ -1506,9 +1506,9 @@ check "$(cut -f2,3 "$FL/fence.log")" "$(printf 'pair\tgit push')" "  the row nam
 rm -rf "$FL"; pout "$IN" "git push" "git push elsewhere THE-WORDS" "echo 'x; git push elsewhere" '$X a; git push' '$X a; git $Y push' >/dev/null
 check "$(cut -f2- "$FL/fence.log" | tr '\t\n' ',;')" "node,git push,-,s-1,out;node,git push,-,s-1,out?;node,git push,-,s-1,out;node,git push,-,s-1,out;" \
   "  fence.log names the verb alone; unread push text is counted (out?), recognized pushes are denied (out)"
-PWHY() { FRJ="$FD/push.json" fraw "$IN" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1")" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`git push`" in r, "`node`" in r, "Owner" in r, "pickup seed --from node" in r, "git push -u origin claude/<branch>" in r, any(w in r for w in ("THE-WORDS", "s3cr", "fatal:")))'; }
+PWHY() { FRJ="$FD/push.json" fraw "$IN" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1")" | python3 -c 'import json,sys; r=json.load(sys.stdin)["hookSpecificOutput"]["permissionDecisionReason"]; print("`git push`" in r, "`node`" in r, "Owner" in r, "pickup seed --from node" in r, "`git push -u origin claude/<branch>`" in r and "`git -C <absolute-path> push -u origin claude/<branch>`" in r, any(w in r for w in ("THE-WORDS", "s3cr", "fatal:")))'; }
 check "$(for r in dotless dotssh wronghost aliash badpath dotseg query frag helper fileurl folder double; do PWHY "git push $r HEAD"; done | sort | uniq -c | tr -s ' ')" " 12 True True True True False False" "  each refused address is refused as foreign, not as unreadable"
-check "$(PWHY "git push elsewhere THE-WORDS"; PWHY "git push cred THE-WORDS"; PWHY "git push nosuch"; PWHY "git -C '$IN' push"; PWHY "git push $GH/node-knowledge.git HEAD"; PWHY 'git -C "$dir" stash push')" \
+check "$(PWHY "git push elsewhere THE-WORDS"; PWHY "git push cred THE-WORDS"; PWHY "git push nosuch"; PWHY "cd '$IN' && git -C . push"; PWHY "git push $GH/node-knowledge?x HEAD"; PWHY 'git -C "$dir" stash push')" \
 "True True True True False False
 True True True True False False
 True True True True True False
@@ -1553,6 +1553,88 @@ finally:
 print("ok")
 PY
 check "$(python3 "$T/no_git.py" "$SG" "$IN")" "ok" "  no git work on non-pushes; a long bad line and a run of git options are bounded; an internal parse error denies; a held git is never waited for"
+
+echo "git push from inside a confidential scope: one literal checkout selector, and direct addresses (cr-s2-redo S12)"
+# pk <cwd> <command>…: pass, or which refusal it is: foreign (the destination), unread (git or the remote), form (the rest)
+pk() { local d=$1 c o=""; shift; for c in "$@"; do o="$o $(FRJ="${FRJ:-$FD/push.json}" fraw "$d" Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$c")" | python3 -c 'import json,sys; t=sys.stdin.read(); r=json.loads(t)["hookSpecificOutput"]["permissionDecisionReason"] if t.strip() else ""; print("pass" if not r else "foreign" if "would send its text outside" in r else "unread" if "could not read repository" in r else "form" if "run the push by itself" in r else "other")')"; done; echo "${o# }"; }
+inout() { FPD="$IN" FTP="$SF/s-1.jsonl" "$@"; }   # the session stays inside, whatever the call's cwd
+five() { SEL=("cd '$1' && git push$2" "git -C '$1' push$2" "git --git-dir '$1/.git' push$2" "git --git-dir='$1/.git' push$2" "GIT_DIR='$1/.git' git push$2"); }
+P5="pass pass pass pass pass"; F5="foreign foreign foreign foreign foreign"
+five "$IN" ""; R1="$(pk "$IN" "${SEL[@]}") $(inout pk "$OUT" "${SEL[@]}")"; five "$IN" " -u origin HEAD"; R1="$R1 $(inout pk "$OUT" "${SEL[@]}")"
+five "$OUT" ""; R2="$(pk "$IN" "${SEL[@]}") $(inout pk "$OUT" "${SEL[@]}")"; five "$OUT" " -u origin HEAD"; R2="$R2 $(pk "$IN" "${SEL[@]}")"
+check "$R1 | $R2" "$P5 $P5 $P5 | $F5 $F5 $F5" "cd ABS &&, -C, --git-dir (both forms) and GIT_DIR: judged by the checkout they name, default and explicit, from an own or an open cwd"
+SPC="$FP/a space"; git init -q -b main "$SPC"; git -C "$SPC" remote add origin "$GH/node-knowledge.git"
+mkdir -p "$OUT/sub" "$NR/sub"; ln -s "$OUT/sub" "$IN/lk-out"; ln -s "$NR/sub" "$OUT/lk-in"
+check "$(pk "$OUT/sub" "git -C .. push") $(pk "$IN" "git -C '$SPC' push" "git -C \"$SPC\" push" "cd \"$SPC\" && git push" "GIT_DIR=\"$SPC/.git\" git push" "git --git-dir='$SPC/.git' push" "cd $SPC && git push" "git -C memory push" "git -C ../open push" "git --git-dir=.git push" "git --git-dir ../open/.git push" "git -C lk-out/.. push" "git -C $OUT/lk-in/.. push")" \
+  "pass pass pass pass pass pass form pass foreign pass foreign foreign pass" "  a quoted path with spaces, a path from the cwd, and a link followed before its .. (as git does); an open session is not judged"
+rm "$IN/lk-out" "$OUT/lk-in"
+check "$(pk "$IN" "git -C '$IN/trees/pass' push" "git --git-dir '$IN/.git/worktrees/pass' push" "GIT_DIR='$IN/trees/pass/.git' git push" "git -C '$FD/wt-plain' push" "git --git-dir '$NP/.git' push" "git -C '$NP/nested' push" "git --git-dir '$NP/nested/.git' push" "git -C '$NP' push elsewhere HEAD") $(pk "$NP" "git --git-dir nested/.git push") $(pk "$IN" "git -C '$FP/gone' push" "cd '$FP/gone' && git push" "git --git-dir '$IN' push" "GIT_DIR='$FP/gone' git push")" \
+  "pass pass pass pass pass foreign foreign foreign foreign unread unread unread unread" "  a linked worktree and an unnamed member's own origin pass; another common dir, a missing folder and a folder that is no git dir do not"
+check "$(pk "$IN" "cd '$IN' && git -C . push" "git -C '$IN' -C . push" "git -C '$IN' --git-dir=.git push" "GIT_DIR=.git git -C '$IN' push" "GIT_DIR=.git git --git-dir=.git push" "GIT_DIR=.git GIT_DIR=.git git push" "cd memory && git push" "cd '$IN/memory/..' && git push" "cd - && git push" "cd && git push" "cd -P '$IN' && git push" "cd '$IN' && cd '$IN' && git push" "cd '$IN'; git push" "cd '$IN' & git push" "cd '$IN' || git push" "cd '$IN' && git push &")" \
+  "form form form form form form form form form form form form form form form form" "  a repeated or mixed selector, a relative cd, cd -, cd with an option or a .., and any join but one &&: refused"
+check "$(pk "$IN" "env -C '$IN' git push" "(cd '$IN' && git push)" "{ cd '$IN' && git push; }" "false && cd '$IN' && git push" "D='$IN/memory'; git -C \"\$D/..\" push" 'git -C "$D"/.. push' "git checkout topic && git -C '$IN' push" "cd '$IN' && git checkout topic && git push" "git -C '' push" "git -C -x push" "git -C '$IN'/memory push" "cd '$IN' && FOO=1 git push" "GIT_WORK_TREE=/x git push" "git -C ~ push") $(GIT_DIR="" pk "$IN" "git -C '$IN' push") $(GIT_COMMON_DIR="$IN/.git" pk "$IN" "cd '$IN' && git push")" \
+  "form form form form form form form form form form form form form form form form" "  env -C, a group, a skipped move, a variable then /.., a branch change in front, an empty or half-quoted path and inherited overrides: refused"
+# direct addresses, typed and as a default, which the login's config names here
+OWNA=("$GH/node-knowledge.git" "$GH/node-knowledge/" "https://GitHub.com/Acct-O/Node-Knowledge" "git${AT}github.com:acct-o/node-knowledge.git" "ssh://git${AT}github.com/acct-o/node-routes.git" "ssh://git${AT}ssh.github.com:443/acct-o/node-knowledge.git" "gh-work:Acct-O/node-knowledge")
+NOTA=("$GH/open.git" "https://gitlab.com/acct-o/node-knowledge.git" "https://gh-work/acct-o/node-knowledge" "$GH/node-knowledge/tree" "ext::sh" "../open" "$OUT" "file://$OUT" "acct-o/node-knowledge" "https://git.example.com/any/plain.git" "ssh://other.example%2Fx${AT}github.com/acct-o/node-knowledge.git")
+byurl() { local a o=""; for a in "$@"; do printf '[remote]\n\tpushDefault = "%s"\n' "$a" > "$FD/direct.cfg"; o="$o $(GIT_CONFIG_GLOBAL="$FD/direct.cfg" pk "$NP" "git push")"; done; echo "${o# }"; }
+P7="$P5 pass pass"; F10="$F5 $F5"
+check "$(pk "$NP" "${OWNA[@]/#/git push }") | $(pk "$IN" "git push --repo=${OWNA[0]}" "git push --repo '${OWNA[3]}'" "git -C '$OUT' push ${OWNA[0]} HEAD" "git push -u ${OWNA[3]} claude/topic") | $(byurl "${OWNA[@]}")" "$P7 | pass pass pass pass | $P7" \
+  "an own direct address passes: https, scp, ssh, ssh.github.com:443, a dotless ssh alias, mixed case; typed, by --repo, or the default a config names"
+check "$(pk "$NP" "${NOTA[@]/#/git push }") | $(byurl "${NOTA[@]}" "$GH/node-knowledge?x=1") | $(pk "$NP" "git push $GH/node-knowledge?x=1") $(FRJ="$FD/pair.json" pk "$IN" "git push ${OWNA[0]}" "git push $GH/node-routes.git")" "$F10 foreign | $F10 foreign foreign | form pass foreign" \
+  "  refused as foreign: another repo, the right name on another host, an alias over https, an extra part, a helper, a folder, a file URL, an unnamed member's own address, an ssh user part whose encoded slash moves the host, a query, one of two scopes not owning it"
+# the login's rewrites, on the word as typed: rw <rule> <base> <prefix>…
+rw() { : > "$FD/rw.cfg"; while [ $# -gt 0 ]; do printf '[url "%s"]\n\t%s = "%s"\n' "$2" "$1" "$3" >> "$FD/rw.cfg"; shift 3; done; }
+rwpk() { GIT_CONFIG_GLOBAL="$FD/rw.cfg" pk "$IN" "$@"; }
+OK1="$GH/node-knowledge.git"; NO1="https://github.com/acct-x/notes.git"; GX="https://github.com/acct-x/"; PI=pushInsteadOf; II=insteadOf
+R1="$(for k in $PI $II; do rw $k "$GX" "$GH/"; rwpk "git push $OK1"; rw $k "$OK1" "$NO1"; rwpk "git push $NO1"; done | tr '\n' ' ')"
+rw $PI "$GX" "$GH/" $PI "$OK1" "$OK1"; R2="$(rwpk "git push $OK1" "git push $GH/node-routes.git")"
+rw $PI "$GH/" "$GH/" $PI "$NO1" "$OK1"; R2="$R2 $(rwpk "git push $OK1")"
+rw $PI "$GX" "$GH/" $II "$OK1" "$OK1"; R2="$R2 $(rwpk "git push $OK1")"   # a push rule wins over a longer insteadOf
+rw $PI "$GX" "$GH/" $PI "$GH/" "$GX"; R2="$R2 $(rwpk "git push $OK1")"   # once, never back
+rw $PI "$OK1" "$OK1" $PI "$NO1" "$OK1"; R3="$(rwpk "git push $OK1")"; rw $PI "$OK1" "$OK1" $PI "$OK1" "$OK1"; R3="$R3 $(rwpk "git push $OK1")"
+R3="$R3 $(GIT_CONFIG_GLOBAL="$FD/nl-rw.cfg" pk "$IN" "git push $OK1")"
+printf '[remote "%s"]\n\tpushurl = %s\n' "$OK1" "$NO1" > "$FD/rw.cfg"; R3="$R3 $(rwpk "git push $OK1" "git push ${OK1%.git}")"
+check "$R1| $R2 | $R3" "foreign pass foreign pass | pass foreign foreign foreign foreign | form pass form form pass" \
+  "  the login's rewrites decide: own to foreign and back, the longest prefix, push rules first, once; a tie of two bases, a torn rule or a remote of that very name is refused"
+# a config the login includes by the folder's spelling: git tries the one a cd left in PWD, and no such one for -C
+ln -s "$FP" "$FD/lk"; rw $PI "$GX" "$GH/"; mv "$FD/rw.cfg" "$FD/inc.cfg"; printf '[includeIf "gitdir:%s/lk/"]\n\tpath = %s/inc.cfg\n' "$FD" "$FD" > "$FD/rw.cfg"
+R1="$(rwpk "cd '$FD/lk/node-knowledge' && git push" "cd '$FD/lk//node-knowledge/' && git push origin HEAD" "git -C '$FD/lk/node-knowledge' push" "cd '$IN' && git push")"
+RELS=("git push" "git --git-dir=.git push" "git --git-dir .git push" "GIT_DIR=.git git push")   # and a relative git dir by the shell's own PWD
+R3="$(cd "$FD/lk/node-knowledge" && rwpk "${RELS[@]}") $(cd "$IN" && rwpk "${RELS[@]}")"
+rw $II "$GH/" "gx:"; R2="$(rwpk "git push gx:node-knowledge HEAD")"; mkdir -p "$IN/.git/remotes"; printf 'URL: %s\n' "$NO1" > "$IN/.git/remotes/gx:node-knowledge"
+R2="$R2 $(rwpk "git push gx:node-knowledge HEAD")"; rm -r "$IN/.git/remotes" "$FD/lk"
+rw $II "$GH/" "gx+"; R2="$R2 $(rwpk "git push gx+node-knowledge HEAD")"; mkdir -p "$IN/.git/branches"; printf '%s\n' "$NO1" > "$IN/.git/branches/gx+node-knowledge"
+R2="$R2 $(rwpk "git push gx+node-knowledge HEAD")"; rm "$IN/.git/branches/gx+node-knowledge"
+check "$R1 | $R3 | $R2" "foreign foreign pass pass | foreign foreign foreign foreign pass pass pass pass | pass form pass form" \
+  "  an includeIf on a link's spelling counts after a cd and for a relative git dir, not for -C; an address that is a legacy remotes or branches file's name is refused"
+# each new check in isolation: without it the same foreign push would pass
+cat > "$T/no_check.py" <<'PY'
+import importlib.util as u, os, sys
+s = u.spec_from_file_location("sg", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+import secrets_out as so
+own, away, url, rules = sys.argv[2:]
+sees = lambda c: so.judge(g.HELPERS, c, own, [("node", [own])])[0]
+real = so._selector
+for c in ("cd %s && git push", "git -C %s push", "git --git-dir %s/.git push", "git --git-dir=%s/.git push", "GIT_DIR=%s/.git git push"):
+    so._selector = real
+    kept = sees(c % away)
+    so._selector = lambda tokens: (None, real(tokens)[1])
+    print(kept, sees(c % away), end=" ")
+so._selector, os.environ["GIT_CONFIG_GLOBAL"] = real, rules
+kept, so._rewritten = sees("git push " + url), lambda rows, word: word
+print(kept, sees("git push " + url))
+PY
+rw $PI "$GX" "$GH/"
+check "$(FRJ="$FD/push.json" FENV python3 "$T/no_check.py" "$SG" "$IN" "$OUT" "$OK1" "$FD/rw.cfg")" "out None out None out None out None out None out None" "  each selector, and a rewrite, left out of the judging: the foreign push would pass"
+rm -rf "$FL"; CREDA="https://u:s3cr${AT}github.com/acct-x/notes.git"
+check "$(PWHY "git push $CREDA THE-WORDS"; PWHY "git -C '$OUT' push origin THE-WORDS"; printf '[remote]\n\tpushDefault = %s\n' "$CREDA" > "$FD/direct.cfg"; GIT_CONFIG_GLOBAL="$FD/direct.cfg" PWHY "git push"; PWHY "cd '$IN'; git push origin THE-WORDS"; cut -f2,3,4,6 "$FL/fence.log" | sort | uniq -c | tr -s ' \t' ' ')" \
+"True True True True False False
+True True True True False False
+True True True True False False
+True True True True True False
+ 4 node git push - out" "  the reason and the log hold no address, credential, folder or argument, and the hint shows the -C form"
+check "$(SECRETS_GUARD_BUDGET=0.5 SECRETS_GUARD_STALL=3 pk "$IN" "git --git-dir '$IN/.git' push" "git --git-dir='$IN/.git' push origin" "git -C . push origin" "git push" 2>/dev/null)" "form form form pass" "  past the budget no selector passes, an own one included"
 
 echo "each login's text stores, and mdfind (cr-s2-redo S4)"
 HT='~'; HV='$HOME'; HB='${HOME}'; STW="$FH/seat-z"; mkdir -p "$STW"; cp "$FD/acc.json" "$FD/acc-kept.json"   # a login the registry keeps off the .claude* names
@@ -1738,6 +1820,22 @@ git init -q "$NAS/projects/repo"; git -C "$NAS/projects/repo" remote add origin 
 NASPUSH=$(python3 -c 'import json,sys; n = sys.argv[1]; print(json.dumps([[n + "/projects/repo", "Bash", {"command": "git push"}], [n + "/a/../../projects/node-knowledge", "Bash", {"command": "git push"}]]))' "$NAS")
 check "$(FENV env CLAUDE_REPOS_JSON="$FD/push.json" CLAUDE_PROJECT_DIR="$IN" python3 "$T/nas_spy.py" "$SG" "$NASPUSH" "$SF/s-1.jsonl" 2>&1)" \
   "deny deny" "  a push from a cwd under or passing through the NAS root is refused with zero lookups or git calls on the mount"
+cat > "$T/nas_push.py" <<'PY'
+import importlib.util as u, subprocess, sys
+s = u.spec_from_file_location("sg", sys.argv[1]); g = u.module_from_spec(s); s.loader.exec_module(g)
+import secrets_out
+own, nas = sys.argv[2:]
+real, calls = subprocess.Popen, []
+subprocess.Popen = lambda *a, **k: calls.append(a) or real(*a, **k)
+for path in (nas + "/projects/repo", nas + "/../projects/node-knowledge", own):
+    for c in ("cd %s && git push", "git -C %s push", "git --git-dir %s/.git push", "git --git-dir=%s/.git push", "GIT_DIR=%s/.git git push"):
+        calls.clear()
+        if ".." in path and c.startswith("cd"):   # a cd takes no `..` at all
+            continue
+        print(secrets_out.judge(g.HELPERS, c % path, own, [("node", [own])])[0], bool(calls), end=" ")
+PY
+check "$(FENV env HOME="$FH" CLAUDE_REPOS_JSON="$FD/push.json" python3 "$T/nas_push.py" "$SG" "$IN" "$NAS" | sed 's/ $//')" \
+  "$(printf 'out False %.0s' 1 2 3 4 5 6 7 8 9)$(printf 'None True %.0s' 1 2 3 4 | sed 's/$/None True/')" "  a selector ending on the NAS root, or leaving it by .., is refused with no git call at all; the same checkout by its own path is asked"
 NASEMPTY=$(python3 -c 'import json,sys; n, o = sys.argv[1:]; b = lambda c: [o, "Bash", {"command": c}]; print(json.dumps([
   [o, "Read", {"file_path": n + "/projects/repo/.env"}], [o, "Edit", {"file_path": n + "/share/.env.production"}],
   b("cd %s/projects/repo && cat .env" % n), b("cd %s/projects/repo && cat .env.example" % n),

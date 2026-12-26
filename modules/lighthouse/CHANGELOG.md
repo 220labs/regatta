@@ -10,6 +10,12 @@
 - vendor-github-parity-redo S12 (2026-12-26): the SessionStart hook (`tool_path.py`) stamps the start folder's GitHub
   repository and branch into the session's run record at every start event, for the gh gate (dormant until S4). A session
   start runs two more gits, two seconds each at most.
+- `secrets_out` lets a push from inside a confidential scope name its checkout and its address (cr-s2-redo S12). One
+  literal selector passes (`cd <absolute path> &&`, `GIT_DIR=<path>`, `-C <path>`, `--git-dir <path>` or
+  `--git-dir=<path>`), and every Git query then reads that checkout; so does a direct HTTPS, SSH or scp address, typed or
+  a default, judged once the login's longest `pushInsteadOf`, else `insteadOf`, is put in. Refused: two selectors, a
+  relative `cd` or one with `..`, a path on or through the NAS root, an address that is a configured remote's name (or a
+  legacy `remotes/` or `branches/` file's) too, an ssh address with an encoded user part, and rewrite rules that conflict. The hint now shows `git -C <absolute-path> push -u origin claude/<branch>`.
 - `secrets_out` now guards `git push` from inside a confidential scope (cr-s2-redo S11): a recognized push passes only
   as one standalone literal call in the current checkout to a configured named or default remote whose effective push
   addresses (from `git remote get-url --push --all`, with NUL-delimited config checked first for embedded line breaks)
@@ -17,7 +23,7 @@
   checkout's real Git common directory matches an unnamed member, still requiring a valid HTTPS/SSH/scp network address).
   Folder selectors (`cd`, `-C`, `--git-dir`, `GIT_DIR`), direct addresses (including in defaults), inherited
   `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_WORK_TREE` (even empty), compound/wrapped calls, unknown flags and NAS-touched paths
-  are refused until S12 lifts literal selectors and direct addresses. `fence()` logs the refusing scope on `out` rows and
+  are refused (S12, above, lifts a single literal selector and direct addresses). `fence()` logs the refusing scope on `out` rows and
   counts unread push text as `out?`. Past the hook's budget no Git probe runs: only a selectorless call with no target or
   literal `origin` passes when the event cwd lies inside every enclosing scope by text. A Git probe that stalls refuses
   before that, and so does a remote with a `vcs` helper.

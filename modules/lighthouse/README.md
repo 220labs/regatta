@@ -527,12 +527,15 @@ read whole, whose command stands in a variable it cannot tell, or that hands a l
 variable set to its sending flag, which passes. It holds past the budget (without a log line), and stops accidents: a script that posts by
 itself is not seen.
 
-`git push` from inside passes only as one literal call by itself, in the current checkout, to a configured remote (named,
-or Git's default) whose every push address belongs to each enclosing scope: a repo the registry names under `github`, or
-the checkout's own `origin` where it names none. A folder selector (`cd … &&`, `-C`, `--git-dir`, `GIT_DIR`), a direct
-address, a variable, a wrapper or any joined command is refused with a hint to push by itself. A foreign address is
-refused with the hand-out road. Past the budget no Git runs: only a push with no target, or to `origin`, passes there,
-from a folder inside every enclosing scope. A Git query that stalls within the budget refuses.
+`git push` from inside passes only as one literal call by itself, to a remote (named, or Git's default) or a direct
+address whose every push address belongs to each enclosing scope: a repo the registry names under `github`, or the
+checkout's own `origin` where it names none. It is judged in the current checkout or in the one a single literal selector
+names: `cd <absolute path> &&` or `GIT_DIR=<path>` in front, `-C <path>` or `--git-dir <path>`. A direct address is judged
+after the login's `pushInsteadOf` and `insteadOf` rewrites; one that is also a configured remote's name, or that two
+rules rewrite apart, is refused. A second selector, a variable, a wrapper or any other joined command is refused with a
+hint to push by itself, a foreign address with the hand-out road. Past the budget no Git runs: only a push with no
+selector and no target, or to `origin`, passes there, from a folder inside every enclosing scope. A Git query that stalls
+within the budget refuses. Wharf's checkpoint judges a push on its own and still denies some of these forms.
 
 **Every CLI, one rule set** (since 2026-10-29, the owner's D2-A in docs/codex-agy-gaps-2026-10-29.md): a Codex
 or Antigravity session, hand-started or Orca's, meets `secrets_guard` and wharf's checkpoint through its own
