@@ -21871,13 +21871,14 @@ class BuilderGhRefreshTests(unittest.TestCase):
         self.assertEqual(shared, [True])
         self.assertNotIn('tok_s', Path(os.environ['DISPATCH_GH_HEAL']).read_text())
 
-    def _no_heal_wait(self):
-        """The heal's own sleep fails the case; subprocess's polling sleeps on the same time module, and may."""
+    def _no_heal_wait(self, stop=AssertionError):
+        """The heal's own sleep raises STOP (a failed case, unless told); subprocess's polling sleeps on the same time
+        module, and may."""
         real = time.sleep
 
         def sleep(s):
             if s == self.rc.GH_HEAL_EVERY:
-                raise AssertionError('waited')
+                raise stop('waited')
             real(s)
         return patch.object(time, 'sleep', side_effect=sleep)
 
@@ -21919,7 +21920,7 @@ class BuilderGhRefreshTests(unittest.TestCase):
         class Killed(BaseException):
             pass
         with self._as(self.bcfg):
-            with patch.object(time, 'sleep', side_effect=Killed), self.assertRaises(Killed):
+            with self._no_heal_wait(Killed), self.assertRaises(Killed):
                 self.rc.builder_gh_heal()   # its caller kills git's process tree in the wait
             heal = Path(os.environ['DISPATCH_GH_HEAL'])
             rec = json.loads(heal.read_text())
