@@ -724,6 +724,7 @@ round of its own, or a report holding an S1 or a `Reversible: no` choice, exits 
 """
 import argparse
 import contextlib
+import datetime
 import functools
 import io
 import hashlib
@@ -1758,6 +1759,153 @@ def run_links(repo, session):
         return {}
 
 
+def tips_left(run):
+    """The commits a finish's record RUN started at or left its branch at (`left_tip`: a run that died there)."""
+    return ({run.get(k) for k in ("tip", "pushed", "end_tip", "left_tip", "ready_head")} | set(run.get("ready_heads") or ())) - {None}
+
+
+@contextlib.contextmanager
+def no_fetch():
+    """This process's git reads kept to the objects held here: a clone without its blobs asks origin for a missing one."""
+    want = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}   # the second is the one an older git knows
+    was = {k: os.environ.get(k) for k in want}
+    os.environ.update(want)
+    try:
+        yield
+    finally:
+        for k, v in was.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+SOURCE_S = 10   # seconds for all the diffs source_here asks for: a start holds its lock, and cold_prompt waits 45 s on it
+
+
+def same_work(wt, repo):
+    """A judge of WT's commits, same(old, tip): "on top" where TIP adds only prose to OLD, "anew" where it holds OLD's code
+    on other commits (a curation, a rebase), else None. TimeoutExpired once SOURCE_S is spent."""
+    end, base, seen = time.monotonic() + SOURCE_S, functools.lru_cache(None)(lambda: base_ref(wt, repo)), {}
+
+    def code(c, prose=False):
+        if (c, prose) not in seen:   # two diffs a commit
+            seen[c, prose] = code_patch(wt, base(), c, prose=prose, timeout=max(0.01, (end - time.monotonic()) / 2))
+        return seen[c, prose]
+
+    def same(old, tip):
+        if code(tip) is None or code(tip) != code(old):
+            return None
+        if git(wt, "merge-base", "--is-ancestor", old, tip) is not None:
+            return "on top"
+        # work that is prose alone is known by its prose, bar the briefs a curation drops
+        return "anew" if code(tip) or code(tip, "work") and code(tip, "work") == code(old, "work") else None
+    return same
+
+
+def build_loop(wt, branch):
+    """The build loop WT's record holds for BRANCH, where it names its build and the commit it ended on; else {}."""
+    d = load(Path(git(wt, "rev-parse", "--absolute-git-dir") or ".") / "claude" / RECORD)
+    return d if isinstance(d, dict) and d.get("branch") == branch and d.get("build_tip") and "original_id" in d else {}
+
+
+def build_receipt(d, tip, runs, same):
+    """({"build_tip", "original_id"} of build loop D, exact), or ({}, False) where it is no loop of TIP's code (work-sizing
+    S11). Exact: it ended on TIP, or on commits with the same code that a curation or a rebase has made anew; else TIP adds
+    only prose to its end (the step's stamp, a hand-over note). A tip with other code is another build's to name, whatever
+    the branch is called. So is prose on top of a build that one of RUNS, the finishes since that loop, landed, curated by it
+    or not, and the word of one that named another build and left this code, or named none, goes before the loop's."""
+    said = {k: d[k] for k in ("build_tip", "original_id") if k in d}
+    if not said or said["build_tip"] == tip:
+        return said, bool(said)
+    under = [r for r in runs if tip not in tips_left(r) and any(same(x, tip) == "on top" for x in sorted(tips_left(r)))]
+    for r in runs:
+        src = r.get("build_source")
+        if not isinstance(src, dict) or src.get("unread"):   # a start whose reads failed never asked: it silences nothing
+            continue
+        if "original_id" not in src or src["original_id"] not in (None, d["original_id"]) and (
+                tip in tips_left(r) or any(same(x, tip) for x in sorted(tips_left(r)))):
+            return {}, False
+    how = same(said["build_tip"], tip)
+    how = "on top" if how and under else how   # prose on what that finish made of the build
+    if how == "on top" and any(r.get("outcome") in ("launched", "landed") and tip not in tips_left(r) and
+                               (r.get("build_source") or {}).get("original_id", d["original_id"]) == d["original_id"] for r in runs):
+        how = None
+    return (said, how == "anew") if how else ({}, False)
+
+
+def finish_runs(run, d, put=None):
+    """RUN, a finish's record, the stop it kept from the one before, and the finishes here that one which ended on
+    another host replaced (`source_was`); none that ended before build loop D was opened,
+    which is a later build's (a fix round's too), or before the work the entry names was first PUT."""
+    opened = [x for x in (d.get("started"), put) if isinstance(x, (int, float))]
+
+    def before(r):
+        try:
+            return bool(opened) and max(opened) >= datetime.datetime.fromisoformat(r["ended"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            return False
+    kept = [r for r in (run, run.get("prev_stop")) if isinstance(r, dict)] if isinstance(run, dict) else []
+    return [r for r in kept + [w for r in kept for w in r.get("source_was") or ()] if isinstance(r, dict) and not before(r)]
+
+
+def source_here(wt, branch, tip, run, ids=(), at=None, put=None):
+    """The build a finish of TIP lands, one answer for a launched and a typed one (work-sizing S11): IDS, what its entry
+    says (a launched one's), what the finish before it (RUN, or the stop RUN kept) froze where that left the branch at TIP,
+    and the build loop's receipt. Two that differ leave `original_id` null, and so does a finish that left it null for any
+    later commit of the code it left; no key where none says. A finish from before the receipt's own loop has no word, nor has
+    a finish or a loop that ended before the entry's work was first PUT (a fix round built on another host).
+    `build_tip` is the commit handed over: that finish's, else AT, else the receipt's. `unread` marks a first finish whose
+    git reads ran out of time: a later one asks again."""
+    ids, froze, null_tip, d = set(ids), None, None, build_loop(wt, branch)
+    same = same_work(wt, d.get("repo") or wt)
+    if put is not None and isinstance(d.get("ended"), (int, float)) and d["ended"] <= put:
+        d = {}
+    since, unread = d, False
+    try:
+        said, exact = build_receipt(d, tip, finish_runs(run, d, put), same)
+        since = d if said else {}
+    except subprocess.TimeoutExpired:
+        said, exact = {}, False
+        unread = not finish_runs(run, d, put)   # an earlier finish's word would be gone with its record: only a first one asks again
+    for r in finish_runs(run, since, put):
+        src = r.get("build_source")
+        if not isinstance(src, dict):
+            continue
+        if tip in tips_left(r):
+            froze = src.get("build_tip") or froze
+            ids |= {src["original_id"]} if "original_id" in src else set()
+        elif src.get("original_id", "") is None and said.get("build_tip") != tip:
+            try:
+                stays = any(same(x, tip) for x in sorted(tips_left(r)))
+            except subprocess.TimeoutExpired:
+                stays = True
+            if stays:
+                ids.add(None)
+                null_tip = null_tip or src.get("build_tip")
+    used = said if exact or not ids else {}   # one that only prose followed speaks of an earlier commit: any other word goes first
+    ids |= {used["original_id"]} if used else set()
+    build_tip = froze or at or used.get("build_tip") or null_tip
+    word = {"original_id": ids.pop() if len(ids) == 1 else None} if ids else {"unread": True} if unread else {}
+    return dict({"build_tip": build_tip} if build_tip else {}, **word)
+
+
+def finish_links(wt, branch, session):
+    """The build a finish's loop reviews (work-sizing S11): as the landing run froze it at its start, or, for a /finish
+    typed in a session of its own, as source_here reads it. {} where nothing says; a stamp never costs the loop."""
+    try:
+        run = load(Path(git(wt, "rev-parse", "--absolute-git-dir")) / "claude" / "autofinish.json")
+        if landing_session(wt, session):
+            src = run.get("build_source") if isinstance(run.get("build_source"), dict) else {}
+            return {k: src[k] for k in ("original_id", "build_tip") if k in src}
+        with no_fetch():
+            got = source_here(wt, branch, git(wt, "rev-parse", "HEAD") or "", run)
+            return {k: got[k] for k in ("original_id", "build_tip") if k in got}
+    except Exception as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the loop
+        print("build-review: the build this finish lands was not read (%s)" % type(e).__name__, file=sys.stderr)
+        return {}
+
+
 def fresh_record(wt, branch, repo, session, phase="build"):
     d = {"branch": branch, "session": session, "repo": repo, "project": os.path.basename(repo),
          "worktree": git(wt, "rev-parse", "--show-toplevel") or "", "started": int(time.time()), "rounds": []}
@@ -1771,8 +1919,8 @@ def fresh_record(wt, branch, repo, session, phase="build"):
             # run-vendor's mark of a vendor landing review round (its brief's `Review: landing` line): no build turn ran,
             # so this loop reviewed code another builder wrote, and `covers` credits it by LANDING_KEY, not builder-oversight
             d["review"] = LANDING
-    if phase != "finish":   # a finish's own task is no build's work (work-sizing S10); its source is the build's to hand on
-        d.update(run_links(repo, session))
+    # a finish's own task is no build's work (work-sizing S10): its loop names the build it lands
+    d.update(finish_links(wt, branch, session) if phase == "finish" else run_links(repo, session))
     return d
 
 
@@ -4166,11 +4314,11 @@ def is_gated(name, gated):
 WHOLE_DIFF = ("--ignore-submodules=none", "--no-relative")
 
 
-def code_patch(wt, base, tip, tests=True, gated=(), context=None, prose=False):
+def code_patch(wt, base, tip, tests=True, gated=(), context=None, prose=False, timeout=None):
     """A hash of the branch's code change at tip against base (PROSE_RE's paths left out, and TESTS_RE's bar the
     runners when tests is False); "" for none, None when
-    git cannot tell. PROSE: its prose hashed too, with no context lines, so main's own line beside a CHANGELOG's is no
-    change of the branch's. The diff text itself, never `git patch-id --stable`, which ignores whitespace and so passed a
+    git cannot tell. PROSE: its prose hashed too ("work": bar the hand-over briefs), with no context lines, so main's own
+    line beside a CHANGELOG's is no change of the branch's. The diff text itself, never `git patch-id --stable`, which ignores whitespace and so passed a
     Python re-indent or a space inside a string as the same change (the landing review, 2026-11-02): only the
     `index` lines (blob ids) and the hunk headers' line numbers are dropped, so a clean rebase onto a moved main
     keeps the hash. CONTEXT, git's -U, for a caller to whom main's edit beside a hunk is no change (fix_reaches).
@@ -4179,26 +4327,26 @@ def code_patch(wt, base, tip, tests=True, gated=(), context=None, prose=False):
     if not mb:
         return None
     r = subprocess.run(["git", "-C", str(wt), "diff", *WHOLE_DIFF, "-z", "--name-only", "--no-renames", mb, tip],
-                       capture_output=True)
+                       capture_output=True, timeout=timeout)
     if r.returncode:
         return None
     # which tests/ paths are left out is judged at HEAD for both tips, so the head's hash and the tip's compare alike
     names = [n for n in r.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
     code = [n for n in names if code_file(n) and (tests or not vouchable(wt, n, gated))]
-    words = [n for n in names if PROSE_RE.search(n)] if prose else []
+    words = [n for n in names if PROSE_RE.search(n) and (prose != "work" or not n.startswith("docs/handoff/"))] if prose else []
     if not code and not words:
         return ""
-    texts = [patch_text(wt, mb, tip, part, lines) for part, lines in ((code, context), (words, 0)) if part]
+    texts = [patch_text(wt, mb, tip, part, lines, timeout) for part, lines in ((code, context), (words, 0)) if part]
     return None if None in texts else hashlib.sha256(b"".join(texts)).hexdigest()
 
 
-def patch_text(wt, mb, tip, names, context=None):
+def patch_text(wt, mb, tip, names, context=None, timeout=None):
     """The diff of names from mb to tip with the `index` lines (blob ids) and the hunk headers dropped, whitespace
     kept (code_patch's reading), or None when git cannot tell. A binary file is read as text, or its change would say no
     more than that it differs; its blob ids would do, but main's edit moves those of a text file marked `-diff`."""
     diff = subprocess.run(["git", "--literal-pathspecs", "-C", str(wt), "diff", "--no-color", "--no-ext-diff",
                            "--no-textconv", "--text", "--no-renames", *WHOLE_DIFF, *(() if context is None else ("-U%d" % context,)), mb, tip, "--", *names],
-                          capture_output=True)
+                          capture_output=True, timeout=timeout)
     if diff.returncode:
         return None
     out = []
@@ -5625,11 +5773,17 @@ def landing_review(wt, base, write=False, intent=""):
                    day, cli, head, ("Review-patch: %s\n" % digest) if digest else "", body))
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(old.rstrip("\n") + "\n\n" + section, encoding="utf-8")
+    # a landing run's own end links the brief it leaves (autofinish-run); any other's build is read before the brief moves HEAD
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    links = None if landing_session(wt, session) else finish_links(wt, branch, session)
     err = park_commit(wt, rel, "Review: a vendor landing review round (%s)" % cli,
                       ["Build-review-landing: %s %s" % (cli, head)])
     if err:
         park_restore(wt, p, rel, old, existed)
         return 2, "refused: the round's brief was not committed (%s)" % err
+    if links is not None:
+        log_fix_link(dict(links, project=os.path.basename(str(repo)), repo=str(repo),
+                          branch=branch, session=session, started=int(time.time())), wt, rel)
     return 0, "vendor %s: committed %s; dispatch it: %s%s" % (cli, rel, landing_dispatch(branch, repo, cli), superseded)
 
 
@@ -8714,9 +8868,9 @@ def _branch_worktree(repo, branch, tip):
     return wt if wt and Path(wt).is_dir() and git(wt, "rev-parse", "HEAD") == tip else None
 
 
-def _preparation_sources(repo, branch, tip, validated=True):
+def _preparation_sources(repo, branch, tip, validated=True, holds=None):
     """Each preparation source commit of BRANCH this host can read, in order: the receipt's brief_tip (else its raw tip)
-    whose prepared tip the branch's TIP holds and whose commit is here. From this host's worktree of the branch at TIP
+    whose prepared tip the branch's TIP (or HOLDS, an earlier commit, where a rebase since dropped it) holds and whose commit is here. From this host's worktree of the branch at TIP
     (VALIDATED: prepared_evidence, an earlier history's left out; else the receipt and the durable record as they read,
     for a check that only refuses), then from the intent ref this clone holds (published here, or origin's as last
     fetched: D2-C). A generator: a reader stops at the first."""
@@ -8729,7 +8883,7 @@ def _preparation_sources(repo, branch, tip, validated=True):
         prepared = receipt.get("tip")
         if not re.fullmatch(r"[0-9a-f]{40}", str(prepared or "")):
             return None
-        on = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", prepared, tip], capture_output=True)
+        on = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", prepared, holds or tip], capture_output=True)
         return pin if on.returncode == 0 else None
 
     landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
@@ -13282,7 +13436,8 @@ def main(argv):
         # a held (or diverging) loop reopened by the session the answer woke: its rounds still count against the cap,
         # and its next end writes a second log line for the same (session, started), which a reader takes the last of.
         # An end reopens it too: a held loop at the cap must still be able to end cap (the finish review)
-        for k in ("ended", "outcome", "why", "tip", "hold_cause", "landed_pair", "steps", "build_tip", "split_ref"):
+        for k in ("ended", "outcome", "why", "tip", "hold_cause", "landed_pair", "steps", "split_ref",
+                  *(() if phase == "finish" else ("build_tip",))):   # a finish's is the build it lands, no end of its own
             d.pop(k, None)
         if d.get("first_review_pair") is None:
             d.pop("first_review_pair", None)

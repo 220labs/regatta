@@ -13677,12 +13677,14 @@ First step description.
         self.assertIn("mode is ask",self.state()["launch"])
         for mode, expected_by, expected_rule in (("yolo","yolo","M"),("dnd","dnd","M"),("default","handed","C")):
             st=self.state(); st.pop("launch",None); st["dispatch_mode"]=mode
+            st["work"]={"version":1,"original_id":"a"*24,"bundle_id":"a"*24,"kind":"step","members":["docs/x.md#S1"]} if mode=="yolo" else None
             v.save(self.record,st)
             captured=[]
             real_run=subprocess.run
             def run(argv,**kwargs):
                 if str(B / "dispatch-queue") in list(map(str,argv)):
                     captured.append(json.loads(argv[argv.index("--finish")+1]))
+                    self.assertEqual(kwargs["env"]["DISPATCH_WORK"],json.dumps(st["work"]) if st.get("work") else "")
                     return subprocess.CompletedProcess(argv,0,'{"result":"queued"}',"")
                 return real_run(argv,**kwargs)
             with patch.object(hand.subprocess,"run",side_effect=run):

@@ -3026,6 +3026,10 @@ check "$?:$(wc -l < "$T/qf-puts" | tr -d ' '):$([ -e "$T/qf-started" ] && echo s
   "a home that refuses the write on a -finish-queue host (the queue's own tries, S14): starts nothing and exits 3"
 has "$T/qf-out" "run again: $B/dispatch --queue-finish --repo $QREPO --branch $(br a-ok) --tip $QTIP" \
   "  and prints the retry put line"
+QWORK='{"version":1,"original_id":"aaaaaaaaaaaaaaaaaaaaaaaa","bundle_id":"aaaaaaaaaaaaaaaaaaaaaaaa","kind":"step","members":["docs/x.md#S1"]}'
+DISPATCH_WORK="$QWORK" DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_LAUNCHCTL=/usr/bin/true DISPATCH_MAX_RUNS=5 AUTOFINISH_END_WARM=true AUTOFINISH_DISPATCH="$T/qf-disp" \
+  "$B/autofinish-run" "$QWT" --priority high --session "$(sid a-ok)" > "$T/qf-out" 2>&1
+has "$T/qf-out" "run again: DISPATCH_WORK='$QWORK' $B/dispatch --queue-finish --repo $QREPO" "  with the build it lands, where it was handed one"
 cat > "$T/q-refused.git/hooks/pre-receive" <<EOF
 #!/bin/sh
 echo push >> "$T/qf-pushes"
@@ -3033,11 +3037,16 @@ echo push >> "$T/qf-pushes"
 EOF
 chmod +x "$T/q-refused.git/hooks/pre-receive"
 : > "$T/qf-pushes"; : > "$T/qf-puts"
-DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_LAUNCHCTL=/usr/bin/true DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true AUTOFINISH_DISPATCH="$T/qf-disp" \
+DISPATCH_WORK="$QWORK" DISPATCH_QUEUE_PUT_PAUSE=0 DISPATCH_LAUNCHCTL=/usr/bin/true DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true AUTOFINISH_DISPATCH="$T/qf-disp" \
   "$B/autofinish-run" "$QWT" --priority high --session "$(sid a-ok)" > "$T/qf-out" 2>&1
 check "$?:$(wc -l < "$T/qf-puts" | tr -d ' '):$([ -e "$T/qf-started" ] && echo started || echo none)" "0:1:none" \
   "when the queue's own retry takes on a -finish-queue host, autofinish-run queues the finish (exit 0) and starts nothing here"
 has "$T/qf-out" "queued: fleet:demo--a-ok (a finish of ${QTIP:0:7})" "  said as queued"
+git --git-dir="$T/q-refused.git" for-each-ref --format='%(refname)' | while read -r r; do
+  git --git-dir="$T/q-refused.git" archive "$r" | tar -xO 2>/dev/null
+done > "$T/qf-entry"
+has "$T/qf-entry" "aaaaaaaaaaaaaaaaaaaaaaaa" "  and dispatch --queue-finish carried the build it lands onto the entry"
+rm -f "$T/qf-entry"
 rm -f "$(cfg_own wharf-runs/queue-repo)" "$(cfg_own wharf-runs/host)" "$(cfg_own wharf-runs/features)" "$T/qf-pushes" "$T/qf-puts" "$T/qf-out"
 rm_own "$H/Library/Caches/run-seed/queue"
 

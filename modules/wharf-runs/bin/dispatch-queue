@@ -5682,6 +5682,18 @@ def finish_ran(cur, tip):
     return tip in (cur.get("tip"), finish_at(cur))
 
 
+def job_tips(cur):
+    """The commits job CUR is known by: its own, the one its finish runs at, its last run's end and the heads its landing owns."""
+    return {x for x in (cur.get("tip"), finish_at(cur), last_end_tip(cur), *owned_heads(cur)) if x}
+
+
+def over_branch(cur, new):
+    """Whether finish NEW lands other work than CUR, the branch's landed or cancelled job: at a commit CUR never ran at, and
+    no relaunch of it. A branch's name is no proof it is still that build (work-sizing S11)."""
+    return new.get("kind") == FINISH and ledger_state(cur) in (LANDING, DONE) and new.get("tip") not in job_tips(cur) \
+        and _as_dict(new.get("finish")).get("by") not in ("lander", "chain")
+
+
 def tomb_holds(new, cur):
     """Why finish NEW may not start on the tombstone CUR of the same tip, or None (one run per tip, the queue's
     alone): a run that died is started again (autofinish's sweep retries a died tip once, its died_twice), a
@@ -5760,6 +5772,41 @@ def tomb_line(e, h):
         event("tomb-line-error", key=e.get("key"), host=h, why="%s: %s" % (type(x).__name__, x))
 
 
+def tomb_source(e, was):
+    """The build finish E landed, for the record its end elsewhere leaves here (autofinish-run's frozen_source): what WAS,
+    the record of a run at this commit, froze, joined with E's own work; two that differ leave it null. A run that ended
+    before that work was first put has no word (a fix round's landing). None where neither says."""
+    src = was.get("build_source") if isinstance(was.get("build_source"), dict) else {}
+    work = e.get("work") if "work_tips" not in e and work_reads(e.get("work")) else None
+    if work and type(work.get("first_put_at")) is int and (_iso_epoch(was.get("ended")) or 0) <= work["first_put_at"]:
+        src = {}
+    ids = ({src["original_id"]} if "original_id" in src else set()) | ({work["original_id"]} if work else set())
+    if not src and not ids:
+        return None
+    word = {"original_id": ids.pop() if len(ids) == 1 else None} if ids else {"unread": True} if src.get("unread") else {}
+    return dict({"build_tip": src.get("build_tip") or e.get("tip")}, **word)
+
+
+SOURCE_WAS_KEYS = ("tip", "pushed", "end_tip", "left_tip", "ready_head", "ready_heads", "ended", "outcome", "build_source")
+
+
+def tomb_was(e, *runs):
+    """What build-review's finish_runs still asks of RUNS, the finishes here that far finish E's record replaces: each that
+    says its build, or that landed (with no build named, the loop's own). One that ended before E's own work was first put
+    has no word (tomb_source's rule)."""
+    work = e.get("work") if "work_tips" not in e and work_reads(e.get("work")) else {}
+    put = work.get("first_put_at")
+    kept = [r for r in runs if isinstance(r, dict)
+            and (isinstance(r.get("build_source"), dict) or r.get("outcome") in ("launched", "landed"))
+            and not (type(put) is int and (_iso_epoch(r.get("ended")) or 0) <= put)]
+    out = []
+    for r in kept:
+        r = {k: r[k] for k in SOURCE_WAS_KEYS if r.get(k) is not None}
+        if r not in out:
+            out.append(r)
+    return out
+
+
 def tomb_state(e, line, h):
     """The branch's worktree here learns the end of its finish run elsewhere, as the peer road's record_peer_end wrote
     it: its autofinish.json ended on that tip, at that outcome, `host` the host it ran on (the sweep's same-tip stop, a
@@ -5799,6 +5846,17 @@ def tomb_state(e, line, h):
     launcher = f.get("launched_by") or (base_cur.get("launched_by") if same_tip else None)
     if launcher:   # a chain or lander relaunch from here keeps it (autofinish-run)
         st["launched_by"] = launcher
+    try:
+        source = tomb_source(e, base_cur if same_tip else {})
+        # a refused start's own record too: what it froze is told by no stop behind it
+        was = tomb_was(e, *(base_cur.get("source_was") or ()), None if same_tip else base_cur, None if cur is base_cur else cur)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except a stamp never costs the record
+        event("tomb-source-error", key=e.get("key"), host=h, why="%s: %s" % (type(x).__name__, x))
+        source = was = None
+    if source:
+        st["build_source"] = source
+    if was:   # a run at an earlier commit: its word on the code it left stands
+        st["source_was"] = was
     if hold_str:
         st["hold"] = hold_str
     if (same_tip and base_cur.get("keel_hold")) or (f.get("hold") and not cur_hold):
@@ -9932,6 +9990,9 @@ def ledger_start_op(cur, op):
     # ends here, whatever road ends the run (a requeue, a tombstone)
     cur.pop("handbacks", None)
     cur.pop("ran_tip", None)
+    if cur.get("kind") != FINISH and work_reads(op.get("work")):
+        cur["work"] = copy.deepcopy(op["work"])   # what the run planned (a changed brief's): its landing is of this work
+        cur.pop("work_tips", None)
     if op.get("ran_tip"):
         cur["ran_tip"] = op["ran_tip"]   # from the start on, so no end, whoever writes it, leaves the commit unsaid
     return True, "running"
@@ -11320,7 +11381,7 @@ MODE_RANK = {"ask": 0, "default": 1, "dnd": 2, "yolo": 3}
 RESUMED = "--resumed"   # the queue flag S2 writes and S7 made known (FLAGS): no host claims a resumed entry before then
 RESUME_COPY = ("args", "env", "needs", "mode", "host", "pin_kind", "pin_why", "prefer", "pinned_why", "priority", "arm_need",
                "brief_class", "confined", "spawn", "account", "model_why", "account_why", "size_why", "vendor_retries", "shape",
-               "vendor_snapshot_behind", "work", COHORT)
+               "vendor_snapshot_behind", "work", "work_tips", COHORT)
 
 
 def arg_items(args):
@@ -12065,8 +12126,13 @@ def _apply_op(entries, op):
             # first planning and membership survive every replacement: of the same outcome, or, where the put could not
             # plan, of the same branch (another branch of the topic is another build)
             planned = _as_dict(new.get("work"))
-            if planned.get("original_id") == held["original_id"] or not planned and cur.get("branch") == new.get("branch"):
+            if planned.get("original_id") == held["original_id"] or not planned and cur.get("branch") == new.get("branch") \
+                    and not over_branch(cur, new):
                 new["work"] = copy.deepcopy(held)
+                if new.get("kind") == FINISH and not planned and ("work_tips" in cur or new.get("tip") not in job_tips(cur)):
+                    # taken by the branch's name alone, at a commit CUR is not known by: the start asks whether it holds
+                    # one of these (autofinish-run's frozen_source, work-sizing S11)
+                    new["work_tips"] = sorted(cur["work_tips"] if "work_tips" in cur else job_tips(cur))
         inherit = bool(new.pop(INHERIT, False))   # a put that named no priority (inherit_rank), never stored
         if ledger(new):
             # S2: a ledger put's lease number starts at the key's high-water number (R6), never below it
@@ -22136,6 +22202,9 @@ def cmd_enqueue(a, ctx):
         except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except planning is advisory: only BadWork refuses a put
             print("dispatch-queue: work planning unavailable (%s); observation unknown" % type(x).__name__, file=sys.stderr)
             e["work"] = None
+    else:
+        with suppress(Exception):   # cq: broad-except a build that does not read is a finish of no known build
+            e.update({"work": w for w in [common.load_source("queue_work", str(HERE / "runwhy.py")).handed_work()] if w})
     if fin is None:
         att_flag = bool(getattr(a, "attended", False))
         unatt_flag = bool(getattr(a, "unattended", False))
@@ -23966,7 +24035,7 @@ REPUT_SPENT = "It was put again once already and ended again with nothing run: i
 REPUT_FIELDS = ("key", "repo", "branch", "topic", "priority", "needs", "host", "pin_kind", "prefer", "confined", "args",
                 "env", "mode", "account", "pin_why", "pinned_why", "model_why", "account_why", "size_why", "arm_need",
                 "brief_class", "after", "spawn", "note", "wip_step", "wip_unjudged", "requeued_sessions",
-                "vendor_snapshot_behind", "work", COHORT)
+                "vendor_snapshot_behind", "work", "work_tips", COHORT)
 # queue-no-eat S3's round 2: a parked job's card and an outbox's kept op are the closer's too, or they stay open for good
 # and take every later card of their key and branch as comments (card_issue)
 CARD_TITLE = re.compile(r"^Queue: (fleet:[A-Za-z0-9._-]+) (?:ended|not queued|parked|kept in an outbox|"
@@ -30709,6 +30778,9 @@ def fire_started(s, k, cond, a, h, ctx=None):
             ran = getattr(a, "ran_tip", "") or ran_past(e, a.session) if e.get("kind") == FINISH else None
             if ran != e.get("tip") and SHA_RE.fullmatch(str(ran or "")):
                 op["ran_tip"] = ran
+            if e.get("kind") != FINISH:
+                with suppress(Exception):   # cq: broad-except a stamp never costs a start
+                    op.update({"work": w for w in [common.load_source("queue_work", str(HERE / "runwhy.py")).handed_work()] if w})
             return s.do([op], "running %s on %s" % (k, h), defer=False)[0]
         except Unreachable as x:
             if retry and start_retry(s, x, "started", a.qid, down=not getattr(a, "no_retry_down", False)):

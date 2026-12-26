@@ -764,6 +764,13 @@ OPTIONAL_KEYS += ("hold_cause", "size_pair", "first_review_pair", "planned_pair"
 # pre_size: the start's merge base, tip and stamps (pre_landing_size), kept on disk so a waiter-died bury or a record
 # after a fast-forward merge or the worktree's removal still reads the pre-merge sizes
 OPTIONAL_KEYS += ("pre_size",)
+# build_source (work-sizing S11): the build this landing is of (frozen_source), kept as one word so that its null
+# `original_id`, a build two owners claim, survives a reload where a null key of its own would be dropped (contract)
+OPTIONAL_KEYS += ("build_source",)
+OPTIONAL_KEYS += ("source_was",)   # the finishes here whose records one that ended on another host replaced (dispatch-queue's tomb_was)
+OPTIONAL_KEYS += ("left_tip",)   # where a dead run left its branch: build_source's readers alone, as no road takes it for an end_tip
+SIZE_KEYS = ("size_pair", "first_review_pair", "planned_pair", "band", "split_band", "band_version", "landing_road",
+             "split_landing_road")   # what a row says of its sizes: null for one that did not read, no key where none was asked
 # queue_entry_tip (answer-road-redo S8): the queue entry's own tip where this run started past it, at the tip of the
 # answers committed since: the queue finds the run by it (dispatch-queue's run_entry_tip)
 OPTIONAL_KEYS += ("queue_entry_tip",)
@@ -866,6 +873,7 @@ DROP_DISPATCH = tuple(p + v for p in ("DISPATCH_", "RUN_SEED_") for v in ("LABEL
 DROP_JOB = ("AUTOFINISH_JOB", "AUTOFINISH_CALLER_UNATTENDED", "AUTOFINISH_SEND_BUDGET", "AUTOFINISH_PUT_S",
             "AUTOFINISH_PUT_WATCH", "HANDOVER_VENDOR", "HANDOVER_OWED",
             "HANDOVER_FIX_ROUND", "AUTOFINISH_FORCED_LOGIN",   # this launcher's own
+            "DISPATCH_WORK",   # the build's: the finish session's record names its own task
             ACTOR_ENV, SWEEP_ENV)   # who started this landing, never who moves what its session does
 # reads: a finish session's child launch (a sibling's yolo landing) must never inherit them (S5's landing review)
 # The unattended marker's vendor-neutral name goes as the old one does (the CLAUDE* prefix): the detached
@@ -2928,6 +2936,7 @@ STOP_KEYS = ("session", "started", "tip", "by", "rule", "host", "land_by", "eff_
              "base", "base_tip", "pushed", "end_tip", "keel_hold", "hold_from", "handover", "owed", "priority")   # pushed: the refinish road's HEAD test on a kept stop (moved_since_stop)
 STOP_KEYS += ("forced",)   # a refused relaunch's prev_stop and the lander's kept stop keep the force (relaunch_forced)
 STOP_KEYS += ("forced_off", "forced_off_until")   # …and the force a run moved off, suspended, and until when
+STOP_KEYS += ("build_source", "source_was", "left_tip")   # …the build it was landing (frozen_source), and what tells its later commits
 STOP_KEYS += ("launched_by",)   # …and its launcher, which a chain or lander relaunch keeps (launched-by-export)
 
 
@@ -4301,18 +4310,104 @@ def pre_landing_size(t, tip=None):
     return out
 
 
+def frozen_source(t, prev, args):
+    """The build this landing is of, frozen before anything can clean it up (work-sizing S11): `build_tip`, the commit it
+    was handed over at, and `original_id`, the build's frozen work, as the claimed entry (or dispatch, on a host with no
+    queue) handed it, as the run before froze it where this one starts from a commit that run left, and as this
+    worktree's own build loop recorded it for this code (build-review's source_here). Two that differ leave it null, for
+    good; no key where none says. Never this finish's own task, nor anything matched by a branch's or a topic's name: work
+    an entry took from the job it replaced (`work_tips`) counts only on top of a commit that job was known by. A stamp:
+    it never costs a start, nor fetches, since the start lock is held."""
+    if isinstance(getattr(t, "build_source", None), dict):
+        return t.build_source   # the yard's, which gave way to this /finish: its restack is no hand-over
+    tip, ids, entry = getattr(args, "queue_entry_tip", None) or t.tip, set(), getattr(args, "queue_entry", None)
+    put = None   # when the entry's work was first put: what ended here before that was of an earlier build
+    touch_lock(t)
+    try:
+        runwhy, br = load_bin("runwhy.py"), load_bin("build-review")
+        with br.no_fetch():
+            try:
+                work = runwhy.checked_work(entry["work"]) if isinstance(entry, dict) and entry.get("work") else \
+                    None if entry else runwhy.handed_work()
+                tips = (entry or {}).get("work_tips")
+                if work and (tips is None or any(k and git(t.path, "merge-base", k, t.tip) == k for k in tips)):
+                    ids.add(work["original_id"])
+                    put = work["first_put_at"] if type(work.get("first_put_at")) is int else None
+            except runwhy.BadWork:
+                pass   # a record that does not read names no build
+            return br.source_here(t.path, t.branch, t.tip, prev, ids, tip, put)
+    except (Exception, SystemExit) as e:  # noqa: BLE001  # cq: broad-except a stamp never costs a start
+        print("autofinish-run: the build this lands was not read (%s)" % type(e).__name__, file=sys.stderr)
+        return dict({"build_tip": tip}, **({"original_id": ids.pop()} if ids else {} if prev else {"unread": True}))
+    finally:
+        touch_lock(t)
+
+
+def source_links(st, s, pr):
+    """A row's links to the build it lands (frozen_source) and to its pull request in repo S."""
+    src = st.get("build_source") if isinstance(st.get("build_source"), dict) else {}
+    return dict({k: src[k] for k in ("original_id", "build_tip") if k in src}, **({"pr_ref": "%s#%s" % (s, pr)} if s and pr else {}))
+
+
+def merged_links(r, pr, head):
+    """What a merge GitHub confirmed adds to row R: the head that landed, never one a restack may still move."""
+    return dict(source_links({}, r.get("slug"), pr), **({"landed_head": head} if FULL_SHA_RE.fullmatch(str(head or "")) else {}))
+
+
+def link_fix_round(t, st, end_tip=None, held=None):
+    """The landing fix round a stopped finish left as its branch's brief, tied to the build it was landing (work-sizing
+    S11): build-review's `fix-link` line, as a park writes for its own, which the run that takes the brief on any host
+    records the same `fix_blob` for. Whatever the mode or the landing switch, and it permits nothing. None where the
+    build is not known, HEAD has moved past END_TIP, or the brief is the one this finish started with. It may fetch,
+    so a caller that HELD the start lock (bury) has it done once that is free."""
+    if held:
+        t.fix_link = (st, end_tip)
+        return
+    try:
+        src = st.get("build_source") or {}
+        if st.get("outcome") in common.LAUNCHED_OUTCOMES or not src.get("original_id") or not os.path.isdir(t.path):
+            return
+        head = git(t.path, "rev-parse", "HEAD")
+        if end_tip and head != end_tip:
+            return
+        handover, texts = common.load_source("finish_handover", os.path.join(HERE, "handover.py")), []
+        pat = re.compile(r"docs/handoff/[0-9]{4}-[0-9]{2}-[0-9]{2}-%s\.md" % re.escape(round_topic(t.branch)))
+        for revs in ((st.get("tip"), load_bin("runwhy.py").prepared_from(t.path, t.branch, st.get("tip"))), (head,)):
+            for rev in filter(None, revs):   # a prepared tip holds no brief: the one it started with is at its source
+                names = sorted(n for n in git(t.path, "ls-tree", "-r", "--name-only", rev, "--", "docs/handoff").splitlines()
+                               if pat.fullmatch(n))
+                if names:
+                    break
+            texts.append(git(t.path, "show", "%s:%s" % (rev, names[-1])) if names else "")
+        if handover.fix_kind(texts[1]) != "landing" or handover.fix_kind(texts[0]) and handover.same_fix_round(*texts):
+            return
+        br, began = load_bin("build-review"), _when(st.get("started"))
+        br.log_fix_link({"project": os.path.basename(t.primary), "repo": t.primary, "branch": t.branch, "session": st["session"],
+                         "started": int(began.timestamp()) if began else 0,
+                         "original_id": src["original_id"]}, t.path, names[-1])
+    except (Exception, SystemExit) as e:  # noqa: BLE001  # cq: broad-except a stamp never costs the stop's record
+        print("autofinish-run: the fix round was not linked (%s)" % type(e).__name__, file=sys.stderr)
+
+
+def saved_sizes(pre_st):
+    """What a start's stamps PRE_ST read, for a row that nothing else can size; {} for nothing."""
+    saved = {k: pre_st[k] for k in SIZE_KEYS if pre_st.get(k) is not None}
+    return dict(saved, band_version=1) if saved else {}
+
+
 def landing_size_stamps(t, tip=None, pre=None):
-    """Best-effort size pairs, raw/split bands, band_version and current/split landing-road words (work-sizing S4).
+    """Best-effort size pairs, raw/split bands, band_version and current/split landing-road words (work-sizing S4): null
+    for one that did not read; where there is no lander or no checkout to ask, what the start saved alone, {} for nothing
+    (work-sizing S11: no stamp, never unread).
     Each stamp call is isolated so one failure never drops sibling stamps. A caller may hold the start lock (bury, the
     yard's ends): it is touched around each slow read, so no other start takes it as dead and is then overwritten."""
-    out = {"size_pair": None, "first_review_pair": None, "planned_pair": None,
-           "band": None, "split_band": None, "band_version": 1,
-           "landing_road": None, "split_landing_road": None}
     af = _lander()
-    if af is None or not hasattr(af, "diff_size_stamp"):
-        return out
     pre = pre if isinstance(pre, dict) else {}
     pre_st = pre.get("stamps") if isinstance(pre.get("stamps"), dict) else {}
+    if af is None or not hasattr(af, "diff_size_stamp") or not any(
+            p and os.path.isdir(p) for p in (getattr(t, "path", None), getattr(t, "primary", None))):
+        return saved_sizes(pre_st)
+    out = dict(dict.fromkeys(SIZE_KEYS), band_version=1)
 
     def _run(fn):
         touch_lock(t)
@@ -4403,10 +4498,9 @@ def rotation_row(t, st, outcome, gate, pr):
     models = cost.get("models") or {}
     ran = run_record(st["session"])[1] or {}
     model = arm.get("model") if arm else ran.get("model")
-    sz = {k: st.get(k) for k in ("size_pair", "first_review_pair", "planned_pair",
-                                 "band", "split_band", "band_version", "landing_road", "split_landing_road")}
-    if sz["band_version"] is None:
-        sz.update(landing_size_stamps(t, st.get("end_tip") or st.get("tip"), pre=st.get("pre_size")))
+    sz = {k: st[k] for k in SIZE_KEYS if k in st}
+    if sz.get("band_version") is None:
+        sz = landing_size_stamps(t, st.get("end_tip") or st.get("tip"), pre=st.get("pre_size"))
     cause = (None if outcome in common.LAUNCHED_OUTCOMES else
              st["hold_cause"] if (st.get("ended") and st.get("outcome") == outcome
                                   and st.get("gate") == gate and st.get("hold_cause")) else
@@ -4429,7 +4523,7 @@ def rotation_row(t, st, outcome, gate, pr):
            "cost_usd": cost.get("cost_usd"), "agents_cost_usd": cost.get("agents_cost_usd"),
            "touched_48h": None, "fix_48h": None, "settled": None, "landing": None, "main_red": main_red_of(t, st),
            "dials": landing_dials(t.primary),
-           **sz,
+           **sz, **source_links(st, slug(t), pr),
            # the scope that let it rotate, and whether it is confidential: trim counts such a row in its arm
            # tallies only, never naming it (trimlib's collect_fence)
            "scope": scope.get("scope"), "confidential": bool(scope.get("confidential"))}
@@ -4485,7 +4579,7 @@ def settle_row(r, now):
               "--since=%s" % at.isoformat(), "--until=%s" % until.isoformat(), "--", *paths) if paths else ""
     later = [l.split("\x1f", 1)[1] for l in out.splitlines() if "\x1f" in l and l.split("\x1f", 1)[1] not in own]
     r.update(touched_48h=len(later), fix_48h=sum(1 for s_ in later if FIX_RE.search(s_)),
-             settled=now_iso())
+             settled=now_iso(), **merged_links(r, pr, (p.get("head") or {}).get("sha")))
     return True
 
 
@@ -4624,7 +4718,7 @@ def settle_landing(r, rows):
            "(9) a later finish run started before the merge" if later_run(r, rows, at) else None)
     upd = {"landing": "unknown" if why else "settled", "landing_why": why, "merged_at": merged, "pr": pr}
     if why is None:
-        upd["hold_cause"] = None
+        upd.update(merged_links(r, pr, head), hold_cause=None)
     return upd
 
 
@@ -4672,7 +4766,7 @@ def rotation(argv):
                         landed += r["landing"] == "settled"
                     s_ = done.get(key)
                     if s_ and r.get("settled") is None:
-                        r.update({k: s_[k] for k in ("touched_48h", "fix_48h", "settled")})
+                        r.update({k: s_[k] for k in ("touched_48h", "fix_48h", "settled", "pr_ref", "landed_head") if k in s_})
                         settled += 1
                 tmp = "%s.%d" % (path, os.getpid())
                 with open(tmp, "w") as f:
@@ -6430,6 +6524,7 @@ def record(t, st, log_from, rc, why, notes, *, end_tip=None, held=None):
         first[:300], "; " + "; ".join(extra) if extra else ""))
     if outcome in common.LAUNCHED_OUTCOMES:
         kick_backlog()
+    link_fix_round(t, st, end_tip, held)
 
 
 BACKLOG_LABEL = "dev.regatta.helm.backlog"   # helm's install.sh --schedule-backlog (HELM_BACKLOG_LABEL)
@@ -6651,6 +6746,7 @@ def bury(t, why):
         pr = pr or st.get("pr")
         st.update(ended=now_iso(), outcome=DIED, pr=pr, gate=None, hold_cause="other",
                   **landing_size_stamps(t, end_tip or st.get("tip"), pre=st.get("pre_size")))   # ended after the comment: the
+        st.update({"left_tip": end_tip} if end_tip and end_tip != st.get("tip") else {})   # a relaunch there is of the same build
         if st.get("pr_pgid"):   # it died inside a `pr` call: kept, or the queue's sweep reads it as never begun
             st["pr_began"] = st.get("pr_began") or "pr"
         if not stray:   # an unproved group's number stays in the ended record, for the person its line tells
@@ -6675,10 +6771,12 @@ def bury(t, why):
             st["ended"], t.repo, t.branch, sid[:8], str(st.get("tip"))[:7], st.get("rule"), st.get("by"),
             st.get("account") or "-", lines[0][:300], "; ".join(extra))
         log(line)
+        link_fix_round(t, st, end_tip, held)
         return line
     finally:
         t.held = before
         drop_start_lock(held)
+        t.fix_link = link_fix_round(t, *t.fix_link) if getattr(t, "fix_link", None) else None
 
 
 # ---- where: the queue (the header's Where; finish-as-task) ----------------------------------------
@@ -7678,8 +7776,11 @@ def enqueue(t, args, by, via):
         # The put line goes to stdout on its own: refuse() flattens whitespace, which would change a quoted path
         # dispatch by its path, as fix_round_line names it: no plugin is installed on the Macs, so a bare `dispatch` is
         # not on PATH where the owner pastes the line (HERE, never DISPATCH: a suite's stand-in stays out of it)
-        print("run again: %s --queue-finish %s" % (shlex.quote(os.path.join(HERE, "dispatch")),
-                                                   " ".join(shlex.quote(x) for x in line)), flush=True)
+        # with the build it lands, which this put carried in its environment alone (work-sizing S11)
+        handed = os.environ.get("DISPATCH_WORK")
+        print("run again: %s%s --queue-finish %s" % (
+            "DISPATCH_WORK=%s " % shlex.quote(handed) if handed else "", shlex.quote(os.path.join(HERE, "dispatch")),
+            " ".join(shlex.quote(x) for x in line)), flush=True)
         why_no = ("this host cannot claim a finish (no finish-queue)" if not runs_here
                   else "this host cannot claim a handed finish (the landing switch is off here: bin/autofinish arm --landings)")
         return refuse(t, args, "%s, and the queue did not take it — run "
@@ -10995,6 +11096,7 @@ def _verdict_settle_rotation(t, v, merged_at):
                         r["pr"] = v["pr"]
                     if not r.get("pushed"):
                         r["pushed"] = v["head"]
+                    r.update(merged_links(r, v["pr"], v["head"]))
                     changed = True
         if changed:
             tmp = "%s.%d" % (path, os.getpid())
@@ -13142,7 +13244,7 @@ def yard_try(t, args, hold):
           "handover": True, "priority": getattr(args, "priority", None), "dials": ydials,
           "launched_by": getattr(t, "launched_by", "") or "",   # the lander's refinish reads it (relaunch, by lander)
           "pid": os.getpid(), "proc_start": _proc_start(os.getpid()) or None,
-          "pre_size": pre_landing_size(t, t.tip)}
+          "pre_size": pre_landing_size(t, t.tip), "build_source": frozen_source(t, read_state(t), args)}
     claim, taken = [], []
     if args.queue:
         st.update(queue=args.queue, queue_label=args.job, queue_entry_tip=getattr(args, "queue_entry_tip", None))
@@ -13184,6 +13286,7 @@ def yard_try(t, args, hold):
     def back(why, move_to=None):
         """Today's handed start: the record put back (and the tree moved to the restacked head), its budget whole
         again, or a stop when the tree cannot follow."""
+        t.build_source = st["build_source"]   # the commit handed over, whatever head the restack made of it
         if move_to and args.queue:
             # A claimed entry keeps the tip it was put with, and nothing on this road re-puts it: any later hand-back
             # would requeue the old tip, which the next claim fails for good (origin holds the restacked head). The
@@ -13350,10 +13453,9 @@ def yard_stamp_row(t, st):
     fenced_rot, scope_rot = rotation_gate(t.primary)
     if fenced_rot:
         return
-    sz = {k: st.get(k) for k in ("size_pair", "first_review_pair", "planned_pair",
-                                 "band", "split_band", "band_version", "landing_road", "split_landing_road")}
-    if sz["band_version"] is None:
-        sz.update(landing_size_stamps(t, st.get("end_tip") or t.tip, pre=st.get("pre_size")))
+    sz = {k: st[k] for k in SIZE_KEYS if k in st}
+    if sz.get("band_version") is None:
+        sz = landing_size_stamps(t, st.get("end_tip") or t.tip, pre=st.get("pre_size"))
     row = {"ts": st["ended"], "host": os.environ.get("DISPATCH_HOST") or common.host_name(),
            "repo": t.repo, "primary": t.primary, "slug": slug(t), "main": main_of(t), "branch": t.branch,
            "tip": st.get("end_tip") or t.tip, "session": st["session"], "started": st.get("started"),
@@ -13364,7 +13466,7 @@ def yard_stamp_row(t, st):
            "pushed": st.get("pushed"), "base": st.get("base"), "base_tip": st.get("base_tip"),
            "cost_usd": 0.0, "agents_cost_usd": 0.0, "touched_48h": None, "fix_48h": None, "settled": None,
            "landing": None, "main_red": None, "dials": dict(st.get("dials") or landing_dials(t.primary)),
-           **sz,
+           **sz, **source_links(st, slug(t), st.get("pr")),
            "scope": scope_rot.get("scope"), "confidential": bool(scope_rot.get("confidential"))}
     with rotation_lock() as path:
         with open(path, "a") as f:
@@ -13748,7 +13850,7 @@ def start_here(t, args, prev, by, via):
           "owed": list(getattr(t, "handover", (False, []))[1]) or None,
           # the landing's rank (--priority): a review stop's fix round goes at it, or high (fix_round_line)
           "priority": getattr(args, "priority", None), "_prev_stop": prev_stop,
-          "pre_size": pre_landing_size(t, t.tip),
+          "pre_size": pre_landing_size(t, t.tip), "build_source": frozen_source(t, prev, args),
           # the issue loop's S6: a person's own attended start (landing()'s `person`), so bin/pr's re-judge of a fix
           # branch reads who started it from the record, never from the /finish's own env, which dispatch always marks
           "attended": True if (by in PERSON_BY and not unattended_caller()) else None}

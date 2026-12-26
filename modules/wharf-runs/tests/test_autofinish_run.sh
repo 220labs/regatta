@@ -243,8 +243,9 @@ python3 - "$S0.state" "$SID" "$TIP" > "$T/out" <<'PY'
 import json, sys
 st = json.load(open(sys.argv[1]))
 keys = ["started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate", "launched_by"]
-# pre_size: the start's merge base, tip and stamps, kept on disk for a bury or a record after a fast-forward (work-sizing S4)
-ok = (list(st) == keys + ["pre_size", "attempt"] and isinstance(st["pre_size"], dict) and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
+# pre_size: the start's merge base, tip and stamps, kept on disk for a bury or a record after a fast-forward (work-sizing S4);
+# build_source: the commit handed over, and no original_id where nothing names the build (S11)
+ok = (list(st) == keys + ["pre_size", "build_source", "attempt"] and st["build_source"] == {"build_tip": sys.argv[3]} and isinstance(st["pre_size"], dict) and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
       and st["rule"] == "A" and st["window"] == "finish-demo" and st["ended"] is None and st["outcome"] is None
       and st["pr"] is None and st["gate"] is None and st["started"] and st["launched_by"] == "claude-code:owner-launch")
 print("ok" if ok else st)
@@ -254,8 +255,8 @@ check "$(field outcome)" "stopped" "the state after the end: stopped"
 check "$(field gate)" "G4" "  at G4 (step 4 named in the ⚠ line)"
 check "$(field pr)" "7" "  on the branch's PR"
 check "$(python3 -c 'import json, sys; print(list(json.load(open(sys.argv[1]))))' "$STATE")" \
-      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'launched_by', 'base', 'base_tip', 'hold_cause', 'size_pair', 'band', 'split_band', 'band_version', 'landing_road', 'split_landing_road', 'pre_size', 'attempt']" \
-      "  still the contract's keys, base/tip and work-sizing S4 stamps and the start's pre_size once ended (no push read: no pushed)"
+      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'launched_by', 'base', 'base_tip', 'hold_cause', 'size_pair', 'band', 'split_band', 'band_version', 'landing_road', 'split_landing_road', 'pre_size', 'build_source', 'attempt']" \
+      "  still the contract's keys, base/tip and work-sizing S4 stamps and the start's pre_size and source once ended (no push read: no pushed)"
 # rcpt [N]: the last N receipts (attempts.py, queue-root-cause S33), a word each, how many tries they are, then the last's fields
 rcpt() { python3 -c '
 import json, sys
@@ -4727,6 +4728,7 @@ rc, calls, after, before, t = run()
 rec = open(os.path.join(R, ".git", "claude", "autofinished")).read().splitlines()[-1]
 say("lands", (rc, calls, after["by"], after["outcome"], after["pr"], after["tip"] == t.tip, bool(after["ended"]),
               rec.split()[1:4]))
+say("lands-source", after["build_source"] == {"build_tip": t.tip})
 say("lands-dials", sorted((after.get("dials") or {}).items()))
 tip()
 rc, calls, after, before, t = run(YARD_RESTACK="list", left_s=1)
@@ -4740,6 +4742,7 @@ head = g(R, "ls-remote", O, "refs/heads/" + BR).split()[0]
 say("moved", (rc, short(calls), after == before, t.tip == head == g(W, "rev-parse", "HEAD"),
               g(W, "rev-parse", "refs/heads/%s-stale-%s" % (BR, old[:7])) == old, t.deadline - time.time() > 60,
               t.judged == t.origin_tip == head))
+say("moved-source", (m.frozen_source(t, None, SimpleNamespace())["build_tip"] == old != t.tip,))
 tip()
 old = g(W, "rev-parse", "HEAD")
 g(W, "branch", "%s-stale-%s" % (BR, old[:7]), "main")   # the backup's name taken: the tree cannot follow
@@ -4885,6 +4888,8 @@ has "$T/yard.out" "lands: (0, ['covers --base origin/main --json --road yard', '
   "a covered tip lands with no session: pr ready under a record by yard (pr's re-judge reads it), restack, launched #7 in autofinished"
 has "$T/yard.out" "lands-dials: [('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'yard')]" \
   "  finding 18: the yard's autofinish.json keeps dials (wharf-runs/landing-road and wharf-runs/landing-audit)"
+has "$T/yard.out" "lands-source: True" "  its record freezes the build it lands (work-sizing S11)"
+has "$T/yard.out" "moved-source: (True,)" "  and the /finish it gives way to keeps the commit handed over, not the restacked head"
 has "$T/yard.out" "restacked: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched', True)" \
   "  a restack on the list files keeps the code hash: launched, the new head its end_tip (with a second of the start's budget left)"
 has "$T/yard.out" "moved: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, True, True, True)" \

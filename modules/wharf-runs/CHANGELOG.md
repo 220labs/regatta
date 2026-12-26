@@ -166,6 +166,12 @@
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command
   calls it yet (`tests/test_pickup.sh`).
+- work-sizing S11 (2026-12-25): a landing names the build it was of. A finish freezes the build's `original_id` and the
+  commit handed over (`build_tip`) as it starts, and carries them to its review loop, its rotation row, a relaunch and the
+  settlement, which adds the pull request (`pr_ref`) and the head that merged (`landed_head`). A stopped landing's fix round is
+  logged against that build. Two builds that claim one landing leave it unknown, a reused branch no longer takes the
+  landed build's work, a queue entry takes the work its run planned as that run starts (a changed brief's too), and a row
+  tells a size that did not read from one never asked. No start or gate reads any of it.
 - work-sizing S10 (2026-12-25): a build's rotation row and its `build-review` record name the work it was (`original_id`),
   read from the session's own run record; the loop, and a vendor build's row, name the commit it ended on (`build_tip`),
   and a split its child step (`split_ref`). A fix round's run records `fix_kind` and `fix_blob`, and `build-review park` logs the stopped build's work

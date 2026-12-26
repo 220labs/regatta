@@ -1423,7 +1423,7 @@ while [ $# -gt 0 ]; do
     # finish-as-task: autofinish-run's enqueue of a finish, with this host's facts (qctx) — the rest of the line is
     # dispatch-queue enqueue's own, which refuses whatever a finish may not carry; claimed here at once with room
     --queue-finish) shift; queue_on || { echo "dispatch: --queue-finish: no queue home here" >&2; exit 1; }
-                    exec python3 "$Q" enqueue --kind finish "$@" --claim "${qctx[@]}";;
+                    DISPATCH_WORK="$work_json" exec python3 "$Q" enqueue --kind finish "$@" --claim "${qctx[@]}";;   # the build it lands
     --event-at) evat="${2:-}"; case "$evat" in ''|*[!0-9]*) echo "dispatch: --event-at takes an epoch" >&2; exit 2;; esac; shift 2;;
     # S8: a kick's payload, host names only (dispatch-queue kicked judges each); --kick names a queue id
     --full) kfull="${2:-}"; [ -n "$kfull" ] || { echo "dispatch: --full takes host names, a,b" >&2; exit 2; }; shift 2;;
@@ -5546,7 +5546,7 @@ queue_start_fence() {
   # It stays up until the word's outcome is on record (qstarted, or q_done's qdone): cleared first, a signal
   # between the clear and that record found neither flag and tombstoned a finish that never ran (issue 487's residue)
   qfencing=1
-  fw=$(python3 "$Q" started "$fq" --label "$fl" --session "$sid" --no-retry-down "${qctx[@]}" 2>&1) || frc=$?
+  fw=$(DISPATCH_WORK="${work_json:-}" python3 "$Q" started "$fq" --label "$fl" --session "$sid" --no-retry-down "${qctx[@]}" 2>&1) || frc=$?
   if [ "$frc" = 0 ]; then
     qstarted=1; qstarted_word="$fw"; qfencing=0
     [ -n "$fromq" ] && qnoclaim="started"
@@ -5662,7 +5662,7 @@ queue_started() {
       q_done
       [ -z "$qstarted_word" ] || printf '%s\n' "$qstarted_word"
     else
-      local bw bwrc=0; bw=$(python3 "$Q" started "$fromq" --label "${DISPATCH_LABEL:-}" --session "$sid" "${qctx[@]}" 2>&1) || bwrc=$?; q_done
+      local bw bwrc=0; bw=$(DISPATCH_WORK="${work_json:-}" python3 "$Q" started "$fromq" --label "${DISPATCH_LABEL:-}" --session "$sid" "${qctx[@]}" 2>&1) || bwrc=$?; q_done
       printf '%s\n' "$bw"
       # S14: its owner may hand a stalled claim back after acknowledging cancellation: a job past its
       # last `mine` then finds the entry no longer its claim only here, and its run would go on beside the claim another
@@ -9581,7 +9581,7 @@ yolo_launch() {   # RC — the build run's exit
   rm -f "$state.owed"
   while :; do
     HANDOVER_OWED="$owed" HANDOVER_FIX_ROUND="$([ "$m" = handed ] && [ "$fix_round" = 1 ] && echo "$fix_blob")" env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_LOG -u DISPATCH_YEAR -u DISPATCH_LOADED_AT -u DISPATCH_EVENT_AT -u DISPATCH_PUT_AT -u DISPATCH_ORIGIN -u DISPATCH_PIN -u DISPATCH_HOST_PIN -u DISPATCH_HOST_PREFER -u DISPATCH_HOST_PREFER_TYPED -u DISPATCH_SPAWN_HELD -u DISPATCH_QUEUE_HERE -u DISPATCH_NEEDS -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN \
-      DISPATCH_LAUNCHED_BY="$lb" AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" > "$afout" 2>&1
+      DISPATCH_WORK="${work_json:-}" DISPATCH_LAUNCHED_BY="$lb" AUTOFINISH_FORCED_LOGIN="$(forced_pin)" "$AFRUN" "$wt" --rule "$rule" --by "$by" > "$afout" 2>&1
     arc=$?
     aout=$(cat "$afout" 2>/dev/null)
     [ -z "$aout" ] || printf '%s\n' "$aout"

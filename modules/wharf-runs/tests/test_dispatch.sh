@@ -4401,7 +4401,7 @@ cat > "$T/afrun" <<EOF
 [ "\$#" = 5 ] && [ -d "\$1" ] && [ "\$2" = --rule ] && [ "\$4" = --by ] || exit 2
 case "\$3" in C|L|M) ;; *) exit 2;; esac
 case "\$5" in handed|yolo|dnd|sweep|yard) ;; *) exit 2;; esac
-echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; [ -z "\${HANDOVER_FIX_ROUND:-}" ] || echo "fixround \$HANDOVER_FIX_ROUND" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"; [ -z "\${AUTOFINISH_FORCED_LOGIN:-}" ] || echo "forced \$AUTOFINISH_FORCED_LOGIN" >> "$T/af.calls"
+echo "afrun \$*" >> "$T/af.calls"; [ -z "\${HANDOVER_OWED:-}" ] || echo "owed \$HANDOVER_OWED" >> "$T/af.calls"; [ -z "\${DISPATCH_WORK:-}" ] || echo "work \$DISPATCH_WORK" >> "$T/af.calls"; [ -z "\${HANDOVER_FIX_ROUND:-}" ] || echo "fixround \$HANDOVER_FIX_ROUND" >> "$T/af.calls"; echo "login \${CLAUDE_CONFIG_DIR:-unset} \${CLAUDE_CODE_OAUTH_TOKEN:-unset}" >> "$T/af.calls"; [ -z "\${AUTOFINISH_FORCED_LOGIN:-}" ] || echo "forced \$AUTOFINISH_FORCED_LOGIN" >> "$T/af.calls"
 [ "\${YAFEXIT:-0}" = 0 ] || { echo "not started: stub exit \$YAFEXIT"; exit "\$YAFEXIT"; }
 echo "autofinish-run: started"
 EOF
@@ -4428,6 +4428,7 @@ grep -q "Taken unattended (" "$T/repo/.claude/worktrees/demo/docs/d.md"; check "
 has "$HOME/yolo-yes.log" "starting the launch: autofinish-run $T/repo/.claude/worktrees/demo --by yolo" "the build run ended clean: the launch starts"
 has "$T/af.calls" "afrun $T/repo/.claude/worktrees/demo --rule M --by yolo" "  through autofinish-run --rule M --by yolo (S3b: the mode's start)"
 has "$T/af.calls" "login unset unset" "  without the build's login: autofinish-run picks its own"
+has "$T/af.calls" 'work {"version":1,"original_id":"' "  handed the build's frozen work, which its landing's rows name (work-sizing S11)"
 hasnt "$T/af.calls" "forced " "  and with no forced login: none was forced (built-park-landing)"
 : > "$T/claude.calls"
 YMARK=no DISPATCH_CLAUDE="$T/yclaude" DISPATCH_AUTOFINISH_RUN="$T/afrun" DISPATCH_LOG="$HOME/yolo-allway.log" "$B/dispatch" $BR --repo "$T/repo" --headless --yolo >/dev/null 2>&1

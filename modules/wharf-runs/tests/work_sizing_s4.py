@@ -1611,7 +1611,8 @@ class WorkSizingS4(unittest.TestCase):
                 patch.object(afr, "settle_row", return_value=False):
             upd_ok = afr.settle_landing(base_row, [base_row])
             self.assertEqual(upd_ok, {"landing": "settled", "landing_why": None,
-                                      "merged_at": "2026-12-20T02:00:00Z", "pr": 88, "hold_cause": None})
+                                      "merged_at": "2026-12-20T02:00:00Z", "pr": 88, "hold_cause": None,
+                                      "pr_ref": "example/shop#88", "landed_head": "b" * 40})
             upd_closed = afr.settle_landing(closed_row, [closed_row])
             self.assertEqual(upd_closed["landing"], "unknown")
             self.assertNotIn("hold_cause", upd_closed)

@@ -96,6 +96,11 @@ fin a "$TA" "$RIGHTS" "${QL2[@]}" > "$T/out"; check "$?" "0" "put: exit 0"
 check "$(python3 "$T/jget.py" result qid < "$T/out")" "queued fleet:repo--a" "  under the branch's own key, in the fleet store"
 check "$(qget repo--a kind tip args env)" "finish $TA [] {}" "  kind finish, its tip, no dispatch flag or environment"
 check "$(qget repo--a finish)" '{"by": "sweep", "from": "laptop", "rule": "A"}' "  its rights as given"
+# work-sizing S11: the build's frozen work rides on its finish; one that does not read is no build, and never a refusal
+WID=$(printf 'a%.0s' $(seq 24))
+DISPATCH_WORK="{\"version\":1,\"original_id\":\"$WID\",\"bundle_id\":\"$WID\",\"kind\":\"task\",\"members\":[\"task:x\"]}" fin wk "$TA" "$RIGHTS" "${QL2[@]}" > /dev/null 2>&1
+check "$? $(qget repo--wk work | grep -c "\"original_id\": \"$WID\"")" "0 1" "  the build it lands, as handed (DISPATCH_WORK)"
+DISPATCH_WORK="{" fin wk2 "$TA" "$RIGHTS" "${QL2[@]}" > /dev/null 2>&1; check "$? $(qget repo--wk2 kind work)" "0 finish None" "  a torn one: queued all the same, no build named"
 for bad in '{"by": "sweep", "rule": "A", "merge": true}' '{"by": "someone", "rule": "A"}' '{"by": "typed", "rule": "Z"}' \
            '{"by": "typed", "rule": "A", "prompt": "/finish x --merge"}' '{"by": "typed", "rule": "A", "from": "Not A Host"}' \
            '{"by": "typed", "rule": "A", "merge": true, "hold": true}' 'not json' \

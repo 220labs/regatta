@@ -49,12 +49,26 @@ ordering unit, max(code/150, tests/400); sum each axis before computing a union'
 Which work a run was (`work-sizing` S10): its run record's `work` is the one source, matched by exact repo and session
 (`runwhy.py`'s `session_links`), never by branch or topic. A builder rotation row and a build's `build-review` record copy
 its `original_id` as they are made, null for a session whose records disagree by then and left out where none says; a
-finish's loop copies none. `build_tip` is HEAD as the loop ended, a brief its end put back included, and on a vendor
+finish's loop names the build it lands instead (S11, below). `build_tip` is HEAD as the loop ended, a brief its end put back included, and on a vendor
 build's row the commit it handed over (a Claude build's row has none); a land-split names its child step, `split_ref`.
 A fix round's run record and rows hold `fix_kind` (`build` or `landing`) and `fix_blob`, the brief as the round was first
 written, so an owner's answer or a requeue's note changes neither. `build-review park` writes the stopped build's
 `original_id` beside the same `fix_blob` on a log line of its own (`kind: fix-link`), which joins the two across hosts.
 A merge run is handed the work of the build it serves (`relation: merge`), and handed none has none. No start, cap or review reads any of these.
+
+Which build a landing was of (`work-sizing` S11): a finish freezes it as it starts, in `autofinish.json`'s `build_source`:
+`build_tip`, the commit handed over, and the build's `original_id`. The id is the claimed entry's `work` (dispatch's
+own hand-over on a host with no queue), what the run before froze when this one starts at a commit that run left, or the
+worktree's build loop's, for the code it ended on however curated, or where nothing else says and only prose followed. Two
+that differ leave it null, and where none says there is no key; a finish or a loop that ended here before the entry's work was first put
+has no word (a fix round built on another host), and the record a finish leaves here when it ended elsewhere keeps the source,
+and in `source_was` what each run whose record it replaced had frozen or landed; a start whose git reads ran out of time marks it
+`unread`, and the next asks again; a queue entry takes the work its run planned, a changed brief's too, as that run starts; the finish's own task never stands in. The finish's review loop and its rotation row (the yard's too)
+copy both; the row adds `pr_ref` and, once GitHub shows the merge, `landed_head`. A finish that stops and leaves a
+landing's `## Fix round` brief logs the same `kind: fix-link` line a park does. A size on the row is null where it was
+asked and did not read, and has no key where nothing could ask. A queued finish keeps the frozen `work` of the job it
+replaces, but not of one that landed or was cancelled at another commit; from a parked one at another commit it keeps that
+job's commits too (`work_tips`), and the start believes the work only on top of one of them. No start, gate or landing reads any of these.
 
 `wharf-runs/bundle-units` is a project-shaped overhead dial, declared default `shadow`, bounded to
 `shadow|1|2|3`; `wharf bundle-units --project NAME` is its trial/read-back command. Unset, it reads

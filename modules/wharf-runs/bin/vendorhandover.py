@@ -881,8 +881,9 @@ def handover(wt, record, on_main=False, last=True):
         p = subprocess.run([sys.executable, str(HERE / "dispatch-queue"), "enqueue", "--kind", "finish",
                             "--repo", run["repo"], "--branch", run["branch"], "--tip", run["tip"],
                             "--finish", json.dumps(rights), *carried, "--cwd", str(wt)],
-                           env={**os.environ, "CLAUDE_UNATTENDED": "1"}, capture_output=True, text=True,
-                           timeout=ENQUEUE_TIMEOUT)
+                           env={**os.environ, "CLAUDE_UNATTENDED": "1",   # and the build it lands (work-sizing S11)
+                                "DISPATCH_WORK": json.dumps(run["work"]) if run.get("work") else ""},
+                           capture_output=True, text=True, timeout=ENQUEUE_TIMEOUT)
         run["launch"] = "queued: " + p.stdout.strip() if p.returncode == 0 else "declined: " + (p.stderr or p.stdout).strip()[-500:]
     except subprocess.TimeoutExpired:
         # a queue push that hangs would keep dispatch's shell, the record's watcher, alive with no launch written, and

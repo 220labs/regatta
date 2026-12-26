@@ -5302,5 +5302,35 @@ ok(resumed["finish"].get("evidence") == EV and not old_["finish_bad"](ev_job(Fal
    and all(old_["finish_bad"](e) and not q.finish_bad(e) for e in (ev_job(), resumed)),
    "code that does not know the word refuses the entry and its resume, and no other (%s)" % old_["finish_bad"](resumed))
 
+print("  work-sizing S11: the build a finish lands, by its job and its commit, never by the branch's name")
+W1, W2 = ({"version": 1, "original_id": c * 24, "bundle_id": c * 24, "kind": "step", "members": ["docs/x.md#S1"]} for c in "12")
+E, k = claimed("wk1", work=W1)
+settle(E, k, outcome="built", proof={"tip": SHA, "tip_on_origin": True}, finish={"by": "handed", "rule": "C"})
+ok((E[k]["kind"], E[k].get("work"), q.finish_bad(E[k])) == ("finish", W1, None), "a build handed on in the same write keeps it: %s" % E[k]["kind"])
+LAND = {"state": "ended", "outcome": "launched", "work": W1}
+for what, cur, new, want in (
+        ("a stopped landing, reworked", {"state": q.PARKED, "outcome": "stopped", "work": W1}, {"tip": "b" * 40}, W1),
+        ("a cancelled one's own commit", dict(LAND, outcome="cancelled"), {}, W1),
+        ("a landed one, the branch reused", LAND, {"tip": "b" * 40}, None),
+        ("a cancelled one, the branch reused", dict(LAND, outcome="cancelled"), {"tip": "b" * 40}, None),
+        ("a landed one, sent again by the lander", LAND, {"tip": "b" * 40, "finish": {"by": "lander", "rule": "C"}}, W1),
+        ("a landed one, another build handed", LAND, {"tip": "b" * 40, "work": W2}, W2)):
+    E = {"repo--wk2": finish_job("wk2", **cur)}
+    r = apply(E, {"op": "put", "key": "repo--wk2", "entry": finish_job("wk2", id="wk2-b", **new), "at": 400, "person": True})
+    ok(E["repo--wk2"]["id"] == "wk2-b" and E["repo--wk2"].get("work") == want, "%s: %s %s" % (what, r, (E["repo--wk2"].get("work") or {}).get("original_id")))
+# work taken by the branch's name alone goes on with the commits its job is known by, for the start to judge
+Tb, Tc, Td = ("bcd"[i] * 40 for i in range(3))
+STOPPED = {"state": q.PARKED, "outcome": "stopped", "work": W1, "ran_tip": Tb, "head": Tc}
+for what, cur, new, want in (
+        ("reworked past every commit it is known by", STOPPED, {"tip": Td}, sorted([SHA, Tb, Tc])), ("at a head its landing readied", STOPPED, {"tip": Tc}, None),
+        ("handed with its own work", STOPPED, {"tip": Td, "work": W1}, None), ("taken twice", dict(STOPPED, work_tips=[Tb]), {}, [Tb]),
+        ("cancelled, at the head it readied", dict(STOPPED, state="ended", outcome="cancelled"), {"tip": Tc}, None)):
+    E = {"repo--wk3": finish_job("wk3", **cur)}
+    apply(E, {"op": "put", "key": "repo--wk3", "entry": finish_job("wk3", id="wk3-b", **new), "at": 400, "person": True})
+    e = E["repo--wk3"]
+    ok((e["id"], e.get("work"), e.get("work_tips"), q.finish_bad(e)) == ("wk3-b", W1, want, None), "%s: %s" % (what, e.get("work_tips")))
+ok(q.resume_copy(dict(finish_job("wk3", **STOPPED), work_tips=[Tb]), {"copy_id": "c", "key": "repo--wk3", "at": 5, "from": "laptop", "tip": Td}).get("work_tips") == [Tb]
+   and "work_tips" in q.REPUT_FIELDS, "a resume and a re-put carry them with the work")
+
 print("%d failed" % len(fails) if fails else "all passed")
 sys.exit(1 if fails else 0)

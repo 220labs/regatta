@@ -7627,6 +7627,9 @@ check "$?" "0" "work_sizing_s4 regressions"
 echo "== work-sizing S10: a build's work on its loops, its fix round and its split"
 python3 "$B/../tests/work_sizing_s10.py" "$B" "$T"
 check "$?" "0" "work_sizing_s10 cases"
+# S11: the build a landing is of, frozen at its start and carried to its reviews, rows, settlement and fix round
+python3 "$B/../tests/work_sizing_s11.py" "$B" "$T"
+check "$?" "0" "work_sizing_s11 cases"
 
 echo "== landing-review (review-vendors S4+S6): vendor landing review routing, credit, floors and loop guard"
 RGL_LREV=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-lrev.jsonl"

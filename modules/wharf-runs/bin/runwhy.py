@@ -660,9 +660,9 @@ def fix_links(top, brief, branch=None):
     return {"fix_kind": kind, "fix_blob": blob}
 
 
-def prepared_from(top, branch):
-    """The commit BRANCH's last preparation in checkout TOP curated its brief off (build-review's _preparation_sources), or
-    None where there is none, or no core to ask."""
+def prepared_from(top, branch, holds=None):
+    """The commit BRANCH's last preparation in checkout TOP curated its brief off (build-review's _preparation_sources), the
+    preparation HEAD stands on, or the one HOLDS, a commit from before a rebase, stood on. None where there is none, or no core to ask."""
     if not branch:
         return None
     try:
@@ -673,7 +673,7 @@ def prepared_from(top, branch):
     review = common.load_source("work_review", str(Path(__file__).with_name("build-review")))
     # the receipt as it reads (validated=False): an end that put the brief back is done with it, and its source still
     # holds the round; it must still name this branch and a preparation HEAD stands on
-    return next(review._preparation_sources(str(top), branch, git_said(top, "rev-parse", "HEAD").strip(), validated=False), None)
+    return next(review._preparation_sources(str(top), branch, git_said(top, "rev-parse", "HEAD").strip(), validated=False, holds=holds), None)
 
 
 DOC_SHAPE = re.compile(r"(?:[\w.-]{1,100}:)?[\w.@+-][\w./@+-]{0,199}\.md|doc:[0-9a-f]{24}", re.A)   # plumb's DOC_REF: a doc's
