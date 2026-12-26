@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `review-gate` lets Jev decide confident pairs again: `jev-1.14.0`, the version `jev-latest` has answered as since
+  2026-10-22, joins `TAKES` on its re-measurement (35,169 pairs beside Opus, 54.4% confident, 0.12% disagreements). A
+  version outside `TAKES` stays shadow, and a merge now says so once on stderr, naming it.
 - vendor-github-parity-redo S12 (2026-12-26): the gh gate, still dormant, knows the run's own pull request. In a run nobody
   watches it is one whose head is a branch the run record pairs with the run's repository, or the branch checked out
   where gh is called; a write to it refuses, a sibling's runs, and `pr create` is a draft in the run's own repository

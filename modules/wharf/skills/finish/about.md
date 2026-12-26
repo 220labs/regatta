@@ -30,7 +30,8 @@ starting a `/finish` in another repo is not. Unattended runs stay autofinish E12
 mechanism: a PreToolUse hook on `Skill(finish)` is the next step if this is ever misread.
 
 **The review gate's log** (step 1's merge). Jev answers
-the same pairs in shadow and only the log sees it (D4, until 2026-10-16). The same log
+the same pairs and decides those it is confident on, from a version in review-gate's `TAKES`;
+any other version is shadow, and the log keeps both answers. The same log
 line records the branch's non-doc diff size, its confirmed (`WRONG`) findings by severity
 and the models that built it, read from its transcripts — zero tokens, nothing to do here;
 `usage-report numbers` turns it into WRONG per 100 lines (model-routing section 7, S-E).

@@ -440,7 +440,7 @@ else echo "  --   wharf-runs' blueprintlib not found: the brief cases skipped"; 
 
 # ---------- merge ----------
 cat > "$T/fake.py" <<'EOF'
-import json, sys, http.server
+import json, os, sys, http.server
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
@@ -449,7 +449,8 @@ class H(http.server.BaseHTTPRequestHandler):
         it = body["state"]["items"]  # the same defect: the dereference and its null check, nothing else
         ans = {k: {"type": "noul", "noul": 0.95 if "null" in it[k]["b"]["claim"] and "dereferences" in it[k]["a"]["claim"] else 0.02}
                for k in body["questions"]}
-        out = json.dumps({"model": "jev-1.13.0", "answers": ans,
+        model = open(sys.argv[2]).read().strip() if len(sys.argv) > 2 and os.path.exists(sys.argv[2]) else "jev-1.13.0"
+        out = json.dumps({"model": model, "answers": ans,
                           "usage": {"input_tokens": 300, "output_tokens": 1}}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
         self.wfile.write(out)
@@ -457,7 +458,7 @@ s = http.server.HTTPServer(("127.0.0.1", 0), H)
 open(sys.argv[1], "w").write(str(s.server_address[1]))
 s.serve_forever()
 EOF
-python3 "$T/fake.py" "$T/port" & FAKE=$!
+python3 "$T/fake.py" "$T/port" "$T/fake-model" & FAKE=$!
 trap 'kill $FAKE 2>/dev/null; rm -rf "$T"' EXIT
 for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/port" ] && break; sleep 0.2; done
 export TYPESAFE_BASE_URL="http://127.0.0.1:$(cat "$T/port")" TYPESAFE_API_KEY=sk-test JEV_LOG="$T/jev.jsonl" \
@@ -549,10 +550,38 @@ from importlib.machinery import SourceFileLoader
 g = SourceFileLoader("rg", sys.argv[1]).load_module()
 print(sorted(g.took({"a": {"p": 0.95, "model": "jev-1.13.0"}, "b": {"p": 0.5, "model": "jev-1.13.0"},
                      "c": {"p": 0.02, "model": "jev-1.14.0"}, "d": {"error": "deadline"},
-                     "e": {"p": 0.1, "model": "jev-1.13.0"}}).items()))
+                     "e": {"p": 0.1, "model": "jev-1.13.0"}, "f": {"p": 0.95, "model": "jev-1.15.0"}}).items()))
 EOF
-check "$(python3 "$T/took.py" "$B/review-gate")" "[('a', 0.95)]" \
-      "took(): only a measured version, only outside the band (0.1 itself is Opus's), never an error"
+check "$(python3 "$T/took.py" "$B/review-gate")" "[('a', 0.95), ('c', 0.02)]" \
+      "took(): measured versions (1.13.0, 1.14.0) outside the band decide; 0.1, errors and unknown versions stay shadow"
+cat > "$T/drifted.py" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader
+g = SourceFileLoader("rg", sys.argv[1]).load_module()
+rows = [("jev", "jev-1.15.0"), ("jev", "jev-1.15.0"), ("jev", "jev-1.14.0"), ("claude", "opus"), ("jev", None),
+        ("jev", {"id": "x"}), ("jev", ["x"]), ("jev", 1.14)]
+print(g.drifted(dict({str(i): {"p": 0.9, "provider": p, "model": m} for i, (p, m) in enumerate(rows)}, e={"error": "off"})))
+# the row flipped to Claude after shadow() read it: each answer keeps the provider that gave it
+g.gate.resolve = lambda site: {"provider": "jev"}
+g.gate.classify = lambda site, items, *a, **k: {"items": {i: {"p": 0.9, "label": "same"} for i in items},
+                                                "provider": "claude", "model": "opus", "cost_usd": 0}
+f = {"file": "f.py", "line": 1, "text": "c"}
+res, note = g.shadow({"R1": f, "C1": f}, [{"id": "R1~C1", "a": "R1", "b": "C1"}], "x")
+print(res["R1~C1"].get("provider"), g.drifted(res), note)
+EOF
+check "$(python3 "$T/drifted.py" "$B/review-gate" 2>&1)" "['jev-1.15.0']
+claude [] None" "drifted(): Jev's own unmeasured versions, once each; another provider's answer or a model that is no string never counts"
+printf 'jev-1.14.0\n' > "$T/fake-model"
+FAKE_CLAUDE_LOW=1 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$R" > "$T/out-114.txt" 2>"$T/err-114.txt"
+has "$T/out-114.txt" "1 merged · Opus medium \$0.210 · Jev decided 4 of 4 pair(s)" "jev-1.14.0 decides confident pairs (D1 A)"
+check "$(grep -c 'outside TAKES' "$T/err-114.txt")" "0" "  measured version: no drift stderr line"
+printf 'jev-1.15.0\n' > "$T/fake-model"
+FAKE_CLAUDE_LOW=1 python3 "$B/review-gate" merge --reviewer "$T/rev.txt" --code-review "$T/cr.txt" --repo "$R" > "$T/out-115.txt" 2>"$T/err-115.txt"
+has "$T/out-115.txt" "0 merged · Opus medium" "unknown Jev version (1.15.0): stays shadow, Opus decides"
+lacks "$T/out-115.txt" "Jev decided" "  header says no pairs decided by Jev"
+check "$(grep -c 'outside TAKES' "$T/err-115.txt")" "1" "  writes exactly one stderr drift line across all 4 pairs"
+has "$T/err-115.txt" "jev-1.15.0" "  drift line names the answering model"
+rm -f "$T/fake-model"
 
 echo "the log line per branch: size, confirmed findings, who built it (model routing section 7, S-E)"
 mkrepo "$T/rse" 40 >/dev/null

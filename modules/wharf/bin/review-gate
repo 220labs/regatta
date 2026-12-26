@@ -95,10 +95,13 @@ merge — G4 of the Jev pipeline doc:
   5. Jev (D4): the review-gate.same-shadow row (Jev, `batch: 1`) answers the same pairs, one
      classify call per pair as B2 measured, in parallel with the merge call. Two weeks in shadow
      met D4's bar (verdict 2026-10-19: 0 of 1,544 confident pairs disagreed with Opus, against
-     0.5% allowed; the band 51.8%, against 40% — the record's "Checked, 2026-10-19"), so since then Jev's answer decides a
+     0.5% allowed; the band 51.8%, against 40% — the record's "Checked, 2026-10-19"), and a
+     re-measurement of `jev-1.14.0` met the same bar (2026-10-22 to 2026-12-14: 35,169 pairs
+     scored beside Opus on both Macs, 19,148 confident at 54.4% against 40%, 23 disagreements
+     at 0.12% against 0.5% — `docs/jev-usage-2026-12-14.md` F1, D1 A). Jev's answer decides a
      pair it is confident on (p < 0.1 or > 0.9) and Opus's the rest — only from a model in TAKES,
-     the version measured; a newer Jev is shadow again until re-measured. Both answers still go
-     to the log, which says who decided each pair. Through bin/gate's classify, never from a
+     the versions measured; a newer Jev stays shadow until re-measured and writes one stderr line.
+     Both answers still go to the log, which says who decided each pair. Through bin/gate's classify, never from a
      hook; a repo bin/jev guards (the registry's guarded list) is refused by the gate and skipped,
      not sent; the row off logs "shadow off"; a Jev error leaves the pair to Opus.
   The parent still checks every finding against the code with its tools before fixing it (D5:
@@ -237,7 +240,11 @@ TASK_BUILD_RE = re.compile(r"^Task:[ \t]*Build[ \t]+(?:steps?[ \t]+)?(?P<steps>%
 TASK_LINE_RE = re.compile(r"^Task:[ \t]*(.+)$", re.M | re.I)
 SAME = 0.5
 CONFIDENT = (0.1, 0.9)     # Jev decides a pair below the first or above the second (D4's band)
-TAKES = ("jev-1.13.0",)    # the Jev versions D4's shadow measured: only these decide a pair
+# Jev versions measured beside Opus (only these decide confident pairs):
+# - jev-1.13.0: D4 shadow (2026-10-19), 0 of 1,544 confident disagreements (bar 0.5%), 51.8% confident (bar 40%).
+# - jev-1.14.0: re-measurement (docs/jev-usage-2026-12-14.md F1, D1 A): 35,169 pairs scored beside Opus on both
+#   Macs (2026-10-22 to 2026-12-14), 19,148 confident (54.4%, bar 40%), 23 disagreements (0.12%, bar 0.5%).
+TAKES = ("jev-1.13.0", "jev-1.14.0")
 SHADOW_DEADLINE = 90       # s for the whole Jev shadow
 OPUS_TIMEOUT = 420         # s for the merge call; /finish gives the command 600
 AUDIT_COVERS_TIMEOUT = 60  # s for build-review covers in _log / skipped (never holds merge output for 5 min)
@@ -1912,7 +1919,7 @@ VENDOR_NAME = {"jev": "TypeSafe", "claude": "Anthropic", "codex": "OpenAI"}
 
 
 def shadow(byid, pairs, source):
-    """The shadow row on every pair; ({pair id: {p, label, model, cost_usd} | {error}}, note). Never raises."""
+    """The shadow row on every pair; ({pair id: {p, label, model, provider, cost_usd} | {error}}, note). Never raises."""
     if not pairs:
         return {}, None
     try:
@@ -1942,7 +1949,8 @@ def shadow(byid, pairs, source):
                     out[p["id"]] = {"error": "off"}
                     continue
                 a = r["items"][p["id"]]
-                out[p["id"]] = {"p": a["p"], "label": a["label"], "model": r.get("model"), "cost_usd": r["cost_usd"]}
+                out[p["id"]] = {"p": a["p"], "label": a["label"], "model": r.get("model"),
+                                "provider": r.get("provider"), "cost_usd": r["cost_usd"]}
             except Exception as e:  # noqa: BLE001 — a pair Jev did not answer is Opus's
                 if isinstance(e, gate.GateError) and ": refused: " in str(e):
                     refused.append(p["id"])  # a guarded repo: the gate sent nothing
@@ -2246,6 +2254,10 @@ def merge(rev_text, cr_text, repo, use_model=True, use_shadow=True, base="main",
         jev, jev_note = fj.result() if fj else ({}, None)
     if jev_note:  # stderr, not a ⚠: a pair Jev did not answer is Opus's, so the parent need not see it
         print("review-gate: " + jev_note, file=sys.stderr)
+    drift = drifted(jev)
+    if drift:
+        print("review-gate: Jev answered with %s, outside TAKES (%s) — staying shadow until re-measured"
+              % (", ".join(drift), ", ".join(TAKES)), file=sys.stderr)
     taken = took(jev)
     decided = dict(same, **taken)
     if taken and not model_ok:
@@ -2321,6 +2333,12 @@ def merge(rev_text, cr_text, repo, use_model=True, use_shadow=True, base="main",
     _log(repo, R, C, pairs, same, jev, cost, model_ok, byid, time.time() - t0, groups, base, taken, phase, principal,
          readers)
     return "\n".join(out)
+
+
+def drifted(jev):
+    """The versions outside TAKES that Jev answered as, sorted; the reply's `model` is the vendor's, so strings alone."""
+    models = {v["model"] for v in jev.values() if v.get("provider") == "jev" and isinstance(v.get("model"), str)}
+    return sorted(m for m in models if m and m not in TAKES)
 
 
 def took(jev):
