@@ -3799,25 +3799,31 @@ os.environ["VENDOR_MERGE_RUN"] = str(T / "merge-run")   # every arm's class: no 
 
 # queue-no-eat S14: the merge run's judge (run-vendor's VENDOR_MERGE_JUDGE), argv `<judge cli> <judge model>`, the
 # prompt (remedy.JUDGE_PROMPT and the three diffs) on stdin. MERGE_JUDGE says what it answers — pass (the default),
-# fail, crash (no result: exit 1), or fail-on:WORD (fail where the prompt holds WORD, else pass: one piece of a merge
-# read in pieces) — and MERGE_JUDGE_CALLS records each call (`piece` on a piece's prompt alone); set for every case, so no
+# fail, unsure, crash (no result: exit 1), or fail-on:WORD and crash-on:WORD (where the prompt holds WORD, else pass: one
+# piece of a merge read in pieces) — and MERGE_JUDGE_CALLS records each call (`piece` on a piece's prompt alone, `question`
+# on a sandbox remedy's); set for every case, so no
 # case meets a real model, and unset by the cases that prove a row no judge may serve holds
 MERGE_JUDGE = r'''#!/usr/bin/env python3
 import json, os, sys
 prompt = sys.stdin.read()
-assert prompt.startswith("You judge one git merge.") and "=== BRANCH ===" in prompt, prompt[:200]
+sandbox = prompt.startswith("You judge one repaired build.")   # a sandbox remedy's question (remedy.QUESTIONS)
+assert sandbox or prompt.startswith("You judge one git merge."), prompt[:200]
+assert ("=== WORK ===" if sandbox else "=== MAIN ===") in prompt and "=== BRANCH ===" in prompt, prompt[:200]
 if os.environ.get("MERGE_JUDGE_CALLS"):
     with open(os.environ["MERGE_JUDGE_CALLS"], "a") as out:
         out.write(json.dumps(dict({"cli": sys.argv[1], "model": sys.argv[2]}, **(
-            {"piece": True} if "The merge is judged in pieces" in prompt else {}))) + "\n")
+            {"piece": True} if " is judged in pieces" in prompt else {}), **({"question": "sandbox"} if sandbox else {}))) + "\n")
 what = os.environ.get("MERGE_JUDGE", "pass")
 if what.startswith("fail-on:"):
     what = "fail" if what[len("fail-on:"):] in prompt else "pass"
+if what.startswith("crash-on:"):
+    what = "crash" if what[len("crash-on:"):] in prompt else "pass"
 if what == "crash":
     sys.exit(1)
 print("Read the three diffs.")
-print(json.dumps({"main": "kept", "branch": "kept" if what == "pass" else "lost",
-                  "verdict": "pass" if what == "pass" else "fail", "why": "the stand-in said " + what}))
+side = "unsure" if what == "unsure" else "kept" if what == "pass" else "lost"
+print(json.dumps(dict({"work": side, "branch": "kept"} if sandbox else {"main": "kept", "branch": side},
+                      verdict=what if what in ("pass", "unsure") else "fail", why="the stand-in said " + what)))
 '''
 (T / "merge-judge").write_text(MERGE_JUDGE); (T / "merge-judge").chmod(0o755)
 os.environ["VENDOR_MERGE_JUDGE"] = str(T / "merge-judge")
@@ -10399,6 +10405,93 @@ sys.exit(m.main())
         self.assertEqual(self.origin_tip(), head)
         [call] = self.merge_calls()
         self.assertIn("git merge --no-ff --no-commit " + snap, call["argv"][1])
+
+    def judged_snapshot(self, snap, **env):
+        """The sandbox remedy on SNAP: (its run, its state, the judge's calls), nothing pushed or left where it did not pass."""
+        calls = self.root / "judge.calls"
+        calls.write_text("")
+        head, before = v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()
+        r = self.remedy("sandbox", MERGE_STUB="resolve", MERGE_JUDGE_CALLS=str(calls), DISPATCH_REMEDY_SNAP=snap, **env)
+        if env.get("MERGE_JUDGE", "pass") != "pass":
+            self.assertEqual((v.git(self.wt, "rev-parse", "HEAD"), self.origin_tip()), (head, before), "nothing reached origin")
+            self.assertEqual(v.git(self.wt, "status", "--porcelain"), "", "the open merge is undone")
+        return r, self.state(), [json.loads(l) for l in calls.read_text().splitlines()]
+
+    def held_by_its_judge(self, said, work):
+        self.claude_row()
+        r, s, calls = self.judged_snapshot(self.sandbox_snapshot(), MERGE_JUDGE=said)
+        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "sandbox"), r.stdout + r.stderr)
+        self.assertIn("did not pass the merge (%s): the stand-in said %s" % (said, said), s["end_reason"])
+        self.assertEqual([c.get("question") for c in calls], ["sandbox"], "asked of a repaired snapshot, not of a merge")
+        self.assertEqual(self.ledger()[-1]["judge"]["main"], work)
+
+    def test_s3_a_sandbox_remedy_its_judge_fails_holds_and_pushes_nothing(self):
+        self.held_by_its_judge("fail", "lost")   # remedy-wall S1: a run that dropped the builder's work
+
+    def test_s3_a_sandbox_remedy_its_judge_is_unsure_of_holds_and_pushes_nothing(self):
+        self.held_by_its_judge("unsure", "unsure")
+
+    def test_s3_a_sandbox_remedy_read_in_pieces_lands_only_when_every_piece_passes(self):
+        self.claude_row()
+        for name in ("a.txt", "b.txt"):   # each read twice, in WORK and in RESULT: past the judge's cap together
+            (self.wt / name).write_text("".join("%s work %d\n" % (name, i) for i in range(3000)))
+            v.git(self.wt, "add", name)
+        snap = self.sandbox_snapshot()
+        for said, rc in (("crash-on:b.txt work", 4), ("pass", 0)):
+            r, s, calls = self.judged_snapshot(snap, MERGE_JUDGE=said)
+            self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+            self.assertEqual([(c.get("question"), c.get("piece")) for c in calls], [("sandbox", True)] * 2)
+            if rc:
+                self.assertEqual(self.ledger()[-1]["outcome"], "unjudged", "a lost judge is the host's, never a verdict")
+                self.assertIn("piece 2 of 2 (b.txt", r.stdout + r.stderr)
+        self.assertEqual((s["outcome"], self.ledger()[-1]["judge"]["verdict"]), ("remedied", "pass"))
+
+    def unread_snapshot(self, snap, words):
+        r, s, calls = self.judged_snapshot(snap)
+        self.assertEqual((r.returncode, s["outcome"], s.get("hold_code")), (1, "held", "sandbox"), r.stdout + r.stderr)
+        self.assertIn(words, s["end_reason"])
+        self.assertEqual((calls, self.merge_calls()), ([], []), "no run paid for")
+
+    def test_s3_a_snapshot_on_a_commit_the_branch_lacks_holds_with_no_run(self):
+        self.claude_row()
+        head = v.git(self.wt, "rev-parse", "HEAD")
+        v.git(self.wt, "commit", "-q", "--allow-empty", "-m", "the builder's own commit, never pushed")
+        snap = self.sandbox_snapshot()
+        v.git(self.wt, "reset", "-q", "--hard", head)
+        self.unread_snapshot(snap, "is not one commit on a commit of")
+
+    def test_s3_a_snapshot_of_two_parents_holds_with_no_run(self):
+        self.claude_row()
+        one = self.sandbox_snapshot(push=False)
+        snap = v.git(self.wt, "commit-tree", one + "^{tree}", "-p", "HEAD", "-p", one, "-m", "two parents")
+        v.git(self.wt, "push", "-q", "origin", "%s:refs/wip/claude/laptop/build" % snap)
+        self.unread_snapshot(snap, "is not one commit on a commit of")
+
+    def test_s3_a_snapshot_no_judge_could_read_repaired_holds_with_no_run(self):
+        self.claude_row()   # past half the judge's cap: shown in WORK and again in RESULT
+        self.unread_snapshot(self.sandbox_snapshot(text="the builder's work\n" * 5000), "no judge:")
+
+    def test_s3_a_git_that_fails_on_the_snapshots_parent_waits_and_spends_nothing(self):
+        self.claude_row()
+        snap, bin_ = self.sandbox_snapshot(), self.root / "git-bin"
+        bin_.mkdir()
+        for read in ("rev-list --parents -n 1 %s" % snap,
+                     "merge-base --is-ancestor %s HEAD" % v.git(self.wt, "rev-parse", snap + "^")):
+            (bin_ / "git").write_text('#!/bin/sh\ncase "$*" in *"%s"*) exit 128;; esac\nexec %s "$@"\n'
+                                      % (read, shutil.which("git")))
+            (bin_ / "git").chmod(0o755)
+            r = self.remedy("sandbox", MERGE_STUB="resolve", DISPATCH_REMEDY_SNAP=snap,
+                            PATH="%s:%s" % (bin_, os.environ["PATH"]))
+            self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+            self.assertIn("parent could not be read: git %s exit 128" % read.split()[0], r.stdout + r.stderr)
+            self.assertEqual(self.merge_calls(), [])
+        rv = v.common.load_source("parent_read_launcher", B / "run-vendor")
+        with patch.object(rv.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 120)):
+            with self.assertRaisesRegex(rv.ForNow, "git merge-base timed out"):
+                rv._parent_read(self.wt, "merge-base", "--is-ancestor", snap, "HEAD", no=1)
+        with patch.object(rv.subprocess, "run", side_effect=BlockingIOError(11, "no process to spare")):
+            with self.assertRaisesRegex(rv.ForNow, "git rev-list did not start: .*no process to spare"):
+                rv._parent_read(self.wt, "rev-list", "--parents", "-n", "1", snap)
 
     def test_s3_a_remedy_stopped_by_a_signal_records_a_stop_never_a_hold(self):
         # round 1's review, item 5: a stop mid-merge is the queue's to hand back (vendor_end_op reads `stopped`), never

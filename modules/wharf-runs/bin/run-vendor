@@ -1376,7 +1376,8 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
 
     park-prevention S3's remedy run passes its own HELD line, PROMPT_OF(name, verdict, ci) (its Claude run's prompt, which
     opens the merge of TIP itself and leaves it open), MESSAGE (the commit's subject) and HOLD_CLS (its hold's code):
-    the same proof, commit and one run per (branch, TIP), whatever TIP is merged."""
+    the same proof, commit and one run per (branch, TIP), whatever TIP is merged. A `sandbox` REMEDY_CODE's judge is asked its
+    own question (remedy.QUESTIONS): TIP is the builder's snapshot, to be repaired and kept, no side of a merge."""
     MergeHeld = hold_cls or globals()["MergeHeld"]   # noqa: N806  # the hold's class: its code is the remedy's
     held = held or "held: origin/%s does not merge cleanly into %s (%s)" % (main, branch, ", ".join(files)[:300])
     if mode not in MERGE_MODES:
@@ -1409,6 +1410,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         why = v.preflight(jcli, jmodel, "high", wt, review=True)
         if why:
             raise MergeHeld("%s; no merge run: its judge (%s, %s) is not ready here: %s" % (held, jcli, jmodel, why))
+    question = "sandbox" if remedy_code == "sandbox" else "merge"
     # the judges in the order they are asked: this one alone, unless its cap cannot take the merge even in pieces
     ladder = [(jcli, jmodel)]
     if v.git(wt, "status", "--porcelain"):
@@ -1426,7 +1428,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         return [(c, m) for c, m in every[1:] if stand or (
             c != "claude" and judge is not None and not v.preflight(c, m, "high", wt, review=True))]
 
-    big, turns = remedy.sized(str(wt), tip, before, files, [merge_cap(jcli)])
+    big, turns = remedy.sized(str(wt), tip, before, files, [merge_cap(jcli)], question)
     if big:
         # merge-judge-split: past the judge's cap even in pieces, a later judge of the table with a larger cap (a vendor
         # CLI's message limit differs by how it is sent) may read the pieces it cannot, where it is ready here; the
@@ -1434,7 +1436,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
         # takes alone spends no other pre-flight
         ladder += later()
         if len(ladder) > 1:
-            big, turns = remedy.sized(str(wt), tip, before, files, [merge_cap(c) for c, _ in ladder])
+            big, turns = remedy.sized(str(wt), tip, before, files, [merge_cap(c) for c, _ in ladder], question)
     if big:
         raise MergeHeld("%s; %s" % (merge_size_why(jcli, jmodel, big), held))
     # the least the judge's turns need: a merge in pieces also reads its larger diffs out of that time (300 s)
@@ -1920,7 +1922,7 @@ def merge_run(wt, gd, *, cli, branch, main, tip, topic, mode, files, record, own
             def read():
                 return remedy.judge(str(wt), tip, before, merge, scratch, timeout=left, files=files,
                                     judges=[remedy.Judge(c, m, merge_cap(c), ask(c, m)) for c, m in ladder],
-                                    budget=lambda: deadline - time.time())
+                                    budget=lambda: deadline - time.time(), question=question)
             res = read()
             if res.get("too_large") and len(ladder) == 1:
                 # the merge's own diff took it past the first judge's cap, which sized could only estimate
@@ -2253,6 +2255,21 @@ def protected_dropped(wt, cli, snap):
     return [p for p in gone if p not in safe]
 
 
+def _parent_read(wt: str, *args: str, no: int = 0) -> "subprocess.CompletedProcess[str]":
+    """One git read of the snapshot's parent; NO is the exit code that is an answer too. A git that failed or ran out of
+    time is none: it waits (ForNow) and spends no remedy, where is_ancestor would read it as a no."""
+    try:
+        r = subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as ex:
+        raise ForNow("the snapshot's parent could not be read: git %s timed out" % args[0]) from ex
+    except OSError as ex:   # a host out of processes, memory or file handles: git never started
+        raise ForNow("the snapshot's parent could not be read: git %s did not start: %s" % (args[0], ex)) from ex
+    if r.returncode not in (0, no):
+        raise ForNow("the snapshot's parent could not be read: git %s exit %d" % (args[0], r.returncode))
+    return r
+
+
 def remedy_sandbox(a, wt, gd, state, branch, code, common_args):
     """The `sandbox` remedy: the builder's pushed snapshot (DISPATCH_REMEDY_SNAP) opened as a merge for one Claude run
     to finish, judged and committed by merge_run; an unpushed snapshot holds (it parks)."""
@@ -2277,6 +2294,12 @@ def remedy_sandbox(a, wt, gd, state, branch, code, common_args):
     _check_remedy_ancestor(wt, branch, common_args["main"], snap, code, SandboxHeld, require_proven=held_already)
     if held_already:
         return "remedied sandbox: the branch holds the snapshot %s already" % snap[:12]
+    # its judge reads the work against the commit the builder worked from, which must be the merge's own base: a second
+    # parent, or a builder's commit this branch lacks, would come in with the merge as no diff the judge is shown
+    parents = _parent_read(wt, "rev-list", "--parents", "-n", "1", snap).stdout.split()[1:]
+    if len(parents) != 1 or _parent_read(wt, "merge-base", "--is-ancestor", parents[0], "HEAD", no=1).returncode:
+        raise SandboxHeld("held: the snapshot %s is not one commit on a commit of %s, so no judge could read its work"
+                          % (snap[:12], branch))
     dropped = protected_dropped(wt, a.cli, snap)
     if dropped:
         # a snapshot leaves out every protected name, tracked ones too (vendorcheckpoint's tree), so it reads as

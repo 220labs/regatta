@@ -1171,8 +1171,13 @@ side's version to the merge's; `bin/remedy.py`, queue-no-eat S14, D4-A of `docs/
 where declared, else another model on the builder's own CLI, never Claude (run-vendor's `MERGE_JUDGES`). A change
 of Gemini effort alone is no different model. A merge whose decided diffs no one prompt holds is read in up to 24
 pieces, one turn each, every one of which must pass; a later judge of `MERGE_JUDGES` that is ready there joins where
-the first cannot take them all. Only a `pass` with both sides kept is committed; a failed
-check, `fail` or `unsure` holds and the step parks in `merge-conflict` with S11's dry-merge wake. Where no other model
+the first cannot take them all. A `sandbox` remedy is judged on a question of its own (`remedy.py judge --question sandbox`): is the builder's saved
+snapshot still there, repaired and not weakened, with no unrelated change. Every path the snapshot changed, bar a
+submodule's pointer, is read against its one parent, which must be the merge base, else the remedy holds before its run;
+where only hunks fit one prompt, those the result carries as they stand are left out.
+Only a `pass` with both sides kept is committed; a failed
+check, `fail` or `unsure` holds and the step parks in `merge-conflict` with S11's dry-merge wake (a `sandbox` remedy's
+hold keeps its own code, has no wake and parks for a person). Where no other model
 may judge, the merge holds; a judge that gave no result is the host's failure, and the tip's run is not spent. A
 person's merge state (a merge already open, a merge run left alive) parks as `merge-left`.
 

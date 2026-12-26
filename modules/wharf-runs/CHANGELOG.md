@@ -16,6 +16,11 @@
   judges as before. A reader that fetches nothing, a probe and a word that is no full sha ask for none, and a tip origin does not
   give still holds: it is asked for again only after the caller's GitHub recheck (`tips_asked` in `after-landed.json`)
   (`tests/test_landed_tips.py`).
+- remedy-wall S1 (2026-12-26, docs/remedy-wall-2026-12-26.md): a `sandbox` remedy's judge is asked whether the builder's
+  snapshot is still there, repaired and not weakened (`remedy.QUESTIONS`, `judge --question sandbox`), where the merge's
+  question refused honest repairs. The question goes through the size check, every scope, the pieces and each ask; the
+  snapshot's whole change list is read against its parent; a reply passes on its own `work` and `branch` keys alone. A
+  snapshot that is not one commit on the merge base holds before a run is paid for. The merge's question is unchanged.
 - fix-turn-log-tail (2026-12-26) — Planned two steps to show buried CI and local failures in fix turns within the existing character limit. Fix turns still receive log tails.
 - park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
   workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past
