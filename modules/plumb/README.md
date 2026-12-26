@@ -285,6 +285,13 @@ including edited renames. A delete/add that cannot be followed, or a shallow his
 prove an answer's date, stays outside dated windows. `--days 0 --list all` retains those answers as
 `undated` (`ts: null` in JSON); a recommendation's date never substitutes for an unproved answer date.
 
+`interruptions` also counts the transcripts other hosts' mirror holds (wharf's `tend --mirror`), so its ask, hand-off and
+repeat rows cover every mirrored host; the permission log, relays, gate corrections, memo items, trust and run records are
+this host's alone, and its closing line (`coverage` in JSON) says so with each host's copy age. A row two hosts hold counts
+once, as this host's. A confidential scope's mirrored transcript is never read, and its own `--scope` pass reads no mirror;
+an open `--scope` keeps a mirrored transcript by its repository. A mirror no registry can judge is left out and the result
+is `partial`.
+
 `interruptions --scope S` selects member transcript folders and memo files by full checkout
 paths before opening them. A flat archive folder whose basename a registered repo outside the
 scope shares is omitted, as is a live folder (or its worktree folders) two registered repos' paths

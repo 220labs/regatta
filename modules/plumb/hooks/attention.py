@@ -107,7 +107,7 @@ CHANNELS = {
                 ("paste", "login", "window", "handback")),
     "repeat": ("transcripts: a Stop hook's block that sent the reply round again — one more model run, "
                "and with `whole` the same answer on screen twice (bin/paste-paths' block_reason)",
-               ("whole", "lines", "other", "unattended")),
+               ("whole", "lines", "other", "unattended", "unknown")),
     "permission": ("this log: event PermissionRequest, tool not AskUserQuestion", ("<tool name>",)),
     "notice": ("this log: event Notification, type in NOTICE_TYPES", ("<notification type>",)),
     "relay": ("this log: event Relay, written by bin/asklib.py through record()",

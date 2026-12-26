@@ -539,6 +539,21 @@ class Numbers(unittest.TestCase):
         text = numbers.interruptions_text(got)
         self.assertIn("2 — questions: AskUserQuestion 1 (0 took the pick), D-items 1 (1 took the pick), 50% predictable", text)
 
+    def test_the_cell_names_each_kind_outside_the_total(self):
+        for kinds, note in ((("whole",), "(whole 1); "), (("whole", "unknown"), "(whole 1, unknown 1; unknown not in the total); "),
+                            (("unknown", "unattended"), "(unknown 1, unattended 1; unattended, unknown not in the total); ")):
+            rows = [interruptions.row("repeat", stamp("2026-10-05"), "overlay", "", "", k) for k in kinds]
+            self.assertIn(note, numbers.interruptions_text(self.read(json.dumps(interruptions.summarise(rows, 7, {})))))
+
+    def test_a_notice_of_kind_unknown_is_in_the_total(self):
+        got = interruptions.summarise([interruptions.row("notice", stamp("2026-10-05"), "overlay", "", "", "unknown")], 7, {})
+        self.assertEqual((got["total"], got["outside_total"]["unknown"]), (1, 0))
+
+    def test_the_cell_says_what_was_not_read(self):
+        got = dict(interruptions.summarise([], 7, {}), partial=True, unavailable_sources=["transcript mirror"])
+        self.assertTrue(numbers.interruptions_text(self.read(json.dumps(got))).endswith("; partial, not read: transcript mirror"))
+        self.assertNotIn("partial", numbers.interruptions_text(self.read(json.dumps(interruptions.summarise([], 7, {})))))
+
     def test_zero_rows_are_a_measurement(self):
         got = self.read(json.dumps(interruptions.summarise([], 7, {})))
         self.assertTrue(numbers.interruptions_text(got).startswith("0 — questions:"))

@@ -756,6 +756,7 @@ def interruptions_text(data: dict) -> str:
     if data.get("error"):
         return "⚠ bin/interruptions " + data["error"]
     ch = data["channels"]
+    outside = ", ".join(k for k in ("unattended", "unknown") if k in ch.get("repeat", {}).get("kinds", {}))
 
     def part(c):
         return f"{c['n']} ({c['kinds'].get('recommended', 0)} took the pick)"
@@ -764,10 +765,11 @@ def interruptions_text(data: dict) -> str:
             f"{data['predictable_pct']}% predictable, {ch['ask']['kinds'].get('unranked', 0)} with no pick; "
             f"hand-offs {ch['handoff']['n']} ({', '.join(f'{k} {n}' for k, n in ch['handoff']['kinds'].items())}); "
             + (f"resent by a Stop hook {ch['repeat']['n']} ({', '.join(f'{k} {n}' for k, n in ch['repeat']['kinds'].items())}"
-               f"{'; unattended not in the total' if 'unattended' in ch['repeat']['kinds'] else ''}); "
+               f"{f'; {outside} not in the total' if outside else ''}); "
                if 'repeat' in ch else "")
             + f"permission dialogs {ch['permission']['n']}; notices {ch['notice']['n']}; "
-            f"trust dialogs waiting {sum(len(v) for v in (data.get('trust_waiting') or {}).values())}")
+            f"trust dialogs waiting {sum(len(v) for v in (data.get('trust_waiting') or {}).values())}"
+            + (f"; partial, not read: {', '.join(data.get('unavailable_sources') or ['unnamed'])}" if data.get("partial") else ""))
 
 
 def asks_numbers(scope, tool=None):

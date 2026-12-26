@@ -200,7 +200,7 @@ check "$(echo "$J" | j '[r["kind"] for r in d["rows"] if r["channel"]=="notice"]
 check "$(echo "$J" | j 'sorted(d["channels"]["relay"]["kinds"].items())')" "[('answered', 1), ('escalated', 1)]" "relays from record(), both kinds"
 check "$(echo "$J" | j 'd["total"]')" "18" "the total leaves relays and unattended repeats out: 6 ask + 6 handoff + 3 repeat + 2 permission + 1 notice"
 check "$(echo "$J" | j 'd["total"] == sum(c["in_total"] for c in d["channels"].values()), d["outside_total"], sum(c["n"] for c in d["channels"].values()) - d["total"]')" \
-  "True {'relay': 2, 'gate': 2, 'unattended': 2} 6" "  the total is the channels' in_total summed; what each n holds beyond it, in outside_total (evolve-readers)"
+  "True {'relay': 2, 'gate': 2, 'unattended': 2, 'unknown': 0} 6" "  the total is the channels' in_total summed; what each n holds beyond it, in outside_total (evolve-readers)"
 check "$(echo "$J" | j 'sorted(d["channels"]["gate"]["kinds"].items()), d["channels"]["gate"]["in_total"], [r["question"] for r in d["rows"] if r["channel"] == "gate"]')" \
   "[('deliverable:doc', 1), ('manager', 1)] 0 ['', '']" "the Stop gate's corrections by label (event StopGate), unknown and dropped types left out, detail blank, none in the total"
 check "$("$B/interruptions" --days 7 --no-memo | grep '^| refused by the Stop gate .* | 2 | ' | grep 'deliverable:doc 1' | grep -c 'manager 1')" "1" "  and the table prints them on a row of their own"
@@ -563,5 +563,6 @@ False
 True" "a relayed question and a notification from the node keep no words, an open one's are whole; a stalled git holds up neither the refusal nor the hook, its row landing later, and one that timed out reads as confidential"
 
 python3 "$B/../tests/interruptions_scope.py" "$T" || fails=$((fails + 1))
+python3 -B "$B/../tests/mirror_interruptions.py" || fails=$((fails + 1))  # other hosts' transcripts, through the core's mirror
 
 [ "$fails" -eq 0 ] && echo "all ok" || { echo "$fails failed"; exit 1; }

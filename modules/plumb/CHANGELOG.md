@@ -5,6 +5,13 @@
 - `crew-report` skips only a pulled host whole on its `unmirrored_interactive:` line (`mirror-push-split` S7): a host that
   pushes its own transcripts sends some of them, so its sessions that stayed home, or whose copies aged out, are counted
   there, while the header still names it among the mirrored hosts.
+- `interruptions` reads other hosts' mirrored transcripts (wharf's `tend --mirror`) after this host's own: ask, hand-off
+  and repeat rows, each once across hosts, the copy here and its answer first, every row naming its `host`. A row whose
+  folder a confidential scope takes is blanked as one here is. A mirrored session's Stop repeats are `unattended` where
+  dispatch, dispatch-rc or autofinish wrote its first prompt and `unknown` where that prompt was not copied, both outside the total; a fork's own
+  blocks go by its own prompts. A hand-off sent again after an `unknown` one keeps its row, unless the reply before the block handed off too. knowledge-numbers' cell says when a result is partial. JSON gains
+  `peers` (each host's copy age and its sessions of the last 8 days) and `coverage`, the closing line that names what
+  stays this host's alone (mirror-push-split S8).
 - `trim judge` and `trim advise` now blame a thinly read new cohort's escapes floor only when it is also worse than its
   reference — the old cohort, else the four-week baseline (overhead-roi S14, D6-A). A crossed floor at or below its
   reference blames nothing, and a loosening with no readable reference reads `thin`, without masking a failing
