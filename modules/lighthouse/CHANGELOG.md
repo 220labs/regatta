@@ -10,6 +10,10 @@
   longer dates trim's stamp, so a failed week's trim is tried again on the new home. `--hooks` also wires atlas's
   `memory_links.py` at session start, once the vault's memory folder has its repo's new name, and `--check` then fails
   a login without it; a settings file `--hooks` would skip is named unreadable there and on `scratch_allow.py`'s row, not missing.
+- `bin/health` runs `lib/stalls_archive.py` daily (`HEALTH_STALLS_ARCHIVE`, on by default), reading the fleet queue's
+  whole moves log (`dispatch-queue moves --json`) and appending new `depart` and `put` rows, deduplicated by `uid`,
+  to `$STALLS_ARCHIVE` (else `bench/stalls/moves.jsonl` in the core's log dir), logging the oldest row read; a non-zero
+  exit or unreadable archive is logged and adds nothing (jev-gates-split S12).
 - `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
   this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).

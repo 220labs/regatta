@@ -123,6 +123,9 @@
 #
 # Jev drift: lib/jev_drift.py reads this host's gate.jsonl (GATE_LOG) for answers from a version its site never measured;
 # exit 3 posts once, 2 (an unreadable log) keeps the posted state. HEALTH_JEV_DRIFT (on|off).
+# Stalls bench archive: lib/stalls_archive.py appends the fleet queue's `depart` and `put` moves to the bench's archive
+# (`STALLS_ARCHIVE`, else `bench/stalls/moves.jsonl` in the core's log dir); a note only, never a post.
+# HEALTH_STALLS_ARCHIVE (on|off) and HEALTH_STALLS_QUEUE_CMD (replaces dispatch-queue in tests).
 set -uo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # A fetch or push stalled on a half-open connection would hold the job, and launchd skips a
@@ -170,6 +173,7 @@ OVERRIDES="${HEALTH_OVERRIDES:-on}"    # the override read and notice check (ove
 SESSIONS="${HEALTH_SESSIONS:-on}"  # the vendor CLIs' session hooks (`vendor-hooks sessions`)
 QUIET="${HEALTH_QUIET:-on}"  # service logins' per-user indexers, without logging out a session
 JEV_DRIFT="${HEALTH_JEV_DRIFT:-on}"  # Jev answering with a model version outside a site's measured set (jev-gates-split S3)
+STALLS_ARCH="${HEALTH_STALLS_ARCHIVE:-on}"  # plan.stall's bench keeps depart/put moves (not STALLS_ARCHIVE: that names the file)
 ACCOUNT="${HEALTH_ACCOUNT_CMD:-$BIN/account}"
 BARRIER="${HEALTH_BARRIER:-on}"  # Evolve S6 Monday barrier watchdog (deadman ping --fail past Monday deadline)
 state="$LOGDIR/health.last"   # the failure last posted; a repeat posts nothing
@@ -774,6 +778,17 @@ if [ "$JEV_DRIFT" = on ]; then
   fi
 else
   echo "jev drift: off (HEALTH_JEV_DRIFT)"
+fi
+
+if [ "$STALLS_ARCH" = on ]; then
+  sa=$(python3 "$LIB/stalls_archive.py" 2>&1); sarc=$?
+  if [ -n "$sa" ]; then
+    printf '%s\n' "$sa" | sed -e '1s/^/stalls bench: /' -e '2,$s/^/  /'
+  else
+    echo "stalls bench: no output (exit $sarc)"
+  fi
+else
+  echo "stalls bench: off (HEALTH_STALLS_ARCHIVE)"
 fi
 
 if [ "$LOGGED_OUT" = on ] && [ -x "$ACCOUNT" ]; then

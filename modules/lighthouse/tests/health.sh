@@ -23,6 +23,7 @@ export HEALTH_OVERRIDES=off   # the override read's own cases turn it on, with h
 export HEALTH_SCOPES=off   # isolated metadata cases below; other cases do not read scope consoles
 export HEALTH_QUIET=off   # quiet-logins' own cases below name a stand-in, never the real fleet
 export HEALTH_JEV_DRIFT=off   # jev-drift's own cases below write a scratch gate.jsonl
+export HEALTH_STALLS_ARCHIVE=off   # stalls-archive's own cases below use a stand-in dispatch-queue
 unset ASK_GH_API GH_TOKEN GITHUB_TOKEN CLAUDE_REPOS_JSON
 mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/logs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
@@ -983,6 +984,106 @@ has "$T/logs/health.last.jev_drift" "keel.letter-condition answered with jev-1.1
 # _parse_takes reads the live TAKES tuples from review-gate and keel/lib/conditions.py
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import jev_drift as j; print(j._parse_takes(sys.argv[2]), j._parse_takes(sys.argv[3]))' "$T/rg/modules/lighthouse/lib" "$ROOT/modules/wharf/bin/review-gate" "$ROOT/modules/keel/lib/conditions.py")" \
   "('jev-1.13.0', 'jev-1.14.0') ('jev-1.14.0',)" "  _parse_takes reads TAKES from review-gate and keel conditions"
+
+echo "stalls bench archive: daily moves log read, depart/put deduplicated by uid, non-zero exit adds nothing"
+check "$(grep -cF 'STALLS_ARCH="${HEALTH_STALLS_ARCHIVE:-on}"' "$HB")" 1 "stalls archive is on by default"
+HEALTH_CHECK_CMD=true run
+check "$(log | grep -c '^stalls bench: off (HEALTH_STALLS_ARCHIVE)$')" 1 "  HEALTH_STALLS_ARCHIVE=off logs off"
+HEALTH_STALLS_ARCHIVE=on HEALTH_CHECK_CMD=true run
+check "$(log | grep -c "^stalls bench: wharf-runs' dispatch-queue not installed — skipped$")" 1 "  missing dispatch-queue skips without failing"
+cat > "$T/dq-stalls" <<'SH'
+#!/bin/sh
+if [ "$1" != moves ] || [ "$2" != --json ] || [ "$3" != --cached-code ] || [ "$4" != --since ]; then
+  echo "dq-stalls: bad args: $*" >&2; exit 2
+fi
+case "$5" in ''|*[!0-9]*) echo "dq-stalls: bad --since: $5" >&2; exit 2;; esac
+printf '%s\n' "$5" >> "$STALLS_DQ_SINCE"
+if [ -n "${STALLS_DQ_MEET:-}" ]; then   # wait for the other pass, 20 s at most
+  : > "$STALLS_DQ_MEET/$$"; n=0
+  while [ "$(ls "$STALLS_DQ_MEET" | wc -l)" -lt 2 ] && [ "$n" -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
+fi
+if [ -n "${STALLS_DQ_RC:-}" ] && [ "$STALLS_DQ_RC" != 0 ]; then
+  [ -z "${STALLS_DQ_ERR:-}" ] || printf '%s\n' "$STALLS_DQ_ERR" >&2
+  [ ! -f "$STALLS_DQ_OUT" ] || cat "$STALLS_DQ_OUT"
+  exit "$STALLS_DQ_RC"
+fi
+cat "$STALLS_DQ_OUT"
+SH
+chmod +x "$T/dq-stalls"
+STALLS_DQ_OUT="$T/dq-moves.jsonl" STALLS_DQ_SINCE="$T/dq-since.log"
+export STALLS_DQ_OUT STALLS_DQ_SINCE
+: > "$STALLS_DQ_SINCE"
+sarun() { HEALTH_STALLS_ARCHIVE=on HEALTH_STALLS_QUEUE_CMD="$T/dq-stalls" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run; }
+# Single JSONL row -> default archive path in common.LOG_DIR/bench/stalls/moves.jsonl (no STALLS_ARCHIVE set)
+printf '{"at": 1765756800, "branch": "claude/a/b1", "id": "e1", "key": "fleet:k1", "move": "put", "repo": "open-r", "uid": "u1"}\n' > "$STALLS_DQ_OUT"
+DEF_ARCH=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import find_core; sys.path.insert(0, find_core.hooks()); import common; print(common.LOG_DIR / "bench/stalls/moves.jsonl")' "$T/rg/modules/lighthouse/lib")
+rm -f "$DEF_ARCH"
+STALLS_ARCHIVE= sarun
+check "$(log | grep -c '^stalls bench: +1 row(s), 1 kept in .*bench/stalls/moves\.jsonl, oldest 2025-12-15$')" 1 "  single JSONL row archived to default LOG_DIR path with oldest date"
+check "$(wc -l < "$DEF_ARCH" | tr -d ' '):$(tail -1 "$STALLS_DQ_SINCE")" "1:0" "  first read passes --since 0 and writes 1 row"
+# Many JSONL rows: keeps depart and put, drops claim/word, deduplicates on second day and within one stream
+SA="$T/stalls-moves.jsonl"
+printf '%s\n' \
+  '{"at": 1765670400, "id": "e0", "key": "fleet:k0", "move": "claim", "uid": "uc1"}' \
+  '{"at": 1765756800, "branch": "claude/a/b1", "id": "e1", "key": "fleet:k1", "move": "put", "repo": "open-r", "uid": "u1"}' \
+  '{"at": 1765760400, "action": "removed", "branch": "claude/a/b1", "id": "e1", "key": "fleet:k1", "move": "depart", "op": "prove", "proof": {"road": "landed"}, "uid": "u2"}' \
+  '{"at": 1765760500, "id": "e1", "key": "fleet:k1", "move": "word", "uid": "uw1"}' > "$STALLS_DQ_OUT"
+STALLS_ARCHIVE="$SA" sarun
+check "$(log | grep -c '^stalls bench: +2 row(s), 2 kept in .*, oldest 2025-12-14$')" 1 "  many JSONL rows: keeps put/depart only, reports oldest row read"
+check "$(wc -l < "$SA" | tr -d ' ')" 2 "  archive holds 2 rows"
+# Day 2: repeats u1/u2, adds u3 twice -> only one u3 appended
+printf '%s\n' \
+  '{"at": 1765756800, "branch": "claude/a/b1", "id": "e1", "key": "fleet:k1", "move": "put", "repo": "open-r", "uid": "u1"}' \
+  '{"at": 1765760400, "action": "removed", "branch": "claude/a/b1", "id": "e1", "key": "fleet:k1", "move": "depart", "op": "prove", "proof": {"road": "landed"}, "uid": "u2"}' \
+  '{"at": 1765846800, "action": "tombstoned", "branch": "claude/a/b2", "id": "e2", "key": "fleet:k2", "move": "depart", "op": "cancel", "proof": {"road": "cancelled"}, "uid": "u3"}' \
+  '{"at": 1765846800, "action": "tombstoned", "branch": "claude/a/b2", "id": "e2", "key": "fleet:k2", "move": "depart", "op": "cancel", "proof": {"road": "cancelled"}, "uid": "u3"}' > "$STALLS_DQ_OUT"
+STALLS_ARCHIVE="$SA" sarun
+check "$(log | grep -c '^stalls bench: +1 row(s), 3 kept in .*, oldest 2025-12-15$')" 1 "  second day adds only new uid"
+check "$(wc -l < "$SA" | tr -d ' ')" 3 "  3 rows total"
+# Non-zero exit from moves: said on health's line, adds nothing, posts nothing
+printf '{"at": 1765933200, "id": "e3", "key": "fleet:k3", "move": "depart", "uid": "u-bad"}\n' > "$STALLS_DQ_OUT"
+STALLS_DQ_RC=4 STALLS_DQ_ERR="the home did not answer
+the moves log does not read" STALLS_ARCHIVE="$SA" sarun
+check "$(log | grep -c '^stalls bench: dispatch-queue moves exited 4 (the moves log does not read) — nothing added$')" 1 "  non-zero moves exit reported on health's line, by its last word"
+check "$(wc -l < "$SA" | tr -d ' '):$(grep -c u-bad "$SA"):$(log | grep -c '^- posted:')" "3:0:0" "  adds nothing and posts nothing"
+# Non-JSON stdout with exit 0: reported and adds nothing
+printf 'not json\n' > "$STALLS_DQ_OUT"
+STALLS_ARCHIVE="$SA" sarun
+check "$(log | grep -c '^stalls bench: dispatch-queue moves printed no JSON record — nothing added$')" 1 "  non-JSON moves output reported and adds nothing"
+check "$(wc -l < "$SA" | tr -d ' ')" 3 "  archive unchanged after non-JSON output"
+# Unreadable archive (mode 0000 and dangling symlink): reported, adds nothing
+printf '{"at": 1765933200, "id": "e3", "key": "fleet:k3", "move": "depart", "uid": "u4"}\n' > "$STALLS_DQ_OUT"
+chmod 000 "$SA"
+STALLS_ARCHIVE="$SA" sarun
+chmod 600 "$SA"
+check "$(log | grep -c '^stalls bench: archive .* unreadable .* — nothing added$')" 1 "  mode-0000 archive reported and adds nothing"
+ln -s "$T/no-such-stalls.jsonl" "$T/stalls-dangling.jsonl"
+STALLS_ARCHIVE="$T/stalls-dangling.jsonl" sarun
+check "$(log | grep -c '^stalls bench: archive .* unreadable .* — nothing added$')" 1 "  dangling archive symlink reported and adds nothing"
+# The queue's home did not answer (exit 5): the last fetch's rows are archived, and health's line says so
+printf '{"at": 1765933200, "id": "e4", "key": "fleet:k4", "move": "depart", "uid": "u5"}\n' > "$STALLS_DQ_OUT"
+STALLS_DQ_RC=5 STALLS_DQ_ERR="the home did not answer" STALLS_ARCHIVE="$SA" sarun
+check "$(log | grep -c "^stalls bench: +1 row(s), 4 kept in .* (this host's last fetch: the home did not answer)$"):$(grep -c '"u5"' "$SA")" "1:1" "  a cached read is archived and named"
+# A row dated days before the newest archived one, first seen on a later day, is still archived
+printf '{"at": 1765411200, "id": "e5", "key": "fleet:k5", "move": "depart", "uid": "u-late"}\n' > "$STALLS_DQ_OUT"
+STALLS_ARCHIVE="$SA" sarun
+check "$(grep -c '"u-late"' "$SA"):$(sort -u "$STALLS_DQ_SINCE" | tr '\n' ' ')" "1:0 " "  a late line with an old date is archived: every read asks for the whole log"
+# Two passes at once, both past their fetch before either writes: each row once
+sadirect() { HEALTH_STALLS_QUEUE_CMD="$T/dq-stalls" STALLS_ARCHIVE="$1" python3 "$T/rg/modules/lighthouse/lib/stalls_archive.py" 2>&1; }
+python3 -c 'import json
+for i in range(40): print(json.dumps({"at": 1765933200 + i, "id": "e%d" % i, "key": "fleet:p", "move": "depart", "uid": "p%d" % i}))' > "$STALLS_DQ_OUT"
+mkdir -p "$T/dq-meet"
+STALLS_DQ_MEET="$T/dq-meet" sadirect "$T/stalls-two.jsonl" > "$T/stalls-two.a" &
+stalls_a=$!
+STALLS_DQ_MEET="$T/dq-meet" sadirect "$T/stalls-two.jsonl" > "$T/stalls-two.b"
+wait "$stalls_a"
+check "$(ls "$T/dq-meet" | wc -l | tr -d ' '):$(wc -l < "$T/stalls-two.jsonl" | tr -d ' ')" "2:40" "  two passes at once archive each row once"
+# A write cut short (a file-size limit stands in for a full disk): said so, and the next run adds the rest
+stalls_cut=$(ulimit -f 1; sadirect "$T/stalls-cut.jsonl")
+case "$stalls_cut" in *"not fully written ("*"); the next run adds the rest") ok=1;; *) ok="$stalls_cut";; esac
+check "$ok" 1 "  a write cut short is said as such"
+sadirect "$T/stalls-cut.jsonl" > /dev/null
+check "$(grep -o '"uid": "p[0-9]*"}$' "$T/stalls-cut.jsonl" | sort | uniq | wc -l | tr -d ' '):$(grep -c '"uid": "p[0-9]*"}$' "$T/stalls-cut.jsonl")" "40:40" "  the next run adds the missing rows, none twice"
 
 echo "no core: one line, exit 2"
 cp "$HB" "$T/lonely-health"
