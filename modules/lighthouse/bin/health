@@ -120,6 +120,9 @@
 # matter (a confidential scope in this host's registry, or an override this read could not file), and only logged
 # elsewhere: a public install lacking helm's keys raises no weekly alarm. HEALTH_OVERRIDES (on|off);
 # the suite stubs the API with helm's ASK_GH_API.
+#
+# Jev drift: lib/jev_drift.py reads this host's gate.jsonl (GATE_LOG) for answers from a version its site never measured;
+# exit 3 posts once, 2 (an unreadable log) keeps the posted state. HEALTH_JEV_DRIFT (on|off).
 set -uo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # A fetch or push stalled on a half-open connection would hold the job, and launchd skips a
@@ -166,6 +169,7 @@ LOGGED_OUT="${HEALTH_LOGGED_OUT:-on}"  # logged-out logins (`account logged-out 
 OVERRIDES="${HEALTH_OVERRIDES:-on}"    # the override read and notice check (override-intent S1)
 SESSIONS="${HEALTH_SESSIONS:-on}"  # the vendor CLIs' session hooks (`vendor-hooks sessions`)
 QUIET="${HEALTH_QUIET:-on}"  # service logins' per-user indexers, without logging out a session
+JEV_DRIFT="${HEALTH_JEV_DRIFT:-on}"  # Jev answering with a model version outside a site's measured set (jev-gates-split S3)
 ACCOUNT="${HEALTH_ACCOUNT_CMD:-$BIN/account}"
 BARRIER="${HEALTH_BARRIER:-on}"  # Evolve S6 Monday barrier watchdog (deadman ping --fail past Monday deadline)
 state="$LOGDIR/health.last"   # the failure last posted; a repeat posts nothing
@@ -755,6 +759,21 @@ if [ "$SESSIONS" = on ]; then
   fi
 else
   echo "sessions: off (SESSIONS in bin/health)"
+fi
+
+if [ "$JEV_DRIFT" = on ]; then
+  echo "jev drift:"
+  jd=$(python3 "$LIB/jev_drift.py" 2>&1); jdrc=$?
+  printf '%s\n' "$jd" | sed 's/^/  /'
+  if [ "$jdrc" = 0 ]; then rm -f "$state.jev_drift"
+  elif [ "$jdrc" = 3 ]; then
+    jdfails=$(printf '%s\n' "$jd" | sed -n 's/^DRIFT //p' | sed 's/·/-/g' | paste -sd ';' - | sed 's/;/; /g')
+    post_once "$state.jev_drift" "Jev model drift" "${jdfails:-Jev answered with an unmeasured model version}"
+  else
+    echo "jev drift: could not tell (exit $jdrc) — skipped"
+  fi
+else
+  echo "jev drift: off (HEALTH_JEV_DRIFT)"
 fi
 
 if [ "$LOGGED_OUT" = on ] && [ -x "$ACCOUNT" ]; then

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
+  this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
+  whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
 - `account-tokens` tells the `link-logins` it runs on a node to test no held builder (`NODE_UP_NO_RETEST`): that test takes
   minutes, and the call is given 60 s, so a delivered token could be reported as failed (agy-node-ready).
 - The overdraw note names the repo in every scope. The logbook issue used to say "(not named here)" for a confidential

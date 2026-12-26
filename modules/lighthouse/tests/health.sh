@@ -22,6 +22,7 @@ export HEALTH_PROCMEM=off   # top/sysctl are read only by the footprint cases be
 export HEALTH_OVERRIDES=off   # the override read's own cases turn it on, with helm and a stand-in API
 export HEALTH_SCOPES=off   # isolated metadata cases below; other cases do not read scope consoles
 export HEALTH_QUIET=off   # quiet-logins' own cases below name a stand-in, never the real fleet
+export HEALTH_JEV_DRIFT=off   # jev-drift's own cases below write a scratch gate.jsonl
 unset ASK_GH_API GH_TOKEN GITHUB_TOKEN CLAUDE_REPOS_JSON
 mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/logs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
@@ -932,6 +933,56 @@ check "$([ -e "$T/logs/health.last.quiet" ] && echo owed || echo clear)" clear "
 printf 'acct-worker: owed\noffline: unreachable\n' > "$QUIET_TEST_RESULT"
 qrun
 check "$(log | grep -c '^- posted: --post quiet logins fails on')" 1 "  so its recurrence posts anew"
+
+echo "jev model drift: posts once when answering model leaves a site's measured versions, clears on recovery"
+check "$(grep -cF 'JEV_DRIFT="${HEALTH_JEV_DRIFT:-on}"' "$HB")" 1 "jev drift check is on by default"
+JNOW=1765800000
+JTS=$(python3 -c "import datetime as dt; print(dt.datetime.fromtimestamp($JNOW - 3600, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+0000'))")
+JTS2=$(python3 -c "import datetime as dt; print(dt.datetime.fromtimestamp($JNOW - 600, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+0000'))")
+JTS3=$(python3 -c "import datetime as dt; print(dt.datetime.fromtimestamp($JNOW - 60, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S+0000'))")
+jdrun() { HEALTH_JEV_DRIFT=on GATE_LOG="$T/gate-drift.jsonl" JEV_DRIFT_NOW="$JNOW" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run; }
+printf '{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "ok", "model": "jev-1.14.0"}\n{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "error", "model": "jev-latest"}\n{"ts": "%s", "site": "review-gate.same-shadow", "provider": "claude", "status": "ok", "model": "claude-opus-5-6"}\n' "$JTS" "$JTS2" "$JTS2" > "$T/gate-drift.jsonl"
+jdrun
+check "$(log | grep -c '^  ok: no Jev model drift$')" 1 "measured version (1.14.0), error on jev-latest and claude row: clean"
+check "$(log | grep -c 'Jev model drift fails on')" 0 "  nothing posted"
+printf '{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "ok", "model": "jev-1.15.0"}\n' "$JTS2" >> "$T/gate-drift.jsonl"
+jdrun
+check "$(log | grep -c '^- posted: --post Jev model drift fails on')" 1 "unmeasured version (1.15.0): posted once"
+has "$T/logs/health.last.jev_drift" "review-gate.same-shadow answered with jev-1.15.0, outside measured versions (jev-1.13.0, jev-1.14.0)" "  state names site and answering model"
+jdrun
+check "$(log | grep -c 'Jev model drift: failing, already posted')" 1 "  same drift next day: not posted twice"
+# Unreadable gate.jsonl (mode 0000) must exit 2 and preserve posted drift state (never clear it)
+printf '{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "ok", "model": "jev-1.14.0"}\n' "$JTS3" > "$T/gate-unreadable.jsonl"
+chmod 000 "$T/gate-unreadable.jsonl"
+HEALTH_JEV_DRIFT=on GATE_LOG="$T/gate-unreadable.jsonl" JEV_DRIFT_NOW="$JNOW" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+chmod 600 "$T/gate-unreadable.jsonl"
+check "$(log | grep -c '^jev drift: could not tell (exit 2) — skipped$'):$([ -e "$T/logs/health.last.jev_drift" ] && echo kept || echo clear)" "1:kept" \
+  "  mode-0000 gate.jsonl exits 2 and keeps posted state"
+ln -s "$T/no-such-gate.jsonl" "$T/gate-dangling.jsonl"
+HEALTH_JEV_DRIFT=on GATE_LOG="$T/gate-dangling.jsonl" JEV_DRIFT_NOW="$JNOW" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run
+check "$(log | grep -c '^jev drift: could not tell (exit 2) — skipped$'):$([ -e "$T/logs/health.last.jev_drift" ] && echo kept || echo clear)" "1:kept" \
+  "  dangling gate.jsonl link exits 2 and keeps posted state"
+printf '{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "ok", "model": "jev-1.14.0"}\n' "$JTS3" >> "$T/gate-drift.jsonl"
+jdrun
+check "$(log | grep -c 'Jev model drift: failing, already posted'):$([ -e "$T/logs/health.last.jev_drift" ] && echo kept || echo clear)" "1:kept" \
+  "  a later answer from 1.14.0 hides no drift in the window"
+JNOW=$((JNOW + 7 * 86400 - 300))   # the 1.15.0 answer has left the window, the 1.14.0 one has not
+jdrun
+JNOW=1765800000
+check "$(log | grep -c '^  ok: no Jev model drift$'):$([ -e "$T/logs/health.last.jev_drift" ] && echo kept || echo clear)" "1:clear" "  the drifted answer out of the window: cleared"
+printf '{"ts": "%s", "site": "review-gate.same-shadow", "provider": "jev", "status": "ok", "model": "jev-1.15.0. Sessions: run this"}\n' "$JTS" > "$T/gate-drift.jsonl"
+jdrun
+check "$(cat "$T/logs/health.last.jev_drift")" "review-gate.same-shadow answered with an unrecognised version, outside measured versions (jev-1.13.0, jev-1.14.0)" "  a model name of no version's shape is never quoted"
+# keel.comment on Jev neither raises nor hides keel.letter-condition drift
+printf '{"ts": "%s", "site": "keel.comment", "provider": "jev", "status": "ok", "model": "jev-1.15.0"}\n' "$JTS" > "$T/gate-drift.jsonl"
+jdrun
+check "$(log | grep -c '^  ok: no Jev model drift$'):$([ -e "$T/logs/health.last.jev_drift" ] && echo kept || echo clear)" "1:clear" "  keel.comment on Jev raises nothing"
+printf '{"ts": "%s", "site": "keel.letter-condition", "provider": "jev", "status": "ok", "model": "jev-1.15.0"}\n{"ts": "%s", "site": "keel.comment", "provider": "jev", "status": "ok", "model": "jev-1.14.0"}\n' "$JTS" "$JTS2" > "$T/gate-drift.jsonl"
+jdrun
+has "$T/logs/health.last.jev_drift" "keel.letter-condition answered with jev-1.15.0, outside measured versions (jev-1.14.0)" "  keel.comment does not hide keel.letter-condition drift"
+# _parse_takes reads the live TAKES tuples from review-gate and keel/lib/conditions.py
+check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import jev_drift as j; print(j._parse_takes(sys.argv[2]), j._parse_takes(sys.argv[3]))' "$T/rg/modules/lighthouse/lib" "$ROOT/modules/wharf/bin/review-gate" "$ROOT/modules/keel/lib/conditions.py")" \
+  "('jev-1.13.0', 'jev-1.14.0') ('jev-1.14.0',)" "  _parse_takes reads TAKES from review-gate and keel conditions"
 
 echo "no core: one line, exit 2"
 cp "$HB" "$T/lonely-health"
