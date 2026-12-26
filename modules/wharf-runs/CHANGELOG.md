@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix-turn-log-tail (2026-12-26) — Planned two steps to show buried CI and local failures in fix turns within the existing character limit. Fix turns still receive log tails.
 - park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
   workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past
   GitHub's 1,000 rows into disjoint seconds whose runs must add up to it (GitHub's own count stops at 2,500, so there
