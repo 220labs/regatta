@@ -2856,7 +2856,9 @@ def publish_cases(scratch):
     def fixture(name, source=PASSING):
         repo = work / name
         root = repo / "docs"
-        shutil.copytree(source, root)
+        # New files, not copy2's old dates: macOS's nightly sweep (03:35) unlinks a file in the user's temp dir born and
+        # last read over 3 days ago, and a copy dated as a runner's days-old checkout went from under a case (2026-12-26).
+        shutil.copytree(source, root, copy_function=shutil.copyfile)
         (root / "pitch.json").write_text(json.dumps(pl.find_config(source).raw), encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         registry.write_text(json.dumps({"repos": {str(repo.resolve()): {}}, "scopes": {}}), encoding="utf-8")
