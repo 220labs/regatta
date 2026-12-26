@@ -82,8 +82,9 @@ evolve-scope.md once S5 writes it, dream-scope.md until then — names neither i
 timestamp: the freshest member for `need: any`, the oldest for `all`), else `observed`. Five sources are graded
 by their own output over their presence (sense()): carried findings with none in evolve/ nor on a records branch
 `source_missing`; trim by its last night verdict (7 days); a verb with a `config` this host lacks `source_missing`;
-ops-intake by each member's own reconcile time; week-digest `stale` while a mirrored host was pulled over 24 h ago. A member repo or a
-path of another confidential scope (an open scope's glob may list one) is skipped, never judged. The surface diff lists every
+ops-intake by each member's own reconcile time; week-digest `stale` while a mirrored host was pulled over 24 h ago, or
+last pushed its copies here that long ago (judged while one of the last 8 days is held). A member repo or a path of another
+confidential scope (an open scope's glob may list one) is skipped, never judged. The surface diff lists every
 registry repo in no scope and each entry of the log dir and the config dir no source reads (never through
 a link: the config dir links synced cloud folders). The **collector manifest** (`<state>/manifests/<scope>.json`)
 is what a `quiet` receipt (S5) rests on, judged against the last COMPLETE pass's manifest
@@ -1019,7 +1020,7 @@ def _git_json(repo, spec, unread=None):
     return None if raw is None else _json_bytes(raw)
 
 
-MIRROR_FRESH_H = 24     # a transcript mirror pulled longer ago than this leaves week-digest short of a host's sessions
+MIRROR_FRESH_H = 24     # a transcript mirror pulled or pushed longer ago than this leaves week-digest short of a host's sessions
 TRIM_FRESH_DAYS = 7     # trim's night verdict: one a week at least, or Framework overhead reads n 0
 UNREAD_WHY = "a carried findings read did not finish"
 LATER = "9999-12-31"    # a day after every records file: carried_recs reads them all
@@ -1205,9 +1206,10 @@ def _digest_peer():
 
 def _sense_mirror(scope, fenced_by, now):
     """Each host `wharf/transcript-mirror` names (week-digest's mirror_hosts, tend's own rule): its last whole pull
-    (`<MIRROR_DIR>/<host>.at`) past a day leaves week-digest short of that host's sessions. Not judged: a
-    confidential scope (the mirror never copies one), a linked mirror folder (week-digest never reads through one),
-    no mirror configured, or a list that does not read. A host dropped from the list is no longer judged."""
+    (`<MIRROR_DIR>/<host>.at`) past a day leaves week-digest short of that host's sessions; so does the last whole push
+    of a host the list does not name while its folder holds one of the last 8 days (week-digest's pushed_hosts). Not judged: a
+    confidential scope (the mirror never copies one), a linked mirror folder (week-digest never reads through one), a
+    list that does not read (a pulled host cannot be told from a pushed one), or a host off the list with no such copy left."""
     top = getattr(common, "MIRROR_DIR", None)
     dg = _digest_peer() if not scope.confidential else None
     try:
@@ -1217,16 +1219,17 @@ def _sense_mirror(scope, fenced_by, now):
         return None
     try:
         hosts, _, why = dg.mirror_hosts()
+        came = {} if why else {**dict.fromkeys(hosts, "pulled"), **dict.fromkeys(dg.pushed_hosts(hosts), "pushed")}
     except (Exception, SystemExit):   # cq: broad-except a peer's reader; the mirror unjudged, never this run's end
         return None
     old = []
-    for h in [] if why else hosts:
+    for h, how in came.items():
         try:
             t = _stamp(int((top / ("%s.at" % h)).read_text().strip()))
         except (OSError, ValueError):
             t = None
         if t is None or (now - t).total_seconds() / 3600 > MIRROR_FRESH_H:
-            old.append("%s %s" % (h, "never pulled whole" if t is None else "pulled %.0f h ago" % ((now - t).total_seconds() / 3600)))
+            old.append("%s %s" % (h, "never %s whole" % how if t is None else "%s %.0f h ago" % (how, (now - t).total_seconds() / 3600)))
     return {"state": "stale", "why": "transcript mirror: %s, fresh within %d h" % ("; ".join(old), MIRROR_FRESH_H)} if old else None
 
 

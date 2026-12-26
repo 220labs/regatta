@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `evolve coverage` judges a host that pushes its transcripts here (no `wharf/transcript-mirror` line names it) by its last
+  whole push while its mirror folder holds a copy of the last 8 days, stale past 24 h; `week-digest` says `pushed` for it, and names it beside
+  the pulled hosts at 0 sessions too. The JSON keys are as they were (mirror-push-split S6).
 - `scope-pass where` and `evolve where` say `ready no` where the scope registry holds an entry that cannot be judged, as no
   records branch could be named then, and a complete `evolve record` refuses there before it writes.
 - `scope-pass listing` also counts the names each scope repo's history holds, by its refs, its HEAD and its worktrees' HEADs, and the

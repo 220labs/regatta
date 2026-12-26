@@ -262,8 +262,8 @@ out=$("$W" --days 7); check $? 0 "exit 0"
 check "$(echo "$out" | grep -c MIRRORWORD) $(echo "$out" | grep -c PLUMWORD) $(echo "$out" | grep -c ODDWORD)" "2 0 0" \
   "the mirror's open sessions quoted; a confidential scope's folder (in another case) and an unknown layout never"
 check "$(echo "$out" | grep -c '^### .* · mir-[a-z]* · from peer-a$')" 2 "  each mirrored session labelled by its host"
-check "$(echo "$out" | grep -o '^_2 sessions from peer-a.s mirror (pulled 0 min ago)._$')" "_2 sessions from peer-a's mirror (pulled 0 min ago)._" \
-  "  one line counts them by host, with the last whole pull"
+check "$(echo "$out" | grep -o '^_2 sessions from peer-a.s mirror (pushed 0 min ago)._$')" "_2 sessions from peer-a's mirror (pushed 0 min ago)._" \
+  "  one line counts them by host, with the last whole push (no key names it)"
 check "$(echo "$out" | grep -o '^_5 sessions of a confidential')" "_5 sessions of a confidential" \
   "  the mirror's fenced files counted by name with this host's; the unknown layout's not counted as a scope's"
 check "$("$W" --days 7 --json | python3 -c '
@@ -318,6 +318,79 @@ import json, sys
 m = json.load(sys.stdin)["mirror"]
 print(m["state"], m["configured"], sorted((k, v["sessions"], v["pulled_min_ago"] is not None) for k, v in m["hosts"].items()))')" \
   "hosts True [('peer-a', 2, True), ('peer-b', 0, False)]" "  --json: state hosts, configured true, both hosts and their pull stamps"
+# a host the key does not name pushes its copies here: `pushed` beside the others' `pulled`, stamped or not, and named
+# at 0 sessions while it holds a copy of the last 8 days; one whose copies are all older, pruned or links is not
+printf 'user@peer-b\n' > "$MK"
+check "$("$W" --days 7 | grep '^_2 sessions from')" \
+  "_2 sessions from peer-a's mirror (pushed 0 min ago), 0 sessions from peer-b's mirror (no whole pull recorded)._" \
+  "a host off the key is said to push, the key's own to be pulled"
+for h in o p q r; do mkdir -p "$MT/peer-$h/.claude/projects/-Users-z-projects-open"; done
+echo '{}' | tee "$MT/peer-o/.claude/projects/-Users-z-projects-open/s.jsonl" > "$MT/peer-p/.claude/projects/-Users-z-projects-open/s.jsonl"
+python3 -c 'import os, sys, time; t = time.time() - 9 * 86400; os.utime(sys.argv[1], (t, t))' \
+  "$MT/peer-o/.claude/projects/-Users-z-projects-open/s.jsonl"
+ln -s "$MT/peer-p/.claude/projects/-Users-z-projects-open/s.jsonl" "$MT/peer-r/.claude/projects/-Users-z-projects-open/l.jsonl"
+rm -f "$MT/peer-a.at"
+out=$("$W" --days 7)
+check "$(echo "$out" | grep '^_2 sessions from')" \
+  "_2 sessions from peer-a's mirror (no whole push recorded), 0 sessions from peer-b's mirror (no whole pull recorded), 0 sessions from peer-p's mirror (no whole push recorded)._" \
+  "  no stamp: no whole push recorded; a pushed host whose copy holds no prompt named at 0; an aged-out, an emptied or a linked one not"
+date +%s > "$MT/peer-a.at"
+check "$("$W" --days 7 --json | python3 -c '
+import json, sys
+m = json.load(sys.stdin)["mirror"]
+print(m["state"], m["configured"], sorted((k, v["sessions"], v["pulled_min_ago"]) for k, v in m["hosts"].items()))')" \
+  "hosts True [('peer-a', 2, 0), ('peer-b', 0, None), ('peer-p', 0, None)]" "  --json: the same hosts under the same keys"
+cat > "$T/unlisted.py" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+from unittest.mock import patch
+
+loader = importlib.machinery.SourceFileLoader("wd_unlisted", sys.argv[1])
+wd = importlib.util.module_from_spec(importlib.util.spec_from_loader("wd_unlisted", loader))
+loader.exec_module(wd)
+real = pathlib.Path.iterdir
+
+def gone(self):
+    if "peer-a" in self.parts and self.name in ("projects", "transcripts"):
+        raise PermissionError(13, "cannot be listed", str(self))
+    return real(self)
+
+print(wd.pushed_hosts([]), end=" ")
+with patch.object(pathlib.Path, "iterdir", gone):
+    print(wd.pushed_hosts([]))
+PY
+check "$(python3 "$T/unlisted.py" "$W" 2>&1)" "['peer-a', 'peer-p'] ['peer-p']" \
+  "  a host whose folders cannot be listed hides itself alone, never the pushed hosts after it"
+PP="$MT/peer-p/.claude/projects"; ln -s "$T/elsewhere" "$PP/a-away"; echo '{}' > "$PP/-Users-z-projects-open/a-gone.jsonl"
+cat > "$T/vanish.py" <<'PY'
+import importlib.machinery, importlib.util, pathlib, sys
+from unittest.mock import patch
+
+loader = importlib.machinery.SourceFileLoader("wd_vanish", sys.argv[1])
+wd = importlib.util.module_from_spec(importlib.util.spec_from_loader("wd_vanish", loader))
+loader.exec_module(wd)
+P = pathlib.Path
+is_dir, is_file, listed = P.is_dir, P.is_file, P.glob
+
+def away(self, **kw):
+    if self.name == "a-away":
+        raise PermissionError(13, "its target cannot be searched", str(self))
+    return is_dir(self, **kw)
+
+def gone(self, **kw):
+    found = is_file(self, **kw)
+    if self.name == "a-gone.jsonl":
+        self.unlink()
+    return found
+
+with patch.object(P, "is_dir", away):
+    print(wd.pushed_hosts([]), end=" ")
+with patch.object(P, "is_file", gone), patch.object(P, "glob", lambda self, pat: iter(sorted(listed(self, pat)))):
+    print(wd.pushed_hosts([]), end=" ")
+print((P(sys.argv[2]) / "a-gone.jsonl").exists())
+PY
+check "$(python3 "$T/vanish.py" "$W" "$PP/-Users-z-projects-open" 2>&1)" "['peer-a', 'peer-p'] ['peer-a', 'peer-p'] False" \
+  "  a link whose target cannot be searched, or a copy pruned between two asks, hides itself alone, never its host"
+rm -f "$PP/a-away"
 rm -rf "$MT"
 # configured host pulled cleanly with 0 sessions in the window: still named, never silent and never not-configured
 echo peer-b > "$MK"; mkdir -p "$MT"; date +%s > "$MT/peer-b.at"
@@ -328,8 +401,8 @@ check "$("$W" --days 7 | grep -o '^_0 sessions from peer-b.s mirror (pulled 0 mi
 rm -f "$MK"; mkdir -p "$MT/peer-b"; ln -s "$T/elsewhere" "$MT/peer-ln"
 for sc in "" pub; do
   date +%s > "$MT/peer-b.at"
-  check "$("$W" --days 7 ${sc:+--scope "$sc"} | grep -c "^_0 sessions from peer-b's mirror (pulled 0 min ago)\._$") $("$W" --days 7 ${sc:+--scope "$sc"} | grep -c 'not configured\|peer-ln')" "1 0" \
-    "  no key, a host's folder held${sc:+ (--scope $sc)}: its 0 sessions and pull age, never not-configured; a linked folder is no host"
+  check "$("$W" --days 7 ${sc:+--scope "$sc"} | grep -c "^_0 sessions from peer-b's mirror (pushed 0 min ago)\._$") $("$W" --days 7 ${sc:+--scope "$sc"} | grep -c 'not configured\|peer-ln')" "1 0" \
+    "  no key, a host's folder held${sc:+ (--scope $sc)}: its 0 sessions and push age, never not-configured; a linked folder is no host"
   check "$("$W" --days 7 ${sc:+--scope "$sc"} --json | python3 -c 'import json, sys; m = json.load(sys.stdin)["mirror"]; print(m["state"], m["configured"], m["hosts"])')" \
     "hosts False {'peer-b': {'sessions': 0, 'pulled_min_ago': 0}}" "  --json: state hosts, sessions 0, the pull age"
 done

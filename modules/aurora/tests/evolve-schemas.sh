@@ -503,6 +503,36 @@ rm -f "$(cfg_own wharf/transcripts/hostb.at)"
 check "$(st week-digest)" "('stale', 'transcript mirror: hostb never pulled whole, fresh within 24 h')" "  a mirrored host with no stamp: stale"
 printf '99999999999999999999\n' > "$(cfg_own wharf/transcripts/hostb.at)"
 check "$(st week-digest)" "('stale', 'transcript mirror: hostb never pulled whole, fresh within 24 h')" "  a stamp out of range reads as none, never a crash of the run"
+# a host no line names pushes its copies here: judged by the same stamp while its folder holds one
+at() { python3 -c 'import sys, time; print(int(time.time()) - int(sys.argv[1]) * 3600)' "$2" > "$(cfg_own "wharf/transcripts/$1.at")"; }
+at hostb 1
+PF="$(cfg_own wharf/transcripts/hostp)/.claude/projects/-Users-zed-projects-soft-app"; mkdir -p "$PF"
+check "$(st week-digest)" "('observed', None)" "a pushed host whose folder holds no transcript (each pruned): not judged, though no stamp stands"
+echo '{}' > "$T/elsewhere.jsonl"; ln -s "$T/elsewhere.jsonl" "$PF/l.jsonl"; mkdir "$PF/d.jsonl"
+check "$(st week-digest)" "('observed', None)" "  nor one that holds a link and a folder by a transcript's name alone"
+echo '{}' > "$PF/p.jsonl"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp never pushed whole, fresh within 24 h')" "  with a copy held and no stamp: stale, said as pushed"
+python3 -c 'import os, sys, time; t = time.time() - 9 * 86400; os.utime(sys.argv[1], (t, t))' "$PF/p.jsonl"
+check "$(st week-digest)" "('observed', None)" "  its one copy nine days old, not yet pruned: aged out, not judged"
+echo '{}' > "$PF/p.jsonl"
+at hostp 1
+check "$(st week-digest)" "('observed', None)" "  pushed an hour ago: observed"
+at hostp 25
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  pushed 25 hours ago: stale"
+at hostb 26
+check "$(st week-digest)" "('stale', 'transcript mirror: hostb pulled 26 h ago; hostp pushed 25 h ago, fresh within 24 h')" "  beside a pulled host as old: each said its own way"
+mv "$(cfg_own wharf/transcript-mirror)" "$T/mirror-key"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  with no mirror list at all: the pushed host still judged"
+mkdir "$(cfg_own wharf/transcript-mirror)"
+check "$(st week-digest)" "('observed', None)" "  a list that does not read: none judged, as a pulled host cannot be told from a pushed one"
+rmdir "$(cfg_own wharf/transcript-mirror)"
+mv "$(cfg_own wharf/transcripts/hostp)" "$T/hostp-real"; ln -s "$T/hostp-real" "$(cfg_own wharf/transcripts/hostp)"
+check "$(st week-digest)" "('observed', None)" "  a host's folder that is a link: not judged"
+rm -f "$(cfg_own wharf/transcripts/hostp)"; mkdir -p "$(cfg_own wharf/transcripts/hostp)/projects"
+mv "$T/hostp-real/.claude/projects" "$(cfg_own wharf/transcripts/hostp)/projects/transcripts"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  a copy in its archive alone counts as held"
+rm -rf "$(cfg_own wharf/transcripts/hostp)" "$(cfg_own wharf/transcripts/hostp.at)" "$T/hostp-real"
+mv "$T/mirror-key" "$(cfg_own wharf/transcript-mirror)"
 mv "$(cfg_own wharf/transcripts)" "$T/mirror-real"; ln -s "$T/mirror-real" "$(cfg_own wharf/transcripts)"
 check "$(st week-digest)" "('observed', None)" "  a linked mirror folder (week-digest never reads through one): not judged"
 rm -rf "$(cfg_own wharf)" "$T/mirror-real"
@@ -642,7 +672,37 @@ grep -v tool_result "$MP/-Users-zed-projects-house-ops-docs/late.jsonl" > "$MP/-
 both=$("$E" conformance --json --no-record | rule 'r["house/h-deploy"]["applied"]')
 check "$both $("$E" conformance --json --no-record --scope house | rule 'r["house/h-deploy"]["applied"]')" "3 3" \
   "  …nor does this host's own copy, read first, or a copy in no scope that alone holds a call's result, take it from the scope"
-rm -rf "$SD"
+rm -rf "$SD" "$(cfg_own wharf/transcripts)"
+# a pushed copy is cut by its sender: only lines with a cwd (and forked-from ones) leave, so its title line never does, a
+# result's line may not, and a session still being written stops short
+PC="$(cfg_own wharf/transcripts/peer-p)/.claude/projects/-Users-zed-projects-soft-app"; mkdir -p "$PC"
+UH=/Users   # apart from the name after it: whole, the publish gate reads a machine path
+base=$("$E" conformance --json --no-record | rule 'd["transcripts"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')
+check "$base" "(8, 2, 0, 0)" "before a pushed copy: this host's own eight"
+tx "$T/whole.jsonl" pc 0 "git commit --amend -m kept=>ok" "git commit --amend -m lost=>ok" "git commit --amend -m refused=>deny" "git commit --amend -m last=>ok"
+cat > "$T/cut.py" <<'PY'
+import json, sys
+src, out, cwd = sys.argv[1:4]
+rows = [dict(json.loads(line), cwd=cwd) for line in open(src)]
+title = {"type": "ai-title", "aiTitle": "no cwd on this line", "sessionId": "pc"}
+if out.endswith("whole.jsonl"):
+    rows = [title] + rows
+else:
+    del rows[7], rows[3]   # the last call's result, not yet written, and the second's, cut by the sender
+with open(out, "w") as fh:
+    fh.write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+python3 "$T/cut.py" "$T/whole.jsonl" "$PC/pc.jsonl" "$UH/zed/projects/soft-app"
+out=$("$E" conformance --json --no-record); rc=$?
+check "$rc $(echo "$out" | rule 'd["transcripts"], d["mirrored"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')" "1 (9, 1, 3, 2, 1)" \
+  "a pushed copy with no title line, one result cut and the last not yet sent: its calls counted, a missing result unknown, never ok nor blocked"
+python3 "$T/cut.py" "$T/whole.jsonl" "$S1/whole.jsonl" "$UH/zed/projects/soft-app"
+check "$("$E" conformance --json --no-record | rule 'd["transcripts"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')" "(10, 5, 0, 1)" \
+  "  beside the whole session: each call once, by the outcome the whole one knows"
+rm -f "$S1/whole.jsonl"
+head -c 40 "$PC/pc.jsonl" > "$PC/torn.jsonl"; : > "$PC/empty.jsonl"
+check "$("$E" conformance --json --no-record | rule 'd["mirrored"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"]')" "(3, 3, 2)" \
+  "  a copy cut inside its first line, and an empty one: read, no call of either, never a crash"
 rm -rf "$(cfg_own wharf/transcripts)"
 cp "$C/aurora/scopes/vault.json" "$T/vault.good"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["conformance"][0]["when"] = "("; json.dump(d, open(sys.argv[1], "w"))' "$C/aurora/scopes/vault.json"

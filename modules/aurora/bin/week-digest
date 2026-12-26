@@ -13,11 +13,11 @@ the header date and each session's time in the owner's zone (`helm/time-zone` vi
 config reader, else `TZ` or `/etc/localtime`), naming the zone once in the header. It reads the archive
 (~/projects/transcripts, kept past Claude Code's 30-day sweep) and the live transcript
 directory of every login dir (the core's login_dirs), then the transcript mirror: what wharf's `tend --mirror`
-pulled from each other host into the config dir's wharf/transcripts/<host>/ (that host's archive and login dirs,
+pulled from each other host, or that host pushed, into the config dir's wharf/transcripts/<host>/ (its archive and login dirs,
 a confidential scope's folders never copied), each session from there labelled by its host (transcript-mirror,
 embark 2026-11-02 D6: the dream read 371 of 845 sessions, this Mac's alone), with one line at the foot naming each
-mirrored host and its last whole pull (the hosts the mirror holds folders of, where wharf/transcript-mirror names
-none), or "mirror: not configured" when there is neither (outside a
+mirrored host and its last whole pull, or push for one wharf/transcript-mirror does not name (every host the mirror
+holds a folder of, where it names none; else those with a copy of the last 8 days), or "mirror: not configured" when there is neither (outside a
 confidential --scope, whose folders tend never copies). A session found in more than one place (the archive's
 copy and a live one: the archive is a copy of the live file, taken at some point) is merged by event uuid,
 the newest file's copy of a prompt kept, so the prompts only one copy holds all count (the first file seen per
@@ -35,7 +35,7 @@ Read-only.
 source, host — the mirrored host its newest copy came from, null for this one's — and each prompt's `ts`, full `text` and `marked`), `fenced` (the confidential sessions
 counted, `sessions` only), `mirror` (`state`: hosts, not-configured, unreadable, not-opened on a torn registry,
 scoped on a confidential --scope, unsupported on a core without mirror_fence; `configured`, None where the key
-was not read; `hosts` with each host's `sessions` and `pulled_min_ago`; `problems` when the key has any) and `machine` (the launchers' prompts left out: `prompts`, `sessions` that
+was not read; `hosts` with each host's `sessions` and `pulled_min_ago`, a pushed one's last push; `problems` when the key has any) and `machine` (the launchers' prompts left out: `prompts`, `sessions` that
 held one, and `by` launcher) — the input of plumb's `asks` (evolve S1). The text interface adds one
 line for the mirror (or says it is not configured) and one for the launchers' prompts when there were any.
 
@@ -124,8 +124,46 @@ def held_hosts() -> list[str]:
         return []
 
 
+MIRROR_WINDOW_SECS = 8 * 86400   # tend's own: a pushed copy last written before it is past its keep, its host's prune due
+
+
+def _written_since(f, since: float) -> bool:
+    """Whether F is a file, no link, last written at SINCE or later; one a prune takes between the two asks is not."""
+    try:
+        return not f.is_symlink() and f.is_file() and f.stat().st_mtime >= since
+    except OSError:
+        return False
+
+
+def pushed_hosts(pulled: list[str]) -> list[str]:
+    """Each host outside PULLED (mirror_hosts()'s labels) whose mirror folder holds a transcript written inside the
+    mirror's window: one that pushes its copies here (evolve's coverage reads it too). A folder with none left (each
+    aged out, pruned or not), a link at any layer and a link for a file count as nothing held."""
+    out: set[str] = set()
+    since = time.time() - MIRROR_WINDOW_SECS
+    try:
+        roots = mirror_sources()
+    except OSError:
+        return []
+    for root, host in roots:
+        if host in pulled or host in out:
+            continue
+        try:   # a root that cannot be listed hides itself alone, never the hosts after it
+            folders = [d for d in root.iterdir() if not d.is_symlink() and d.is_dir()] if root.is_dir() else []
+        except OSError:
+            continue
+        for d in folders:
+            try:
+                if any(_written_since(f, since) for f in d.glob("*.jsonl")):
+                    out.add(host)
+                    break
+            except OSError:   # a prune took this folder mid-list; the host's others still count
+                continue
+    return sorted(out)
+
+
 def mirror_stamp(host):
-    """Minutes since HOST's last whole pull (tend writes <host>.at beside its folder), or None."""
+    """Minutes since HOST's last whole pull or push (<host>.at, written beside its folder), or None."""
     try:
         return max(0, int((time.time() - int((common.MIRROR_DIR / f"{host}.at").read_text().strip())) // 60))
     except (OSError, ValueError, AttributeError):
@@ -179,16 +217,20 @@ def mirror_lines(
     mirrored: Counter,
     held: list[str],
 ) -> list[str]:
-    """Footer lines reporting the transcript mirror: never silent outside a confidential --scope."""
+    """Footer lines reporting the transcript mirror: never silent outside a confidential --scope. A host the key does
+    not name pushes its copies here, and its line says so; under a key that cannot be read (WHY) none can be told apart."""
+    def counted(h: str) -> str:
+        ago = mirror_stamp(h)   # once per host: a transfer may rewrite the stamp meanwhile
+        did, noun = ("pulled", "pull") if why or h in configured else ("pushed", "push")
+        return f"{mirrored[h]} sessions from {h}'s mirror" + (
+            f" ({did} {ago} min ago)" if ago is not None else f" (no whole {noun} recorded)")
+
     if not mfence:
         return ["_the transcript mirror not read: the regatta core predates mirror_fence — update the regatta plugin._"]
     if confidential_scope:   # tend --mirror never copies confidential scopes: report only if files were in MIRROR_DIR
         if not mirrored:
             return []
-        ago = {h: mirror_stamp(h) for h in mirrored}
-        return ["_" + ", ".join(f"{n} sessions from {h}'s mirror" + (
-            f" (pulled {ago[h]} min ago)" if ago[h] is not None else " (no whole pull recorded)")
-            for h, n in sorted(mirrored.items())) + "._"]
+        return ["_" + ", ".join(counted(h) for h in sorted(mirrored)) + "._"]
     if torn:
         if configured:
             out = [f"_mirror: configured ({', '.join(configured)}), not opened while the registry cannot be read._"]
@@ -206,10 +248,7 @@ def mirror_lines(
         return ["_mirror: not configured (wharf/transcript-mirror) — not opened while the registry cannot be read._"]
     hosts = sorted(set(configured) | set(mirrored) | set(held))
     if hosts:
-        ago = {h: mirror_stamp(h) for h in hosts}   # once per host: a pull may rewrite the stamp meanwhile
-        out = ["_" + ", ".join(f"{mirrored[h]} sessions from {h}'s mirror" + (
-            f" (pulled {ago[h]} min ago)" if ago[h] is not None else " (no whole pull recorded)")
-            for h in hosts) + "._"]
+        out = ["_" + ", ".join(counted(h) for h in hosts) + "._"]
         if problems:
             out.append(f"_mirror: {'; '.join(problems)}._")
         return out
@@ -233,7 +272,8 @@ def mirror_json(
     """The `--json` mirror object, in the states mirror_lines() prints: `state` is `unsupported` (a core without
     mirror_fence: the key was never read), `scoped` (a confidential --scope, which the mirror never carries),
     `not-opened` (a torn registry), `unreadable` (the key exists and cannot be read), `hosts` (a
-    host the key names, or, where it names none, one the mirror holds a folder of: `configured` false) or
+    host the key names or that pushes copies here, or, where it names none, one the mirror holds a folder of:
+    `configured` false; `pulled_min_ago` is a pushed host's last whole push) or
     `not-configured`; `configured` is None where the key was not read or could not be."""
     if not mfence:
         return {"state": "unsupported", "configured": None, "hosts": {}, "supported": False}
@@ -758,7 +798,7 @@ def main() -> int:
                 mirrored[newest[4]] += 1
     launched = {"prompts": sum(machine_by.values()), "sessions": len(machine_keys), "by": dict(sorted(machine_by.items()))}
     configured, problems, why = mirror_hosts() if mfence else ([], [], None)
-    held_names = held_hosts() if mfence and not configured and not why else []
+    held_names = [] if not mfence or why else pushed_hosts(configured) if configured else held_hosts()
     if "--json" in sys.argv:
         print(json.dumps({
             "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "days": days,
