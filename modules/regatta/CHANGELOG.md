@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- vendor-github-parity-redo S5 (2026-12-26): `run_context.session()` names the process of the nearest session a caller is in, for the mark
+  of wharf's `gh-owner`.
 - `libexec/agy-rehearse` stops on a Ctrl-C, a TERM or a closed window that lands while Python finalises a command it ran (it went on
   to the end and could exit 0), and no longer stands still for good on one that lands as it starts to wait for a command.
 - vendor-github-parity-redo S12 (2026-12-26): the run record keeps the run's own repository and branch, each

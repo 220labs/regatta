@@ -87,7 +87,7 @@ anyway: the template's `check.yml` runs `{{COMMAND}}` and fails on purpose, step
 require that `check`, and `pr merge` waits for main's required checks on the PR's head before it
 merges, an admin token included (wharf's `libexec/pr`, `required_contexts`), as automerge does. So
 until its TODO.md's `[check]` item fills the check, every launch stops at a ready PR whose `check` is red; say so in the
-step 6 report. Until step 4's protection holds (a machine-account Mac: the owner applies it on
+step 6 report. Until `main` requires `check` (a repo the machine account made: the owner sets it on
 the laptop), a merge has no check to wait for — which is why that path removes `automerge.yml`
 too. A repo narrows it with `"records"` or `"small"`, or adds `autofinish_exclude` for files
 whose every change gets the top-tier review (autofinish-everything-2026-10-11, D1-A; since the
@@ -130,17 +130,18 @@ Then give it its GitHub twin — every new repo gets one (the owner, 2026-09-26)
 github-repo <path>
 ```
 
-It creates the private `<owner>/<name>` repo (the registry's own repo's owner) (rebase merge only, head deleted on merge), pushes
-`main`, installs the pre-push guard, invites the other Macs' machine account (`repos.json`'s
-`machine_account`) with push, and registers the repo in the registry's `repos.json` through a
-pull request. An adopted repo whose origin is already that owner's gets only the invitation and
-the registration. On a Mac whose token is the machine account it stops: the machine account would create the repo under the
-wrong owner, so it prints the line to run on the laptop — put that line in the report.
-An employer's project passes `--owner <org>` (2026-10-18): the repo is made
+It creates the private repo as the machine account (`repos.json`'s `machine_account`; rebase merge only, head deleted on merge),
+pushes `main`, installs the pre-push guard, invites the owner (the registry's own repo's owner) as admin, starts the transfer to them, and
+registers the repo at `<owner>/<name>` in the registry's `repos.json` through a pull request. **The owner accepts the transfer on GitHub
+within one day: put that in the report**; until then no host clones it by that name. Once it is accepted, run `github-repo <path>`
+again: it points this checkout's origin at the owner's name (GitHub redirects the old one for reads, not for a new pull request), and
+starts a transfer that lapsed again. With `--as-owner` (on the laptop), or where the host holds no machine login, the owner's own login creates it and the machine account is invited with push; an unattended run may not. An adopted repo whose
+origin is already the owner's gets only that invitation and the registration.
+An employer's project passes `--owner <org>` (2026-10-18), on the laptop: the repo is made
 in that org, laptop-only, the machine account uninvited, and its registration is reviewed.
 
 Then bring **each host the new entry names or inherits** up to the registry — every project gets the same settings on each
-(the owner, 2026-10-07): each other Mac accepts the invitation, each Mac clones the repo, trusts it in
+(the owner, 2026-10-07): each other Mac accepts the invitation (none is owed for a repo the machine account made), each Mac clones the repo, trusts it in
 every Claude Code login, and runs a Remote Control host for it (`<name> · <host>` on each;
 `"rc": false` in its `repos.json` entry opts out). This Mac first, then each other one of the entry's `hosts`
 (none in an open scope: its scope's berths, or the fleet, take it) that the ssh alias `wharf-runs/ssh` names; a Linux node
@@ -151,12 +152,12 @@ repos --clone
 ssh <alias> 'git -C <its layer checkout> pull -q --ff-only && <its repos> --clone'
 ```
 
-The first line runs once `github-repo` has said `registered` (a registration that grows a scope's list prints
+The first line runs once `github-repo` has said `registered` and, for a repo the machine account made, the owner has accepted its transfer (a registration that grows a scope's list prints
 knowledge-commit's review step instead: run it, then this); the other Mac's pull brings that line
 over. Read each output for the new repo: `cloned` (the other Mac), `trust … trusted`, and
 `missing <name> · … → writing and loading` then `running`. A clone that says "Repository not
-found" means the invitation was not accepted — `bin/repos --github` on the laptop says which
-side is missing.
+found" means the transfer to the owner, or else the invitation, was not accepted — `bin/repos --github` on the
+laptop says which side is missing.
 
 `github-repo` also sets the GitHub settings automerge needs, once `main` with the workflows is
 pushed: the `hold` label (automerge's only brake — `gh pr edit --add-label hold` fails on a repo
@@ -170,10 +171,12 @@ required `check` cannot apply, `github-repo` gives `main` the baseline instead (
 required, no force-push, no deletion), and never overwrites protection that exists; a `⚠` line
 says what GitHub refused (an org's private repo on GitHub Free answers 403), and `repos --github`
 reports any repo whose `main` is still unprotected.
-They are the owner's (the machine account is no admin), which is why github-repo stops
-there. On a machine-account Mac, `git rm` `.github/workflows/automerge.yml` before step 4's commit anyway:
-an automerge with no required check merges a ready PR at once, unchecked (gh's
-`isImmediatelyMergeable`), and the laptop adds it back once the settings are on.
+The machine account sets them while it holds the repo, by its own plan, which may refuse a private repo's protection.
+Where it creates the repo, `git rm` `.github/workflows/automerge.yml` before step 4's commit anyway: an automerge with
+no required check merges a ready PR at once, unchecked (gh's `isImmediatelyMergeable`). Once the owner has accepted the
+transfer, in this order on the laptop: `gh api -X PUT repos/<owner>/<name>/branches/main/protection --input
+.github/main-protection.json`, whose answer names the required `check`; the file back by a pull request; then
+`repos --github --apply`, for the `hold` label and `allow_auto_merge`. The baseline protection alone requires no check.
 
 The first pull request's `gh pr checks` must show a `check` context; if it reports another
 name, put that name in `main-protection.json`, launch it, and run

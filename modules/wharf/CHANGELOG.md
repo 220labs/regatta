@@ -18,9 +18,21 @@
   repos. It runs `gh pr create` or `gh pr ready` only when a review loop ended clean on the commit the pull request will
   have, onto origin's own main, with the body from a file or the commits; `reviewed --check` gives the verdict alone. Each
   call that ran is logged with its commit and a hash of its text. With no wharf-runs it says that no loop exists and runs gh.
+- vendor-github-parity-redo S5 (2026-12-26): `gate/gh-owner`, still on no PATH, runs one gh command with the owner's own login. In an attended
+  Claude session checkpoint answers `ask` for a text that is one plain `gh-owner` command and writes a single-use mark into it
+  (`hooks/owner_mark.py`); without that mark, for any other spelling, in a run nobody watches, in a vendor's session and where the host's gh is the
+  machine account's it runs nothing. The
+  gate's table and fence hold as for `gh`.
 - `review-gate` lets Jev decide confident pairs again: `jev-1.14.0`, the version `jev-latest` has answered as since
   2026-10-22, joins `TAKES` on its re-measurement (35,169 pairs beside Opus, 54.4% confident, 0.12% disagreements). A
   version outside `TAKES` stays shadow, and a merge now says so once on stderr, naming it.
+- `github-repo` creates a new repository as the registry's `machine_account` where this host holds its login: private,
+  the owner invited as admin and the transfer to them started, registered at the owner's name. The transfer lapses
+  after a day: run again, it starts it again, or points origin at the owner's name once accepted. A name the owner has already, as either
+  login on this host sees it, is refused before anything is created. `--as-owner` keeps the old road (the owner's own login creates and the machine account is invited), as does a host with no
+  machine login; an unattended run is refused both, and `--owner ORG` too unless it is attended. A repository with Git LFS files
+  takes `--as-owner`: the machine's push runs no hook.
+  The confidential fence on `gh` and git covers such a repository under the machine account's name too, where it stands until the transfer.
 - vendor-github-parity-redo S12 (2026-12-26): the gh gate, still dormant, knows the run's own pull request. In a run nobody
   watches it is one whose head is a branch the run record pairs with the run's repository, or the branch checked out
   where gh is called; a write to it refuses, a sibling's runs, and `pr create` is a draft in the run's own repository

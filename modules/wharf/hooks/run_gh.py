@@ -150,7 +150,8 @@ def _spell(text: str) -> list:
 def gh_fence(common: object, repo: str, read: "tuple | None" = None) -> "tuple | None":
     """(fenced, slugs) for a run in REPO, from one read of the registry through the regatta core's COMMON: fenced when
     a confidential scope exists that the run is not in, slugs the `owner/name` of each repository such a scope lists
-    (scope_of_repo's rule per scope, as dispatch's path fence). None when it cannot tell (a torn registry, a crash):
+    (scope_of_repo's rule per scope, as dispatch's path fence), and that name under the registry's `machine_account`,
+    where github-repo makes a repository and GitHub keeps it until the owner accepts the transfer. None when it cannot tell (a torn registry, a crash):
     the caller then denies every gh call. No registry file is no scope (OPEN), as every fence reads it. READ: a
     `common.read_registry()` answer the caller already holds, so a run judged for several starts reads it once."""
     try:
@@ -162,7 +163,7 @@ def gh_fence(common: object, repo: str, read: "tuple | None" = None) -> "tuple |
         conf = common.confidential_scopes(reg=reg if reg is not None else {})
         repos = (reg or {}).get("repos") or {}
         mykey = common.repo_key(str(repo)) if repo else None
-        fenced, slugs = False, set()
+        fenced, slugs, maker = False, set(), (reg or {}).get("machine_account")
         for n, sc in conf.items():
             if mykey and common.scope_of_repo(mykey, reg={"scopes": {n: sc}, "repos": repos})[0] == n:
                 continue
@@ -174,6 +175,9 @@ def gh_fence(common: object, repo: str, read: "tuple | None" = None) -> "tuple |
                     continue
                 if any(common.entry_takes(e, k) for k in {key, common.repo_key(key)} for e in members):
                     slugs.add(slug)
+                    made = "%s/%s" % (maker, slug.split("/")[1])
+                    if isinstance(maker, str) and SLUG_RE.fullmatch(made):
+                        slugs.add(made)
         return fenced, frozenset(slugs)
     except Exception:  # cq: broad-except a fence that cannot be read denies every gh call
         return None
@@ -228,7 +232,7 @@ def claude_rules(fence: "tuple | None" = OPEN) -> list:
 # without `"`, `$`, a backtick, a backslash or `!`. There is no escape character, so taking the quotes off is one
 # substitution and cannot disagree with a shell.
 _WORD = r"(?!=)(?:[A-Za-z0-9_./:=,@%+-]|'[ -&(-~]*'(?!')|\"[ #%-\[\]-_a-~]*\")+"
-PLAIN_RE = re.compile(r"gh(?: +%s)* *" % _WORD)   # `gh` first, the three bytes: no path, wrapper or assignment
+PLAIN_ARGS = r"(?: +%s)* *" % _WORD   # after the program's own bytes: no path, wrapper or assignment
 WORD_RE = re.compile(_WORD)
 QUOTE_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 VENDOR_READS = frozenset((("pr", "view"), ("pr", "list"), ("pr", "ls"), ("pr", "checks"), ("pr", "diff"),
@@ -259,10 +263,10 @@ PLACEHOLDER_RE = re.compile(r"\{[a-z_]+\}|:(?:owner|repo|branch)\b", re.I)
 OWN_REPO_RE = re.compile(r"^/?repos/(?:\{owner\}/\{repo\}|:owner/:repo)(?=/|\?|$)")
 
 
-def plain(command: str) -> "list | None":
-    """gh's words, quotes taken off, when the whole of COMMAND is one gh command of plain words (PLAIN_RE); else None.
-    Nothing here reads a shell: a text a shell could read any other way does not match."""
-    if not isinstance(command, str) or not PLAIN_RE.fullmatch(command):
+def plain(command: str, program: str = "gh") -> "list | None":
+    """The words, quotes taken off, when the whole of COMMAND is one command of PROGRAM, itself a plain word, and plain
+    words; else None. Nothing here reads a shell: a text a shell could read any other way does not match."""
+    if not isinstance(command, str) or not re.fullmatch(re.escape(program) + PLAIN_ARGS, command):
         return None
     words = [QUOTE_RE.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(2), w)
              for w in WORD_RE.findall(command)]

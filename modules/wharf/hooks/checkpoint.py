@@ -165,6 +165,10 @@ try:
     import run_gh  # noqa: E402 — the gh read lists beside this file (runs-gh-split S2): vendor_denied's words road
 except Exception:  # cq: broad-except a run_gh that will not import leaves every gh call to the reader, denied
     run_gh = None
+try:
+    import owner_mark  # noqa: E402 — the owner's login for one gh command they are asked about (owner_call, below)
+except Exception:  # cq: broad-except without it no mark is left, and `gh-owner` refuses every call
+    owner_mark = None
 
 SUMMARY_NAME = "commit-summary.md"
 MAX_DERIVED_LEN = 1200  # cap on a chat-response-derived summary — see derive_summary()
@@ -453,6 +457,45 @@ def gh_read(command):
         return "gh (the read could not be judged: %s)" % type(e).__name__
 
 
+# gh with the owner's own login (docs/vendor-github-parity-redo-2026-12-21.md S5, R12): `gh-owner`, beside the gh gate,
+# runs nothing without a mark, and only a text that is one plain `gh-owner` command gets one, with the owner asked. The
+# mark's name goes into the command the owner sees, so it is this call's alone: another that learns the name is refused
+# with it, but for the one owner_mark's header leaves outside. A command of the Monitor tool, which no hook can rewrite,
+# takes the marks away as any other does, where the hook is wired for that tool.
+OWNER_GH = "gh-owner"
+
+
+def owner_call(command):
+    """gh's words where COMMAND is one plain `gh-owner` command, else None and the session's marks are gone. Never
+    raises: a crash here would let the call past every gate below."""
+    try:
+        words = run_gh.plain(command, OWNER_GH) if owner_mark else None
+        if words is None:
+            owner_mark.clear()
+        return words and words[1:]
+    except Exception:  # cq: broad-except no mark is left, so gh-owner refuses
+        return None
+
+
+def owner_ask(tool_input, words):
+    """The hook's answer to the `gh-owner` call of WORDS: `ask`, with its mark written in, or a refusal."""
+    if VENDOR:
+        return deny(f"⛔ `{OWNER_GH}` runs gh with the owner's own login once they say yes to a prompt, and {VENDOR} "
+                    "has none here. Tell the owner the command instead.")
+    if words[:1] == [owner_mark.FLAG]:
+        return deny(f"⛔ Type the `{OWNER_GH}` command without `{owner_mark.FLAG}`: each call gets its own.")
+    name = None if unattended_mark() else owner_mark.leave(words)
+    if not name:
+        return deny(f"⛔ `{OWNER_GH}` runs gh with the owner's own login once they say yes, so only in an attended "
+                    "session, by its run record. Use `gh`, or tell the owner the command.")
+    return {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "ask",
+        "permissionDecisionReason": f"This runs gh once with this host's own GitHub login, never the machine account's "
+                                    f"(`{owner_mark.FLAG}` ties your answer to this one call).",
+        "updatedInput": {**tool_input, "command": f"{OWNER_GH} {owner_mark.FLAG} {name}"
+                                                  + tool_input["command"][len(OWNER_GH):]}}}
+
+
 # git verbs that never reach a URL nor set one themselves. A local verb can still carry one (`rebase --exec`, `bisect
 # run`, `-c diff.x.textconv=…`), so its text is judged too (R8: a git command that names a fenced slug), but first
 # against every confidential slug, from the registry alone: a commit that names none pays no git call, and a fence that
@@ -529,7 +572,7 @@ def vendor_denied(command):
 def ready_undo(command):
     """The `gh` command that puts a pull request back to draft, as text, or None."""
     for words, _, _ in simple_commands(command):
-        if not words or os.path.basename(words[0]) != "gh":
+        if not words or os.path.basename(words[0]) not in ("gh", OWNER_GH):
             continue
         if ("pr" in words and "ready" in words[words.index("pr") + 1:]
                 and any(w == "--undo" or w.startswith("--undo=") for w in words)):
@@ -826,7 +869,7 @@ def _is_risky_token_stage(words: list) -> bool:
     if not cleaned:
         return False
     exe = os.path.basename(cleaned[0])
-    if exe == "gh":
+    if exe in ("gh", OWNER_GH):
         return "api" in cleaned[1:] or not any(v in cleaned[1:] for v in GH_SAFE_SUBCMDS)
     return _is_unsafe_runner_exe(exe) or exe in RUNNER_TOKEN_NET
 
@@ -936,11 +979,11 @@ def runner_token_cmd(command: str, depth: int = 0, parent_vars: object = None) -
         if not words or words[0] in ("(", ")"):
             continue
         exe = os.path.basename(words[0])
-        if exe == "gh":
+        if exe in ("gh", OWNER_GH):
             if _is_risky_token_stage(words):
                 ep = _token_endpoint_hit(" ".join(words), vars_map)
                 if ep:
-                    return f"gh …/{ep}"
+                    return f"{exe} …/{ep}"
             continue
         if exe in RUNNER_TOKEN_SAFE:
             if exe in ("awk", "gawk", "mawk", "sed"):
@@ -5161,7 +5204,11 @@ def main():
     event = data.get("hook_event_name")
     session = data.get("session_id") or "unknown"
 
+    owner_words = None
+    if event == "PreToolUse" and data.get("tool_name") == "Monitor":
+        owner_call("")   # its shell could carry a mark's name read from the transcript, after the owner's no
     if event == "PreToolUse" and data.get("tool_name") == "Bash":
+        owner_words = owner_call((data.get("tool_input") or {}).get("command", ""))
         cmd = QUOTED_RE.sub("''", (data.get("tool_input") or {}).get("command", ""))
         if PUSH_RE.search(cmd) and not (
                 SAFE_PUSH_RE.match(cmd) and not PUSH_BYPASS_RE.search(cmd)) and not main_push_ok(cmd):
@@ -5290,6 +5337,8 @@ def main():
             # a session in a plain folder or a no-workflow repo still gets gated when it
             # writes into an opted-in sibling (D4), and D1 holds everywhere.
             out = handle_bash((data.get("tool_input") or {}).get("command", ""), ROOT, session)
+            if owner_words is not None and ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+                out = {**(out or {}), **owner_ask(data["tool_input"], owner_words)}
             if out:
                 print(json.dumps(out, ensure_ascii=False))
             if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":

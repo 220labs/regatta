@@ -312,6 +312,11 @@ def nested(between, hole=None):
     rc.stamp(101, {"unattended": "dispatch", "folder": "/outer", "key": "outer", "session": True}, root=root, procs=procs_)
     rc.stamp(102 + between, {"unattended": None, "folder": "/inner", "key": "inner", "session": True}, root=root, procs=procs_)
     up.pop(hole, None)
+    if between == 2 and not hole:   # which session a process is in: the nearest that a launcher stamped
+        rc.stamp(105, {"unattended": None, "folder": "/child", "key": "child"}, root=root, procs=procs_)
+        check([rc.session(p, root=root, procs=procs_) for p in (105, 104, 103, 101, 999)],
+              [(104, "104"), (104, "104"), (101, "101"), (101, "101"), None], "session() names the nearest session's process")
+        os.unlink(os.path.join(root, "105.json"))
     return rc.read(103 + between, root=root, procs=procs_)
 
 

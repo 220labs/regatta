@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """github-repo — give a new local repo its GitHub twin, the moment it is created.
 
-  github-repo <path> [--name NAME] [--owner ORG] [--dry-run]
+  github-repo <path> [--name NAME] [--owner ORG] [--as-owner] [--dry-run]
   github-repo --automerge-lander-hold <repo> [<repo>…] [--dry-run]
 
 The owner, 2026-09-26: "anything that creates a new repo should also create it on GitHub." Every
@@ -13,9 +13,11 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      An adopted repo whose origin is already the owner's — read back from GitHub, with a main
      there — skips to steps 5b and 6 (2026-10-07), and is not registered unless 5b took.
      Its merge policy and pre-push guard are bin/repos --github --apply's and --hooks'.
-  2. The owner is the registry's home repo's (the checkout repos.json sits in), and the token must be that account's:
-     GitHub creates a repo under whoever asks, so the other Mac's machine account would make it in
-     the wrong place. There it stops and prints the line to run on the laptop.
+  2. The account that creates is the registry's `machine_account`: it invites the registry repo's owner as admin and
+     starts the transfer to them, which they accept on GitHub within a day; the registry names the repo as theirs at
+     once (docs/vendor-github-parity-redo-2026-12-21.md, R13). Run again, it points origin at the owner's name, or starts
+     a lapsed transfer again, after the settings and the guard a cut run left out (resume()). The owner's own login creates with `--as-owner`, or where
+     this host holds no machine login, never in an unattended run.
      --owner ORG puts the repo in an org that account belongs to instead (an employer's,
      2026-10-18). An org repo is an employer's: it is cloned on the laptop only and the machine
      account is not invited (the rules on working with the owner "Hosts": each employer gets its own VM;
@@ -40,7 +42,7 @@ scripts/split-production.sh. In order, each step read back rather than assumed:
      a PR required, no force-push, no deletion) where main is still unprotected — never over
      protection that exists, so the required `check` above survives (2026-11-17).
   5. The pre-push guard from templates/code/git-hooks/pre-push, as bin/repos --hooks installs it.
-  5b. repos.json's machine_account (the other Mac's and nodes' login) invited with push — not for
+  5b. On the owner's road, repos.json's machine_account (the other Mac's and nodes' login) invited with push — not for
      --owner; accepted automatically by `bin/repos --accept` wherever that token lives (wharf's
      sync.py at session start, at most once an hour per host, and node-up before cloning on a node;
      `bin/repos --accept` or `bin/repos --clone` still runs it by hand).
@@ -66,6 +68,7 @@ Leaves the committed repair in that worktree for review and landing; publishes n
 
 --dry-run says what it would do and does nothing. Stdlib only; token and API from hooks/common.py.
 """
+import contextlib
 import datetime as dt
 import json
 import os
@@ -74,6 +77,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent  # this module, wharf (B6)
@@ -112,6 +116,8 @@ PUSH_TIMEOUT_S = 1800  # a whole history, not one landing: hundreds of MB outlas
 GIT_PLACE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
 GIT_SECONDS = 120
+# of the login's git config, what the machine's push keeps: the folders git may trust, and the host's road out, for one address too
+PUSH_KEYS = (r"^safe\.directory$", r"^http\.(.*\.)?(proxy|proxysslcainfo|sslcainfo|sslcapath)$")
 
 
 def git_env():
@@ -183,11 +189,12 @@ def main_reader(repo):
     return read
 
 
-def retry_helps(bad, text):
+def retry_helps(bad, text, moves=False):
     """Whether `repos --github --apply` could change a bad baseline line: never for a 403, which is
-    the account's plan refusing protection, nor for a branch GitHub does not have, nor for a
+    the account's plan refusing protection (but where the repo MOVES to another account), nor for a
+    branch GitHub does not have, nor for a
     workflow.json that does not read, which that command refuses again until it is fixed."""
-    return bool(bad) and "HTTP 403" not in text and "not found on GitHub" not in text and "in_place unknown" not in text
+    return bool(bad) and (moves or "HTTP 403" not in text) and "not found on GitHub" not in text and "in_place unknown" not in text
 
 
 def dry_protection(repo, org):
@@ -243,6 +250,8 @@ def main():
             say(msg)
             bad += not ok
         sys.exit(1 if bad else 0)
+    as_owner = "--as-owner" in args
+    args = [a for a in args if a not in ("--dry-run", "--as-owner")]
     name = None
     if "--name" in args:
         i = args.index("--name")
@@ -286,21 +295,46 @@ def main():
     owner = reg[REGISTRY_REPO]["github"].split("/")[0]
     if org and org.lower() == owner.lower():
         org = None  # --owner <the registry's owner> is the default, not an org
-    where = org or owner
     key = str(repo.relative_to(PROJECTS)) if PROJECTS in repo.parents else None
     hosts = [common.LAPTOP] if org else None  # None: register() reads them from placement()
-    # GitHub logins are case-insensitive: compare them so
-    if adopted and adopted.split("/")[0].lower() != where.lower():
-        sys.exit(f"github-repo: {repo} already has an origin ({adopted}) — not {where}'s, nothing to do")
+    # whose the origin is, before GitHub is spoken to; its logins are case-insensitive: compare them so
+    at = adopted.split("/")[0].lower() if adopted else ""
+    known = {str(e.get("github")).lower() for e in reg.values() if isinstance(e, dict)}
+    theirs = not adopted or adopted.lower() not in known
+    # made or to be made by it for the owner: a repo the registry leaves to the machine account is never given away
+    machines = bool(machine and machine.lower() != owner.lower() and not as_owner and not org
+                    and (not at or at == machine.lower() and theirs))
+    if adopted and not machines and at != (org or owner).lower():
+        sys.exit(f"github-repo: {repo} already has an origin ({adopted}) — not {org or owner}'s, nothing to do")
     if os.environ.get("CLAUDE_HOOK_NO_GITHUB"):
         sys.exit("github-repo: CLAUDE_HOOK_NO_GITHUB is set — GitHub is not spoken to")
-    tok = common.token()
+    # the machine account creates (R13) and finishes what it made; an org, --as-owner and the owner's repo are the owner's
+    voice = (common.voice_token() if machines and hasattr(common, "voice_token") else None) or False
+    tok = voice or common.token()
     st, me = common.api("GET", "/user", tok=tok) if tok else (0, None)
     login = (me or {}).get("login")
-    if login != owner:
-        again = " ".join([str(repo)] + (["--name", name] if name != repo.name else []) + (["--owner", org] if org else []))
-        sys.exit(f"github-repo: this machine's GitHub token is {login or 'missing'}, not {owner} — a repo is "
-                 f"created under whoever asks. Run on the laptop: {MOD}/bin/github-repo {again}")
+    is_owner = bool(login and login.lower() == owner.lower())
+    is_machine = bool(machines and login and login.lower() == machine.lower())
+    if tok == voice and not login:   # stored, and dead or not answered: never "missing", and never the laptop's to run
+        sys.exit(f"github-repo: {machine}'s login on this host did not answer (HTTP {st}) — run this again, or sign it in "
+                 "again" + ("" if at or common.unattended_caller() else "; --as-owner creates with the owner's own login"))
+    if not (is_owner or is_machine):
+        again = " ".join([str(repo)] + (["--name", name] if name != repo.name else []) + (["--owner", org] if org else [])
+                         + (["--as-owner"] if as_owner else []))
+        sys.exit(f"github-repo: this machine's GitHub token is {login or 'missing'}, not {f'{machine} or ' if machines else ''}"
+                 f"{owner} — a repo is created under whoever asks. Run on the laptop: {MOD}/bin/github-repo {again}")
+    if common.unattended_caller() and is_owner and not is_machine:
+        sys.exit(f"github-repo: an unattended run creates as {machine or 'the machine account'} only; this token is {login}, "
+                 "the owner's, from an attended session")
+    where = org or (login if is_machine else owner)
+    resumed = bool(at and machines)
+    if resumed:
+        # registered: under this path, or another checkout's (a linked worktree, a second clone)
+        adopted = resume(repo, adopted, owner, tok, is_machine, dry, bool(key and key in reg) or f"{owner}/{name}".lower() in known)
+        if adopted and not key:
+            say(f"{repo} is outside ~/projects — not registered in repos.json")
+        if adopted is True or adopted and not key:
+            return
     if key and key in reg:
         sys.exit(f"github-repo: repos.json already lists {key} — its GitHub repo should exist: bin/repos --clone")
     if adopted:
@@ -311,30 +345,48 @@ def main():
         # Read back, never assumed from the URL (review, 2026-10-14): a typo or a repo never
         # pushed registered anyway, and both Macs' repos --clone then failed on it.
         st, found = common.api("GET", f"/repos/{adopted}", tok=tok)
-        if st != 200 or str(((found or {}).get("owner") or {}).get("login")).lower() != where.lower():
+        if st != 200 or str(((found or {}).get("owner") or {}).get("login")).lower() != adopted.split("/")[0].lower():
             sys.exit(f"github-repo: origin {adopted} does not read back on GitHub (HTTP {st}) — fix the origin, or remove it to create the repo")
-        if not git(repo, "ls-remote", "origin", "refs/heads/main").stdout.strip():
+        if not machines and not git(repo, "ls-remote", "origin", "refs/heads/main").stdout.strip():
             sys.exit(f"github-repo: {adopted} has no main on GitHub — push main first, then run this again")
+        share = not org and not machines   # a repo the machine account made has it as a collaborator already
         if dry:
-            say((f"would invite {machine} to {adopted} and " if not org else "would ")
+            say((f"would invite {machine} to {adopted} and " if share else "would ")
                 + f"register {key} in repos.json " + dry_place(data, key, hosts))
             return
-        if not org and not invite(adopted, tok):
+        if share and not invite(adopted, tok):
             sys.exit(f"github-repo: {key} not registered — the other Macs could not clone it until {machine} is invited")
         # GitHub's spelling of the slug, not what was typed (logins compare case-insensitively)
-        return register(key, found.get("full_name") or adopted, name, hosts, infer=not org)
+        full = found.get("full_name") or adopted
+        return register(key, f"{owner}/{full.split('/', 1)[1]}" if machines else full, name, hosts, infer=not org)
 
     slug = f"{where}/{name}"
+    if is_machine:   # the history too, merges as well (-m): GitHub wants the files of every commit pushed
+        lfs = git(repo, "-c", "log.showRoot=true", "log", "-m", "-1", "--no-show-signature", "--format=%h", "-G^[^#]*filter=lfs",
+                  "main", "--", ":(glob)**/.gitattributes")
+        if lfs.returncode or lfs.stdout.strip():
+            sys.exit(f"github-repo: {repo} " + (f"does not say whether it keeps files in Git LFS: {lfs.stderr.strip()[:200]}"
+                     if lfs.returncode else "keeps files in Git LFS, now or in its history; a pre-push hook uploads them, and the "
+                     "machine account's push runs none — " + ("`git remote remove origin` here (the machine account's empty copy is "
+                     "left to delete), then " if resumed else "") + "create it with --as-owner, from an attended session"))
+    if is_machine:   # the owner's private repo may be hidden from the machine account: each login this host holds is asked
+        seen = [common.api("GET", f"/repos/{owner}/{name}", tok=t)[0] for t in dict.fromkeys((tok, common.token())) if t]
+        if set(seen) != {404}:
+            sys.exit(f"github-repo: {owner}/{name} " + ("exists already, so a new repo could not be transferred there — pass --name"
+                     if 200 in seen else f"may exist already: GitHub did not say (HTTP {seen}) — run this again"))
     st, found = common.api("GET", f"/repos/{slug}", tok=tok)
     if dry:
+        share_dry = ("" if org else f", invite {owner} as admin and transfer ownership to {owner}" if is_machine
+                     else f", invite {machine}")
         say(f"would {'adopt the existing empty' if st == 200 else 'create private'} {slug}, set rebase-only, "
             f"push main ({git(repo, 'rev-list', '--count', 'main').stdout.strip()} commits), "
             + dry_protection(repo, org)
-            + "install pre-push" + ("" if org else f", invite {machine}")
+            + "install pre-push" + share_dry
             + (f", register {key} in repos.json " + dry_place(data, key, hosts) if key else ""))
         return
     if st == 200:
-        if found.get("size", 0) or common.api("GET", f"/repos/{slug}/commits?per_page=1", tok=tok)[0] == 200:
+        # resumed: its origin has just shown no main, so what stands there is a claude/* branch pushed before it
+        if not resumed and (found.get("size", 0) or common.api("GET", f"/repos/{slug}/commits?per_page=1", tok=tok)[0] == 200):
             sys.exit(f"github-repo: {slug} already exists with content — refusing to push into it")
         created = found
     else:
@@ -349,28 +401,86 @@ def main():
     settled = created if st == 200 and isinstance(created, dict) else None  # else ci_settings reads it
     url = (created or {}).get("clone_url") or f"https://github.com/{slug}.git"
     git(repo, "remote", "add", "origin", url)
-    try:
-        push = git(repo, "push", "-q", "-u", "origin", "main", env={"GIT_PUSH_OK": "1"}, timeout=PUSH_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        sys.exit(f"github-repo: {slug} exists, origin set, but the push failed: no end after {PUSH_TIMEOUT_S} s")
-    if push.returncode:
-        sys.exit(f"github-repo: {slug} exists, origin set, but the push failed: {push.stderr.strip()[:200]}")
-    remote = git(repo, "ls-remote", "origin", "refs/heads/main").stdout.split()
+    with _git_auth(tok if is_machine else None) as (gargs, genv):
+        try:
+            push = git(repo, *gargs, "push", "-q", "-u", "origin", "main", env={**genv, "GIT_PUSH_OK": "1"},
+                       timeout=PUSH_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            sys.exit(f"github-repo: {slug} exists, origin set, but the push failed: no end after {PUSH_TIMEOUT_S} s")
+        if push.returncode:
+            sys.exit(f"github-repo: {slug} exists, origin set, but the push failed: {push.stderr.strip()[:200]}")
+        try:
+            remote = git(repo, *gargs, "ls-remote", "origin", "refs/heads/main", env=genv).stdout.split()
+        except subprocess.TimeoutExpired:
+            sys.exit(f"github-repo: main is pushed to {slug}, but origin did not answer the read back — check {url}")
     if not remote or remote[0] != git(repo, "rev-parse", "main").stdout.strip():
         sys.exit(f"github-repo: pushed, but origin's main does not read back as this main — check {url}")
     say(f"{slug} created, private, rebase-only; main pushed ({remote[0][:7]})")
+    if resumed:
+        settled = main_default(slug, tok)
 
+    settle(repo, slug, owner if is_machine else None, tok, settled)
+
+    if not org:
+        if is_machine:
+            if not grant_owner(slug, owner, tok):
+                sys.exit(f"github-repo: {slug} was created and pushed, but granting ownership to {owner} failed — not registered")
+        else:
+            invite(slug, tok)
+    if not key:
+        say(f"{repo} is outside ~/projects — not registered in repos.json")
+        return
+    full = (created or {}).get("full_name") or slug
+    if is_machine and not org:
+        full = f"{owner}/{full.split('/', 1)[1]}"   # the transfer started: the owner's name, as above
+    register(key, full, name, hosts, infer=not org)
+
+
+def hosts_said(hosts):
+    return "hosts: inherited from its scope" if hosts is None else f"hosts: {', '.join(hosts)}"
+
+
+@contextlib.contextmanager
+def _git_auth(tok):
+    """When pushing as machine_account on a host whose default gh credential helper may belong to another login,
+    authenticate git via an ephemeral 0700 GIT_ASKPASS script without writing the token to .git/config or argv. The
+    login's own git config and .netrc are left out, but for what a push needs from the host (PUSH_KEYS): an address
+    rewrite or a stored password there would send the push as another login. No hook runs: it would have the token in its
+    environment."""
+    if not tok:
+        yield (), {}
+        return
+    with tempfile.TemporaryDirectory(prefix="github-repo-auth.") as d:
+        os.chmod(d, 0o700)
+        ask = Path(d) / "askpass.sh"
+        ask.write_text("#!/bin/sh\ncase \"$1\" in\n  *[Uu]sername*) printf '%s\\n' x-access-token ;;\n  *) printf '%s\\n' \"$GITHUB_REPO_GIT_TOK\" ;;\nesac\n", encoding="utf-8")
+        ask.chmod(0o700)
+        # in the environment, not as -c: a proxy's address may hold a password. Counted, they take a caller's place too
+        # Each kind is read on its own: git stops at a value it cannot expand, and a folder's must not take the proxy along
+        kept = [kv for keys in PUSH_KEYS
+                for kv in git("/", "config", "-z", "--type=path", "--get-regexp", keys).stdout.split("\0")[:-1]]
+        env = {f"GIT_CONFIG_{n}_{i}": w for i, kv in enumerate(kept) for n, w in zip(("KEY", "VALUE"), kv.partition("\n")[::2])}
+        yield (("-c", "credential.helper=", "-c", "core.hooksPath=" + os.devnull),
+               {"GIT_ASKPASS": str(ask), "GIT_TERMINAL_PROMPT": "0", "GITHUB_REPO_GIT_TOK": tok,
+                "HOME": d, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_PARAMETERS": "",
+                "GIT_CONFIG_COUNT": str(len(kept)), **env})
+
+
+def settle(repo, slug, to, tok, read=None):
+    """What a repo gets once its main is on GitHub: CI's settings, main's protection and the pre-push guard, for a
+    main that is this clone's own (CI's settings follow its files, over what stands). TO is the account it is about to move to, READ GitHub's answer about it where one was read."""
     # CI and automerge settings, now that main on GitHub carries the workflows: protection that
     # names `check` before check.yml is there would hold every PR, so it comes after the push.
-    # The same helper as bin/repos --github --apply, reading the main just pushed (it read back
-    # as origin's above), with its refusals: nothing for a repo without automerge.yml.
+    # The same helper as bin/repos --github --apply, reading this clone's main (it read back
+    # as origin's), with its refusals: nothing for a repo without automerge.yml.
     on_main = main_reader(repo)
-    bad, ci = common.ci_settings(slug, on_main, tok=tok, apply=True, repo=settled)
+    later = f", once {to} accepts the transfer," if to else ""   # whose plan may allow what the machine's refused
+    bad, ci = common.ci_settings(slug, on_main, tok=tok, apply=True, repo=read)
     if ci:
-        say(("⚠ " if bad else "") + ci + (f" — then {MOD}/bin/repos --github --apply" if bad else ""))
+        say(("⚠ " if bad else "") + ci + (f" — then{later} {MOD}/bin/repos --github --apply" if bad else ""))
     # Every repo's main protected, with or without CI: the baseline (a PR required, no force-push,
     # no deletion) where ci_settings left main unprotected; protection it just set is left alone.
-    # main is the branch just pushed and read back, whatever default `settled` read before the push.
+    # main is the branch just pushed and read back, whatever default READ was before the push.
     if not hasattr(common, "baseline_protection"):  # an older core (installed plugins, unpinned) lacks it
         say("⚠ main baseline protection skipped — an older regatta core lacks it; update the core, "
             f"then {MOD}/bin/repos --github --apply")
@@ -378,29 +488,94 @@ def main():
         bad, base = common.baseline_protection(slug, "main", tok=tok, apply=True,
                                                in_place=common.writes_main_in_place(on_main))
         if base:
-            say(("⚠ " if bad else "") + base + (f" — then {MOD}/bin/repos --github --apply" if retry_helps(bad, base) else ""))
+            say(("⚠ " if bad else "") + base + (f" — then{later} {MOD}/bin/repos --github --apply" if retry_helps(bad, base, bool(to)) else ""))
 
-    hook = repo / ".git" / "hooks" / "pre-push"
+    # the repository's own folder, never a login's core.hooksPath; a linked worktree's .git is a file
+    hook = repo / git(repo, "rev-parse", "--git-common-dir").stdout.strip() / "hooks" / "pre-push"
     # A dangling link is no guard, and writing through it fails: a studio repo's .git came with
     # pre-push → scripts/git-hooks/pre-push, a folder studio never had (2026-09-26 — the crash
     # left it created and pushed but unregistered).
-    if hook.is_symlink() and not hook.exists():
-        hook.unlink()
-    if not hook.exists():
-        hook.write_bytes((MOD / "templates" / "code" / "git-hooks" / "pre-push").read_bytes())
-        hook.chmod(0o755)
-        say("pre-push guard installed")
-
-    if not org:
-        invite(slug, tok)
-    if not key:
-        say(f"{repo} is outside ~/projects — not registered in repos.json")
-        return
-    register(key, (created or {}).get("full_name") or slug, name, hosts, infer=not org)
+    try:
+        if hook.is_symlink() and not hook.exists():
+            hook.unlink()
+        if not hook.exists():
+            hook.parent.mkdir(parents=True, exist_ok=True)
+            hook.write_bytes((MOD / "templates" / "code" / "git-hooks" / "pre-push").read_bytes())
+            hook.chmod(0o755)
+            say("pre-push guard installed")
+    except OSError as e:   # the repo is on GitHub: its owner and its registry line are still owed
+        say(f"⚠ pre-push guard not installed ({type(e).__name__}) — {MOD}/bin/repos --hooks")
 
 
-def hosts_said(hosts):
-    return "hosts: inherited from its scope" if hosts is None else f"hosts: {', '.join(hosts)}"
+def main_default(slug, tok):
+    """Main made the default branch of a repo a first run left unfinished: a claude/* branch pushed before it is the default,
+    and CI's settings follow that one. GitHub's answer about the repo; exits where main is not the default."""
+    st, got = common.api("PATCH", f"/repos/{slug}", {"default_branch": "main"}, tok=tok)
+    if st != 200 or not isinstance(got, dict) or got.get("default_branch") != "main":
+        sys.exit(f"github-repo: main is on {slug}, but GitHub did not make it the default branch (HTTP {st}) — run this again")
+    return got
+
+
+def grant_owner(slug, owner, tok):
+    """Of a repo the machine account made (R13): the owner invited as admin and its transfer to them started, which they
+    accept within a day. True once the transfer started: it gives the owner everything the invitation would, and GitHub
+    may hold a personal repo's collaborator to less than admin, so what it granted is said as it answered."""
+    st_inv, inv = common.api("PUT", f"/repos/{slug}/collaborators/{owner}", {"permission": "admin"}, tok=tok)
+    say(f"{owner} invited to {slug} as admin (GitHub granted: {(inv or {}).get('permissions') or 'not said'})"
+        if st_inv in (201, 204)
+        else f"⚠ {owner} NOT invited to {slug} (HTTP {st_inv})")
+    st_tr, tr = common.api("POST", f"/repos/{slug}/transfer", {"new_owner": owner}, tok=tok)
+    say(f"ownership transfer of {slug} to {owner} started: {owner} accepts it on GitHub within one day, after which it "
+        "lapses; run this again then, which points origin at the new name, or starts a lapsed transfer again"
+        if st_tr in (200, 201, 202)
+        else f"⚠ ownership transfer of {slug} to {owner} not initiated (HTTP {st_tr}: {(tr or {}).get('message')}). If {owner} has "
+             "a repo of that name, which this login may not see: `git remote remove origin` here, then run this again with "
+             "--name NEW")
+    return st_tr in (200, 201, 202)
+
+
+def resume(repo, adopted, owner, tok, is_machine, dry, registered):
+    """Take up a repo the machine account made, from wherever it stands: origin follows an accepted transfer, a pending or
+    lapsed one is started again. The slug the rest of the run adopts, None where main was never pushed (it is created on
+    from there), True where nothing is left to do. Exits where it cannot go on."""
+    st, found = common.api("GET", f"/repos/{adopted}", tok=tok)   # GitHub follows a moved repo's old name
+    full = str((found or {}).get("full_name") or "")
+    if st == 200 and full.lower().startswith(owner.lower() + "/"):
+        moved = None if dry else git(repo, "remote", "set-url", "origin", found.get("clone_url") or f"https://github.com/{full}.git")
+        if moved and moved.returncode:
+            sys.exit(f"github-repo: {owner} has accepted {full}, but origin did not follow: {moved.stderr.strip()[:200]}")
+        say(f"{owner} has accepted {full}: origin {'would follow' if dry else 'follows'} it — then {MOD}/bin/repos --github "
+            "--apply for what the machine account's plan refused, and --clone")
+        return True if registered else full
+    if not is_machine:
+        sys.exit(f"github-repo: {adopted} is the machine account's still, and this host holds no login of it — {owner} accepts "
+                 "the transfer on GitHub, then run this again; a lapsed transfer starts again where that login is")
+    if st != 200:
+        sys.exit(f"github-repo: origin {adopted} does not read back on GitHub (HTTP {st}) — fix the origin, or remove it to create the repo")
+    with _git_auth(tok) as (gargs, genv):
+        try:
+            r = git(repo, *gargs, "ls-remote", "origin", "refs/heads/main", env=genv)
+        except subprocess.TimeoutExpired:
+            sys.exit(f"github-repo: origin {adopted} does not answer — run this again")
+    if r.returncode:
+        sys.exit(f"github-repo: origin {adopted} does not answer: {r.stderr.strip()[:200]}")
+    if not r.stdout.strip():
+        return None
+    # a first run cut after its push never came to the settings; one that registered did, and a main that is not this
+    # clone's would be judged by the wrong files
+    pushed = r.stdout.split()[0] == git(repo, "rev-parse", "main").stdout.strip()
+    if dry:
+        say("would " + (dry_protection(repo, None) + "install pre-push, " if pushed and not registered else "")
+            + f"invite {owner} as admin and transfer ownership to {owner}")
+        return True if registered else adopted
+    if not registered and pushed:
+        settle(repo, adopted, owner, tok, main_default(adopted, tok))
+    elif not registered:
+        say(f"⚠ {adopted}'s main is not this clone's: its settings and the pre-push guard are not set — "
+            f"{MOD}/bin/repos --github --apply, and --hooks")
+    if not grant_owner(adopted, owner, tok):
+        sys.exit(f"github-repo: granting ownership of {adopted} to {owner} failed" + ("" if registered else " — not registered"))
+    return True if registered else adopted
 
 
 def invite(slug, tok):

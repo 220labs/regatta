@@ -340,6 +340,16 @@ def read(pid=None, root=None, procs=None):
         return strictest([])
 
 
+def session(pid=None, root=None, procs=None):
+    """(pid, start) of the nearest session above a process (this one by default) that a launcher stamped, or None. It says
+    which session, never what it may do: read() does. Never raises."""
+    try:
+        root = root or folder(reading=True)
+        return next((p for p in chain(pid, procs)[0] if (_found(root, *p) or {}).get("session")), None)
+    except Exception:  # cq: broad-except a look that cannot finish names no session
+        return None
+
+
 def stamp(pid, fields, root=None, procs=None, now=None):
     """Write the record of PID's process: FIELDS' `unattended` (a label, or None for attended;
     anything else, a missing key included, is recorded unattended as BAD_MARKER), `folder` (an absolute

@@ -4,7 +4,7 @@
 # door, checkpoint's twin, pr on the forges none and git; S3: no push or PR, no fetch), review-gate's tiers and merge against a fake
 # claude and a fake Jev, repos' and github-repo's GitHub side against a fake API, ci-provider against
 # a fake gh and a fake ssh, its overflow runners (test_overflow) too, runner-user and runner-daemon on a stand-in root, ci-circleci against a fake CircleCI API, scopes, finish-stuck-rebase, the
-# agents' pairs, council against stand-in claude, codex and agy, tend's verdict on sync.py's line, carried.py --pull, the notes repo's pre-commit (test_pre_commit_knowledge), the gh gate's table (test_gh_policy) and the gate on a stand-in gh (test_gh_gate), and C1's name rule for this
+# agents' pairs, council against stand-in claude, codex and agy, tend's verdict on sync.py's line, carried.py --pull, the notes repo's pre-commit (test_pre_commit_knowledge), the gh gate's table (test_gh_policy) the gate on a stand-in gh (test_gh_gate) and gh-owner behind checkpoint's ask (test_gh_owner), and C1's name rule for this
 # module's bin/. Scratch paths only; no network.
 # A caller's REGATTA_CONFIG is honoured (an overlay's private values, its keel and plumb); without
 # one each suite makes its own and skips the cases whose peer is not installed, saying so.
@@ -18,13 +18,13 @@ D="$(cd "$(dirname "$0")" && pwd)"
 M="$(cd "$D/.." && pwd)"
 rc=0
 SHELLS="peers test_pr test_pr_local_pass test_forge test_restack test_pr_rerun test_stuck test_review_gate test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_finish_stuck_rebase test_todo_md test_todo_import test_quality test_list_merge test_agents test_council test_council_arm_user test_tend test_carried test_checkpoint"
-ALL_PARTS="plugin names $SHELLS test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_reviewed test_agy_handoff test_sync_worktrees"
+ALL_PARTS="plugin names $SHELLS test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees"
 SHARDS="checkpoint review tools"
 shard_parts() {
   case "$1" in
     checkpoint) echo "test_checkpoint" ;;
     review) echo "test_pr test_pr_local_pass test_forge test_restack test_pr_rerun test_stuck test_review_gate test_finish_stuck_rebase test_agents test_council test_council_arm_user" ;;
-    tools) echo "plugin names peers test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_todo_md test_todo_import test_quality test_list_merge test_tend test_carried test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_reviewed test_agy_handoff test_sync_worktrees" ;;
+    tools) echo "plugin names peers test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_todo_md test_todo_import test_quality test_list_merge test_tend test_carried test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees" ;;
     *) return 2 ;;
   esac
 }
@@ -124,6 +124,10 @@ fi
 if want test_reviewed; then
 echo "== reviewed: a pull request handed over on a reviewed commit alone (attended-review-split S5)"
 python3 -B "$D/test_reviewed.py" || rc=1
+fi
+if want test_gh_owner && [ -f "$D/test_gh_owner.py" ]; then   # held off the twin with it
+echo "== the owner's login for one gh command they are asked about (vendor-github-parity-redo S5)"
+python3 -B "$D/test_gh_owner.py" || rc=1
 fi
 if want test_agy_handoff; then
 echo "== a branch frozen in an Antigravity window, by its exact tip, and the session that receives it (agy-kit S4, S12)"

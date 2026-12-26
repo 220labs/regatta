@@ -8,6 +8,9 @@
 export REGATTA_CONFIG="${REGATTA_CONFIG:-$HOME/.config/regatta}"   # before any case moves HOME: the core and the private files are found there (regatta-modules B1)
 set -u
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/: the tools under test (B6)
+# github-repo's owner road is an attended one (D1-B): a dispatched run carries both markers, and a case meaning an
+# unattended caller sets its own
+unset CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # A scratch registry, never the real one (C3): its folder's name is the registry's home repo, as
 # github-repo reads it from where the file really sits.
@@ -1239,6 +1242,9 @@ def api(method, path, body=None, tok=None, timeout=15):
     calls.append((method, path))
     return (200, {"login": "o"}) if path == "/user" else (404, None)
 gr.common.api, gr.common.token, gr.machine = api, (lambda: "t"), "m"
+import os
+for k in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED"):
+    os.environ.pop(k, None)   # the owner's org road is an attended one (D1-B): a dispatched suite run carries both
 sys.argv = ["github-repo", repo, "--owner", "Org", "--dry-run"]
 out = io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -1300,6 +1306,359 @@ for bad, text, want in ((1, "main protection refused (HTTP 403: Upgrade)", False
     ok = gr.retry_helps(bad, text) is want
     print(f"  {'ok  ' if ok else 'FAIL'} retry_helps({bad}, {text!r}) is {want}")
     fails += not ok
+# D1-B condition: machine_account may create a new repo and grant owner admin + ownership transfer
+calls.clear()
+def m_api(method, path, body=None, tok=None):
+    calls.append((method, path, body))
+    if path == "/user":
+        return 200, {"login": "m"}
+    if method == "GET" and path == "/repos/m/orgrepo":
+        return 404, None
+    if method == "PUT" and path == "/repos/m/orgrepo/collaborators/o":
+        return 201, {}
+    if method == "POST" and path == "/repos/m/orgrepo/transfer":
+        return 202, {}
+    return 404, None
+gr.common.api = m_api
+gr.common.voice_token = lambda: "m-tok"
+sys.argv = ["github-repo", repo, "--dry-run"]
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    try:
+        gr.main()
+    except SystemExit:
+        pass
+said = out.getvalue()
+ok = ("create private m/orgrepo" in said and "invite o as admin and transfer ownership to o" in said)
+print(f"  {'ok  ' if ok else 'FAIL'} machine_account dry-run creates under m and promises owner admin + transfer [{said.strip()}]")
+fails += not ok
+calls.clear()
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    ok_grant = gr.grant_owner("m/orgrepo", "o", "m-tok")
+ok = (ok_grant and ("PUT", "/repos/m/orgrepo/collaborators/o", {"permission": "admin"}) in calls
+      and ("POST", "/repos/m/orgrepo/transfer", {"new_owner": "o"}) in calls)
+print(f"  {'ok  ' if ok else 'FAIL'} grant_owner invites owner as admin and initiates ownership transfer [{calls}]")
+fails += not ok
+# a name the owner has already takes no transfer: nothing is created
+gr.common.api = lambda method, path, body=None, tok=None: (200, {}) if path == "/repos/o/orgrepo" else m_api(method, path, body, tok)
+calls.clear()
+sys.argv = ["github-repo", repo]
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    try:
+        gr.main()
+    except SystemExit as ex:
+        out.write(str(ex))
+ok = "o/orgrepo exists already" in out.getvalue() and not any(c[0] != "GET" for c in calls)
+print(f"  {'ok  ' if ok else 'FAIL'} a name the owner has already is refused before anything is created [{out.getvalue().strip()}]")
+fails += not ok
+# git signs in as the machine account through a helper that holds no token, and with no other login's helper
+with gr._git_auth("m-tok") as (gargs, genv):
+    said = [subprocess.run([genv["GIT_ASKPASS"], q], capture_output=True, text=True, env=genv).stdout.strip()
+            for q in ("Username for 'https://github.com': ", "Password for 'https://github.com': ")]
+    ok = (said == ["x-access-token", "m-tok"] and gargs[:2] == ("-c", "credential.helper=")
+          and "m-tok" not in Path(genv["GIT_ASKPASS"]).read_text())
+    # the login's git config and .netrc stay out, and no hook of the repo or the login sees the token
+    import tempfile
+    box = Path(tempfile.mkdtemp(dir=Path(repo).parent.parent))
+    (box / "gitconfig").write_text('[url "ssh://example.invalid/"]\n\tinsteadOf = https://github.com/\n'
+                                   '[safe]\n\tdirectory = ~\n\tdirectory = /b\n[http]\n\tproxy = http://proxy.invalid\n'
+                                   '[http "https://github.com/"]\n\tsslCAPath = /ca\n\textraHeader = no\n')
+    held_config, os.environ["GIT_CONFIG_GLOBAL"] = os.environ.get("GIT_CONFIG_GLOBAL"), str(box / "gitconfig")
+    gr.git(box, "init", "-q", "--bare", "far")
+    gr.git(box, "clone", "-q", repo, "near")
+    (box / "near/.git/hooks").mkdir(exist_ok=True)
+    (box / "near/.git/hooks/pre-push").write_text(f"#!/bin/sh\nenv > {box}/seen\n")
+    (box / "near/.git/hooks/pre-push").chmod(0o755)
+    asked = [gr.git(box / "near", *a, "ls-remote", "--get-url", "https://github.com/m/x.git", env=e).stdout.strip()
+             for a, e in (((), {}), (gargs, genv))]
+    sent = gr.git(box / "near", *gargs, "push", "-q", str(box / "far"), "main", env=genv)
+    quiet = sent.returncode == 0 and not (box / "seen").exists()
+    gr.git(box / "near", "push", "-q", str(box / "far"), "main:other")
+    with gr._git_auth("m-tok") as (gargs, genv):   # and what the host needs for any push goes along
+        host = [gr.git(box / "near", *gargs, "config", "--get-all", k, env=genv).stdout.split() for k in ("safe.directory", "http.proxy", "http.https://github.com/.sslCAPath", "http.https://github.com/.extraHeader")]
+    quiet = quiet and host == [[os.environ["HOME"], "/b"], ["http://proxy.invalid"], ["/ca"], []]
+    with open(box / "gitconfig", "a") as f:   # a folder git cannot expand stops that reading alone
+        f.write("[safe]\n\tdirectory = ~no-such-login-here/x\n")
+    with gr._git_auth("m-tok") as (gargs, genv):
+        host.append(sorted(v for k, v in genv.items() if k.startswith("GIT_CONFIG_VALUE_") and v in ("/ca", "http://proxy.invalid")))
+    quiet = quiet and host[-1] == ["/ca", "http://proxy.invalid"]
+    alone = (asked == ["ssh://example.invalid/m/x.git", "https://github.com/m/x.git"] and quiet and (box / "seen").exists()
+             and not (Path(genv["HOME"]) / ".netrc").exists() and genv["HOME"] != os.environ.get("HOME"))
+    os.environ.pop("GIT_CONFIG_GLOBAL") if held_config is None else os.environ.update(GIT_CONFIG_GLOBAL=held_config)
+print(f"  {'ok  ' if alone else 'FAIL'} the machine's push meets no rewrite, no .netrc and no hook of the login's {asked} {host} {sent.stderr}")
+fails += not alone
+ok = ok and not Path(genv["GIT_ASKPASS"]).exists()
+print(f"  {'ok  ' if ok else 'FAIL'} the machine's push signs in by an askpass that is gone afterwards {said}")
+fails += not ok
+# the transfer decides, whatever the invitation answered: it gives the owner everything that would
+for invited, moved in ((201, 422), (422, 202)):
+    gr.common.api = lambda method, path, body=None, tok=None: (invited if method == "PUT" else moved, {"message": "refused"})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        granted = gr.grant_owner("m/orgrepo", "o", "m-tok")
+    ok = granted is (moved == 202) and ("NOT invited" in out.getvalue()) is (invited == 422) \
+        and ("--name NEW" in out.getvalue()) is (moved == 422)
+    print(f"  {'ok  ' if ok else 'FAIL'} grant_owner: the invitation {invited}, the transfer {moved} [{granted}]")
+    fails += not ok
+# Adopting an existing machine-owned repo prefers voice_token() on the owner's laptop
+def adopt_api(method, path, body=None, tok=None):
+    if path == "/user":
+        return 200, {"login": "m" if tok == "m-tok" else "o"}
+    if method == "GET" and path == "/repos/m/orgrepo":
+        return 200, {"full_name": "m/orgrepo", "owner": {"login": "m"}}
+    return 404, None
+gr.common.api = adopt_api
+gr.common.token = lambda: "o-tok"
+gr.common.voice_token = lambda: "m-tok"
+orig_git = gr.git
+def fake_git(r, *a, **kw):
+    if "ls-remote" in a:
+        return subprocess.CompletedProcess(a, 0, "abc123\trefs/heads/main\n", "")
+    if a[:3] == ("remote", "get-url", "origin"):
+        return subprocess.CompletedProcess(a, 0, "https://github.com/m/orgrepo.git\n", "")
+    return orig_git(r, *a, **kw)
+gr.git = fake_git
+gr.PROJECTS = Path(repo).resolve().parent
+sys.argv = ["github-repo", repo, "--dry-run"]
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    try:
+        gr.main()
+    except SystemExit as ex:
+        out.write(str(ex))
+gr.git = orig_git
+said = out.getvalue()
+ok = "invite o as admin and transfer ownership to o" in said and "nothing to do" not in said
+print(f"  {'ok  ' if ok else 'FAIL'} adopting existing machine_account repo uses voice_token [{said.strip()}]")
+fails += not ok
+
+# once the transfer to the owner started, the registry names the repo where it will live: o/orgrepo, not m/orgrepo
+registered = []
+orig_grant, orig_register = gr.grant_owner, gr.register
+gr.grant_owner = lambda *a: True
+gr.register = lambda *a, **k: registered.append(a)
+gr.git = fake_git
+sys.argv = ["github-repo", repo]
+out = io.StringIO()
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+    try:
+        gr.main()
+    except SystemExit as ex:
+        out.write(str(ex))
+gr.git, gr.grant_owner, gr.register = orig_git, orig_grant, orig_register
+ok = bool(registered) and registered[0][1] == "o/orgrepo"
+print(f"  {'ok  ' if ok else 'FAIL'} a machine repo whose transfer started is registered at the owner's slug [{registered} {out.getvalue().strip()}]")
+fails += not ok
+
+# D1-B: the owner's road is the owner's alone: an unattended run never takes it, and --as-owner or --owner ORG is
+# refused, not quietly done as the machine
+import os
+def said_for(argv, env=None, tok_login="o"):
+    gr.common.api = lambda method, path, body=None, tok=None, timeout=15: (
+        (200, {"login": tok_login}) if path == "/user" else (404, None))
+    gr.common.token = lambda: "t"
+    gr.common.voice_token = lambda: None
+    for k in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED"):
+        os.environ.pop(k, None)
+    for k, v in (env or {}).items():
+        os.environ[k] = v
+    sys.argv = ["github-repo"] + argv
+    o = io.StringIO()
+    with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+        try:
+            gr.main()
+        except SystemExit as ex:
+            o.write(str(ex))
+    for k in env or {}:
+        os.environ.pop(k, None)
+    return o.getvalue()
+for argv, env, login, want, label in (
+        ([repo, "--as-owner", "--dry-run"], {"CLAUDE_UNATTENDED": "1"}, "o", "an unattended run creates as", "unattended --as-owner"),
+        ([repo, "--dry-run"], {"REGATTA_UNATTENDED": "vendor-build"}, "o", "an unattended run creates as", "unattended, the owner's token"),
+        ([repo, "--as-owner", "--dry-run"], None, "m", "--as-owner", "--as-owner with the machine's token"),
+        ([repo, "--owner", "Org", "--dry-run"], None, "m", "--owner Org", "--owner ORG with the machine's token")):
+    got = said_for(argv, env, login)
+    ok = want in got and ("creates as" in got or "is m, not o " in got)
+    print(f"  {'ok  ' if ok else 'FAIL'} {label}: refused [{got.strip()[:160]}]")
+    fails += not ok
+
+# the whole road on a stand-in GitHub and git: what each run writes there, and what it says
+import json, tempfile
+def road(argv=(), origin="", at=None, seen=None, main="", push=0, slow=False, login="m", env=None, listed="", under="orgrepo", inside=True, stuck=False, early=False, m="m", default="main"):
+    """(what it said, the writes to GitHub, git's calls, register()'s). AT: the slug GitHub gives for ORIGIN's, None for
+    a 404; SEEN: {token: status} for o/orgrepo; LISTED: the slug the registry (a copy) has for the
+    repo, at the key UNDER; EARLY: a claude/* branch is on GitHub before main, DEFAULT the branch GitHub then answers with; M: the registry's machine_account; INSIDE: it lies in the projects folder; STUCK: git cannot write its config."""
+    writes, gits, reg, state = [], [], [], {"origin": origin, "main": main}
+    def api(method, path, body=None, tok=None, timeout=15):
+        if method != "GET":
+            writes.append((method, path))
+            return {"POST /user/repos": (201, {}), "PATCH /repos/m/orgrepo": (200, {**gr.MERGE_POLICY, "full_name": "m/orgrepo", "default_branch": default,
+                    "clone_url": "https://github.com/m/orgrepo.git"})}.get(f"{method} {path}", (202, {}) if path.endswith("/transfer") else (201, {}))
+        if path == "/user":
+            return (200, {"login": login}) if login != "dead" else (401, None)
+        if path == "/repos/o/orgrepo" and not at:
+            return (seen or {}).get(tok, 404), None
+        if at and path == f"/repos/{common_slug(state['origin'])}":
+            return 200, {"full_name": at, "owner": {"login": at.split("/")[0]}, "size": 0, "clone_url": f"https://github.com/{at}.git"}
+        return 200 if early and path.endswith("/commits?per_page=1") else 404, None
+    def fake(r, *a, env=None, timeout=120):
+        gits.append((a, dict(env or {})))
+        done = lambda out="", rc=0, err="": subprocess.CompletedProcess(a, rc, out, err)
+        if "push" in a:
+            state["main"] = "" if push else orig_git(r, "rev-parse", "main").stdout.strip()
+            return done(rc=push, err="hook said no")
+        if "ls-remote" in a:
+            if slow:
+                raise subprocess.TimeoutExpired("git", 120)
+            return done(f"{state['main']}\trefs/heads/main\n" if state["main"] else "")
+        if a[0] == "remote" and a[1] in ("add", "set-url"):
+            if stuck:
+                return done(rc=255, err="could not lock config file")
+            state["origin"] = state["origin"] or a[-1] if a[1] == "add" else a[-1]
+            return done()
+        if a[:3] == ("remote", "get-url", "origin"):
+            return done(state["origin"] + "\n", 0 if state["origin"] else 2)
+        return orig_git(r, *a)
+    common_slug = gr.common.repo_slug
+    keep = {k: getattr(gr, k) for k in ("git", "register", "REGISTRY", "PROJECTS", "machine")}
+    gr.machine = m
+    held = {k: getattr(gr.common, k) for k in ("api", "token", "voice_token", "ci_settings", "baseline_protection")}
+    gr.git, gr.register = fake, lambda *a, **k: reg.append(a)
+    gr.common.api, gr.common.token = api, lambda: "o-tok" if login == "o" or seen else "m-tok"
+    gr.common.voice_token = lambda: "m-tok" if login in ("m", "dead") else None
+    gr.common.ci_settings = lambda *a, **k: (0, "")
+    gr.common.baseline_protection = lambda *a, **k: (1, "main protection refused (HTTP 403: Upgrade)")
+    os.environ.update(env or {})
+    sys.argv = ["github-repo", repo, *argv]
+    d = json.loads(gr.REGISTRY.read_text())
+    if listed:
+        d["repos"][under] = {"github": listed}
+    d["repos"]["odd"] = "no entry"   # one entry that is no object stops no other repo
+    gr.PROJECTS = gr.PROJECTS if inside else Path(repo) / "elsewhere"
+    gr.REGISTRY = Path(tempfile.mkdtemp(dir=Path(repo).parent.parent)) / "repos.json"
+    gr.REGISTRY.write_text(json.dumps(d))
+    o = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(o), contextlib.redirect_stderr(o):
+            gr.main()
+    except SystemExit as ex:
+        o.write(str(ex))
+    finally:
+        for k in env or {}:
+            os.environ.pop(k, None)
+        for k, v in keep.items():
+            setattr(gr, k, v)
+        for k, v in held.items():
+            setattr(gr.common, k, v)
+    return o.getvalue(), writes, gits, reg
+def check(ok, label, got):
+    global fails
+    print(f"  {'ok  ' if ok else 'FAIL'} {label} [{str(got)[:300]}]")
+    fails += not ok
+M, GRANT = "https://github.com/m/orgrepo.git", [("PUT", "/repos/m/orgrepo/collaborators/o"), ("POST", "/repos/m/orgrepo/transfer")]
+said, writes, gits, reg = road()
+pushed = [(a, e) for a, e in gits if "push" in a]
+check(writes == [("POST", "/user/repos"), ("PATCH", "/repos/m/orgrepo")] + GRANT and reg and reg[0][1] == "o/orgrepo"
+      and pushed[0][0][:2] == ("-c", "credential.helper=") and "GIT_ASKPASS" in pushed[0][1],
+      "the machine creates, pushes as itself, grants, and registers the owner's name", (said, writes, reg))
+check("within one day" in said and "once o accepts the transfer," in said, "  it says the day's limit, and the retry the owner's plan may allow", said)
+said, writes, *_ = road(seen={"o-tok": 200})
+check("exists already" in said and not writes, "a private repo of the owner's that only their login sees: nothing is created", said)
+said, writes, *_ = road(seen={"m-tok": 0, "o-tok": 404})
+check("GitHub did not say" in said and not writes, "no answer about that name: nothing is created", said)
+said, writes, _, reg = road(slow=True)
+check("main is pushed" in said and "push failed" not in said and not reg, "a read back that times out is no failed push", said)
+said, writes, _, reg = road(push=1, slow=True)
+check("hook said no" in said and not reg, "a failed push says its own reason", said)
+said, writes, gits, reg = road(origin=M, at="m/orgrepo")
+check(any("push" in a for a, _ in gits) and writes[-2:] == GRANT and reg[0][1] == "o/orgrepo",
+      "after a failed first push a second run pushes and goes on", (said, writes))
+HERE = orig_git(repo, "rev-parse", "main").stdout.strip()
+said, writes, _, reg = road(origin=M, at="m/orgrepo", early=True)
+check(("PATCH", "/repos/m/orgrepo") == writes[-3] and writes[-2:] == GRANT and reg, "  with a claude/* branch there already, which is no main", (said, writes))
+for there in ("", HERE):   # main pushed by this run, or by one cut before it said so
+    said, writes, _, reg = road(origin=M, at="m/orgrepo", early=True, main=there, default="claude/x")
+    check("did not make it the default branch" in said and "protection" not in said and not set(GRANT) & set(writes) and not reg,
+          "  no setting goes onto that branch while it is the default", (said, writes))
+said, writes, *_ = road(early=True, seen={}, origin="", at=None)
+check(writes[:1] == [("POST", "/user/repos")], "  and a new name is made as before", said)
+said, writes, *_ = road(m="o", login="o")
+check(("POST", "/repos/o/orgrepo/transfer") not in writes and "transfer" not in said, "one account as owner and machine: nothing to transfer", (said, writes))
+for text, lfs in ("# *.bin filter=lfs\n", False), ("*.bin filter=lfs diff=lfs merge=lfs -text\n", True), ("", True):
+    Path(repo, ".gitattributes").write_text(text)   # the last: LFS left main's tip, not its history
+    orig_git(repo, "add", ".gitattributes")
+    orig_git(repo, "-c", "user.name=t", "-c", "user.email=t" + "@t", "commit", "-qm", "attributes")
+    said, writes, *_ = road()
+    check(("Git LFS" in said and "--as-owner" in said and "remote remove" not in said and not writes) if lfs else GRANT[-1] in writes,
+          f"LFS files are refused before anything is created, a comment is none ({text!r})", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo")
+check("Git LFS" in said and "`git remote remove origin` here" in said and not writes, "  after a first run the way out names origin", said)
+orig_git(repo, "reset", "-q", "--hard", "HEAD~3")
+who = ("-c", "user.name=t", "-c", "user.email=t" + "@t")
+side = orig_git(repo, *who, "commit-tree", "HEAD^{tree}", "-m", "side").stdout.strip()
+Path(repo, ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n")
+orig_git(repo, "add", ".gitattributes")
+tree = orig_git(repo, "write-tree").stdout.strip()
+orig_git(repo, "reset", "-q", "--hard", orig_git(repo, *who, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m", "merge").stdout.strip())
+said, writes, *_ = road()
+check("Git LFS" in said and not writes, "  nor is one written while merging missed", said)
+orig_git(repo, "reset", "-q", "--hard", "HEAD^1")
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main="a", listed="o/orgrepo")
+check(writes == GRANT and not reg, "a transfer that lapsed starts again, the repo already registered", (said, writes))
+for listed in ("o/orgrepo", ""):
+    said, writes, gits, reg = road(origin=M, at="o/orgrepo", main="a", listed=listed)
+    moved = [a for a, _ in gits if a[:2] == ("remote", "set-url")]
+    check(moved == [("remote", "set-url", "origin", "https://github.com/o/orgrepo.git")] and not writes and bool(reg) is not bool(listed),
+          f"an accepted transfer: origin follows it (registered: {listed})", (said, moved, reg))
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", listed="m/orgrepo")
+check("not o's, nothing to do" in said and not writes, "a repo the registry leaves to the machine account is not given away", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", listed="M/orgrepo", inside=False)
+check("not o's, nothing to do" in said and not writes, "  nor from a checkout that is not at its key", said)
+SET = [("PATCH", "/repos/m/orgrepo")] + GRANT
+guard = Path(repo) / ".git/hooks/pre-push"
+guard.unlink(missing_ok=True)
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main="a")
+check(not guard.exists() and "is not this clone's" in said and "protection" not in said and writes == GRANT and reg,
+      "GitHub's main is another than this clone's: no setting is judged by the wrong files, and what is owed is said", said)
+road(origin=M, at="m/orgrepo", main=HERE, listed="o/orgrepo")
+check(not guard.exists(), "a repo registered already keeps the settings it has", "")
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main=HERE, listed="O/orgrepo", under="elsewhere/orgrepo")
+check(not guard.exists() and writes == GRANT and not reg, "  from another checkout of it too, which is not registered beside it", (said, reg))
+said, writes, *_ = road(["--dry-run"], origin=M, at="m/orgrepo", main=HERE)
+check("main unprotected (its workflow.json lists in_place), install pre-push, invite o" in said and not writes and not guard.exists(), "  its dry run names them all", said)
+guard.parent.rename(guard.parent.with_name("hooks-away"))
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main=HERE)
+check(guard.exists() and writes == SET and reg, "no hooks folder: it is made, and the grant goes on", said)
+guard.unlink(); guard.parent.rmdir(); guard.parent.write_text("")
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main=HERE)
+check("guard not installed" in said and writes == SET and reg, "a guard that cannot be written is said, and the grant goes on", said)
+guard.parent.unlink(); guard.parent.with_name("hooks-away").rename(guard.parent)
+said, writes, _, reg = road(origin=M, at="m/orgrepo", main=HERE)
+check(guard.exists() and "main protection refused" in said and writes == SET and reg, "a run cut after its push: the next one sets the settings and the guard", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", inside=False)
+check(said.rstrip().endswith("not registered in repos.json") and writes == GRANT, "outside the projects folder a second run ends well", said)
+said, _, gits, _ = road(origin=M, at="o/orgrepo", main="a", inside=False)
+check(said.rstrip().endswith("not registered in repos.json") and "nothing to do" not in said, "  and once it is accepted", said)
+said, _, _, reg = road(origin=M, at="o/renamed", main="a")
+check(reg and reg[0][1] == "o/renamed", "accepted and renamed: registered at its present name", (said, reg))
+said, _, _, reg = road(origin=M, at="o/orgrepo", main="a", stuck=True)
+check("origin did not follow: could not lock" in said and not reg, "origin that cannot be set is said", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", slow=True)
+check("does not answer — run this again" in said and not writes, "an origin that does not answer the second run", said)
+said, writes, *_ = road(login="dead")
+check("did not answer (HTTP 401)" in said and "--as-owner" in said and not writes, "a dead machine login is named, with the way round it", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", login="dead")
+check("did not answer (HTTP 401)" in said and "--as-owner" not in said and not writes, "  which is none for a repo it made", said)
+said, writes, *_ = road(origin=M, at="m/orgrepo", main="a", login="o")
+check("holds no login of it" in said and not writes, "the machine's repo on a host with the owner's login alone: says who accepts", said)
+said, writes, *_ = road(origin="https://github.com/o/orgrepo.git", at="o/orgrepo", main="a")
+check("Run on the laptop" in said and "nothing to do" not in said and not writes, "the owner's repo with the machine's token: the laptop's line", said)
+said, *_ = road(origin="https://github.com/someone/else.git", env={"CLAUDE_HOOK_NO_GITHUB": "1"})
+check("already has an origin (someone/else) — not o's" in said, "a stranger's origin is refused first", said)
+said, *_ = road(["--as-owner"], login="third")
+check(said.rstrip().endswith("--as-owner"), "the laptop's line keeps --as-owner", said)
 sys.exit(1 if fails else 0)
 EOF
 
