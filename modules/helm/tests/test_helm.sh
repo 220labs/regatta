@@ -3518,8 +3518,8 @@ PY
   out=$(tk "$ta")
   has "$out" "helm tick: armed — armed by test-sam" "3 h after arming: armed"
   check "$(call "print(sorted((x['tool'], nm(x)) for x in c))")" \
-    "[('autofinish-run', 'wt:net'), ('dispatch', 'cap-step'), ('dispatch', 'gone-step'), ('dispatch', 'unsure-two')]" \
-    "the acting tick: S1, S2 and the classified run re-dispatched, S4 relaunched — the locked step not"
+    "[('autofinish-run', 'wt:net'), ('dispatch', 'cap-step'), ('dispatch', 'gone-step')]" \
+    "the acting tick: S1 and S2 re-dispatched, S4 relaunched — plan.stall in shadow raises unsure-two, locked step refused"
   check "$(call "x=[x for x in c if nm(x) == 'gone-step'][0]; e=x['env']; print(e['DISPATCH_DEPTH'], e['DISPATCH_MANAGER'], e['DISPATCH_MANAGER_HOST'], e['DISPATCH_MANAGER_ACCOUNT'], e['DISPATCH_PLAN'], e['DISPATCH_PLAN_SPACE'], 'CLAUDE_CODE_SESSION_ID' in e)")" \
     "0 mgr-b3 testhost /x/acct b3p b3-space False" "  S1: the same step again (depth 1 → DISPATCH_DEPTH 0), its skipper's five values, never the caller's session"
   check "$(call "x=[x for x in c if nm(x) == 'gone-step'][0]; e=x['env']; print(e['DISPATCH_SKIPPER'], e['DISPATCH_SKIPPER_HOST'], e['DISPATCH_SKIPPER_ACCOUNT'], e['DISPATCH_SHIP'])")" \
@@ -3530,25 +3530,26 @@ PY
     "2 False stalls: started (retry 1 of 2) aft" "  S2: the next step, so its depth as recorded (dispatch adds one); no skipper it never had"
   check "$(call "print([x['argv'][1:] for x in c if x['tool'] == 'autofinish-run'][0])")" "['--by', 'chain', '--rule', 'C']" \
     "  S4: autofinish-run --by chain, the stopped run's rule"
-  check "$(call "x=[x for x in c if nm(x) == 'unsure-two'][0]; print(x['env']['DISPATCH_DEPTH'], 'an unsure end the classifier said to retry' in x['argv'][x['argv'].index('--note') + 1])")" \
-    "0 True" "  the unsure run the classifier said yes to: re-dispatched as an S1"
-  check "$(ncalls "$X/claude-calls")" "1" "the classifier: one call through bin/gate"
-  check "$(python3 -c "import json; p=json.loads(open('$X/claude-calls').readline())['prompt']; print('u0: Topic unsure-two' in p, 'u1:' in p, 'unsure-step' in p)")" "True False False" \
-    "  one item: the unsure run with no depth was raised without one"
+  check "$(ncalls "$X/claude-calls")" "1" "the classifier: one call through bin/gate (even in shadow)"
+  check "$(python3 -c "import json; p=json.loads(open('$X/claude-calls').readline())['prompt']; print('u0: Topic unsure-two' in p, 'u1:' in p, 'unsure-step' in p, 'Prefer no when unsure' in p)")" "True False False False" \
+    "  one item (no-depth unsure-step raised without it), and 'Prefer no when unsure' dropped from context (D2 A)"
   check "$(python3 -c "import json; r=[json.loads(l) for l in open('$X/gate.jsonl')][-1]; print(r['site'], r['provider'], r['status'], r['items'])")" "plan.stall claude ok 1" \
     "  logged by the gate as site plan.stall"
   has "$out" "S1 testhost demo locked-step: refused — its worktree's lock is held by session other-se, inside OWNER_TTL (2 h)" \
     "the strict lock rule: a lock not handed over, inside OWNER_TTL, refuses"
   has "$out" "classifier: retry" "  the classifier's answer is on the line"
+  has "$out" "plan.stall is in shadow (classifier said retry) — raised until benched" "  shadow raises the stall instead of retrying"
   check "$("$HM" state b3p | python3 -c "import json,sys; print([(t['id'], t['status']) for t in json.load(sys.stdin)['tasks']])")" "[('gone-step', 'blocked')]" \
     "a skippered run's plan hears it: blocked, never failed"
   check "$(logq "print(sorted(set((l['topic'], l['action']) for l in L if l['t'] == $ta and l['action'] in ('retry', 'refused'))))")" \
-    "[('cap-step', 'retry'), ('gone-step', 'retry'), ('locked-step', 'refused'), ('net-launch', 'retry'), ('unsure-two', 'retry')]" \
+    "[('cap-step', 'retry'), ('gone-step', 'retry'), ('locked-step', 'refused'), ('net-launch', 'retry')]" \
     "  every action and refusal is a line in stalls.jsonl"
+  check "$(logq "u=[l for l in L if l['topic']=='unsure-two' and l.get('classifier')][-1]; print(u['action'], u['classifier']['label'], u['classifier']['provider'], 'p' in u['classifier'], 'model' in u['classifier'])")" \
+    "raise retry claude True True" "  shadow line carries classifier label, p, provider and model"
 
   git -C "$D" branch -f claude/t/2026-10-14-unsure-two "$(git -C "$D" commit-tree -m moved "$(git -C "$D" rev-parse 'main^{tree}')" -p main)"
   out=$(tk "$((ta+300))")
-  check "$(ncalls) $(ncalls "$X/claude-calls")" "4 1" "5 min later: nothing again, and no second classifier call though its tip moved"
+  check "$(ncalls) $(ncalls "$X/claude-calls")" "3 1" "5 min later: nothing again, and no second classifier call though its tip moved"
   has "$out" "S1 testhost demo gone-step: waits — redispatch 2 of 2 due" "  the second retry waits out its 40 min"
 
   # the retry FAILED at fire time (dispatch's own refusal in its log): not a spent retry
@@ -3557,7 +3558,7 @@ PY
   has "$out" "follow-up testhost demo gone-step: at fire time: FAILED: screen did not start" "a retry FAILED at fire time is read from its dispatch log"
   has "$out" "S1 testhost demo gone-step: waits — redispatch 1 of 2 due" "  and not counted: retry 1 again, after a fresh 10 min"
   out=$(tk "$((ta+1260))")
-  check "$(call "print([nm(x) for x in c[4:]], c[4]['argv'][c[4]['argv'].index('--note') + 1][:34])")" "['gone-step'] stalls: re-dispatched (retry 1 of " \
+  check "$(call "print([nm(x) for x in c[3:]], c[3]['argv'][c[3]['argv'].index('--note') + 1][:34])")" "['gone-step'] stalls: re-dispatched (retry 1 of " \
     "  then re-dispatched once more, still retry 1 of 2; nothing else is due"
 
   # its run appears (and dies): the plan hears `running`, and the retry is spent
@@ -3569,9 +3570,9 @@ PY
     "  and its plan hears running"
   has "$out" "S1 testhost demo gone-step: waits — redispatch 2 of 2 due" "  its run gone too: retry 2 waits 40 min after retry 1"
   out=$(tk "$((ta+3700))")
-  check "$(call "print(sorted(nm(x) for x in c[5:]))")" "['cap-step', 'gone-step', 'unsure-two', 'wt:net']" \
-    "40 min on: the second retry of each, the relaunch included"
-  check "$(call "g=[x for x in c[5:] if nm(x) == 'gone-step'][0]['argv']; print(g[g.index('--note') + 1][:34])")" "stalls: re-dispatched (retry 2 of " "  retry 2 of 2"
+  check "$(call "print(sorted(nm(x) for x in c[4:]))")" "['cap-step', 'gone-step', 'wt:net']" \
+    "40 min on: the second retry of each, the relaunch included (unsure-two stays raised in shadow)"
+  check "$(call "g=[x for x in c[4:] if nm(x) == 'gone-step'][0]['argv']; print(g[g.index('--note') + 1][:34])")" "stalls: re-dispatched (retry 2 of " "  retry 2 of 2"
   rec 17-gone-r2.json gone-step started=$((ta+3750)) pid=99999999 proc_start=x depth=1 brief_blob='"b10b"' session=sid-gone-r2 \
     manager=mgr-b3 manager_host=testhost manager_account=/x/acct plan=b3p plan_space=b3-space
   out=$(tk "$((ta+6200))")
@@ -3579,14 +3580,113 @@ PY
   # stuck-ships S3: a launch's tip past RETRIES sets the lander's key stuck (autofinish armed here), never a landing raise
   has "$out" "S4 testhost demo net-launch: waits — 2 retries spent on this launch's tip" "  a launch's tip too: no raise on its landing key"
   has "$out" "S5 testhost demo net-launch: raised — stuck: the API-error end's relaunches are spent on this tip" "  the lander's key raised stuck instead"
-  check "$(ncalls)" "10" "  one call alone"
+  check "$(ncalls)" "8" "  one call alone"
   check "$(call "print(c[-1]['argv'][:3] == ['lander', 'stuck', '--worktree'])")" "True" "  \`lander stuck\`: the key's state through autofinish-run, its one writer"
   check "$("$HM" state b3p | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks'][0]; print(t['status'], t['progress'][:28])")" "blocked stalled S1 — raised: 2 retri" \
     "  its plan hears blocked, with why"
 
   check "$(CLAUDE_UNATTENDED=dispatch "$HM" tick --disarm | head -1)" "helm tick: disarmed — not armed (helm tick --arm) — verdicts and the log only, nothing called" "--disarm"
   rm -f "$X"/dlogs/*; out=$(tk "$((ta+9000))")
-  check "$(ncalls)" "10" "  disarmed: nothing called"
+  check "$(ncalls)" "8" "  disarmed: nothing called"
+
+  # jev-gates-split S11: cached classifier on wait -> raise + model/p/provider + shadow toggle
+  cat > "$T/shadow_cached.py" <<'PY'
+import json, os, sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+root = Path(sys.argv[2]); root.mkdir(parents=True, exist_ok=True)
+os.environ["STALLS_LOG"] = str(root / "stalls.jsonl")
+os.environ["STALLS_STATE_DIR"] = str(root / "state")
+t0 = 1760500000
+os.environ["STALLS_NOW"] = str(t0 - 20000)
+import helmlib, stalls, stalls_tick as k
+k.arm("test-owner")
+host = helmlib.host()
+stall = {"host": host, "repo": "demo", "branch": "claude/t/2026-10-14-q-unsure", "tip": "abc123",
+         "topic": "q-unsure", "class": None, "action": "classify", "rule": "unsure",
+         "run": "r-q.json", "key_kind": "step", "key": [host, "demo", "q-unsure", "b1"],
+         "depth": 1, "end_reason": "idle 60 min", "reply": "still checking"}
+class FakeQ:
+    bad = None
+    last_bad = False
+    def __init__(self, why=None):
+        self._why = why
+    def retry_why(self, repo, branch):
+        return self._why
+# decide(): shadow default raises retry, shadow=False lets retry continue and raises on label=raise
+d_sh = k.decide(stall, k.Memory([]), t0, "armed", label="retry", queued=FakeQ())
+d_off_r = k.decide(stall, k.Memory([]), t0, "armed", label="retry", queued=FakeQ(), shadow=False)
+d_off_no = k.decide(stall, k.Memory([]), t0, "armed", label="raise", queued=FakeQ(), shadow=False)
+assert d_sh["action"] == "raise" and "shadow" in d_sh["why"], d_sh
+assert d_off_r["action"] != "raise", d_off_r
+assert d_off_no == {"action": "raise", "why": "the classifier says no retry"}, d_off_no
+
+# tick(): wait with a cached label while queued, then raise once cleared keeps label, p, provider, model
+calls = []
+gate_stub = types.SimpleNamespace(classify=lambda site, texts, ask, labels, **kw: (
+    calls.append((site, kw.get("context") or "")) or
+    {"items": {u: {"label": "yes", "p": 0.82} for u in texts}, "provider": "jev", "model": "jev-1.14.0"}))
+k._load = lambda name, path: gate_stub
+stalls.judge = lambda peer=True, orca_held=None: {"hosts": [host], "stalls": [], "unsure": [dict(stall)], "notes": [], "runs": []}
+stalls.keep_judged = lambda *a, **kw: None
+k.escalate = lambda *a, **kw: []
+k.charter_pass = lambda *a, **kw: []
+k.digest_pass = lambda *a, **kw: []
+k.yard_drops = lambda *a, **kw: []
+
+stalls.LAST_QUEUE_READ = FakeQ("queued on buildbox")
+os.environ["STALLS_NOW"] = str(t0)
+k.tick(peer=False)
+stalls.LAST_QUEUE_READ = FakeQ(None)
+os.environ["STALLS_NOW"] = str(t0 + 300)
+k.tick(peer=False)
+os.environ["STALLS_NOW"] = str(t0 + 600)
+k.tick(peer=False)
+rows = [json.loads(l) for l in (root / "stalls.jsonl").read_text().splitlines()]
+want_clf = {"label": "retry", "p": 0.82, "provider": "jev", "model": "jev-1.14.0"}
+assert len(calls) == 1 and "Prefer no when unsure" not in calls[0][1], calls
+assert [r["action"] for r in rows] == ["wait", "raise"], rows
+assert rows[0].get("classifier") == want_clf and rows[1].get("classifier") == want_clf, rows
+
+# a permanent raise (no depth) after a wait keeps the cached answer too
+nodepth = dict(stall, topic="q-nodepth", branch="claude/t/2026-10-14-q-nodepth", run="r-n.json",
+               key=[host, "demo", "q-nodepth", "b2"], depth=None)
+stalls.judge = lambda peer=True, orca_held=None: {"hosts": [host], "stalls": [], "unsure": [dict(nodepth)], "notes": [], "runs": []}
+for dt, why in ((900, "queued on buildbox"), (1200, None)):
+    stalls.LAST_QUEUE_READ = FakeQ(why)
+    os.environ["STALLS_NOW"] = str(t0 + dt)
+    k.tick(peer=False)
+nd = [r for r in map(json.loads, (root / "stalls.jsonl").read_text().splitlines()) if r["topic"] == "q-nodepth"]
+assert [(r["action"], r.get("classifier")) for r in nd] == [("wait", want_clf), ("raise", want_clf)], nd
+assert "no depth recorded" in nd[1]["why"], nd
+
+# a dry run of an unasked stall previews the armed tick's verdict: raised, or a wait while the queue holds it
+seen_dec = []
+k.digest_pass = lambda res, dry=False, mode_now="armed", decisions=(): seen_dec.extend(decisions) or []
+fresh = dict(stall, topic="q-fresh", branch="claude/t/2026-10-14-q-fresh", run="r-f.json", key=[host, "demo", "q-fresh", "b3"])
+stalls.judge = lambda peer=True, orca_held=None: {"hosts": [host], "stalls": [], "unsure": [dict(fresh)], "notes": [], "runs": []}
+asked = len(calls)
+assert asked == 2, calls
+for why in (None, "queued on buildbox"):
+    stalls.LAST_QUEUE_READ = FakeQ(why)
+    k.tick(dry_run=True, peer=False)
+assert [(l["action"], l.get("would")) for _, l, _ in seen_dec] == [("dry", "raise"), ("dry", "wait")], seen_dec
+assert "in shadow" in seen_dec[0][1]["why"] and len(calls) == asked, seen_dec
+
+# shadow off, past the backoff: a yes is the retry itself, as an S1 at the same depth
+k.local_repo = lambda s: root
+k.run_cap = lambda s: None
+k.week_refusal = lambda *a, **kw: None
+seen = k.Memory([dict(k.base_line(stall, t0), action="wait", why="first sight")])
+go = k.decide(stall, seen, t0 + k.BACKOFF[0] + 60, "armed", label="retry", queued=FakeQ(), shadow=False)
+assert (go["action"], go.get("what"), go.get("attempt")) == ("go", "redispatch", 1), go
+argv, env = k.dispatch_cmd(stall, "redispatch", 1, t0)
+assert "after an unsure end the classifier said to retry" in argv[argv.index("--note") + 1], argv
+assert env["DISPATCH_DEPTH"] == "0", env["DISPATCH_DEPTH"]
+print("ok", len(calls), rows[1]["action"], rows[1]["classifier"]["model"], rows[1]["classifier"]["p"])
+PY
+  check "$(python3 "$T/shadow_cached.py" "$B" "$X/shadow-cached")" "ok 2 raise jev-1.14.0 0.82" \
+    "plan.stall shadow: wait with a cached label then raise carries label, p, provider and model, a no-depth raise too; a dry run says raise; shadow off retries"
   check "$(python3 - "$B" "$HOME" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])

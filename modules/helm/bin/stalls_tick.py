@@ -27,9 +27,10 @@ What it may do (A1/A2), everything else raised (A3, a card and a line, nothing c
          skipper for the ask), each pass until that skipper is live, then the relay with its road — raised
          when none is live YARD_START_WAIT after the first note (a scoped run's, ships-default S3: SCOPED_RAISE, R16)
     ?    a run the rules cannot tell (stalls.py's `unsure`, action `classify`): `bin/gate classify`
-         at site plan.stall answers yes (retry it as S1) or no (raise it). S3, S5, S6 and S7 are
-         never classified: their class already says what happens (S3 its retry, a gate, a WAITING
-         line, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
+         at site plan.stall answers retry or raise, logged with p; in shadow (CLASSIFY_SHADOW, D2 A of
+         docs/jev-usage-2026-12-14.md) every one is raised until the stalls bench clears and the owner arms
+         it. S3, S5, S6 and S7 are never classified: their class already says what happens (S3 its retry, a
+         gate, a WAITING line, a skipper's next move) — D4's "outside S1, S2 and S4" read as the brief does
     S5   a landing stop of a lander road's class (login, G4, a review stop past its loop), and a ready PR `pr stuck`
          lists: the lander's road (stuck-ships S3, bin/lander_tick.py), where the relaunch gate (autofinish's `armed`
          or `landings`) is on here; there `--dry-run` also runs `pr stuck --dry-run`, which reads GitHub
@@ -148,6 +149,7 @@ YARD_START_WAIT = 15 * 60
 # week_refusal reads, so the next tick waits there without calling the tool.
 NO_ACCOUNT_RE = re.compile(r"^autofinish-run: not starting \S+ — no account may run this now\b")
 CLASSIFY_SITE = "plan.stall"
+CLASSIFY_SHADOW = True           # D2 A (docs/jev-usage-2026-12-14.md): ask and log label/p, raise every stall until benched
 CLASSIFY_AGAIN = 3600            # a classifier that failed is asked again after this, not every tick
 ON_PEER_DELAY = 120              # --at for a run sent to a peer (dispatch's --on takes @EPOCH)
 TOOL_TIMEOUT = float(os.environ.get("STALLS_TOOL_TIMEOUT") or 150)
@@ -180,7 +182,7 @@ CLASSIFY_CONTEXT = (
     "Each item is one unattended Claude Code build run that ended without the closing line it is "
     "asked to end with (done, or waiting for the owner). The text is how it ended and the end of its "
     "last reply. A retry costs about $1.85 of plan usage and starts the step from its written brief "
-    "with the branch as the earlier run left it. Prefer no when unsure.")
+    "with the branch as the earlier run left it.")
 
 
 def home():
@@ -474,11 +476,12 @@ def run_cap(s):
     return busy, cap
 
 
-def decide(s, mem, t, mode_now, label=None, queued=None):
+def decide(s, mem, t, mode_now, label=None, queued=None, shadow=None):
     """The verdict for one stall, through the gates in the header's order: {"action": raise | wait
     | refused | dry | go, "why", ["would", "what", "attempt"]}. `label` is the classifier's answer
     for an unsure run (retry | raise), None before it is asked. `queued`: the tick's stalls.QueueRead, read
-    for every redispatch or start of a build's branch (a fresh one when None)."""
+    for every redispatch or start of a build's branch (a fresh one when None). `shadow` (None: CLASSIFY_SHADOW)
+    raises every unsure stall, whatever its label, until the stalls bench clears."""
     what = what_of(s)
     if what in ("redispatch", "start") and s.get("repo") and s.get("branch"):
         q = queued if queued is not None else stalls.QueueRead()
@@ -491,8 +494,10 @@ def decide(s, mem, t, mode_now, label=None, queued=None):
         return {"action": "raise", "why": s["rule"]}
     if s.get("live") and s.get("limit"):   # dispatch owns the live process: a bounded wait (stalls.live_limit)
         return stalls.live_limit(s, t)
-    if s["action"] == "classify" and label == "raise":
-        return {"action": "raise", "why": "the classifier says no retry"}
+    shadow = CLASSIFY_SHADOW if shadow is None else shadow
+    if s["action"] == "classify" and (shadow or label == "raise"):
+        return {"action": "raise", "why": "plan.stall is in shadow (classifier said %s) — raised until benched"
+                % (label or "?") if shadow else "the classifier says no retry"}
     done = mem.retries(s["key"])
     n = len(done)
     if what == "relay":
@@ -1028,7 +1033,7 @@ def report(road, topic, status, progress, branch=None):
 # ---------------------------------------------------------------------------- the classifier
 
 def classify(items, t):
-    """{ident: {"label": retry | raise, "p", "provider"} | {"error": …}} for unsure stalls, through
+    """{ident: {"label": retry | raise, "p", "provider", "model"} | {"error": …}} for unsure stalls, through
     bin/gate classify (one call per repo: a call has one source, and the source decides the vendor
     rules). Never a model called directly (AGENTS.md); never a guarded repo's text (stalls.py reads
     none, and the gate refuses one without the owner's quote)."""
@@ -1064,7 +1069,7 @@ def classify(items, t):
                 out[i] = {"error": "no label for this item"}
                 continue
             out[i] = {"label": "retry" if got["label"] == "yes" else "raise", "p": got.get("p"),
-                      "provider": r.get("provider")}
+                      "provider": r.get("provider"), "model": r.get("model")}
     return out
 
 
@@ -1236,15 +1241,21 @@ def tick(dry_run=False, peer=True, asks_only=False):
     ask = []
     for s in res["unsure"]:
         i = ident(s)
-        pre = decide(s, mem, t, "dry", label="retry", queued=qread)   # "dry": no live read bar the queue judge() read
+        pre = decide(s, mem, t, "dry", label="retry", queued=qread, shadow=False)   # "dry": no live read bar the queue judge() read
         c = mem.classified(i)
         if pre["action"] == "raise":
-            unsure.append((s, None, pre))
+            unsure.append((s, c, pre))   # an answer cached while it waited stays on its raise line
         elif c:
             unsure.append((s, c, None))
         elif m == "armed" and not (mem.classify_failed_at(i) and t - mem.classify_failed_at(i) < CLASSIFY_AGAIN):
             ask.append((i, s))
             unsure.append((s, "ask", None))
+        elif CLASSIFY_SHADOW and not mem.classify_failed_at(i):
+            # not armed: in shadow the outcome is known unasked, so the preview names what an armed tick would do
+            pre = decide(s, mem, t, "dry", queued=qread)
+            if pre["action"] == "raise":
+                pre["why"] = "plan.stall is in shadow: an armed tick asks it, logs the answer and raises this stall"
+            unsure.append((s, None, pre))
         else:
             failed = mem.classify_failed_at(i)
             unsure.append((s, None, {"action": "raise" if failed else "dry", "would": None if failed else "classify",
@@ -1269,7 +1280,9 @@ def tick(dry_run=False, peer=True, asks_only=False):
                 extra["classifier"] = c
                 dec = decide(s, mem, t, m, label=c["label"], queued=qread)
         elif isinstance(c, dict):
-            dec = decide(s, mem, t, m, label=c.get("label"), queued=qread)
+            dec = pre if pre is not None else decide(s, mem, t, m, label=c.get("label"), queued=qread)
+            if dec["action"] == "raise":
+                extra["classifier"] = c
         elif pre is not None:
             dec = pre
         else:

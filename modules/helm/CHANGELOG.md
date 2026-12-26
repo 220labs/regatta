@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- jev-gates-split S11 (2026-12-26): `bin/stalls_tick.py` runs `plan.stall` in shadow (`CLASSIFY_SHADOW = True`),
+  dropping "Prefer no when unsure" from `CLASSIFY_CONTEXT`, recording `model` alongside `label`, `p`, and
+  `provider` in `classify()`, raising every unsure stall without retrying via `decide(..., shadow=...)`, and
+  carrying a cached `classifier` dict onto a subsequent `raise` line after an earlier `wait`, a raise no retry
+  could follow included, so the stalls bench finds the answer there; a dry or unarmed tick
+  previews the raise. `tests/test_helm.sh`.
 - held-orphans-steps S4 (2026-12-25): moved the tick's origin block from `stalls_tick.tick` into `lander_tick.origin_pass`
   (keeping `stalls_tick.py` under the 3,000-line gate) and wired `lander_tick.orphan_decisions` to raise one owner card
   per held-orphan branch on `[lander, repo, branch]` (run id `orphan:<head>`, source `orphans`), once per head and at
