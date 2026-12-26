@@ -1339,40 +1339,18 @@ def tick(dry_run=False, peer=True, asks_only=False):
     if lander_live:
         ld, mem = lander_tick.road_decisions(road_stalls, mem, t, m, write, deadline, brake)
         decisions += ld
-        # S4's rows, read on the repo's one owning host: a refinish request, or a ship the owner must see
-        # the tick's own mode: under the brake each road's drive() answers its pause, so a bound raise stands through
-        # it (the S3 fix round's round 2), and pr_rows asks `pr stuck --dry-run` there itself
-        pr_named = {}
-        # the branches this pass's own stalls drive: a DIRTY row of one is theirs (round 3 of the landing review); a
-        # queued entry is a queued step or relaunch (key_kind None), either of which moves the branch; and every landing
-        # judge_launches holds with no stall or that runs on a host now (res' launch_held: the follow-up's review)
-        pr_held = {(x.get("repo"), x.get("branch")) for x in list(road_stalls) + list(res.get("stalls") or [])
-                   + list(res.get("queued") or []) if isinstance(x, dict) and x.get("branch")
-                   and (x.get("key_kind") in (None, "landing") or x.get("lander_road"))}
-        pr_held |= {tuple(x) for x in res.get("launch_held") or () if isinstance(x, (list, tuple)) and len(x) == 2}
-        # the keys whose issue is open now: a DIRTY row keeps a raise that still stands at its head (raise_stands)
-        last_state = {}
-        for row in read_escalations():
-            last_state[row["ekey"]] = row.get("state")
-        pr_open = {k for k, v in last_state.items() if v in OPEN_STATES}
-        pd, mem, lander_notes, pr_unread = lander_tick.pr_decisions(stalls.repos(), mem, t, m, write, deadline, brake,
-                                                                    named=pr_named, held=pr_held, open_keys=pr_open)
-        decisions += pd
-        # a branch held only by a queue that did not read is no proof it is queued: its repo reads as unread for the
-        # pass, so lander_gap keeps a raised DIRTY row's issue as it stands (the landing review's pick A)
-        pr_unread = set(pr_unread or ()) | {stalls.repo_name(str(x.get("repo"))) for x in res.get("queued") or ()
-                                            if isinstance(x, dict) and x.get("why") == "unreadable queue" and x.get("repo")}
-        if pr_unread:
-            # repos pr stuck did not answer for: their lander keys' issues are not closed on an absence (lander_gap)
-            res = dict(res, unread=dict(res.get("unread") or {}, lander_repos=sorted(pr_unread)))
-        lander_notes += lander_tick.upkeep(stalls.repos(), m, write, deadline, brake, named=pr_named, unread=pr_unread)
+        # S4's rows, upkeep, and the held-orphans sweep (bin/lander_tick.origin_pass)
+        decisions, mem, lander_notes, res = lander_tick.origin_pass(
+            road_stalls, res, decisions, mem, t, m, write, deadline, brake)
     elif LANDER_ROADS and any(s.get("lander_road") for s in res["stalls"]):
         lander_notes.append("lander: no road here (%s) — its stops are raised as before" % lander_off)
-    if LANDER_ROADS and not lander_live:
-        # pr stuck not asked this pass (the relaunch gate off, the tick armed): its rows' issues are not closed on an
-        # absence, and reopened once the gate is back (the S3 fix round's round 2)
-        res = dict(res, unread=dict(res.get("unread") or {},
-                                    lander_repos=sorted({stalls.repo_name(str(r)) for r in stalls.repos()})))
+    if not lander_live:
+        # pr stuck / orphan sweep not asked this pass (the relaunch gate off, the tick disarmed, or roads off):
+        # their rows' issues are not closed on an absence, and reopened once back (the S3 fix round's round 2; R16)
+        unread = dict(res.get("unread") or {}, orphan_repos=["*"])
+        if LANDER_ROADS:
+            unread["lander_repos"] = sorted({stalls.repo_name(str(r)) for r in stalls.repos()})
+        res = dict(res, unread=unread)
 
     try:
         drops = [] if asks_only else yard_drops(mem, t, write, m)
@@ -1468,6 +1446,7 @@ followed = road_state.followed
 ESCALATE_MAX = 5              # issues opened in one pass at most: the rest wait for the next (a yard's first pass may hold dozens)
 ESCALATE_LEFT = 90            # no GitHub call with less of the tick's kill time (STALLS_DEADLINE) left: a close by a note makes 16
 PR_SRC = "prs"                # a `pr stuck` row's escalation source: read per repo (lander_gap), never by judge_launches
+ORPHAN_SRC = "orphans"        # the held-orphans sweep's source (R16): its own unread sets, never lander_repos
 CLEAR_AFTER = road_state.CLEAR_AFTER   # 10 min: a key closes once it has been missing this long: one pass's glitch never closes and reopens it
 
 
@@ -1476,18 +1455,12 @@ def lander_gap(row, unread, ek=None):
     its absence proves nothing. Scoped to that repo's pr rows (round 2: one repo's standing error kept every launches
     issue open; the S3 fix round's round 1: and every road stall's lander key of that repo, which judge_launches reads
     whatever pr stuck says). A rung entry holds no key: it is read from its ekey, ["stall", key_kind, key]."""
-    if not isinstance(row, dict) or row.get("src") != PR_SRC:
-        return False
-    kind, key = row.get("key_kind"), row.get("key")
-    if key is None and ek:
-        try:
-            parts = json.loads(ek)
-        except ValueError:
-            parts = None
-        if isinstance(parts, list) and len(parts) == 3 and parts[0] == "stall":
-            kind, key = parts[1], parts[2]
-    return (kind == lander_tick.KEY_KIND and isinstance(key, list) and len(key) > 1
-            and key[1] in set(unread.get("lander_repos") or ()))
+    return lander_tick.gap_holds(row, unread, PR_SRC, "lander_repos", ek=ek)
+
+
+def orphan_gap(row, unread, ek=None):
+    """A held-orphans sweep card (src `orphans`, R16) whose repo or branch did not read this pass."""
+    return lander_tick.gap_holds(row, unread, ORPHAN_SRC, "orphan_repos", "orphan_branches", ek=ek)
 
 
 def src_moved(prev, w):
@@ -1618,6 +1591,8 @@ def wanted(res, decisions, mem, t, fetch=True):
                                                         "queue-account": "queue", "builder-starved": "builders"}.get(s.get("key_kind"), "runs")
         if s.get("key_kind") == lander_tick.KEY_KIND and str(s.get("run") or "").startswith(lander_tick.PR_RUN):
             src = PR_SRC   # a pr stuck row (its run `pr:<head>`): its absence counts only where pr stuck read its repo
+        elif s.get("key_kind") == lander_tick.KEY_KIND and str(s.get("run") or "").startswith(lander_tick.ORPHAN_RUN):
+            src = ORPHAN_SRC   # a held-orphans sweep card (`orphan:<head>`): held open by orphan_repos / orphan_branches
         ek = _k(["stall", s.get("key_kind"), s.get("key")])
         out[ek] = {"kind": "stall", "key": s.get("key"), "key_kind": s.get("key_kind"), "src": src, "class": cls,
                    "rule": s.get("rule"), "run": s.get("run"), "stop_at": s.get("since"),
@@ -2489,7 +2464,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
     def unsure(ek, prev):
         """Whether key EK, absent from this pass, may still be there: its source did not read."""
         src = prev.get("src") or ("ships" if prev.get("kind") in ("block", "ask") else "runs")
-        return ek in queue_unread or gaps.get(src) or src == "ships" and prev.get("plan") in ships_unread["plans"] or lander_gap(prev, unread, ek)
+        return ek in queue_unread or gaps.get(src) or src == "ships" and prev.get("plan") in ships_unread["plans"] or lander_gap(prev, unread, ek) or orphan_gap(prev, unread, ek)
     closed_now = set()   # the keys this pass closed: their rungs are withdrawn and forgotten now
     for ek, prev in sorted(last.items()):
         if prev.get("state") not in OPEN_STATES + ("unrouted",) or ek in want or prev.get("yard") not in (None, me):
@@ -2584,7 +2559,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             rungs.pop(ek, None)
             continue
         if ek in queue_unread or gaps.get(v.get("src") or "runs") or (v.get("src") == "ships" and v.get("plan") in ships_unread["plans"]) \
-                or lander_gap(v, unread, ek):
+                or lander_gap(v, unread, ek) or orphan_gap(v, unread, ek):
             continue   # its source unread this pass: the message may still be there, its rungs fired
         v.pop("answered", None)   # a plain miss between two answers: not two in a row
         if not v.get("missed"):

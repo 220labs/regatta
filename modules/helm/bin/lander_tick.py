@@ -7,7 +7,8 @@ every write is an `autofinish-run lander` verb or a start that verb's code judge
 When it acts (`live()`): helm's tick roads lander stops (`stalls_tick.LANDER_ROADS`), the relaunch gate is open on
 this Mac — autofinish's `armed` or the `landings` switch (task-shape S3), never the tick's own `armed` alone — and the
 tick is armed or dry (a disarmed tick judges today's way: every S5 raised on its landing key, nothing roaded). A dry
-tick and `helm tick --dry-run` print what each road would do and call nothing but `pr stuck --dry-run`.
+tick and `helm tick --dry-run` print what each road would do and call nothing but `pr stuck --dry-run` and the
+held-orphans sweep's reads.
 
 The roads, by class (the design's stop table; each an `autofinish-run` exit read as below):
     login     a login-failure stop (stalls.py's `login` rule): `autofinish-run W --by lander --road login`
@@ -46,6 +47,10 @@ nothing to rerun, nothing stuck; a repo with no protection file is judged like a
 raised once per head on the lander key, bar a stop outside S1's refinish predicate (judge_launches' own card) and a
 branch this pass's own stalls drive or hold with no stall (stalls' `launch_held`). A row pr stuck could not judge
 (`unknown`) leaves its repo unread for the pass, so no lander issue there closes on it.
+
+From the held-orphans sweep (`orphan_decisions`; held-orphans-steps S4, docs/held-orphans-steps-2026-12-24.md): a held
+PR no live queue entry speaks for, which a person must move, is raised once per head on the lander key (run
+`orphan:<head>`) by the repo's owning yard. It starts nothing; a repo or branch it could not read keeps its card.
 
 An API-error end keeps decide() (today's S4): where its chain relaunch answers `chain_refusal`'s cap text, or decide()
 reaches RETRIES on the landing key, `chain_stuck()` sets the lander key `stuck` and raises it there instead.
@@ -791,6 +796,433 @@ def pr_decisions(repos, mem, t, mode_now, write, deadline=0, brake=None, named=N
                         "carried": line.get("carried")}
             mem = _record(out, mem, s, line, t, write)
     return out, mem, notes, unread
+
+
+# ---------------------------------------------------------------------------- held orphans sweep (held-orphans-steps S4)
+
+ORPHAN_RUN = "orphan:"   # a sweep card's run id (`orphan:<head>`): stalls_tick reads it as source `orphans`
+ORPHAN_AGE_S = 24 * 3600
+ORPHAN_RETIRED_S = 7 * 24 * 3600
+ORPHAN_MAX_NEW = 3
+ORPHAN_SWEEP_S = 120         # the sweep's longest share of a timed tick: the escalations after it need the rest
+_ORPHAN_NEXT = {
+    "retired": "close the PR once its redo no longer reads it, or start the redo if none exists",
+    "run-owed": "a person must start the owed run or close the PR (this card launches nothing)",
+    "answered": "review the standing answer(s) before acting",
+    "unowned": "check its round ref for what is owed, then start a run or close the PR",
+}
+
+
+_ABSENT = object()
+
+
+def _host_list(val):
+    """(ok, lower-cased hosts): _ABSENT is omitted (ok, empty); any present value must be a list of non-empty strings."""
+    if val is _ABSENT:
+        return True, set()
+    if not isinstance(val, list) or not all(isinstance(h, str) and h.strip() for h in val):
+        return False, set()
+    return True, {h.strip().lower() for h in val}
+
+
+def _anchor_hosts_raw(sc, repos_map, c):
+    """Raw anchor `hosts` value, _ABSENT when omitted, or False when the anchor/repos map is malformed."""
+    first = (sc.get("repos") or [None])[0] if isinstance(sc.get("repos"), list) else None
+    if not (isinstance(first, str) and not c.is_glob(first)):
+        return _ABSENT
+    if repos_map is None:
+        return _ABSENT
+    if not isinstance(repos_map, dict):
+        return False
+    aspec = repos_map.get(c.repo_key(first))
+    if aspec is None:
+        return _ABSENT
+    if not isinstance(aspec, dict):
+        return False
+    return aspec["hosts"] if "hosts" in aspec else _ABSENT
+
+
+def _match_orphan_scopes(repo_key, reg, c):
+    """(matched, err): every scope matching REPO_KEY after validating confidential/berths/berthless hosts."""
+    scopes, repos_map = reg.get("scopes"), reg.get("repos")
+    if (scopes is not None and not isinstance(scopes, dict)) or (
+            repos_map is not None and not isinstance(repos_map, dict)):
+        return None, "registry scopes or repos do not read"
+    primary, matched = str(c.PROJECTS / repo_key), []
+    for name, sc in (scopes or {}).items():
+        if not isinstance(sc, dict):
+            continue
+        bad_conf = "confidential" in sc and not isinstance(sc["confidential"], bool)
+        ms = sc.get("repos")
+        if (sc.get("confidential") is True or bad_conf) and ms is not None and not (
+                isinstance(ms, list) and all(isinstance(m, str) for m in ms)):
+            return None, "matching scope did not read (malformed repos)"
+        try:
+            match, _ = c.scope_of_repo(primary, reg={"scopes": {name: sc}})
+        except Exception as e:   # noqa: BLE001  # cq: broad-except torn scope leaves the repo unread
+            return None, "matching scope did not read (%s)" % type(e).__name__
+        if not match:
+            continue
+        if bad_conf:
+            return None, "a matching scope's confidential flag does not read"
+        if "berths" in sc and not _host_list(sc["berths"])[0]:
+            return None, "a matching scope's berths do not read"
+        if sc.get("confidential") is True and "berths" not in sc:
+            spec = repos_map.get(repo_key) if isinstance(repos_map, dict) else None
+            if spec is not None and not isinstance(spec, dict):
+                return None, "repo entry in registry does not read"
+            repo_hosts = spec["hosts"] if isinstance(spec, dict) and "hosts" in spec else _ABSENT
+            if not _host_list(repo_hosts)[0] or not _host_list(_anchor_hosts_raw(sc, repos_map, c))[0]:
+                return None, "a matching berthless confidential scope's hosts do not read"
+        matched.append((name, sc))
+    return matched, None
+
+
+def _orphan_owner(repo_key, reg, me, nodes=None):
+    """('owner', host) for REPO_KEY's one yard (matching pr stuck's owner rule with per-repo confidential check),
+    ('none', None) for a repo with no yard (R11), or ('unread', why) where a matching scope's yard, confidential flag,
+    berths or berthless hosts do not read or scopes name different yards."""
+    c = _common()
+    me_l, reg = (me or "").strip().lower(), reg or {}
+    matched, err = _match_orphan_scopes(repo_key, reg, c)
+    if err:
+        return "unread", err
+    snap = nodes if nodes is not None else (c._nodes_snapshot(reg, me=me_l) if hasattr(c, "_nodes_snapshot") else None)
+    nwhy = snap[1] if isinstance(snap, tuple) and len(snap) >= 7 else None
+    node_why = snap[6].get("node") if isinstance(snap, tuple) and len(snap) >= 7 and isinstance(snap[6], dict) else None
+    node_suffix = "-" + getattr(c, "NODE_ROLE", "agent")
+    berthless_conf = [(n, s) for n, s in matched if s.get("confidential") is True and "berths" not in s]
+    repos_map, yards = reg.get("repos"), set()
+    for name, sc in matched:
+        if sc.get("yard") is None:
+            continue
+        yard = sc["yard"]
+        if not isinstance(yard, str) or not yard.strip():
+            return "unread", "a matching scope's yard does not read"
+        y_l = yard.strip().lower()
+        if y_l == me_l and (node_why or (y_l.endswith(node_suffix) and nwhy)):
+            return "unread", "the node config here cannot be told"
+        is_remote = y_l != me_l
+        if not c.scope_yard_allowed(name, yard, reg=reg, key=repo_key, me=me_l, nodes=snap,
+                                    remote_peer=is_remote)[0]:
+            continue
+        if is_remote and y_l.endswith(node_suffix):
+            # common._conf_berthless_access admits any remote `-agent` peer on cross-scope checks; a dedicated node
+            # of another berthless confidential scope cannot be this scope's yard, so require explicit anchor hosts
+            blocked = False
+            for cname, csc in berthless_conf:
+                if cname == name:
+                    continue
+                ah = c.anchor_yard_hosts(csc, reg) if hasattr(c, "anchor_yard_hosts") else _anchor_hosts_raw(csc, repos_map, c)
+                if y_l not in _host_list(_ABSENT if ah is None else ah)[1]:
+                    blocked = True
+                    break
+            if blocked:
+                continue
+        yards.add(y_l)
+    if len(yards) > 1:
+        return "unread", "matching scopes name different yards: no single owner"
+    return ("owner", next(iter(yards))) if yards else ("none", None)
+
+
+def _local_only_elsewhere(repo_key, reg, me, nodes=None):
+    """True when a confidential scope holding REPO_KEY names no shared queue and lists (or fails to validate)
+    another berth/host or dedicated scope node besides ME whose node-local store this host does not read."""
+    c = _common()
+    me_l = (me or "").strip().lower()
+    primary = str(c.PROJECTS / repo_key)
+    repos_map = reg.get("repos")
+    if repos_map is not None and not isinstance(repos_map, dict):
+        return True
+    spec = repos_map.get(repo_key) if isinstance(repos_map, dict) else None
+    if spec is not None and not isinstance(spec, dict):
+        return True
+    repo_hosts = spec["hosts"] if isinstance(spec, dict) and "hosts" in spec else _ABSENT
+    snap = nodes
+    matched, err = _match_orphan_scopes(repo_key, reg, c)
+    if err:
+        return True
+    # what every open scope's berths allow: they narrow a listed host, as in the core's repo_host_policy
+    opened = [_host_list(sc["berths"])[1] for _, sc in matched if sc.get("confidential") is not True and "berths" in sc]
+    for name, sc in c.confidential_scopes(reg=reg).items():
+        if sc.get("queue_repo") is not None:
+            continue
+        try:
+            match, _ = c.scope_of_repo(primary, reg={"scopes": {name: sc}})
+        except Exception:   # noqa: BLE001  # cq: broad-except torn scope fails closed as unreadable
+            return True
+        if not match:
+            continue
+        berths_raw = sc["berths"] if "berths" in sc else _ABSENT
+        listed = [_host_list(raw) for raw in (berths_raw, repo_hosts) if raw is not _ABSENT]
+        if listed:
+            if not all(ok for ok, _ in listed) or set.intersection(*[hosts for _, hosts in listed], *opened) - {me_l}:
+                return True
+            continue
+        # no berths and no hosts of its own: the anchor's hosts and the scope's own nodes
+        anchor = c.anchor_yard_hosts(sc, reg) if hasattr(c, "anchor_yard_hosts") else None
+        for raw in (_anchor_hosts_raw(sc, repos_map, c), _ABSENT if anchor is None else anchor):
+            ok, hosts = _host_list(raw)
+            if not ok or (hosts - {me_l}):
+                return True
+        if snap is None and hasattr(c, "_nodes_snapshot"):
+            snap = c._nodes_snapshot(reg, me=me_l)
+        if isinstance(snap, tuple) and len(snap) >= 7:
+            peers, nwhy, _, _, scoped, _, errs = snap
+            node_why = errs.get("node") if isinstance(errs, dict) else None
+            if nwhy or node_why:
+                return True
+            for mapping in (peers, scoped):
+                if isinstance(mapping, dict) and any(
+                        isinstance(p, str) and p.strip().lower() != me_l and s == name
+                        for p, s in mapping.items()):
+                    return True
+    return False
+
+
+def _twin_keys(repo_key, reg):
+    """REPO_KEY and every other registry key of its GitHub repository, as orphan_reads' guard takes them."""
+    rows = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    slug = {k: str(row.get("github") or "").lower() for k, row in rows.items() if isinstance(row, dict)}
+    return [repo_key] + [k for k, v in slug.items() if v and k != repo_key and v == slug.get(repo_key)]
+
+
+def _orphan_words(row, guarded, hint_text=None, unreached=0):
+    """(rule, why, evidence) for a carded orphan row. R19: run-owed, answered and unowned differ in words alone.
+    UNREACHED counts the confidential scopes' queues this host does not read: a run there may hold an open repo's branch."""
+    import orphanlib
+    nxt = _ORPHAN_NEXT[row.kind]
+    unseen = "%d confidential scope queue(s) not read here: a run there may already hold this branch" % unreached \
+        if unreached and row.fence != "confidential" else ""
+    span = "7 d" if row.kind == "retired" else "24 h"
+    if guarded:
+        rule = "held orphan (%s): %s" % (row.kind, nxt)
+        why = "held orphan (%s) past %s: %s" % (row.kind, span, nxt)
+        ev = ["held orphan (%s): %s" % (row.kind, orphanlib.age_said(row.age))]
+        return rule, why, ev + ([unseen] if unseen else [])
+    ans = " (%s)" % row.answer if row.answer else ""
+    rule = "held orphan PR #%d (%s): %s%s — %s" % (row.number, row.kind, row.because, ans, nxt)
+    why = "held PR #%d (%s) past %s — %s%s: %s%s" % (
+        row.number, row.kind, span, row.because, ans, nxt, "; " + hint_text if hint_text else "")
+    ev = ["held orphan #%d (%s): %s%s; %s, %s" % (
+        row.number, row.kind, row.because, ans, orphanlib.age_said(row.age), row.why)]
+    if hint_text:
+        ev.append("overlap: " + hint_text)
+    if unseen:
+        ev.append(unseen)
+        why += "; " + unseen
+    return rule, why, ev
+
+
+def _orphan_base(rname, row, me, t, guarded):
+    topic = re.sub(r"^claude/(?:[^/]+/)?(?:\d{4}-\d{2}-\d{2}-)?", "", row.branch)
+    return {"repo": rname, "branch": row.branch, "topic": topic, "host": me, "tip": row.sha,
+            "repo_path": str(_common().PROJECTS / row.repo), "guarded": guarded, "evidence": [], "since": t,
+            "title": "held PR in a %s repo (%s)" % (row.fence or "guarded", row.kind) if guarded
+            else "%s · PR #%d %s" % (row.branch, row.number, row.kind), "column": helmlib.columns()[0]}
+
+
+def _orphan_raise(base_s, rule, why, orun, pr_num, mode_now, overlap=None):
+    """(stall, line) for one orphan card: armed raises once per head (`dead`), non-armed prints `would raise`."""
+    s = lander_stall(base_s, rule, run_id=orun, pr=pr_num)
+    if mode_now != "armed":
+        return s, {"action": "dry", "would": "raise", "lander": "dead", "why": why}
+    line = {"action": "raise", "lander": "dead", "why": why}
+    if overlap is not None:
+        line["overlap"] = overlap
+    return s, line
+
+
+def gap_holds(row, unread, src, repos_key, branches_key=None, ek=None):
+    """True when ROW (or its rung ekey EK) is a lander key of SRC whose repo or branch is named in UNREAD's own sets."""
+    if not isinstance(row, dict) or row.get("src") != src:
+        return False
+    kind, key = row.get("key_kind"), row.get("key")
+    if key is None and ek:
+        try:
+            parts = json.loads(ek)
+        except ValueError:
+            parts = None
+        if isinstance(parts, list) and len(parts) == 3 and parts[0] == "stall":
+            kind, key = parts[1], parts[2]
+    if kind != KEY_KIND or not isinstance(key, list) or len(key) < 2:
+        return False
+    repos = set(unread.get(repos_key) or ())
+    if "*" in repos or key[1] in repos:
+        return True
+    if branches_key and len(key) >= 3:
+        branches = {tuple(x) for x in unread.get(branches_key) or () if isinstance(x, (list, tuple)) and len(x) == 2}
+        return (key[1], key[2]) in branches
+    return False
+
+
+def _orphan_cards(existing, pending, mem, t, mode_now, write, dl, unreached, notes):
+    """(decisions, mem): the raises that stand, then the new ones, ORPHAN_MAX_NEW at most where armed. Adds to NOTES."""
+    import orphan_reads
+    import orphanlib
+    out = []
+    pending.sort(key=lambda x: (-x[0].age, x[0].repo, x[0].number, x[0].branch))
+    trees = {}
+    for row, _, base_s, guarded, orun, prior in existing:
+        rule, why, ev = _orphan_words(row, guarded, None if guarded else prior.get("overlap"), unreached)
+        base_s["evidence"] = ev
+        s = lander_stall(base_s, rule, run_id=orun, pr=row.number)
+        if guarded:
+            line = ({"action": "dry", "would": "raise", "lander": prior.get("lander") or "dead", "why": why}
+                    if mode_now != "armed" else
+                    {k: v for k, v in (("action", prior.get("action")), ("why", why),
+                                       ("lander", prior.get("lander")), ("rc", prior.get("rc"))) if v is not None})
+        else:
+            line = ({"action": "dry", "would": "raise", "lander": prior.get("lander") or "dead", "why": prior.get("why")}
+                    if mode_now != "armed" else
+                    {k: prior.get(k) for k in ("action", "why", "lander", "rc", "overlap") if prior.get(k) is not None})
+        mem = _record(out, mem, s, line, t, write)
+    armed = mode_now == "armed"
+    if armed and len(pending) > ORPHAN_MAX_NEW:
+        notes.append("lander: %d more held orphan(s) due — %d new cards a pass" % (len(pending) - ORPHAN_MAX_NEW, ORPHAN_MAX_NEW))
+    for row, shot, base_s, guarded, orun, _ in pending[:ORPHAN_MAX_NEW] if armed else pending:
+        hint = None if guarded or not armed else orphanlib.overlap_said(orphan_reads.overlap(row, shot, dl, trees))
+        rule, why, ev = _orphan_words(row, guarded, hint, unreached)
+        base_s["evidence"] = ev
+        s, line = _orphan_raise(base_s, rule, why, orun, row.number, mode_now, overlap=hint)
+        mem = _record(out, mem, s, line, t, write)
+    return out, mem
+
+
+def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None):
+    """(decisions, mem, notes, unread_repos, unread_branches) from the held-orphans sweep (held-orphans-steps S4).
+    Reads through orphan_reads.sweep and orphanlib.classify, the repos this host owns alone; raises at most
+    ORPHAN_MAX_NEW new cards an armed pass (oldest head first; a dry one lists every due row), once per head. Never writes lander_repos, a queue entry, a PR or
+    lander.json (R12, R16)."""
+    import orphan_reads
+    import orphanlib
+    import stalls_tick
+    import stucklib
+    # twice ESCALATE_LEFT: _escalate starts no call with less than one left, so a sweep that uses its whole share must
+    # leave the other cards time to open (the S4 landing review)
+    dl = min(time.time() + ORPHAN_SWEEP_S, deadline - 2 * stalls_tick.ESCALATE_LEFT) if deadline \
+        else time.time() + orphan_reads.DEADLINE
+    if time.time() >= dl:
+        return [], mem, ["lander: orphan sweep skipped — no time left in this tick"], {"*"}, set()
+    c = _common()
+    reg, torn = c.read_registry()
+    if torn or reg is None:
+        return [], mem, ["lander: orphan sweep unread (guard: the registry does not read)"], {"*"}, set()
+    me_l, held = helmlib.host().lower(), held or set()
+    nodes = c._nodes_snapshot(reg, me=me_l) if hasattr(c, "_nodes_snapshot") else None
+    # the owner first: another host's repos cost this one no GitHub call, as `pr stuck` asks none for them (R11)
+    owners = {name: _orphan_owner(name, reg, me_l, nodes=nodes) for name in reg.get("repos") or {}}
+    mine = {name for name, (st, val) in owners.items() if st == "unread" or (st == "owner" and val == me_l)}
+    if not mine:
+        return [], mem, [], set(), set()
+    try:
+        results, _, unreached = orphan_reads.sweep(dl, names=mine)
+    except orphanlib.Unread as e:
+        u = orphanlib.public_unread(e)
+        return [], mem, ["lander: orphan sweep unread (%s: %s)" % (u["input"], u["why"])], {"*"}, set()
+    except Exception as e:   # noqa: BLE001  # cq: broad-except a sweep fault costs its cards, never the tick
+        return [], mem, ["lander: orphan sweep failed (%s)" % type(e).__name__], {"*"}, set()
+    me = helmlib.host()
+    notes, o_repos, o_branches = [], set(), set()
+    existing, pending, seen_branches = [], [], set()
+    for r in results:
+        if isinstance(r, orphanlib.Unread):
+            o_repos.add(stalls.repo_name(r.repo) if r.repo else "*")
+            u = orphanlib.public_unread(r)
+            who = u.get("repo") or ("a repo" if u["fence"] == "unknown" else "a %s repo" % u["fence"])
+            notes.append("lander: orphan sweep unread for %s (%s: %s)" % (who, u["input"], u["why"]))
+            continue
+        rname = stalls.repo_name(r.repo)
+        own_st, own_val = owners.get(r.repo) or _orphan_owner(r.repo, reg, me_l, nodes=nodes)
+        if own_st == "unread":
+            o_repos.add(rname)
+            who = ("a %s repo" % r.guard.fence if r.guard.fence
+                   else "a guarded repo" if helmlib.guarded(rname)
+                   else "a repo" if ("confidential" in own_val or "matching scope did not read" in own_val)
+                   else rname)
+            notes.append("lander: orphan sweep unread for %s (%s)" % (who, own_val))
+            continue
+        if own_st != "owner" or own_val != me_l:
+            continue
+        if r.guard.fence == "confidential" and any(
+                _local_only_elsewhere(k, reg, me_l, nodes=nodes) for k in _twin_keys(r.repo, reg)):
+            o_repos.add(rname)
+            notes.append("lander: orphan sweep holds a confidential repo unread — another berth runs its builds")
+            continue
+        by_branch = {}
+        for row in orphanlib.classify(r):
+            by_branch.setdefault(row.branch, []).append(row)
+        for branch, brows in by_branch.items():
+            if any(row.kind == "unread" for row in brows):
+                o_branches.add((rname, branch))
+                continue
+            if (rname, branch) in held or (rname, branch) in seen_branches \
+                    or any(row.kind == "waits-on-owner" or row.owner_hold for row in brows):
+                continue
+            due = [row for row in brows if row.kind in _ORPHAN_NEXT and row.age is not None
+                   and row.age >= (ORPHAN_RETIRED_S if row.kind == "retired" else ORPHAN_AGE_S)]
+            if not due:
+                continue
+            seen_branches.add((rname, branch))
+            row = min(due, key=lambda x: (-x.age, x.number))
+            guarded = bool(row.fence) or helmlib.guarded(rname)
+            orun = ORPHAN_RUN + row.sha
+            base_s = _orphan_base(rname, row, me, t, guarded)
+            if stucklib.revision_holds(base_s, pr=True):
+                continue   # the owner handed this head to a design revision
+            prior = _raised_already(mem, lander_stall(base_s, "", run_id=orun, pr=row.number))
+            (existing if prior else pending).append((row, r, base_s, guarded, orun, prior))
+    out, mem = _orphan_cards(existing, pending, mem, t, mode_now, write, dl, unreached, notes)
+    return out, mem, notes, o_repos, o_branches
+
+
+def origin_pass(road_stalls, res, decisions, mem, t, m, write, deadline=0, brake=None):
+    """Drive the origin-only roads (`pr stuck`, upkeep, and the held-orphans sweep), keeping unread sets separate."""
+    import stalls_tick
+    repos = stalls.repos()
+    pr_named = {}
+    # the branches this pass's own stalls drive: a DIRTY row of one is theirs (round 3 of the landing review); a
+    # queued entry is a queued step or relaunch (key_kind None), either of which moves the branch; and every landing
+    # judge_launches holds with no stall or that runs on a host now (res' launch_held: the follow-up's review)
+    pr_held = {(x.get("repo"), x.get("branch")) for x in list(road_stalls) + list(res.get("stalls") or [])
+               + list(res.get("queued") or []) if isinstance(x, dict) and x.get("branch")
+               and (x.get("key_kind") in (None, "landing") or x.get("lander_road"))}
+    pr_held |= {tuple(x) for x in res.get("launch_held") or () if isinstance(x, (list, tuple)) and len(x) == 2}
+    # the keys whose issue is open now: a DIRTY row keeps a raise that still stands at its head (raise_stands)
+    last_state = {}
+    for row in stalls_tick.read_escalations():
+        last_state[row["ekey"]] = row.get("state")
+    pr_open = {k for k, v in last_state.items() if v in stalls_tick.OPEN_STATES}
+    pd, mem, lander_notes, pr_unread = pr_decisions(repos, mem, t, m, write, deadline, brake,
+                                                    named=pr_named, held=pr_held, open_keys=pr_open)
+    decisions += pd
+    # a branch held only by a queue that did not read is no proof it is queued: its repo reads as unread for the
+    # pass, so lander_gap keeps a raised DIRTY row's issue as it stands (the landing review's pick A)
+    q_unread_rows = [x for x in res.get("queued") or ()
+                     if isinstance(x, dict) and x.get("why") == "unreadable queue" and x.get("repo")]
+    pr_unread = set(pr_unread or ()) | {stalls.repo_name(str(x["repo"])) for x in q_unread_rows}
+    unread = dict(res.get("unread") or {})
+    if pr_unread:
+        # repos pr stuck did not answer for: their lander keys' issues are not closed on an absence (lander_gap)
+        unread["lander_repos"] = sorted(pr_unread)
+    lander_notes += upkeep(repos, m, write, deadline, brake, named=pr_named, unread=pr_unread)
+    orphan_held = pr_held | {(s.get("repo"), s.get("branch")) for s, _, _ in decisions
+                             if isinstance(s, dict) and s.get("key_kind") == KEY_KIND and s.get("branch")}
+    try:
+        od, mem, onotes, o_repos, o_branches = orphan_decisions(mem, t, m, write, deadline, held=orphan_held)
+    except Exception as e:   # noqa: BLE001  # cq: broad-except the sweep's own fault (an older core) never ends the tick
+        od, onotes, o_repos, o_branches = [], ["lander: orphan sweep failed (%s)" % type(e).__name__], {"*"}, set()
+    decisions += od
+    lander_notes += onotes
+    o_branches = set(o_branches) | {(stalls.repo_name(str(x["repo"])), x["branch"])
+                                    for x in q_unread_rows if x.get("branch")}
+    if o_repos:
+        unread["orphan_repos"] = sorted(o_repos)
+    if o_branches:
+        unread["orphan_branches"] = sorted([list(x) for x in o_branches])
+    if unread != (res.get("unread") or {}):
+        res = dict(res, unread=unread)
+    return decisions, mem, lander_notes, res
 
 
 # ---------------------------------------------------------------------------- settle and reset (the store's upkeep)

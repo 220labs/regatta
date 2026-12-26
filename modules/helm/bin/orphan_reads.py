@@ -432,15 +432,16 @@ def repos(reg):
     return [name for name, listed in here.items() if listed], sum(not listed for listed in here.values())
 
 
-def sweep(deadline=None):
+def sweep(deadline=None, names=None):
     """(results, skipped, unreached): orphanlib.gather's answer for each repo cloned here, and how many confidential
-    scopes' named queues have no store here. Raises orphanlib.Unread where the guard does not read: no repo is listed
+    scopes' named queues have no store here. NAMES, where given, are the only repos read. Raises orphanlib.Unread where the guard does not read: no repo is listed
     then (R18)."""
     deadline = deadline or time.time() + DEADLINE
     readers = Readers()
     reads, known = readers.inputs(), {}
     orphanlib.read("guard", reads, None, deadline)
-    names, skipped = repos(readers.registry())
+    listed, skipped = repos(readers.registry())
+    names = [name for name in listed if names is None or name in names]
     for name in names:
         # each guard before the first network read: a repo the deadline cuts off is still named, or fenced
         with contextlib.suppress(orphanlib.Unread):   # gather reads it again, and says why

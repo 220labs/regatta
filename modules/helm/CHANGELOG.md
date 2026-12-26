@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- held-orphans-steps S4 (2026-12-25): moved the tick's origin block from `stalls_tick.tick` into `lander_tick.origin_pass`
+  (keeping `stalls_tick.py` under the 3,000-line gate) and wired `lander_tick.orphan_decisions` to raise one owner card
+  per held-orphan branch on `[lander, repo, branch]` (run id `orphan:<head>`, source `orphans`), once per head and at
+  most three new cards an armed pass (oldest head first; a dry tick lists every due row), on the repo's owning yard only
+  while lander roads are live. Raises
+  at 24 h for `run-owed`, `answered` (including mixed-class answers asking for review) and `unowned` (differing in card
+  words alone), and at 7 d for unanimous `retired` stops; skips `waits-on-owner`, unexplained `hold` / `lander-hold`,
+  branches held by `pr_held` or `pr stuck` or handed to a design revision, repos with no yard, and fenced overlap queries;
+  a card of an open repo says how many confidential queues were not read, where a run may hold the branch; attaches S3's overlap hint
+  after all decisions are chosen; keeps sweep unread sets (`orphan_repos`, `orphan_branches`) separate from `lander_repos`
+  via `stalls_tick.orphan_gap` so `pr stuck` and `upkeep` are untouched; updates `stucklib.commit_of` and `_branch_tip`.
+  `tests/lander_tick_cases.py`.
 - park-wakes-redo S13 (2026-12-25): `lander_tick.py` reads the lander's roads `stop` and `restart`, which the queue's sweep
   alone puts. The tick picks neither, and starts neither if a stall names one.
 - idea-start S2, its tail (2026-12-25): the README says that words that hold, said again after other words that hold,

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -12,6 +13,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 B, T = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "regatta" / "tests"))
+import own_config  # noqa: E402
+own_config.own(T, "test_lander_tick.sh")
 sys.path.insert(0, str(B))
 import helmlib  # noqa: E402
 import lander_tick  # noqa: E402
@@ -1250,6 +1254,673 @@ qh._got = ([], [], None)
 check(stalls.judge_done_builds("testhost", set(), NOW, {("proj", done_branch)}, qr)[0], [], "an open ask stays out")
 check(stalls.judge_done_builds("testhost", {("proj", done_branch)}, NOW, set(), qr)[0], [], "a known live landing stays out")
 afr._lander, stalls._load_bin, afr.done_let_go, afr.run_record = real_lander, real_stalls_load, real_let_go, real_run_record
+gate(False)
+
+print("held-orphans-steps S4: the tick's sweep and its cards")
+import adoptlib  # noqa: E402
+import orphan_reads  # noqa: E402
+import orphanlib  # noqa: E402
+import stucklib  # noqa: E402
+
+ODAY = 86400
+OSHA = "a" * 40
+OSHA2 = "b" * 40
+OBASE = "0" * 40
+OB_MAIN = "claude/box/2026-12-01-alpha"
+OFAULTS = {
+    "exception": RuntimeError("/srv/%s" % OB_MAIN),
+    "timeout": subprocess.TimeoutExpired(["git", OB_MAIN], 5),
+    "non-zero exit": subprocess.CalledProcessError(3, ["git", OB_MAIN]),
+    "wrong type": None,
+    "cut page": adoptlib.Unread("the list is cut"),
+    "dropped row": adoptlib.Unread("a row came with no branch"),
+    "stale copy": adoptlib.Unread("the last fetch, not the store"),
+}
+
+
+def o_good(branch=OB_MAIN, sha=OSHA, pr_num=7, age=3 * ODAY, docs=None, owner_hold="", fence=None):
+    return {"guard": orphanlib.Guard(fence), "queue": (orphanlib.Entry(branch, "done", "cancelled", 5.0),),
+            "prs": (orphanlib.PR(pr_num, branch, sha, ("hold",), owner_hold),), "mirror": orphanlib.Mirror(OBASE),
+            "head": orphanlib.Head(time.time() - age), "docs": docs or orphanlib.Docs((), False)}
+
+
+def o_fake(base=None, **faults):
+    vals = base or o_good()
+    def stub(name, val):
+        def run(repo, deadline, *of):
+            got = faults.get(name, val)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        return run
+    return {name: stub(name, val) for name, val in vals.items()}
+
+
+def o_shot(repo="demo", **kw):
+    return orphanlib.gather(repo, o_fake(o_good(**kw)), time.time() + 120)
+
+
+def o_reg(scopes=None, repos=None):
+    Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(json.dumps({
+        "repos": repos if repos is not None else {"demo": {"github": "example/demo"}, "other": {"github": "example/other"}},
+        "scopes": scopes if scopes is not None else {"ops": {"repos": ["demo", "other", "proj"], "yard": "testhost"}},
+    }))
+
+
+def run_orphan_tick(results, rows=None, dry=False, unreached=0, overlap_fn=None, extra=None, capture=None):
+    seen = capture if capture is not None else []
+    gate(True)
+    tick_armed()
+    res = {"stalls": [dict(r) for r in (rows or ())], "unsure": [], "notes": [], "hosts": ["testhost"], "runs": []}
+    res.update(extra or {})
+    stalls_tick.stalls.judge = lambda peer=True, orca_held=None: res
+    stalls_tick.road_open = lambda fresh=False: (False, "no yard")
+    stalls_tick.escalate = lambda res_, *a, **kw: (seen.append(res_), [])[1]
+    def _sw(dl, names=None):
+        if isinstance(results, BaseException):
+            raise results
+        return results, 0, unreached
+    ov = overlap_fn or (lambda row, shot, dl, trees: orphanlib.Overlap("main", 3, 10, 1))
+    with patch.object(orphan_reads, "sweep", _sw), patch.object(orphan_reads, "overlap", ov):
+        return stalls_tick.tick(dry_run=dry)
+
+
+# 1. S1 fault table through the tick: repo-wide faults hold the repo; branch faults hold the branch alone
+o_reg()
+fresh_log()
+reset_calls()
+fault_ok = True
+for fname in orphanlib.INPUTS:
+    for flabel, fval in OFAULTS.items():
+        fresh_log()
+        other_shot = o_shot("other", branch="claude/box/2026-12-01-other", pr_num=8)
+        if fname in orphanlib.OF_BRANCH:
+            two = o_fake(o_good())
+            two["prs"] = lambda repo, dl: (
+                orphanlib.PR(1, "claude/box/2026-12-01-a", OSHA, ("hold",)),
+                orphanlib.PR(2, "claude/box/2026-12-01-b", OSHA2, ("hold",)),
+            )
+            whole_fn, torn_fn = two[fname], o_fake(**{fname: fval})[fname]
+            two[fname] = lambda repo, dl, pr, m, w=whole_fn, t_=torn_fn: (t_ if pr.number == 1 else w)(repo, dl)
+            shot = orphanlib.gather("demo", two, time.time() + 120)
+            cap = []
+            r = run_orphan_tick([shot], capture=cap)
+            u = cap[0].get("unread") or {}
+            raised = [s["branch"] for s, ln, _ in r["decisions"] if ln["action"] == "raise"]
+            if raised != ["claude/box/2026-12-01-b"] or u.get("orphan_branches") != [["demo", "claude/box/2026-12-01-a"]] \
+                    or u.get("orphan_repos") or u.get("lander_repos"):
+                fault_ok = False
+                check((raised, u), (["claude/box/2026-12-01-b"], {"orphan_branches": [["demo", "claude/box/2026-12-01-a"]]}),
+                      "fault %s/%s" % (fname, flabel))
+        else:
+            got = orphanlib.gather("demo", o_fake(**{fname: fval}), time.time() + 120)
+            cap = []
+            r = run_orphan_tick([got, other_shot], capture=cap)
+            u = cap[0].get("unread") or {}
+            raised = [s["repo"] for s, ln, _ in r["decisions"] if ln["action"] == "raise"]
+            if raised != ["other"] or u.get("orphan_repos") != ["demo"] or u.get("lander_repos"):
+                fault_ok = False
+                check((raised, u), (["other"], {"orphan_repos": ["demo"]}), "fault %s/%s" % (fname, flabel))
+check(fault_ok, True, "S1 fault table through the tick: all 6 inputs x 7 faults hold the right scope, never lander_repos")
+
+# Guard unread before repos are listed (R18): nothing raised, every repo held open, lander_repos untouched
+fresh_log()
+cap = []
+r = run_orphan_tick(orphanlib.Unread("guard", "the registry does not read"), capture=cap)
+check((r["decisions"], (cap[0].get("unread") or {}).get("orphan_repos"), (cap[0].get("unread") or {}).get("lander_repos")),
+      ([], ["*"], None), "guard unread before listing (R18): raises nothing, holds all orphan cards, never touches lander_repos")
+
+# Switched off (LANDER_ROADS=False), disarmed, and pass cut short (deadline past): raise none, close none
+fresh_log()
+cap = []
+keep_lr = stalls_tick.LANDER_ROADS
+stalls_tick.LANDER_ROADS = False
+try:
+    r = run_orphan_tick([o_shot()], capture=cap)
+finally:
+    stalls_tick.LANDER_ROADS = keep_lr
+check((r["decisions"], (cap[0].get("unread") or {}).get("orphan_repos")), ([], ["*"]),
+      "lander roads switched off: raises none and puts every repo in orphan_repos")
+fresh_log()
+cap = []
+os.environ["STALLS_DEADLINE"] = str(time.time() - 5)
+try:
+    r = run_orphan_tick([o_shot()], capture=cap)
+finally:
+    os.environ.pop("STALLS_DEADLINE", None)
+check((r["decisions"], (cap[0].get("unread") or {}).get("orphan_repos")), ([], ["*"]),
+      "pass cut short (deadline spent): raises none and puts every repo in orphan_repos")
+
+# Unread orphan pass leaves pr stuck's rows, lander_repos and upkeep untouched
+fresh_log()
+reset_calls()
+afr.lander_update(afr.lander_key(str(R), "claude/testhost/2026-11-09-orphan-upkeep"), lambda e: e.update(reruns=1))
+(Path(os.environ["STUB_PR_DIR"]) / "proj.json").write_text(json.dumps({
+    "repo": "o/proj", "host": "testhost", "owner": "testhost",
+    "prs": [{"number": 42, "branch": "claude/testhost/2026-11-09-red2", "head": "c" * 40, "kind": "red",
+             "reason": "check red", "request": None, "red": [{"context": "ci", "source": "check"}], "pending": []}],
+}))
+cap = []
+r = run_orphan_tick(orphanlib.Unread("guard", "torn"), capture=cap)
+(Path(os.environ["STUB_PR_DIR"]) / "proj.json").unlink()
+check(([s["branch"] for s, ln, _ in r["decisions"] if ln["action"] == "raise"],
+       (cap[0].get("unread") or {}).get("lander_repos"),
+       any("orphan-upkeep" in " ".join(c["argv"]) for c in calls("autofinish-run"))),
+      (["claude/testhost/2026-11-09-red2"], None, True),
+      "an unread orphan pass leaves pr stuck's rows, lander_repos and upkeep untouched")
+for _gone in ("claude/otherhost/2026-11-09-unfetched", "claude/testhost/2026-11-09-gone",
+              "claude/testhost/2026-11-09-orphan-upkeep"):
+    afr.lander_update(afr.lander_key(str(R), _gone), lambda e: e.clear(), replace=True)
+lander_before = (Path(os.environ["AUTOFINISH_STATE_DIR"]) / "lander.json").read_bytes()
+
+# 2. Source `orphans`, orphan_gap beside lander_gap, and stucklib commit_of / _branch_tip
+fresh_log()
+r = run_orphan_tick([o_shot()])
+os_, oln = dec_of(r, OB_MAIN, "lander")
+keep_yard = stalls_tick.yard_here
+stalls_tick.yard_here = lambda: True
+try:
+    w, _ = stalls_tick.wanted({}, [(os_, oln, True)], stalls_tick.Memory([]), NOW + 10 ** 6)
+finally:
+    stalls_tick.yard_here = keep_yard
+wrow = list(w.values())[0]
+check((wrow["src"], wrow["key"], wrow["run"]), (stalls_tick.ORPHAN_SRC, ["lander", "demo", OB_MAIN], "orphan:" + OSHA),
+      "wanted() gives orphan:<head> source `orphans` on [lander, repo, branch]")
+check("3 of the 10 lines it adds are on main" in "\n".join(wrow["body"]), True, "  and the card body carries S3's overlap hint")
+orow = {"key_kind": "lander", "key": ["lander", "demo", OB_MAIN], "src": stalls_tick.ORPHAN_SRC}
+orek = stalls_tick._k(["stall", "lander", ["lander", "demo", OB_MAIN]])
+check((stalls_tick.orphan_gap(orow, {"orphan_repos": ["demo"]}),
+       stalls_tick.orphan_gap(orow, {"orphan_repos": ["*"]}),
+       stalls_tick.orphan_gap(orow, {"orphan_branches": [["demo", OB_MAIN]]}),
+       stalls_tick.orphan_gap(orow, {"orphan_branches": [["demo", "claude/box/other"]]}),
+       stalls_tick.orphan_gap(orow, {"lander_repos": ["demo"]}),
+       stalls_tick.lander_gap(dict(orow, src=stalls_tick.PR_SRC), {"orphan_repos": ["demo"]}),
+       stalls_tick.orphan_gap({"t": 1, "src": stalls_tick.ORPHAN_SRC}, {"orphan_branches": [["demo", OB_MAIN]]}, orek)),
+      (True, True, True, False, False, False, True),
+      "orphan_gap holds open on orphan_repos / orphan_branches (rungs too), isolated from lander_repos")
+check(stucklib.commit_of("orphan:" + OSHA), OSHA, "stucklib.commit_of strips orphan:<head>")
+OREM = "claude/otherhost/2026-11-09-remote"
+orem = git("rev-parse", "refs/remotes/origin/" + OREM, cwd=R)
+check([stucklib._branch_tip(str(R), OREM, w) == orem for w in (orem, OSHA, "")], [True, False, False],
+      "stucklib._branch_tip takes refs/remotes/origin/<branch> only at the commit the stop named")
+
+# 3. Once per head, 3 new per pass oldest first, 24 h / 7 d, #437 mixed answers, holds, waits, R19, fencing, dry/disarmed
+fresh_log()
+reset_calls()
+ov_calls = []
+def spy_ov(row, shot, dl, trees):
+    ov_calls.append(row.branch)
+    return orphanlib.Overlap("main", 2, 5, 0)
+r1 = run_orphan_tick([o_shot()], overlap_fn=spy_ov)
+n_log1 = len(Path(os.environ["STALLS_LOG"]).read_text().splitlines())
+r2 = run_orphan_tick([o_shot()], overlap_fn=spy_ov)
+n_log2 = len(Path(os.environ["STALLS_LOG"]).read_text().splitlines())
+r3 = run_orphan_tick([o_shot(sha=OSHA2)], overlap_fn=spy_ov)
+n_log3 = len(Path(os.environ["STALLS_LOG"]).read_text().splitlines())
+check((n_log1, n_log2, n_log3, len(ov_calls), r2["decisions"][0][2]), (1, 1, 2, 2, False),
+      "once per head: 1 log line per head, overlap not re-run on prior, new head raises once")
+check(any("2 of the 5 lines" in e for e in r2["decisions"][0][0]["evidence"]), True,
+      "  reused prior raise keeps S3's overlap hint in card evidence for delayed escalation")
+check(calls("autofinish-run"), [], "  R12: nothing launched or written to lander.json")
+
+# Three new a pass, oldest first; next pass keeps those 3 and raises the next 2
+fresh_log()
+five_prs = tuple(orphanlib.PR(i + 1, "claude/box/2026-12-0%d-b%d" % (i + 1, i), "%040x" % (i + 1), ("hold",)) for i in range(5))
+ages = {1: 2 * ODAY, 2: 10 * ODAY, 3: 6 * ODAY, 4: 8 * ODAY, 5: 4 * ODAY}
+five_f = o_fake(o_good())
+five_f["prs"] = lambda repo, dl: five_prs
+five_f["head"] = lambda repo, dl, pr, m: orphanlib.Head(time.time() - ages[pr.number])
+five_shot = orphanlib.gather("demo", five_f, time.time() + 120)
+p1 = run_orphan_tick([five_shot])
+p2 = run_orphan_tick([five_shot])
+check(([s["pr"] for s, ln, _ in p1["decisions"]], sorted(s["pr"] for s, ln, _ in p2["decisions"]),
+       sum(1 for _, _, new in p2["decisions"] if new)),
+      ([2, 4, 3], [1, 2, 3, 4, 5], 2), "three new a pass, oldest first (10d, 8d, 6d), then remaining two")
+
+# #437 mixed answers (both orders) at 24 h, unanimous stops at 7 d, waits-on-owner, owner-hold & lander-hold, R19
+mix_brief = "docs/handoff/2026-12-01-mix.md"
+mix_plan = "docs/plan.md"
+mix_items = (orphanlib.Item(mix_brief, 1, "Cap park: mix's build loop hit its cap", True, False, False, "A"),
+             orphanlib.Item(mix_plan, 2, "Redesign? 2026-12-01-mix at abc1234", True, False, False, "A"))
+stop_items = (orphanlib.Item(mix_plan, 1, "Redesign? 2026-12-01-ret at abc1234", True, False, False, "A"),)
+run_items = (orphanlib.Item(mix_brief, 1, "Cap park: run's build loop hit its cap", True, False, False, "A"),)
+wait_items = mix_items + (orphanlib.Item(mix_plan, 3, "Open question", False, True, False, ""),)
+fresh_log()
+r_early = run_orphan_tick([o_shot(branch="claude/box/2026-12-01-mix", pr_num=437, age=23 * 3600,
+                                  docs=orphanlib.Docs(mix_items, False)),
+                           o_shot(branch="claude/box/2026-12-01-ret", pr_num=438, age=6 * ODAY + 23 * 3600,
+                                  docs=orphanlib.Docs(stop_items, False))])
+check(r_early["decisions"], [], "24 h / 7 d thresholds: neither mixed-answered at 23 h nor retired at 6 d 23 h raises")
+fresh_log()
+reset_calls()
+r_mix = run_orphan_tick([
+    o_shot(branch="claude/box/2026-12-01-mix", pr_num=437, age=25 * 3600, docs=orphanlib.Docs(mix_items, False)),
+    o_shot(branch="claude/box/2026-12-01-ret", pr_num=438, age=7 * ODAY + 60, docs=orphanlib.Docs(stop_items, False)),
+    o_shot(branch="claude/box/2026-12-01-wait", pr_num=439, age=5 * ODAY, docs=orphanlib.Docs(wait_items, False)),
+    o_shot(branch="claude/box/2026-12-01-hold", pr_num=440, age=5 * ODAY, owner_hold="hold"),
+    o_shot(branch="claude/box/2026-12-01-lhold", pr_num=441, age=5 * ODAY, owner_hold="lander-hold"),
+])
+by_pr = {s["pr"]: (s, ln) for s, ln, _ in r_mix["decisions"]}
+check((sorted(by_pr), "answers disagree" in by_pr[437][1]["why"], "review" in by_pr[437][1]["why"],
+       "close" in by_pr[438][1]["why"], calls("autofinish-run")),
+      ([437, 438], True, True, True, []),
+      "#437 mixed answers at 24 h asks for review, unanimous stop at 7 d, none for wait/hold/lander-hold, no launch")
+# R19: run-owed, answered, unowned differ in words alone
+fresh_log()
+r_r19 = run_orphan_tick([
+    o_shot(branch="claude/box/2026-12-01-run", pr_num=501, age=25 * 3600, docs=orphanlib.Docs(run_items, False)),
+    o_shot(branch="claude/box/2026-12-01-mix", pr_num=502, age=25 * 3600, docs=orphanlib.Docs(mix_items, False)),
+    o_shot(branch="claude/box/2026-12-01-un", pr_num=503, age=25 * 3600),
+])
+shapes = {(s["class"], s["key_kind"], ln["action"], ln["lander"]) for s, ln, _ in r_r19["decisions"]}
+whys = {ln["why"] for _, ln, _ in r_r19["decisions"]}
+check((len(r_r19["decisions"]), shapes, len(whys)), (3, {("S5", "lander", "raise", "dead")}, 3),
+      "R19: run-owed, answered and unowned raise alike, differing in card words alone")
+
+# Road stall + sweep row on one branch: road stall wins (pr_held), no sweep decision
+fresh_log()
+reset_calls()
+rcs(road_login={"rc": 3, "err": "waits"})
+r_held = run_orphan_tick([o_shot(repo="proj", branch=BRANCHES["login"], pr_num=600)], rows=[by[BRANCHES["login"]]])
+decs_b = [(s, ln) for s, ln, _ in r_held["decisions"] if s.get("branch") == BRANCHES["login"]]
+check((len(decs_b), decs_b[0][0]["run"].startswith(lander_tick.ORPHAN_RUN)), (1, False),
+      "a road stall and a sweep row on one branch leave only the road stall's card")
+rcs()
+
+# Owning host, repo with no yard, unreached scope, fenced repo (overlap never called)
+o_reg(scopes={"other-scope": {"repos": ["other"], "yard": "otherhost"}, "ops": {"repos": ["demo"], "yard": "testhost"}})
+fresh_log()
+ov_fenced = []
+r_own = run_orphan_tick([
+    o_shot("other", pr_num=701),
+    o_shot("noyard", pr_num=702),
+    o_shot("demo", pr_num=703, fence="confidential"),
+], overlap_fn=lambda row, shot, dl, trees: (ov_fenced.append(row.repo), None)[1])
+check(([s["repo"] for s, _, _ in r_own["decisions"]], ov_fenced, r_own["decisions"][0][0]["guarded"],
+       "703" in r_own["decisions"][0][1]["why"]),
+      (["demo"], [], True, False),
+      "owning host only, no-yard repo skipped, fenced repo never asks overlap and hides PR number")
+o_reg()
+fresh_log()
+cap = []
+r_unr = run_orphan_tick([o_shot("demo", pr_num=704)], unreached=1, capture=cap)
+s_unr, ln_unr, _ = r_unr["decisions"][0]
+check((ln_unr["action"], "1 confidential scope queue(s) not read here" in ln_unr["why"],
+       any("1 confidential scope queue(s)" in e for e in s_unr["evidence"]), (cap[0].get("unread") or {}).get("orphan_repos")),
+      ("raise", True, True, None), "an unreached confidential queue still cards an open repo, and the card says so")
+
+# Dry tick prints `would raise` and calls nothing; disarmed tick prints only and holds orphan_repos
+fresh_log()
+reset_calls()
+r_dry = run_orphan_tick([o_shot()], dry=True)
+check((r_dry["decisions"][0][1]["action"], r_dry["decisions"][0][1]["would"],
+       Path(os.environ["STALLS_LOG"]).read_text(), calls("autofinish-run")),
+      ("dry", "raise", "", []), "dry tick: one `would raise` line, nothing written, nothing called")
+fresh_log()
+(Path(os.environ["STALLS_STATE_DIR"]) / "armed").unlink()
+cap = []
+stalls_tick.escalate = lambda res_, *a, **kw: (cap.append(res_), [])[1]
+r_dis = stalls_tick.tick()
+check((r_dis["mode"], r_dis["decisions"], (cap[0].get("unread") or {}).get("orphan_repos")), ("disarmed", [], ["*"]),
+      "disarmed tick: raises nothing, prints only, holds all orphan cards open")
+tick_armed()
+
+# 4. Real sweep + real mirror + real overlap end-to-end (`make_orphan`, `set_prs`, `set_queue`)
+O_PROJ = helmlib._common().PROJECTS / "odemo"
+O_PROJ.mkdir(parents=True, exist_ok=True)
+git("init", "-q", "-b", "main", str(O_PROJ))
+git("remote", "add", "origin", "https://github.com/example/odemo.git", cwd=O_PROJ)
+O_MIR = helmlib.ask_mirror(O_PROJ)
+git("init", "-q", "--bare", "-b", "main", str(O_MIR))
+
+
+def make_orphan(branch, files, age_s=3 * ODAY):
+    at = int(time.time() - age_s)
+    lines = ["commit refs/heads/%s\nauthor A <a> %d +0000\ncommitter A <a> %d +0000\ndata 1\nx\n" % (branch, at, at)]
+    if branch != "main":
+        lines.append("from refs/heads/main^0\n")
+    for p, txt in files.items():
+        lines.append("M 100644 inline %s\ndata %d\n%s\n" % (p, len(txt.encode()), txt))
+    subprocess.run(["git", "-C", str(O_MIR), "--git-dir", ".", "fast-import", "--quiet", "--force"],
+                   input="".join(lines).encode(), check=True)
+    return git("-C", str(O_MIR), "--git-dir", ".", "rev-parse", "refs/heads/" + branch)
+
+
+def set_queue(entries):
+    (T / "oq.json").write_text(json.dumps({"entries": entries, "unreadable": False}))
+
+
+def set_prs(rows):
+    o_prs[:] = list(rows)
+
+
+o_prs = []
+(T / "oq").write_text('#!/bin/sh\ncat "%s"\n' % (T / "oq.json"))
+(T / "oq").chmod(0o755)
+q_cfg = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "queue-repo"
+try:
+    q_cfg.write_text("example/queue\n")
+    o_reg(repos={"odemo": {"github": "example/odemo"}}, scopes={"ops": {"repos": ["odemo"], "yard": "testhost"}})
+    make_orphan("main", {"f.py": "alpha_line = 1\nbeta_line = 2\n"}, age_s=10 * ODAY)
+    real_sha = make_orphan("claude/box/2026-12-01-real", {"f.py": "alpha_line = 1\nbeta_line = 2\ngamma_line = 3\n"}, age_s=3 * ODAY)
+    set_queue([])
+    set_prs([{"number": 99, "head": {"ref": "claude/box/2026-12-01-real", "sha": real_sha},
+              "labels": [{"name": "hold"}], "body": "x\n" + helmlib._common().CI_HOLD_NOTE}])
+    fresh_log()
+    reset_calls()
+    gate(True)
+    tick_armed()
+    stalls_tick.stalls.judge = lambda peer=True, orca_held=None: {"stalls": [], "unsure": [], "notes": [], "hosts": ["testhost"], "runs": []}
+    stalls_tick.road_open = lambda fresh=False: (False, "no yard")
+    stalls_tick.escalate = lambda *a, **kw: []
+    with patch.dict(os.environ, {"HELM_DISPATCH_QUEUE": str(T / "oq")}), \
+            patch.object(helmlib._common(), "api", lambda m, p, **kw: (200, o_prs if "page=1" in p else [])):
+        r_real = stalls_tick.tick()
+finally:
+    q_cfg.unlink(missing_ok=True)
+Path(os.environ["CLAUDE_REPOS_JSON"]).write_text('{"repos": {}, "scopes": {}}\n')
+s_real, ln_real = dec_of(r_real, "claude/box/2026-12-01-real", "lander")
+check((s_real["pr"], s_real["run"], ln_real["action"], "0 of the 1 lines" in ln_real["why"], calls("autofinish-run"),
+       (Path(os.environ["AUTOFINISH_STATE_DIR"]) / "lander.json").read_bytes() == lander_before),
+      (99, "orphan:" + real_sha, "raise", True, [], True),
+      "real orphan_reads.sweep + mirror + overlap end-to-end through stalls_tick.tick(), lander.json untouched (R12)")
+
+# 5. Review round 1 regressions: repo hosts/malformed berths, ESCALATE_LEFT, multi-PR dedup, unreadable queue,
+#    umbrella vs confidential ownership, redacting prior after fencing, stucklib.merged stale remote ref
+# 5a. _local_only_elsewhere and end-to-end orphan_decisions: malformed berths/hosts/confidential hold unread in o_repos
+reg_lh = {"repos": {"vault": {"github": "example/vault", "hosts": ["testhost", "laptop"]}},
+          "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost"}}}
+reg_bad = {"repos": {"vault": {"github": "example/vault"}},
+           "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost", "berths": 123}}}
+reg_bnone = {"repos": {"vault": {"github": "example/vault"}},
+             "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost", "berths": None}}}
+check((lander_tick._local_only_elsewhere("vault", reg_lh, "testhost"),
+       lander_tick._local_only_elsewhere("vault", reg_bad, "testhost"),
+       lander_tick._local_only_elsewhere("vault", reg_bnone, "testhost")), (True, True, True),
+      "berthless confidential repo with another repo host or malformed/None berths holds unread without crashing")
+bad_configs = [
+    ("berths=123", reg_bad, "confidential"),
+    ("berths=None", reg_bnone, "confidential"),
+    ("hosts=123", {"repos": {"vault": {"github": "example/vault", "hosts": 123}},
+                   "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost"}}}, "confidential"),
+    ("hosts=None", {"repos": {"vault": {"github": "example/vault", "hosts": None}},
+                    "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost"}}}, "confidential"),
+    ("anchor hosts=123", {"repos": {"anc": {"github": "example/anc", "hosts": 123},
+                                    "vault": {"github": "example/vault", "hosts": ["testhost"]}},
+                          "scopes": {"sec": {"confidential": True, "repos": ["anc", "vault"], "yard": "testhost"}}},
+     "confidential"),
+    ("confidential='true'", {"repos": {"vault": {"github": "example/vault", "hosts": ["testhost"]}},
+                             "scopes": {"sec": {"confidential": "true", "repos": ["vault"], "yard": "testhost"}}}, None),
+]
+for label, bad_reg, fence in bad_configs:
+    o_reg(repos=bad_reg["repos"], scopes={**bad_reg["scopes"], "ops": {"repos": ["demo"], "yard": "testhost"}})
+    v_shot = o_shot("vault", branch=OB_MAIN, sha=OSHA, pr_num=701, fence=fence)
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None, _s=v_shot: ([_s], 0, 0)):
+        d_b, _, n_b, o_b, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+    orow_v = {"key_kind": "lander", "key": ["lander", "vault", OB_MAIN], "src": stalls_tick.ORPHAN_SRC}
+    check((d_b, "vault" in o_b, stalls_tick.orphan_gap(orow_v, {"orphan_repos": o_b}),
+           any("vault" in x for x in n_b)),
+          ([], True, True, False),
+          "orphan_decisions holds vault unread in o_repos (orphan_gap True, unredacted name absent) on %s" % label)
+# 5a2. _local_only_elsewhere: dedicated scope node (with/without ssh) and unreadable nodes hold berthless unpinned
+#      confidential repo unread; explicit berths or repo.hosts confine non-anchor repo to me despite anchor hosts
+reg_node_sec = {"repos": {"anc": {"github": "example/anc", "hosts": ["sec-mac"]},
+                          "vault": {"github": "example/vault"}},
+                "scopes": {"sec": {"confidential": True, "repos": ["anc", "vault"], "yard": "sec-mac"}}}
+o_reg(repos=reg_node_sec["repos"], scopes=reg_node_sec["scopes"])
+v_node_shot = o_shot("vault", branch="claude/sec-agent/2026-12-01-live", sha=OSHA, pr_num=703, fence="confidential")
+node_cases = [
+    ("dedicated node with ssh", ({"sec-agent": "sec"}, None, set(), set(), {"sec-agent": "sec"}, {}, {})),
+    ("dedicated node without ssh", ({"sec-agent": None}, None, {"sec": "no ssh"}, set(), {"sec-agent": "sec"}, {}, {})),
+    ("unreadable nodes folder", ({}, "Permission denied", {}, set(), {}, {}, {"nodes": "Permission denied", "node": None})),
+    ("unreadable local node config", ({}, None, {}, set(), {}, {}, {"nodes": None, "node": "Permission denied"})),
+]
+for label, nsnap in node_cases:
+    fresh_log()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([v_node_shot], 0, 0)), \
+            patch.object(helmlib, "host", lambda: "sec-mac"), \
+            patch.object(helmlib._common(), "_nodes_snapshot", lambda reg, me=None, _s=nsnap: _s):
+        d_n, _, _, o_n, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+    check((lander_tick._local_only_elsewhere("vault", reg_node_sec, "sec-mac", nodes=nsnap), d_n, "vault" in o_n),
+          (True, [], True),
+          "_local_only_elsewhere and orphan_decisions hold berthless unpinned vault unread on %s" % label)
+# Real on-disk wharf-runs/nodes/sec/ fixture (with ssh, without ssh, and unreadable scope file when non-root)
+nd_sec = Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs" / "nodes" / "sec"
+try:
+    nd_sec.mkdir(parents=True, exist_ok=True)
+    (nd_sec / "scope").write_text("sec\n")
+    (nd_sec / "ssh").write_text("sec-ssh\n")
+    fresh_log()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([v_node_shot], 0, 0)), \
+            patch.object(helmlib, "host", lambda: "sec-mac"):
+        d_nd1, _, _, o_nd1, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+    (nd_sec / "ssh").unlink()
+    fresh_log()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([v_node_shot], 0, 0)), \
+            patch.object(helmlib, "host", lambda: "sec-mac"):
+        d_nd2, _, _, o_nd2, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+    check((d_nd1, "vault" in o_nd1, d_nd2, "vault" in o_nd2), ([], True, [], True),
+          "real wharf-runs/nodes/sec/ dedicated node (with and without ssh) holds berthless vault unread on sec-mac")
+    if os.geteuid() != 0:
+        (nd_sec / "scope").chmod(0o000)
+        fresh_log()
+        with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([v_node_shot], 0, 0)), \
+                patch.object(helmlib, "host", lambda: "sec-mac"):
+            d_nd3, _, _, o_nd3, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+        check((d_nd3, "vault" in o_nd3), ([], True),
+              "unreadable wharf-runs/nodes/sec/scope (mode 000) holds berthless vault unread on sec-mac")
+finally:
+    if (nd_sec / "scope").exists():
+        (nd_sec / "scope").chmod(0o600)
+    shutil.rmtree(nd_sec.parent, ignore_errors=True)
+# Explicit berths or per-repo hosts restrict non-anchor repo to sec-mac even when anchor lists another clone host
+confined_cases = [
+    ("single-berth, vault omits hosts",
+     {"anc": {"github": "example/anc", "hosts": ["sec-mac", "laptop"]}, "vault": {"github": "example/vault"}},
+     {"sec": {"confidential": True, "repos": ["anc", "vault"], "yard": "sec-mac", "berths": ["sec-mac"]}}),
+    ("single-berth, vault.hosts=[sec-mac]",
+     {"anc": {"github": "example/anc", "hosts": ["sec-mac", "laptop"]}, "vault": {"github": "example/vault", "hosts": ["sec-mac"]}},
+     {"sec": {"confidential": True, "repos": ["anc", "vault"], "yard": "sec-mac", "berths": ["sec-mac"]}}),
+    ("berthless, vault.hosts=[sec-mac]",
+     {"anc": {"github": "example/anc", "hosts": ["sec-mac", "laptop"]}, "vault": {"github": "example/vault", "hosts": ["sec-mac"]}},
+     {"sec": {"confidential": True, "repos": ["anc", "vault"], "yard": "sec-mac"}}),
+]
+for label, c_repos, c_scopes in confined_cases:
+    c_reg = {"repos": c_repos, "scopes": c_scopes}
+    o_reg(repos=c_repos, scopes=c_scopes)
+    fresh_log()
+    c_shot = o_shot("vault", branch=OB_MAIN, sha=OSHA, pr_num=704, fence="confidential")
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([c_shot], 0, 0)), \
+            patch.object(helmlib, "host", lambda: "sec-mac"):
+        d_c, _, _, o_c, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+    check((lander_tick._local_only_elsewhere("vault", c_reg, "sec-mac"), len(d_c), o_c), (False, 1, set()),
+          "orphan_decisions raises on sec-mac for non-anchor vault despite anchor extra host (%s)" % label)
+# 5b. _orphan_owner: open umbrella yard (Mac or -agent) never claims a confidential repo or conflicts with its true yard
+reg_umb = {"repos": {"sec-app": {"github": "example/sec-app", "hosts": ["sec-node"]}},
+           "scopes": {"all": {"repos": ["*"], "yard": "yard-mac"},
+                      "sec": {"confidential": True, "repos": ["sec-app"]}}}
+reg_umb2 = {"repos": {"sec-app": {"github": "example/sec-app", "hosts": ["sec-node"]}},
+            "scopes": {"all": {"repos": ["*"], "yard": "yard-mac"},
+                       "sec": {"confidential": True, "repos": ["sec-app"], "yard": "sec-node", "berths": ["sec-node"]}}}
+reg_ag_mac = {"repos": {"sec-app": {"github": "example/sec-app", "hosts": ["sec-mac"]}},
+              "scopes": {"all": {"repos": ["*"], "yard": "fleet-agent"},
+                         "sec": {"confidential": True, "repos": ["sec-app"], "yard": "sec-mac"}}}
+reg_ag_sec = {"repos": {"sec-app": {"github": "example/sec-app"}},
+              "scopes": {"all": {"repos": ["*"], "yard": "fleet-agent"},
+                         "sec": {"confidential": True, "repos": ["sec-app"], "yard": "sec-agent"}}}
+reg_ag_both = {"repos": {"sec-app": {"github": "example/sec-app", "hosts": ["fleet-agent", "sec-mac"]}},
+               "scopes": {"all": {"repos": ["*"], "yard": "fleet-agent"},
+                          "sec": {"confidential": True, "repos": ["sec-app"], "yard": "sec-mac"}}}
+reg_ag_none = {"repos": {"sec-app": {"github": "example/sec-app", "hosts": ["sec-mac"]}},
+               "scopes": {"all": {"repos": ["*"], "yard": "fleet-agent"},
+                          "sec": {"confidential": True, "repos": ["sec-app"]}}}
+nodes_shared = ({"fleet-agent": None}, None, set(), {"fleet-agent"}, {}, {}, {})
+nodes_sec_ag = ({"fleet-agent": None, "sec-agent": "sec"}, None, set(), {"fleet-agent"}, {"sec-agent": "sec"}, {}, {})
+check((lander_tick._orphan_owner("sec-app", reg_umb, "yard-mac"),
+       lander_tick._orphan_owner("sec-app", reg_umb2, "sec-node"),
+       lander_tick._orphan_owner("sec-app", reg_ag_mac, "Fleet-Agent", nodes=nodes_shared),
+       lander_tick._orphan_owner("sec-app", reg_ag_mac, "Sec-Mac", nodes=nodes_shared),
+       lander_tick._orphan_owner("sec-app", reg_ag_sec, "fleet-agent", nodes=nodes_shared),
+       lander_tick._orphan_owner("sec-app", reg_ag_sec, "sec-agent", nodes=nodes_sec_ag),
+       lander_tick._orphan_owner("sec-app", reg_ag_both, "sec-mac", nodes=nodes_shared)[0],
+       lander_tick._orphan_owner("sec-app", reg_ag_none, "sec-mac", nodes=nodes_shared)),
+      (("none", None), ("owner", "sec-node"), ("owner", "sec-mac"), ("owner", "sec-mac"),
+       ("owner", "sec-agent"), ("owner", "sec-agent"), "unread", ("none", None)),
+      "open umbrella yard (Mac or -agent) never claims a berthless confidential repo or conflicts with its true yard")
+o_reg(repos=reg_ag_mac["repos"], scopes=reg_ag_mac["scopes"])
+fresh_log()
+ag_shot = o_shot("sec-app", branch=OB_MAIN, sha=OSHA, pr_num=702, fence="confidential")
+with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([ag_shot], 0, 0)), \
+        patch.object(helmlib, "host", lambda: "sec-mac"), \
+        patch.object(helmlib._common(), "_nodes_snapshot", lambda reg, me=None: nodes_shared):
+    d_ag_own, _, _, o_ag_own, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([ag_shot], 0, 0)), \
+        patch.object(helmlib, "host", lambda: "fleet-agent"), \
+        patch.object(helmlib._common(), "_nodes_snapshot", lambda reg, me=None: nodes_shared):
+    d_ag_flt, _, _, o_ag_flt, _ = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+check((len(d_ag_own), o_ag_own, len(d_ag_flt), o_ag_flt), (1, set(), 0, set()),
+      "orphan_decisions raises on sec-mac (and not fleet-agent) when open -agent umbrella sits beside berthless confidential yard")
+# 5c. twice ESCALATE_LEFT reserved before the sweep starts
+o_reg()
+fresh_log()
+sw_called = []
+def _no_sw(dl, names=None):
+    sw_called.append(dl)
+    return [o_shot()], 0, 0
+with patch.object(orphan_reads, "sweep", _no_sw):
+    d_low, _, _, o_low, _ = lander_tick.orphan_decisions(
+        stalls_tick.Memory([]), NOW, "armed", False, deadline=time.time() + stalls_tick.ESCALATE_LEFT - 10)
+check((d_low, o_low, sw_called), ([], {"*"}, []),
+      "orphan_decisions reserves twice stalls_tick.ESCALATE_LEFT and skips with * when less remains")
+# 5d. Multiple open hold PRs on one branch: 1 card, 1 slot, matching rule/why across passes
+fresh_log()
+dup_f = o_fake(o_good())
+dup_f["prs"] = lambda repo, dl: (
+    orphanlib.PR(10, "claude/box/2026-12-01-alpha", OSHA, ("hold",)),
+    orphanlib.PR(11, "claude/box/2026-12-01-alpha", OSHA, ("hold",)),
+    orphanlib.PR(12, "claude/box/2026-12-01-beta", "c" * 40, ("hold",)),
+    orphanlib.PR(13, "claude/box/2026-12-01-gamma", "d" * 40, ("hold",)),
+)
+dup_shot = orphanlib.gather("demo", dup_f, time.time() + 120)
+d_p1 = run_orphan_tick([dup_shot])
+d_p2 = run_orphan_tick([dup_shot])
+a_p2 = [(s["pr"], s["rule"], ln["why"]) for s, ln, _ in d_p2["decisions"] if s["branch"].endswith("alpha")]
+check(([s["pr"] for s, _, _ in d_p1["decisions"]], len(a_p2), "#10" in a_p2[0][1] and "#10" in a_p2[0][2]),
+      ([10, 12, 13], 1, True),
+      "multiple open hold PRs on one branch emit one card, spend one slot, and keep rule/why paired")
+# 5e. origin_pass preserves open orphan cards for `unreadable queue` entries in res["queued"]
+fresh_log()
+cap = []
+r_qu = run_orphan_tick([o_shot("proj", branch=OB_MAIN, pr_num=710)],
+                       extra={"queued": [{"repo": "proj", "branch": OB_MAIN, "why": "unreadable queue"}]}, capture=cap)
+u_qu = cap[0].get("unread") or {}
+check((r_qu["decisions"], stalls_tick.orphan_gap(
+    {"key_kind": "lander", "key": ["lander", "proj", OB_MAIN], "src": stalls_tick.ORPHAN_SRC}, u_qu)),
+    ([], True), "unreadable queue placeholder in res['queued'] holds branch in orphan_branches so orphan_gap stays True")
+# 5f. Prior raise on a repo that later becomes confidential re-emits redacted why and drops overlap (armed & dry)
+fresh_log()
+run_orphan_tick([o_shot("demo", branch=OB_MAIN, sha=OSHA, pr_num=720)],
+                overlap_fn=lambda row, shot, dl, trees: orphanlib.Overlap(725, 3, 10, 0))
+r_f_arm = run_orphan_tick([o_shot("demo", branch=OB_MAIN, sha=OSHA, pr_num=720, fence="confidential")])
+r_f_dry = run_orphan_tick([o_shot("demo", branch=OB_MAIN, sha=OSHA, pr_num=720, fence="confidential")], dry=True)
+ln_fa, ln_fd = r_f_arm["decisions"][0][1], r_f_dry["decisions"][0][1]
+check(("720" in ln_fa["why"], "725" in ln_fa["why"], "overlap" in ln_fa,
+       "720" in ln_fd["why"], "725" in ln_fd["why"]),
+      (False, False, False, False, False),
+      "existing card whose repo becomes confidential re-emits redacted why and drops overlap (armed & dry)")
+# 5h. The landing review: the sweep's time, its owner check, faults after it, dry rows, a revision, a plain reset
+sw_seen = []
+def _spy_sw(dl, names=None):
+    sw_seen.append((dl, names))
+    return [], 0, 0
+o_reg(scopes={"other-scope": {"repos": ["other"], "yard": "otherhost"}, "ops": {"repos": ["demo"], "yard": "testhost"}})
+with patch.object(orphan_reads, "sweep", _spy_sw):
+    for left in (240, 900):
+        lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False, deadline=time.time() + left)
+    lefts = [dl - time.time() for dl, _ in sw_seen]
+    o_reg(scopes={"ops": {"repos": ["demo", "other"], "yard": "otherhost"}})
+    none_mine = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
+check((50 < lefts[0] <= 60, 110 < lefts[1] <= lander_tick.ORPHAN_SWEEP_S, [n for _, n in sw_seen]),
+      (True, True, [{"demo"}, {"demo"}]),
+      "a sweep that uses its whole share leaves _escalate more than ESCALATE_LEFT, and reads this host's repos alone")
+check((none_mine[0], none_mine[3], len(sw_seen)), ([], set(), 2), "a host that owns no repo never sweeps")
+o_reg()
+fresh_log()
+cap = []
+with patch.object(lander_tick, "_orphan_owner", side_effect=AttributeError("scope_yard_allowed")):
+    r_flt = run_orphan_tick([o_shot()], capture=cap)
+check((r_flt["decisions"], (cap[0].get("unread") or {}).get("orphan_repos"), len(cap)), ([], ["*"], 1),
+      "a fault outside the sweep's reads (an older core) costs its cards, never the rest of the tick")
+fresh_log()
+ov_dry = []
+dry5 = run_orphan_tick([five_shot], dry=True, overlap_fn=lambda *a: ov_dry.append(a))
+arm5 = run_orphan_tick([five_shot])
+check((len(dry5["decisions"]), ov_dry, len(arm5["decisions"]), any("2 more held orphan(s) due" in n for n in arm5["notes"])),
+      (5, [], 3, True), "a dry tick lists every due row and asks no overlap; an armed one says how many wait")
+fresh_log()
+arch_row = {"ekey": "x", "key": ["lander", "demo", OB_MAIN], "stuck": True, "label_action": "architect", "state": "closed",
+            "action_done": True, "source_tip": OSHA, "t": 5.0}
+later_row = {"ekey": "x", "key": ["lander", "demo", OB_MAIN], "state": "closed", "t": 9.0}
+with patch.object(stalls_tick, "read_escalations", lambda: [arch_row, later_row]):
+    r_rev = run_orphan_tick([o_shot()])
+    r_rev2 = run_orphan_tick([o_shot(sha=OSHA2)])
+check((r_rev["decisions"], len(r_rev2["decisions"])), ([], 1),
+      "a head handed to a design revision raises none, a later issue on the key or not; new work does")
+o_row = {"src": "orphans", "run": "orphan:" + OSHA, "since": 100.0}
+was = {"run": OSHA, "source_tip": OSHA, "action_at": 50.0}
+check([stucklib.same_evidence(o_row, dict(was, label_action=a)) for a in (None, "drop", "architect")] +
+      [stucklib.same_evidence(dict(o_row, src="prs", run="pr:" + OSHA), was)], [False, True, True, True],
+      "a plain reset at an unmoved head never retires the sweep's later card; a drop or a revision does")
+reg_pin = {"repos": {"vault": {"github": "example/vault", "hosts": ["testhost"]}},
+           "scopes": {"sec": {"confidential": True, "repos": ["vault"], "yard": "testhost", "berths": ["testhost", "laptop"]}}}
+pin2 = json.loads(json.dumps(reg_pin))
+pin2["repos"]["vault"]["hosts"].append("laptop")
+check((lander_tick._local_only_elsewhere("vault", reg_pin, "testhost"), lander_tick._local_only_elsewhere("vault", pin2, "testhost")),
+      (False, True), "a repo's hosts narrow its scope's berths: pinned here alone, no other berth runs its builds")
+umb = {"repos": ["vault"], "berths": ["testhost"]}
+pin3 = {"repos": pin2["repos"], "scopes": {"sec": {"confidential": True, "repos": ["vault"]}, "all": umb}}
+pin4 = {"repos": {"vault": {"github": "example/vault"}}, "scopes": {"sec": reg_pin["scopes"]["sec"], "all": umb}}
+check([lander_tick._local_only_elsewhere("vault", g, "testhost") for g in
+       (pin3, pin4, dict(pin4, scopes={"sec": reg_pin["scopes"]["sec"], "all": dict(umb, berths=5)}))], [False, False, True],
+      "an open scope's berths narrow them too, as in the core's policy; berths that do not read hold")
+twin = {"app": {"github": "example/app"}, "sec-app": {"github": "Example/App", "hosts": ["laptop"]}}
+o_reg(repos=twin, scopes={"ops": {"repos": ["app"], "yard": "testhost"},
+                          "sec": {"confidential": True, "repos": ["sec-app"], "berths": ["laptop"]}})
+r_twin = [run_orphan_tick([o_shot("app", fence=f)], capture=(cap_ := [])) and
+          (cap_[0].get("unread") or {}).get("orphan_repos") for f in ("confidential", None)]
+check(r_twin, [["app"], None], "a repo whose confidential scope lists it under another key is held where that key's builds run elsewhere")
+o_reg()
+# 5g. stucklib.merged never lets stale refs/remotes/origin/<branch> override recorded source_tip
+MR = T / "merged-stale"
+git("init", "-q", "-b", "main", str(MR))
+(MR / "a.txt").write_text("base\n")
+git("add", "a.txt", cwd=MR)
+git("commit", "-q", "-m", "base", cwd=MR)
+git("checkout", "-q", "-b", "claude/box/2026-12-01-reused", cwd=MR)
+(MR / "a.txt").write_text("old\n")
+git("add", "a.txt", cwd=MR)
+git("commit", "-q", "-m", "old", cwd=MR)
+h1 = git("rev-parse", "HEAD", cwd=MR)
+git("update-ref", "refs/remotes/origin/claude/box/2026-12-01-reused", h1, cwd=MR)
+git("checkout", "-q", "main", cwd=MR)
+git("branch", "-D", "claude/box/2026-12-01-reused", cwd=MR)
+git("checkout", "-q", "-b", "claude/box/2026-12-01-reused", cwd=MR)
+(MR / "a.txt").write_text("new\n")
+git("add", "a.txt", cwd=MR)
+git("commit", "-q", "-m", "new", cwd=MR)
+h2 = git("rev-parse", "HEAD", cwd=MR)
+git("checkout", "-q", "main", cwd=MR)
+git("branch", "-D", "claude/box/2026-12-01-reused", cwd=MR)
+reset_calls_m = []
+with patch.object(stucklib, "context", lambda row: {"repo_path": str(MR), "branch": "claude/box/2026-12-01-reused"}), \
+        patch.object(stucklib, "pr_row", lambda api, ctx: ("o/r", {"merged_at": "2026-12-01T00:00:00Z", "head": {"sha": h1}}, None)), \
+        patch.object(stucklib, "reset", lambda ctx: (reset_calls_m.append(ctx), (True, ""))[1]):
+    m_res = stucklib.merged(None, {"source_tip": h2})
+check((m_res, reset_calls_m), (False, []),
+      "stucklib.merged never lets stale refs/remotes/origin/<branch> override source_tip and reset unmerged work")
+o_ep = {"episode": 1.0, "repo_path": str(MR), "branch": "claude/box/2026-12-01-reused"}
+check(stucklib.offer({"body": []}, o_ep, {})["source_tip"], "", "  and offer never records that stale ref as the episode's own tip")
+Path(os.environ["CLAUDE_REPOS_JSON"]).write_text('{"repos": {}, "scopes": {}}\n')
 gate(False)
 
 print("stand-ins: they refuse what the real tools refuse")

@@ -738,6 +738,44 @@ else:
         s = {"repo": "repo", "branch": self.branch, "tip": self.git("rev-parse", self.branch), "since": 1}
         self.assertTrue(stuck.revision_holds(s))
 
+    def test_revision_from_origins_ref_holds_its_head(self):
+        tip = self.git("rev-parse", self.branch)
+        self.git("update-ref", "refs/remotes/origin/" + self.branch, tip)
+        self.git("branch", "-D", self.branch)
+        self.addCleanup(self.git, "branch", self.branch, tip)
+        self.addCleanup(self.git, "update-ref", "-d", "refs/remotes/origin/" + self.branch)
+        self.run_pass()
+        self.assertEqual(self.last()["source_tip"], "")   # origin's cached ref may be an older incarnation's
+        tick.append_escalation(dict(self.last(), run=tip))
+        self.label("owner-login")
+        self.run_pass()
+        self.assertTrue(self.last()["action_done"])
+        self.assertTrue(self.last()["revision"])
+        tick.append_escalation(dict(self.last(), state="closed", stuck=False, label_action=None, action_done=None, issue=2))
+        s = {"repo": "repo", "branch": self.branch, "tip": tip, "since": time.time() + 10}
+        self.assertTrue(stuck.revision_holds(s, pr=True))
+        self.assertFalse(stuck.revision_holds(dict(s, tip="f" * 40), pr=True))
+
+    def test_an_unread_sweep_keeps_its_card(self):
+        self.afr.lander_path().unlink()
+        key = ["lander", "repo", self.branch]
+        ek = tick._k(["stall", "lander", key])
+        card = {"kind": "stall", "key": key, "key_kind": "lander", "src": "orphans", "class": "S5", "rule": "held orphan",
+                "run": "orphan:" + "a" * 40, "stop_at": 1.0, "since": 1.0, "after": 0, "ready": True, "title": "a held PR",
+                "body": ["held"], "guarded": False, "ladder": "stall", "floor": 0, "frozen": 0, "stall": {}}
+        ships = {"ships": True, "plans": set(), "answered": set()}
+        def at(want, hours, **unread):
+            self.res["unread"] = unread
+            with patch.object(tick, "wanted", return_value=(want, ships)):
+                tick._escalate(self.res, [], tick.Memory([]), time.time() + hours * 3600, False)
+            return self.api.issues[1]["state"]
+        self.assertEqual(at({ek: card}, 0), "open")
+        for n, unread in enumerate(({"orphan_repos": ["*"]}, {"orphan_repos": ["repo"]},
+                                    {"orphan_branches": [["repo", self.branch]]})):
+            self.assertEqual([at({}, 2 * n + 1, **unread), at({}, 2 * n + 2, **unread)], ["open", "open"], unread)
+        at({}, 8)
+        self.assertEqual(at({}, 9), "closed")
+
     def test_receipt_reads_stdout_alone(self):
         ok, out = stuck.command([sys.executable, "-c",
                                  "import json, sys; print(json.dumps({'reset_id': 'x'})); print('a warning', file=sys.stderr)"],

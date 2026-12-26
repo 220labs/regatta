@@ -87,12 +87,22 @@ def context(row):
     return {"repo_path": matches[0], "branch": key[2]}
 
 
+def _branch_tip(repo, branch, want=""):
+    """The branch's tip here. With no local branch, origin's cached ref counts only where it is WANT, the commit the
+    stop named: a reused branch name can leave an older incarnation's there (the S4 landing review)."""
+    tip = (stalls._git(repo, "rev-parse", "--verify", "refs/heads/" + branch) or "").strip()
+    if tip or not want:
+        return tip
+    there = (stalls._git(repo, "rev-parse", "--verify", "refs/remotes/origin/" + branch) or "").strip()
+    return there if there == want else ""
+
+
 def offer(w, e, prev):
     """Keep the guarded body limited to class and host; the instructions are generic."""
     findings = "\n".join(w["body"])
     w = dict(w, stuck=True, episode=e["episode"], repo_path=e["repo_path"], branch=e["branch"], findings=findings)
     w["source_tip"] = (prev["source_tip"] if prev.get("episode") == e["episode"] and "source_tip" in prev else
-                       (stalls._git(e["repo_path"], "rev-parse", "--verify", "refs/heads/" + e["branch"]) or "").strip())
+                       _branch_tip(e["repo_path"], e["branch"]))
     # the label road's cutoff where the episode has no time: fixed once a row holds it, never the row's moving `t`
     w["label_since"] = (prev["label_since"] if prev.get("episode") == e["episode"] and prev.get("label_since") else
                         time.time())
@@ -114,15 +124,21 @@ def same_evidence(w, prev):
     now, was = commit_of(w.get("run")), commit_of(prev.get("run"))
     if now and was and now != was:
         return False   # a later commit is new work, whatever its time
-    if w.get("src") == "prs" and now and now == (was or str(prev.get("source_tip") or "")):
-        return True   # a PR row's since is the pass time: its head is its identity, retired until the head moves
+    acted = prev.get("label_action") in ("drop", "architect")   # after a plain reset, a day with no run is a new failure
+    if (w.get("src") == "prs" or w.get("src") == "orphans" and acted) \
+            and now and now == (was or str(prev.get("source_tip") or "")):
+        return True   # such a row's since is the pass time: its head is its identity, retired until the head moves
     return float(w.get("stop_at") or w.get("since") or 0) <= float(prev.get("action_at") or prev.get("t") or 0)
 
 
 def commit_of(run):
-    """The commit a stall's run names: a landing stop's tip, or a pr stuck row's head (`pr:<head>`, `pr:<head>:dirty`)."""
+    """The commit a stall's run names: a landing stop's tip, a pr stuck row's head (`pr:<head>`), or `orphan:<tip>`."""
     run = str(run or "")
-    return (run[len("pr:"):] if run.startswith("pr:") else run).split(":")[0]
+    for pref in ("pr:", lander.ORPHAN_RUN):
+        if run.startswith(pref):
+            run = run[len(pref):]
+            break
+    return run.split(":")[0]
 
 
 def reconcile(want, last, t):
@@ -351,7 +367,7 @@ def revision(ctx, row):
     if old:
         saved = stalls._git(repo, "show", branch + ":" + rel) or ""
         return (branch, None) if "Stuck-Revision: " + tag in saved else (None, "the revision branch already exists with another brief")
-    tip = (stalls._git(repo, "rev-parse", "--verify", "refs/heads/" + source) or "").strip()
+    tip = _branch_tip(repo, source, commit_of(row.get("run")) or str(row.get("source_tip") or ""))
     if not tip:
         return None, "the stopped branch is not here"
     findings = row.get("findings") or row.get("rule") or "The lander's caps were spent; inspect the stopped finish's findings."
@@ -429,7 +445,8 @@ def take(api, row, save, late, paused=False):
             branch, why = revision(ctx, row)
             if not branch:
                 return row, False, why
-            row = dict(row, revision=branch)
+            # the commit it was seeded from, where no local branch gave one: revision_holds reads it
+            row = dict(row, revision=branch, source_tip=row.get("source_tip") or commit_of(row.get("run")))
             save(row)
         if not row.get("caps_reset"):
             if not row.get("reset_id"):
