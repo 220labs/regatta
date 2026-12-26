@@ -220,6 +220,8 @@ cat > "$T/ssh/rbin/python3" <<EOF2
 if [ "\$1" = -c ] && [ "\$2" = 'import yaml' ]; then [ -z "\${FAKE_NO_YAML:-}" ]; exit; fi
 exec $(command -v python3) "\$@"
 EOF2
+# and its gh, which answers `--version` alone: it fails while $FAKE_NO_GH is set
+printf '#!/bin/sh\n[ "$*" = --version ] && [ -z "${FAKE_NO_GH:-}" ]\n' > "$T/ssh/rbin/gh"
 # and its installed locales $FAKE_LOCALES's (unset: C, en_US.UTF-8, C.UTF-8 and the suite's own LANG),
 # written in pieces with a pause and a long tail, as the real one is: a `locale -a | grep -q` reader
 # then meets SIGPIPE under pipefail, as on a Mac (497 of 500 there, 2026-10-27), not a single write
@@ -5554,6 +5556,8 @@ FAKE_SYSTEM=Linux "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "--r
 grep -q "python3 imports yaml" "$T/out"; check "$?" "0" "…said"
 FAKE_NO_YAML=1 "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "…its python3 unable to import yaml: refused"
 grep -q "✗ laptop-ci lacks PyYAML for the login's python3 (pip3 install --user pyyaml)" "$T/out"; check "$?" "0" "…naming the missing tool and the owner's step"
+FAKE_NO_GH=1 "$CP" "$R" --runner check > "$T/out" 2>&1; check "$?" "2" "…its jobs without a gh that runs: refused"
+grep -q "✗ laptop-ci lacks gh on the jobs' PATH" "$T/out"; check "$?" "0" "…and named"
 mkdir -p "$T/ssh/pbin" "$T/ssh/brew/bin"
 printf '#!/bin/sh\nexit 1\n' > "$T/ssh/pbin/python3"
 printf '#!/bin/sh\nexit 0\n' > "$T/ssh/brew/bin/brew"

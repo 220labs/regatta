@@ -35,8 +35,8 @@ self-hosted runner on a Mac of one's own (the runner Mac), or CircleCI, switched
                                               image with its unit's options, and its bake's: the image
                                               holds what this repo pins, so no job installs it (reads
                                               only: below); with a
-                                              Mac's labels, the tools its login's python3 must have
-                                              (PyYAML), named, refused when one is missing
+                                              Mac's labels, what its login's jobs must find (PyYAML in
+                                              python3, a gh that runs), named, refused when one is missing
     ci-provider [REPO] --runner add [N] [--host ALIAS] [--new mac|linux ALIAS] [--labels L,…]
                      [--name NAME] [--ssh-port PORT] [--dry-run]
                                               a runner is a container in one shared Linux VM or host,
@@ -313,8 +313,9 @@ self-hosted, and what it does not cover:
   - a runner Mac's login (mac-share-lane, 2026-11-06): its python3 must import yaml, as wharf-runs' pickup suite writes
     YAML blueprints (13 cases failed on a runner Mac's login until `pip3 install --user pyyaml`). The probe reads it
     as the effect, the import, and install names a missing one with a warning (a runner without it serves every
-    suite that writes no YAML); `--runner check` with a Mac's labels reads the same probe and refuses while it is
-    missing, as linux-tools.sh names the tools a Linux runner lacks.
+    suite that writes no YAML); its jobs' PATH must hold a gh that runs, read and warned of the same way, as an
+    automerge job may call it (2026-12-26); `--runner check` with a Mac's labels reads the same probe and refuses
+    while either is missing, as linux-tools.sh names the tools a Linux runner lacks.
   - a Linux host (linux-runner, 2026-11-04; the owner: "can the node help with linux checks as well?"): a
     runner whose labels name Linux (--labels self-hosted,Linux, with --name, as a Linux host has no label of
     its own to route on) is installed the same way, over ssh, with the release's linux-x64 or linux-arm64
@@ -3535,7 +3536,8 @@ linux_registered() {
 # 2026-11-06). Read as the effect, the import, by the python3 a job runs: the PATH config.sh froze into .path,
 # or before an install the one install gives it (Homebrew's prefix first), never ssh's bare one (the landing
 # review). Never refused in the script: the python side names it (a Mac's runner works without it for every
-# suite that writes no YAML)
+# suite that writes no YAML). gh the same way: a repo's automerge job runs it (25 repos' Mac jobs moved to a Mac
+# without it, 2026-12-26)
 mac_lacks() {
   [ "$system" = Darwin ] || return 0
   jp=
@@ -3547,6 +3549,7 @@ mac_lacks() {
     done
   fi
   PATH=$jp python3 -c 'import yaml' >/dev/null 2>&1 || echo "lacks pyyaml"
+  PATH=$jp gh --version >/dev/null 2>&1 || echo "lacks gh"
 }
 refuse_lacks() {
   l=$(lacks)
@@ -4158,6 +4161,7 @@ LACKS = {
     "user-systemd": "the login's systemd user instance (systemctl --user)",
     "pyyaml": "PyYAML for the login's python3 (pip3 install --user pyyaml): a suite that writes a YAML blueprint "
               "fails without it (wharf-runs' pickup shard: 13 cases)",
+    "gh": "gh on the jobs' PATH (brew install gh, or a gh in a folder that PATH names): an automerge job that calls gh fails without it",
 }
 
 
@@ -4197,7 +4201,7 @@ def configured(s, t):
 
 def mac_lacks(probe, host):
     """What a runner Mac's login lacks, one line each, from a Mac's probe: a warning at install and the verdict of
-    --runner check, never a refusal at install (a runner without it serves every suite that writes no YAML).
+    --runner check, never a refusal at install (a runner without them serves every job that needs neither).
     A Linux host's lacks are refuse_lacks's, before a token."""
     if probe.system == "Linux":
         return []
@@ -4423,10 +4427,10 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
     if verb == "check":
         # free CI S6's cases, against the installed unit: a Linux runner's only, as a Mac's runner has no container
         if not linux:
-            # a runner Mac has no container: its check is the tools a suite reads from the login's own PATH
+            # a runner Mac has no container: its check is the tools its jobs read from the login's own PATH
             # (the probe's lacks), so a runner that cannot run what the lanes route to it is named, not found by a red PR
             if dry:
-                print("would: over ssh in %s, ask whether the login's python3 imports yaml (the probe's `lacks`, as "
+                print("would: over ssh in %s, ask whether the login's python3 imports yaml and gh runs (the probe's `lacks`, as "
                       "install reads it); nothing written, nothing minted" % where)
                 return
             probe = configured(s, t)
@@ -4438,8 +4442,8 @@ def runner(repo, verb, dry, host=None, labels=None, name=None, instance=1):
             for line in found:
                 print("  ✗ " + line)
             if found:
-                raise Refusal("%s lacks what a suite reads: the owner's step above, then --runner check again" % host)
-            print("  python3 imports yaml")
+                raise Refusal("%s lacks what its jobs run: the owner's step above, then --runner check again" % host)
+            print("  python3 imports yaml, gh runs")
             return
         if dry:
             print("would: over ssh in %s, run python3 in a container of localhost/%s with the unit %s.service's own "

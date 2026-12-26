@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `runner-daemon` and `ci-provider --runner check` look for `gh` on a Mac runner's jobs' PATH, and name it when it is missing
+  or does not run: a runner without it fails every automerge job that calls it.
 - The launched-worktree lock shows in a second window too (sync-lock-target-move-redo S4): beside a repo's own window file,
   where no `.vscode/settings.json` stands and a lock is live, the indicator makes one, hidden from git by the same
   `info/exclude` line as in a repo with no window file. It is not made where git tracks or un-ignores the path, where `.vscode`
