@@ -5582,7 +5582,7 @@ lx remove > "$T/out" 2>&1; check "$?" "0" "remove with the berth's parts"
 grep -qF 'disable --now ci-runner-lnx1-rebuild.timer' "$T/ssh/systemctl"; check "$?" "0" "…the rebuild timer disabled"
 grep -qxF 'stop ci-runner-lnx1-rebuild.service' "$T/ssh/systemctl"; check "$?" "0" "…and a rebuild under way stopped"
 check "$(ls "$U2" 2>/dev/null | grep -c rebuild):$(test -e "$RD/rebuild.sh" && echo kept || echo gone)" "0:gone" "…its units and rebuild.sh gone"
-check "$(ls "$DIST" | grep -c '^rebuilt-fresh$\|^rebuild-since$\|^rebuild-wanted$')" "0" "…and the host's rebuild record, with its last runner"
+check "$(ls "$DIST" | grep -c -e '^rebuilt-fresh$' -e '^rebuild-since$' -e '^rebuild-wanted$')" "0" "…and the host's rebuild record, with its last runner"
 FAKE_SYSTEM=Linux "$CP" "$R" --runner check $LX > "$T/out" 2>&1; check "$?" "2" "--runner check with no unit installed: refused"
 grep -q "no unit .*ci-runner-lnx1.container: --runner install first" "$T/out"; check "$?" "0" "…saying so"
 # a host refilled later starts its 14 days at the new install, never from the old record
@@ -5598,10 +5598,10 @@ if command -v flock > /dev/null 2>&1; then
   sleep 1; check "$(grep -c '^podman volume rm ci-runner-lnx1-state' "$T/ssh/podman"):$(grep -c '^podman rmi' "$T/ssh/podman")" "1:0" "a remove beside another runner's rebuild waits for the host's lock before its rmi"
   touch "$T/letgo"; wait "$lockpid"; wait "$rmpid"; check "$?:$(grep -c '^podman rmi localhost/ci-runner-lnx1$' "$T/ssh/podman")" "0:1" "…removed beside another runner of the login"
 else : > "$T/ssh/systemctl"; lx remove > "$T/out" 2>&1; check "$?" "0" "…removed beside another runner of the login"; fi
-check "$(ls "$DIST" | grep -c '^rebuilt-fresh$\|^rebuild-since$')" "2" "…which keeps the host's rebuild record"
+check "$(ls "$DIST" | grep -c -e '^rebuilt-fresh$' -e '^rebuild-since$')" "2" "…which keeps the host's rebuild record"
 rm -f "$UNITS/ci-runner-peer.container"
 lx install > "$T/out" 2>&1; check "$?" "0" "…installed again"
-: > "$T/ssh/systemctl"; lx remove > "$T/out" 2>&1; check "$?:$(ls "$DIST" | grep -c '^rebuilt-fresh$\|^rebuild-since$')" "0:0" "…removed as the last one: the record goes"
+: > "$T/ssh/systemctl"; lx remove > "$T/out" 2>&1; check "$?:$(ls "$DIST" | grep -c -e '^rebuilt-fresh$' -e '^rebuild-since$')" "0:0" "…removed as the last one: the record goes"
 
 # the cases themselves, on this machine: what is readable everywhere (a stand-in cgroup, stand-in roots, a listener here).
 # Each run's crash or timeout is printed with the run's name and the rest still run, each broken run's report again

@@ -1316,7 +1316,7 @@ echo main-v5b > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit 
 has "$T/out" "is not this job's claim after its merge run (it is queued); not running" "a claim that moved during its merge run: no run starts"
 has "$T/out" "FAIL_CLASS=wait:claim-moved" "  the receipt's gate is claim-moved"
 hasnt "$T/out" "went on" "  the job ends there"
-check "$rc:$(grep -c '^Q_DONE$\|^UNRESERVED$' "$T/out")" "0:2" "  as a stale job: the queue is sent nothing, its slot is let go"
+check "$rc:$(grep -c -e '^Q_DONE$' -e '^UNRESERVED$' "$T/out")" "0:2" "  as a stale job: the queue is sent nothing, its slot is let go"
 # 3h: a merge run that could not tell (a crash, exit 3 from run-vendor's wrapper) is this host's, never a conflict
 echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" fetch -q origin; "${S2O[@]}" checkout -q -B main origin/main
 echo main-v6 > "$T/s2-other/clash.txt"; "${S2O[@]}" add -A; "${S2O[@]}" commit -qm "main clash 6"; "${S2O[@]}" push -q origin main; "${S2O[@]}" checkout -q --detach
