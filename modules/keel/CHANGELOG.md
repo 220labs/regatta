@@ -22,6 +22,22 @@
   helm's rolling page, landed or non-`claude/*` branches, Team pages with `keel/owner-viewers` unset, and pages with no
   open decision. `PAGE_FMT` 27 redeploys existing pages (course-priority-steps-s3-redo S4).
 
+- In a doc with a `Reader copy:` line, `<!-- reader-hide -->` and `<!-- /reader-hide -->`, each a comment on lines of its
+  own, hide what stands between them from readers. What is hidden is dropped as a comment is: a list or a table goes on,
+  and a blank line stays only where the hidden part held one. In a code fence the tags are quoted. `keel lint` fails, each
+  by its line: a hide inside another, a close with none open, one that never closes, `reader-hide` left as text, and any
+  comment that names `reader` or `hide` and is no exact tag (`<!-- /reader hide -->`, `<!-- for the reader -->`), but for
+  a commented-out `Reader copy: on` or `Reader copy: private`. It fails a tag in a decision or under a feedback title too,
+  down to the next heading or `---`, an open tag right under a saved note, and a feedback title in a hide, since a Save
+  writes there with no eye for a tag: hide a whole decision with a `---` above the close tag. Limits: a tag misspelt in
+  both words (`<!-- raeder hdie -->`) is a plain comment and hides nothing, tags under a stray fence line are code, two
+  hides that each hold a lone fence line hide what stands between them too, and a fence in hidden text, with no blank line
+  there, does not end the list above it. keel's own quote beside a saved note holds `reader-hide` with a space in it, and a
+  Save writes an exact tag in the owner's words as plain text, its signs set apart by no-break spaces. The bare word there
+  fails lint; a tag typed straight into the file under a blank line in a note is read as the author's. A note on a hidden
+  paragraph is saved in its hide where a blank line follows the close tag. Until the page for readers is drawn, the page is the author's form, which shows hidden
+  text (reader-page S7).
+
 - `keel sheep pull` takes in a page's Approve: a Save with `approve: true`, the seal of the text its page drew (its SHA-256,
   now in the page's data) and no words. It counts only from a viewer `keel/owner-viewers` lists, where the pull takes
   nothing else in, the doc's text is the one the page drew and the doc is approvable. The pull then writes

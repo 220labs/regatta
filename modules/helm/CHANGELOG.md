@@ -26,6 +26,8 @@
   logs a line a park at every sweep, which pushed that card out within hours. It is raised only while the step still waits on
   that predecessor: none for a step that runs, ran, was put again without it, or whose predecessors all landed.
 - fix-size-cap (2026-12-24): a bug fix's brief says each rider grows the size cap by a rider's share, not by a whole cap.
+- `ask answer`, the apply road, the answer store and the backlog page's Saves know an answer that quotes a `reader-hide`
+  tag: keel's `merge` writes such a tag as plain text (reader-page S7), so both sides are compared as it writes them.
 - queue-issues S5: `helm issues pass` runs for an unattended caller too, on the issues host once `helm/issues-armed` reads
   `yes`; `timer --install` and `--remove` still ask for a person, in a file of their own now (`bin/issues_timer.py`). Seven faults of a role that moves or comes back are
   fixed: a job closed meanwhile opens at its next state however many comments or guarded passes come between, and on a run

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The reader's copy (docs/reader-page-2026-12-22.md): the head line `Reader copy: on|private`, `keel lint`'s refusals,
-# the comments and fences it holds to lines of their own, and the author's form, marked, where one of these fails. Scratch
-# paths only, no network, no browser.
+# the comments, `reader-hide` tags and fences it holds to lines of their own, a fuzz of what is left against render_md, and
+# the author's form, marked, where one of these fails. Scratch paths only, no network, no browser.
 #   bash modules/keel/tests/reader.sh
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
@@ -15,7 +15,7 @@ fails=0
 
 echo "the head line:"
 cat > "$T/cases.py" <<'PY'
-import importlib.machinery as M, importlib.util as U, sys
+import importlib.machinery as M, importlib.util as U, html, json, random, re, sys
 spec = U.spec_from_loader("keel_t", M.SourceFileLoader("keel_t", sys.argv[1]))
 k = U.module_from_spec(spec)
 spec.loader.exec_module(k)
@@ -29,7 +29,8 @@ def ck(got, want, what):
 
 
 WORDS = ("opened here never closes", "text stands after", "holds another", "starts inside a line", "half a comment",
-         "opens inside the one", "three fence marks", "appears twice")
+         "opens inside the one", "three fence marks", "appears twice", "opens inside another", "closes nothing",
+         "is no hide tag", "stands as text", "a hide tag stands in", "a feedback title stands")
 
 
 def copy(text):
@@ -119,13 +120,13 @@ print("comments on lines of their own:")
 
 def left(src, want, idx, what):
     """SRC passes, and leaves WANT, whose lines are SRC's lines IDX."""
-    lines, raw_idx, errors = k.reader_lines(src.split("\n"))
+    lines, raw_idx, errors, _ = k.reader_lines(src.split("\n"))
     ck(("\n".join(lines), raw_idx, errors), (want, idx, []), what)
 
 
 def bad(src, want, what):
     """SRC's errors are WANT, [(line, a word)]: as reader_lines finds them, and in a reader copy, which they stop."""
-    ck([(i + 1, next(w for w in WORDS if w in e)) for i, e in k.reader_lines(src.split("\n"))[2]], want, what)
+    ck([(i + 1, next(w for w in WORDS if w in e)) for i, e in sorted(k.reader_lines(src.split("\n"))[2])], want, what)
     ck(copy(doc("Reader copy: on") + src), (None, 3, [(i + 5, w) for i, w in want]), "  and in a reader copy")
 
 
@@ -146,7 +147,7 @@ left(src, src, [0, 1, 2, 3, 4, 5, 6], "so does one deep under a nested bullet")
 src = "````\n```\n~~~\n````\nb"
 left(src, src, [0, 1, 2, 3, 4], "shorter marks and the other kind are a fence's text")
 
-NEVER, AFTER, HOLDS, INLINE, HALF, INFENCE, MARKS, TWICE = WORDS
+NEVER, AFTER, HOLDS, INLINE, HALF, INFENCE, MARKS, TWICE, NESTED, STRAY, NEAR, ASTEXT, INSIDE, TITLE = WORDS
 bad("a\n<!-- zq\nb", [(2, NEVER)], "one that never closes")
 bad("<!-- zq\nwq --> tail", [(2, AFTER)], "text after its close")
 bad("<!-- a --> <!-- b -->", [(1, AFTER)], "a second one behind it")
@@ -284,6 +285,358 @@ class Counted(str):
 
 k.reader_lines([Counted("<!-- zq")] * 5000)
 ck(Counted.reads, 5000, "each of them read once")
+
+print("reader-hide tags:")
+OPEN, SHUT = "<!-- reader-hide -->", "<!-- /reader-hide -->"
+HIDE = OPEN + "\n%s\n" + SHUT
+
+
+def saved_as(text, ask, by_hand):
+    """TEXT with the Save ASK merged in; BY_HAND, with its tags as the owner types them into the file on GitHub."""
+    swap = [(OPEN, "zopenz"), (SHUT, "zshutz")] if by_hand else []
+    raw = json.dumps(dict({"items": {}}, **ask))
+    for tag, word in swap:
+        raw = raw.replace(tag, word)
+    out = k.merge(text, json.loads(raw))[0]
+    for tag, word in swap:
+        out = out.replace(word, tag)
+    return out
+
+
+left("a\n%s\nb" % (HIDE % "zq"), "a\nb", [0, 4], "what stands between two tags is dropped with them")
+left("a\n  <!--\nreader-hide\n-->\nzq\n<!--/reader-hide-->\nb", "a\nb", [0, 6], "a tag over several lines, and one with no spaces")
+left("a\n%s\nb" % (HIDE % ("```\n%s\nzq\n%s\n```\nzq" % (SHUT, OPEN))), "a\nb", [0, 9], "a hidden fence, the tags in it quoted")
+left("```\n%s\n```" % (HIDE % "x"), "```\n%s\n```" % (HIDE % "x"), [0, 1, 2, 3, 4], "tags in a fence are its text")
+left("a\n%s\nb" % (HIDE % "zq\n<!-- zq\n%s zq\n```\nzq -->" % "x"), "a\nb", [0, 8], "a whole comment in a hide goes with it")
+left("| a |\n| --- |\n%s\n| b |" % (HIDE % "| zq |"), "| a |\n| --- |\n| b |", [0, 1, 5], "a hidden row leaves its table whole")
+left("- a\n%s\n- b" % (HIDE % "- zq"), "- a\n- b", [0, 4], "a hidden bullet its list")
+for top, end in (("- a", "## Head"), ("Status: x", "b"), ("One.", "Two.")):
+    left("%s\n%s\n%s" % (top, HIDE % "\nzq\n", end), "%s\n\n%s" % (top, end), [0, 2, 6], "one that held a blank line leaves one, `%s`" % top)
+left("a\n%s\nb" % (HIDE % "zq\n<!-- zq\n\nzq -->"), "a\n\nb", [0, 4, 7], "a blank line in its comment too")
+left("a\n\n%s\nb" % (HIDE % "\nzq"), "a\n\nb", [0, 1, 6], "but none under a blank line")
+bad("%s\na\n%s\nb\n%s\nc\n%s" % (OPEN, OPEN, SHUT, SHUT), [(3, NESTED), (7, STRAY)], "one inside another")
+bad("a\n" + SHUT, [(2, STRAY)], "a close with none open")
+bad("a\n%s\nb" % OPEN, [(2, NEVER)], "one that never closes")
+bad("%s\n```\n%s" % (OPEN, SHUT), [(1, NEVER), (2, NEVER)], "a fence left open in one takes its close")
+for tag in ("reader hide", "Reader-hide", "/ reader-hide", "readerhide", "hide", "/hide", "raeder-hide", "reader-hdie", "reader-hide: why",
+            "reader-hide -", "for the reader", "a\nHide it", "Reader copy: hide", "Reader copy: on\nhide"):
+    bad("<!-- %s -->" % tag, [(1, NEAR)], "`%s` is never guessed" % tag.replace("\n", " / "))
+for src in ("reader-hide", "The `/reader-hide` tag.", "< !-- Reader-Hide --"):
+    bad(src, [(1, ASTEXT)], "`%s` as text" % src)
+bad("a\n%s\n> <!-- /reader hide -->\n%s" % (OPEN, SHUT), [(3, INLINE)], "a misspelt tag in a quote, the held build's case")
+bad("%s\nMargin 40%%. <!-- was: 45%%\n%s\nold note, ask Bob -->" % (OPEN, SHUT), [(2, INLINE), (4, HALF)], "second loop, 3a")
+bad("%s\nClose it with `%s`. SECRET plan. Open it with `%s`.\n%s" % (OPEN, SHUT, OPEN, SHUT), [(2, INLINE)], "second loop, 3b")
+bad("A.\n%s\ns1\n<!-- /reader hide -->\nPUBLIC\n<!-- reader hide -->\ns2\n%s\nB." % (OPEN, SHUT), [(4, NEAR), (6, NEAR)], "second loop, 3c with 9")
+ck(copy(doc(HIDE % "Reader copy: on")), None, "a hidden head line is none")
+ck(copy(doc(HIDE % "Reader copy: on\nx" + "\nReader copy: private")), ("private", 7, []), "nor a first one")
+for src, want in (("%s\nReader copy: on" % OPEN, [(3, NEVER)]), ("%s\nReader copy: on\n<!-- /hide -->\n%s" % (OPEN, SHUT), [(5, NEAR)])):
+    ck(copy(doc(src)), (None, 4, want), "a broken hide does not take the head line, `%s`" % want[0][1])
+ck(copy(doc("%s\n<!--\n```\n-->\nReader copy: on" % OPEN)), (None, 7, [(3, NEVER)]), "nor does half a fence in a whole comment of one")
+NOTE = OWNER + " old note"
+for told, shut, want in ((NOTE, "<!-- /reader hide -->\n", [(3, NEVER), (5, NEAR)]), (NOTE, "", [(3, NEVER)]),
+                         ("## Open feedback\n" + NOTE, "<!-- /reader hide -->\n\n", [(3, NEVER), (4, TITLE), (6, NEAR)]),
+                         (NOTE + "\n<!-- not for the reader -->", SHUT + "\n", [(5, NEAR)]),
+                         (NOTE + "\nx <!-- y -->", SHUT + "\n", [(5, INLINE)])):
+    got = copy(doc("%s\n%s\n%sReader copy: on" % (OPEN, told, shut)))
+    ck(got and (got[0], got[2]), (None, want), "nor do the owner's words in one, `%s`" % (told + " / " + shut).replace("\n", " / "))
+for one, two in (("reader hide", "/reader hide"), ("hide", "/hide"), ("raeder hdie", "/reader-hide")):
+    got = copy(doc("<!-- %s -->\n%s\n<!-- %s -->\nReader copy: on" % (one, NOTE, two)))
+    ck(got and (got[0], got[1], got[2][-1]), (None, 6, (5, STRAY if two in SHUT else NEAR)), "nor between `%s` and `%s`" % (one, two))
+got = copy(doc("%s\n%s\n<!-- /hide -->\nReader copy: yes" % (OPEN, NOTE)))
+ck(got and got[2], [(3, NEVER), (5, NEAR), (6, "not read")], "and an inexact line under one is named")
+for one, two in (("<!-- reader-hide", SHUT), (OPEN + " x", SHUT + " x"), ("<!-- reader hide -->", "<!-- /reader-hide"), ("- " + OPEN, "- " + SHUT),
+                 ("<!-- reader hide -->", "<!-- /reader hide --> x"), ("> " + OPEN, "> " + SHUT)):
+    got = copy(doc("%s\n%s\n%s\nReader copy: on" % (one, NOTE, two)))
+    ck(got and (got[0], got[1], got[2][0][0]), (None, 6, 3), "nor do two tags that are no whole comments, `%s` and `%s`" % (one, two))
+for shut in (OPEN, "a", SHUT + ".", "<!-- /reader-hide", "> " + SHUT, "<!- /reader-hide -->"):
+    got = copy(doc("%s\n%s\n%s\nReader copy: on" % (OPEN, NOTE, shut)) + "\n" + HIDE % "zq")
+    ck(got and (got[0], got[1]), (None, 6), "nor one closed by `%s`, a whole hide under it" % shut)
+for one in (OPEN + "\na <!-- one two three -->", OPEN + "\n<!-- one two three -->", "<!-- reader hide -->\n<!-- one two three -->", "<!-- reader hide --> <!-- one two three -->",
+            "<!-- hide the next part -->", "<!-- start reader hide here -->", "<!-- one two three --> <!-- hide -->"):
+    got = copy(doc("%s\n%s\n<!-- /reader hide -->\nReader copy: on" % (one, NOTE)))
+    ck((got is None, got and got[0]), (False, None), "nor does an ordinary comment beside the open tag excuse it, `%s`" % one.replace("\n", " / "))
+for one in ("<!-- raeder hide --->", "<!-- raeder hide - -->", "<!--- raeder hide --->", "<!-- raeder - hide -->", "<!\u2013\nreader-hide\n-->", "<--\nreader-hide\n-->", "<!-- toc --> <!-- raeder\nhdie -->", "A --> B <!-- raeder\nhdie -->"):
+    for title in ("", "## Open feedback\n\n"):
+        got = copy(doc("%s\n%s%s\n<!-- /reader hide -->\nReader copy: on" % (one, title, NOTE)))
+        ck((got is None, got and got[0]), (False, None), "nor does a torn or misspelt open tag go unsaid, `%s`" % (one + " / " + title).replace("\n", " / "))
+for title, more in (("", []), ("## Open feedback\n\n", [(5, TITLE)])):
+    got = copy(doc("%s\n%s\n%s%s\nReader copy: on" % (NOTE, OPEN, title, NOTE)))
+    ck(got and (got[0], got[2]), (None, [(4, INSIDE), (4, NEVER)] + more), "nor one opened straight under a note, `%s`" % title.strip())
+for head, tail, words in (("Status: x", "```\n%s\n```\nA <!-- todo --> b." % (HIDE % "x"), "Make it one:"), ("Status: x", "", "With reader-hide tags:"),
+                          ("Status: x", "", "Make it one:\n<!-- for the reader -->"), ("<!-- c -->", "", "Make it one:\n<!-- for the reader -->"), ("<!-- c -->", "", "Like <!-- a/b for the reader --> so"),
+                          ("<!-- c -->", "", "Close it with\n" + SHUT), ("```\nA --> B\n```", "", "Close it with\n" + SHUT),
+                          ("Status: x", "", "Close it with\n" + SHUT), ("Status: x", "", OPEN),
+                          ("Status: x", "", "<!-- hide this -->\n\n%s two" % OWNER),
+                          ("<!-- for the reader -->", "", "Make it one:"), ("<!-- for the reader -->", "", "Close it with\n<!-- /reader hide -->"),
+                          ("Intro. <!-- for the reader -->", "", "Close it with\n<!-- /reader hide -->"), ("<!-- for the reader --> Intro.", "", "Close it with\n<!-- /reader hide -->"),
+                          ("Status: x", "\n<!-- for the reader -->\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          ("<!-- for readers - see docs/plan.md -->", "", "Close it with\n<!-- /reader hide -->"), ("<!-- reader page -- what it is -->", "", "Close it with\n<!-- /reader hide -->"),
+                          ("Status: x", "\n<!-- keep this list short,\nthe owner reads it on a phone -->\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          ("<!-- toc -->", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          ("Status: x\n\n```html\n<!DOCTYPE html>\n```", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          ("<-- Back to the index", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          ("<!-- for the reader -->", "", "Use\n<!-- reader-hide\nsee docs/reader-page.md"), (HIDE % "a <!-- b -->", "", "Make it one:")):
+    for ask in ({"feedback": words + "\nReader copy: on"}, {"comments": [{"at": 99, "quote": "Text.", "text": words + "\nReader copy: on"}]},
+                {"comments": [{"at": 1 + doc(head).split("\n").index("Text."), "quote": "Text.", "text": words + "\nReader copy: on"}]}):
+        for by_hand in (False, True):
+            saved = saved_as(doc(head) + tail, ask, by_hand)
+            ck(("\nReader copy: on" in saved, copy(saved)), (True, None), "a plain doc with `%s` stays one when the owner asks `%s`" % ((tail or head).split("\n")[0], words))
+ck(copy(doc("%s\n%s\n%s\nReader copy: on" % (OPEN, NOTE, SHUT))), ("on", 6, []), "whole, it takes them with it")
+ASK = "**D1 — Pick**\n- A — one\n- B — two\n"
+for top, end in ((OPEN + "\n" + ASK, SHUT), (OPEN + "\n" + ASK + "\n➤ Recommended: A\n", "  " + SHUT + "\u00a0"),
+                 (OPEN + "\n" + ASK + "\n➤ Recommended: A\n\n➤ Answer:\n", "\n" + SHUT), (ASK, HIDE % "- C — three"),
+                 (ASK + "\n➤ Recommended: A if so,", HIDE % "zq" + "\nelse B"), (ASK + "\n➤ Recommended: A\n\n➤ Answer:", HIDE % "B")):
+    src = doc("Reader copy: on\n\n%s\n%s" % (top, end))
+    n = 1 + max(j for j, l in enumerate(src.split("\n")) if "reader-hide" in l and (l.strip() == SHUT) == (top[0] == "<"))
+    ck((n, INSIDE) in copy(src)[2], True, "a tag in a decision is refused, `%s`" % (top + " / " + end).replace("\n", " / "))
+left("a\n%s\nb" % (HIDE % ("## Pick\n\n" + ASK + "\n➤ Recommended: A\n\n➤ Answer:\n\n---")), "a\n\nb", [0, 3, 14], "a whole decision is hidden, a rule under it")
+src = doc("Reader copy: on\n\n%s" % (HIDE % (ASK + "\n➤ Recommended: A\n\n➤ Answer:\n\n---")))
+saved = k.merge(src, {"items": {"D1": "neither"}})[0]
+ck((copy(saved), [l for l in k.reader_copy(saved)["lines"] if l.strip()]), (("on", 3, []), ["# T", "Reader copy: on", "Text."]),
+   "and what a Save writes on it stays hidden, keel's own line too")
+bad("a\n%s\n## Next\n%s" % (HIDE % "## Open feedback\n\nzq\n---", HIDE % "zq"), [(3, TITLE)], "a feedback title in one")
+for ask in ({"feedback": "from:\n%s\n\nto:\n%s" % (OPEN, SHUT)}, {"comments": [{"at": 4, "quote": "Text.", "text": "from:\n" + OPEN},
+                                                                             {"at": 8, "quote": "Last.", "text": "to:\n" + SHUT}]}):
+    src = doc("Reader copy: on") + "\nMore.\n\nLast.\n"
+    got = copy(saved_as(src, ask, True))
+    ck((got[0], INSIDE in [w for _, w in got[2]]), (None, True), "tags the owner typed in the file hide nothing between them")
+    saved = saved_as(src, ask, False)
+    ck((copy(saved), "\nMore." in "\n".join(k.reader_copy(saved)["lines"])), (("on", 3, []), True), "and a Save's are plain text")
+src = doc("Reader copy: on") + "\nMore.\n\nLast.\n"
+for one, two in ((OPEN, SHUT), ("<!--reader-hide-->", "<!--\n/reader-hide\n-->")):
+    ask = {"comments": [{"at": 4, "quote": "Text.", "text": "from here:\n\n" + one}, {"at": 8, "quote": "Last.", "text": "to here:\n\n" + two}]}
+    saved = saved_as(src, ask, False)
+    ck((copy(saved), [w in k.reader_copy(saved)["lines"] for w in ("More.", "Last.")]), (("on", 3, []), [True, True]),
+       "a tag under a blank line in a note hides nothing, `%s`" % one)
+    ck(saved_as(saved, ask, False), saved, "  and the same Save again adds nothing")
+for word in ("neither\n---\n" + OPEN, OPEN):
+    saved = k.merge(src + "\n" + "**D1 — Pick**\n- A — one\n- B — two\n\n➤ Recommended: A\n\n➤ Answer:\n", {"items": {"D1": word}})[0]
+    ck((copy(saved), OPEN in saved), (("on", 3, []), False), "nor one in an answer, `%s`" % word.replace("\n", " / "))
+for asks in ([{"comments": [{"at": 4, "quote": "Text.", "text": "hide this:\n" + OPEN}]}, {"feedback": "Make it one:\nReader copy: on"}],
+             [{"comments": [{"at": 4, "quote": "Text.", "text": "Use\n" + OPEN}]}, {"feedback": "End with\n%s\nReader copy: on" % SHUT}],
+             [{"comments": [{"at": 4, "quote": "Text.", "text": "Use\n\n" + OPEN}]}, {"feedback": "End with\n\n%s\nReader copy: on" % SHUT}]):
+    for by_hand in (False, True)[:1 if "\n\n" in asks[1]["feedback"] else 2]:   # typed by hand under a blank line: a stated limit
+        saved = doc("Status: x")
+        for ask in asks:
+            saved = saved_as(saved, ask, by_hand)
+        ck(copy(saved), None, "nor do they make a plain doc one, `%s`" % asks[1]["feedback"].split("\n")[0])
+RULED = ASK + "\n➤ Recommended: A\n\n➤ Answer:\n\n---"
+for held in (RULED, "One.\n\n---", "| a | b |\n| --- | --- |", RULED + "\n\n" + RULED.replace("D1", "D2"), "One.\n---\nTwo.\n---",
+             "One.\n\n%s\n---\n\nTwo.\n\n---" % NOTE, "One.\n\n---\u00a0", "| a | b |\n| --- | --- |\f", "- a\n---"):
+    src = doc("Reader copy: on") + "\n" + HIDE % held + "\n\nPublic.\n"
+    rows = src.split("\n")
+    at, top, told = rows.index(SHUT) - 1, rows.index("Text."), held.replace("\n", " / ")
+    ck('data-at="%d" data-q="%s"' % (at, rows[at].strip()) in k.render_form(src, "t.md", draw=False)[0], True, "a close tag under a rule names it, `%s`" % told)
+    for moved in ((), ((top, "pq"),)):   # one open page, a public note saved first or none, its last Save sent again
+        saved = src
+        for n, text in moved + ((at, "first\n---"), (at, "zq two"), (at, "zq two")):
+            saved = k.merge(saved, {"items": {}, "comments": [{"at": n, "quote": rows[n].strip(), "text": text}]})[0]
+        inside = saved[saved.index(OPEN):saved.index(SHUT)]
+        ck([(inside.count(t), saved.count(t)) for t in (":** first", ":** zq two")] + ["## Open feedback" in saved, copy(saved)[2]],
+           [(1, 1), (1, 1), False, []], "  and each note on it goes in the hide, once, %d public one(s) saved first" % len(moved))
+for first, held in (("- a", "- a\n---"), ("One.", "One.\n-----"), ("| x |", "| a |\n| --- |\n| x |\n| - |")):   # a rule's look, an anchor of its own
+    for again in (False, True):
+        saved = src = doc("Reader copy: on") + "\n" + HIDE % (held + "\n\nTwo.") + "\n\nPublic.\n"
+        for q, text in ((held.split("\n")[-1], "on one"), ("Two.", "zq two"), ("Two.", "zq two")):
+            rows = (saved if again else src).split("\n")
+            drawn = k.render_form("\n".join(rows), "t.md", draw=False)[0]
+            n = rows.index(q)
+            ck('data-at="%d" data-q="%s"' % (n, q) in drawn, True, "`%s` has its own anchor over `Two.`, `%s`" % (held.replace("\n", " / "), q))
+            saved = k.merge(saved, {"items": {}, "comments": [{"at": n, "quote": q, "text": text}]})[0]
+        under = [l for l in saved[saved.index("\nTwo."):saved.index(SHUT)].split("\n") if ":** " in l]
+        ck((len(under), saved.count("zq two"), "## Open feedback" in saved), (1, 1, False), "  and a note on `Two.` stands once under it, page %s" % ("drawn again" if again else "left open"))
+for held, asks in (("- a\n- b", (("- a", "one"), ("- a", "ends in\n---"), ("- b", "zq two"), ("- b", "zq two"))),
+                   ("| a | b |\n| --- | --- |\n\n%s\n\nTwo.\n\nThree." % NOTE, (("Three.", "zq two"), ("Three.", "zq two")))):
+    saved = src = doc("Reader copy: on") + "\n" + HIDE % held + "\n\nPublic.\n"
+    rows, last = src.split("\n"), asks[-1][0]
+    ck('data-at="%d" data-q="%s"' % (rows.index(last), last) in k.render_form(src, "t.md", draw=False)[0], True, "a close tag right under text names it, `%s`" % last)
+    for q, text in asks:
+        saved = k.merge(saved, {"items": {}, "comments": [{"at": rows.index(q), "quote": q, "text": text}]})[0]
+    ck((saved[saved.index(last):saved.index(SHUT)].count(":** zq two"), saved.count("zq two"), "## Open feedback" in saved), (1, 1, False),
+       "  and its note stands once under it, a `---` noted above")
+for held, asks, last in (("- a\n---\n\n- b\n---", (("---", "on a"),), "- b"), ("- a\n---\n- b\n---", (("---", "on a"),), "- b"),
+                         ("1. a\n---\n\n2. b\n---", (("---", "on a"),), "2. b"), ("- a\n---\n\nTwo.\n\n---", (("---", "on a"),), "Two."),
+                         ("One.\n\nTwo.\n\n---", (("One.", "older"), ("One.", "newer\n---")), "Two."), ("One.", (("One.", "ends in\n---"),), "One."),
+                         ("One.\n\n---\n\n%s\n\nTwo.\n\n---" % NOTE, (), "Two."), ("- a\n\n  %s\n- b" % NOTE, (), "- b"),
+                         ("- a\n- %s\n- b\n" % NOTE, (), "- b"), ("One.\n\n%s\n---" % NOTE, (), "One."), (NOTE + "\nTwo.\n---", (), "Two."),
+                         ("One.\n\n%s\n| a | b |\n| --- | --- |" % NOTE, (), "One.")):
+    saved = doc("Reader copy: on") + "\n" + HIDE % held + "\n\nPublic.\n"
+    for q, text in asks:
+        saved = k.merge(saved, {"items": {}, "comments": [{"at": saved.split("\n").index(q), "quote": q, "text": text}]})[0]
+    for text in ("zq two\n---", "zq three"):   # on what the close tag ends, the page drawn again before each, each Save sent twice
+        at, q = re.findall(r'data-at="(\d+)" data-q="([^"]*)">[^<]*&lt;!-- /reader-hide', k.render_form(saved, "t.md", draw=False)[0])[-1]
+        for _ in range(2):
+            saved = k.merge(saved, {"items": {}, "comments": [{"at": int(at), "quote": q, "text": text}]})[0]
+        word = ":** " + text.split("\n")[0]
+        ck((saved.count(word), saved.rindex("\n" + last) < saved.index(word) < saved.index(SHUT), "## Open feedback" in saved), (1, True, False),
+           "a `---` noted above, `%s`: a note on the last block, `%s`, stands once under it" % (held.replace("\n", " / "), word[4:]))
+src = doc("Reader copy: on") + "\n" + HIDE % ("One.\n\n" + NOTE) + "\n\nPublic.\n"
+saved = k.merge(src, {"items": {}, "comments": [{"at": src.split("\n").index(NOTE), "quote": NOTE, "text": "zq reply"}]})[0]
+ck(('data-q="%s"><strong>' % NOTE in k.render_form(src, "t.md", draw=False)[0], saved.index(NOTE) < saved.index("zq reply") < saved.index(SHUT)), (True, True),
+   "a close tag right under a saved note names it, and the reply stands under it")
+for held in ("One.\n%s\n" % NOTE, "- a\n  %s\n" % NOTE, NOTE + "\n"):   # an old note right under text; one page left open
+    saved = src = doc("Reader copy: on") + "\n" + HIDE % held + "\n\nPublic.\n"
+    at, q = re.findall(r'data-at="(\d+)" data-q="([^"]*)">[^<]*&lt;!-- /reader-hide', k.render_form(src, "t.md", draw=False)[0])[-1]
+    n = next(i for i, l in enumerate(src.split("\n")) if NOTE in l)
+    for on, quote, text in ((n, NOTE, "one\n\nmore"), (int(at), html.unescape(q), "zq two"), (int(at), html.unescape(q), "zq two")):
+        saved = k.merge(saved, {"items": {}, "comments": [{"at": on, "quote": quote, "text": text}]})[0]
+    ck((saved.count("zq two"), saved[:saved.index(SHUT)].count("zq two"), "## Open feedback" in saved), (1, 1, False),
+       "under a note of two paragraphs, `%s`: a note on the close tag stands once in the hide" % held.strip().replace("\n", " / "))
+for shut in (SHUT, "<!--\n/reader-hide\n-->"):
+    src = doc("Reader copy: on") + "\nTop.\n\n%s\nOne.\n%s\n\n%s\n- Two.\n%s\n\nPublic.\n" % (OPEN, shut, OPEN, shut)
+    ats = [src.split("\n").index(q) for q in ("Top.", "One.", "- Two.", "Public.")]
+    ck([n in k.page_parts(src)[4]["anchors"] for n in ats], [True] * 4, "a hidden paragraph's note goes under its last hidden line, `%s`" % shut)
+    save = lambda *on: {"items": {}, "comments": [{"at": ats[n], "quote": src.split("\n")[ats[n]], "text": t} for n, t in on]}   # noqa: E731
+    saved = src
+    for ask in (save((0, "same"), (1, "same")), save((1, "same\nlonger, zq")), save((1, "other"), (2, "about two"), (3, "pq"))):
+        saved = k.merge(saved, ask)[0]
+        ck(k.merge(saved, ask)[0], saved, "  the same Save from the same open page again adds nothing")
+    got = k.reader_copy(saved)
+    drawn = [l.split(":** ")[1] for l in got["lines"] if ":** " in l]
+    inside = saved[saved.index("One."):saved.index(shut)], saved[saved.index("Two."):saved.rindex(shut)]
+    ck((got["mode"], got["errors"], drawn, inside[0].count(":** "), "about two" in inside[1], "feedback" in saved), ("on", [], ["same", "pq"], 2, True, False),
+       "  each stays in its own hide, a public paragraph's alone is left")
+apart = doc("Reader copy: on") + "\n" + HIDE % "\nOne.\n" + "\n"
+at = apart.split("\n").index("One.")
+ck(sorted(k.page_parts(apart)[4]["anchors"])[-1], at, "a close tag with a blank line above it takes no note of its own")
+ck([n in k.page_parts(src.replace("Reader copy: on", "Status: x"))[4]["anchors"] for n in ats], [True, False, False, True], "in a plain doc it goes where it went")
+src = "# T\n\n| h | x |\n| --- | --- |\n| `%s` | y |\n" % OPEN
+row = re.search(r'data-at="(\d+)" data-q="([^"]*)" data-row="([^"]*)"', k.render_md(src.split("\n"), 0, 0, k.page_parts(src)[4]))
+ask = {"items": {}, "comments": [{"at": 4, "quote": src.split("\n")[4], "row": html.unescape(row.group(3)), "text": "why?"}]}
+saved = k.merge(src, ask)[0]
+ck((OPEN in ask["comments"][0]["row"], saved.count("why?"), k.merge(saved, ask)[0] == saved), (True, 1, True), "a row whose label quotes a tag takes its note once")
+for row in ("", "a"):
+    ask = {"comments": [{"at": 5, "quote": "| b |" if row else "Text.", "row": row, "text": "note " + OPEN}]}
+    typed = saved_as("# T\n\n| h |\n| --- |\n| a |\n| b |\n" if row else "# T\n\nMore.\n\n\nText.\n", ask, True)
+    ck((OPEN in typed, saved_as(typed, ask, False)), (True, typed), "a note typed in the file with a tag is not added again, row `%s`" % row)
+for ind, top in (("", "**D1 — Pick**"), ("  ", "- **D1 — Pick**")):
+    for some in ("", ind + "Pick: any\n\n"):
+        src = "# T\n\n%s\n%s%s- A — `%s` tags\n%s- B — `%s` alone\n%s- C — a key\n\n%s➤ Recommended: A\n\n%s➤ Answer:\n" % (top, some, ind, OPEN, ind, SHUT, ind, ind, ind)
+        chip = {l: lab for l, lab, _ in k.light_options(k.parse(src)[1][0])}
+        tap = "A + B — %s; %s" % (chip["A"], chip["B"]) if some else "B — " + chip["B"]
+        ck((SHUT in chip["B"], k.merge(src, {"items": {"D1": k.CHAT_ANSWER % ("2026-12-25", tap)}})[1]["reopened"]), (True, []),
+           "a tap on an option that quotes a tag is a pick, `%s`" % (top + " " + some.strip()))
+TAGGED = "Should `%s` be allowed under a title?" % OPEN
+src = "# T\n\nText.\n\nLast.\n\n## Pick\n\n" + ASK + "\n➤ Recommended: A\n\n➤ Answer:\n"
+save = {"seq": 1, "at": "2026-12-24T10:00:00Z", "from": "x", "data": {"items": {"D1": "neither, use " + SHUT}, "feedback": TAGGED,
+                                                                      "comments": [{"at": 2, "quote": "Text.", "text": "note " + OPEN}]}}
+text = src
+for _ in range(3):
+    into = {"items": {}, "comments": [], "feedback": ""}
+    k.fold_saves(into, [], [], [save], now=k.answers_of(text)[0], text=text)
+    text = k.merge(text, into)[0]
+ck((text.count("be allowed under a title?"), text.count("** note "), k.save_lacks(save, text), k.save_owed(save, text), k.save_items(save, text)),
+   (1, 1, False, False, []), "a page's Save that quotes a tag is taken in once, and owed no more")
+two = k.merge(text + "\n" + ASK.replace("D1", "D2") + "\n➤ Recommended: A\n\n➤ Answer: B\n", {"items": {}})[0]
+newer = dict(save, data=dict(save["data"], sha="0" * 40, items=dict(save["data"]["items"], D2="A")))
+real, k.answer_at = k.answer_at, lambda top, rel, sha, d: {"D1": k.answers_of(two)[0]["D1"], "D2": ""}[d]
+ck((k.answers_of(two)[0]["D2"], k.save_lacks(newer, two), k.save_owed(newer, two, "x", "d.md")), ("B", True, False),
+   "nor owed for the tag where git has a newer word on the Save's other answer")
+k.answer_at = real
+by_hand = text.replace("\u00a0", "")
+ck((OPEN in by_hand, k.save_lacks(save, by_hand)), (True, False), "nor is it owed where the tag was typed in the file")
+ck((k.save_lacks(save, src), k.save_items(save, src)), (True, ["D1"]), "and one not taken in still is")
+again = k.merge(by_hand, {"items": save["data"]["items"]})
+ck((again[0] == by_hand, again[1]["changed"], again[1]["unchanged"]), (True, [], ["D1"]), "and its answer sent again changes nothing there")
+k.answer_at = lambda top, rel, sha, d: k.answers_of(text)[0].get(d)
+late = dict(save, data=dict(save["data"], sha="0" * 40))
+got = k.separate_save_versions({"top": "x", "rel": "d.md"}, {}, text, {"items": {}, "comments": [], "feedback": ""}, [], [], [late])[-1]
+ck((got[1][0] == text, got[1][2]), (True, []), "nor does its commit name an answer it did not change")
+k.answer_at = real
+BUT = "B - but keep `%s` refused there" % OPEN
+given, typed = k.condition_pairs(src, answers={"D1": BUT}), k.condition_pairs(src.replace("➤ Answer:", "➤ Answer: " + BUT))
+written = k.parse(k.merge(src, {"items": {"D1": BUT}})[0])[1][0]["answer"]
+ck((len(given), given[0][0] == k.condition_words(written), typed[0][0] == k.condition_words(BUT)), (1, True, True),
+   "a condition that quotes one is judged in the words the doc will hold, given or typed in the file")
+OLD = "<!--\n**D1 — Old pick**\n- A — one\n- B — two\n%s-->"
+bad("%s\nzq\n%s\nzq\n%s\n\nPublic." % (OPEN, OLD % "", SHUT), [(9, INSIDE)], "a close tag under a decision in a comment, which parse reads as live")
+bad("%s\n%s\n\nPublic." % (OLD % "\n➤ Recommended: A\n\n➤ Answer:\n", HIDE % "zq"), [(10, INSIDE), (12, INSIDE)], "both tags of a hide under one")
+left("a\n%s\nb" % (OLD % ""), "a\nb", [0, 6], "with no tag under it, it is a comment")
+FEED, TAKEN = "## Open feedback\n" + NOTE, "**D1 — Pick**\n- A — one\n- B — two\n\n➤ Recommended: A\n\n➤ Answer: A"
+for block in (FEED, TAKEN):
+    for one in ("<!-- reader-hide", "<!-- reader-hide -- >", "<!-- reader-hide --"):
+        for lead in ("", "Written by X\n"):
+            got = copy("# T\n%s\n%s\n%s\n%sReader copy: on\n" % (one, block, SHUT, lead))
+            ck(bool(got and got[0] is None and got[2]), True, "a broken `%s` over `%s` does not take the head line" % (one, block.split("\n")[0]))
+    for more in ("x <!-- y -->", "<!-- reader note -->"):
+        for inner in (more + "\n" + block, block + "\n" + more):
+            got = copy("# T\n%s\n\nReader copy: on\n" % (HIDE % inner))
+            ck(bool(got and got[0] is None and len(got[2]) > 1), True, "nor does a hide with a second error, `%s`" % inner.replace("\n", " / "))
+    got = copy("# T\n%s\n" % (HIDE % ("Reader copy: on\n" + block)))
+    ck(bool(got and got[0] is None and got[2]), True, "nor a hide that holds it and `%s`" % block.split("\n")[0])
+for by_hand in (False, True):
+    got = copy(saved_as("# T\n\n%s\nReader copy: on\n\nText.\n" % OPEN, {"feedback": "Close it with\n" + SHUT}, by_hand))
+    ck((got[0], (3, NEVER) in got[2] or by_hand and INSIDE in [w for _, w in got[2]]), (None, True), "nor does the owner's close tag end one over it")
+src = "# T\n\n<!-- for the reader -->\n\nText.\n\nSee docs/reader-page.md for it.\n"
+for tag in (OPEN, "<!-- reader-hide"):
+    saved = saved_as(src, {"comments": [{"at": 4, "quote": "Text.", "text": "Use\n%s\nReader copy: on" % tag}]}, True)
+    ck(("\nReader copy: on" in saved, copy(saved)), (True, None), "a path further down is no close tag, `%s` over the line" % tag)
+for quote in ("Write reader-hide here.", OPEN):
+    ck(copy(noted_on(doc("Reader copy: on"), 99, quote)), ("on", 3, []), "a note that lost its `%s` writes no tag" % quote)
+
+print("a fuzz against render_md:")
+
+
+def fuzz_doc(rnd):
+    """A small doc; its words say what they are: p… and q… (in a fence) are public, s… stand in a comment, h… in a hide."""
+    count, tidy = [0], rnd.random() < .7
+
+    def fill(s, kind="p"):
+        while "%s" in s:
+            count[0] += 1
+            s = s.replace("%s", "%sw%d" % (kind, count[0]), 1)
+        return s
+
+    def line():
+        odd = ["`", "-->", "``%s``", "`<!--`", "```"] + [fill(u, "s") for u in ("<!-- %s -->", "<!-- `%s` %s -->", "<!-- %s", "<!-- %s\n\n%s\n\n-->")]
+        return " ".join(fill(rnd.choice(odd) if not tidy and rnd.random() < .15 else rnd.choice(["%s", "%s", "`%s`"])) for _ in range(rnd.randint(1, 4)))
+
+    def fence():
+        return fill(rnd.choice(["```\n<!-- %s -->\n%s\n```", "~~~text\n%s\n\n%s\n~~~", "- %s\n  ```text\n  <!-- %s -->\n  ```"]
+                               + ([] if tidy else ["- ```\n  %s\n  ```", "```", "> ```\n> %s\n> ```", "````\n```\n%s\n````"])), "q")
+
+    def comment():
+        return fill(rnd.choice(["<!-- %s -->", "  <!-- %s\n%s -->", "<!--\n%s\n\n%s\n-->", "<!--\n%s\n```\n%s\n-->", "<!--\n```text\n%s\n```\n-->"]
+                               + ([] if tidy else ["<!--\n%s -->\n%s\n-->", "<!- %s -->", "<!\u2014 %s \u2014>", "<!-- %s --> <!-- %s -->"])), "s")
+
+    def text():
+        return rnd.choice(["", "", "- ", "  - ", "1. ", "> ", "## ", "| ", "Status: "]) + line()
+
+    out = []
+    for _ in range(rnd.randint(2, 7)):
+        r = rnd.random()
+        if r < .25:
+            a, b = (OPEN, SHUT) if tidy or rnd.random() < .6 else rnd.choice([(OPEN, "<!-- /reader hide -->"), ("<!-- hide -->", SHUT), (OPEN, "x"), ("x", SHUT)])
+            gap = rnd.choice([[], [""]])
+            inner = [re.sub(r"\b[pqs]w(?=\d)", "hw", rnd.choice([text, text, fence, comment])()) for _ in range(rnd.randint(1, 2))]
+            out += [a] + gap + inner + gap + [b]
+        else:
+            out.append(text() if r < .65 else "" if r < .75 else fence() if r < .87 else comment())
+    return "\n".join(out)
+
+
+def outside(lines):
+    """What render_md draws of LINES outside its code blocks."""
+    return re.sub(r"(?s)<pre.*?</pre>", "", k.render_md(lines))
+
+
+def heads(html):
+    return set(re.findall(r"\bpw\d+", " ".join(re.findall(r"(?s)<h2.*?</h2>", html))))
+
+
+# a hidden fence leaves no blank line, though in the form it ends the list above it: the form is drawn with that one a word
+rnd, passed, drew, lost = random.Random(7), 0, [], []
+for _ in range(2000):
+    src = fuzz_doc(rnd)
+    lines, kept, errors, _ = k.reader_lines(src.split("\n"))
+    if errors:
+        continue
+    drawn, form = outside(lines), [l if i in kept else re.sub("```|~~~", "x", l) for i, l in enumerate(src.split("\n"))]
+    passed += bool(re.search(r"\b[sh]w\d", src))
+    drew += [src] if re.search(r"\b[sh]w\d", drawn) else []
+    lost += [src] if heads(outside(form)) - heads(drawn) else []
+ck((drew[:1], lost[:1]), ([], []), "2,000 docs: no hidden word is drawn, and no heading lost")
+ck(passed > 500, True, "%d of them hid a word and passed" % passed)
 
 print("the page's own word for it:")
 for head, want in (("Reader copy: private", "private"), ("Reader copy: yes", "form"), ("Status: x", None)):

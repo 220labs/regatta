@@ -197,7 +197,7 @@ def commit(repo, branch, base, text, message):
 
 def snapshot(keel, repo, ref):
     text = git(repo, "show", ref + ":" + DOC, optional=True)
-    return {it["id"]: it for it in keel.parse(text or "")[1]}
+    return {it["id"]: it for it in read_boxes(keel, text or "")[1]}
 
 
 def yolo(keel, answer):
@@ -226,6 +226,8 @@ def word(keel, it, action):
         return answer.lower()
     # A letter keeps the meaning this pass offered, never a rewritten option's meaning.
     # the owner's judged `B - <words>` too, passed only when set: a keel older than the keyword still reads the rest
+    if it.get("judged") and it.get("typed") not in (None, it["answer"]) and getattr(keel, "tags_apart", str)(it["typed"]) == it["answer"]:
+        answer = it["typed"]   # the judged line's grant is of the words as typed; another answer put in the box has none
     kind, pick = keel.pick_of(answer, it["options"], **({"judged": it["judged"]} if it.get("judged") else {}))
     if kind == "recommended":
         pick = keel.rec_letter(it)
@@ -270,7 +272,7 @@ def salvage(keel, repo, sha, state, before, at, gap=None):
     heads = [m for m in (None if fence[k] else keel.item_match(line) for k, line in enumerate(lines)) if m]
     idents = {keel.split_title(m.group("rest"))[0]: "D" + m.group("n") for m in heads}
     numbers = ["D" + m.group("n") for m in heads]
-    for title, answer in keel.gap_answers(text).items():
+    for title, answer in gapped(keel, text):
         if answer and answers.key_of(title):
             ident, own = idents.get(title), (by_lease.get(answers.key_of(title)) or {}).get("id")
             if numbers.count(ident) > 1 and own and own not in numbers:
@@ -313,7 +315,7 @@ def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
     titles, idents = [t for t, _ in heads], dict(heads)
     gap_shared.update(t for t in titles if titles.count(t) > 1)
     was = {it["title"]: " ".join((it.get("answer") or "").split()) for it in before.values()}
-    for title, answer in keel.gap_answers(text).items():
+    for title, answer in gapped(keel, text):
         if title is None or title in gap_shared:
             continue
         if title in gap and gap[title][0] == answer:
@@ -941,9 +943,9 @@ def no_pick_boxes(keel, state, text, numbers=None):
     leases `text` was rendered with, where this pass has re-leased an answered idea since."""
     leased = state["numbers"] if numbers is None else numbers
     if parses(keel, text):
-        boxes = [(it["title"], (it.get("answer") or "").strip(), it) for it in keel.parse(text)[1]]
+        boxes = [(it["title"], (it.get("answer") or "").strip(), it) for it in read_boxes(keel, text)[1]]
     else:
-        boxes = [(t, a, None) for t, a in keel.gap_answers(text).items() if t]
+        boxes = [(t, a, None) for t, a in gapped(keel, text) if t]
     out, seen = [], set()
     for title, raw, it in boxes:
         m = TITLE.fullmatch(title or "")
@@ -985,7 +987,7 @@ def render(doc, state, selected, previous="", keel=None, dropped=(), numbers=Non
         keep += [""] + box if keep else box
     if outgoing is not None:
         outgoing += [answers.said(ident, raw) for ident, _, raw in boxes]
-    previous = {i["id"]: i for i in keel.parse(previous)[1]} if previous and keel and parses(keel, previous) else {}
+    previous = {i["id"]: i for i in read_boxes(keel, previous)[1]} if previous and keel and parses(keel, previous) else {}
     lines = ["# Backlog", "", "Status: proposed — the rolling backlog; no build starts on this page.", "",
              *INTRO[:3], INTRO[3] % (doc["limits"]["decisions-week"], doc["limits"]["grace"]), ""]
     for i, action in selected:
@@ -1216,10 +1218,21 @@ def page_identity(keel, key, state, text, now):
     return bool(space)
 
 
+def read_boxes(keel, text):
+    """keel's parse of TEXT, each box read as merge writes it: a `reader-hide` tag typed on GitHub stands there raw."""
+    lines, items, feedback = keel.parse(text)
+    return lines, [dict(it, answer=getattr(keel, "tags_apart", lambda w: w)(it.get("answer")), typed=it.get("answer")) for it in items], feedback
+
+
+def gapped(keel, text):
+    """keel's gap_answers of TEXT, read as read_boxes() reads a box."""
+    return [(t, a and " ".join(getattr(keel, "tags_apart", str)(a).split())) for t, a in keel.gap_answers(text).items()]
+
+
 def on_page(keel, text):
     """TEXT's questions by number; none where it does not read."""
     try:
-        return {it["id"]: it for it in keel.parse(text)[1]}
+        return {it["id"]: it for it in read_boxes(keel, text)[1]}
     except keel.Stop:
         return {}
 
@@ -1433,6 +1446,8 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
     memory: the idea answers keel folds for it by number (`kept`), the words its Saves carry, by event (`sent`), and `at`, the last of its Saves' instants."""
     pulled = {"kept": {}, "sent": {}} if pulled is None else pulled
     data = sv.get("data") or {}
+    if data.get("items"):   # as keel's merge writes them: a `reader-hide` tag typed in one stands in its box as plain text
+        data = dict(data, items={n: getattr(keel, "tags_apart", lambda w: w)(w) for n, w in data["items"].items()})
     sha = data.get("sha")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) or git(
             repo, "merge-base", "--is-ancestor", sha, "refs/heads/" + branch, optional=True) is None:
@@ -1440,7 +1455,7 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
         raise Refused("helm backlog: Save's offered page version unreadable; refused")
     then = git(repo, "show", sha + ":" + DOC, optional=True) or ""
     try:
-        lines, historical, _ = keel.parse(then)
+        lines, historical, _ = read_boxes(keel, then)
     except keel.Stop:
         stop_ideas(keel, state, None, data, text)
         raise
@@ -1450,7 +1465,7 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
                        lambda ident, words: older_save(keel, repo, branch, sv, ident, words, pulled.get("at")))
     settled = {n for n, (_, standing) in heard.items() if not standing}   # boxes with nothing left to fold or refuse
     owed, owner = [], keel.owner_viewer(keel.save_viewer(sv))
-    present = {it["id"]: it for it in keel.parse(text)[1]}
+    present = {it["id"]: it for it in read_boxes(keel, text)[1]}
     by_id = {row["id"]: (key, row) for key, row in state["numbers"].items()
              if row["seen"] >= time.time() - LEASE}
     allowed, rejected = {}, []
@@ -1470,7 +1485,7 @@ def prepare_save(keel, repo, branch, state, text, sv, pulled=None):
             if owner and others and unanswered(keel, state, it, current, lease) and not stale \
                     and not stopped_since(keel, repo, branch, sv, it, lease):
                 text = as_shown(keel, text, it)   # else keel keeps the refused yes over the owner's answer
-                present = {i["id"]: i for i in keel.parse(text)[1]}
+                present = {i["id"]: i for i in read_boxes(keel, text)[1]}
                 current, moved = present[it["id"]], False
             verdict = idea_save(keel, state, it, current, answer, lease, moved, others)
             if verdict == "keep" and it["id"] in heard and not folds(keel, text, it["id"], answer):

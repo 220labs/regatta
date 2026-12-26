@@ -1566,6 +1566,12 @@ class ItemGone(SystemExit):
     first. Nothing is known of the answer's line, so its row is kept."""
 
 
+def as_written(words, m):
+    """WORDS, an answer's, on one line and as keel's merge writes them: a `reader-hide` tag typed in them stands in the doc
+    as plain text (its tags_apart; a keel without it writes them as they are)."""
+    return " ".join(getattr(m, "tags_apart", str)(str(words or "")).split())
+
+
 def answered_text(text, item, line, m):
     """(TEXT with LINE as ITEM's Answer, the item read back). Keel ends an answer's block at a quote, a fence, a heading,
     a rule or an item line, so a line holding one reads back cut: it is merged again folded to one line, where none of
@@ -1586,7 +1592,7 @@ def answered_text(text, item, line, m):
         got = next((i for i in after if i["id"] == item), None)
         if got is None:
             raise ItemGone("ask: the doc has no %s now — nothing written" % item)
-        if flat in " ".join((got.get("answer") or "").split()):
+        if as_written(flat, m) in as_written(got.get("answer"), m):
             return new, got
     raise stop or NotTaken("ask: the answer did not take for %s — the doc is as it was" % item)
 
@@ -1613,7 +1619,7 @@ def answer_landed(top, head, rel, item, line, m):
         except (m.Stop, SystemExit):
             continue
         got = next((i.get("answer") for i in items if i["id"] == item), None)
-        if " ".join(line.split()) in " ".join((got or "").split()):
+        if as_written(line, m) in as_written(got, m):
             return sha
     return None
 
@@ -3996,7 +4002,7 @@ def answer_is(it, line):
     """True when ITEM's Answer is LINE itself, whitespace aside (keel's same_answer for a one-line answer): its own
     applied line (49), never a shorter line the Answer merely contains — the owner's letter alone under a held no-pick
     that began with the same words is a new answer (S7's build review)."""
-    return " ".join(str(line or "").split()) == " ".join(str(it.get("answer") or "").split())
+    return as_written(line, memo()) == as_written(it.get("answer"), memo())
 
 
 def row_time(r):

@@ -2288,7 +2288,7 @@ def condition_pairs(text, ids=None, answers=None):
     for it in items:
         if ids is not None and it["id"] not in ids:
             continue
-        ans = (answers or {}).get(it["id"], it.get("answer")) if answers is not None else it.get("answer")
+        ans = tags_apart(answers[it["id"]]) if it["id"] in (answers or {}) else it.get("answer")   # as merge writes it
         if condition_state(it, ans if isinstance(ans, str) else "") is not None \
                 and pick_of(ans, it["options"], it.get("shape"), None, it.get("judged"))[0] != "letter":
             out.append((condition_words(ans), it["options"]))   # a judged line already grants it: nothing to ask
@@ -7964,7 +7964,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
     def mark(k, indent, row=None, req=None):
         if ctx is None or base is None:
             return ""
-        at = base + k
+        at = ctx.get("shut", {}).get(base + k, base + k)   # a close tag's line: the hidden one above it
         ctx["anchors"].setdefault(at, shift + indent)
         a = ' data-at="%d" data-q="%s"' % (at, html.escape(ctx["lines"][at].strip(), quote=True))
         if row is not None:
@@ -7979,6 +7979,10 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             else:
                 a += ' data-ss-id="%s"' % ss_anchor(ctx, at, row)
         return a
+
+    def bare(k, indent):   # a line drawn with no data-at: an anchor all the same where shut_tags names it
+        if ctx is not None and base is not None and base + k in ctx.get("shut", {}):
+            ctx["anchors"].setdefault(base + k, shift + indent)
 
     # keel-requirements S1: inside the Action plan, a list item parse_step reads is drawn as a card (step_card_html)
     plan = ctx.get("plan") if ctx is not None and base is not None else None
@@ -8178,6 +8182,7 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
             out.append('<dl class="rows">%s</dl>' % "".join(rows))
             continue
         if s == "---":
+            bare(i, ind(line))
             out.append("<hr>")
             i += 1
             continue
@@ -8209,6 +8214,8 @@ def render_md(lines, base=None, shift=0, ctx=None, pick=False):
                 head, body = rows[0], rows[2:]
             else:
                 head, body = None, rows
+            if not body:
+                bare(last, ind(lines[first]))
             t = ["<div class=\"tbl%s\"><table>" % table_fit(head, body)]
             labels = [html.escape(cell_text(c), quote=True) for c in head or []]
             if head:
@@ -8337,17 +8344,55 @@ READER_COPY_RE = re.compile(r"^Reader copy: (on|private)\s*$")   # space at the 
 READER_LABEL_RE = re.compile(r"^\s*reader\s*copy\s*:", re.I)   # the label at a line's start, in any case and spacing
 READER_HALF_RE = re.compile("<!|<[\u2013\u2014]|-->")   # half a comment's marks, or marks a dash correction broke
 READER_FENCE_RE = re.compile(r"`{3}|~{3}")   # looked for on a line the core reads as no fence: `- ```, `> ```, a span
+READER_NAMES_RE = re.compile(r"reader|hide", re.I)   # a comment with one of a hide tag's words, and no exact tag, is refused
+READER_SHUT_RE = re.compile(r"(?:/|\bend)\s*[^\s/]*(?:reader|hide)", re.I)   # a refused tag that was meant as a close
+# text whose first comment is of three words or more, with no hide tag or misspelling of one in it
+READER_PROSE_RE = re.compile(r"(?!.*(?:reader[\s_-]*hide|<!--\s*/?hide))(?:(?!<!--).)*<!--[\s-]*[^\s>-][^\s>]*\s+(?:-+\s+)*[^\s>-][^\s>]*\s+(?:(?!-->)\W)*\w.*?-->", re.I | re.S)
+READER_TAG_RE = re.compile(r"<!--\s*/?reader-hide\s*-->")   # an exact hide tag, as reader_lines reads one (typed_apart)
 MARKS_RE = re.compile("`{3,}|~{3,}|<!-*|<[\u2013\u2014]|-->")   # each such mark whole (markless)
 
 
+def owner_block(l, i, block, note):
+    """BLOCK, the decision or feedback title that what follows L, line I outside a fence, stands under, down to the next
+    heading or `---`; and NOTE, the saved note, down to a blank line. Each is (index, what lint says of a tag there) or
+    None. A Save reads and writes there with no eye for a tag, so a tag is refused there, but for a close under a note: a
+    hide may hold one whole."""
+    note = (i, "a saved note, on line %d: put a blank line between" % (i + 1)) if NOTE_RE.match(l) else note if l.strip() else None
+    if is_feedback_marker(l):
+        block = (i, "the owner's feedback, on line %d: put a heading or `---` between" % (i + 1))
+    elif STOP_RE.match(l.strip()):
+        block = None
+    elif item_match(l) and not (block and "feedback" in block[1]):
+        block = (i, "a decision, on line %d: put a heading or `---` between" % (i + 1))
+    return block, note
+
+
+def comment_block(lines, i, end, block, note):
+    """owner_block's (block, note) after the whole comment on LINES I to END: parse reads a decision there as a live one."""
+    for k, quoted in enumerate(fenced(lines[i:end + 1]), i):
+        block, note = (block, note) if quoted else owner_block(lines[k], k, block, note)
+    return block, note
+
+
+def takes_head(hidden, at, soft):
+    """Whether dropping HIDDEN, a hide's lines from line AT, would drop a head line and with it the hide's own SOFT errors."""
+    return any(k > at for k, _ in soft) and any(map(READER_LABEL_RE.match, hidden))
+
+
 def reader_lines(lines):
-    """(the lines a reader's copy keeps, each one's index in LINES, [(index, why)]). One forward pass over whole lines that
-    pairs no backtick. Outside a fence a comment starts its line and its first `-->` ends one; its lines are dropped, a
-    fence in it too, and where it held a blank line under text one blank line stays, so what stood apart stays apart. Any
-    other comment mark there is an error, as is a fence that is not whole. A broken comment is one error and its lines are
-    text: a fence that starts among them is a fence, as the core's `fenced` reads it, so the lines kept have one reading."""
-    core, left, raw_idx, errors = _common(), [], [], []
+    """(the lines a reader's copy keeps, each one's index in LINES, [(index, why)], [(first line, last line, in the
+    owner's words)] of each place a hide broke: a hide that is kept, down to its close or the doc's end, a close with none
+    open, and any other refused comment that names `reader` or `hide`). One forward pass over whole lines that pairs no
+    backtick. Outside a fence a comment starts its line and its first `-->` ends one; its lines are dropped, a fence in it
+    too, but a blank line under text stays one. The comments `<!-- reader-hide -->` and `<!-- /reader-hide -->` drop what
+    stands between them the same way; any other comment that names `reader` or `hide` is an error, never a guess, but for
+    a commented-out head line. So is any other comment mark, or a fence that is not whole. A broken comment is one error
+    and its lines are text, read as the core's `fenced` reads them. A hide that never closes, or holds an error (a `soft`
+    one: takes_head), keeps its lines, so it never takes the head line from the lint. No tag stands in an owner_block."""
+    core, left, raw_idx, errors, soft, broken = _common(), [], [], [], [], []   # soft: errors that leave a hide whole
     fence, told, i, n = None, 0, 0, len(lines)   # told: the lines above it stand in a broken comment, named already
+    hide = None   # the open hide: its tag's index, how many lines were left and errors found above it, and `typed`
+    block = note = None   # what of the owner's the line stands in (owner_block)
     while i < n:
         l = lines[i]
         mark, why = core.fence_opener(l), None
@@ -8376,13 +8421,38 @@ def reader_lines(lines):
             elif lines[end][at + 3:].strip():
                 errors.append((end, "text stands after a comment's `-->`: put it on a line of its own"))
             else:   # a whole comment
-                blank = next((k for k in range(i, end) if not lines[k].strip()), None)
+                word, top = body[body.index("<!--") + 4:-2].strip(), i   # top: where what goes with it starts
+                typed = block or (note if word == "reader-hide" else None)
+                if word in ("reader-hide", "/reader-hide") and typed:
+                    (soft if word[0] == "/" and hide and not hide[3] else errors).append(
+                        (i, "a hide tag stands in %s, or hide none of it" % typed[1]))
+                if word == "reader-hide":
+                    if hide:
+                        errors.append((i, "a `reader-hide` opens inside another, on line %d: close that one first" % (hide[0] + 1)))
+                    hide = hide or (i, len(left), len(errors), bool(typed))   # typed: the owner's own, never whole
+                elif word == "/reader-hide":
+                    if not hide and not typed:
+                        errors.append((i, "a `/reader-hide` closes nothing: no `<!-- reader-hide -->` is open above it"))
+                    if hide and not hide[3] and len(errors) == hide[2] and not takes_head(lines[hide[0]:i], hide[0], soft):
+                        top = hide[0]
+                        del left[hide[1]:], raw_idx[hide[1]:]
+                    else:
+                        broken.append((hide[0], end, hide[3]) if hide else (i, end, bool(block or note)))
+                    hide = None
+                elif any(READER_NAMES_RE.search(w) and not READER_COPY_RE.match(w.strip()) for w in word.split("\n")):
+                    errors.append((i, "a comment names `reader` or `hide` and is no hide tag: write `<!-- reader-hide -->` or "
+                                   "`<!-- /reader-hide -->`, or reword it"))
+                    broken.append((i, end, bool(block or note)))
+                block, note = comment_block(lines, i, end, block, note)
+                blank = next((k for k in range(top, end) if not lines[k].strip()), None)
                 if blank is not None and left and left[-1].strip():
                     left.append("")
                     raw_idx.append(blank)
                 i = end + 1
                 continue
             told = end + 1
+            if READER_NAMES_RE.search(body[body.index("<!--") + 4:].lstrip().split("\n")[0]):   # a tag, were it whole
+                broken.append((i, end, bool(block or note)))
         elif "<!--" in l:
             why = "a comment starts inside a line: put it on lines of its own, or quote it in a code fence"
         elif READER_HALF_RE.search(l):
@@ -8390,59 +8460,144 @@ def reader_lines(lines):
                 "of their own, or quote them in a code fence"
         elif READER_FENCE_RE.search(l):
             why = "three fence marks stand inside a line: a code fence stands on lines of its own"
+        elif "reader-hide" in l.lower():
+            why = "`reader-hide` stands as text: write the tag as a comment on lines of its own, or quote it in a code fence"
+        if not fence and not mark:
+            block, note = owner_block(l, i, block, note)
+            if hide and is_feedback_marker(l):
+                soft.append((i, "a feedback title stands in a hide, and a Save goes to the doc's end: leave it out of the hide"))
         if why and i >= told:
             errors.append((i, why))
+            if not fence and READER_HALF_RE.search(l) and READER_NAMES_RE.search(l):
+                broken.append((i, i, bool(block or note)))
         left.append(l)
         raw_idx.append(i)
         i += 1
     if fence:
         errors.append((fence[2], "the code fence opened here never closes"))
-    return left, raw_idx, errors
+    if hide:
+        errors.append((hide[0], "the `reader-hide` opened here never closes: end it with `<!-- /reader-hide -->`"))
+        broken.append((hide[0], n, hide[3]))
+    return left, raw_idx, errors + soft, broken
 
 
 def markless(s):
     """S, a line or a table row's label that keel quotes beside a note, as a reader's copy may hold it: a comment, closed in
     S or not, is the word and a code made from its text, so no word of it is drawn and two rows stay two; any other
-    mark has its signs set apart by no-break spaces, so a row typed `- - >` is still another."""
+    mark has its signs set apart by no-break spaces, so a row typed `- - >` is still another, and so has a hide tag's word."""
     import hashlib
     s = re.sub(r"(?s)<!--.*?(?:-->|\Z)",
                lambda m: " (comment %s) " % hashlib.sha256(m.group().encode("utf-8", "replace")).hexdigest()[:6], s)
+    s = re.sub(r"(?i)(reader)-(?=hide)", "\\1\u00a0-", s)
     return MARKS_RE.sub(lambda m: "\u00a0".join(m.group()), s).strip()   # the spacing stays: two rows may differ in it alone
 
 
+def tags_apart(s):
+    """S, the owner's words, with each exact hide tag made plain text, its signs set apart by no-break spaces, as merge
+    writes them. What compares words as typed with the doc's asks this of both sides; twice is once."""
+    return READER_TAG_RE.sub(lambda m: MARKS_RE.sub(lambda k: "\u00a0".join(k.group()), m.group()).replace("r-h", "r\u00a0-h"), s) \
+        if isinstance(s, str) else s
+
+
+def shut_tags(lines):
+    """{the line an exact close tag outside a fence ends on: the author's last line in the hide, or its open tag's}: a note on
+    what the tag closes, or on the tag alone, goes under that line, in the hide (render_md's mark), and so does the next from a
+    page drawn again. A tag right under a saved note closes that note, bar one that ends in a `---`-like line. Each such line
+    of the author's in the hide that a saved note stands under is a key too, to itself: where it is drawn with no anchor (a
+    rule, a rowless table's separator), render_md's `bare` keeps it one, or a second note from a page drawn before the first
+    would go to the public feedback. A saved note is one as keel writes it: under a blank line, down to the next one or a
+    list row (until reader-page S5 merge left none above a row). Any other is drawn in the author's block, and counts as it."""
+    out, rules, quoted, i, own = {}, {}, fenced(lines), 0, None   # own, rules: the author's lines since the last tag
+    noted = set()
+    for k in sorted(note_lines(lines, quoted)):
+        if k - 1 in noted and not re.match(r"\s*([-*]|\d+\.)\s", lines[k]) \
+                or NOTE_RE.match(lines[k]) and not lines[k - 1].strip():
+            noted.add(k)
+    while i < len(lines):
+        end = i
+        if not quoted[i] and lines[i].lstrip().startswith("<!--"):
+            end = next((k for k in range(i, len(lines)) if "-->" in lines[k]), len(lines))
+            tag = "\n".join(lines[i:end + 1]).strip()
+            if READER_TAG_RE.fullmatch(tag):
+                if "/" in tag and own is not None:
+                    out.update(rules)
+                    out[end] = i - 1 if i - 1 in noted and lines[i - 1].strip().strip("-:| \t") else own
+                rules, own, i = {}, end, end + 1
+                continue
+        elif i not in noted and not quoted[i] and "-" in lines[i] and not lines[i].strip().strip("-:| \t") \
+                and NOTE_RE.match(next((x for x in lines[i + 1:] if x.strip()), "")):
+            rules[i] = i
+        if i not in noted and lines[min(end, len(lines) - 1)].strip():
+            own = end
+        i = end + 1
+    return out
+
+
+def typed_apart(answers):
+    """ANSWERS, a Save, with tags_apart asked of all the owner's words: past a blank line or a `---` nothing tells the
+    owner's line from the author's, so a typed tag would hide."""
+    return dict(answers, items={k: tags_apart(v) for k, v in answers["items"].items()}, feedback=tags_apart(answers.get("feedback", "")),
+                comments=[dict(c, text=tags_apart(c.get("text"))) for c in answers.get("comments", [])])
+
+
+def same_words(a, b):
+    """Whether two answers hold the same words, whitespace and the spelling of a hide tag (tags_apart) aside."""
+    return " ".join((tags_apart(a) or "").split()) == " ".join((tags_apart(b) or "").split())
+
+
 def owner_lines(raw, lines, raw_idx, fence, items):
-    """The indexes of the lines that hold the owner's own words: each answer's, as far as parse reads it; each note's, down
-    to its first blank line; and each feedback section's, down to the next D-item. A marker in the doc's head opens one only
+    """{index: where its block starts} of the lines that hold the owner's own words: each answer's, as far as parse reads
+    it; each note's, down to its first blank line; and each feedback section's, down to the next D-item. A marker in the doc's head opens one only
     where a dated note stands straight under it in the doc's own lines (RAW, by RAW_IDX), so a title or a lead line there
     hides nothing, and a comment between the two parts them. An item is one with a Recommended or an Answer line: a bare
     `D9 — …` in the feedback is the owner's. The head counts the doc's own lines too."""
-    own = set()
-    for it in items:
-        if it["answer_line"] is not None:
-            own.update(range(it["answer_line"], it["answer_end"]))
+    own = {}   # filled from the innermost block to the outermost, two notes with no blank line between them apart
     notes = [k for k, l in enumerate(lines) if not fence[k] and NOTE_RE.match(l)]
     for k in notes:
-        own.update(range(k, next((j for j in range(k, len(lines)) if not lines[j].strip()), len(lines))))
+        own.update(dict.fromkeys(range(k, next((j for j in range(k, len(lines)) if not lines[j].strip()), len(lines))), k))
+    for it in items:
+        if it["answer_line"] is not None:
+            own.update(dict.fromkeys(range(it["answer_line"], it["answer_end"]), it["answer_line"]))
     starts = [it["start"] for it in items if it["rec_line"] is not None or it["answer_line"] is not None]
     dated = {raw_idx[k] for k in notes}
     for k in feedback_markers(lines, fence):
         stop = next((s for s in starts if s > k), len(lines))
         first = next((j for j in range(raw_idx[k] + 1, len(raw)) if raw[j].strip()), None)
         if raw_idx[k] >= KEEL_HEAD or first in dated:
-            own.update(range(k, stop))
+            own.update(dict.fromkeys(range(k, stop), k))
     return own
+
+
+def tag_above(raw, top):
+    """Whether the line above line TOP may be an open hide tag: it has half a comment's marks and ends no comment of
+    three words or more, on however many lines, and no `-->` that closes none."""
+    l = raw[top - 1] if top else ""
+    if not READER_HALF_RE.search(l):
+        return False
+    if not re.search("<[!\u2013\u2014]", l):   # an arrow alone: the end of a comment opened above, or text
+        mark = re.compile("<[!\u2013\u2014]|^\\s*<--|-->")
+        at = next((j for j in range(top - 2, -1, -1) if mark.search(raw[j])), None)
+        last = [*mark.finditer(raw[at])][-1] if at is not None else None
+        if last is None or last.group() == "-->" \
+                or not raw[at].startswith("<!--", last.start()) and not all(l.strip() for l in raw[at:top]):   # broken marks far off are text
+            return False
+        l = "\n".join([raw[at][last.start():], *raw[at + 1:top]])
+    return not READER_PROSE_RE.match(l)
 
 
 def reader_copy(text):
     """None for a doc with no `Reader copy:` line, else {"mode": "on" | "private", or None with any error, "line": the
-    first such line's index in the doc, "errors": [str], "lines": the lines left without the comments, "raw_idx": each
+    first such line's index in the doc, "errors": [str], "lines": the lines left without comments and hides, "raw_idx": each
     one's index in the doc}. The line is read outside comments, fences and the owner's own words (owner_lines): in the
     doc's first KEEL_HEAD lines every line that starts with the label, past them an exact one alone, so prose there may
-    start with the words. Only a doc that has one meets the comment rules (reader_lines)."""
+    start with the words. Where none is left, the first that the owner's words take counts where a broken hide took them in: it
+    starts above their block and ends in or under it, or a refused close tag stands in
+    the block and what may be its open tag above (READER_PROSE_RE's is none). A tag the owner typed in another block counts for nothing, nor does a
+    misspelt pair whose close has no `/` or `end`. Only a doc that has such a line meets the comment rules (reader_lines)."""
     raw = text.split("\n")
     if not any((READER_LABEL_RE if k < KEEL_HEAD else READER_COPY_RE).match(l) for k, l in enumerate(raw)):
         return None   # few docs have such a line: the rest is read for those alone
-    lines, raw_idx, found = reader_lines(raw)
+    lines, raw_idx, found, broken = reader_lines(raw)
     fence, twice, items, told = fenced(lines), None, [], list(lines)
     for _ in range(50):   # a bound: past 50 repeats the items are not read
         try:
@@ -8453,8 +8608,18 @@ def reader_copy(text):
             twice, b = twice or m, int(m.group(3)) - 1
             told[b] = re.sub(r"D\d+", "D%d" % (10 ** 9 + b), told[b], count=1)   # read on under an id of its own
     own = owner_lines(raw, lines, raw_idx, fence, items)
-    hits = [at for k, at in enumerate(raw_idx) if not fence[k] and k not in own
-            and (READER_LABEL_RE if at < KEEL_HEAD else READER_COPY_RE).match(lines[k])]
+    heads = [k for k, at in enumerate(raw_idx) if not fence[k]
+             and (READER_LABEL_RE if at < KEEL_HEAD else READER_COPY_RE).match(lines[k])]
+    hits = [raw_idx[k] for k in heads if k not in own]
+    for k in heads if broken and not hits else ():   # the owner's words a broken hide put back may have taken the line
+        top, at = raw_idx[own[k]], raw_idx[k]
+        above = [(a, b) for a, b, typed in broken if a < top and not (typed and any(not l.strip() for l in raw[a:top]))]
+        tagged = any(not READER_PROSE_RE.match("\n".join(raw[a:b + 1])) for a, b in above)
+        if any(b >= at or top < b for _, b in above) \
+                or (tagged or tag_above(raw, top)) \
+                and any(top < a < at and READER_SHUT_RE.search("".join(raw[a:min(b + 1, at)])) for a, b, _ in broken):
+            hits = [raw_idx[k]]
+            break
     if twice and not found:   # under a broken comment that error comes first: the item may be one quoted in it
         a, b = (raw_idx[int(n) - 1] for n in twice.groups()[1:])
         found.append((b, "%s appears twice, first on line %d: renumber or reword one" % (twice.group(1), a + 1)))
@@ -11039,7 +11204,8 @@ def page_parts(text, page=False, figs=None, draw=True, deadline=None, bare=False
     kp = keel_parse(lines)
     reqs = req_context(lines, kp["steps"], path)   # `path`: a component's entry may meet its requirements (req_met)
     ctx = {"lines": lines, "anchors": {}, "figs": figs, "mermaid": drawn, "mmd_missed": missed, "bare": bare,
-           "plan": plan_context(lines, items, reqs, kp), "reqs": reqs, "req_at": {}}
+           "plan": plan_context(lines, items, reqs, kp), "reqs": reqs, "req_at": {},
+           "shut": shut_tags(lines) if reader_copy(text) else {}}
     if page:
         ctx["ss"] = {}
     # segments: markdown between items, cards for items; the feedback section is never above an item
@@ -11689,7 +11855,9 @@ def guard_block(it, lines, ind):
 
 
 def same_answer(it, a, b):
-    """D10 answers keep their lines; an old-shape answer is one line, so only its words count."""
+    """D10 answers keep their lines; an old-shape answer is one line, so only its words count.
+    A hide tag typed in either is the plain text merge writes (tags_apart)."""
+    a, b = tags_apart(a), tags_apart(b)
     if it["shape"] == "new":
         return block_text("", (a or "").split("\n")) == block_text("", (b or "").split("\n"))
     return " ".join((a or "").split()) == " ".join((b or "").split())
@@ -11934,7 +12102,16 @@ def cmd_priority(args: argparse.Namespace) -> int:
     return 0
 
 
+def noted_already(lines, both):
+    """Whether LINES hold the note that reads as one of BOTH: merged once already (the owner saved again, the store still
+    holds it), it is not added twice, whichever label it was saved under."""
+    said = "|".join(re.escape(tags_apart(b).split("\n")[0].strip()) for b in both)
+    mine = re.compile(r"^\*\*%s, [0-9-]+:\*\* (?:%s)$" % (OWNER_RE, said))
+    return any(mine.match(l.strip()) for l in tags_apart("\n".join(lines)).split("\n"))
+
+
 def merge(text, answers, today=None, others=(), judged=None):
+    answers = typed_apart(answers)
     lines, items, feedback_line, _, ctx = page_parts(text, draw=False, blank_cards=True)
     today = today or dt.date.today().isoformat()
     changed = []
@@ -11996,10 +12173,7 @@ def merge(text, answers, today=None, others=(), judged=None):
             continue
         ind = " " * ctx["anchors"][at]
         body = text_.split("\n")
-        # merged once already (the owner saved again, the store still holds it): not twice, whichever label it was saved under
-        said = "|".join(re.escape(b.split("\n")[0].strip()) for b in both)
-        mine = re.compile(r"^\*\*%s, [0-9-]+:\*\* (?:%s)$" % (OWNER_RE, said))
-        if any(mine.match(l.strip()) for l in lines[at + 1:at + 1 + 40]):
+        if noted_already(lines[at + 1:at + 1 + 40], both):
             continue
         rep = ["", ind + "**%s, %s:** %s" % (OWNER, today, body[0].strip())] + [
             # a space before a later line that reads `Priority: <word>`: a note's words are never the header's line
@@ -17157,6 +17331,7 @@ def in_doc(words, doc, feedback=False):
     `**<owner>, <date>:** <first line>` with its other lines after it; feedback the same in the
     feedback section, or as a paragraph of one that joined several. Never a substring anywhere in
     the doc: a note "No" or feedback "ship" is in nearly every memo (review, 2026-10-16)."""
+    words, doc = tags_apart(words), tags_apart(doc)
     want = [no_approve_line(l.strip()) for l in words.splitlines() if l.strip()]   # as merge quotes one
     if not want:
         return False
@@ -17898,7 +18073,7 @@ def separate_save_versions(loc, pin, text, answers, taken, skipped, saves, prepa
         for d, a in part["items"].items():
             then = answer_at(loc["top"], loc["rel"], (sv.get("data") or {}).get("sha"), d)
             if d in after and (" ".join(after[d].split()) != " ".join((before.get(d) or "").split()) or
-                    then is not None and " ".join(a.split()) != " ".join(then.split())):
+                    then is not None and not same_words(a, then)):
                 explicit.append(d)
         current = new_text
         versions.append((current, sv, sorted(explicit, key=id_key)))
@@ -19654,7 +19829,7 @@ def save_owed(sv, text, top=None, rel=None):
         now = {}
     items = d.get("items") if isinstance(d.get("items"), dict) else {}
     differ = [k for k, v in items.items() if isinstance(v, str) and v.strip()
-              and " ".join(v.split()) != " ".join((now.get(k) or "").split())]
+              and not same_words(v, now.get(k))]
     if top and rel and d.get("sha"):
         differ = [k for k in differ if answer_at(top, rel, d["sha"], k) in (None, now.get(k))]
     if differ:
@@ -22552,7 +22727,7 @@ def light_letter(label, options):
     """One whole questionnaire label, including duplicate-label letters; the Recommended tag is optional.
     Shared by transcript intake and the saved tap's classifier, so neither accepts a prefix or a second chip."""
     bare = lambda s: s[:-len(RECOMMENDED_TAG)] if s.endswith(RECOMMENDED_TAG) else s   # noqa: E731
-    hits = [l for l, lab, _ in light_options({"options": options, "recommended": None}) if bare(lab) == bare(label)]
+    hits = [l for l, lab, _ in light_options({"options": options, "recommended": None}) if same_words(bare(lab), bare(label))]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -23805,7 +23980,7 @@ def save_lacks(sv, text):
     except Stop:
         now = {}
     for k, v in (d.get("items") or {}).items() if isinstance(d.get("items"), dict) else ():
-        if isinstance(v, str) and v.strip() and " ".join(v.split()) != " ".join((now.get(k) or "").split()):
+        if isinstance(v, str) and v.strip() and not same_words(v, now.get(k)):
             return True
     for c in d.get("comments") or []:
         if isinstance(c, dict) and str(c.get("text") or "").strip() and not in_doc(str(c["text"]).strip(), text):
@@ -23824,7 +23999,7 @@ def save_items(sv, text):
         now = {}
     its = d.get("items") if isinstance(d.get("items"), dict) else {}
     return [k for k, v in its.items() if isinstance(v, str) and v.strip()
-            and " ".join(v.split()) != " ".join((now.get(k) or "").split())]
+            and not same_words(v, now.get(k))]
 
 
 def save_viewer(sv):

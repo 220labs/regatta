@@ -7550,5 +7550,38 @@ printf '{"t": 1, "rel": "docs/fin.md", "item": "D1", "line": "Relayed from codin
 out=$(cd "$ST" && REGATTA_UNATTENDED=1 "$B/ask" apply --no-commit --answer docs/fin.md D1 "Relayed from coding-7 ($RH_WHO, chat, 2026-11-24): B" 2>&1)
 has "$out" "applied docs/fin.md D1: Relayed from coding-7 ($RH_WHO, chat, 2026-11-24): B" "ask apply --answer from an unattended run: the owner's newer line applied over their older row"
 git -C "$ST" checkout -q -- docs/fin.md; rm -f "$GD/claude/pending-answers.jsonl"
+# an answer that quotes a hide tag: keel's merge writes the tag as plain text, and every read-back still knows the answer
+cat > "$T/hide_tag.py" <<'PY'
+import subprocess, sys
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+ask, top = SourceFileLoader("ask_hide_tag", sys.argv[1] + "/ask").load_module(), Path(sys.argv[2])
+m = ask.memo()
+def git(*a): return subprocess.run(["git", "-C", str(top), *a], check=True, capture_output=True, text=True).stdout.strip()
+top.mkdir()
+git("init", "-q")
+doc = top / "d.md"
+bad = 0
+for shape in ("\n➤ Recommended: A\n\n➤ Answer:\n", ""):
+    for line in ("A, and wrap the costs in `<!-- reader-hide -->` tags", "B <!-- /reader-hide -->", "B\n<!-- reader-hide -->\nso"):
+        doc.write_text("# T\n\n**D1 — Pick**\n- A — one\n- B — two\n%s" % shape)
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t", "commit", "-q", "--allow-empty", "-m", "doc")
+        head = git("rev-parse", "HEAD")
+        try:
+            new, it = ask.answered_text(doc.read_text(), "D1", line, m)
+        except (m.Stop, ask.NotTaken) as e:
+            print("refused: %s" % e)
+            bad += 1
+            continue
+        doc.write_text(new)
+        git("-c", "user.name=t", "-c", "user.email=t", "commit", "-qam", "Answer\n\nAsk-Answered: d.md#D1")
+        got = (ask.answer_is(it, line), ask.answer_is(it, line + " more"), bool(ask.answer_landed(top, head, "d.md", "D1", line, m)))
+        if got != (True, False, True):
+            print("%r: %s" % (line, got))
+            bad += 1
+print("bad %d" % bad)
+PY
+check "$(python3 -W ignore "$T/hide_tag.py" "$B" "$T/hide_tag" 2>&1)" "bad 0" "an answer that quotes a hide tag is taken, read back and found in its commit"
 echo
 [ "$fails" = 0 ] && echo "test_ask ($HELM_NAMES names): all passed" || { echo "test_ask ($HELM_NAMES names): $fails failed"; exit 1; }

@@ -842,8 +842,87 @@ def cases(course):
             _, sent = c.prepare_save(self.keel, self.repo, self.branch, self.state, self.blob(), save)
             self.assertEqual((sent["data"]["items"], self.state["ideas"]), ({}, before))
 
+        def test_a_stop_that_quotes_a_hide_tag_fills_its_box(self):
+            """keel's merge writes the tag as plain text: the words read back are still the Save's."""
+            said = "hold: wrap the costs in <!-- reader-hide --> tags"
+            i, row = self.idea_page()
+            self.pull_events(self.saves(("Sam", {row["id"]: "hold"}), ("Sam", {row["id"]: said})))
+            box = next(it for it in self.keel.parse(self.blob())[1] if it["id"] == row["id"])
+            self.assertEqual((box["answer"], self.held(i), self.blob().count("wrap the costs")), (self.keel.tags_apart(said), "ambiguous", 1))
+
+        def test_a_tagged_stop_typed_on_github_and_sent_by_a_page_is_one(self):
+            """A hide tag typed on GitHub stands raw in the box; a page's Save of the same words is the same stop."""
+            said = "not now: wrap the costs in <!-- reader-hide --> tags"
+            for typed_first in (True, False):
+                with self.subTest(typed_first=typed_first):
+                    self.setUp()
+                    i, row = self.idea_page()
+                    save = self.saves(("Sam", {row["id"]: said}))[0]
+
+                    def typed():
+                        with patch.object(self.keel, "typed_apart", lambda answers: answers):   # the file's own bytes, not merge's
+                            self.answer(row["id"], said, "Web edit")
+                        self.assertIn(said, self.blob())
+                        self.read()
+
+                    def sent():
+                        return c.prepare_save(self.keel, self.repo, self.branch, self.state, self.blob(), dict(save, seq=9))[1]["data"]
+                    first, second = (typed, sent) if typed_first else (sent, typed)
+                    first()
+                    self.assertEqual(self.held(i), "ambiguous")
+                    later = self.idea_row(i)["stop"]["at"] + rows.KILL + 1
+                    rows.transition(self.state, i["identity"], dict(event="release", by="course", id="freed", at=later))
+                    rows.transition(self.state, i["identity"], dict(event="choose", by="course", id="gone", at=later, choice="go",
+                                                                    offer=self.idea_row(i)["offer"]))
+                    cards = len(self.state["cards"])
+                    got = second()
+                    self.assertEqual((self.idea_row(i)["state"], len(self.state["cards"])), ("go", cards))
+                    if typed_first:
+                        self.assertEqual((got["items"], got.get("feedback") or ""), ({}, ""))
+
+        def test_a_raw_tag_in_a_box_reads_alike_round_a_broken_commit(self):
+            """A torn commit that leaves the box alone types nothing; one that types it keeps the credit when it is mended."""
+            for said in ("not yet: wrap it in quotes", "not yet: wrap it in <!-- reader-hide --> tags"):
+                for typed_torn in (False, True):
+                    with self.subTest(said=said, typed_torn=typed_torn), patch.object(self.keel, "typed_apart", lambda answers: answers):
+                        self.setUp()
+                        key, row = next((k, r) for k, r in self.state["numbers"].items() if r["action"] == "sail")
+                        base = self.git("rev-parse", "refs/heads/" + self.branch)
+                        typed = self.answer(row["id"], said, "Web edit")
+                        good = self.blob()
+                        self.assertIn(said, good)
+                        if typed_torn:
+                            typed = self.torn(base, good)
+                            c.commit(self.repo, self.branch, typed, good, "mended")
+                        else:
+                            self.read()
+                            self.torn(typed, good)
+                        self.read()
+                        self.assertEqual(self.state["words"][key]["sha"], typed)
+
+        def test_a_judged_letter_that_quotes_a_raw_tag_keeps_its_word(self):
+            """The judged line's grant is of the words as typed; other words put in that box have none."""
+            _, row = next((k, r) for k, r in self.state["numbers"].items() if r["action"] == "sail")
+            with patch.object(self.keel, "typed_apart", lambda answers: answers):
+                self.answer(row["id"], "A - but keep `<!-- reader-hide -->` out of the docs", "Web edit")
+            lines = [l for l in self.blob().split("\n") if "**Reopened.**" not in l]
+
+            def box(read):
+                return next(it for it in read("\n".join(lines))[1] if it["id"] == row["id"])
+            it = box(self.keel.parse)
+            lines[it["end"]:it["end"]] = ["", "  > **Picked.** %s, %s (judged %s)" % self.keel.condition_state(it), ""]
+            it = box(lambda text: c.read_boxes(self.keel, text))
+            self.assertTrue(it["judged"])
+            self.assertEqual([c.word(self.keel, dict(it, answer=a), "sail") for a in (it["answer"], "what?", "A - but something else")],
+                             ["sail", None, None])
+            # a keel that has the judged line and no tags_apart: a helm updated before it
+            with patch.object(self.keel, "tags_apart"):
+                del self.keel.tags_apart
+                it = box(lambda text: c.read_boxes(self.keel, text))
+                self.assertEqual([c.word(self.keel, dict(it, answer=a), "sail") for a in ("B", "what?")], ["hold", None])
+
         def test_a_tab_left_open_stops_an_idea_once(self):
-            for said in ("hold", "not now", "kill"):
+            for said in ("hold", "not now", "kill", "not now: <!-- reader-hide --> first"):
                 with self.subTest(said=said):
                     self.setUp()
                     i, row = self.idea_page()
