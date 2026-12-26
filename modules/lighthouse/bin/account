@@ -269,8 +269,8 @@ the 5-hour rules after it. A primary or tenant login whose limits are unknown wa
 with credits left goes first. `rules.overdraw` narrows and fails closed: `false` is never lifted, `true` may be, and
 with no key every row may be but the primary; any other value lifts nothing, said once on stderr (`may_overdraw`). The
 pick only decides, and its answer carries `overdraw`, which the caller hands to `account overdraw-log` once its job
-starts (`overdraw.jsonl` and one logbook issue per login and UTC reset week through helm's `ask.issue_note`, fenced
-scopes unnamed on GitHub; issue [overdraw-followups]).
+starts (`overdraw.jsonl` and one logbook issue per login and UTC reset week through helm's `ask.issue_note`, which
+names the repo in every scope, never a fenced one's job, path or skip reasons; issue [overdraw-followups]).
 
 The drain line (account-drain S2, docs/account-drain-2026-11-25.md; the owner's D2-A: the clock lifts every week bar,
 hard included, in a login's last hours): where `judge` refuses a row on its week bar alone, it judges the week again
@@ -3172,6 +3172,33 @@ def off_reason(a, key):
         on = list(t.get(p) or []) if vendor else list(t["logins"])
         return f"{key} is {t['tenant']}'s: it runs on {', '.join(on) or (f'no {p} login' if vendor else 'no login')} only (tenants)"
     return f"{key} is routed off it (tenants)"
+
+
+def repo_name(path):
+    """The name of the repo at `path` for a note that leaves this host: never a path, a worktree's topic or a subfolder
+    where git can tell the repo. Its main checkout's key below the projects folder, its main checkout's folder name
+    elsewhere, both cut at git's own folder (a submodule is its superproject, a `.bare` layout its folder). With no git
+    to ask (a folder gone, or in no repo), the folder's own name, a worktree's the one above its `.claude`."""
+    p = Path(os.path.abspath(Path(path).expanduser()))
+    wt = next((i for i in range(len(p.parts)) if p.parts[i:i + 2] == (".claude", "worktrees")), None)
+    own = Path(*p.parts[:wt]) if wt else p
+    for folder in (p, own):   # a worktree that is gone: its repo may still be here
+        try:
+            common = git_common(str(folder)) if folder.is_dir() else None
+        except (GitUnread, OSError, ValueError):
+            common = None
+        if common is None:
+            continue
+        top = common.resolve()
+        cut = next((i for i, part in enumerate(top.parts) if part in (".git", ".bare")   # or a clone inside a worktree
+                    or top.parts[i:i + 2] == (".claude", "worktrees")), None)
+        top = Path(*top.parts[:cut]) if cut else top
+        try:
+            key = str(top.relative_to(projects_dir().resolve()))
+        except ValueError:
+            key = "."
+        return (top.name if key == "." else key) or "(a folder with no name)"
+    return own.name or "(a folder with no name)"
 
 
 def path_keys(path):
@@ -6780,8 +6807,9 @@ def _overdraw_record(info):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         said.append(f"no local record ({e})")
-    # the logbook is GitHub: a repo in a confidential or guarded scope, or one that cannot be told (no core, a
-    # torn registry), is named there by neither its job nor its path; overdraw.jsonl, on this host, keeps both
+    # the logbook is GitHub: of a repo in a confidential or guarded scope, or one that cannot be told (no core, a
+    # torn registry), the note gives the name (a name is never confidential: the owner, 2026-12-25) and neither the
+    # job nor the path; overdraw.jsonl, on this host, keeps both
     # (the core's fenced_scopes walks every scope; the re-review of overdraw, 2026-11-04)
     try:
         reg, torn = core().read_registry()
@@ -6800,7 +6828,7 @@ def _overdraw_record(info):
         except OSError as e:
             said.append(f"no drain record ({e})")
     if fenced:
-        job, repo = "a job in a fenced scope", "(not named here)"
+        job, repo = "a job (not named here)", repo and repo_name(repo)
     # the week by its UTC reset date, so every host (some keep UTC, the Macs local time) names the same issue
     wk_end = dt.datetime.fromtimestamp(info["resets"], dt.timezone.utc).strftime("%Y-%m-%d") if info["resets"] else "unknown"
     lent = rec.get("lend") is True

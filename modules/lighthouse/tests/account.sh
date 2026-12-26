@@ -573,14 +573,47 @@ reset; use "$S1" "10 75"; use "$P1" "10 97"
 ACCOUNT_NOW=$WED OD pick --overdraw --job claude/x/2026-10-07-secret --json > /dev/null
 echo '{"scopes": {' > "$T/torn-repos.json"
 check "$(CLAUDE_REPOS_JSON="$T/torn-repos.json" ACCOUNT_NOW=$WED ODLOG)" 0 "a registry that will not read: the note still goes…"
-hasnt "$T/od.calls" "claude/x/2026-10-07-secret" "…naming neither the job nor the repo on GitHub (fenced, as a confidential scope's)"
+hasnt "$T/od.calls" "claude/x/2026-10-07-secret" "…not naming the job on GitHub (fenced, as a confidential scope's)"
 check "$(tail -1 "$ODL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["job"])')" "claude/x/2026-10-07-secret" "…while this host's overdraw.jsonl keeps it"
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["overdraw"]["skipped"]=[["acct-q", "zz-secret-repo is on its deny list"], ["acct-r", "scope zz-scope runs on acct-s"]]; json.dump(d, open(sys.argv[1], "w"))' "$T/out"
 check "$(CLAUDE_REPOS_JSON="$T/torn-repos.json" ACCOUNT_NOW=$WED ODLOG)" 0 "a fenced note whose skipped reasons name a repo key and a scope: still goes…"
-hasnt "$T/od.calls" "zz-secret-repo" "…with the other logins' labels alone: no repo key reaches GitHub"
+hasnt "$T/od.calls" "zz-secret-repo" "…with the other logins' labels alone: no skip reason reaches GitHub"
 hasnt "$T/od.calls" "zz-scope" "…and no scope name"
 has "$T/od.calls" "acct-q; acct-r" "…the labels themselves still named"
 check "$(tail -1 "$ODL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["skipped"][0][1])')" "zz-secret-repo is on its deny list" "…while overdraw.jsonl keeps the reasons"
+# a repo's name is never confidential (the owner, 2026-12-25): a fenced repo's note gives the name, no path and no job
+mkdir -p "$HOME/projects/grp/odr"; git -C "$HOME/projects/grp/odr" init -q
+git -C "$HOME/projects/grp/odr" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one
+git -C "$HOME/projects/grp/odr" worktree add -q .claude/worktrees/od-topic -b od-topic
+git -C "$HOME/projects/grp/odr" worktree add -q "$T/od-wts/od-topic3" -b od-topic3
+git init -q --separate-git-dir "$HOME/projects/grp/odr/.git/modules/od-sub" "$HOME/projects/grp/odr/od-sub"
+mkdir -p "$HOME/projects/grp/odb"; git clone -q --bare "$HOME/projects/grp/odr" "$HOME/projects/grp/odb/.bare"
+git -C "$HOME/projects/grp/odb/.bare" worktree add -q "$HOME/projects/grp/odb/od-topic4" -b od-topic4
+git clone -q "$HOME/projects/grp/odr" "$HOME/projects/grp/odr/.claude/worktrees/od-topic/vendor/od-lib"
+git clone -q "$HOME/projects/grp/odr" "$T/od-out"; mkdir -p "$T/od-out/od-subdir"
+git -C "$T/od-out" worktree add -q "$T/od-wts/od-topic5" -b od-topic5
+printf '{"repos": {"grp/odr": {}, "gone-odr": {}}, "scopes": {"zz-scope": {"repos": ["grp/odr", "gone-odr", "%s"], "confidential": true}}}\n' "$T/od-out" > "$T/od-repos.json"
+odnote() { # repo path [registry]: the note's own words for a loan of a job in it
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["overdraw"]["repo"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))' "$T/out" "$1"
+  rm -f "$T/od.calls"; CLAUDE_REPOS_JSON="${2:-$T/od-repos.json}" ACCOUNT_NOW=$WED ODLOG > /dev/null
+  grep -o 'a job (not named here) in .* started on spare' "$T/od.calls" | sort -u; }
+check "$(odnote "$HOME/projects/grp/odr")" "a job (not named here) in grp/odr started on spare" "a confidential scope's repo: the note names the repo, not the job"
+hasnt "$T/od.calls" "$HOME" "…by its name, no path"
+hasnt "$T/od.calls" "zz-secret-repo" "…and no skip reason"
+check "$(odnote "$HOME/projects/grp/odr/.claude/worktrees/od-topic")" "a job (not named here) in grp/odr started on spare" "…a worktree by its repo, its topic unsaid"
+check "$(odnote "$HOME/projects/grp/odr" "$T/torn-repos.json")" "a job (not named here) in grp/odr started on spare" "…and with a registry that will not read"
+check "$(odnote "$HOME/projects/gone-odr/.claude/worktrees/od-topic")" "a job (not named here) in gone-odr started on spare" "…a gone worktree by the repo's folder"
+check "$(tail -1 "$ODL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["repo"])')" "$HOME/projects/gone-odr/.claude/worktrees/od-topic" "…while overdraw.jsonl keeps the path"
+check "$(odnote "$HOME/projects/grp/odr/.claude/worktrees/od-gone")" "a job (not named here) in grp/odr started on spare" "…a gone worktree of a repo still here by its whole key"
+check "$(odnote "$T/od-wts/od-topic3")" "a job (not named here) in grp/odr started on spare" "…a worktree outside .claude by its repo"
+check "$(odnote "$HOME/projects/grp/odr/.claude/worktrees/od-topic/vendor/od-lib")" "a job (not named here) in grp/odr started on spare" "…a clone inside its worktree by the repo, no topic"
+check "$(odnote "$HOME/projects/privy")" "a job (not named here) in privy started on spare" "…a guard-listed repo by its name"
+check "$(odnote "$T/od-wts/od-topic5")" "a job (not named here) in od-out started on spare" "a repo outside the projects folder: its worktree elsewhere by its repo, no topic"
+check "$(odnote "$T/od-wts/od-topic5" "$T/torn-repos.json")" "a job (not named here) in od-out started on spare" "…and with a registry that will not read"
+check "$(odnote "$T/od-out/od-subdir")" "a job (not named here) in od-out started on spare" "…a subfolder of it by its repo"
+check "$(odnote "$HOME/projects/grp/odr/od-sub" "$T/torn-repos.json")" "a job (not named here) in grp/odr started on spare" "a git dir inside another's .git (a submodule): its superproject, no .git path"
+check "$(odnote "$HOME/projects/grp/odb/od-topic4" "$T/torn-repos.json")" "a job (not named here) in grp/odb started on spare" "a .bare layout's worktree: the layout's folder"
+rm_own "$HOME/projects/grp/odr"; rm_own "$HOME/projects/grp/odb"; rmdir "$HOME/projects/grp" 2>/dev/null
 reset; use "$S1" "10 75"; use "$P1" "10 97"
 check "$(ACCOUNT_NOW=$WED A pick --json; ACCOUNT_NOW=$WED OD pick --overdraw --cached --json) $(field "['account']")" "3
 0 spare" "--cached (a dry run, a typed landing): the overdraw is judged on the cached readings"
@@ -616,7 +649,7 @@ reset; use "$S1" "10 75"; use "$P1" "10 97"; rm -f "$(cfg_own helm/logbook-repo)
 ACCOUNT_NOW=$WED OD pick --overdraw --json > /dev/null
 check "$(ACCOUNT_NOW=$WED ODLOG) $(cat "$T/olog")" \
   "0 overdraw on spare: not in the logbook (no helm/logbook-repo value in the config dir)" "no logbook: said, never raised"
-check "$(wc -l < "$ODL" | tr -d ' ')" 5 "…its line in overdraw.jsonl kept all the same (five logged so far)"
+check "$(wc -l < "$ODL" | tr -d ' ')" 18 "…its line in overdraw.jsonl kept all the same (eighteen logged so far)"
 rm -f "$T/od.calls" "$T/od-open" "$ODL" "$ACCOUNTS_FILE.od" "$ACCOUNTS_FILE.odx" "$(cfg_own helm/mention)"
 
 echo "overdraw-max — per-login ceiling on lifted rows (lighthouse/overdraw-max)"
