@@ -25239,6 +25239,17 @@ def _sweep(a, ctx, vendor_rescued=()):
             event("builder-gh", host=h, why="%s: %s" % said)
     except Exception as x:   # noqa: BLE001  # cq: broad-except never stops a sweep
         event("builder-gh", host=h, why="%s: %s" % (type(x).__name__, x))
+    # Both halves of a token that rotates between sweeps (builder-token-rotation): a builder's git heals its own gh before
+    # each use, and its owner's minute job writes the new token down
+    try:
+        helper = getattr(rc_mod(), "builder_gh_helper", None)
+        said = helper() if callable(helper) else None
+        if said and said[0] != "ok":
+            print("builder gh: %s" % said[1])
+            event("builder-gh", host=h, why="%s: %s" % said)
+        gh_share_tend(ctx)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except never stops a sweep
+        event("builder-gh", host=h, why="%s: %s" % (type(x).__name__, x))
     retirement_error = None
     retirement_fresh = True
     try:
@@ -31464,16 +31475,16 @@ def job_labels(ctx):
 
 
 def prev_labels(ctx):
-    """The sweep's and the poll's labels under the previous prefix (dispatch's `--prefix-previous`, from
+    """The sweep's, the poll's and gh-share's labels, the sweep's first, under the previous prefix (dispatch's `--prefix-previous`, from
     wharf-runs/label-prefix-previous): jobs of ours still draining after a label move. Empty without one."""
     prev = (getattr(ctx, "prefix_previous", "") or "").strip()
     if not prev or prev == ctx.prefix:
         return ()
-    return prev + ".queue-sweep", prev + ".queue-poll"
+    return prev + ".queue-sweep", prev + ".queue-poll", prev + ".gh-share"
 
 
 def drop_previous(ctx):
-    """The previous prefix's sweep and poll booted out and removed — never one launchd says is running, or
+    """The previous prefix's sweep, poll and gh-share booted out and removed — never one launchd says is running, or
     that it could not tell of: this pass may be that job (a bootout would end it mid-pass), or it is mid-pass
     for another; the next dispatch here drops it. Asked of launchd, not XPC_SERVICE_NAME, which python does not
     read reliably: a launchd job's python read "0" (sparks, 2026-09-29), and once Apple's /bin/bash 3.2 has
@@ -31713,7 +31724,7 @@ def cmd_jobs(a, ctx):
         print("queue jobs: the sweep here is builder-host's %s" % daemon_sweep(ctx))
         return 0
     if not home():
-        gone = [l for l in (sweep, poll) if job_out(ctx, l)] + drop_previous(ctx)
+        gone = [l for l in (sweep, poll, ctx.prefix + ".gh-share") if job_out(ctx, l)] + drop_previous(ctx)
         if gone:
             print("queue jobs: no queue home here — removed %s" % ", ".join(gone))
         return 0
@@ -31839,6 +31850,27 @@ def watch_end(e, t):
     if e.get("state") == "queued" and e.get("running_on"):
         return t + PREFER_GRACE
     return max(_num(e.get("put_at") or e.get("queued_at")), _num(e.get("freed_at"))) + PREFER_GRACE
+
+
+def gh_share_tend(ctx):
+    """The minute job `<prefix>.gh-share` (dispatch-rc gh-share) loaded on a Linux owner that shares a gh login with its
+    builders, booted out where it no longer does. A job of its own, not the pending poll's: a full host boots its poll
+    out, and a host is full just when its builders' runs need the token."""
+    if ctx is None or sys.platform == "darwin":
+        return
+    label = ctx.prefix + ".gh-share"
+    folder = getattr(rc_mod(), "gh_share_folder", None)
+    if not (callable(folder) and folder()):
+        if (agents() / ("%s.plist" % label)).exists() and job_out(ctx, label):
+            event("gh-share-out", host=host_name())
+        return
+    if not launcher_here():
+        return
+    # beside the dispatch this host's jobs run, never the worktree a hand-run --sweep came from
+    tool = Path(os.path.realpath(ctx.jobbin)).parent / "dispatch-rc"
+    plist = dict(job_plist(ctx, label, "poll", POLL), ProgramArguments=[str(tool if tool.is_file() else HERE / "dispatch-rc"), "gh-share"])
+    if job_load(ctx, plist):
+        event("gh-share-loaded", host=host_name())
 
 
 def poll_tend(ctx, own=False, closed=False):

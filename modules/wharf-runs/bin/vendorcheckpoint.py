@@ -549,7 +549,8 @@ class Checkpoints:
                                          head=sha, spaced=False, expected="", recovery=True)
         if code:
             # the absent-ref lease refuses a ref an earlier pass already published: read it back, never the push's words
-            with contextlib.suppress(v.Refused):
+            # (a TimeoutExpired is the same no: a builder's git may wait on builder-gh-heal past this call's bound)
+            with contextlib.suppress(v.Refused, subprocess.SubprocessError):
                 rows = self.command("ls-remote", "--refs", "origin", ref).splitlines()
                 if rows and rows[0].split()[0].decode() == sha:
                     return ref, True, "recovery ref already on origin"

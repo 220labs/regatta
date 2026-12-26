@@ -115,6 +115,13 @@
                                --with-token`) when its `gh-login` drop names the login the token, and then
                                gh, must answer as (the owner's wharf-runs/builder-gh-as); exit 3 when it
                                refused, never printing the token
+    dispatch-rc builder-gh-heal
+                               the same refresh for one git call: git runs it before gh's credential helper
+                               (builder_gh_helper, which the sweep puts in this user's git config). Asks
+                               GitHub whether the stored token answers; refused, it waits up to 100 s for a
+                               drop that does. Exit 3 when none did; gh answers git either way
+    dispatch-rc gh-share       on Linux as the owner: write the shared gh login's token into the builders'
+                               drops when it changed (every minute, the queue's `gh-share` job)
     dispatch-rc publish        republish this user's runs to the slot share (after a headless run's record), and
                                start a detached refresh when the Antigravity block is due
     dispatch-rc refresh [--force]
@@ -187,6 +194,7 @@ import math
 import os
 import plistlib
 import re
+import shlex
 import stat
 import tempfile
 import shutil
@@ -1816,6 +1824,28 @@ GH_DROP_BYTES = 4096
 GH_LOGIN_DROP = "gh-login"
 GH_LOGIN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z")   # a GitHub login's form
 GH_READ_WAIT = 10   # the owner's `gh auth token` read, seconds: outside every lock, but a publication waits on it
+# A token that rotates under a run (builder-token-rotation, 2026-12-25). An owner signed in with gh's expiring login has a
+# token gh replaces from 10 minutes before it expires, about every 8 hours, and GitHub refuses the old one from that
+# second. A drop waited up to 5 minutes for the owner's next publication and the builder's gh up to 10 more for its sweep,
+# and a build that ended in between lost its push or its proof. Two halves close it:
+#   * the owner's `gh-share` job (dispatch-queue's gh_share_tend loads it) reads the token every minute and writes the
+#     drops when it changed. `gh auth token` renews a token that is due, so this job usually makes the rotation itself;
+#   * git on a builder runs `builder-gh-heal` before gh's credential helper (builder_gh_helper puts it there), so every
+#     git call of the launchers, the queue and the lander asks it, not only the ones somebody remembered (a caller's own
+#     shorter timeout still cuts the wait, and gh run by itself is not healed: the next git call or the sweep is). It asks
+#     GitHub whether the stored token still answers (`rate_limit`: a call GitHub does not count against the owner's
+#     hourly limit) and, only on a refusal, logs in from the drop, waiting GH_HEAL_WAIT for one that works.
+# The heal prints nothing and changes no exit code: whatever it finds, gh's own helper answers git after it.
+GH_SHARE_WAIT = 200   # gh-share's `gh auth token` read: past gh's own bounds on a renewal (60 s for its lock, 120 s for the
+                      # exchange), as a gh killed in the middle of one could lose the owner's login
+GH_HEAL_WAIT = 100    # a refused token waits this long for a newer drop: gh-share's minute, its read and its write
+GH_HEAL_EVERY = 3     # between two looks at the drop
+GH_HEAL_AGAIN = 30    # the same drop tried again (its first try may have met a network blip); a new one is tried at once
+GH_HEAL_QUIET = 600   # after a wait that found nothing, later git calls try a new drop but do not wait
+GH_ASK_WAIT = 8       # the question whether the token answers: a push with a good token waits no longer on an API that hangs
+GH_ASK_AGAIN = 60     # and after one that hung, git calls go straight to gh for this long
+GH_HEAL_FRESH = 10    # a token that answered is not asked about again for this long while the drop stands: a pass's burst
+GH_HELPER_KEY = "credential.https://github.com.helper"
 _GH_KEEP = object()   # no drop folder: nothing to read or write, bar a gone builder's drop
 _GH_SKIP = object()   # a count: no gh drop work at all under the flock (D2-B)
 
@@ -2076,6 +2106,144 @@ def builder_gh_refresh(cfg=None, share=None, me=None):
     return ("made", "gh re-logged in from the owner's drop as %s" % want)
 
 
+def _gh_drop_seen(cfg, share=None, me=None):
+    """What tells one gh token drop of this builder's owner from the next (inode and mtime, never its bytes), or None
+    where this user is no builder or its owner shares no gh login (then its gh is its own, and is left alone)."""
+    try:
+        marker = cfg / "wharf-runs/builder-source"
+        d = drop_dir(share or slot_share(), slot_data(marker, marker.parent.stat().st_uid)["owner"], me or _me())
+        os.lstat(os.path.join(d, GH_LOGIN_DROP))
+        st = os.lstat(os.path.join(d, GH_DROP))
+        return "%d:%d" % (st.st_ino, st.st_mtime_ns)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def _gh_token_answers(wait=GH_ASK_WAIT):
+    """True when GitHub takes the stored gh token, False when it refuses it (a 401, or gh holds none: its exit 4), None
+    when nothing answered: an outage is no refused token."""
+    try:
+        r = subprocess.run(["gh", "api", "rate_limit", "--silent"], stdin=subprocess.DEVNULL, env=_gh_env(),
+                           capture_output=True, text=True, timeout=wait)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return True if r.returncode == 0 else False if r.returncode == 4 or "HTTP 401" in r.stderr else None
+
+
+def gh_heal_path():
+    """The heal's lock and last word: DISPATCH_GH_HEAL, else gh-heal.json in this user's .local/state/wharf-runs."""
+    return os.environ.get("DISPATCH_GH_HEAL") or os.path.join(HOME, ".local", "state", "wharf-runs", "gh-heal.json")
+
+
+def builder_gh_heal(cfg=None, share=None, me=None):
+    """Before gh answers a builder's git: a stored token GitHub refuses is replaced from the owner's drop
+    (builder_gh_refresh, with its every check), waiting up to GH_HEAL_WAIT, the flock included, for a drop that works;
+    then GH_HEAL_QUIET without waiting, so a login revoked for good costs a pass one wait. The wait's end is written as it
+    starts: a caller that kills git's process tree before it leaves the next heal what is left of it, never a new one. One
+    process at a time, under gh_heal_path()'s flock; the others read its word. (word, text) as builder_gh_refresh, None where there is nothing to heal; the token is
+    in neither, nor in the file."""
+    if common is None or not _on_linux():
+        return None
+    cfg = Path(cfg) if cfg is not None else common.CONFIG
+    seen = _gh_drop_seen(cfg, share, me)
+    if seen is None:
+        return None
+    path = gh_heal_path()
+    end = time.monotonic() + GH_HEAL_WAIT
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError as e:   # a vendor's sandbox, a full disk: no lock, so no wait either
+        return ("refused", "%s does not open (%s)" % (path, type(e).__name__))
+    with os.fdopen(fd, "r+") as f:
+        if not _flock_within(f.fileno(), GH_HEAL_WAIT):
+            return ("refused", "another heal is still waiting")
+        try:
+            rec = json.loads(f.read())
+        except ValueError:
+            rec = {}
+        rec = rec if isinstance(rec, dict) else {}
+        was = {k: rec[k] for k in ("ok_at", "refused_at", "tried_at", "asked_at") if type(rec.get(k)) in (int, float)}
+        now = time.time()
+
+        def said(word, text, **kept):
+            f.seek(0)
+            f.truncate()
+            json.dump(dict(kept, at=int(time.time()), word=word, text=text), f)
+            f.flush()
+            return (word, text)
+
+        if 0 <= now - was.get("ok_at", 0) < GH_HEAL_FRESH and rec.get("drop") == seen:
+            return ("ok", "the token answered just now")
+        if 0 <= now - was.get("asked_at", 0) < GH_ASK_AGAIN:
+            return ("refused", "GitHub's API did not answer just now")
+        asked, bound = time.monotonic(), min(GH_ASK_WAIT, max(1, end - time.monotonic()))
+        answers = _gh_token_answers(bound)
+        if answers is None:
+            text = "GitHub did not say whether the token is good"
+            # asked again next time: an outage that fails at once costs a git call nothing, and an ask this heal's own end
+            # cut short says nothing of the API
+            if bound < GH_ASK_WAIT or time.monotonic() - asked < bound:
+                return ("refused", text)
+            return said("refused", text, **dict(was, drop=rec.get("drop"), asked_at=time.time()))
+        if answers:
+            return said("ok", "gh logged in", ok_at=now, drop=seen)
+        # refused_at: when the wait ended, or, ahead of now, when one a killed heal began would have
+        over = now - was.get("refused_at", 0)
+        if -GH_HEAL_WAIT <= over < GH_HEAL_QUIET:
+            refused_at = was["refused_at"]
+            end = min(end, time.monotonic() + max(0, -over))
+        else:
+            refused_at = time.time() + end - time.monotonic()
+        tried, at = rec.get("drop"), was.get("tried_at", 0)
+        got = ("refused", "the owner's drop is the one GitHub refused before")
+        said(*got, refused_at=refused_at, drop=tried, tried_at=at)
+        while True:
+            seen = _gh_drop_seen(cfg, share, me)
+            if seen and (seen != tried or not 0 <= time.time() - at < GH_HEAL_AGAIN):
+                got = builder_gh_refresh(cfg, share, me) or got
+                if got[0] in ("ok", "made"):
+                    return said(*got, ok_at=time.time(), drop=seen)
+                tried, at = seen, time.time()
+                said(*got, refused_at=refused_at, drop=tried, tried_at=at)
+            if time.monotonic() >= end:
+                break
+            time.sleep(GH_HEAL_EVERY)
+        return said(*got, refused_at=min(refused_at, time.time()), drop=tried, tried_at=at)
+
+
+def builder_gh_helper(cfg=None, share=None, me=None):
+    """As a builder whose owner shares a gh login: `gh auth setup-git`'s helper line for github.com in this user's git
+    config runs builder-gh-heal first. The same one line, replaced in one write of git's own, still ending in gh's helper
+    as gh wrote it: a heal that will not start costs git nothing. (word, text), None where there is nothing to do."""
+    if common is None or not _on_linux():
+        return None
+    if _gh_drop_seen(Path(cfg) if cfg is not None else common.CONFIG, share, me) is None:
+        return None
+    tail = " auth git-credential"
+    try:
+        r = subprocess.run(["git", "config", "--global", "--get-all", GH_HELPER_KEY], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=30)
+        rows = r.stdout.splitlines()
+        # gh's own line, or this function's (an older one, or one a sweep in another checkout wrote) with gh's inside
+        gh = [m.group(1) or m.group(2) for m in (re.fullmatch(
+            r'!(?:f\(\) \{ .* builder-gh-heal .*?; (.+%s) "\$@"; \}; f|((?!f\(\)).+%s))' % (tail, tail), x) for x in rows) if m]
+        if not gh:
+            return ("ok", "no gh helper for github.com in git's config")
+        # git appends the operation (get, store, erase) to the line; the heal never reads what git pipes to gh
+        line = "!f() { [ \"$1\" != get ] || python3 %s builder-gh-heal </dev/null >/dev/null 2>&1; %s \"$@\"; }; f" % (
+            shlex.quote(os.path.join(HERE, "dispatch-rc")), gh[-1])
+        if line in rows:
+            return ("ok", "git asks builder-gh-heal before gh for github.com")
+        w = subprocess.run(["git", "config", "--global", "--replace-all", GH_HELPER_KEY, line, "^!.*%s" % tail],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return ("refused", "git config did not run (%s)" % type(e).__name__)
+    if w.returncode:
+        return ("refused", "git's github.com helper not changed: %s" % (w.stderr.strip()[-160:] or w.returncode))
+    return ("made", "git asks builder-gh-heal before gh for github.com")
+
+
 def _publish_drop(mine, filename, data, prefix, label, only=None):
     """Write DATA (mode 0640) into `<mine>/for-<builder>/<filename>` when missing or changed (ONLY: those folder names
     alone), checking the drop folder's owner and setgid group. Skips and reports failures once without raising."""
@@ -2182,7 +2350,7 @@ def _secret_drop_folders(mine):
     return ok
 
 
-def _read_gh_token(mine):
+def _read_gh_token(mine, wait=GH_READ_WAIT):
     """Linux owner's side, before the publish flock (D2-B): (login, token) for the login `wharf-runs/builder-gh-as`
     names, read with `gh auth token --user LOGIN` (that account's token, whichever is active); None when the key names
     no login, so the drops are taken back; (login, None) when the token did not read (the drops naming that login stay
@@ -2198,7 +2366,7 @@ def _read_gh_token(mine):
     try:
         r = subprocess.run(["gh", "auth", "token", "--hostname", "github.com", "--user", want],
                            stdin=subprocess.DEVNULL, env=_gh_env(), capture_output=True, text=True,
-                           timeout=GH_READ_WAIT)
+                           timeout=wait)
     except (OSError, subprocess.SubprocessError) as e:
         say_once("dispatch-rc: gh auth token did not read (%s)" % type(e).__name__)
         return want, None
@@ -2257,6 +2425,44 @@ def _publish_gh_token(mine, got):
     # a builder reading between the two writes meets a login the token does not answer as, and refuses (fail closed)
     _publish_drop(mine, GH_LOGIN_DROP, (login + "\n").encode("utf-8"), ".gh-login.", "the gh login", only=ok)
     _publish_drop(mine, GH_DROP, (token + "\n").encode("utf-8"), ".gh-token.", "the gh token", only=ok)
+
+
+def gh_share_folder():
+    """This Linux owner's slot-share folder when it shares a gh login with a builder (the key, a drop folder), else None:
+    a folder that is gone or another user's is said once and shares nothing."""
+    if common is None or not _on_linux() or os.path.lexists(common.CONFIG / "wharf-runs/builder-source") \
+            or common.config_line("wharf-runs/only") or not common.config_line("wharf-runs/builder-gh-as").strip():
+        return None
+    try:
+        mine = _own_folder()
+        return mine if mine and any(n.startswith("for-") for n in os.listdir(mine)) else None
+    except (OSError, ValueError) as e:
+        say_once("dispatch-rc: the gh token is not shared: this user's share folder does not read (%s)" % type(e).__name__)
+        return None
+
+
+def gh_share():
+    """The owner's minute job: the shared login's token read (gh renews one that is due), then written into the drops when
+    it differs. The read is outside the publish flock, as publish_slots' own. True when the drops are as read. A
+    publication that read the older token and waited for the flock can write it back over this one: the next minute's
+    pass rights it, and a heal waits past that."""
+    mine = gh_share_folder()
+    if not mine:
+        return False
+    got = _read_gh_token(mine, GH_SHARE_WAIT)
+    try:
+        lock = _own_lock(mine, ".publish.lock")
+    except (OSError, ValueError) as e:
+        say_once("dispatch-rc: the gh token is not shared: the publish lock does not open (%s)" % type(e).__name__)
+        return False
+    try:
+        if not _flock_within(lock, UNLOCKED_WAIT):
+            say_once("dispatch-rc: the gh token waited %ss for the publish lock; not shared" % UNLOCKED_WAIT)
+            return False
+        _publish_gh_token(mine, got)
+    finally:
+        os.close(lock)
+    return isinstance(got, tuple) and got[1] is not None
 
 
 def shared_cap(cap):
@@ -6663,6 +6869,14 @@ if __name__ == "__main__":
         if said is not None:
             print("%-8s %s" % said)
         sys.exit(3 if said is not None and said[0] == "refused" else 0)
+    if verb == "builder-gh-heal" and len(sys.argv) == 2:
+        said = builder_gh_heal()
+        if said is not None:
+            print("%-8s %s" % said)
+        sys.exit(3 if said is not None and said[0] == "refused" else 0)
+    if verb == "gh-share" and len(sys.argv) == 2:
+        gh_share()   # what did not read is said; 0 all the same, so a node's unit does not stand failed for a gh outage
+        sys.exit(0)
     if verb == "reap" and len(sys.argv) == 2:
         live()
         sys.exit(0)

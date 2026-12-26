@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -6330,6 +6331,12 @@ sys.exit(m.main())
         snap = cmd("git", "--git-dir", str(origin), "rev-parse", "-q", "--verify", wip_ref).stdout.strip()
         self.assertTrue(snap)
         local = "refs/wip/claude/recovery-" + snap
+        # the read-back cut at its bound (a builder's git waiting on builder-gh-heal) is a no, not the run's end
+        real = cp.command
+        with patch.object(cp.cp, "publish_wip", return_value=(1, "push timed out")), \
+                patch.object(cp, "command", side_effect=lambda *a, **k: real(*a, **k) if a[0] != "ls-remote" else (
+                    _ for _ in ()).throw(subprocess.TimeoutExpired("git", 60))):
+            self.assertEqual(cp.keep_recovery(snap), (local, False, "push timed out"))
         with patch.object(cp, "keep_recovery", return_value=(local, False, "not pushed: fixture network")):
             with self.assertRaises(v.Held) as held:
                 cp.restore(discard=True, keep="a landing review round reviews the committed tip")
@@ -21496,7 +21503,22 @@ class BuilderGhRefreshTests(unittest.TestCase):
             '        print("not logged in", file=sys.stderr); sys.exit(1)\n'
             '    print((st / "owner-tok").read_text().strip())\n'
             '    sys.exit(0)\n'
+            # valid-tok: the one token GitHub takes now, where a case rotates it; else any stored login answers
+            'def refused(tok):\n'
+            '    return (st / "valid-tok").exists() and tok != read("valid-tok", "")\n'
+            'if a == ["api", "rate_limit", "--silent"]:\n'
+            '    if (st / "outage").exists():\n'
+            '        print("error connecting to api.github.com", file=sys.stderr); sys.exit(1)\n'
+            '    if (st / "hang").exists():\n'
+            '        import time; time.sleep(20)\n'
+            '    if (st / "builder-login").exists() and not refused(read("got-tok", "")):\n'
+            '        sys.exit(0)\n'
+            '    print("gh: Bad credentials (HTTP 401)", file=sys.stderr); sys.exit(1)\n'
+            'if a == ["auth", "git-credential", "get"]:\n'
+            '    print("username=x-access-token\\npassword=" + read("got-tok", "none")); sys.exit(0)\n'
             'if a == ["api", "user", "--jq", ".login"]:\n'
+            '    if refused(os.environ.get("GH_TOKEN") or read("got-tok", "")):\n'
+            '        print("HTTP 401: Bad credentials", file=sys.stderr); sys.exit(1)\n'
             '    if os.environ.get("GH_TOKEN"):\n'
             '        print(read("tok-login", "acct-bot")); sys.exit(0)\n'
             '    lf = st / "builder-login"\n'
@@ -21522,6 +21544,9 @@ class BuilderGhRefreshTests(unittest.TestCase):
             'ACCOUNTS_FILE': str(self.root / 'no-accounts.json'),
             # a token in the runner's own environment (CI's) must not reach the code's gh children
             'GH_TOKEN': 'ci-tok', 'GITHUB_TOKEN': 'ci-tok',
+            # a builder's sweep edits its user's git config: the case's own, never the runner's
+            'GIT_CONFIG_GLOBAL': str(self.root / 'gitconfig'), 'GIT_CONFIG_NOSYSTEM': '1',
+            'DISPATCH_GH_HEAL': str(self.root / 'heal/gh-heal.json'),
         })
         env.start()
         self.addCleanup(env.stop)
@@ -21763,6 +21788,284 @@ class BuilderGhRefreshTests(unittest.TestCase):
         self.assertEqual((rc_code, ran), (0, [False]))
         self.assertIn('builder gh: gh token drop not used:', out)
         self.assertNotIn('tok_s1', out + err)
+
+    HELPER = 'credential.https://github.com.helper'
+
+    def _setup_git(self, *rows):
+        """git's config as `gh auth setup-git` leaves it: the list emptied, then gh's helper."""
+        for row in rows or ('', '!%s auth git-credential' % (self.stubs / 'gh')):
+            subprocess.run(['git', 'config', '--global', '--add', self.HELPER, row], check=True)
+
+    def _helpers(self):
+        return subprocess.run(['git', 'config', '--global', '--get-all', self.HELPER], capture_output=True,
+                              text=True).stdout.splitlines()
+
+    @contextlib.contextmanager
+    def _as(self, cfg, **consts):
+        """This process as the Linux owner (ocfg) or builder (bcfg), with dispatch-rc's CONSTS."""
+        with contextlib.ExitStack() as st:
+            st.enter_context(patch.object(self.rc.sys, 'platform', 'linux'))
+            st.enter_context(patch.object(self.rc.common, 'CONFIG', cfg))
+            if cfg == self.bcfg:
+                st.enter_context(patch.dict(os.environ, {'DISPATCH_RC_ME': 'antigravity'}))
+            for k, v in consts.items():
+                st.enter_context(patch.object(self.rc, k, v))
+            yield
+
+    def _logged_in(self, tok='tok_s1'):
+        (self.state / 'got-tok').write_text(tok)
+        (self.state / 'builder-login').write_text('acct-bot\n')
+        (self.state / 'valid-tok').write_text(tok)
+
+    def _rotate(self, tok='tok_s2'):
+        """gh on the owner's side renews: GitHub takes TOK alone from now, and no drop holds it yet."""
+        (self.state / 'owner-tok').write_text(tok + '\n')
+        (self.state / 'valid-tok').write_text(tok)
+
+    def test_a_git_call_after_a_rotation_waits_for_the_owners_next_share(self):
+        self._pub()
+        self._logged_in()
+        self._setup_git()
+        with self._as(self.bcfg):
+            self.assertEqual(self.rc.builder_gh_helper()[0], 'made')
+            rows = self._helpers()
+            self.assertEqual((len(rows), rows[0]), (2, ''))
+            self.assertTrue(rows[1].startswith('!') and 'gh auth git-credential' in rows[1], rows)
+            self.assertEqual(self.rc.builder_gh_helper()[0], 'ok')
+            self.assertEqual(self._helpers(), rows, 'a second pass changes nothing')
+            with patch.object(self.rc, 'HERE', '/gone/check out'):   # a sweep from a checkout since removed
+                self.assertEqual(self.rc.builder_gh_helper()[0], 'made')
+                self.assertIn("'/gone/check out/dispatch-rc'", self._helpers()[1])
+            self.assertEqual(self.rc.builder_gh_helper()[0], 'made')
+            self.assertEqual(self._helpers(), rows, 'the next sweep of this one puts its own back')
+        # git itself, through the line as installed; a Mac runs the helper's python as Linux
+        py = self.root / 'py'
+        py.mkdir()
+        (py / 'python3').write_text('#!/bin/sh\nexec %s -c \'import runpy, sys; sys.platform = "linux"; sys.argv = sys.argv[1:]; '
+                                    'runpy.run_path(sys.argv[0], run_name="__main__")\' "$@"\n' % shlex.quote(sys.executable))
+        (py / 'python3').chmod(0o755)
+        env = dict(os.environ, DISPATCH_RC_ME='antigravity', REGATTA_CONFIG=str(self.bcfg), GIT_TERMINAL_PROMPT='0',
+                   PATH=str(py) + os.pathsep + os.environ['PATH'])
+
+        def ask():
+            r = subprocess.run(['git', 'credential', 'fill'], input='protocol=https\nhost=github.com\n\n', env=env,
+                               capture_output=True, text=True, timeout=90)
+            self.assertEqual((r.returncode, r.stderr), (0, ''))
+            return dict(l.split('=', 1) for l in r.stdout.splitlines() if '=' in l)['password']
+        self.assertEqual(ask(), 'tok_s1')
+        heal = Path(os.environ['DISPATCH_GH_HEAL'])
+        rec = json.loads(heal.read_text())
+        heal.write_text(json.dumps(dict(rec, ok_at=rec['ok_at'] - self.rc.GH_HEAL_FRESH)))
+        self._rotate()
+        shared = []
+
+        def share():
+            with self._as(self.ocfg):
+                shared.append(self.rc.gh_share())
+        late = threading.Timer(2, share)
+        late.start()
+        try:
+            self.assertEqual(ask(), 'tok_s2')
+        finally:
+            late.join()
+        self.assertEqual(shared, [True])
+        self.assertNotIn('tok_s', Path(os.environ['DISPATCH_GH_HEAL']).read_text())
+
+    def _no_heal_wait(self):
+        """The heal's own sleep fails the case; subprocess's polling sleeps on the same time module, and may."""
+        real = time.sleep
+
+        def sleep(s):
+            if s == self.rc.GH_HEAL_EVERY:
+                raise AssertionError('waited')
+            real(s)
+        return patch.object(time, 'sleep', side_effect=sleep)
+
+    def test_a_revoked_token_fails_after_one_bounded_wait(self):
+        self._pub()
+        self._logged_in()
+        (self.state / 'valid-tok').write_text('tok_gone')   # the owner's own token is refused too
+        out, err = io.StringIO(), io.StringIO()
+        with self._as(self.bcfg, GH_HEAL_WAIT=0.6, GH_HEAL_EVERY=0.07), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            t = time.monotonic()
+            said = self.rc.builder_gh_heal()
+            waited = time.monotonic() - t
+            self.assertEqual(said[0], 'refused')
+            self.assertGreaterEqual(waited, 0.6)
+            self.assertLess(waited, 30)
+            tries = [c for c in self._calls() if '+env-token' in c]
+            self.assertEqual(len(tries), 1, 'one drop is judged once, not once a look')
+            # the next git calls do not wait again, nor ask GitHub about that drop again
+            with self._no_heal_wait():
+                self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+                self.assertEqual([c for c in self._calls() if '+env-token' in c], tries)
+        self.assertEqual((self.state / 'got-tok').read_text(), 'tok_s1', 'a refused token is never stored')
+        # a new drop is taken at once, inside the quiet time too
+        self._rotate('tok_s3')
+        with self._as(self.ocfg):
+            self.assertTrue(self.rc.gh_share())
+        with self._as(self.bcfg), self._no_heal_wait():
+            said3 = self.rc.builder_gh_heal()
+        self.assertEqual((said3[0], (self.state / 'got-tok').read_text()), ('made', 'tok_s3'))
+        self.assertNotIn('tok_', out.getvalue() + err.getvalue() + repr((said, said3))
+                         + Path(os.environ['DISPATCH_GH_HEAL']).read_text())
+
+    def test_a_heal_cut_short_leaves_the_next_one_only_the_rest_of_its_wait(self):
+        self._pub()
+        self._logged_in()
+        (self.state / 'valid-tok').write_text('tok_gone')
+
+        class Killed(BaseException):
+            pass
+        with self._as(self.bcfg):
+            with patch.object(time, 'sleep', side_effect=Killed), self.assertRaises(Killed):
+                self.rc.builder_gh_heal()   # its caller kills git's process tree in the wait
+            heal = Path(os.environ['DISPATCH_GH_HEAL'])
+            rec = json.loads(heal.read_text())
+            left = rec['refused_at'] - time.time()
+            self.assertTrue(self.rc.GH_HEAL_WAIT - 60 < left <= self.rc.GH_HEAL_WAIT, left)
+            heal.write_text(json.dumps(dict(rec, refused_at=time.time() + 0.5)))
+            t = time.monotonic()
+            with patch.object(self.rc, 'GH_HEAL_EVERY', 0.07):
+                self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+            self.assertLess(time.monotonic() - t, 30, 'the rest of the first wait, no new one')
+            with self._no_heal_wait():
+                self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+
+    def test_an_api_that_hangs_holds_one_git_call_a_few_seconds_and_the_next_not_at_all(self):
+        self._pub()
+        self._logged_in()
+        (self.state / 'hang').write_text('1')
+        self.calls.unlink()
+        with self._as(self.bcfg, GH_ASK_WAIT=4), self._no_heal_wait():
+            t = time.monotonic()
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+            self.assertLess(time.monotonic() - t, 15)
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+            self.assertEqual(self._calls(), ['api rate_limit --silent'], 'asked once')
+            # a minute later it is asked again, and a refused token is healed
+            (self.state / 'hang').unlink()
+            heal = Path(os.environ['DISPATCH_GH_HEAL'])
+            rec = json.loads(heal.read_text())
+            heal.write_text(json.dumps(dict(rec, asked_at=rec['asked_at'] - self.rc.GH_ASK_AGAIN)))
+        # an ask cut to what is left of this heal's own time (1 s) is no hang: nothing recorded, the next one asks
+        before = heal.read_text()
+        with self._as(self.bcfg, GH_HEAL_WAIT=0.5), patch.object(self.rc, '_gh_token_answers', side_effect=lambda w: time.sleep(w)):
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+        self.assertEqual(heal.read_text(), before)
+        self._rotate()
+        with self._as(self.ocfg):
+            self.assertTrue(self.rc.gh_share())
+        with self._as(self.bcfg), self._no_heal_wait():
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'made')
+
+    def test_a_drop_whose_first_try_failed_is_tried_again_in_the_quiet_time(self):
+        self._pub()
+        self._logged_in()
+        self._rotate()
+        with self._as(self.ocfg):
+            self.assertTrue(self.rc.gh_share())
+        now = time.time()
+        heal = Path(os.environ['DISPATCH_GH_HEAL'])
+        heal.parent.mkdir(parents=True, exist_ok=True)
+        with self._as(self.bcfg), self._no_heal_wait():
+            rec = {'refused_at': now - 5, 'drop': self.rc._gh_drop_seen(self.bcfg), 'tried_at': now}
+            heal.write_text(json.dumps(rec))
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'refused', 'tried just now')
+            heal.write_text(json.dumps(dict(rec, tried_at=now - self.rc.GH_HEAL_AGAIN - 1)))
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'made')
+        self.assertEqual((self.state / 'got-tok').read_text(), 'tok_s2')
+
+    def test_an_owner_whose_share_folder_is_gone_shares_nothing_and_loses_the_job(self):
+        gone = self.mine.with_name(self.mine.name + '-gone')
+        self.mine.rename(gone)
+        self.addCleanup(gone.rename, self.mine)
+        out = []
+        ctx = SimpleNamespace(prefix='org.example', jobbin=str(B / 'dispatch'), rch=None, launchctl='false')
+        agents = self.root / 'agents'
+        agents.mkdir()
+        (agents / 'org.example.gh-share.plist').write_text('x')
+        with self._as(self.ocfg), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(self.q, 'rc_mod', return_value=self.rc), patch.object(self.q, 'agents', return_value=agents), \
+                patch.object(self.q, 'event'), patch.object(self.q, 'job_out', side_effect=lambda c, l: out.append(l)):
+            self.assertFalse(self.rc.gh_share())
+            self.q.gh_share_tend(ctx)
+        self.assertEqual(out, ['org.example.gh-share'])
+
+    def test_a_host_with_no_queue_home_or_a_moved_prefix_loses_the_share_job(self):
+        ctx = SimpleNamespace(prefix='org.new', prefix_previous='org.old', launchctl='true')
+        out = []
+        with patch.object(self.q, 'launcher_here', return_value=True), patch.object(self.q, 'home', return_value=None), \
+                patch.object(self.q, 'job_out', side_effect=lambda c, l: out.append(l) or True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.q.cmd_jobs(None, ctx)
+        self.assertEqual(sorted(out), sorted(p + j for p in ('org.new', 'org.old')
+                                             for j in ('.queue-sweep', '.queue-poll', '.gh-share')))
+
+    def test_the_heal_leaves_an_outage_and_a_login_of_the_builders_own_alone(self):
+        self._pub()
+        self._logged_in()
+        self.calls.unlink()
+        (self.state / 'outage').write_text('1')
+        with self._as(self.bcfg):
+            self.assertEqual(self.rc.builder_gh_heal()[0], 'refused')
+        self.assertEqual(self._calls(), ['api rate_limit --silent'], 'an outage is no refused token')
+        # another store's helper is not gh's: left as it is
+        self._setup_git('!pass-git-helper')
+        with self._as(self.bcfg):
+            self.assertEqual(self.rc.builder_gh_helper()[0], 'ok')
+        self.assertEqual(self._helpers(), ['!pass-git-helper'])
+        subprocess.run(['git', 'config', '--global', '--unset-all', self.HELPER], check=True)
+        # no drop: the builder's gh is its own, and neither it nor git's config is touched
+        (self.ocfg / 'wharf-runs/builder-gh-as').unlink()
+        self._pub()
+        self._setup_git()
+        rows = self._helpers()
+        self.calls.unlink()
+        with self._as(self.bcfg):
+            self.assertIsNone(self.rc.builder_gh_heal())
+            self.assertIsNone(self.rc.builder_gh_helper())
+        self.assertEqual((self._calls(), self._helpers()), ([], rows))
+        # nor on a Mac, whose builders keep their keychain road
+        with patch.object(self.rc.sys, 'platform', 'darwin'), patch.object(self.rc.common, 'CONFIG', self.bcfg):
+            self.assertIsNone(self.rc.builder_gh_heal())
+            self.assertIsNone(self.rc.builder_gh_helper())
+
+    def test_the_owners_minute_job_shares_a_changed_token_and_runs_only_where_one_is_shared(self):
+        with self._as(self.ocfg):
+            self.assertTrue(self.rc.gh_share())
+            before = os.stat(self.drop_agy / 'gh-token').st_ino
+            self.assertTrue(self.rc.gh_share())
+            self.assertEqual(os.stat(self.drop_agy / 'gh-token').st_ino, before, 'an unchanged token is not rewritten')
+            self._rotate()
+            self.assertTrue(self.rc.gh_share())
+        self.assertEqual((self.drop_agy / 'gh-token').read_text(), 'tok_s2\n')
+        self.assertFalse((self.state / 'LOCKED').exists(), 'the token is read outside the publish flock')
+        self.assertEqual({p.name for p in self.mine.iterdir()} - {'.publish.lock'}, {'for-antigravity', 'for-codex'})
+        ctx = SimpleNamespace(prefix='org.example', jobbin=str(B / 'dispatch'), rch=None, launchctl='false')
+        agents = self.root / 'agents'
+        agents.mkdir()
+        loaded, out = [], []
+        with patch.object(self.q, 'rc_mod', return_value=self.rc), patch.object(self.q, 'agents', return_value=agents), \
+                patch.object(self.q, 'launcher_here', return_value=True), patch.object(self.q, 'event'), \
+                patch.object(self.q, 'job_load', side_effect=lambda c, p: loaded.append(p)), \
+                patch.object(self.q, 'job_out', side_effect=lambda c, l: out.append(l)):
+            with self._as(self.ocfg):
+                self.q.gh_share_tend(ctx)
+            self.assertEqual([(p['Label'], p['ProgramArguments'][1:], p['StartInterval']) for p in loaded],
+                             [('org.example.gh-share', ['gh-share'], 60)])
+            self.assertEqual(os.path.realpath(loaded[0]['ProgramArguments'][0]), os.path.realpath(B / 'dispatch-rc'))
+            # a builder shares nothing; an owner whose key went loses the job it had
+            with self._as(self.bcfg):
+                self.assertFalse(self.rc.gh_share())
+                self.q.gh_share_tend(ctx)
+            (agents / 'org.example.gh-share.plist').write_text('x')
+            (self.ocfg / 'wharf-runs/builder-gh-as').unlink()
+            with self._as(self.ocfg):
+                self.assertFalse(self.rc.gh_share())
+                self.q.gh_share_tend(ctx)
+        self.assertEqual((len(loaded), out), (1, ['org.example.gh-share']))
 
     def test_builder_gh_refresh_never_raises_on_an_odd_receipt_or_error(self):
         # A receipt too deep for json (RecursionError), or one that is no object, is refused, never raised.

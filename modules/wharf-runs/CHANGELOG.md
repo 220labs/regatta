@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- builder-token-rotation (2026-12-25): a build on a yard node no longer fails its push, its proof or its hand-over because
+  its owner's GitHub token was renewed. gh's expiring login (`gh auth login --expiring`) replaces its token about every
+  8 hours and GitHub refuses the old one at once, while the builders' copy followed up to 15 minutes later. Now an owner
+  that shares a login (`wharf-runs/builder-gh-as`) runs a minute job, `<prefix>.gh-share` (`dispatch-rc gh-share`, loaded
+  and removed by its queue sweep), that writes a changed token into the drops, its gh child outside the publish lock as
+  D2-B asks. A builder's git asks `dispatch-rc builder-gh-heal` before gh's credential helper (the sweep puts it in the
+  user's git config, on the line `gh auth setup-git` wrote): it asks GitHub whether the stored token answers, and only on a
+  refusal logs in from the drop by `builder_gh_refresh`'s rules, waiting up to 100 s for one that works, then failing as
+  before; for ten minutes after such a wait no git call waits again, one whose caller cut it short included. gh run by
+  itself is not healed: it follows at the next git call or sweep. A builder whose owner shares no login, an owner's own git
+  and the Macs are untouched (`BuilderGhRefreshTests`).
 - attended-review-split S4 (2026-12-25): the review loop a person's own session runs opens in a clone of someone else's
   repo too, and sends that origin nothing: its round ref stays in the clone, neither fetched nor pushed, also where the
   registry does not read. `build-review covers <checkout> --handoff` says whether a loop ended clean on exactly what HEAD
