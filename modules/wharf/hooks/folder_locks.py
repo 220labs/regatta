@@ -4,8 +4,9 @@ A repo with a git-ignored `<repo>.code-workspace` of its own gets the list there
 `.vscode/settings.json`. The setting is resource-scoped: a folder's list hides a window's whole list, in every
 window that holds the folder. So beside a window file, a folder file that stands is kept current too (the owner's
 D1-B; docs/sync-lock-target-move-redo-2026-12-23.md), where git ignores it and does not track it. Any other is
-never written: one git sees would hold main or be committed. Nothing here makes a folder file beside a window
-file, hides one from git, or deletes one: with no lock left it stays, as `{}`, for the next lock.
+never written: one git sees would hold main or be committed. Where nothing stands at the path and a lock is live, the
+file is made, once git ignores it by the `info/exclude` line (`make`). None is deleted beside a window file: with no
+lock left it stays, as `{}`, for the next lock.
 
 Beside a window file a name in either list is the hook's when the last record names it, when this run finds it
 live, or when it has the dated shape of a launched branch. So a lost record, or a run cut between two writes,
@@ -332,7 +333,7 @@ def update(repo: Path, ours: Set[str], names: List[str], created: bool, git: Git
     and `write` are sync.py's own."""
     path, problem = settings_file(repo, git)
     if path is not None and path.suffix == ".code-workspace":
-        return in_window(repo, path, ours, names, created, git, write)
+        return in_window(repo, path, ours, names, created, git, exclude, write)
     if path is not None and (names or ours):
         data = load(path) if path.exists() else {}
         if not isinstance(data, dict):
@@ -358,7 +359,7 @@ def update(repo: Path, ours: Set[str], names: List[str], created: bool, git: Git
 
 
 def in_window(repo: Path, window: Path, ours: Set[str], names: List[str], created: bool, git: Git,
-              write: Write) -> Written:
+              exclude: Callable[[Path], bool], write: Write) -> Written:
     """The repo's own window file, then the folder file beside it, whether or not the first was written."""
     problem = fault = unwritten = None
     data = load(window)
@@ -372,7 +373,7 @@ def in_window(repo: Path, window: Path, ours: Set[str], names: List[str], create
             problem = unwritten = f"{window.name} not written ({type(e).__name__})"
     shown, why = False, None
     try:
-        shown, why = follow(repo, window, ours, names, git, write)
+        shown, why = follow(repo, window, ours, names, git, exclude, write)
     except FAULTS as e:
         fault = f"{REL} not written ({type(e).__name__})"
     held = names
@@ -388,10 +389,31 @@ def in_window(repo: Path, window: Path, ours: Set[str], names: List[str], create
     return Written(None if problem else str(window), held, created, said, str(repo / REL) if shown else None, bool(said and not hidden))
 
 
-def follow(repo: Path, window: Path, ours: Set[str], names: List[str], git: Git,
+def may_start(window: Path, ours: Set[str]) -> bool:
+    """Whether the folder may get a list where it has none: only while the window file reads and its list holds no entry of
+    the owner's, which the folder's would hide."""
+    data = load(window)
+    settings = data.get("settings", {}) if isinstance(data, dict) else None
+    return isinstance(settings, dict) and not owners(settings, ours)
+
+
+def make(repo: Path, git: Git, exclude: Callable[[Path], bool], write: Write) -> Optional[bytes]:
+    """Make the folder file, as `{}`, where nothing stands at its path; its bytes, None where it may not be made. Git must
+    ignore it first: one it sees would hold main."""
+    path = repo / REL
+    if os.path.lexists(path) or path.parent.is_symlink() or os.path.lexists(path.parent) and not path.parent.is_dir():
+        return None
+    if git(repo, "ls-files", "--error-unmatch", REL).returncode == 0 or not exclude(repo):
+        return None  # tracked and deleted here, or a `!` rule un-ignores it
+    if not os.path.lexists(path):  # one that came meanwhile is judged as it stands
+        write(path, "{}\n")
+    return None if path.is_symlink() else read(path)
+
+
+def follow(repo: Path, window: Path, ours: Set[str], names: List[str], git: Git, exclude: Callable[[Path], bool],
            write: Write) -> Tuple[bool, Optional[str]]:
-    """(whether the folder file shows the live locks, why not when its own list hides the window's). A list is
-    started there only where the window file reads and holds no entry of the owner's, which it would hide."""
+    """(whether the folder file shows the live locks, why not when its own list hides the window's). With a lock live, a
+    missing file is made; a list is started only where `may_start` lets it."""
     path = repo / REL
     try:
         linked = path.parent.is_symlink() or path.is_symlink()  # the folder first: the file's own lstat goes through it
@@ -400,6 +422,8 @@ def follow(repo: Path, window: Path, ours: Set[str], names: List[str], git: Git,
         raw = read_link(path) if linked else read(path)
     except (OSError, subprocess.SubprocessError):
         return False, UNREAD if names else None
+    if raw is None and names and may_start(window, ours | set(names)):
+        raw = make(repo, git, exclude, write)
     if raw is None:
         return False, None
     for _ in range(3):
@@ -414,11 +438,8 @@ def follow(repo: Path, window: Path, ours: Set[str], names: List[str], git: Git,
         if why:
             hidden = names and f'"{KEY}"'.encode() in raw
             return False, f"{REL} {why}, {HIDES}" if hidden else None
-        if KEY not in data:
-            beside = load(window)
-            settings = beside.get("settings", {}) if isinstance(beside, dict) else None
-            if not isinstance(settings, dict) or owners(settings, ours | set(names)):
-                return False, None
+        if KEY not in data and not may_start(window, ours | set(names)):
+            return False, None
         if not swap(data, ours, names):
             return bool(names), None
         now = read(path)

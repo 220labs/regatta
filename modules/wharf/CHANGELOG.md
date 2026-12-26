@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The launched-worktree lock shows in a second window too (sync-lock-target-move-redo S4): beside a repo's own window file,
+  where no `.vscode/settings.json` stands and a lock is live, the indicator makes one, hidden from git by the same
+  `info/exclude` line as in a repo with no window file. It is not made where git tracks or un-ignores the path, where `.vscode`
+  is a link, or while the window's list holds an entry of yours; with no lock left it stays as `{}`.
 - `review-gate` lets Jev decide confident pairs again: `jev-1.14.0`, the version `jev-latest` has answered as since
   2026-10-22, joins `TAKES` on its re-measurement (35,169 pairs beside Opus, 54.4% confident, 0.12% disagreements). A
   version outside `TAKES` stays shadow, and a merge now says so once on stderr, naming it.

@@ -3327,6 +3327,104 @@ class SyncWorktreeTests(unittest.TestCase):
         self.assertEqual((self.folder.read_text(), rec["file"]), ('{"mine": 1}', None))
         self.assertIn("demo.code-workspace is not plain JSON", rec["problem"])
 
+    def excluded(self):
+        return (self.repo / ".git" / "info" / "exclude").read_text().splitlines().count("/.vscode/settings.json")
+
+    def test_a_missing_folder_file_is_made_under_the_exclude_line(self):
+        for name, other in ((self.A, self.B), (self.U, self.B)):  # an undated name too
+            with self.subTest(name):
+                self.setUp()
+                self.lock_fixture()
+                rec = self.locks(name)
+                self.assert_lists({self.LOCK: [name]}, {self.LOCK: [name]})
+                self.assertEqual((rec["folder"], rec["problem"], rec["created"]), (str(self.folder), None, False))
+                self.locks(other)
+                self.assert_lists({self.LOCK: [other]}, {self.LOCK: [other]})
+                self.locks()
+                self.assert_lists({}, {})  # it stays for the next lock
+                self.assertEqual(self.excluded(), 1)
+
+    def test_a_run_cut_before_the_folder_file_was_made_is_made_good(self):
+        self.lock_fixture()
+        self.deploy_window(**{self.LOCK: [self.B]})  # the window was written, the record was not
+        self.locks(self.A)
+        self.assert_lists({self.LOCK: [self.A]}, {self.LOCK: [self.A]})
+
+    def test_a_folder_file_is_made_when_the_window_cannot_be_written(self):
+        self.lock_fixture()
+        real = os.replace
+
+        def replace(src, dst):
+            if Path(dst) == self.window:
+                raise OSError(28, "full")
+            real(src, dst)
+        with patch.object(os, "replace", replace):
+            rec = self.locks(self.A)
+        self.assertEqual((json.loads(self.folder.read_text()), self.status()), ({self.LOCK: [self.A]}, ""))
+        self.assertEqual((rec["problem"], rec["stale"]), (f"{self.window.name} not written (OSError)", True))
+
+    def test_a_folder_file_that_cannot_be_made_is_said_and_leaves_nothing(self):
+        self.lock_fixture()
+        real = os.replace
+
+        def replace(src, dst):
+            if Path(dst) == self.folder:
+                raise OSError(28, "full")
+            real(src, dst)
+        with patch.object(os, "replace", replace):
+            rec = self.locks(self.A)
+        self.assertEqual((rec["problem"], rec["stale"]), (".vscode/settings.json not written (OSError)", True))
+        self.assertEqual((list(self.folder.parent.iterdir()), self.status()), ([], ""))
+        self.locks(self.A)
+        self.assert_lists({self.LOCK: [self.A]}, {self.LOCK: [self.A]})
+
+    def test_a_missing_folder_file_is_not_made(self):
+        main = {"settings": {self.LOCK: ["main"]}}
+        cases = {  # what sets the case up, the live names, whether the record has a problem
+            "ownwindowlist": (lambda: self.window.write_text(json.dumps(main)), [self.A], False),
+            "badwindow_owner": (lambda: self.window.write_text("// c\n" + json.dumps(main)), [self.A], True),
+            "no lock": (lambda: None, [], False),
+            "a ! rule": (lambda: (self.repo / ".gitignore").write_text("*.code-workspace\n!.vscode/settings.json\n"), [self.A], False),
+            "linkeddir": (lambda: ((self.case / "d").mkdir(), self.folder.parent.symlink_to(self.case / "d")), [self.A], False),
+            "a file in the folder's place": (lambda: self.folder.parent.write_text("x"), [self.A], False),
+            "a broken link": (lambda: (self.folder.parent.mkdir(), self.folder.symlink_to(self.case / "gone.json")), [self.A], False),
+        }
+        for case, (given, names, problem) in cases.items():
+            with self.subTest(case):
+                self.setUp()
+                self.lock_fixture()
+                given()
+                rec = self.locks(*names)
+                self.assertFalse(self.folder.exists())
+                self.assertFalse((self.case / "d" / "settings.json").exists() or (self.case / "gone.json").exists())
+                self.assertEqual((bool(rec["problem"]), "folder" in rec), (problem, False))
+                if case != "a ! rule":  # the line is added before git is asked, as in a repo with no window file
+                    self.assertEqual(self.excluded(), 0)
+        self.setUp()
+        self.lock_fixture()
+        self.locks(self.A, mode="off")
+        self.assertFalse(self.folder.exists(), "off")
+
+    def test_a_tracked_folder_file_deleted_here_is_not_made(self):
+        self.lock_fixture()
+        self.put_folder('{"theirs": 1}')
+        _run_git(self.repo, "add", "-f", ".vscode/settings.json")
+        _run_git(self.repo, "commit", "-qm", "track it")
+        self.folder.unlink()
+        self.assertIsNone(self.locks(self.A)["problem"])
+        self.assertEqual((self.folder.exists(), self.excluded()), (False, 0))
+
+    def test_a_folder_file_that_comes_while_one_is_made_is_kept(self):
+        self.lock_fixture()
+        real = self.sync.exclude
+
+        def exclude(repo):
+            self.put_folder('{"mine": 1}')
+            return real(repo)
+        with patch.object(self.sync, "exclude", exclude):
+            self.locks(self.A)
+        self.assert_lists({"mine": 1, self.LOCK: [self.A]}, {self.LOCK: [self.A]})
+
     def test_without_a_window_the_folder_file_is_as_before(self):
         self.lock_fixture(window=False)
         rec = self.locks(self.A)
@@ -3356,9 +3454,10 @@ class SyncWorktreeTests(unittest.TestCase):
 
     THEIRS = '{"theirs": 1}'  # what origin's main brings at the path
 
-    def owned(self, text=None, window=True):
-        """The hook's folder file with a setting of the owner's in it, or `text`; its bytes."""
-        self.lock_fixture(self.A, window=window)
+    def owned(self, text=None, window=True, made=False):
+        """The hook's folder file with a setting of the owner's in it, or `text`; its bytes. `made`: beside the window file,
+        by a run that found none there."""
+        self.lock_fixture(*[] if made else [self.A], window=window)
         self.locks(self.A)
         self.put_folder(text or json.dumps(dict(json.loads(self.folder.read_text()), mine=1)))
         self.copy = self.record.with_name("folder-settings.json")
@@ -3407,6 +3506,12 @@ class SyncWorktreeTests(unittest.TestCase):
                 self.origin_tracks_it()
                 self.assert_named(raw)
                 self.assertEqual((self.folder.read_text(), self.status()), (self.THEIRS, ""))
+
+    def test_settings_typed_into_the_file_made_beside_a_window_are_copied_and_named(self):
+        raw = self.owned(made=True)
+        self.origin_tracks_it()
+        self.assert_named(raw)
+        self.assertEqual((self.folder.read_text(), self.status()), (self.THEIRS, ""))
 
     def test_a_fast_forward_cut_short_never_costs_the_copy(self):
         for came in (self.THEIRS.encode(), '// caf\u00e9\r\n{"theirs": 1}\r\n'.encode(), b'// caf\xe9\n{"theirs": 1}\n'):
