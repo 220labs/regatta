@@ -27,6 +27,9 @@
   logs no `redrive-card` and drops its own local mark (never a newer park's) on `stale` or a failed logbook write, keeps
   both local mark and pending record on an `unconfirmed` close, and reserves nothing on a host whose logbook key does
   not read, or is set while its helm `ask` does not load. No pass calls `_issue_card` until S27 (`tests/test_redrive_ask.py`).
+- park-wakes-redo S40 (2026-12-26): `tests/fixtures/ci-actions/` holds real GitHub Actions evidence for the CI
+  comparison's cases: seven attempts' metadata and 13 job logs, scrubbed, each cut marked in place. `tests/ci_examples.py`
+  serves them offline and raises for what is not saved. Nothing reads them yet but `test_main_red.sh`.
 - park-wakes-redo S41 (2026-12-26): `bin/ci_actions.py`, the bounded read-only transport the CI comparison will read
   GitHub Actions through. `Actions(slug, until)` gives `json`, `job` and `log`: a fixed set of GET paths and query fields
   on github.com, 4 MiB of raw bytes an answer and 64 KiB of stderr, one monotonic deadline over every call, gh's process

@@ -486,3 +486,12 @@ with patch.object(lander_tick, "run", side_effect=start):
 assert len(puts) == 1 and puts[0][-4:] == ["--by", "lander", "--road", "main-red"]
 print("ok: helm shows one incident and the tick keeps shared-card waits off owner escalation")
 PY
+# the saved Actions examples, here and from a folder with no repository, workflow or protection file around them
+D="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$T/alone/fixtures/ci-actions"
+cp "$D/ci_examples.py" "$D/test_main_red_ci.py" "$T/alone/"
+cp -R "$D/fixtures/ci-actions/." "$T/alone/fixtures/ci-actions/"
+for at in "$D" "$T/alone"; do
+  (cd "$at" && PYTHONDONTWRITEBYTECODE=1 python3 -B test_main_red_ci.py)
+done
+echo "ok: the saved Actions attempts and logs replay with and without the repository around them"

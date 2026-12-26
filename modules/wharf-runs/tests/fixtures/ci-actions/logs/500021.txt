@@ -1,0 +1,129 @@
+﻿2026-12-25T16:52:52.9529376Z Current runner version: '2.338.0'
+2026-12-25T16:52:52.9535716Z Runner name: 'runner-4'
+2026-12-25T16:52:52.9536769Z Runner group name: 'Default'
+2026-12-25T16:52:52.9537650Z Machine name: 'e51d3899016d'
+2026-12-25T16:52:52.9540388Z ##[group]GITHUB_TOKEN Permissions
+2026-12-25T16:52:52.9542899Z Checks: read
+2026-12-25T16:52:52.9543510Z Contents: read
+2026-12-25T16:52:52.9544088Z Metadata: read
+2026-12-25T16:52:52.9544630Z ##[endgroup]
+2026-12-25T16:52:52.9546485Z Secret source: Actions
+2026-12-25T16:52:52.9547630Z Cache mode: write
+2026-12-25T16:52:52.9548341Z Prepare workflow directory
+2026-12-25T16:52:52.9830378Z Prepare all required actions
+2026-12-25T16:52:52.9889347Z Getting action download info
+2026-12-25T16:52:53.8423409Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-25T16:52:54.3502699Z Complete job name: nightly-linux (wharf-runs-landing)
+2026-12-25T16:52:54.4199930Z ##[group]Run actions/checkout@v4
+2026-12-25T16:52:54.4201260Z with:
+2026-12-25T16:52:54.4202154Z   repository: acme/widget
+2026-12-25T16:52:54.4207954Z   token: ***
+2026-12-25T16:52:54.4208697Z   ssh-strict: true
+2026-12-25T16:52:54.4209387Z   ssh-user: git
+2026-12-25T16:52:54.4210093Z   persist-credentials: true
+2026-12-25T16:52:54.4210925Z   clean: true
+2026-12-25T16:52:54.4211645Z   sparse-checkout-cone-mode: true
+2026-12-25T16:52:54.4212471Z   fetch-depth: 1
+2026-12-25T16:52:54.4213232Z   fetch-tags: false
+2026-12-25T16:52:54.4213949Z   show-progress: true
+2026-12-25T16:52:54.4214702Z   lfs: false
+2026-12-25T16:52:54.4215383Z   submodules: false
+2026-12-25T16:52:54.4216067Z   set-safe-directory: true
+2026-12-25T16:52:54.4217010Z   allow-unsafe-pr-checkout: false
+2026-12-25T16:52:54.4218120Z ##[endgroup]
+2026-12-25T16:52:54.5098639Z Syncing repository: acme/widget
+2026-12-25T16:52:54.5101067Z ##[group]Getting Git version info
+2026-12-25T16:52:54.5102549Z Working directory is '/runner/actions-runner/_work/widget/widget'
+2026-12-25T16:52:54.5104114Z [command]/usr/bin/git version
+2026-12-25T16:52:54.5117766Z git version 2.53.0
+2026-12-25T16:52:54.5131655Z ##[endgroup]
+2026-12-25T16:52:54.5139832Z Temporarily overriding HOME='/runner/actions-runner/_work/_temp/00000000-0000-4000-8000-000000000012' before making global git config changes
+2026-12-25T16:52:54.5142317Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-25T16:52:54.5145550Z [command]/usr/bin/git config --global --add safe.directory /runner/actions-runner/_work/widget/widget
+2026-12-25T16:52:54.5172938Z Deleting the contents of '/runner/actions-runner/_work/widget/widget'
+2026-12-25T16:52:54.5176844Z ##[group]Initializing the repository
+2026-12-25T16:52:54.5179959Z [fixture: 16 lines omitted]
+2026-12-25T16:52:54.5254450Z ##[endgroup]
+2026-12-25T16:52:54.5255613Z ##[group]Disabling automatic garbage collection
+2026-12-25T16:52:54.5257341Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-25T16:52:54.5300654Z ##[endgroup]
+2026-12-25T16:52:54.5302190Z ##[group]Setting up auth
+2026-12-25T16:52:54.5307312Z [fixture: 7 lines omitted]
+2026-12-25T16:52:54.6182956Z ##[endgroup]
+2026-12-25T16:52:54.6198083Z ##[group]Fetching the repository
+2026-12-25T16:52:54.6200261Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +45333824c3c5be24459774fee5b52211edfe4bab:refs/remotes/origin/main
+2026-12-25T16:52:58.9667530Z From https://github.com/acme/widget
+2026-12-25T16:52:58.9687727Z  * [new ref]         45333824c3c5be24459774fee5b52211edfe4bab -> origin/main
+2026-12-25T16:52:58.9731597Z ##[endgroup]
+2026-12-25T16:52:58.9732464Z ##[group]Determining the checkout info
+2026-12-25T16:52:58.9733141Z ##[endgroup]
+2026-12-25T16:52:58.9733660Z [command]/usr/bin/git sparse-checkout disable
+2026-12-25T16:52:58.9761807Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-25T16:52:58.9783343Z ##[group]Checking out the ref
+2026-12-25T16:52:58.9784742Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-25T16:52:59.5214776Z Switched to a new branch 'main'
+2026-12-25T16:52:59.5238161Z branch 'main' set up to track 'origin/main'.
+2026-12-25T16:52:59.5248336Z ##[endgroup]
+2026-12-25T16:52:59.5310799Z [command]/usr/bin/git log -1 --format=%H
+2026-12-25T16:52:59.5323923Z 45333824c3c5be24459774fee5b52211edfe4bab
+2026-12-25T16:52:59.5518657Z ##[group]Run bash .github/ci/linux-tools.sh
+2026-12-25T16:52:59.5519252Z [36;1mbash .github/ci/linux-tools.sh[0m
+2026-12-25T16:52:59.5532856Z shell: /usr/bin/bash -e {0}
+2026-12-25T16:52:59.5533162Z ##[endgroup]
+2026-12-25T16:52:59.5759019Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-12-25T16:52:59.7074618Z quality's tools: kept (the runner image's, or an earlier job's)
+2026-12-25T16:52:59.7165275Z Node: node-v22.24.0-linux-arm64, kept (the runner image's)
+2026-12-25T16:52:59.7515131Z claude: 2.1.302, kept (the runner image's, or an earlier job's)
+2026-12-25T16:52:59.8144239Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-12-25T16:52:59.8168447Z v22.24.0
+2026-12-25T16:52:59.8235548Z 2.1.302 (Claude Code)
+2026-12-25T16:52:59.8295125Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-12-25T16:52:59.8410811Z ##[group]Run if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
+2026-12-25T16:52:59.8411368Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-12-25T16:52:59.8411929Z [36;1m  jh="$RUNNER_TEMP/home"   # linux-tools.sh's job HOME, its git config inside[0m
+2026-12-25T16:52:59.8412631Z [36;1m  export HOME="$jh" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$jh/.gitconfig"[0m
+2026-12-25T16:52:59.8413096Z [36;1mfi[0m
+2026-12-25T16:52:59.8413365Z [36;1mexport PATH="$(cat "$HOME/.linux-path")"[0m
+2026-12-25T16:52:59.8413708Z [36;1mrc=0; bash .github/ci/share.sh linux "$ID" || rc=$?[0m
+2026-12-25T16:52:59.8414591Z [36;1m# what this job downloaded at job time, by phase and by package manager (ci-cache): the night runs every[0m
+2026-12-25T16:52:59.8415224Z [36;1m# suite, so its logs are the list of what the runner image still lacks; never this step's verdict[0m
+2026-12-25T16:52:59.8415898Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ] && [ -f .github/ci/fetch-meter.sh ]; then[0m
+2026-12-25T16:52:59.8416388Z [36;1m  bash .github/ci/fetch-meter.sh mark suite || true[0m
+2026-12-25T16:52:59.8417060Z [36;1m  bash .github/ci/fetch-meter.sh report "$ID" || true[0m
+2026-12-25T16:52:59.8417404Z [36;1mfi[0m
+2026-12-25T16:52:59.8417604Z [36;1mexit "$rc"[0m
+2026-12-25T16:52:59.8430869Z shell: /usr/bin/bash -e {0}
+2026-12-25T16:52:59.8431267Z env:
+2026-12-25T16:52:59.8431497Z   ID: wharf-runs-landing
+2026-12-25T16:52:59.8431728Z ##[endgroup]
+2026-12-25T16:53:00.8066049Z === bash modules/wharf-runs/tests/check.sh --shard landing
+2026-12-25T16:53:00.8747439Z == C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as `regatta tidy`)
+2026-12-25T16:53:01.1569636Z   ok   regatta which tidy: /runner/actions-runner/_work/widget/widget/modules/wharf-runs/libexec/tidy
+2026-12-25T16:53:01.1574081Z == lib/core_path.py is wharf's, byte for byte (one finder, two copies: a process loads both modules)
+2026-12-25T16:53:01.1585573Z   ok   identical
+2026-12-25T16:53:01.1807192Z == lanes: 1, printed as it runs
+2026-12-25T16:53:01.1845132Z == lane 1 of 1: test_autofinish_run (printed as it runs)
+2026-12-25T16:53:01.1987251Z == test_autofinish_run
+2026-12-25T16:53:03.2069962Z finish-two-phase S2: hand-over command contract
+2026-12-25T16:53:03.2075808Z   ok   handover requires the check output and report
+2026-12-25T16:53:03.2076511Z   ok     naming both evidence paths
+2026-12-25T16:53:03.2089259Z   ok   handover refuses an attended caller, even dry
+2026-12-25T16:53:03.2090028Z   ok     naming the caller fact
+2026-12-25T16:53:03.2090509Z   ok   handover's verdict road is unarmed before S4
+2026-12-25T16:53:03.2091480Z [fixture: 1113 lines omitted]
+2026-12-25T17:03:53.0358462Z   ok   --merge beside --by board: a usage error
+2026-12-25T17:03:53.0358841Z   ok   --by board with no --signed: a usage error
+2026-12-25T17:03:53.0359192Z   ok   --dry: verified, nothing run
+2026-12-25T17:03:53.0359489Z board cases: all ok
+2026-12-25T17:03:53.0359771Z   ok   every board land case above passed
+2026-12-25T17:03:53.0360114Z all ok
+2026-12-25T17:03:53.0360363Z   (test_autofinish_run: 651 s, exit 0)
+2026-12-25T17:03:53.0360899Z == lane 1 of 1 — exit 0, 651 s
+2026-12-25T17:03:53.0397490Z == lanes: all ended in 652 s
+2026-12-25T17:03:53.0465726Z === rc=0 653s
+2026-12-25T17:03:53.0582311Z fetch-meter: wharf-runs-landing — tools 0.0 MB, suite 0.0 MB down; 0.2 MB up
+2026-12-25T17:03:53.0583261Z fetch-meter: id=wharf-runs-landing tools=108 suite=36747 up=212299 flags=0
+2026-12-25T17:03:53.0719268Z Post job cleanup.
+2026-12-25T17:03:53.1467392Z [fixture: 13 lines omitted]
+2026-12-25T17:03:53.3546428Z Cleaning up orphan processes
+2026-12-25T17:03:53.3653127Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

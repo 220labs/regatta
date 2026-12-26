@@ -1,0 +1,329 @@
+﻿2026-11-28T19:51:19.0081046Z Current runner version: '2.338.2'
+2026-11-28T19:51:19.0100092Z ##[group]Runner Image Provisioner
+2026-11-28T19:51:19.0100685Z Hosted Compute Agent
+2026-11-28T19:51:19.0101027Z Version: 20261111.635
+2026-11-28T19:51:19.0101391Z Commit: 255d6ee0aa09aa6b1f6615138fe71a517c90f5aa
+2026-11-28T19:51:19.0101891Z Build Date: 2026-11-11T01:49:01Z
+2026-11-28T19:51:19.0102304Z Worker ID: {00000000-0000-4000-8000-000000000005}
+2026-11-28T19:51:19.0102731Z Region: southcentralus
+2026-11-28T19:51:19.0103081Z Cloud: Azure
+2026-11-28T19:51:19.0103404Z ##[endgroup]
+2026-11-28T19:51:19.0104236Z ##[group]Operating System
+2026-11-28T19:51:19.0104593Z Ubuntu
+2026-11-28T19:51:19.0104930Z 26.04.1
+2026-11-28T19:51:19.0105237Z LTS
+2026-11-28T19:51:19.0105543Z ##[endgroup]
+2026-11-28T19:51:19.0105941Z ##[group]Runner Image
+2026-11-28T19:51:19.0106285Z Image: ubuntu-26.04
+2026-11-28T19:51:19.0106602Z Version: 20261122.9.1
+2026-11-28T19:51:19.0107369Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261122.9/images/ubuntu/Ubuntu2604-Readme.md
+2026-11-28T19:51:19.0108267Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261122.9
+2026-11-28T19:51:19.0109118Z ##[endgroup]
+2026-11-28T19:51:19.0109822Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T19:51:19.0111066Z Contents: read
+2026-11-28T19:51:19.0111391Z Metadata: read
+2026-11-28T19:51:19.0111811Z ##[endgroup]
+2026-11-28T19:51:19.0113135Z Secret source: Actions
+2026-11-28T19:51:19.0113693Z Cache mode: write
+2026-11-28T19:51:19.0114098Z Prepare workflow directory
+2026-11-28T19:51:19.0451104Z Prepare all required actions
+2026-11-28T19:51:19.0485407Z Getting action download info
+2026-11-28T19:51:19.2624401Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T19:51:19.4596441Z Complete job name: suite (wharf-runs-queue)
+2026-11-28T19:51:19.5242538Z ##[group]Run actions/checkout@v4
+2026-11-28T19:51:19.5242983Z with:
+2026-11-28T19:51:19.5243322Z   ref: 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:19.5243668Z   fetch-depth: 0
+2026-11-28T19:51:19.5243927Z   persist-credentials: false
+2026-11-28T19:51:19.5244288Z   repository: acme/widget
+2026-11-28T19:51:19.5246552Z   token: ***
+2026-11-28T19:51:19.5246789Z   ssh-strict: true
+2026-11-28T19:51:19.5247035Z   ssh-user: git
+2026-11-28T19:51:19.5247330Z   clean: true
+2026-11-28T19:51:19.5247579Z   sparse-checkout-cone-mode: true
+2026-11-28T19:51:19.5247903Z   fetch-tags: false
+2026-11-28T19:51:19.5248179Z   show-progress: true
+2026-11-28T19:51:19.5248612Z   lfs: false
+2026-11-28T19:51:19.5248843Z   submodules: false
+2026-11-28T19:51:19.5249092Z   set-safe-directory: true
+2026-11-28T19:51:19.5249438Z   allow-unsafe-pr-checkout: false
+2026-11-28T19:51:19.5249908Z ##[endgroup]
+2026-11-28T19:51:19.7624245Z Syncing repository: acme/widget
+2026-11-28T19:51:19.7625806Z ##[group]Getting Git version info
+2026-11-28T19:51:19.7626383Z Working directory is '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.7627202Z [command]/usr/bin/git version
+2026-11-28T19:51:19.7627967Z git version 2.56.1
+2026-11-28T19:51:19.7631122Z ##[endgroup]
+2026-11-28T19:51:19.7635453Z Temporarily overriding HOME='/home/runner/work/_temp/00000000-0000-4000-8000-000000000006' before making global git config changes
+2026-11-28T19:51:19.7637979Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T19:51:19.7639041Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/widget/widget
+2026-11-28T19:51:19.7655880Z Deleting the contents of '/home/runner/work/widget/widget'
+2026-11-28T19:51:19.7676663Z ##[group]Initializing the repository
+2026-11-28T19:51:19.7680650Z [fixture: 16 lines omitted]
+2026-11-28T19:51:19.8034457Z ##[endgroup]
+2026-11-28T19:51:19.8035260Z ##[group]Disabling automatic garbage collection
+2026-11-28T19:51:19.8035917Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T19:51:19.8037121Z ##[endgroup]
+2026-11-28T19:51:19.8037700Z ##[group]Setting up auth
+2026-11-28T19:51:19.8038305Z [fixture: 7 lines omitted]
+2026-11-28T19:51:19.9073837Z ##[endgroup]
+2026-11-28T19:51:19.9074456Z ##[group]Fetching the repository
+2026-11-28T19:51:19.9082444Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-11-28T19:51:25.4058625Z From https://github.com/acme/widget
+2026-11-28T19:51:25.4064726Z [fixture: 882 lines omitted]
+2026-11-28T19:51:25.6428822Z [command]/usr/bin/git rev-parse --verify --quiet 07d52c1aa7d1b3428cd71779593bad359259e484^{object}
+2026-11-28T19:51:25.6429384Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:25.6430263Z ##[endgroup]
+2026-11-28T19:51:25.6430668Z ##[group]Determining the checkout info
+2026-11-28T19:51:25.6431101Z ##[endgroup]
+2026-11-28T19:51:25.6431358Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T19:51:25.6432061Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T19:51:25.6432905Z ##[group]Checking out the ref
+2026-11-28T19:51:25.6433308Z [command]/usr/bin/git checkout --progress --force 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:25.8450495Z Note: switching to '07d52c1aa7d1b3428cd71779593bad359259e484'.
+2026-11-28T19:51:25.8450838Z [fixture: 16 lines omitted]
+2026-11-28T19:51:25.8454625Z HEAD is now at 07d52c1a a commit's subject
+2026-11-28T19:51:25.8513789Z ##[endgroup]
+2026-11-28T19:51:25.8571078Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T19:51:25.8586816Z 07d52c1aa7d1b3428cd71779593bad359259e484
+2026-11-28T19:51:25.8596750Z ##[group]Removing auth
+2026-11-28T19:51:25.8599107Z [fixture: 8 lines omitted]
+2026-11-28T19:51:25.9378983Z ##[endgroup]
+2026-11-28T19:51:25.9543710Z ##[group]Run d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci
+2026-11-28T19:51:25.9544056Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:25.9544257Z [36;1mbash "$d/linux-tools.sh"[0m
+2026-11-28T19:51:25.9574247Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:25.9574419Z ##[endgroup]
+2026-11-28T19:51:25.9739266Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-11-28T19:51:26.1631544Z websockets-15.0.1-py3-none-any.whl: OK
+2026-11-28T19:51:27.4433201Z node-v22.23.5-linux-x64.tar.xz: OK
+2026-11-28T19:51:31.1482346Z 
+2026-11-28T19:51:31.1492450Z added 2 packages in 3s
+2026-11-28T19:51:31.2707751Z python3 is /usr/bin/python3: PyYAML 6.0.3; websockets 15.0.1
+2026-11-28T19:51:31.2735995Z v22.23.5
+2026-11-28T19:51:31.2868963Z 2.1.302 (Claude Code)
+2026-11-28T19:51:31.2926888Z quality's tools: ruff 0.17.3; shellcheck 0.11.0
+2026-11-28T19:51:31.3107312Z ##[group]Run # a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under
+2026-11-28T19:51:31.3107756Z [36;1m# a persistent runner's job keeps to its own HOME and TMPDIR, the ones linux-tools.sh made under[0m
+2026-11-28T19:51:31.3108093Z [36;1m# RUNNER_TEMP, which the runner empties after each job; never the runner login's own[0m
+2026-11-28T19:51:31.3108542Z [36;1mif [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then[0m
+2026-11-28T19:51:31.3108852Z [36;1m  export HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/home/.gitconfig"[0m
+2026-11-28T19:51:31.3109285Z [36;1m  [ -f "$HOME/.linux-path" ] || { echo "check-linux: this head's linux-tools.sh predates the self-hosted lane: rebase onto main"; exit 1; }[0m
+2026-11-28T19:51:31.3109596Z [36;1mfi[0m
+2026-11-28T19:51:31.3109846Z [36;1m# LINUX_TOOLS=1: linux-tools.sh ran, so the quality gate fails on a missing ruff or shellcheck (code-quality S3)[0m
+2026-11-28T19:51:31.3110184Z [36;1mexport PATH="$(cat "$HOME/.linux-path")" LINUX_TOOLS=1[0m
+2026-11-28T19:51:31.3110398Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T19:51:31.3110596Z [36;1mbash "$d/share.sh" linux "wharf-runs-queue"[0m
+2026-11-28T19:51:31.3135906Z shell: /usr/bin/bash -e {0}
+2026-11-28T19:51:31.3136053Z ##[endgroup]
+2026-11-28T19:51:31.7966906Z === bash modules/wharf-runs/tests/check.sh --shard queue
+2026-11-28T19:51:31.8321974Z == C1: every bin/ name is free on a stock PATH (tidy sits in libexec/, reached as `regatta tidy`)
+2026-11-28T19:51:32.0168475Z   ok   regatta which tidy: /home/runner/work/widget/widget/modules/wharf-runs/libexec/tidy
+2026-11-28T19:51:32.0178030Z == lib/core_path.py is wharf's, byte for byte (one finder, two copies: a process loads both modules)
+2026-11-28T19:51:32.0184831Z   ok   identical
+2026-11-28T19:51:32.0444587Z == lanes: 1, printed as it runs
+2026-11-28T19:51:32.0482809Z == lane 1 of 1: test_queue test_priority test_after test_rank test_finish_queue test_finish_capable test_lander (printed as it runs)
+2026-11-28T19:51:32.0689106Z == test_queue
+2026-11-28T19:51:32.0699243Z the claim floor (wharf-runs/claim-floor): tests/test_claim_floor.py
+2026-11-28T19:51:36.0967696Z test_a_claim_pass_at_floor_force (__main__.ClaimFloor.test_a_claim_pass_at_floor_force) ... ok
+2026-11-28T19:51:38.1114492Z test_a_malformed_floor_lets_a_preferring_entry_go (__main__.ClaimFloor.test_a_malformed_floor_lets_a_preferring_entry_go) ... ok
+2026-11-28T19:51:38.1129072Z test_absent_floor_claims_everything (__main__.ClaimFloor.test_absent_floor_claims_everything) ... ok
+2026-11-28T19:51:38.1138781Z test_force_floor_takes_force_and_pins_only (__main__.ClaimFloor.test_force_floor_takes_force_and_pins_only) ... ok
+2026-11-28T19:51:38.1139772Z test_high_floor_and_another_hosts_line (__main__.ClaimFloor.test_high_floor_and_another_hosts_line) ... ok
+2026-11-28T19:51:40.1279782Z [fixture: 652 lines omitted]
+2026-11-28T19:54:27.1848625Z .../usr/lib/python3.14/tempfile.py:484: ResourceWarning: Implicitly cleaning up <HTTPError 500: 'Internal Server Error'>
+2026-11-28T19:54:27.1859245Z [fixture: 1044 lines omitted]
+2026-11-28T19:58:30.8482282Z   ok   a healthy clone drops nothing
+2026-11-28T19:58:30.8482721Z the queue clone's repacks run under its lock alone (TODO [queue-clone-dangling])
+2026-11-28T19:58:30.8483212Z   FAIL queue clone repack cases: expected [0] got [1]
+2026-11-28T19:58:30.8483668Z   ok   every clone call runs with no background maintenance and no detached gc
+2026-11-28T19:58:30.8484103Z   ok     the bytes road too
+2026-11-28T19:58:30.8484439Z Traceback (most recent call last):
+2026-11-28T19:58:30.8484844Z   File "/tmp/tmp.J3wnyUynI4/repack.py", line 22, in <module>
+2026-11-28T19:58:30.8487237Z     ok(store.git("fsck", "--connectivity-only").returncode != 0, "the fixture's stale multi-pack-index fails fsck")
+2026-11-28T19:58:30.8488198Z     ~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-11-28T19:58:30.8488836Z   File "/tmp/tmp.J3wnyUynI4/repack.py", line 5, in ok
+2026-11-28T19:58:30.8489240Z     assert truth, why
+2026-11-28T19:58:30.8489548Z            ^^^^^
+2026-11-28T19:58:30.8489921Z AssertionError: the fixture's stale multi-pack-index fails fsck
+2026-11-28T19:58:30.8490539Z [fixture: 60 lines omitted]
+2026-11-28T19:58:56.9827159Z   the hand-back is written before the bootout: the booted job's own `failed` then moves nothing
+2026-11-28T19:58:56.9827820Z [fixture: 188 lines omitted]
+2026-11-28T19:59:19.0776108Z all passed
+2026-11-28T19:59:19.0776422Z queue-claim-dead: a start word that loses the queue ref's swap asks once more, else its claim is handed back
+2026-11-28T20:00:09.2676154Z   FAIL queue-claim-dead's cases (tests/test_queue_start_retry.py): expected [0] got [1]
+2026-11-28T20:00:09.2695676Z   ok   a stale-info reject reads lost, as the home's answer at the queue's three starts did
+2026-11-28T20:00:09.2696185Z   a stale-info reject, mine: one retry that wins
+2026-11-28T20:00:09.2696597Z [fixture: 7 lines omitted]
+2026-11-28T20:00:09.2701351Z   ok     and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2701708Z [fixture: 8 lines omitted]
+2026-11-28T20:00:09.2707378Z   ok     and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2707806Z [fixture: 9 lines omitted]
+2026-11-28T20:00:09.2714895Z   ok     and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2715209Z [fixture: 8 lines omitted]
+2026-11-28T20:00:09.2726407Z   ok     and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2726996Z [fixture: 7 lines omitted]
+2026-11-28T20:00:09.2739330Z   ok     the claim is left for its job's hand-back, unchanged
+2026-11-28T20:00:09.2739911Z   ok     claim_back's `refused --start-held` puts it back queued, no host skipping it (0 queue fleet:repo--h: queued)
+2026-11-28T20:00:09.2740386Z   FAIL   and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2740748Z   an unpublished start permission, started: one retry that wins
+2026-11-28T20:00:09.2741183Z   ok   the second ask wins from a fresh read: exit 0, running (0; 2 pushes; queue fleet:repo--w: set)
+2026-11-28T20:00:09.2742078Z [fixture: 6 lines omitted]
+2026-11-28T20:00:09.2745372Z   ok     and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:00:09.2745579Z [fixture: 11 lines omitted]
+2026-11-28T20:00:09.2748495Z 1 failed
+2026-11-28T20:00:09.2748904Z [fixture: 41 lines omitted]
+2026-11-28T20:00:13.2932173Z   a failure's class (R3) and the step's budget (R12)
+2026-11-28T20:00:13.2932544Z [fixture: 239 lines omitted]
+2026-11-28T20:00:15.3071316Z the next jobs reloads a sweep launchd holds from another path (launchd-home-guard: a leak under the sweep's label)
+2026-11-28T20:00:15.3072042Z   ok   its plist unchanged, but launchd's job came from a temp folder: loaded again from the real one
+2026-11-28T20:00:15.3072669Z   ok     …one launchd holds from its own plist is left as it is
+2026-11-28T20:00:15.3073176Z == primary checkout upkeep: one detached health pass on every scheduled sweep
+2026-11-28T20:00:17.3194120Z   ok   scheduled sweeps start health; sessions and disabled fixtures do not
+2026-11-28T20:00:17.3209066Z 2 FAILED
+2026-11-28T20:00:17.3223167Z   (test_queue: 524 s, exit 1)
+2026-11-28T20:00:17.3223676Z == test_priority
+2026-11-28T20:00:17.3224261Z dispatch-queue: wharf-runs/start-floor holds 'claude:high,codex:normal', several values on one line (one per line)
+2026-11-28T20:00:17.3225020Z dispatch-queue: wharf-runs/start-floor does not read; using force (* starts below force held)
+2026-11-28T20:00:17.3225778Z dispatch-queue: wharf-runs/start-floor holds 'claude:high,codex:normal', several values on one line (one per line)
+2026-11-28T20:00:17.3226537Z dispatch-queue: wharf-runs/start-floor holds 'claude:high,codex:normal', several values on one line (one per line)
+2026-11-28T20:00:17.3227302Z dispatch-queue: wharf-runs/start-floor holds 'high,normal', several values on one line (one per line)
+2026-11-28T20:00:17.3228051Z ..dispatch-queue: wharf-runs/start-floor names 'cladue', no provider (claude, codex, antigravity, agy, *)
+2026-11-28T20:00:17.3229033Z [fixture: 199 lines omitted]
+2026-11-28T20:01:03.6642555Z --if-room's refusal of a claimed entry is a skip, not a queue-failed card
+2026-11-28T20:01:03.6643112Z [fixture: 108 lines omitted]
+2026-11-28T20:01:39.9289322Z   ok   no hour skip after a floor hold
+2026-11-28T20:01:39.9289894Z   ok   the returned claim starts at the next claim after the floor drops
+2026-11-28T20:01:39.9290452Z   ok   a direct Claude --start below high: refused
+2026-11-28T20:01:39.9290986Z   ok   the direct start says the floor hold
+2026-11-28T20:01:41.9372690Z   ok   a fired one-shot with no queue home meets the floor too
+2026-11-28T20:01:41.9379365Z all ok
+2026-11-28T20:01:41.9379865Z   (test_priority: 84 s, exit 0)
+2026-11-28T20:01:41.9380260Z == test_after
+2026-11-28T20:01:41.9380771Z landed.py: a predecessor proved on origin/main, every vacuous proof refused (AGENTS.md's trap)
+2026-11-28T20:01:41.9381328Z   ok   never pushed: waiting (exit 3)
+2026-11-28T20:01:41.9381715Z   ok     said so
+2026-11-28T20:01:41.9382218Z   ok   pushed with work, not merged: waiting
+2026-11-28T20:01:41.9382630Z   ok     not on origin/main yet
+2026-11-28T20:01:41.9383133Z   ok   sighting: its tip on origin, work (main lacks it), and its fork, read in one ls-remote
+2026-11-28T20:01:41.9383755Z [fixture: 132 lines omitted]
+2026-11-28T20:02:00.0684304Z   ok     one this host has no clone of stays as written (enqueue refuses it)
+2026-11-28T20:02:00.0684897Z   ok   canon: a nested projects folder maps by the leftmost match, not a same-named repo at the top
+2026-11-28T20:02:00.0685523Z   ok   a step whose predecessors are all in other repos: this repo's main merged
+2026-11-28T20:02:00.0686043Z   ok     its merge message names no other repo's predecessor
+2026-11-28T20:02:00.0686378Z 
+2026-11-28T20:02:00.0686588Z test_after: all passed
+2026-11-28T20:02:00.0686924Z   (test_after: 19 s, exit 0)
+2026-11-28T20:02:00.0687629Z == test_rank
+2026-11-28T20:02:00.0687993Z the scene: cap 2 full, a finish queued, the build's own run busy
+2026-11-28T20:02:02.0792537Z   ok     the build's entry running here, the finish queued, no reservation outstanding
+2026-11-28T20:02:02.0798315Z   ok     a re-dispatch of the build replaces its live entry
+2026-11-28T20:02:02.0799249Z road: enqueue --claim (dispatch's own call)
+2026-11-28T20:02:04.0970356Z   ok     the build re-queued while its run is busy: not claimed as that run's --next, nothing reserved (the finish ranks ahead)
+2026-11-28T20:02:04.0985392Z   ok     its run's slot frees: the finish takes it, the build waits
+2026-11-28T20:02:04.0999093Z [fixture: 101 lines omitted]
+2026-11-28T20:03:44.6569157Z   ok   own-cap 2, three own runs busy, one the branch's own: its --next waits
+2026-11-28T20:03:44.6569823Z   ok     …saying every own run busy, its own included
+2026-11-28T20:03:44.6570240Z   ok   an own-cap that does not read holds the claim
+2026-11-28T20:03:44.6570724Z   ok     …and the no-room event says why (own-cap's fix round)
+2026-11-28T20:03:44.6571051Z 
+2026-11-28T20:03:44.6571259Z test_rank: all passed
+2026-11-28T20:03:44.6571579Z   (test_rank: 105 s, exit 0)
+2026-11-28T20:03:44.6571968Z == test_finish_queue
+2026-11-28T20:03:46.6704061Z a finish is one entry of kind finish: its rights read, never a prompt or a list
+2026-11-28T20:03:46.6719088Z   ok   put: exit 0
+2026-11-28T20:03:46.6729504Z   ok     under the branch's own key, in the fleet store
+2026-11-28T20:03:46.6749101Z   ok     kind finish, its tip, no dispatch flag or environment
+2026-11-28T20:03:46.6749532Z   ok     its rights as given
+2026-11-28T20:03:46.6750009Z   ok   refused, never queued: {"by": "sweep", "rule": "A", "merge": true}
+2026-11-28T20:03:46.6750595Z [fixture: 127 lines omitted]
+2026-11-28T20:04:18.9080108Z finish-gone-branch: origin's missing ref ends the first claim; other fetch failures stay queued
+2026-11-28T20:04:20.9229392Z [fixture: 49 lines omitted]
+2026-11-28T20:04:35.0398856Z   ok   object fetch during a finish start: landed
+2026-11-28T20:04:35.0399415Z == the claimed finish fleet:gone: claude/laptop/2026-11-02-gone-landed at f6232b4 in /tmp/tmp.GiKsfSlBME/repo, by sweep, put on laptop
+2026-11-28T20:04:35.0400076Z FAILED: origin's claude/laptop/2026-11-02-gone-landed is at remote, which this worktree lacks, and fetching it failed: no answer in 30 s; handed back to the queue
+2026-11-28T20:04:35.0400531Z   ok   object fetch during a finish start: refused
+2026-11-28T20:04:35.0401537Z == the claimed finish fleet:gone: claude/laptop/2026-11-02-gone-landed at f6232b4 in /tmp/tmp.GiKsfSlBME/repo, by sweep, put on laptop
+2026-11-28T20:04:35.0402198Z == origin has no such branch: claude/laptop/2026-11-02-gone-landed; already landed (every file it changed read so on origin/main at 6874016 (its tip f6232b4))
+2026-11-28T20:04:35.0402814Z   ok   tracking ref fetch during a finish start: landed
+2026-11-28T20:04:35.0403412Z == the claimed finish fleet:gone: claude/laptop/2026-11-02-gone-landed at f6232b4 in /tmp/tmp.GiKsfSlBME/repo, by sweep, put on laptop
+2026-11-28T20:04:35.0404613Z FAILED: origin's claude/laptop/2026-11-02-gone-landed is at remote, apart from this worktree's tip f6232b4, and whether it holds every change of it could not be judged (fetching it into this clone's ref failed: no answer in 30 s): neither holds the other yet; start again; handed back to the queue
+2026-11-28T20:04:35.0405738Z   ok   tracking ref fetch during a finish start: refused
+2026-11-28T20:04:35.0406384Z FAILED: origin has no such branch: claude/laptop/2026-11-02-gone-landed; not proved landed (deleted from origin and not proved on origin/main); not running
+2026-11-28T20:04:35.0407008Z   ok   a stale landed tip cannot prove queued tip 7a2d9e1
+2026-11-28T20:04:35.0407622Z FAILED: origin has no such branch: claude/laptop/2026-11-02-gone-landed; not proved landed (deleted from origin and not proved on origin/main); not running
+2026-11-28T20:04:35.0408246Z   ok   a stale landed tip cannot prove queued tip fffffff
+2026-11-28T20:04:35.0409000Z FAILED: origin has no such branch: claude/laptop/2026-11-02-gone-landed; not proved landed (RuntimeError: proof unread); not running
+2026-11-28T20:04:35.0409576Z   ok   an unread landed proof never retries a missing origin branch
+2026-11-28T20:04:35.0409966Z   ok   a missing origin ref with {'pinned': True}: code 4
+2026-11-28T20:04:35.0410320Z [fixture: 198 lines omitted]
+2026-11-28T20:05:37.4540913Z card queue-failed: fleet:repo--failed — test start failure
+2026-11-28T20:05:37.4541366Z queue fleet:repo--failed: removed
+2026-11-28T20:05:37.4541743Z [fixture: 10 lines omitted]
+2026-11-28T20:05:37.4548945Z card queue-failed: local=departures:repo--failed — test start failure
+2026-11-28T20:05:37.4549449Z queue local=departures:repo--failed: removed
+2026-11-28T20:05:37.4549872Z [fixture: 29 lines omitted]
+2026-11-28T20:05:41.4823808Z   ok   eligibility, the switch off: eligible on the blob at the tip, after appends to the brief, or a tip not here yet
+2026-11-28T20:05:41.4824559Z   ok     the word without the brief, the brief without the word, another topic's, or a blob the tip never held: the switch decides
+2026-11-28T20:05:41.4825187Z FAILED: vendor evidence is invalid (the stand-in stops here); not running
+2026-11-28T20:05:41.4825830Z   ok     queued_main, the switch off, judged in its worktree: past the switch, on to the vendor evidence the stand-in stops at
+2026-11-28T20:05:41.4826457Z FAILED: vendor evidence is invalid (the stand-in stops here); not running
+2026-11-28T20:05:41.4827386Z   ok     queued_main, the switch off, judged in its worktree:   …after the round appended to its brief too
+2026-11-28T20:05:41.4828030Z FAILED: the landing switch is off on this Mac (bin/autofinish arm --landings); handed back to the queue
+2026-11-28T20:05:41.4828916Z   ok     queued_main, the switch off, judged in its worktree: a word its tip does not bear out: refused on the switch
+2026-11-28T20:05:41.4829575Z FAILED: the landing switch is off on this Mac (bin/autofinish arm --landings); handed back to the queue
+2026-11-28T20:05:41.4830233Z   ok     queued_main, the switch off, judged in its worktree: no fix_round word: refused on the switch
+2026-11-28T20:05:41.4830843Z claim-start-room: a claimed finish's start that gives up on the start lock goes back to the queue
+2026-11-28T20:05:41.4831375Z [fixture: 25 lines omitted]
+2026-11-28T20:05:51.5465135Z   ok     and claimed again
+2026-11-28T20:05:51.5465467Z   ok     at the new tip
+2026-11-28T20:05:51.5466492Z autofinish-run: not starting claude/laptop/2026-11-02-vp — its run on this tip ended never-started at never-started, not stopped by the network — no chain relaunch
+2026-11-28T20:05:51.5467333Z   ok   chain_refusal's tip-bound words end the claim, its wait and the run cap hand it back
+2026-11-28T20:05:51.5467744Z 
+2026-11-28T20:05:51.5468002Z test_finish_queue: all passed
+2026-11-28T20:05:51.5468474Z   (test_finish_queue: 127 s, exit 0)
+2026-11-28T20:05:51.5468832Z == test_finish_capable
+2026-11-28T20:05:55.5699418Z   ok   capable Linux host meets finish-queue without a feature line
+2026-11-28T20:05:55.5700217Z   ok   capable Linux finish passes claim filters
+2026-11-28T20:05:55.5719081Z   ok   launcher recognizes capable Linux host without a feature line
+2026-11-28T20:05:55.5719616Z   ok   no other need gains a built-in grant
+2026-11-28T20:05:55.5720076Z   ok   many entries use one readiness probe
+2026-11-28T20:05:55.5720479Z   ok   the current pass retains its snapshot
+2026-11-28T20:05:55.5720877Z [fixture: 111 lines omitted]
+2026-11-28T20:05:55.5764944Z   ok   no negation syntax added for other needs
+2026-11-28T20:05:55.5765166Z   ok   capable Linux handed finish stays pinned with its --why without a feature line
+2026-11-28T20:05:55.5765420Z   ok   schedule label override uses the real print argument shape
+2026-11-28T20:05:55.5765638Z   ok   every scheduler call validates verb, arity, uid and label
+2026-11-28T20:05:55.5765858Z   ok   an unsearchable skills/ reads as no /finish, never an OSError
+2026-11-28T20:05:55.5766053Z all finish capability tests passed
+2026-11-28T20:05:55.5766207Z   (test_finish_capable: 2 s, exit 0)
+2026-11-28T20:05:55.5766348Z == test_lander
+2026-11-28T20:05:55.5766491Z == the roads, the caps, the mode flag (lander_cases.py)
+2026-11-28T20:06:45.8109743Z the refinish road (a): a DIRTY PR after main moved, on this worktree's HEAD
+2026-11-28T20:06:45.8110605Z   ok   main unmoved since the run: the road waits (exit 3)
+2026-11-28T20:06:45.8129296Z   ok     saying main has not moved
+2026-11-28T20:06:45.8129808Z   ok     and every other by is refused on that tip (sweep)
+2026-11-28T20:06:45.8130299Z   ok     and every other by is refused on that tip (override)
+2026-11-28T20:06:45.8130750Z [fixture: 321 lines omitted]
+2026-11-28T20:06:45.8266271Z round 4: a lander start that never replied, a failed state write, another start's refund
+2026-11-28T20:06:45.8266652Z [fixture: 492 lines omitted]
+2026-11-28T20:06:51.8459951Z   ok   lander reset --aside: sets it aside
+2026-11-28T20:06:51.8460318Z   ok     saying where
+2026-11-28T20:06:51.8460631Z   ok     and what it clears
+2026-11-28T20:06:51.8460961Z   ok     the torn file kept beside it
+2026-11-28T20:06:51.8461363Z   ok   the landings switch alone opens the gate (task-shape S3's)
+2026-11-28T20:06:51.8465719Z all passed
+2026-11-28T20:06:51.8466091Z   (test_lander: 57 s, exit 0)
+2026-11-28T20:06:51.8490996Z == lane 1 of 1 — exit 1, 918 s
+2026-11-28T20:06:51.8535101Z == lanes: all ended in 919 s
+2026-11-28T20:06:51.8572024Z == failure summary (last 24 entries; full logs above)
+2026-11-28T20:06:51.8621946Z [test_queue]   FAIL queue clone repack cases: expected [0] got [1]
+2026-11-28T20:06:51.8622560Z [test_queue]   FAIL queue-claim-dead's cases (tests/test_queue_start_retry.py): expected [0] got [1]
+2026-11-28T20:06:51.8623174Z [test_queue]   FAIL   and the next claim takes it again, under a new job (claimed)
+2026-11-28T20:06:51.8623638Z [test_queue]   (test_queue: 524 s, exit 1)
+2026-11-28T20:06:51.8701725Z === rc=1 920s
+2026-11-28T20:06:51.8717063Z ##[error]Process completed with exit code 1.
+2026-11-28T20:06:51.8796739Z Post job cleanup.
+2026-11-28T20:06:51.9383963Z [fixture: 12 lines omitted]
+2026-11-28T20:06:52.0660481Z Cleaning up orphan processes
+2026-11-28T20:06:52.0867232Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
