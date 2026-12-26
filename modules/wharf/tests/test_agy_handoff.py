@@ -3,7 +3,8 @@
 Two scratch clones on a bare origin (one registered, one the window's), a scratch HOME and config dir. The idle windows run the
 real hooks/sync.py and wharf-runs' real autofinish just under and just over their limits, each with a registered control. Every
 `check` here also proves that it changed no head, worktree or owner file of the registered clone. The receiving session is wharf-runs'
-real pickup and the real hooks/checkpoint.py; the rebuild commands are the ones in finish's handoff.md."""
+real pickup and the real hooks/checkpoint.py; the rebuild commands are the ones in finish's handoff.md. The window's own skills are
+bound in the scratch HOME and their commands run as written there."""
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ MARK = "Agy-Handoff: "
 LOGIN = "https://sam:se" + "@cret@"   # joined here: the publish gate reads a whole one as an address
 
 needs_runs = unittest.skipUnless((RUNS / "bin" / "pickup").is_file(), "wharf-runs is not installed")
+needs_keel = unittest.skipUnless((MOD.parent / "keel" / "bin" / "keel").is_file(), "keel is not installed")
 
 
 class Handoff(unittest.TestCase):
@@ -45,7 +47,8 @@ class Handoff(unittest.TestCase):
         self.gitcfg.write_text("[user]\n\tname = Fixture\n\temail = t@t\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n"
                                "\taddEmbeddedRepo = false\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA", "AUTOFINISH", "PICKUP", "GIT_", "GH_", "GITHUB_", "VSCODE"))}
+                    if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA", "AUTOFINISH", "PICKUP", "GIT_", "GH_", "GITHUB_", "VSCODE",
+                                         "CODEX_", "AGY_", "GEMINI_", "ANTIGRAVITY_", "PLAN_HARNESS"))}
         self.env.update(HOME=str(self.base), REGATTA_CONFIG=str(self.cfg), REGATTA_STATE=str(self.T / "state"),
                         CLAUDE_HOOK_NO_BRANCH_LOG="1",   # its recorder outlives the hook and writes in the git folder `untouched` digests
                         CLAUDE_CONFIG_DIR=str(self.claude), GIT_CONFIG_GLOBAL=str(self.gitcfg), GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=str(self.T),
@@ -1189,6 +1192,322 @@ class Handoff(unittest.TestCase):
             row = next((x for x in r.stdout.splitlines() if "2026-12-24-control" in x), r.stdout + r.stderr)
             self.assertIn(verdict, row, "the control")
             self.assertNotIn("2026-12-24-topic", r.stdout)
+
+    # the window's own three commands (S13)
+    def binder(self, root):
+        """`agy-handoff bind` as the checkout `root` runs it, with a person watching."""
+        code = ("import importlib.machinery as m, importlib.util as u, os, pty, sys; from pathlib import Path\n"
+                "if os.environ.get('ON_A_TERMINAL'): os.dup2(pty.openpty()[1], 0)\n"
+                "l = m.SourceFileLoader('h', sys.argv[1]); h = u.module_from_spec(u.spec_from_loader('h', l)); l.exec_module(h)\n"
+                "h.HERE = Path(sys.argv[2]) / 'modules/wharf/bin/agy-handoff'\nsys.exit(h.main(['bind', *sys.argv[3:]]))")
+        return lambda *a, **env: self.run_(sys.executable, "-B", "-c", code, TOOL, root, *a, cwd=self.T, **{"CLAUDE_CODE_SESSION_ATTENDED": "1", **env})
+
+    def bound(self):
+        """(bind, the skills' folder) for a main checkout: this one may be a worktree, which bind refuses."""
+        self.root = self.T / "it's here"
+        (self.root / "modules").mkdir(parents=True)
+        self.git(self.T, "init", "-q", str(self.root))
+        for m in ("regatta", "wharf", "keel"):
+            (self.root / "modules" / m).symlink_to(MOD.parent / m)
+        return self.binder(self.root), self.base / ".gemini" / "config" / "skills"
+
+    def skill(self, name):
+        """(its commands in order, its one fenced command) as the window reads them."""
+        bind, skills = self.bound()
+        (self.base / ".gemini").mkdir()
+        self.assertEqual(bind().returncode, 0)
+        self.text = (skills / name / "SKILL.md").read_text()
+        fence, = re.findall(r"```sh\n(.*?)```", self.text, re.S)
+        return re.findall(r"`([^`\n]+)`", re.sub(r"```.*?```", "", self.text, flags=re.S)), fence.strip()
+
+    def sh(self, line, **words):
+        for name, value in words.items():
+            line = line.replace(f"<{name}>", value)
+        self.assertNotRegex(line, r"<[a-z]", "every blank is filled")
+        return self.run_("/bin/sh", "-c", line, cwd=self.wt, AGY_CLI="1")
+
+    @needs_keel
+    def test_bind_writes_once_checks_and_removes(self):
+        bind, skills = self.bound()
+        for args, code in (((), 3), (("--check",), 3), (("--remove",), 0)):
+            self.assertEqual(bind(*args).returncode, code, "Antigravity never ran here")
+        self.assertFalse((self.base / ".gemini").exists())
+        (self.base / ".gemini").mkdir()
+        self.assertEqual((bind("--check").returncode, skills.exists()), (3, False), "a check writes nothing")
+        r = bind(GEMINI_CLI_HOME=str(self.T / "elsewhere"))
+        self.assertEqual((r.returncode, r.stdout.count("made")), (0, 3), r.stdout + r.stderr)
+        for name in ("finish", "todo", "keel"):
+            text = (skills / name / "SKILL.md").read_text()
+            self.assertTrue(text.startswith(f"---\nname: {name}\ndescription: "), name)
+            self.assertNotIn("@REGATTA@", text)
+            self.assertIn("python3 '" + str(self.T) + "/it'\"'\"'s here'/modules/", text, "the path is one shell word")
+            self.assertEqual((skills / name / "SKILL.md").stat().st_mode & 0o777, 0o644)
+        was = {p: p.stat().st_mtime_ns for p in skills.rglob("*")}
+        self.assertEqual((bind().stdout.count("ok "), bind("--check").returncode), (3, 0))
+        self.assertEqual({p: p.stat().st_mtime_ns for p in skills.rglob("*")}, was, "a second run writes nothing")
+        with open(skills / "todo" / "SKILL.md", "a") as fh:
+            fh.write("scribble\n")
+        r = bind("--check")
+        self.assertEqual((r.returncode, r.stdout.count("owed  /todo: not what the main checkout writes")), (3, 1))
+        self.assertIn("made  /todo", bind().stdout)
+        self.assertNotIn("scribble", (skills / "todo" / "SKILL.md").read_text())
+        (skills / "keel" / "mine.md").write_text("a person's\n")
+        self.assertEqual(bind("--remove").returncode, 0)
+        self.assertEqual([str(p.relative_to(skills)) for p in sorted(skills.rglob("*"))], ["keel", "keel/mine.md"])
+
+    @needs_keel
+    def test_bind_leaves_what_is_not_its_own(self):
+        bind, skills = self.bound()
+        own, other = skills / "todo" / "SKILL.md", self.T / "other"
+        for kind, make, said in (("text", lambda: own.write_text("mine\n"), "is not this tool's"),
+                                 ("bytes", lambda: own.write_bytes(b"\xff\0"), "NUL bytes"),
+                                 ("a pipe", lambda: os.mkfifo(own), "is no plain file"),
+                                 ("a link", lambda: own.symlink_to(self.T / "nowhere"), "SKILL.md is a link")):
+            own.parent.mkdir(parents=True)
+            make()
+            was = os.lstat(own)
+            for args in ((), ("--check",), ("--remove",)):
+                with self.subTest(kind=kind, args=args):
+                    r = bind(*args)
+                    self.assertEqual((r.returncode, len(r.stdout.splitlines())), (1, 3), "the others go on")
+                    self.assertRegex(r.stdout, rf"FAIL  /todo: .*{said}.*: left as it is")
+                    now = os.lstat(own)
+                    self.assertEqual((now.st_ino, now.st_mtime_ns), (was.st_ino, was.st_mtime_ns))
+            shutil.rmtree(self.base / ".gemini")
+        for link in (self.base / ".gemini", skills.parent, skills, skills / "todo"):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            other.mkdir()
+            link.symlink_to(other)
+            for args in ((), ("--check",), ("--remove",)):
+                with self.subTest(link=link.name, args=args):
+                    r = bind(*args)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn(f"FAIL  /todo: {link} is a link: left as it is", r.stdout)
+                    self.assertEqual(list(other.iterdir()), [])
+            link.unlink()
+            shutil.rmtree(self.base / ".gemini", ignore_errors=True)
+            other.rmdir()
+
+    @needs_keel
+    @unittest.skipIf(os.geteuid() == 0, "root writes anywhere")
+    def test_bind_names_what_it_may_not_write_and_goes_on(self):
+        bind, skills = self.bound()
+        skills.mkdir(parents=True)
+        for shut, args in ((skills, ()), (skills / "finish", ("--remove",))):   # then `skills` alone: the file goes, its folder cannot
+            shut.chmod(0o555)
+            self.addCleanup(lambda p=shut: p.exists() and p.chmod(0o755))
+            r = bind(*args)
+            shut.chmod(0o755)
+            self.assertEqual((r.returncode, r.stderr, len(r.stdout.splitlines())), (1, "", 3))
+            self.assertRegex(r.stdout, r"FAIL  /finish: .*Permission denied")
+            self.assertEqual(bind().returncode, 0)
+        skills.chmod(0o555)
+        r = bind("--remove")
+        skills.chmod(0o755)
+        self.assertEqual((r.returncode, r.stdout.count(": removed"), list(skills.rglob("SKILL.md"))), (0, 3, []), r.stdout)
+
+    @needs_keel
+    def test_bind_is_a_persons_from_the_main_checkout(self):
+        bind, skills = self.bound()
+        (self.base / ".gemini").mkdir()
+        for env in ({"REGATTA_UNATTENDED": "1"}, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"CLAUDE_CODE_SESSION_ATTENDED": ""},
+                    {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}):
+            for args in ((), ("--remove",)):
+                with self.subTest(env=env, args=args):
+                    self.refused(bind(*args, **env), "this run is unattended")
+            self.assertEqual(bind("--check", **env).returncode, 3, "a check is anybody's")
+        self.assertFalse(skills.parent.exists())
+        for args in ((), ("--remove",)):
+            self.passed(bind(*args, ON_A_TERMINAL="1", CLAUDE_CODE_SESSION_ATTENDED=""))   # a person at a plain terminal
+            self.refused(bind(*args, ON_A_TERMINAL="1", CLAUDE_CODE_SESSION_ATTENDED="0"), "this run is unattended")
+        side, plugin, old = self.T / "side", self.T / "plugin", self.T / "old"
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-q", "-m", "modules")
+        self.git(self.root, "worktree", "add", "-q", "-b", "side", str(side))
+        self.refused(self.binder(side)(), f"the main checkout is {self.root}")
+        self.assertEqual(bind().returncode, 0)
+        self.assertEqual(self.binder(side)("--check").returncode, 0, "a worktree's check judges by the main checkout")
+        plugin.mkdir()
+        self.refused(self.binder(plugin)(), "is no regatta checkout")
+        self.assertEqual(self.binder(plugin)("--remove").returncode, 0)
+        self.git(self.T, "init", "-q", str(old))
+        r = self.binder(old)()
+        self.assertEqual((r.returncode, r.stdout.count("has no template for it")), (3, 3), r.stdout + r.stderr)
+        (old / "modules").mkdir()
+        (old / "modules/wharf").symlink_to(MOD)   # and no keel
+        r = self.binder(old)()
+        self.assertEqual((r.returncode, [x.split(":")[0].split() for x in r.stdout.splitlines()]),
+                         (3, [["made", "/finish"], ["made", "/todo"], ["owed", "/keel"]]), r.stdout + r.stderr)
+
+    @needs_keel
+    def test_the_windows_finish_pushes_its_branch_alone_and_hands_over(self):
+        spans, receipt = self.skill("finish")
+        push, = (x for x in spans if x.startswith("git push"))
+        published, = (x for x in spans if x.startswith("git ls-remote"))
+        noted, = (x for x in spans if x.startswith("git rev-parse HEAD"))
+        same, = (x for x in spans if x.startswith("git diff"))
+        fetch, take = (x for x in spans if x.startswith("git fetch"))
+        reflog, = (x for x in spans if x.startswith("git reflog"))
+        prove, = (x for x in spans if x.endswith("agy-handoff make"))
+        dry, = (x for x in spans if "make --message" in x)
+        pasted, = (x for x in spans if x.startswith("git log --"))
+        dropped, = (x for x in spans if x.startswith("git log -g --invert"))
+        self.assertRegex(re.sub(r"\s+", " ", self.text), "old branch stays as it is, and first the user has it retired", "the lander would land it")
+        rebase, = (x for x in spans if x.startswith("git rebase --keep"))
+        anew, = (x for x in spans if x.startswith("git switch"))
+        self.assertNotRegex(self.text, r"pr (ready|merge)|gh pr|autofinish|git merge |checkout main|push\S* origin (main|HEAD(?!:refs/heads/<branch>))")
+        note, = set(re.findall(r"--grep='\^([^']+)'", pasted + dropped))
+        self.assertEqual(re.findall(r"`--checks 'not run'`(?:, which says it by itself| and no item)", re.sub(r"\s+", " ", self.text)),
+                         ["`--checks 'not run'`, which says it by itself", "`--checks 'not run'` and no item"], "the receiver stops on an item")
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import checkpoint as c; print([bool(c.SAFE_PUSH_RE.match(x)) for x in sys.argv[2:]])"
+        lines = [push.replace("<branch>", BRANCH).replace("<pushed>", x) for x in ("", self.work)]
+        self.assertEqual(self.passed(self.run_(sys.executable, "-B", "-c", code, MOD / "hooks", *lines, cwd=self.T)), "[True, True]\n")
+
+        def seen():
+            self.passed(self.sh(fetch))
+            said = self.passed(self.sh(published, branch=BRANCH)).split()
+            if said:
+                self.passed(self.sh(take, branch=BRANCH))
+            return "".join(said[:1])
+
+        def came(commit):
+            """How this folder's branch got that commit, by the first word of each reflog row; a rebase onto itself took it in."""
+            rows = [x.split(" ", 1) for x in self.passed(self.sh(reflog, branch=BRANCH)).splitlines()]
+            return {"took" if how.endswith(f"onto {sha}") else re.split(r"\W", how)[0] for sha, how in rows if sha == commit}
+
+        def named(out):
+            """The branch of each receipt a `git log` printed."""
+            return {json.loads(x[len(MARK):])["branch"] for x in out.splitlines() if x.startswith(MARK)}
+
+        def hand_over(pushed):
+            self.passed(self.sh(push, branch=BRANCH, pushed=pushed))
+            parent = self.passed(self.sh(noted)).strip()
+            line = self.passed(self.sh(receipt, command="sh check.sh", **{"how it ended": "passed", "time": "10:00", "item": "D1 of docs/x.md: it'\\''s red?"}))
+            self.assertIn(f"No line of it begins with `{note}`", self.text)   # `pasted` and `dropped` leave such a commit out
+            (self.T / "message").write_text(f"Demo: hand off\n\nWhy.\n\n{line}\nCo-Authored-By: A <a@b>\n")
+            self.passed(self.sh("git commit -q --allow-empty -F <file>", file=str(self.T / "message")))
+            self.passed(self.sh(same, checked=parent))   # an empty commit changes nothing
+            r = self.sh(same, checked=self.first)
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.passed(self.sh(push, branch=BRANCH, pushed=parent))
+            return self.passed(self.sh(prove))
+        self.assertIn('"main": "main"', self.passed(self.sh(dry)))
+        self.refused(self.run_("/bin/sh", "-c", dry, cwd=self.control("k.txt")), "belongs to a registered clone")
+        self.git(self.wt, "branch", "-m", BRANCH + "-enforce")
+        self.refused(self.sh(dry), "holds `forc` or `overr`")
+        self.git(self.wt, "branch", "-m", BRANCH)
+        self.assertEqual(self.git(self.wt, "status", "--porcelain"), "")
+        self.git(self.wt, "config", "push.default", "upstream")   # git then sends a branch with no named place to what it tracks
+        self.git(self.wt, "branch", "-q", "--set-upstream-to", "origin/main")
+        self.assertEqual(seen(), "", "never published")
+        said = self.passed(self.check(hand_over("")))
+        self.assertIn("claimed  open     D1 of docs/x.md: it's red?\n", said)
+        self.assertIn(self.work, said, "the receipt names the commit the check ran on")
+        self.assertEqual(sorted(x.split("\t")[1] for x in self.git(self.ui, "ls-remote", "--heads", "origin").splitlines()),
+                         [f"refs/heads/{BRANCH}", "refs/heads/main"])
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), self.first)
+        self.git(self.ui, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")   # `clone --single-branch`
+        self.git(self.ui, "update-ref", "-d", f"refs/remotes/origin/{BRANCH}")   # which a push leaves unwritten there
+        self.on_main("m.txt", "main moved\n")
+        self.commit(self.wt, "c.txt", "more\n")
+        self.assertNotEqual(self.sh(push, branch=BRANCH, pushed="").returncode, 0, "an empty lease is for a branch origin lacks")
+        pushed = seen()
+        self.assertEqual(named(self.passed(self.sh(pasted, main="main", pushed=pushed))), {BRANCH}, "its line may have been pasted")
+        self.passed(self.sh(rebase, main="main"))
+        self.assertEqual(came(self.git(self.wt, "rev-parse", "HEAD")), {"rebase"})
+        self.assertEqual(came(pushed), {"commit"}, "rewritten here, and still made in this folder")
+        self.passed(self.check(hand_over(pushed)))
+        pushed, far = seen(), self.T / "far"
+        self.git(self.T, "clone", "-q", "-b", BRANCH, str(self.origin), str(far))
+        theirs = self.commit(far, "d.txt", "somebody else's\n")
+        self.push(far)
+        self.assertNotEqual(self.sh(push, branch=BRANCH, pushed=pushed).returncode, 0, "pushed there meanwhile")
+        self.assertEqual(seen(), theirs)
+        self.assertEqual(came(theirs), set())
+        self.passed(self.sh(anew, new=BRANCH + "-anew"))   # a stopped landing's commit, and this copy stands
+        self.passed(self.sh(dry))
+        self.passed(self.sh(push, branch=BRANCH + "-anew", pushed=""))
+        self.refused(self.sh(prove), "the receipt's branch is not what this clone sees")   # so step 6 writes it one of its own
+        self.assertEqual(seen(), theirs, "the old branch stays as that landing left it")
+        self.git(self.wt, "checkout", "-q", BRANCH)
+        self.git(self.wt, "pull", "-q", "--ff-only", "origin", BRANCH)
+        self.assertEqual(came(theirs), {"pull"}, "HEAD contains it, and it is still somebody else's")
+        self.git(self.wt, "reset", "-q", "--hard", pushed)
+        self.git(self.wt, "reset", "-q", "--hard", theirs)
+        self.assertEqual(came(theirs), {"pull", "reset"})
+        self.git(self.wt, "reset", "-q", "--hard", pushed)
+        self.git(self.wt, "rebase", "-q", f"origin/{BRANCH}")
+        self.assertEqual(came(theirs), {"pull", "reset", "took"}, "nothing of this folder's own was on top")
+        self.git(self.wt, "reset", "-q", "--hard", pushed)
+        self.git(self.origin, "update-ref", "-d", f"refs/heads/{BRANCH}")   # landed: origin's branch is gone, and this folder still tells
+        self.assertEqual(seen(), "")
+        self.assertEqual(named(self.passed(self.sh(pasted, main="main", pushed=""))), {BRANCH})
+        self.git(self.wt, "checkout", "-q", "-b", BRANCH + "-two")   # made on top of it: the line it finds is the other's
+        self.assertEqual(named(self.passed(self.sh(pasted, main="main", pushed=""))), {BRANCH})
+        self.assertEqual(named(self.passed(self.sh(dropped, branch=BRANCH + "-two"))), {BRANCH})
+        self.git(self.wt, "checkout", "-q", BRANCH)
+        self.git(self.wt, "reset", "-q", "--hard", "origin/main")
+        self.assertEqual(named(self.passed(self.sh(pasted, main="main", pushed=""))), set())
+        self.assertEqual(named(self.passed(self.sh(dropped, branch=BRANCH))), {BRANCH}, "reused after its landing")
+
+    @needs_keel
+    def test_a_defect_noted_in_the_window_reaches_the_receipt_alone(self):
+        spans, keep = self.skill("todo")
+        self.registry({"demo": {"issues": "someone/logbook"}})
+        tool = next(x for x in spans if x.endswith("bin/todo-md"))
+        r = self.sh(f"{tool} route .")
+        self.assertEqual((r.returncode, r.stdout[:20]), (1, "todo filing is off: "), "whatever the repo's row says")
+        self.assertIn("AGY_CLI", r.stdout)
+        text = 'the "Save" chip overflows: ui/chip.py:12, open it at 300 px'
+        blank = {"what fails, where (file:line), how to see it": text}
+        line = self.passed(self.sh(keep, **blank))
+        subject = next(x for x in spans if x.startswith("Note for /finish: ")).replace("<the defect in a few words>", "the chip overflows")
+        (self.T / "note").write_text(f"{subject}\n\n{line}")
+        self.passed(self.sh(next(x for x in spans if x.startswith("git commit ")), file=str(self.T / "note")))
+        again = keep.split(" --open ")[0] + " --open none"
+        r = self.sh(again)
+        self.assertEqual((r.returncode, json.loads(r.stderr[r.stderr.index('"'):])), (0, text), "read back, as the skill has it done")
+        handed = next(x for x in spans if x.startswith("git log -g"))
+        self.assertNotIn(MARK, self.passed(self.sh(handed, branch=BRANCH)), "a note is no hand-over")
+        pasted, = re.findall(r"`(git log --invert-grep [^`]+)`", (MOD / "templates" / "agy" / "skills" / "finish" / "SKILL.md").read_text())
+        self.assertEqual(self.passed(self.sh(pasted, main="main", pushed="HEAD")).count(MARK), 0, "no line was printed for a note")
+        self.assertEqual(self.git(self.wt, "ls-remote", "origin", BRANCH), "", "nothing is pushed for it")
+        kept, = re.findall(r"`(git log -g --grep[^`]+)`", (MOD / "templates" / "agy" / "skills" / "finish" / "SKILL.md").read_text())
+        tip = self.git(self.wt, "rev-parse", "HEAD")
+        for how in (("--amend",), ()):   # rewritten away: only the reflog still tells
+            self.git(self.wt, "reset", "-q", "--soft", "HEAD" if how else "origin/main")
+            self.git(self.wt, "commit", "-q", "--allow-empty", "-m", "work", *how)
+            self.assertEqual(self.message().stderr, "")
+            found = [x for x in self.passed(self.sh(kept, branch=BRANCH)).splitlines() if x.startswith(MARK)]
+            self.assertEqual({(json.loads(x[len(MARK):])["branch"], *json.loads(x[len(MARK):])["open"]) for x in found}, {(BRANCH, text)})
+            self.git(self.wt, "reset", "-q", "--hard", tip)
+        self.push()   # by hand, or by a `/finish` that stopped after its push
+        self.refused(self.tool("make"), "the tip is a `Note for /finish`, which keeps a defect: no receipt")
+        self.git(self.wt, "push", "-q", "origin", f":refs/heads/{BRANCH}")
+        note = self.message("D1: colour").stderr
+        self.assertEqual(json.loads(note[note.index('"'):]), text, "and a later receipt cannot lose it unsaid")
+        said = self.passed(self.check(self.hand("D1: colour", text)))
+        self.assertIn(f"claimed  open     {text}\n", said)
+        self.assertIn(f'"branch": "{BRANCH}"', self.passed(self.sh(handed, branch=BRANCH)), "a defect seen from here on is asked about first")
+        self.git(self.wt, "commit", "-q", "--allow-empty", "-m", "later")
+        self.push()
+        self.git(self.T, "clone", "-q", "-b", BRANCH, str(self.origin), str(self.T / "again"))
+        history = next(x for x in spans if x.startswith("git log --"))
+        for line, found in ((handed, 0), (history, 1)):   # a new folder's reflog does not know the receipt
+            line = line.replace("<branch>", BRANCH).replace("<main>", "main")
+            self.assertEqual(self.passed(self.run_("/bin/sh", "-c", line, cwd=self.T / "again")).count(MARK), found)
+        self.assertEqual(self.git(self.wt, "diff", "--name-only", "origin/main", "HEAD"), "b.txt", "no TODO.md entry")
+        self.assertEqual([p for p in (self.T / "state").rglob("*") if "outbox" in p.name], [], "and no issue on its way")
+        (self.wt / "TODO.md").write_text("# TODO\n\n- [chip-label] **Decide:** which label the chip gets. Context: `b.txt`.\n")
+        (self.wt / ".gitattributes").write_text("TODO.md merge=union\n")
+        self.git(self.wt, "add", "-A")
+        used = [x.replace("T ", f"{tool} ", 1) for x in spans if re.match(r"T [a-z]", x)]
+        self.assertEqual([x.split("todo-md ")[1].split()[0] for x in used], ["list", "check-id", "done", "done", "lint"])
+        self.assertIn("chip-label", self.passed(self.sh(used[0])))
+        self.passed(self.sh(used[1], id="other"))
+        self.passed(self.sh(used[4]))
+        self.passed(self.sh(used[2], id="chip-label"))
+        self.assertNotIn("chip-label", (self.wt / "TODO.md").read_text())
 
 
 if __name__ == "__main__":

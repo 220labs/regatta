@@ -65,8 +65,8 @@ tip are the work handed over. With these differences, `<main>` being the `main` 
   A redo of a rebuild that step 9 found wrong is not one of these: `git reset -q --hard <branch>-raw`, then the block without its `git branch -f` line. With
   it the wrong tree becomes the backup it is judged by.
 
-  The base moves with the rebase: an older one stages what main gained since as this branch's work. The receipt commit is empty and falls away:
-  copy its `Agy-Handoff:` line into no message, no PR body and no report (it holds commit ids and a host's name).
+  The base moves with the rebase: an older one stages what main gained since as this branch's work. The receipt commit is empty and falls away, and so does
+  each `Note for /finish` commit: copy no `Agy-Handoff:` line into a message, a PR body or a report (it holds commit ids and a host's name).
 - **Step 11.2, before each push**: step 5's command again, in place of the `merge-base --is-ancestor origin/<branch> <branch>-raw` proof. The commit it
   prints, whole, is the lease, `--force-with-lease=refs/heads/<branch>:<commit>`. A checkpoint this session pushed since the hand-over passes.
   After a push whose answer was lost, run it before any other write: it takes origin at this branch's own head for this landing's push.
@@ -74,6 +74,6 @@ tip are the work handed over. With these differences, `<main>` being the `main` 
 
 ## A later run
 
-For a run with no `--handoff` of its own. A landing that stopped leaves an ordinary branch here, and the lander or a typed `/finish` may take it up. Its commit with the `Agy-Handoff:` line still holds the open
-items (`open`): each is open at step 4 until the owner's answer settles it, or a record this side made after that commit (a commit, an issue, a `TODO.md`
+For a run with no `--handoff` of its own. A landing that stopped leaves an ordinary branch here, and the lander or a typed `/finish` may take it up. Its newest commit with an `Agy-Handoff:` line still holds the open
+items (`open`; an older one is superseded): each is open at step 4 until the owner's answer settles it, or a record this side made after that commit (a commit, an issue, a `TODO.md`
 item). What the sender's branch already carried settles nothing. Unattended, an open one stops the run. Step 8's block above and the receipt's falling away hold too. The rest of this page is the first run's.

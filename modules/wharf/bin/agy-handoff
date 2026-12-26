@@ -16,9 +16,14 @@
                               head here (a push whose answer was lost). A foreign commit without
                               one passes once it was merged in here, so nothing is taken from origin first;
                               --pushed: the commit this landing last saw or put there, which stands in the tip's place
+    agy-handoff bind [--check | --remove]
+                              a person's, refused unattended: Antigravity's own /finish, /todo and /keel, written to
+                              .gemini/config/skills/ in the home folder from this checkout's templates/agy/, or taken away;
+                              --check: anybody's, a row for each and no write
 
-Exit: 0 proven; 1 refused; 2 usage. It fetches origin's two heads into their tracking refs (`origin` not even that) and writes nothing
-else: no head, no worktree, no lock. A refusal names what was seen and never a repair.
+Exit: 0 proven; 1 refused, or a FAIL row; 2 usage; 3 (`bind`) something owed. `make` and `check` fetch origin's two heads into their
+tracking refs (`origin` not even that), and nothing but `bind` writes anything else: no head, no worktree, no lock. A proof's refusal
+names what was seen and never a repair.
 
 Why (docs/agy-kit-s4-split-2026-12-25.md): an Antigravity window has no Stop commit, no lock and no landing, and nothing says
 when a person stopped typing in it. So it works in a clone of its own, outside the registry, which `make` requires. The notes
@@ -29,12 +34,16 @@ nothing about an Antigravity writer.
 """
 import argparse
 import collections
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -47,6 +56,7 @@ import common  # noqa: E402
 
 MARK = "Agy-Handoff: "
 LOOKS = re.compile(r"\s*agy-handoff\s*:", re.I)   # a second receipt, or one mistyped
+NOTE = "Note for /finish"   # a defect the window's /todo keeps until the receipt: no hand-over
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 BRANCH = re.compile(rf"claude/{NAME}/[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}-{NAME}")
 ASKS = re.compile(r"forc|overr", re.I)   # a prompt hook may read a pasted name as the person asking for either
@@ -71,6 +81,9 @@ ENV = {k: v for k, v in os.environ.items() if k not in (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_REPLACE_REF_BASE", "GIT_CONFIG")}
 ENV.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+
+SKILLS = (("wharf", "finish"), ("wharf", "todo"), ("keel", "keel"))   # the module whose templates/agy/skills holds each
+BOUND = "<!-- written by agy-handoff bind: an edit here is lost at the next one -->"
 
 Checkout = collections.namedtuple("Checkout", "top gitdir common")
 Clone = collections.namedtuple("Clone", "key row urls checkout")
@@ -294,6 +307,8 @@ def prove(where, key, main, branch, tip):
     lines = [x for x in message.split("\n") if LOOKS.match(x)]
     if len(lines) != 1:
         raise Refused(f"the tip's message has {len(lines) or 'no'} `{MARK.strip()}` line{'s' if lines else ''}: exactly one is needed")
+    if any(x.startswith(NOTE) for x in message.split("\n")):
+        raise Refused(f"the tip is a `{NOTE}`, which keeps a defect: no receipt")
     said = parsed(lines[0])
     if said is None:
         raise Refused("the receipt does not read as JSON")
@@ -567,6 +582,102 @@ def cmd_home(_args):
     return 0
 
 
+# ── Antigravity's own three commands ────────────────────────────────────────────────────────────
+
+def unwatched():
+    """What says that nobody watches this run, or None. No mark is no proof that somebody does: a job has no terminal either."""
+    quiet, flag = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", os.environ.get("CLAUDE_CODE_SESSION_ATTENDED")
+    who = common.unattended_caller() or (quiet if os.environ.get(quiet) else None)
+    if who or flag == "1":
+        return who
+    return f"CLAUDE_CODE_SESSION_ATTENDED={flag}" if flag else None if sys.stdin and sys.stdin.isatty() else "no terminal"
+
+
+def bind_root(check):
+    """The main checkout, whose templates and path the skills carry: a worktree goes away, and a plugin's folder moves."""
+    here = HERE.parents[3]
+    if not stands(here / ".git"):
+        raise Refused(f"{here} is no regatta checkout, and a plugin's folder moves at each update")
+    at = checkout(here, "this tool's folder")
+    root = at.common.parent
+    if checkout(root, "the main checkout") != Checkout(root, at.common, at.common):
+        raise Refused(f"{root} is not the main checkout of {here}")
+    if at.top != root and not check:
+        raise Refused(f"{at.top} is a worktree, which goes away: the main checkout is {root}")
+    return root
+
+
+def rendered(module, name, root):
+    """The skill with this checkout's path in it, one shell word, or None where the checkout has no template for it."""
+    text = read(root / "modules" / module / "templates" / "agy" / "skills" / name / "SKILL.md")
+    return None if text is None else f"{text.replace('@REGATTA@', shlex.quote(str(root)))}\n{BOUND}\n"
+
+
+def bound(path):
+    """This tool's skill as it stands at `path`, or None. Every level under the home folder is judged before the file is opened."""
+    for p in (*list(path.parents)[3::-1], path):
+        if not stands(p):
+            return None
+        mode = os.lstat(p).st_mode
+        if stat.S_ISLNK(mode):
+            raise Refused(f"{p} is a link")
+        if not (stat.S_ISREG(mode) if p == path else stat.S_ISDIR(mode)):
+            raise Refused(f"{p} is no plain {'file' if p == path else 'folder'}")
+    text = read(path) or ""
+    if BOUND not in text.split("\n"):
+        raise Refused(f"{path} is not this tool's")
+    return text
+
+
+def place(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".SKILL.")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(os.fsencode(text))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)   # gone already once it took the file's place
+
+
+def bind_one(path, text, args):
+    """(row word, what it says) of one skill. `text` is None where the main checkout has no template for it."""
+    now = bound(path)
+    if args.remove:
+        if now is not None:
+            path.unlink()
+            with contextlib.suppress(OSError):   # a file the person put beside it keeps the folder, and so does one above that is read-only
+                path.parent.rmdir()
+        return "ok", "not there" if now is None else "removed"
+    if text is None:
+        return "owed", "the main checkout has no template for it: its module is not there, or that checkout is older"
+    if now == text:
+        return "ok", str(path)
+    if args.check:
+        return "owed", f"{'not there' if now is None else 'not what the main checkout writes'}: `agy-handoff bind` is a person's to run"
+    place(path, text)
+    return "made", str(path)
+
+
+def cmd_bind(args):
+    who = None if args.check else unwatched()
+    if who:
+        raise Refused(f"bind and bind --remove are a person's, and this run is unattended ({who})")
+    root, gemini, worst = None if args.remove else bind_root(args.check), Path.home() / ".gemini", 0   # agy ignores GEMINI_CLI_HOME (traps-guards)
+    if not stands(gemini):
+        print(f"ok    nothing to remove: no {gemini}" if args.remove else f"owed  Antigravity has not run in this home folder: no {gemini}")
+        return 0 if args.remove else 3
+    for module, name in SKILLS:
+        try:
+            word, said = bind_one(gemini / "config" / "skills" / name / "SKILL.md", root and rendered(module, name, root), args)
+        except (Refused, OSError) as exc:
+            word, said = "FAIL", f"{exc}: left as it is"
+        print(f"{word:<4}  /{name}: {said}")
+        worst = 1 if word == "FAIL" or worst == 1 else 3 if word == "owed" else worst
+    return worst
+
+
 def main(argv):
     for stream in filter(None, (sys.stdout, sys.stderr)):   # the help and the receipt are UTF-8 in any locale; a path here need not be
         stream.reconfigure(encoding="utf-8", errors="backslashreplace")
@@ -586,6 +697,11 @@ def main(argv):
     origin.add_argument("--pushed", metavar="COMMIT")
     origin.add_argument("file", metavar="FILE")
     origin.set_defaults(run=cmd_origin)
+    bind = sub.add_parser("bind", allow_abbrev=False)
+    how = bind.add_mutually_exclusive_group()
+    how.add_argument("--check", action="store_true")
+    how.add_argument("--remove", action="store_true")
+    bind.set_defaults(run=cmd_bind)
     args = p.parse_args(argv)
     if args.verb == "make" and (args.checks is None or args.open is None if args.message else args.checks is not None or args.open is not None):
         make.error("--message takes --checks and --open, both; plain make takes neither")

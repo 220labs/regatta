@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import unittest
@@ -354,6 +355,47 @@ class ChoiceTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "unrelated")
         self.assertIn("the branch diff could not be read", m.beside_code(self.top))
+
+    @unittest.skipUnless((B.parents[1] / "wharf" / "bin" / "agy-handoff").is_file(), "wharf is not installed")
+    def test_the_antigravity_windows_keel_drafts_what_keel_reads(self):
+        """The skill as wharf's `agy-handoff bind` writes it: its commands run here as it gives them."""
+        wharf = SourceFileLoader("choice_agy", str(B.parents[1] / "wharf" / "bin" / "agy-handoff"))
+        agy = module_from_spec(spec_from_loader(wharf.name, wharf))
+        wharf.exec_module(agy)
+        text = agy.rendered("keel", "keel", B.parents[2])
+        self.assertRegex(text, r"\A---\nname: keel\ndescription: \S.*\n---\n")   # wharf's cases read it too, and a change to it alone runs these
+        self.assertNotIn("@REGATTA@", text)
+        spans = re.findall(r"`([^`\n]+)`", text)
+        self.assertEqual(shlex.split(spans[1])[-1], str(B / "keel"))
+        drafts = [x.split()[1] for x in spans if re.match(r"K [a-z]", x)]
+        self.assertEqual(drafts, ["choice", "lint", "status", "parse", "choice"], "it runs no other verb")
+        kept = re.search(r"the answers \((.*?), helm's", text, re.S).group(1)
+        usage = self.run_keel("--help").stdout
+        for verb in [*drafts, *re.findall(r"`(\w+)`", kept)]:
+            self.assertRegex(usage, r"[{,]%s[,}]" % verb)
+
+        def keel(verb):
+            line = next(x for x in spans if x.startswith("K %s " % verb)).replace("K ", spans[1] + " ", 1).replace("<doc>", '"$1"')
+            r = subprocess.run(["/bin/sh", "-c", line, "sh", str(self.doc)], cwd=self.top, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+        self.create()
+        self.assertIn("<fill: ", self.doc.read_text(), "the blanks it tells of")
+        self.filled()
+        keel("lint")
+        line = next(x for x in spans if x.startswith("- **D<n>"))
+        for a, b in (("<n>", "2"), ("<question>", "Which colour?"), ("<why it comes up>", "two are ready")):
+            line = line.replace(a, b)
+        with open(self.doc, "a") as fh:
+            fh.write("\n%s\n  - A — red\n  - B — blue\n\n  | | Gets | Costs or risks | Outcome when |\n  | --- | --- | --- | --- |\n"
+                     "  | A | warmth | glare | at once |\n  | B | calm | gloom | at once |\n\n"
+                     "  Reversible: yes\n\n  ➤ Recommended: B\n\n  ➤ Answer:\n" % line)
+        keel("status")
+        keel("lint")
+        items = json.loads(keel("parse"))["items"]
+        self.assertEqual([(i["id"], i["title"], i["options"], i["recommended"], i["answered"]) for i in items[1:]],
+                         [("D2", "Which colour?", [["A", "red"], ["B", "blue"]], "B", False)])
+        self.assertIn("0 of 2 decisions answered", self.doc.read_text())
 
 
 if __name__ == "__main__":

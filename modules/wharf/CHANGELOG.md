@@ -33,6 +33,10 @@
   machine login; an unattended run is refused both, and `--owner ORG` too unless it is attended. A repository with Git LFS files
   takes `--as-owner`: the machine's push runs no hook.
   The confidential fence on `gh` and git covers such a repository under the machine account's name too, where it stands until the transfer.
+- `agy-handoff bind [--check | --remove]` (agy-kit S13, 2026-12-26) gives an Antigravity window its own `/finish`, `/todo` and `/keel`, from
+  `templates/agy/skills/` here and in keel. `/finish` there ends with the hand-over: a push of that branch alone under an explicit
+  lease, the receipt, the line to paste. A defect noted there lives in the receipt alone. Installing and removing are a
+  person's; a skill of the person's own, a link and an unreadable file are left as they are.
 - vendor-github-parity-redo S12 (2026-12-26): the gh gate, still dormant, knows the run's own pull request. In a run nobody
   watches it is one whose head is a branch the run record pairs with the run's repository, or the branch checked out
   where gh is called; a write to it refuses, a sibling's runs, and `pr create` is a draft in the run's own repository
