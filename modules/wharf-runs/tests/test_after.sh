@@ -2185,4 +2185,7 @@ echo
 python3 "$(dirname "$0")/test_landed_scans.py" "$QB" "$T" > "$T/scans.out" 2>&1
 check "$?" "0" "75-entry sweeps share origin reads and tip-keyed content scans"
 cat "$T/scans.out"
+python3 "$(dirname "$0")/test_landed_tips.py" > "$T/tips.out" 2>&1
+check "$?" "0" "a predecessor's recorded tip this clone never fetched is asked of origin by its sha: tests/test_landed_tips.py"
+cat "$T/tips.out"
 [ "$fails" = 0 ] && echo "test_after: all passed" || { echo "test_after: $fails failed"; exit 1; }

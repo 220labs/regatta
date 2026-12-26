@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A build chained with `--after` no longer waits for good on a predecessor that merged, on a clone that never fetched the
+  commit its entry recorded as `seen` (2026-12-26). A landing that rewrote the branch and deleted its ref leaves that
+  commit in no ref, so `landed.py` answered `unknown`, "a tip it was seen at (…) is not here", at every pass on such a
+  clone; with only a content proof to find, it answered `gone` and filed a card. `judge` now fetches a recorded tip that is
+  not here by its full sha (`fetch_tips`: objects alone, no ref; one fetch for all of a branch's, within 60 s), then
+  judges as before. A reader that fetches nothing, a probe and a word that is no full sha ask for none, and a tip origin does not
+  give still holds: it is asked for again only after the caller's GitHub recheck (`tips_asked` in `after-landed.json`)
+  (`tests/test_landed_tips.py`).
 - fix-turn-log-tail (2026-12-26) — Planned two steps to show buried CI and local failures in fix turns within the existing character limit. Fix turns still receive log tails.
 - park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
   workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past

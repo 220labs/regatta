@@ -42,7 +42,8 @@ fork failure) is `unknown`, never a "no" another test then reads as proof.
 The tips judged: origin's (live), the local branch, sync's `refs/archive/…` copies, and the sightings; roads
 0, 2 and 3 hold every one of them that is here, and a proof by road 2 or 3 while a recorded sighting is not here
 reads `unknown` (with every ref gone, a PR or a record matched by name alone proved work it never held; the third
-review); with no proof, such a branch reads `gone` as before.
+review); with no proof, such a branch reads `gone` as before. A judge that fetches, and is no probe, first asks origin
+for a recorded tip that is not here by its full sha (fetch_tips), so `unknown` is left for one origin does not give.
 A git step that fails on one candidate skips that candidate, and the verdict is `unknown` only when no road
 proves it. `fetch` False reads origin/<main> and origin/<branch> as the repo last fetched them and fetches no
 PR head; with `github="cached"` (helm's state()) it may still ask GitHub's API, at most once per GH_RECHECK
@@ -69,6 +70,7 @@ _HEADS = {}         # common git dir -> origin's heads from one live read, or Un
 _HEADS_AT = {}      # the same key -> when that read was made (time.time)
 _OBJECTS = set()    # commits verified here this pass (a failed lookup is never kept across a fetch)
 _FETCH_ERRORS = {}  # an unavailable observed object is not fetched again for each entry in the same pass
+_TIPS_ASKED = set()   # (common git dir, sha) of recorded tips asked of origin this pass, or (dir, "") once it hung (fetch_tips)
 _RETRIED = set()    # repos whose unanswered snapshot a gate has asked again this pass (retry_unanswered)
 _MODS = {}
 SHA_FULL = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -444,6 +446,47 @@ def retry_unanswered(repo):
             _FETCH_ERRORS.pop(k)
 
 
+def fetch_tips(repo, branch, shas, recheck=None):
+    """Bring the recorded tips SHAS of BRANCH that are not here from origin, each by its full sha: a branch rewritten and
+    deleted at its landing leaves an entry's `seen` in no ref, so a clone that never fetched it held the entry for good,
+    though GitHub still serves the commit (2026-12-26: a merged predecessor read `unknown` on every builder clone). It
+    only adds objects: no ref, no tag, no FETCH_HEAD, and the caller looks again at what is here, so a sha origin
+    refuses, a hang and a word that is no full sha leave the tip missing, which holds as before.
+    One fetch names them all; a refusal of one fails the whole, so then each alone, all within GIT_TIMEOUT. A sha that
+    did not come is asked again only after RECHECK seconds (the proof file's `tips_asked`; None: at once) and never twice
+    in a pass; an origin that hung is asked for no other branch's tips that pass."""
+    top, end = git_dir(str(repo)), time.monotonic() + GIT_TIMEOUT
+    row = proofs(repo).get(branch)
+    kept = row.get("tips_asked") if isinstance(row, dict) else None
+    kept = {x: at for x, at in kept.items() if isinstance(at, int)} if isinstance(kept, dict) else {}
+
+    def due(sha):
+        age = None if recheck is None else stamp_age(kept, sha)
+        return bool(SHA_FULL.fullmatch(str(sha))) and (top, sha) not in _TIPS_ASKED and (age is None or age >= recheck)
+
+    ask = [x for x in dict.fromkeys(shas) if due(x)]
+    if not ask or (top, "") in _TIPS_ASKED:
+        return
+
+    def fetch(*want):
+        left = end - time.monotonic()
+        rc = _git(repo, "fetch", "-q", "--no-tags", "--refmap=", "--no-write-fetch-head", "origin", *want,
+                  timeout=left).returncode if left > 0 else 124
+        if rc == 124:
+            _TIPS_ASKED.add((top, ""))
+        return rc
+
+    _TIPS_ASKED.update((top, x) for x in ask)
+    if fetch(*ask) not in (0, 124) and len(ask) > 1:
+        for x in ask:
+            if fetch(x) == 124:
+                break
+    lost = [x for x in ask if not _exists(repo, x)]
+    if lost:
+        kept.update(dict.fromkeys(lost, int(time.time())))
+        keep_proof(repo, branch, tips_asked=dict(sorted(kept.items(), key=lambda kv: -kv[1])[:TIPS_KEEP]))
+
+
 def origin_tip(repo, branch):
     """The snapshot's tip, empty for an absent branch, None for an unanswered origin."""
     try:
@@ -516,6 +559,7 @@ def sighting(repo, branch, fetch=True):
 DROPPED = ("docs/handoff/",)   # /finish removes the brief (step 5): a path no landing ever brings to main
 _ASKED = {}       # (repo, branch, known tips, fetch) -> (when, raw answer, gh_unknown): GitHub's, reused in this process
 SAID_KEEP = 4     # the proof file's `<stamp>_said`: GitHub's last answers per known-tips set, the newest this many
+TIPS_KEEP = 16    # the proof file's `tips_asked`: the recorded tips of a branch origin did not give, the newest this many
 ASKED_KEEP = 300  # how long: one sweep judges a branch twice (its landing read, then park_spent), never twice asked
 _RECENT = {}      # origin slug -> (when, recent_merges' answer): GitHub's newest closed PRs, reused in this process
 RECENT_PAGE = 100 # recent_merges' one page: about a day of this fleet's merges; an older merge waits its recheck
@@ -1174,6 +1218,9 @@ def judge(repo, branch, sightings=(), seen="", fetch=True, github=None, required
         # by name alone proved work it never held)
         recorded = [x for x in [_sha_of(s) for s in sightings] + [seen, required_tip] if x]
         missing = [x for x in recorded if not _exists(repo, x)]
+        if missing and fetch and not probe:   # a landing's rewrite may leave it in no ref here; origin may still hold it
+            fetch_tips(repo, branch, missing, None if github is True else GH_RECHECK if recheck is None else recheck)
+            missing = [x for x in missing if not _exists(repo, x)]
         known = list(dict.fromkeys(tips + archived + [x for x in recorded if x not in missing]))
         # road 0: a landing this Mac proved before (the proof file), while the branch has done nothing since
         pf = proofs(repo).get(branch) or {}
@@ -1450,6 +1497,7 @@ def reset():
     _HEADS.clear()
     _OBJECTS.clear()
     _FETCH_ERRORS.clear()
+    _TIPS_ASKED.clear()
     _RETRIED.clear()
     _ASKED.clear()
     _RECENT.clear()
