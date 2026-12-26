@@ -7,7 +7,9 @@
   Brewfile or host page in the layer fails `--check`; the rule that lets a session run the core's `secrets paste --hand` is in place; a role
   closed on its own home fails `--check`; `--hooks` wires `scratch_allow.py` in every login dir, in one place, and
   `--check` fails a login without it; `--schedule` leaves a reaper that is mid-pass alone; and a moved night no
-  longer dates trim's stamp, so a failed week's trim is tried again on the new home.
+  longer dates trim's stamp, so a failed week's trim is tried again on the new home. `--hooks` also wires atlas's
+  `memory_links.py` at session start, once the vault's memory folder has its repo's new name, and `--check` then fails
+  a login without it; a settings file `--hooks` would skip is named unreadable there and on `scratch_allow.py`'s row, not missing.
 - `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
   this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
