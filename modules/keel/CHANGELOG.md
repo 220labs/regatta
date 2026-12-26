@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The plan for keeping saved answers visible splits the publication guard into five steps. Under
+  that design, a repeated Save needs an ordinary pull unless a commit proves prior intake.
+  This revision changes the design only. Page updates can still hide pending answers.
+
 - In a doc with a `Reader copy:` line, `keel lint` now refuses a copy whose lines draw no top-level `# ` title or no text
   outside headings and head rows (`reader_drawn`, judged on `render_md`'s own HTML with the head line drawn as a blank line,
   so text straight under it stays its own paragraph and a code fence with a word in it, or a figure, counts as text). A refused copy draws
