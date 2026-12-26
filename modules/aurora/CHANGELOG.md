@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `week-digest` reads a transcript folder once where several logins' `projects/` link to it, and passes over a transcript
+  deleted while it reads. Seven linked logins read each file seven times, which took a scope's `evolve open` past its 180 s
+  limit, and a file Claude Code's 30-day sweep removed in the meantime ended the read. One that is there and does not read
+  still fails it.
 - `evolve coverage` judges a host that pushes its transcripts here (no `wharf/transcript-mirror` line names it) by its last
   whole push while its mirror folder holds a copy of the last 8 days, stale past 24 h; `week-digest` says `pushed` for it, and names it beside
   the pulled hosts at 0 sessions too. The JSON keys are as they were (mirror-push-split S6).

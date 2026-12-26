@@ -96,6 +96,40 @@ OTHER="$T/u/.claude-x"; mkdir -p "$OTHER/projects"
 printf '{"accounts": [{"label": "x", "home": "%s"}]}\n' "$OTHER" > "$T/accounts.json"
 session "$OTHER/projects/$(slug "$P/open")/g.jsonl" other-login-7 "OTHERLOGIN prompt"
 check "$(ACCOUNTS_FILE="$T/accounts.json" "$W" --days 7 | grep -c OTHERLOGIN) $("$W" --days 7 | grep -c OTHERLOGIN)" "1 0" "a second login dir is read once the registry lists it"
+# logins whose projects/ link to one folder: that folder is one source, so no transcript is parsed twice
+for v in y z; do mkdir -p "$T/u/.claude-$v"; ln -s "$T/u/.claude/projects" "$T/u/.claude-$v/projects"; done
+printf '{"accounts": [{"label": "x", "home": "%s"}, {"label": "y", "home": "%s"}, {"label": "z", "home": "%s"}]}\n' "$OTHER" "$T/u/.claude-y" "$T/u/.claude-z" > "$T/accounts-l.json"
+check "$(ACCOUNTS_FILE="$T/accounts-l.json" python3 - "$W" "$T/u" <<'PY'
+import runpy, sys
+got = runpy.run_path(sys.argv[1], run_name="wd")["sources"]()
+print(" ".join(str(p)[len(sys.argv[2]) + 1:] for p in got))
+PY
+)" "projects/transcripts .claude/projects .claude-x/projects" "logins linked to one folder are read once, one of its own still is"
+check "$(ACCOUNTS_FILE="$T/accounts-l.json" "$W" --days 7 | grep -c NEWWORD)" 1 "  and its prompts are still read"
+# a transcript swept after the listing: gone at its stat (a dangling link stands in), then gone at its open
+ln -s "$T/swept" "$L/$(slug "$P/open")/a-swept.jsonl"
+out=$("$W" --days 7 2>&1); check "$? $(echo "$out" | grep -c NEWWORD)" "0 1" "a transcript gone before its stat is passed over, the rest read"
+rm -f "$L/$(slug "$P/open")/a-swept.jsonl"
+check "$(python3 - "$W" <<'PY' | tail -1
+import runpy, sys
+script, sys.argv = sys.argv[1], ["week-digest", "--days", "7"]
+g = runpy.run_path(script, run_name="wd")["main"].__globals__
+real, seen = g["events"], []
+def swept(path, since=""):
+    seen.append(path)
+    if len(seen) == 1:
+        raise FileNotFoundError(2, "swept", str(path))
+    return real(path, since)
+g["events"] = swept
+print("rc", g["main"](), "read", len(seen) > 1)
+PY
+)" "rc 0 read True" "  nor does one gone between its stat and its open end the read"
+# one that is there and does not read is still an error, never a quiet hole
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$L/$(slug "$P/open")/f.jsonl"
+  "$W" --days 7 >/dev/null 2>&1; check $? 1 "an unreadable transcript of this host's still fails the read"
+  chmod 644 "$L/$(slug "$P/open")/f.jsonl"
+fi
 # a fork that copied a prompt without a forked-from record is not counted twice
 session "$L/$(slug "$P/open")/h.jsonl" fork-8 "open words here"
 check "$("$W" --days 7 | grep -c 'open words here')" 1 "a prompt another session holds, same time and words, counts once"

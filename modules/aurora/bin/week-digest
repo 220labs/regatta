@@ -89,8 +89,15 @@ UTC_NAMES = frozenset({"UTC", "UCT", "GMT", "GMT0", "GMT+0", "GMT-0", "ZULU", "U
 
 def sources():
     """The archive, then the live transcript folder of every login dir here (evolve S1: the one
-    the home login's alone missed every other login's sessions)."""
-    return [common.PROJECTS / "transcripts"] + [d / "projects" for d in common.login_dirs()]
+    the home login's alone missed every other login's sessions). Logins whose projects/ are links to one folder
+    are that one folder, read once: seven such logins read each transcript seven times, past evolve's 180 s."""
+    out, held = [], set()
+    for root in [common.PROJECTS / "transcripts"] + [d / "projects" for d in common.login_dirs()]:
+        real = os.path.realpath(root)
+        if real not in held:
+            held.add(real)
+            out.append(root)
+    return out
 
 
 def mirror_sources():
@@ -672,8 +679,10 @@ def collect_copies(
         for f in files:
             try:
                 mtime = f.stat().st_mtime
+            except FileNotFoundError:   # gone since the listing: a prune, or Claude Code's own 30-day sweep here
+                continue
             except OSError:
-                if host:   # gone mid-read (a prune), or no file
+                if host:
                     continue
                 raise
             if mtime < cutoff:
@@ -689,8 +698,10 @@ def collect_copies(
                 continue
             try:
                 sid, title, ps = events(f, since)
+            except FileNotFoundError:   # removed between its stat and its open
+                continue
             except OSError:
-                if host:   # removed by the hourly pull between its stat and its open
+                if host:
                     continue
                 raise
             key = sid or f.stem
