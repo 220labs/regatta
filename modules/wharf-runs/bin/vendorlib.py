@@ -131,6 +131,12 @@ def role_prompt(row, prompt):
     return first + "\n\n" + instructions + "\n" + stranger + "\n" + (rest if sep else "")
 
 
+def role_receipt(row: dict, result: "dict | None", effort: str) -> dict:
+    """Role metadata recorded for a role turn or its continuation (agy's sent model id and lowered effort)."""
+    model = agybuild.agy.model_for(row["model"], effort) if row["provider"] == "antigravity" else row["model"]
+    return dict(row, model=model, effort=(result or {}).get("effort") or effort)
+
+
 def role_turn(row, wt, prompt, **kwargs):
     """One fresh CLI process per role turn. Never accepts a builder's conversation id."""
     if kwargs.get("conversation"):
@@ -138,8 +144,7 @@ def role_turn(row, wt, prompt, **kwargs):
     kwargs.update(model=row["model"], conversation=None)
     kwargs.setdefault("effort", row["effort"])
     result = turn(row["provider"], wt, role_prompt(row, prompt), **kwargs)
-    model = agybuild.agy.model_for(row["model"], kwargs["effort"]) if row["provider"] == "antigravity" else row["model"]
-    result["role"] = dict(row, model=model, effort=result.get("effort") or kwargs["effort"])
+    result["role"] = role_receipt(row, result, kwargs["effort"])
     return result
 
 
@@ -714,17 +719,31 @@ def review_read_only(argv, wt):
             else arg for arg in argv]
 
 
+def _less_usage(total: dict, prior: "dict | None") -> dict:
+    """TOTAL without PRIOR's figures, each numeric key floored at 0."""
+    prior = prior or {}
+    return {k: max(0, n - (prior.get(k) or 0)) if isinstance(n, (int, float)) and not isinstance(n, bool) else n
+            for k, n in total.items()}
+
+
 def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
          review=False, origin="", on_pid=None, on_thread=None, on_usage=None, timeout=7200, home=None,
-         _identity=None, launcher=None):
+         _identity=None, launcher=None, continue_review=False, prior_usage=None):
+    # prior_usage: the cost of the turns this conversation already ran. A resumed Codex thread reports its running
+    # total, so that much is taken off; agy's own figure is passed on as it comes
     model = model or model_for(cli)
     # Repeat the path scan after the launcher's merge, and for reviews/fixes:
     # the tree may have gained a protected file since the first pre-flight.
     fence(wt, cli, origin, prompt, paths=True)
-    if conversation and review:
+    if conversation and review and not continue_review:
         raise Refused("a reviewer always starts a fresh conversation")
     if cli == "antigravity":
         ident = _identity if _identity is not None else limits_gate(cli, wt)
+        left = timeout() if callable(timeout) else timeout
+        if left is not None and left <= 0:
+            ex = Refused("agy turn exceeded its time cap")
+            ex.turn_cap = True
+            raise ex
         try:
             with vendor_home(cli, wt) if home is None else contextlib.nullcontext(home) as agy_home:
                 return agybuild.turn(wt, prompt, model=model, effort=effort, conversation=conversation,
@@ -788,13 +807,18 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                           add=extra_env or None, worktree=wt)
         if launcher is not None:
             env = session_lineage.launch_env(common, env, launcher=launcher, child_harness="codex", child_id=conversation)
+        left = timeout() if callable(timeout) else timeout
+        if left is not None and left <= 0:
+            ex = Refused("codex turn exceeded its time cap")
+            ex.turn_cap = True
+            raise ex
         with tempfile.TemporaryFile(mode="w+") as err:
             # no group of its own, as a Codex build has always run: a stop reaches the CLI alone (TERM, 10 s, KILL)
             p = box.run(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True)
             if on_pid:
                 on_pid(p.pid)
             try:
-                output, _ = p.communicate(prompt, timeout=timeout() if callable(timeout) else timeout)
+                output, _ = p.communicate(prompt, timeout=left)
             except BaseException:
                 box.stop(p)
                 raise
@@ -809,6 +833,7 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
         # turn left running (run-vendor's own_wait reads it first); an item.completed whose status is still
         # in_progress counts as open too. Read from codex's item events, never seen on a background run
         open_cmds = {}
+        started_threads = []
         for line in output.splitlines():
             try:
                 event = json.loads(line)
@@ -816,8 +841,10 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                 continue
             kind = event.get("type")
             if kind == "thread.started":
-                result["conversation"] = event.get("thread_id")
-                if on_thread:
+                tid = event.get("thread_id")
+                started_threads.append(tid)
+                result["conversation"] = tid
+                if on_thread and not (review and conversation and tid != conversation):
                     on_thread(result["conversation"])
             elif kind == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
                 result["last_answer"] = event["item"].get("text", "")
@@ -838,6 +865,8 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
                 inner = event.get("error")
                 reason = (inner.get("message") if isinstance(inner, dict) else inner) or event.get("message") or reason
         result["running"] = ["codex command still open: " + c for c in open_cmds.values()]
+        if prior_usage:
+            result["cost"]["openai"] = _less_usage(result["cost"]["openai"], prior_usage.get("openai"))
         if on_usage:
             on_usage(result["cost"])
         if failed or p.returncode or not completed or not result["conversation"] or not result["last_answer"]:
@@ -846,6 +875,8 @@ def turn(cli, wt, prompt, *, model=None, effort="high", conversation=None,
             said = "codex turn ended without a successful result (exit %s)%s" % (
                 p.returncode, ": " + detail[-300:] if detail else "")
             raise (LimitStop if limit_words(reason) or limit_words(stderr) else Refused)(said)
+        if review and conversation and (not started_threads or any(t != conversation for t in started_threads)):
+            raise Refused("codex review resume did not confirm conversation %s" % conversation)
         return result
 
 

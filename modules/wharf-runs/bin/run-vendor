@@ -4503,10 +4503,11 @@ def run(a):
         design_ran = False   # a split's design turn started, with time left to send it the prompt
 
         def review_pid(p):
-            """A review turn's on_pid: a vendor review process started, with time left to send it the prompt (vendorlib
-            reads the time cap right after the spawn). review_turns counts a review asked for, which a refusal inside
-            review() before any process (review-gate's plan, an unknown reviewer, a reviewer's pre-flight hold, the
-            fence) or that cap also counts; only this flag says a vendor read the code (the second fix review, item 5)."""
+            """A review turn's on_pid: a vendor review process started, with time left to send it the prompt (agy reads the
+            time cap again after its start; Codex reads it just before the spawn). review_turns counts a review asked
+            for, which a refusal inside review() before any process (review-gate's plan, an unknown reviewer, a
+            reviewer's pre-flight hold, the fence) or that cap also counts; only this flag says a vendor read the code
+            (the second fix review, item 5)."""
             nonlocal review_read
             if deadline - time.monotonic() > 0:
                 review_read = True

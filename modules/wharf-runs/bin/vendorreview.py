@@ -1,6 +1,7 @@
 """A vendor review round: planned prompts, two fresh reviews, a fresh verifier,
 and review-gate's deterministic merge. The caller records fixes and the check.
 """
+import contextlib
 import json
 import math
 import os
@@ -10,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 
 import vendorlib as v
 import common  # vendorlib's: already imported there, with the core's hooks on the path
@@ -82,11 +83,18 @@ def role_prompt(role: str) -> str:
                        "You have no access to the other discovery report; do not assume it checked anything.",
     }[role]
     output = (
-        "One block per candidate, most severe first: file:line — [S1|S2|S3] claim, then "
-        "verdict: WRONG|OK-BUT|UNVERIFIABLE|STALE-REASON, evidence: and fix: on separate lines. "
+        "One block per candidate, most severe first, using exactly four single plain lines with no extra prose or fences: "
+        "file:line — [S1|S2|S3] claim, then verdict: WRONG|OK-BUT|UNVERIFIABLE|STALE-REASON, evidence: and fix: on separate lines. "
+        "Begin the evidence and fix text with a word (no opening backtick, quote, bracket or dash), end the claim with no "
+        "backtick or asterisk, write the head with an em dash, and give a root file with no dot in its name as `./Makefile`. "
         "If coverage is complete and there are no defects, answer NO_FINDINGS. After the report, NO_FINDINGS included, name each source "
-        "outside this repository you could not read on a line of its own: `Not read: <path or commit> (outside this "
-        "repository)`."
+        "outside this repository you could not read: `Not read: <path or commit> (outside this repository)`, one line each, "
+        "all in one block of adjacent lines after a single blank line. "
+        "If you ran out of time to read required files inside this repository and no required read was refused, put one literal line "
+        "as the very last line, after your partial report and any `Not read:` lines (or by itself if you have no findings "
+        "yet), naming those checkout-relative paths as a JSON array: "
+        "INCOMPLETE: UNREAD [\"tests/a.py\",\"CHANGELOG.md\"]. If any required read inside this repository was refused, even alongside "
+        "unread files, answer INCOMPLETE: REFUSED followed by the reason."
         if role == "reviewer" else
         "Return only a JSON findings list. Each object has file (repo-relative), line (positive integer), "
         "summary and failure_scenario (trigger, expected/actual behavior and concrete evidence). "
@@ -157,9 +165,25 @@ def _unfenced(text: str) -> list:
     return lines
 
 
+_HOLD_PREFIX = "held: vendor review coverage incomplete: "
+_HOLD_MAX = len(_HOLD_PREFIX) + 300
+INCOMPLETE_RETRY_FLOOR = 120
+RETRY_ROLES = frozenset({"reviewer"})
+CONTINUE_TAG = "Continue your previous review in this same conversation"
+_UNREAD_PREFIX = "INCOMPLETE: UNREAD "
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_OUTSIDE_NOTE_RE = re.compile(r"^Not read: (\S(?:.*\S)?) \(outside this repository\)$")
+_SEV_CLAIM_RE = re.compile(r"^\[(S[123])\] (\S.*)$")
+_DISCOVERY_VERDICTS = frozenset({"WRONG", "OK-BUT", "UNVERIFIABLE", "STALE-REASON"})
+
+
+def _sanitize_line(text: str) -> str:
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(text or "")).split())
+
+
 def complete(text: str, keep=None, kept=None) -> str:
     """Every review turn: a declared incomplete read holds the round before it is repaired, counted or read
-    as clean. KEEP: where the whole answer is written before the hold (beside the round's reports, as
+    as clean (_review may first give a plain reviewer its one resumed turn for unread files). KEEP: where the whole answer is written before the hold (beside the round's reports, as
     reviewer.incomplete.md, code_review.incomplete.md or verdicts.incomplete.md), so findings above the
     declaration are not lost; KEPT: the text written there in place of TEXT (the reformat road keeps the
     reviewer's own report too); the bounded hold line stays as it is."""
@@ -170,16 +194,304 @@ def complete(text: str, keep=None, kept=None) -> str:
         if (_DECL_UPPER_RE if lead.group("label") else DECL_RE).match(rest):
             # Control characters out: the reason rides on a command line (run-vendor's `end --why`), where a NUL
             # raises ValueError and skips the end handling.
-            summary = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", " ".join(lines[n:])).split())[:300]
+            summary = _sanitize_line(" ".join(lines[n:]))[:300]
+            saved = False
             if keep is not None:
                 try:
                     Path(keep).write_text(text if kept is None else kept)
+                    saved = True
                 except OSError:
-                    pass
-            err = v.Held("held: vendor review coverage incomplete: " + summary)
+                    saved = False
+            err = v.Held(_HOLD_PREFIX + summary)
             err.code = "other"
+            err.incomplete_saved = saved
+            err.incomplete_summary = summary
             raise err
     return text
+
+
+def _parse_unread_line(line: str) -> "list | None":
+    """Return the nonempty list of nonempty strings if LINE is the exact `INCOMPLETE: UNREAD [...]` form, else None."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in line):
+        return None
+    s = line.strip(" ")
+    if not s.startswith(_UNREAD_PREFIX):
+        return None
+    payload = s[len(_UNREAD_PREFIX):]
+    if not payload.startswith("[") or not payload.endswith("]"):
+        return None
+    try:
+        arr = json.loads(payload)
+    except (ValueError, RecursionError):
+        return None
+    if type(arr) is not list or not arr or not all(type(x) is str and x for x in arr):
+        return None
+    return arr
+
+
+def _extract_unread(text: str) -> "tuple[list, str] | None":
+    """Return (paths, remainder) when TEXT has the exact UNREAD line first or last and no other declaration."""
+    raw_lines = text.splitlines()
+    nonblank = [i for i, l in enumerate(raw_lines) if l.strip()]
+    if not nonblank:
+        return None
+    candidates = [nonblank[0]] if len(nonblank) == 1 else [nonblank[0], nonblank[-1]]
+    for idx in candidates:
+        paths = _parse_unread_line(raw_lines[idx])
+        if paths is None:
+            continue
+        remainder = "\n".join(raw_lines[:idx] + raw_lines[idx + 1:])
+        try:
+            complete(remainder)
+        except v.Held:
+            return None
+        return paths, remainder
+    return None
+
+
+def _valid_unread_paths(paths: Sequence[str], wt: "str | Path") -> bool:
+    """True only when every path is a checkout-relative regular file under WT with no symlink or Git metadata."""
+    try:
+        root = Path(os.path.realpath(str(wt)))
+        if not stat.S_ISDIR(os.stat(root).st_mode):
+            return False
+    except OSError:
+        return False
+    for p in paths:
+        if not isinstance(p, str) or not p:
+            return False
+        if any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f for c in p):
+            return False
+        try:
+            p.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        if p.startswith(("/", "~")) or "\\" in p or "://" in p or _URL_SCHEME_RE.match(p):
+            return False
+        parts = p.split("/")
+        if any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+            return False
+        cur = root
+        for i, part in enumerate(parts):
+            cur = cur / part
+            try:
+                st = os.lstat(cur)
+            except OSError:
+                return False
+            if stat.S_ISLNK(st.st_mode):
+                return False
+            if i < len(parts) - 1:
+                if not stat.S_ISDIR(st.st_mode):
+                    return False
+            elif not stat.S_ISREG(st.st_mode):
+                return False
+    return True
+
+
+def _split_outside_notes(text: str) -> "tuple[list, list] | None":
+    """(body_lines, notes) peeling a separate trailing `Not read: ... (outside this repository)` group after a blank
+    line (or notes alone when no body precedes them). None if any outside note repeats."""
+    raw_lines = text.splitlines()
+    start = 0
+    while start < len(raw_lines) and not raw_lines[start].strip():
+        start += 1
+    end = len(raw_lines)
+    while end > start and not raw_lines[end - 1].strip():
+        end -= 1
+    trimmed = raw_lines[start:end]
+    if not trimmed:
+        return [], []
+    k = len(trimmed)
+    while k > 0 and _OUTSIDE_NOTE_RE.match(trimmed[k - 1].strip()):
+        k -= 1
+    if k < len(trimmed) and (k == 0 or not trimmed[k - 1].strip()):
+        notes = [l.strip() for l in trimmed[k:]]
+        if len(set(notes)) != len(notes):
+            return None
+        b_end = k
+        while b_end > 0 and not trimmed[b_end - 1].strip():
+            b_end -= 1
+        return trimmed[:b_end], notes
+    return trimmed, []
+
+
+def _parse_strict_reviewer(text: str, mod: object, *, allow_empty: bool, allow_clean: bool) -> "tuple[list, list] | None":
+    """Return (rows, notes) when TEXT strictly round-trips via `mod.parse_reviewer`, else None."""
+    split = _split_outside_notes(text)
+    if split is None:
+        return None
+    body_lines, notes = split
+    body_nonblank = [l.strip() for l in body_lines if l.strip()]
+    body_text = "\n".join(body_lines)
+    if not body_nonblank:
+        if not allow_empty:
+            return None
+        if mod.parse_reviewer(text) != ([], 0):
+            return None
+        return [], notes
+    if body_nonblank == ["NO_FINDINGS"]:
+        if not allow_clean:
+            return None
+        if mod.parse_reviewer(body_text) != ([], 0) or mod.parse_reviewer(text) != ([], 0):
+            return None
+        return [], notes
+    parsed, seen = mod.parse_reviewer(body_text)
+    if not parsed or seen != len(parsed):
+        return None
+    if mod.parse_reviewer(text) != (parsed, seen):
+        return None
+    rows, rendered = [], []
+    for r in parsed:
+        f = r.get("file")
+        line = r.get("line")
+        verdict = r.get("verdict")
+        evidence = r.get("evidence")
+        fix = r.get("fix")
+        if ("cites" in r or not isinstance(f, str) or not f or f == "?"
+                or type(line) is not int or line <= 0
+                or verdict not in _DISCOVERY_VERDICTS
+                or not isinstance(evidence, str) or not evidence.strip()
+                or not isinstance(fix, str) or not fix.strip()):
+            return None
+        m = _SEV_CLAIM_RE.fullmatch(r.get("text") or "")
+        if not m or m.group(2) == "(no head line)":
+            return None
+        sev, claim = m.group(1), m.group(2)
+        ev, fx = evidence.strip(), fix.strip()
+        rendered.extend([
+            "%s:%d — [%s] %s" % (f, line, sev, claim),
+            "verdict: %s" % verdict,
+            "evidence: %s" % ev,
+            "fix: %s" % fx,
+        ])
+        rows.append({"file": f, "line": line, "severity": sev, "claim": claim,
+                     "verdict": verdict, "evidence": ev, "fix": fx})
+    if rendered != body_nonblank:
+        return None
+    return rows, notes
+
+
+def _index_rows(rows: Sequence[dict], repo: str, mod: object) -> "tuple[dict | None, str | None]":
+    """Map `(norm(repo, file), line, claim)` -> normalized row; reject duplicate keys."""
+    by_key = {}
+    for row in rows:
+        nf = mod.norm(repo, row["file"])
+        key = (nf, row["line"], row["claim"])
+        if key in by_key:
+            return None, "duplicate finding key %s:%d" % (nf, row["line"])
+        by_key[key] = dict(row, file=nf)
+    return by_key, None
+
+
+def _check_preserved(first_by_key: dict, second_rows: Sequence[dict], repo: str, mod: object) -> "str | None":
+    """Return None when SECOND_ROWS keeps every key of FIRST_BY_KEY unchanged once, else the failed check's reason."""
+    second_by_key, dup = _index_rows(second_rows, repo, mod)
+    if dup:
+        return "second answer repeats a finding (%s)" % dup
+    for key, row1 in first_by_key.items():
+        if key not in second_by_key:
+            return "second answer omits prior finding %s:%d" % (key[0], key[1])
+        if second_by_key[key] != row1:
+            return "second answer alters prior finding %s:%d" % (key[0], key[1])
+    return None
+
+
+def _turn_timeout(timeout: object, round_deadline: "float | None") -> object:
+    if round_deadline is None:
+        return timeout
+
+    def remaining() -> float:
+        left = round_deadline - time.monotonic()
+        if left <= 0:
+            ex = v.Refused("vendor review exceeded its time cap")
+            ex.turn_cap = True
+            raise ex
+        return left
+    return remaining
+
+
+def _time_left(timeout: object, round_deadline: "float | None") -> float:
+    if round_deadline is not None:
+        return max(0.0, round_deadline - time.monotonic())
+    try:
+        val = timeout() if callable(timeout) else timeout
+        return float(val)
+    except v.Refused as ex:
+        if getattr(ex, "turn_cap", False):
+            return 0.0
+        raise
+
+
+def _second_incomplete_held(err: v.Held) -> v.Held:
+    """Bounded held error for a reviewer still INCOMPLETE after its one continuation turn."""
+    prefix = "held: vendor review coverage incomplete (one more turn was tried): "
+    summary = (getattr(err, "incomplete_summary", None) or "").strip()
+    if not summary:
+        summary = _sanitize_line(str(err).removeprefix(_HOLD_PREFIX))
+    out = v.Held(prefix + summary[:max(0, _HOLD_MAX - len(prefix))].rstrip())
+    out.code = "other"
+    return out
+
+
+def _retry_failed(why: object, err: v.Held) -> v.Held:
+    """Bounded held error when the one more turn itself failed: WHY, then the first answer's own reason."""
+    prefix = "held: vendor review coverage incomplete (one more turn was tried and failed: %s): " % _sanitize_line(str(why))[:140]
+    out = v.Held(prefix + err.incomplete_summary[:max(0, _HOLD_MAX - len(prefix))].rstrip())
+    out.code = "other"
+    return out
+
+
+@contextlib.contextmanager
+def _keep_hold(err: v.Held, spent: "Callable[[], bool]") -> "Iterator[None]":
+    """Around the one more turn and its receipt: a hold and the launcher's stop keep their own ends; any other failure,
+    a clock the turn ran out included (Codex's TimeoutExpired, whose words are its whole argv), must not lose the hold ERR
+    the first answer earned (a narrow round would read it as one that never ran)."""
+    try:
+        yield
+    except (OSError, subprocess.TimeoutExpired, v.Refused) as ex:
+        if isinstance(ex, v.Held) or v._stopped(ex):
+            raise
+        late = isinstance(ex, subprocess.TimeoutExpired) or getattr(ex, "turn_cap", False) or spent()
+        raise _retry_failed("it ran out of time" if late else ex, err) from ex
+
+
+def _note_names(note: str, path: str, wt: "str | Path", repeated: bool = False) -> bool:
+    """True where an outside NOTE names the checkout's own PATH as a whole path, whatever stands beside it (a line
+    range, a reason, a second file); a longer path that only ends or starts with it is another file, and
+    `<commit>:<path>` another source. A REPEATED note, which the first
+    answer held already and the second had to keep, counts only where its source itself starts with PATH: one that
+    mentions it inside another source (`commit <sha> of <path>`) could never be satisfied."""
+    for root in {str(wt), os.path.realpath(str(wt))}:
+        note = note.replace(root.rstrip("/") + "/", "")
+    before = r"^Not read: [`'\"]*" if repeated else r"(?<![\w./:-])"
+    return bool(re.search(before + r"(?:\./)?" + re.escape(path) + r"(?![\w/-]|\.\w)", note))
+
+
+def _retry_held(why: str) -> v.Held:
+    """Bounded held error when a continuation report fails save, format, or retention checks."""
+    prefix = "held: vendor review continuation rejected: "
+    clean_why = _sanitize_line(why)
+    out = v.Held(prefix + clean_why[:max(0, _HOLD_MAX - len(prefix))].rstrip())
+    out.code = "other"
+    return out
+
+
+def _incomplete_continue_prompt(key: str, narrow: object = None) -> str:
+    scope = "narrow review slice" if narrow else "review scope"
+    return (
+        CONTINUE_TAG + " from the original build intent, " + scope + ", and the unread files you named.\n\n"
+        "Finish all remaining required reads inside this repository under the same read-only and coverage rules.\n"
+        "Return one complete final report with no extra prose, fences or format shortcuts: repeat verbatim every "
+        "finding from your previous answer unchanged once (four plain lines per finding: "
+        "`file:line — [S1|S2|S3] claim`, `verdict: WRONG|OK-BUT|UNVERIFIABLE|STALE-REASON`, `evidence: ...`, `fix: ...`), "
+        "plus any new findings, and repeat every prior `Not read: <source> (outside this repository)` line once as a "
+        "separate trailing block of adjacent lines after a single blank line (or `NO_FINDINGS` with optional such notes "
+        "if you had zero prior findings and found no defects).\n"
+        "Begin the evidence and fix text with a word (no opening backtick, quote, bracket or dash), end the claim with no "
+        "backtick or asterisk, write the head with an em dash, and give a root file with no dot in its name as `./Makefile`.\n"
+        "If any required read inside this repository is still incomplete, emit another `INCOMPLETE:` declaration "
+        "(`INCOMPLETE: UNREAD [...]` or `INCOMPLETE: REFUSED ...`) instead of reporting clean.\n"
+    )
 
 
 def clean(text):
@@ -451,6 +763,69 @@ def read_prompt(role: str, base: str = "base", wt: str = ".", items: str = "", i
     return prompt
 
 
+def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: str, err: v.Held,
+                         *, wt: Path, cli: str, out: Path, origin: str, model: str, role: dict, narrow: object,
+                         timeout: object, round_deadline: "float | None", turn_timeout: object,
+                         on_pid: object, on_thread: object, on_usage: object, home: object, launcher: object,
+                         mod: object, cost: dict, efforts: dict, turns: list) -> str:
+    """Try one in-conversation continuation for an eligible UNREAD coverage hold, or re-raise ERR."""
+    if key not in RETRY_ROLES or not getattr(err, "incomplete_saved", False):
+        raise err
+    conv = result.get("conversation")
+    if not isinstance(conv, str) or not conv.strip():
+        raise err
+    extracted = _extract_unread(text)
+    if extracted is None or not _valid_unread_paths(extracted[0], wt):
+        raise err
+    first_parsed = _parse_strict_reviewer(extracted[1], mod, allow_empty=True, allow_clean=False)
+    if first_parsed is None:
+        raise err
+    first_rows, first_notes = first_parsed
+    first_by_key, dup = _index_rows(first_rows, str(wt), mod)
+    if dup or _time_left(timeout, round_deadline) < INCOMPLETE_RETRY_FLOOR:
+        raise err
+    v.add_cost(cost, result["cost"])
+    t0 = time.monotonic()
+    with _keep_hold(err, lambda: _time_left(timeout, round_deadline) <= 0):
+        res2 = v.turn(role["provider"], wt, _incomplete_continue_prompt(key, narrow=narrow),
+                      review=True, continue_review=True, conversation=conv, prior_usage=result["cost"], origin=origin,
+                      model=role["model"], effort=planned, on_pid=on_pid, on_thread=on_thread,
+                      on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
+        secs2 = time.monotonic() - t0
+        res2["role"] = v.role_receipt(role, res2, planned)
+        ran(efforts, key + "_continue", planned, res2)
+        v.save(out / (key + ".continue.role.json"), res2["role"])
+        turns.append(turn_record(name + "-continue", cli, model, planned, res2, secs2))
+        if res2.get("conversation") != conv:
+            raise v.Refused("review continuation conversation changed or missing")
+        text2 = res2["last_answer"]
+        v.fence(wt, cli, origin, text2)
+    continue_path = out / (key + ".continue.md")
+    try:
+        complete(text2, continue_path)
+    except v.Held as err2:
+        raise _second_incomplete_held(err2) from err2
+    try:
+        continue_path.write_text(text2)
+    except OSError as ex:
+        raise _retry_held("could not save %s (%s)" % (continue_path.name, type(ex).__name__)) from ex
+    second_parsed = _parse_strict_reviewer(text2, mod, allow_empty=False, allow_clean=not first_rows)
+    if second_parsed is None:
+        raise _retry_held("second answer is not in canonical reviewer format")
+    second_rows, second_notes = second_parsed
+    if not set(first_notes).issubset(second_notes):
+        raise _retry_held("second answer omits a prior outside-repository note")
+    for declared in extracted[0]:
+        # proved a regular file of this checkout above, so "outside this repository" is no reason not to have read it
+        if any(_note_names(noted, declared, wt, repeated=noted in first_notes) for noted in second_notes):
+            raise _retry_held("second answer still leaves %s unread" % declared)
+    why = _check_preserved(first_by_key, second_rows, str(wt), mod)
+    if why:
+        raise _retry_held(why)
+    v.add_cost(cost, res2["cost"])
+    return text2
+
+
 def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout, home, narrow=None, intent="", role=None,
             intent_at=None, session="", principal=False, launcher=None, on_thread=None):
     gate = v.common.tool("review-gate")
@@ -478,6 +853,8 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
         # the cap is that of the CLI the role turn runs on, measured on the text role_turn sends
         return with_intent(prompt, intent, role["provider"], wrap=lambda p: v.role_prompt(role, p), at=intent_at, wt=wt,
                            parts=parts, who=who)
+    round_deadline = None if callable(timeout) else time.monotonic() + float(timeout)
+    turn_timeout = _turn_timeout(timeout, round_deadline)
     for key, default in (("reviewer", "reviewer-high"), ("code_review", "code-reviewer")):
         if isinstance(p.get(key), dict) and "agent" in p[key] and p[key]["agent"] is None:
             path = out / (key + ".md")
@@ -493,9 +870,11 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                        [("narrow round's scope", narrow_note(narrow))] if narrow else ())
         planned = ((p.get(key) or {}).get("effort") if (p.get(key) or {}).get("effort") in ("high", "xhigh")
                    else (p.get(key) or {}).get("level") or effort)
+        if round_deadline is not None:
+            turn_timeout()
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin,
-                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, effort=planned, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, effort=planned, launcher=launcher)
         secs = time.monotonic() - t0
         ran(efforts, key, planned, result)
         v.save(out / (key + ".role.json"), result["role"])
@@ -504,7 +883,19 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
                         "effort": turns[-1]["efforts"]["run"]})
         text = result["last_answer"]
         v.fence(wt, cli, origin, text)
-        complete(text, out / (key + ".incomplete.md"))
+        try:
+            complete(text, out / (key + ".incomplete.md"))
+        except v.Held as err:
+            text = _continue_incomplete(
+                key, name, planned, result, text, err, wt=wt, cli=cli, out=out, origin=origin,
+                model=model, role=role, narrow=narrow, timeout=timeout, round_deadline=round_deadline,
+                turn_timeout=turn_timeout, on_pid=on_pid, on_thread=on_thread, on_usage=on_usage,
+                home=home, launcher=launcher, mod=mod, cost=cost, efforts=efforts, turns=turns,
+            )
+            path = out / (key + ".md")
+            path.write_text(text)
+            reports.append(path)
+            continue
         v.add_cost(cost, result["cost"])
         if not text.strip():   # nothing to reformat: a turn that ended with no report
             raise v.Refused("%s report is blank" % key.replace("_", " "))
@@ -516,9 +907,11 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
             # unasked); complete() above has already held one that declares incomplete coverage.
             if not seen and not clean(text):
                 first = text
+                if round_deadline is not None:
+                    turn_timeout()
                 t0 = time.monotonic()
                 again = v.role_turn(role, wt, turn_name(topic, "reformat") + REFORMAT + text, review=True, origin=origin, effort=effort,
-                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
                 secs = time.monotonic() - t0
                 ran(efforts, "reformat", effort, again)
                 v.save(out / "reformat.role.json", again["role"])
@@ -535,10 +928,12 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
             findings = mod.parse_code_review(text)
             if findings is None and not clean(text):
                 first = text
+                if round_deadline is not None:
+                    turn_timeout()
                 t0 = time.monotonic()
                 again = v.turn(cli, wt, turn_name(topic, "reformat") + CODE_REFORMAT + text,
                                review=True, origin=origin, model=model, effort="high",
-                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                               on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
                 secs = time.monotonic() - t0
                 ran(efforts, "code_reformat", "high", again)
                 turns.append(turn_record("code-reformat", cli, model, "high", again, secs))
@@ -574,9 +969,11 @@ def _review(wt, cli, out, base, origin, model, effort, on_pid, on_usage, timeout
         prompt = turn_name(topic, "verify") + read_prompt("verifier", base=base, items=items, narrow=narrow)
         prompt = carry(prompt, "verifier", [("findings", items)] +
                        ([("narrow round's scope", narrow.get("findings") or "")] if narrow else []))
+        if round_deadline is not None:
+            turn_timeout()
         t0 = time.monotonic()
         result = v.role_turn(role, wt, prompt, review=True, origin=origin, effort=effort,
-                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout, home=home, launcher=launcher)
+                        on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=turn_timeout, home=home, launcher=launcher)
         secs = time.monotonic() - t0
         ran(efforts, "verifier", effort, result)
         v.save(out / "verifier.role.json", result["role"])

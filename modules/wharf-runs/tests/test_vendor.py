@@ -906,8 +906,11 @@ assert not any(k.startswith('DISPATCH_') and k not in ('DISPATCH_DEPTH','DISPATC
 assert os.environ.get('DISPATCH_DEPTH','').isdigit() and int(os.environ['DISPATCH_DEPTH'])>=1
 mode='build'
 review_sub=bool(a) and a[0]=='review'   # the real CLI's review mode: it answers in its own shape (probed, 0.166.0)
+resumed_tid=None
 if review_sub: a.pop(0)
-elif a and a[0]=='resume': mode='resume'; a.pop(0); assert a.pop(0)=='builder-thread'
+elif a and a[0]=='resume':
+    mode='resume'; a.pop(0); resumed_tid=a.pop(0)
+    assert resumed_tid=='builder-thread' or resumed_tid.startswith('review-'), resumed_tid
 assert a==['-'], a
 prompt=sys.stdin.read(); assert len(prompt.encode())<=65536
 # keel's sheep_gate titles the row from this: a fresh turn's name line, never the caller's name nor a resume's
@@ -916,11 +919,12 @@ assert os.environ.get('PLAN_SESSION_NAME')==(first if named and mode!='resume' e
 assert bool(os.environ.get('PLAN_SESSION_LAUNCH'))==bool(os.environ.get('PLAN_SESSION_NAME'))
 fs=[x for x in conf if x.startswith('permissions.regatta-fence.filesystem=')][0]
 own=json.dumps(os.path.realpath(flags['-C']))
+review_cont='Continue your previous review in this same conversation' in prompt
 if prompt.startswith('You judge one git merge.'):   # queue-no-eat S14: a merge judge, a read-only turn
     mode='judge'
     assert own+'="read"' in fs and own+'="write"' not in fs, fs
     assert 'permissions.regatta-fence.extends=":read-only"' in conf, conf
-elif 'perform that review' in prompt or 'fresh verifier' in prompt or 'You reformat a review' in prompt:
+elif 'perform that review' in prompt or 'fresh verifier' in prompt or 'You reformat a review' in prompt or review_cont:
     mode='review'
     assert own+'="read"' in fs and own+'="write"' not in fs, fs
     assert 'permissions.regatta-fence.extends=":read-only"' in conf, conf
@@ -950,7 +954,11 @@ def write_result(mode):
 if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
     exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
 effort=next((x.split('=',1)[1].strip('"') for x in conf if x.startswith('model_reasoning_effort=')),None)
+prior_n=len(open(os.environ['AUDIT']).readlines()) if pathlib.Path(os.environ['AUDIT']).exists() else 0
+audit_conv=(resumed_tid if (mode=='review' and resumed_tid and resumed_tid.startswith('review-'))
+            else ('review-'+str(prior_n+1) if mode=='review' else 'builder-thread'))
 with open(os.environ['AUDIT'],'a') as out: out.write(json.dumps({'mode':mode,'prompt':prompt,'effort':effort,'model':flags['-m'],
+    'conversation':audit_conv,'resumed':resumed_tid,
     'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),
     'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),'tmpdir':os.environ.get('TMPDIR',''),
     'result_tool':os.environ.get('BUILD_RESULT_TOOL',''),
@@ -998,9 +1006,17 @@ if mode=='merge':   # merge-hold-heal D1-B: a fresh turn of the builder's own CL
     print(json.dumps({'type':'turn.completed','usage':{'input_tokens':7,'output_tokens':3}}))
     sys.exit(0)
 if mode=='review':
-    thread='review-'+str(len(open(os.environ['AUDIT']).readlines()))
+    thread=audit_conv
+    if review_cont and os.environ.get('REVIEW_CONTINUE_LIMIT'):
+        print(json.dumps({'type':'thread.started','thread_id':thread}))
+        print(json.dumps({'type':'turn.failed','error':{'message':"You've hit your usage limit"}}))
+        sys.exit(1)
     if 'You reformat a review' in prompt:
         text=os.environ['CODE_REFORMATTED'] if 'JSON findings list' in prompt and 'CODE_REFORMATTED' in os.environ else os.environ.get('REFORMATTED','NO_FINDINGS')
+    elif review_cont:
+        text=os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
+        if os.environ.get('REVIEW_CONTINUE_CTRL'):
+            text=text.replace('__CTRL__','\x00\x1b\x7f')
     elif 'Role: code_review.' in prompt:
         assert 'answer NO_FINDINGS' not in prompt, 'the code reviewer is asked for a JSON list only'
         text=os.environ.get('CODE_REVIEW_TEXT','[]')
@@ -1015,6 +1031,7 @@ if mode=='review':
         if os.environ.get('NARROW_KILL') and 'narrow round past the review cap' in prompt:
             import signal, time; os.kill(os.getppid(), signal.SIGTERM); time.sleep(30)   # a bootout mid-round
         if os.environ.get('NARROW_PROSE') and 'narrow round past the review cap' in prompt: text='looks fine to me'
+        elif os.environ.get('NARROW_INCOMPLETE_TEXT') and 'narrow round past the review cap' in prompt: text=os.environ['NARROW_INCOMPLETE_TEXT']
         else: text='NO_FINDINGS' if 'narrow round past the review cap' in prompt and not unfixed else 'f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
     elif f.read_text().strip()=='bad' or os.environ.get('ALWAYS_FIND'): text='f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
     else: text='NO_FINDINGS'
@@ -1127,7 +1144,9 @@ else:
     write_result(mode)
 if review_sub: text='Review comment:\n\n- [P1] Restore it — f.py:1-1\n  The real shape, which no parser here reads.'
 if os.environ.get('STDERR_TEXT'): sys.stderr.write(os.environ['STDERR_TEXT']+'\n')
-print(json.dumps({'type':'thread.started','thread_id':thread}))
+if not (review_cont and os.environ.get('CODEX_OMIT_RESUME_THREAD')):
+    emitted_tid = os.environ['CODEX_RESUME_THREAD'] if (review_cont and os.environ.get('CODEX_RESUME_THREAD')) else thread
+    print(json.dumps({'type':'thread.started','thread_id':emitted_tid}))
 if os.environ.get('RETRY_BLIP'): print(json.dumps({'type':'error','message':'Reconnecting... 1/2'}))
 if thread=='builder-thread':   # a command run to its end is no open one; OPEN_COMMAND leaves one started, never completed
     print(json.dumps({'type':'item.started','item':{'id':'c1','type':'command_execution','command':'ls','status':'in_progress'}}))
@@ -1135,7 +1154,8 @@ if thread=='builder-thread':   # a command run to its end is no open one; OPEN_C
     if os.environ.get('OPEN_COMMAND') and mode=='build':
         print(json.dumps({'type':'item.started','item':{'id':'c2','type':'command_execution','command':'bash tests/check.sh','status':'in_progress'}}))
 print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':text}}))
-print(json.dumps({'type':'turn.completed','usage':{'input_tokens':10,'output_tokens':5}}))
+turns_so_far=2 if mode=='review' and review_cont else 1   # codex 0.166.0 reports a resumed thread's running total
+print(json.dumps({'type':'turn.completed','usage':{'input_tokens':10*turns_so_far,'output_tokens':5*turns_so_far}}))
 if os.environ.get('FAIL_EXEC'): print(json.dumps({'type':'turn.failed','error':{'message':'fixture failure'}}))
 '''
 
@@ -2768,6 +2788,686 @@ class TurnNameTests(unittest.TestCase):
         self.assertEqual(vendorreview.turn_topic(wt),'the-topic')
         subprocess.run(['git','checkout','-q','--detach'],**g)
         self.assertEqual(vendorreview.turn_topic(wt),'folder-topic')
+
+
+class ReviewUnreadContinueTests(unittest.TestCase):
+    """S1 of docs/review-unread-files-redo-2026-12-25.md: declaration, eligibility, strict reviewer repetition,
+    deadline/floor, save failures, no-ID/near-cap behavior, and non-retryable callers."""
+
+    def _gate(self):
+        import vendorreview
+        return vendorreview.common.load_source('vendor_review_gate_u', str(vendorreview.v.common.tool('review-gate')))
+
+    def test_unread_declaration_and_path_eligibility(self):
+        import vendorreview
+        self.assertIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('reviewer'))
+        self.assertIn('INCOMPLETE: REFUSED', vendorreview.role_prompt('reviewer'))
+        self.assertNotIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('code_review'))
+        self.assertNotIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('verifier'))
+        with tempfile.TemporaryDirectory(dir=T) as td:
+            wt = Path(td) / 'wt'
+            ext = Path(td) / 'ext'
+            (wt / 'sub').mkdir(parents=True)
+            (wt / '.git').mkdir()
+            (wt / '.git' / 'config').write_text('[core]\n')
+            (wt / 'sub' / '.git').mkdir()
+            (wt / 'sub' / '.git' / 'HEAD').write_text('ref: refs/heads/main\n')
+            ext.mkdir()
+            (wt / 'f.py').write_text('x = 1\n')
+            (wt / 'denied.py').write_text('y = 2\n')
+            (wt / 'sub' / 'a.py').write_text('z = 3\n')
+            (ext / 'outside.py').write_text('o = 1\n')
+            (wt / 'link_ext.py').symlink_to(ext / 'outside.py')
+            (wt / 'link_in.py').symlink_to(wt / 'f.py')
+            (wt / 'link_dir').symlink_to(wt / 'sub')
+            noaccess = wt / 'sealed'
+            noaccess.mkdir()
+            (noaccess / 'secret.py').write_text('s = 1\n')
+            noaccess.chmod(0o000)
+            try:
+                # Exact UNREAD first, last, or alone qualifies, including an in-tree file named denied.py.
+                for sample, want_paths in (
+                    ('INCOMPLETE: UNREAD ["denied.py"]', ['denied.py']),
+                    ('f.py:1 — [S2] bug\nverdict: WRONG\nevidence: e\nfix: f\n\nINCOMPLETE: UNREAD ["sub/a.py","denied.py"]',
+                     ['sub/a.py', 'denied.py']),
+                    ('INCOMPLETE: UNREAD ["f.py"]\n\nf.py:1 — [S2] bug\nverdict: WRONG\nevidence: e\nfix: f', ['f.py']),
+                ):
+                    got = vendorreview._extract_unread(sample)
+                    self.assertIsNotNone(got, sample)
+                    self.assertEqual(got[0], want_paths)
+                    self.assertTrue(vendorreview._valid_unread_paths(got[0], wt), sample)
+
+                # Refused, mixed, prose, decorated, trailing prose, multiple, middle, empty or non-string arrays reject.
+                for bad in (
+                    'INCOMPLETE: REFUSED sandbox denied f.py',
+                    'INCOMPLETE: unread f.py',
+                    '**INCOMPLETE: UNREAD ["f.py"]**',
+                    '- INCOMPLETE: UNREAD ["f.py"]',
+                    'INCOMPLETE: UNREAD ["f.py"] ran out of time',
+                    'INCOMPLETE: UNREAD []',
+                    'INCOMPLETE: UNREAD [""]',
+                    'INCOMPLETE: UNREAD [123]',
+                    'INCOMPLETE: UNREAD ["f.py"]\nINCOMPLETE: UNREAD ["denied.py"]',
+                    'INCOMPLETE: REFUSED x\nINCOMPLETE: UNREAD ["f.py"]',
+                    'INCOMPLETE: UNREAD ["f.py"]\nINCOMPLETE: REFUSED x',
+                    'f.py:1 — [S2] a\nINCOMPLETE: UNREAD ["f.py"]\nverdict: WRONG',
+                    '```\nINCOMPLETE: UNREAD ["f.py"]\n```',
+                    'INCOMPLETE: UNREAD ["f.py"\t]',
+                ):
+                    self.assertIsNone(vendorreview._extract_unread(bad), bad)
+
+                # Outside notes alone never declare incomplete.
+                self.assertEqual(
+                    vendorreview.complete('NO_FINDINGS\n\nNot read: ../other (outside this repository)\n'),
+                    'NO_FINDINGS\n\nNot read: ../other (outside this repository)\n',
+                )
+
+                # Reject absolute, home, URL, backslash, control, empty, dot, parent, .git, symlink, missing, dir, inaccessible.
+                for bad_path in (
+                    '/etc/passwd', str(wt / 'f.py'), '~user/f.py', '~', 'file:///etc/passwd', 'https://example.invalid/a.py',
+                    'sub\\a.py', 'f.py\x00', 'f.py\x1b', 'f.py\x7f', 'sub//a.py', 'sub/', './f.py', '.', '..', '../ext/outside.py',
+                    'sub/../f.py', '.git', '.git/config', 'sub/.git/HEAD', '.GIT/config', 'link_ext.py', 'link_in.py',
+                    'link_dir/a.py', 'missing.py', 'sub', 'f.py/child',
+                    *(['sealed/secret.py'] if os.geteuid() != 0 else []),   # root looks inside a mode-0 folder
+                ):
+                    self.assertFalse(vendorreview._valid_unread_paths([bad_path], wt), bad_path)
+            finally:
+                noaccess.chmod(0o700)
+
+    def test_strict_reviewer_roundtrip_and_preservation(self):
+        import vendorreview
+        mod = self._gate()
+        a = 'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA'
+        b = 'g.py:4 — [S1] bug B\nverdict: OK-BUT\nevidence: eB\nfix: fixB'
+        c = 'f.py:1 — [S3] bug C at same line\nverdict: UNVERIFIABLE\nevidence: eC\nfix: fixC'
+        note1 = 'Not read: ../ext/lib.py (outside this repository)'
+        note2 = 'Not read: 448daf5 (outside this repository)'
+
+        # Valid Turn 1: empty, findings, outer whitespace, and trailing outside notes after a blank line.
+        self.assertEqual(vendorreview._parse_strict_reviewer('', mod, allow_empty=True, allow_clean=False), ([], []))
+        self.assertEqual(vendorreview._parse_strict_reviewer(note1, mod, allow_empty=True, allow_clean=False), ([], [note1]))
+        p1 = vendorreview._parse_strict_reviewer('  ' + a + '\n\n' + b + '\n\n' + note1 + '\n', mod,
+                                                 allow_empty=True, allow_clean=False)
+        self.assertIsNotNone(p1)
+        rows1, notes1 = p1
+        self.assertEqual(len(rows1), 2)
+        self.assertEqual(notes1, [note1])
+        idx1, dup = vendorreview._index_rows(rows1, '/repo', mod)
+        self.assertIsNone(dup)
+
+        # Reorder A and B, append C at A's line, normalize ./f.py, and keep prior note plus a new one -> passes.
+        a_dot = './f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA'
+        p2 = vendorreview._parse_strict_reviewer(b + '\n\n' + a_dot + '\n\n' + c + '\n\n' + note1 + '\n' + note2,
+                                                 mod, allow_empty=False, allow_clean=False)
+        self.assertIsNotNone(p2)
+        self.assertIsNone(vendorreview._check_preserved(idx1, p2[0], '/repo', mod))
+        self.assertTrue(set(notes1).issubset(p2[1]))
+
+        # Rejection shapes (including round-two findings 2, 3, 6, 7 and arbitrary trailing text after NO_FINDINGS).
+        for bad in (
+            'NO_FINDINGS\nExtra prose.',
+            'NO_FINDINGS\n' + note1,
+            a + '\n' + note1,
+            a + '\n\n' + note1 + '\n' + note1,
+            a + '\n\nExtra trailing prose.',
+            'f.py:1-3 — [S2] range\nverdict: WRONG\nevidence: e\nfix: f',
+            'f.py:0 — [S2] zero line\nverdict: WRONG\nevidence: e\nfix: f',
+            '`f.py:1` — [S2] backticks\nverdict: WRONG\nevidence: e\nfix: f',
+            'f.py:1 — [S2] fenced\nverdict: WRONG\nevidence: ```x```\n```\nfix: f',
+            'f.py:1 — [S2] repeated\nverdict: WRONG\nevidence: e1\nevidence: e2\nfix: f',
+            # Round-two finding 2: paragraph / bullets before late fix
+            'f.py:1 — [S2] race\nverdict: WRONG\nevidence: callers:\n\n- path A\n- path B\n\nfix: add Lock()',
+            # Round-two finding 3 & 7: mixed verdict and verdict-less blocks (first or second)
+            'f.py:1 — [S2] verdictless\nevidence: e1\nfix: f1\n\n' + b,
+            a + '\n\ng.py:2 — [S2] verdictless\nevidence: e2\nfix: f2',
+            # Round-two finding 6: blank-separated note hiding later evidence and fix
+            'f.py:1 — [S2] race\nverdict: WRONG\n\nExtra note before evidence.\n\nevidence: e1\nfix: f1',
+        ):
+            self.assertIsNone(vendorreview._parse_strict_reviewer(bad, mod, allow_empty=False, allow_clean=True), bad)
+        self.assertIsNone(vendorreview._parse_strict_reviewer('NO_FINDINGS', mod, allow_empty=True, allow_clean=False))
+        self.assertIsNone(vendorreview._parse_strict_reviewer('', mod, allow_empty=False, allow_clean=True))
+        self.assertEqual(vendorreview._parse_strict_reviewer('NO_FINDINGS\n\n' + note1, mod, allow_empty=False, allow_clean=True),
+                         ([], [note1]))
+
+        # Preservation failures: missing A, replace A with D at equal count, repeat A twice (same or diff severity),
+        # alter severity/verdict/evidence/fix, or answer clean when Turn 1 had findings.
+        for bad_t2 in (
+            b,
+            b + '\n\nd.py:9 — [S2] bug D\nverdict: WRONG\nevidence: eD\nfix: fixD',
+            a + '\n\n' + a + '\n\n' + b,
+            a + '\n\nf.py:1 — [S1] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA\n\n' + b,
+            'f.py:1 — [S1] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA\n\n' + b,
+            'f.py:1 — [S2] bug A\nverdict: OK-BUT\nevidence: eA\nfix: fixA\n\n' + b,
+            'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: changed\nfix: fixA\n\n' + b,
+            'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: changed\n\n' + b,
+        ):
+            parsed = vendorreview._parse_strict_reviewer(bad_t2, mod, allow_empty=False, allow_clean=False)
+            self.assertIsNotNone(parsed, bad_t2)
+            self.assertIsNotNone(vendorreview._check_preserved(idx1, parsed[0], '/repo', mod), bad_t2)
+        self.assertIsNone(vendorreview._parse_strict_reviewer('NO_FINDINGS', mod, allow_empty=False, allow_clean=False))
+
+    def test_budget_deadline_save_failure_no_id_near_cap_and_callers(self):
+        import vendorreview
+        with tempfile.TemporaryDirectory(dir=T) as td:
+            root = Path(td)
+            wt = root / 'wt'
+            wt.mkdir()
+            cfg = root / 'gitconfig'
+            cfg.write_text('[user]\nname = test\nemail = test@example.invalid\n')
+            ge = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg))
+            subprocess.run(['git', 'init', '-qb', 'main', str(wt)], check=True, env=ge)
+            (wt / 'f.py').write_text('x = 1\n')
+            subprocess.run(['git', '-C', str(wt), 'add', 'f.py'], check=True, env=ge)
+            subprocess.run(['git', '-C', str(wt), 'commit', '-qm', 'base'], check=True, env=ge)
+            (wt / 'f.py').write_text('x = 2\n' * 160)
+            (wt / 'denied.py').write_text('d = 1\n')
+            subprocess.run(['git', '-C', str(wt), 'add', 'f.py', 'denied.py'], check=True, env=ge)
+            subprocess.run(['git', '-C', str(wt), 'commit', '-qm', 'chg'], check=True, env=ge)
+
+            role = {'site': 'vendor.review', 'provider': 'codex', 'model': 'm1', 'effort': 'high', 'fallback': 'other'}
+            cost_one = {'openai': {'input_tokens': 10, 'output_tokens': 5}, 'anthropic': {'input_tokens': 0, 'output_tokens': 0}}
+
+            # 1) Fresh-conversation guard stays intact on role_turn and on turn without continue_review=True.
+            with patch.object(vendorreview.v, 'fence', return_value=None):
+                with self.assertRaises(v.Refused):
+                    v.role_turn(role, wt, 'see-review-x\n\np', review=True, conversation='review-1', continue_review=True)
+                with self.assertRaises(v.Refused):
+                    v.turn('codex', wt, 'p', review=True, conversation='review-1')
+
+            # 2) Fake clock / callback at 0, 119, 120, expired turn_cap callback, and decaying numeric deadline.
+            def expired_cb():
+                err = v.Refused('turn_cap reached')
+                err.turn_cap = True
+                raise err
+
+            for tmo, expect_retry in ((lambda: 0, False), (lambda: 119, False), (expired_cb, False), (lambda: 120, True)):
+                out = root / ('tmo-%s' % id(tmo))
+                seen = []
+
+                def fake_role_turn(r, w, prompt, **kw):
+                    seen.append(('fresh', kw['timeout']))
+                    ans = 'INCOMPLETE: UNREAD ["denied.py"]' if len(seen) == 1 else '[]'
+                    return {'conversation': 'review-1', 'last_answer': ans, 'cost': cost_one, 'effort': 'high', 'role': r}
+
+                def fake_turn(cli, w, prompt, **kw):
+                    seen.append(('cont', kw['conversation'], kw['continue_review'], kw['review']))
+                    return {'conversation': kw['conversation'], 'last_answer': 'NO_FINDINGS', 'cost': cost_one, 'effort': 'high'}
+
+                with patch.object(vendorreview.v, 'role_turn', side_effect=fake_role_turn), \
+                     patch.object(vendorreview.v, 'turn', side_effect=fake_turn), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    if expect_retry:
+                        res = vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role, timeout=tmo)
+                        self.assertEqual(res['raised'], 0)
+                        self.assertEqual(seen[1], ('cont', 'review-1', True, True))
+                    else:
+                        with self.assertRaises(v.Held) as cm:
+                            vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role, timeout=tmo)
+                        self.assertEqual(cm.exception.code, 'other')
+                        self.assertNotIn('one more turn was tried', str(cm.exception))
+                        self.assertEqual(len(seen), 1)
+
+            # Numeric deadline decaying across Turn 1 (200s total: 81s elapsed -> 119s skips; 80s elapsed -> 120s allows).
+            for elapsed, expect_retry in ((81.0, False), (80.0, True)):
+                clock = [1000.0]
+                seen_timeouts = []
+                out = root / ('num-%d' % int(elapsed))
+
+                def fake_role_turn_num(r, w, prompt, **kw):
+                    seen_timeouts.append(kw['timeout']())
+                    if len(seen_timeouts) == 1:
+                        clock[0] += elapsed
+                        return {'conversation': 'review-1', 'last_answer': 'INCOMPLETE: UNREAD ["denied.py"]',
+                                'cost': cost_one, 'effort': 'high', 'role': r}
+                    if 'Role: code_review.' in prompt:
+                        clock[0] += 5.0
+                        return {'conversation': 'review-2', 'last_answer': '[]', 'cost': cost_one, 'effort': 'high', 'role': r}
+                    return {'conversation': 'review-3',
+                            'last_answer': 'f.py:1 — [S2] bug\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none',
+                            'cost': cost_one, 'effort': 'high', 'role': r}
+
+                def fake_turn_num(cli, w, prompt, **kw):
+                    seen_timeouts.append(kw['timeout']())
+                    clock[0] += 10.0
+                    return {'conversation': 'review-1',
+                            'last_answer': 'f.py:1 — [S2] bug\nverdict: WRONG\nevidence: e\nfix: f',
+                            'cost': cost_one, 'effort': 'high'}
+
+                with patch.object(vendorreview.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     patch.object(vendorreview.v, 'role_turn', side_effect=fake_role_turn_num), \
+                     patch.object(vendorreview.v, 'turn', side_effect=fake_turn_num), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    if expect_retry:
+                        vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role, timeout=200)
+                        self.assertEqual(seen_timeouts, [200.0, 120.0, 110.0, 105.0])
+                    else:
+                        with self.assertRaises(v.Held) as cm:
+                            vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role, timeout=200)
+                        self.assertNotIn('one more turn was tried', str(cm.exception))
+                        self.assertEqual(seen_timeouts, [200.0])
+
+            # Expired numeric round deadline refuses with Refused(turn_cap=True) without starting another turn.
+            for bad_tmo in (0, -5):
+                called = []
+                with patch.object(vendorreview.v, 'role_turn', side_effect=lambda *a, **k: called.append(a)), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    with self.assertRaises(v.Refused) as cm:
+                        vendorreview.review(wt, 'codex', root / ('expired-%d' % bad_tmo), base='HEAD~1', role=role, timeout=bad_tmo)
+                self.assertTrue(getattr(cm.exception, 'turn_cap', False))
+                self.assertEqual(called, [])
+
+            clock_exp = [1000.0]
+            seen_exp = []
+
+            def overrun_turn(r, w, prompt, **kw):
+                seen_exp.append((prompt.partition('\n')[0], kw['timeout']()))
+                clock_exp[0] += 250.0
+                return {'conversation': 'review-1', 'last_answer': 'NO_FINDINGS', 'cost': cost_one, 'effort': 'high', 'role': r}
+
+            with patch.object(vendorreview.time, 'monotonic', side_effect=lambda: clock_exp[0]), \
+                 patch.object(vendorreview.v, 'role_turn', side_effect=overrun_turn), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                with self.assertRaises(v.Refused) as cm:
+                    vendorreview.review(wt, 'codex', root / 'expired-after-t1', base='HEAD~1', role=role, timeout=200)
+            self.assertTrue(getattr(cm.exception, 'turn_cap', False))
+            self.assertEqual(len(seen_exp), 1)
+            self.assertEqual(seen_exp[0][1], 200.0)
+
+            # Deadline expiring right before verifier refuses without starting verifier.
+            clock_ver = [2000.0]
+            seen_ver = []
+
+            def before_ver_turn(r, w, prompt, **kw):
+                seen_ver.append(prompt.partition('\n')[0])
+                if len(seen_ver) == 1:
+                    clock_ver[0] += 100.0
+                    return {'conversation': 'review-1',
+                            'last_answer': 'f.py:1 — [S2] bug\nverdict: WRONG\nevidence: e\nfix: f',
+                            'cost': cost_one, 'effort': 'high', 'role': r}
+                clock_ver[0] += 120.0
+                return {'conversation': 'review-2', 'last_answer': '[]', 'cost': cost_one, 'effort': 'high', 'role': r}
+
+            with patch.object(vendorreview.time, 'monotonic', side_effect=lambda: clock_ver[0]), \
+                 patch.object(vendorreview.v, 'role_turn', side_effect=before_ver_turn), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                with self.assertRaises(v.Refused) as cm:
+                    vendorreview.review(wt, 'codex', root / 'expired-before-ver', base='HEAD~1', role=role, timeout=200)
+            self.assertTrue(getattr(cm.exception, 'turn_cap', False))
+            self.assertEqual(len(seen_ver), 2)
+
+            # 3) Missing conversation ID on Turn 1 keeps original hold without retry or fallback.
+            out_noid = root / 'out-noid'
+            cont_called = []
+            with patch.object(vendorreview.v, 'role_turn',
+                              return_value={'conversation': None, 'last_answer': 'INCOMPLETE: UNREAD ["denied.py"]',
+                                            'cost': cost_one, 'effort': 'high', 'role': role}), \
+                 patch.object(vendorreview.v, 'turn', side_effect=lambda *a, **k: cont_called.append(1)), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                with self.assertRaises(v.Held) as cm:
+                    vendorreview.review(wt, 'codex', out_noid, base='HEAD~1', role=role)
+                self.assertEqual(cm.exception.code, 'other')
+                self.assertNotIn('one more turn was tried', str(cm.exception))
+                self.assertEqual(cont_called, [])
+
+            # 4) Failed first retention-file write skips retry; failed second write still holds bounded with marker or reason.
+            out_fail1 = root / 'out-fail1'
+            (out_fail1 / 'reviewer.incomplete.md').mkdir(parents=True)
+            with patch.object(vendorreview.v, 'role_turn',
+                              return_value={'conversation': 'review-1', 'last_answer': 'INCOMPLETE: UNREAD ["denied.py"]',
+                                            'cost': cost_one, 'effort': 'high', 'role': role}), \
+                 patch.object(vendorreview.v, 'turn', side_effect=lambda *a, **k: cont_called.append(1)), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                with self.assertRaises(v.Held) as cm:
+                    vendorreview.review(wt, 'codex', out_fail1, base='HEAD~1', role=role)
+                self.assertNotIn('one more turn was tried', str(cm.exception))
+                self.assertEqual(cont_called, [])
+
+            for t2_ans, want_sub in (('INCOMPLETE: still unread denied.py', 'one more turn was tried'),
+                                     ('NO_FINDINGS', 'could not save reviewer.continue.md')):
+                out_fail2 = root / ('out-fail2-' + str(len(t2_ans)))
+                (out_fail2 / 'reviewer.continue.md').mkdir(parents=True)
+                with patch.object(vendorreview.v, 'role_turn',
+                                  return_value={'conversation': 'review-1', 'last_answer': 'INCOMPLETE: UNREAD ["denied.py"]',
+                                                'cost': cost_one, 'effort': 'high', 'role': role}), \
+                     patch.object(vendorreview.v, 'turn',
+                                  return_value={'conversation': 'review-1', 'last_answer': t2_ans,
+                                                'cost': cost_one, 'effort': 'high'}), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    with self.assertRaises(v.Held) as cm:
+                        vendorreview.review(wt, 'codex', out_fail2, base='HEAD~1', role=role)
+                    self.assertEqual(cm.exception.code, 'other')
+                    self.assertIn(want_sub, str(cm.exception))
+                    self.assertFalse((out_fail2 / 'reviewer.md').exists())
+
+            # 5) Invalid / non-preserving Turn 2 holds bounded without format repair or merge, keeping both files.
+            out_drop = root / 'out-drop'
+            a_kept = 'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA'
+            unread = '\n\nINCOMPLETE: UNREAD ["denied.py"]'
+            note = '\n\nNot read: %s (outside this repository)'
+            for bad_t2, want_why, *t1_note in (
+                ('NO_FINDINGS', 'canonical reviewer format'),
+                ('g.py:2 — [S2] bug D\nverdict: WRONG\nevidence: eD\nfix: fixD', 'omits prior finding'),
+                ('f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: altered', 'alters prior finding'),
+                # a file just declared unread is no outside source, however the second answer spells it
+                *((a_kept + '\n\nNot read: ' + said + ' (outside this repository)', 'still leaves denied.py unread')
+                  for said in ('denied.py', './denied.py', '`denied.py`', str(wt / 'denied.py'), 'denied.py:200-900',
+                               'denied.py (ran out of time)', '../other/a.py, denied.py')),
+                # a note the first answer held already passes where it only mentions the file inside another source (the
+                # altered finding, judged after the notes, is what holds these) ...
+                *((a_kept.replace('fixA', 'altered') + note % said, 'alters prior finding', note % said)
+                  for said in ('1a2b3c4:denied.py', 'commit 1a2b3c4 of denied.py', "the overlay's denied.py")),
+                # ... and holds where its source is the file itself
+                *((a_kept + note % said, 'still leaves denied.py unread', note % said)
+                  for said in ('denied.py', '`denied.py`:200-900', str(wt / 'denied.py'))),
+            ):
+                t1_found = a_kept + ''.join(t1_note) + unread
+                d = out_drop / str(abs(hash(bad_t2)))
+                turns_called = []
+                with patch.object(vendorreview.v, 'role_turn',
+                                  side_effect=lambda *a, **k: (turns_called.append('role'),
+                                                               {'conversation': 'review-1', 'last_answer': t1_found,
+                                                                'cost': cost_one, 'effort': 'high', 'role': role})[1]), \
+                     patch.object(vendorreview.v, 'turn',
+                                  side_effect=lambda *a, **k: (turns_called.append('cont'),
+                                                               {'conversation': 'review-1', 'last_answer': bad_t2,
+                                                                'cost': cost_one, 'effort': 'high'})[1]), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    with self.assertRaises(v.Held) as cm:
+                        vendorreview.review(wt, 'codex', d, base='HEAD~1', role=role)
+                    self.assertEqual(cm.exception.code, 'other')
+                    self.assertIn(want_why, str(cm.exception))
+                    self.assertEqual(turns_called, ['role', 'cont'])
+                    self.assertEqual((d / 'reviewer.incomplete.md').read_text(), t1_found)
+                    self.assertEqual((d / 'reviewer.continue.md').read_text(), bad_t2)
+                    self.assertFalse((d / 'reviewer.md').exists())
+                    self.assertFalse((d / 'merged.md').exists())
+
+            # another file whose path only holds the declared one's stays an outside source
+            for said in ('../other/denied.py', '/else/denied.py', 'sub/denied.py', 'denied.py.bak', 'x-denied.py',
+                         '448daf5:denied.py'):
+                self.assertFalse(vendorreview._note_names('Not read: %s (outside this repository)' % said, 'denied.py', wt), said)
+
+            # 5b) The one more turn itself fails: the first hold stands, bounded, a spent clock included; a hold and a stop pass.
+            capped = v.Refused('codex turn exceeded its time cap')
+            capped.turn_cap = True
+            stopped = v.Refused('launcher stopped by signal 15')
+            for n, (raised, left, want) in enumerate((
+                (v.Refused('turn failed\x00 ' + 'z' * 900), 7200, 'turn failed z'), (OSError(28, 'turn failed zz'), 7200, 'turn failed z'),
+                (v.Refused('agy turn timed out'), 0, 'it ran out of time'), (capped, 7200, 'it ran out of time'),
+                (subprocess.TimeoutExpired('codex', 5), 7200, 'it ran out of time'),
+                (v.Tainted('the reviewer wrote a file'), 7200, None), (stopped, 7200, None),
+            )):
+                budget = [7200]
+
+                def failing_turn(*a, **k):
+                    budget[0] = left
+                    raise raised
+
+                with patch.object(vendorreview.v, 'role_turn',
+                                  return_value={'conversation': 'review-1', 'last_answer': t1_found,
+                                                'cost': cost_one, 'effort': 'high', 'role': role}), \
+                     patch.object(vendorreview.v, 'turn', side_effect=failing_turn), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    with self.assertRaises(Exception) as cm:
+                        vendorreview.review(wt, 'codex', root / ('failed-turn-%d' % n), base='HEAD~1', role=role,
+                                            timeout=lambda: budget[0])
+                if want is None:
+                    self.assertIs(cm.exception, raised)
+                    continue
+                said = str(cm.exception)
+                self.assertIsInstance(cm.exception, v.Held)
+                self.assertEqual(cm.exception.code, 'other')
+                self.assertIn('one more turn was tried and failed: ', said)
+                self.assertIn(want, said)
+                self.assertIn('UNREAD ["denied.py"]', said)
+                self.assertNotIn('\x00', said)
+                self.assertLessEqual(len(said), vendorreview._HOLD_MAX)
+
+            # 6) Near-cap first prompt on both Codex and Antigravity sends a short follow-up fitting both wrapped caps.
+            huge_intent = 'Requirement line with "quotes" and details.\n' * 1600
+            for provider in ('codex', 'antigravity'):
+                out_cap = root / ('cap-' + provider)
+                r_prov = {'site': 'vendor.review', 'provider': provider, 'model': 'm1', 'effort': 'high', 'fallback': 'other'}
+                sent = []
+
+                def cap_role_turn(r, w, prompt, **kw):
+                    sent.append(('fresh', v.role_prompt(r, prompt)))
+                    ans = 'INCOMPLETE: UNREAD ["denied.py"]' if len(sent) == 1 else '[]'
+                    return {'conversation': 'conv-1', 'last_answer': ans, 'cost': cost_one, 'effort': 'high', 'role': r}
+
+                def cap_turn(cli, w, prompt, **kw):
+                    sent.append(('cont', prompt))
+                    return {'conversation': 'conv-1', 'last_answer': 'NO_FINDINGS', 'cost': cost_one, 'effort': 'high'}
+
+                with patch.object(vendorreview.v, 'role_turn', side_effect=cap_role_turn), \
+                     patch.object(vendorreview.v, 'turn', side_effect=cap_turn), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    vendorreview.review(wt, provider, out_cap, base='HEAD~1', role=r_prov, intent=huge_intent)
+                _, fits = v.prompt_cap(provider)
+                self.assertTrue(fits(sent[0][1]), provider)
+                self.assertTrue(fits(sent[1][1]), provider)
+                self.assertIn(vendorreview.CONTINUE_TAG, sent[1][1])
+                self.assertNotIn('Requirement line', sent[1][1])
+                self.assertNotIn('denied.py', sent[1][1])
+
+            # 7) Disabled code_review stays skipped while reviewer resumes; usage callback runs on failed retry too.
+            out_dis = root / 'out-disabled'
+            real_run = subprocess.run
+
+            def fake_plan(cmd, *a, **kw):
+                if len(cmd) >= 3 and cmd[2] == 'plan':
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({'reviewer': {'agent': 'reviewer-high'},
+                                                                           'code_review': {'agent': None}}), '')
+                return real_run(cmd, *a, **kw)
+
+            role_calls = []
+            with patch.object(vendorreview.subprocess, 'run', side_effect=fake_plan), \
+                 patch.object(vendorreview.v, 'role_turn',
+                              side_effect=lambda r, w, p, **kw: (role_calls.append(p.partition('\n')[0]),
+                                                                 {'conversation': 'review-1',
+                                                                  'last_answer': 'INCOMPLETE: UNREAD ["denied.py"]',
+                                                                  'cost': cost_one, 'effort': 'high', 'role': r})[1]), \
+                 patch.object(vendorreview.v, 'turn',
+                              return_value={'conversation': 'review-1', 'last_answer': 'NO_FINDINGS',
+                                            'cost': cost_one, 'effort': 'high'}), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                vendorreview.review(wt, 'codex', out_dis, base='HEAD~1', role=role)
+            self.assertEqual(len(role_calls), 1)
+            self.assertEqual((out_dis / 'code_review.md').read_text(), '[]')
+
+    def test_codex_review_resume_requires_matching_thread_started_and_keeps_usage(self):
+        import vendorreview
+        with tempfile.TemporaryDirectory(dir=T) as td:
+            root = Path(td)
+            wt = root / 'wt'
+            wt.mkdir()
+            stub = root / 'codex-stub'
+            audit = root / 'audit.jsonl'
+            stub.write_text(
+                '#!/usr/bin/env python3\n'
+                'import json, os, sys\n'
+                'prompt = sys.stdin.read()\n'
+                'with open(os.environ["AUDIT"], "a") as fh:\n'
+                '    fh.write(json.dumps({"argv": sys.argv[1:], "prompt": prompt}) + "\\n")\n'
+                'mode = os.environ.get("CASE", "match")\n'
+                'if mode == "match":\n'
+                '    print(json.dumps({"type": "thread.started", "thread_id": "review-7"}))\n'
+                'elif mode == "wrong":\n'
+                '    print(json.dumps({"type": "thread.started", "thread_id": "review-999"}))\n'
+                'print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "NO_FINDINGS"}}))\n'
+                'print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 11, "output_tokens": 4}}))\n'
+            )
+            stub.chmod(0o755)
+            wt_real = os.path.realpath(wt)
+            fake_fence = [
+                '-c', 'default_permissions="regatta-fence"',
+                '-c', 'permissions.regatta-fence.extends=":workspace"',
+                '-c', 'permissions.regatta-fence.filesystem={%s="write"}' % json.dumps(wt_real),
+            ]
+            for case, ok in (('match', True), ('omit', False), ('wrong', False)):
+                usages, threads = [], []
+                with patch.dict(os.environ, {'AUDIT': str(audit), 'CASE': case}), \
+                     patch.object(v, 'fence', return_value=None), \
+                     patch.object(v, 'codex_guards', return_value=None), \
+                     patch.object(v.codex, '_bin', return_value=str(stub)), \
+                     patch.object(v.codex, 'fence_bounded', return_value=fake_fence), \
+                     patch.object(v.codex, 'scratch_parent', return_value=str(root)):
+                    if ok:
+                        res = v.turn('codex', wt, vendorreview._incomplete_continue_prompt('reviewer'),
+                                     model='gpt-6.1-sol', effort='high', conversation='review-7',
+                                     review=True, continue_review=True,
+                                     prior_usage={'openai': {'input_tokens': 7, 'output_tokens': 9}},
+                                     on_thread=threads.append, on_usage=usages.append)
+                        self.assertEqual(res['conversation'], 'review-7')
+                        # the thread's running total less the turn before, a key never below 0
+                        self.assertEqual(res['cost']['openai'], usages[0]['openai'])
+                        self.assertEqual(usages[0]['openai']['output_tokens'], 0)
+                        self.assertEqual(threads, ['review-7'])
+                    else:
+                        with self.assertRaises(v.Refused) as cm:
+                            v.turn('codex', wt, vendorreview._incomplete_continue_prompt('reviewer'),
+                                   model='gpt-6.1-sol', effort='high', conversation='review-7',
+                                   review=True, continue_review=True,
+                                   on_thread=threads.append, on_usage=usages.append)
+                        self.assertIn('did not confirm conversation', str(cm.exception))
+                        self.assertEqual(threads, [])
+                self.assertEqual(len(usages), 1, case)
+                self.assertEqual(usages[0]['openai']['input_tokens'], 4 if ok else 11, case)
+            calls = [json.loads(l) for l in audit.read_text().splitlines()]
+            self.assertEqual(len(calls), 3)
+            for c in calls:
+                argv = c['argv']
+                self.assertIn('resume', argv)
+                self.assertIn('review-7', argv)
+                self.assertIn('permissions.regatta-fence.extends=":read-only"', argv)
+                self.assertTrue(any(json.dumps(wt_real) + '="read"' in a for a in argv))
+            # An expired numeric or callable timeout refuses before spawning codex (0 additional audit rows).
+            expired_fn = vendorreview._turn_timeout(1, time.monotonic() - 10.0)
+            for tmo in (0, -1, expired_fn):
+                with patch.dict(os.environ, {'AUDIT': str(audit), 'CASE': 'match'}), \
+                     patch.object(v, 'fence', return_value=None), \
+                     patch.object(v, 'codex_guards', return_value=None), \
+                     patch.object(v.codex, '_bin', return_value=str(stub)), \
+                     patch.object(v.codex, 'fence_bounded', return_value=fake_fence), \
+                     patch.object(v.codex, 'scratch_parent', return_value=str(root)):
+                    with self.assertRaises(v.Refused) as cm:
+                        v.turn('codex', wt, 'p', model='gpt-6.1-sol', effort='high', review=True, timeout=tmo)
+                self.assertTrue(getattr(cm.exception, 'turn_cap', False))
+            self.assertEqual(len(audit.read_text().splitlines()), 3)
+
+    def test_codex_stub_end_to_end_unread_continuation_with_real_gate(self):
+        import vendorreview
+        with tempfile.TemporaryDirectory(dir=T) as td:
+            root = Path(td)
+            wt = root / 'wt'
+            wt.mkdir()
+            cfg = root / 'gitconfig'
+            cfg.write_text('[user]\nname = test\nemail = test@example.invalid\n')
+            ge = dict(os.environ, GIT_CONFIG_GLOBAL=str(cfg))
+            subprocess.run(['git', 'init', '-qb', 'main', str(wt)], check=True, env=ge)
+            (wt / 'f.py').write_text('x = 1\n')
+            subprocess.run(['git', '-C', str(wt), 'add', 'f.py'], check=True, env=ge)
+            subprocess.run(['git', '-C', str(wt), 'commit', '-qm', 'base'], check=True, env=ge)
+            (wt / 'f.py').write_text('x = 2\n' * 160)
+            (wt / 'g.py').write_text('g = 1\n')
+            (wt / 'denied.py').write_text('d = 1\n')
+            subprocess.run(['git', '-C', str(wt), 'add', 'f.py', 'g.py', 'denied.py'], check=True, env=ge)
+            subprocess.run(['git', '-C', str(wt), 'commit', '-qm', 'chg'], check=True, env=ge)
+            stub = root / 'codex'
+            stub.write_text(STUB)
+            stub.chmod(0o755)
+            wt_real = os.path.realpath(wt)
+            fake_fence = [
+                '-c', 'default_permissions="regatta-fence"',
+                '-c', 'permissions.regatta-fence.extends=":workspace"',
+                '-c', 'permissions.regatta-fence.filesystem={%s="write"}' % json.dumps(wt_real),
+            ]
+            role = {'site': 'vendor.review', 'provider': 'codex', 'model': 'gpt-6.1-sol', 'effort': 'high', 'fallback': 'other'}
+            note = 'Not read: ../other/lib.py (outside this repository)'
+            a = 'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA'
+            b = 'g.py:1 — [S2] bug B\nverdict: WRONG\nevidence: eB\nfix: fixB'
+            c = 'f.py:1 — [S2] bug C\nverdict: WRONG\nevidence: eC\nfix: fixC'
+            t1 = a + '\n\n' + b + '\n\n' + note + '\n\nINCOMPLETE: UNREAD ["g.py","denied.py"]'
+            t2 = b + '\n\n' + a + '\n\n' + c + '\n\n' + note
+            ver = (
+                'f.py:1 — [S2] bug A\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none\n\n'
+                'g.py:1 — [S2] bug B\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none\n\n'
+                'f.py:1 — [S2] bug C\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none'
+            )
+            audit = root / 'audit.jsonl'
+            out = root / 'out-ok'
+            base_env = {'AUDIT': str(audit), 'DISPATCH_DEPTH': '1', 'CLEAN_REVIEWS': '1',
+                        'CLEAN_TEXT': t1, 'REVIEW_CONTINUE_TEXT': t2, 'VERIFIER_TEXT': ver}
+            with patch.dict(os.environ, base_env), \
+                 patch.object(v, 'fence', return_value=None), \
+                 patch.object(v, 'preflight', return_value=None), \
+                 patch.object(v, 'codex_guards', return_value=None), \
+                 patch.object(v.codex, '_bin', return_value=str(stub)), \
+                 patch.object(v.codex, 'fence_bounded', return_value=fake_fence), \
+                 patch.object(v.codex, 'scratch_parent', return_value=str(root)):
+                res = vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role)
+            self.assertEqual((res['raised'], res['found']), (3, 0))
+            self.assertEqual(res['cost']['openai']['input_tokens'], 40)
+            self.assertEqual(res['cost']['openai']['output_tokens'], 20)
+            calls = [json.loads(l) for l in audit.read_text().splitlines()]
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[1]['resumed'], calls[0]['conversation'])
+            self.assertEqual(calls[1]['conversation'], calls[0]['conversation'])
+            for claim in ('bug A', 'bug B', 'bug C'):
+                self.assertEqual(calls[3]['prompt'].count(claim), 1)
+            self.assertEqual((out / 'reviewer.incomplete.md').read_text(), t1)
+            self.assertEqual((out / 'reviewer.continue.md').read_text(), t2)
+            self.assertEqual((out / 'reviewer.md').read_text(), t2)
+            self.assertEqual([t['role'] for t in res['turns']], ['reviewer', 'reviewer-continue', 'code-review', 'verifier'])
+
+            # Second decorated INCOMPLETE with control chars + Codex missing/wrong resume thread + LimitStop.
+            for env_extra, exc_cls, want_sub in (
+                ({'CLEAN_TEXT': t1, 'REVIEW_CONTINUE_TEXT': a + '\n\n**INCOMPLETE:** still__CTRL__ ' + 'z' * 400,
+                  'REVIEW_CONTINUE_CTRL': '1'}, v.Held, '(one more turn was tried): '),
+                ({'CLEAN_TEXT': 'INCOMPLETE: UNREAD ["f.py"]', 'REVIEW_CONTINUE_TEXT': 'NO_FINDINGS',
+                  'CODEX_OMIT_RESUME_THREAD': '1'}, v.Held, 'did not confirm conversation'),
+                ({'CLEAN_TEXT': 'INCOMPLETE: UNREAD ["f.py"]', 'REVIEW_CONTINUE_TEXT': 'NO_FINDINGS',
+                  'CODEX_RESUME_THREAD': 'review-wrong'}, v.Held, 'did not confirm conversation'),
+                ({'CLEAN_TEXT': 'INCOMPLETE: UNREAD ["f.py"]', 'REVIEW_CONTINUE_LIMIT': '1'},
+                 v.LimitStop, 'usage limit'),
+            ):
+                d = root / ('case-' + str(abs(hash(want_sub + str(env_extra)))))
+                with patch.dict(os.environ, {'AUDIT': str(audit), 'DISPATCH_DEPTH': '1', 'CLEAN_REVIEWS': '1', **env_extra}), \
+                     patch.object(v, 'fence', return_value=None), \
+                     patch.object(v, 'preflight', return_value=None), \
+                     patch.object(v, 'codex_guards', return_value=None), \
+                     patch.object(v.codex, '_bin', return_value=str(stub)), \
+                     patch.object(v.codex, 'fence_bounded', return_value=fake_fence), \
+                     patch.object(v.codex, 'scratch_parent', return_value=str(root)):
+                    with self.assertRaises(exc_cls) as cm:
+                        vendorreview.review(wt, 'codex', d, base='HEAD~1', role=role)
+                self.assertIn(want_sub, str(cm.exception))
+                self.assertFalse((d / 'reviewer.md').exists())
+                self.assertFalse((d / 'merged.md').exists())
 
 
 # run-vendor's merge run (merge-hold-heal) through dispatch --start: this stand-in takes dispatch's argv, checks the
@@ -4902,6 +5602,208 @@ class VendorTests(SplitResumeCases, unittest.TestCase):
         self.assertNotIn('\n', st['end_reason'])
         self.assertLessEqual(len(st['end_reason']), len('held: vendor review coverage incomplete: ') + 300)
         self.assertEqual(len([c for c in self.calls() if c['mode'] == 'review']), 1)
+
+    def test_unread_reviewer_continues_whole_and_preserves_findings_once(self):
+        import vendorreview
+        # Commit real in-tree files including denied.py so the metadata walk accepts them.
+        (self.wt / 'g.py').write_text('g = 1\n')
+        (self.wt / 'denied.py').write_text('d = 1\n')
+        v.git(self.wt, 'add', 'g.py', 'denied.py')
+        v.git(self.wt, 'commit', '-qm', 'fixture: unread targets')
+        note = 'Not read: ../other/lib.py (outside this repository)'
+        a = 'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA'
+        b = 'g.py:1 — [S2] bug B\nverdict: WRONG\nevidence: eB\nfix: fixB'
+        c = 'f.py:1 — [S2] bug C\nverdict: WRONG\nevidence: eC\nfix: fixC'
+        t1 = a + '\n\n' + b + '\n\n' + note + '\n\nINCOMPLETE: UNREAD ["g.py","denied.py"]'
+        t2 = b + '\n\n' + a + '\n\n' + c + '\n\n' + note
+        ver = (
+            'f.py:1 — [S2] bug A\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none\n\n'
+            'g.py:1 — [S2] bug B\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none\n\n'
+            'f.py:1 — [S2] bug C\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none'
+        )
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT=t1, REVIEW_CONTINUE_TEXT=t2, VERIFIER_TEXT=ver)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st['rounds']), ('clean', 1))
+        reviews = [x for x in self.calls() if x['mode'] == 'review']
+        self.assertEqual(len(reviews), 4)
+        self.assertEqual(reviews[1]['resumed'], reviews[0]['conversation'])
+        self.assertEqual(reviews[1]['conversation'], reviews[0]['conversation'])
+        self.assertIn(vendorreview.CONTINUE_TAG, reviews[1]['prompt'])
+        self.assertNotIn('denied.py', reviews[1]['prompt'])
+        self.assertNotIn('Build intent', reviews[1]['prompt'])
+        for claim in ('bug A', 'bug B', 'bug C'):
+            self.assertEqual(reviews[3]['prompt'].count(claim), 1, (claim, reviews[3]['prompt']))
+        rdir = self.record.parent / (self.record.stem + '.review-1')
+        self.assertEqual((rdir / 'reviewer.incomplete.md').read_text(), t1)
+        self.assertEqual((rdir / 'reviewer.continue.md').read_text(), t2)
+        self.assertEqual((rdir / 'reviewer.md').read_text(), t2)
+        self.assertTrue((rdir / 'reviewer.role.json').is_file())
+        self.assertTrue((rdir / 'reviewer.continue.role.json').is_file())
+        eff = (rdir / 'efforts.txt').read_text()
+        self.assertIn('reviewer:', eff)
+        self.assertIn('reviewer_continue:', eff)
+        turns = json.loads((rdir / 'turns.json').read_text())
+        self.assertEqual([t['role'] for t in turns], ['reviewer', 'reviewer-continue', 'code-review', 'verifier'])
+        # Merged output and review-gate log record one reviewer reader and all three findings once.
+        merged = (rdir / 'merged.md').read_text()
+        for claim in ('bug A', 'bug B', 'bug C'):
+            self.assertEqual(merged.count(claim), 1)
+        # Cost summed once per turn (1 build + 4 review turns = 5 turns x 10 input, 5 output).
+        prov = 'google' if getattr(self, 'cli', None) and self.cli.name == 'agy' else 'openai'
+        self.assertEqual(st['cost'][prov]['input_tokens'], 50)
+        self.assertEqual(st['cost'][prov]['output_tokens'], 25)
+
+    def test_unread_reviewer_zero_findings_ends_clean(self):
+        (self.wt / 'denied.py').write_text('d = 1\n')
+        v.git(self.wt, 'add', 'denied.py')
+        v.git(self.wt, 'commit', '-qm', 'fixture: denied.py')
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["denied.py"]', REVIEW_CONTINUE_TEXT='NO_FINDINGS')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.state()['outcome'], self.state()['rounds']), ('clean', 1))
+        reviews = [x for x in self.calls() if x['mode'] == 'review']
+        self.assertEqual(len(reviews), 3)
+        self.assertEqual(reviews[1]['resumed'], reviews[0]['conversation'])
+
+    def test_unread_reviewer_narrow_round_continues_and_ends_clean(self):
+        r2 = self.launch(
+            FIND_UNTIL_NARROW='1',
+            NARROW_INCOMPLETE_TEXT='INCOMPLETE: UNREAD ["f.py"]',
+            REVIEW_CONTINUE_TEXT='NO_FINDINGS',
+        )
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        st2 = self.state()
+        self.assertEqual((st2['outcome'], st2['rounds']), ('clean', 3))
+        new_reviews = [x for x in self.calls() if x['mode'] == 'review']
+        conts = [x for x in new_reviews if 'Continue your previous review' in x['prompt']]
+        self.assertEqual(len(conts), 1)
+        self.assertIn('narrow review slice', conts[0]['prompt'])
+        idx = new_reviews.index(conts[0])
+        self.assertEqual(conts[0]['resumed'], new_reviews[idx - 1]['conversation'])
+        self.assertIn('narrow round past the review cap', new_reviews[idx - 1]['prompt'])
+
+    def test_unread_reviewer_second_incomplete_holds_bounded_with_both_files(self):
+        t1 = 'f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA\n\nINCOMPLETE: UNREAD ["f.py"]'
+        t2_env = ('f.py:1 — [S2] bug A\nverdict: WRONG\nevidence: eA\nfix: fixA\n\n'
+                  '**INCOMPLETE:** still unread__CTRL__ ' + 'z' * 400)
+        t2_real = t2_env.replace('__CTRL__', '\x00\x1b\x7f')
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT=t1, REVIEW_CONTINUE_TEXT=t2_env, REVIEW_CONTINUE_CTRL='1')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+        self.assertIn('(one more turn was tried): ', st['end_reason'])
+        self.assertLess(st['end_reason'].index('one more turn was tried'), st['end_reason'].index('still unread'))
+        self.assertNotIn('\n', st['end_reason'])
+        self.assertFalse(any(ord(ch) < 32 or ord(ch) == 127 for ch in st['end_reason']))
+        self.assertLessEqual(len(st['end_reason']), len('held: vendor review coverage incomplete: ') + 300)
+        self.assertEqual(len([x for x in self.calls() if x['mode'] == 'review']), 2)
+        rdir = self.record.parent / (self.record.stem + '.review-1')
+        self.assertEqual((rdir / 'reviewer.incomplete.md').read_text(), t1)
+        self.assertEqual((rdir / 'reviewer.continue.md').read_text(), t2_real)
+        self.assertFalse((rdir / 'reviewer.md').exists())
+        self.assertFalse((rdir / 'merged.md').exists())
+
+    def test_unread_reviewer_refused_outside_and_noncanonical_hold_without_retry(self):
+        t_mixed = (
+            'f.py:1 — [S2] verdictless first\nevidence: e1\nfix: f1\n\n'
+            'f.py:1 — [S2] second verdicted\nverdict: WRONG\nevidence: e2\nfix: f2\n\n'
+            'INCOMPLETE: UNREAD ["f.py"]'
+        )
+        for sample in (
+            'INCOMPLETE: REFUSED sandbox denied f.py',
+            'INCOMPLETE: UNREAD ["../outside.py"]',
+            'INCOMPLETE: UNREAD ["missing.py"]',
+            t_mixed,
+        ):
+            with self.subTest(sample=sample[:40]):
+                before = len(self.calls()) if self.audit.exists() else 0
+                r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT=sample, REVIEW_CONTINUE_TEXT='NO_FINDINGS')
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                st = self.state()
+                self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+                self.assertNotIn('one more turn was tried', st['end_reason'])
+                new_reviews = [x for x in self.calls()[before:] if x['mode'] == 'review']
+                self.assertEqual(len(new_reviews), 1)
+                rdir = self.record.parent / (self.record.stem + '.review-1')
+                self.assertEqual((rdir / 'reviewer.incomplete.md').read_text(), sample)
+                self.assertFalse((rdir / 'reviewer.continue.md').exists())
+
+    def test_unread_reviewer_changed_or_missing_resume_id_stops(self):
+        is_agy = bool(getattr(self, 'cli', None) and self.cli.name == 'agy')
+        cases = ([('AGY_RESUME_CONV', 'conv-wrong', 1, 'conversation changed on resume')] if is_agy
+                 else [('CODEX_RESUME_THREAD', 'review-wrong', 2, 'did not confirm conversation'),
+                       ('CODEX_OMIT_RESUME_THREAD', '1', 2, 'did not confirm conversation')])
+        for key, val, want_n, want_why in cases:
+            with self.subTest(case=key):
+                before = len(self.calls()) if self.audit.exists() else 0
+                r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["f.py"]',
+                                REVIEW_CONTINUE_TEXT='NO_FINDINGS', **{key: val})
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                st = self.state()
+                self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+                self.assertIn('one more turn was tried and failed', st['end_reason'])
+                self.assertIn(want_why, st['end_reason'])
+                rdir = self.record.parent / (self.record.stem + '.review-1')
+                self.assertFalse((rdir / 'reviewer.md').exists())
+                self.assertFalse((rdir / 'merged.md').exists())
+                self.assertEqual(len([x for x in self.calls()[before:] if x['mode'] == 'review']), want_n)
+
+    def test_unread_reviewer_narrow_round_whose_resume_fails_holds_and_is_no_cap(self):
+        # the first answer earned a hold: a failed extra turn never turns it into "the narrow round did not run"
+        key, val = (('AGY_RESUME_CONV', 'conv-wrong') if getattr(self, 'cli', None) and self.cli.name == 'agy'
+                    else ('CODEX_RESUME_THREAD', 'review-wrong'))
+        r = self.launch(FIND_UNTIL_NARROW='1', REVIEW_CONTINUE_TEXT='NO_FINDINGS', **{key: val},
+                        NARROW_INCOMPLETE_TEXT='f.py:1 — [S1] lost\nverdict: WRONG\nevidence: e\nfix: f\n\n'
+                                               'INCOMPLETE: UNREAD ["f.py"]')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+        self.assertIn('one more turn was tried and failed', st['end_reason'])
+        self.assertNotIn('did not run', st['end_reason'])
+
+    def test_unread_reviewer_narrow_round_whose_second_answer_is_refused_holds_and_is_no_cap(self):
+        found = 'f.py:1 — [S1] lost\nverdict: WRONG\nevidence: e\nfix: f'
+        r = self.launch(FIND_UNTIL_NARROW='1', NARROW_INCOMPLETE_TEXT=found + '\n\nINCOMPLETE: UNREAD ["f.py"]',
+                        REVIEW_CONTINUE_TEXT=found + '\n\nf.py:2 — [S2] long\nverdict: WRONG\nevidence: ' + 'e' * 66000 + '\nfix: f')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+        self.assertIn('one more turn was tried and failed: vendor message exceeds 64 KB', st['end_reason'])
+
+    def test_unread_reviewer_continuation_limit_and_guard_stops(self):
+        # 1) Usage limit on continuation turn stops as `limit` with no merge/verifier.
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["f.py"]', REVIEW_CONTINUE_LIMIT='1')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()['outcome'], 'limit')
+        rdir = self.record.parent / (self.record.stem + '.review-1')
+        self.assertFalse((rdir / 'reviewer.md').exists())
+
+        # 2) Continuation verdict holding a credential shape is caught by fence before saving .continue.md or merging.
+        r2 = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["f.py"]',
+                         REVIEW_CONTINUE_TEXT='NO_FINDINGS\n' + 'ghp_' + 'A' * 36)
+        self.assertNotEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertEqual(self.state()['outcome'], 'held')
+        self.assertIn('credential', self.state()['end_reason'])
+        self.assertFalse((rdir / 'reviewer.continue.md').exists())
+        self.assertFalse((rdir / 'reviewer.md').exists())
+
+        # 3) On Antigravity, a continuation reviewer writing to the worktree trips the tainted-tree guard.
+        if getattr(self, 'cli', None) and self.cli.name == 'agy':
+            r3 = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='INCOMPLETE: UNREAD ["f.py"]',
+                             REVIEW_CONTINUE_TEXT='NO_FINDINGS', REVIEW_CONTINUE_WRITES='1')
+            self.assertNotEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertEqual(self.state()['outcome'], 'held')
+            self.assertIn('changed the worktree', self.state()['end_reason'])
+            self.assertFalse((rdir / 'reviewer.md').exists())
+
+    def test_unread_code_review_still_holds_in_s1(self):
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='NO_FINDINGS',
+                        CODE_REVIEW_TEXT='INCOMPLETE: UNREAD ["f.py"]')
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+        self.assertNotIn('one more turn was tried', st['end_reason'])
+        self.assertEqual(len([x for x in self.calls() if x['mode'] == 'review']), 2)
 
     @classmethod
     def setUpClass(cls):
@@ -15211,7 +16113,8 @@ if '--conversation' in flags: assert (state/conv).is_file(), 'lost builder conve
 def out(x): print(json.dumps(x),flush=True)
 if os.environ.get('EXIT_NO_INIT'): sys.exit(1)
 if os.environ.get('NO_INIT'): time.sleep(30); sys.exit(0)
-out({'event':'init','conversation_id':conv})
+init_conv=os.environ['AGY_RESUME_CONV'] if ('--conversation' in flags and '--add-dir' not in flags and os.environ.get('AGY_RESUME_CONV')) else conv
+out({'event':'init','conversation_id':init_conv})
 line=sys.stdin.readline()
 if not line: sys.exit(1)
 if os.environ.get('HANG_AFTER_PROMPT'): open(os.environ['AUDIT']+'.prompted','w').close(); time.sleep(60); sys.exit(0)
@@ -15224,7 +16127,8 @@ first=prompt.partition('\n')[0]; named=re.fullmatch(r'(build|see|merge|fix|desig
 assert os.environ.get('PLAN_SESSION_NAME')==(first if named and '--conversation' not in flags else None), (first,os.environ.get('PLAN_SESSION_NAME'))
 assert bool(os.environ.get('PLAN_SESSION_LAUNCH'))==bool(os.environ.get('PLAN_SESSION_NAME'))
 judging=prompt.startswith('You judge one git merge.')   # queue-no-eat S14: a merge judge, read-only as a reviewer
-review='Role: ' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt or judging
+review_cont='Continue your previous review in this same conversation' in prompt
+review='Role: ' in prompt or 'name: code-reviewer' in prompt or 'You reformat a review' in prompt or review_cont or judging
 mode='review' if review else ('resume' if '--conversation' in flags else 'build')
 if 'You are its merge turn' in prompt: mode='merge'
 if judging: mode='judge'
@@ -15251,7 +16155,7 @@ def write_result(mode):
     pathlib.Path(res).write_text(json.dumps(rec))
 if os.environ.get('CHECKPOINT_STUB') and mode in ('build','continue'):
     exec(compile(pathlib.Path(os.environ['CHECKPOINT_STUB']).read_text(), 'checkpoint-stub', 'exec'))
-with open(os.environ['AUDIT'],'a') as audit: audit.write(json.dumps({'mode':mode,'prompt':prompt,'conversation':conv,'home':str(home),
+with open(os.environ['AUDIT'],'a') as audit: audit.write(json.dumps({'mode':mode,'prompt':prompt,'conversation':conv,'resumed':flags.get('--conversation'),'home':str(home),
     'model':flags['--model'],'effort':flags.get('--effort'),
     'relay':os.environ.get('KEEL_CHROME',''),'chrome':os.environ.get('CHROME',''),'render_dir':os.environ.get('REGATTA_RENDER_DIR',''),
     'tmpdir':os.environ.get('TMPDIR',''),'userbase':os.environ.get('PYTHONUSERBASE',''),
@@ -15266,7 +16170,7 @@ if mode=='build' and os.environ.get('RENDER_IN_TURN'):
         if line.startswith('CHROME_LOG:') and os.environ.get('CHROME_LOG'):
             open(os.environ['CHROME_LOG'],'a').write(line.split(':',1)[1]+'\n')
     subprocess.run(['git','add','page.html','shot.png'],check=True)
-if review and os.environ.get('REVIEW_WRITES'): f.write_text('reviewer wrote\n')
+if review and (os.environ.get('REVIEW_WRITES') or (review_cont and os.environ.get('REVIEW_CONTINUE_WRITES'))): f.write_text('reviewer wrote\n')
 if mode=='build' and os.environ.get('PLANT_HOOK'):
     gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
     hook=pathlib.Path(gd)/'hooks/pre-push'; hook.parent.mkdir(exist_ok=True); hook.write_text('#!/bin/sh\nexit 0\n'); hook.chmod(0o755)
@@ -15309,10 +16213,21 @@ if review:
                                                    'why':'the agy stand-in said '+what})
     elif 'You reformat a review' in prompt:
         text=os.environ['CODE_REFORMATTED'] if 'JSON findings list' in prompt and 'CODE_REFORMATTED' in os.environ else os.environ.get('REFORMATTED','NO_FINDINGS')
+    elif review_cont:
+        if os.environ.get('REVIEW_CONTINUE_LIMIT'):
+            out({'event':'result','result':{'status':'ERROR','error':'You have exhausted your daily quota','response':'','usage':{'input_tokens':10,'output_tokens':5},'num_turns':1}})
+            sys.exit(1)
+        text=os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
+        if os.environ.get('REVIEW_CONTINUE_CTRL'):
+            text=text.replace('__CTRL__','\x00\x1b\x7f')
     elif 'Role: code_review.' in prompt or 'name: code-reviewer' in prompt: text=os.environ.get('CODE_REVIEW_TEXT','[]')
     elif 'fresh verifier' in prompt:
         text=os.environ.get('VERIFIER_TEXT') or 'f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
     elif os.environ.get('CLEAN_REVIEWS'): text=os.environ.get('CLEAN_TEXT','NO_FINDINGS')
+    elif os.environ.get('FIND_UNTIL_NARROW'):
+        unfixed='f.py:1' in prompt.split('narrow round past the review cap',1)[-1] and f.read_text().strip()=='bad'
+        if os.environ.get('NARROW_INCOMPLETE_TEXT') and 'narrow round past the review cap' in prompt: text=os.environ['NARROW_INCOMPLETE_TEXT']
+        else: text='NO_FINDINGS' if 'narrow round past the review cap' in prompt and not unfixed else 'f.py:1 — [S2] bad result\nverdict: WRONG\nevidence: bad input produces bad output\nfix: write fixed'
     elif os.environ.get('FIND_ONCE') and pathlib.Path(os.environ['FIND_ONCE']).exists(): text='NO_FINDINGS'
     elif f.read_text().strip()=='bad' or os.environ.get('ALWAYS_FIND'):
         if os.environ.get('FIND_ONCE'): pathlib.Path(os.environ['FIND_ONCE']).write_text('1\n')   # the first round's only
@@ -15351,6 +16266,9 @@ else:
             p=wt/'docs/record.md'; p.parent.mkdir(parents=True,exist_ok=True); p.write_text('documentation\n')
             subprocess.run(['git','add',str(p)],check=True)
         subprocess.run(['git','add','f.py'],check=True)
+        if mode=='resume' and (os.environ.get('ALWAYS_FIND') or os.environ.get('FIND_UNTIL_NARROW')):
+            c=wt/'fixes.txt'; c.write_text(str(int(c.read_text()) + 1 if c.exists() else 1)+'\n')
+            subprocess.run(['git','add','fixes.txt'],check=True)
         subprocess.run(['git','commit','--allow-empty','-qm','fixture: '+mode],check=True)
     if mode=='build' and os.environ.get('CORRUPT_GITFILE'):
         (wt/'.git').write_text('gitdir: /nonexistent-git-dir\n')
@@ -16966,6 +17884,16 @@ class AntigravityTests(unittest.TestCase):
     test_a_turn_that_ended_without_a_report_is_refused_never_clean = VendorTests.test_a_turn_that_ended_without_a_report_is_refused_never_clean
     test_a_blank_code_review_is_refused_without_a_reformat_turn = VendorTests.test_a_blank_code_review_is_refused_without_a_reformat_turn
     test_trailing_and_keyword_incomplete_holds_as_other = VendorTests.test_trailing_and_keyword_incomplete_holds_as_other
+    test_unread_reviewer_continues_whole_and_preserves_findings_once = VendorTests.test_unread_reviewer_continues_whole_and_preserves_findings_once
+    test_unread_reviewer_zero_findings_ends_clean = VendorTests.test_unread_reviewer_zero_findings_ends_clean
+    test_unread_reviewer_narrow_round_continues_and_ends_clean = VendorTests.test_unread_reviewer_narrow_round_continues_and_ends_clean
+    test_unread_reviewer_narrow_round_whose_resume_fails_holds_and_is_no_cap = VendorTests.test_unread_reviewer_narrow_round_whose_resume_fails_holds_and_is_no_cap
+    test_unread_reviewer_narrow_round_whose_second_answer_is_refused_holds_and_is_no_cap = VendorTests.test_unread_reviewer_narrow_round_whose_second_answer_is_refused_holds_and_is_no_cap
+    test_unread_reviewer_second_incomplete_holds_bounded_with_both_files = VendorTests.test_unread_reviewer_second_incomplete_holds_bounded_with_both_files
+    test_unread_reviewer_refused_outside_and_noncanonical_hold_without_retry = VendorTests.test_unread_reviewer_refused_outside_and_noncanonical_hold_without_retry
+    test_unread_reviewer_changed_or_missing_resume_id_stops = VendorTests.test_unread_reviewer_changed_or_missing_resume_id_stops
+    test_unread_reviewer_continuation_limit_and_guard_stops = VendorTests.test_unread_reviewer_continuation_limit_and_guard_stops
+    test_unread_code_review_still_holds_in_s1 = VendorTests.test_unread_code_review_still_holds_in_s1
 
     platform = 'darwin'   # keep the Mac road exercised on Linux too
     test_review_unset_merge_driver_left_untouched_holds = VendorTests.test_review_unset_merge_driver_left_untouched_holds
@@ -19239,6 +20167,38 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual((result['cli'],result['found']),('antigravity',0))
         self.assertEqual(result['cost']['google']['input_tokens'],20)
         self.assertFalse(Path(os.environ['CLAUDE_AUDIT']).exists())
+
+    def test_review_verb_says_a_spent_clock_in_one_line(self):
+        import vendorreview
+        br=importlib.machinery.SourceFileLoader('timeout_review_verb',str(B/'build-review')).load_module()
+        err=io.StringIO()
+        with patch.object(vendorreview,'review',side_effect=subprocess.TimeoutExpired(['codex','secret-argv'],120)), \
+             contextlib.redirect_stderr(err):
+            rc=br.main(['review',str(self.wt),'--cli','codex','--out',str(self.root/'verb-review')])
+        self.assertEqual((rc,err.getvalue()),(2,'build-review: vendor review exceeded its time cap\n'))
+
+    def test_unread_reviewer_narrow_round_whose_extra_turn_runs_out_of_time_holds_and_is_no_cap(self):
+        # the turn started inside the budget and the clock ran out in it: agy's own words carry no turn_cap
+        import vendorreview
+        real_turn, real_left, spent = v.turn, vendorreview._time_left, []
+
+        def turn(*args, **kw):
+            if kw.get('continue_review'):
+                spent.append(1)
+                raise v.Refused('agy turn timed out')
+            return real_turn(*args, **kw)
+
+        with patch.object(v, 'turn', side_effect=turn), \
+             patch.object(vendorreview, '_time_left', side_effect=lambda *x: 0.0 if spent else real_left(*x)):
+            r = self.launch(FIND_UNTIL_NARROW='1',
+                            NARROW_INCOMPLETE_TEXT='f.py:1 — [S1] lost\nverdict: WRONG\nevidence: e\nfix: f\n\n'
+                                                   'INCOMPLETE: UNREAD ["f.py"]')
+        self.assertEqual(spent, [1], r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+        self.assertIn('one more turn was tried and failed: it ran out of time', st['end_reason'])
+        self.assertIn('UNREAD ["f.py"]', st['end_reason'])
+        self.assertNotIn('did not run', st['end_reason'])
 
     def test_dispatch_typed_harness_model_and_coin_use_the_vendor_fence(self):
         # Copy the shell entrypoint; every peer is real except the keychain

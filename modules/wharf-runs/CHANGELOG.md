@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- review-unread-files-redo S1 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): when a vendor build's plain
+  `reviewer` (whole or narrow round, Codex or Antigravity) ends its first turn with the exact literal line
+  `INCOMPLETE: UNREAD [...]` naming existing checkout-relative regular files (no symlinks, parent components or `.git`
+  metadata) and at least 120 seconds remain in the round budget, `vendorreview` gives it one continuation turn in its
+  same conversation (`vendorlib.turn(..., continue_review=True)`, with Codex confirming a matching `thread.started`
+  event). Both turns' answers are kept separately (`reviewer.incomplete.md` and `reviewer.continue.md`), costs and turn
+  receipts are recorded once per turn with a single reader entry (a resumed Codex thread's running total less its first
+  turn), and the second report proceeds to `review-gate` only
+  when it is complete, in strict canonical four-line format (plus any prior trailing outside-repository notes), and
+  preserves every first-turn finding unchanged exactly once; otherwise, a failed extra turn or a declared file noted as
+  outside included, the round holds as `other`, an extra turn that ran out of time too (a limit, a taint and a stop
+  keep their own ends). A
+  numeric timeout (`build-review review`'s two hours) now covers the whole round, not each turn. Refused reads,
+  outside/invalid paths, low budget, `code_review`, both reformatters and the verifier still hold immediately
+  (`tests/test_vendor.py`).
 - builder-token-rotation (2026-12-25): a build on a yard node no longer fails its push, its proof or its hand-over because
   its owner's GitHub token was renewed. gh's expiring login (`gh auth login --expiring`) replaces its token about every
   8 hours and GitHub refuses the old one at once, while the builders' copy followed up to 15 minutes later. Now an owner
