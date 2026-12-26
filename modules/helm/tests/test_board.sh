@@ -224,6 +224,12 @@ def state(g8=False):
                  {"kind": "todo moved", "ref": "demo: TODO.md " + "[clock-moved]", "title": "Clock <b>markup</b>", "road": "session", "landing": "typed"}]},
              "machine_open": {"state": "ok", "count": 2, "confidential": 1, "guarded": 0, "unread_held": 0, "rows": [
                  {"ref": "acme/logbook#77", "class": "S1", "kind": "run gone or failed (S1)", "title": "stall on mac-a: clock <b>markup</b> · S1 gone", "opened": "09:15"}]},
+             "backlog": {"state": "ok", "why": "", "days": 14, "hidden": 1, "filer_state": "ok", "filer_why": "", "repos": [
+                 {"repo": "demo", "line": "demo: 90 takeable live, bound 40 · 14 days: 99 filed, 33 fixed, 0 forgotten · latent 600 · held 165 · <b>markup</b>",
+                  "state": "ok", "armed": True, "days": 14, "live": 90, "bound": 40, "fixed": 33, "over": 50, "over_twice": False,
+                  "latent": 600, "held": 165, "unsorted": 0, "filed": 99, "forgotten": 0, "unread": "", "as_of": "23:10", "stale": False,
+                  "filer": {"state": "ok", "line": "filer (14 days): not_here 3 (host 1, landed 2, brief 0) · own-diff B 4 · comment-left 1 · unfixed refusals 1 of 2",
+                            "not_here": {"host": 1, "landed": 2, "brief": 0}, "own_diff_b": 4, "comment_left": 1, "refusals": 2, "unfixed_refusals": 1, "unread_refusals": 0}}]},
              "logbook": {"opened": {"count": 3, "labels": {"bug": 2}}, "closed": {"count": 1, "labels": {"stall": 1}}, "open": {"count": 61}}},
         ]}
     return out
@@ -1248,6 +1254,31 @@ test('S4 fix round (review item 8): an action carries the card\'s session id bes
   });
   window.HELM.act('hail', 'stall:run-x');
   assert.equal(emitted[0].run, 'run-x'); assert.equal(emitted[0].session, card.session);
+});
+test('backlog-flow S6: dayBacklog renders per-repo bound and filer lines, escapes markup, and shows unread as unread', () => {
+  const fnMatch = source.match(/function dayBacklog\(R\)\s*\{[\s\S]*?\n  \}/);
+  assert(fnMatch, 'dayBacklog missing from board.js');
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ctx = { esc };
+  vm.runInNewContext(fnMatch[0] + '\nthis.dayBacklog = dayBacklog;', ctx);
+  const ok = ctx.dayBacklog({
+    backlog: {
+      state: 'ok', why: '', hidden: 1,
+      repos: [{
+        line: 'demo: 90 takeable live, bound 40 · 14 days: 99 filed, 33 fixed, 0 forgotten · latent 600 · held 165 · <b>x</b>',
+        filer: { line: 'filer (14 days): not_here 3 (host 1, landed 2, brief 0) · own-diff B 4 · comment-left 1 · unfixed refusals 1 of 2' }
+      }]
+    }
+  });
+  assert(ok.includes('demo: 90 takeable live, bound 40') && ok.includes('&lt;b&gt;x&lt;/b&gt;') && !ok.includes('<b>x</b>'));
+  assert(ok.includes('not_here 3 (host 1, landed 2, brief 0)') && ok.includes('1 repo counted, never named'));
+  const unr = ctx.dayBacklog({ backlog: { state: 'unread', why: 'no bound pass finished', repos: [] } });
+  assert(unr.includes('Backlog: unread — no bound pass finished.') && !unr.includes('counted, never named'));
+  const unrHid = ctx.dayBacklog({ backlog: { state: 'unread', why: 'no bound pass finished', hidden: 2, repos: [] } });
+  assert(unrHid.includes('Backlog: unread — no bound pass finished. 2 repos counted, never named.'));
+  const unrHid1 = ctx.dayBacklog({ backlog: { state: 'unread', why: '', hidden: 1, repos: [] } });
+  assert(unrHid1.includes('Backlog: unread. 1 repo counted, never named.'));
+  assert.equal(ctx.dayBacklog({}), '');
 });
 process.exitCode = failed ? 1 : 0;
 JS
@@ -3975,8 +4006,8 @@ check "$(python3 "$T/frame_failure.py" "$B" "$T/frames.py" "$T/state.json" "$T/f
 python3 "$T/frames.py" "$B" "$T/state.json" "$T/frames" "$TD/board_selftest.js" "$T/state-g8.json" "$T/state-s6.json" > "$T/frames.out" 2>&1 || { echo "  FAIL the browser harness exited with an error"; fails=$((fails+1)); }
 sed 's/^/  /' "$T/frames.out"
 n=$(grep -c '^FAIL' "$T/frames.out"); fails=$((fails+n))
-grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1121" \
-  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 64 per Decide frame; 4 for G8; 19 for round 2's; 28 per S6 frame; 14 per pick-any frame)"
+grep -q '^SKIP' "$T/frames.out" || check "$(grep -c '^ok' "$T/frames.out")" "1124" \
+  "every frame posted every read (96 per shell frame at 1440 and 921; 95 at 720, where the strip drops the host; 89 at 390, where Ships folds no row and draws no axis; 28 for the reconcile; 64 per Decide frame; 4 for G8; 19 for round 2's; 29 per S6 frame; 14 per pick-any frame)"
 
 # report-truth (2026-11-25): the Reports days count every answer written into a doc in git (the owner's letter, a yolo
 # take, never a fenced doc's), every step a Course doc stamps done in the window, and plumb's usage rows for spend (a

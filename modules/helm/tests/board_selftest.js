@@ -973,7 +973,12 @@
       /Guarded repos.*\$2\.00/.test(drb) && /Confidential scopes.*\$7\.00/.test(drb) && /Not read in full: mac-b/.test(txt($('#main .drwarn'))) && document.documentElement.scrollWidth <= w + 1,
       txt($('#main .rbar')) + ' | ' + drt.slice(0, 120) + ' | ' + drb.slice(0, 200) + ' ' + document.documentElement.scrollWidth + '/' + w);
     var drLink = ($('#main .rbar a.rpage') || {}).href, drSrcs = txt($('#main .drsrcs'));
-    var completed = $('#main [data-k="drcompleted"]'), machineOpen = $('#main [data-k="drmachine"]');
+    var completed = $('#main [data-k="drcompleted"]'), machineOpen = $('#main [data-k="drmachine"]'), backlogEl = $('#main [data-k="drbacklog"]');
+    read('backlog-flow S6: the day report shows the per-repo bound line and filer counts, with escaped text and no sideways scroll',
+      /demo: 90 takeable live, bound 40 · 14 days: 99 filed, 33 fixed, 0 forgotten · latent 600 · held 165/.test(txt(backlogEl)) &&
+      /filer \(14 days\): not_here 3 \(host 1, landed 2, brief 0\) · own-diff B 4 · comment-left 1 · unfixed refusals 1 of 2/.test(txt(backlogEl)) &&
+      /1 repo counted, never named/.test(txt(backlogEl)) && !backlogEl.querySelector('b') && document.documentElement.scrollWidth <= w + 1,
+      txt(backlogEl));
     read('S20: the day report carries completion roads and the unattended headline, with escaped titles',
       /Fixed unattended 1 of 2 issues; last week 3 of 4/.test(txt(completed)) && /backlog.*unattended/.test(txt(completed)) &&
       /todo moved.*clock-moved.*Clock <b>markup<\/b>.*session.*typed/.test(txt(completed)) && !completed.querySelector('b') && document.documentElement.scrollWidth <= w + 1,

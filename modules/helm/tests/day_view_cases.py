@@ -49,6 +49,8 @@ w(GUARDED, "transcripts\nvaultrepo\n")
 w(os.path.join(CFG, "regatta", "projects"), os.path.join(DR, "projects") + "\n")
 w(os.path.join(CFG, "regatta", "log-dir"), os.path.join(DR, "logs") + "\n")
 w(os.path.join(DR, "ratio.json"), json.dumps({"providers": {"anthropic": {"ratio": 0.04, "week_ending": "2026-11-16"}}}))
+for _env_k in ("XDG_STATE_HOME", "REGATTA_BUG_FILINGS", "DAY_REPORT_OPS_VERDICTS"):
+    os.environ.pop(_env_k, None)
 os.environ.update(CLAUDE_REPOS_JSON=REPOS, USAGE_LOCAL_REPORTS=REPORTS, USAGE_CONFIG=os.path.join(DR, "none.json"),
                   USAGE_DATA=os.path.join(DR, "data"), USAGE_HOST="mac-a", DAY_REPORT_HOST="mac-a",
                   DAY_REPORT_TZ="America/Los_Angeles", DAY_REPORT_NOW="2026-11-21T07:10:00-08:00",
@@ -148,6 +150,14 @@ j["fixed"] = {"headline": "Fixed unattended 1 of 2 issues; last week 3 of 4", "s
 j["machine_open"] = {"state": "ok", "count": 2, "confidential": 1, "guarded": 0, "unread_held": 0,
                      "rows": [{"ref": "acme/logbook#77", "class": "S1", "kind": "run gone or failed (S1)",
                                "title": "stall on mac-a: clock · S1 gone", "opened": "09:15", "secret_field": "drop-me"}]}
+j["backlog"] = {"state": "ok", "why": "", "days": 14, "hidden": 1, "filer_state": "ok", "filer_why": "", "extra": "drop",
+                "repos": [{"repo": "demo", "line": "demo: 90 takeable live, bound 40 · 14 days: 99 filed, 33 fixed, 0 forgotten · latent 600 · held 165",
+                           "state": "ok", "armed": True, "days": 14, "live": 90, "bound": 40, "fixed": 33, "over": 50,
+                           "over_twice": False, "latent": 600, "held": 165, "unsorted": 0, "filed": 99, "forgotten": 0,
+                           "unread": "", "as_of": "23:10", "stale": False, "secret_field": "drop-me",
+                           "filer": {"state": "ok", "line": "filer (14 days): not_here 3 (host 1, landed 2, brief 0) · own-diff B 4 · comment-left 1 · unfixed refusals 1 of 2",
+                                     "not_here": {"host": 1, "landed": 2, "brief": 0}, "own_diff_b": 4, "comment_left": 1,
+                                     "refusals": 2, "unfixed_refusals": 1, "unread_refusals": 0, "patch": "drop-patch"}}]}
 w(f20, json.dumps(j))
 R = day(board(), "2026-11-20")
 check((R["dispatched"][0].get("pr_url"), "extra_field" in R["dispatched"][0], R["owner"][0].get("pr_url")),
@@ -157,6 +167,11 @@ check((R["fixed"]["headline"], R["fixed"]["rows"][0].get("pr_url"), "branch" in 
 check((R["machine_open"]["count"], R["machine_open"]["confidential"], R["machine_open"]["rows"][0]["ref"],
        "secret_field" in R["machine_open"]["rows"][0]),
       (2, 1, "acme/logbook#77", False), "S22: open machine-class issues reach the board through DAY_ALLOW, unlisted fields dropped")
+check((R["backlog"]["state"], R["backlog"]["hidden"], R["backlog"]["repos"][0]["live"], R["backlog"]["repos"][0]["bound"],
+       R["backlog"]["repos"][0]["filer"]["not_here"], R["backlog"]["repos"][0]["filer"]["unfixed_refusals"],
+       "extra" in R["backlog"], "secret_field" in R["backlog"]["repos"][0], "patch" in R["backlog"]["repos"][0]["filer"]),
+      ("ok", 1, 90, 40, {"host": 1, "landed": 2, "brief": 0}, 1, False, False, False),
+      "backlog-flow S6: backlog bound and filer counts reach the board through DAY_ALLOW, unlisted fields dropped")
 w(f20, kept)
 
 print("a stored day that may no longer be shown")

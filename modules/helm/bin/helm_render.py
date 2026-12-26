@@ -6142,6 +6142,15 @@ DAY_ALLOW = {
               "rows": [{"kind": _V, "ref": _V, "title": _V, "road": _V, "landing": _V, "pr_url": _PR_URL}]},
     "machine_open": {"state": _V, "count": _V, "confidential": _V, "guarded": _V, "unread_held": _V,
                      "rows": [{"ref": _V, "class": _V, "kind": _V, "title": _V, "opened": _V}]},
+    "backlog": {"state": _V, "why": _V, "days": _V, "hidden": _V, "filer_state": _V, "filer_why": _V,
+                "repos": [{"repo": _V, "line": _V, "state": _V, "armed": _V, "days": _V, "live": _V,
+                           "bound": _V, "fixed": _V, "over": _V, "over_twice": _V, "latent": _V,
+                           "held": _V, "unsorted": _V, "filed": _V, "forgotten": _V, "unread": _V,
+                           "as_of": _V, "stale": _V,
+                           "filer": {"state": _V, "line": _V,
+                                     "not_here": {"host": _V, "landed": _V, "brief": _V},
+                                     "own_diff_b": _V, "comment_left": _V, "refusals": _V,
+                                     "unfixed_refusals": _V, "unread_refusals": _V}}]},
 }
 
 
