@@ -1014,7 +1014,8 @@ if mode=='review':
     if 'You reformat a review' in prompt:
         text=os.environ['CODE_REFORMATTED'] if 'JSON findings list' in prompt and 'CODE_REFORMATTED' in os.environ else os.environ.get('REFORMATTED','NO_FINDINGS')
     elif review_cont:
-        text=os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
+        # the JSON reader's one more turn is asked for a list, the plain reviewer's for four-line blocks
+        text=os.environ.get('CODE_CONTINUE_TEXT','[]') if 'JSON findings list' in prompt else os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
         if os.environ.get('REVIEW_CONTINUE_CTRL'):
             text=text.replace('__CTRL__','\x00\x1b\x7f')
     elif 'Role: code_review.' in prompt:
@@ -2791,8 +2792,9 @@ class TurnNameTests(unittest.TestCase):
 
 
 class ReviewUnreadContinueTests(unittest.TestCase):
-    """S1 of docs/review-unread-files-redo-2026-12-25.md: declaration, eligibility, strict reviewer repetition,
-    deadline/floor, save failures, no-ID/near-cap behavior, and non-retryable callers."""
+    """S1 and S2 of docs/review-unread-files-redo-2026-12-25.md: declaration, eligibility, strict repetition for the
+    plain reviewer and the JSON code reviewer, deadline/floor, save failures, no-ID/near-cap behavior, and
+    non-retryable callers."""
 
     def _gate(self):
         import vendorreview
@@ -2802,7 +2804,9 @@ class ReviewUnreadContinueTests(unittest.TestCase):
         import vendorreview
         self.assertIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('reviewer'))
         self.assertIn('INCOMPLETE: REFUSED', vendorreview.role_prompt('reviewer'))
-        self.assertNotIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('code_review'))
+        self.assertIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('code_review'))
+        self.assertIn('INCOMPLETE: REFUSED', vendorreview.role_prompt('code_review'))
+        self.assertIn('no code fence', vendorreview.role_prompt('code_review'))   # the strict parse refuses one
         self.assertNotIn('INCOMPLETE: UNREAD', vendorreview.role_prompt('verifier'))
         with tempfile.TemporaryDirectory(dir=T) as td:
             wt = Path(td) / 'wt'
@@ -2946,6 +2950,60 @@ class ReviewUnreadContinueTests(unittest.TestCase):
             self.assertIsNotNone(vendorreview._check_preserved(idx1, parsed[0], '/repo', mod), bad_t2)
         self.assertIsNone(vendorreview._parse_strict_reviewer('NO_FINDINGS', mod, allow_empty=False, allow_clean=False))
 
+    def test_strict_code_review_list_and_preservation(self):
+        import vendorreview
+        mod = self._gate()
+
+        def parse(text, first=False):
+            return vendorreview._parse_strict_code_review(text, mod, allow_empty=first, allow_clean=first)
+
+        a = {'file': 'f.py', 'line': 1, 'summary': 'bug A', 'failure_scenario': 'permission denied, a refused call'}
+        b = {'file': 'g.py', 'line': 4, 'summary': 'bug B', 'failure_scenario': 'sB'}
+        c = dict(a, summary='bug C')
+        self.assertEqual(parse('', first=True), ([], []))
+        self.assertEqual(parse('[]', first=True), ([], []))
+        self.assertIsNone(parse(''))
+        self.assertIsNone(parse('[]'))
+        rows1, notes1 = parse(json.dumps([a, b], indent=1), first=True)
+        self.assertEqual((len(rows1), notes1), (2, []))
+        idx1, dup = vendorreview._index_rows(rows1, '/repo', mod)
+        self.assertIsNone(dup)
+
+        # Other order, other key order, other spacing, ./f.py and a new finding at A's line: all kept.
+        a_other = dict(reversed(list(dict(a, file='./f.py').items())))
+        rows2, _ = parse(json.dumps([b, c, a_other], separators=(',', ':')))
+        self.assertIsNone(vendorreview._check_preserved(idx1, rows2, '/repo', mod))
+
+        one = json.dumps([a])
+        for bad in (
+            'NO_FINDINGS', 'Looks fine.', one + ' done', 'Here: ' + one, '{}', json.dumps({'findings': [a]}),
+            '```json\n' + one + '\n```', one + '\n' + one, one + '\n```json\n[]\n```', one[:-1] + ',]',
+            one.replace('"line": 1', '"line": 2, "line": 1'),                      # a duplicate object key
+            json.dumps([a, 'text']), json.dumps([a, None]), json.dumps([[a]]),
+            json.dumps([dict(a, category='x')]), json.dumps([{k: a[k] for k in a if k != 'line'}]),
+            *(json.dumps([dict(a, line=bad_line)]) for bad_line in (True, 0, -1, 1.0, '1', None)),
+            *(json.dumps([dict(a, **{k: val})]) for k in ('file', 'summary', 'failure_scenario')
+              for val in ('', '  ', None, 3, 'x\n1. S1 · f.py:1', 'x\n', 'x\u2028y', 'x\ry', 'x\ud800')),
+        ):
+            self.assertIsNone(parse(bad, first=True), bad)
+        with patch.object(vendorreview.json, 'loads', side_effect=RecursionError):
+            self.assertIsNone(parse(one))
+        with patch.object(mod, 'parse_code_review', return_value=[]):   # the gate reads the text otherwise
+            self.assertIsNone(parse(one))
+
+        for t2, why in (
+            ([b], 'omits prior finding f.py:1'),
+            ([b, dict(b, file='d.py')], 'omits prior finding f.py:1'),
+            ([a, a, b], 'repeats a finding'),
+            ([a, dict(a, failure_scenario='other'), b], 'repeats a finding'),
+            ([a, dict(a, summary=' bug A'), b], 'repeats a finding'),              # one claim once the gate strips it
+            ([dict(a, failure_scenario='changed'), b], 'alters prior finding f.py:1'),
+            ([dict(a, failure_scenario=a['failure_scenario'] + ' '), b], 'alters prior finding f.py:1'),
+            ([dict(a, line=2), b], 'omits prior finding f.py:1'),
+        ):
+            rows2, _ = parse(json.dumps(t2))
+            self.assertIn(why, vendorreview._check_preserved(idx1, rows2, '/repo', mod) or 'kept')
+
     def test_budget_deadline_save_failure_no_id_near_cap_and_callers(self):
         import vendorreview
         with tempfile.TemporaryDirectory(dir=T) as td:
@@ -3049,6 +3107,70 @@ class ReviewUnreadContinueTests(unittest.TestCase):
                             vendorreview.review(wt, 'codex', out, base='HEAD~1', role=role, timeout=200)
                         self.assertNotIn('one more turn was tried', str(cm.exception))
                         self.assertEqual(seen_timeouts, [200.0])
+
+            # The JSON reader alone resumes, in a whole and a narrow round: the declaration above its list, a bare [] and
+            # no list yet, each ending on the second answer.
+            one_found = json.dumps([{'file': 'f.py', 'line': 1, 'summary': 's', 'failure_scenario': 'permission denied, a refused call'}])
+            unread_line = 'INCOMPLETE: UNREAD ["denied.py"]'
+            for n, (narrowed, code_t1, code_t2) in enumerate(
+                    (nr, t1_, t2_) for nr in (None, {'from': 'HEAD~1', 'to': 'HEAD'})
+                    for t1_, t2_ in ((unread_line + '\n\n' + one_found, one_found), ('[]\n' + unread_line, '[]'),
+                                     (unread_line, '[]'), (unread_line, one_found))):
+                resumed = []
+
+                def code_role_turn(r, w, prompt, **kw):
+                    ans = (code_t1 if 'Role: code_review.' in prompt else
+                           'f.py:1 — [S2] s\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none' if 'fresh verifier' in prompt else 'NO_FINDINGS')
+                    return {'conversation': 'code-1' if ans == code_t1 else 'other', 'last_answer': ans, 'cost': cost_one, 'effort': 'high', 'role': r}
+
+                def code_turn(cli, w, prompt, **kw):
+                    resumed.append((kw['conversation'], 'narrow review slice' in prompt))
+                    return {'conversation': kw['conversation'], 'last_answer': code_t2, 'cost': cost_one, 'effort': 'high'}
+
+                out_code = root / ('code-%d' % n)
+                with patch.object(vendorreview.v, 'role_turn', side_effect=code_role_turn), \
+                     patch.object(vendorreview.v, 'turn', side_effect=code_turn), \
+                     patch.object(vendorreview.v, 'preflight', return_value=None), \
+                     patch.object(vendorreview.v, 'fence', return_value=None), \
+                     patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                    res = vendorreview.review(wt, 'codex', out_code, base='HEAD~1', role=role, narrow=narrowed)
+                self.assertEqual(resumed, [('code-1', bool(narrowed))], (n, code_t1))
+                self.assertEqual((res['raised'], res['found']), (int(code_t2 == one_found), 0))
+                self.assertEqual((out_code / 'code_review.md').read_text(), code_t2)
+
+            # A narrow round whose budget the first reader's extra turn spends: the second reader holds with no turn of
+            # its own, both readers' answers stay, and nothing is merged.
+            clock_two, seen_two = [1000.0], []
+            code_first = json.dumps([{'file': 'f.py', 'line': 1, 'summary': 's', 'failure_scenario': 'x'}]) + '\nINCOMPLETE: UNREAD ["denied.py"]'
+
+            def two_role_turn(r, w, prompt, **kw):
+                seen_two.append(('fresh', 'narrow round past the review cap' in prompt))
+                code = 'Role: code_review.' in prompt
+                return {'conversation': 'review-%d' % len(seen_two), 'cost': cost_one, 'effort': 'high', 'role': r,
+                        'last_answer': code_first if code else 'INCOMPLETE: UNREAD ["denied.py"]'}
+
+            def two_turn(cli, w, prompt, **kw):
+                seen_two.append(('cont', 'narrow review slice' in prompt))
+                clock_two[0] += 90.0
+                return {'conversation': kw['conversation'], 'last_answer': 'NO_FINDINGS', 'cost': cost_one, 'effort': 'high'}
+
+            out_two = root / 'narrow-two'
+            with patch.object(vendorreview.time, 'monotonic', side_effect=lambda: clock_two[0]), \
+                 patch.object(vendorreview.v, 'role_turn', side_effect=two_role_turn), \
+                 patch.object(vendorreview.v, 'turn', side_effect=two_turn), \
+                 patch.object(vendorreview.v, 'preflight', return_value=None), \
+                 patch.object(vendorreview.v, 'fence', return_value=None), \
+                 patch.object(vendorreview.v, 'vendor_home', return_value=contextlib.nullcontext({})):
+                with self.assertRaises(v.Held) as cm:
+                    vendorreview.review(wt, 'codex', out_two, base='HEAD~1', role=role, timeout=200,
+                                        narrow={'from': 'HEAD~1', 'to': 'HEAD'})
+            self.assertEqual(seen_two, [('fresh', True), ('cont', True), ('fresh', True)])
+            self.assertNotIn('one more turn was tried', str(cm.exception))
+            self.assertEqual((out_two / 'reviewer.incomplete.md').read_text(), 'INCOMPLETE: UNREAD ["denied.py"]')
+            self.assertEqual((out_two / 'reviewer.continue.md').read_text(), 'NO_FINDINGS')
+            self.assertEqual((out_two / 'code_review.incomplete.md').read_text(), code_first)
+            self.assertFalse((out_two / 'code_review.md').exists())
+            self.assertFalse((out_two / 'merged.md').exists())
 
             # Expired numeric round deadline refuses with Refused(turn_cap=True) without starting another turn.
             for bad_tmo in (0, -5):
@@ -3443,6 +3565,49 @@ class ReviewUnreadContinueTests(unittest.TestCase):
             self.assertEqual((out / 'reviewer.continue.md').read_text(), t2)
             self.assertEqual((out / 'reviewer.md').read_text(), t2)
             self.assertEqual([t['role'] for t in res['turns']], ['reviewer', 'reviewer-continue', 'code-review', 'verifier'])
+
+            # Both readers resume in one round: each its own conversation, one more turn each, two readers at the gate.
+            ja, jb, jc = ({'file': f, 'line': 1, 'summary': s, 'failure_scenario': 'permission denied, a refused call'}
+                          for f, s in (('f.py', 'code A'), ('g.py', 'code B'), ('f.py', 'code C')))
+            code1 = json.dumps([ja, jb], indent=1) + '\n\nINCOMPLETE: UNREAD ["g.py"]'
+            code2 = json.dumps([jc, jb, dict(reversed(list(ja.items())))])
+            ver2 = ver + ''.join('\n\n%s:1 — [S2] %s\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none' % (x['file'], x['summary'])
+                                 for x in (ja, jb, jc))
+            out2, audit2, merges, real_run = root / 'out-both', root / 'audit-both.jsonl', [], subprocess.run
+
+            def seen_run(argv, *args, **kw):
+                if 'merge' in argv:
+                    merges.append(argv)
+                return real_run(argv, *args, **kw)
+
+            with patch.dict(os.environ, dict(base_env, AUDIT=str(audit2), CODE_REVIEW_TEXT=code1, CODE_CONTINUE_TEXT=code2,
+                                             VERIFIER_TEXT=ver2)), \
+                 patch.object(v, 'fence', return_value=None), \
+                 patch.object(v, 'preflight', return_value=None), \
+                 patch.object(v, 'codex_guards', return_value=None), \
+                 patch.object(v.codex, '_bin', return_value=str(stub)), \
+                 patch.object(v.codex, 'fence_bounded', return_value=fake_fence), \
+                 patch.object(v.codex, 'scratch_parent', return_value=str(root)), \
+                 patch.object(vendorreview.subprocess, 'run', side_effect=seen_run):
+                res = vendorreview.review(wt, 'codex', out2, base='HEAD~1', role=role)
+            self.assertEqual([t['role'] for t in res['turns']],
+                             ['reviewer', 'reviewer-continue', 'code-review', 'code-review-continue', 'verifier'])
+            self.assertEqual((res['raised'], res['found']), (6, 0))
+            self.assertEqual((res['cost']['openai']['input_tokens'], res['cost']['openai']['output_tokens']), (50, 25))
+            calls = [json.loads(l) for l in audit2.read_text().splitlines()]
+            self.assertEqual([c['resumed'] for c in calls],
+                             [None, calls[0]['conversation'], None, calls[2]['conversation'], None])
+            self.assertNotEqual(calls[0]['conversation'], calls[2]['conversation'])
+            for claim in ('bug A', 'bug B', 'bug C', 'code A', 'code B', 'code C'):
+                self.assertEqual(calls[4]['prompt'].count(claim), 1, claim)
+            self.assertEqual(len(merges), 1)
+            self.assertEqual([x['role'] for x in json.loads(merges[0][merges[0].index('--readers') + 1])],
+                             ['reviewer', 'code-review'])
+            self.assertEqual((out2 / 'code_review.incomplete.md').read_text(), code1)
+            self.assertEqual((out2 / 'code_review.continue.md').read_text(), code2)
+            self.assertEqual((out2 / 'code_review.md').read_text(), code2)
+            self.assertTrue((out2 / 'code_review.continue.role.json').is_file())
+            self.assertIn('code_review_continue: ', (out2 / 'efforts.txt').read_text())
 
             # Second decorated INCOMPLETE with control chars + Codex missing/wrong resume thread + LimitStop.
             for env_extra, exc_cls, want_sub in (
@@ -5796,14 +5961,64 @@ class VendorTests(SplitResumeCases, unittest.TestCase):
             self.assertIn('changed the worktree', self.state()['end_reason'])
             self.assertFalse((rdir / 'reviewer.md').exists())
 
-    def test_unread_code_review_still_holds_in_s1(self):
-        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='NO_FINDINGS',
-                        CODE_REVIEW_TEXT='INCOMPLETE: UNREAD ["f.py"]')
-        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+    CODE_A = {'file': 'f.py', 'line': 1, 'summary': 'code A', 'failure_scenario': 'permission denied, a refused call'}
+    CODE_NEW = {'file': 'f.py', 'line': 1, 'summary': 'code new', 'failure_scenario': 'another trigger'}
+
+    def _unread_code_round(self, first, second, **env):
+        """One launch whose plain reviewer is clean and whose JSON reader answers FIRST, then SECOND when resumed:
+        (state, its review calls, the first round's folder)."""
+        before = len(self.calls()) if self.audit.exists() else 0
+        shutil.rmtree(self.record.parent / (self.record.stem + '.review-1'), ignore_errors=True)   # an earlier launch's reports
+        r = self.launch(CLEAN_REVIEWS='1', CLEAN_TEXT='NO_FINDINGS', CODE_REVIEW_TEXT=first, CODE_CONTINUE_TEXT=second, **env)
         st = self.state()
-        self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
-        self.assertNotIn('one more turn was tried', st['end_reason'])
-        self.assertEqual(len([x for x in self.calls() if x['mode'] == 'review']), 2)
+        self.assertEqual(r.returncode == 0, st['outcome'] == 'clean', r.stdout + r.stderr)
+        return (st, [x for x in self.calls()[before:] if x['mode'] == 'review'],
+                self.record.parent / (self.record.stem + '.review-1'))
+
+    def test_unread_code_review_continues_and_preserves_findings_once(self):
+        first = json.dumps([self.CODE_A]) + '\nINCOMPLETE: UNREAD ["f.py"]'
+        second = json.dumps([self.CODE_NEW, self.CODE_A], indent=1)
+        ver = '\n\n'.join('f.py:1 — [S2] %s\nverdict: OK-BUT\nclass: B\nevidence: ok\nfix: none' % c for c in ('code A', 'code new'))
+        st, reviews, rdir = self._unread_code_round(first, second, VERIFIER_TEXT=ver)
+        self.assertEqual((st['outcome'], st['rounds']), ('clean', 1))
+        self.assertEqual(len(reviews), 4)
+        self.assertEqual(reviews[2]['resumed'], reviews[1]['conversation'])
+        self.assertIn('JSON findings list', reviews[2]['prompt'])
+        self.assertNotIn('f.py', reviews[2]['prompt'])
+        for claim in ('code A', 'code new'):
+            self.assertEqual(reviews[3]['prompt'].count(claim), 1, claim)
+        self.assertEqual((rdir / 'code_review.incomplete.md').read_text(), first)
+        self.assertEqual((rdir / 'code_review.continue.md').read_text(), second)
+        self.assertEqual((rdir / 'code_review.md').read_text(), second)
+        self.assertEqual([t['role'] for t in json.loads((rdir / 'turns.json').read_text())],
+                         ['reviewer', 'code-review', 'code-review-continue', 'verifier'])
+        # 1 build + 4 review turns, each counted once
+        prov = 'google' if getattr(self, 'cli', None) and self.cli.name == 'agy' else 'openai'
+        self.assertEqual((st['cost'][prov]['input_tokens'], st['cost'][prov]['output_tokens']), (50, 25))
+
+    def test_unread_code_review_holds_what_it_cannot_prove(self):
+        unread = '\nINCOMPLETE: UNREAD ["f.py"]'
+        found = json.dumps([self.CODE_A])
+        for first, second, turns, why in (
+            ('INCOMPLETE: REFUSED sandbox denied f.py', '[]', 2, 'REFUSED'),
+            ('INCOMPLETE: UNREAD ["missing.py"]', '[]', 2, 'missing.py'),
+            ('```json\n' + found + '\n```' + unread, found, 2, 'UNREAD'),
+            (found + unread, '[]', 3, 'canonical code review format'),
+            (found + unread, found + '\n```json\n[]\n```', 3, 'canonical code review format'),
+            (found + unread, json.dumps([dict(self.CODE_A, failure_scenario='changed')]), 3, 'alters prior finding'),
+            (found + unread, found + '\n**INCOMPLETE:** still unread', 3, '(one more turn was tried): '),
+        ):
+            with self.subTest(first=first[:40], second=second[-40:]):
+                st, reviews, rdir = self._unread_code_round(first, second)
+                self.assertEqual((st['outcome'], st.get('hold_code')), ('held', 'other'))
+                self.assertIn(why, st['end_reason'])
+                self.assertEqual('one more turn' in st['end_reason'] or 'continuation rejected' in st['end_reason'], turns == 3)
+                self.assertEqual(len(reviews), turns)
+                self.assertEqual((rdir / 'code_review.incomplete.md').read_text(), first)
+                cont = rdir / 'code_review.continue.md'
+                self.assertEqual(cont.read_text() if cont.exists() else None, second if turns == 3 else None)
+                self.assertFalse((rdir / 'code_review.md').exists())
+                self.assertFalse((rdir / 'merged.md').exists())
 
     @classmethod
     def setUpClass(cls):
@@ -16217,7 +16432,8 @@ if review:
         if os.environ.get('REVIEW_CONTINUE_LIMIT'):
             out({'event':'result','result':{'status':'ERROR','error':'You have exhausted your daily quota','response':'','usage':{'input_tokens':10,'output_tokens':5},'num_turns':1}})
             sys.exit(1)
-        text=os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
+        # the JSON reader's one more turn is asked for a list, the plain reviewer's for four-line blocks
+        text=os.environ.get('CODE_CONTINUE_TEXT','[]') if 'JSON findings list' in prompt else os.environ.get('REVIEW_CONTINUE_TEXT','NO_FINDINGS')
         if os.environ.get('REVIEW_CONTINUE_CTRL'):
             text=text.replace('__CTRL__','\x00\x1b\x7f')
     elif 'Role: code_review.' in prompt or 'name: code-reviewer' in prompt: text=os.environ.get('CODE_REVIEW_TEXT','[]')
@@ -17893,7 +18109,10 @@ class AntigravityTests(unittest.TestCase):
     test_unread_reviewer_refused_outside_and_noncanonical_hold_without_retry = VendorTests.test_unread_reviewer_refused_outside_and_noncanonical_hold_without_retry
     test_unread_reviewer_changed_or_missing_resume_id_stops = VendorTests.test_unread_reviewer_changed_or_missing_resume_id_stops
     test_unread_reviewer_continuation_limit_and_guard_stops = VendorTests.test_unread_reviewer_continuation_limit_and_guard_stops
-    test_unread_code_review_still_holds_in_s1 = VendorTests.test_unread_code_review_still_holds_in_s1
+    CODE_A, CODE_NEW = VendorTests.CODE_A, VendorTests.CODE_NEW
+    _unread_code_round = VendorTests._unread_code_round
+    test_unread_code_review_continues_and_preserves_findings_once = VendorTests.test_unread_code_review_continues_and_preserves_findings_once
+    test_unread_code_review_holds_what_it_cannot_prove = VendorTests.test_unread_code_review_holds_what_it_cannot_prove
 
     platform = 'darwin'   # keep the Mac road exercised on Linux too
     test_review_unset_merge_driver_left_untouched_holds = VendorTests.test_review_unset_merge_driver_left_untouched_holds

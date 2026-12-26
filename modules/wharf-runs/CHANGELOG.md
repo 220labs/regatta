@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- review-unread-files-redo S2 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): the JSON code reviewer gets the
+  same one more turn as the plain reviewer (S1 below), so both discovery readers of a vendor round, whole or narrow, on
+  Codex and Antigravity, can finish files they ran out of time to read. Its answer is a partial JSON list (or nothing)
+  and the literal `INCOMPLETE: UNREAD [...]` line. Both answers must be one bare list of objects holding exactly `file`,
+  `line`, `summary` and `failure_scenario` (no duplicate key, no line break inside a value) that `review-gate` reads
+  alike, and the second must hold every first finding unchanged exactly once; `[]` ends it only where the first answer
+  had no finding. Each reader resumes its own conversation at most once and leaves `code_review.incomplete.md`,
+  `code_review.continue.md` and its own turn receipt; anything else holds the round as before
+  (`tests/test_vendor.py`).
 - review-unread-files-redo S1 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): when a vendor build's plain
   `reviewer` (whole or narrow round, Codex or Antigravity) ends its first turn with the exact literal line
   `INCOMPLETE: UNREAD [...]` naming existing checkout-relative regular files (no symlinks, parent components or `.git`
@@ -15,7 +24,7 @@
   outside included, the round holds as `other`, an extra turn that ran out of time too (a limit, a taint and a stop
   keep their own ends). A
   numeric timeout (`build-review review`'s two hours) now covers the whole round, not each turn. Refused reads,
-  outside/invalid paths, low budget, `code_review`, both reformatters and the verifier still hold immediately
+  outside/invalid paths, low budget, both reformatters and the verifier still hold immediately
   (`tests/test_vendor.py`).
 - queue-root-cause S42 (2026-12-25): a landed job's line in the queue's moves log says when GitHub merged it, not only when
   a sweep saw it (`landed`: `at`, its pull request, head and merge commit, and `base` where it merged into a branch that is

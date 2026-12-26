@@ -96,9 +96,13 @@ def role_prompt(role: str) -> str:
         "INCOMPLETE: UNREAD [\"tests/a.py\",\"CHANGELOG.md\"]. If any required read inside this repository was refused, even alongside "
         "unread files, answer INCOMPLETE: REFUSED followed by the reason."
         if role == "reviewer" else
-        "Return only a JSON findings list. Each object has file (repo-relative), line (positive integer), "
-        "summary and failure_scenario (trigger, expected/actual behavior and concrete evidence). "
-        "If coverage is complete and there are no defects, return []."
+        "Return only a JSON findings list, bare: no code fence and no other prose. Each object has exactly file (repo-relative), line (positive integer), "
+        "summary and failure_scenario (trigger, expected/actual behavior and concrete evidence), each text a single-line string. "
+        "If coverage is complete and there are no defects, return []. "
+        "If you ran out of time to read required files inside this repository and no required read was refused, put one literal line "
+        "on its own as the very last line, after the bare JSON list of your findings so far (or alone if you have none yet), naming those "
+        "checkout-relative paths as a JSON array: INCOMPLETE: UNREAD [\"tests/a.py\",\"CHANGELOG.md\"]. If any required read "
+        "inside this repository was refused, even alongside unread files, answer INCOMPLETE: REFUSED followed by the reason."
     )
     return ("Role: %s. You are an independent discovery reviewer.\n%s"
             "Read changed files in full (over 2,000 lines: as above). %s\n%s\n" % (role, rules, focus, output))
@@ -168,13 +172,13 @@ def _unfenced(text: str) -> list:
 _HOLD_PREFIX = "held: vendor review coverage incomplete: "
 _HOLD_MAX = len(_HOLD_PREFIX) + 300
 INCOMPLETE_RETRY_FLOOR = 120
-RETRY_ROLES = frozenset({"reviewer"})
 CONTINUE_TAG = "Continue your previous review in this same conversation"
 _UNREAD_PREFIX = "INCOMPLETE: UNREAD "
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _OUTSIDE_NOTE_RE = re.compile(r"^Not read: (\S(?:.*\S)?) \(outside this repository\)$")
 _SEV_CLAIM_RE = re.compile(r"^\[(S[123])\] (\S.*)$")
 _DISCOVERY_VERDICTS = frozenset({"WRONG", "OK-BUT", "UNVERIFIABLE", "STALE-REASON"})
+_CODE_REVIEW_KEYS = frozenset({"file", "line", "summary", "failure_scenario"})
 
 
 def _sanitize_line(text: str) -> str:
@@ -183,7 +187,7 @@ def _sanitize_line(text: str) -> str:
 
 def complete(text: str, keep=None, kept=None) -> str:
     """Every review turn: a declared incomplete read holds the round before it is repaired, counted or read
-    as clean (_review may first give a plain reviewer its one resumed turn for unread files). KEEP: where the whole answer is written before the hold (beside the round's reports, as
+    as clean (_review may first give a discovery reader its one resumed turn for unread files). KEEP: where the whole answer is written before the hold (beside the round's reports, as
     reviewer.incomplete.md, code_review.incomplete.md or verdicts.incomplete.md), so findings above the
     declaration are not lost; KEPT: the text written there in place of TEXT (the reformat road keeps the
     reviewer's own report too); the bounded hold line stays as it is."""
@@ -371,6 +375,50 @@ def _parse_strict_reviewer(text: str, mod: object, *, allow_empty: bool, allow_c
     return rows, notes
 
 
+def _unique_object(pairs: "Sequence[tuple]") -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate object key")
+    return obj
+
+
+def _plain_line(value: object) -> bool:
+    """True for a nonblank string that is one line (any line break str.splitlines knows) and encodes as UTF-8: a break
+    inside a value could read as an item heading in the merged text."""
+    if not isinstance(value, str) or not value.strip() or value.splitlines() != [value]:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _parse_strict_code_review(text: str, mod: object, *, allow_empty: bool, allow_clean: bool) -> "tuple[list, list] | None":
+    """Return (rows, []) when TEXT is one bare JSON findings list that `mod.parse_code_review` reads alike, else None.
+    ALLOW_EMPTY: no text at all is no finding yet; ALLOW_CLEAN: `[]` may answer. JSON has no outside-repository notes."""
+    if not text.strip():
+        return ([], []) if allow_empty else None
+    try:
+        items = json.loads(text, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        return None
+    if type(items) is not list or not (items or allow_clean):
+        return None
+    rows, expected = [], []
+    for x in items:
+        if (type(x) is not dict or x.keys() != _CODE_REVIEW_KEYS or type(x["line"]) is not int or x["line"] <= 0
+                or not all(_plain_line(x[k]) for k in ("file", "summary", "failure_scenario"))):
+            return None
+        claim = x["summary"].strip()
+        expected.append((x["file"], x["line"], claim, x["failure_scenario"].strip()))
+        rows.append(dict(x, claim=claim))
+    parsed = mod.parse_code_review(text)
+    if parsed is None or [(r["file"], r["line"], r["text"], r["scenario"]) for r in parsed] != expected:
+        return None
+    return rows, []
+
+
 def _index_rows(rows: Sequence[dict], repo: str, mod: object) -> "tuple[dict | None, str | None]":
     """Map `(norm(repo, file), line, claim)` -> normalized row; reject duplicate keys."""
     by_key = {}
@@ -423,7 +471,7 @@ def _time_left(timeout: object, round_deadline: "float | None") -> float:
 
 
 def _second_incomplete_held(err: v.Held) -> v.Held:
-    """Bounded held error for a reviewer still INCOMPLETE after its one continuation turn."""
+    """Bounded held error for a reader still INCOMPLETE after its one continuation turn."""
     prefix = "held: vendor review coverage incomplete (one more turn was tried): "
     summary = (getattr(err, "incomplete_summary", None) or "").strip()
     if not summary:
@@ -478,9 +526,7 @@ def _retry_held(why: str) -> v.Held:
 
 def _incomplete_continue_prompt(key: str, narrow: object = None) -> str:
     scope = "narrow review slice" if narrow else "review scope"
-    return (
-        CONTINUE_TAG + " from the original build intent, " + scope + ", and the unread files you named.\n\n"
-        "Finish all remaining required reads inside this repository under the same read-only and coverage rules.\n"
+    report = (
         "Return one complete final report with no extra prose, fences or format shortcuts: repeat verbatim every "
         "finding from your previous answer unchanged once (four plain lines per finding: "
         "`file:line — [S1|S2|S3] claim`, `verdict: WRONG|OK-BUT|UNVERIFIABLE|STALE-REASON`, `evidence: ...`, `fix: ...`), "
@@ -489,6 +535,16 @@ def _incomplete_continue_prompt(key: str, narrow: object = None) -> str:
         "if you had zero prior findings and found no defects).\n"
         "Begin the evidence and fix text with a word (no opening backtick, quote, bracket or dash), end the claim with no "
         "backtick or asterisk, write the head with an em dash, and give a root file with no dot in its name as `./Makefile`.\n"
+        if key == "reviewer" else
+        "Return one complete final report, a single bare JSON findings list with no extra prose or fences: repeat every "
+        "finding from your previous answer once, each value verbatim, plus any new findings. Each object has exactly "
+        "file (repo-relative), line (positive integer), summary and failure_scenario, each text a single-line string "
+        "(or [] if you had zero prior findings and found no defects).\n"
+    )
+    return (
+        CONTINUE_TAG + " from the original build intent, " + scope + ", and the unread files you named.\n\n"
+        "Finish all remaining required reads inside this repository under the same read-only and coverage rules.\n"
+        + report +
         "If any required read inside this repository is still incomplete, emit another `INCOMPLETE:` declaration "
         "(`INCOMPLETE: UNREAD [...]` or `INCOMPLETE: REFUSED ...`) instead of reporting clean.\n"
     )
@@ -769,7 +825,7 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
                          on_pid: object, on_thread: object, on_usage: object, home: object, launcher: object,
                          mod: object, cost: dict, efforts: dict, turns: list) -> str:
     """Try one in-conversation continuation for an eligible UNREAD coverage hold, or re-raise ERR."""
-    if key not in RETRY_ROLES or not getattr(err, "incomplete_saved", False):
+    if not getattr(err, "incomplete_saved", False):
         raise err
     conv = result.get("conversation")
     if not isinstance(conv, str) or not conv.strip():
@@ -777,7 +833,9 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
     extracted = _extract_unread(text)
     if extracted is None or not _valid_unread_paths(extracted[0], wt):
         raise err
-    first_parsed = _parse_strict_reviewer(extracted[1], mod, allow_empty=True, allow_clean=False)
+    strict = _parse_strict_reviewer if key == "reviewer" else _parse_strict_code_review
+    # a bare [] is a list with no finding yet; the reviewer's NO_FINDINGS claims a finished read
+    first_parsed = strict(extracted[1], mod, allow_empty=True, allow_clean=key != "reviewer")
     if first_parsed is None:
         raise err
     first_rows, first_notes = first_parsed
@@ -809,9 +867,9 @@ def _continue_incomplete(key: str, name: str, planned: str, result: dict, text: 
         continue_path.write_text(text2)
     except OSError as ex:
         raise _retry_held("could not save %s (%s)" % (continue_path.name, type(ex).__name__)) from ex
-    second_parsed = _parse_strict_reviewer(text2, mod, allow_empty=False, allow_clean=not first_rows)
+    second_parsed = strict(text2, mod, allow_empty=False, allow_clean=not first_rows)
     if second_parsed is None:
-        raise _retry_held("second answer is not in canonical reviewer format")
+        raise _retry_held("second answer is not in canonical %s format" % key.replace("_", " "))
     second_rows, second_notes = second_parsed
     if not set(first_notes).issubset(second_notes):
         raise _retry_held("second answer omits a prior outside-repository note")

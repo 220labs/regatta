@@ -271,7 +271,7 @@ review_xhigh: landing_floor, the floors oversight_refusal keeps for a vendor loo
 here (a confidential or non-rotating scope, a public repo, an origin marker, a protected path). Exit 0 `vendor <cli>`:
 the review goes to a vendor landing review round, a `## Fix round` brief whose `Review: landing <cli> <tip>` line
 run-vendor reads as no build turn, then its usual loop over the whole diff (vendorreview: the plan's roles, efforts and
-bar, review-gate's merge, a fresh verifier; INCOMPLETE, malformed or missing output holds, bar a plain reviewer's one resumed turn for unread files); `--write` commits that
+bar, review-gate's merge, a fresh verifier; INCOMPLETE, malformed or missing output holds, bar a discovery reader's one resumed turn for unread files); `--write` commits that
 section to `docs/handoff/<today>-<topic>.md` and prints the dispatch line (`--harness`, `--priority high`). Its rounds
 carry `review=landing` on the round ref and its record `review: landing` (BUILD_REVIEW_KIND, run-vendor's), and `covers`
 credits its clean end while the key names a vendor, past builder-oversight but never past landing_floor (the yard adds D3-C).

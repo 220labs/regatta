@@ -1388,8 +1388,8 @@ On both platforms,
 the scratch home carries Regatta's guards and any verified sheep-gated reporting (a fresh turn's
 `<verb>-<topic>` goes to it as `PLAN_SESSION_NAME`, with an id of the start as `PLAN_SESSION_LAUNCH`), a local AGENTS.md pointer
 and the conversation state kept between build and fix turns. Reviewers and
-verifier each start a fresh conversation, bar a plain reviewer that ran out of time with files
-unread: it is resumed once in its own. The common git directory is added
+verifier each start a fresh conversation, bar a reviewer (the plain one or the code reviewer) that
+ran out of time with files unread: it is resumed once in its own. The common git directory is added
 to the sandbox for commits in linked worktrees. No live vendor probe is part
 of the test suite; real-user keychain and sandbox probes remain S2/S9's.
 
