@@ -57,6 +57,15 @@
   logs no `redrive-card` and drops its own local mark (never a newer park's) on `stale` or a failed logbook write, keeps
   both local mark and pending record on an `unconfirmed` close, and reserves nothing on a host whose logbook key does
   not read, or is set while its helm `ask` does not load. No pass calls `_issue_card` until S27 (`tests/test_redrive_ask.py`).
+- ship-at S5 (2026-12-26): a scheduled ship (`dispatch --ship DOC --at WHEN`) whose fire fails tries again about 5 minutes
+  on, three tries in all. Each retry is a one-shot of the doc's own family with its number in `DISPATCH_SHIP_TRY`; it keeps
+  the picks, `--size-why`, depth and unattended mark, takes over the doc's row, and `--cancel` finds it. No retry follows a
+  refusal a wait does not mend (`ship_refused` reads `shipqueue.py`'s own stderr lines; what it does not know is tried
+  again), and a fire yields to a newer schedule of the doc on its host. An unattended ship cannot put a step its failed try
+  seeded (`shipqueue.py` holds it for a person), so its retry ends as failed and says so, never as done. A step held as the
+  project that builds it did not read counts as a failure too, beside a refused step as well; one the picks leave out, or
+  that waits on something else anyway, does not (`ship_left`). A fire at the chain's bound is refused before it seeds
+  anything (`tests/test_ship.sh`).
 - park-wakes-redo S40 (2026-12-26): `tests/fixtures/ci-actions/` holds real GitHub Actions evidence for the CI
   comparison's cases: seven attempts' metadata and 13 job logs, scrubbed, each cut marked in place. `tests/ci_examples.py`
   serves them offline and raises for what is not saved. Nothing reads them yet but `test_main_red.sh`.

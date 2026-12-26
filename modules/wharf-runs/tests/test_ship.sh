@@ -4163,5 +4163,127 @@ rm -f "$T/queue.git/hooks/pre-receive"; L=$(basename "$(ls "$SJ"/*dispatch-ship.
 check "$([ "$(row "$AH")" = "laptop $L " ] && echo same || echo other)" "other" "  the row names the job that went"
 DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$AH" --repo "$R" > /dev/null 2>&1; check "$?$(row "$AH")" "0none" "  and the new job's fire takes it off"
 
+echo "ship-at S5: a failed fire tries again some 5 minutes on, 3 times in all, and never after a refusal no wait mends"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; "$B/dispatch" --ship "$AH" --repo "$R" --cancel > /dev/null 2>&1
+FPY="$HOME"/.local/bin/python3   # a fire looks there first, whatever PATH it was given
+failing() {   # EXIT LINE [COMMAND]: the ship ends so, its LINE on stderr, once COMMAND has run; $T/now.json, where it is, the plan of now
+  printf '#!/bin/sh\ncase "$*" in *shipqueue.py*--no-fetch*) [ ! -f "%s/now.json" ] || { cat "%s/now.json"; exit 0; };; esac\ncase "$*" in *shipqueue.py*) env | grep "^DISPATCH_SHIP_" > "%s/ship.env"; %s\nprintf "%%s\\n" "%s" >&2; exit %s;; esac\nexec "%s" "$@"\n' \
+    "$T" "$T" "$T" "${3:-:}" "$2" "$1" "$(command -v python3)" > "$T/failing"; mkdir -p "$(dirname "$FPY")"; chmod +x "$T/failing"; mv "$T/failing" "$FPY"; }
+printf '#!/bin/sh\ncat > /dev/null\nexit 1\n' > "$T/refuse-writes"; chmod +x "$T/refuse-writes"
+OUTAGE="⚠ S1: claude/x/2026-12-22-deep-s1 is not on origin and could not be pushed — timed out"
+unplan() { rm_own "$SJ"/*dispatch-ship.shiprepo.deep-2026-12-22.*.plist; "$B/dispatch-queue" ship-schedule drop --label "$L0" > /dev/null; }
+planned() { unplan; L="$L0"; cp "$T/person.plist" "$SJ/$L.plist"; setrow laptop "$L"; }   # L: the label of a schedule planted with its row
+fire() { DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$DD" --repo "$R" "$@" > "$T/sa.out" 2>&1; }
+"$B/dispatch" --ship "$DD" --repo "$R" --at "$AT3C" --only S1 > /dev/null 2>&1; L=$(hplist); L0="$L"
+failing 1 "$OUTAGE"; : > "$T/calls"; now=$(date +%s)
+CLAUDE_UNATTENDED=1 DISPATCH_DEPTH=2 fire --only S1; check "$?" "1" "a fire whose ship fails, its plist from before the retries, exits as the ship did"
+has "$T/sa.out" "$OUTAGE" "  what the ship said in its log"
+L=$(hplist); P="$SJ/$L.plist"; check "$(sjobs deep-2026-12-22)$([ "$L" = "$L0" ] && echo same || echo other)" "1other" "  one job stands, the retry's own"
+has "$P" "<key>DISPATCH_SHIP_TRY</key><string>2</string>" "  numbered 2"
+has "$P" "<string>--only</string><string>S1</string>" "  with the picks"
+has "$P" "<key>DISPATCH_DEPTH</key><string>2</string><key>REGATTA_UNATTENDED</key>" "  the depth and the unattended mark"
+w=$(python3 -c 'import sys, time; print(int(time.mktime(time.strptime(sys.argv[1], "%Y%m%d%H%M"))) - int(sys.argv[2]))' "${L##*.}" "$now")
+check "$([ "$w" -ge 230 ] && [ "$w" -le 420 ] && echo yes || echo "$w")" "yes" "  and due some 5 minutes on"
+check "$(row)" "laptop $L --only S1" "  the doc's row is the retry's"
+check "$(tail -n 1 "$T/calls") $(ls -A "$SJ" | grep -c 'firing$')" "bootout gui/$(id -u)/$L0 0" "  try 1 booted out last, its mark gone"
+rm -f "$FPY"; mv "$T/origin.git" "$T/origin.away"
+DISPATCH_SHIP_TRY=2 fire --only S1; check "$?$(sjobs deep-2026-12-22)" "21" "try 2, origin not answering, leaves one job"; mv "$T/origin.away" "$T/origin.git"
+L=$(hplist); has "$SJ/$L.plist" "<key>DISPATCH_SHIP_TRY</key><string>3</string>" "  numbered 3"
+failing 1 "Traceback (most recent call last):"
+DISPATCH_SHIP_TRY=3 fire; check "$?$(sjobs deep-2026-12-22)$(row)" "10none" "try 3 failing leaves no job and no row"
+has "$T/sa.out" "try 3 of 3: no further one follows" "  saying so"
+check "$(cat "$T/ship.env")" "" "  the ship itself reads no word of the fire's"
+planned; DISPATCH_SHIP_TRY=9x fire; has "$SJ/$(hplist).plist" "<key>DISPATCH_SHIP_TRY</key><string>2</string>" "a try that does not read is the first"
+"$B/dispatch" --ship "$DD" --repo "$R" --cancel > /dev/null 2>&1; check "$?$(sjobs deep-2026-12-22)$(row)" "00none" "  and --cancel takes a retry off, its row too"
+# a newer schedule made while the ship ran: its plist says so, whatever the record holds
+planned; NEW="${L%.*}.209901010900"; failing 1 "$OUTAGE" "cp '$T/person.plist' '$SJ/$NEW.plist'"
+fire; check "$?$(sjobs deep-2026-12-22)$(hplist)$(row)" "11${NEW}none" "a fire that fails beside a newer schedule writes no retry, and its row goes"
+has "$T/sa.out" "no retry is written beside it" "  saying so"
+failing 1 "$OUTAGE"; planned
+held() { python3 -c 'import fcntl, subprocess, sys
+f = open(sys.argv[1], "w"); fcntl.flock(f, fcntl.LOCK_EX); sys.exit(subprocess.call(sys.argv[2:]))' "$SJ/.$1.firing" env DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 "$B/dispatch" --ship "$DD" --repo "$R" > "$T/sa.out" 2>&1; }   # LABEL: a fire beside that one
+held "$NEW"; check "$?$(sjobs deep-2026-12-22)" "10" "  nor beside a newer one that fires already"; has "$T/sa.out" "no retry is written beside it" "  saying so"
+planned; held "${L%.*}.202001010900"; check "$?$(sjobs deep-2026-12-22)" "11" "  while one of an earlier minute stops none"; rm -f "$SJ/.${L%.*}.202001010900.firing" "$SJ/.$NEW.firing"
+# 02:57:30 of the night the clocks go back, some 5 minutes before the second 02:02, which the launcher would hold for past
+printf '#!/bin/sh\n[ "$*" = +%%s ] && { echo 1792889850; exit 0; }\nexec "%s" "$@"\n' "$(command -v date)" > "${FPY%/*}/date"; chmod +x "${FPY%/*}/date"
+planned; TZ=Europe/Berlin fire; rm -f "${FPY%/*}/date"; L=$(hplist); check "${L##*.}" "202610250302" "a retry due in the hour that repeats fires after it"
+planned
+LC_FAIL_BOOT=1 fire; check "$?$(sjobs deep-2026-12-22)$(row)" "10none" "a retry the launcher does not take: no job, no row"; has "$T/sa.out" "no retry of the scheduled ship stands: launchctl bootstrap failed" "  saying so"
+planned; mv "$SJ/.dispatch-ship.lock" "$T/lock.aside"; ln -s "$T/no-such-folder/lock" "$SJ/.dispatch-ship.lock"
+fire; check "$?$(sjobs deep-2026-12-22)$(row)" "10none" "no lock to be had: no job, no row, and the fire ends as ever"; has "$T/sa.out" "so no retry of the scheduled ship is written" "  saying so"
+rm -f "$SJ/.dispatch-ship.lock"; mv "$T/lock.aside" "$SJ/.dispatch-ship.lock"
+# rows the retry's takes the place of
+planned; cp "$T/refuse-writes" "$T/queue.git/hooks/pre-receive"
+fire; rm -f "$T/queue.git/hooks/pre-receive"; check "$(sjobs deep-2026-12-22)$(row)" "1laptop $L0 " "a home that takes no row: the retry stands, the row still names try 1"
+has "$T/sa.out" "the retry stands, but the fleet's record of it was not written" "  which is said"
+L=$(hplist); DISPATCH_SHIP_TRY=2 fire; check "$(row)" "laptop $(hplist) " "  and the next try's row replaces that dead one"; hasnt "$T/sa.out" "fires too" "  with no word of another schedule"
+L=$(hplist); setrow buildbox "$NEW"; fire; check "$(row)" "laptop $(hplist) " "another host's row gives way to the retry's"
+has "$T/sa.out" "named buildbox as holding a schedule of the doc, $NEW" "  and its schedule is named"
+L=$(hplist); DISPATCH_HOST=laptop-2 DISPATCH_SHIP_HOST=laptop fire; check "$(row)" "laptop-2 $(hplist) " "a host renamed since: the row has today's name"; hasnt "$T/sa.out" "named laptop as holding" "  and the old name's is no other schedule"
+NOPUT="⚠ S1: dispatch claude/x/a refused (exit 2) — dispatch: claude/x/a is refused, never queued — end with the WAITING line — the next step waits for a run to end and for a host to meet it (above)"
+planned; failing 1 "$NOPUT
+$OUTAGE"; fire; check "$?$(sjobs deep-2026-12-22)" "11" "a refused step beside an outage: a retry"
+# refusals, bar the first each in the real words of the tool that says them; the last ones want the step queued
+refused() {   # EXIT WORDS WHAT [ITS EXIT]: how that fire ended
+  check "$1$(sjobs deep-2026-12-22)$(row)" "${4:-2}0none" "$3: no retry, no row"; has "$T/sa.out" "$2" "  in the words known"; has "$T/sa.out" "no retry follows" "  and it says so"; }
+planned; failing 1 "$NOPUT
+⚠ S2: not queued — waits on S1, held: its put was refused"; fire; refused $? "not queued — waits on S1" "a refused step and one that waits on it" 1
+rm -f "$FPY"
+planned; DISPATCH_DEPTH=5 fire; refused $? "of a chain of unattended runs" "a fire at the chain's bound"
+planned; mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.aside"; fire; x=$?; mv "$T/queue-repo.aside" "$(cfg_own wharf-runs/queue-repo)"
+check "$x$(sjobs deep-2026-12-22)" "20" "no queue home at the fire: no retry"; has "$T/sa.out" "no retry follows" "  and it says so"
+planned; cd "$SR"; CLAUDE_REPOS_JSON="$T/seal-repos.json" fire; x=$?; cd "$OLDPWD"; refused $x "this session runs in a confidential scope" "a fire a confidential scope confines" 1
+git clone -q -b main "$T/origin.git" "$T/redoc"; cp "$T/redoc/$DD" "$T/deep.md"
+redoc() { (cd "$T/redoc" && python3 -c "$1" && git add -A docs && git commit -qm "$2" && git push -q origin main) || echo "  the doc did not change on origin"; }   # changed there under its schedule
+planned; redoc "p='$DD'; s=open(p).read(); open(p,'w').write(s.replace('lines: 400', 'lines: 1400'))" big; fire; refused $? "open code steps outside the step rule" "a step past the size rule"
+planned; redoc "open('$DD','w').write('# Deep\n')" empty; fire; refused $? "has no step under an Action plan heading" "a doc with no step"
+planned; redoc "import os; os.remove('$DD')" gone; fire; refused $? "land the doc first" "a doc origin's main lacks"
+cp "$T/deep.md" "$T/redoc/$DD"; redoc "" back
+# the same words said of a doc that is there, by a read that failed: an outage
+planned; printf '#!/bin/sh\ncase "$*" in *" show refs/remotes/origin/main:%s") exit 124;; esac\nexec "%s" "$@"\n' "$DD" "$(command -v git)" > "${FPY%/*}/git"; chmod +x "${FPY%/*}/git"
+fire; check "$?$(sjobs deep-2026-12-22)" "21" "a doc on origin's main whose read failed: a retry"; has "$T/sa.out" "land the doc first" "  in the words of a doc that is not there"; rm -f "${FPY%/*}/git"
+# an unattended ship whose put fails: its retry may not put the step that try seeded, and says so
+planned; cp "$T/refuse-writes" "$T/queue.git/hooks/pre-receive"; CLAUDE_UNATTENDED=1 fire; x=$?; rm -f "$T/queue.git/hooks/pre-receive"
+check "$x$(sjobs deep-2026-12-22)" "11" "an unattended ship whose put fails: a retry"; L=$(hplist)
+CLAUDE_UNATTENDED=1 DISPATCH_SHIP_TRY=2 fire; refused $? "a step of it is seeded and in no queue" "  which finds its step seeded and in no queue, and ends as failed" 1
+# with that step left out by a stored pick, it did all it was asked to; then the pick goes, the step seeded as before
+"$B/dispatch" --ship "$DD" --repo "$R" --skip S1 > "$T/sa.out" 2>&1; planned
+CLAUDE_UNATTENDED=1 DISPATCH_SHIP_TRY=2 fire; check "$?$(sjobs deep-2026-12-22)$(row)" "00none" "  and as done where a stored --skip leaves that step out"; has "$T/sa.out" "(no queue entry: run" "  whose row says the same"
+cp "$T/refuse-writes" "$T/queue.git/hooks/pre-receive"; "$B/dispatch" --ship "$DD" --repo "$R" --clear-picks > /dev/null 2>&1; rm -f "$T/queue.git/hooks/pre-receive"
+# a step whose own project does not read is held, and the ship exits 0: far_side's words of an origin that is away, in the plan's print
+git init -q "$T/farlost"; git -C "$T/farlost" remote add origin "$T/nowhere.git"
+lost() { python3 -B -c 'import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import shipforeign as f, shipqueue as q
+f.clone_of = lambda *a: Path(sys.argv[2])
+why = q.far_side(Path("x"), ["farlost"], Path("none"), [], True, {})[2]
+row = {"id": "S1", "what": "far", "waits": [], "branch": None, "state": sys.argv[3], "why": sys.argv[4] + why}
+print(f.show({"doc": "d", "repo": "r", "main": "main", "base": "x"}, [row] + [dict(row, id="S2", why=w, state="held") for w in sys.argv[5:]], False))' "$B" "$T/farlost" "$@"; }   # STATE WORDS [S2's WHY]
+planned; failing 0 "$(lost held "")"; fire; check "$?$(sjobs deep-2026-12-22)" "11" "a step held as its own project's origin is away, the ship exiting 0: a retry"; has "$T/sa.out" "counted as a failure" "  saying so"; has "$T/sa.out" "project farlost: could not fetch" "  in the words known"
+planned; failing 0 "$(lost held "" "no queue entry: run --ship attended to put it again")"; CLAUDE_UNATTENDED=1 DISPATCH_SHIP_TRY=2 fire; check "$?" "1" "  beside a step seeded and in no queue"; has "$SJ/$(hplist).plist" "<key>DISPATCH_SHIP_TRY</key><string>3</string>" "  too, for the one a wait may mend"
+planned; failing 0 "$(lost queued "" "$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import shipforeign; print(shipforeign.paired("seed", "seed", "far:claude/x/a", "", True)[1])' "$B")")"
+CLAUDE_UNATTENDED=1 DISPATCH_SHIP_TRY=2 fire; refused $? "a step of it is seeded and in no queue" "a step whose build in another project is seeded and in no queue" 1
+planned; failing 1 "$NOPUT
+$(lost held "")"; fire; check "$?$(sjobs deep-2026-12-22)" "11" "a refused step beside one held as its own project did not read: a retry"
+now() { printf '{"head": {"picks": %s}, "steps": [{"id": "S1", "state": "%s", "why": "%s"}]}\n' "$1" "$2" "${3:-}" > "$T/now.json"; }   # PICKS STATE [WHY] of S1, as the plan reads them now
+planned; failing 0 "$(lost held "")"; now '{"skip": [], "only": ["S2"]}' held "--only excludes S1"; fire; check "$?$(sjobs deep-2026-12-22)$(row)" "00none" "no failure, where the picks leave that step out"
+planned; now '{"skip": [], "only": null}' held "waits on D1, not answered"; fire; check "$?$(sjobs deep-2026-12-22)$(row)" "00none" "  nor where it waits on an open question whatever that project says"
+planned; now '{"skip": [], "only": null}' seed; fire; check "$?$(sjobs deep-2026-12-22)" "11" "  while one free to go is a failure still"; rm -f "$T/now.json"
+planned; failing 0 "$(lost queued "its build was not looked at: ")"; fire; check "$?$(sjobs deep-2026-12-22)" "00" "  and none where that step is queued already"
+planned; failing 0 "  S1   held       far
+         (project farlost has no clone in the projects folder)"; fire; check "$?$(sjobs deep-2026-12-22)" "00" "  nor where a wait mends nothing"; rm -f "$FPY"
+check "$(ls -A "$SJ" | grep -c 'said$')" "0" "  and no fire leaves the copy of what its ship said"
+echo '{"repos": {"shiprepo": {"hosts": ["buildbox"]}}, "scopes": {"open": {"repos": ["shiprepo"], "berths": ["laptop"]}}}' > "$T/nohost-repos.json"
+planned; CLAUDE_REPOS_JSON="$T/nohost-repos.json" fire; refused $? "is refused, never queued" "a repo no host may take" 1
+planned; q0=$(nq)
+DISPATCH_SHIP_TRY=2 fire; check "$?$(sjobs deep-2026-12-22)$(row)$(($(nq) - q0))" "00none1" "a retry whose ship goes through queues the step and leaves no job and no row"
+QB=$("${QGIT[@]}" ls-tree --name-only refs/regatta/queue queue/ | grep deep-s1 | head -1)
+QB=$("${QGIT[@]}" show "refs/regatta/queue:$QB" | python3 -c 'import json, sys; print(json.load(sys.stdin)["branch"])')
+git -C "$R" branch claude/laptop/2026-12-22-pinned "$QB"
+planned; fire --step S1=claude/laptop/2026-12-22-pinned; refused $? "conflicts with the queue entry of $QB" "a pick a queue entry conflicts with"
+planned; CLAUDE_UNATTENDED=1 fire --only S1; refused $? "typed picks require an attended caller" "picks fired unattended"
+unplan
+
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 [ "$fails" -eq 0 ]
