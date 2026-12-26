@@ -45,10 +45,21 @@ if me == "systemd-run":
         print("Failed to start transient service unit: Unit %s was already loaded" % u, file=sys.stderr); sys.exit(1)
     if os.environ.get("STUB_RUN_RC"):
         sys.exit(int(os.environ["STUB_RUN_RC"]))
+    flaky = sd / "flaky"   # that many calls fail as a busy bus does, whatever they carry
+    left = int(flaky.read_text()) if flaky.exists() else 0
+    if left:
+        flaky.write_text(str(left - 1))
+        print("Failed to start transient service unit: Connection timed out", file=sys.stderr); sys.exit(1)
+    refuse = os.environ.get("STUB_REFUSE")   # a systemd that knows no such property
+    for x in a[:a.index("--")]:
+        if refuse and x.startswith(refuse + "="):
+            print("Unknown assignment: %s" % x, file=sys.stderr); sys.exit(1)
     mark(u, "loaded"); mark(u, "active")
     sys.exit(0)
 a = [x for x in a if x != "--user"]
 verb, rest = a[0], [x for x in a[1:] if not x.startswith("-")]
+if verb == "show" and "ControlGroup" in a:   # the manager's own cgroup
+    print(os.environ.get("STUB_CGROUP") or "/user.slice/u"); sys.exit(0)
 if verb == "show" and "--value" in a:   # `show UNIT -p SubState --value`: the one property, bare
     print(os.environ.get("STUB_SUBSTATE") or "running"); sys.exit(0)
 if verb == "show":
@@ -93,6 +104,11 @@ for n in systemd-run systemctl; do
   chmod +x "$T/stub/$n"
 done
 export SYSTEMD_LAUNCHCTL_SYSTEMCTL="$T/stub/systemctl" SYSTEMD_LAUNCHCTL_RUN="$T/stub/systemd-run" SYSTEMD_LAUNCHCTL_UNITS="$UN"
+# a 64 GiB machine whose user manager holds the memory controller, whatever the suite's own host is
+CG="$T/cgroup"; mkdir -p "$CG/user.slice/u" "$CG/user.slice/bare"
+echo "cpu memory pids" > "$CG/user.slice/u/cgroup.controllers"; echo "cpu pids" > "$CG/user.slice/bare/cgroup.controllers"
+echo "MemTotal:       67108864 kB" > "$T/meminfo"
+export SYSTEMD_LAUNCHCTL_CGROUP="$CG" SYSTEMD_LAUNCHCTL_MEMINFO="$T/meminfo"
 SL="$B/systemd-launchctl"; U=$(id -u)
 mkplist() {   # <file> <python dict literal>
   python3 -c 'import plistlib, sys; plistlib.dump(eval(sys.argv[2]), open(sys.argv[1], "wb"))' "$1" "$2"
@@ -131,6 +147,110 @@ fi
 has "$T/sd.calls" "systemctl --user stop $L1.timer $L1.service" "  from anywhere else: a stop that waits"
 STUB_RUN_RC=1 "$SL" bootstrap "gui/$U" "$T/once.plist" 2>/dev/null; check "$?" 5 "  systemd-run refusing: bootstrap fails, as launchctl's does (the callers retry once, then refuse)"
 "$SL" print "gui/$U/bad/label!" >/dev/null 2>&1; check "$([ $? -ne 0 ] && echo refused)" refused "  a label with no unit name's characters is refused"
+
+echo "systemd-launchctl: a dispatched run's unit has its own memory cap (run-memory-cap)"
+RL=org.example.claude.dispatch.repo.cap.q1
+mkplist "$T/cap.plist" "{'Label': '$RL', 'ProgramArguments': ['/x/dispatch'], 'EnvironmentVariables': {'DISPATCH_LABEL': '$RL'}, 'RunAtLoad': True, 'StandardOutPath': '$T/cap.log', 'StandardErrorPath': '$T/cap.log'}"
+CK="$(cfg_own wharf-runs/run-memory-cap)"; rm -f "$CK"
+caprun() {   # [VAR=word…]: one bootstrap of the run, its log and the stub's calls fresh
+  rm -f "$SD/$RL.service.loaded" "$SD/$RL.service.active"; : > "$T/sd.calls"; : > "$T/cap.log"
+  env DISPATCH_HOST=laptop "$@" "$SL" bootstrap "gui/$U" "$T/cap.plist" 2> "$T/err"
+}
+caprun; check "$?" 0 "  bootstrap: exit 0"
+has "$T/sd.calls" "-p MemoryMax=16384M -p OOMPolicy=continue -p ExecStopPost=-\"" "  a quarter of 64 GiB, the kernel's victim inside the run, the unit not stopped for it, the note at its end"
+has "$T/sd.calls" "systemd-launchctl\" \"oom-note\"" "  …the note being this file's oom-note"
+check "$(wc -c < "$T/cap.log" | tr -d ' ')" 0 "  a cap applied says nothing"
+echo "MemTotal:       16384000 kB" > "$T/meminfo.small"
+caprun SYSTEMD_LAUNCHCTL_MEMINFO="$T/meminfo.small"
+has "$T/sd.calls" "-p MemoryMax=8192M " "  a small machine: never under 8 GiB"
+printf '*:4G\nlaptop:2G\n' > "$CK"; caprun
+has "$T/sd.calls" "-p MemoryMax=2048M " "  the host's own line over *:"
+printf '*:4G\n' > "$CK"; caprun
+has "$T/sd.calls" "-p MemoryMax=4096M " "  …else *:"
+for w in off 0; do
+  printf 'laptop:%s\n' "$w" > "$CK"; caprun
+  hasnt "$T/sd.calls" "MemoryMax" "  $w: no cap"
+  has "$T/sd.calls" "-p OOMPolicy=continue " "  …the unit still not stopped for a kill"
+done
+printf 'laptop:lots\n' > "$CK"; caprun; check "$?" 0 "  an unreadable value: the run starts"
+has "$T/sd.calls" "-p MemoryMax=16384M " "  …with the default cap"
+has "$T/cap.log" "run memory cap: wharf-runs/run-memory-cap did not read (ValueError: \`lots\` is no cap" "  …said in its log"
+rm -f "$CK"
+caprun STUB_CGROUP=/user.slice/bare; check "$?" 0 "  no memory controller: the run starts"
+hasnt "$T/sd.calls" "OOMPolicy" "  …as before, no property of the cap's"
+check "$(cat "$T/cap.log")" "run memory cap: none — the user manager has no memory controller; the run starts without one" "  …one line in its log"
+caprun SYSTEMD_LAUNCHCTL_CGROUP="$T/no-cgroup2"; check "$?:$(grep -c 'no cgroup v2' "$T/cap.log")" "0:1" "  no cgroup v2: the same"
+caprun STUB_CGROUP=unanswered; check "$?" 0 "  a manager that does not name its cgroup: no proof it cannot cap"
+has "$T/sd.calls" "-p MemoryMax=16384M -p OOMPolicy=continue " "  …so the properties go"
+caprun STUB_CGROUP=/user.slice/bare LC_ALL=C PYTHONUTF8=0 PYTHONCOERCECLOCALE=0; check "$?:$(grep -c 'starts without one' "$T/cap.log")" "0:1" "  an ASCII locale: the line is written, the start not failed for it"
+for prop in MemoryMax OOMPolicy ExecStopPost; do
+  caprun STUB_REFUSE="$prop"; check "$?" 0 "  a systemd-run refusing $prop: the run starts"
+  check "$(grep -c '^systemd-run ' "$T/sd.calls"):$(grep '^systemd-run ' "$T/sd.calls" | tail -1 | grep -c -e MemoryMax -e OOMPolicy -e ExecStopPost)" "2:0" "  …on a second call with none of them"
+  has "$T/cap.log" "run memory cap: none — systemd-run did not start the run with it (Unknown assignment: $prop=" "  …said in its log"
+done
+echo 1 > "$SD/flaky"; caprun; check "$?" 0 "  a passing systemd-run error: the run starts"
+check "$(grep -c '^systemd-run ' "$T/sd.calls"):$(grep '^systemd-run ' "$T/sd.calls" | tail -1 | grep -c -e MemoryMax):$(wc -c < "$T/cap.log" | tr -d ' ')" "2:1:0" "  …tried again with its cap, nothing said"
+echo 2 > "$SD/flaky"; caprun; check "$?" 0 "  one that stays: the run still starts"
+check "$(grep -c '^systemd-run ' "$T/sd.calls"):$(grep '^systemd-run ' "$T/sd.calls" | tail -1 | grep -c -e MemoryMax):$(grep -c 'did not start the run with it (Failed to start transient service unit: Connection timed out)' "$T/cap.log")" "3:0:1" "  …without it, and says why"
+rm -f "$SD/flaky"
+caprun STUB_RUN_RC=1; check "$?:$(wc -c < "$T/cap.log" | tr -d ' ')" "5:0" "  a start that fails with or without the cap: exit 5, nothing blamed on it"
+mkplist "$T/stand.plist" "{'Label': '$RL', 'ProgramArguments': ['/x/dispatch', '--load-jobs'], 'RunAtLoad': True, 'StandardOutPath': '$T/cap.log'}"
+rm -f "$SD/$RL.service.loaded" "$SD/$RL.service.active"; : > "$T/sd.calls"
+"$SL" bootstrap "gui/$U" "$T/stand.plist"; check "$?" 0 "  a standing job run at load"
+hasnt "$T/sd.calls" "MemoryMax" "  …no cap"
+hasnt "$T/sd.calls" "OOMPolicy" "  …and its policy as before"
+"$SL" bootout "gui/$U/$RL" >/dev/null 2>&1
+AL=org.example.claude.dispatch.repo.cap.at
+mkplist "$T/at.plist" "{'Label': '$AL', 'ProgramArguments': ['/x/dispatch'], 'EnvironmentVariables': {'DISPATCH_LABEL': '$AL'}, 'StartCalendarInterval': {'Hour': 3, 'Minute': 0}, 'StandardOutPath': '$T/cap.log'}"
+"$SL" bootstrap "gui/$U" "$T/at.plist"; check "$?" 0 "  a one-shot run (--at): a unit pair"
+has "$UN/$AL.service" "MemoryMax=16384M" "  …its service capped"
+has "$UN/$AL.service" "OOMPolicy=continue" "  …never stopped for a kill"
+has "$UN/$AL.service" "ExecStopPost=-\"" "  …and noting one"
+"$SL" bootout "gui/$U/$AL" >/dev/null 2>&1
+# a `%` in the checkout's path: doubled in a unit file, left alone in a systemd-run property (which keeps `%%`)
+PC="$T/a%b"; mkdir -p "$PC/bin" "$PC/lib"; cp "$SL" "$B/jobguard.py" "$PC/bin/"; cp "$B/../lib/core_path.py" "$PC/lib/"
+rm -f "$SD/$RL.service.loaded" "$SD/$RL.service.active"; : > "$T/sd.calls"
+"$PC/bin/systemd-launchctl" bootstrap "gui/$U" "$T/cap.plist"; check "$?" 0 "  a checkout path holding %"
+has "$T/sd.calls" "a%b/bin/systemd-launchctl\" \"oom-note\"" "  …as it is on systemd-run's line"
+"$PC/bin/systemd-launchctl" bootstrap "gui/$U" "$T/at.plist"
+has "$UN/$AL.service" "a%%b/bin/systemd-launchctl\" \"oom-note\"" "  …doubled in a unit file"
+"$SL" bootout "gui/$U/$AL" >/dev/null 2>&1
+
+echo "systemd-launchctl: oom-note and memory-cap"
+mkdir -p "$CG/run.service"; echo "0::/run.service" > "$T/self"; echo 8589934592 > "$CG/run.service/memory.max"
+note() {   # <oom> <oom_kill>
+  printf 'low 0\nhigh 0\nmax 3\noom %s\noom_kill %s\n' "$1" "$2" > "$CG/run.service/memory.events"
+  DISPATCH_LABEL=run SYSTEMD_LAUNCHCTL_SELF_CGROUP="$T/self" "$SL" oom-note
+}
+check "$(note 1 3)" "run memory cap: the kernel killed 3 process(es) of this run; its own memory cap (8192 MiB) ran out 1 time(s)" "  kills and the cap's own count, never one cause for all"
+check "$(note 0 2)" "run memory cap: the kernel killed 2 process(es) of this run when memory ran short outside this run's own cap" "  a kill from outside it"
+check "$(note 0 0)" "" "  no kill, no line"
+out=$(DISPATCH_LABEL=run SYSTEMD_LAUNCHCTL_SELF_CGROUP="$T/no-self" "$SL" oom-note 2>&1); check "$?:$out" "0:" "  nothing to read: silent, never a failure"
+note 1 1 >/dev/null
+out=$(DISPATCH_LABEL=other SYSTEMD_LAUNCHCTL_SELF_CGROUP="$T/self" "$SL" oom-note); check "$?:$out" "0:" "  a caller outside its run's unit: silent"
+# dispatch drops DISPATCH_LABEL for a landing it starts itself: the unit's XPC_SERVICE_NAME still names it (set by
+# hand it kills any process on macOS, so off macOS only, as above)
+if [ "$(uname)" != Darwin ]; then
+  has_note=$(XPC_SERVICE_NAME=run SYSTEMD_LAUNCHCTL_SELF_CGROUP="$T/self" "$SL" oom-note | grep -c 'killed 1 process')
+  check "$has_note" 1 "  the unit named by XPC_SERVICE_NAME alone"
+fi
+# a claimed landing's waiter outlives its unit's main process, so ExecStopPost read the counters before the work
+cat > "$T/waiter.py" <<'PY'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("af", sys.argv[1])
+af = importlib.util.module_from_spec(importlib.util.spec_from_loader("af", loader))
+loader.exec_module(af)
+af.wait_for_end = lambda t: print("the landing ran", flush=True)
+sys.exit(af.waiter_main())
+PY
+out=$(DISPATCH_LABEL=run SYSTEMD_LAUNCHCTL_SELF_CGROUP="$T/self" AUTOFINISH_WAITER_SPEC='{"waiter":"wait_for_end","tree":{},"args":[]}' python3 "$T/waiter.py" "$B/autofinish-run" 2>&1); check "$?:$out" "0:the landing ran
+run memory cap: the kernel killed 1 process(es) of this run; its own memory cap (8192 MiB) ran out 1 time(s)" "  a detached landing's waiter notes it at its end"
+check "$(DISPATCH_HOST=laptop "$SL" memory-cap)" auto "  memory-cap with no line: auto"
+printf 'laptop:16g\n' > "$CK"; check "$(DISPATCH_HOST=laptop "$SL" memory-cap)" 16G "  a size"
+for w in 16 0G 1T lots; do
+  printf 'laptop:%s\n' "$w" > "$CK"; DISPATCH_HOST=laptop "$SL" memory-cap >/dev/null 2>&1; check "$?" 2 "  $w is refused"
+done
+rm -f "$CK"
 
 echo "systemd-launchctl: a StartInterval job is a unit pair and an enabled timer"
 L2=org.example.claude.queue-sweep

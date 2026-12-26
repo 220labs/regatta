@@ -9,6 +9,11 @@
 # host_line), so only a row with one is named.
 wharf-runs/run-cap      host   3                 DISPATCH_HOST={host} bin/dispatch --cap
 wharf-runs/own-cap      host   none              DISPATCH_HOST={host} bin/dispatch-rc own-cap
+# run-memory-cap: each dispatched run's MemoryMax on a systemd host (bin/systemd-launchctl), so a runaway process in it
+# is killed alone: `auto`, the default, a quarter of the machine's memory and never under 8 GiB; `<n>G`; `off` or 0, no
+# cap. Read at each start on the host that starts it; a Mac reads it and caps nothing.
+# builders: same
+wharf-runs/run-memory-cap  host*  auto           DISPATCH_HOST={host} python3 bin/systemd-launchctl memory-cap
 # builders: same
 wharf-runs/start-floor  provider  low            bin/dispatch-queue start-floor --provider {login}
 # claim-floor: the lowest priority a host claims from any queue (fleet or node-local); an entry pinned to the host is

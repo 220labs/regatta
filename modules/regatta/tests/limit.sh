@@ -131,6 +131,18 @@ for v in 0 04 1000 many; do
 done
 "$L" limit unset --why t own-cap host-a > /dev/null 2>&1
 check "$(DISPATCH_HOST=host-a "$W/bin/dispatch-rc" own-cap)" none "unset own-cap restores the absent default"
+# run-memory-cap: systemd-launchctl memory-cap is its trial reader
+check "$(DISPATCH_HOST=host-a python3 "$W/bin/systemd-launchctl" memory-cap)" auto "run-memory-cap absent: auto"
+for v in 16G off 0 auto; do
+  "$L" limit set --why t run-memory-cap "host-a:$v" > /dev/null 2>&1
+  check "$?:$(DISPATCH_HOST=host-a python3 "$W/bin/systemd-launchctl" memory-cap)" "0:$v" "set run-memory-cap $v, including its trial read"
+done
+for v in 16 0G lots; do
+  "$L" limit set --why t run-memory-cap "host-a:$v" > /dev/null 2>&1
+  check "$?" 2 "run-memory-cap refuses $v"
+done
+"$L" limit unset --why t run-memory-cap host-a > /dev/null 2>&1
+check "$(DISPATCH_HOST=host-a python3 "$W/bin/systemd-launchctl" memory-cap)" auto "unset run-memory-cap reads auto again"
 printf 'host-a:abc\n' > "$C/wharf-runs/own-cap"
 "$L" limit get own-cap --on host-a > /dev/null 2>&1
 check "$?" 3 "get own-cap over a malformed config: its reader refuses, never a value"

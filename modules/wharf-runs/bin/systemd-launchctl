@@ -10,6 +10,10 @@ calls launchctl by name: its plist is opt-in on a Mac and never written on Linux
     systemd-launchctl kickstart [-k] gui/UID/LABEL   start its service now (-k: restart it)
     systemd-launchctl manager                        exit 0 when a systemd user manager answers here, 1 when
                                                      none does (no launchctl verb: asked off a Mac only)
+    systemd-launchctl memory-cap                     this host's word of wharf-runs/run-memory-cap (the limit's trial
+                                                    reader); exit 2 when it does not read (no launchctl verb)
+    systemd-launchctl oom-note                       a run's ExecStopPost: one line where the kernel killed a process of
+                                                    it for memory (no launchctl verb)
 
 Why a shim and not a second launcher in each script (dispatch-queue S7's Linux half, the
 linux-queue-node brief): every reader of "is the job defined" already reads the job's plist in
@@ -62,6 +66,15 @@ The mapping, per plist:
     OtherJobEnabled alone reads as always. A dict with no condition in effect (`{}`, an empty PathState) keeps nothing
     alive, as on launchd: jobguard's `keeps_alive`, the one predicate both files read. bootout disables the service
     too.
+  - A dispatched run's own unit, transient or a one-shot's pair (its plist carries DISPATCH_LABEL, and neither
+    KeepAlive nor StartInterval: builds, landings, vendor and Claude alike; never a standing job): `MemoryMax=`
+    (`run_props`: wharf-runs/run-memory-cap, read at each bootstrap, so a one-shot's file carries the word of when it
+    was scheduled; with a queue home its fire only enqueues, and the claim reads it again), `OOMPolicy=continue`, so
+    the kernel's victim is one process of that run and systemd never stops the unit for it (the default, `stop`, ended
+    a finished build whose unit lost a process to another run's runaway), and `oom-note` as ExecStopPost, which a
+    detached landing's waiter runs again at its end (its unit's main process ends long before it). A user manager
+    with no memory controller, or a systemd-run that refuses a property, starts the run without the three, one line in
+    its log: a cap never stops a run from starting.
   - bootout from inside the job itself (dispatch's cleanup, last, as on launchd where it SIGTERMs the
     script) stops without waiting: a blocking stop would wait on its own caller.
 
@@ -75,13 +88,16 @@ and run jobs' folder, and a unit folder outside the real home's .config/systemd/
 stubs each command by path (a bare name is judged real, whatever PATH finds), or its temp HOME's job is refused.
 
 The tests stand commands in: SYSTEMD_LAUNCHCTL_SYSTEMCTL (default `systemctl`), SYSTEMD_LAUNCHCTL_RUN
-(`systemd-run`), SYSTEMD_LAUNCHCTL_UNITS (the unit folder, default the home folder's .config/systemd/user). Stdlib only.
+(`systemd-run`), SYSTEMD_LAUNCHCTL_UNITS (the unit folder, default the home folder's .config/systemd/user), and for
+the memory cap SYSTEMD_LAUNCHCTL_CGROUP (`/sys/fs/cgroup`), SYSTEMD_LAUNCHCTL_MEMINFO (`/proc/meminfo`) and
+SYSTEMD_LAUNCHCTL_SELF_CGROUP (`/proc/self/cgroup`). Stdlib only, plus the regatta core for a run's limit.
 """
 import os
 import plistlib
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SYSTEMCTL = os.environ.get("SYSTEMD_LAUNCHCTL_SYSTEMCTL") or "systemctl"
@@ -93,6 +109,17 @@ LABEL_OK = re.compile(r"[A-Za-z0-9:_.\-]{1,200}")
 RUNNING = ("active", "activating", "deactivating", "reloading")
 NOT_FOUND = 113   # launchctl print's exit for "Could not find service"
 STOP_WAIT = 60
+CGROUP = Path(os.environ.get("SYSTEMD_LAUNCHCTL_CGROUP") or "/sys/fs/cgroup")
+MEMINFO = Path(os.environ.get("SYSTEMD_LAUNCHCTL_MEMINFO") or "/proc/meminfo")
+SELF_CGROUP = Path(os.environ.get("SYSTEMD_LAUNCHCTL_SELF_CGROUP") or "/proc/self/cgroup")
+CAP_KEY = "wharf-runs/run-memory-cap"
+CAP_WORD = re.compile(r"auto|off|0|[1-9][0-9]{0,3}G")
+# `auto`, the default cap: a quarter of the machine, so one run's runaway leaves the other runs most of it, whatever
+# the node's run cap (the caps together may still exceed the machine). Never under 8 GiB: a run is a session, its
+# shells and their tools together (shellcheck alone once took about that here), and a cap that kills ordinary work
+# is worse than none.
+CAP_SHARE, CAP_FLOOR_MIB = 4, 8 * 1024
+PROPERTY_REFUSED = ("Unknown assignment", "Cannot set property", "Failed to parse")   # systemd-run's words for one
 
 
 def ctl(*a, timeout=STOP_WAIT):
@@ -134,12 +161,14 @@ def loaded(st):
     return any(u.get("LoadState") == "loaded" for u in st.values())
 
 
-def q(word, dollar=True):
+def q(word, dollar=True, percent=True):
     """One argument of ExecStart= (or, DOLLAR false, one Environment= assignment), quoted as systemd.syntax(7)
     unquotes it: C escapes inside double quotes, `%` doubled (specifiers apply in both). `$` is doubled for
     ExecStart= only, which expands `$VAR`; in Environment= "the $ character has no special meaning"
-    (systemd.exec(5), read on the node's systemd 255), so a doubled one would reach the job doubled."""
-    s = str(word).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t").replace("%", "%%")
+    (systemd.exec(5), read on the node's systemd 255), so a doubled one would reach the job doubled. PERCENT false: a
+    `systemd-run -p` property, where `$$` is undone as in a file and `%%` stays doubled (probed on systemd 255)."""
+    s = str(word).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    s = s.replace("%", "%%") if percent else s
     return '"%s"' % (s.replace("$", "$$") if dollar else s)
 
 
@@ -214,7 +243,120 @@ def priority_props(p: dict) -> list:
     return props
 
 
-def service_text(label, p):
+def cap_word():
+    """This host's word of wharf-runs/run-memory-cap: its own line, else `*:`, else `auto`. ValueError (or what the
+    core raises) when the key does not read or its word is no cap."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load the module's core locator, for a run's limit alone
+    import core_path
+    if not core_path.add():
+        raise ValueError("the regatta core is missing")
+    import common
+    lines, why = common.config_read(CAP_KEY)
+    if why and not lines:
+        raise ValueError(why)
+    host = re.sub(r"[^a-z0-9-]", "-", (os.environ.get("DISPATCH_HOST") or common.host_name()).lower()).strip("-")
+    table = {}
+    for name, value in common.config_entries(lines):
+        if name is None:
+            raise ValueError("a line without <host>: (%r)" % value)
+        table.setdefault(name, value)   # a host's first line wins: the live layer stands first
+    word = table.get(host, table.get("*", "auto"))
+    word = word.upper() if word[-1:] in ("g", "G") else word.lower()
+    if not CAP_WORD.fullmatch(word):
+        raise ValueError("`%s` is no cap (auto, off, 0 or <n>G)" % word)
+    return word
+
+
+def cap_mib(word):
+    """A cap word as MiB of MemoryMax, or None for no cap."""
+    if word in ("off", "0"):
+        return None
+    if word != "auto":
+        return int(word[:-1]) * 1024
+    try:
+        kib = int(re.search(r"^MemTotal:\s*(\d+)", MEMINFO.read_text(), re.M).group(1))
+    except (OSError, UnicodeDecodeError, AttributeError):
+        kib = 0   # unread: the floor
+    return max(kib // 1024 // CAP_SHARE, CAP_FLOOR_MIB)
+
+
+def no_memory_controller():
+    """Why this user manager cannot cap a unit's memory, else None: without the delegated controller systemd takes
+    MemoryMax and silently sets nothing. A manager that does not answer proves neither (a loaded machine, the one that
+    needs the cap): None, the properties go, and a refusal is retried without them."""
+    r = ctl("show", "-p", "ControlGroup", "--value", timeout=20)
+    cg = (r.stdout or "").strip()
+    if r.returncode or not cg.startswith("/"):
+        return None
+    try:
+        have = (CGROUP / cg.lstrip("/") / "cgroup.controllers").read_text().split()
+    except (OSError, UnicodeDecodeError):
+        return "the user manager's cgroup has no controller list (no cgroup v2)"
+    return None if "memory" in have else "the user manager has no memory controller"
+
+
+def is_run(p):
+    """A dispatched run's own job, never a standing one: dispatch and the queue's claim alone set DISPATCH_LABEL."""
+    return "DISPATCH_LABEL" in (p.get("EnvironmentVariables") or {}) and not (p.get("KeepAlive") or p.get("StartInterval"))
+
+
+def run_props(p, unit_file=False):
+    """([Key=Value, …], a line for the run's log or None) for a run's unit (the header), quoted for a unit file or for
+    `systemd-run -p`; ([], None) for another job."""
+    if not is_run(p):
+        return [], None
+    no = no_memory_controller()
+    if no:
+        return [], "run memory cap: none — %s; the run starts without one" % no
+    note = None
+    try:
+        word = cap_word()
+    except Exception as x:   # cq: broad-except an unreadable limit keeps the protection: the default, said in the run's log
+        word, note = "auto", "run memory cap: %s did not read (%s: %s); the default stands" % (CAP_KEY, type(x).__name__, x)
+    mib = cap_mib(word)
+    post = " ".join(q(a, percent=unit_file) for a in [sys.executable, Path(__file__).resolve(), "oom-note"])
+    return (["MemoryMax=%dM" % mib] if mib else []) + ["OOMPolicy=continue", "ExecStopPost=-" + post], note
+
+
+def say(p, line):
+    """One line on the run's own log, or on stderr where the plist names none that opens. Never raises: the run it
+    speaks of has started."""
+    try:
+        with open(p["StandardOutPath"], "a", encoding="utf-8", errors="replace") as f:
+            f.write(line + "\n")
+    except (KeyError, OSError, ValueError):
+        print(line, file=sys.stderr)
+
+
+def oom_note():
+    """A line where the kernel killed a process of this run for memory, read from the memory.events of the run's own
+    cgroup: `oom_kill` counts a kill from any cause, `oom` the times the run's own cap ran out. Written by the unit's
+    ExecStopPost, and by a detached landing's waiter at its end (autofinish-run), which outlives the unit's main
+    process. Silent where the caller is not in its own job's unit, and where nothing reads. The unit's name is
+    XPC_SERVICE_NAME, which every unit sets and dispatch keeps where it drops DISPATCH_LABEL for a landing it starts."""
+    try:
+        rel = next(l[3:] for l in SELF_CGROUP.read_text().splitlines() if l.startswith("0::"))
+        d = CGROUP / rel.strip().lstrip("/")
+        if d.name not in ["%s.service" % os.environ[n] for n in ("XPC_SERVICE_NAME", "DISPATCH_LABEL") if os.environ.get(n)]:
+            return 0
+        ev = dict(l.split() for l in (d / "memory.events").read_text().splitlines())
+        killed = int(ev.get("oom_kill", 0))
+        if not killed:
+            return 0
+        full = int(ev.get("oom", 0))
+        if full:   # not one cause for every kill: a machine-wide shortage may have taken some
+            top = (d / "memory.max").read_text().strip()
+            cap = "%d MiB" % (int(top) // 1048576) if top.isdigit() else top
+            why = "; its own memory cap (%s) ran out %d time(s)" % (cap, full)
+        else:
+            why = " when memory ran short outside this run's own cap"
+        print("run memory cap: the kernel killed %d process(es) of this run%s" % (killed, why))
+    except (OSError, UnicodeDecodeError, ValueError, StopIteration):
+        pass
+    return 0
+
+
+def service_text(label, p, extra=()):
     keep = keep_alive(p)
     head = ["[Unit]", "Description=%s (its launchd plist, loaded by systemd-launchctl)" % label]
     if keep:
@@ -222,7 +364,7 @@ def service_text(label, p):
         # a path setting takes its text as written (no unquoting, specifiers apply): `%` doubled; it skips the boot
         # start quietly, but systemd never tests it on an automatic restart: ExecCondition below holds the job down
         head += ["ConditionPathExists=%s%s" % ("" if on else "!", path.replace("%", "%%")) for path, on in keep[1]]
-    out = head + ["", "[Service]", "Type=exec", "KillMode=process"] + priority_props(p) + [
+    out = head + ["", "[Service]", "Type=exec", "KillMode=process"] + priority_props(p) + list(extra) + [
         "ExecStart=" + " ".join(q(a) for a in argv_of(p))]
     if keep:
         out += ["ExecCondition=" + " ".join(q(a) for a in ["/usr/bin/test"] + ([] if on else ["!"]) + ["-e", path])
@@ -320,6 +462,7 @@ def bootstrap(plist_path):
                "-p", "KillMode=process"]
         for prop in priority_props(p):
             cmd += ["-p", prop]
+        bare = len(cmd)   # where the run's memory properties go, and what a refusal of one is retried without
         if out:
             cmd += ["-p", "StandardOutput=append:%s" % out]
         if err:
@@ -331,22 +474,39 @@ def bootstrap(plist_path):
         if not p.get("RunAtLoad"):
             # loaded and never run is no job a transient unit can be: a file pair, its service never started
             return write_units(label, p, start=False)
+        extra, note = run_props(p)
+        capped = cmd[:bare] + [w for prop in extra for w in ("-p", prop)] + cmd[bare:]
         try:
-            r = subprocess.run(cmd + ["--"] + argv_of(p), capture_output=True, text=True, timeout=60)
+            r = subprocess.run(capped + ["--"] + argv_of(p), capture_output=True, text=True, timeout=60)
+            if r.returncode and extra and not any(w in (r.stderr or "") for w in PROPERTY_REFUSED):
+                time.sleep(2)   # a busy bus is no refusal: once more with the cap, after the callers' own pause
+                r = subprocess.run(capped + ["--"] + argv_of(p), capture_output=True, text=True, timeout=60)
+            if r.returncode and extra:
+                # whatever stops it, a cap never stops a run: once without, and only a start that then works
+                # blames the cap
+                refused = " ".join((r.stderr or "exit %d" % r.returncode).split())[:200]
+                r = subprocess.run(cmd + ["--"] + argv_of(p), capture_output=True, text=True, timeout=60)
+                note = "run memory cap: none — systemd-run did not start the run with it (%s); it starts without one" % refused
         except (OSError, subprocess.TimeoutExpired) as x:
             print("Bootstrap failed: 5: %s" % x, file=sys.stderr)
             return 5
+        if not r.returncode and note:
+            say(p, note)
         if r.returncode:
             print("Bootstrap failed: 5: %s" % (r.stderr or "").strip()[:300], file=sys.stderr)
             return 5
         return 0
-    return write_units(label, p, start=bool(p.get("RunAtLoad")))
+    extra, note = run_props(p, unit_file=True)
+    rc = write_units(label, p, start=bool(p.get("RunAtLoad")), extra=extra)
+    if not rc and note:
+        say(p, note)
+    return rc
 
 
-def write_units(label, p, start):
+def write_units(label, p, start, extra=()):
     svc, tmr = files(label)
     UNITS.mkdir(parents=True, exist_ok=True)
-    svc.write_text(service_text(label, p))
+    svc.write_text(service_text(label, p, extra))
     timed = bool(p.get("StartInterval") or p.get("StartCalendarInterval"))
     if timed:
         tmr.write_text(timer_text(label, p))
@@ -469,6 +629,15 @@ def main(argv):
         return kickstart(label_of([a for a in rest if not a.startswith("-")][-1]), kill)
     if verb == "manager" and not rest:
         return manager()
+    if verb == "memory-cap" and not rest:
+        try:
+            print(cap_word())
+        except ValueError as x:
+            print("systemd-launchctl: %s: %s" % (CAP_KEY, x), file=sys.stderr)
+            return 2
+        return 0
+    if verb == "oom-note" and not rest:
+        return oom_note()
     print("systemd-launchctl: unknown or malformed verb: %s (bootstrap, bootout, print, kickstart)" % " ".join(argv), file=sys.stderr)
     return 2
 

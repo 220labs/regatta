@@ -8956,7 +8956,19 @@ def waiter_main():
     finally:
         sys.stdout.flush()
         sys.stderr.flush()
+        memory_note()
     return code
+
+
+def memory_note():
+    """This waiter outlives its unit's main process, so the unit's ExecStopPost note came before the work: the same
+    note again, on the run's log, at the waiter's end (systemd-launchctl's oom-note, which says nothing where the
+    waiter is not in a job's unit, a Mac included). Never a failure of the landing."""
+    try:
+        subprocess.run([sys.executable, os.path.join(HERE, "systemd-launchctl"), "oom-note"], stdin=subprocess.DEVNULL,
+                       timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def lease_refusal(dry):
