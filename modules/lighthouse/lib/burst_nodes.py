@@ -317,6 +317,7 @@ STOP_IF_IDLE = runner_claim.CLAIM_SH.replace("@CTR@", "ci-runner-@N@") + (
     '; if [ "$s" = idle ]; then systemctl --user stop ci-runner-@N@.service && echo stopped; '
     'else echo "${s:-unread}"; fi; true')
 
+STEP_CUT = "drain step deadline reached"
 DRAIN_CALL_MIN_S = 3   # under this much of a step's deadline no ssh call starts: the step ends as partial progress
 
 
@@ -335,7 +336,7 @@ def drain_step(vm, busy_names, busy_fresh, direct=False, timeout=25, deadline=No
 
     def partial():
         return {"ok": True, "drained": False, "stopped": list(stopped), "units_up": None,
-                "reason": "drain step deadline reached", "reached": answered[0]}
+                "reason": STEP_CUT, "reached": answered[0]}
 
     def call(script, what):
         """(lines, None) or (None, the step's result): the deadline's partial or a failure naming WHAT."""

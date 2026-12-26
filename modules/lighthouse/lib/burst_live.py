@@ -556,7 +556,8 @@ def record(b, verb, vm, why, ok=True, said="", counts=None):
             print("burst: %s not written (%s)" % (path, e), file=sys.stderr)
 
 
-def roster(b, cfg, sts, state, now):
+def roster(b, cfg, sts, state, now, guarded=False):
+    """The roster wharf's overflow tick goes by. GUARDED, every alias reads asleep, so burst alone touches their units."""
     if not armed(b.common):
         # disarmed while this tick ran (disarm may have given up on the lock): no roster outlives the switch
         (b.state_dir() / "burst-roster.json").unlink(missing_ok=True)
@@ -569,7 +570,7 @@ def roster(b, cfg, sts, state, now):
         word = "draining" if n in r.get("draining", {}) or n in r.get("expected_stops", []) else (
             "awake" if st == "RUNNING" else "asleep")
         # Never ssh to a woken instance until its new address was installed under its pinned key.
-        if st == "RUNNING" and (not (sts[n] or {}).get("ip") or state.get("addresses", {}).get(n) != sts[n]["ip"]):
+        if guarded or st == "RUNNING" and (not (sts[n] or {}).get("ip") or state.get("addresses", {}).get(n) != sts[n]["ip"]):
             word = "asleep"
         hosts[vm["alias"]] = {"state": word, "name": n, "prefix": vm["runner_prefix"]}
     keep(b.state_dir() / "burst-roster.json", {"at": now, "repo": cfg["repo"], "hosts": hosts})
@@ -603,6 +604,8 @@ KILL = 240
 DEADLINE = 110
 ALARMS_BY = KILL - 65
 TICK_T0 = None
+STOP_STEP_S = 25  # all the drain steps right before the rule's own stops, under the guard
+URGENT_BY = 60  # s into the tick past which a stopping account's drain steps no longer go before the starts
 REPIN_BY = 45  # s into the tick past which a failed ssh read is not re-pinned (the sequential tail)
 
 
@@ -650,26 +653,31 @@ def cmd_tick(b, a):
         return tick_locked(b, cfg, a)
 
 
-def stateless(b, cfg, a, sts, swhy, rd=None):
+def stateless(b, cfg, a, sts, swhy, rd=None, guarded=False):
     """The state does not read: every VM up stops, and the file stays as it is, for an empty one in its place could
-    authorize starts next minute. RD, the tick's reading where it read, gives each stop row its counts."""
+    authorize starts next minute. RD, the tick's reading where it read, gives each stop row its counts. GUARDED, nothing
+    is sent: no VM's drain is on record, so none is proved idle, and the alarm names those left up."""
     current, _, err = b.load_config(a)
     if err or current != cfg or not armed(b.common):
         return 3
-    for vm in cfg["vms"]:
+    body = swhy
+    if guarded:
+        left = [n for n in (vm["name"] for vm in cfg["vms"]) if (sts.get(n) or {}).get("status") not in rule.DOWN]
+        body += ". No VM starts, drains or stops until it is repaired. Left as they are: %s." % (", ".join(left) or "none is up")
+    for vm in cfg["vms"] if not guarded else ():
         if (sts.get(vm["name"]) or {}).get("status") not in rule.DOWN + ("SUSPENDED", "STOPPING"):
             record(b, "intent stop", vm["name"], swhy)
             code, said = b.gcloud(vm, ("compute", "instances", "stop"))
             runners = ((rd or {}).get("vm_runners") or {}).get(vm["name"]) or {}
             record(b, "stop", vm["name"], swhy, code == 0, said,
                    {"queued": (rd or {}).get("queued"), "busy": runners.get("busy")})
-    # every VM is being stopped: no roster may go on calling one awake, which the overflow tick would ssh to
+    # every VM is being stopped, or left as it is: no roster may go on calling one awake, which the overflow tick would ssh to
     (b.state_dir() / "burst-roster.json").unlink(missing_ok=True)
     if TICK_T0 is not None and time.time() - TICK_T0 >= ALARMS_BY:
         # its op would live only in memory through a kill: the side file is unchanged, so the next tick files it
         print("burst: past the tick's %d s, %s waits for the next tick" % (ALARMS_BY, STATE_UNREAD), file=sys.stderr)
     else:
-        side_alarm(b, STATE_UNREAD, swhy, budget=True)
+        side_alarm(b, STATE_UNREAD, body, budget=True)
     print("burst: %s; starts held until the state is repaired" % swhy, file=sys.stderr)
     return 3
 
@@ -726,8 +734,9 @@ def budget_alarms(b, path, cfg, sts, state, verdict, spend, lwhy, ledger_ok, now
     elif not lwhy:
         settled(state, LEDGER_UNWRITTEN)
     if lwhy:
-        # unknown spend stops every VM as the ceiling does, but it is no reading of 80 or 100 %
-        due("spend unread", "%s: the ceiling's stops go out until it reads." % lwhy, up)
+        # unknown spend stops every VM as the ceiling does (none under the guard), but it is no reading of 80 or 100 %
+        due("spend unread", "%s: %s until it reads." % (
+            lwhy, "no VM starts" if verdict.guard else "the ceiling's stops go out"), up)
         return
     settled(state, "spend unread")
     for bar in (0.8, 1.0):
@@ -832,6 +841,8 @@ def _prune_drain_unreach(state, verdict):
         for n in list(unreach):
             if n not in draining:
                 unreach.pop(n, None)
+            elif verdict.keeps(n):   # nothing ends a drain the guard keeps: an ordinary drain's limit counts from its last such tick
+                unreach[n] = verdict.state.get("last_tick", unreach[n])
 
 
 def _gh_budget_alarm(state, gh_rem, now, kept):
@@ -910,19 +921,88 @@ def _refusals_over(state, verdict, by):
         if n not in by or power.get(n) in rule.DOWN or nd.get("cls") == "held" or at_work:
             _drain_begun(state, n)
             _drain_over(state, n)
+        elif verdict.guard and n not in {*verdict.guard.levels, *verdict.drains, *(state.get("drain_tried") or {}),
+                                         *verdict.state["cool_until"]}:
+            _drain_begun(state, n)   # withdrawn a while on unread ticks: no drain of it was tried, and none is owed now
+
+
+def _aside(cfg, verdict):
+    """The names whose drain is not to be stepped: the held, and under the guard what it names (Guard.aside)."""
+    held = rule.held_names(cfg, verdict.state)
+    return verdict.guard.aside(held) if verdict.guard else held
+
+
+def _no_drain_yet(state, verdict, n, now, kept, msg):
+    since = state.setdefault("drain_refused", {}).setdefault(n, now)
+    if kept and now - since >= DRAIN_REFUSED_S and DRAIN_REFUSED + n not in (state.get("alarms") or {}):
+        queue_alarm(state, DRAIN_REFUSED + n, "%s %s up and billed: no drain of it has started for %d min. The last "
+                    "try: %s." % (n, "stays" if verdict.guard else "is idle and stays", (now - since) // 60, msg))
+
+
+def _put_off(state, verdict):
+    """Take out of VERDICT the withdrawn VMs whose drain failed to begin before, the one tried longest ago first. No
+    cooling spaces their tries, and each may hang for its ssh's whole wait: they go after everything else in the tick."""
+    tried = state.get("drain_tried") or {}
+    state["drain_tried"] = {n: at for n, at in tried.items() if n in (state.get("drain_refused") or {})}
+    names = sorted((n for n in verdict.drains if n in verdict.guard.levels and n in state["drain_tried"]), key=tried.get)
+    verdict.drains = [n for n in verdict.drains if n not in names]
+    for n in names:
+        verdict.state["draining"].pop(n, None)
+    return names
+
+
+def _begin_again(b, cfg, state, verdict, rstate, busy_set, now, kept, path, n):
+    one = copy.copy(verdict)
+    one.drains, one.undrains = [n], []
+    _run_ssh_drains(b, cfg, state, one, rstate, busy_set, True, now, kept=kept, path=path)
+    if one.drains:   # on record only now: a tick killed in the ssh leaves no drain whose units nothing holds
+        verdict.state["draining"][n] = now
+        record(b, "drain", n, verdict.why)
+
+
+def _last_ssh(b, cfg, sts, state, verdict, rstate, busy_set, whole, now, kept, path, put_off, skip):
+    """What is left to the tick's end: the drop-ins to take off, and under the guard each retry _put_off() left and a step
+    of each drain whose VM last gave no answer. Any of them may hang for its ssh's whole wait, so the one tried longest
+    ago goes first and none is starved. A retry not first in its tick begins only while that is young; the rest go on. A
+    step there is no time to begin is no turn: counted as one, it would put off the retry behind it on every such tick."""
+    due = _releases_due(cfg, sts, state, verdict, skip)
+    marks, tried, unreach = (state.get(k) or {} for k in ("held_restarts", "drain_tried", "drain_unreach_since"))
+    turns = [(min(marks[n] for n in due), "release", "")] if due else []
+    turns += [(tried[n], "retry", n) for n in put_off]
+    turns += [(marks.get(n, 0), "step", n) for n in verdict.state["draining"]
+              if n in unreach and verdict.keeps(n) and marks.get(n) != now]
+    first = True
+    for _, what, n in sorted(turns):
+        spent = 0 if TICK_T0 is None else time.time() - TICK_T0
+        if spent > DEADLINE - 15:
+            break
+        if (what == "retry" and not first and spent > URGENT_BY
+                or what == "step" and spent > DEADLINE - 15 - nodes.DRAIN_CALL_MIN_S):
+            continue
+        first = False
+        if what == "release":
+            _release_restarts(cfg, sts, state, verdict, skip)
+        elif what == "retry":
+            _begin_again(b, cfg, state, verdict, rstate, busy_set, now, kept, path, n)
+        else:
+            _drain_steps(cfg, state, verdict, busy_set, whole, now, skip, kept=kept, only={n}, silent=True)
+    for n in put_off:
+        if tried.get(n) != now:   # said only where no try comes any more: the next one's own failure says why
+            _no_drain_yet(state, verdict, n, now, kept and now - tried.get(n, 0) >= DRAIN_REFUSED_S,
+                          "over an hour ago, as no tick since had time left for one")
 
 
 def _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, busy_fresh, now, budget=False, kept=True, path=None):
     """Pin this tick's drains, keep their units from restarting, and run its call-offs in non-admin mode; returns the
     names whose pin failed, which _drain_steps leaves alone this tick. A drain whose pin or drop-ins fail never
-    starts. Runs before apply_moves: a failed call-off puts its node back draining, or back thin. PATH: the state file,
-    which takes a hold's marks before the hold."""
+    starts; one the guard withdraws is tried again (_last_ssh), never cooled. Runs before apply_moves: a failed call-off
+    puts its node back draining, or back thin. PATH: the state file, which takes a hold's marks before the hold."""
     by = {vm["name"]: vm for vm in cfg["vms"]}
     unreach = state.setdefault("drain_unreach_since", {})
     _prune_drain_unreach(state, verdict)
     _refusals_over(state, verdict, by)
     pin_failed = set()
-    held_vms = rule.held_names(cfg, verdict.state)
+    held_vms = _aside(cfg, verdict)
 
     def past_bar():
         # each pin is two gcloud reads, a call-off an ssh of up to 30 s more: past the bar the rest wait a tick, as no
@@ -937,7 +1017,11 @@ def _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, busy_fresh, now, b
             verdict.drains.remove(n)
             verdict.state["draining"].pop(n, None)
             print("burst: no drain of %s yet: %s, next tick" % (n, msg), file=sys.stderr)
+            if verdict.guard:
+                _no_drain_yet(state, verdict, n, now, kept, msg)
             continue
+        if verdict.guard:
+            state.setdefault("drain_tried", {})[n] = now
         if pinned:
             state.setdefault("addresses", {})[n] = ip
             # a budget drain covers every VM and must start: its steps write the drop-ins, and stop no unit without them
@@ -957,12 +1041,12 @@ def _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, busy_fresh, now, b
             verdict.drains.remove(n)
             verdict.state["draining"].pop(n, None)
             unreach.pop(n, None)
-            verdict.state.setdefault("cool_until", {})[n] = now + vb["cool_min"] * 60
-            print("burst: WARN no drain of %s: %s — cooled %d min" % (n, msg, int(vb["cool_min"])), file=sys.stderr)
-            since = state.setdefault("drain_refused", {}).setdefault(n, now)
-            if kept and now - since >= DRAIN_REFUSED_S and DRAIN_REFUSED + n not in (state.get("alarms") or {}):
-                queue_alarm(state, DRAIN_REFUSED + n, "%s is idle and stays up and billed: no drain of it has started "
-                            "for %d min. The last try: %s." % (n, (now - since) // 60, msg))
+            again = "tried again at a tick's end"
+            if not verdict.guard or n not in verdict.guard.levels:
+                verdict.state.setdefault("cool_until", {})[n] = now + vb["cool_min"] * 60
+                again = "cooled %d min" % int(vb["cool_min"])
+            print("burst: WARN no drain of %s: %s — %s" % (n, msg, again), file=sys.stderr)
+            _no_drain_yet(state, verdict, n, now, kept, msg)
         else:
             print("burst: WARN budget drain pin of %s failed (%s); will retry" % (n, msg), file=sys.stderr)
     for n in list(verdict.undrains):
@@ -970,6 +1054,8 @@ def _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, busy_fresh, now, b
         late = past_bar()
         pinned, ip, msg, _ = (False, None, "past the tick's %d s, next tick" % (DEADLINE - 15), False) if late else (
             nodes.pin_node(by[n], b.gcloud))
+        if pinned and not _undrained_first(state, verdict, rstate, n, path):
+            pinned, late, msg = False, True, "the state is not written, next tick"
         if pinned:
             state.setdefault("addresses", {})[n] = ip
             ok, why = nodes.calloff_node(by[n], (nd or {}).get("size", 8), verdict.suite_names.get(n) or ())
@@ -992,68 +1078,153 @@ def _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, busy_fresh, now, b
                 # nothing else moves a held VM, so this one would stay half drained with only a printed line
                 queue_alarm(state, HELD_CALLOFF + n, "%s is held, and its drain's call-off failed (%s): it stays up "
                             "with only the runner units its drain had not stopped. Tried again every %d min." % (n, msg, wait))
-        # one only let down (thin, sick or held) had no drain: listed as draining, a held one would go on, once its
-        # hold is lifted, with a drain nobody chose
-        orig_dr = (rstate.get("draining") or {}).get(n)
-        resumed = orig_dr is not None or (nd or {}).get("cls") == "drain"
-        if resumed:
-            verdict.state["draining"][n] = orig_dr if orig_dr is not None else now
-        for key in ("boot_at", "minup_at", "cool_until"):
-            prior = (rstate.get(key) or {}).get(n)
-            if prior is None:
-                (verdict.state.get(key) or {}).pop(n, None)
-            else:
-                verdict.state.setdefault(key, {})[n] = prior
-        print("burst: WARN call-off of %s failed (%s); %s" % (n, msg, "drain resumed" if resumed else "left as it was"),
-              file=sys.stderr)
+        _calloff_undone(verdict, rstate, n, (nd or {}).get("cls"), now, msg)
     return pin_failed
+
+
+def _calloff_undone(verdict, rstate, n, cls, now, msg):
+    """N's call-off failed or waits a tick: its drain and its clocks are again as they were before this tick."""
+    # one only let down (thin, sick or held) had no drain: listed as draining, a held one would go on, once its
+    # hold is lifted, with a drain nobody chose
+    orig_dr = (rstate.get("draining") or {}).get(n)
+    resumed = orig_dr is not None or cls == "drain" and not verdict.guard
+    if resumed:
+        verdict.state["draining"][n] = orig_dr if orig_dr is not None else now
+    for key in ("boot_at", "minup_at", "cool_until"):
+        prior = (rstate.get(key) or {}).get(n)
+        if prior is None:
+            (verdict.state.get(key) or {}).pop(n, None)
+        else:
+            verdict.state.setdefault(key, {})[n] = prior
+    print("burst: WARN call-off of %s failed (%s); %s" % (n, msg, "drain resumed" if resumed else "left as it was"),
+          file=sys.stderr)
+
+
+def _undrained_first(state, verdict, rstate, n, path):
+    """Under the guard, take N's drain, or its stop that did not take, off the saved record before its call-off, whose first
+    act takes the drop-ins off: one that fails, or a tick killed in it, leaves nothing to stop N on unheld. let_down keeps
+    the call-off owed. False where that did not save: the drain then stands and no call-off may go out."""
+    if not verdict.guard:
+        return True
+    was = [(rstate.get(key) or {}).pop(n, None) for key in ("draining", "stop_at")]
+    expected = rstate.get("expected_stops") or []
+    if was == [None, None] and n not in expected:
+        return True
+    rstate["expected_stops"] = [x for x in expected if x != n]
+    since = next((at for at in was if at is not None), verdict.state["last_tick"])
+    for kept_in in (rstate, verdict.state):
+        kept_in.setdefault("let_down", {}).setdefault(n, since)
+    if path is None or keep(path, state):
+        return True
+    rstate.setdefault("draining", {})[n] = since
+    return False
+
+
+def _aside_undrained(cfg, verdict, now):
+    """Take the drains of the VMs set aside off the record before any drop-in comes off theirs (_releases_due): withdrawn
+    later, such a VM is held anew, never stopped on a drain that nothing holds. let_down keeps its call-off owed."""
+    for n in _aside(cfg, verdict) & set(verdict.state["draining"]) & set(verdict.guard.account) if verdict.guard else ():
+        verdict.state["draining"].pop(n)
+        verdict.state.setdefault("let_down", {}).setdefault(n, now)
+
+
+def _no_unit_reached(sts, state, verdict, now, kept, why):
+    """This tick runs no drain step: each VM the guard withdraws, up with no drain on record, waits for WHY."""
+    _prune_drain_unreach(state, verdict)
+    for n in verdict.guard.levels if verdict.guard else ():
+        if (sts.get(n) or {}).get("status") == "RUNNING" and n not in {
+                *verdict.state["draining"], *verdict.state["expected_stops"]}:
+            _no_drain_yet(state, verdict, n, now, kept, why)
 
 
 def _held_calloff_settled(cfg, state, verdict):
     """A held VM whose drain is over, or whose hold is, has no call-off left to fail. One only let down still has."""
-    waiting = rule.held_names(cfg, verdict.state) & (set(verdict.state["draining"]) | set(verdict.state.get("let_down") or ()))
+    waiting = _aside(cfg, verdict) & (set(verdict.state["draining"]) | set(verdict.state.get("let_down") or ()))
     for key in set(state.get("alarms") or {}) | set(state.get("alarm_ops") or {}):
         if key.startswith(HELD_CALLOFF) and key[len(HELD_CALLOFF):] not in waiting and key not in (
                 state.get("alarms_due") or {}):
             settled(state, key)
 
 
-def _drain_steps(cfg, state, verdict, busy_set, busy_fresh, now, pin_failed=(), budget=False, kept=True):
+def _step_answered(cfg, state, verdict, vm, res, now, kept, budget=False):
+    """Clock what VM's drain step RES says of its ssh. A failed step starts the unreach clock, and past unreach_max_min
+    gives up a drain the guard does not keep. True where the VM answered."""
+    n, vb, unreach = vm["name"], rule.vm_bars(cfg, vm), state.setdefault("drain_unreach_since", {})
+    if not res["ok"]:
+        if not budget:
+            since = unreach.setdefault(n, now)
+            if now - since > vb["unreach_max_min"] * 60 and not verdict.keeps(n):
+                verdict.state["draining"].pop(n, None)
+                unreach.pop(n, None)
+                verdict.state.setdefault("cool_until", {})[n] = now + vb["cool_min"] * 60
+                print("burst: WARN drain of %s unreachable %d min (%s) — cooled %d min" % (
+                    n, int(vb["unreach_max_min"]), res["reason"], int(vb["cool_min"])), file=sys.stderr)
+                _drain_failing(state, n, since, now, res["reason"], kept)
+        return False
+    if not res.get("reached", True):
+        # the step's deadline came before any ssh answer: no proof either way, so the unreach clock stands
+        return False
+    unreach.pop(n, None)
+    return True
+
+
+def _drain_steps(cfg, state, verdict, busy_set, busy_fresh, now, pin_failed=(), budget=False, kept=True, only=None,
+                 until=DEADLINE - 15, silent=False):
     """Advance each draining node one safe drain step (stop idle runner units, never a job). Runs after
-    apply_moves, so this tick's starts never wait behind the ssh; a node found drained joins verdict.stops."""
+    apply_moves, so this tick's starts never wait behind the ssh; a node found drained joins verdict.stops. ONLY these
+    names, where given, no step past UNTIL seconds into the tick. A drain the guard keeps whose VM last gave no answer is
+    stepped as SILENT, by _last_ssh(), and one found drained there stops on the next tick; one that has waited longer than
+    every VM that answers goes here, as their steps may leave that road no time. Returns the names whose step was not cut
+    short."""
     by = {vm["name"]: vm for vm in cfg["vms"]}
     unreach = state.setdefault("drain_unreach_since", {})
     vetoed = set(getattr(verdict, "vetoed", ()) or ())
-    held = set() if budget else rule.held_names(cfg, verdict.state)
-    # a node whose unreach clock runs goes first, so the deadline never starves the one step that can settle it
-    for n in sorted(verdict.state["draining"], key=lambda x: x not in unreach):
-        if n in pin_failed or n in vetoed or n in held:
+    held = set() if budget else _aside(cfg, verdict)
+    marks, stepped = state.setdefault("held_restarts", {}), set()
+    cut = verdict.__dict__.setdefault("cut", {})   # {name: its mark before a step that an earlier pass of this tick cut}
+    order = {x["name"]: i for i, x in enumerate(verdict.intents or ())}
+    # a step begun with no time for one call reaches nothing, and would count as the VM's turn
+    spare = nodes.DRAIN_CALL_MIN_S if verdict.guard else 0
+    if only is None and (TICK_T0 is None or time.time() - TICK_T0 <= until - spare):
+        marks.update(cut)   # its turn is here; on a tick with no time left here, the cut step was its turn
+        cut.clear()
+
+    def turn(n):
+        # A node whose unreach clock runs goes first, so the deadline never starves the one step that can settle it. Under
+        # the guard the one stepped longest ago does, of either account, so that where not all fit in a tick none is passed
+        # over for good, then in the guard's order: a stopping account's have had their pass before the starts.
+        return (marks.get(n, 0), order.get(n, len(order))) if verdict.intents is not None else (n not in unreach,)
+
+    quiet = {n for n in unreach if verdict.keeps(n)}
+    answers = [marks.get(n, 0) for n in verdict.state["draining"] if n not in quiet | set(pin_failed) | vetoed | held]
+    overdue_one = next((n for n in sorted(quiet & set(verdict.state["draining"]), key=turn)
+                        if only is None and answers and marks.get(n, 0) < min(answers)), None)
+    began = False
+    for n in sorted(verdict.state["draining"], key=turn):
+        if n in pin_failed or n in vetoed or n in held or only is not None and n not in only:
             # a stop this tick's reread vetoed stays draining: the next tick's drained() judges it and stops it;
             # a held one is listed only while its failed call-off waits to be tried again
             continue
-        if TICK_T0 is not None and time.time() - TICK_T0 > DEADLINE - 15:
+        if silent != (n in quiet) and n != overdue_one:
+            continue
+        if TICK_T0 is not None and time.time() - TICK_T0 > until - spare:
             break
-        step_dl = (time.monotonic() + min(45.0, max(1.0, DEADLINE - 15 - (time.time() - TICK_T0)))
+        step_dl = (time.monotonic() + min(45.0, max(1.0, until - (time.time() - TICK_T0)))
                    if TICK_T0 is not None else None)
+        was = marks.get(n)
         _units_touched(state, verdict, n, now)
         res = nodes.drain_step(by[n], busy_set, busy_fresh, deadline=step_dl)
-        vb = rule.vm_bars(cfg, by[n])
-        if not res["ok"]:
-            if not budget:
-                since = unreach.setdefault(n, now)
-                if now - since > vb["unreach_max_min"] * 60:
-                    verdict.state["draining"].pop(n, None)
-                    unreach.pop(n, None)
-                    verdict.state.setdefault("cool_until", {})[n] = now + vb["cool_min"] * 60
-                    print("burst: WARN drain of %s unreachable %d min (%s) — cooled %d min" % (
-                        n, int(vb["unreach_max_min"]), res["reason"], int(vb["cool_min"])), file=sys.stderr)
-                    _drain_failing(state, n, since, now, res["reason"], kept)
+        if res.get("reason") != nodes.STEP_CUT:
+            stepped.add(n)
+        elif res.get("reached") and not silent and was is not None:
+            if began:
+                marks[n] = was   # it answers, but the steps before it took its time: that was no turn
+            elif only is not None:
+                cut.setdefault(n, was)
+        began = True
+        if not _step_answered(cfg, state, verdict, by[n], res, now, kept, budget):
             continue
-        if not res.get("reached", True):
-            # the step's deadline came before any ssh answer: no proof either way, so the unreach clock stands
-            continue
-        unreach.pop(n, None)
-        if res["drained"]:
+        if res["drained"] and not silent and n not in verdict.young:
             _drain_over(state, n)
             verdict.state["draining"].pop(n, None)
             (state.get("units") or {}).pop(n, None)
@@ -1063,12 +1234,13 @@ def _drain_steps(cfg, state, verdict, busy_set, busy_fresh, now, pin_failed=(), 
                 verdict.state["expected_stops"] = sorted(set(verdict.state.get("expected_stops") or ()) | {n})
                 verdict.state.setdefault("stop_at", {}).setdefault(n, now)
     _prune_drain_unreach(state, verdict)
+    return stepped
 
 
-def _release_restarts(cfg, sts, state, verdict, skip=()):
-    """Take the drain's Restart=no drop-ins off each RUNNING node that no longer drains (a drain cooled, or never
-    begun), and off a held one, retried each tick until it answers: under them its runners take one more job each and
-    stay down. SKIP: this tick's failed holds, whose remote side may still be writing. A stop clears /run by itself."""
+def _releases_due(cfg, sts, state, verdict, skip=()):
+    """The RUNNING nodes that no longer drain (a drain cooled, or never begun), and the held ones, whose drain's
+    Restart=no drop-ins are still to come off: under them a node's runners take one more job each and stay down.
+    SKIP: this tick's failed holds, whose remote side may still be writing. A stop clears /run by itself."""
     marks = state.get("held_restarts") or {}
     by = {vm["name"]: vm for vm in cfg["vms"]}
     for n in list(marks):
@@ -1078,8 +1250,16 @@ def _release_restarts(cfg, sts, state, verdict, skip=()):
     if verdict.budget:
         going |= set(verdict.state["draining"])
     else:
-        going |= set(verdict.state["draining"]) - rule.held_names(cfg, verdict.state)
-    due = [n for n in sorted(marks) if n not in going and n not in skip and (sts.get(n) or {}).get("status") == "RUNNING"]
+        going |= set(verdict.state["draining"]) - _aside(cfg, verdict)
+    if verdict.guard:   # nor what it withdraws, its drain begun or not, nor a VM of no account
+        going |= set(verdict.guard.levels) | set(by) - set(verdict.guard.account)
+    return [n for n in sorted(marks) if n not in going and n not in skip and (sts.get(n) or {}).get("status") == "RUNNING"]
+
+
+def _release_restarts(cfg, sts, state, verdict, skip=()):
+    """Take the drop-ins off the nodes _releases_due() names, retried each tick until each answers."""
+    marks, by = state.get("held_restarts") or {}, {vm["name"]: vm for vm in cfg["vms"]}
+    due = _releases_due(cfg, sts, state, verdict, skip)
     if not due or (TICK_T0 is not None and time.time() - TICK_T0 > DEADLINE - 15):
         return
     with ThreadPoolExecutor(max_workers=min(8, len(due))) as pool:
@@ -1087,11 +1267,32 @@ def _release_restarts(cfg, sts, state, verdict, skip=()):
             if ok:
                 marks.pop(n)
             else:
+                if verdict.guard:
+                    marks[n] = verdict.state["last_tick"]   # its turn in _last_ssh() is behind the others'
                 print("burst: WARN %s keeps its drain's Restart=no: ssh failed, tried again next tick" % n, file=sys.stderr)
 
 
+def _held_waits_alarm(cfg, state, verdict, kept, now):
+    """A held VM whose drain's call-off its account's hold refuses: nothing else says that its units stay down. The wait has
+    a clock of its own (calloff_waits), as let_down is as old as the drain."""
+    was, waits = state.pop("calloff_waits", None) or {}, {}
+    for vm in cfg["vms"] if verdict.guard else ():
+        n = vm["name"]
+        why = verdict.refuse(n) if n in (verdict.state.get("let_down") or {}) and n in _aside(cfg, verdict) else None
+        if not why or why[0] != "account":
+            continue
+        since = waits[n] = was.get(n, now)
+        if kept and now - since >= rule.vm_bars(cfg, vm)["drain_max_min"] * 60 and (
+                HELD_CALLOFF + n not in (state.get("alarms") or {})):
+            queue_alarm(state, HELD_CALLOFF + n, "%s is held, and its drain's call-off has waited %d min for its account (%s): it "
+                        "stays up with only the runner units its drain had not stopped." % (n, (now - since) // 60, why[1]))
+    if waits:
+        state["calloff_waits"] = waits
+
+
 def _stuck_alarm(cfg, sts, state, verdict, kept):
-    """One "drain stuck: <vm>" alarm per drain that passed drain_max_min, whether it stopped its VM or cooled it."""
+    """One "drain stuck: <vm>" alarm per drain that passed drain_max_min, whether it stopped its VM or cooled it, or the
+    guard keeps it in force. The guarded ones judge() has no whole read to call stuck are _kept_alarm()'s."""
     for n, units in verdict.stuck.items():
         if kept:
             queue_alarm(state, DRAIN_STUCK + n,
@@ -1099,11 +1300,26 @@ def _stuck_alarm(cfg, sts, state, verdict, kept):
                         "online %d, busy %d): %s" % (
                             n, units["minutes"], units["units_read"], units["units_up"], units["online"], units.get("busy", 0),
                             "it is stopped, as GitHub reads every runner of it offline and none busy." if units["stopped"]
+                            else "it goes on draining under the spend guard, and no job is ended." if verdict.keeps(n)
                             else "cooled for %d min instead of killing a job." % (
                                 rule.vm_bars(cfg, next(v for v in cfg["vms"] if v["name"] == n))["cool_min"])))
+    _held_waits_alarm(cfg, state, verdict, kept, verdict.state["last_tick"])
     for n, st in sts.items():
         if (st or {}).get("status") in rule.DOWN and DRAIN_STUCK + n not in (state.get("alarms_due") or {}):
             settled(state, DRAIN_STUCK + n)
+
+
+def _kept_alarm(cfg, state, verdict, kept):
+    """The same alarm for a drain the guard keeps that no whole read calls stuck, or whose stop is not confirmed. Run after
+    the moves: a stop just sent is no drain any more, and one vetoed or cut short is back in its drain."""
+    now, sent = verdict.state.get("last_tick"), state.get("guard_stops") or {}
+    for vm in cfg["vms"] if verdict.guard and kept else ():
+        n, at = vm["name"], sent.get(rule.where(vm))
+        since = min(at or now, verdict.state["draining"].get(n, now))
+        if verdict.keeps(n) and n not in verdict.stuck and now - since >= rule.vm_bars(cfg, vm)["drain_max_min"] * 60:
+            queue_alarm(state, DRAIN_STUCK + n, "The spend guard has drained %s for %d min and it is still up: %s. The drain "
+                        "goes on, and no job is ended." % (n, (now - since) // 60, "its stop was sent and is not confirmed"
+                                                          if at else "its units or the queue did not read whole in time"))
 
 
 def _unpriced_alarm(state, verdict, kept):
@@ -1114,7 +1330,8 @@ def _unpriced_alarm(state, verdict, kept):
     if kept:
         for n, what in [(n, "drained" if n in begun else "its drain did not start and is tried again")
                         for n in verdict.unpriced] + [
-                (n, "held, so not drained: its spend stays unbilled") for n in verdict.unpriced_held]:
+                (n, _left_why(verdict.guard, n).replace("it is ", "") + ", so not drained: its spend stays unbilled")
+                for n in verdict.unpriced_held]:
             queue_alarm(state, UNPRICED_DRAIN + ": " + n, "%s ran %d min with no price (no live Spot row, "
                         "fallback_prices or usd_per_hour), its seconds out of the ceiling: %s. Check the price "
                         "refresh's login, or name fallback_prices." % (n, rule.UNPRICED_MAX_S // 60, what))
@@ -1218,7 +1435,99 @@ def _bill_and_journal(b, cfg, sts, state, path, rows, lwhy, prices, now):
     return spend, kept, ledger_ok
 
 
-def tick_locked(b, cfg, a):
+def _drain_dead(sts, state, verdict, now, reached, held):
+    """Under the guard an overdue boot proves idle by its own units alone, so it drains as any other VM and is stopped
+    only then. REACHED: the tick reads the queue whole and can hold its units. Returns the VMs marked dead."""
+    dead, busy = list(state.get("dead") or {}), {*verdict.stops, *verdict.state["expected_stops"], *verdict.state["draining"]}
+    for n in dead if reached else ():
+        if (sts.get(n) or {}).get("status") == "RUNNING" and n not in busy | held | verdict.young | set(verdict.state["cool_until"]):
+            verdict.drains.append(n)
+            verdict.state["draining"][n] = now
+            verdict.why += "; no runner online after the boot grace, draining: " + n
+    return dead
+
+
+def _stop_dead(verdict, dead, now):
+    for n in dead:
+        if n not in verdict.stops:
+            verdict.stops.append(n)
+            verdict.why += "; no runner online after the boot grace, stopped: " + n
+        verdict.drains = [x for x in verdict.drains if x != n]
+        verdict.state["draining"].pop(n, None)
+        verdict.remember_stops(now)
+
+
+def _starts_unsaved(state, verdict, rstate, now):
+    for n in verdict.starts:
+        unsent(state, verdict, rstate, n, now)
+    if verdict.starts:
+        verdict.why += "; start held: the state or the ledger is not written"
+    verdict.starts = []
+
+
+def _stops_held(cfg, state, verdict, rstate, busy_set, whole, now, kept, path):
+    """Under the guard, a drain step of each VM the rule stops on its record, all at once, before any power move: it writes
+    the drop-ins and reads the units empty again. So a hold goes before each guarded stop in its own tick, whatever took
+    the drop-ins off since the record was made (a release, a call-off, a reboot), saved or not. One it does not find
+    drained goes on draining. Returns those that have had their step of this tick: one cut short has the tail's."""
+    by, names = {vm["name"]: vm for vm in cfg["vms"]}, [n for n in verdict.stops if n not in verdict.preemptions]
+    if not names:
+        return set()
+    was, cut = dict(state.get("held_restarts") or {}), verdict.__dict__.setdefault("cut", {})
+    for n in names:
+        _units_touched(state, verdict, n, now)
+    keep(path, state)   # the marks, before the drop-ins they are to take off again
+    spent = 0 if TICK_T0 is None else time.time() - TICK_T0
+    end_by = time.monotonic() + min(STOP_STEP_S, DEADLINE - spent)   # past that no stop could go out either
+    with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
+        for n, res in zip(names, pool.map(lambda x: nodes.drain_step(by[x], busy_set, whole, deadline=end_by), names)):
+            if not res["drained"]:
+                verdict.stops.remove(n)
+                verdict.state["draining"][n] = _drain_since(verdict, rstate, n, now)
+                _stop_not_sent(verdict, n)
+                verdict.why += "; not stopped after all: %s (%s)" % (n, res["reason"])
+                if res["reason"] == nodes.STEP_CUT:   # reached or not: the tick read its units just now
+                    cut[n] = was.get(n, now)
+            _step_answered(cfg, state, verdict, by[n], res, now, kept)
+    return set(names) - set(verdict.stops) - set(cut)
+
+
+def _begin_drains(b, cfg, sts, state, verdict, rstate, busy_set, whole, now, kept, path):
+    """The tick's drains and call-offs, before any power move. Under the guard a stopping account's steps go here too, within
+    a bound: the starts serve the other account. Returns (the names not to step again this tick, those _put_off() left)."""
+    guard = verdict.guard
+    put_off = _put_off(state, verdict) if guard else []
+    done = _stops_held(cfg, state, verdict, rstate, busy_set, whole, now, kept, path) if guard else set()
+    done |= _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, True, now, budget=verdict.budget, kept=kept, path=path)
+    if guard:   # wharf starts the units of an alias it reads awake: the word goes out before any is stopped
+        roster(b, cfg, sts, state, now, True)
+        urgent = {n for n, level in guard.levels.items() if level == "stop"}
+        done |= _drain_steps(cfg, state, verdict, busy_set, whole, now, done, kept=kept, only=urgent, until=URGENT_BY)
+    return done, put_off
+
+
+def _guard_now(cfg, sts, state, now, guard_of):
+    """This tick's Guard, asked once the stops of its own that a describe confirms, down or up again since, are off the
+    record."""
+    seen = {rule.where(vm): sts.get(vm["name"]) or {} for vm in cfg["vms"]}
+
+    def took(w, at):
+        return seen.get(w, {}).get("status") in rule.DOWN or (seen.get(w, {}).get("last_start") or 0) > at
+    state["guard_stops"] = {w: at for w, at in (state.get("guard_stops") or {}).items() if not took(w, at)}
+    guard = guard_of(cfg, sts, state, now)
+    if guard is None:   # without one this tick would be the unguarded kind, which stops busy VMs at the ceiling
+        raise TypeError("guard_of answered no burst_limits.Guard; nothing was moved")
+    last = state.get("rule") or {}
+    for n in set(guard.levels) & set(last.get("expected_stops") or ()):   # sent before the guard withdrew it
+        at = (last.get("stop_at") or {}).get(n, now)
+        if not took(guard.where[n], at):
+            state["guard_stops"].setdefault(guard.where[n], at)
+    return guard
+
+
+def tick_locked(b, cfg, a, guard_of=None):
+    """One tick under burst.lock. GUARD_OF(cfg, sts, state, now), which nothing live passes yet, answers this tick's
+    burst_limits.Guard: every stop then waits for empty units and a whole reread of the queue, at the ceiling too."""
     side_settled(b, CONFIG_UNREAD, "config_since")
     side_settled(b, DESK_CLOSED, "desk_since")
     sts, whys = b.statuses_of(cfg, a)
@@ -1232,11 +1541,13 @@ def tick_locked(b, cfg, a):
     busy_set, gh_rem = set(), None
     if cfg.get("runner_labels") and not swhy:
         rd, busy_set, gh_rem, rwhy = _read_nonadmin(b, cfg, sts, state)
+    elif guard_of:   # only this road holds a VM's units down and checks each for a job
+        rd, rwhy = None, "burst.json names no runner_labels, without which the spend guard moves nothing"
     else:
         rd, rwhy = b.reading_now(cfg, a)
     now = time.time()
     if swhy:
-        return stateless(b, cfg, a, sts, swhy, None if rwhy else rd)
+        return stateless(b, cfg, a, sts, swhy, None if rwhy else rd, guarded=bool(guard_of))
     side_settled(b, STATE_UNREAD)
     heal_ledger(b.ledger_file())
     rows, lwhy = b.ledger_rows()
@@ -1245,7 +1556,8 @@ def tick_locked(b, cfg, a):
     spend, kept, ledger_ok = _bill_and_journal(b, cfg, sts, state, path, rows, lwhy, prices, now)
     rstate = state.setdefault("rule", {})
     requests = state.setdefault("requests", {})
-    dead = overdue(b, cfg, sts, None if whys else rd, state, now, kept)
+    guard = _guard_now(cfg, sts, state, now, guard_of) if guard_of else None
+    dead = overdue(b, cfg, sts, None if whys else rd, state, now, kept, guard)
     keep(path, state)
     reads_body = None
     if whys or rwhy:
@@ -1257,49 +1569,47 @@ def tick_locked(b, cfg, a):
         state.pop("unread_since", None)
         settled(state, READS_UNREAD)
     verdict = rule.judge(None if whys else rd, sts, cfg, spend, rstate, now, prices=prices,
-                         requested=requests, dead=state.get("dead") or {}, gh_remaining=gh_rem)
+                         requested=requests, dead=state.get("dead") or {}, gh_remaining=gh_rem, guard=guard)
     verdict.gh_remaining, verdict.suite_names = gh_rem, (rd or {}).get("suite_names") or {}
-    if not whys and not rwhy:
+    ssh_drains = bool(cfg.get("runner_labels") and not whys and not rwhy)
+    if guard:
+        dead = _drain_dead(sts, state, verdict, now, ssh_drains and not rd.get("partial"), _aside(cfg, verdict))
+    elif not whys and not rwhy:
         dead += [n for n in (state.get("dead") or {}) if n not in dead and n in verdict.state["draining"]]
     if not kept or not ledger_ok:
-        for n in verdict.starts:
-            unsent(state, verdict, rstate, n, now)
-        if verdict.starts:
-            verdict.why += "; start held: the state or the ledger is not written"
-        verdict.starts = []
-    for n in dead:
-        if n not in verdict.stops:
-            verdict.stops.append(n)
-            verdict.why += "; no runner online after the boot grace, stopped: " + n
-        verdict.drains = [x for x in verdict.drains if x != n]
-        verdict.state["draining"].pop(n, None)
-        verdict.remember_stops(now)
+        _starts_unsaved(state, verdict, rstate, now)
+    if not guard:
+        _stop_dead(verdict, dead, now)
     _stuck_alarm(cfg, sts, state, verdict, kept)
     _absent_alarm(cfg, sts, state, kept)
     _gh_budget_alarm(state, gh_rem, now, kept)
     _partial_alarm(state, rd, now, kept)
-    ssh_drains = bool(cfg.get("runner_labels") and not whys and not rwhy)
-    pin_failed = set()
+    pin_failed, put_off = set(), []
     if ssh_drains:
-        pin_failed = _run_ssh_drains(b, cfg, state, verdict, rstate, busy_set, True, now, budget=verdict.budget, kept=kept,
-                                     path=path)
+        pin_failed, put_off = _begin_drains(b, cfg, sts, state, verdict, rstate, busy_set, not rd.get("partial"), now, kept,
+                                            path)
     else:
-        _prune_drain_unreach(state, verdict)
+        _no_unit_reached(sts, state, verdict, now, kept, "; ".join(whys + ([rwhy] if rwhy else [])))
     _held_calloff_settled(cfg, state, verdict)
     _unpriced_alarm(state, verdict, kept)   # after the pins: a drain whose pin failed did not start
+    _aside_undrained(cfg, verdict, now)
     state["rule"] = verdict.state
-    if kept and ledger_ok:
+    if kept and ledger_ok and not guard:
         keepalive(b, cfg, sts, rd if not whys else None, state, verdict, spend, now, prices=prices)
-    roster(b, cfg, sts, state, now)
+    elif guard and ssh_drains:   # no keep-alive wake, but the stamps go on, or the first tick without a guard wakes them all
+        for vm in cfg["vms"]:
+            _seen_online(state, vm, rd, now)
+    roster(b, cfg, sts, state, now, bool(guard))
     keep(path, state)
     rc = 3 if whys or rwhy or not kept or not ledger_ok else 0
     rc = apply_moves(b, cfg, a, sts, state, verdict, spend, rstate, now, dead, kept) or rc
     if ssh_drains:
         rc = _drain_then_stop(b, cfg, a, sts, state, verdict, spend, rstate, now, dead, kept, path,
                               busy_set, pin_failed, bool(rd.get("partial"))) or rc
-        _release_restarts(cfg, sts, state, verdict, pin_failed)
+        _last_ssh(b, cfg, sts, state, verdict, rstate, busy_set, not rd.get("partial"), now, kept, path, put_off, pin_failed)
+    _kept_alarm(cfg, state, verdict, kept)
     rc = _refresh_addresses(b, cfg, sts, state, now, kept, rc)
-    roster(b, cfg, sts, state, now)
+    roster(b, cfg, sts, state, now, bool(guard))
     keep(path, state)
     if kept:
         budget_alarms(b, path, cfg, sts, state, verdict, spend, lwhy, ledger_ok, now)
@@ -1324,12 +1634,18 @@ def _needs_price_table(cfg):
                 or any(rule.table_priced(vm) and "usd_per_hour" not in vm for vm in cfg["vms"]))
 
 
-def overdue(b, cfg, sts, rd, state, now, kept):
+def _left_why(guard, n):
+    return "no reviewed account names it" if guard and n not in guard.account else "it is held"
+
+
+def overdue(b, cfg, sts, rd, state, now, kept, guard=None):
     """Settle the open start requests: one whose runners read online is done, one past boot_s (2*boot_s if RUNNING,
-    3*boot_s if WAKING) failed (an alarm, skipped 15 minutes). Returns dead VMs to stop; a held VM is never one."""
+    3*boot_s if WAKING) failed (an alarm, skipped 15 minutes). Returns dead VMs to stop, under GUARD to drain; a held VM
+    is never one."""
     requests, dead = state["requests"], []
     by = {v["name"]: v for v in cfg["vms"]}
-    held = set((state.get("rule") or {}).get("held") or ()) | {v["name"] for v in cfg["vms"] if v.get("held")}
+    held = rule.held_names(cfg, state.get("rule") or {})
+    held = guard.aside(held) if guard else held
     marked = state.get("dead") or {}
     for n in list(marked):
         status = (sts.get(n) or {}).get("status")
@@ -1349,6 +1665,10 @@ def overdue(b, cfg, sts, rd, state, now, kept):
         if now - requests[n] < boot_s:
             continue
         status = (sts.get(n) or {}).get("status")
+        if guard and n in guard.levels and status == "RUNNING" and n in {
+                *(state["rule"].get("draining") or {}), *(state.get("held_restarts") or {})}:
+            requests.pop(n)   # up, and its units held down by a drain: no runner online is no failed start
+            continue
         running = status == "RUNNING" and now - requests[n] >= 2 * boot_s
         stuck = status in rule.WAKING and now - requests[n] >= 3 * boot_s
         vm_unread = rd is None or bool((rd["vm_runners"].get(n) or {}).get("unread"))
@@ -1368,17 +1688,19 @@ def overdue(b, cfg, sts, rd, state, now, kept):
             state.setdefault("dead", {})[n] = now
             state.setdefault("keepalive_attempt", {})[n] = now - max(0, bars["keepalive_days"] - 1) * 86400
         if kept:
-            stop = "but it is held, so it is not stopped" if n in held else "so it is stopped"
+            stop = "but %s, so it is not stopped" % _left_why(guard, n) if n in held else "so it is stopped" if not guard else (
+                "and it needs a hand: the spend guard stops no VM whose units it cannot read" if stuck else
+                "and it is stopped only once its units read empty")
             queue_alarm(state, "start failed: " + n, "The VM %s; skipped for 15 minutes." % (
                 "runs but its runner units never read over ssh in three boot graces, " + stop
                 if units_unread else
                 "runs but no runner of it came online, " + stop if running else
                 "stayed %s past three boot graces, %s" % (status, stop) if stuck else "did not come up"))
-    _units_unread(cfg, by, sts, rd, state, now, kept, dead)
+    _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard)
     return dead
 
 
-def _units_unread(cfg, by, sts, rd, state, now, kept, dead):
+def _units_unread(cfg, by, sts, rd, state, now, kept, dead, held, guard=None):
     """A RUNNING VM whose own runner units read unread over ssh (the rule's class `other`, never drained) is clocked
     on every tick, its start request open or not. Past three boot graces it joins the dead road each tick and is
     alarmed: its stop still goes through the GitHub reread, which keeps it up only while a runner of it is busy,
@@ -1387,7 +1709,6 @@ def _units_unread(cfg, by, sts, rd, state, now, kept, dead):
     since = state.setdefault("units_unread_since", {})
     if rd is None:
         return
-    held = set((state.get("rule") or {}).get("held") or ())
     for n in list(since):
         if n not in by:
             since.pop(n)
@@ -1397,13 +1718,14 @@ def _units_unread(cfg, by, sts, rd, state, now, kept, dead):
             t0 = since.setdefault(n, now)
             mins = (now - t0) // 60
             if now - t0 >= 3 * rule.vm_bars(cfg, vm)["boot_s"]:
-                is_held = vm.get("held") or n in held
+                is_held = n in held
                 if n not in dead and not is_held:
                     dead.append(n)
                     state.setdefault("dead", {})[n] = now
                 if kept and UNITS_UNREAD + n not in (state.get("alarms") or {}):
                     queue_alarm(state, UNITS_UNREAD + n, "%s runs, but its runner units have read unread over ssh "
-                                "for %d min: %s" % (n, mins, "it is held, so it is not stopped." if is_held else
+                                "for %d min: %s" % (n, mins, _left_why(guard, n) + ", so it is not stopped." if is_held else
+                                                    "it is stopped only once they read empty." if guard else
                                                     "it is stopped once GitHub reads none of its runners busy."))
         elif (sts.get(n) or {}).get("status") is not None:
             since.pop(n, None)
@@ -1424,10 +1746,20 @@ def wake_failed(state, n):
         state["keeping"].remove(n)
 
 
+def _drain_since(verdict, rstate, n, now):
+    since = verdict.state["draining"].get(n, rstate.get("draining", {}).get(n, (rstate.get("stop_at") or {}).get(n, now)))
+    # an earlier boot's, put back, is dropped again on each tick and its wait never counted (rule._this_boot)
+    return now if verdict.guard and since < verdict.state["started"].get(n, since) else since
+
+
+def _stop_not_sent(verdict, n):
+    verdict.state["expected_stops"] = [x for x in verdict.state["expected_stops"] if x != n]
+    (verdict.state.get("stop_at") or {}).pop(n, None)
+
+
 def _stop_reread(b, cfg, a, n, by, verdict, state, rstate, dead, now, reread_box):
     """Verify right before a normal stop that no runner of N is busy (or online on a non-budget drain)."""
-    since = verdict.state["draining"].get(n, rstate.get("draining", {}).get(
-        n, (rstate.get("stop_at") or {}).get(n, now)))
+    since = _drain_since(verdict, rstate, n, now)
     if cfg.get("runner_labels"):
         if reread_box[0] is None:
             gh_repo = cfg.get("github_repo") or cfg["repo"]
@@ -1439,13 +1771,13 @@ def _stop_reread(b, cfg, a, n, by, verdict, state, rstate, dead, now, reread_box
         p = by[n]["runner_prefix"]
         busy = 0 if (err or busy_set is None) else sum(1 for r in busy_set if r == p or r.startswith(p + "-"))
         if err or busy_set is None or busy > 0:
-            verdict.state["expected_stops"] = [x for x in verdict.state["expected_stops"] if x != n]
-            (verdict.state.get("stop_at") or {}).pop(n, None)
+            _stop_not_sent(verdict, n)
             # An unread reread keeps even a dead VM draining, so the next tick's stop road retries it (the
             # admin branch below does the same); only a busy runner proves a dead VM came up after all.
-            if err or busy_set is None or n not in dead:
+            alive = not (err or busy_set is None) and n in dead
+            if not alive or verdict.keeps(n):
                 verdict.state["draining"][n] = since
-            else:
+            if alive:
                 (state.get("dead") or {}).pop(n, None)
                 settled(state, "start failed: " + n)
             return None if (err or busy_set is None) else {"busy": busy}, False
@@ -1458,14 +1790,12 @@ def _stop_reread(b, cfg, a, n, by, verdict, state, rstate, dead, now, reread_box
     all_on = max((counts or {}).get("all_online", 0), (counts or {}).get("online", 0))
     all_busy = max((counts or {}).get("all_busy", 0), (counts or {}).get("busy", 0))
     if n in dead and counts and all_on:
-        verdict.state["expected_stops"] = [x for x in verdict.state["expected_stops"] if x != n]
-        (verdict.state.get("stop_at") or {}).pop(n, None)
+        _stop_not_sent(verdict, n)
         (state.get("dead") or {}).pop(n, None)
         settled(state, "start failed: " + n)
         return counts, False
     if err or not counts or all_busy or (all_on and (not verdict.budget or now - since < bars["drain_max_min"] * 60)):
-        verdict.state["expected_stops"] = [x for x in verdict.state["expected_stops"] if x != n]
-        (verdict.state.get("stop_at") or {}).pop(n, None)
+        _stop_not_sent(verdict, n)
         verdict.state["draining"][n] = since
         return counts, False
     return {"busy": all_busy}, True
@@ -1508,12 +1838,20 @@ def _prune_images(cfg, sts, verdict, spend, dead):
 def apply_moves(b, cfg, a, sts, state, verdict, spend, rstate, now, dead=(), kept=True):
     """Journal each intent, recheck busy runners, then send the bounded asynchronous power request."""
     path, rc, sent = b.state_file(False), 0, set()
+    # at the ceiling a stop goes out busy or not; under the guard no stop does, the spend unread (infinite) too
+    normal_stop = bool(verdict.guard) or spend + rule.disk_month(cfg) < cfg["month_ceiling_usd"]
     by = {v["name"]: v for v in cfg["vms"]}
 
     def held(why):
         for n in verdict.starts:
             if n not in sent:
                 unsent(state, verdict, rstate, n, now)
+        for n in verdict.stops if verdict.guard else ():
+            # never sent: left as expected, the guard would take it for one on its way and hold its VM withdrawn for it
+            if n not in sent and n in verdict.state["expected_stops"]:
+                verdict.state["draining"][n] = _drain_since(verdict, rstate, n, now)
+                _stop_not_sent(verdict, n)
+                verdict.vetoed = {*(getattr(verdict, "vetoed", None) or ()), n}
         print(why, file=sys.stderr)
         return 1 if rc == 1 else 3
     for n in verdict.drains + verdict.undrains + verdict.preemptions:
@@ -1531,7 +1869,7 @@ def apply_moves(b, cfg, a, sts, state, verdict, spend, rstate, now, dead=(), kep
             if n in verdict.preemptions:
                 continue
             counts = None
-            normal = verb == "start" or spend + rule.disk_month(cfg) < cfg["month_ceiling_usd"]
+            normal = verb == "start" or normal_stop
             if normal and TICK_T0 is not None and time.time() - TICK_T0 > DEADLINE:
                 return held("burst: past the tick's %d s, the remaining moves wait for the next tick" % DEADLINE)
             if verb == "stop" and normal:
@@ -1549,6 +1887,9 @@ def apply_moves(b, cfg, a, sts, state, verdict, spend, rstate, now, dead=(), kep
                 state["requests"][n] = now
                 verdict.state.setdefault("boot_at", {})[n] = now
                 verdict.state.setdefault("failed_until", {})[n] = now + rule.vm_bars(cfg, by[n])["boot_s"]
+            elif verdict.guard and n in verdict.guard.levels:   # it stays withdrawn until this stop is confirmed (Guard's STOPS)
+                # sent though the save fails, as on main: up and billed is dearer than one callback too early
+                state.setdefault("guard_stops", {}).setdefault(rule.where(by[n]), now)
             if not keep(path, state) and verb == "start":
                 print("burst: %s not started: its request could not be journaled" % n, file=sys.stderr)
                 state["requests"].pop(n, None)
@@ -1601,7 +1942,8 @@ def valid_state(s):
         return False
     for key in ("bill", "rule", "requests", "addresses", "last_online", "keepalive_attempt", "alarms", "alarm_ops",
                 "alarms_due", "dead", "address_since", "seen", "units", "drain_unreach_since",
-                "units_unread_since", "stop_refused", "held_restarts", "drain_refused", "drain_failing"):
+                "units_unread_since", "stop_refused", "held_restarts", "drain_refused", "drain_failing", "guard_stops",
+                "calloff_waits", "drain_tried"):
         if key in s and not isinstance(s[key], dict):
             return False
     if any(not isinstance(v, str) for v in s.get("alarms_due", {}).values()):
@@ -1609,7 +1951,8 @@ def valid_state(s):
     if any(not isinstance(v, str) or not re.match(r"^burst-[0-9a-f]{12}-[0-9]+$", v) for v in s.get("alarm_ops", {}).values()):
         return False
     for key in ("requests", "last_online", "keepalive_attempt", "alarms", "dead", "address_since", "seen", "drain_unreach_since",
-                "units_unread_since", "stop_refused", "held_restarts", "drain_refused", "drain_failing"):
+                "units_unread_since", "stop_refused", "held_restarts", "drain_refused", "drain_failing", "guard_stops",
+                "calloff_waits", "drain_tried"):
         if any(not rule.number(v) for v in s.get(key, {}).values()):
             return False
     for rec in s.get("units", {}).values():
@@ -1652,6 +1995,18 @@ def valid_state(s):
             and isinstance(s.get("keeping", []), list) and isinstance(r.get("power", {}), dict))
 
 
+def _seen_online(state, vm, rd, now):
+    """Stamp the last tick GitHub read VM's runners online, which keepalive() counts from. Returns (online, how many of
+    them it takes)."""
+    last, n, runners = state.setdefault("last_online", {}), vm["name"], rd["vm_runners"][vm["name"]]
+    on = runners.get("all_online", runners["online"])
+    need = max(1, min(runners["listed"], vm.get("runners", runners["listed"])))
+    last.setdefault(n, now)
+    if on >= need:
+        last[n] = now
+    return on, need
+
+
 def keepalive(b, cfg, sts, rd, state, v, spend, now, prices=None):
     """Wake one long-sleeping VM inside the ceiling until GitHub sees its runners online once. On the runner_labels
     road a unit read up is no word from GitHub, so a woken VM is kept a boot grace before it counts as connected. On a
@@ -1678,12 +2033,7 @@ def keepalive(b, cfg, sts, rd, state, v, spend, now, prices=None):
         if vm.get("held") or vm.get("retired") or n in held_set or n in retired_set:
             continue
         bars = rule.vm_bars(cfg, vm)
-        runners = rd["vm_runners"][n]
-        on = runners.get("all_online", runners["online"])
-        need = max(1, min(runners["listed"], vm.get("runners", runners["listed"])))
-        last.setdefault(n, now)
-        if on >= need:
-            last[n] = now
+        on, need = _seen_online(state, vm, rd, now)
         if n in keeping and (sts.get(n) or {}).get("status") in rule.DOWN and n not in state["requests"]:
             keeping.remove(n)
         if n in keeping and on:

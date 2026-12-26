@@ -65,6 +65,19 @@
 
 - The overlay's `bootstrap.sh --check --own-repo` prints an address in this host's `regatta/guarded`, on which `scopes
   check` now fails, as a `--` line: no records branch can clear it. One in the registry's own `guarded` still fails.
+- burst's live tick can make every stop job-safe (`tick_locked`'s `guard_of`; spend-guard-s2-redo S5). With a guard no VM is
+  stopped at the ceiling, on a ledger or a state that does not read, or for an overdue boot, until its units are held
+  down and read empty and a whole reread of the queue lists none of its runners busy. What the guard withdraws stays
+  withdrawn through a hold, a cooling, a silent ssh, a busy runner and a stop refused or unanswered; a stop it sent is
+  remembered by the machine (`guard_stops`) until that reads down, and one its tick cut short goes back to its drain. A
+  drain that waits is alarmed past `drain_max_min`, one that cannot begin after an hour. Its next tries, and the steps of
+  a VM that gave no answer, take turns at the end of a tick, so one that hangs keeps no other waiting, and steps that
+  do not all fit in a tick take turns too. Each stop follows, in its own tick, a step that writes the
+  units' hold again and reads them empty, whatever took it off since. No VM stops on its way up or in its boot's grace.
+  A call-off waits for a tick whose state saves. A boot stuck before it runs is never stopped: its alarm asks for a hand.
+  The drain steps of a stopping account's VMs go before the other's starts, within 60 s of the tick; a first hold that hangs
+  may put those starts off for a few ticks. No VM is woken to keep its runners registered. The roster shows every alias
+  asleep, so burst alone touches their units. Nothing live passes a guard yet, and a tick without one is as before.
 - burst's rule can take each billing account's limits (`judge`'s `guard`, `burst_limits.Guard`; spend-guard-s2-redo S4). An
   account that holds starts and calls back nothing, and its nodes leave the start order before anything is sized, so the
   other account serves the queue. One that drains or stops has its VMs withdrawn at once, held or cooling or not, and no job, hold or

@@ -30,6 +30,7 @@ import runner_claim  # noqa: E402
 b = common.load_source("burst_cli_live", B)
 ops = common.load_source("ops_cli_burst", B.with_name("ops"))
 live, rule, nodes = b.live, b.rule, b.nodes
+import burst_limits  # noqa: E402
 HOST_REFUSAL, REAL_ARMED = live.host_refusal, live.armed   # setUp patches them
 REAL_ALIASES, REAL_GCLOUD, REAL_DESCRIBE = live.aliases, b.gcloud, b.describe
 REAL_STATUSES = b.statuses_of
@@ -3417,6 +3418,814 @@ class BurstNodes(unittest.TestCase):
                         "ok": True, "drained": False, "stopped": [], "units_up": 9, "reason": "x"}):
                 st = tick()
             self.assertEqual((list(st["rule"]["draining"]), st["keeping"], moves), ([], ["node-7"], []) if partial else (["node-7"], [], []))
+
+    @contextlib.contextmanager
+    def _guarded(self, word="drain", up=None, state=None, queue=(), ceiling=100, more=()):
+        """Ticks under the spend guard: node-7 is account A's, which reads w.word (run, hold, drain or stop), node-8, asleep,
+        B's, which reads w.other; with WORD None no guard is passed. MORE are idle VMs of A's. w.up holds node-7's units, w.workers those with
+        a job; a hold on one of w.hang takes 40 s and fails, a step of one of w.silent 25 s. w.calls lists each hold, unit stop, release, call-off and power
+        move in the order sent."""
+        cfg = self._two_vm_cfg(month_ceiling_usd=ceiling, bars={"boot_s": 300, "start_wait_s": 0, "cool_min": 30})
+        old = {"status": "RUNNING", "last_start": NOW - 7200, "ip": "198.51.100.7"}
+        cfg["vms"] += [dict(cfg["vms"][0], name=n, instance=n, alias=n + "-ci", ops_alias=n + "-ops", runner_prefix=n + "-runner")
+                       for n in more]
+        w = SimpleNamespace(cfg=cfg, word=word, up=set(self.TWO if up is None else up), workers=set(), calls=[], clock=[NOW], ssh=True,
+                            account=dict({n: "A" for n in more}, **{"node-7": "A", "node-8": "B"}), hang=set(), silent=set(), unguarded=False, other="run",
+                            sts=dict({n: dict(old) for n in more}, **{"node-7": old, "node-8": {"status": "TERMINATED"}}), reads=[], code=(0, "{}"), alarms={})
+        real = live.tick_locked
+
+        def guard_of(cfg, sts, state, now):
+            if w.unguarded:
+                return None
+            accounts = {x: {"state": "run" if at == "hold" else at, "hold": at != "run", "reasons": [], "allowed_vcpus": 96,
+                            "usable_usd": 900, "allowance_usd_per_hour": 0} for x, at in (("A", w.word), ("B", w.other))}
+            vms = {rule.where(vm): {"account": w.account.get(vm["name"]), "up": (sts[vm["name"]] or {}).get("status") != "TERMINATED",
+                                    "vcpus": 8, "region": "us-east4" if vm["name"] == "node-8" else "us-east5",
+                                    "usd_per_hour": .1, "run_h": .5} for vm in cfg["vms"]}
+            return burst_limits.Guard({"vms": w.account, "drain": {}}, {"accounts": accounts, "vms": vms, "month": {"enforced": False}},
+                                      cfg, state.get("guard_stops") or {})
+
+        def ssh(host, script, **kw):
+            n = host.replace("-ops", "")
+            if not w.ssh:
+                return "fail", []
+            if script == "hostname":
+                w.calls.append("step " + n) if w.steps else None
+                if n in w.silent:
+                    w.clock[0] += 25
+                    return "timeout", []
+                return "ok", [n]
+            if "drain.conf && systemctl" in script:
+                w.calls.append("release " + n)
+                return "ok", ["released"]
+            if script.endswith(nodes.HOLD_RESTARTS):
+                w.calls.append("hold " + n)
+                if n in w.hang:
+                    w.clock[0] += 40
+                    return "fail", []
+                return "ok", ["held"]
+            unit = script.partition("podman exec ci-runner-")[2].partition(" ")[0]
+            if unit in w.workers:
+                return "ok", ["busy"]
+            if unit:
+                w.calls.append("unit-stop " + unit)
+                w.up.discard(unit)
+                return "ok", ["stopped"]
+            return "ok", ["ci-runner-%s.service" % u for u in sorted(w.up) if n == "node-7"] if script == nodes.LIST_UNITS else []
+
+        def gcloud(vm, verb, extra=()):
+            # the guard's promise, asked of every case here: each stop has its units held in its own tick, and not let go since
+            last = [c for c in w.calls if c in [x + " " + vm["name"] for x in ("hold", "release", "calloff")]][-1:]
+            bad = verb[-1] == "stop" and w.word and not w.unguarded and last != ["hold " + vm["name"]]
+            w.calls.append(("unheld " if bad else "") + verb[-1] + " " + vm["name"])
+            return w.code
+
+        def github(repo, auth=None, cap=None):   # w.reads: (busy, error, partial) of the next reads, else all quiet and whole
+            busy, err, partial = w.reads.pop(0) if w.reads else (set(), None, False)
+            return [{"id": i, "status": "queued", "age_s": 60, "labels": ["linux-share", "linux-heavy"]} for i in w.queue], busy, err, partial
+
+        w.queue, w.steps = queue, False
+        start = {"bill": {"at": NOW - 60, "running": ["node-7"]}, "addresses": {"node-7": "198.51.100.7"}}
+        with self._world(cfg, w.sts, dict(start, **(state or {})), clock=w.clock) as (_, tick), \
+                patch.object(live, "tick_locked", lambda b_, c, a: real(b_, c, a, *([guard_of] if word else []))), \
+                patch.object(live, "alarm", lambda b_, st, key, body, **kw: (
+                    w.alarms.update({key: body}), st.setdefault("alarms", {}).update({key: NOW}))), \
+                patch.object(nodes, "read_units", lambda vm: (w.ssh and vm["name"] not in w.silent, set(w.up) if vm["name"] == "node-7" else set())), \
+                patch.object(nodes, "ssh_try", ssh), patch.object(nodes, "hold_restarts", REAL_HOLD), \
+                patch.object(nodes, "release_restarts", REAL_RELEASE), patch.object(b, "gcloud", gcloud), \
+                patch.object(nodes, "calloff_node", lambda vm, *a: (w.calls.append("calloff " + vm["name"]), (True, ""))[1]), \
+                patch.object(nodes, "read_github_queue", github), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            def step(seconds=60):
+                w.calls.clear()
+                began = w.clock[0]
+                w.state = tick()
+                w.took = w.clock[0] - began
+                w.clock[0] += seconds
+                return list(w.calls)
+            w.tick = step
+            yield w
+
+    TWO = ["node-7-runner-1", "node-7-runner-2"]
+    HOLD = ["hold node-7"]
+    STOP = ["hold node-7", "stop node-7"]   # the rule's own: held and read empty again in its own tick
+
+    def test_guard_a_drain_waits_for_each_job_and_both_passes_stop_only_an_empty_vm(self):
+        for word in ("drain", "stop"):
+            with self._guarded(word) as w:
+                w.workers = {self.TWO[1]}   # GitHub lists no busy runner; its Worker says otherwise
+                self.assertEqual(w.tick(), self.HOLD * 2 + ["unit-stop " + self.TWO[0]])
+                for _ in range(100):   # past drain_max_min
+                    self.assertEqual(w.tick(), self.HOLD)
+                self.assertEqual((list(w.state["rule"]["draining"]), w.state["rule"]["cool_until"]), (["node-7"], {}))
+                self.assertIn("goes on draining under the spend guard", w.alarms[live.DRAIN_STUCK + "node-7"])
+                w.workers, w.queue = set(), [1] * 8   # the tail pass, or before the other account's start for a stop
+                steps, starts, stop = self.HOLD + ["unit-stop " + self.TWO[1]], ["start node-8"], ["stop node-7"]
+                self.assertEqual(w.tick(), steps + stop + starts if word == "stop" else starts + steps + stop)
+        with self._guarded(up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+            self.assertEqual(w.tick(), self.STOP, "the rule's own pass: its units read empty")
+        with self._guarded(up=[]) as w:
+            self.assertEqual(w.tick(), self.HOLD * 2 + ["stop node-7"], "one found empty is held before it stops")
+
+    def test_guard_no_ceiling_or_lost_ledger_stops_a_busy_vm(self):
+        for rows in ('{"at": %d, "usd": 500}\n' % NOW, '{"at": 1}\n{}\n'):
+            with self._guarded("stop", ceiling=1) as w:
+                w.workers = set(self.TWO)
+                b.ledger_file().write_text(rows)
+                for _ in range(4):
+                    self.assertNotIn("stop node-7", w.tick())
+                self.assertEqual(w.up, set(self.TWO))
+                if "500" not in rows:
+                    self.assertIn("no VM starts until it reads", w.alarms["spend unread"])
+                b.ledger_file().unlink()
+        with self._guarded("stop", up=[], ceiling=1, state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+            live.append(b.ledger_file(), {"at": NOW, "usd": 500})
+            w.reads = [(set(), None, False), ({self.TWO[0]}, None, False)]
+            self.assertEqual((w.tick(), w.tick()), (self.HOLD, self.STOP), "past the ceiling too a busy reread holds the stop")
+
+    def test_guard_a_lost_or_short_queue_read_keeps_the_drain_and_alarms_the_wait(self):
+        whole, lost, short, busy = (set(), None, False), (None, "gh failed", False), (set(), None, True), ({self.TWO[0]}, None, False)
+        on = {"rule": {"draining": {"node-7": NOW - 60}}}
+        for reads, sent in (([lost], []), ([short], self.HOLD), ([whole, lost], self.HOLD), ([whole, short], self.HOLD), ([whole, busy], self.HOLD)):
+            with self._guarded(up=[], state=copy.deepcopy(on)) as w:
+                w.reads = list(reads)
+                self.assertEqual((w.tick(), w.state["rule"]["draining"]), (sent, {"node-7": NOW - 60}), reads)
+                self.assertEqual((w.state["rule"]["expected_stops"], w.tick()), ([], self.STOP), reads)
+        with self._guarded("stop") as w:
+            w.reads = [short]
+            self.assertEqual((w.tick(), w.up), (self.HOLD * 2, set(self.TWO)), "a short read stops no unit before the starts either")
+        with self._guarded(up=[], state=copy.deepcopy(on)) as w:
+            for _ in range(95):
+                w.reads = [short]
+                self.assertEqual(w.tick(), self.HOLD)
+            self.assertIn("did not read whole", w.alarms[live.DRAIN_STUCK + "node-7"])
+            self.assertEqual(w.state["rule"]["draining"], {"node-7": NOW - 60})
+
+    def test_guard_hung_vms_keep_neither_their_account_s_nor_the_other_s_waiting(self):
+        for word in ("drain", "stop"):
+            with self._guarded(word, up=[], more=("node-4", "node-5", "node-6", "node-9"), queue=[1] * 8) as w:
+                w.hang = {"node-4", "node-5", "node-6"}
+                seen = [w.tick()]
+                for _ in range(5):
+                    seen.append(w.tick())
+                    self.assertLess(w.took, live.DEADLINE)
+                for want in ("stop node-7", "stop node-9", "start node-8"):
+                    self.assertIn(want, sum(seen[:3], []), word)
+                for n in w.hang:
+                    self.assertTrue(any("hold " + n in calls for calls in seen[3:]), "each is still tried in its turn")
+                    self.assertNotIn("stop " + n, sum(seen, []))
+                w.hang = set()
+                self.assertIn("stop node-5", sum((w.tick() for _ in range(3)), []))
+        with self._guarded(up=[], more=("node-9",)) as w:   # never reached inside the tick: said after an hour
+            read = nodes.read_github_queue
+            with patch.object(nodes, "read_github_queue", lambda *a, **kw: (w.clock.__setitem__(0, w.clock[0] + 100), read(*a, **kw))[1]):
+                for _ in range(30):
+                    self.assertNotIn("stop node-9", w.tick())
+            self.assertIn("node-9 stays up and billed", w.alarms[live.DRAIN_REFUSED + "node-9"])
+
+    @contextlib.contextmanager
+    def _slow_read(self, w, seconds):
+        read = nodes.read_github_queue
+        with patch.object(nodes, "read_github_queue", lambda *a, **kw: (w.clock.__setitem__(0, w.clock[0] + seconds), read(*a, **kw))[1]):
+            yield
+
+    @contextlib.contextmanager
+    def _slow_ssh(self, w, call, hangs=(), busy=None):
+        """Each ssh call takes CALL s of its limit; HANGS never answer; BUSY's units, {name: [unit]}, all hold a job."""
+        ssh = nodes.ssh_try
+
+        def slow(host, script, timeout=25, **kw):
+            n = host.replace("-ops", "")
+            out = n in hangs or call > timeout
+            w.clock[0] += timeout if out else call
+            if out:
+                return "timeout", []
+            if n in (busy or {}) and script == nodes.LIST_UNITS:
+                return "ok", ["ci-runner-%s.service" % u for u in busy[n]]
+            return ("ok", ["busy"]) if n in (busy or {}) and "podman exec" in script else ssh(host, script, **kw)
+        with patch.object(nodes, "ssh_try", slow), patch.object(time, "monotonic", lambda: w.clock[0]):
+            yield
+
+    def test_guard_a_tick_killed_in_a_retry_s_hold_leaves_no_drain(self):
+        with self._guarded(up=[]) as w:
+            w.hang = {"node-7"}
+            self.assertEqual(w.tick(), self.HOLD)
+            with patch.object(nodes, "hold_restarts", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                w.tick()
+            self.assertEqual(json.loads(b.state_file(False).read_text())["rule"]["draining"], {})
+            w.hang = set()
+            self.assertEqual((w.tick(), list(w.state["rule"]["draining"])), (self.HOLD, ["node-7"]), "held before it may stop")
+            self.assertEqual(w.tick(), self.STOP)
+
+    def test_guard_a_stop_cut_from_its_tick_was_never_sent(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}}}
+        for word, sent in (("drain", self.STOP), ("run", ["calloff node-7"])):
+            with self._guarded(up=[], state=copy.deepcopy(on)) as w:
+                with self._slow_read(w, live.DEADLINE + 1):
+                    self.assertEqual(w.tick(), [])
+                self.assertEqual((w.state["rule"]["expected_stops"], w.state["rule"]["stop_at"], w.state["rule"]["draining"]),
+                                 ([], {}, {"node-7": NOW - 60}))
+                w.word, w.queue = word, [1] * 8 if word == "run" else []
+                self.assertEqual((w.tick(), list(w.state["guard_stops"])), (
+                    sent, [rule.where(w.cfg["vms"][0])] if word == "drain" else []), word)
+        with self._guarded(up=[], state=copy.deepcopy(on)) as w:   # nor stepped again in the tick that let it go
+            loads = iter([(w.cfg, Path("cfg"), None)])
+            with patch.object(b, "load_config", lambda a: next(loads, ({}, Path("cfg"), None))):
+                self.assertEqual((w.tick(), w.state["rule"]["draining"]), (self.HOLD, {"node-7": NOW - 60}))
+
+    def test_guard_a_vm_read_down_is_not_marked_as_stopping(self):
+        for mins in (1, 80, 180):
+            at = NOW - mins * 60
+            with self._guarded(up=[], state={"rule": {"expected_stops": ["node-7"], "stop_at": {"node-7": at}}}) as w:
+                w.sts["node-7"] = {"status": "TERMINATED"}
+                self.assertEqual((w.tick(), w.state["guard_stops"], w.alarms), ([], {}, {}), mins)
+
+    def test_guard_no_vm_stops_in_its_boot_s_grace_or_on_a_hold_of_an_earlier_boot(self):
+        sent = {"rule": {"expected_stops": ["node-7"], "stop_at": {"node-7": NOW - 700}}}
+        drain = {"rule": {"draining": {"node-7": NOW - 700}}}
+        for word in ("drain", "stop"):
+            for state in ({}, drain, sent, dict(sent, guard_stops={"example-p1/us-east5-a/node-7": NOW - 700})):
+                with self._guarded(word, up=[], state=copy.deepcopy(state)) as w:   # booting: no unit up is yet to start
+                    w.sts["node-7"]["last_start"] = NOW - 20
+                    self.assertEqual((w.tick(), w.state["guard_stops"]), (self.HOLD * 2, {}))
+                    for _ in range(3):
+                        self.assertEqual(w.tick(), self.HOLD)
+                    self.assertIn("stop node-7", w.tick() + w.tick())
+                with self._guarded(word, up=[], state=copy.deepcopy(state)) as w:   # up for longer: held anew, then stopped
+                    w.sts["node-7"]["last_start"] = NOW - 400
+                    self.assertEqual(w.tick(), self.HOLD * 2 + ["stop node-7"])
+        for state in ({"rule": {"draining": {"node-7": NOW - 60}}}, sent):   # on its way up: held, and never stopped there
+            for status in ("STAGING", "PROVISIONING", "REPAIRING"):
+                with self._guarded("stop", up=[], state=copy.deepcopy(state)) as w:
+                    w.sts["node-7"] = {"status": status}
+                    self.assertNotIn("stop node-7", w.tick() + w.tick(), status)
+                    w.sts["node-7"] = {"status": "RUNNING", "last_start": NOW + 100, "ip": "198.51.100.7"}
+                    self.assertEqual(w.tick(), self.HOLD * 2, "a new boot: held anew")
+        with self._guarded("run", up=[], state=copy.deepcopy(sent)) as w:   # started by hand on a healthy account
+            w.sts["node-7"]["last_start"] = NOW - 20
+            self.assertEqual((w.tick(), w.state["rule"]["draining"], w.state["rule"]["expected_stops"]), ([], {}, []))
+        with self._guarded("run", up=[], state={"requests": {"node-7": NOW - 1000}}) as w:   # up late: its grace starts there
+            w.sts["node-7"] = {"status": "STAGING"}
+            w.tick()
+            self.assertEqual(list(w.state["dead"]), ["node-7"])
+            w.sts["node-7"] = {"status": "RUNNING", "last_start": w.clock[0] - 10, "ip": "198.51.100.7"}
+            for _ in range(4):
+                self.assertEqual(w.tick(), [])
+            self.assertIn("stop node-7", w.tick() + w.tick())
+
+    def test_guard_silent_vms_keep_no_step_and_no_first_hold_waiting(self):
+        quiet = ["node-3", "node-4", "node-5", "node-6"]
+        rec = {"rule": {"draining": {n: NOW - 60 for n in quiet + ["node-7"]}},
+               "drain_unreach_since": {n: NOW - 60 for n in quiet + ["node-7"]},
+               "drain_refused": {"node-9": NOW - 60}, "drain_tried": {"node-9": NOW - 60}}
+        for word in ("drain", "stop"):
+            for read_s in (0, 20, 50):
+                with self._guarded(word, state=copy.deepcopy(rec), more=quiet + ["node-9"]) as w, self._slow_read(w, read_s):
+                    w.silent, w.steps, seen = set(quiet), True, []   # node-7 answers again, node-9 its hold
+                    for _ in range(8):
+                        seen += w.tick()
+                        self.assertLess(w.took, live.ALARMS_BY)
+                    for want in ["stop node-7", "stop node-9"] + ["step " + n for n in quiet]:
+                        self.assertIn(want, seen, (word, read_s))
+
+    def test_guard_steps_that_do_not_all_fit_in_a_tick_take_turns(self):
+        more = ["node-%d" % i for i in range(20, 32)]
+        on = {"rule": {"draining": {n: NOW - 60 for n in more + ["node-7"]}}}
+        for word in ("drain", "stop"):
+            with self._guarded(word, more=more, state=copy.deepcopy(on)) as w:
+                steps = []
+                with patch.object(nodes, "drain_step", lambda vm, *a, **kw: steps.append(vm["name"]) or w.clock.__setitem__(
+                        0, w.clock[0] + 9) or {"ok": True, "drained": False, "stopped": [], "units_up": 1, "reason": "x"}), \
+                        patch.object(nodes, "read_units", lambda vm: (True, {vm["name"] + "-runner-1"})):
+                    w.tick(), w.tick()
+                self.assertEqual(set(steps), set(on["rule"]["draining"]), word)
+            for read_s in (68.4, 72.6, 80.3):   # the step of one that hangs is cut just short of the bar, never at it
+                with self._guarded(word, more=["node-5"], state={"rule": {"draining": {"node-5": NOW - 60, "node-7": NOW - 60}}}) as w, \
+                        self._slow_read(w, read_s):
+                    ssh, seen = nodes.ssh_try, []
+                    with patch.object(nodes, "read_units", lambda vm: (True, set(w.up) if vm["name"] == "node-7" else {"node-5-runner-1"})), \
+                            patch.object(time, "monotonic", lambda: w.clock[0]), \
+                            patch.object(nodes, "ssh_try", lambda host, script, timeout=25, **kw: ssh(host, script, **kw) if host != "node-5-ops" else (
+                                w.clock.__setitem__(0, w.clock[0] + timeout + .02), ("timeout", []))[1]):
+                        for _ in range(6):
+                            seen += w.tick()
+                    self.assertIn("stop node-7", seen, (word, read_s))
+
+    def test_guard_a_stopping_account_s_steps_leave_turns_to_a_draining_one(self):
+        more = ["node-%d" % i for i in range(20, 34)]
+        with self._guarded("stop", more=more, state={"rule": {"draining": {n: NOW - 60 for n in more + ["node-7"]}}}) as w:
+            w.other, steps = "drain", []
+            w.account.update({"node-32": "B", "node-33": "B"})
+            with patch.object(nodes, "drain_step", lambda vm, *a, **kw: steps.append(vm["name"]) or w.clock.__setitem__(
+                    0, w.clock[0] + 9) or {"ok": True, "drained": False, "stopped": [], "units_up": 1, "reason": "x"}), \
+                    patch.object(nodes, "read_units", lambda vm: (True, {vm["name"] + "-runner-1"})):
+                w.tick()
+                self.assertFalse({"node-32", "node-33"} & set(steps[:6]), "the stopping account's go before the starts")
+                w.tick(), w.tick()
+            self.assertEqual(set(steps), {*more, "node-7"})
+
+    @contextlib.contextmanager
+    def _busy_steps(self, w, busy, call):
+        """The real drain steps on the tick's clock, CALL seconds an ssh call: each of BUSY keeps one unit with a job up."""
+        ssh = nodes.ssh_try
+
+        def slow(host, script, **kw):
+            n = host.replace("-ops", "")
+            w.clock[0] += call
+            if n in busy and script == nodes.LIST_UNITS:
+                return "ok", ["ci-runner-%s-runner-1.service" % n]
+            return ("ok", ["busy"]) if n in busy and "podman exec" in script else ssh(host, script, **kw)
+        with patch.object(nodes, "ssh_try", slow), patch.object(time, "monotonic", lambda: w.clock[0]), \
+                patch.object(nodes, "read_units", lambda vm: (True, {vm["name"] + "-runner-1"} if vm["name"] in busy else set(
+                    w.up) if vm["name"] == "node-7" else set())):
+            yield
+
+    def test_guard_busy_steps_that_fill_each_tick_leave_a_turn_to_every_other(self):
+        busy = ["node-%d" % i for i in range(20, 32)]
+        for word in ("drain", "stop"):   # node-7 gave no answer once, node-5's first hold failed: both answer now
+            was = {n: NOW - 60 for n in busy + ["node-7"]}
+            with self._guarded(word, more=busy + ["node-5"], state={
+                    "rule": {"draining": dict(was)}, "held_restarts": dict(was), "drain_unreach_since": {"node-7": NOW - 60},
+                    "drain_refused": {"node-5": NOW - 60}, "drain_tried": {"node-5": NOW - 60}}) as w, \
+                    self._busy_steps(w, busy, 1.3), self._slow_read(w, 25.4):
+                seen = sum((w.tick() for _ in range(8)), [])
+                self.assertLessEqual({"stop node-7", "hold node-5"}, set(seen), word)
+            with self._guarded(word, more=busy, state={"rule": {"draining": dict(was)}, "held_restarts": dict(was)}) as w, \
+                    self._busy_steps(w, busy, 1.3), self._slow_read(w, 25.4):
+                w.account["node-7"] = "B"   # the healthy account's ordinary drain
+                self.assertIn("stop node-7", sum((w.tick() for _ in range(8)), []), word)
+
+    def test_guard_a_vm_set_aside_is_held_anew_once_it_is_withdrawn(self):
+        for cut in (False, True):   # its call-off fails, so its drop-ins come off, or may have when that ssh is cut
+            with self._guarded("run", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}) as w, \
+                    patch.object(nodes, "calloff_node", lambda vm, *a: (False, "read 0 suite units")):
+                w.cfg["vms"][0]["held"] = True
+                with patch.object(nodes, "release_restarts", side_effect=KeyboardInterrupt) if cut else contextlib.nullcontext():
+                    try:
+                        w.tick()
+                    except KeyboardInterrupt:
+                        pass
+                saved = json.loads(b.state_file(False).read_text())["rule"]
+                self.assertEqual((saved["draining"], list(saved["let_down"])), ({}, ["node-7"]))
+                w.word = "drain"
+                seen = w.tick() + w.tick()
+                self.assertEqual((seen[0], seen[-1]), ("hold node-7", "stop node-7"))
+
+    def test_guard_a_call_off_that_fails_leaves_no_drain_to_stop_on(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}
+        for held, killed, read_s in ((True, True, 0), (False, True, 0), (False, False, 70), (False, False, 90)):
+            with self._guarded("run", up=[], state=copy.deepcopy(on), queue=[1] * 24) as w:
+                if held:
+                    w.cfg["vms"][0]["held"] = True
+
+                def calloff(vm, *a):   # its script takes the drop-ins off first
+                    w.calls.append("calloff node-7")
+                    w.clock[0] += 30
+                    if killed:
+                        raise KeyboardInterrupt
+                    return False, "ssh failed"
+                with patch.object(nodes, "calloff_node", calloff), self._slow_read(w, read_s):
+                    with self.assertRaises(KeyboardInterrupt) if killed else contextlib.nullcontext():
+                        w.tick()
+                self.assertIn("calloff node-7", w.calls) if killed else None
+                saved = json.loads(b.state_file(False).read_text())["rule"]
+                self.assertEqual((saved["draining"], list(saved["let_down"])), ({}, ["node-7"]), (held, killed, read_s))
+                w.word, w.queue = "drain", []
+                seen = w.tick() + w.tick()
+                self.assertEqual((seen[0], seen[-1]), ("hold node-7", "stop node-7"), (held, killed, read_s))
+
+    def test_guard_no_call_off_goes_out_on_a_tick_that_did_not_save(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}
+        with self._guarded("run", up=[], state=on, queue=[1] * 24) as w, patch.object(
+                nodes, "calloff_node", lambda vm, *a: w.calls.append("calloff " + vm["name"]) or (False, "ssh failed")):
+            with patch.object(live, "save", side_effect=OSError("disk full")):
+                self.assertEqual(w.tick(), [], "its drop-ins stay on, as the disk still has its drain")
+            self.assertEqual(w.tick()[0], "calloff node-7", "tried again on the next tick, not cooled")
+            w.word, w.queue = "drain", []
+            self.assertEqual(w.tick()[0], "hold node-7")
+
+    def test_guard_a_call_off_after_a_stop_that_did_not_take_leaves_no_stop_on_record(self):
+        for killed in (True, False):
+            with self._guarded("run", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+                w.code = (1, "denied")
+                self.assertEqual([w.tick(), w.tick(), w.tick()][0], self.STOP)
+                w.queue = [1] * 24
+                with patch.object(nodes, "calloff_node", side_effect=KeyboardInterrupt if killed else None,
+                                  return_value=(False, "ssh failed")) as calloff:
+                    with self.assertRaises(KeyboardInterrupt) if killed else contextlib.nullcontext():
+                        w.tick()
+                self.assertEqual(calloff.call_count, 1)
+                saved = json.loads(b.state_file(False).read_text())["rule"]
+                self.assertEqual((saved["draining"], saved["expected_stops"], saved["stop_at"], list(saved["let_down"])),
+                                 ({}, [], {}, ["node-7"]), killed)
+                w.word, w.queue, w.code = "drain", [], (0, "{}")
+                seen = w.tick() + w.tick()
+                self.assertEqual((seen[0], seen[-1]), ("hold node-7", "stop node-7"), killed)
+
+    def test_guard_whatever_took_the_drop_ins_off_a_stop_holds_the_units_first(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}, "let_down": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}
+        with self._guarded("hold", up=[], state=copy.deepcopy(on)) as w:   # a release on a tick that did not save
+            w.cfg["vms"][0]["held"] = True
+            with patch.object(live, "save", side_effect=OSError("disk full")):
+                self.assertEqual(w.tick(), ["release node-7"])
+            w.cfg["vms"][0]["held"], w.word = False, "drain"
+            self.assertEqual(w.tick(), self.STOP)
+        with self._guarded("run", up=[], state=copy.deepcopy(on)) as w:   # the owner's hold beside a stop just sent
+            self.assertEqual(w.tick(), self.STOP)
+            w.cfg["vms"][0]["held"] = True
+            self.assertEqual(w.tick(), [], "that stop would outlive a call-off")
+            w.word = "drain"
+            self.assertEqual([w.tick(), w.tick()][-1], self.STOP)
+        with self._guarded(up=[], state=copy.deepcopy(on)) as w:   # a unit came up since the tick read them: its job goes on
+            read, unit = nodes.drain_step, self.TWO[0]
+            with patch.object(nodes, "drain_step", lambda *a, **kw: (w.up.add(unit), w.workers.add(unit), read(*a, **kw))[2]):
+                self.assertNotIn("stop node-7", w.tick())
+            self.assertEqual((w.state["rule"]["draining"], w.state["rule"]["expected_stops"]), ({"node-7": NOW - 60}, []))
+
+    def test_guard_a_step_the_others_left_no_time_is_no_turn(self):
+        quiet = ["node-%d" % i for i in range(20, 29)]
+        was = {n: NOW - 600 + i for i, n in enumerate(quiet + ["node-7"])}
+        with self._guarded("stop", more=quiet, state={"rule": {"draining": dict(was)}, "held_restarts": dict(was)}) as w:
+            with self._slow_ssh(w, 2, hangs=quiet), self._slow_read(w, 55), patch.object(
+                    nodes, "read_units", lambda vm: (True, set(w.up)) if vm["name"] == "node-7" else (False, set())):
+                self.assertIn("stop node-7", sum((w.tick() for _ in range(15)), []))
+
+    def test_guard_a_stop_whose_step_is_slow_or_late_still_goes(self):
+        for call, read_s in ((8, 0), (2, 91), (.5, 91)):   # four calls of 8 s do not fit the stop's own step: the tail's has 45 s
+            with self._guarded("run", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w, self._slow_ssh(w, call), \
+                    self._slow_read(w, read_s):
+                self.assertEqual(w.tick()[-1:], ["stop node-7"], (call, read_s))
+
+    def test_guard_a_stop_whose_hold_fails_is_given_up_and_alarmed(self):
+        with self._guarded("run", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+            w.hang = {"node-7"}
+            seen = sum((w.tick() for _ in range(8)), [])
+            self.assertIn("node-7", w.state["rule"]["cool_until"], "an ordinary drain no ssh ends is given up")
+            seen += sum((w.tick() for _ in range(90)), [])
+            self.assertNotIn("stop node-7", seen)
+            self.assertIn("up and billed", w.alarms[live.DRAIN_REFUSED + "node-7"])
+
+    def test_guard_a_stop_s_step_that_answers_ends_an_old_unreach_clock(self):
+        with self._guarded("run", up=[], state={
+                "rule": {"draining": {"node-7": NOW - 600}}, "drain_unreach_since": {"node-7": NOW - 280}}) as w:
+            step, unit = nodes.drain_step, self.TWO[0]
+            with patch.object(nodes, "drain_step", lambda *a, **kw: (w.up.add(unit), w.workers.add(unit), step(*a, **kw))[2]):
+                w.tick()
+            self.assertEqual(w.state["drain_unreach_since"], {})
+            w.ssh = False
+            w.tick()
+            self.assertEqual(w.state["rule"]["cool_until"], {}, "one failure is no five minutes of them")
+
+    def test_guard_a_busy_vm_keeps_no_idle_one_waiting_where_a_refused_stop_takes_the_tail_s_time(self):
+        busy, was = ["node-20-runner-%d" % i for i in range(1, 17)], {"node-20": NOW - 600, "node-7": NOW - 500}
+        with self._guarded("stop", more=["node-20", "node-9"], state={
+                "rule": {"draining": dict(was, **{"node-9": NOW - 60})}, "held_restarts": dict(was)}) as w:
+            w.account["node-9"], w.code = "B", (1, "denied")
+            units = {"node-20": set(busy), "node-7": w.up}
+            with self._slow_ssh(w, 1, busy={"node-20": busy}), self._slow_read(w, 40), patch.object(
+                    nodes, "read_units", lambda vm: (True, set(units.get(vm["name"], ())))):
+                self.assertIn("stop node-7", sum((w.tick() for _ in range(8)), []))
+
+    def test_guard_a_failed_start_is_said_though_one_unread_tick_withdrew_it(self):
+        with self._guarded("run", up=[], queue=[1] * 8, state={"requests": {"node-7": NOW}, "bill": {"at": NOW, "running": []}}) as w:
+            w.other, w.sts["node-7"] = "hold", {"status": "RUNNING", "last_start": NOW + 30, "ip": "198.51.100.7"}
+            seen = []
+            while w.clock[0] < NOW + 1000:
+                unread = w.clock[0] == NOW + 420
+                w.word, w.reads = "drain" if unread else "run", [(None, "gh failed", False)] if unread else []
+                seen += w.tick()
+            self.assertIn("start failed: node-7", w.alarms)
+            self.assertEqual(seen[-1], "stop node-7")
+
+    def test_guard_a_vm_withdrawn_as_it_boots_is_no_failed_start(self):
+        with self._guarded("run", up=[], state={"requests": {"node-7": NOW}, "bill": {"at": NOW, "running": []}}) as w:
+            w.sts["node-7"] = {"status": "STAGING"}
+            while w.clock[0] < NOW + 830:
+                if w.clock[0] >= NOW + 280:
+                    w.word, w.sts["node-7"] = "drain", {"status": "RUNNING", "last_start": NOW + 280, "ip": "198.51.100.7"}
+                w.tick()
+            self.assertEqual((w.alarms, w.state["rule"]["failed_until"], w.state["requests"]), ({}, {}, {}))
+
+    def test_guard_the_first_guarded_tick_keeps_an_ordinary_refusal_s_clock(self):
+        with self._guarded("run", state={"drain_refused": {"node-7": NOW - 3000}, "rule": {"cool_until": {"node-7": NOW + 600}}}) as w:
+            w.tick()
+            self.assertEqual(w.state["drain_refused"], {"node-7": NOW - 3000})
+
+    def test_guard_an_unpriced_vm_of_no_account_is_not_called_held(self):
+        with self._guarded("run") as w:
+            w.cfg["vms"][0].pop("usd_per_hour", None)
+            w.account.pop("node-7")
+            w.workers = set(self.TWO)
+            for _ in range(20):
+                w.tick()
+            self.assertIn("no reviewed account names it, so not drained", w.alarms[live.UNPRICED_DRAIN + ": node-7"])
+
+    def test_guard_a_step_with_no_time_to_begin_is_no_turn(self):
+        for read_s in (70, 93):
+            with self._guarded(up=[], more=["node-9"], state={
+                    "rule": {"draining": {"node-9": NOW - 600}}, "held_restarts": {"node-9": NOW - 600},
+                    "drain_unreach_since": {"node-9": NOW - 600}, "drain_refused": {"node-7": NOW - 60},
+                    "drain_tried": {"node-7": NOW - 60}}) as w, self._slow_read(w, read_s):
+                w.silent = {"node-9"}
+                self.assertIn("hold node-7", w.tick() + w.tick(), read_s)
+
+    def test_guard_a_silent_vm_gets_an_ordinary_drain_s_limit_once_its_account_is_healthy(self):
+        with self._guarded(up=self.TWO) as w:
+            w.workers = set(self.TWO)
+            w.tick()
+            w.silent = {"node-7"}
+            for _ in range(45):
+                w.tick()
+            w.word = "run"
+            w.tick()
+            self.assertEqual((list(w.state["rule"]["draining"]), w.state["rule"]["cool_until"]), (["node-7"], {}))
+            for _ in range(5):
+                w.tick()
+            self.assertEqual((w.state["rule"]["draining"], list(w.state["rule"]["cool_until"])), ({}, ["node-7"]))
+            self.assertNotIn(live.DRAIN_FAILING + "node-7", w.alarms)
+
+    def test_guard_a_drain_that_ends_as_it_turns_late_is_no_alarm(self):
+        with self._guarded(up=[], state={"rule": {"draining": {"node-7": NOW - 90 * 60}}}) as w:
+            self.assertEqual((w.tick(), w.alarms), (self.STOP, {}))
+
+    def test_guard_a_held_vm_s_wait_counts_from_its_first_refusal(self):
+        old = NOW - 181 * 60
+        with self._guarded("hold", up=self.TWO[:1], state={
+                "rule": {"draining": {"node-7": old}, "let_down": {"node-7": old}}, "held_restarts": {"node-7": NOW - 60}}) as w:
+            w.cfg["vms"][0]["held"], key = True, live.HELD_CALLOFF + "node-7"
+            began = w.clock[0]
+            while key not in w.alarms and w.clock[0] < began + 3 * 3600:
+                w.tick()
+            self.assertIn("has waited 90 min", w.alarms[key])
+            self.assertTrue(live.valid_state(w.state))
+            w.word = "run"
+            w.tick()
+            self.assertNotIn("calloff_waits", w.state)
+
+    def test_guard_a_held_vm_whose_call_off_its_account_refuses_is_alarmed(self):
+        with self._guarded("hold", up=self.TWO[:1], state={"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}) as w:
+            w.cfg["vms"][0]["held"] = True
+            for _ in range(80):
+                w.tick()
+            self.assertNotIn(live.HELD_CALLOFF + "node-7", w.alarms)
+            for _ in range(15):
+                w.tick()
+            self.assertIn("for its account", w.alarms[live.HELD_CALLOFF + "node-7"])
+
+    def test_guard_a_clock_of_unread_ticks_ends_with_the_withdrawal(self):
+        with self._guarded() as w:
+            w.reads = [(None, "gh failed", False)]
+            w.tick()
+            self.assertEqual(list(w.state["drain_refused"]), ["node-7"])
+            w.word, w.reads = "run", []
+            w.tick()
+            self.assertEqual(w.state["drain_refused"], {})
+
+    def test_guard_a_late_retry_leaves_the_release_its_turn(self):
+        hang = ["node-20", "node-21", "node-22"]
+        with self._guarded(up=[], more=hang + ["node-9"], state={
+                "held_restarts": {"node-9": NOW - 60}, "drain_refused": {n: NOW - 300 for n in hang},
+                "drain_tried": {n: NOW - 200 for n in hang}}) as w, self._slow_read(w, 45):
+            w.account["node-9"], w.sts["node-7"], w.hang = "B", {"status": "TERMINATED"}, set(hang)
+            self.assertIn("release node-9", w.tick())
+
+    def test_guard_an_unread_queue_names_each_vm_whose_drain_cannot_begin(self):
+        with self._guarded("stop", up=[]) as w:
+            for _ in range(65):
+                w.reads = [(None, "gh failed", False)] * 2
+                self.assertEqual(w.tick(), [])
+            self.assertIn("node-7 stays up and billed", w.alarms[live.DRAIN_REFUSED + "node-7"])
+            self.assertIn("gh failed", w.alarms[live.DRAIN_REFUSED + "node-7"])
+            w.reads = []
+            self.assertEqual((w.tick()[0], w.state["drain_refused"]), ("hold node-7", {}), "read again, it begins")
+
+    def test_guard_the_last_online_stamps_go_on_without_a_wake(self):
+        old = NOW - 8 * 86400
+        with self._guarded("run", state={"last_online": {"node-7": old, "node-8": old}}) as w:
+            w.reads = [(set(self.TWO), None, False)] * 2
+            self.assertEqual(w.tick(), [])
+            self.assertEqual(w.state["last_online"], {"node-7": NOW, "node-8": old})
+
+    def test_guard_a_refused_drain_s_alarm_names_what_failed(self):
+        more = ["node-%d" % i for i in range(1, 6)]
+        with self._guarded(up=[], more=more) as w:
+            w.hang = {*more, "node-7"}
+            for _ in range(75):
+                w.tick()
+            said = [w.alarms[live.DRAIN_REFUSED + n] for n in w.hang]
+            self.assertEqual([s for s in said if "drop-in was not written" not in s], [])
+        with self._guarded(up=[]) as w:
+            w.hang = {"node-7"}
+            w.tick(), w.tick()
+            with self._slow_read(w, live.DEADLINE):
+                for _ in range(30):
+                    w.tick()
+            self.assertIn("no tick since had time left", w.alarms[live.DRAIN_REFUSED + "node-7"])
+
+    def test_guard_a_stop_vetoed_or_cut_on_every_tick_is_alarmed(self):
+        for read_s, since in ((0, 60), (live.DEADLINE + 1, 60), (0, 700)):   # 700: from before the present boot
+            with self._guarded(up=[], state={"rule": {"draining": {"node-7": NOW - since}}}) as w, self._slow_read(w, read_s):
+                w.sts["node-7"]["last_start"] = NOW - 400
+                for i in range(95):
+                    w.reads = [(set(), None, False), (set(), None, True)]
+                    self.assertEqual(w.tick(), [] if read_s else self.HOLD * 2 if since == 700 and not i else self.HOLD)
+                self.assertIn("did not read whole in time", w.alarms[live.DRAIN_STUCK + "node-7"], read_s)
+
+    def test_guard_a_retry_that_hangs_keeps_no_release_waiting(self):
+        for read_s in (50, 60, 78, 85, 94):
+            with self._guarded(up=[], more=("node-9",), state={"held_restarts": {"node-9": NOW - 60}}) as w:
+                w.account["node-9"], w.hang = "B", {"node-7"}
+                w.queue, seen = [1] * 8, []
+                with self._slow_read(w, read_s):
+                    for _ in range(4):
+                        seen += w.tick()
+                self.assertGreater(seen.count("hold node-7"), 2, read_s)
+                self.assertIn("release node-9", seen, read_s)
+
+    def test_guard_a_step_cut_short_is_taken_up_after_the_starts(self):
+        with self._guarded("stop", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+            w.up, steps = {self.TWO[0]}, []
+            with patch.object(nodes, "drain_step", lambda vm, *a, deadline=None: w.calls.append("step") or steps.append(1) or {
+                    "ok": True, "drained": False, "stopped": [], "units_up": 1, "reason": nodes.STEP_CUT if len(steps) == 1 else "x"}):
+                w.tick()
+                self.assertEqual(len(steps), 2)
+                w.tick()
+                self.assertEqual(len(steps), 3, "one whole step a tick")
+                read = nodes.read_github_queue
+                with patch.object(nodes, "read_github_queue", lambda *a, **kw: (
+                        w.clock.__setitem__(0, w.clock[0] + live.URGENT_BY + 1), read(*a, **kw))[1]):
+                    w.queue = [1] * 8
+                    w.tick()
+                self.assertEqual((len(steps), w.calls), (4, ["start node-8", "step"]), "past the bound the starts go first")
+
+    def test_guard_the_roster_says_asleep_before_a_unit_stops(self):
+        with self._guarded("stop") as w:
+            word, step = [], nodes.drain_step
+            live.save(self.root / "burst-roster.json", {"at": NOW, "hosts": {"node-7-ci": {"state": "awake"}}})
+            with patch.object(nodes, "drain_step", lambda *a, **kw: word.append(json.loads(
+                    (self.root / "burst-roster.json").read_text())["hosts"]["node-7-ci"]["state"]) or step(*a, **kw)):
+                w.tick()
+            self.assertEqual(word, ["asleep"])
+
+    def test_guard_answering_none_moves_nothing(self):
+        with self._guarded("stop", ceiling=1) as w:
+            live.append(b.ledger_file(), {"at": NOW, "usd": 500})
+            w.unguarded = True
+            with self.assertRaises(TypeError):
+                w.tick()
+            self.assertEqual(w.calls, [])
+            b.ledger_file().unlink()
+
+    def test_guard_only_a_withdrawn_vm_s_stop_is_marked(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}}}
+        with self._guarded("run", up=[], state=copy.deepcopy(on)) as w:   # an ordinary stop: no mark, until the guard
+            self.assertEqual((w.tick(), w.state["guard_stops"]), (self.STOP, {}))   # withdraws the VM it was sent for
+            w.word = "drain"
+            w.tick()
+            self.assertEqual(w.state["guard_stops"], {rule.where(w.cfg["vms"][0]): NOW})
+            w.word, w.queue = "run", [1] * 24
+            self.assertNotIn("calloff node-7", w.tick() + w.tick())
+            w.sts["node-7"] = {"status": rule.ABSENT}
+            w.tick()
+            self.assertEqual(w.state["guard_stops"], {}, "gone: a machine made in its place inherits nothing")
+        for bad in ([], {"x": "y"}):
+            self.assertFalse(live.valid_state({"guard_stops": bad}) or live.valid_state({"drain_tried": bad}))
+
+    def test_guard_nothing_lifts_a_withdrawal_but_a_healthy_account(self):
+        aside = {"rule": {"held": ["node-7"], "cool_until": {"node-7": NOW + 9000}}, "held_restarts": {"node-7": NOW - 60}}
+        with self._guarded(state=aside, queue=[1] * 8) as w:
+            w.workers = set(self.TWO)
+            self.assertEqual(w.tick(), self.HOLD + ["start node-8"] + self.HOLD, "held and cooling, with jobs queued")
+            w.queue, w.ssh = [], False
+            for _ in range(12):   # past unreach_max_min
+                self.assertEqual(w.tick(), [])
+            self.assertEqual((list(w.state["rule"]["draining"]), list(w.state["held_restarts"])), (["node-7"], ["node-7"]))
+        with self._guarded(state={"held_restarts": {"node-7": NOW - 60}}) as w:
+            with patch.object(nodes, "pin_node", lambda *a, **kw: (False, None, "no key", False)):
+                self.assertEqual((w.tick(), w.state["rule"]["draining"], w.state["rule"]["cool_until"]), ([], {}, {}))
+            self.assertEqual(w.tick()[:1], self.HOLD, "tried again on the next tick")
+        v, asked = self._step_verdict({}), []   # no drain on record, and its units stay held all the same
+        for v.guard in (SimpleNamespace(levels=lv, account={"node-7": "A"}, aside=set) for lv in ({"node-7": "drain"}, {})):
+            with patch.object(nodes, "release_restarts", lambda vm: asked.append(len(v.guard.levels)) or True):
+                live._release_restarts(self._nonadmin_cfg(), self.RUNNING_7, {"held_restarts": {"node-7": NOW}}, v)
+        self.assertEqual(asked, [0])
+        with self._guarded(state={"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}}, queue=[1] * 8) as w:
+            w.word, w.workers = "hold", set(self.TWO)
+            self.assertNotIn("calloff node-7", w.tick())
+            w.word, w.queue = "run", [1] * 24
+            self.assertIn("calloff node-7", w.tick(), "a healthy account's drain is an ordinary one again")
+
+    def test_guard_a_stop_refused_or_unanswered_is_retried_until_the_vm_reads_down(self):
+        for code in ((1, "denied"), (b.TIMED_OUT, "no answer"), (0, "{}")):
+            with self._guarded(up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+                w.code = code
+                self.assertEqual(w.tick(), self.STOP)
+                w.word, w.queue, sent = "run", [1] * 8, []   # healthy again, with jobs waiting: the stop stands
+                w.code = (0, "{}")
+                w.sts["node-8"] = dict(w.sts["node-7"])
+                for _ in range(100):
+                    sent += w.tick()
+                self.assertEqual(set(sent), set(self.STOP), code)
+                self.assertIn("its stop was sent and is not confirmed", w.alarms[live.DRAIN_STUCK + "node-7"])
+                self.assertEqual(list(w.state["guard_stops"]), [rule.where(w.cfg["vms"][0])])
+                self.assertTrue(live.valid_state(w.state))
+                w.sts["node-7"] = {"status": "TERMINATED"}
+                self.assertEqual((w.tick(), w.state["guard_stops"]), (["start node-7"], {}), "down: startable again")
+
+    def test_guard_an_unusable_state_moves_nothing_and_names_what_is_up(self):
+        with self._guarded("stop") as w:
+            b.state_file(False).write_text('{"rule": []}')
+            (self.root / "burst-roster.json").write_text("{}")
+            self.assertEqual((w.tick(), b.state_file(False).read_text()), ([], '{"rule": []}'))
+            self.assertIn("Left as they are: node-7.", w.alarms[live.STATE_UNREAD])
+            self.assertFalse((self.root / "burst-roster.json").exists())
+
+    def test_guard_an_overdue_boot_stops_only_through_a_drain(self):
+        booted = {"rule": {}, "requests": {"node-7": NOW - 700}}
+        for busy in (True, False):
+            with self._guarded("run", up=[], state=copy.deepcopy(booted)) as w:
+                w.sts["node-7"] = dict(w.sts["node-7"], last_start=NOW - 700)
+                w.reads = [({self.TWO[0]}, None, False)] * 2 if busy else []
+                self.assertEqual(w.tick(), self.HOLD * 2 + ([] if busy else ["stop node-7"]))
+                self.assertIn("stopped only once its units read empty", w.alarms["start failed: node-7"])
+        with self._guarded(up=[], state=dict(copy.deepcopy(booted), rule={"draining": {"node-7": NOW - 60}})) as w:
+            w.sts["node-7"] = dict(w.sts["node-7"], last_start=NOW - 700)
+            w.reads = [(set(), None, False), ({self.TWO[0]}, None, False)]
+            self.assertEqual((w.tick(), list(w.state["rule"]["draining"]), w.state.get("dead", {})), (self.HOLD, ["node-7"], {}),
+                             "alive after all, and its account still withdraws it")
+        with self._guarded("run", up=[], state=copy.deepcopy(booted)) as w:
+            w.sts["node-7"], w.reads = dict(w.sts["node-7"], last_start=NOW - 700), [(set(), None, True)]
+            self.assertEqual((w.tick(), w.state["rule"]["draining"]), ([], {}), "no drain begins on a read in part")
+        with self._guarded("run", up=[], state={"requests": {"node-7": NOW - 1000}}, more=("node-9",)) as w:
+            w.sts["node-7"] = {"status": "STAGING"}   # its units cannot read: never stopped, and in nobody's way
+            seen = sum((w.tick() for _ in range(20)), [])
+            self.assertIn("it needs a hand", w.alarms["start failed: node-7"])
+            self.assertEqual(("stop node-7" in seen, "stop node-9" in seen), (False, True))
+        with self._guarded("run", state=copy.deepcopy(booted)) as w:   # its units never read: no proof, so no stop
+            w.ssh, w.clock[0] = False, NOW + 900
+            for _ in range(60):
+                self.assertEqual(w.tick(), [])
+            self.assertIn("stopped only once they read empty", w.alarms[live.UNITS_UNREAD + "node-7"])
+
+    def test_guard_absent_the_tick_is_as_it_was(self):
+        arm = b.common.CONFIG / "lighthouse/burst-arm.json"
+        live.save(arm, {"armed": True, "at": NOW - 60})
+        self.addCleanup(arm.unlink)
+        with self._guarded(None, ceiling=1) as w, patch.object(live, "armed", REAL_ARMED):
+            live.append(b.ledger_file(), {"at": NOW, "usd": 500})
+            w.workers = set(self.TWO)
+            self.assertEqual(w.tick(), ["stop node-7"], "at the ceiling, busy or not")
+            hosts = json.loads((self.root / "burst-roster.json").read_text())["hosts"]
+            self.assertEqual((hosts["node-7-ci"]["state"], [k for k in w.state if "guard" in k]), ("draining", []))
+            b.state_file(False).write_text('{"rule": []}')
+            self.assertEqual(w.tick(), ["stop node-7"])
+            b.ledger_file().unlink()
+
+    def test_guard_every_alias_is_published_asleep(self):
+        for word in ("run", "drain"):
+            with self._guarded(word) as w:
+                w.workers = set(self.TWO)
+                with patch.object(live, "keepalive", lambda *a, **kw: self.fail("the guard starts nothing to keep it alive")):
+                    w.tick()
+                hosts = json.loads((self.root / "burst-roster.json").read_text())["hosts"]
+                self.assertEqual({a: h["state"] for a, h in hosts.items()}, {"node-7-ci": "asleep", "node-8-ci": "asleep"})
+
+    def test_guard_without_runner_labels_nothing_moves(self):
+        with self._guarded("stop", up=[], state={"rule": {"draining": {"node-7": NOW - 60}}}) as w:
+            w.cfg.pop("runner_labels")
+            with patch.object(b, "reading_now", lambda c, a: self.fail("no other road is read")):
+                self.assertEqual((w.tick(), list(w.state["rule"]["draining"])), ([], ["node-7"]))
+
+    def test_guard_a_vm_of_no_account_is_left_alone(self):
+        on = {"rule": {"draining": {"node-7": NOW - 60}}, "held_restarts": {"node-7": NOW - 60}, "dead": {"node-7": NOW - 60}}
+        for state in (on, dict(on, rule={})):
+            with self._guarded(up=[], state=copy.deepcopy(state)) as w:
+                w.account.pop("node-7")
+                self.assertEqual((w.tick(), list(w.state["held_restarts"])), ([], ["node-7"]))
+        with self._guarded(up=[], state={"requests": {"node-7": NOW - 1000}}) as w:   # and its alarms say why, not that it is held
+            w.account.pop("node-7")
+            w.ssh = False
+            for _ in range(20):
+                w.tick()
+            for key in ("start failed: ", live.UNITS_UNREAD):
+                self.assertIn("no reviewed account names it, so it is not stopped", w.alarms[key + "node-7"])
+
+    def test_guard_the_steps_go_a_stopping_account_first_and_an_unreachable_vm_last(self):
+        names = ["ordinary", "silent", "second", "first"]
+        cfg = dict(self._two_vm_cfg(), vms=[dict(self.vm, name=n) for n in names])
+        v, steps = self._step_verdict({n: NOW - 60 for n in names}), []
+        v.intents = [{"name": n, "state": "stop"} for n in ("silent", "first", "second")]
+        v.keeps = lambda n: n != "ordinary"
+        with patch.object(nodes, "drain_step", lambda vm, *a, **kw: steps.append(vm["name"]) or {
+                "ok": False, "drained": False, "reason": "ssh"}):
+            live._drain_steps(cfg, {"drain_unreach_since": {"silent": NOW}}, v, set(), True, NOW)
+        self.assertEqual(steps, ["first", "second", "ordinary"], "one that gave no answer waits for the tick's end")
+        v, steps[:] = self._step_verdict({n: NOW - 60 for n in ("silent", "ordinary")}), []   # on an account that only holds
+        v.keeps = lambda n: n == "silent"
+        with patch.object(nodes, "drain_step", lambda vm, *a, **kw: steps.append(vm["name"]) or {
+                "ok": False, "drained": False, "reason": "ssh"}):
+            live._drain_steps(cfg, {"drain_unreach_since": {"silent": NOW}}, v, set(), True, NOW)
+        self.assertEqual(steps, ["ordinary"])
 
 
 if __name__ == "__main__":

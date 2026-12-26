@@ -307,6 +307,19 @@ class Roster(unittest.TestCase):
             self.put("draining")
             self.assertNotIn("start", [verb for verb, h, n in self.tick(switch="off")[1]])
 
+    def test_a_guarded_vm_that_runs_is_left_to_burst_alone(self):
+        # under the spend guard lighthouse publishes every alias asleep, running or not: whatever the roster's age, or with
+        # none at all, no unit there is read, started or stopped
+        self.runners[0].update(status="online", busy=False)
+        for age in (0, 7 * 86400, None):
+            self.put("asleep", age or 0)
+            if age is None:
+                self.roster.unlink()
+            for switch in ("on", "off"):
+                self.calls.clear()
+                _, moves, _ = self.tick(switch=switch)
+                self.assertEqual(([m for m in moves if m[1] == "vm-ci"], "vm-ci" in self.calls), ([], False), (age, switch))
+
     def test_two_repos_in_pick_repos_keep_burst_s_reading(self):
         # the landing review (2026-12-15): each repo's tick replaced the file, and burst's own was lost to the last
         self.put("awake")

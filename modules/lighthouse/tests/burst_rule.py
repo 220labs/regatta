@@ -948,7 +948,13 @@ def cls_of(v, n):
     return next(x["cls"] for x in v.nodes if x["name"] == n)
 
 
-OLD = ("RUNNING", 3600)
+# a stop the guard sent and nobody confirmed keeps its VM withdrawn on a healthy account, by its machine and not its name
+g0 = guard_of(sts(GC, n_ew_8a=("RUNNING", 3600)))
+for w, want in ((g0.where["n-ew-8a"], {"n-ew-8a": "drain"}), ("example-p1/elsewhere/n-ew-8a", {})):
+    g = burst_limits.Guard({"vms": g0.account, "drain": {}}, g0.limits, GC, {w: NOW})
+    check((g.levels, (g.refusal("n-ew-8a") or ("",))[0]), (want, "stopping" if want else ""), "an unconfirmed stop at %s" % w)
+
+OLD = ("RUNNING", 10800)
 # healthy: the same moves as with no guard, and no guard leaves no trace of one
 for q, up in ((rd(GC, qh=20, oldest=600), {}), (rd(GC, vm={"n-au-8a": (8, 0)}), {"n_au_8a": OLD}), (rd(GC, qt=1), {})):
     plain = burst.judge(q, sts(GC, **up), GC, 0.0, {"need_hist": warm_hist(0, window_min=15)}, NOW, prices=PRICES)
@@ -1131,6 +1137,10 @@ for label, state, on, req, want in (("started alone", S16, (0, 0), {}, "boot"), 
                                     ("last read STOPPING, 16 online", S0, (16, 0), {}, "other")):
     v, _ = g_judge(rd(GC, qh=4, oldest=600, vm={"n-ew-16a": on}), dict(sts(GC), **{"n-ew-16a": None}), state, requested=req, ago=30)
     check((bool(v.starts), cls_of(v, "n-ew-16a"), v.state["started"]), (want == "other", want, state.get("started", {})), "unread, %s: %s" % (label, want))
+for status in ("STAGING", None):
+    up = dict(sts(GC), **{"n-ew-16a": status and {"status": status}})
+    v = burst.judge(rd(GC), up, GC, 0.0, W16, NOW, prices=PRICES, guard=guard_of(up, ago=30), dead={"n-ew-16a": NOW - 60})
+    check(cls_of(v, "n-ew-16a"), "other", "a boot stuck past its graces is no boot to wait for, its describe reading %s" % status)
 v, _ = g_judge(rd(GC), sts(GC, n_ew_16a=("RUNNING", 60)), {"started": {"n-ew-16a": NOW - 7200}})
 check(v.state["started"], {"n-ew-16a": NOW - 60}, "…a restart no tick saw replaces the start kept on record")
 for label, on, state in (("booting", (0, 0), {"boot_at": {"n-ew-16a": NOW - 200}}), ("serving", (16, 0), {"started": {"n-ew-16a": NOW - 7200}})):

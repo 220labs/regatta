@@ -562,17 +562,20 @@ def refusal(limits, where, accepted=()):
 class Guard:
     """What burst.judge() asks of one evaluate(), by the names of CFG's VMs: the policy's own config, or the last good one
     where that does not read (then no VM is a target and none moves). The targets are the policy's `vms` and `drain`
-    alone; a VM no record names, or the yard's, is counted and left as it is."""
+    alone; a VM no record names, or the yard's, is counted and left as it is. STOPS holds the wheres of the guard's own
+    stops not yet confirmed (the live state's `guard_stops`): each stays withdrawn, its account healthy again or not,
+    until it reads down."""
 
-    def __init__(self, policy, limits, cfg):
+    def __init__(self, policy, limits, cfg, stops=()):
         self.limits, self.where = limits, {vm["name"]: rule.where(vm) for vm in cfg["vms"]}
         named = dict(policy["vms"], **policy["drain"])
         self.account = {n: named[n] for n in self.where if n in named}
         self.moved = set(policy["drain"])
+        self.stopping = {n for n in self.account if self.where[n] in stops}
         self.levels = {}   # {name: drain or stop} of what is withdrawn whatever the queue asks
         for n, x in self.account.items():
             state = limits["accounts"][x]["state"]
-            if state != "run" or n in self.moved:
+            if state != "run" or n in self.moved or n in self.stopping:
                 self.levels[n] = "stop" if state == "stop" else "drain"
 
     def refusal(self, n, starts=(), unread=()):
@@ -582,6 +585,8 @@ class Guard:
         x = self.account.get(n)
         if x is None or n in self.moved:
             return "unmapped", "%s: no account's reviewed VM" % n
+        if n in self.stopping:
+            return "stopping", "%s: its stop is not confirmed" % n
         blind = [u for u in unread if self.account.get(u, x) == x]
         if blind:
             return "account", "%s: the state of %s is unread" % (x, ", ".join(blind))
