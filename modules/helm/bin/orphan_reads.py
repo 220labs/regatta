@@ -28,6 +28,7 @@ API_S = 15
 QUEUE_S = 90
 GIT_S = 30
 DEADLINE = 300    # one pass by hand, every repo cloned here
+SPENT_S = 1       # with less than this left no reader starts (`_left`)
 WORD = re.compile(r"[a-z][a-z-]{0,30}")   # a queue word shown as it is
 # a hook's caller sets them, and they win over `git -C`, over its objects and over its config
 REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_CONFIG")
@@ -44,13 +45,23 @@ LISTS = re.compile(r"docs/handoff/|TODO\.md$|\.helloworld/allowlist\.txt$|(?:.*/
 STAMPS = ("event_at", "done_at", "ended_at", "put_at", "queued_at")
 
 
+class _Shared(adoptlib.Unread):
+    """A read the pass makes once for every repo (Readers._once) did not answer."""
+    shared = True
+
+
+class _Unasked(adoptlib.Unread):
+    """Refused before the read every repo shares was asked for."""
+    asked = False
+
+
 def _raise(why):
     raise adoptlib.Unread(why)
 
 
 def _left(deadline, cap):
     left = deadline - time.time()
-    return min(cap, left) if left >= 1 else _raise("no time left to read it")
+    return min(cap, left) if left >= SPENT_S else _raise("no time left to read it")
 
 
 @contextlib.contextmanager
@@ -141,7 +152,9 @@ class Readers:
             except Exception as e:   # noqa: BLE001  # cq: broad-except kept as orphanlib.read says it, never read twice
                 self._kept[name] = (None, type(e).__name__)
         value, why = self._kept[name]
-        return value if why is None else _raise(why)
+        if why is not None:
+            raise _Shared(why)
+        return value
 
     # ---- guard
 
@@ -199,7 +212,7 @@ class Readers:
     def queue(self, repo, deadline):
         """REPO's entries, finished ones too, in every store this host reads."""
         if self._confidential(repo) & self.unreached():
-            _raise("its scope's shared queue is not reached from here")
+            raise _Unasked("its scope's shared queue is not reached from here")
         entries = self._once("queue", self._queue, deadline)
         path, mine = str(helmlib._common().PROJECTS / repo), {}
         for word, _ in entries:
@@ -434,19 +447,25 @@ def repos(reg):
 
 def sweep(deadline=None, names=None):
     """(results, skipped, unreached): orphanlib.gather's answer for each repo cloned here, and how many confidential
-    scopes' named queues have no store here. NAMES, where given, are the only repos read. Raises orphanlib.Unread where the guard does not read: no repo is listed
-    then (R18)."""
+    scopes' named queues have no store here. NAMES, where given, are the only repos read, in its order; one the
+    deadline cut off is an Unread with `cut` set. Raises orphanlib.Unread where the guard does not read: no repo is listed then (R18)."""
     deadline = deadline or time.time() + DEADLINE
     readers = Readers()
     reads, known = readers.inputs(), {}
     orphanlib.read("guard", reads, None, deadline)
     listed, skipped = repos(readers.registry())
-    names = [name for name in listed if names is None or name in names]
+    names = listed if names is None else [name for name in names if name in listed]
     for name in names:
         # each guard before the first network read: a repo the deadline cuts off is still named, or fenced
         with contextlib.suppress(orphanlib.Unread):   # gather reads it again, and says why
             known[name] = {"guard": orphanlib.read("guard", reads, name, deadline)}
-    results = [orphanlib.gather(name, reads, deadline, known.get(name)) for name in names]
+    results = []
+    for name in names:
+        got = orphanlib.gather(name, reads, deadline, known.get(name))
+        # the first repo had the whole pass, so one that used it up is slow itself; any later one was cut by those ahead
+        if isinstance(got, orphanlib.Unread):
+            got.cut = bool(results) and deadline - time.time() < SPENT_S
+        results.append(got)
     try:
         unreached = len(readers.unreached())
     except adoptlib.Unread:

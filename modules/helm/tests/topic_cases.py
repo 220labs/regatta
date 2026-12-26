@@ -25,6 +25,8 @@ G = Path(tempfile.mkdtemp(dir=T, prefix="topic-"))
 atexit.register(shutil.rmtree, str(G), True)
 os.environ.update(GH_STUB_REPO=REPO, GH_STUB_STATE=str(G / "gh.json"), GH_STUB_CALLS=str(G / "calls"), ASK_GH_WRITE_GAP="0")
 import helmlib
+import lander_tick
+import orphanlib
 import stalls_tick as tick
 import surfaces
 
@@ -34,6 +36,7 @@ stub = common.load_source("gh_issues_stub", str(HERE.parents[1] / "wharf-runs/te
 BR = "claude/testhost/2026-12-20-work"
 QUEUE = common.note_writer("queue", "fleet:app--work", BR)
 GONE = (0, None, "gh: Gone (HTTP 410)")
+WANTED = tick.wanted
 DOWN = (0, None, "gh: HTTP 502")
 
 
@@ -1636,6 +1639,31 @@ class Tick(unittest.TestCase):
         self.clear()
         self.run_pass(later=7200)
         self.assertEqual((self.state(n), self.owed()), (["closed"], {}))
+
+    def test_an_unread_that_lasts_is_opened_shown_held_and_closed(self):
+        """held-orphans-steps S5: its key kind through the real wanted(), one pass a line of the walk."""
+        t0, mem = self.t, tick.Memory([])
+        walk = ((0, "mirror", 0), (23 * 3600, "mirror", 0), (24 * 3600, "mirror", 1), (24 * 3600 + 300, "mirror", 1),
+                (24 * 3600 + 600, "prs", 1),   # an earlier input stops the repo: nothing said the mirror reads
+                (24 * 3600 + 3600, "prs", 1), (24 * 3600 + 3900, None, 1), (24 * 3600 + 4800, None, 0),
+                (30 * 3600, "mirror", 0), (54 * 3600, "mirror", 1))   # a day of it again, for another reason
+        with patch.object(tick, "wanted", WANTED), patch.object(tick, "yard_here", lambda: True):
+            for after, name, n in walk:
+                streaks, t = lander_tick.Streaks(), t0 + after
+                streaks.read.update(streaks.order)
+                if name:
+                    streaks.read.clear()
+                    streaks.fail(orphanlib.Unread(name, "HTTP %d" % after), "app")
+                streaks.through = True
+                decisions, mem = streaks.settle(mem, t, "armed", True)
+                tick._escalate({"hosts": ["testhost"], "unread": dict(READ, orphan_keys=streaks.held)}, decisions, mem, t, False)
+                issues = json.loads((G / "gh.json").read_text())["issues"].values()
+                self.assertEqual(sum(i["state"] == "open" for i in issues), n, after)
+        self.assertIsNone(self.issue(2))
+        self.assertIn("`mirror` did not read: HTTP 194400", self.issue(1)["comments"][-1]["body"])   # the old body names the old one
+        body = self.issue(1)["body"]
+        for said in ('- key: `["orphans", "app", null, "mirror"]`', "Repo: app", "`mirror` did not read: HTTP 86400", "waited 1440 min"):
+            self.assertIn(said, body)
 
 
 if __name__ == "__main__":

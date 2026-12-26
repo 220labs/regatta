@@ -51,6 +51,8 @@ branch this pass's own stalls drive or hold with no stall (stalls' `launch_held`
 From the held-orphans sweep (`orphan_decisions`; held-orphans-steps S4, docs/held-orphans-steps-2026-12-24.md): a held
 PR no live queue entry speaks for, which a person must move, is raised once per head on the lander key (run
 `orphan:<head>`) by the repo's owning yard. It starts nothing; a repo or branch it could not read keeps its card.
+An input of the sweep that has not read for UNREAD_AFTER_S is one card too (`Streaks`, S5), on `[orphans, repo, branch,
+input]`: branch null for a repo's input, both null for a read the pass makes once for every repo here.
 
 An API-error end keeps decide() (today's S4): where its chain relaunch answers `chain_refusal`'s cap text, or decide()
 reaches RETRIES on the landing key, `chain_stuck()` sets the lander key `stuck` and raises it there instead.
@@ -1037,7 +1039,7 @@ def gap_holds(row, unread, src, repos_key, branches_key=None, ek=None):
     """True when ROW (or its rung ekey EK) is a lander key of SRC whose repo or branch is named in UNREAD's own sets."""
     if not isinstance(row, dict) or row.get("src") != src:
         return False
-    kind, key = row.get("key_kind"), row.get("key")
+    kind, key, repos = row.get("key_kind"), row.get("key"), set(unread.get(repos_key) or ())
     if key is None and ek:
         try:
             parts = json.loads(ek)
@@ -1045,9 +1047,10 @@ def gap_holds(row, unread, src, repos_key, branches_key=None, ek=None):
             parts = None
         if isinstance(parts, list) and len(parts) == 3 and parts[0] == "stall":
             kind, key = parts[1], parts[2]
+    if kind == UNREAD_KIND:   # its own input alone holds it: a repo stopped by an earlier one, or no pass at all
+        return "*" in repos or key in (unread.get("orphan_keys") or ())
     if kind != KEY_KIND or not isinstance(key, list) or len(key) < 2:
         return False
-    repos = set(unread.get(repos_key) or ())
     if "*" in repos or key[1] in repos:
         return True
     if branches_key and len(key) >= 3:
@@ -1089,11 +1092,187 @@ def _orphan_cards(existing, pending, mem, t, mode_now, write, dl, unreached, not
     return out, mem
 
 
-def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None):
+UNREAD_KIND = "orphans"
+UNREAD_RUN = "unread:"          # its run id carries the streak's start, so each streak is an ident of its own
+UNREAD_AFTER_S = 24 * 3600
+
+
+def open_streaks(mem):
+    """{(repo, branch, input): (when it began, since when each pass ran out of time on it, None where the last did not)} of
+    each unread whose last line in the log is no `whole`."""
+    out = {}
+    for ln in mem.lines:
+        key, since = ln.get("key"), ln.get("unread_since")
+        if ln.get("key_kind") != UNREAD_KIND or not isinstance(key, list) or len(key) != 4 \
+                or isinstance(since, bool) or not isinstance(since, (int, float)):
+            continue
+        if ln.get("action") == "whole":
+            out.pop(tuple(key[1:]), None)
+        else:
+            cut = ln.get("cut_since")
+            out[tuple(key[1:])] = (since, cut if isinstance(cut, (int, float)) and not isinstance(cut, bool) else None)
+    return out
+
+
+class Streaks:
+    """What one pass of the sweep read and did not (held-orphans-steps S5, R6). A streak ends where its own input reads,
+    or where nothing is left to read (the PR closed, the repo no longer this host's); one the pass never came to, as an
+    earlier input or the whole pass stopped, neither ends nor starts anew, and its card is held (`held`)."""
+
+    def __init__(self):
+        import orphanlib
+        self.order = list(orphanlib.INPUTS)
+        self.of_repo = [n for n in self.order if n not in orphanlib.OF_BRANCH]
+        self.failed = {}     # {(repo, branch, input): (why, whose its text is, "" for anyone's, what the pass had no time for)}
+        self.stopped = {}    # {(repo, branch or None): the place in `order` its reads came to}
+        self.itself = set()    # the repos stopped by a fault of their own: neither cut nor every repo's
+        self.short = set()    # the repos the pass ran out of time on that are not surely this host's: no key of theirs says so
+        self.others = {}     # {repo: its candidates' branches}, of a repo read whole whose branches are not judged here
+        self.read = set()    # the inputs some repo or branch got past
+        self.halted = False    # an Unread stopped some repo or branch, so what lies past it was not asked for there
+        self.through = False   # the pass came to its end
+        self.held = []
+
+    def fail(self, u, repo=None, branch=None, fence=""):
+        """The orphanlib.Unread U of REPO, or of its BRANCH."""
+        if repo:
+            self.stop(repo, branch, u)
+        else:
+            self.failed[None, None, u.input] = (u.why, "", "")
+        if repo and not u.shared:
+            self.failed[repo, branch, u.input] = (u.why, fence, "" if not u.cut else "was cut short" if u.asked else "was not asked for")
+
+    def stop(self, repo, branch, u):
+        """REPO, or its BRANCH, was read no further than the Unread U."""
+        at = self.order.index(u.input)
+        self.stopped[repo, branch] = min(at, self.stopped.get((repo, branch), at))
+        if not (branch or u.cut or u.shared):
+            self.itself.add(repo)
+        self.shares(u)
+
+    def shares(self, got):
+        """What GOT, the Unread or the Docs a repo or a branch came to, says of the reads every repo shares."""
+        import orphanlib
+        if not isinstance(got, orphanlib.Unread):
+            self.read.update(self.order)
+            return
+        self.halted = True
+        self.read.update(self.order[:self.order.index(got.input)])
+        if got.shared:
+            self.failed[None, None, got.input] = (got.why, "", "")
+        elif got.asked:
+            self.read.add(got.input)   # its reader got past what every repo shares
+
+    def unjudged(self, repo, shot):
+        """REPO's whole Snapshot SHOT, whose branches are not this host's to judge: the streaks of those that are still
+        candidates stand, its own end."""
+        import orphanlib
+        self.stopped[repo, None] = len(self.of_repo)
+        self.others[repo] = {pr.branch for pr in orphanlib.candidates(shot.queue, shot.prs)}
+        self.read.update(self.of_repo)
+        for _, got in shot.docs:
+            self.shares(got)
+
+    def repo(self, u, sure):
+        """The Unread U of a whole repo. SURE: this host is its owner; else two hosts may both sweep it, and neither
+        cards what is the repo's own. Its key is the registry's: two may share a last part."""
+        if sure:
+            self.fail(u, u.repo, fence=self._fence(u.guard, u.repo))
+        else:
+            self.stop(u.repo, None, u)
+            if u.cut:
+                self.short.add(u.repo)
+
+    @staticmethod
+    def _fence(guard, repo):
+        """Whose text REPO's is, "" for anyone's; one whose GUARD did not read is taken as fenced."""
+        return "guarded" if guard is None else guard.fence or ("guarded" if helmlib.guarded(repo) else "")
+
+    def rows(self, repo, shot, rows):
+        """The branches of the whole Snapshot SHOT, by its classified ROWS."""
+        docs, fence = dict(shot.docs), self._fence(shot.guard, repo)
+        self.read.update(self.of_repo)
+        for row in rows:
+            if row.kind == "unread":
+                self.fail(docs[row.number], repo, row.branch, fence)   # the head's own Unread stands for both
+            else:
+                self.shares(docs[row.number])
+
+    def _unknown(self, key):
+        repo, branch, name = key
+        at = self.order.index(name) if name in self.order else 0
+        if not repo:
+            return self.halted and name not in self.read
+        if at >= self.stopped.get((repo, branch), at + 1):
+            return True
+        return bool(branch) and (repo, None) in self.stopped and branch in self.others.get(repo, (branch,))
+
+    def _stall(self, key, since, why, fence):
+        repo, branch, name = key
+        whose = "a %s repo" % fence if fence else "this host" if not repo else "%s %s" % (repo, branch) if branch else repo
+        return {"class": "S5", "key": [UNREAD_KIND] + list(key), "key_kind": UNREAD_KIND, "run": UNREAD_RUN + "%d" % since,
+                "repo": repo and stalls.repo_name(repo), "branch": branch, "topic": "unread %s" % name, "host": helmlib.host(), "action": "raise",
+                "raise_to": "owner", "suggested": stalls.SUGGESTED["raise"], "guarded": bool(fence), "since": since,
+                "column": helmlib.columns()[0], "title": "held PRs not judged: `%s` unread for %s" % (name, whose),
+                "rule": "a held PR no queue entry speaks for is not judged while the sweep's `%s` input does not read" % name,
+                "evidence": ["`%s` did not read: %s" % (name, why)]}
+
+    def settle(self, mem, t, mode_now, write):
+        """(decisions, mem): a raise for each input unread for UNREAD_AFTER_S. A younger one writes its `wait` line, one
+        that ended its `whole`, neither a decision: a head the mirror trails for one pass is no stall."""
+        import stalls_tick
+        out, rest, standing = [], [], open_streaks(mem)
+        for key, (why, fence, cut) in sorted(self.failed.items(), key=lambda kv: [str(x) for x in kv[0]]):
+            since, was_cut = standing.pop(key, (t, None))
+            due = t - since >= UNREAD_AFTER_S
+            # that it was cut is in the words, so a change of it writes the line the sweep's order goes by
+            said = "`%s` %s" % (key[2], cut or ("has not read for 24 h" if due else "did not read")) \
+                + ("" if due else ": raised past 24 h")
+            line = {"action": "wait", "why": said} if not due else {"action": "raise", "why": said} \
+                if mode_now == "armed" else {"action": "dry", "would": "raise", "why": said}
+            _record(out if due else rest, mem, self._stall(key, since, why, fence),
+                    dict(line, unread_since=since, reason=why, cut_since=(was_cut or t) if cut else None), t, False)
+        for key, (since, was_cut) in standing.items():
+            if not self.through or self._unknown(key):
+                self.held.append([UNREAD_KIND] + list(key))
+                turn = None if was_cut is None else "its repo failed by itself"   # that turn is spent: the next cut dates anew
+                if turn and key[0] in self.itself:
+                    _record(rest, mem, self._stall(key, since, "", ""), {"action": "wait", "why": turn, "unread_since": since}, t, False)
+                elif not turn and not key[1] and key[0] in self.short:
+                    _record(rest, mem, self._stall(key, since, "", ""), {
+                        "action": "wait", "why": "its repo was cut short", "unread_since": since, "cut_since": t}, t, False)
+            else:
+                _record(rest, mem, self._stall(key, since, "", ""), {
+                    "action": "whole", "why": "it read, or nothing is left to read", "unread_since": since}, t, False)
+        lines = [line for _, line, new in rest + out if new and write]   # one Memory for them all: a cut pass may write many
+        for line in lines:
+            stalls_tick.append(line)
+        return out, stalls_tick.Memory(mem.lines + lines) if lines else mem
+
+
+def _cut_first(names, mem):
+    """NAMES in the sweep's order: first the repos the last pass ran out of time on, by how long each pass has (not by how
+    long they are unread, or two repos that each fill a pass would take turns ahead of the rest for good); last those
+    that failed with time to spare or with the whole pass, as slow ones ahead leave none for the rest. Of a repo's open
+    streaks the earliest input's says which: the last pass stopped there, and a later one is only held. A branch's gives
+    its repo no place: one with more branches than a pass can read would go first for good."""
+    import orphanlib
+    order, of = list(orphanlib.INPUTS), {}
+    for (repo, branch, name), (began, cut) in open_streaks(mem).items():
+        if repo and not branch and name in order:
+            of.setdefault(repo, []).append((order.index(name), began, cut))
+    place = {}
+    for repo, rows in of.items():
+        _, began, cut = min(rows, key=lambda row: row[0])
+        place[repo] = (2, began) if cut is None else (0, min(c for _, _, c in rows if c is not None))
+    return sorted(names, key=lambda name: place.get(name, (1, 0)))
+
+
+def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None, streaks=None):
     """(decisions, mem, notes, unread_repos, unread_branches) from the held-orphans sweep (held-orphans-steps S4).
     Reads through orphan_reads.sweep and orphanlib.classify, the repos this host owns alone; raises at most
     ORPHAN_MAX_NEW new cards an armed pass (oldest head first; a dry one lists every due row), once per head. Never writes lander_repos, a queue entry, a PR or
-    lander.json (R12, R16)."""
+    lander.json (R12, R16). STREAKS, the caller's Streaks, takes what did not read."""
     import orphan_reads
     import orphanlib
     import stalls_tick
@@ -1104,38 +1283,45 @@ def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None):
         else time.time() + orphan_reads.DEADLINE
     if time.time() >= dl:
         return [], mem, ["lander: orphan sweep skipped — no time left in this tick"], {"*"}, set()
-    c = _common()
+    c, streaks = _common(), streaks or Streaks()
     reg, torn = c.read_registry()
     if torn or reg is None:
+        streaks.fail(orphanlib.Unread("guard", "the registry does not read"))
         return [], mem, ["lander: orphan sweep unread (guard: the registry does not read)"], {"*"}, set()
     me_l, held = helmlib.host().lower(), held or set()
     nodes = c._nodes_snapshot(reg, me=me_l) if hasattr(c, "_nodes_snapshot") else None
     # the owner first: another host's repos cost this one no GitHub call, as `pr stuck` asks none for them (R11)
     owners = {name: _orphan_owner(name, reg, me_l, nodes=nodes) for name in reg.get("repos") or {}}
-    mine = {name for name, (st, val) in owners.items() if st == "unread" or (st == "owner" and val == me_l)}
+    mine = [name for name, (st, val) in owners.items() if st == "unread" or (st == "owner" and val == me_l)]
     if not mine:
+        streaks.read.update(streaks.order)
+        streaks.through = True
         return [], mem, [], set(), set()
     try:
-        results, _, unreached = orphan_reads.sweep(dl, names=mine)
+        results, _, unreached = orphan_reads.sweep(dl, names=_cut_first(mine, mem))
     except orphanlib.Unread as e:
         u = orphanlib.public_unread(e)
+        streaks.fail(e)
         return [], mem, ["lander: orphan sweep unread (%s: %s)" % (u["input"], u["why"])], {"*"}, set()
     except Exception as e:   # noqa: BLE001  # cq: broad-except a sweep fault costs its cards, never the tick
         return [], mem, ["lander: orphan sweep failed (%s)" % type(e).__name__], {"*"}, set()
     me = helmlib.host()
     notes, o_repos, o_branches = [], set(), set()
     existing, pending, seen_branches = [], [], set()
+    streaks.read.add("guard")
     for r in results:
+        own_st, own_val = owners.get(r.repo) or _orphan_owner(r.repo, reg, me_l, nodes=nodes)
         if isinstance(r, orphanlib.Unread):
             o_repos.add(stalls.repo_name(r.repo) if r.repo else "*")
+            streaks.repo(r, (own_st, own_val) == ("owner", me_l))
             u = orphanlib.public_unread(r)
             who = u.get("repo") or ("a repo" if u["fence"] == "unknown" else "a %s repo" % u["fence"])
             notes.append("lander: orphan sweep unread for %s (%s: %s)" % (who, u["input"], u["why"]))
             continue
         rname = stalls.repo_name(r.repo)
-        own_st, own_val = owners.get(r.repo) or _orphan_owner(r.repo, reg, me_l, nodes=nodes)
         if own_st == "unread":
             o_repos.add(rname)
+            streaks.unjudged(r.repo, r)
             who = ("a %s repo" % r.guard.fence if r.guard.fence
                    else "a guarded repo" if helmlib.guarded(rname)
                    else "a repo" if ("confidential" in own_val or "matching scope did not read" in own_val)
@@ -1147,10 +1333,12 @@ def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None):
         if r.guard.fence == "confidential" and any(
                 _local_only_elsewhere(k, reg, me_l, nodes=nodes) for k in _twin_keys(r.repo, reg)):
             o_repos.add(rname)
+            streaks.unjudged(r.repo, r)
             notes.append("lander: orphan sweep holds a confidential repo unread — another berth runs its builds")
             continue
-        by_branch = {}
-        for row in orphanlib.classify(r):
+        by_branch, rows = {}, orphanlib.classify(r)
+        streaks.rows(r.repo, r, rows)
+        for row in rows:
             by_branch.setdefault(row.branch, []).append(row)
         for branch, brows in by_branch.items():
             if any(row.kind == "unread" for row in brows):
@@ -1172,6 +1360,7 @@ def orphan_decisions(mem, t, mode_now, write, deadline=0, held=None):
                 continue   # the owner handed this head to a design revision
             prior = _raised_already(mem, lander_stall(base_s, "", run_id=orun, pr=row.number))
             (existing if prior else pending).append((row, r, base_s, guarded, orun, prior))
+    streaks.through = True
     out, mem = _orphan_cards(existing, pending, mem, t, mode_now, write, dl, unreached, notes)
     return out, mem, notes, o_repos, o_branches
 
@@ -1208,11 +1397,18 @@ def origin_pass(road_stalls, res, decisions, mem, t, m, write, deadline=0, brake
     lander_notes += upkeep(repos, m, write, deadline, brake, named=pr_named, unread=pr_unread)
     orphan_held = pr_held | {(s.get("repo"), s.get("branch")) for s, _, _ in decisions
                              if isinstance(s, dict) and s.get("key_kind") == KEY_KIND and s.get("branch")}
+    ud, streaks = [], None
     try:
-        od, mem, onotes, o_repos, o_branches = orphan_decisions(mem, t, m, write, deadline, held=orphan_held)
+        streaks = Streaks()
+        od, mem, onotes, o_repos, o_branches = orphan_decisions(mem, t, m, write, deadline, held=orphan_held, streaks=streaks)
     except Exception as e:   # noqa: BLE001  # cq: broad-except the sweep's own fault (an older core) never ends the tick
         od, onotes, o_repos, o_branches = [], ["lander: orphan sweep failed (%s)" % type(e).__name__], {"*"}, set()
-    decisions += od
+    try:
+        if streaks:
+            ud, mem = streaks.settle(mem, t, m, write)
+    except Exception as e:   # noqa: BLE001  # cq: broad-except it costs the unread cards alone, never the sweep's own
+        onotes, o_repos = onotes + ["lander: orphan unreads not kept (%s)" % type(e).__name__], set(o_repos) | {"*"}
+    decisions += od + ud
     lander_notes += onotes
     o_branches = set(o_branches) | {(stalls.repo_name(str(x["repo"])), x["branch"])
                                     for x in q_unread_rows if x.get("branch")}
@@ -1220,6 +1416,8 @@ def origin_pass(road_stalls, res, decisions, mem, t, m, write, deadline=0, brake
         unread["orphan_repos"] = sorted(o_repos)
     if o_branches:
         unread["orphan_branches"] = sorted([list(x) for x in o_branches])
+    if streaks and streaks.held:
+        unread["orphan_keys"] = streaks.held
     if unread != (res.get("unread") or {}):
         res = dict(res, unread=unread)
     return decisions, mem, lander_notes, res

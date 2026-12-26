@@ -1841,7 +1841,7 @@ with patch.object(orphan_reads, "sweep", _spy_sw):
     o_reg(scopes={"ops": {"repos": ["demo", "other"], "yard": "otherhost"}})
     none_mine = lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False)
 check((50 < lefts[0] <= 60, 110 < lefts[1] <= lander_tick.ORPHAN_SWEEP_S, [n for _, n in sw_seen]),
-      (True, True, [{"demo"}, {"demo"}]),
+      (True, True, [["demo"], ["demo"]]),
       "a sweep that uses its whole share leaves _escalate more than ESCALATE_LEFT, and reads this host's repos alone")
 check((none_mine[0], none_mine[3], len(sw_seen)), ([], set(), 2), "a host that owns no repo never sweeps")
 o_reg()
@@ -1920,6 +1920,315 @@ check((m_res, reset_calls_m), (False, []),
       "stucklib.merged never lets stale refs/remotes/origin/<branch> override source_tip and reset unmerged work")
 o_ep = {"episode": 1.0, "repo_path": str(MR), "branch": "claude/box/2026-12-01-reused"}
 check(stucklib.offer({"body": []}, o_ep, {})["source_tip"], "", "  and offer never records that stale ref as the episode's own tip")
+
+print("held-orphans-steps S5: an unread that lasts")
+HR = 3600
+o_reg()
+
+
+def u_two(**faults):
+    """demo's snapshot with branches a (#1) and b (#2): FAULTS are a's own inputs' (head, docs) or the repo's."""
+    f = o_fake(o_good(), **{k: v for k, v in faults.items() if k not in orphanlib.OF_BRANCH})
+    if "prs" not in faults:
+        f["prs"] = lambda repo, dl: (orphanlib.PR(1, "claude/box/2026-12-01-a", OSHA, ("hold",), "hold"),
+                                     orphanlib.PR(2, "claude/box/2026-12-01-b", OSHA2, ("hold",), "hold"))
+    for name in set(faults) & set(orphanlib.OF_BRANCH):
+        torn, fine = o_fake(**{name: faults[name]})[name], f[name]
+        f[name] = lambda repo, dl, pr, m, torn=torn, fine=fine: (torn if pr.number == 1 else fine)(repo, dl)
+    return orphanlib.gather("demo", f, time.time() + 120)
+
+
+def u_walk(*passes, dry=False):
+    """Each (hours, results) as one tick at that hour: [(hour, raised keys, held keys)]."""
+    fresh_log()
+    got = []
+    for h, results in passes:
+        cap = []
+        with patch.dict(os.environ, {"STALLS_NOW": str(NOW + h * HR)}):
+            # an Unread that names no repo is raised, as the sweep raises its guard's; a repo's own is a result
+            whole = isinstance(results, list) or getattr(results, "repo", None) is None
+            r = run_orphan_tick(results if whole else [results], dry=dry, capture=cap)
+        got.append((h, [s["key"][1:] for s, ln, _ in r["decisions"] if s["key_kind"] == lander_tick.UNREAD_KIND],
+                    [k[1:] for k in (cap[0].get("unread") or {}).get("orphan_keys") or ()]))
+    return got
+
+
+def u_log():
+    return [json.loads(x) for x in Path(os.environ["STALLS_LOG"]).read_text().splitlines()]
+
+
+bad = adoptlib.Unread
+A = "claude/box/2026-12-01-a"
+MIR, PRS, HEAD_A, DOCS_A = ["demo", None, "mirror"], ["demo", None, "prs"], ["demo", A, "head"], ["demo", A, "docs"]
+got = u_walk((0, u_two(prs=bad("HTTP 502"))), (12, u_two(prs=bad("HTTP none"))), (23, u_two(prs=bad("HTTP 502"))),
+             (24, u_two(prs=bad("HTTP 502"))), (25, u_two(prs=bad("HTTP none"))), (26, u_two()), (27, u_two(prs=bad("HTTP 502"))),
+             (50, u_two(prs=bad("HTTP 502"))), (51, u_two(prs=bad("HTTP 502"))))
+check([k for _, k, _ in got], [[], [], [], [PRS], [PRS], [], [], [], [PRS]],
+      "none at 23 h, one at 24 h whatever the reason each pass, none once whole, and the streak starts again")
+check([(x["action"], x["reason"] if "reason" in x else None) for x in u_log()],
+      [("wait", "HTTP 502"), ("raise", "HTTP 502"), ("whole", None), ("wait", "HTTP 502"), ("raise", "HTTP 502")],
+      "  one line a changed verdict: a changing reason writes none")
+got = u_walk((0, u_two(mirror=bad("x"))), (1, u_two()), (25, u_two(mirror=bad("x"))), (26, u_two()))
+check([k for _, k, _ in got], [[]] * 4, "two short unreads a day apart raise none")
+got = u_walk((0, u_two(mirror=bad("x"))), (24, u_two(mirror=bad("x"))))
+check(got[1][1], [MIR], "a mirror missing for a day is one card, whatever the branches")
+got = u_walk((0, u_two(head=bad("x"))), (10, u_two(prs=bad("y"))), (24, u_two(prs=bad("y"))), (25, u_two(head=bad("z"))),
+             (26, u_two(prs=bad("y"))), (27, u_two()))
+check([(k, h) for _, k, h in got], [([], []), ([], [HEAD_A]), ([], [HEAD_A]), ([HEAD_A], []), ([], [HEAD_A]), ([], [])],
+      "a branch's streak stands through its repo's failure, its card held, never raised on what was not read")
+got = u_walk((0, u_two(docs=bad("x"))), (12, u_two(head=bad("x"))), (24, u_two(docs=bad("x"))), (36, u_two(head=bad("x"))))
+check([(k, h) for _, k, h in got], [([], []), ([], [DOCS_A]), ([DOCS_A], []), ([], [DOCS_A])],
+      "a fault that moves to the head and back: docs, never asked for then, keeps its streak; head, read between, does not")
+got = u_walk((0, u_two(prs=bad("x"))), (24, u_two(mirror=bad("x"))), (48, u_two(mirror=bad("x"))))
+check([k for _, k, _ in got], [[], [], [MIR]], "an input that reads ends its own streak though a later one does not")
+mixed = o_shot(branch=A, pr_num=1, docs=orphanlib.Docs((
+    orphanlib.Item("docs/handoff/2026-12-01-a.md", 1, "Cap park: a's build loop hit its cap", True, False, False, "A"),
+    orphanlib.Item("docs/plan.md", 2, "Redesign? 2026-12-01-a at abc1234", True, False, False, "A")), False))
+got = u_walk((0, u_two(docs=bad("x"))), (23, mixed), (24, u_two(docs=bad("x"))))
+check((orphanlib.classify(mixed)[0].because, [k for _, k, _ in got]), ("answers disagree, check before acting", [[]] * 3),
+      "conflicting answers read: they end the streak")
+got = u_walk((0, u_two(head=bad("x"))), (12, o_shot(pr_num=9, owner_hold="hold")), (24, u_two(head=bad("x"))))
+check([k for _, k, _ in got], [[]] * 3, "a branch that is no candidate any more ends its streak")
+gone = orphanlib.Unread("guard", "the registry does not read")
+got = u_walk((0, u_two(mirror=bad("x"))), (1, gone), (24, gone), (25, gone), (26, u_two(mirror=bad("x"))), (27, u_two()))
+check([(k, h) for _, k, h in got],
+      [([], []), ([], [MIR]), ([], [MIR]), ([[None, None, "guard"]], [MIR]), ([MIR], []), ([], [])],
+      "a guard unread for a day is one decision of this host's own (its road is shut: no issue); the streaks it hid stand")
+got = u_walk((0, u_two(mirror=bad("x"))), (24, u_two(mirror=bad("x"))), dry=True)
+said = [x for x in stalls_tick.lines_of({"mode": "armed", "mode_why": "", "followups": [], "notes": [], "hosts": [], "log": "", "wrote": False, "decisions": [
+    (lander_tick.Streaks()._stall((None, None, "queue"), 5, "x", ""), {"action": "raise", "why": "y"}, True)]}) if "queue" in x]
+check(said[0], "S5 testhost this host unread queue: raised — y", "the tick's own line of a host-wide unread names the host")
+check((got[1][1], u_log()), ([], []), "a --dry-run tick writes no line, so starts no streak")
+# a read made once for every repo here is one card, not one a repo or a branch
+def u_shared(name, repo="demo"):
+    return orphanlib.gather(repo, o_fake(o_good(), **{name: orphan_reads._Shared("it does not load")}), time.time() + 120)
+
+
+for name in ("queue", "docs"):
+    got = u_walk(*[(h, [u_shared(name), u_shared(name, "other")]) for h in (0, 24)],
+                 (25, [u_two(mirror=bad("x")), orphanlib.gather("other", o_fake(prs=bad("x")), time.time() + 120)]),
+                 (26, [o_shot(owner_hold="hold")]))
+    check([(k, h) for _, k, h in got], [([], []), ([[None, None, name]], []), ([], [[None, None, name]] if name == "docs" else []), ([], [])],
+          "%s, read once a pass: one card for two repos, held while no repo comes to it" % name)
+
+def u_cut(name):
+    """demo's gather whose time runs out as NAME is about to be asked for: `read` reads the clock twice an input."""
+    clock = [0.0] * (2 * list(orphanlib.INPUTS).index(name)) + [9e9] * 9
+    with patch.object(orphanlib, "time", SimpleNamespace(time=lambda: clock.pop(0))):
+        return orphanlib.gather("demo", o_fake(o_good()), 100.0)
+
+
+for name in ("queue", "docs"):
+    got = u_walk((0, [u_shared(name)]), (24, [u_shared(name)]), (24.1, [u_cut(name)]), (24.2, [u_shared(name)]))
+    host = [[None, None, name]]   # demo's own, begun by the cut and hidden again, is left out
+    check([(k, [x for x in h if x in host]) for _, k, h in got[1:]], [(host, []), ([], host), (host, [])],
+          "%s unread for the host, a pass cut before it asked: the streak stands, its card held" % name)
+rd = orphan_reads.Readers()
+with patch.object(rd, "_confidential", lambda repo: {"c"}), patch.object(rd, "unreached", lambda: frozenset({"c"})):
+    u = orphanlib.gather("demo", dict(o_fake(), queue=rd.queue), time.time() + 120)
+check((u.input, u.asked, u_two(prs=bad("x")).asked), ("queue", False, True), "  a scope's queue not reached: the shared one was not asked")
+rd = orphan_reads.Readers()
+with patch.object(rd, "_queue", side_effect=OSError("x")), patch.object(rd, "_confidential", lambda repo: set()), \
+        patch.object(rd, "unreached", lambda: frozenset()):
+    got = [orphanlib.gather(n, dict(o_fake(), queue=rd.queue), time.time() + 120) for n in ("demo", "other")]
+check([(u.input, u.why, u.shared) for u in got] + [u_two(prs=bad("x")).shared], [("queue", "OSError", True)] * 2 + [False],
+      "  the readers' own once-a-pass read says so through gather; a repo's own does not")
+# whose card it is, and what a fenced one says
+fenced = orphanlib.gather("demo", o_fake(o_good(fence="confidential"), mirror=bad("x")), time.time() + 120)
+nog = orphanlib.gather("demo", o_fake(guard=bad("x")), time.time() + 120)
+fenced_a = orphanlib.gather("demo", o_fake(o_good(fence="confidential"), head=bad("x")), time.time() + 120)
+for label, shot in (("confidential", fenced), ("confidential, one branch of it", fenced_a), ("whose guard did not read", nog)):
+    fresh_log()
+    st = lander_tick.Streaks()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([shot], 0, 0)):
+        lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False, streaks=st)
+    key = next(iter(st.failed))
+    mem_ = stalls_tick.Memory([{"key_kind": "orphans", "key": ["orphans"] + list(key), "run": "unread:5", "t": 5, "unread_since": 5}])
+    ud, mem_ = st.settle(mem_, NOW, "armed", False)
+    with patch.object(stalls_tick, "yard_here", lambda: True):
+        w = list(stalls_tick.wanted({}, ud, mem_, NOW)[0].values())[0]
+    said = ud[0][0]["title"] + w["title"] + "".join(w["body"])
+    check((key[0], bool(key[1]), ud[0][0]["guarded"], "demo" in said, OB_MAIN in said),
+          ("demo", shot is fenced_a, True, False, False), "a repo %s: its card names nothing" % label)
+o_reg(scopes={"a": {"repos": ["demo"], "yard": "testhost"}, "b": {"repos": ["demo"], "yard": "otherhost"}})
+got = u_walk((0, u_two(prs=bad("x"))), (24, u_two(prs=bad("x"))))
+check([(k, h) for _, k, h in got], [([], [])] * 2, "a repo two scopes give two yards: neither host cards what it could not read")
+two_yards = Path(os.environ["CLAUDE_REPOS_JSON"]).read_text()
+o_reg(scopes={"sec": {"confidential": True, "repos": ["demo"], "yard": "testhost", "berths": ["testhost", "laptop"]}})
+two_berths = Path(os.environ["CLAUDE_REPOS_JSON"]).read_text()
+o_reg()
+u_walk((0, [u_two(mirror=bad("x"))]))
+own = u_log()
+for shot, want in ((u_two(), ["whole"]), (u_two(prs=bad("y")), []), (u_two(head=bad("y")), ["whole"])):
+    Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(two_yards)
+    st = lander_tick.Streaks()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([shot], 0, 0)):
+        lander_tick.orphan_decisions(stalls_tick.Memory(own), NOW + HR, "armed", False, streaks=st)
+    fresh_log()
+    st.settle(stalls_tick.Memory(own), NOW + HR, "armed", True)
+    check(([x["action"] for x in u_log()], st.held), (want, [] if want else [["orphans"] + MIR]),
+          "  under two yards a mirror's streak %s" % ("ends: the repo read whole" if want else "is held: an earlier input failed"))
+
+
+def u_after(began, reg, *shots):
+    """What a pass over SHOTS under the registry REG does to the streaks BEGAN's one pass opened, or to those the log
+    holds with None: (lines, held keys)."""
+    if began is not None:
+        o_reg()
+        u_walk((0, began))
+    log_ = u_log()
+    Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(reg)
+    st_ = lander_tick.Streaks()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: (list(shots), 0, 0)):
+        lander_tick.orphan_decisions(stalls_tick.Memory(log_), NOW + HR, "armed", False, streaks=st_)
+    fresh_log()
+    st_.settle(stalls_tick.Memory(log_), NOW + HR, "armed", True)
+    return [(x["action"], x["key"][1:]) for x in u_log()], [k[1:] for k in st_.held]
+
+
+one_yard = json.dumps({"repos": {"demo": {}, "other": {}}, "scopes": {"ops": {"repos": ["demo", "other"], "yard": "testhost"}}})
+sealed = orphanlib.gather("demo", dict(o_fake(o_good(fence="confidential"))), time.time() + 120)
+bare = dict(o_fake(o_good(fence="confidential")), prs=lambda repo, dl: ())
+bare = orphanlib.gather("demo", bare, time.time() + 120)
+sealed_torn = orphanlib.gather("demo", o_fake(o_good(fence="confidential"), docs=orphan_reads._Shared("it does not load")), time.time() + 120)
+DOCS_H = [None, None, "docs"]
+sealed_a = orphanlib.gather("demo", o_fake(o_good(branch=A, fence="confidential")), time.time() + 120)
+for label, reg, shot, gone_ in (("two yards", two_yards, u_two(), o_shot()), ("another berth", two_berths, sealed_a, sealed)):
+    check(u_after([u_two(head=bad("x"))], reg, shot), ([], [HEAD_A]), "  %s: a branch not judged here keeps its streak" % label)
+    check(u_after([u_two(head=bad("x"))], reg, gone_), ([("whole", HEAD_A)], []), "  %s: and ends it once it is no candidate" % label)
+twins = json.dumps({"repos": {"clients/app": {"github": "example/a"}, "other/app": {"github": "example/b"}}, "scopes": {
+    "ops": {"repos": ["clients/app"], "yard": "testhost"}, "a": {"repos": ["other/app"], "yard": "testhost"},
+    "b": {"repos": ["other/app"], "yard": "otherhost"}}})
+early = orphanlib.gather("clients/app", o_fake(prs=bad("x")), time.time() + 120)
+late_ = orphanlib.gather("clients/app", o_fake(mirror=bad("x")), time.time() + 120)
+for shots in ((early, o_shot("other/app")), (o_shot("other/app"), early)):
+    Path(os.environ["CLAUDE_REPOS_JSON"]).write_text(twins)
+    fresh_log()
+    st = lander_tick.Streaks()
+    with patch.object(orphan_reads, "sweep", lambda dl, names=None: ([late_], 0, 0)):
+        lander_tick.orphan_decisions(stalls_tick.Memory([]), NOW, "armed", False, streaks=st)
+    st.settle(stalls_tick.Memory([]), NOW, "armed", True)
+    check(u_after(None, twins, *shots), ([("wait", ["clients/app", None, "prs"])], [["clients/app", None, "mirror"]]),
+          "  two keys with one last part, one read whole: the other's streak is held, whichever came first")
+o_reg(repos={"c/app": {"github": "example/a"}, "o/app": {"github": "example/b"}}, scopes={"ops": {"repos": ["c/app", "o/app"], "yard": "testhost"}})
+got = u_walk(*[(h, [orphanlib.gather(r, o_fake(**({"prs": bad("x")} if down else {})), time.time() + 120)
+                    for r, down in (("c/app", h <= 12), ("o/app", h > 12))]) for h in (0, 12, 13, 24, 37)])
+check([k for _, k, _ in got], [[], [], [], [], [["o/app", None, "prs"]]], "  and one's short unread does not run on into the other's")
+for label, shot, want in (("no candidate", bare, True), ("a candidate whose docs read", sealed, True),
+                          ("a candidate whose docs keel did not load for", sealed_torn, False)):
+    lines, held_ = u_after([u_shared("docs")], two_berths, shot)
+    check((lines, held_), ([("whole", DOCS_H)] if want else [], []), "  a repo not judged here, %s: the host's docs streak %s" % (
+        label, "ends" if want else "goes on"))
+torn = orphanlib.gather("demo", o_fake(docs=bad("one doc")), time.time() + 120)
+check(u_after([u_shared("docs")], one_yard, torn), ([("wait", ["demo", OB_MAIN, "docs"]), ("whole", DOCS_H)], []),
+      "  keel loads and one doc fails: the host's streak ends, the branch's begins")
+check(u_after([u_two(mirror=bad("x"))], json.dumps({"repos": {"demo": {}}, "scopes": {}})), ([("whole", MIR)], []),
+      "  a host that owns no repo any more ends what it left open")
+o_reg()
+cut_off = orphanlib.gather("other", o_fake(prs=bad("no time left to read it")), time.time() + 120)
+cut_off.cut = True
+u_walk((0, cut_off))
+asked = []
+with patch.object(orphan_reads, "sweep", lambda dl, names=None: (asked.append(names), ([], 0, 0))[1]):
+    lander_tick.orphan_decisions(stalls_tick.Memory(u_log()), NOW + HR, "armed", False)
+check(asked, [["other", "demo"]], "the repo the last pass ran out of time on is asked first, so a pass cut short does not leave it last again")
+# several passes of the real sweep on a clock of its own, each read taking its seconds of the pass's share
+
+
+def u_open():
+    """The repos whose streak is open for a day or more in the log."""
+    return [k[0] for k, (since, _) in lander_tick.open_streaks(stalls_tick.Memory(u_log())).items()
+            if u_log()[-1]["t"] - since >= lander_tick.UNREAD_AFTER_S]
+
+
+def u_passes(cost, n=14, apart=300, share=120, then=None):
+    """N passes over the repos of COST, {name: {input: seconds}}, THEN {pass: the costs, or under None the registry's
+    scopes, that change before it}: (the longest run of passes each repo was left unread, the repos carded). A read the pass has not the time for ends
+    at its deadline, unread; one of None seconds fails at once."""
+    cost, names_ = dict(cost), {r: {"github": "example/" + r.replace("/", "-")} for r in cost}
+    o_reg(repos=names_, scopes={"ops": {"repos": list(cost), "yard": "testhost"}})
+    fresh_log()
+    clock, unread, carded = [0.0], [], set()
+
+    def reader(name, val):
+        def run(repo, deadline, *of):
+            secs = cost.get(repo, {}).get(name, 0)
+            if secs is None:
+                raise adoptlib.Unread("it fails by itself")
+            left_ = orphan_reads._left(deadline, max(secs, 1))   # what every real reader takes its own bound from
+            clock[0] += min(secs, left_)
+            if left_ < secs:
+                raise TimeoutError()
+            return val
+        return run
+
+    reg = json.loads(Path(os.environ["CLAUDE_REPOS_JSON"]).read_text())
+    rd_ = SimpleNamespace(inputs=lambda: {k: reader(k, v) for k, v in o_good().items()}, registry=lambda: reg, unreached=frozenset)
+    fake = SimpleNamespace(time=lambda: clock[0])
+    real = orphan_reads.sweep
+
+    def sweep(dl, names=None):
+        with patch.object(orphan_reads, "time", fake), patch.object(orphanlib, "time", fake), \
+                patch.object(orphan_reads, "Readers", lambda: rd_), patch.object(orphan_reads, "_here", lambda repo: True):
+            got_ = real(clock[0] + share, names)
+        unread.append({r.repo for r in got_[0] if isinstance(r, orphanlib.Unread)})
+        return got_
+
+    for k in range(n):
+        now_ = dict((then or {}).get(k) or {})
+        if None in now_:
+            o_reg(repos=names_, scopes=now_.pop(None))
+        cost.update(now_)
+        st_, mem_ = lander_tick.Streaks(), stalls_tick.Memory(u_log())
+        with patch.object(orphan_reads, "sweep", sweep):
+            lander_tick.orphan_decisions(mem_, NOW + k * apart, "armed", False, streaks=st_)
+        carded |= {s["key"][1] for s, _, _ in st_.settle(mem_, NOW + k * apart, "armed", True)[0]}
+    runs = {r: max(len(x) for x in "".join("u" if r in p else " " for p in unread).split(" ")) for r in cost}
+    return runs, carded
+
+
+for fault, each in (("head", 20), ("head", 40), ("mirror", 20), ("mirror", 40)):
+    runs, carded = u_passes({"s1": {"prs": each}, "s2": {"prs": each}, "big": {fault: 200}, "s3": {"prs": each}}, apart=5 * HR)
+    most = 1 if fault == "head" else 3   # the pass a slow repo has to itself costs the others one
+    check((max(runs[x] for x in ("s1", "s2", "s3")) <= most, carded), (True, {"big"}),
+          "a repo whose %s outlasts a pass, the others taking %d s: none of them unread over %d passes running, it alone carded" % (
+              fault, each, most))
+for name in ("prs", "mirror"):
+    runs, carded = u_passes({"a": {name: 40}, "b": {name: 40}, "c": {name: 30}, "d": {name: 20}}, apart=5 * HR)
+    check((max(runs.values()), carded), (1, set()), "healthy repos that overrun a pass, the last cut inside its own %s: none twice running, no card" % name)
+runs, carded = u_passes({"x": {"mirror": 200}, "y": {"mirror": 200}, "s1": {"prs": 5}, "s2": {"prs": 5}}, n=20, apart=5 * HR)
+check((max(runs["s1"], runs["s2"]) <= 3, carded), (True, {"x", "y"}),
+      "two repos that each fill a pass: they alone are carded, and the others are read between them")
+quick = {r: {"prs": 5} for r in ("s1", "s2", "s3")}
+runs, carded = u_passes(dict({"a": {"prs": 100}, "p": {"mirror": 30}}, **quick), apart=5 * HR, then={1: {"a": {}, "p": {"prs": 200}}})
+check((max(runs[x] for x in quick) <= 2, carded), (True, {"p"}),
+      "a repo cut inside its mirror whose PRs then outlast each pass: the held cut gives it no place, it alone is carded")
+runs, carded = u_passes(dict({"a": {"prs": 100}, "p": {"mirror": 30}, "x": {"mirror": 200}}, **quick), n=16, apart=5 * HR,
+                        then={1: {"a": {}, "p": {"prs": None}}})
+check((max(runs[x] for x in quick) <= 2, carded), (True, {"p", "x"}),
+      "  nor where its PRs fail at once ahead of one that fills the pass")
+runs, carded = u_passes(dict({"a": {"prs": 100}, "p": {"mirror": 30}, "q": {"mirror": 30}}, **quick), n=30, apart=5 * HR, then={
+    1: {"a": {}, "p": {"prs": 200}}, 4: {"a": {"prs": 100}}, 5: {"a": {}, "q": {"prs": 200}}})
+check((max(runs[x] for x in ("a", *quick)) <= 3, carded), (True, {"p", "q"}),
+      "  nor two such repos by turns: a repo that failed by itself has spent the cut it held")
+runs, carded = u_passes({"c/app": {"prs": 60}, "o/app": {"prs": 60}, "s1": {"prs": 10}, "s2": {"prs": 10}}, share=100, apart=5 * HR)
+check((max(runs.values()), carded), (1, set()), "two keys with one last part: the cut of one gives the other no turn")
+runs, carded = u_passes({"s1": {"prs": 55}, "s2": {"prs": 55}, "x": {"prs": 55}}, apart=5 * HR, then={1: {
+    None: {"ops": {"repos": ["s1", "s2"], "yard": "testhost"}, "p": {"repos": ["x"], "yard": "testhost"},
+           "q": {"repos": ["x"], "yard": "otherhost"}}, "s1": {"prs": 5}, "s2": {"prs": 5}, "x": {"prs": 200}}})
+check((max(runs["s1"], runs["s2"]), carded), (1, set()), "a repo cut, then given a second yard: its held cut is spent too")
+yards = {"ops": {"repos": ["s1", "s2", "s3"], "yard": "testhost"}, "p": {"repos": ["x"], "yard": "testhost"}, "q": {"repos": ["x"], "yard": "otherhost"}}
+runs, carded = u_passes(dict({r: {"prs": 50} for r in quick}, x={"prs": 100}), n=24, apart=5 * HR, then={
+    7: {None: yards, "x": {"prs": None}}, 8: {"x": {"prs": 5}}})
+check((carded, u_open()), (set(), []), "a repo cut, then given a second yard and failing by itself once: it is read again, its streak ended")
+# a fault of the bookkeeping costs its own cards alone
+o_reg()
+fresh_log()
+cap = []
+with patch.object(lander_tick.Streaks, "settle", side_effect=OSError("x")):
+    r = run_orphan_tick([o_shot()], capture=cap)
+check(([s["key_kind"] for s, _, _ in r["decisions"]], (cap[0].get("unread") or {}).get("orphan_repos")), (["lander"], ["*"]),
+      "a fault as the streaks settle: the pass's held-orphan cards stand, every open one held")
 Path(os.environ["CLAUDE_REPOS_JSON"]).write_text('{"repos": {}, "scopes": {}}\n')
 gate(False)
 

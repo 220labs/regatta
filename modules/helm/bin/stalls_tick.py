@@ -93,7 +93,8 @@ stalls.jsonl (~/Library/Logs/claude-weekly/, the host's own, O_APPEND) is the lo
 memory in one: one JSON line per verdict that changed, never per tick (R6) — `{t, host, repo,
 branch, tip, topic, class, run, key, key_kind, action, why, …}` with action dry | wait | refused |
 raise | retry | started (the retry's record appeared), a refused line `no_account` true when only
-this Mac's pick refused — and the classifier's answer, so a stall is
+this Mac's pick refused, whole (a held-orphans input's streak ended: lander_tick.Streaks; that kind's
+lines hold `unread_since`, an open streak's `reason` and `cut_since` too) — and the classifier's answer, so a stall is
 classified once. A retry's record does not exist when its line is written (launchd fires it ~90 s
 later): the next tick matches it by (repo, topic, brief blob, started after the line), or reads
 its dispatch log from the recorded offset for a FAILED line (a refusal at fire time, not counted).
@@ -1584,7 +1585,7 @@ def wanted(res, decisions, mem, t, fetch=True):
         ds = line.get("dirty_since")   # a DIRTY row's carried start (lander_tick.dirty_since): the wait began then
         if isinstance(ds, (int, float)) and not isinstance(ds, bool) and 0 < ds <= t:
             since = min(since, ds)
-        g = bool(s.get("guarded"))
+        g, again = bool(s.get("guarded")), None
         if g:   # K6: its class and host, nothing else of it
             title = "stall on %s: %s in a guarded repo" % (me, cls)
             body = ["A stall in a guarded repo on %s has waited %d min: open the board there (`helm board`)." % (me, (t - since) // 60),
@@ -1592,6 +1593,8 @@ def wanted(res, decisions, mem, t, fetch=True):
         else:
             ev = [e for e in s.get("evidence") or [] if not e.startswith("record ")][:3]
             title = "stall on %s: %s" % (me, s.get("title") or cls)
+            if s.get("key_kind") == lander_tick.UNREAD_KIND:   # its reopened issue keeps the old body, so the note gives today's reason (R6)
+                again = " · ".join([title] + ev)
             body = ["A stall on %s has waited %d min: %s" % (me, (t - since) // 60, s.get("title")), "",
                     "- key: `%s`" % _shown_key(s.get("key")), "- class: %s — rule: %s" % (cls, s.get("rule"))]
             # day-report places the card by it: a landing's, a Codex run's or a skipper's key names no repo (issue loop S22)
@@ -1601,7 +1604,7 @@ def wanted(res, decisions, mem, t, fetch=True):
             body += ["- board: %s — `helm board` on %s" % (s.get("column") or stalls.column(s), me)]
         src = "orca" if s.get("harness") == "orca" else {"landing": "launches", "lander": "launches", "skipper": "skippers",
                                                         "canary": "canary", "queue": "queue",
-                                                        "queue-account": "queue", "builder-starved": "builders"}.get(s.get("key_kind"), "runs")
+                                                        "queue-account": "queue", "builder-starved": "builders", "orphans": ORPHAN_SRC}.get(s.get("key_kind"), "runs")
         if s.get("key_kind") == lander_tick.KEY_KIND and str(s.get("run") or "").startswith(lander_tick.PR_RUN):
             src = PR_SRC   # a pr stuck row (its run `pr:<head>`): its absence counts only where pr stuck read its repo
         elif s.get("key_kind") == lander_tick.KEY_KIND and str(s.get("run") or "").startswith(lander_tick.ORPHAN_RUN):
@@ -1611,7 +1614,7 @@ def wanted(res, decisions, mem, t, fetch=True):
                    "rule": s.get("rule"), "run": s.get("run"), "stop_at": s.get("since"),
                    "plan": s.get("plan"), "step": s.get("task") or s.get("topic"), "since": since,
                    "after": ESCALATE_AFTER, "ready": t - since >= ESCALATE_AFTER, "title": title, "body": body, "guarded": g,
-                   "ladder": "stall", "floor": 0, "frozen": 0, "stall": s}
+                   "again": again, "ladder": "stall", "floor": 0, "frozen": 0, "stall": s}
     unread = {"ships": True, "plans": set(), "answered": set(), "document_answers": [], "live_reads": []}
     try:
         import leaselib
@@ -2296,7 +2299,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             else:
                 fix = {}
                 if own and (own not in left or owes):
-                    ok, why, said = turn(own, "open", "Back on %s: %s" % (me, w["title"]), prev, w)
+                    ok, why, said = turn(own, "open", "Back on %s: %s" % (me, w.get("again") or w["title"]), prev, w)
                     if ok is None:
                         lines.append("escalation: #%s not reopened yet (%s) — tried once more next pass" % (own, why))
                         append_escalation(dict(prev, t=t, reopening=own))   # it may open yet (notes.finish): the clear closes it too
@@ -2380,7 +2383,7 @@ def _escalate(res, decisions, mem, t, dry, keep=False):
             continue
         opened += 1
         if back:
-            ok, why, said = turn(prev["issue"], "open", "Back on %s: %s" % (me, w["title"]), prev, w)
+            ok, why, said = turn(prev["issue"], "open", "Back on %s: %s" % (me, w.get("again") or w["title"]), prev, w)
             if ok is None:
                 lines.append("escalation: #%s not reopened yet (%s) — tried once more next pass" % (prev["issue"], why))
                 continue
@@ -2946,8 +2949,8 @@ def lines_of(r):
         out.append("follow-up %s %s %s: %s" % (f.get("host"), f.get("repo"), f.get("topic"), f.get("why")))
     by, would = {}, {}
     for s, line, new in r["decisions"]:
-        out.append("%s %s %s %s: %s%s" % (s.get("class") or "?", s.get("host"), s.get("repo"), s.get("topic") or s.get("branch"),
-                                          summary(line), "" if new else " (unchanged)"))
+        out.append("%s %s %s %s: %s%s" % (s.get("class") or "?", s.get("host"), "this host" if s.get("repo") is None else s["repo"],
+                                          s.get("topic") or s.get("branch"), summary(line), "" if new else " (unchanged)"))
         notes = [s.get("rule")]
         if s.get("guarded"):
             notes = [s.get("rule"), "guarded — open it"]

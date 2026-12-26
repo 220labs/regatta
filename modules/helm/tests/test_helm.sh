@@ -3642,7 +3642,8 @@ os.environ["STALLS_NOW"] = str(t0 + 300)
 k.tick(peer=False)
 os.environ["STALLS_NOW"] = str(t0 + 600)
 k.tick(peer=False)
-rows = [json.loads(l) for l in (root / "stalls.jsonl").read_text().splitlines()]
+# this stall's own lines: with no registry here, the held-orphans sweep dates its unread on the same log
+rows = [r for r in map(json.loads, (root / "stalls.jsonl").read_text().splitlines()) if r["topic"] == "q-unsure"]
 want_clf = {"label": "retry", "p": 0.82, "provider": "jev", "model": "jev-1.14.0"}
 assert len(calls) == 1 and "Prefer no when unsure" not in calls[0][1], calls
 assert [r["action"] for r in rows] == ["wait", "raise"], rows
@@ -3670,7 +3671,7 @@ assert asked == 2, calls
 for why in (None, "queued on buildbox"):
     stalls.LAST_QUEUE_READ = FakeQ(why)
     k.tick(dry_run=True, peer=False)
-assert [(l["action"], l.get("would")) for _, l, _ in seen_dec] == [("dry", "raise"), ("dry", "wait")], seen_dec
+assert [(l["action"], l.get("would")) for _, l, _ in seen_dec if l["topic"] == "q-fresh"] == [("dry", "raise"), ("dry", "wait")], seen_dec
 assert "in shadow" in seen_dec[0][1]["why"] and len(calls) == asked, seen_dec
 
 # shadow off, past the backoff: a yes is the retry itself, as an S1 at the same depth

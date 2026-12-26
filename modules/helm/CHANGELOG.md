@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- held-orphans-steps S5 (2026-12-26): an input of the held-orphans sweep that has not read for 24 h raises one card, on the
+  new key kind `orphans` (`[orphans, repo, branch, input]`, source `orphans`). `lander_tick.Streaks` keeps the streak in
+  the tick's log: a `wait` line when the input first fails, a `whole` line when it reads again or nothing is left to read.
+  The reason may change each pass and starts nothing anew. A streak the pass did not come to (an earlier input of the repo
+  failed, or no pass ran) neither ends nor raises, and `unread["orphan_keys"]` holds its card open. A read the pass makes
+  once for every repo (the queue, keel) is one card for the host (`Unread.shared`). The registry or the guarded list unread
+  is logged alike and opens no issue: the same fault shuts the escalation road, and the tick's own line names it. The sweep
+  reads first the repos its last pass ran out of time on, asked or not, in the order they were cut, and last those that
+  failed with time to spare or with the whole pass to themselves, so a lasting overrun leaves no repo
+  surely this host's unread for good. The key holds the registry's own key, as two may share a last part. A reopened card's note gives the new reason.
+  `tests/lander_tick_cases.py`, `tests/topic_cases.py`, `tests/test_orphans.py`.
 - idea-start S3 (2026-12-26): a board drain (`helm act`) reads `board-state.json` and the drained and Later copies beside
   the action log strictly before it writes or acts. A torn or malformed one was read as empty and written over, and with
   the board file and the drained copy both torn every hail and Engine press in the log went again. Now the pass does

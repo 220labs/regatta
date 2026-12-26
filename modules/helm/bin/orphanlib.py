@@ -99,6 +99,9 @@ class Unread(adoptlib.Unread):
         super().__init__("%s: %s" % (name, why))
         self.input, self.why = name, why
         self.repo = self.guard = None
+        self.shared = False   # True: the pass reads it once for every repo here, so its fault is the host's
+        self.asked = True     # False: raised before its reader was asked, so it says nothing of what other repos share
+        self.cut = False      # True: the pass ran out of time on it, so it says nothing of the repo (sweep sets it)
 
 
 class Row(NamedTuple):
@@ -140,11 +143,15 @@ def read(name, reads, repo, deadline, *of):
     input of one branch. Raises Unread for a reader that is missing, raises, returns another shape or answers past
     DEADLINE."""
     if time.time() >= deadline:
-        raise Unread(name, "no time left to read it")
+        late = Unread(name, "no time left to read it")
+        late.asked = False
+        raise late
     try:
         value = reads[name](repo, deadline, *of)
     except adoptlib.Unread as e:
-        raise Unread(name, getattr(e, "why", None) or str(e)) from e
+        out = Unread(name, getattr(e, "why", None) or str(e))
+        out.shared, out.asked = getattr(e, "shared", False), getattr(e, "asked", True)
+        raise out from e
     except Exception as e:   # noqa: BLE001  # cq: broad-except any fault of a reader is its input unread, never a pass
         raise Unread(name, type(e).__name__) from e   # the type alone: a message may hold a path or a branch
     if time.time() >= deadline:

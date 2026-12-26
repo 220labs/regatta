@@ -919,8 +919,9 @@ class Read(unittest.TestCase):
         self.unread_docs(self.row({PLAN: ask() + ask()[4:]}), "keel cannot parse a doc it changed")   # D1 twice
         with patch.object(reads.Readers, "_keel", staticmethod(LOAD)), patch.object(
                 helmlib, "peer", lambda name: None if name == "keel" else str(T / "queue")):
-            rows = lib.classify(self.got())
-        self.assertEqual([(r.kind, r.because) for r in rows], [("unread", "keel is not installed here")] * 2)
+            shot = self.got()
+        self.assertEqual([(r.kind, r.because) for r in lib.classify(shot)], [("unread", "keel is not installed here")] * 2)
+        self.assertEqual([u.shared for _, u in shot.docs], [True] * 2)   # the host's fault, not a branch's: one card (S5)
 
     def unread_docs(self, row, why):
         self.assertEqual((row.kind, row.input, row.waits), ("unread", "docs", None))
@@ -1151,6 +1152,10 @@ class Read(unittest.TestCase):
         self.assertEqual([(u.get("repo"), u.get("fence")) for u in unread], [
             ("demo", None), ("other", None), (None, "confidential"), (None, "guarded")])
         self.assertEqual([u["input"] for u in unread], ["prs", "queue", "queue", "queue"])
+
+    def test_a_sweep_reads_the_named_repos_in_their_order(self):
+        for names in (["other", "demo", "gone"], ["demo", "other"]):
+            self.assertEqual([r.repo for r in reads.sweep(soon(), names=names)[0]], names[:2])
 
     def test_a_repo_with_no_github_address_is_counted(self):
         self.registry(dict(REGISTRY, repos=dict(REGISTRY["repos"], other={"forge": "none"})))
