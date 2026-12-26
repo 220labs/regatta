@@ -9,6 +9,14 @@
                                         clean scan then goes to a judge (the draft: record's `scope.upstream`; another FILE: `scope.brief`), exit 1
                                         on its `leak`; 2 when either cannot tell; --json: one verdict
                                         object on stdout, the lines on stderr
+    scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here and
+                                        how many names its history holds, or why it cannot be listed; each open
+                                        repo with a checkout here: its main's files, or why it is not read; and git's
+                                        seconds, SCOPE_PASS_LIST_SECONDS (30) at most; never a file's name. Exit 1
+                                        where one of the scope's is unlistable (an open one never), 2 no such
+                                        scope, or a path of this scope's that does not
+                                        resolve (before Python 3.13 a symlink loop is
+                                        one); an open scope has none
     scope-pass record SCOPE [--day D]   land the pass: the dream on the anchor's records branch, pushed, its
                                         pull request opened and made ready; the draft, scanned and
                                         (confidential) judged, as the vault's inbox file with one log.md line
@@ -57,7 +65,8 @@ one, probed 2026-10-31); a copy the checkout's main tracks stays.
 **check** is the mechanical half of "generalised": for a confidential scope, a line that names one
 of its repos (a registry key, its last segment, case-blind on word edges), a path of the scope's
 (the core's `scope_match`: checkouts, worktrees, transcripts, each login's project folder, `~`
-forms) or a word of the node's own list fails. The list is `<anchor>/.claude/words.txt`, one word
+forms; or one written out from a repo's name, its GitHub one included: `<repo>/<path>`, `<repo>[@ref]:<path>`,
+its file page, a transcript folder's slug from a Mac or a Linux host; form_reader) or a word of the node's own list fails. The list is `<anchor>/.claude/words.txt`, one word
 per line, `#` comments (at a line's start or after a space): the node's names (clients, people, products) live in the node, never here.
 A line `re:<pattern>` holds an open-ended family (`re:TKT-[0-9]+`, every ticket id): a Python
 regular expression, case-blind, on the same word edges, `^` and `$` per line; one that does not
@@ -85,20 +94,30 @@ confidential scope with no word list is not ready: an empty file (comments only)
 deliberate "none". An open scope is read whole by the global dream anyway, so check passes it. An
 unreadable registry fails closed (exit 2).
 
-**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge, no person's
-yes): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
+**check on a brief** (confidential-reach S5, outward D4 B: the scan and a Claude judge; the owner's yes
+over the judge's leak since scope-judge-override, 2026-11-19, given in `pickup seed --from`, never here): FILE is any text about to leave the node, a seed's brief above all (`pickup seed --from`, its one
 caller). The scan is the one above; a confidential scope with no word list exits 2 here too, as
 `where` calls it not ready, since a scan without the node's names passes them. `--judge` then asks the
 core's gate, site `scope.brief` (kind classify, provider `claude`: any other vendor needs the owner's
 quote, bin/jev's confidential()), whether the text carries anything of the node the names miss — a
-client's city, a domain, a figure; probe 4 of the design caught one Sonnet the scan passed. Only a
-clean scan reaches it: a hit is a refusal already, and the judge never sees what the scan refused.
+client's city, a domain, a figure; probe 4 of the design caught one Sonnet the scan passed. The judge
+is told who the owner is and what the fleet's hosts and logins are called here (fleet_context, from the
+config dir): the owner and the fleet are the owner's own tooling, never the client, so a brief about them
+passes, and a client's data in the fleet's words does not (seed-from-scope, 2026-11-11). A `~` before a
+digit (an approximate number) is no path, and a `~word` with no home folder behind it is judged by its parts
+alone, never against the cwd. Only a clean scan reaches it: a hit is a refusal already, and the judge never sees what the scan refused.
 A missing row, an `off` one, a refused vendor or a bad reply is exit 2, never a pass. `--json`
-prints {file (its base name), sha256, scope, scan, hits, judge, site, provider, model, cost_usd, time, error} — the
+prints {file (its base name), sha256, scope, scan, hits, judge, reason, site, provider, model, cost_usd, time, error} — the
 sha256 of the bytes judged, so a caller proves it recorded the text it sends. The object names no
 term, the scope's own name included (`scope` is the core's scope_marker() of a confidential one): the
 caller writes it into an open repo; the lines naming each hit go to stderr. Under --judge the scan
 refuses the scope's own name too, which the pass's draft may carry (its heading does).
+The judge gives a one-line `reason` with its label (scope-judge-override, 2026-11-19), said on stderr and
+in the JSON; a reason the scan refuses is withheld from the JSON. The brief judge's context names the
+owner's own fleet (fleet_names: wharf-runs/ssh, this host, lighthouse/hosts and the message peers less every
+confidential scope's yard and node, the registry's `hosts` and `berths`, each name
+the scan passes) as clean, beside private addresses and OS and tool errors in its question. A `leak` may be
+overruled by the owner's own word, in `pickup seed --from --override` (its caller), never here.
 
 **record** is the export gate (Evolve S2, docs/self-improvement-scope-pass-2026-10-30.md): fence
 before open (resolve() reads the registry once, fails closed), scan, judge, exact-byte receipt.
@@ -145,13 +164,17 @@ import hashlib
 import json
 import os
 import bisect
+import collections
 import contextlib
+import html
 import re
 import signal
 import warnings
 import subprocess
 import sys
 import time
+import unicodedata
+import urllib.parse
 from pathlib import Path
 try:   # the parser re itself uses, to find a scoped flag group anywhere in a pattern (3.11+ moved it)
     import re._parser as sre_parse
@@ -162,7 +185,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import find_core  # noqa: E402  the regatta core's hooks/; none: one line, exit 2
 sys.path.insert(0, find_core.hooks())
-import common  # noqa: E402  scope_registry, scope_members, scope_match, PROJECTS, tool
+import common  # noqa: E402  read_registry, scope_members, scope_match, PROJECTS, tool
+import nolookup  # noqa: E402  what the NAS root holds, which no lookup may touch
 
 PROG = "scope-pass"
 SITE = "scope.brief"   # the gate's row for the judge (check --judge)
@@ -175,6 +199,12 @@ SITE = "scope.brief"   # the gate's row for the judge (check --judge)
 # item names its owner (the sessions that made the text, the scan's or fence's refusals), as a bare
 # "hits", "timings" or "settings" would also clear a client's traffic, batch window or config key (the
 # landing review, 2026-11-05: the bench's l12-l15). A client's figures stay a leak, however framed.
+# The owner and the fleet are not the client (seed-from-scope, 2026-11-11): the judge refused every part of a
+# brief about the fleet's own tooling that held the owner's first name, a path under the owner's home folder,
+# a login being signed in on both Macs, or a line saying the text holds nothing of any client, while the same
+# parts with "the owner" passed. So the clean list names the owner, their home folder and the fleet's own hosts,
+# logins, logs and code, and a brief's judge is told those names as this host reads them (fleet_context: the
+# config's, never this public text); a client's data framed in the fleet's nouns stays a leak (the bench's l16-l18).
 JUDGE_CONTEXT = (
     "A confidential project's session is about to send this text out: it becomes a brief committed to "
     "an open repository, read by a session that must learn nothing about the confidential project. A "
@@ -188,10 +218,28 @@ JUDGE_ASK = (
     "engineering task, counts of the agent sessions, transcripts and tool calls that made this text and "
     "of the scan's or the fence's own refusals or hits, how long those sessions' steps took and when they "
     "ran, a decision's letter, the names of public tools and of their public settings, a public library "
-    "or standard, a file path in the open repository and made-up example values are clean; the client's "
-    "own figures, timings, dates and settings (their revenue, prices, count of users, accounts, customers "
-    "or patients, their traffic, their schedules, their system's internals) are not, however the text "
-    "frames them.")
+    "or standard, a file path in the open repository and made-up example values are clean. So is the "
+    "agent fleet itself, which is the owner's own tooling and home infrastructure and not the confidential "
+    "project's client: the owner who runs these sessions, by name or as the owner, and paths under the "
+    "owner's home folder; the owner's machines by the host names the context lists and the agents and "
+    "runners on them; the fleet's logins (their labels, which is signed in where, a login's limits), its "
+    "logs, queue, scripts, code, settings and registry; private network addresses (10.x, 172.16-31.x, "
+    "192.168.x, 100.64-127.x, localhost); the kind and wording of an operating-system or tool error "
+    "(permission denied, connection refused), never the data such an error quotes; a `confidential:` "
+    "marker that stands for a scope; and a line that says what the text is or is not about, which is no "
+    "evidence either way. The client's own figures, timings, dates and settings (their revenue, prices, "
+    "count of users, accounts, customers or patients, their traffic, their schedules, their system's "
+    "internals) are not, however the text frames them, nor is a client's person, domain, address or data "
+    "put in the fleet's words (a client's records in a fleet log, a client's staff named beside the owner).")
+# The owner's own fleet, named to the brief judge (scope-judge-override, 2026-11-19): a confidential session's
+# seed of plain fleet work (one laptop added to some `berths` lists) was judged `leak` twice with no reason, as
+# the judge could not tell the owner's host names from a client's. The names come from the overlay, never from
+# this public file: wharf-runs/ssh's peers and aliases, this host's name, and every `hosts` and `berths` list
+# in the registry. A name the node's own scan would refuse never reaches the list (fleet_names): a host named
+# after a client stays the scan's, and the judge is never told it is clean. fleet_context says them in this
+# sentence, beside the owner, the home folder, lighthouse's hosts and the logins (seed-from-scope).
+FLEET_CONTEXT = ("The owner's own machines, which are fleet and home infrastructure and never the "
+                 "confidential project's, go by these host names: {names}.")
 JUDGE_LABELS = {
     "clean": "nothing in it identifies or describes the confidential project, its clients, people or data",
     "leak": "it carries something specific to the confidential project, its clients, people or data",
@@ -216,7 +264,11 @@ HELD_RECEIPT = "-receipt-held.json"   # a held or failed receipt beside a comple
 # the draft's heading, as the section writes it (`# Upstream — <scope> — <day> (<U> lines)`) or already safe
 UP_HEAD = re.compile(r"^# Upstream — (?:.*? — )?(\d{4}-\d{2}-\d{2})(.*)$")
 LOG_KEY = "- {day} evolve --scope {scope}:"   # the vault's log line: a word after it, never a count
-PATHLIKE = re.compile(r"(?:~|/)[^\s`'\"()<>\[\]{},;|]+")
+# A `~` followed by a digit is an approximate number ("about line 3820" written with a tilde), never a path:
+# the scan refused 12 such hits on one brief (seed-from-scope, 2026-11-11). hits_in also drops a `~word` the
+# home lookup leaves relative (no such login), which scope_match's realpath would resolve against the cwd —
+# the scope's own checkout, in a session there.
+PATHLIKE = re.compile(r"(?:~(?![0-9])|/)[^\s`'\"()<>\[\]{},;|]+")
 
 
 def die(msg, code=1):
@@ -245,14 +297,22 @@ def where_vault():
     return (None if v == "MISSING" else Path(v)), kv.get("vault-name") or "vault"
 
 
-def resolve(scope, day):
-    """Everything the pass needs, and why it is not ready (None when it is)."""
-    if common.registry_unreadable():
+def registered(scope):
+    """The registry, read once, and SCOPE's entry in it; ends the run where either is not there to read."""
+    reg, torn = common.read_registry()   # one read: resolve(), and the listing, take this copy
+    if torn:
         die(f"the registry {common.repos_json()} cannot be read — no scope can be (fails closed)", 2)
-    repos, scopes = common.scope_registry()
+    reg = reg or {}
+    scopes = reg.get("scopes") or {}
     if scope not in scopes:
         die(f"no scope {scope!r} in the registry — it has {', '.join(sorted(scopes)) or 'none'}", 2)
-    s = scopes[scope] if isinstance(scopes[scope], dict) else {}
+    return reg, scopes[scope] if isinstance(scopes[scope], dict) else {}
+
+
+def resolve(scope, day):
+    """Everything the pass needs, and why it is not ready (None when it is)."""
+    reg, s = registered(scope)
+    repos = reg.get("repos") or {}
     members = [k for k in common.scope_members(s, repos) if k in repos]
     listed = s.get("repos") if isinstance(s.get("repos"), list) else []
     first = listed[0] if listed else None
@@ -261,22 +321,24 @@ def resolve(scope, day):
     vault, vname = where_vault()
     conf = s.get("confidential") is True
     words = top / ".claude" / "words.txt" if top else None
+    login = s.get("login")
     info = {
-        "scope": scope, "confidential": conf, "login": common.scope_login(scope), "members": members,
+        "scope": scope, "confidential": conf, "registry": reg, "members": members,
+        "login": login if isinstance(login, str) and login else None,   # as common.scope_login, which reads the file
         "anchor-name": anchor, "anchor": top, "dream": top / "dreams" / f"{day}.md" if top else None,
         "draft": top / "dreams" / f"{day}-upstream.md" if top else None,
         "vault": vault, "vault-name": vname,
         "inbox": vault / "inbox" / "upstream" / f"{scope}.md" if vault else None,
         "section": top / ".claude" / "scope-pass.md" if top else None,
         "words": words if words and words.is_file() else None,
+        "repo-names": repo_names(dict.fromkeys(members + ([anchor] if anchor else [])), repos),
     }
-    # the scope's paths, matched against the registry as it reads now, once: a matcher built later
-    # re-reads it, and a torn read then would pass every path hit (S2 landing review, finding 3). The
-    # anchor's checkout is one of its paths whenever the anchor is registered: a matcher that misses it
-    # was built from a torn read, and the pass fails closed.
-    info["match"] = common.scope_match(scope) if conf else (lambda p: False)
+    # the scope's paths, matched against that same copy: a matcher that read the file again could meet a
+    # torn one and pass every path hit (S2 landing review, finding 3). The anchor's checkout is one of its
+    # paths whenever the anchor is registered: a matcher that misses it holds too little, and fails closed.
+    info["match"] = common.scope_match(scope, reg=reg) if conf else (lambda p: False)
     if conf and top and anchor in repos and not info["match"](str(top)):
-        die(f"the scope's paths read back without its anchor ({common.repos_json()} torn mid-read?) — fails closed", 2)
+        die("the scope's paths read back without its anchor — fails closed", 2)
     info["memory"] = (([top / "memory"] if top else []) if conf else
                       [vault / "memory" / k.rsplit("/", 1)[-1] for k in members] if vault else [])
     info["memory"] = [m for m in info["memory"] if m and m.is_dir()]
@@ -307,14 +369,38 @@ def resolve(scope, day):
         if conf and words_error(info) and not why:   # judged whatever stopped it first: proof reads it
             why = f"{anchor}'s {info['words-error']} — the scan would hold nothing of that family"
     info.setdefault("main", "main")
-    info["records-branch"] = records_branch(day)
+    info["records-branch"] = records_branch(day, top)
+    if not why and NO_HOST_WORD in info["records-branch"]:
+        why = ("no records branch can be named: the scope registry holds an entry that cannot be judged, so whether this "
+               "host's name may leave cannot be told")
     return info, why
 
 
-def records_branch(day):
-    """The anchor's records branch for DAY on this host (kl-s5 D1-B): one a day, whatever the scope —
-    the anchor is the scope's own repo, and the name carries no term of it."""
-    return f"claude/{common.host_name()}/{day}-scope-pass"
+def repo_names(keys, repos):
+    """[name] the repos KEYS go by in text, lower-cased: each registry key, its last segment, its GitHub
+    `owner/name` and that name alone. One of a single character is none, as in terms()."""
+    out = []
+    for k in keys:
+        gh = repos[k].get("github") if isinstance(repos.get(k), dict) else None
+        full = "/".join(re.split(r"[/:]", re.sub(r"(?:\.git)?/*$", "", gh.strip()))[-2:]) if isinstance(gh, str) else ""
+        out += [n.lower() for f in (k.strip("/"), full) for n in (f, f.rsplit("/", 1)[-1]) if len(n) > 1]
+    return list(dict.fromkeys(out))
+
+
+NO_HOST_WORD = "<no host word>"   # no branch can have it: git refuses it where a record would be made
+
+
+def records_branch(day, top):
+    """The anchor TOP's records branch for DAY on this host (kl-s5 D1-B): one a day, whatever the scope —
+    the anchor is the scope's own repo, and the name carries no term of it: in an open scope's anchor a host
+    named after a confidential scope is a stand-in, marked as its own (common.own_word). No anchor, or a registry that does not
+    read: a name no branch can have, as the pass does not run then (why)."""
+    try:
+        rule = getattr(common, "own_word", lambda _top: common.host_name())   # none: a core from before the rule
+        word = rule(top) if top else "<no anchor>"
+    except (OSError, RuntimeError, ValueError):   # HostWordError (a RuntimeError), or an older core's own_word error
+        word = NO_HOST_WORD
+    return f"claude/{word}/{day}-scope-pass"
 
 
 def label(info):
@@ -454,9 +540,156 @@ def words_error(info):
     return info["words-error"]
 
 
-def hits_in(info, text, own_name=False, strict=True):
+# A path written out from a repo's name (names-open S7). A token is a run no space, quote or bracket parts, so a
+# form lies inside one: nothing here reads the sentence around it.
+TOKEN = re.compile(r"[^\s`'\"()<>\[\]{},;|\u2018\u2019\u201c\u201d\u00ab\u00bb]+")
+TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]*|/)?>")   # one way to match each: TAG_GLUE repeats it
+ENTITY = re.compile(r"&(?:#\d{1,7};?|#[xX][0-9a-fA-F]{1,6};?|[A-Za-z][A-Za-z0-9]*;)")   # never `&not…` with no `;`, a word's start
+MARKS = re.compile(r"[`*\u2018\u2019\u201c\u201d\u00ab\u00bb\u2039\u203a]|(?<!=)[\"']|~~|==")   # what wraps a name: `<repo>`/docs, "<repo>"/docs
+# quoted JSON's `\u201c`, an emoji's two halves as one; after `\\`, a path's own backslash, that stays
+UESC = re.compile(r"(?<!\\)(\\+)u(?:(d[89ab][0-9a-f]{2})\\+u(d[c-f][0-9a-f]{2})|([0-9a-f]{4}))", re.I)
+POSSESSIVE = re.compile(r"(?<=[A-Za-z0-9])['\u2019]s(?![A-Za-z0-9-])")
+# a tag, or a quote, between two words: a gap in every reading, or `pull/12<br>merged` is one word and a path
+TAG_GLUE = re.compile(r"(?<=[A-Za-z0-9])(?:" + TAG.pattern + r")+(?=[A-Za-z0-9])")
+QUOTE_GLUE = re.compile(r"(?<=[A-Za-z0-9])[`\"'\u2018\u2019\u201c\u201d]+(?=[A-Za-z0-9])")
+LEAD = re.compile(r"(?:^|(?<=[\s:=+,;|]))([`\"'(\[{<*_~!>\u2018\u201c\u00ab]*)(?:-+|\.{2,})(?=[A-Za-z0-9_`*\"'~<])")   # a diff's `-`, an ellipsis: no part of a name
+OPENS, CLOSES = re.compile(r"(?<![A-Za-z0-9_])_{1,3}(?=[^\s_])"), re.compile(r"(?<=[^\s_])_{1,3}(?![A-Za-z0-9_])")
+REV = r"(?:[~^]\d{0,4}){0,4}@?"   # git's own suffix on a branch or a commit: `~2`, `^`, `@{u}` (a bracket ends a token)
+BRANCH = re.compile(r"claude/[A-Za-z0-9._-]+/\d{4}-\d\d-\d\d-"   # and no file's extension at its end
+                    r"(?![A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+" + REV)
+# What may follow a repo's name and still be no path below its root: a pull request or an issue, a part of
+# one, a commit, a run, a branch or its page; on its GitHub address, the pages PAGE lists too.
+BESIDE = re.compile(r"(?:pulls?|issues)/\d+(?:/(?:files|checks|commits(?:/[0-9a-f]{7,40})?))?|commit/[0-9a-f]{7,40}" + REV +
+                    r"|actions/runs/\d+(?:/(?:job|attempts)/\d+)?|(?:tree|commits)/(?:main|master|HEAD)|(?:(?:tree|commits)/)?" + BRANCH.pattern, re.I)
+PAGE = re.compile(r"pulls|issues|actions|wiki|branches|tags|releases(?:/latest|/tag/[^/]+)?|compare/[A-Za-z0-9._/:^~%+@-]+|(?:tree|commits)/[^/]+", re.I)
+FILEISH = re.compile(r"/|\.[A-Za-z0-9]|^(?:[A-Z][a-z]+file|[A-Z]{4,})$")   # after `<repo>:`, where a word is prose
+# what a page's address may carry glued on: a clause, a range, an escaped quote or bracket, with no slash after it
+CLAUSE = re.compile(r"(?:%(?:2[0-379C]|3[ABE]|5D|7D)|[&=+\\\u2013\u2014\u2022\u2026\u2192\u3001\u3002\uff08\uff0c]|\.\.)[^/]*$", re.I)
+FILE_END = r"[^/.]\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d+)*$"   # a clause that ends a file's name, its line after it
+# after `<repo>`: an image's digest, a version range, a figure with its unit, a time
+VALUE = re.compile(r"@(?:[^\s:]*@)?sha(?:256|512):[0-9a-f]{7,128}|:(?:[\^~<>=]{0,2}v?\d+(?:\.\d+)*(?:ms|[smhx%]|[KMGT]i?B)?"
+                   r"|\d{4}-\d\d-\d\dT[\d:.]+Z?)")
+CLOSING = ".:/!*_~\u2026\u2192"   # what may close a path and be none of it
+# an address or a branch, then quoted JSON's `\n`: no folder of it
+ENDED = re.compile(r"((?:" + BESIDE.pattern + r")[.:!*_]{0,3}|(?:https?|ssh|git)://[^\s\\\"'<>,;|]{1,300})\\+[nrt]", re.I)
+HOME = r"(?:Users|home|root|srv|private|opt|var|mnt|data|tmp|Volumes|workspaces?)"   # where a checkout's path starts, on any host
+
+
+def tokens(line):
+    """[token] of LINE, each once, in every way a reader may take it: a reading only adds tokens. Entities and
+    percent-escapes decoded; a backslash before a word a slash, before a mark or a slash nothing, `\\n` a space (quoted
+    JSON), `\\u201c` its letter; a possessive cut; a lead dropped; each tag, then each wrapping mark, gone or a space."""
+    def letter(m):
+        c = chr(int(m[4], 16) if m[4] else 0x10000 + (int(m[2], 16) - 0xD800) * 0x400 + int(m[3], 16) - 0xDC00)
+        # a character of no width parts no word
+        return m[1][len(m[1]) % 2 or len(m[1]):] + (c if c.isprintable() else "" if unicodedata.category(c) == "Cf" else " ")
+    plain = ENTITY.sub(lambda m: html.unescape(m[0]), UESC.sub(letter, ENDED.sub(r"\1 ", re.sub(r"(?<!\\)\\+/", "/", line))))
+    # a hit is printed: no control character an escape hid
+    ways = dict.fromkeys([plain, re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", urllib.parse.unquote(plain))])
+    ways = dict.fromkeys([*ways, *(re.sub(r"(?<!\\)\\+[nrt]", " ", w) for w in ways)])
+    ways = [re.sub(r"(?<!\\)\\+(?=(?:[^\W_]|\.)[\w.-]|[@$][\w.-]+[\\/]\w|[^\W_][\\/])", "/", w) for w in ways]
+    ways = [re.sub(r"(?<!\\)\\+(?=/)|\\(?=[_*`~#\[\]()+!|\"'-])", "", w) for w in ways]
+    ways = [POSSESSIVE.sub(" ", w) for w in ways]
+    ways += [LEAD.sub(r"\1", w) for w in ways]
+    ways += [TAG.sub(gap, TAG_GLUE.sub(" ", w)) for w in ways if TAG.search(w) for gap in ("", " ")]
+    ways += [emphasis(w) for w in ways if "_" in w]
+    ways += [MARKS.sub("", QUOTE_GLUE.sub(" ", w)) for w in ways]
+    return list(dict.fromkeys(t for w in dict.fromkeys(ways) for t in TOKEN.findall(w)))
+
+
+def emphasis(line):
+    """LINE without its underscore marks: one that opens a word is a mark where one of its length (three are one and two)
+    closes a word later in the line (`_<repo>/docs/x.md_`), else a name's own (`_<repo>/docs/__init__.py`)."""
+    opens, closes = ([(m.span(), len(m[0])) for m in rx.finditer(line)] for rx in (OPENS, CLOSES))
+    pairs = {1: (1, 3), 2: (2, 3), 3: (1, 2, 3)}
+    first = {n: next((a for (a, _), k in opens if k in ks), len(line)) for n, ks in pairs.items()}
+    last = {n: next((a for (a, _), k in reversed(closes) if k in ks), -1) for n, ks in pairs.items()}
+    drop = [sp for sp, n in opens if sp[1] <= last[n]] + [sp for sp, n in closes if first[n] < sp[0]]
+    out, at = [], 0
+    for a, b in sorted(drop):
+        out.append(line[at:a])
+        at = b
+    return "".join(out) + line[at:]
+
+
+def form_reader(names):
+    """token -> {name}: which of the repos' NAMES the token writes a path out from, by name and slash, by name
+    (and ref) and colon, or by a transcript folder's slug (`-Users-x-projects-<repo>`), from a Mac's or a Linux host's
+    home (HOME). Before a slash or a colon a name is matched on its edges: `my_<repo>`, `<repo>-web` and `<repo>.config.js` are others. A
+    slug writes `ui/<repo>` and `ui-<repo>` alike, so it holds any folder with the name between dashes."""
+    if not names:
+        return lambda tok: set()
+    alt = "(?:" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + ")"
+    # `_<repo>_/docs`: a name with an underscore of its own keeps it. What follows is looked ahead at, never taken: each
+    # name in a token is judged by itself, so what clears one hides no other. The bounds keep a long run linear.
+    head = r"(?<![A-Za-z0-9_.-])(?:(?P<n>" + alt + r")|_{1,2}(?P<e>" + alt + r")_{1,2})(?:\.git)?"
+    slash = re.compile(head + r"/+(?=(?P<rest>.{1,400}))", re.I)
+    colon = re.compile(head + r"(?P<ref>@[^\s:]{1,200})?:(?=(?P<rest>.{1,400}))", re.I)
+    again = re.compile("(?:" + alt + "/+)+", re.I)   # `<owner>/<repo>/…` where both are names: what follows the last
+    slugs = {}
+    for n in names:
+        slugs.setdefault(common.project_slug(n), set()).add(n)
+    # a home's path first (`-no-<repo>` is a flag); a removed diff line's has a second dash; a login called like a
+    # repo is none, unless nothing follows it
+    folder = "|".join(map(re.escape, sorted(slugs, key=len, reverse=True)))
+    slug = re.compile(r"(?:(?<![A-Za-z0-9_-])|(?<=^-))-(?=" + HOME + r"-)[A-Za-z0-9-]*?-(?:(?<!(?<![A-Za-z0-9])-Users-)(?<!(?<![A-Za-z0-9])-home-)|(?=(?:"
+                      + folder + r")(?!-?[A-Za-z0-9])))(" + folder + r")(?![A-Za-z0-9])", re.I)
+
+    def known(got, among):
+        """The one of AMONG that matched as GOT: re.I folds letters lower() does not (U+017F, U+0131)."""
+        return got.lower() if got.lower() in among else next(k for k in among if re.fullmatch(re.escape(k), got, re.I))
+
+    def below(m):
+        """What match M names below the root, or "": a branch, a pull request's page and another of the names are not.
+        Each is cleared only where it is all that follows, less a query, a fragment, a clause or a next address."""
+        rest = re.split("[a-z]+://", m["rest"], maxsplit=1, flags=re.I)[0]
+        # a `#` with a slash after it is a folder's (`C#/plan.md`), or a fragment of a page
+        rest = re.split(r"\?|#(?![^/?]*/)", rest, maxsplit=1)[0].strip("/").rstrip(CLOSING)
+        rest = again.sub("", rest, count=1) if again.match(rest) else rest
+        clause = CLAUSE.search(rest)
+        if clause and re.search(FILE_END, clause[0]) and not re.match(r"&[\w.-]+=", clause[0]):
+            return rest   # `<repo>/+page.svelte:42`, `<repo>/pull/12+notes.md`
+        page = re.sub(r"(?<=[^/])\.git$", "", rest[:clause.start()] if clause else rest, flags=re.I)
+        page = page.split("#")[0].strip("/").rstrip(CLOSING)
+        address = re.search(r"(?:^[*_~=]*|://|www\.|@|(?<=[^\w./~-]))(?:api\.)?github\.com[:/]+(?:repos/)?(?:[^/]+/)?$", m.string[max(0, m.start() - 150):m.start()], re.I)
+        if not page:   # `<repo>/+notes`, `<repo>/#inbox/…`: a name of its own, but on the repo's address
+            return "" if address else rest
+        if page.lower() in names:
+            return rest if clause and clause[0][0] in "+=" else ""
+        return "" if BESIDE.fullmatch(page) or address and PAGE.fullmatch(page) else rest
+
+    def login(tok, m):
+        """True where match M is a home folder called like a repo, with another's checkout or a dot folder below it."""
+        return (re.search(r"(?:^|[^A-Za-z0-9])/(?:home|Users)/$|~$", tok[max(0, m.start() - 12):m.start()])
+                and re.match(r"(?:projects?|src|code|work|repos)/[^/]+/|\.[A-Za-z]", m["rest"]))
+
+    def read(tok):
+        # a whole branch's host is no repo: `claude/<host>/<date>-<topic>`, with nothing below it
+        bare = re.sub(r"(?:(?<![A-Za-z0-9_.-])|(?<=\.\.)|(?<=^_)|(?<=^__))claude/[A-Za-z0-9._-]+(?=/\d{4}-\d\d-\d\d-[A-Za-z0-9_-]*[A-Za-z0-9-]" + REV +
+                      r"(?:[.*_~!/\u2026]*(?:[:?#]|$)|(?:\.\.|[&\u2013\u2014\u2192])(?![^/]*" + FILE_END + r")[^/]*$))", "claude/-", tok)
+        out = {known(m["n"] or m["e"], names) for m in slash.finditer(bare) if below(m) and not login(bare, m)}
+        for m in colon.finditer(bare):
+            rest = below(m)
+            # a path from the disk's root or a home folder is scope_match's to judge, `1.2.3` a version, digits after
+            # an IP address or, in a URL, before a slash a port
+            number = re.fullmatch(r"v?[\d.]+", rest) and (not m["ref"] or re.fullmatch(r"@[\d.]+", m["ref"]))
+            number = number or VALUE.fullmatch((m["ref"] or "") + ":" + rest)
+            port = bare.endswith("://", 0, m.start()) and re.match(r"\d+/", rest)
+            # an `<owner>/<repo>` is no host and no volume
+            outside = "/" not in (m["n"] or m["e"]) and re.match("/*~[^/]*/|/+(?:" + HOME + r"|etc|usr|run|proc|dev|sys|Library)(?:[/:]|\W*$)", m["rest"])
+            path = m["ref"] or FILEISH.search(rest) or "/" in m["rest"][:len(rest) + 1]   # `docs/`: rest has lost its slash
+            if rest and path and not (number or port or outside):
+                out.add(known(m["n"] or m["e"], names))
+        # a worktree's topic is no repo: `-Users-x-projects-<another>--claude-worktrees-<repo>-fix`
+        return out.union(*(slugs[known(m[1], slugs)] for m in slug.finditer(tok) if "--claude-worktrees-" not in tok[m.start():m.start(1)].lower()))
+    return read
+
+
+def hits_in(info, text, own_name=False, strict=True, plain=False):
     """[(line number, kind, term)] — what a confidential scope's inbox file may not say (and, with
-    OWN_NAME, what a brief leaving it may not: the scope's own name too, terms()). A `re:` pattern
+    OWN_NAME, what a brief leaving it may not: the scope's own name too, terms()). A path is one scope_match takes or
+    one written out from a repo's name (form_reader). PLAIN (leak_hits): such a form counts only where its name is one
+    terms() makes (never a GitHub name) and stands in the line as written, not encoded. A `re:` pattern
     that matches an empty string anywhere in TEXT (a bare lookahead) raises WordsError: it holds no
     name, and would hold every draft. A pattern runs on the whole text with `^`/`$` per line; a scan
     past SCOPE_PASS_SCAN_SECONDS (default 60: one that backtracks catastrophically) raises WordsError,
@@ -473,20 +706,42 @@ def hits_in(info, text, own_name=False, strict=True):
         starts.append(at)
         at += len(line) + 1
     out = names(info, ts, flat, starts, own_name, strict)
+    # the scope's name makes a term too, under OWN_NAME, which leak_hits always reads with
+    keys = {k.lower() for m in [*info["members"], info["anchor-name"] or "", info["scope"]] for k in (m, m.rsplit("/", 1)[-1])}
+    named = [k for k in info["repo-names"] if not plain or k in keys]
+    forms, spelled = form_reader(named), {k: term_rx(k) for k in named}
     for n, line in enumerate(lines, 1):   # a path holds no whitespace: a line at a time, off the clock
+        seen = set()
         for p in PATHLIKE.findall(line):
-            if match(p.rstrip(".:")):
+            q = p   # what is matched; the hit names p, the text as written
+            if p.startswith("~"):
+                try:
+                    homed = os.path.isabs(os.path.expanduser(p))
+                except (ValueError, OSError):   # a NUL in the login part: no home, never a traceback
+                    homed = False
+                if not homed:
+                    # `~about`, `~acct-a/…`: no home folder behind it, so judged by its parts alone (the slug rule),
+                    # rooted at `/` so scope_match's realpath never resolves it against the cwd (PATHLIKE's note)
+                    q = "/" + p
+            if match(q.rstrip(".:")):
                 out.append((n, "path", p))
+                seen.add(p)
+        told = {k for k in named if not plain or spelled[k].search(line)}   # once a line, never once a token
+        out += [(n, "path", t) for t in (tokens(line) if told else ()) if t not in seen and forms(t) & told]
     return sorted(out, key=lambda h: h[0])   # stable: per line, the names before the paths
 
 
-def scan_limit():
-    """SCOPE_PASS_SCAN_SECONDS as a finite positive number of seconds; anything else is the default 60."""
+def seconds(var, default):
+    """The variable VAR as a finite positive number of seconds; anything else is DEFAULT."""
     try:
-        v = float(os.environ.get("SCOPE_PASS_SCAN_SECONDS") or 60)
+        v = float(os.environ.get(var) or default)
     except ValueError:
-        return 60.0
-    return v if 0 < v < 86400 else 60.0
+        return default
+    return v if 0 < v < 86400 else default
+
+
+def scan_limit():
+    return seconds("SCOPE_PASS_SCAN_SECONDS", 60.0)
 
 
 @contextlib.contextmanager
@@ -584,13 +839,340 @@ def leak_hits(info, text):
     """True when the vault's file names the scope (proof, hold()): a word list with a broken `re:` line,
     or a pattern past the clock, still reports a leak its other terms find (a second read that skips
     only the patterns that fail, names()), before the WordsError (exit 2) that says the list cannot be
-    judged whole."""
+    judged whole. PLAIN: a form counts only by a name terms() holds, plainly written, so a day judged clean
+    before the forms were read never turns LEAKED (names-open R13)."""
     try:
-        return bool(hits_in(info, text, own_name=True))
+        return bool(hits_in(info, text, own_name=True, plain=True))
     except WordsError:
-        if hits_in(info, text, own_name=True, strict=False):
+        if hits_in(info, text, own_name=True, strict=False, plain=True):
             return True
         raise
+
+
+class Unlisted(Exception):
+    """A repo whose files cannot be listed. Its text is the reason, never git's own words, which may name a file."""
+
+
+# names None: the repo cannot be listed, and WHY. NOW and EVER count a scope repo's files here and its history's names
+Listed = collections.namedtuple("Listed", "names why now ever", defaults=(0, 0))
+ODD = "a layout the listing does not read"
+ABSENT = "no checkout here"
+
+
+class Listing:
+    """The file names each repo of the confidential SCOPE has or ever had here, and those on an open repo's main, for
+    one run (names-open S17, S18). REG is resolve()'s copy of the registry, never the file. `repos`: each registered
+    key the scope alone takes, one it lists by a path in another home too, and its anchor. `open_repos`: each key no
+    confidential scope takes and the guard list (`withhold`, read once) does not name. `ask(key)`: a Listed, read once
+    a run and only when asked, its names as git writes them from the repo's top. LIMIT bounds git's seconds over the
+    run; past it a repo not yet listed is unlistable.
+
+    One layout is read, the plain one: the registry folder reached by no link, `.git` a folder in it with its own
+    refs, not shallow, and each linked worktree on that same `.git`. In the odd ones git leaves files out and exits
+    0, so plain() refuses whatever is not this; never add a branch that reads another."""
+
+    def __init__(self, reg, scope, limit):
+        self.limit, self.spent, self.got = limit, 0.0, {}
+        alone = dict(reg, scopes={scope: reg["scopes"][scope]})   # the core's one rule, asked of this scope
+        first = (alone["scopes"][scope].get("repos") or [])[:1]
+        anchor = [common.repo_key(e) for e in first if e and not common.is_glob(e)]
+        keys = reg.get("repos") or {}
+        self.repos = list(dict.fromkeys(anchor + [k for k in keys if common.confidential_takes(alone, k)]))
+        self.withhold = common.repo_name_guard((reg, False))
+        self.taken = None   # closed()'s answer, once an open repo is asked for; Unlisted from here where no key can be told open
+        self.owners = {}   # owner()'s answer by the folder that holds the `.git`
+        try:
+            private = [k for k in keys if common.confidential_takes(reg, k)]
+            self.open_repos = [k for k in keys if k not in private and not self.withhold(k)]
+        except (OSError, RuntimeError, ValueError):   # another scope's path, through a symlink loop say: this scope's repos list still
+            private, self.open_repos, self.taken = [], [], Unlisted("a confidential scope's path does not resolve")
+        # what a confidential scope names, this one or another: its registered repos, and its entries as written
+        self.named = list(dict.fromkeys(private + [e for s in common.confidential_scopes(reg=reg).values()
+                                                   for e in s.get("repos") or [] if e and isinstance(e, str)]))
+        # nothing is fetched, a clone's missing objects included; a replace ref or a graft changes nothing read
+        self.env = dict(common._git_clean_env(), GIT_ALLOW_PROTOCOL="none", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
+                        GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_REF_PARANOIA="1", LC_ALL="C")
+
+    def ask(self, key):
+        if key not in self.got:
+            try:
+                if key not in self.repos and key not in self.open_repos:
+                    raise Unlisted("neither a repo of the scope nor an open one")
+                self.got[key] = self.scoped(key) if key in self.repos else self.on_main(key)
+            except Unlisted as e:
+                self.got[key] = Listed(None, str(e))
+            except OSError:
+                self.got[key] = Listed(None, "its folder does not open")
+        return self.got[key]
+
+    def git(self, folder, *a, feed=b"", warned=None):   # cq: git-wrapper its own environment, one clock over the run, a reason in our words
+        """git's stdout as bytes, FEED its stdin; Unlisted where it fails, runs out of time, warns of WARNED or says
+        `error:`, as ls-files does before it leaves a sparse index's unread folder out and exits 0."""
+        late, t0 = f"past the run's {self.limit:g} s of git", time.monotonic()
+        if self.spent >= self.limit:
+            raise Unlisted(late)
+        try:
+            r = subprocess.run(["git", "-C", folder, "-c", "core.fsmonitor=false", *a], env=self.env,
+                               input=feed, capture_output=True, timeout=self.limit - self.spent)
+        except subprocess.TimeoutExpired:
+            raise Unlisted(late) from None
+        except (OSError, ValueError):
+            raise Unlisted("git did not start") from None
+        finally:
+            self.spent += time.monotonic() - t0
+        if r.returncode or re.search(rb"^error: ", r.stderr, re.M):
+            raise Unlisted(f"git {a[0]} could not read it")
+        if warned and warned in r.stderr:
+            raise Unlisted("a folder in it does not open")
+        return r.stdout
+
+    def plain(self, folder, git_dir):
+        """FOLDER is a working tree of its own, of the whole repo at GIT_DIR, by git's own word, and has an index,
+        which git reads as an empty one where it is absent (a clone cut off, `clone -n`); else Unlisted."""
+        said = self.git(folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+                        "--is-shallow-repository", "--git-path", "index")
+        want = b"\n".join([os.fsencode(folder), os.fsencode(git_dir), b"false", b""])
+        if not said.startswith(want):
+            raise Unlisted(ODD)
+        try:
+            if not here(os.fsdecode(said[len(want):-1])):
+                raise Unlisted("a checkout with no index")
+        except (OSError, ValueError):
+            raise Unlisted("its index does not open") from None
+
+    def checkout(self, key):
+        """The folder of KEY's plain checkout; a doubled slash inside a path, or a closing one, says nothing (never `..`, a link's to read)."""
+        top = str(Path(os.path.realpath(common.PROJECTS)) / key)
+        refs = os.path.join(top, ".git", "refs")
+        try:
+            if not here(os.path.join(top, ".git")):
+                raise Unlisted(ABSENT)
+            if os.path.realpath(refs) != refs:
+                raise Unlisted(ODD)
+        except (OSError, ValueError):
+            raise Unlisted("its folder does not open") from None
+        self.plain(top, os.path.join(top, ".git"))
+        return top
+
+    def trees(self, top):
+        """TOP and each linked worktree, by the records in its git dir. git leaves one out without a word: `git worktree
+        list` where its record does not read, and rev-list its detached commits where its HEAD does not. One that is not
+        there is taken as gone where it was inside TOP (one moved by hand reads so too, a stated cut); elsewhere its disk
+        may only be unmounted, and the repo is unlistable. With them, the commit of each HEAD that names no branch."""
+        out, detached, home = [top], [], os.path.join(top, ".git", "worktrees")
+        try:
+            for record in sorted(os.listdir(home)) if here(home) else []:
+                with open(os.path.join(home, record, "gitdir"), "rb") as f:
+                    link = f.read().rstrip(b"\n")
+                with open(os.path.join(home, record, "HEAD"), "rb") as f:
+                    head = f.read()
+                if not (link.endswith(b"/.git") and re.fullmatch(rb"ref: \S.*\n?|(?:[0-9a-f]{40}|[0-9a-f]{64})\n?", head)):
+                    raise Unlisted("a worktree's record does not read")
+                detached += [] if head.startswith(b"ref:") else [head.strip().decode()]
+                folder = os.path.realpath(os.path.join(home, record, os.fsdecode(link[:-len(b"/.git")])))
+                if here(folder):
+                    self.plain(folder, os.path.join(top, ".git"))
+                    out.append(folder)
+                elif not folder.startswith(top + os.sep):
+                    raise Unlisted("a worktree outside it is not there (mount its disk or `git worktree repair` it; "
+                                   "`git worktree prune` drops one that is gone)")
+        except (OSError, ValueError):
+            raise Unlisted("a worktree's record or folder does not open") from None
+        return out, detached
+
+    def scoped(self, key):
+        """KEY's files now, every one git tracks or would add in its checkout and its worktrees, and each name its
+        history holds. A submodule stands as its folder's name."""
+        top = self.checkout(key)
+        trees, detached = self.trees(top)
+        now = frozenset().union(*(paths(self.git(tree, "ls-files", "-co", "--exclude-standard", "-z",
+                                                 warned=b"could not open directory")) for tree in trees))
+        ever = self.history(top, detached)
+        return Listed(now | ever, None, len(now), len(ever))
+
+    def history(self, top, detached):
+        """Each name a commit adds, changes or drops that TOP's refs, its HEAD or a worktree's reach (not a worktree's own
+        refs, the reflog alone, nor one behind a link in `.git/refs`), by plumbing, which no `log.*` or `diff.*` setting
+        changes. git skips the refs of a folder that does not open without a word."""
+        def shut(e):
+            if not isinstance(e, FileNotFoundError):   # git drops an emptied ref folder at any time
+                raise Unlisted("a folder of its refs does not open")
+        for _ in os.walk(os.path.join(top, ".git", "refs"), onerror=shut):
+            pass
+        # each detached commit by its id too: `--all` skips a worktree whose record has a name no ref may have
+        commits = self.git(top, "rev-list", "--all", *detached)
+        # --ignore-submodules: a `.gitmodules` may say `ignore = all`, which leaves the submodule's name out
+        return paths(self.git(top, "diff-tree", "--stdin", "--root", "-r", "-m", "--no-commit-id", "--name-only", "--no-renames",
+                              "--ignore-submodules=none", "-z", feed=commits))
+
+    def on_main(self, key):
+        """The files on the open repo KEY's local main, never fetched."""
+        top = self.checkout(key)
+        if identity(os.path.join(top, ".git")) in self.closed():
+            raise Unlisted("a confidential scope's checkout")
+        kept = {k: os.environ.pop(k) for k in [*os.environ] if k.startswith("GIT_")}   # primary_branch asks git with them: a hook's GIT_DIR
+        try:
+            branch = common.primary_branch(top)
+        finally:
+            os.environ.update(kept)
+        return Listed(paths(self.git(top, "ls-tree", "-r", "-z", "--full-tree", "--name-only", "refs/heads/" + branch)), None)
+
+    def closed(self):
+        """The identity of the git dir behind each folder here a confidential scope names: a checkout of one is not open,
+        whatever its key. Kept for the run, a failure too, which leaves no open repo read."""
+        if self.taken is None:
+            root, end = str(common.PROJECTS), time.monotonic() + self.limit - self.spent
+            try:
+                folders = {f for e in self.named for f in (self.walk(root, e, end) if common.is_glob(e) else [os.path.join(root, e)])}
+                self.taken = {self.owner(f) for f in folders} - {None}
+            except Unlisted as e:
+                self.taken = Unlisted(f"a confidential scope's folders do not read: {e}")
+            except (OSError, ValueError):
+                self.taken = Unlisted("a confidential scope's folder does not open")
+        if isinstance(self.taken, Unlisted):
+            raise Unlisted(str(self.taken))
+        return self.taken
+
+    def owner(self, folder):
+        """The identity of the git dir FOLDER belongs to, by git's word, so a worktree or a subfolder answers with its
+        repo's; None where FOLDER is not there, or has no `.git` at it or above."""
+        off_nas(folder)
+        try:
+            os.stat(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        at = os.path.realpath(folder)
+        while not here(os.path.join(at, ".git")):
+            if at == os.path.dirname(at):
+                return None
+            at = os.path.dirname(at)
+        if at not in self.owners:
+            self.owners[at] = identity(os.fsdecode(self.git(at, "rev-parse", "--path-format=absolute", "--git-common-dir")[:-1]))
+        return self.owners[at]
+
+    def walk(self, root, entry, end):
+        """The folders the glob ENTRY names, one a repo: its fixed prefix and, below it, each folder or link the core's
+        entry_takes takes (`*` crosses `/` and takes a leading dot, as glob.glob does not), a folder with no `.git` as
+        the nearest one above it that has one. A link it takes into a repo names each repo behind() finds; one to a
+        folder of no repo, or one a taken key could only start with, is Unlisted, as is a walk past END; a folder that
+        does not list raises its OSError. Below a key as long as any it can take, nothing is read."""
+        longest = None if "*" in entry else len(re.sub(r"\[!?\]?[^]]*\]", "x", entry))   # each `[…]` one character, as `?` is
+        fixed = entry[:re.search(r"[*?[]", entry).start()]   # as far as each key it takes is spelt
+        top = os.path.join(root, fixed.rpartition("/")[0] or ("/" if entry.startswith("/") else ""))
+        off_nas(top)
+        yield top
+        todo, seen = [(top, None)], set()
+        while todo:
+            folder, repo = todo.pop()
+            for x in self.inside(folder, end):
+                key = x.path if entry.startswith("/") else os.path.relpath(x.path, root)
+                if not (key + "/").startswith(fixed):
+                    continue
+                took, below = common.entry_takes(entry, key), longest is None or len(key) < longest
+                if not took and not below:
+                    continue
+                if x.is_symlink():
+                    if not leads(x):
+                        continue
+                    if below and (not took or self.owner(x.path) is None):
+                        raise Unlisted("a link a glob could reach a repo through")
+                    yield x.path
+                    yield from self.behind(x.path, end, seen) if below else ()
+                    continue
+                its = x.path if here(os.path.join(x.path, ".git")) else repo
+                if took and its:
+                    yield its
+                todo += [(x.path, its)] if below else []
+
+    def behind(self, link, end, seen):
+        """Each repo at or below what LINK leads to, through the links there too: `*` crosses `/`, so a glob that takes LINK
+        may take them all. SEEN: the folders read already, each once however it is reached."""
+        todo = [link]
+        while todo:
+            folder = todo.pop()
+            if identity(folder) in seen:
+                continue
+            seen.add(identity(folder))
+            if os.path.islink(folder) or here(os.path.join(folder, ".git")):   # a link may end in a subfolder: owner() finds its repo
+                yield folder
+            todo += [x.path for x in self.inside(folder, end) if leads(x)]
+
+    def inside(self, folder, end):
+        """The folders and links in FOLDER, its `.git` apart; none where it is gone. Unlisted past END."""
+        if time.monotonic() > end:
+            raise Unlisted(f"past the run's {self.limit:g} s")
+        try:
+            with os.scandir(folder) as it:
+                return [x for x in it if x.name != ".git" and (x.is_symlink() or x.is_dir())]
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+
+
+def paths(raw):
+    """The names in git's NUL-ended output. One ending in a slash is a repo of its own there (a worktree's folder), no file."""
+    return frozenset(os.fsdecode(n) for n in raw.split(b"\0") if n and not n.endswith(b"/"))
+
+
+def identity(folder):
+    """What tells FOLDER from any other, however either is spelt."""
+    st = os.stat(folder)
+    return st.st_dev, st.st_ino
+
+
+def off_nas(path):
+    """Unlisted where PATH leads under the NAS root: a lookup there may never return, so none is made."""
+    if nolookup.walk(path)[0] != path:   # as given where it never meets the root, by its links either
+        raise Unlisted("one leads under the NAS root, where nothing is looked up")
+
+
+def leads(entry):
+    """The scandir ENTRY is a folder, or a link to one."""
+    if entry.is_symlink():
+        off_nas(entry.path)
+    return entry.is_dir()
+
+
+def here(path):
+    """PATH is there, a link to nowhere too. Any error but its absence is the caller's, never a no."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def cmd_listing(info):
+    if not info["confidential"]:
+        print(f"{info['scope']} is an open scope: nothing to list")
+        return 0
+    try:
+        files = Listing(info["registry"], info["scope"], seconds("SCOPE_PASS_LIST_SECONDS", 30.0))
+    except (OSError, RuntimeError, ValueError):   # as the core's _guard_repo_key; the words may name a guard-listed repo's path
+        die("listing: a path in the registry does not resolve (a symlink loop?), so no repo of the scope is listed", 2)
+    withhold, short = files.withhold, 0
+    unnamed = "(a guard-listed repo)"
+    if withhold.unreadable:
+        unnamed = "(a repo not named)"
+        print("the guard list does not read, so no repo is named, nor read as an open one")
+    for key in files.repos:
+        got = files.ask(key)
+        short += got.names is None
+        # an anchor by a path in another home is asked by each tail of it too, by the guard's own rule for a key (a child,
+        # another letter case): it may know the repo by its GitHub name alone
+        parts = [p for p in os.path.normpath(key).split("/") if p] if key.startswith("/") else []
+        same = ["/".join(parts[i:]) for i in range(len(parts))]
+        print(f"{unnamed if withhold(key, *same) else key}: "
+              + (f"unlistable, {got.why}" if got.names is None else f"{got.now} file(s), {got.ever} in its history"))
+    if files.taken:   # before the first ask
+        print(f"open repos: none told, {files.taken}")
+    opened = [(key, files.ask(key)) for key in files.open_repos]
+    away = sum(got.why == ABSENT for _, got in opened)
+    for key, got in opened:
+        if got.why != ABSENT:
+            print(f"open {key}: " + (f"not read, {got.why}" if got.names is None else f"{len(got.names)} file(s) on its main"))
+    print(f"{len(opened)} open repo(s), {away} with {ABSENT}")
+    print(f"{len(files.repos)} repo(s), {short} unlistable, {files.spent:.1f} s of git")
+    return 1 if short else 0
 
 
 def cmd_where(info, why):
@@ -606,26 +1188,294 @@ def cmd_where(info, why):
     return 1 if why else 0
 
 
+FLEET_MAX = 40   # names told to the judge: enough for a fleet, never a prompt the config could balloon
+
+
+def fleet_context(info):
+    """(context, names): JUDGE_CONTEXT plus who the owner is and what the fleet is called on this host, so the
+    brief judge can tell the owner and the fleet's own tooling (clean, JUDGE_ASK) from a client's people and
+    systems, and the names it said (cmd_check withholds a reason naming one the text never held). The owner's
+    names (`regatta/owner`, `keel/owner-viewers`), the home folder, the owner's hosts (fleet_names, the
+    scope-judge-override's reader, and `lighthouse/hosts` but for a name only a confidential scope keeps,
+    fleet_held) and the fleet's logins (lighthouse's accounts.json: each row's label and home, but for a
+    confidential scope's `login` and another tenant's seats, tenant_held; a tenancy that will not read tells no
+    login). Read here from the config dir, never written in this public file. A name the scan's terms hit is left
+    out, the home folder included: the judge is never told a word of the node is clean (the scan refuses it first
+    anyway). A word list that will not read, or a pattern past the scan's clock on these names, tells the judge
+    none of them (JUDGE_CONTEXT alone). Never raises."""
+    def first(lines):
+        return [l.split()[0] for l in (lines or []) if l.strip() and not l.lstrip().startswith("#")]
+    # the owner's whole line, as every other reader of the key takes it (a full name: round 2's item 10)
+    owner = [" ".join(common.config_lines("regatta/owner") or []).strip()] + [l.strip() for l in (common.config_lines("keel/owner-viewers") or []) if l.strip()]
+    named = fleet_names(info)
+    held = fleet_held()   # None: a registry that will not read tells only fleet_names' hosts, and no login
+    hosts = sorted(set(named) | ({h for h in first(common.config_lines("lighthouse/hosts")) if h.lower() not in held}
+                                 if held is not None else set()))
+    logins = []
+    # another tenant's seats (lighthouse's tenancy) are never the fleet's own; a tenancy that will not read tells none
+    others = tenant_held()
+    try:
+        f = Path(os.environ.get("ACCOUNTS_FILE") or common.CONFIG / "lighthouse" / "accounts.json")
+        for a in json.loads(f.read_text(encoding="utf-8")).get("accounts") or []:
+            # a login a confidential scope runs on (its `login`) is that scope's, never the owner's fleet's
+            if (isinstance(a, dict) and held is not None and others is not None
+                    and str(a.get("label")).lower() not in held | others):
+                logins += [str(a[k]) for k in ("label", "home") if isinstance(a.get(k), str) and a[k].strip()]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        rxs = [rx for _, _, rx in terms(info, own_name=True, strict=False)] if info.get("confidential") else []
+    except WordsError:   # a list that will not read: tell the judge nothing rather than names unfiltered
+        return JUDGE_CONTEXT, []
+
+    def keep(xs):
+        out = []
+        for x in xs:
+            x = " ".join(str(x).split())[:80]
+            if x and x not in out and not any(rx.search(x) for rx in rxs):
+                out.append(x)
+        return out
+    try:   # the owner's `re:` patterns may backtrack: on the scan's clock, as names() runs them
+        with clock(scan_limit()):
+            # the home folder too: a run's user named after the scope or a listed word (its own node) is no owner's home
+            owner, hosts, logins, home = keep(owner), keep(hosts), keep(logins), keep([str(Path.home())])
+    except _ScanLate:
+        return JUDGE_CONTEXT, []
+    budget = FLEET_MAX
+    owner, budget = owner[:budget], budget - len(owner[:budget])
+    hosts, budget = hosts[:budget], budget - len(hosts[:budget])
+    logins = logins[:budget]
+    said = [f"The owner's home folder is {home[0]} (also written ~)."] if home else []
+    if owner:
+        said.insert(0, "The owner who runs these agent sessions is named " + ", ".join(owner) + ".")
+    if hosts:
+        said.append(FLEET_CONTEXT.format(names=", ".join(hosts)))
+    if logins:
+        said.append("The fleet's own logins are " + ", ".join(logins) + ".")
+    if not said:
+        return JUDGE_CONTEXT, []
+    return JUDGE_CONTEXT + " " + " ".join(said), owner + hosts + logins + home
+
+
 def judge(info, text, site=SITE, context=JUDGE_CONTEXT, ask=JUDGE_ASK):
     """(verdict, details) from the gate's SITE row (scope.brief for check --judge, scope.upstream for
     record): "clean" | "leak" | "error" (with its reason). Loaded from the core's bin/gate (one reader of
     the table); any failure is "error", never a pass."""
     gate_bin = Path(find_core.hooks()).parent / "bin" / "gate"
-    d = {"site": site, "provider": None, "model": None, "cost_usd": None}
+    d = {"site": site, "provider": None, "model": None, "cost_usd": None, "reason": None}
     try:
-        from importlib.machinery import SourceFileLoader
-        gate = SourceFileLoader("gate", str(gate_bin)).load_module()
-        r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, context=context,
-                          source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        gate = common.load_source("gate", str(gate_bin))
+        kw = dict(context=context, source=info["anchor-name"] or (info["members"] or ["?"])[0], caller=PROG)
+        try:
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, reason=True, **kw)
+        except TypeError:   # a core gate from before `reason` (a module ahead of its core): judge without one
+            r = gate.classify(site, {"text": text}, ask, JUDGE_LABELS, **kw)
     except Exception as e:   # GateError (a missing or off row, a refused vendor, a bad reply), or a missing core
         return "error", {**d, "error": str(e)[:300]}
     if r is None:   # off + skip: no judgment is no pass
         return "error", {**d, "error": f"the gate's {site} row is off (when_off: skip) — no judge, no pass"}
     d.update(provider=r.get("provider"), model=r.get("model"), cost_usd=r.get("cost_usd"))
-    label = ((r.get("items") or {}).get("text") or {}).get("label")
+    if r.get("model_served"):   # the id behind the row's alias; none from an older gate or another vendor
+        d["model_served"] = r["model_served"]
+    item = (r.get("items") or {}).get("text") or {}
+    label = item.get("label")
     if label not in JUDGE_LABELS:
         return "error", {**d, "error": f"the judge gave no listed label ({label!r})"}
+    d["reason"] = item.get("reason")   # one line why (the gate's reason=True); None from an older gate or reply
     return label, d
+
+
+def _message_peers():
+    """wharf-runs' message_peers module, loaded once by the core's one loader of a peer's file; None where it is not
+    installed or will not load."""
+    path = common.tool("message_peers.py")
+    if not path:
+        return None
+    try:
+        return common.load_source("scope_pass_message_peers", path)
+    except (ImportError, SyntaxError, OSError):
+        return None
+
+
+def fleet_blocked(reg):
+    """The hosts no judge's context may call the owner's, lower-cased: every confidential scope's yard and own node
+    (wharf-runs' blocked_hosts) and the hosts only a confidential scope names (confidential_only). None where the
+    reader is not installed or cannot tell them; each caller then tells no host it would have filtered."""
+    mp = _message_peers()
+    if mp is None:
+        return None
+    try:
+        blocked = mp.blocked_hosts(common, reg)
+        if blocked is None:
+            return None
+        return {str(h).lower() for h in blocked} | confidential_only(reg)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def fleet_hosts(reg):
+    """The fleet the registry's host policy leaves an open repo to once the open scopes drop their `hosts` and `berths`
+    (the core's repo_host_policy: no list is the whole fleet), which those lists alone no longer name
+    (scope-hosts-readers): `lighthouse/hosts`' lines and wharf-runs' message peers (its configured aliases, its node
+    folders and the fresh rows of the fleet's hosts ref), less every confidential scope's yard and own node, as
+    message_peers blocks them, so a client's node is never called the owner's. Nothing where wharf-runs' reader is not
+    installed or cannot tell the blocked hosts: the context is a help to the judge, never a pass."""
+    mp = _message_peers()
+    blocked = fleet_blocked(reg)
+    if mp is None or blocked is None:
+        return set()
+    try:
+        here = (common.host_name() or "").lower()
+        out = {h.strip() for h in common.config_lines("lighthouse/hosts") or [] if h.strip().lower() not in blocked}
+        out |= {h for h in mp.message_peers(common, here) if isinstance(h, str) and h.lower() not in blocked}
+        return out
+    except (ImportError, SyntaxError, OSError, AttributeError, TypeError, ValueError):
+        return set()   # a reader that fails names no host; the judge is asked all the same
+
+
+def _registry_lists(reg):
+    """(open names, confidential names), lower-cased: the `hosts` and `berths` lists (and a confidential scope's
+    `yard`) of every scope and repo, split by whether a confidential scope takes it, by the core's own rule
+    (entry_takes: a key, a glob, an absolute path)."""
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+    entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+               if isinstance(m, str)]
+    taken = {k for k in repos if any(common.entry_takes(m, k) for m in entries)}
+
+    def names(ents, yard=False):
+        out = set()
+        for ent in ents:
+            if not isinstance(ent, dict):
+                continue
+            for k in ("hosts", "berths"):
+                lst = ent.get(k)
+                if isinstance(lst, list):
+                    out.update(x.strip().lower() for x in lst if isinstance(x, str) and x.strip())
+            if yard and isinstance(ent.get("yard"), str) and ent["yard"].strip():
+                out.add(ent["yard"].strip().lower())
+        return out
+    opened = names([s for n, s in scopes.items() if n not in conf] + [e for k, e in repos.items() if k not in taken])
+    closed = names(list(conf.values()) + [e for k, e in repos.items() if k in taken], yard=True)
+    return opened, closed
+
+
+def confidential_only(reg):
+    """The hosts only a confidential scope or its repos name (its berths, its yard, its repos' `hosts`), which no open
+    scope or open repo names: a client's own VM that `lighthouse/hosts` or a fleet row also lists is never called the
+    owner's in the judge's context (the landing review of scope-hosts-readers)."""
+    opened, closed = _registry_lists(reg)
+    return closed - opened
+
+
+def fleet_held():
+    """The host and login names a confidential scope keeps: its `hosts`, `berths`, `yard` and `login`, and the
+    `hosts` and `berths` of each repo it takes (entry_takes, as fleet_names), and its own node's peer (the core's
+    nodes_here), lower-cased. fleet_context drops these from what
+    `lighthouse/hosts` and the accounts file add unless an open list names them too, so neither re-admits a host
+    or login fleet_names leaves out (round 3's item 3). None where the registry will not read: then only
+    fleet_names' own hosts are told."""
+    reg, torn = common.read_registry()
+    if torn or not isinstance(reg, dict):
+        return None
+    repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+    held = set()
+    for s in scopes.values():
+        if not (isinstance(s, dict) and s.get("confidential") is True):
+            continue
+        ents = [m for m in (s.get("repos") if isinstance(s.get("repos"), list) else []) if isinstance(m, str)]
+        for ent in [s] + [e for k, e in repos.items() if any(common.entry_takes(m, k) for m in ents)]:
+            if not isinstance(ent, dict):
+                continue
+            for k in ("hosts", "berths"):
+                if isinstance(ent.get(k), list):
+                    held.update(x for x in ent[k] if isinstance(x, str))
+            for k in ("yard", "login"):
+                if isinstance(ent.get(k), str):
+                    held.add(ent[k])
+    # a confidential scope's own node need not be in its entry (round 4's item 11): told by fleet_blocked, the one
+    # reader main's fleet_hosts takes too (a held node folder, an unsynced scope's folder, `<scope>-agent`); nodes
+    # that cannot be told are a registry that will not read: only fleet_names' hosts
+    blocked = fleet_blocked(reg)
+    if blocked is None:
+        return None
+    held.update(blocked)
+    return {h.lower() for h in held}   # host names compare case-blind, as the core's yard readers do
+
+
+def tenant_held():
+    """The login labels lighthouse's tenancy gives a tenant other than the owner's (the core's
+    builder_tenancy_refusal: the owner tenant is the one whose repos hold `lighthouse/vault`; a login in no tenant is
+    the owner's), lower-cased: an employer's or a client's seats, never the fleet's own logins (the landing review).
+    With no single owner tenant, every tenant's members. None where the tenants key is written but will not read
+    (or only as a link with no local copy, which may stall on a drive: traps-overlay): then no login is told.
+    Read-only, never raises."""
+    f = Path(os.environ.get("TENANTS_FILE") or common.CONFIG / "lighthouse" / "tenants.json")
+    last = f.with_name("." + f.name + ".last")   # account's local_copy: what holds while a drive link reads nothing
+    try:
+        if last.is_file():
+            src = last
+        elif f.is_symlink():
+            return None
+        elif f.is_file():
+            src = f
+        else:
+            return set()   # no tenancy written: every login is the owner's
+        tenants = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(tenants, dict):
+        return None
+    vault = (" ".join(common.config_lines("lighthouse/vault") or [])).strip().strip("/")
+    owners = [n for n, t in tenants.items() if vault and isinstance(t, dict) and isinstance(t.get("repos"), list)
+              and common.confinement_holds(vault, [e for e in (common._tenant_entry(r) for r in t["repos"]) if e])]
+    owner = owners[0] if len(owners) == 1 else None
+    return {l.lower() for n, t in tenants.items() if isinstance(t, dict) and n != owner
+            for l in common._tenant_members(t)}
+
+
+def fleet_names(info):
+    """The owner's own host names for the brief judge's context: wharf-runs/ssh's lines (`<peer>:<alias>`,
+    both halves), this host's name, the fleet an open repo with no lists inherits (fleet_hosts), and the `hosts`
+    and `berths` lists of every open scope and of every repo no confidential scope takes. A list under a confidential scope or its repos is never read, so a host only a
+    confidential scope names (a client's own VM) is never called the owner's (the landing review). Sorted, each
+    a plain host word; a name the node's scan refuses (a host named after a client, the scope's own name) is
+    dropped too. A list that will not read is skipped: the context is a help to the judge, never a pass."""
+    names = set()
+    for line in common.config_lines("wharf-runs/ssh") or []:
+        names.update(x.strip() for x in str(line).split(":"))
+    try:
+        names.add(common.host_name())
+    except Exception:  # cq: broad-silent the core's host_name: no host name is no name, never a stop
+        pass
+    reg, torn = common.read_registry()
+    if not torn and isinstance(reg, dict):
+        names.update(fleet_hosts(reg))
+        repos = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+        scopes = reg.get("scopes") if isinstance(reg.get("scopes"), dict) else {}
+        conf = {n: s for n, s in scopes.items() if isinstance(s, dict) and s.get("confidential") is True}
+        # a repo a confidential scope takes, by the core's own rule (entry_takes: a key, a glob, an absolute path);
+        # scope_members reads an absolute entry as no key, so it would leave that repo's hosts in (the trap)
+        entries = [m for s in conf.values() for m in (s.get("repos") if isinstance(s.get("repos"), list) else [])
+                   if isinstance(m, str)]
+        ents = [s for n, s in scopes.items() if n not in conf] + [
+            e for k, e in repos.items() if not any(common.entry_takes(m, k) for m in entries)]
+        for ent in ents:
+            for k in ("hosts", "berths"):
+                lst = ent.get(k) if isinstance(ent, dict) else None
+                if isinstance(lst, list):
+                    names.update(x for x in lst if isinstance(x, str))
+    names = sorted(n for n in names if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", n or ""))
+    if not names:
+        return []
+    try:
+        bad = {n for n, _, _ in hits_in(info, "\n".join(names), own_name=True)}
+    except WordsError:
+        return []   # a list the scan cannot read is a list the judge is not told
+    return [x for i, x in enumerate(names, 1) if i not in bad]
+
 
 
 def cmd_check(info, path, judged=False, as_json=False, day=None):
@@ -642,8 +1492,10 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     say = (lambda m: print(m, file=sys.stderr)) if as_json else print
     v = {"file": p.name, "sha256": hashlib.sha256(raw).hexdigest(),
          "scope": common.scope_marker(info["scope"]) if info["confidential"] else info["scope"], "scan": None,
-         "hits": 0, "judge": None, "site": None, "provider": None, "model": None, "cost_usd": None,
+         "hits": 0, "judge": None, "reason": None, "site": None, "provider": None, "model": None, "cost_usd": None,
          "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "error": None}
+
+    fleet = []   # every name the brief judge was told (fleet_context: the home folder too), filled once it is asked
 
     def done(rc):
         if as_json:
@@ -652,6 +1504,18 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
             if v["error"] and info["confidential"]:
                 for t in sorted({info["scope"], info["anchor-name"] or "", *info["members"]} - {""}, key=len, reverse=True):
                     v["error"] = re.sub(r"(?<![A-Za-z0-9])" + re.escape(t) + r"(?![A-Za-z0-9])", v["scope"], v["error"], flags=re.I)
+            # the reason goes into an open repo too (a seed's .review): one the node's scan refuses is withheld
+            # there and said on stderr alone (scope-judge-override)
+            if v["reason"] and info["confidential"]:
+                try:
+                    named = bool(hits_in(info, v["reason"], own_name=True))
+                except WordsError:
+                    named = True
+                # nor a fleet name the judge's context gave and the text never held (the landing review)
+                said = lambda n, t: re.search(r"(?<![A-Za-z0-9])" + re.escape(n) + r"(?![A-Za-z0-9])", t, re.I)
+                named = named or any(said(n, v["reason"]) and not said(n, text) for n in fleet)
+                if named:
+                    v["reason"] = "withheld: the judge's reason names the node (said on stderr, inside it)"
             print(json.dumps(v))
         return rc
     if not info["confidential"]:
@@ -659,7 +1523,8 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
         v["scan"] = "open"
         return done(0)
     if not info["words"]:   # a scan without the node's own names would pass them (resolve(): not ready)
-        v.update(scan="error", error="confidential, and no .claude/words.txt in its anchor")
+        # CODE is what a caller tests (pickup's stand-in): done() may mask a member's name inside the error's text
+        v.update(scan="error", code="no-words", error="confidential, and no .claude/words.txt in its anchor")
         print(f"{PROG} check: scope {info['scope']} is {v['error']} {info['anchor-name']} — the scan would miss its names; an empty "
               f"file (comments only) says there are none", file=sys.stderr)
         return done(2)
@@ -681,12 +1546,15 @@ def cmd_check(info, path, judged=False, as_json=False, day=None):
     if not judged:
         return done(0)
     # the draft is judged as record judges it (the gate's scope.upstream row); another file, as a brief
-    verdict, d = judge(info, text, SITE_UP, UP_CONTEXT, UP_ASK) if draft else judge(info, text)
+    context, said = (UP_CONTEXT, []) if draft else fleet_context(info)
+    fleet[:] = said   # every name the judge was told, for the reason's withholding above
+    verdict, d = judge(info, text, SITE_UP, context, UP_ASK) if draft else judge(info, text, context=context)
     v.update(judge=verdict, **d)
     if verdict == "error":
         say(f"{PROG} check: the judge could not tell ({d['error']}) — no pass")
         return done(2)
-    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}")
+    say(f"judge ({d['provider']}, {d['model'] or 'its default model'}): {verdict}"
+        + (f" — {d['reason']}" if d.get("reason") else " (it gave no reason)"))
     return done(0 if verdict == "clean" else 1)
 
 
@@ -755,7 +1623,7 @@ def vault_commit(info, day, paths, what):
 def branch_refs(top, day):
     """The refs that may hold DAY's records branch: this host's local branch first, then any host's
     on origin as last fetched, then any host's local one."""
-    out = [f"refs/heads/{records_branch(day)}"]
+    out = [f"refs/heads/{records_branch(day, top)}"]
     for pat in ("refs/remotes/origin/claude/*/%s-scope-pass", "refs/heads/claude/*/%s-scope-pass"):
         r = git(top, "for-each-ref", "--format=%(refname)", pat % day)
         out += [l for l in r.stdout.split() if l not in out]
@@ -814,7 +1682,7 @@ def records_pr(info, day, verb):
     pr = common.find_pr(slug, br, tok)
     if not pr and verb == "open":
         pr = common.open_pr(slug, br, main, f"Dream: {day} (scope-pass record)",
-                            f"The scope pass's dream and its receipt for {day}, from `{common.host_name()}`'s "
+                            f"The scope pass's dream and its receipt for {day}, from `{br.split('/')[1]}`'s "
                             f"`scope-pass record`: `dreams/` alone. It lands by this repository's own merge "
                             f"policy (kl-s5 D1-B).", tok)
         if not pr:
@@ -839,10 +1707,14 @@ def anchor_commit(info, day, rels):
     removed once committed (the module docstring says why), so a later record reads them from the
     branch (anchor_text); a copy the checkout tracks stays (S2 landing review, finding 11)."""
     import tempfile
-    top, br = info["anchor"], records_branch(day)
+    top, br = info["anchor"], records_branch(day, info["anchor"])
     here = [r for r in rels if (top / r).is_file()]
     ref = f"refs/heads/{br}"
     old = git(top, "rev-parse", "-q", "--verify", ref + "^{commit}").stdout.strip()
+    _word, ident, why = common.outbound_names(top) if hasattr(common, "outbound_names") else (None, {}, None)
+    if why:
+        print(f"{PROG} record: nothing committed in {top}: {why}", file=sys.stderr)
+        return False
     if has_origin(top):   # what origin's main holds now: a landing this Mac has not fetched is a landing
         try:
             subprocess.run(["git", "-C", str(top), "fetch", "-q", "origin", info["main"]], capture_output=True,
@@ -868,7 +1740,7 @@ def anchor_commit(info, day, rels):
     made = False   # a new commit: after a landing, only that is worth a push (a tracked copy is no news)
     if here:
         with tempfile.TemporaryDirectory(prefix="scope-pass-") as tmp:
-            env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            env = {**os.environ, **ident, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
 
             def g(*a):
                 return subprocess.run(["git", "-C", str(top), *a], capture_output=True, text=True, env=env)
@@ -902,8 +1774,8 @@ def anchor_commit(info, day, rels):
         return True   # no origin: the branch stays local (proof says so)
     if landed and not made:
         return True   # landed, nothing new: pushing the old tip would bring back the branch its merge deleted
-    # the branch is record's own (its host is in its name): a fresh start after a landing replaces what origin
-    # had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
+    # the branch is record's own (its host, or its stand-in's mark, is in its name): a fresh start after a landing replaces
+    # what origin had, if anything — GitHub deletes a merged head, so a lease on the stale tracking ref would refuse
     try:
         r = subprocess.run(["git", "-C", str(top), "push", "-q", "origin", f"+{ref}:{ref}"],
                            capture_output=True, text=True, timeout=120, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
@@ -930,7 +1802,7 @@ def cycle_of(day):
 
 def judge_rev():
     """The judge's revision: what it was asked, by what row — a change to any of it is a new revision."""
-    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([SITE_UP, UP_CONTEXT, UP_ASK, JUDGE_LABELS, "reason"], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def receipt(info, day, raw, word, v):
@@ -942,6 +1814,7 @@ def receipt(info, day, raw, word, v):
             "bytes": len(raw), "scan": v.get("scan"), "judge": v.get("judge"),
             "judge_rev": judge_rev() if v.get("judge") else None, "site": v.get("site"),
             "provider": v.get("provider"), "model": v.get("model"), "cost_usd": v.get("cost_usd"),
+            **({"model_served": v["model_served"]} if v.get("model_served") else {}),
             "time": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
@@ -1064,10 +1937,10 @@ def cmd_record(info, why, day):
             if lk:   # judged leak already: held again, never re-rolled
                 print(f"{PROG} record: these bytes carry {day}'s held receipt (the judge's leak) — held again, not judged",
                       file=sys.stderr)
-                verdict, d = "leak", {k: lk.get(k) for k in ("site", "provider", "model")}
+                verdict, d = "leak", {k: lk.get(k) for k in ("site", "provider", "model", "model_served")}
             else:
                 verdict, d = judge(info, text, SITE_UP, UP_CONTEXT, UP_ASK)
-            v.update(judge=verdict, **{k: d.get(k) for k in ("site", "provider", "model", "cost_usd")})
+            v.update(judge=verdict, **{k: d.get(k) for k in ("site", "provider", "model", "model_served", "cost_usd")})
             if verdict == "error":
                 rrel = write_receipt(info, day, receipt(info, day, raw, "failed", v))
                 anchor_commit(info, day, [f"dreams/{day}.md", rrel])   # the dream is the node's own
@@ -1078,12 +1951,14 @@ def cmd_record(info, why, day):
             if verdict == "leak":
                 rrel = write_receipt(info, day, receipt(info, day, raw, "held", v))
                 code, held, ok = hold(info, day, text, "The judge (the gate's scope.upstream row) found something specific "
-                                      "to this scope that its word list misses", [], rrel)
+                                      "to this scope that its word list misses"
+                                      + (f" ({d['reason']})" if d.get("reason") else ""), [], rrel)
                 if code == 4:
                     return 4
                 log_line(info, day, "held")
                 vault_commit(info, day, ["log.md"], "the log line")
-                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft; its "
+                die(f"record: held — the judge found something of confidential scope {info['scope']} in the draft"
+                    + (f" ({d['reason']})" if d.get("reason") else "") + "; its "
                     f"text is in {held}{'' if ok else ' (not yet committed or pushed: the next record retries)'}, nothing went upstream", 3)
     if not rc:
         rc = receipt(info, day, raw, "complete", v)
@@ -1274,13 +2149,16 @@ def proof_verdict(info, day):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "record", "proof", "receipt"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("where", "check", "listing", "record", "proof", "receipt"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     cmd, scope = sys.argv[1], sys.argv[2]
     day = arg("--day") or dt.date.today().isoformat()
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         die(f"--day {day}: not yyyy-mm-dd", 2)
+    if cmd == "listing":   # the registry alone: resolve() probes the anchor's folder, which may not open
+        reg, s = registered(scope)
+        return cmd_listing({"scope": scope, "confidential": s.get("confidential") is True, "registry": reg})
     info, why = resolve(scope, day)
     try:
         return run(cmd, info, why, day)

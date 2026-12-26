@@ -41,11 +41,15 @@
 # commits and pushes the primary's in_place dirt by the straight form (a main ahead of origin by
 # its own records cannot fast-forward to the merge, gap review item 3), then commits what is
 # dirty in the worktree, folds a branch of checkpoint commits under the given message (refusing one
-# that mixes them with commits of its own, G21), rebases on origin/main, runs the check (the layer: only bootstrap.sh
-# --check when every changed path is prose, its hooks suite and bootstrap.sh --check otherwise; the vault:
-# <the vault's variable>=<worktree> bootstrap.sh --check of the live layer, so the vault's budgets are the
-# branch's), pushes the branch, readies and merges its PR with wharf's `pr`, and fast-forwards
-# the primary checkout — live from then on. No token, no origin, CLAUDE_HOOK_NO_GITHUB, or no
+# that mixes them with commits of its own, G21), rebases on origin/main, runs the check (the layer: bootstrap.sh
+# --check and layer-check, plus hooks/test_hooks.sh where present when non-prose, which main's .github/ci/line makes the
+# pull request's CI's: wharf-runs' `check` reads that verdict, never a run here, and with none yet the exit is 75,
+# PENDING, the commit and its review kept for the same line run again; the vault:
+# <the vault's variable>=<worktree> bootstrap.sh --check of the live layer and layer-check --vault, so the vault's
+# budgets are the branch's; a change of records alone passes that bootstrap.sh --own-repo, which fails only on rows
+# about the layer checkout it runs from and the vault tree it reads: any other row — this host's config, another
+# repo's files — is shown and refuses nothing), pushes the branch,
+# readies and merges its PR with wharf's `pr`, and fast-forwards the primary checkout — live from then on. No token, no origin, CLAUDE_HOOK_NO_GITHUB, or no
 # wharf module (G20: `pr` and `carried.py` are its, found through the core): it fast-forwards
 # the primary locally instead and says main is ahead of origin. A failing check launches nothing;
 # the branch keeps the fold and the rebase this run made (the same files; the old commits in the reflog). A diff touching an in_place path is refused: main appends
@@ -66,12 +70,32 @@
 #
 # It never ends what it did not start (F6, 2026-10-25: busy and rebase_own below): a rebase, merge,
 # cherry-pick or revert open in the repo or the worktree refuses either form before it commits, and
-# a rebase of its own that fails is aborted only once proved its own, HEAD then checked back.
+# a rebase of its own that fails is aborted only once proved its own, HEAD then checked back. One
+# exception (2026-11-28): a rebase that provably died before its first pick is quit once its killed
+# checkout is undone (quit_dead_rebase below).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"   # this module: lib/atlaslib.py finds the repos, the core and its peers
 # atlas <python>: run a snippet with atlaslib imported, the rest of the arguments in sys.argv[1:].
 atlas() { local code=$1; shift; python3 -c "import sys; sys.path.insert(0, sys.argv.pop(1)); import atlaslib
 $code" "$here/lib" "$@"; }
+# commit_id <checkout>: the GIT_* settings of a commit or a rebase there, one per line, none where git's own serve (or
+# with a core from before the rule); exit 1, the core's own reason on stderr, where they cannot be told.
+commit_id() {
+  atlas 'c = atlaslib.core()
+try:
+    names = c.commit_identity(sys.argv[1]) if hasattr(c, "commit_identity") else {}
+except c.HostWordError as e:
+    sys.exit("knowledge-commit: nothing committed in %s — %s (regatta check)" % (sys.argv[1], e))
+print("\n".join("%s=%s" % kv for kv in names.items()))' "$1"
+}
+# commit_in <checkout> <git's words>: a commit under the identity the repo may have (the core's commit_identity: a neutral
+# stand-in in an open repo where git's own names a confidential scope); refused where the scope registry does not read.
+commit_in() {
+  local top=$1 id l who=(); shift
+  id=$(commit_id "$top") || return 1
+  while IFS= read -r l; do [ -z "$l" ] || who+=("$l"); done <<< "$id"   # a name may hold spaces
+  env ${who[@]+"${who[@]}"} git -C "$top" "$@"
+}
 # The role, the configured name and the checkout, one per line; nothing for a name that is not one
 # of the two. A configured role whose path is missing prints an empty third line.
 resolved=$(atlas '
@@ -127,25 +151,264 @@ busy() {
     if [ -e "$(git -C "$1" rev-parse --path-format=absolute --git-path "${m%%:*}")" ]; then echo "${m#*:}"; return 0; fi
   done
 }
+# mtime <path>: seconds since the epoch; GNU stat first, since GNU's `stat -f` means something else.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+# quit_dead_rebase <dir>: 0 when the rebase open in <dir> died before its first pick and was quit
+# here, its killed checkout undone; 1 otherwise, the reason on stderr where it judged files. Why
+# (2026-11-28): one Mac's vault held a rebase-merge folder from 2026-11-14 13:08:58 to 11-28. A
+# push-step `git rebase origin/main` was killed while it checked out onto — no `rebase (start)` in
+# the reflog, the index untouched, three of onto's files written in that same second; the likeliest
+# killer is Claude Code's SessionEnd bound on vault_commit (inferred, not observed). Every later call
+# refused, so 101 idea notes Sparks filed, two dreams and two weeks of the vault's records stayed on
+# that Mac's disk. Dead means all of: a rebase-merge folder (never rebase-apply) with no `done`, HEAD
+# attached to its head-name and equal to its orig-head, no index.lock, and nothing in the folder newer
+# than DEAD_REBASE_AGE (2 h, the 11-22 dream's D2). An `autostash` in it (vault_commit rebases with
+# --autostash) is no reason to refuse: git reset the files it set aside to HEAD before the checkout,
+# so they read as HEAD's below, and `rebase --quit` stores the entry, which the line names, on stdout and
+# on the bulletin; one git could not store is named by its commit, and a folder holding the autostash
+# alone (a kill before head-name) is quit too (quit_autostash_only; the vault-push build review, 2026-12-09). A `rebase -i` whose todo
+# editor has sat open that long reads the same; quitting it loses only the todo's edits.
+# git's checkout first removes what onto lacks, then writes onto's files, so the tree may hold any mix
+# of HEAD's and onto's copies. Every path `diff HEAD onto` names is judged before anything moves:
+# - the tree has HEAD's copy with HEAD's mode (or both lack it): left;
+# - a name that folds to another name in the diff, HEAD or onto where core.ignorecase is on (a
+#   case-only rename on origin, or a case twin a case-sensitive host added: both names are one file on
+#   the Macs' volumes, so a put-back of one would delete the other): refused;
+# - missing, HEAD has it: checked out from HEAD (the checkout removed it, or was killed between its
+#   unlink and its write; a deletion a session made since cannot be told from that, and is undone);
+# - onto's blob, or a byte prefix of it (git unlinks, then writes, so a cut-short write is a prefix),
+#   written within a minute of the folder: put back to HEAD, removed from tree and index where HEAD
+#   lacks it;
+# - anything else (neither blob, unreadable, written later — a session appended to the kill's copy —
+#   or earlier): the heal is refused, naming each such path, since no rule can tell its edit from
+#   onto's copy.
+# A diff that cannot be read refuses the heal too, and so does any other operation open beside the
+# folder (a merge, cherry-pick, revert or sequencer) or an index that differs from HEAD: the kill
+# left the index untouched, so a staged change is someone's, which a put-back would undo. Left in
+# place, a kill's copy would be committed over whatever origin did to that file since (on that Mac, a
+# memory file origin had deleted would have come back). The put-back runs while the folder still
+# exists, so a parallel vault_commit stands off until `rebase --quit` (which keeps HEAD, the index and
+# the files) ends it last. A parallel knowledge-commit runs the same heal: the folder's identity
+# (head-name, onto, orig-head, head-name's mtime) and HEAD are read again before the put-back and
+# again before the quit, so a heal that judged a folder another run has since quit (and a later
+# rebase replaced) refuses rather than end that rebase; the gap left is the few milliseconds between
+# the last read and the quit.
+DEAD_REBASE_AGE=7200
+# tree_blob <dir> <path>: the blob id the tree's copy would have (a link by its target), empty when
+# absent, `?` when it cannot be read (judged changed, never absent).
+tree_blob() {
+  if [ -L "$1/$2" ]; then printf '%s' "$(readlink "$1/$2")" | git -C "$1" hash-object --stdin 2>/dev/null || echo "?"
+  elif [ -f "$1/$2" ]; then git -C "$1" hash-object -- "$2" 2>/dev/null || echo "?"
+  elif [ -e "$1/$2" ]; then echo "?"
+  fi
+}
+# tree_mode <dir> <path>: the mode git would record for the tree's copy, empty when absent.
+tree_mode() {
+  if [ -L "$1/$2" ]; then echo 120000
+  elif [ -f "$1/$2" ] && [ -x "$1/$2" ]; then echo 100755
+  elif [ -f "$1/$2" ]; then echo 100644
+  elif [ -e "$1/$2" ]; then echo "?"
+  fi
+}
+# onto_prefix <dir> <onto> <path> <scratch>: 0 when the tree's regular file is a byte prefix of onto's
+# blob as checked out (a write the kill cut short; empty included).
+onto_prefix() {
+  local size whole rc
+  [ -f "$1/$3" ] && [ ! -L "$1/$3" ] || return 1
+  git -C "$1" cat-file --filters "$2:$3" > "$4" 2>/dev/null || return 1
+  size=$(wc -c < "$1/$3" | tr -d ' ') && whole=$(wc -c < "$4" | tr -d ' ') && [ -n "$size" ] && [ -n "$whole" ] || return 1
+  # head -c, not cmp -n: BSD's cmp reads EOF on the shorter file as a difference, even inside -n.
+  # An empty file is every blob's prefix (BSD's head refuses -c 0).
+  if [ "$size" = 0 ]; then rc=0; else [ "$size" -le "$whole" ] && head -c "$size" "$4" | cmp -s - "$1/$3"; rc=$?; fi
+  rm -f "$4"; return $rc
+}
+# The fold check: each NUL-separated path of argv[1] (the diff) back with a leading 1 when argv[2]
+# (core.ignorecase) is true and it folds (by case or Unicode form) to another distinct name in the
+# diff or in argv[3] and argv[4] (HEAD's and onto's whole name lists), else 0. In -c, not a
+# heredoc: a sandboxed session's bash 3.2 cannot make a heredoc's temp file.
+FOLD_PY='import collections, sys, unicodedata
+names = lambda f: [p for p in open(f, "rb").read().split(b"\0") if p]
+ps = names(sys.argv[1])
+fold = lambda p: unicodedata.normalize("NFD", p.decode("utf-8", "surrogateescape")).casefold()
+every = set(ps) | set(names(sys.argv[3])) | set(names(sys.argv[4]))
+seen = collections.Counter(fold(p) for p in every) if sys.argv[2] == "true" else collections.Counter()
+sys.stdout.buffer.write(b"".join((b"1" if seen[fold(p)] > 1 else b"0") + p + b"\0" for p in ps))'
+# still_dead <dir> <rebase folder> <born> <onto> <orig-head> <head-name>: 0 while the folder is the
+# dead one judged (no `done`, the same head-name, onto, orig-head and head-name's mtime) and HEAD is
+# still attached to head-name at orig-head, no other operation open, the index still HEAD's.
+still_dead() {
+  local m
+  [ -d "$2" ] && [ ! -e "$2/done" ] && [ "$(mtime "$2/head-name" 2>/dev/null)" = "$3" ] || return 1
+  [ "$(cat "$2/onto" 2>/dev/null)" = "$4" ] && [ "$(cat "$2/orig-head" 2>/dev/null)" = "$5" ] \
+    && [ "$(cat "$2/head-name" 2>/dev/null)" = "$6" ] || return 1
+  [ "$(git -C "$1" symbolic-ref -q HEAD || true)" = "$6" ] && [ "$(git -C "$1" rev-parse HEAD)" = "$5" ] || return 1
+  for m in rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock; do
+    [ ! -e "$(git -C "$1" rev-parse --path-format=absolute --git-path "$m")" ] || return 1
+  done
+  git -C "$1" diff --cached --quiet HEAD -- 2>/dev/null
+}
+quit_dead_rebase() {
+  local d=$1 g onto born newest f t p hb ob tb hm tm flag paths orig head n=0 i auto="" kept=""
+  local -a back=() odd=() failed=()
+  g=$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-merge)
+  [ -d "$g" ] && [ ! -e "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-apply)" ] || return 1
+  [ -e "$g/head-name" ] || { quit_autostash_only "$d" "$g"; return; }
+  [ ! -e "$g/done" ] && [ -f "$g/head-name" ] && [ -f "$g/orig-head" ] && [ -f "$g/onto" ] || return 1
+  head=$(cat "$g/head-name"); orig=$(cat "$g/orig-head"); onto=$(cat "$g/onto")
+  git -C "$d" cat-file -e "$onto^{commit}" 2>/dev/null || return 1
+  born=$(mtime "$g/head-name") && [ -n "$born" ] || return 1
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1
+  newest=$(mtime "$g") && [ -n "$newest" ] || return 1
+  for f in "$g"/*; do t=$(mtime "$f") && [ -n "$t" ] || return 1; [ "$t" -le "$newest" ] || newest=$t; done
+  [ $(( $(date +%s) - newest )) -ge "$DEAD_REBASE_AGE" ] || return 1
+  # The diff goes to a file first: a process substitution's exit is never seen, and a diff that
+  # failed would read as nothing to put back.
+  paths="$g.heal.$$"
+  git -C "$d" diff -z --name-only --no-renames HEAD "$onto" > "$paths" 2>/dev/null \
+    && git -C "$d" ls-tree -r -z --name-only HEAD > "$paths.h" 2>/dev/null \
+    && git -C "$d" ls-tree -r -z --name-only "$onto" > "$paths.o" 2>/dev/null \
+    && python3 -c "$FOLD_PY" "$paths" "$(git -C "$d" config --bool core.ignorecase 2>/dev/null || echo false)" \
+         "$paths.h" "$paths.o" > "$paths.f" \
+    || { rm -f "$paths" "$paths.h" "$paths.o" "$paths.f"; return 1; }
+  rm -f "$paths.h" "$paths.o"
+  while IFS= read -r -d '' p; do
+    flag=${p:0:1}; p=${p:1}
+    hb=$(git -C "$d" rev-parse -q --verify "HEAD:$p" 2>/dev/null || true)
+    ob=$(git -C "$d" rev-parse -q --verify "$onto:$p" 2>/dev/null || true)
+    tb=$(tree_blob "$d" "$p"); tm=$(tree_mode "$d" "$p")
+    hm=$(git -C "$d" --literal-pathspecs ls-tree HEAD -- "$p" 2>/dev/null | cut -d' ' -f1)
+    if [ "$tb" = "$hb" ] && [ "$tm" = "$hm" ]; then continue; fi
+    if [ "$flag" = 1 ]; then odd+=("$p"); continue; fi
+    if [ -z "$tb" ]; then back+=("$p"); continue; fi
+    t=$(mtime "$d/$p") && [ -n "$t" ] || { odd+=("$p"); continue; }
+    if [ "$tb" != "?" ] && [ -n "$ob" ] && [ $(( t - born )) -ge -60 ] && [ $(( t - born )) -le 60 ] \
+       && { [ "$tb" = "$ob" ] || onto_prefix "$d" "$onto" "$p" "$paths"; }; then
+      back+=("$p")
+    else odd+=("$p"); fi
+  done < "$paths.f"
+  rm -f "$paths" "$paths.f"
+  if [ ${#odd[@]} -gt 0 ]; then
+    echo "$(basename "$repo"): a rebase in $d died before its first pick, but ${#odd[@]} file(s) its checkout touched hold neither HEAD's copy nor the kill's; not quit:" >&2
+    for i in "${odd[@]}"; do echo "  $i" >&2; done
+    echo "  Settle each named file, put the kill's other copies back (git -C $d checkout HEAD -- <path>), then rerun; a bare rebase --quit leaves them for the next commit" >&2
+    return 1
+  fi
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1   # a parallel heal moved it meanwhile
+  for p in ${back[@]+"${back[@]}"}; do
+    if git -C "$d" cat-file -e "HEAD:$p" 2>/dev/null; then
+      git -C "$d" --literal-pathspecs checkout -q HEAD -- "$p" && n=$((n + 1)) || failed+=("$p")
+    else
+      git -C "$d" --literal-pathspecs rm -q --cached --ignore-unmatch -- "$p" >/dev/null && rm -f -- "$d/$p" && n=$((n + 1)) || failed+=("$p")
+    fi
+  done
+  if [ ${#failed[@]} -gt 0 ]; then
+    echo "$(basename "$repo"): a rebase in $d died before its first pick; ${#failed[@]} file(s) could not be put back, so it is left open:" >&2
+    for i in "${failed[@]}"; do echo "  $i" >&2; done
+    return 1
+  fi
+  still_dead "$d" "$g" "$born" "$onto" "$orig" "$head" || return 1
+  [ ! -f "$g/autostash" ] || auto=$(cat "$g/autostash" 2>/dev/null || true)
+  git -C "$d" rebase --quit || return 1
+  [ -z "$auto" ] || kept=$(autostash_said "$d" "$auto")
+  # On stdout, ahead of the commit's own lines: a caller that reports the last line (sparks) keeps the push verdict.
+  echo "$(basename "$repo"): quit a rebase in $d that died before its first pick ($(( ($(date +%s) - born) / 3600 )) h old, HEAD its orig-head, nothing done); put back $n file(s) its checkout of onto had written or removed${kept:+; $kept}"
+  [ -z "$kept" ] || autostash_post "$d" "$kept"
+  return 0
+}
+# autostash_said <dir> <sha>: where a quit rebase's autostash went, once `rebase --quit` ran. It stores the
+# entry, or says "cannot store" and exits 0 (a parallel store's refs/stash.lock). A kill before git's reset
+# leaves the tree holding the entry's own paths as set aside: a copy then, and nothing is lost.
+autostash_said() {
+  local d=$1 a=$2
+  if [ "$(git -C "$d" rev-parse -q --verify refs/stash 2>/dev/null || true)" != "$a" ]; then
+    if autostash_in_tree "$d" "$a"; then return 0; fi   # the tree holds it: the next commit takes it
+    echo "its autostash could not be stored: the change is commit ${a:0:12} (git stash store -m autostash ${a:0:12}, then apply it)"
+  elif autostash_in_tree "$d" "$a"; then
+    echo "a copy of its autostash is in the stash as ${a:0:12}, and the tree still holds those changes — drop that entry once they are committed"
+  else
+    echo "its autostash is in the stash as ${a:0:12} (git stash show -p ${a:0:12}, apply it, then drop that entry)"
+  fi
+}
+# autostash_in_tree <dir> <sha>: 0 when the tree holds every path the entry changed as the entry has it.
+# Read literally, as finish-stuck-rebase does: a name starting `:` is pathspec magic otherwise.
+autostash_in_tree() {
+  [ -n "$(git -C "$1" diff --name-only "$2^1" "$2" 2>/dev/null)" ] \
+    && git -C "$1" diff --name-only -z "$2^1" "$2" | xargs -0 git -C "$1" --literal-pathspecs diff --quiet "$2" -- 2>/dev/null
+}
+# autostash_post <dir> <words>: the same words on the bulletin, under vault_commit's whys: the line on stdout
+# sits ahead of the commit's own, and an unattended caller (sparks) keeps only the last line (the vault-push
+# build review, 2026-12-09). Posted as the script ends: the bulletin is a tracked file of the vault, and a
+# line in it before the push would read as the dirt that blocks this run's own rebase (the landing review,
+# 2026-12-12). It names this Mac, as the entry is in no other's stash. A failed post changes nothing here.
+heal_why=""; heal_line=""; bf=""
+autostash_post() {
+  heal_why="a vault record is parked in its stash"
+  case "$2" in *"could not be stored"*) heal_why="a vault record is in no stash entry" ;; esac
+  local host; host=$(atlas 'c = atlaslib.core(); print(c.host_name() if c else "")' 2>/dev/null || true)
+  heal_line="$(basename "$1") on ${host:-$(hostname -s)}: a rebase that died was quit; $2"
+  trap at_exit EXIT
+}
+at_exit() {
+  [ -z "$bf" ] || rm -f "$bf"
+  [ -z "$heal_line" ] || python3 "$here/hooks/bulletin.py" --post "$heal_why" "$heal_line" >/dev/null 2>&1 || true
+}
+# quit_autostash_only <dir> <rebase folder>: a `rebase --autostash` killed between making its autostash and
+# writing head-name leaves the folder holding `autostash` alone, which neither `rebase --abort` nor the heal
+# below can read, and vault_commit then skips the repo for good. Quit when the entry was made from HEAD, HEAD is
+# attached, nothing else is open and the folder is untouched for DEAD_REBASE_AGE (a live rebase writes head-name
+# within moments); `rebase --quit` stores it, as finish-stuck-rebase's early branch does by hand.
+quit_autostash_only() {
+  local d=$1 g=$2 a t kept m
+  [ "$(ls -A "$g" 2>/dev/null)" = autostash ] || return 1
+  a=$(cat "$g/autostash" 2>/dev/null || true); [ -n "$a" ] || return 1
+  [ "$(git -C "$d" rev-parse -q --verify "$a^1" 2>/dev/null || true)" = "$(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null || true)" ] || return 1
+  git -C "$d" symbolic-ref -q HEAD >/dev/null || return 1
+  for m in rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock; do
+    [ ! -e "$(git -C "$d" rev-parse --path-format=absolute --git-path "$m")" ] || return 1
+  done
+  for m in "$g" "$g/autostash"; do
+    t=$(mtime "$m") && [ -n "$t" ] && [ $(( $(date +%s) - t )) -ge "$DEAD_REBASE_AGE" ] || return 1
+  done
+  git -C "$d" rebase --quit || return 1
+  [ ! -d "$g" ] || return 1
+  kept=$(autostash_said "$d" "$a")
+  echo "$(basename "$repo"): quit a rebase in $d that died making its autostash, before anything else was written${kept:+; $kept}"
+  [ -z "$kept" ] || autostash_post "$d" "$kept"
+  return 0
+}
 # refuse_busy <dir> <what was not done>: exit 1 while an operation is open in <dir>. Before any
 # commit: a `git commit` during someone's merge or cherry-pick would conclude it with our message.
+# A rebase that died before its first pick is quit first where its checkout can be undone (quit_dead_rebase).
 refuse_busy() {
-  local op; op=$(busy "$1")
-  [ -n "$op" ] || return 0
-  echo "$(basename "$repo"): $2 — a $op is in progress in $1, not started here; left as git has it." >&2
-  echo "  Settle it first: git -C $1 status (a leftover rebase, HEAD on its branch: git -C $1 rebase --quit keeps HEAD; never --abort, which resets to its orig-head)" >&2
+  local op u; op=$(busy "$1")
+  if [ "$op" = rebase ] && quit_dead_rebase "$1"; then op=$(busy "$1"); fi
+  if [ -n "$op" ]; then
+    echo "$(basename "$repo"): $2 — a $op is in progress in $1, not started here; left as git has it." >&2
+    echo "  Settle it first: git -C $1 status (a leftover rebase, HEAD on its branch: git -C $1 rebase --quit keeps HEAD; never --abort, which resets to its orig-head)" >&2
+    exit 1
+  fi
+  # Unmerged paths with no operation open: vault_commit leaves a conflict of its autostash so when git
+  # could not store the entry, or a path's reset kept failing (the vault-push build review, 2026-12-09).
+  # An `add` here would mark the markers resolved, and the push would carry them to the other Mac.
+  u=$(git -C "$1" -c core.quotePath=false diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
+  [ -n "${u// /}" ] || return 0
+  echo "$(basename "$repo"): $2 — unmerged paths in $1, conflict markers in the tree: ${u% }; left as they are." >&2
+  echo "  Resolve each by hand (the bulletin names the autostash that holds this Mac's side), then git -C $1 add them." >&2
   exit 1
 }
 # rebase_own <dir> <onto>: rebase <dir>'s branch. On a failure it ends only a rebase it can prove its
 # own (none open just before, and the open one's orig-head is the HEAD it started from), then proves
 # HEAD is back there. A rebase it cannot prove is left as git has it; no commit is ever dropped.
-# 0: rebased. 1: not rebased, the reason on stderr.
+# 0: rebased. 1: not rebased, the reason on stderr, and in $rebase_why where it is no conflict. The rebase writes a new
+# committer, so it runs under the commit's identity too (commit_id).
 rebase_own() {
   local d=$1 head op orig now
+  rebase_why=""
+  commit_id "$d" >/dev/null || { rebase_why="whose name its commits may carry cannot be told (above), so nothing was rebased"; return 1; }
   head=$(git -C "$d" rev-parse HEAD)
   op=$(busy "$d")
   if [ -n "$op" ]; then echo "  a $op is in progress in $d, not started here; left as git has it" >&2; return 1; fi
-  git -C "$d" rebase -q "$2" >/dev/null 2>&1 && return 0
+  commit_in "$d" rebase -q "$2" >/dev/null 2>&1 && return 0
   if [ "$(busy "$d")" = rebase ]; then
     orig=$(cat "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-merge)/orig-head" \
                "$(git -C "$d" rev-parse --path-format=absolute --git-path rebase-apply)/orig-head" 2>/dev/null | head -1 || true)
@@ -168,8 +431,12 @@ if [ "${1:-}" = "--open" ]; then
   fi
   git -C "$repo" check-ignore -q .claude/worktrees/x \
     || { echo "knowledge-commit: $which does not ignore .claude/worktrees/ — a worktree there would be committed as a gitlink; add it to its .gitignore first" >&2; exit 1; }
-  host=$(atlas 'c = atlaslib.core(); print(c.host_name() if c else "")')
-  [ -n "$host" ] || { echo "knowledge-commit: --open names its branch by this host, and the regatta core that knows it is missing or refuses to load (regatta check)" >&2; exit 1; }
+  host=$(atlas 'c = atlaslib.core()
+try:
+    print(c.own_word(sys.argv[1]) if hasattr(c, "own_word") else c.host_name() if c else "")   # none: a core from before it
+except c.HostWordError as e:
+    sys.exit("knowledge-commit: %s" % e)' "$repo" || true)
+  [ -n "$host" ] || { echo "knowledge-commit: --open names its branch by this host, and the regatta core that knows it is missing or refuses to load, or the scope registry does not read (regatta check)" >&2; exit 1; }
   b="claude/$host/$(date +%Y-%m-%d)-$slug"
   git -C "$repo" worktree add -q "$wt" -b "$b" main >&2
   echo "$wt"; exit 0
@@ -189,7 +456,7 @@ if [ "${1:-}" = "--in" ]; then
   # The diff a refusal wrote. Used up by any launch (launched() below): the next gated change must
   # write, and be reviewed on, a diff of its own.
   rdiff="$(git -C "$wt" rev-parse --absolute-git-dir)/claude/review.diff"
-  launched() { rm -f "$rdiff"; exit 0; }
+  launched() { rm -f "$rdiff" "$(dirname "$rdiff")/ci-asked-tip"; exit 0; }
   if [ -n "$review" ]; then
     [ -f "$rdiff" ] || { echo "knowledge-commit: run --in without --review first — it writes the diff the reviewer reads" >&2; exit 2; }
     # nanoseconds: bash 3.2's -nt compares whole seconds, and a refusal is written in the same second
@@ -199,6 +466,8 @@ if [ "${1:-}" = "--in" ]; then
   b=$(git -C "$wt" symbolic-ref --quiet --short HEAD || true)
   [[ "$b" == claude/* ]] || { echo "knowledge-commit: $wt is on '$b', not a claude/* branch" >&2; exit 1; }
   refuse_busy "$wt" "nothing committed or launched"
+  b=$(git -C "$wt" symbolic-ref --quiet --short HEAD || true)   # again: a heal may have run meanwhile
+  [[ "$b" == claude/* ]] || { echo "knowledge-commit: $wt is on '$b', not a claude/* branch" >&2; exit 1; }
   # The primary too: a fast-forward of its main past a leftover rebase is undone by the next `rebase --abort`.
   refuse_busy "$repo" "nothing committed or launched"
   if [ "${1:-}" = "-m" ]; then msgargs=(-m "$2"); shift 2
@@ -210,7 +479,7 @@ if [ "${1:-}" = "--in" ]; then
   done
   if [ $# -gt 0 ]; then git -C "$wt" add -- "$@"; else git -C "$wt" add -A; fi
   head0=$(git -C "$wt" rev-parse HEAD)
-  git -C "$wt" diff --cached --quiet || git -C "$wt" commit -q "${msgargs[@]}"
+  git -C "$wt" diff --cached --quiet || commit_in "$wt" commit -q "${msgargs[@]}"
   # This run's own commit, if it made one: it carries the caller's message, so it is never the branch's own (G21).
   mine=; [ "$(git -C "$wt" rev-parse HEAD)" = "$head0" ] || mine=$(git -C "$wt" rev-parse HEAD)
   # The primary's in_place dirt first, committed and pushed by the straight form (item 3).
@@ -270,14 +539,50 @@ if [ "${1:-}" = "--in" ]; then
     tr=()
     while IFS= read -r v; do [ -n "$v" ] && tr+=(--trailer "Co-Authored-By: $v"); done \
       < <(git -C "$wt" log --format='%(trailers:key=Co-Authored-By,valueonly,separator=%x0a)' "$mb..HEAD" | awk 'NF && !seen[$0]++')
-    if ! { git -C "$wt" reset -q --soft "$mb" && git -C "$wt" commit -q "${msgargs[@]}" ${tr[@]+"${tr[@]}"}; }; then
+    if ! { git -C "$wt" reset -q --soft "$mb" && commit_in "$wt" commit -q "${msgargs[@]}" ${tr[@]+"${tr[@]}"}; }; then
       git -C "$wt" reset -q --soft "$tip" 2>/dev/null || true
       echo "$(basename "$repo"): NOT launched — folding $b's checkpoint commits failed; the branch is back at ${tip:0:8}" >&2; exit 1
     fi
     echo "$(basename "$repo"): folded ${#ckpt[@]} checkpoint commit(s) on $b into one under the given message" >&2
   fi
-  if ! rebase_own "$wt" "$base"; then
-    echo "$(basename "$repo"): NOT launched — $b does not rebase cleanly on $base; resolve in $wt" >&2; exit 1
+  # A tip CI was asked about and has not answered yet (ci_verdict below) stays that tip: a rebase onto a main that
+  # moved meanwhile makes a new commit CI starts on again, and a repo whose main moves faster than its CI never lands.
+  # GitHub judges the merge with main and refuses a conflict, which ends the mark, so the next run rebases. A tip whose
+  # every patch main already holds is rebased all the same: its pull request merged meanwhile, and the guard below says so.
+  asked="$(dirname "$rdiff")/ci-asked-tip"
+  if [ "$online" = 1 ] && [ "$(cat "$asked" 2>/dev/null || true)" = "$(git -C "$wt" rev-parse HEAD)" ] \
+     && git -C "$wt" cherry "$base" HEAD | grep '^+' >/dev/null; then :
+  elif ! rebase_own "$wt" "$base"; then
+    echo "$(basename "$repo"): NOT launched — ${rebase_why:-$b does not rebase cleanly on $base; resolve in $wt}" >&2; exit 1
+  fi
+  pull_merged() {
+    # Fetch, discard the owner's answers on the primary that this branch carried, fast-forward.
+    # Without wharf's carried.py (G20), a plain fast-forward to what merged.
+    if [ -n "$carried" ]; then python3 "$carried" "$repo" --pull
+    elif [ "$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)" != main ]; then
+      echo "$(basename "$repo"): merged; the primary is not on main, so it was left alone — pull it by hand" >&2
+    else git -C "$repo" pull -q --ff-only origin main || echo "$(basename "$repo"): merged; the primary did not fast-forward — pull it by hand" >&2; fi
+  }
+  if [ -z "$(git -C "$wt" rev-list "$base..HEAD")" ]; then
+    # Rebase dropped every commit: $base already carries the branch's patch (e.g. a rerun after the PR's
+    # automerge workflow merged it, logbook #1588). Check here before any push so force-with-lease never
+    # recreates a remote branch GitHub deleted after the merge.
+    if [ $online = 1 ]; then
+      ready=0; (cd "$wt" && "$pr" ready >&2) || ready=$?
+      if [ $ready = 3 ]; then
+        echo "$(basename "$repo"): merged — $b's pull request merged already (pr ready names it above); nothing left to launch"
+        pull_merged; launched
+      fi
+      # No merge confirmed: an open PR, none, or a GitHub read that failed (pr says which above). Never exit 0 here, and
+      # never pull the primary on a merge nobody confirmed.
+      open=$(cd "$wt" && "$pr" status 2>/dev/null) || open=
+      case "$open" in
+        "#"*) echo "$(basename "$repo"): NOT launched — $b holds nothing $base lacks, and its pull request is still open: $(printf '%s' "$open" | tr '\n' ' '); close it, or /finish" >&2 ;;
+        *) echo "$(basename "$repo"): NOT launched — after rebasing on $base, $b holds nothing $base lacks, and no merged pull request could be confirmed; if its work landed, pull the primary by hand" >&2 ;;
+      esac
+      exit 1
+    fi
+    echo "$(basename "$repo"): nothing to launch from $b — after rebasing on $base it holds nothing $base lacks"; launched
   fi
   # Read from the base, never the branch: a launch cannot widen its own exemption (item 11).
   inplace=(); while IFS= read -r e; do inplace+=("$e"); done < <(wf_list "$base" in_place)
@@ -304,6 +609,9 @@ if [ "${1:-}" = "--in" ]; then
     echo "  them on the primary and commit with: $0 $which -m … <path>" >&2
     exit 1
   fi
+  # Records only, judged here: the two exemptions below empty acts too, and a registration or a routine's deploy is
+  # no record, so it keeps the full check. A diff that names no path is not one either.
+  records_only=0; if [ -n "$changed" ] && [ ${#acts[@]} -eq 0 ]; then records_only=1; fi
   if [ "${acts[*]-}" = repos.json ] && python3 - "$wt" "$base" "$name" <<'PY'
 import json, subprocess, sys
 wt, base = sys.argv[1:3]
@@ -317,8 +625,13 @@ try:
     # (`rc` — a permission_mode reaches the phone, review 2026-10-07) is reviewed like any change.
     ok = ok and all(set(new["repos"][k]) <= {"github", "hosts"} for k in added)
     # ...and hosts a list of machines the registry already names (a mis-merged register() once
-    # could write a scope name there)
+    # could write a scope name there): a repo's `hosts` or a scope's `berths`, so a registry that
+    # dropped the open repos' lists (scope-only-berths' rollout) still vouches for its hosts. Not
+    # the core's repo_host_policy: this vouches for names, not placement, and runs from the base
+    # alone with no core loaded (scope-hosts-readers).
     known = {h for v in old["repos"].values() if isinstance(v.get("hosts"), list) for h in v["hosts"]}
+    known |= {h for sc in (old.get("scopes") or {}).values() if isinstance(sc, dict)
+              and isinstance(sc.get("berths"), list) for h in sc["berths"]}
     ok = ok and all(isinstance(new["repos"][k].get("hosts", []), list)
                     and set(new["repos"][k].get("hosts", [])) <= known for k in added)
     # ...under this repo's own owner (github-repo's rule): a new entry gets workspace trust and a
@@ -360,43 +673,122 @@ PY
     echo "  $0 $which --in $wt --review <report> -m …" >&2
     exit 1
   fi
-  # The checks are the layer's own: its bootstrap.sh and its hooks suite (the owner's overlay layout).
-  # The checkpoint hook's suite is wharf's now (its tests/check.sh, which regatta's own `check:` line and CI run):
-  # the layer deletes its copy with its shims (B14b), so naming it here failed every code launch.
-  if [ "$role" = vault ]; then  # the live layer's check, graded on the branch's vault files
+  # pending <why>: exit 75 (EX_TEMPFAIL), neither a failure nor a launch. The commit, the review and the diff it was
+  # read on stay, so the same line run again takes up where this one stopped.
+  pending() {
+    echo "$(basename "$repo"): PENDING — $1. Nothing is merged; $b keeps its commit and its review: run the same line again" >&2
+    exit 75
+  }
+  # The checks are atlas's layer-check beside the layer's bootstrap.sh and (where present) hooks/test_hooks.sh
+  # (coding-scope S1: S6 deletes hooks/test_hooks.sh, so it runs only where the file exists).
+  lc="$here/bin/layer-check"; suite="bash hooks/test_hooks.sh"; ci=0
+  # Records only: bootstrap.sh --check --own-repo fails on the rows that judge this checkout and the vault alone, since
+  # a records branch can clear no other (six weekly runs' launches were refused on such rows). bootstrap.sh decides
+  # which rows those are. Its usage, the header comment, says whether it takes the flag: one that does not may ignore
+  # an argument it does not know, so nothing in its exit would tell, and it gets the full check, said in one line.
+  own_repo() {  # <bootstrap.sh>: prints " --own-repo" for a records-only change where that script takes it
+    [ $records_only = 1 ] || return 0
+    if awk '/^[^#]/ { exit } /--check --own-repo([^A-Za-z0-9-]|$)/ { f = 1 } END { exit !f }' "$1" 2>/dev/null
+    then printf ' --own-repo'
+    else echo "$(basename "$repo"): records only, but $1 does not take --own-repo — running its full check" >&2; fi
+  }
+  if [ "$role" = vault ]; then  # the live layer's check and layer-check --vault, graded on the branch's vault files
     layer=$(atlas 'print(atlaslib.repo("layer") or "")')
     [ -n "$layer" ] || { echo "$(basename "$repo"): NOT launched — the vault's check is the layer's, and no layer is configured" >&2; exit 1; }
     venv=$(atlas 'print(atlaslib.env_name("vault"))')   # the variable the layer's check reads the vault from
-    checks=("$venv=\"$wt\" \"$layer/bootstrap.sh\" --check")
-  elif [ $prose = 1 ]; then checks=("./bootstrap.sh --check"); else
-    checks=("bash hooks/test_hooks.sh" "./bootstrap.sh --check"); fi
+    checks=("SHEEP_DAEMON_DEAD_WARNS=1 $venv=\"$wt\" \"$layer/bootstrap.sh\" --check$(own_repo "$layer/bootstrap.sh")")
+    lc_args=(--vault .)
+  else
+    checks=()
+    if [ $prose = 0 ] && [ -f "$wt/hooks/test_hooks.sh" ]; then
+      # A command the repo's CI runs (.github/ci/line, the list wharf-runs' `check` reads; main's copy, so a launch
+      # cannot declare its own) is CI's alone, never run here (the owner, 2026-12-22: "all sessions should run any
+      # massive checks via CI by default"; the hooks suite takes 8 min and several ran at once that day).
+      if git -C "$wt" show "$base:.github/ci/line" 2>/dev/null | grep -Fx "$suite" >/dev/null; then ci=1
+      else checks+=("$suite"); fi
+    fi
+    checks+=("SHEEP_DAEMON_DEAD_WARNS=1 ./bootstrap.sh --check$(own_repo "$wt/bootstrap.sh")")
+    lc_args=(--base "$base" .)
+  fi
+  if [ $ci = 1 ] && [ $online = 0 ]; then
+    [ -n "$pr" ] || { echo "$(basename "$repo"): NOT launched — CI runs \`$suite\` here and wharf's pr, which opens the pull request CI judges, is not installed" >&2; exit 1; }
+    pending "CI runs \`$suite\` and this host does not reach the pull request's CI (offline)"
+  fi
   log=$(mktemp)
+  # bootstrap.sh --check runs with SHEEP_DAEMON_DEAD_WARNS=1 (set on that check alone, never the hooks suite): keel's
+  # `sheep check`, which it runs, then prints a dead sessionpipe control daemon as a `note: control daemon DOWN` line,
+  # not a failure, and the loop passes that note on to stderr, so the landing says it. The daemon flaps under load on a busy Mac
+  # (2026-12-19: 22 `sessionpipe wait` clients, answered 6/6 asks then missed 5/5 a minute later), and a host
+  # fault unrelated to the change being landed refused 5 launches that day. The owner's word (2026-12-19): read
+  # "control daemon DEAD" as a warning on this road, every other bootstrap --check item still fails. Only this road
+  # sets the flag; a bare `bootstrap.sh --check` elsewhere keeps failing on a dead daemon.
+  # rows [red]: the log's lines worth a reader: the daemon's note, each row --own-repo demoted and, with `red`, each
+  # failing row, with the details under it. bootstrap.sh marks the row alone and indents its details by ten, where the
+  # repo, the key or the file is named (a detail that is `ok` stays out). It only informs, so it never ends the run: in
+  # a UTF-8 locale macOS's awk dies on a byte that is no character.
+  rows() {
+    LC_ALL=C awk -v red="${1:-}" '/note: control daemon DOWN/ { print; d = 0; next }
+         /--own-repo demoted it/ || (red != "" && /^⚠/) { print; d = 1; next }
+         d && /^          / { if ($1 != "ok") print; next } { d = 0 }' "$log" >&2 || true
+  }
   for c in "${checks[@]}"; do
     if ! (cd "$wt" && eval "$c") >"$log" 2>&1; then
       echo "$(basename "$repo"): NOT launched — the check failed: $c" >&2
+      rows red   # before the tail: bootstrap.sh prints a budget's row dozens of rows before its last
       tail -15 "$log" >&2; rm -f "$log"; exit 1
     fi
+    rows
   done
+  if ! (cd "$wt" && python3 "$lc" "${lc_args[@]}") >"$log" 2>&1; then
+    echo "$(basename "$repo"): NOT launched — the check failed: layer-check ${lc_args[*]}" >&2
+    tail -15 "$log" >&2; rm -f "$log"; exit 1
+  fi
   rm -f "$log"
+  # ci_verdict: wharf-runs' `check` asks the PR's CI about the pushed tip and waits KNOWLEDGE_CI_WAIT minutes (8: a
+  # session's shell call ends at 10). It returns on a green alone. Its exit 3 is a green with commands of the
+  # contract's line CI does not run, none of them this road's, unless the suite itself is among them.
+  ci_verdict() {
+    local out rc=0 chk said tip; tip=$(git -C "$wt" rev-parse HEAD)
+    chk=$(peer check)
+    [ -n "$chk" ] || { echo "$(basename "$repo"): NOT launched — CI runs \`$suite\` here and wharf-runs' check, which reads its verdict, is not installed" >&2; exit 1; }
+    echo "$(basename "$repo"): \`$suite\` is CI's here; waiting up to ${KNOWLEDGE_CI_WAIT:-8} min for the pull request's verdict" >&2
+    mkdir -p "$(dirname "$asked")"; echo "$tip" > "$asked"
+    out=$(mktemp)
+    "$chk" "$wt" --ci-no-merge --ci-full --ci-wait "${KNOWLEDGE_CI_WAIT:-8}" >"$out" 2>&1 </dev/null || rc=$?
+    said=$(grep -E '^(PENDING CI|REFUSED|FAILED|INTERRUPTED)' "$out" | tail -1 || true)
+    if [ $rc = 3 ] && grep -F "UNRUN" "$out" | grep -F "$suite" >/dev/null; then rc=1; said="CI gave no verdict on \`$suite\`"; fi
+    [ -n "$said" ] || said=$(tail -1 "$out")
+    case $rc in
+      0|3) rm -f "$out" "$asked"; return 0 ;;
+      4|75) rm -f "$out"; pending "${said:-no CI verdict on ${tip:0:8} yet}" ;;
+    esac
+    # Any other end: the next run rebases first, which is what "main moved" asks for.
+    rm -f "$asked"
+    echo "$(basename "$repo"): NOT launched — CI: ${said:-check exited $rc} ($b is pushed, its PR held)" >&2
+    tail -15 "$out" >&2; rm -f "$out"; exit 1
+  }
   # The rebase moved the branch; the check above ran on exactly what launches.
   pre=$(git -C "$wt" rev-parse "$base")
   if [ $online = 1 ]; then
     git -C "$wt" push -q --force-with-lease -u origin "$b" 2>&1 >&2 \
       || { echo "$(basename "$repo"): NOT launched — push of $b refused; rerun the same line (the review still counts)" >&2; exit 1; }
+    [ $ci = 0 ] || ci_verdict   # the PR is held until this answers: nothing below merges a tip CI has not judged
     body=()
     if [ -n "$review" ]; then  # the commits, then the review: the PR says it was read before it merged
-      bf=$(mktemp); trap 'rm -f "$bf"' EXIT
+      bf=$(mktemp); trap at_exit EXIT
       { git -C "$wt" log --reverse --format='%s%n%n%b' "$base..HEAD"; printf '\n## Review before launching\n\n'; cat "$review"; } > "$bf"
       body=(--body-file "$bf")
     fi
-    if (cd "$wt" && "$pr" ready "${body[@]+"${body[@]}"}" >&2) && (cd "$wt" && "$pr" merge); then
-      # Fetch, discard the owner's answers on the primary that this branch carried, fast-forward.
-      # Without wharf's carried.py (G20), a plain fast-forward to what merged.
-      if [ -n "$carried" ]; then python3 "$carried" "$repo" --pull
-      elif [ "$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)" != main ]; then
-        echo "$(basename "$repo"): merged; the primary is not on main, so it was left alone — pull it by hand" >&2
-      else git -C "$repo" pull -q --ff-only origin main || echo "$(basename "$repo"): merged; the primary did not fast-forward — pull it by hand" >&2; fi
-      launched
+    ready=0; (cd "$wt" && "$pr" ready "${body[@]+"${body[@]}"}" >&2) || ready=$?
+    if [ $ready = 3 ]; then
+      # pr ready's ALREADY_MERGED: the branch holds nothing origin/main lacks and GitHub names its merged pull request.
+      # A rerun whose rebase dropped every commit ended above (logbook #1588); this is origin/main reaching this HEAD
+      # since. The PR is merged, never "open": say so from GitHub's word and pull as after our own merge.
+      echo "$(basename "$repo"): merged — $b's pull request merged already (pr ready names it above); nothing left to launch"
+      pull_merged; launched
+    fi
+    if [ $ready = 0 ] && (cd "$wt" && "$pr" merge); then
+      pull_merged; launched
     fi
     echo "$(basename "$repo"): NOT merged — $b is pushed with its PR open; rerun the same line (the review still counts), or /finish" >&2; exit 1
   fi
@@ -424,9 +816,15 @@ fi
 branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)
 [ "$branch" = main ] || { echo "knowledge-commit: $repo is on '$branch', not main — refusing" >&2; exit 1; }
 refuse_busy "$repo" "nothing committed"
+branch=$(git -C "$repo" symbolic-ref --quiet --short HEAD || true)   # again: a heal may have run meanwhile
+[ "$branch" = main ] || { echo "knowledge-commit: $repo is on '$branch', not main — refusing" >&2; exit 1; }
 if [ "${1:-}" = "-m" ]; then msgargs=(-m "$2"); shift 2
 elif [ -f "${1:-}" ]; then msgargs=(-F "$1"); shift
 else echo "knowledge-commit: need -m <msg> or a message file" >&2; exit 2; fi
+if [ "${REDACTIONS_RELEASE:-}" = 1 ] && [ $# -eq 0 ]; then
+  echo "knowledge-commit: a redaction release requires explicit note paths — nothing committed" >&2
+  exit 2
+fi
 if [ ${#inplace[@]} -gt 0 ]; then
   # On the workflow: records only. A path may come absolute (bin/sparks passes them so).
   real=$(cd "$repo" && pwd -P); paths=(); gated=()
@@ -465,10 +863,19 @@ if [ ${#inplace[@]} -gt 0 ]; then
     done
   fi
 elif [ $# -gt 0 ]; then git -C "$repo" add -- "$@"; else git -C "$repo" add -A; fi
-if git -C "$repo" diff --cached --quiet; then
+# a release commits only its notes (--only, below), so it judges only them: an unrelated staged change
+# beside notes that match HEAD would otherwise reach a commit with nothing to take
+if { [ "${REDACTIONS_RELEASE:-}" = 1 ] && git -C "$repo" --literal-pathspecs diff --quiet HEAD -- "$@"; } ||
+   git -C "$repo" diff --cached --quiet; then
   echo "knowledge-commit: nothing to commit in $repo"
 else
-  git -C "$repo" commit -q "${msgargs[@]}"
+  if [ "${REDACTIONS_RELEASE:-}" = 1 ]; then
+    # The hook's release exemption belongs only to these notes. --only gives the hook and
+    # commit their selected paths while preserving unrelated changes in the caller's index.
+    commit_in "$repo" --literal-pathspecs commit -q --only "${msgargs[@]}" -- "$@"
+  else
+    commit_in "$repo" commit -q "${msgargs[@]}"
+  fi
   git -C "$repo" log -1 --format='%h %s' | sed "s|^|$(basename "$repo") |"
 fi
 [ -n "${KNOWLEDGE_NO_PUSH:-}" ] && exit 0
@@ -486,7 +893,7 @@ if [ -n "$(git -C "$repo" rev-list main..origin/main)" ]; then
     exit 0
   fi
   if ! rebase_own "$repo" origin/main; then
-    echo "$(basename "$repo"): committed, NOT pushed — main diverged from origin and the rebase conflicts; resolve by hand" >&2
+    echo "$(basename "$repo"): committed, NOT pushed — ${rebase_why:-main diverged from origin and the rebase conflicts; resolve by hand}" >&2
     exit 0
   fi
 fi

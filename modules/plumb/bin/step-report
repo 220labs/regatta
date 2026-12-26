@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""step-report — who moved each step of the queue, from the queue's own records (queue-root-cause S20-S27).
+
+  step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--since T] [--until T] [--days N] [--json]
+  step-report capture [--scope NAME]
+
+Today it says how much of each input the scope may read, and whether a window is all there; the measures are S22 to
+S27's. Read-only: `capture` alone writes, a dated copy of what this host's logs and the moves log say, on this host.
+
+  --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
+            confidential scope's name, its own lines alone. `capture` without it takes `*` and each confidential scope
+            with a listed checkout of its own here; an open scope's is `*`'s
+  --logs    a folder holding queue.jsonl and attempts.jsonl, a capture, or captures brought from another host (default:
+            this host's logs and captures); a log it lacks is `null`, not zero
+  --moves   the moves log, as `dispatch-queue moves --json` prints it
+  --since, --until, --days   the window [since, until), in UTC: 2026-12-25 (its midnight), 2026-12-25T07:30Z or an epoch.
+            Two of the three at most; 14 days by default, from --since where it stands alone, else up to --until or now
+
+What makes a window complete, and where captures lie: lib/step_capture.py. `install.sh --schedule-captures` takes two a
+week. The words of the counts are lib/step_report.py's. What it prints names no repo, scope, host, path or text of a line.
+Exit 1: a fault of its own; 2: the arguments; 3: the registry is absent, torn or malformed, or lacks the scope; 4: an
+input does not read, or a capture was not written or holds no fresh, audited moves log (what did read is saved).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NoReturn, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load plumb's lib finds the core
+import find_core  # noqa: E402
+
+find_core.require()
+import common  # noqa: E402
+import step_capture  # noqa: E402
+import step_report  # noqa: E402
+
+HERE = Path.home() / "Library" / "Logs" / "claude-weekly"
+DAYS = 14
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        self.exit(2, "step-report: the arguments do not read (--help)\n")   # argparse's words repeat what was typed
+
+
+def instant(text: str) -> int:
+    """TEXT as an epoch; a time with no zone but a date's midnight is refused."""
+    if re.fullmatch(r"[0-9]{9,10}", text):
+        return int(text)
+    form = "%Y-%m-%d" if len(text) == 10 else "%Y-%m-%dT%H:%MZ" if len(text) == 17 else "%Y-%m-%dT%H:%M:%SZ"
+    return int(dt.datetime.strptime(text, form).replace(tzinfo=dt.timezone.utc).timestamp())
+
+
+def window(a: argparse.Namespace) -> Optional[tuple[int, int]]:
+    """[since, until) of the arguments, None where they name none."""
+    days = DAYS if a.days is None else a.days
+    if None not in (a.since, a.until, a.days) or not 1 <= days <= 366:
+        return None
+    long = days * step_capture.DAY
+    until = a.until if a.until is not None else a.since + long if a.since is not None else int(time.time())
+    since = a.since if a.since is not None else until - long
+    return (since, until) if since < until else None
+
+
+def queue(args: list[str]) -> tuple[Optional[int], bytes]:
+    """dispatch-queue's exit and output, None where it did not answer."""
+    tool = common.tool("dispatch-queue")
+    try:
+        r = subprocess.run([str(tool), *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=600) if tool else None
+    except (OSError, subprocess.SubprocessError):
+        r = None
+    return (r.returncode, r.stdout) if r else (None, b"")
+
+
+def capture(name: Optional[str]) -> int:
+    fence, code = step_report.Fence(common, step_report.OPEN if name is None else name), 0
+    names = [step_report.OPEN, *sorted(fence.secret)] if name is None else [name]
+    for i, scope in enumerate(names, 1):
+        try:
+            fence = step_report.Fence(common, scope if scope in fence.secret else step_report.OPEN)
+            root = next(iter(step_capture.roots(fence, HERE)), None)
+            if root is None and name is None:
+                print("capture %d: no listed checkout of its own here, passed over" % i)
+                continue
+            if root is None:
+                raise step_report.Refused("the scope has no listed checkout of its own here", 4)
+            c = step_capture.take(fence, HERE, root, (os.environ.get("DISPATCH_HOST") or common.host_name()).lower(),
+                                  int(time.time()), queue, time.time)
+        except step_report.Refused as x:
+            print("step-report: capture %d: %s" % (i, x), file=sys.stderr)
+            code = x.code
+            continue
+        print("capture %d: moves %s, audit %s" % (i, c.moves, c.audit))
+        code = code if c.moves == "read" and c.audit in step_capture.WHOLE else code or 4
+    return code
+
+
+def measure(a: argparse.Namespace, since: int, until: int) -> dict:
+    fence = step_report.Fence(common, a.scope)
+    folders = a.logs or [HERE, *(r for r in step_capture.roots(fence, HERE) if a.scope in fence.secret and r.is_dir())]
+    read = step_capture.load(fence, folders, a.moves)
+    kind = "fleet" if a.scope == step_report.OPEN else "confidential" if a.scope in fence.secret else "open"
+    return {"v": 1, "scope_kind": kind, "inputs": read.inputs, "window": {"since": since, "until": until},
+            "captures": [{k: v for k, v in c._asdict().items() if k not in ("host", "scope", "home", "listed")} for c in read.captures],
+            "rows": {k: sum(since <= (step_capture.stamp(r.line) or 0) < until for r in rows) for k, rows in read.rows.items()},
+            "coverage": step_capture.coverage(read, since, until)}
+
+
+def main() -> int:
+    p = Parser(prog="step-report", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+               allow_abbrev=False)
+    p.add_argument("verb", nargs="?", choices=["capture"])
+    p.add_argument("--scope")
+    p.add_argument("--logs", action="append", type=Path)
+    p.add_argument("--moves", action="append", type=Path)
+    p.add_argument("--since", type=instant)
+    p.add_argument("--until", type=instant)
+    p.add_argument("--days", type=int)
+    p.add_argument("--json", action="store_true")
+    a = p.parse_args()
+    span = window(a)
+    if span is None or (a.verb and (a.logs or a.moves or a.json or {a.since, a.until, a.days} != {None})):
+        p.error("")
+    try:
+        if a.verb:
+            return capture(a.scope)
+        a.scope, a.moves = step_report.OPEN if a.scope is None else a.scope, a.moves or []
+        out = measure(a, *span)
+    except step_report.Refused as x:
+        print("step-report: %s" % x, file=sys.stderr)
+        return x.code
+    except Exception as x:  # cq: broad-except a traceback would print the input's path
+        print("step-report: failed (%s)" % type(x).__name__, file=sys.stderr)
+        return 1
+    if a.json:
+        print(json.dumps(out, sort_keys=True))
+        return 0
+    for kind, slices in out["inputs"].items():
+        for i, counts in enumerate(slices, 1):
+            print("%s %d: %s" % (kind, i, "not here" if counts is None else ", ".join("%s %d" % x for x in counts.items())))
+    got = out["coverage"]
+    print("window: %s, %d capture(s), %s; moves %s; writers: %s; contradictory %d, lost %d, local %d" % (
+        "complete" if got["complete"] else "NOT complete", len(out["captures"]),
+        ", ".join("%s %d" % x for x in out["rows"].items()), "covered" if got["moves"] else "not covered",
+        ", ".join("%s %d" % x for x in got["writers"].items()), got["contradictory"], got["lost"], got["local"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

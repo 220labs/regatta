@@ -7,12 +7,12 @@
     gate check                         every table validates (the core's, the module's beside it, each
                                        module's own), overrides ignored
 
-From Python (the same loader bin/jev uses):
+From Python (the core's loader, as for bin/jev):
 
-    from importlib.machinery import SourceFileLoader
-    gate = SourceFileLoader("gate", "<regatta checkout>/modules/regatta/bin/gate").load_module()
+    gate = common.load_source("gate", "<regatta checkout>/modules/regatta/bin/gate")
     row = gate.resolve("sparks.shape")             # None when off + skip; GateOff when off + fail
     cmd = ["claude", "-p", *gate.claude_flags(row)]  # --model, and --effort when the row sets one
+    subprocess.run(cmd, input=prompt, env=gate.claude_env())  # a token login's token too (claude_env)
     r = gate.classify("sparks.redact", {"s1": "…"}, "Is this sentence sensitive?",
                       {"yes": "…", "no": "…"}, context=DEFINITION, source="notes",
                       approved={"typesafe": "<owner>, 2026-10-04: …"})
@@ -24,6 +24,11 @@ settings/models.json, so moving a step to Jev, Claude, a smaller model or (later
 only reader of the table; scripts call resolve() for generation and classify() for judgments.
 
 The table: `defaults.<provider>` gives model, effort, threshold; `sites.<site>` is one row.
+- Role rows use kind=role, shapes={provider: {model, effort} | "off"}, prefer=other|same,
+  and optional arms={token: {provider, model, effort}}. resolve_role selects an installed shape
+  whose caller-supplied limits judge passes, ending at the builder for prefer=other. A whole role
+  may set provider=off. No provider defaults are inherited. GATE_<SITE>_SHAPES and _ARMS take JSON;
+  _PREFER and _WHEN_OFF take words. The existing non-role rows retain their rules below.
 - kind      generate | review | classify | media
 - provider  always written on the row, never inherited: the approval quote and the bench bind to
             the vendor, and a flip that moves data must be a visible edit. Per kind:
@@ -50,7 +55,7 @@ Overrides, one variable per site and key: GATE_<SITE>_<KEY>, the site upper-case
 `-` as `_`, KEY one of PROVIDER, MODEL, EFFORT, THRESHOLD, BATCH, WHEN_OFF (GATE_SPARKS_SHAPE_MODEL=
 sonnet, GATE_REVIEW_GATE_MERGE_EFFORT=low; `none` removes the key, as in `set`). load() applies them
 after reading the file and before validating it, so an override validates like a written row and
-an error names the variable. Any other GATE_* variable but GATE_TABLE and GATE_LOG raises — one that
+an error names the variable. Any other GATE_* variable but GATE_TABLE, GATE_LOG and GATE_ACCOUNT raises — one that
 names a site of another table (a module's) is left to that table's load: a typo
 must never quietly run the table's row. `check` refuses two sites whose variable names collide;
 `show` marks an overridden value (env); classify logs the site's overrides; `set` never writes one. Unknown keys, providers and kinds raise; a missing row raises — never a default
@@ -66,7 +71,9 @@ classify(): items in, a label per item out. `labels` is {label: description}, 2-
   with an enum of the labels per id (probed 2026-10-04 on 2.1.289: the answer arrives in
   `structured_output`; `result` is parsed when it does not). p is None: Claude gives a label,
   and nobody applies a threshold to it. Every id must carry a listed label; one retry, then
-  GateError — a missing id is never read as "no".
+  GateError — a missing id is never read as "no". `reason=True` (scope-judge-override, 2026-11-19)
+  asks each id for {label, reason}, the reason one line why, and returns it as the item's `reason`; a
+  reply of a bare label still reads, its reason None. The Jev adapter gives none (reason None).
 - Guarded sources (bin/jev's GUARDED, one home): `approved` is a dict keyed by vendor
   (typesafe, anthropic, openai, google); the resolved vendor's quote is required and logged. A repo of a
   confidential scope (the registry's `scopes`) is guarded the same way for every vendor but
@@ -84,13 +91,13 @@ import difflib
 import json
 import os
 import re
+import shutil
 import socket
 import functools
 import subprocess
 import sys
 import threading
 import time
-from importlib.machinery import SourceFileLoader
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The table: GATE_TABLE (a suite, one shell — never exported, or `set`'s on-main guard is off),
@@ -107,6 +114,7 @@ TABLE = CONFIG_TABLE if os.path.lexists(CONFIG_TABLE) else DEFAULT_TABLE
 # neither is refused. GATE_TABLE or an explicit table is that file alone: a suite sees its own rows.
 DEFAULT_MARK = " (module default)"
 PROVIDERS = {
+    "role": ("claude", "codex", "antigravity", "off"),
     "generate": ("claude", "codex", "antigravity", "off"),
     "review": ("claude", "codex", "antigravity", "off"),
     "classify": ("jev", "claude", "codex", "off"),
@@ -117,8 +125,36 @@ ROW_KEYS = ("kind", "provider", "model", "effort", "threshold", "batch", "when_o
 DEFAULT_KEYS = ("model", "effort", "threshold", "batch")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ENV_KEYS = ("provider", "model", "effort", "threshold", "batch", "when_off")
-ENV_OWN = ("GATE_TABLE", "GATE_LOG")  # the gate's own variables, never an override
+ROLE_KEYS = ("kind", "provider", "shapes", "prefer", "arms", "when_off", "bench", "note")
+ROLE_ENV_KEYS = ("provider", "shapes", "prefer", "arms", "when_off")
+ENV_OWN = ("GATE_TABLE", "GATE_LOG", "GATE_ACCOUNT")  # the gate's own variables, never an override
 CLAUDE_TIMEOUT = 600
+
+
+def _load_source(name, path):
+    """The core's common.load_source, copied for a file that runs without the core: load_module() without
+    load_module(), which Python 3.15 removed. The core's check holds the two bodies equal (tests/load_source.py)."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_file_location(name, str(path), loader=loader)
+    mod = sys.modules.get(name)
+    fresh = mod is None
+    if fresh:
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+    else:
+        mod.__spec__, mod.__file__, mod.__loader__ = spec, spec.origin, loader
+        if spec.cached is not None:
+            mod.__cached__ = spec.cached
+    try:
+        loader.exec_module(mod)  # cq: path-load the loader itself
+    except BaseException:  # cq: broad-except re-raised, a fresh entry dropped first
+        if fresh:
+            sys.modules.pop(name, None)
+        raise
+    return sys.modules[name]
 
 
 class GateError(RuntimeError):
@@ -276,6 +312,9 @@ def validate(t, name="settings/models.json"):
         if not isinstance(row, dict):
             errs.append("%s: a row is an object" % where)
             continue
+        if row.get("kind") == "role":
+            errs += ["%s: %s" % (where, e) for e in _role_values(row)]
+            continue
         kind, prov = row.get("kind"), row.get("provider")
         if not isinstance(kind, str) or kind not in PROVIDERS:  # a list would raise TypeError, not this
             errs.append("%s: kind must be one of %s, not %r" % (where, ", ".join(PROVIDERS), kind))
@@ -287,6 +326,76 @@ def validate(t, name="settings/models.json"):
         if row.get("when_off", "fail") not in ("fail", "skip"):
             errs.append("%s: when_off is fail or skip, not %r" % (where, row["when_off"]))
         errs += ["%s: %s" % (where, e) for e in _values(row, ROW_KEYS)]
+    return errs
+
+
+def _role_values(row):
+    errs = _values(row, ROLE_KEYS)
+    if "provider" in row and row["provider"] != "off":
+        errs.append("provider on a role is off or absent; shapes select the provider")
+    if row.get("when_off", "fail") != "fail":
+        # every role's caller needs its shape: a skipped role would read as an off one, a hold, not a skip
+        errs.append("when_off on a role is fail (a role has no skip)")
+    if row.get("prefer") not in ("same", "other"):
+        errs.append("prefer is same or other")
+    shapes = row.get("shapes")
+    if not isinstance(shapes, dict) or not shapes:
+        errs.append("shapes is a non-empty provider map")
+        shapes = {}
+    for provider, shape in shapes.items():
+        if provider not in PROVIDERS["role"][:-1]:
+            errs.append("shapes.%s: unknown role provider" % provider)
+        if shape == "off":
+            continue
+        if not isinstance(shape, dict):
+            errs.append("shapes.%s: a model/effort object or off" % provider)
+            continue
+        errs += ["shapes.%s: %s" % (provider, e) for e in _values(shape, ("model", "effort"))]
+        if not all(k in shape for k in ("model", "effort")):
+            errs.append("shapes.%s: model and effort are required" % provider)
+    arms = row.get("arms", {})
+    if not isinstance(arms, dict):
+        return errs + ["arms is a map arm -> provider/model/effort"]
+    for arm, shape in arms.items():
+        if not isinstance(shape, dict):
+            errs.append("arms.%s: an object" % arm)
+            continue
+        errs += ["arms.%s: %s" % (arm, e) for e in _values(shape, ("provider", "model", "effort"))]
+        if not isinstance(shape.get("provider"), str) or shape["provider"] not in shapes \
+                or not all(k in shape for k in ("model", "effort")):
+            errs.append("arms.%s: a shaped provider, model and effort are required" % arm)
+    return errs
+
+
+def _shipped_gaps(module, path):
+    """Errors for a config-dir table PATH that drops what MODULE's shipped table holds. That table replaces the shipped
+    one whole (module_table), so a role site it lacks, or a build arm it lacks or moves to another provider, passes
+    validate() and then fails every reader at run time (a vendor.build with no arms: no drawn word reads)."""
+    d = _module_dirs().get(module)
+    shipped = os.path.join(d, "settings", "models.json") if d else ""
+    if not shipped or not os.path.exists(shipped) or os.path.realpath(shipped) == os.path.realpath(path):
+        return []
+    try:
+        with open(shipped) as f:
+            base = json.load(f).get("sites") or {}
+        with open(path) as f:
+            own = json.load(f).get("sites") or {}
+    except (OSError, ValueError, AttributeError):
+        return []   # a table that does not read fails its own load
+    errs = []
+    for site, row in base.items():
+        if not isinstance(row, dict) or row.get("kind") != "role":
+            continue
+        mine = own.get(site)
+        if not isinstance(mine, dict) or mine.get("kind") != "role":
+            errs.append("%s: role site %s is missing (this table replaces %s whole)" % (_rel(path), site, _rel(shipped)))
+            continue
+        arms = mine.get("arms") if isinstance(mine.get("arms"), dict) else {}
+        for arm, shape in (row.get("arms") or {}).items():
+            got = arms.get(arm)
+            if not isinstance(got, dict) or got.get("provider") != shape.get("provider"):
+                errs.append("%s: %s.arms.%s is missing or not under %s, as the shipped table has it"
+                            % (_rel(path), site, arm, shape.get("provider")))
     return errs
 
 
@@ -313,6 +422,11 @@ def env_name(site, key):
 def _env_value(key, s):
     if s in ("none", "null"):
         return None
+    if key in ("shapes", "arms"):
+        try:
+            return json.loads(s)
+        except ValueError as ex:
+            raise GateError("%s needs a JSON object" % key) from ex
     return _value(s) if key in ("threshold", "batch") else s
 
 
@@ -323,17 +437,19 @@ def _apply_env(t, name, environ=None, elsewhere=()):
     sites = t.get("sites") if isinstance(t, dict) else None
     known = {}
     if isinstance(sites, dict):
-        known = {env_name(s, k): (s, k) for s in sites for k in ENV_KEYS}
-    theirs = {env_name(s, k) for s in elsewhere for k in ENV_KEYS} - set(known)
+        known = {env_name(s, k): (s, k) for s, row in sites.items()
+                 for k in (ROLE_ENV_KEYS if isinstance(row, dict) and row.get("kind") == "role" else ENV_KEYS)}
+    theirs = {env_name(s, k) for s in elsewhere for k in set(ENV_KEYS + ROLE_ENV_KEYS)} - set(known)
     over = {}
     for var in sorted(environ):
         if not var.startswith("GATE_") or var in ENV_OWN or var in theirs:
             continue
         if var not in known:
             near = difflib.get_close_matches(var, list(known), 1)
-            raise GateError("%s names no site and key in %s — GATE_<SITE>_<KEY>, KEY one of %s%s; "
-                            "unset it or fix the name, the table's row is not run in its place"
+            raise GateError("%s names no site and key in %s — GATE_<SITE>_<KEY>, KEY one of %s for a row, "
+                            "%s for a role%s; unset it or fix the name, the table's row is not run in its place"
                             % (var, name, ", ".join(k.upper() for k in ENV_KEYS),
+                               ", ".join(k.upper() for k in ROLE_ENV_KEYS),
                                " (did you mean %s?)" % near[0] if near else ""))
         site, key = known[var]
         row = sites[site]
@@ -353,14 +469,15 @@ def _blame(err, name, over):
         pre = "%s: sites.%s: " % (name, site)
         if err.startswith(pre):
             for k, var in keys.items():
-                if err[len(pre):].startswith(k + " "):
+                if err[len(pre):].startswith((k + " ", k + ".")):
                     return "%s (from %s)" % (err, var)
     return err
 
 
 def _read(path, name):
     try:
-        raw = open(path).read()
+        with open(path) as f:
+            raw = f.read()
     except OSError as e:
         raise GateError("%s: cannot read: %s" % (name, e.strerror))
     try:
@@ -440,6 +557,8 @@ def resolve(site, table=None):
         raise GateError("%s: no row for %s — a call site needs its row before it runs" % (name, site))
     if row["kind"] == "media":
         raise GateError("%s: sites.%s is a media row: a declaration, no adapter calls it" % (name, site))
+    if row["kind"] == "role":
+        raise GateError("%s: sites.%s is a role: use resolve_role" % (name, site))
     if row["provider"] == "off":
         if row.get("when_off", "fail") == "skip":
             return None
@@ -452,6 +571,43 @@ def resolve(site, table=None):
     if over.get(site):
         out["env"] = {v: os.environ[v] for v in over[site].values()}
     return out
+
+
+def role_row(site, table=None):
+    """A role's whole row, with the same validation and overrides as ordinary sites."""
+    t = load(table)
+    row = t["sites"].get(site)
+    if not row or row.get("kind") != "role":
+        raise GateError("%s: no role row for %s" % (_rel(_path(table)), site))
+    return row
+
+
+def resolve_role(site, builder_provider, *, table=None, installed=None, limits=None, arm=None):
+    """Select a role shape. INSTALLED(provider) and LIMITS(provider) return eligibility booleans.
+    The caller supplies its limits judge; no eligibility probe starts a model process. An arm names
+    an exact build shape and never changes vendors. Disabled or exhausted providers never fall back.
+    """
+    row = role_row(site, table)
+    if row.get("provider") == "off":
+        if row.get("when_off", "fail") == "skip":
+            return None
+        raise GateOff("%s is off" % site)
+    shapes = row["shapes"]
+    pinned = row.get("arms", {}).get(arm) if arm else None
+    if arm and pinned is None:
+        raise GateError("%s: no build arm %s" % (site, arm))
+    order = [p for p in shapes if p != builder_provider]
+    order = [builder_provider] + order if row["prefer"] == "same" else order + [builder_provider]
+    installed = installed or (lambda p: shutil.which({"antigravity": "agy"}.get(p, p)) is not None)
+    limits = limits or (lambda p: True)
+    for provider in order:
+        shape = shapes.get(provider, "off")
+        if shape == "off" or (pinned and pinned["provider"] != provider):
+            continue
+        if installed(provider) and limits(provider):
+            return dict(pinned or shape, site=site, provider=provider,
+                        fallback="same" if provider == builder_provider else "other")
+    raise GateOff("%s: no installed, enabled provider within its limits" % site)
 
 
 def claude_flags(row):
@@ -475,12 +631,14 @@ _JEV, _JEV_LOCK = None, threading.Lock()
 
 
 def _jev_module():
-    """bin/jev, loaded once: review-gate classifies from 8 threads, and load_module() run
-    concurrently can drop the module from sys.modules under another thread (Python 3.9)."""
+    """bin/jev, loaded once, under this lock: review-gate classifies from 8 threads, and two loads
+    of one name at once can drop the module from sys.modules under another thread (load_module() on
+    Python 3.9 did; load_source holds no import lock at all). jev reaches the core itself, so this
+    file loads it with its own copy."""
     global _JEV
     with _JEV_LOCK:
         if _JEV is None:
-            _JEV = SourceFileLoader("jev", os.path.join(HERE, "jev")).load_module()
+            _JEV = _load_source("jev", os.path.join(HERE, "jev"))
         return _JEV
 
 
@@ -499,8 +657,9 @@ def _log(rec):
 
 
 def classify(site, items, ask, labels, context=None, source=None, approved=None, caller=None,
-             timeout=None, attempts=None, table=None):
-    """{items: {id: {label, p}}, provider, model, cost_usd, ms}; None when off + skip."""
+             timeout=None, attempts=None, table=None, reason=False):
+    """{items: {id: {label, p}}, provider, model, cost_usd, ms}; None when off + skip. REASON: each item
+    also carries `reason`, one line why (Claude's; None from Jev or a reply that gave none)."""
     if not isinstance(items, dict) or not items:
         raise GateError("%s: items is a non-empty map id -> text" % site)
     if not isinstance(labels, dict) or not 2 <= len(labels) <= 255:
@@ -532,7 +691,7 @@ def classify(site, items, ask, labels, context=None, source=None, approved=None,
             out = _classify_jev(jev, row, items, ask, labels, context, source, quote, caller or site,
                                 timeout, attempts)
         elif prov == "claude":
-            out = _classify_claude(row, items, ask, labels, context, timeout)
+            out = _classify_claude(row, items, ask, labels, context, timeout, reason, attempts, source=source)
         else:
             raise GateError("%s: provider %s has no classify adapter yet" % (site, prov))
     except Exception as e:
@@ -543,18 +702,23 @@ def classify(site, items, ask, labels, context=None, source=None, approved=None,
         raise GateError("%s: %s" % (site, e))
     out.update(provider=prov, ms=int((time.time() - t0) * 1000))
     rec.update(status="ok", model=out.get("model"), cost_usd=out["cost_usd"], ms=out["ms"])
+    if out.get("model_served"):
+        rec["model_served"] = out["model_served"]
     _log(rec)
     return out
 
 
-def vet(row, source, approved=None):
+def vet(row, source, approved=None, allowlisted=False):
     """The guarded-source rule for a resolved ROW sending data from SOURCE (a repo name): the vendor's
     quote from APPROVED when one is needed, else None; GateError when it is needed and missing. A
     guarded source needs it for every vendor; a confidential scope's repo (or an unknown source while a
-    scope is confidential, or any while the registry is unreadable) for every vendor but Anthropic."""
+    scope is confidential, or any while the registry is unreadable) for every vendor but Anthropic.
+    ALLOWLISTED: the caller (wharf's council, harness's research mode for it) read bin/jev's council_scope and
+    found SOURCE's scopes naming this row's provider — the owner's standing yes for the confidential part alone
+    (2026-11-16); a guarded source still needs its quote."""
     site, jev = row.get("site"), _jev_module()
     vendor = VENDOR.get(row["provider"], row["provider"])
-    if not (source in jev.GUARDED or (vendor != "anthropic" and jev.confidential(source))):
+    if not (source in jev.GUARDED or (vendor != "anthropic" and not allowlisted and jev.confidential(source))):
         return None
     if not isinstance(approved, dict):
         raise GateError("%s: refused: data from %s needs %s's quote per vendor — "
@@ -624,7 +788,7 @@ def _classify_jev(jev, row, items, ask, labels, context, source, quote, caller, 
     return {"items": res, "model": model, "cost_usd": cost}
 
 
-def _claude_prompt(items, ask, labels, context):
+def _claude_prompt(items, ask, labels, context, reason=False):
     parts = []
     if context:
         parts += ["Context:", context, ""]
@@ -632,7 +796,11 @@ def _claude_prompt(items, ask, labels, context):
     parts += ["- %s: %s" % (k, v or "") for k, v in labels.items()]
     parts += ["", "Items, one per line as `id: text`:"]
     parts += ["%s: %s" % (i, _text(x).replace("\n", " ")) for i, x in items.items()]
-    parts += ["", "Reply with only a JSON object mapping each id to exactly one of the labels."]
+    if reason:
+        parts += ["", "Reply with only a JSON object mapping each id to {\"label\": exactly one of the labels, "
+                  "\"reason\": one line, at most 200 characters, saying what in the text decided the label}."]
+    else:
+        parts += ["", "Reply with only a JSON object mapping each id to exactly one of the labels."]
     return "\n".join(parts)
 
 
@@ -647,21 +815,210 @@ def _claude_reply(res, items, labels):
             return None, "the reply is not JSON: %r" % txt[:120]
     if not isinstance(got, dict):
         return None, "the reply is not a JSON object"
-    bad = [i for i in items if not isinstance(got.get(i), str) or got.get(i) not in labels]
+    # an id's answer: a bare label, or {label, reason} when the reason was asked (a bare label still reads)
+    def label_of(a):
+        return a.get("label") if isinstance(a, dict) else a
+    bad = [i for i in items if not isinstance(label_of(got.get(i)), str) or label_of(got.get(i)) not in labels]
     if bad:
         return None, "no listed label for %s (got %r)" % (", ".join(bad[:5]), [got.get(i) for i in bad[:5]])
-    return {i: {"label": got[i], "p": None} for i in items}, None
+    out = {}
+    for i in items:
+        a = got[i]
+        why = a.get("reason") if isinstance(a, dict) else None
+        out[i] = {"label": label_of(a), "p": None,
+                  "reason": " ".join(why.split())[:300] if isinstance(why, str) and why.strip() else None}
+    return out, None
 
 
-def _classify_claude(row, items, ask, labels, context, timeout):
+def claude_bin():
+    """The `claude` a gate row's `claude -p` runs: CLAUDE_BIN when set (empty runs "", which fails as a missing
+    command, as it always has: lighthouse's ops judges the same spelling), else `claude` on PATH, else the
+    installer's `~/.local/bin/claude`; None when none is there. A launchd job's PATH is the bare system one, which
+    holds no `claude`, while the native installer always links `~/.local/bin/claude`."""
+    if "CLAUDE_BIN" in os.environ:
+        return os.environ["CLAUDE_BIN"]
+    import shutil
+    found = shutil.which("claude")
+    if found:
+        return found
+    local = os.path.expanduser(os.path.join("~", ".local", "bin", "claude"))
+    return local if os.path.isfile(local) and os.access(local, os.X_OK) else None
+
+
+# A pick's answer, kept for PICK_TTL seconds per route: review-gate classifies from 8 threads and the ops desk asks
+# four sites per issue, each a claude_env(); one `account pick --cached` (about half a second) serves them all.
+PICK_TTL = 300
+PICK_TIMEOUT = 15
+_PICKS, _PICK_LOCKS, _PICK_LOCK = {}, {}, threading.Lock()
+
+
+def _account_tool():
+    """lighthouse's `account`: GATE_ACCOUNT names it (a suite's stub; empty: no pick), else the core's tool()."""
+    if "GATE_ACCOUNT" in os.environ:
+        return os.environ["GATE_ACCOUNT"].strip() or None
+    found = _jev_module().common.tool("account")
+    return str(found) if found else None
+
+
+def _routes(src, reg, common):
+    """The repos whose tenancy rules a call on SRC, for `account pick --repo`: an absolute path; for a bare name
+    (jev.repo_of's, no "/"), every key whose last part it is, a top-level key of that name with a nested one, so
+    the agree-check sees both tenants; a registry key named whole; the keys whose `github` is SRC (an issue's
+    `owner/name`); the framework's own checkout for the project's logbook (`helm/logbook-repo`), whose issues are
+    the fleet's own. [] when none is named: an unnamed source is no route, and no pick runs for it, since an
+    unrouted pick skips the tenants' rules and could move one tenant's text onto another's login."""
+    s = str(src or "").strip()
+    if not s:
+        return []
+    if os.path.isabs(s):
+        return [s]
+    repos = reg.get("repos") if isinstance(reg, dict) else None
+    repos = repos if isinstance(repos, dict) else {}
+    if "/" not in s:   # a bare name: the key itself and every nested key it ends, so the agree-check sees each tenant
+        bare = sorted(k for k in repos if k.rsplit("/", 1)[-1] == s)
+        if bare:
+            return bare
+    elif s in repos:
+        return [s]
+    hits = sorted(k for k, v in repos.items()
+                  if isinstance(v, dict) and str(v.get("github") or "").lower() == s.lower())
+    if hits:
+        return hits
+    if s == common.config_line("helm/logbook-repo"):
+        root = common.regatta_root()
+        return [str(root)] if root else []
+    return []   # an owner/name no key's github is: another owner's same-named repo is no route to that key
+
+
+def _pick_one(tool, route, deadline=None):
+    """One route's answer, cached: the picked CLAUDE_CONFIG_DIR, "" for the default dir, None for no answer. Every wait
+    ends by DEADLINE (a monotonic time; default PICK_TIMEOUT from now), the route's lock included, so callers queued
+    behind a hung pick stop at their own deadline. A pick that hung for half of PICK_TIMEOUT or more is cached as no
+    answer, so the callers after it return at once for PICK_TTL; one the walk's deadline cut shorter is not."""
+    if deadline is None:
+        deadline = time.monotonic() + PICK_TIMEOUT
+    key = (tool, route)
+    hit = _PICKS.get(key)
+    if hit and time.monotonic() - hit[0] < PICK_TTL:
+        return hit[1]
+    with _PICK_LOCK:
+        lock = _PICK_LOCKS.setdefault(key, threading.Lock())
+    # one pick per route at a time; another route's pick never waits on it
+    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        return None
+    try:
+        hit = _PICKS.get(key)
+        if hit and time.monotonic() - hit[0] < PICK_TTL:
+            return hit[1]
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            return None
+        cmd = [tool, "pick", "--cached", "--provider", "claude", "--json", "--repo", route]
+        try:
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+            data = json.loads(p.stdout) if p.returncode == 0 else None
+        except subprocess.TimeoutExpired:
+            if timeout >= PICK_TIMEOUT / 2:
+                _PICKS[key] = (time.monotonic(), None)
+            return None
+        except (OSError, ValueError, RecursionError):
+            data = None
+        got = None
+        if isinstance(data, dict) and isinstance(data.get("account"), str) and data["account"] \
+                and isinstance(data.get("env"), dict):
+            cfg = data["env"].get("CLAUDE_CONFIG_DIR")
+            got = "" if not cfg else (os.path.expanduser(cfg) if isinstance(cfg, str) else None)
+        _PICKS[key] = (time.monotonic(), got)
+        return got
+    finally:
+        lock.release()
+
+
+def _picked_dir(repo):
+    """CLAUDE_CONFIG_DIR of the login the walk picks for REPO (a source, or a list of them) — lighthouse's `account
+    pick --cached --provider claude --repo <route>` per route (_routes), the answer taken only where every route
+    gives the same — "" for the default dir (the pick's `env` is {}: the variable stays unset), or None: no route,
+    no account tool, a registry that does not read, no login with room (exit 3), routes that disagree, any other exit
+    or an answer that does not read. `--cached` asks no usage probe; the pick may still note its walk in the drain
+    log and re-read a logged-out home once, as every pick does."""
+    common = _jev_module().common
+    try:
+        reg, torn = common.read_registry()
+    except Exception:  # cq: broad-except a registry that cannot be read is no pick
+        return None
+    if torn:
+        return None   # the fence's rule (traps-guards): a torn registry routes nothing, so the walk may not run
+    srcs = [repo] if isinstance(repo, str) else list(repo or [])
+    routes = sorted({r for s in srcs for r in _routes(s, reg, common)})
+    tool = _account_tool() if routes else None
+    if not tool:
+        return None
+    # one deadline for every route (PICK_TIMEOUT in all, never per route), and the first None or disagreement ends it
+    deadline, first = time.monotonic() + PICK_TIMEOUT, None
+    for i, r in enumerate(routes):
+        if deadline - time.monotonic() <= 0:
+            return None
+        got = _pick_one(tool, r, deadline)
+        if got is None or (i and got != first):
+            return None
+        first = got
+    return first
+
+
+def claude_env(env=None, repo=None):
+    """The environment a `claude -p` on a gate row starts in: ENV (os.environ) without Claude Code's nesting mark;
+    where ENV names no login (no CLAUDE_CONFIG_DIR and no login token) and REPO (the call's source, or a list of
+    them) names a route, the login lighthouse's walk picks from its cached readings for it (_picked_dir), so a job
+    on a spent default login moves to one with room (the ops desk: 59 % of its classify calls in a week failed on
+    one login's weekly limit while another had room, measured 2026-12-20); no REPO, or a pick that cannot answer,
+    keeps ENV's login. Then, on a `claude setup-token` login, its CLAUDE_CODE_OAUTH_TOKEN read from the home's
+    `.oauth-token` (the core's token_login_env: a run's children never inherit the token, so CLAUDE_CONFIG_DIR alone
+    would start them signed out). For every script that starts `claude -p` itself (cmd = [...,
+    *gate.claude_flags(row)]): pass env=claude_env(repo=<the data's repo>). Held in the returned dict alone, never
+    logged. No core to read the rule: ENV as it is."""
+    e = {k: v for k, v in (os.environ if env is None else env).items() if k != "CLAUDECODE"}
+    e.pop("SESSIONPIPE_LAUNCHED_BY", None)
+    try:
+        common = _jev_module().common
+        if repo and not e.get("CLAUDE_CONFIG_DIR") and not any(e.get(k) for k in common.LOGIN_TOKEN_VARS):
+            try:
+                picked = _picked_dir(repo)
+            except Exception:  # cq: broad-except a pick that cannot run keeps ENV's login; the token rule still runs
+                picked = None
+            if picked:
+                e["CLAUDE_CONFIG_DIR"] = picked
+        e.update(common.token_login_env(e))
+        e = common.session_launch_env(e)
+    except Exception:  # cq: broad-except a login rule that cannot run leaves ENV unchanged
+        pass
+    e.pop("REGATTA_BUILD_AGENT", None)   # this child is Claude; the captured vendor caller is only its launcher
+    return e
+
+
+def served_by(res, row):
+    """The ids that served a `claude -p` RES on ROW (the core's served_models), for the record beside the row's asked
+    `model`: an alias in the table says nothing of the version. [] where the core cannot say."""
+    try:
+        return _jev_module().common.served_models(res, row.get("model"))
+    except Exception:  # cq: broad-except a record's extra field never fails the call it describes
+        return []
+
+
+def _classify_claude(row, items, ask, labels, context, timeout, reason=False, attempts=None, source=None):
+    one = ({"type": "object", "additionalProperties": False, "required": ["label", "reason"],
+            "properties": {"label": {"enum": list(labels)}, "reason": {"type": "string"}}}
+           if reason else {"enum": list(labels)})
     schema = {"type": "object", "additionalProperties": False, "required": list(items),
-              "properties": {i: {"enum": list(labels)} for i in items}}
-    cmd = [os.environ.get("CLAUDE_BIN", "claude"), "-p", *claude_flags(row), "--output-format", "json",
+              "properties": {i: one for i in items}}
+    cbin = claude_bin()
+    cmd = [cbin if cbin is not None else "claude", "-p", *claude_flags(row), "--output-format", "json",
            "--tools", "", "--setting-sources", "", "--no-session-persistence",
            "--json-schema", json.dumps(schema)]
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
-    prompt, cost, why = _claude_prompt(items, ask, labels, context), 0.0, None
-    for _ in range(2):  # one retry on a bad reply, then raise
+    env = claude_env(repo=source)   # the source routes the login walk where it is a repo the registry knows
+    prompt, cost, why = _claude_prompt(items, ask, labels, context, reason), 0.0, None
+    # one retry on a bad reply, then raise; ATTEMPTS 1 for a caller whose whole wait is bounded (todo-md's todo.same)
+    n = attempts if isinstance(attempts, int) and not isinstance(attempts, bool) and attempts > 0 else 2
+    for _ in range(n):
         try:
             p = subprocess.run(cmd, input=prompt, env=env, capture_output=True, text=True,
                                timeout=timeout or CLAUDE_TIMEOUT)
@@ -676,8 +1033,8 @@ def _classify_claude(row, items, ask, labels, context, timeout):
             raise GateError("%s: claude -p: %s" % (row["site"], str(res.get("result"))[:300]))
         out, why = _claude_reply(res, items, labels)
         if out is not None:
-            return {"items": out, "model": row.get("model"), "cost_usd": cost}
-    raise GateError("%s: Claude's reply, twice: %s" % (row["site"], why))
+            return {"items": out, "model": row.get("model"), "model_served": served_by(res, row), "cost_usd": cost}
+    raise GateError("%s: Claude's reply, %s: %s" % (row["site"], "twice" if n == 2 else "%d time(s)" % n, why))
 
 
 # --- the CLI -------------------------------------------------------------------------------------
@@ -721,6 +1078,8 @@ def _commit(path):
 
 
 def _line(site, row, defaults, env=()):
+    if row["kind"] == "role":
+        return "%s: %s%s" % (site, json.dumps(row, ensure_ascii=False), " (env)" if env else "")
     r = dict(defaults.get(row["provider"], {}))
     r.update(row)
     mark = lambda k: " (env)" if k in env else ""
@@ -761,10 +1120,18 @@ def main(argv=None):
             bad = 0
             for mod, mp in module_tables().items():
                 try:
-                    print("gate: %s's %s validates, %d sites" % (mod, _rel(mp), len(load(mp, env=False)["sites"])))
+                    n = len(load(mp, env=False)["sites"])
                 except GateError as e:
                     print("gate: %s" % e, file=sys.stderr)
                     bad = 1
+                    continue
+                gaps = _shipped_gaps(mod, mp)
+                for e in gaps:
+                    print("gate: %s" % e, file=sys.stderr)
+                if gaps:
+                    bad = 1
+                else:
+                    print("gate: %s's %s validates, %d sites" % (mod, _rel(mp), n))
             return bad
         if cmd == "show":
             t, over, fb = _load()
@@ -851,7 +1218,7 @@ def main(argv=None):
                     raise GateError("%r: each change is key=value" % a)
                 k, v = a.split("=", 1)
                 named.add(k)
-                v = _value(v)
+                v = _env_value(k, v) if k in ROLE_ENV_KEYS else _value(v)
                 if v is None:
                     row.pop(k, None)
                 else:

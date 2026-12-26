@@ -11,15 +11,17 @@
 #   sess-4  proj-a/.claude/worktrees/topic-10        13:00         (one prompt: 0 min)
 # usage-report is a stub: sess-1 $2.00, sess-2 $1.50 + a subagent's $0.50 (same sessionId), sess-3 $0.25.
 #   bash modules/plumb/tests/crew-report-attribution.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" REGATTA_CONFIG="$T/config" TZ=UTC ACCOUNTS_FILE="$T/accounts.json"
 unset CLAUDE_CONFIG_DIR CREW_REPORT_CONFIG REGATTA_LEGACY REGATTA_HOME CLAUDE_CODE_SESSION_ID
 export CREW_REPORT_NO_DRAIN=1 CREW_REPORT_KEEL=none CREW_REPORT_PUBLISH=none CREW_REPORT_USAGE_REPORT="$T/usage-report"
 mkdir -p "$HOME/.claude/projects/-x" "$HOME/projects/proj-a/.git" "$HOME/projects/proj-b/.git" \
-         "$HOME/projects/proj-c/.git" "$HOME/projects/not-a-repo" "$REGATTA_CONFIG"
+         "$HOME/projects/proj-c/.git" "$HOME/projects/not-a-repo" "$(cfg_own)"
 printf '{"accounts": [{"label": "one", "provider": "claude", "home": "~/.claude", "primary": true}]}\n' > "$ACCOUNTS_FILE"
 printf '{"cache": "", "transcripts": ""}\n' > "$T/cfg.json"
 AF="$HOME/.local/state/regatta/attribution.jsonl"   # the core's default under the scratch HOME
@@ -60,8 +62,8 @@ export CREW_EXTRA="$T/extra"
 rc=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; echo "$2" | sed 's/^/     /'; rc=1; }
-has() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
-lacks() { case "$2" in *"$3"*) bad "$1" "$2" ;; *) ok "$1" ;; esac; }
+has() { broke --first has "$@" && { rc=1; return; }; case "$2" in *"$3"*) ok "$1" ;; *) bad "$1" "$2" ;; esac; }
+lacks() { broke --first lacks "$@" && { rc=1; return; }; case "$2" in *"$3"*) bad "$1" "$2" ;; *) ok "$1" ;; esac; }
 run() { CREW_REPORT_CONFIG="$T/cfg.json" python3 "$D/bin/crew-report" week --week 2026-W10 2>&1; }
 rows() { mkdir -p "$(dirname "$AF")"; printf '%s\n' "$@" > "$AF"; }
 
@@ -72,9 +74,9 @@ has "no file: proj-a is 6 prompts and 17 min" "$base" "| proj-a | 6 · 17 min |"
 has "no file: proj-a's cost is sess-1 + sess-2" "$base" "| \$4.00 "
 lacks "no file: no attributed line" "$base" "attributed:"
 rows '{"ts": "2026-03-03T09:00:00Z", "project": "proj-b", "session": "sess-1"}'
-mkdir -p "$REGATTA_CONFIG/regatta"; : > "$REGATTA_CONFIG/regatta/attribution"
+mkdir -p "$(cfg_own regatta)"; : > "$(cfg_own regatta/attribution)"
 off=$(run)
-rm -f "$REGATTA_CONFIG/regatta/attribution"
+rm -f "$(cfg_own regatta/attribution)"
 [ "$base" = "$off" ] && ok "off: the same report with regatta/attribution empty, rows or not" || bad "off: the same report with regatta/attribution empty" "$base
 --
 $off"
@@ -180,6 +182,21 @@ rm -f "$AF"
 python3 "$D/../regatta/libexec/attribution" add proj-b --session sess-1 >/dev/null 2>&1 || bad "verb: add exits 0" ""
 out=$(run)
 has "verb: the report reads the row regatta attribution add wrote" "$out" "attributed: 1 session, 0 path rules — 5 min, \$2.00"
+rm -f "$AF"
+
+# Attribution onto a repo of a confidential scope lands on the scope's one row, time and cost together
+# (crew-report-scope-rows): proj-b and proj-c are one scope's, named nowhere, and the attributed line is as before.
+printf '{"repos": {"proj-a": {}, "proj-b": {}, "proj-c": {}}, "scopes": {"s-hid": {"repos": ["proj-b", "proj-c"], "confidential": true}}}\n' > "$T/repos.json"
+rows '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "session": "sess-1"}'
+out=$(CLAUDE_REPOS_JSON="$T/repos.json" run)
+has "scope row: sess-1 (5 min, \$2.00) joins proj-b's sess-3 (3 min, \$0.25) on one row" "$out" "| (confidential #1) | 4 · 8 min | — | — | 8 min | 8 min / 8 min | — | \$2.25"
+has "scope row: proj-a keeps the rest" "$out" "| proj-a | 4 · 12 min |"
+has "scope row: the attributed line as without the scope" "$out" "attributed: 1 session, 0 path rules — 5 min, \$2.00"
+lacks "scope row: a single row for the scope" "$out" "(confidential #2)"
+case "$out" in *proj-b*|*proj-c*|*s-hid*) bad "scope row: neither repo nor the scope named" "$out" ;; *) ok "scope row: neither repo nor the scope named" ;; esac
+rows '{"ts": "2026-03-03T09:00:00Z", "project": "proj-c", "path": "proj-a/.claude/worktrees/topic-1"}'
+out=$(CLAUDE_REPOS_JSON="$T/repos.json" run)
+has "scope row: a path row's session (12 min, \$2.00) lands on it too" "$out" "| (confidential #1) | 5 · 15 min | — | — | 15 min | 15 min / 15 min | — | \$2.25"
 rm -f "$AF"
 
 exit $rc

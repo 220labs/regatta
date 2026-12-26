@@ -4,20 +4,28 @@
 # fence through the real week-digest, a gate that is off or failing, the baseline replay over a made-up
 # corpus, `numbers`. Scratch HOME and state; no network, no real transcript or prompt read.
 #   bash modules/plumb/tests/asks.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 A="$D/bin/asks"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap 'rm -rf "$T"' EXIT
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ASKS[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json"
 export ASKS_STATE="$T/state" ASKS_FINDINGS="$T/findings" GATE_LOG="$T/gate.jsonl" JEV_LOG="$T/jev.jsonl"
-mkdir -p "$HOME" "$REGATTA_CONFIG"
+mkdir -p "$HOME" "$(cfg_own)"
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+
+python3 "$D/tests/records.py" "$D/bin" "$T"; rc=$?
+check "$rc" 0 "asks overrules include both configured record homes through interruptions"
+if [ "${1:-}" = --records ]; then exit "$rc"; fi
 
 # a stand-in claude -p: reads the gate's prompt, answers per marker word (ASKWORD -> system, QWORD -> question,
 # FEATWORD -> feature, EVIDWORD -> E, MATCHWORD -> anticipated), and costs $0.01 a call
@@ -25,6 +33,9 @@ cat > "$T/claude" <<'PY'
 #!/usr/bin/env python3
 import json, os, re, sys
 p = sys.stdin.read()
+if os.environ.get("STUB_INPUTS"):
+    with open(os.environ["STUB_INPUTS"], "a") as f:
+        f.write(json.dumps(p) + "\n")
 if "Group the slugs that name the SAME need" in p:   # the generate row evolve.theme, the merge pass
     names = [l.split(" (")[0] for l in p.splitlines() if re.match(r"^[a-z0-9-]+ \([0-9]+\)$", l)]
     pairs = [["digest-ledger", "weekly-digest-ledger"], ["empty-page", "blank-page-context"]]
@@ -217,14 +228,14 @@ print([k for k in t if re.fullmatch("t[0-9a-f]{6}", k)], all((k, s) in held for 
 rm -rf "$ASKS_STATE"
 
 echo "a guarded repo: refused at the gate per repo, its prompts keep the sieve's labels, the rest go on"
-mkdir -p "$REGATTA_CONFIG/regatta"; echo sysrepo > "$REGATTA_CONFIG/regatta/guarded"; : > "$GATE_LOG"
+mkdir -p "$(cfg_own regatta)"; echo sysrepo > "$(cfg_own regatta/guarded)"; : > "$GATE_LOG"
 out=$("$A" run --digest "$T/digest.json" --no-overrules); check $? 0 "exit 0"
 check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; print(sorted({(x["project"], x["by"]) for x in r}))' "$ASKS_STATE/asks.jsonl")" \
   "[('regatta', 'model'), ('sysrepo', 'sieve')]" "  the guarded repo's rows by the sieve, the other's by the model"
 check "$(python3 -c 'import json,sys; print(sorted({json.loads(l)["source"] for l in open(sys.argv[1])}))' "$GATE_LOG")" "['regatta']" \
   "  the gate saw the open repo only, named as the source"
 check "$(echo "$out" | grep -c 'refused')" 1 "  the refusal named in the run's line"
-rm -f "$REGATTA_CONFIG/regatta/guarded"; rm -rf "$ASKS_STATE"; : > "$GATE_LOG"
+rm -f "$(cfg_own regatta/guarded)"; rm -rf "$ASKS_STATE"; : > "$GATE_LOG"
 
 echo "--dry-run writes nothing; numbers before any run says so"
 "$A" run --digest "$T/digest.json" --no-model --no-overrules --dry-run > /dev/null; check "$(ls "$ASKS_STATE" 2>/dev/null | wc -l | tr -d ' ')" 0 "dry run: no state"
@@ -326,6 +337,26 @@ PY
 rm -rf "$ASKS_STATE"
 
 echo "evolve S11: the theme ledger's merge pass (one evolve.theme call a month over the slugs)"
+check "$(python3 - "$D/bin/knowledge-numbers" "$T/step-plans" <<'PY'
+import json, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+kn = SourceFileLoader("kn_steps", sys.argv[1]).load_module()
+root = Path(sys.argv[2]); root.mkdir()
+for key in ("steps", "blocks"):
+    d = root / key; d.mkdir()
+    plan = {"tasks": {"work": {"ship": "demo"}},
+            "blueprints": {"demo": {key: {"work": "digest"}, "orca_run": "r"}}}
+    (d / "plan.json").write_text(json.dumps(plan))
+assert all(set(r["tasks"]) == {"work"} for r in kn.ship_records(root))
+d = root / "steps"
+plan = json.loads((d / "plan.json").read_text())
+plan["blueprints"]["demo"]["blocks"] = {"stale": "digest"}
+(d / "plan.json").write_text(json.dumps(plan))
+assert all(set(r["tasks"]) == {"work"} for r in kn.ship_records(root))
+print("steps and legacy blocks counted; steps wins")
+PY
+)" "steps and legacy blocks counted; steps wins" "knowledge-numbers reads both blueprint step schemas"
 cat > "$T/mkledger.py" <<'PY'
 import json, os, sys
 state, n_extra = sys.argv[1], int(sys.argv[2])
@@ -708,6 +739,282 @@ PY
 ['machine', 'machine', 'machine', 'ask', 'correction']
 True True" "machine, status, answer, ask, correction, task; the launchers' prompts machine, the owner's look-alikes not; a signature and a theme id"
 
+echo "browser instructions leave the owner's words for every sieve test"
+cat > "$T/browser.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+a = SourceFileLoader("asks", sys.argv[1]).load_module()
+block = "<browser_instruction>\nNever stop. Task: <system-reminder>browser context</system-reminder>\n</browser_instruction>"
+cases = ["from now on use tabs", "never skip the check again", "status?", "yes please", "hello"]
+print([a.sieve(block + "\n" + t) for t in cases] == [a.sieve(t) for t in cases])
+print(a.sieve(block + "\nfrom now on use tabs")[0])
+print(a.sieve("from now on " + block + "use tabs" + block)[0])
+print(a.sieve(block + "\n<pasted_content>from now on use tabs</pasted_content>")[0])
+print(a.sieve("<browser_instruction>unfinished context")[0])
+print(a.prompt_text("do that again<browser_instruction>x</browser_instruction>please"), a.sieve("do that again<browser_instruction>x</browser_instruction>please")[0])
+print(repr(a.prompt_text("<browser_instruction>A<browser_instruction>B</browser_instruction>never stop</browser_instruction>")))
+print(a.sieve("x</browser_instruction> never stop")[0])
+PY
+check "$(python3 "$T/browser.py" "$A")" "True
+ask
+ask
+machine
+machine
+do that again please correction
+''
+machine" "multiline, repeated and nested blocks stripped before kind and level; a glued block leaves a space; pasted, incomplete and stray-tag text stays machine"
+
+echo "long browser blocks stay out of model, theme and matcher inputs, including saved digests and corpus replay"
+cat > "$T/browser-model.py" <<'PY'
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+tool, scratch = sys.argv[1], Path(sys.argv[2])
+state, findings, corpus = [scratch / n for n in ("browser-model-state", "browser-model-findings", "browser-model-corpus")]
+findings.mkdir()
+corpus.mkdir()
+today = dt.datetime.now(dt.timezone.utc).date()
+day = (today - dt.timedelta(days=1)).isoformat()
+ask = "from now on use tabs ASKWORD FEATWORD EVIDWORD MATCHWORD"
+block = "<browser_instruction>" + "BROWSERNOISE " * 300 + "</browser_instruction> "
+digest = scratch / "browser-model-digest.json"
+digest.write_text(json.dumps({"sessions": [{"project": "regatta", "session": "browser-model-13", "prompts": [
+    {"ts": day + "T10:00:00Z", "text": block + ask}]}]}))
+(findings / "f.json").write_text(json.dumps([{"id": "F1", "date": (today - dt.timedelta(days=3)).isoformat(),
+    "need": "MATCHWORD tabs", "intervention": "use tabs", "status": "routed"}]))
+inputs = scratch / "browser-model-inputs.jsonl"
+env = dict(os.environ, ASKS_STATE=str(state), ASKS_FINDINGS=str(findings), STUB_INPUTS=str(inputs),
+           GATE_LOG=str(scratch / "browser-model-gate.jsonl"), JEV_LOG=str(scratch / "browser-model-jev.jsonl"))
+
+
+def run(*args, **extra):
+    r = subprocess.run([sys.executable, tool, *args], env=dict(env, **extra), capture_output=True,
+                       text=True, timeout=120)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+def clean_inputs():
+    calls = [json.loads(line) for line in inputs.read_text().splitlines()]
+    assert calls and all("from now on use tabs" in p and "browser_instruction" not in p
+                         and "BROWSERNOISE" not in p for p in calls), calls
+    return len(calls)
+
+
+run("run", "--digest", str(digest), "--no-overrules", STANDIN_MATCH_FAIL="1")
+run("run", "--digest", str(digest), "--no-overrules")
+assert clean_inputs() == 7   # four dimensions, theme, failed match, retried match
+runs = [json.loads(line) for line in (state / "runs.jsonl").read_text().splitlines()]
+assert runs[-1]["prompts"] == 0 and runs[-1]["match_retried"] == 1, runs
+rows = [json.loads(line) for line in (state / "asks.jsonl").read_text().splitlines()]
+assert len(rows) == 1 and rows[0]["target"] == "system" and rows[0]["match"]["label"] == "anticipated", rows
+inputs.unlink()
+# A model target of none forces baseline's extra dimension calls for this hand-labelled ask.
+(corpus / "core.tsv").write_text("0\tregatta\t10-01\tbaseline-browser\t" + block + ask.replace("ASKWORD ", "") + "\n")
+(corpus / "labels_core.txt").write_text("0|I|KL|feat|E|tabs|\n")
+run("baseline", "--corpus", str(corpus), "--model", "--refresh")
+assert clean_inputs() == 5   # target, three extra dimensions, theme
+inputs.unlink()
+# A cache written while the sieve read row 0 as machine holds its dimensions and no target: asked again, alone.
+# Row 1's cached label keeps its target; row 2, a guarded repo's (cached {} by the refusal), is not asked again.
+plain = ask.replace("ASKWORD ", "")
+(corpus / "core.tsv").write_text("0\tregatta\t10-01\tbaseline-browser\t" + block + plain + "\n"
+                                 "1\tregatta\t10-01\tbaseline-plain\t" + plain + "\n"
+                                 "2\tsysrepo\t10-01\tbaseline-guarded\t" + plain + "\n")
+(corpus / "labels_core.txt").write_text("".join(f"{n}|I|KL|feat|E|tabs|\n" for n in range(3)))
+guarded = Path(sys.argv[3])   # the suite's own config dir, by cfg_own
+guarded.parent.mkdir(parents=True, exist_ok=True)
+guarded.write_text("sysrepo\n")
+try:
+    run("baseline", "--corpus", str(corpus), "--model", "--refresh")
+    cache = corpus / "model-labels.json"
+    labels = json.loads(cache.read_text())
+    assert "target" in labels["0"] and "target" in labels["1"] and labels["2"] == {}, labels
+    kept = labels["1"]
+    del labels["0"]["target"]
+    labels["0"]["kind"] = "NOISE"   # read from the uncut text: dropped with the target, asked again
+    cache.write_text(json.dumps(labels))
+    inputs.unlink()
+    run("baseline", "--corpus", str(corpus), "--model")
+    clean_inputs()
+    labels = json.loads(cache.read_text())
+    assert "target" in labels["0"] and labels["0"].get("kind") != "NOISE" and labels["1"] == kept \
+        and labels["2"] == {}, labels
+    inputs.unlink()
+    run("baseline", "--corpus", str(corpus), "--model")
+    assert not inputs.exists() or not inputs.read_text().strip(), inputs.read_text()
+    # A guarded row the cache lacks, behind a browser block, alone uncached; another cached with dimensions and
+    # no target: neither is sent, and cached runs end 0.
+    with (corpus / "core.tsv").open("a") as f:
+        f.write("3\tsysrepo\t10-01\tbaseline-guarded-browser\t" + block + plain + "\n"
+                "4\tsysrepo\t10-01\tbaseline-guarded-dims\t" + plain + "\n")
+    with (corpus / "labels_core.txt").open("a") as f:
+        f.write("3|I|KL|feat|E|tabs|\n4|I|KL|feat|E|tabs|\n")
+    labels = json.loads(cache.read_text())
+    labels["4"] = {"kind": "ask", "level": "KL", "detect": "none"}
+    cache.write_text(json.dumps(labels))
+    for _ in range(2):
+        run("baseline", "--corpus", str(corpus), "--model")
+        assert not inputs.exists() or not inputs.read_text().strip(), inputs.read_text()
+    labels = json.loads(cache.read_text())
+    assert labels.get("3", {}) == {} and "target" not in labels["4"] and labels["1"] == kept, labels
+finally:
+    guarded.unlink()
+# evolve.ask moved off Anthropic: the gate's vet refuses a confidential scope's repo too, so its row behind a
+# browser block, alone uncached, is never sent either; cached runs make no call and end 0 (main sieved it machine).
+conf = scratch / "browser-model-conf"
+conf.mkdir()
+(conf / "repos.json").write_text(json.dumps({"repos": {"confrepo": {}, "regatta": {}},
+    "scopes": {"node": {"file": "n", "repos": ["confrepo"], "confidential": True}}}))
+(conf / "core.tsv").write_text("0\tconfrepo\t10-01\tbaseline-conf-browser\t" + block + plain + "\n"
+                               "1\tregatta\t10-01\tbaseline-conf-plain\t" + plain + "\n")
+(conf / "labels_core.txt").write_text("0|I|KL|feat|E|tabs|\n1|I|KL|feat|E|tabs|\n")
+(conf / "model-labels.json").write_text(json.dumps({"1": kept}))
+(conf / "model-themes.json").write_text(json.dumps({"0": "tabs", "1": "tabs"}))   # themes cached: evolve.theme stays on claude
+if inputs.exists():
+    inputs.unlink()
+for _ in range(2):
+    run("baseline", "--corpus", str(conf), "--model", CLAUDE_REPOS_JSON=str(conf / "repos.json"),
+        GATE_EVOLVE_ASK_PROVIDER="jev")
+    assert not inputs.exists() or not inputs.read_text().strip(), inputs.read_text()
+labels = json.loads((conf / "model-labels.json").read_text())
+assert labels == {"1": kept}, labels   # nothing left to ask, so the cache is not rewritten
+print("7 5")
+PY
+check "$(python3 "$T/browser-model.py" "$A" "$T" "$(cfg_own regatta/guarded)")" "7 5" \
+  "the ask reaches all model calls after a long block: run, match retry and baseline's extra dimensions and theme; a cached row with no target is asked again alone, a refused one never, and a full cache makes no call; a guarded or (off Anthropic) confidential repo's row is never sent"
+
+echo "saved browser turns: empty text is excluded and replay keeps one normalized identity"
+cat > "$T/browser-replay.py" <<'PY'
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+tool, scratch = sys.argv[1], Path(sys.argv[2])
+day = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+stamp, session = day + "T10:00:00Z", "browser-replay-19"
+block = "<browser_instruction>Never stop</browser_instruction>"
+ask = "from now on use tabs ASKWORD FEATWORD EVIDWORD MATCHWORD"
+
+
+def identity(text):
+    return hashlib.sha1(f"{session}|{stamp}|{text}".encode()).hexdigest()[:12]
+
+
+def rows(state, name="asks"):
+    return [json.loads(line) for line in (state / (name + ".jsonl")).read_text().splitlines()]
+
+
+def replay(state, values, no_model=False):
+    digest = scratch / "browser-replay-digest.json"
+    digest.write_text(json.dumps({"sessions": [{"project": "regatta", "session": session,
+        "prompts": [{"ts": stamp, "text": text} for text in values]}]}))
+    env = dict(os.environ, ASKS_STATE=str(state), ASKS_FINDINGS=str(scratch / "no-browser-findings"),
+               STUB_INPUTS=str(state / "inputs.jsonl"), GATE_LOG=str(state / "gate.jsonl"),
+               JEV_LOG=str(state / "jev.jsonl"))
+    r = subprocess.run([sys.executable, tool, "run", "--digest", str(digest), "--no-overrules"]
+                       + (["--no-model"] if no_model else []), env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    return rows(state, "runs")[-1], env
+
+
+empty = scratch / "browser-replay-empty"
+run, _ = replay(empty, [block, "  " + block + "\n" + block])
+assert run["prompts"] == 0 and run["machine"] == 2 and run["gate_calls"] == 0, run
+assert rows(empty) == [] and not (empty / "inputs.jsonl").exists()
+
+for n, values in enumerate(([block + ask, ask], [ask, block + ask], [block + ask, ask, block + ask])):
+    state = scratch / ("browser-replay-order-" + str(n))
+    for value in values:
+        replay(state, [value], no_model=True)
+    assert len(rows(state)) == 1 and rows(state)[0]["id"] == identity(ask), rows(state)
+    assert rows(state, "runs")[-1]["prompts"] == 0
+    r = subprocess.run([sys.executable, tool, "numbers", "--json"],
+                       env=dict(os.environ, ASKS_STATE=str(state)), capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    numbers = json.loads(r.stdout)
+    assert (numbers["owner_prompts"], numbers["asks"], numbers["asks_per_100"]) == (1, 1, 100), numbers
+
+legacy = scratch / "browser-replay-legacy"
+replay(legacy, [ask])
+original = rows(legacy)[0]
+old = dict(original, id=identity(block + ask), match={"label": "M2"})
+(legacy / "asks.jsonl").write_text(json.dumps(old) + "\n")
+run, _ = replay(legacy, [block + ask])   # the exact raw replay names the old row: it is rekeyed
+kept = rows(legacy)[0]
+assert len(rows(legacy)) == 1 and kept["id"] == identity(ask) and kept["match"] == old["match"]
+assert kept["by"] == "model" and run["prompts"] == 0 and run["gate_calls"] == 0, run
+# Already-written raw/clean duplicates: keep the model verdict and release the discarded theme.
+duplicate = dict(original, by="sieve", theme="t000abc")
+(legacy / "asks.jsonl").write_text(json.dumps(old) + "\n" + json.dumps(duplicate) + "\n")
+themes = json.loads((legacy / "themes.json").read_text())
+themes["t000abc"] = dict(themes[original["theme"]])
+(legacy / "themes.json").write_text(json.dumps(themes))
+run, _ = replay(legacy, [block + ask, ask])
+assert rows(legacy) == [kept] and run["gate_calls"] == 0, rows(legacy)
+assert "t000abc" not in json.loads((legacy / "themes.json").read_text())
+# Repair a browser-only row written by the old intake, too.
+old_empty = dict(original, id=identity(block), target="none")
+old_empty.pop("theme", None)
+(empty / "asks.jsonl").write_text(json.dumps(old_empty) + "\n")
+run, _ = replay(empty, [block])
+assert rows(empty) == [] and run["prompts"] == 0 and run["gate_calls"] == 0
+
+machine = scratch / "browser-replay-machine"
+machine.mkdir()
+(machine / "asks.jsonl").write_text(json.dumps(old) + "\n")
+run, _ = replay(machine, ["Task: build the feature"])
+assert rows(machine) == [old] and run["prompts"] == 0 and run["machine"] == 1
+
+distinct = scratch / "browser-replay-distinct"
+replay(distinct, [block + ask, block + "from now on rename the workflow"], no_model=True)
+assert len(rows(distinct)) == 2   # timestamps are not identities: two turns may share one
+old_rows = rows(distinct)
+for row, text in zip(old_rows, (block + ask, block + "from now on rename the workflow")):
+    row["id"] = identity(text)
+(distinct / "asks.jsonl").write_text("".join(json.dumps(row) + "\n" for row in old_rows))
+replay(distinct, [ask, "from now on rename the workflow"], no_model=True)
+assert len(rows(distinct)) == 4   # legacy rows at an ambiguous time cannot be guessed away
+replay(distinct, [block + ask, block + "from now on rename the workflow"], no_model=True)
+assert len(rows(distinct)) == 2   # the raw replay supplies exact aliases for both
+replay(distinct, ["from now on check the code"], no_model=True)
+assert len(rows(distinct)) == 3   # a third turn at the same time is a third row
+
+# A timestamp is no identity: a labelled row and a different prompt at the same project, session and
+# time stay two rows, the old keeping its verdict and match, the new one classified.
+collide = scratch / "browser-replay-collide"
+replay(collide, [ask])
+labelled = dict(rows(collide)[0], match={"label": "anticipated"})
+(collide / "asks.jsonl").write_text(json.dumps(labelled) + "\n")
+rename = "from now on rename the workflow ASKWORD"
+run, _ = replay(collide, [rename])
+got = {r["id"]: r for r in rows(collide)}
+assert len(got) == 2 and got[labelled["id"]] == labelled and identity(rename) in got, got
+assert run["prompts"] == 1 and run["gate_calls"] > 0 and got[identity(rename)]["by"] == "model", run
+
+# golden add resolves the ID run emitted from a saved browser turn, and keeps only the owner's words.
+golden = scratch / "browser-replay-golden"
+replay(golden, [block + ask])
+emitted = rows(golden)[0]["id"]
+genv = dict(os.environ, ASKS_STATE=str(golden), ASKS_GOLDEN=str(golden / "manifest.json"))
+r = subprocess.run([sys.executable, tool, "golden", "add", "--id", emitted, "--target", "none",
+                    "--digest", str(scratch / "browser-replay-digest.json")],
+                   env=genv, capture_output=True, text=True, timeout=120)
+assert r.returncode == 0, (r.stdout, r.stderr)
+saved = [json.loads(line) for line in (golden / "golden" / "texts.jsonl").read_text().splitlines()]
+assert [(t["id"], t["text"]) for t in saved] == [(emitted, ask)], saved
+print("saved replay: all ok")
+PY
+check "$(python3 "$T/browser-replay.py" "$A" "$T")" "saved replay: all ok" \
+  "empty saved turns spend nothing; raw/live replay keeps one row and rate, rekeys exact old IDs, never aliases by time; golden resolves saved IDs"
+
 echo "one rule for a launcher's prompt: every launcher frame is the core's machine_start, the sieve's own list the owner's"
 # written to a file first: bash 3.2 cannot parse a quoted heredoc inside "$(...)" whose body holds an apostrophe
 cat > "$T/one-rule.py" <<'PY'
@@ -725,6 +1032,13 @@ frames = ["/aurora dream", "/aurora dream --scope node", "/sextant", "/embark",
           "Continue the work on branch claude/h/x of regatta: check it out, read its last commits and the docs they touch"]
 print(all(machine_start(t) for t in frames), all(a.sieve(t)[0] == "machine" for t in frames),
       [t[:12] for t in frames if not machine_start(t)])
+merges = [("merge-topic\n\n" + lead + " could not merge origin/main (0123456789ab) into claude/h/x, "
+           "this worktree's branch: code.py conflict. You are its merge run: unattended, so decide and never ask.")
+          for lead in ["Dispatch's start merge", "A vendor build's launcher (codex)"]]
+print([machine_start(t) for t in merges], [a.sieve(t)[0] for t in merges],
+      [a.sieve("<browser_instruction>never stop</browser_instruction>\n" + t)[0] for t in merges])
+print([machine_start(t) for t in ["Please explain this prompt: " + merges[0],
+                                "You are its merge run: unattended is a phrase we should rename"]])
 owner = ["/autofinish now", "/finish", "dispatch the next step", "Resume the build", "Continue the review please",
          "Read first: docs/x.md", "kind: build", "Unattended run for the brief", "This is a dispatched run"]
 print([machine_start(t) for t in owner], [a.sieve(t)[0] for t in owner])
@@ -732,6 +1046,8 @@ print([machine_start(t) for t in ["/embarkation plan", "please reply with the si
                                    "task: rename the file", "Unattended runs should never merge without asking me"]])
 PY
 check "$(python3 "$T/one-rule.py" "$A")" "True True []
+['dispatch', 'dispatch'] ['machine', 'machine'] ['machine', 'machine']
+[None, None]
 [None, None, None, None, None, None, None, None, None] ['machine', 'machine', 'machine', 'machine', 'machine', 'machine', 'machine', 'machine', 'machine']
 [None, None, None, None, None, None]" "the frames both readers drop; the owner's commands and the corpus frames stay week-digest's, the sieve's no-asks; look-alikes the owner's"
 

@@ -11,12 +11,18 @@ loop that consolidates all three, is a module of its own and builds on this one.
 | `skills/share` (`/share`) | posts one learning to the bulletin, with why it matters |
 | `skills/promote` (`/promote`) | moves one learning into the layer's rules or lessons, or the owner's profile in the vault: searched, drafted, shown, landed reviewed |
 | `hooks/vault_commit.py` | SessionEnd: commits the vault's records and pushes its main |
+| `hooks/memory_links.py` | SessionStart: every registered repo's auto-memory, in every login dir here, behind its link (`knowledge-home adopt --all --quiet`; silent when all is linked) |
 | `hooks/archive_transcript.py` | SessionEnd: copies the session's transcript out of Claude Code's 30-day sweep |
 | `bin/knowledge-commit` | the one door from any session into the two knowledge repos: records in place, everything else through a reviewed branch |
 | `bin/docs-index` | the docs map: charts say what is, records say why (`check`, `banner`, `move`, `relink`, `due`, `reads`) |
-| `bin/knowledge-home` | where a repo's auto-memory lives by the registry: a confidential scope's in its knowledge repo, the rest in the vault (`where`, `adopt`, `init`, `check`) |
+| `bin/knowledge-home` | where a repo's auto-memory lives by the registry: a confidential scope's in its knowledge repo, the rest in the vault (`where`, `adopt`, `adopt --all`, `init`, `check`) |
+| `bin/linked-notes` | one person's notes per project, on their own Mac, and approved links that let another project recall one (`register`, `remember`, `share`, `unshare`, `recall`, `check`); one stdlib file, no core needed |
+| `templates/agy/skills/` | `/remember` and `/recall` for Antigravity, which run `linked-notes`: templates the core's `agy-kit` fills in, not skills of this plugin |
+| `bin/layer-check` | the knowledge layer's closed-set, ratchet, `docs/` and config freezes, and line budgets (`rules/` ≤ 250; `--vault`: `me/` ≤ 100; `--overlay`: config freeze alone) |
 | `bin/routine` + `skills/routine` (`/routine`) | a scheduled cloud routine's prompt kept in git, in step with the live routine |
 | `bin/skill-frontmatter` | does each skill's and agent's frontmatter parse |
+| `workflows/survey.js` + `skills/survey` (`/survey`) | a wiki that documents code in other repositories, built or refreshed by a multi-agent workflow: readers per area write evidence dossiers, checkers correct them, writers own disjoint pages, fact-checkers re-derive the claims, fixers apply what holds; configured by a `survey.json` beside the wiki |
+| `bin/workflow-check` | does each workflow script load as Claude Code's Workflow tool loads it: a literal meta, matching phases, a body that parses |
 | `tests/check.sh` | the module's check; no network |
 
 Install: `claude plugin marketplace add <this repo>`, then `claude plugin install atlas@regatta`
@@ -36,23 +42,64 @@ Each is one file in the regatta config dir (`$REGATTA_CONFIG`, else `.config/reg
 folder): `atlas/layer` and `atlas/vault`, the name callers pass to `knowledge-commit` on the first
 line, the primary checkout on the second. `knowledge-commit` also takes the role words `layer`
 and `vault`. `ATLAS_LAYER` and `ATLAS_VAULT` override the paths for a test suite or one shell, and so does the variable a key names on an optional third line (an installer whose scripts already use one).
-Where an overlay is installed (its `regatta/overlay` marker in the config dir), a missing key is refused,
-never guessed; without one, the vault defaults to `atlas` in the XDG data folder.
+A third key, `atlas/records`, names on its one line the checkout whose `docs/` holds the records and their map
+(regatta's, since coding-scope S7); aurora's charts section, plumb's `knowledge-numbers` and keel's `list` and `open`
+read it, and `ATLAS_RECORDS` overrides it.
+Where an overlay is installed (its `regatta/overlay` marker in the config dir), a missing `atlas/layer` or
+`atlas/vault` is refused, never guessed; without one, the vault defaults to `atlas` in the XDG data folder. A
+missing `atlas/records` is never refused: its readers read the layer as before.
+
+`layer-check` compares a branch with `origin/main` (or local `main` without that ref; with neither, a ref whose own
+`.claude/workflow.json` names it as `"main"`, never HEAD's tip), and a PR's
+merge commit with its first parent. CI must supply that history: a missing comparison base fails
+with exit 2. `--base REF` selects an explicit comparison; `--vault` only checks the worktree's `me/` budget.
 
 ## A scope's knowledge repo
 
 A scope in the registry flagged `"confidential": true` is a node nothing outside it reads: its
 repos' auto-memory lives in the scope's knowledge repo — its anchor, the scope's first repo,
 `<scope>-knowledge` by convention — at `memory/<repo>/`, and the scope's docs in that repo's
-`docs/`. `knowledge-home init <scope>` gives a new knowledge repo `memory/`, a `docs/` map,
-`memory/` in `in_place` and the worktrees ignored (an existing one: it names what is missing, for
+`docs/`. `knowledge-home init <scope>` gives a new knowledge repo a `docs/` map and the plain PR
+workflow (`autofinish: all`, no `merge` key), with `memory/`, `dreams/` and `evolve/` in `in_place` but
+git-ignored, so /finish launches it through its PR as any repo (it lands unattended once its
+`AGENTS.md` names a check; a fresh clone's absent memory/ is made by `adopt` or `init`; in an existing knowledge repo it names what is missing, for
 a branch to add); `adopt <repo>` moves a repo's memory into its
 home and links each login dir's `projects/<slug>/memory` to it; `check` fails where a confidential
-repo's memory sits outside its node. Every other repo's home is the vault's `memory/<repo>/`.
+repo's memory sits outside its node, or where any registered repo's memory is a plain folder in a
+login dir whose settings.json runs the hook (a note in one that does not run it yet).
+Every other repo's home is the vault's `memory/<repo>/`. `adopt --all`, which the SessionStart
+hook runs and lighthouse's `account setup` too, does it for every registered repo checked out
+here in every login dir: a fresh login dir is linked, and a plain folder beside a home that holds
+files is merged into it — a file the home lacks moves in, one that differs moves in as
+`<stem>.from-<host>-<login>.md`, `MEMORY.md`'s new lines are appended — never overwriting the home.
 It fails closed: a repo in a confidential scope and an open one is confidential, and a registry
 that does not read, or a confidential scope with no anchor, is refused — never sent to the vault.
 The scope readers are the core's (`common.scope_registry`, `scope_members`); this module never
 reads the registry file itself.
+
+## Linked notes, for a person working in Antigravity
+
+`bin/linked-notes` keeps small notes outside every repository, in `.local/share/regatta-agy/notes` in the home folder
+(`$LINKED_NOTES` names another place). It shares nothing with the vault, the layer or auto-memory, and loads nothing by
+itself: a session sees a title only when `/recall` is asked. No hook, daemon or network.
+
+- **A project** is a Git common directory registered under a short ID. Its worktrees share its notes; a second clone of
+  the same name is unknown until it is registered under an ID of its own. The directory is known by its path, so
+  `unregister` an ID before another repository takes its folder. The skills pass one `--root` per open folder,
+  and folders of more than one project are refused.
+- **A note** has one home, `memory/<ID>/<note>.md`. `remember` and `share` first print exactly what would be saved or
+  shared, with a token; only the same command with that token writes.
+- **A link** lives in the receiving project's `index/<ID>.json`: a relative path, both IDs, the day it stops and the digest of
+  the approved text. An edit of the note, that day, `unshare`, or unregistering either project stops it at the next recall.
+  Sharing it again is the review of an edit. A shared note cannot be passed on, and nothing inside a note is followed.
+- **`check`** is offline and writes nothing: 0 all ok, 1 a `FAIL` (a filesystem link in the store, a file or a
+  repository that does not read, a store open to other users or inside a repository), 3 something `owed` (a link to
+  review, a checkout that is gone).
+
+It chooses what a session recalls and is no wall: any program of the same user can read the files, so a note holds only
+what may go to the model's vendor.
+
+The two skills carry `@LINKED_NOTES@` where the tool's command goes. Whoever installs them puts the absolute path there.
 
 ## Optional peers
 
@@ -63,3 +110,11 @@ Found through the core's one lookup, `common.tool()`; each is a fallback when ab
 | G19 — `keel` for the bulletin's Open line | `📂 Open: …` once per session | no Open line |
 | G19 — `keel` for `docs-index`'s nested sets | a set is one record row | every record needs its own row |
 | G20 — wharf's `pr` and `carried.py` for `knowledge-commit --in` | pushed, PR readied and merged, the primary fast-forwarded | landed on the primary's main locally, said so |
+
+## Without GitHub
+
+`knowledge-commit` launches through wharf's `pr`, whose `pr merge` without GitHub asks for the whole
+check line passed through wharf-runs' `check` on the tip (wharf's "Without GitHub"), a pass
+`knowledge-commit`'s own checks do not record: run `check <worktree> --full` first. With no origin
+or no token it fast-forwards the primary locally, as before. The
+vault's SessionEnd commit pushes its main to any git origin, and does nothing without one.

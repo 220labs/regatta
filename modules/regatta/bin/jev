@@ -5,10 +5,9 @@
     jev check --questions FILE [--state FILE|-]      offline: shape and token budget, no call
     jev models                                       the aliases the account can send
 
-From Python (the same loader the core's tests/check.sh uses):
+From Python (the core's loader):
 
-    from importlib.machinery import SourceFileLoader
-    jev = SourceFileLoader("jev", "<regatta checkout>/modules/regatta/bin/jev").load_module()
+    jev = common.load_source("jev", "<regatta checkout>/modules/regatta/bin/jev")
     r = jev.ask(state, questions, source="house")     # r["answers"], r["cost_usd"], r["model"]
 
 Why it exists: every session that touched Jev re-derived the key, the request shape, the score
@@ -115,27 +114,152 @@ def confidential(source):
     sharing a basename both count, and case is folded (the Macs' disks ignore it): the safe side for a
     fence. The confidential stopgap of 2026-10-26: until the confidential-reach design's gate work, such
     text reaches TypeSafe (here) or another vendor but Anthropic (bin/gate) only on the owner's quote,
-    as a guarded source's does."""
-    reg, torn = common.read_registry()
-    if torn:
-        return True
+    as a guarded source's does — or, for a council arm, on its scope's allowlist (council_scope)."""
+    held = confidential_holders(source)
+    return held is None or bool(held)
+
+
+def confidential_holders(source, reg=None):
+    """[name] of each confidential scope `source` may hold text of, by confidential()'s rule ([] for none);
+    None when every scope counts and no one scope can be named: the registry does not read, the source is
+    unknown (none, '?') while a scope is confidential, or it is the projects folder itself. REG: one
+    read_registry() parse the caller judged the tear of (council_scope), else this reads its own."""
+    if reg is None:
+        reg, torn = common.read_registry()
+        if torn:
+            return None
     reg = reg or {}
     repos = reg.get("repos") or {}
-    keys = [k.casefold() for sc in (reg.get("scopes") or {}).values()
-            if isinstance(sc, dict) and sc.get("confidential") is True for k in common.scope_members(sc, repos)]
-    if not keys:
-        return False
+    per = {n: [k.casefold() for k in common.scope_members(sc, repos)]
+           for n, sc in sorted((reg.get("scopes") or {}).items()) if isinstance(sc, dict) and sc.get("confidential") is True}
+    if not any(per.values()):
+        return []
     s = str(source or "").rstrip("/")
     if s in ("", "?"):
-        return True
+        return None
     names = {s.casefold(), os.path.basename(s).casefold()}
     under = (common.repo_key(s) or "").casefold() if s.startswith("/") else None   # a path inside a checkout
     if under in ("", "."):   # the projects folder itself
-        return True
-    return any(k in names or k.rsplit("/", 1)[-1] in names
-               or (under and (under == k or under.startswith(k + "/") or k.startswith(under + "/")))
-               or (not under and k.startswith(s.casefold() + "/"))
-               for k in keys)
+        return None
+    return [n for n, keys in per.items()
+            if any(k in names or k.rsplit("/", 1)[-1] in names
+                   or (under and (under == k or under.startswith(k + "/") or k.startswith(under + "/")))
+                   or (not under and k.startswith(s.casefold() + "/"))
+                   for k in keys)]
+
+
+# The council's allowlist: a confidential scope's `council` key (the core's council_key reads it).
+COUNCIL_PROVIDERS = common.COUNCIL_PROVIDERS
+council_key = common.council_key
+
+
+class CouncilScope:
+    """council_scope's verdict. why: every arm refused (the text to say), else None. scopes: the confidential
+    scopes the sources hold ([]: all open, the allowlist not asked). arms: {provider: login} every one of them
+    names alike. sources: the sources judged that one of those scopes holds."""
+
+    def __init__(self, why=None, scopes=(), arms=None, sources=(), split=None):
+        self.why, self.scopes, self.arms, self.sources = why, list(scopes), dict(arms or {}), list(sources)
+        self.split = dict(split or {})   # {provider: {scope: login}}: every scope names it, on different logins
+
+    def holds(self, path):
+        """True when an allowlisted scope holds PATH by this verdict's sources: the path itself or its real path, the
+        repo it sits in (repo_of: a brief or draft held only by its repo's name, wherever the checkout is), or a
+        directory's own name (a home held by its name). Its callers pin the arm's login there (the core's
+        vendor_refusal, pin_unfenced), where the vendor fence alone may name no scope (the build review)."""
+        if not self.scopes or not path:
+            return False
+        real = os.path.realpath(str(path))
+        forms = {str(path), real, repo_of(real)}
+        if os.path.isdir(real):
+            forms.add(os.path.basename(real.rstrip("/")))
+        return bool(forms & set(self.sources))
+
+    def login(self, provider):
+        """The login PROVIDER's arm must run on (None: refused), "" for the Claude arm (no entry needed)."""
+        if self.why:
+            return None
+        if provider == "claude":
+            return ""
+        return self.arms.get(provider)
+
+    def refusal(self, provider):
+        """Why PROVIDER's arm may not read the sources, or None."""
+        if self.why:
+            return self.why
+        if not self.scopes or self.login(provider) is not None:
+            return None
+        if provider in self.split:
+            return ("%s %s confidential scope %s's, whose council allowlists name different %s logins (%s): one arm runs on "
+                    "one login, so they must agree; this one reads nothing"
+                    % (", ".join(self.sources), "is" if len(self.sources) == 1 else "are", " and ".join(self.scopes), provider,
+                       ", ".join("%s %s" % kv for kv in sorted(self.split[provider].items()))))
+        return ("%s %s confidential scope %s's: its council allowlist names no %s arm, so this one reads nothing "
+                "(D2-B, as the owner revised it on 2026-11-16: only the vendors a scope's `council` key names)"
+                % (", ".join(self.sources), "is" if len(self.sources) == 1 else "are", " and ".join(self.scopes), provider))
+
+
+def council_scope(sources, reg=None):
+    """The allowlist verdict for a council run that reads SOURCES (repo names or paths: the home, the brief, the
+    draft), from one read of the registry. Every source a confidential scope holds needs each such scope to carry a
+    `council` key that reads; an arm passes only where every one names its provider with the same login. A torn
+    registry, a source no scope can be named for (unknown, the projects folder), or a scope with no key refuses
+    every arm, with today's words."""
+    if reg is None:
+        reg, torn = common.read_registry()
+        if torn:
+            return CouncilScope("the scope registry cannot be read: no arm reads any repo until it does (D2-B)")
+    reg = reg or {}
+    # the guarded list's mark and a confidential scope named so read alike: a source either names is refused whole,
+    # saying why, until the scope is renamed (round 2's narrow review; `scopes set` refuses the name)
+    misnamed = common.guarded_scope_problem("guarded", (reg.get("scopes") or {}).get("guarded"))
+    names, held = [], []
+    for s in sources:
+        h = confidential_holders(s, reg)
+        if h is None:
+            return CouncilScope("%s may hold a confidential scope's text (or the registry cannot be read): no arm reads "
+                                "it (D2-B: non-confidential scopes only)" % (s or "an unknown source"))
+        if str(s).startswith("/"):
+            # a file's checkout too: fenced_scopes resolves a directory alone, so a brief in a repo a scope holds by a
+            # glob over an unlisted key was missed by both rules (main's gap, closed here for the council's sources)
+            forms = [s] + ([os.path.dirname(os.path.realpath(s))] if not os.path.isdir(s) else [])
+            # and every scope the core's vendor fence names for that path (fenced_scopes: entry_takes per scope, so an
+            # absolute entry or a glob over an unlisted key counts), which this rule's listed keys would miss (the build
+            # review: a scope only the fence saw was never asked for its allowlist)
+            try:
+                for f in forms:
+                    fenced = common.fenced_scopes(f, reg)
+                    if misnamed and "guarded" in fenced:
+                        h = h + ["guarded"]
+                    # `guarded` is otherwise the guarded list's mark: gate.vet's to judge, never a scope's
+                    h = h + [n for n in fenced if n not in h and n != "guarded"]
+            except Exception as e:   # noqa: BLE001 — a registry it cannot walk is never known open
+                return CouncilScope("the scope registry does not walk (%s): no arm reads any repo until it does" % type(e).__name__)
+        if misnamed and "guarded" in h:
+            return CouncilScope("%s may be confidential scope guarded's or the guarded list's, and %s: no arm reads it (D2-B)"
+                                % (s, misnamed))
+        if h and str(s) not in held:
+            held.append(str(s))
+        names += [n for n in h if n not in names]
+    if not names:
+        return CouncilScope()
+    scopes = reg.get("scopes") or {}
+    keys = {}
+    for n in names:
+        k = council_key(scopes.get(n))
+        if k is None:
+            return CouncilScope("%s is a confidential scope's repo, %s's, with no council allowlist that reads: no arm "
+                                "reads it (D2-B: non-confidential scopes only; `scopes set %s --council-arm PROVIDER=LOGIN` "
+                                "is the owner's allowlist)" % (", ".join(held), n, n))
+        keys[n] = k
+    arms, split = {}, {}
+    for p in COUNCIL_PROVIDERS:
+        got = {keys[n].get(p) for n in names}
+        if len(got) == 1 and None not in got:
+            arms[p] = got.pop()
+        elif None not in got:
+            split[p] = {n: keys[n][p] for n in names}
+    return CouncilScope(None, names, arms, held, split)
 
 
 # Which repos' data may go to a model vendor only on the owner's quote, decided per vendor in

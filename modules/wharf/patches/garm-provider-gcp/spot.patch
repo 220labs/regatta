@@ -1,0 +1,332 @@
+diff --git a/internal/client/gcp.go b/internal/client/gcp.go
+index e60ccc5..42e4a06 100644
+--- a/internal/client/gcp.go
++++ b/internal/client/gcp.go
+@@ -197,6 +197,7 @@ func (g *GcpCli) CreateInstance(ctx context.Context, spec *spec.RunnerSpec) (*co
+ 			EnableVtpm:                proto.Bool(spec.EnableVTPM),
+ 			EnableIntegrityMonitoring: proto.Bool(spec.EnableIntegrityMonitoring),
+ 		},
++		Scheduling: spec.Scheduling(),
+ 	}
+ 
+ 	if !g.cfg.ExternalIPAccess {
+diff --git a/internal/client/regional_placement.go b/internal/client/regional_placement.go
+index 477ca30..c54d047 100644
+--- a/internal/client/regional_placement.go
++++ b/internal/client/regional_placement.go
+@@ -127,6 +127,7 @@ func buildRegionalInsertRequest(project string, runnerSpec *spec.RunnerSpec, ins
+ 				NetworkInterfaces:      inst.NetworkInterfaces,
+ 				ServiceAccounts:        inst.ServiceAccounts,
+ 				ShieldedInstanceConfig: inst.ShieldedInstanceConfig,
++				Scheduling:             inst.Scheduling,
+ 				Tags:                   inst.Tags,
+ 			},
+ 			PerInstanceProperties: map[string]*computepb.BulkInsertInstanceResourcePerInstanceProperties{
+diff --git a/internal/client/scheduling_test.go b/internal/client/scheduling_test.go
+new file mode 100644
+index 0000000..4b07b23
+--- /dev/null
++++ b/internal/client/scheduling_test.go
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright 2026 Cloudbase Solutions SRL
++//
++//	Licensed under the Apache License, Version 2.0 (the "License"); you may
++//	not use this file except in compliance with the License. You may obtain
++//	a copy of the License at
++//
++//	     http://www.apache.org/licenses/LICENSE-2.0
++//
++//	Unless required by applicable law or agreed to in writing, software
++//	distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
++//	WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
++//	License for the specific language governing permissions and limitations
++//	under the License.
++
++package client
++
++import (
++	"context"
++	"testing"
++
++	compute "cloud.google.com/go/compute/apiv1"
++	"cloud.google.com/go/compute/apiv1/computepb"
++	"github.com/cloudbase/garm-provider-common/params"
++	"github.com/cloudbase/garm-provider-gcp/config"
++	"github.com/cloudbase/garm-provider-gcp/internal/spec"
++	"github.com/googleapis/gax-go/v2"
++	"github.com/stretchr/testify/mock"
++	"github.com/stretchr/testify/require"
++	"google.golang.org/protobuf/proto"
++)
++
++func schedulingRunnerSpec(model string) *spec.RunnerSpec {
++	return &spec.RunnerSpec{
++		Zone: "europe-west1-d",
++		Tools: params.RunnerApplicationDownload{
++			OS:           proto.String("linux"),
++			Architecture: proto.String("amd64"),
++			DownloadURL:  proto.String("MockURL"),
++			Filename:     proto.String("garm-runner"),
++		},
++		NicType:           "VIRTIO_NET",
++		DiskSize:          50,
++		CustomLabels:      map[string]string{"key1": "value1"},
++		ProvisioningModel: model,
++		BootstrapParams: params.BootstrapInstance{
++			Name:   "garm-instance",
++			Flavor: "n1-standard-1",
++			Image:  "projects/garm-testing/global/images/garm-image",
++			OSType: params.Linux,
++			OSArch: "amd64",
++		},
++	}
++}
++
++func createAndCapture(t *testing.T, model string) *computepb.Instance {
++	t.Helper()
++	mockClient := new(MockGcpClient)
++	WaitOp = func(op *compute.Operation, ctx context.Context, opts ...gax.CallOption) error {
++		return nil
++	}
++	spec.DefaultCloudConfigFunc = func(params.BootstrapInstance, params.RunnerApplicationDownload, string) (string, error) {
++		return "MockUserData", nil
++	}
++	gcpCli := &GcpCli{
++		cfg: &config.Config{
++			Zone:      "europe-west1-d",
++			ProjectId: "my-project",
++			NetworkID: "my-network",
++		},
++		client: mockClient,
++	}
++	var sent *computepb.Instance
++	mockClient.On("Insert", mock.Anything, mock.MatchedBy(func(req *computepb.InsertInstanceRequest) bool {
++		sent = req.InstanceResource
++		return true
++	}), mock.Anything).Return(&compute.Operation{}, nil)
++	mockClient.On("Get", mock.Anything, mock.Anything, mock.Anything).Return(&computepb.Instance{Name: proto.String("garm-instance")}, nil).Maybe()
++	_, err := gcpCli.CreateInstance(context.Background(), schedulingRunnerSpec(model))
++	require.NoError(t, err)
++	require.NotNil(t, sent)
++	return sent
++}
++
++func TestCreateInstanceDefaultSchedulingUnchanged(t *testing.T) {
++	require.Nil(t, createAndCapture(t, "").Scheduling)
++}
++
++func TestCreateInstanceSpotScheduling(t *testing.T) {
++	s := createAndCapture(t, spec.ProvisioningModelSpot).Scheduling
++	require.NotNil(t, s)
++	require.Equal(t, spec.ProvisioningModelSpot, s.GetProvisioningModel())
++	require.Equal(t, "DELETE", s.GetInstanceTerminationAction())
++	require.False(t, s.GetAutomaticRestart())
++}
++
++func TestBuildRegionalInsertRequestCarriesScheduling(t *testing.T) {
++	runnerSpec := schedulingRunnerSpec(spec.ProvisioningModelSpot)
++	runnerSpec.RegionalPlacement = &spec.RegionalPlacement{Zones: []string{"us-central1-a"}}
++	instance := &computepb.Instance{
++		Name:       proto.String("garm-instance"),
++		Scheduling: runnerSpec.Scheduling(),
++	}
++	req := buildRegionalInsertRequest("my-project", runnerSpec, instance)
++	s := req.BulkInsertInstanceResourceResource.InstanceProperties.GetScheduling()
++	require.NotNil(t, s)
++	require.Equal(t, spec.ProvisioningModelSpot, s.GetProvisioningModel())
++	require.Equal(t, "DELETE", s.GetInstanceTerminationAction())
++}
+diff --git a/internal/spec/scheduling.go b/internal/spec/scheduling.go
+new file mode 100644
+index 0000000..d31605c
+--- /dev/null
++++ b/internal/spec/scheduling.go
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright 2026 Cloudbase Solutions SRL
++//
++//    Licensed under the Apache License, Version 2.0 (the "License"); you may
++//    not use this file except in compliance with the License. You may obtain
++//    a copy of the License at
++//
++//         http://www.apache.org/licenses/LICENSE-2.0
++//
++//    Unless required by applicable law or agreed to in writing, software
++//    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
++//    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
++//    License for the specific language governing permissions and limitations
++//    under the License.
++
++package spec
++
++import (
++	"fmt"
++
++	"cloud.google.com/go/compute/apiv1/computepb"
++	"google.golang.org/protobuf/proto"
++)
++
++const (
++	ProvisioningModelStandard = "STANDARD"
++	ProvisioningModelSpot     = "SPOT"
++)
++
++func validateProvisioningModel(model string) error {
++	switch model {
++	case "", ProvisioningModelStandard, ProvisioningModelSpot:
++		return nil
++	}
++	return fmt.Errorf("provisioning_model must be %s or %s, got %q", ProvisioningModelStandard, ProvisioningModelSpot, model)
++}
++
++// Scheduling returns the instance's scheduling block, or nil when no
++// provisioning model was asked for, which keeps the project's default.
++// A Spot VM is deleted, not stopped, when Compute Engine takes it back:
++// a stopped runner VM would hold its disk and its quota with no job.
++func (r *RunnerSpec) Scheduling() *computepb.Scheduling {
++	if r.ProvisioningModel == "" {
++		return nil
++	}
++	scheduling := &computepb.Scheduling{
++		ProvisioningModel: proto.String(r.ProvisioningModel),
++	}
++	if r.ProvisioningModel == ProvisioningModelSpot {
++		scheduling.AutomaticRestart = proto.Bool(false)
++		scheduling.OnHostMaintenance = proto.String("TERMINATE")
++		scheduling.InstanceTerminationAction = proto.String("DELETE")
++	}
++	return scheduling
++}
+diff --git a/internal/spec/scheduling_test.go b/internal/spec/scheduling_test.go
+new file mode 100644
+index 0000000..8fa1682
+--- /dev/null
++++ b/internal/spec/scheduling_test.go
+@@ -0,0 +1,84 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright 2026 Cloudbase Solutions SRL
++//
++//    Licensed under the Apache License, Version 2.0 (the "License"); you may
++//    not use this file except in compliance with the License. You may obtain
++//    a copy of the License at
++//
++//         http://www.apache.org/licenses/LICENSE-2.0
++//
++//    Unless required by applicable law or agreed to in writing, software
++//    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
++//    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
++//    License for the specific language governing permissions and limitations
++//    under the License.
++
++package spec
++
++import (
++	"encoding/json"
++	"testing"
++
++	"github.com/cloudbase/garm-provider-common/params"
++	"github.com/stretchr/testify/require"
++)
++
++func TestProvisioningModelExtraSpecs(t *testing.T) {
++	for _, tc := range []struct {
++		name    string
++		raw     string
++		model   string
++		wantErr bool
++	}{
++		{name: "omitted", raw: `{}`, model: ""},
++		{name: "standard", raw: `{"provisioning_model": "STANDARD"}`, model: ProvisioningModelStandard},
++		{name: "spot", raw: `{"provisioning_model": "SPOT"}`, model: ProvisioningModelSpot},
++		{name: "lower case", raw: `{"provisioning_model": "spot"}`, wantErr: true},
++		{name: "preemptible", raw: `{"provisioning_model": "PREEMPTIBLE"}`, wantErr: true},
++		{name: "not a string", raw: `{"provisioning_model": 1}`, wantErr: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			extra, err := newExtraSpecsFromBootstrapData(params.BootstrapInstance{ExtraSpecs: json.RawMessage(tc.raw)})
++			if tc.wantErr {
++				require.Error(t, err)
++				return
++			}
++			require.NoError(t, err)
++			require.Equal(t, tc.model, extra.ProvisioningModel)
++		})
++	}
++}
++
++func TestProvisioningModelValidateDirect(t *testing.T) {
++	// Validate holds even where the schema is bypassed.
++	require.Error(t, (&extraSpecs{ProvisioningModel: "spot"}).Validate())
++	require.NoError(t, (&extraSpecs{ProvisioningModel: ProvisioningModelSpot}).Validate())
++}
++
++func TestSchedulingDefaultUnchanged(t *testing.T) {
++	runner := &RunnerSpec{}
++	runner.MergeExtraSpecs(&extraSpecs{})
++	require.Nil(t, runner.Scheduling())
++}
++
++func TestSchedulingStandard(t *testing.T) {
++	runner := &RunnerSpec{}
++	runner.MergeExtraSpecs(&extraSpecs{ProvisioningModel: ProvisioningModelStandard})
++	s := runner.Scheduling()
++	require.NotNil(t, s)
++	require.Equal(t, ProvisioningModelStandard, s.GetProvisioningModel())
++	require.Nil(t, s.InstanceTerminationAction)
++	require.Nil(t, s.AutomaticRestart)
++}
++
++func TestSchedulingSpotDeletesOnTakeBack(t *testing.T) {
++	runner := &RunnerSpec{}
++	runner.MergeExtraSpecs(&extraSpecs{ProvisioningModel: ProvisioningModelSpot})
++	s := runner.Scheduling()
++	require.NotNil(t, s)
++	require.Equal(t, ProvisioningModelSpot, s.GetProvisioningModel())
++	require.False(t, s.GetAutomaticRestart())
++	require.NotNil(t, s.AutomaticRestart)
++	require.Equal(t, "TERMINATE", s.GetOnHostMaintenance())
++	require.Equal(t, "DELETE", s.GetInstanceTerminationAction())
++}
+diff --git a/internal/spec/spec.go b/internal/spec/spec.go
+index cd65296..8744dad 100644
+--- a/internal/spec/spec.go
++++ b/internal/spec/spec.go
+@@ -92,6 +92,9 @@ func newExtraSpecsFromBootstrapData(data params.BootstrapInstance) (*extraSpecs,
+ }
+ 
+ func (e *extraSpecs) Validate() error {
++	if err := validateProvisioningModel(e.ProvisioningModel); err != nil {
++		return err
++	}
+ 	if len(e.CustomLabels) > 61 {
+ 		return fmt.Errorf("custom labels cannot exceed 61 items")
+ 	}
+@@ -161,6 +164,8 @@ type extraSpecs struct {
+ 	EnableIntegrityMonitoring bool `json:"enable_integrity_monitoring,omitempty" jsonschema:"description=Enable integrity monitoring on the VM."`
+ 	// CMEK (Customer-Managed Encryption Key) for boot disk
+ 	BootDiskKmsKeyName string `json:"boot_disk_kms_key_name,omitempty" jsonschema:"description=The Cloud KMS key to use for boot disk encryption. Format: projects/{project}/locations/{location}/keyRings/{keyRing}/cryptoKeys/{key}"`
++	// Scheduling options
++	ProvisioningModel string `json:"provisioning_model,omitempty" jsonschema:"enum=STANDARD,enum=SPOT,description=The VM's provisioning model: STANDARD (on demand) or SPOT. A Spot VM is deleted when Compute Engine takes it back. Omitted keeps the project's default scheduling."`
+ 	// Regional placement options
+ 	RegionalPlacement *RegionalPlacement `json:"regional_placement,omitempty" jsonschema:"description=Optional regional placement using the pool's existing flavor and image."`
+ 	// The Cloudconfig struct from common package
+@@ -228,6 +233,8 @@ type RunnerSpec struct {
+ 	EnableIntegrityMonitoring bool
+ 	// CMEK (Customer-Managed Encryption Key) for boot disk
+ 	BootDiskKmsKeyName string
++	// ProvisioningModel is STANDARD, SPOT or empty (the project's default).
++	ProvisioningModel string
+ 	// Regional placement options
+ 	RegionalPlacement *RegionalPlacement
+ }
+@@ -289,6 +296,9 @@ func (r *RunnerSpec) MergeExtraSpecs(extraSpecs *extraSpecs) {
+ 	if extraSpecs.RegionalPlacement != nil {
+ 		r.RegionalPlacement = extraSpecs.RegionalPlacement
+ 	}
++	if extraSpecs.ProvisioningModel != "" {
++		r.ProvisioningModel = extraSpecs.ProvisioningModel
++	}
+ }
+ 
+ func (r *RunnerSpec) Validate() error {

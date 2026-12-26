@@ -10,7 +10,8 @@ is a string constant in code, so a name in a comment or a docstring is none, and
   - the first argument of a call to `resolve`, `classify`, `model_flags`, `review_provider`, `generate` or `label`
     (a plain name or an attribute: `gate.classify(...)`; `label` is the wrapper plumb's asks puts round classify);
   - a constant named with SITE or SHADOW (`CLASSIFY_SITE = "plan.stall"`), plain or annotated;
-  - in a file that loads the core's gate (`SourceFileLoader("gate", ...)`, `import gate`, `tool("gate")`,
+  - in a file that loads the core's gate (`SourceFileLoader("gate", ...)`, the core's `load_source`, a `_load_source`
+    copy or a `_core_load` fallback, `import gate`, `tool("gate")`,
     `peer("gate")`, or a path ending `/ "bin" / "gate"`), the first string of a tuple (lighthouse's ops keeps
     its four rows in a dict of tuples).
 A name is `<word>.<word>` in lowercase, dashes and dots allowed; a file name (`x.json`) and the gate's own
@@ -55,7 +56,7 @@ def loads_gate(tree):
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             c = callee(n)
-            if c == "SourceFileLoader" and str_arg(n) == "gate":
+            if c in ("SourceFileLoader", "load_source", "_load_source", "_core_load") and str_arg(n) == "gate":   # the core's loader, S4
                 return True
             if c in ("tool", "peer") and str_arg(n) == "gate":
                 return True
@@ -124,7 +125,8 @@ def scan(root):
 
 
 def rows(root, sites):
-    """{site: 'kind/provider' | 'off (…)' | 'no row' | 'error: …'} under an empty config, every GATE_* cleared."""
+    """{site: 'kind/provider' | 'off (…)' | 'no row' | 'error: …'} under an empty config, every GATE_* cleared. A module
+    that ships a table of its own (settings/models.json) answers for the sites its files name; the core's for the rest."""
     with tempfile.TemporaryDirectory() as cfg:
         os.environ["REGATTA_CONFIG"] = cfg
         for k in [k for k in os.environ if k.startswith("GATE_")]:   # GATE_TABLE and every GATE_<SITE>_<KEY>
@@ -135,7 +137,9 @@ def rows(root, sites):
         out = {}
         for s in sorted(sites):
             try:
-                r = gate.resolve(s)
+                own = root.joinpath(*Path(sites[s]).parts[:2], "settings", "models.json")
+                named = own.is_file() and s in json.loads(own.read_text(encoding="utf-8")).get("sites", {})
+                r = gate.resolve(s, table=str(own)) if named else gate.resolve(s)
                 out[s] = "off (when_off skip)" if r is None else "%s/%s" % (r.get("kind"), r.get("provider"))
             except gate.GateOff:   # a row that is off with when_off fail: it exists
                 out[s] = "off (when_off fail)"

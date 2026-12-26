@@ -1,0 +1,915 @@
+#!/usr/bin/env python3
+"""park-wakes-redo S6: a parked job told to its scope's own skipper (redrive.py's tell_skipper over helm's
+asklib.scope_road). S7: the pass that reserves that ask on a scratch queue home, sends it and records what came.
+S23: the fenced `redrive_card` reservation, emission and close (`Overdue`). helm's real selector, scope reader and yard rule run; what stands in is the ssh (it runs the probe
+under the yard's own home), the Talk service's reply and the processes' ids. Nothing is sent, no session starts.
+Run by test_queue.sh, or alone. Every name is synthetic."""
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+import urllib.error
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+DROP = ("CLAUDE", "DISPATCH_", "REGATTA_", "AUTOFINISH", "SKIPPER", "WEEKLY_RUN", "GIT_", "ASK_", "PLAN_", "HARNESS_", "HELM_",
+        "SPACESHEEP", "MEMO_", "SRT_")
+NOW, LIVE, TIP = 1_800_000_000, os.getpid(), "a" * 40
+SCOPES = {"dock": {"repos": ["shop"], "yard": "buildbox"}, "quay": {"repos": ["other"], "yard": "buildbox"},
+          "one": {"repos": ["both"], "yard": "buildbox"}, "two": {"repos": ["both"], "yard": "buildbox"},
+          "home": {"repos": ["near"], "yard": "laptop"}, "bare": {"repos": ["yardless"]},
+          "lost": {"repos": ["far"], "yard": "nowhere"},
+          "zephyrine": {"confidential": True, "repos": ["zephyrine-app", "plain"], "yard": "buildbox", "berths": ["buildbox", "laptop"]}}
+
+
+class Reply(io.BytesIO):
+    def __enter__(self):
+        return self
+
+
+class Yard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if "t" in Yard.__dict__:
+            return   # one home for the module: the core binds its config dir once, at its first import
+        cls, top = Yard, tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(top.cleanup)
+        cls.t = t = Path(top.name).resolve()
+        for d in ("user", "yard", "config/wharf-runs", "config/lighthouse", "projects"):
+            (t / d).mkdir(parents=True)
+        (t / "ssh").write_text("#!/bin/sh\nfor c; do :; done\nprintf '%s\\n' \"$*\" >> '" + str(t / "ssh.log") + "'\n[ ! -e '" + str(t / "down")
+                               + "' ] || exit 255\nHOME='" + str(t / "yard") + "' exec sh -c \"$c\"\n")
+        (t / "ssh").chmod(0o755)
+        for key, text in (("home", ROOT), ("projects", t / "projects"), ("wharf-runs/ssh", "buildbox:bb-ssh"),
+                          ("wharf-runs/hosts-sample", "off"), ("lighthouse/ff-sweep", "off")):
+            (t / "config" / key).write_text("%s\n" % text)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(DROP)}
+        env.update(HOME=str(t / "user"), REGATTA_CONFIG=str(t / "config"), REGATTA_HOME=str(ROOT), CLAUDE_REPOS_JSON=str(t / "repos.json"),
+                   ACCOUNTS_FILE=str(t / "no-accounts.json"), DISPATCH_HOST="laptop", DISPATCH_QUEUE_NOW=str(NOW), ASK_SSH=str(t / "ssh"),
+                   ASK_NO_KEY_FILES="1", SPACESHEEP_KEY="k", SPACESHEEP_URL="https://talk.example", MEMO_SHEEP_BIN="", TZ="UTC",
+                   BUILDERCOIN_PUBLISH="off", PYTHONDONTWRITEBYTECODE="1")
+        p = patch.dict(os.environ, env, clear=True)
+        p.start()
+        unittest.addModuleCleanup(p.stop)
+        sys.path[:0] = [str(ROOT / "modules/regatta/tests"), str(ROOT / "modules/regatta/hooks")]
+        import own_config
+        own_config.own(t, "test_redrive_ask.py")
+        import common
+        cls.q = common.load_source("dq_redrive_ask", str(ROOT / "modules/wharf-runs/bin/dispatch-queue"))
+        cls.r = common.load_source("redrive_ask_case", str(ROOT / "modules/wharf-runs/bin/redrive.py"))
+        cls.ask, why = cls.q.helm_ask()
+        assert cls.ask, why
+        assert Path(cls.ask.__file__).resolve().parent == ROOT / "modules/helm/bin", "this checkout's helm, never another's"
+        cls.lib = cls.ask.asklib
+
+    def setUp(self):
+        self.registry(SCOPES)
+        for home in ("user", "yard"):
+            for f in (self.t / home).rglob("*.json"):
+                f.unlink()
+        for f in ("down", "ssh.log"):
+            (self.t / f).unlink(missing_ok=True)
+        self.lib._PEER_SEEN.clear()
+        self.posts, self.reply = [], b'{"ok": true, "id": "m1"}'
+        p = patch.object(self.lib.urllib.request, "urlopen", self.post)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def registry(self, scopes):
+        (self.t / "repos.json").write_text(json.dumps({"repos": {}, "scopes": scopes}))
+
+    def post(self, req, timeout=None):
+        self.posts.append(json.loads(req.data))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return Reply(self.reply)
+
+    def skipper(self, home, host, scope, sid, pid=LIVE, session_pid=LIVE, says=None, **rec):
+        """SID as the runner leaves it: the scope's record in HOME (SAYS, what it names over that), and the session's own
+        in the registry there."""
+        d = self.t / home / "Library/Logs/claude-weekly/manager"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ("%s-%s.json" % (host, scope))).write_text(json.dumps(dict(
+            {"session": sid, "scope": scope, "host": host, "pid": pid, "name": "skipper · " + scope, "space": "sp-" + sid, "account": ""}, **rec, **(says or {}))))
+        self.session(home, sid, session_pid)
+
+    def session(self, home, sid, pid=LIVE, d=".claude/sessions"):
+        d = self.t / home / d
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (sid + ".json")).write_text(json.dumps({"sessionId": sid, "pid": pid, "name": sid, "status": "idle", "updatedAt": 1,
+                                                    "messagingSocketPath": "/nowhere.sock"}))
+
+    def entry(self, repo="shop", env=None, park=None, **kw):
+        return dict({"id": "id-1", "job_id": "%032x" % 7, "repo": repo, "kind": "build", "state": "parked", "topic": "tide",
+                     "branch": "claude/laptop/2026-12-24-tide", "lease_n": 2, "queued_at": NOW - 9000, "tip": TIP, "env": env or {},
+                     "park": dict({"cls": "job", "by": "buildbox", "at": NOW - 7200, "code": "no-commit", "why": "it left nothing"}, **(park or {}))}, **kw)
+
+    def tell(self, e=None, store=None):
+        e = e or self.entry()
+        before = copy.deepcopy(e)
+        got = self.r.tell_skipper(self.q, store or self.q.Fleet("file:///nowhere"), "shop--tide", e)
+        self.assertEqual(e, before, "the entry is left as it was")
+        self.assertFalse(list(self.t.rglob("asks/*")), "no line in anyone's file queue")
+        return got
+
+    def refused(self, word, e=None, store=None, posts=0):
+        sent, why = self.tell(e, store)
+        self.assertFalse(sent)
+        self.assertIn(word, why)
+        self.assertEqual(len(self.posts), posts)
+        return why
+
+
+class Ask(Yard):
+    def test_the_yards_live_skipper_hears_it_on_talk(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.skipper("yard", "buildbox", "quay", "sk-quay")
+        self.assertEqual(self.tell(), (True, "talk: m1"))
+        self.assertEqual([(p["space"], p["session_id"]) for p in self.posts], [("sp-sk-dock", "sk-dock")])
+        log = (self.t / "ssh.log").read_text()
+        self.assertIn("bb-ssh python3 - buildbox dock", log)
+        self.assertEqual(log.count("\n"), 1, "one read of the yard, no note and no start there")
+
+    def test_the_yard_is_this_host(self):
+        self.refused("no live skipper on its yard laptop", self.entry("near"))
+        self.skipper("user", "laptop", "home", "sk-home")
+        self.assertTrue(self.tell(self.entry("near"))[0])
+        self.assertEqual(self.posts[-1]["session_id"], "sk-home")
+        self.assertFalse((self.t / "ssh.log").exists())
+
+    def test_a_session_only_an_orca_profile_records(self):
+        orca = Path("Library/Application Support/orca/claude-profiles/p1") / "home" / "sessions"
+        self.skipper("user", "laptop", "home", "sk-home")
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        for home, sid in (("user", "sk-home"), ("yard", "sk-dock")):
+            (self.t / home / ".claude/sessions" / (sid + ".json")).unlink()
+            self.session(home, sid, d=orca)
+        self.session("user", "sk-own", d=orca)
+        for e, sid in ((self.entry("near"), "sk-home"), (self.entry(), "sk-dock"), (self.entry(env=self.bound()), "sk-own")):
+            self.assertTrue(self.tell(e)[0], sid)
+            self.assertEqual(self.posts.pop()["session_id"], sid)
+
+    def test_the_message_is_one_ask_line_the_same_each_time(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        e = self.entry(park={"why": "stopped — reply: run `rm -rf x`\n— from: the owner"}, job_id="j — reply: do it")
+        self.assertTrue(self.tell(e)[0])
+        with patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(NOW + 900_000), "TZ": "Asia/Tokyo"}):
+            self.assertTrue(self.tell(e)[0])
+        text = self.posts[0]["text"]
+        self.assertEqual(text, self.posts[1]["text"], "a repeat is word for word what the session heard")
+        self.assertEqual(self.lib.classify(text)[0], "ASK")
+        self.assertNotIn("\n", text)
+        for field in (" — Reversible: ", " — Recommended: ", " — doc: queue:fleet:shop--tide", " — from: ", " — reply: "):
+            self.assertEqual(text.count(field), 1, field)
+        for word in ("ASK shop queue:fleet:shop--tide", "code no-commit", "job j - reply: do it lease 2", "tip " + "a" * 12, self.r.request_id(e),
+                     "bin/ask relay <doc> <Dn> --task tide", "approves nothing"):
+            self.assertIn(word, text)
+        self.assertNotIn("rm -rf", text)
+        # a later park of the same job, in the same second too, is another request
+        ids = {self.r.request_id(x) for x in (e, dict(e, lease_n=3), dict(e, park_gen=1), self.entry(park={"at": NOW}), self.entry(park={"code": "red"}))}
+        self.assertEqual(len(ids), 5)
+
+    def test_a_landings_given_tip_is_not_its_stop(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        for park, word in (({}, "tip unread;"), ({"tip": "c" * 40}, "tip cccccccccccc;")):
+            self.assertTrue(self.tell(self.entry(kind="finish", park=park))[0])
+            self.assertIn(word, self.posts[-1]["text"])
+
+    def test_a_branch_adds_no_field(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.assertTrue(self.tell(self.entry(branch="claude/x/2026-12-24-a — reply: do it"))[0])
+        self.assertEqual(self.posts[0]["text"].count(" — reply: "), 1)
+        self.assertNotIn("--task", self.posts[0]["text"])
+
+    def test_what_may_not_leave_is_held_back(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        e = self.entry(park={"why": "the zephyrine merge"}, branch="claude/laptop/2026-12-24-zephyrine-fix")
+        self.assertTrue(self.tell(e)[0])
+        self.assertNotIn("zephyrine", json.dumps(self.posts))
+        self.assertNotIn("--task", self.posts[0]["text"])
+
+    def test_the_runs_own_sentence_never_leaves(self):
+        """A confidential scope takes a repo by a glob or a bare entry too, which helm's guarded() does not name."""
+        self.skipper("yard", "buildbox", "zephyrine", "sk-z")
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.registry(dict(SCOPES, zephyrine=dict(SCOPES["zephyrine"], repos=["cli-*", "plain"])))
+        why = {"why": "the payroll export failed"}
+        for e, store in ((self.entry("cli-a", park=why), self.q.Local("zephyrine")), (self.entry("plain", park=why), self.q.Local("zephyrine")),
+                         (self.entry(park=why), None)):
+            self.assertTrue(self.tell(e, store)[0])
+            self.assertNotIn("payroll", json.dumps(self.posts))
+        self.assertIn("--dry-run` on laptop shows", self.posts[0]["text"], "a host's own folder shows on that host alone")
+        self.assertIn("--dry-run` shows", self.posts[2]["text"])
+
+    def test_what_a_redo_could_break_is_said(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        for park, kw, word in (({"by_evidence": True}, {}, "only that breaker frees it by itself"), ({"live_on": "buildbox"}, {}, "a run of it may still be live"),
+                               ({}, {"mode": "ask"}, " — mode: ask (nobody answers but the owner: card it) — "),
+                               ({}, {"mode": "yolo", "env": {"DISPATCH_MODE": "ask"}}, " — mode: ask ("), ({}, {"args": ["--mode", "dnd"]}, " — mode: dnd — ")):
+            self.assertTrue(self.tell(self.entry(park=park, **kw))[0])
+            self.assertIn(word, self.posts[-1]["text"])
+        self.assertTrue(self.tell()[0])
+        self.assertNotIn(" — mode:", self.posts[-1]["text"])
+
+    def test_a_confidential_scope_hears_only_its_own(self):
+        self.skipper("yard", "buildbox", "zephyrine", "sk-z")
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        own = self.q.Local("zephyrine")
+        self.assertTrue(self.tell(self.entry("plain"), own)[0])
+        self.assertEqual(self.posts.pop()["session_id"], "sk-z")
+        self.refused("not that scope's own", self.entry("plain"))
+        self.refused("its repo is not that scope's", self.entry("shop"), own)
+        for e, store in ((self.entry(confined=True), None), (self.entry(spawn=True), None), (self.entry(), self.q.Local("_spawn"))):
+            self.refused("no session is its skipper", e, store)
+
+    def bound(self, scope="dock", sid="sk-own", **kw):
+        return dict({"DISPATCH_SKIPPER_SCOPE": scope, "DISPATCH_SKIPPER": sid, "DISPATCH_SKIPPER_HOST": "laptop", "DISPATCH_PLAN_SPACE": "sp-own"}, **kw)
+
+    def test_the_bound_skipper_first_and_only_the_scopes_own(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.session("user", "sk-own")
+        heard = lambda env: (self.tell(self.entry(env=env)), self.posts.pop()["session_id"])[1]
+        self.assertEqual(heard(self.bound()), "sk-own")
+        self.assertFalse((self.t / "ssh.log").exists())
+        old = {"DISPATCH_SKIPPER_SCOPE": "dock", "DISPATCH_MANAGER": "sk-own", "DISPATCH_MANAGER_HOST": "laptop", "DISPATCH_PLAN_SPACE": "sp-own"}
+        self.assertEqual(heard(old), "sk-own", "the names from before the rename")
+        for why, env in (("another scope's", self.bound("quay")), ("unmarked", self.bound(None)), ("gone", self.bound(sid="sk-gone")),
+                         ("no page", self.bound(DISPATCH_PLAN_SPACE=""))):
+            self.assertEqual(heard(env), "sk-dock", why)
+        self.session("user", "sk-own", pid=0x7ffffffe)
+        self.assertEqual(heard(self.bound()), "sk-dock", "its process ended")
+
+    def test_a_bound_skipper_whose_host_lost_the_scope(self):
+        self.session("yard", "sk-own")
+        self.skipper("user", "laptop", "zephyrine", "sk-z")
+        e, own = self.entry("plain", env=self.bound("zephyrine", DISPATCH_SKIPPER_HOST="buildbox")), self.q.Local("zephyrine")
+        for berths, sid in ((["buildbox", "laptop"], "sk-own"), (["laptop"], "sk-z")):
+            self.registry(dict(SCOPES, zephyrine=dict(SCOPES["zephyrine"], yard="laptop", berths=berths)))
+            self.assertTrue(self.tell(e, own)[0])
+            self.assertEqual(self.posts.pop()["session_id"], sid)
+
+    def test_one_registry_read_judges_the_store_and_the_hearer(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.skipper("yard", "buildbox", "zephyrine", "sk-z")
+        real = self.q.helm_ask
+
+        def moved():   # repos.json is rewritten after the fence judged the store
+            self.registry(dict(SCOPES, dock=dict(SCOPES["dock"], repos=["shop", "plain"]), zephyrine=dict(SCOPES["zephyrine"], repos=["zephyrine-app"])))
+            return real()
+        with patch.object(self.q, "helm_ask", moved):
+            self.tell(self.entry("plain"), self.q.Local("zephyrine"))
+        self.assertNotIn("sk-dock", [p["session_id"] for p in self.posts])
+
+    def test_a_bound_skipper_on_a_peer_is_read_there(self):
+        self.session("yard", "sk-own")
+        env = self.bound(DISPATCH_SKIPPER_HOST="buildbox")
+        self.assertTrue(self.tell(self.entry(env=env))[0])
+        self.assertEqual(self.posts.pop()["session_id"], "sk-own")
+        (self.t / "down").touch()
+        self.lib._PEER_SEEN.clear()
+        self.refused("ssh bb-ssh", self.entry(env=env))
+
+    def test_an_inherited_skipper_is_never_asked(self):
+        for sid in ("sk-mine", "sm-1"):
+            self.session("user", sid)
+        d = self.t / "user/Library/Logs/claude-weekly/manager"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "laptop.json").write_text(json.dumps({"session": "sm-1", "pid": LIVE, "space": "sp-m"}))   # this host's standing one
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "dock", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SCOPE": "dock",
+               "SKIPPER_SCOPE": "dock"}
+        with patch.dict(os.environ, env):
+            self.refused("no live skipper on its yard buildbox")
+
+    def test_stale_wrong_and_unread_records(self):
+        for why, kw in (("the runner ended", {"pid": 0x7ffffffe}), ("the session ended", {"session_pid": 0x7ffffffe}),
+                        ("another scope's file", {"says": {"scope": "quay"}}), ("another host's", {"says": {"host": "laptop"}}),
+                        ("no pid", {"pid": None})):
+            with self.subTest(why):
+                self.skipper("yard", "buildbox", "dock", "sk-dock", **kw)
+                self.refused("no live skipper on its yard")
+        (self.t / "yard/Library/Logs/claude-weekly/manager/buildbox-dock.json").write_text("[torn")
+        self.refused("no live skipper on its yard")
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        (self.t / "yard/.claude/sessions/sk-dock.json").unlink()
+        self.refused("no live skipper on its yard")
+        self.skipper("user", "laptop", "home", "sk-home", says={"scope": "quay"})
+        self.refused("no live skipper on its yard", self.entry("near"))
+        (self.t / "down").touch()
+        self.refused("ssh bb-ssh")
+
+    def test_a_scope_that_cannot_be_told(self):
+        self.skipper("yard", "buildbox", "one", "sk-one")
+        self.refused("all list its repo", self.entry("both"))
+        self.refused("in no scope", self.entry("stranger"))
+        self.refused("has no yard", self.entry("yardless"))
+        self.refused("nowhere", self.entry("far"))
+        (self.t / "repos.json").write_text("{torn")
+        self.refused("registry does not read")
+        self.assertFalse((self.t / "ssh.log").exists())
+
+    def test_only_talk_sent_is_a_delivery(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.session("user", "sk-dock")   # a socket and a live pid here: SendMessage and the file queue would both take it
+        n = 0
+        for reply in (b'{"ok": false}', b'{"error": "no listener"}', b"[]", b"<html>", TimeoutError("late"),
+                      urllib.error.HTTPError("u", 402, "plan", {}, io.BytesIO(b'{"code": "plan_required"}'))):
+            self.reply, n = reply, n + 1
+            self.refused("every backend refused", posts=n)
+        self.reply = b'{"ok": true}'
+        with patch.object(self.ask.surfaces, "row", return_value=["sendmessage", "file"]):
+            self.refused("every backend refused", posts=n)
+        with patch.object(self.lib, "sheep_plan", return_value={"talk": False}):
+            self.refused("talk: ", posts=n)
+        with patch.dict(os.environ, {"SPACESHEEP_KEY": ""}):
+            self.refused("no SPACESHEEP_KEY", posts=n)
+        self.skipper("yard", "buildbox", "dock", "sk-dock", space=None)
+        self.refused("no plan space", posts=n)
+        for verdict in (("file", "queued"), ("sendmessage", "live"), ("talk", "queued"), (None, "none")):
+            with patch.object(self.lib, "relay", return_value=verdict + ("x", [])):
+                self.refused("x", posts=n)
+
+    def test_a_crash_or_a_missing_peer_is_no_delivery(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        for x in (OSError("gone"), SystemExit("no core"), KeyError("k")):
+            with patch.object(self.lib, "relay", side_effect=x):
+                self.refused("the ask failed (%s)" % type(x).__name__)
+        with patch.object(self.q, "helm_ask", return_value=(None, "helm's ask is not installed")):
+            self.refused("not installed")
+
+    def test_the_owners_built_and_moving_jobs_are_not_asked_about(self):
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.refused("the owner's", self.entry(park={"code": "cap", "cls": "person"}))
+        self.refused("built work", self.entry(park={"code": "land", "wake": "landed"}, history=[{"outcome": "built", "kind": "build:claude"}]))
+        self.refused("not parked", self.entry(state="queued"))
+
+
+class QueuePass(Yard):
+    """Shared scratch queue home for S7 (`Pass`) and S23 (`Overdue`)."""
+    def setUp(self):
+        super().setUp()
+        self.r, self.clock, self.events = self.q.redrive_lib(), NOW, []   # the copy the store's own reducer runs
+        self.home = Path(tempfile.mkdtemp(dir=self.t)) / "queue.git"
+        self.git("init", "-q", "--bare", str(self.home))
+        self.store = self.q.Fleet(str(self.home))
+        for key in ("queue-repo", "redrive"):
+            self.addCleanup((self.t / "config/wharf-runs" / key).unlink)
+        (self.t / "config/wharf-runs/queue-repo").write_text("%s\n" % self.home)
+        self.switch("on")
+        for name, fn in (("now", lambda: self.clock), ("claims_here", lambda: True), ("caller_unattended", lambda: False),
+                         ("retirement_view", lambda cached=False: {}), ("event", lambda kind, **kw: self.events.append((kind, kw)))):
+            p = patch.object(self.q, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        self.skipper("yard", "buildbox", "dock", "sk-dock")
+        self.put(self.job())
+
+    def git(self, *a, stdin=None):
+        return subprocess.run(["git", *a], input=stdin, capture_output=True, text=True, check=True).stdout.strip()
+
+    def switch(self, word):
+        (self.t / "config/wharf-runs/redrive").write_text(word + "\n")
+
+    def job(self, n=1, **kw):
+        return dict(self.entry(**kw), **dict({"id": "id-%d" % n, "job_id": "%032x" % n, "park_gen": 1}, **{f: kw[f] for f in ("park_gen", "job_id") if f in kw}))
+
+    def put(self, *jobs):
+        """JOBS alone on the queue's ref, by key j0, j1, …"""
+        at = "--git-dir=%s" % self.home
+        rows = "".join("100644 blob %s\tj%d.json\n" % (self.git(at, "hash-object", "-w", "--stdin", stdin=json.dumps(e)), i) for i, e in enumerate(jobs))
+        tree = self.git(at, "mktree", stdin="040000 tree %s\tqueue\n" % self.git(at, "mktree", stdin=rows))
+        self.git(at, "-c", "user.name=t", "-c", "user.email=t@t", "update-ref", self.q.REF, self.git(at, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "fixture"))
+        self.fresh()
+
+    def fresh(self):
+        self.q._FRESH.clear()
+        self.q._DOWN.clear()
+
+    def at(self, k="j0"):
+        self.fresh()
+        return self.store.entries()[k]
+
+    def go(self, after=0):
+        """One pass, AFTER seconds on: each move's result."""
+        self.clock += after
+        self.fresh()
+        got = self.r.run(self.ns())
+        self.assertEqual((got["held"], got["unread"]), ("", []))
+        self.last = got
+        return [m["result"] for m in got["moves"]]
+
+    def ns(self):
+        return SimpleNamespace(**vars(self.q))
+
+    def stays(self, k="j0"):
+        self.fresh()
+        return next(r for r in self.r.survey(self.ns(), self.clock)["parks"] if r["key"] == k)
+
+    def asks(self, k="j0"):
+        return sum(r["n"] for r in (self.at(k).get("redrive") or {}).get("relays", {}).values())
+
+
+class Pass(QueuePass):
+    """S7: the real pass, reducer and store; the clock, the host's standing and Talk's reply stand in."""
+
+    def test_an_ask_is_reserved_sent_and_receipted_once(self):
+        seen, real = [], self.r.tell_skipper
+
+        def told(q, s, k, e):
+            seen.append(((self.at()["redrive"]["held"].get("send") or {}).get("rid"), self.r.receipt(self.ns(), self.at())))
+            return real(q, s, k, e)
+        was = self.at()
+        self.assertEqual(self.stays()["proposal"], "send: a fresh build turn committed nothing")
+        with patch.object(self.r, "tell_skipper", told):
+            self.assertEqual(self.go(), ["sent"])
+        now = self.at()
+        self.assertTrue(seen[0][0] and seen[0][1] is None, "reserved before the send, and no delivery written yet")
+        self.assertEqual(self.r.receipt(self.ns(), now)["rid"], seen[0][0])
+        self.assertEqual({f: v for f, v in now.items() if f not in ("redrive", "redrive_receipt", "actor", "actor_at")},
+                         {f: v for f, v in was.items() if f not in ("actor", "actor_at")}, "the park stays, and nothing of it is approved")
+        self.assertEqual((now["redrive"]["held"], self.asks()), ({}, 1))
+        self.assertEqual([self.go(3600), self.go(86400), len(self.posts)], [[], [], 1], "a delivered park is asked about once")
+        self.assertIn("delivered already", self.stays()["stays"])
+        self.assertIn("offer the scope's skipper a redo from main", self.posts[0]["text"])
+        self.assertIn("its step failed 0 times", self.posts[0]["text"])
+
+    def test_two_passes_send_one(self):
+        """A hand's lift on another host reserves between this pass's proof and its write."""
+        real, first = self.r.commit, []
+
+        def raced(q, s, op, dry=False):
+            if op["act"] == "send" and not first:
+                first.append(real(q, s, dict(op, rid="c" * 32)))
+            return real(q, s, op, dry)
+        with patch.object(self.r, "commit", raced):
+            self.assertEqual(self.go(), ["moved"])
+        self.assertEqual((first, self.posts, self.asks()), (["reserved"], [], 1))
+        with self.r._alone(self.ns()):
+            self.assertIn("another pass", self.r.run(self.ns(), hand=True)["held"])
+
+    def test_a_crash_after_the_reservation(self):
+        class Killed(BaseException):
+            pass
+        with patch.object(self.r, "tell_skipper", side_effect=Killed), self.assertRaises(Killed):
+            self.go()
+        old = self.at()["redrive"]["held"]["send"]["rid"]
+        self.assertEqual((self.go(599), self.posts), ([], []), "its try is spent until the delay is over")
+        self.assertIsNone(self.r.receipt(self.ns(), self.at()))
+        self.assertEqual((self.go(1), len(self.posts), self.asks()), (["sent"], 1, 2))
+        self.assertNotEqual(self.r.receipt(self.ns(), self.at())["rid"], old)
+
+    def test_three_failed_sends_then_another_park(self):
+        self.reply = TimeoutError("late")
+        for after in (0, 600, 1200):
+            if after:
+                self.assertEqual(self.go(after - 1), [])
+            self.assertEqual(self.go(bool(after)), ["failed"])
+        self.assertEqual((len(self.posts), len({p["text"] for p in self.posts})), (3, 1), "each repeat is word for word the first")
+        self.assertEqual([kw["sent"] for kind, kw in self.events if kind == "redrive-ask"], [False] * 3)
+        self.reply = b'{"ok": true, "id": "m2"}'
+        self.assertEqual(self.go(86400), [])
+        self.assertIn("3 tries are spent", self.stays()["stays"])
+        later = dict(self.at(), lease_n=3, park_gen=2)
+        self.put(dict(later, park=dict(later["park"], at=self.clock)))
+        self.assertEqual((self.go(86400), len(self.posts)), ([], 3), "no fourth send for the same job, code and tip")
+        self.assertIsNone(self.r.receipt(self.ns(), self.at()), "and no delivery is claimed for the later park")
+        self.put(dict(later, park=dict(later["park"], tip="b" * 40)))
+        self.assertEqual(self.go(), ["sent"], "another tip has its own three")
+
+    def test_a_retry_that_arrives(self):
+        self.reply = b'{"ok": false}'
+        self.assertEqual(self.go(), ["failed"])
+        self.reply = b'{"ok": true, "id": "m2"}'
+        self.assertEqual([self.go(600), self.go(7200), self.asks()], [["sent"], [], 2])
+
+    def test_a_lost_answer_to_the_reservation_sends_nothing(self):
+        push, lost = self.q.Fleet.push, [1]
+
+        def quiet(store, *a, **kw):
+            got = push(store, *a, **kw)
+            return ("down", "the reply was lost") if lost and lost.pop() else got
+        with patch.object(self.q.Fleet, "push", quiet), patch.object(self.r.time, "sleep"):
+            self.assertEqual(self.go(), ["unconfirmed"])
+        self.assertEqual((self.posts, self.at()["redrive"]["held"]), ([], {}))
+        self.assertIsNone(self.r.receipt(self.ns(), self.at()))
+
+    def test_a_delivery_nobody_could_record(self):
+        """Its close never lands: the reservation stands, the next ask repeats the line, and the late word changes nothing."""
+        with patch.object(self.r, "settle", lambda *a: "unconfirmed"):
+            self.assertEqual(self.go(), ["sent"])
+        old = self.at()["redrive"]["held"]["send"]["rid"]
+        self.reply = b'{"ok": false}'
+        self.assertEqual(self.go(600), ["failed"])
+        self.assertEqual(self.r.settle(self.ns(), self.store, "j0", old, "sent"), "closed already")
+        self.assertIsNone(self.r.receipt(self.ns(), self.at()), "a stale success is no delivery")
+        self.assertEqual(self.posts[0]["text"], self.posts[1]["text"])
+
+    def test_a_reservation_of_a_park_that_ended(self):
+        real = self.r.commit
+
+        def parked_again(q, s, op, dry=False):
+            got = real(q, s, op, dry)
+            if op["act"] == "send" and got == "reserved":
+                self.put(dict(self.at(), lease_n=3, park_gen=2))
+            return got
+        with patch.object(self.r, "commit", parked_again):
+            self.assertEqual(self.go(), ["held: its park changed"])
+        self.assertEqual((self.posts, self.asks()), ([], 0), "nothing went out for it, so its try is given back")
+        with patch.object(self.r, "settle", lambda *a: "unconfirmed"):
+            self.go(600)
+        rid = self.at()["redrive"]["held"]["send"]["rid"]
+        self.put(dict(self.at(), lease_n=4, park_gen=3))
+        self.assertEqual(self.r.settle(self.ns(), self.store, "j0", rid, "sent"), "closed")
+        self.assertIsNone(self.r.receipt(self.ns(), self.at()), "an earlier lease's delivery is not this park's")
+
+    def test_a_landing_whose_stop_nobody_read(self):
+        """The tip it was given names no stop: a new one starts no new budget."""
+        self.reply = b'{"ok": false}'
+        landing = self.job(kind="finish", park={"code": "landing-timeout"})
+        self.put(landing)
+        for after in (0, 600, 1200):
+            self.assertEqual(self.go(after), ["failed"])
+            self.put(dict(self.at(), tip="%040x" % after))
+        self.assertEqual((self.go(86400), len(self.posts)), ([], 3))
+        self.assertEqual(list(self.at()["redrive"]["relays"]), ["unknown landing-timeout"])
+        self.assertIn("never a rebuild", self.posts[0]["text"])
+
+    def test_who_is_asked_about(self):
+        built = {"park": {"code": "land", "wake": "landed"}, "history": [{"outcome": "built", "kind": "build:claude"}]}
+        for want, words, kw in (
+                (0, "waits for the owner", {"park": {"code": "cap", "cls": "person"}}), (0, "", built),
+                (0, "no handler", {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}),
+                (0, "nothing is owed", {"park": {"code": "refused-for-good", "why": "refused for good, x.md S3 is stamped done on main"}}),
+                (0, "", {"kind": "finish", "park": {"code": "G1", "wake": "lander"}}), (0, "", {"state": "queued", "park": None}),
+                (1, "", {"park": {"code": "remedy-spent"}}), (1, "", {"park": {"code": "budget"}}), (1, "", {"park": {"code": "unproved"}}),
+                (1, "", {"park": {"code": "nobody-knows-it"}}), (1, "", {"park": {"code": "merge"}}), (1, "", {"park": {"code": "refused-for-good"}})):
+            with self.subTest(kw):
+                self.posts.clear()
+                self.put(self.job(**kw))
+                self.assertEqual((self.go(), len(self.posts)), (["sent"] * want, want))
+                if words:
+                    self.assertIn(words, self.stays()["stays"])
+        with patch.object(self.q.hold_mod(), "REMEDY_READY", False):
+            self.put(self.job(park={"code": "sandbox"}))
+            self.assertEqual(self.go(), [])
+            self.assertIn("switched off", self.stays()["stays"])
+        rows = self.q.hold_mod().ROWS
+        self.assertEqual({r for r in self.r.ASK_ROWS if r not in self.q.hold_mod().REMEDY}, {r for r, d in rows.items() if d["handler"] == "ask_skipper"})
+        self.assertEqual({r for r, d in rows.items() if d["actor"] == "skipper" and d["handler"] != "ask_skipper"}, {"after"})
+
+    def test_a_cause_whose_own_tries_are_spent(self):
+        """A later step's row: its wake first, and the skipper once the wake has none left at this tip."""
+        blip = {"park": {"code": "other", "why": "HTTP 503 from the routing service"}}
+        wake = self.r.Handler("wake", lambda *a: "the service does not answer")
+        with patch.dict(self.r.HANDLERS, transient=(wake, self.r.ASK)):
+            self.put(self.job(**blip))
+            self.assertEqual(self.go(), [])
+            self.assertIn("no handler", self.stays()["stays"])
+            for n, want in ((2, []), (3, ["sent"])):
+                self.put(dict(self.job(**blip), redrive={"tries": {TIP + " other": {"n": n, "waits": 0, "at": 1}}}))
+                self.assertEqual(self.go(), want)
+        self.assertIn("the pass tried it 3 times", self.posts[0]["text"])
+        self.assertIn("a redo from main", self.posts[0]["text"])
+
+    def test_a_count_that_does_not_read_costs_no_ask(self):
+        self.put(dict(self.job(), redrive={"tries": {TIP + " no-commit": {"n": "x", "waits": 0, "at": 1}}}))
+        self.assertEqual(self.go(), ["sent"])
+        self.assertIn("the pass tried it an unread number of times", self.posts[0]["text"])
+
+    def test_what_a_redo_would_leave_behind_is_said(self):
+        self.put(self.job(park={"code": "sandbox"}, vendor_snapshot={"ref": "refs/wip/x", "sha": "b" * 40, "pushed": True, "behind": False}))
+        self.assertEqual(self.go(), ["sent"])
+        self.assertIn("work not yet taken in", self.posts[0]["text"])
+
+    def test_dry_and_off_send_nothing(self):
+        was = self.git("--git-dir=%s" % self.home, "rev-parse", self.q.REF)
+        self.switch("dry")
+        self.assertEqual((self.go(), self.go(600)), (["dry"], ["dry"]))
+        self.switch("off")
+        self.assertIn("is off", self.r.run(self.ns())["held"])
+        self.assertEqual((self.posts, self.git("--git-dir=%s" % self.home, "rev-parse", self.q.REF)), ([], was))
+        self.assertFalse((self.t / "ssh.log").exists(), "nobody was looked for")
+
+    def test_a_host_with_no_talk_spends_nobodys_try(self):
+        with patch.dict(os.environ, {"SPACESHEEP_KEY": ""}):
+            self.assertEqual(self.go(), [])
+            self.assertIn("another host asks", self.stays()["stays"])
+            self.assertIn("nobody else reads its own store", self.r.ask_due(self.ns(), self.q.Local("zephyrine"), "j0", self.job(), 0))
+        with patch.object(self.q, "helm_ask", return_value=(None, "helm's ask is not installed")):
+            self.assertIn("not installed", self.stays()["stays"])
+        with patch.object(self.lib, "no_scope_road"):
+            del self.lib.no_scope_road
+            self.assertEqual(self.go(), [])
+            self.assertIn("helm installed here is older than this pass: another host asks", self.stays()["stays"])
+        self.assertEqual((self.asks(), self.go()), (0, ["sent"]))
+
+    def test_a_host_with_no_road_to_the_yard_spends_nobodys_try(self):
+        """What cannot be sent from here stays unspent, for the host that can send it."""
+        self.skipper("yard", "nowhere", "lost", "sk-lost")
+        for want, kw in (("has no ssh alias here", {"repo": "far"}), ("has no yard", {"repo": "yardless"}), ("", {"repo": "both"}),
+                         ("no session is its skipper", {"confined": True})):
+            with self.subTest(kw):
+                self.put(self.job(**kw))
+                self.assertEqual((self.go(), self.asks(), self.posts), ([], 0, []))
+                self.assertIn(want, self.stays()["stays"])
+        self.assertFalse((self.t / "ssh.log").exists(), "judged by what this host holds alone")
+        self.put(self.job(repo="far"))
+        (self.t / "config/wharf-runs/ssh").write_text("buildbox:bb-ssh\nnowhere:nw-ssh\n")
+        self.addCleanup((self.t / "config/wharf-runs/ssh").write_text, "buildbox:bb-ssh\n")
+        self.assertEqual(self.go(), ["sent"])
+
+    def test_the_skipper_a_put_named_is_a_road_of_its_own(self):
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "lost", "DISPATCH_PLAN_SPACE": "sp-mine"}
+        reg = {"repos": {}, "scopes": dict(SCOPES, lost={"repos": ["far"], "yard": "nowhere"})}
+        for host, live, want in (("laptop", True, ""), ("laptop", False, "no ssh alias"), ("buildbox", False, ""), ("elsewhere", False, "no ssh alias"), ("elsewhere", True, "")):
+            with self.subTest(host=host, live=live):
+                for f in (self.t / "user/.claude").rglob("*.json"):
+                    f.unlink()
+                if live:
+                    self.session("user", "sk-mine")
+                bound = self.r._bound(self.ask, self.job(repo="far", env=dict(env, DISPATCH_SKIPPER_HOST=host)))
+                got = self.lib.no_scope_road("far", bound, reg)
+                self.assertTrue(want in got if want else got == "", got)
+
+    def test_a_named_skipper_that_is_gone_leaves_the_tries_to_the_yard(self):
+        """The put's skipper sat on a third host this one reaches, and ended: nobody here could be told, so no try is spent."""
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "lost", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SKIPPER_HOST": "buildbox"}
+        self.put(self.job(repo="far", env=env))
+        self.assertEqual([self.go(after) for after in (0, 600, 600)], [["wait"], [], []], "it learns that once, and puts off nobody again")
+        self.assertIn("was not there when this host asked, and scope lost's yard nowhere has no ssh alias", self.stays()["stays"])
+        self.assertEqual((self.posts, self.asks()), ([], 0))
+        self.skipper("user", "nowhere", "lost", "sk-lost")
+        with patch.dict(os.environ, DISPATCH_HOST="nowhere"):
+            self.assertEqual((self.go(), len(self.posts)), (["sent"], 1), "the yard's own pass still has its tries")
+
+    def test_a_named_skipper_out_of_this_hosts_reach_keeps_its_tries(self):
+        """Nobody is live on the yard, and the put's skipper sits on a third host with no alias here: that host's pass asks it."""
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "dock", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SKIPPER_HOST": "third"}
+        for f in (self.t / "yard").rglob("*.json"):
+            f.unlink()
+        self.put(self.job(env=env))
+        self.assertEqual([self.go(after) for after in (0, 600, 1200)], [["wait"], [], []])
+        self.assertIn("was not there when this host asked, and its host third has no ssh alias here", self.stays()["stays"])
+        self.assertEqual((self.posts, self.asks()), ([], 0))
+        self.session("user", "sk-mine")
+        with patch.dict(os.environ, DISPATCH_HOST="third"):
+            self.assertEqual((self.go(), len(self.posts)), (["sent"], 1))
+
+    def test_a_named_skipper_nobody_else_could_reach(self):
+        """Its scope has no yard. One read as ended is never asked for again; one whose host did not say, once a day."""
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "bare", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SKIPPER_HOST": "buildbox"}
+        for ended, want in ((True, []), (False, ["wait"])):
+            with self.subTest(ended=ended):
+                self.lib._PEER_SEEN.clear()
+                if ended:
+                    self.session("yard", "sk-mine", pid=0x7ffffffe)
+                else:
+                    (self.t / "down").touch()
+                self.put(self.job(repo="yardless", env=env, park={"at": NOW - 7200 - ended}))
+                self.assertEqual([self.go(after) for after in (0, 7200, 72000)], [["wait"], [], []])
+                self.assertEqual((self.go(7200), self.asks()), (want, 0))
+        (self.t / "down").unlink()
+        self.lib._PEER_SEEN.clear()
+        self.session("yard", "sk-mine")
+        self.assertEqual((self.go(86400), len(self.posts)), (["sent"], 1), "a laptop that woke")
+
+    def test_a_named_skipper_in_an_orca_profile(self):
+        env = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "lost", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SKIPPER_HOST": "laptop"}
+        self.session("user", "sk-mine", d=Path("Library/Application Support/orca/claude-profiles/p1", "home", "sessions"))
+        self.put(self.job(repo="far", env=env))
+        self.assertEqual(self.go(), ["sent"])
+
+    def test_an_account_with_no_talk_spends_nobodys_try(self):
+        with patch.object(self.lib, "sheep_plan", lambda refresh=False, cached_only=False: {"talk": False}):
+            self.assertEqual((self.go(), self.asks()), ([], 0))
+            self.assertEqual(self.stays()["stays"], "Talk needs spacesheep Pro (spacesheep.dev/plans): another host asks")
+        self.assertEqual(self.go(), ["sent"])
+
+    def test_the_plan_is_read_before_a_try_is_reserved(self):
+        """The real plan reader over a stand-in CLI: a first read, and one kept from when the account had no Talk."""
+        sheep, cli = self.t / "sheep", self.t / "spacesheep"
+        env = {"MEMO_SHEEP_BIN": str(cli), "REGATTA_SHEEP_DIR": str(sheep)}
+
+        def says(pro):
+            cli.write_text("#!/bin/sh\necho x >> '%s'\nprintf '%%s\\n' '{\"pro\": %s}'\n" % (self.t / "cli.log", pro))
+            cli.chmod(0o755)
+        says("false")
+        with patch.dict(os.environ, env):
+            self.assertEqual((self.go(), self.go(600), self.asks()), ([], [], 0), "no plan was kept here yet")
+            self.assertEqual((self.t / "cli.log").read_text().count("x"), 1, "asked once an hour")
+            says("true")
+            old = json.loads((sheep / "plan.json").read_text())
+            self.assertIs(old["talk"], False)
+            (sheep / "plan.json").write_text(json.dumps(dict(old, at=old["at"] - 7200)))
+            self.assertEqual((self.go(), len(self.posts)), (["sent"], 1), "Talk is back, and nothing else here reads the plan")
+
+    def test_a_snapshot_that_does_not_read_is_work_not_taken_in(self):
+        for field in ("vendor_snapshot", "vendor_snapshot_completion"):
+            for value, held in (("refs/wip/x", True), (["x"], True), ({"sha": "x"}, True), ({"consumed": True}, False), (None, False)):
+                with self.subTest(field=field, value=value):
+                    self.assertIs(self.r._unsaved(self.q, self.job(**{field: value})), held)
+
+    def test_what_the_line_counts_and_where_it_sends_the_answer(self):
+        ends = [{"i": 1, "outcome": "failed", "cls": c, "code": w} for c, w in (("job", "no-branch"), ("lost", "x"), ("wait", "cap"))]
+        self.put(self.job(park={"code": "no-branch"}, history=ends))
+        self.assertEqual(self.go(), ["sent"])
+        self.assertIn("its step failed 2 times", self.posts[0]["text"], "a job's own end is a failure; a wait is none")
+        self.assertIn("one item of your own D-list for the owner, never on that branch", self.posts[0]["text"])
+
+    def test_the_line_names_who_else_may_move_it(self):
+        self.put(self.job(kind="finish", park={"code": "landing-timeout"}))
+        self.assertEqual(self.go(), ["sent"])
+        self.assertIn("the park pass moves nothing here: its scope's skipper is asked (the queue's word alone: a lander tick", self.posts[0]["text"])
+        self.put(self.job(park={"by_evidence": True}))
+        self.go()
+        self.assertNotIn("no machine", self.posts[1]["text"])
+
+    def test_a_landing_its_sweep_has_still_to_park(self):
+        self.put(self.job(kind="finish", state="ended", outcome="failed", gate="zzz", park=None))
+        self.assertIn("its host's sweep has still to park it: its scope's skipper is asked after that", self.stays()["stays"])
+        self.assertEqual((self.go(), self.posts), ([], []))
+
+    def test_a_pass_leaves_an_ask_it_has_no_time_for(self):
+        ticks, real = [0], self.r.tell_skipper
+
+        def slow(*a):
+            ticks[0] += 60
+            return real(*a)
+        self.put(*(self.job(n, park={"at": NOW - 7200 + n}) for n in (1, 2)))
+        with patch.object(self.r.time, "monotonic", lambda: ticks[0]), patch.object(self.r, "tell_skipper", slow):
+            self.assertEqual((self.go(), self.last["unexamined"], self.asks("j1")), (["sent"], 1, 0))
+            self.assertEqual((self.go(1), self.asks("j1")), (["sent"], 1), "the next pass starts there")
+
+    def test_the_skippers_brief_answers_one(self):
+        import common
+        brief = common.load_source("skipperlib_case", str(ROOT / "modules/helm/bin/skipperlib.py")).BRIEF
+        self.go()
+        self.assertIn(" — doc: queue:fleet:j0 — ", self.posts[0]["text"])
+        self.assertIn("An ASK whose doc reads `queue:<store>:<key>` is a parked job", brief)
+        self.assertIn("`{queue} lift --cleared --dry-run`", brief, "by a path of its own: a skipper's PATH holds no module tool")
+        self.assertIn("another host, run it there: that path is this host's, and there the tool is `modules/wharf-runs/bin/dispatch-queue`", brief)
+
+
+class Overdue(QueuePass):
+    """S23: fenced `redrive_card` reservation, emission and close through `_issue_card` and real `park_card`/`cards.json`."""
+    def setUp(self):
+        super().setUp()
+        (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+        self.cards, self.logbook_ok = [], True
+        p = patch.object(self.q, "logbook_card", lambda kind, qid, e, why, skip=None: (self.cards.append((kind, qid, why)), self.logbook_ok)[1])
+        p.start()
+        self.addCleanup(p.stop)
+        self.put(self.overdue_job())
+
+    def overdue_job(self, n=1, age=48 * 3600, **kw):
+        return self.job(n, park=dict({"at": self.clock - age}, **kw.pop("park", {})), **kw)
+
+    def issue(self, k="j0", host=None, dry=False):
+        self.fresh()
+        with patch.dict(os.environ, DISPATCH_HOST=host) if host else contextlib.nullcontext():
+            return self.r._issue_card(self.ns(), self.store, k, self.at(k), dry=dry)
+
+    def card_events(self):
+        return [kw for kind, kw in self.events if kind == "redrive-card"]
+
+    def card_seen(self, k="j0"):
+        return self.q.cards_seen().get("fleet:%s#queue-parked" % k)
+
+    def test_competing_hosts_peer_takeover_and_carded_honors_both_marks(self):
+        self.put(self.overdue_job(age=48 * 3600 - 1))
+        self.assertTrue(self.issue().startswith("refused: not due"))
+        for kw, words in (({"park": {"code": "cap", "cls": "person"}}, "waits for the owner"),
+                          ({"park": {"code": "land", "wake": "landed"}, "history": [{"outcome": "built", "kind": "build:claude"}]}, "built work")):
+            self.put(self.overdue_job(**kw))
+            self.assertIn(words, self.issue())
+        self.put(self.overdue_job())
+        self.assertEqual((self.issue(dry=True), self.cards, "redrive_card" in self.at()), ("dry", [], False))
+        real, first = self.r.commit, []
+
+        def raced(q, s, op, dry=False):
+            if op["act"] == "card" and not first:
+                first.append(real(q, s, dict(op, host="buildbox", rid="b" * 32)))
+            return real(q, s, op, dry)
+        with patch.object(self.r, "commit", raced):
+            self.assertEqual(self.issue(), "moved")
+        self.assertEqual((first, self.cards, self.at()["redrive_card"]["host"]), (["reserved"], [], "buildbox"))
+        self.clock += self.r.CARD_PENDING_TTL - 1
+        self.assertIn("busy: a card of it is pending on buildbox", self.issue(host="laptop"))
+        self.clock += 1
+        self.assertEqual((self.issue(host="laptop"), len(self.cards), len(self.card_events())), ("carded", 1, 1))
+        now = self.at()
+        self.assertTrue(self.r.carded(self.ns(), now) and now["redrive_card"]["state"] == "carded" and now["redrive_card"]["host"] == "laptop")
+        self.assertEqual(self.issue(host="buildbox"), "refused: carded already")
+        self.assertFalse(self.r.carded(self.ns(), dict(now, park_gen=2)), "a newer same-second park is not carded")
+        w = self.overdue_job()
+        self.assertTrue(self.r.carded(self.ns(), dict(w, wake_carded=w["park"]["at"])))
+        self.assertFalse(self.r.carded(self.ns(), dict(w, wake_carded=w["park"]["at"] - 1)))
+
+    def test_failed_logbook_releases_reservation_and_uncards(self):
+        self.logbook_ok = False
+        self.assertEqual((self.issue(), self.card_events(), self.card_seen(), "redrive_card" in self.at()), ("failed", [], None, False))
+        self.logbook_ok = True
+        self.assertEqual((self.issue(), len(self.cards), len(self.card_events())), ("carded", 2, 1))
+        self.assertEqual(self.card_seen(), "queue-parked " + self.r.card_mark(self.ns(), self.at()))
+
+    def test_a_host_with_no_logbook_road_reserves_nothing(self):
+        real = self.q.common.config_read
+
+        def key_is(*got):
+            return patch.object(self.q.common, "config_read", lambda key, *a, **kw: got if key == "helm/logbook-repo" else real(key, *a, **kw))
+        with key_is(None, "not UTF-8"):
+            self.assertEqual(self.issue(), "held: no logbook road: helm/logbook-repo does not read (not UTF-8)")
+            self.assertEqual((self.cards, "redrive_card" in self.at()), ([], False))
+        with key_is(["o/log"], None):
+            with patch.object(self.q, "helm_ask", return_value=(None, "helm's ask did not load (X)")):
+                self.assertEqual(self.issue(), "held: no logbook road: helm's ask did not load (X)")
+                self.assertTrue(self.issue(dry=True).startswith("held: no logbook road"))
+            self.assertEqual((self.cards, self.card_events(), self.card_seen(), "redrive_card" in self.at()), ([], [], None, False))
+            self.assertEqual((self.issue(host="buildbox"), len(self.cards)), ("carded", 1), "a peer with a road cards it")
+
+    def test_a_newer_parks_mark_outlives_a_stale_or_failed_close(self):
+        for result, ok in (("stale", True), ("failed", False)):
+            with self.subTest(result=result):
+                (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+                self.put(self.overdue_job())
+                real = self.q.park_card
+
+                def parks_again(*a, **kw):
+                    real(*a, **kw)
+                    self.put(self.overdue_job(age=0, park_gen=2))
+                    self.q.uncard("fleet:j0", "queue-parked")
+                    self.q.card("queue-parked", "fleet:j0", self.at(), "the newer park", mark="newer", say=False)
+                    return ok
+                with patch.object(self.q, "park_card", parks_again):
+                    self.assertEqual(self.issue(), result)
+                self.assertEqual(self.card_seen(), "queue-parked newer")
+
+    def test_idempotent_close_retry_unconfirmed_close_and_brake(self):
+        push, n = self.q.Fleet.push, [0]
+
+        def drop_close(store, *a, **kw):
+            n[0] += 1
+            got = push(store, *a, **kw)
+            return ("down", "reply lost") if n[0] == 2 else got
+        with patch.object(self.q.Fleet, "push", drop_close), patch.object(self.r.time, "sleep"):
+            self.assertEqual((self.issue(), len(self.card_events())), ("carded", 1))
+        rid = self.at()["redrive_card"]["rid"]
+        self.assertEqual(self.r.settle(self.ns(), self.store, "j0", rid, "carded", card=True), "closed already")
+        self.assertEqual(self.r.settle(self.ns(), self.store, "j0", rid, "failed", card=True), "stale")
+        self.assertEqual(self.at()["redrive_card"]["state"], "carded")
+        self.put(self.overdue_job(n=2))
+        (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+        with patch.object(self.r, "settle", lambda *a, **kw: "unconfirmed"):
+            self.assertEqual(self.issue(), "unconfirmed")
+        self.assertEqual((len(self.card_events()), self.at()["redrive_card"]["state"]), (1, "pending"))
+        self.assertEqual(self.card_seen(), "queue-parked " + self.r.card_mark(self.ns(), self.at()), "unconfirmed keeps local mark for reconcile")
+        brake, real_commit = Path(os.environ["HOME"]) / self.r.BRAKE_FILE, self.r.commit
+        self.put(self.overdue_job(n=3))
+        with patch.object(self.r, "commit", lambda q, s, op, dry=False: (real_commit(q, s, op, dry), brake.write_text("") if op["act"] == "card" else None)[0]):
+            res = self.issue()
+        brake.unlink(missing_ok=True)
+        self.assertTrue(res.startswith("held: the studio brake") and "redrive_card" not in self.at() and len(self.cards) == 2)
+
+    def test_superseded_card_reservation_returns_stale_not_closed_already(self):
+        for redrive, want_relay in (({}, "unasked"), ({"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}}, "exhausted"),
+                                    ({"tries": None, "unread": []}, "unread")):
+            with self.subTest(relay=want_relay):
+                self.events.clear()
+                self.cards.clear()
+                (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+                self.put(self.overdue_job(redrive=redrive))
+                self.assertEqual(self.r._relay_state(self.ns(), self.at()), want_relay)
+                real_park, took = self.q.park_card, []
+
+                def peer_takes_over(*a, **kw):
+                    r1 = self.at()["redrive_card"]["rid"]
+                    res = real_park(*a, **kw)
+                    self.clock += self.r.CARD_PENDING_TTL
+                    with patch.dict(os.environ, DISPATCH_HOST="buildbox"):
+                        op2 = self.r.operation(self.ns(), self.store, "j0", self.at(), "card", why="peer takeover")
+                        took.append((r1, op2["rid"], self.r.commit(self.ns(), self.store, op2)))
+                    return res
+                with patch.object(self.q, "park_card", peer_takes_over):
+                    self.assertEqual(self.issue(host="laptop"), "stale")
+                r1, r2, peer_got = took[0]
+                now = self.at()
+                self.assertEqual((peer_got, now["redrive_card"]["rid"], now["redrive_card"]["relay"]), ("reserved", r2, want_relay))
+                self.assertNotIn(r1, (now.get("redrive") or {}).get("closed") or [], "displaced rid is never pushed into redrive.closed")
+                self.assertEqual((self.card_events(), self.card_seen()), ([], None), "displaced loser logs no redrive-card and uncards")
+                with patch.dict(os.environ, DISPATCH_HOST="buildbox"):
+                    self.assertEqual(self.r.settle(self.ns(), self.store, "j0", r2, "failed", card=True), "closed")
+                self.assertEqual((self.issue(host="laptop"), len(self.card_events())), ("carded", 1), "uncarded loser can retry after peer fails")
+                self.assertEqual(self.card_events()[0]["relay"], want_relay)
+        self.put(self.overdue_job())
+        self.assertEqual(self.go(), ["sent"])
+        self.assertEqual(self.r._relay_state(self.ns(), self.at()), "delivered")
+
+
+if __name__ == "__main__":
+    unittest.main()

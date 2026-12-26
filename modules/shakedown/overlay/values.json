@@ -1,0 +1,18 @@
+{
+  "atlas/layer": "overlay\n{overlay}",
+  "atlas/vault": "vault\n{vault}",
+  "lighthouse/vault": "vault",
+  "lighthouse/hosts": "{node}",
+  "lighthouse/drain": "*: mode=off",
+  "wharf-runs/dispatch-host": "{node}",
+  "wharf-runs/queue-repo": "{owner}/logbook",
+  "wharf-runs/hosts-sample": "off",
+  "helm/logbook-repo": "{owner}/logbook",
+  "helm/backlog-arm": "off",
+  "helm/listen": "off",
+  "helloworld/wordlist.txt": "@wordlist.txt",
+  "lighthouse/tenants.json": "@tenants.json",
+  "lighthouse/budgets.json": "@budgets.json",
+  "regatta/cost-ratio.json": "@cost-ratio.json",
+  "shakedown/night-max": "{night_max}"
+}

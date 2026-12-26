@@ -6,11 +6,16 @@
 # LOOKOUT_AUTOFINISH). Nothing is hailed, dispatched or deployed for real.
 #                                                          bash modules/keel/tests/test_lookout.sh
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
 T=$(mktemp -d)
 T=$(cd "$T" && pwd -P)   # git prints resolved paths; /var vs /private/var would differ
 . "$(dirname "$0")/config.sh"; keel_config "$T/config"   # the owner Sam (tests/config.sh)
+# the suite's own config dir, every write into it through cfg_own (AGENTS.md, Traps: a block run outside the suite)
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 export MEMO_STATE_DIR="$T/state" MEMO_SHEEP_STATE="$T/sheep" ASK_CACHE_DIR="$T/ask" LOOKOUT_RUNS_DIR="$T/runs"
+# the watch's standing job (S5): none installed here, so no --arm or --disarm reaches a launcher (watch_job.sh has its cases)
+export KEEL_WATCH_LAUNCH_DIR="$T/no-agents"
 export SPACESHEEP_CONFIG_DIR="$T/ss-config" SPACESHEEP_KEY=ss_test MEMO_SHEEP_BIN="$T/bin/spacesheep"
 export LOOKOUT_HARNESS="$T/bin/harness" LOOKOUT_HAIL="$T/bin/hail" LOOKOUT_HOST=laptop REGATTA_LAPTOP=laptop
 export LOOKOUT_PICKUP="$T/bin/pickup" LOOKOUT_DISPATCH="$T/bin/dispatch" LOOKOUT_AUTOFINISH="$T/bin/autofinish"
@@ -29,11 +34,10 @@ unset CLAUDE_BIN
 export KEEL_BRIEF_DAY=2026-10-21
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID MEMO_NOW
 unset BASH_ENV   # a CI job's PATH, re-read by every bash stub (keel.sh says why)
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}127.0.0.1,localhost" no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"
 mkdir -p "$T/bin" "$T/state" "$T/sheep" "$T/ask" "$T/runs" "$T/srv"
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1"; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; fails=$((fails+1)); fi; }
-lacks() { if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+lacks() { broke lacks "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1"; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 gitc() { git -C "$1" -c user.name=t -c user.email=t@t "${@:2}"; }
 
 # --- the stubs -------------------------------------------------------------------------------------
@@ -56,6 +60,8 @@ if sys.argv[1] == "list":
     if rc: print("harness: peer-x: ssh: connect timed out", file=sys.stderr)
     sys.exit(rc)
 ref = sys.argv[2]
+if os.path.exists("$T/harness-status-rc"):   # status that does not answer (a timeout, a peer down), list still reads
+    sys.exit(int(open("$T/harness-status-rc").read()))
 for k, v in recs.items():
     if k.startswith(ref) or ref.startswith(k):
         print(json.dumps(v)); sys.exit(0)
@@ -63,15 +69,21 @@ sys.exit(1)
 EOF
 # hail: one line per call, the verdict from hail-verdict (default delivered); its record indented,
 # as the real `hail --json` prints it (json.dumps indent=1). An --about the real parse_about refuses
-# exits 1 as it does, so a stub never hides a malformed one (the S4 landing review: a thread id there)
+# exits 1 as it does, so a stub never hides a malformed one (the S4 landing review: a thread id there); so does
+# a --when other than now or idle, a --kind hail lacks, and --kind moved with --host, --thread or --no-file (S8)
 cat > "$T/bin/hail" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/hail.log"
-a=; p=; for x in "\$@"; do [ "\$p" = --about ] && a=\$x; p=\$x; done
+a=; w=; k=; hx=; p=; for x in "\$@"; do [ "\$p" = --about ] && a=\$x; [ "\$p" = --when ] && w=\$x; [ "\$p" = --kind ] && k=\$x
+  case "\$x" in --host|--thread|--no-file) hx=1;; esac; p=\$x; done
+case "\$w" in ''|now|idle) ;; *) echo "hail: --when is now or idle" >&2; exit 1;; esac
+case "\$k" in ''|event|report|ask|moved) ;; *) echo "hail: --kind is one of event, report, ask, moved" >&2; exit 1;; esac
+if [ "\$k" = moved ] && [ -n "\$hx" ]; then echo "hail: --kind moved is a line kept on this host first: no --host, --thread or --no-file" >&2; exit 1; fi
 if [ -n "\$a" ] && ! printf '%s' "\$a" | grep -Eq '^[^:[:space:]]+:[^:[:space:]]+:[^#[:space:]]+(#D[0-9]+)?\$'; then
   echo "hail: --about is REPO:BRANCH:DOC[#Dn] (got '\$a')" >&2; exit 1
 fi
 v=\$(cat "$T/hail-verdict" 2>/dev/null || echo delivered)
+[ ! -f "$T/hail-sleep" ] || sleep "\$(cat "$T/hail-sleep")"   # a slow hail (S8's bound per event)
 printf '{\n "road": "socket",\n "verdict": "%s",\n "target": "%s",\n "at": 0\n}\n' "\$v" "\$1"
 EOF
 # pickup seed TOPIC --file F --beside B --repo R --no-start [--routing …] (the lookout's start since routed
@@ -86,7 +98,7 @@ import argparse, os, sys
 ap = argparse.ArgumentParser(prog="pickup seed")
 ap.add_argument("cmd", choices=["seed"])
 ap.add_argument("ref")
-for f in ("--repo", "--account", "--beside", "--from"):
+for f in ("--repo", "--account", "--beside", "--from", "--save"):
     ap.add_argument(f)
 ap.add_argument("--file", required=True)
 ap.add_argument("--routing", nargs="+", default=[])
@@ -98,6 +110,8 @@ when.add_argument("--no-start", action="store_true")
 a = ap.parse_args()
 if a.ref.startswith("-") or not os.path.isfile(a.file):
     sys.exit("pickup seed: a ref and a readable --file")
+if a.save and (not os.path.isfile(a.save) or getattr(a, "from") or os.environ.get("CLAUDE_UNATTENDED") or os.environ.get("REGATTA_UNATTENDED")):
+    sys.exit("pickup seed: invalid --save")
 EOF
 # Starts in one pass run concurrently. Keep the log's ordinal and that call's brief together:
 # counting lines after an unlocked append lets two stubs overwrite the same numbered brief.
@@ -115,6 +129,10 @@ with (root / "pickup-record.lock").open("w") as lock:
         log.write(os.getcwd() + "\n")
     n = len((root / "pickup.log").read_text().splitlines())
     shutil.copyfile(args[3], root / ("brief-%d.md" % n))
+    # the lookout's Save, when it hands one (S5): kept beside its brief, numbered alike
+    save = next((args[i + 1] for i, x in enumerate(args[:-1]) if x == "--save"), "")
+    if save:
+        shutil.copyfile(save, root / ("save-%d.json" % n))
 PYREC
 cat > "$T/bin/pickup" <<EOF
 #!/usr/bin/env bash
@@ -130,11 +148,37 @@ EOF
 cat > "$T/bin/dispatch-queue" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$T/queue.log"
-rc=\$(cat "$T/queue-rc" 2>/dev/null || echo 0)
-[ "\$rc" = 4 ] && { echo "unreadable: fleet (the home is down)"; exit 4; }
-[ -f "$T/queue-on" ] && { echo "fleet:k running on \$(cat "$T/queue-on")"; exit 3; }
-[ -f "$T/queue-queued" ] && { echo "fleet:k queued"; exit 3; }
-exit 0
+# the hosts ref (lookout-dead-host): host-rows' rows, else none; any other hosts call is refused, as the real one's
+if [ "\$1" = hosts ]; then
+  [ "\$*" = "hosts get --cached" ] || { echo "dispatch-queue: the stand-in takes hosts get --cached only, not \$*" >&2; exit 2; }
+  cat "$T/host-rows" 2>/dev/null || echo '{"rows": {}}'
+  exit 0
+fi
+# has: --branch B, or --each with the branches on stdin (a JSON line each, from one read); never both nor neither,
+# as the real one refuses; queue-hang: a read that never answers (the lookout's timeout ends it, lookout-unknown-sub)
+each=; one=
+for w in "\$@"; do [ "\$w" = --each ] && each=1; [ "\$w" = --branch ] && one=1; done
+if [ "\$1" = has ] && [ "\$each" = "\$one" ]; then echo "dispatch-queue has: give --branch B or --each" >&2; exit 2; fi
+[ -f "$T/queue-hang" ] && exec sleep 30
+answer() {
+  line=; rc=\$(cat "$T/queue-rc" 2>/dev/null || echo 0)
+  [ "\$rc" = 4 ] && { line="unreadable: fleet (the home is down)"; return 4; }
+  [ -f "$T/queue-on" ] && { line="fleet:k running on \$(cat "$T/queue-on")"; return 3; }
+  [ -f "$T/queue-queued" ] && { line="fleet:k queued"; return 3; }
+  return 0
+}
+if [ -n "\$each" ]; then
+  while read -r b; do
+    [ -n "\$b" ] || continue
+    printf '  each %s\n' "\$b" >> "$T/queue.log"
+    answer; r=\$?
+    printf '{"branch": "%s", "rc": %d, "line": "%s"}\n' "\$b" "\$r" "\$line"
+  done
+  exit 0
+fi
+answer; r=\$?
+[ -n "\$line" ] && echo "\$line"
+exit "\$r"
 EOF
 # dispatch BRANCH --repo R [--on here]: logged; exit from dispatch-rc, its line naming a log as dispatch's does
 cat > "$T/bin/dispatch" <<EOF
@@ -172,11 +216,23 @@ def next_stamp(page):
     newest = max([calendar.timegm(time.strptime(x["created_at"][:19], FORM[:-1])) for x in said if x.get("created_at")] or [0])
     return time.strftime(FORM, time.gmtime(max(int(time.time()), newest + 1)))
 EOF
+# `mcp.py DIR --threaded` (the watch's cases, lookout-realtime S3): a second instance on its own port, one thread per
+# request, whose live_events holds up to its wait_seconds (capped by DIR/hold-cap) for an event past `after`; while
+# DIR/stall-<space> exists a call on that page hangs 120 s, and DIR/error-<space> (DIR/error-all: every page) answers it 500; it logs its handshakes
+# too. The first instance answers one request at a time and at once, as every other case has it
 cat > "$T/srv/mcp.py" <<'EOF'
-import json, os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from page_clock import next_stamp
 T = sys.argv[1]
+THREADED = "--threaded" in sys.argv
+def room(uuid, after):
+    p = "%s/events-%s.json" % (T, uuid)
+    try:
+        evs = json.load(open(p)) if os.path.exists(p) else []
+    except ValueError:   # a case writing the file this instant
+        evs = []
+    return [e for e in evs if e["seq"] > after]
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
@@ -188,13 +244,20 @@ class H(BaseHTTPRequestHandler):
         msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "id" not in msg:
             self.send_response(202); self.end_headers(); return
+        if THREADED and msg["method"] == "initialize":
+            with open(T + "/mcp-threaded.log", "a") as f:
+                f.write("initialize -\n")
         if msg["method"] == "initialize":
             body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
             self.send_response(200); self.send_header("Content-Type", "application/json")
             self.send_header("Mcp-Session-Id", "s-1"); self.end_headers(); self.wfile.write(body.encode()); return
         name, args = msg["params"]["name"], msg["params"]["arguments"]
-        with open(T + "/mcp.log", "a") as f:
+        with open(T + ("/mcp-threaded.log" if THREADED else "/mcp.log"), "a") as f:
             f.write("%s %s\n" % (name, args.get("uuid")))
+        if THREADED and os.path.exists("%s/stall-%s" % (T, args.get("uuid"))):
+            time.sleep(120)
+        if THREADED and (os.path.exists("%s/error-%s" % (T, args.get("uuid"))) or os.path.exists(T + "/error-all")):
+            self.send_response(500); self.end_headers(); self.wfile.write(b'{"error": "down"}'); return
         text = '{"ok": true}'
         if name == "list_comments":
             p = "%s/comments-%s.txt" % (T, args.get("uuid"))
@@ -215,20 +278,43 @@ class H(BaseHTTPRequestHandler):
                 json.dump(d, open(p, "w"))
                 text = json.dumps({"id": new["id"]})
         if name == "live_events":
+            uid = args.get("uuid")
+            def hold_fault():
+                if os.path.exists("%s/hold-stall-%s" % (T, uid)):
+                    time.sleep(120)
+                if os.path.exists("%s/hold-error-%s" % (T, uid)) or os.path.exists("%s/error-%s" % (T, uid)):
+                    self.send_response(500); self.end_headers(); self.wfile.write(b'{"error": "down"}'); return True
+                if os.path.exists("%s/hold-drop-%s" % (T, uid)):
+                    self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                    self.close_connection = True; return True
+                return False
+            if THREADED and args.get("wait_seconds") and hold_fault():
+                return
             after = args.get("after", 0)
-            p = "%s/events-%s.json" % (T, args.get("uuid"))
-            evs = [e for e in (json.load(open(p)) if os.path.exists(p) else []) if e["seq"] > after]
+            evs = room(uid, after)
+            if THREADED and not evs and args.get("wait_seconds"):
+                cap = float(open(T + "/hold-cap").read()) if os.path.exists(T + "/hold-cap") else 25
+                end = time.time() + min(float(args["wait_seconds"]), cap)
+                while not evs and time.time() < end:
+                    if hold_fault():
+                        return
+                    time.sleep(0.05)
+                    evs = room(uid, after)
             text = json.dumps({"events": evs, "next_after": max([after] + [e["seq"] for e in evs]), "tabs_open": 1})
         res = {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": text}]}}
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
         self.wfile.write(("event: message\ndata: %s\n\n" % json.dumps(res)).encode())
-s = HTTPServer(("127.0.0.1", 0), H)
-open(T + "/port", "w").write(str(s.server_address[1]))
+class Quiet(ThreadingHTTPServer):   # a watch that abandoned its call leaves a broken pipe: nothing to print
+    daemon_threads = True
+    def handle_error(self, request, client_address):
+        pass
+s = (Quiet if THREADED else HTTPServer)(("127.0.0.1", 0), H)
+open(T + ("/port-threaded" if THREADED else "/port"), "w").write(str(s.server_address[1]))
 s.serve_forever()
 EOF
 python3 "$T/srv/mcp.py" "$T/srv" & MCP_PID=$!; disown $MCP_PID
-HOLD_PID=""
-trap 'kill $MCP_PID $HOLD_PID 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "kept: $T"; else rm -rf "$T"; fi' EXIT   # KEEP=1: leave the scratch dir
+HOLD_PID=""; MCPT_PID=""; WATCH_PID=""
+trap 'kill $MCP_PID $HOLD_PID $MCPT_PID $WATCH_PID 2>/dev/null; if [ -n "${KEEP:-}" ]; then echo "kept: $T"; else rm -rf "$T"; fi' EXIT   # KEEP=1: leave the scratch dir
 for _ in $(seq 1 25); do [ -s "$T/srv/port" ] && break; sleep 0.2; done
 export MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$T/srv/port")/mcp" MEMO_SHEEP_APP="http://127.0.0.1:$(cat "$T/srv/port")"
 
@@ -340,6 +426,16 @@ EOF
 starts() { ls "$MEMO_STATE_DIR/lookout-starts/" 2>/dev/null | grep -v '\.out\.json$' | grep -c '\.json$'; }
 settle() { for _ in $(seq 1 100); do [ "$(starts)" = 0 ] && return; sleep 0.2; done; }   # the detached starts done
 lk() { "$B/keel" lookout "$@" > "$T/out" 2>&1; settle; }
+outcome() {  # outcome SPACE SEQ — the pass's newest word on that Save in the page-saves note: "<outcome> <why's first 3 words>"
+  python3 - "$MEMO_STATE_DIR/page-saves.jsonl" "$1" "$2" <<'EOF'
+import json, sys
+f, space, seq = sys.argv[1:]
+try: rows = [json.loads(l) for l in open(f) if l.strip()]
+except OSError: rows = []
+got = [r for r in rows if r.get("outcome") and r.get("space") == space and r.get("seq") == int(seq)]
+print(" ".join([got[-1]["outcome"]] + str(got[-1].get("why") or "").split()[:3]) if got else "none")
+EOF
+}
 hails() { [ -f "$T/hail.log" ] && wc -l < "$T/hail.log" | tr -d ' ' || echo 0; }
 answers() {  # answers REF — "D1=… D2=…" of the doc at REF, as keel parse reads them
   git -C "$P" show "$1:docs/d.md" > "$T/at.md"
@@ -367,11 +463,13 @@ has <(git -C "$P" log -1 --format=%B "$BA") "Taken-By: keel sheep pull --plumb" 
 check "$(answers "$BA")" "D1=B — the other way D2=" "…with the Save's answer in the doc"
 has <(git -C "$P" log -1 --format=%B "$BA") "Saved-By: owner" "…and who saved it (Saved-By)"
 has <(git -C "$P" log -1 --format=%B "$BA") "Saved-Items: D1" "…and the items it took in (Saved-Items, lookout-echo)"
+check "$(outcome sp-a 1)" "taken" "…and the pass notes it taken beside the watch's note, for helm's board (issue [page-rung-outcome])"
 check "$(git -C "$T/origin.git" rev-parse "$BA")" "$TIP1" "…pushed to origin"
 check "$(git -C "$P" symbolic-ref --short HEAD) $(git -C "$P" status --porcelain | wc -l | tr -d ' ')" "main 0" "…the primary checkout untouched"
 check "$(hails)" "1" "the doc's session is hailed"
 has "$T/hail.log" "sessidle-0000-full --kind event --about demo:$BA:docs/d.md#D1 --text" "…by its id, about the doc's item"
 lacks "$T/hail.log" "the other way" "…a pointer: never the answer's words (K13)"
+has "$T/hail.log" "--when now" "…--when now: a busy run is refused and judged afresh next pass (hail's default waits)"
 has "$T/harness.log" "status sessidle --host all --json" "…found by the branch's Claude-Session trailer, through harness status"
 has "$T/cli.log" "-m $BA@${TIP1:0:7}" "the laptop redeploys the page at origin's new commit"
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]].get("saves"))' "$MEMO_SHEEP_STATE/sheep.json" "demo@$BA:docs/d.md")" "[]" "…and the pin holds no Save any more"
@@ -385,6 +483,226 @@ check "$("$B/keel" lookout --if-due 2>&1)" "" "--if-due within 15 min of the las
 "$B/keel" lookout --status > "$T/st" 2>&1
 has "$T/st" "lookout: armed" "--status: armed"
 has "$T/st" "1 hailed" "…and the week's acts"
+
+echo "lookout — a Team page helm's poll never lists (a guarded repo's): its open items read here, its Save taken in"
+BTM=claude/laptop/2026-10-21-jteam
+doc "$BTM" "Claude-Session: sesstm"
+session sesstm idle
+pin "$BTM" sp-tm
+python3 - "$MEMO_SHEEP_STATE/sheep.json" "demo@$BTM:docs/d.md" "$(cd "$P/.git" && pwd -P)" <<'EOF'
+import json, sys
+f, key, gd = sys.argv[1:]
+d = json.load(open(f))
+import datetime as dt
+now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()   # within LOOKOUT_DAYS: a page deployed today
+d[key].update({"team": "t1", "team_space": "sp-tm", "checkout": gd, "deployed": now})   # the Team deploy's own fields
+json.dump(d, open(f, "w"), indent=1)
+EOF
+mkdir -p "$(cfg_own keel)"; printf 'owner\n' > "$(cfg_own keel/owner-viewers)"   # a Team page takes a listed viewer's Save only (team_owner_viewer)
+save sp-tm 1 owner D1 "B — the other way"
+TIPT0=$(git -C "$P" rev-parse "$BTM")
+HT0=$(hails)
+lk
+check "$(git -C "$P" rev-parse "$BTM^") $(answers "$BTM")" "$TIPT0 D1=B — the other way D2=" \
+  "a Save on a Team page that asks.json does not list is drained and taken in by the pass, one commit (issue [watch-team-saves])"
+has "$T/out" "save demo@$BTM:docs/d.md D1" "…a save event, as for a doc helm's poll lists"
+check "$(hails)" "$((HT0 + 1))" "…and its session hailed, as for a doc helm's poll lists"
+lk
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["open"][sys.argv[2]]["items"])' "$MEMO_STATE_DIR/lookout-state.json" "demo@$BTM:docs/d.md")" "['D2']" \
+  "…and the next pass counts its one open item from the doc itself"
+has "$T/out" "2 docs with open items" "…in the pass's count too: the asks doc and the Team doc"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys, types
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+w = m.Watch(None)
+w.say = lambda msg: None
+w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+print("sp-tm" in w.pages, sorted((w.pages.get("sp-tm") or {}).get("keys") or []))
+EOF
+)" "True ['demo@claude/laptop/2026-10-21-jteam:docs/d.md']" "…so the watch reads that page too, and its next Save reaches the note and the pass in seconds"
+save sp-tm 2 owner D2 "yes"
+lk --only "demo@$BTM:docs/d.md"
+check "$(answers "$BTM")" "D1=B — the other way D2=yes" "the watch's road: a one-doc pass on the Team doc drains its page and takes the Save in"
+# asks-json-empty-poll: a doc asks.json lacks is unasked only where the poll scanned its repo
+cp "$ASK_CACHE_DIR/asks.json" "$T/asks.keep"
+KA="demo@$BA:docs/d.md"
+unscanned() { printf '%s' "$1" > "$ASK_CACHE_DIR/asks.json"; }
+isopen() { python3 -c 'import json,sys; print((json.load(open(sys.argv[1]))["open"].get(sys.argv[2]) or {}).get("items"))' "$MEMO_STATE_DIR/lookout-state.json" "$KA"; }
+held() { python3 - "$B/keel" "$KA" <<'EOF'
+import sys, types
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+w = m.Watch(None)
+w.say = lambda msg: None
+w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+print([p["saves"] for p in w.pages.values() if sys.argv[2] in p["keys"]])
+EOF
+}
+check "$(isopen) $(held)" "['D2'] [True]" "asks-json-empty-poll: a doc with an open item, its page held for Saves"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": false}'
+check "$(held)" "[True]" "  a poll that did not scan its repo: the watch still holds the page for Saves"
+lk; lk
+check "$(isopen)" "['D2']" "  …and the pass keeps its open item, pass after pass"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": true, "partial": ["demo"]}'
+lk
+check "$(isopen) $(held)" "['D2'] [True]" "  …as where the file names the repo partial"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["demo"], "whole": false}'
+lk
+check "$(isopen) $(held)" "[] []" "  its repo scanned and the doc not listed: unasked, the page let go"
+# a Team page deployed before LOOKOUT_DAYS: team_asks leaves it unread, so its record stands too
+BTO=claude/laptop/2026-10-21-jold
+doc "$BTO" "Claude-Session: sesstm"
+pin "$BTO" sp-told
+python3 - "$MEMO_SHEEP_STATE/sheep.json" "demo@$BTO:docs/d.md" "$(cd "$P/.git" && pwd -P)" <<'EOF'
+import datetime as dt, json, sys
+f, key, gd = sys.argv[1:]
+d = json.load(open(f))
+old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=16)).replace(microsecond=0).isoformat()
+d[key].update({"team": "t1", "team_space": "sp-told", "checkout": gd, "deployed": old})
+json.dump(d, open(f, "w"), indent=1)
+EOF
+KAWAS=$KA; KA="demo@$BTO:docs/d.md"
+asks "$BTO=D1,D2"; lk
+check "$(isopen)" "['D1', 'D2']" "  a Team page deployed 16 days ago, listed: open"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["other"], "whole": false}'
+lk; lk
+check "$(isopen)" "['D1', 'D2']" "  …and its record stands, pass after pass, while its repo is unscanned"
+unscanned '{"t": 1, "asks": [], "ended": [], "scanned": ["demo"], "whole": false}'
+lk
+check "$(isopen)" "[]" "  …until a scan of its repo does not list it"
+KA=$KAWAS
+cp "$T/asks.keep" "$ASK_CACHE_DIR/asks.json"; lk
+check "$(isopen)" "['D2']" "  …and listed again, open again"
+cat > "$T/held_unit.py" <<'PY'
+import importlib.util as U, json, os, subprocess, sys, time, types
+from importlib.machinery import SourceFileLoader as L
+from pathlib import Path
+td = Path(sys.argv[2])
+os.environ.update(MEMO_STATE_DIR=str(td / "state"), ASK_CACHE_DIR=str(td / "ask"), SPACESHEEP_KEY="")
+for d in ("state", "ask"):
+    (td / d).mkdir(parents=True)
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+R, O, B = td / "demo", td / "o.git", "claude/laptop/2026-10-21-u"
+def git(*a, cwd=R):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), check=True, capture_output=True)
+R.mkdir()
+git("init", "-q", "--bare", "-b", "main", str(O), cwd=td); git("init", "-q", "-b", "main"); git("remote", "add", "origin", str(O))
+git("commit", "-q", "--allow-empty", "-m", "a"); git("push", "-q", "origin", "main"); git("checkout", "-q", "-b", B)
+(R / "docs").mkdir(); (R / "docs/d.md").write_text("### D1 — x\n- A — a\n\n➤ Recommended: A\n\n➤ Answer:\n\n")
+git("add", "."); git("commit", "-q", "-m", "d"); git("push", "-q", "origin", B)
+key = "demo@%s:docs/d.md" % B
+prev = {key: {"items": ["D1"], "tip": ""}}
+def watch(team=False, row=None):
+    pin = dict({"space": "sp-u", "repo_path": str(R)}, **({"team": "t1", "team_space": "sp-u"} if team else {}))
+    subs = [{"doc": key, "session": "s", "host": m.lookout_host()[0], "at": time.time() - row * 86400}] if row else []
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": subs}))
+    (td / "state" / m.LOOKOUT_STATE).write_text(json.dumps({"open": prev, "team": []}))
+    m.pins, m.team_pin_foreign = (lambda: {key: pin}), (lambda *a, **k: False)
+    w = m.Watch(None); w.say = lambda msg: None
+    w.refresh(types.SimpleNamespace(busy=None, bound=0, abandoned=False))
+    return [p["saves"] for p in w.pages.values()]
+def asks(**k):
+    (td / "ask/asks.json").write_text(json.dumps(dict({"t": int(time.time()), "asks": [], "ended": [], "scanned": ["other"], "whole": False}, **k)))
+asks()
+print("plain", watch(), "subscribed 8 days ago", watch(row=8), "team", watch(team=True))
+asks(scanned=["demo"]); print("scanned", watch(), watch(row=8), watch(team=True))
+asks(ended=[{"repo": "demo", "branch": B, "why": "pr"}]); print("ended", watch())
+asks(); git("push", "-q", "origin", ":" + B); print("landed", watch(), watch(team=True))
+git("remote", "set-url", "origin", str(td / "away.git")); print("away", watch())
+git("remote", "set-url", "origin", str(O)); git("push", "-q", "origin", B); git("checkout", "-q", "main"); git("branch", "-q", "-D", B)
+git("update-ref", "-d", "refs/remotes/origin/" + B); print("no ref", watch(), watch(row=1))
+git("fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (B, B)); git("branch", "-q", "--track", B, "origin/" + B)
+git("update-ref", "-d", "refs/remotes/origin/" + B); git("clone", "-q", "--mirror", str(O), str(m._helmlib().ask_mirror(R)), cwd=td)
+up = subprocess.run(["git", "-C", str(R), "for-each-ref", "--format=%(upstream:track)", "refs/heads/" + B], capture_output=True, text=True).stdout.strip()
+print("pruned", up, m.origin_view(R, B, fetch_first=False) is not None, watch(), watch(row=1))
+# a brief whose trailers git does not give: its item may be one they name
+br = "docs/handoff/b.md"
+git("checkout", "-q", B); (R / "docs/handoff").mkdir(); (R / br).write_text("- **D1 — x**\n  - A — a\n  - B — b\n  ➤ Recommended: A\n  ➤ Answer:\n")
+git("add", "."); git("commit", "-q", "-m", "park\n\nAsk: %s#D1" % br); git("push", "-q", "origin", B)
+key = "demo@%s:%s" % (B, br); prev = {key: {"items": ["D1"], "tip": ""}}; asks()
+real, seen = m.git, []
+def nolog(top, *a, **k):
+    if a[0] == "log" and "trailers:key=Ask" in a[1]:
+        seen.append(1); return subprocess.CompletedProcess(a, 128, "", "")
+    return real(top, *a, **k)
+named = watch(row=1); m.git = nolog; print("trailers", named, watch(row=1), bool(seen))
+# a Save an earlier pass took in and pushed, its branch gone since: never said to be held on its page
+m.git, m.left_origin, said = real, (lambda *a: True), []
+m.page_saves_outcome = lambda ev, plumb, res: said.append(plumb)
+def gone(plumb):
+    del said[:]
+    r = m.lookout_gone({"doc": key, "id": "save:1", "kind": "save", "items": ["D1"], "top": str(R), "branch": B, "rel": br, "view": None, "plumb": plumb}, "save", {}, False)
+    return "taken in and pushed" in str(r), len(said)
+print("gone", gone("committed abc1234 on %s, pushed" % B), gone("committed abc1234, not pushed: x"), gone(None))
+PY
+python3 "$T/held_unit.py" "$B/keel" "$T/unscanned-u" > "$T/held.out" 2>&1
+has "$T/held.out" "plain [True] subscribed 8 days ago [True] team [True]" "  the watch holds a page of an unscanned repo, one subscribed past ASK_POLL_DAYS and a Team page too"
+has "$T/held.out" "scanned [] [] []" "  …and none of a scanned one"
+has "$T/held.out" "ended []" "  a branch the file calls ended is let go"
+has "$T/held.out" "landed [] []" "  …and one origin no longer has, though no scan said so: a Save taken in would push it back"
+has "$T/held.out" "away [True]" "  an origin that does not answer holds the page"
+has "$T/held.out" "no ref [True] [True]" "  a branch origin has and this host has no ref of holds it, a subscription or none"
+has "$T/held.out" "pruned [gone] True [True] [True]" "  …and one whose tracking ref was pruned here while origin has the branch: not landed, a subscription or none"
+has "$T/held.out" "trailers [True] [True] True" "  a subscribed brief whose Ask: trailers git does not give stays held: its item may be one they name"
+has "$T/held.out" "gone (True, 0) (False, 1) (False, 1)" "  a Save taken in and pushed before its branch left origin is carded as that, one never pushed as held"
+# a branch that landed while no poll scanned its repo is still in asks.json: a Save on its page never pushes it back
+BGL=claude/laptop/2026-10-21-kgone BGN=claude/laptop/2026-10-21-kgone-plan
+doc "$BGL" "Claude-Session: sessgl"; doc "$BGN" "" plan
+pin "$BGL" sp-gl; pin "$BGN" sp-gn
+session sessgl idle
+asks "$BGL=D1,D2" "$BGN=D1,D2"; lk
+git -C "$T/origin.git" update-ref -d "refs/heads/$BGL"; git -C "$T/origin.git" update-ref -d "refs/heads/$BGN"
+GLTIP=$(git -C "$P" rev-parse "$BGL") GLHAILS=$(hails)
+save sp-gl 1 owner D1 "B — the other way"; save sp-gn 1 owner D1 "B — the other way"
+lk
+has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "its branch has landed or was deleted (origin no longer has it)" "a Save on a listed doc whose branch left origin: a card"
+has <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "session sessgl-0 holds demo@$BGL:docs/d.md D1" "  …which names the live session that holds the doc"
+lacks <(grep "save demo@$BGL:docs/d.md D1 — card" "$T/out") "no live session for" "  …and never says there is none"
+check "$(git -C "$T/origin.git" for-each-ref "refs/heads/$BGL") $(git -C "$P" rev-parse "$BGL") $(hails)" " $GLTIP $GLHAILS" "  …the branch is not pushed back, nothing is committed on it, no session is hailed"
+check "$(outcome sp-gl 1)" "held not taken in:" "  …and the Save stays on its page"
+has <(grep "save demo@$BGN:docs/d.md D1 — card" "$T/out") "no run starts from it" "  with no session and an open step waiting on it: a card, and no run"
+check "$(outcome sp-gn 1)" "held not taken in:" "  …and that Save too is said to stay on its page"
+lk
+lacks "$T/out" "demo@$BGN:docs/d.md D1 — dispatching" "  …nor on the pass after"
+# a Save taken in and pushed, its hail refused, its branch landed before the next pass: hailed, never "not taken in"
+BGR=claude/laptop/2026-10-21-kgone-retry
+doc "$BGR" "Claude-Session: sessgr"; pin "$BGR" sp-gr; session sessgr idle
+asks "$BGR=D1,D2"; lk
+save sp-gr 1 owner D1 "B — the other way"; echo refused > "$T/hail-verdict"; lk
+has <(grep "demo@$BGR:docs/d.md D1" "$T/out") "(pushed)" "a Save taken in and pushed, its hail refused: it waits"
+git -C "$T/origin.git" update-ref -d "refs/heads/$BGR"; echo delivered > "$T/hail-verdict"; GRHAILS=$(hails); lk
+lacks "$T/out" "its branch has landed or was deleted" "  …its branch landed since: no card says it was not taken in"
+check "$(outcome sp-gr 1 | cut -d' ' -f1) $(($(hails) - GRHAILS))" "taken 1" "  …its outcome stands and its session is hailed"
+# a branch first pushed after the pass read origin's list has not landed: origin is asked again for it by name
+cat > "$T/left.py" <<'PY'
+import subprocess, sys
+from importlib.machinery import SourceFileLoader as L
+keel, top, gone = sys.argv[1:]
+sys.argv = ["keel"]
+m = L("keel_left", keel).load_module()
+new = "claude/laptop/2026-10-21-kgone-new"
+def git(*a):
+    subprocess.run(["git", "-C", top, *a], check=True, capture_output=True)
+first = m.left_origin(top, gone)   # reads the list
+git("branch", "-q", new, "main"); git("push", "-q", "-u", "origin", new)
+kept, live = new not in m.ACT_HEADS[top], m.left_origin(top, new)
+git("push", "-q", "origin", ":" + new); git("branch", "-q", "-D", new)
+print(first, kept, live)
+PY
+check "$(python3 "$T/left.py" "$B/keel" "$P" "$BGR")" "True True False" "a branch pushed since the pass read origin's list has not landed"
+# a branch name on origin that is not UTF-8 never ends the pass (a stub's answer: not every filesystem holds such a ref)
+mkdir -p "$T/oddref"
+printf '#!/bin/sh\nprintf "%%s\\trefs/heads/od\\377\\n%%s\\trefs/heads/main\\n" 1 2\n' > "$T/oddref/git"; chmod +x "$T/oddref/git"
+check "$(PATH="$T/oddref:$PATH" python3 -c "import sys
+from importlib.machinery import SourceFileLoader as L
+k = sys.argv[1]; sys.argv = ['keel']; m = L('keel_odd', k).load_module()
+h = m.origin_heads('.'); print(len(h), 'main' in h)" "$B/keel")" "2 True" "a branch name on origin that is not UTF-8: the others still read"
+grep -v kgone "$T/state/lookout.jsonl" > "$T/lookout.keep"; cp "$T/lookout.keep" "$T/state/lookout.jsonl"   # no card of these in a later --status
+cp "$T/asks.keep" "$ASK_CACHE_DIR/asks.json"; lk
+rm -f "$(cfg_own keel/owner-viewers)"   # later cases need the key unset
 
 echo "lookout — a GitHub answer: a working session waits, a refused hail retries, then once"
 BB=claude/laptop/2026-10-21-b
@@ -490,7 +808,7 @@ check "$([ -f "$T/pickup.log" ] && echo briefed || echo none)" "none" "…and no
 "$B/keel" lookout --status > "$T/st" 2>&1
 has "$T/st" "card: no live session for demo@$BF:docs/d.md D1" "…and raises a card"
 check "$("$B/keel" lookout --status --json | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['armed'], sorted(d), [c['doc'] for c in d['cards'] if c['items'] == ['D1']])")" \
-  "True ['armed', 'cards', 'last_pass', 'runs', 'week'] ['demo@$BF:docs/d.md']" "--status --json: the same cards as one object (helm's board reads it)"
+  "True ['armed', 'cards', 'last_pass', 'latency', 'runs', 'watch', 'week'] ['demo@$BF:docs/d.md']" "--status --json: the same cards as one object (helm's board reads it)"
 python3 - "$T/srv/comments-sp-f.txt" <<'EOF'
 import json, sys
 json.dump({"comments": [{"id": "k1", "body": "what about Tuesday?", "anchor_id": "D2", "created_at": "2026-10-21T10:00:00Z"}]}, open(sys.argv[1], "w"))
@@ -543,10 +861,15 @@ asks
 lk
 lacks "$T/out" "pushed $BST" "a checkpoint 3 h old, its session unseen: no sign of a run elsewhere"
 has "$T/out" "answer demo@$BST:docs/d.md D1 — " "…the answer judged here by rule 3"
-# The S3 second landing review's items 1–4, each in a state dir of its own: two of them run a pass two hours on
-fresh() { export MEMO_STATE_DIR="$T/$1"; mkdir -p "$T/$1"; "$B/keel" lookout --arm > /dev/null; }
+# The S3 second landing review's items 1–4, each in a state dir of its own: two of them run a pass two hours on.
+# Floor the arm's float ts minus 1 s so a commit in the same calendar second (git's %ct is whole seconds, as in
+# state-landed's D2 commit on main right after fresh) is still newer than lookout_after().
+fresh() {
+  export MEMO_STATE_DIR="$T/$1"; mkdir -p "$T/$1"; "$B/keel" lookout --arm > /dev/null
+  python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["ts"]=int(d["ts"])-1; json.dump(d,open(p,"w"))' "$T/$1/lookout-armed"
+}
 LATER=$(( $(date +%s) + 7300 ))
-printf '# demo\n\n- physical: none\n' > "$P/AGENTS.md"   # rule 3 past its contract gate; S5's cases commit the contract
+printf '# demo\n\n' > "$P/AGENTS.md"
 # item 1: an ended session's push, unseen from here, holds the branch only while it is recent — a quiet gate,
 # never another host's — and the answer is rule 3's once the push is OWNER_TTL old (it was settled `skipped`)
 fresh state-ended
@@ -633,7 +956,7 @@ export LOOKOUT_HOST=laptop
 
 echo "lookout — no live session: a brief and one run (S5), behind the arm and the gates"
 asks
-printf '# demo\n\n- physical: none\n' > "$P/AGENTS.md"
+printf '# demo\n\n' > "$P/AGENTS.md"
 gitc "$P" add AGENTS.md; gitc "$P" commit -q -m contract; gitc "$P" push -q origin main 2>/dev/null
 BS=claude/laptop/2026-10-21-s
 doc "$BS" "" plan
@@ -719,7 +1042,7 @@ has <(echo "$OUT1") "save demo@$BV:docs/d.md D1, D2 — claimed" "…claimed fir
 has <(echo "$OUT2") "save demo@$BV:docs/d.md D1, D2 — dispatching" "…then a run on a seed off its tip"
 has "$T/out" "save demo@$BV:docs/d.md D1, D2 — dispatched" "…dispatched, read on the next pass"
 has "$T/brief-2.md" "a Save from the doc's page, saved by owner, second Task: x, still on the page" "…the brief names who saved"
-has "$T/brief-2.md" " sheep pull docs/d.md --write\`, then commit" "…and the run takes the Saves in itself"
+has "$T/brief-2.md" " sheep pull docs/d.md --write\` — the Save's answers into the doc, committed by the tool (the owner's answer where the owner saved it" "…and the run takes the Saves in itself, the tool committing them (save-owner-road)"
 has "$T/seed-args.log" "--routing save:sp-v:2" "…the seed's gate passes the Saves it takes, through seq 2, of this page alone"
 has "$T/brief-2.md" "seeded off $BV's tip" "…and the brief tells the run how its branch lands if $BV lands first (Seeded-From:, --onto)"
 has "$T/state/lookout.jsonl" '"saved_by": ["owner", "second Task: x"]' "…and lookout.jsonl"
@@ -760,13 +1083,6 @@ check "$(tail -1 "$T/pickup.log")" "seed --beside $BT --repo $P" "…its seed"
 lk
 has "$T/out" "answer demo@$BT:docs/d.md D1 — dispatched" "…and once"
 NP=$(wc -l < "$T/pickup.log" | tr -d ' ')
-gh_answer "$BN" D1 "A"
-asks
-printf '# demo\n\n- physical: the hall lights\n' > "$P/AGENTS.md"
-lk
-has "$T/out" "answer demo@$BN:docs/d.md D1 — card · no live session for demo@$BN:docs/d.md D1 — demo's contract says physical: the hall lights, not \`physical: none\`: the skipper starts it" "not physical: none: a card to the skipper"
-check "$(wc -l < "$T/pickup.log" | tr -d ' ')" "$NP" "…no seed"
-git -C "$P" checkout -q -- AGENTS.md
 BY=claude/laptop/2026-10-21-y
 doc "$BY" "" plan
 asks "$BY=D1"
@@ -1210,6 +1526,41 @@ print(m.held_branch("/t", "b")[1])
 EOF
 )" "(['S1'], 'entry')
 True" "finish review: a path in a step's prose is no placement; a missing core at the held-worktree gate is gated"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+loader = SourceFileLoader("k", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader))
+loader.exec_module(m)
+def doc(kind):
+    return ("# X (design, 2026-10-21)\n\nStatus: proposed — 0 of 1 decisions answered · action plan: 0 of 1 steps done · "
+            "handed over 2026-10-21\n\n- **D1 — Which way?** Body.\n\n  ➤ Recommended: A\n\n  ➤ Answer: A\n\n"
+            "## Action plan — the steps\n\n- **S1 — a** %s · after: D1 · status: not started\n\n---\n\n"
+            "## Open feedback\n" % kind)
+for kind in ("· session `worker` | human (no)", "· human (no) · session `worker`",
+             "· session `worker` | project `other` + `demo`", "· session `worker` | project other and demo",
+             "· session `worker` · human (owner signs)", "· session `worker` · project `demo` | human (owner signs)",
+             "· session `worker` | human (owner signs)", "· session `worker` | project `other` + `api`",
+             "· human (no)", "· session `worker` | project `demo` (`bin/x` is born in `modules/x/bin/`)",
+             "· session `worker` (reuses what the session `sr` in docs/x/ wrote)", "· session `worker` in `demo/x/`",
+             "· session `worker` | project `demo` (with `other` too)"):
+    print(kind, "->", m.waiting_steps(doc(kind), ["D1"], "demo")[0])
+EOF
+)" "· session \`worker\` | human (no) -> ['S1']
+· human (no) · session \`worker\` -> ['S1']
+· session \`worker\` | project \`other\` + \`demo\` -> []
+· session \`worker\` | project other and demo -> []
+· session \`worker\` · human (owner signs) -> []
+· session \`worker\` · project \`demo\` | human (owner signs) -> []
+· session \`worker\` | human (owner signs) -> []
+· session \`worker\` | project \`other\` + \`api\` -> []
+· human (no) -> []
+· session \`worker\` | project \`demo\` (\`bin/x\` is born in \`modules/x/bin/\`) -> ['S1']
+· session \`worker\` (reuses what the session \`sr\` in docs/x/ wrote) -> ['S1']
+· session \`worker\` in \`demo/x/\` -> []
+· session \`worker\` | project \`demo\` (with \`other\` too) -> []" \
+  "backlog-s4-reads: ours() reads every kind segment as backlog does: human (no) is no hands, a later human holds, a step naming another repo is not ours, a path in prose is no placement"
 check "$(python3 - "$B/keel" "$T/unit-start" <<'EOF'
 import sys, json, subprocess
 from pathlib import Path
@@ -1221,7 +1572,7 @@ m.lookout_armed = lambda: True
 m.lookout_tool = lambda n: "/stub/" + n
 calls = []
 def run(cmd, **kw):
-    calls.append(cmd[0])
+    calls.append(cmd[0] + ":" + kw["env"].get("REGATTA_QUEUE_ACTOR", "-"))   # queue-root-cause S15: only the put says tick
     if cmd[0].endswith("dispatch"):
         raise subprocess.TimeoutExpired(cmd, 300)
     return subprocess.CompletedProcess(cmd, 0, "seeded claude/laptop/2026-10-27-b-r123456 in demo — x; pushed\n", "")
@@ -1233,12 +1584,13 @@ m.lookout_start(str(f))
 res = json.loads((d / "u.out.json").read_text())["result"]
 print(calls, res["start"], "unknown: dispatch --status says" in res["card"], "/stub" in res["card"])
 EOF
-)" "['/stub/pickup', '/stub/dispatch'] failed True False" "finish review: a dispatch that timed out: its card says whether a run started is unknown (the job may be there)"
+)" "['/stub/pickup:-', '/stub/dispatch:tick'] failed True False" "finish review: a dispatch that timed out: its card says whether a run started is unknown (the job may be there)"
 
 echo "lookout — the joint test's findings (S12): a Save's take-in is no second hail; an answer no pass saw open is one"
 session sessidle idle
 # the echo (S8 finding 1): the session holds its worktree, so the Save is not plumbed; it is hailed, takes
-# the Save in itself with `sheep pull --write`, and its checkpoint (no trailer naming it) reaches origin
+# the Save in itself with `sheep pull --write`, and its checkpoint (no trailer naming it) reaches origin: with no
+# keel/owner-viewers here the tool commits nothing as the owner's (save-owner-road's review)
 BS=claude/laptop/2026-10-23-s
 doc "$BS"; pin "$BS" sp-s
 gitc "$P" worktree add -q "$P/.claude/worktrees/s" "$BS" 2>/dev/null
@@ -1535,10 +1887,15 @@ BP=claude/laptop/2026-10-21-p
 doc "$BP"; pin "$BP" sp-p
 gh_answer "$BP" D2 "yes"   # origin ahead of the local branch
 save sp-p 1 owner D1 "A"
+python3 - "$T/srv/events-sp-p.json" "$(git -C "$P" rev-parse "$BP")" <<'EOF'   # a priority beside it, from the page's commit
+import json, sys
+e = json.load(open(sys.argv[1])); e[0]["data"].update(sha=sys.argv[2], priority="high"); json.dump(e, open(sys.argv[1], "w"))
+EOF
 "$B/keel" sheep pull "demo@$BP:docs/d.md" --write --plumb > "$T/pp" 2>&1; rc=$?
 check "$rc" "0" "a pin key is enough: no checkout of the branch"
 check "$(git -C "$P" rev-parse "$BP^")" "$(git -C "$T/gh" rev-parse "$BP")" "…fast-forwarded to origin's tip before the commit"
 check "$(answers "$BP")" "D1=A D2=yes" "…both answers on the branch"
+has "$T/at.md" "Priority: high" "…and the Save's priority on the doc's line, judged by the branch's own history (course-priority-steps-s3-redo S1)"
 "$B/keel" sheep pull "demo@$BP:docs/d.md" --plumb > "$T/pp" 2>&1; rc=$?
 check "$rc" "1" "--plumb without --write: refused (it commits and pushes; no preview moves a ref)"
 has "$T/pp" "it takes --write" "…saying so"
@@ -1655,7 +2012,8 @@ NP=$(wc -l < "$T/pickup.log" | tr -d ' ')
 echo peer > "$T/queue-on"
 lk
 has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it on peer: that host's lookout acts" "a run the queue placed on another host (running_on): that host's, whatever the branch's name says"
-check "$(grep -- "--branch $BQ" "$T/queue.log" | tail -1)" "has --repo $P --branch $BQ" "…asked of dispatch-queue's has, over every state (queued too: item 4)"
+# asked alone, or in the pass's one read of the repo's branches (has --each: lookout-unknown-sub)
+check "$(grep -- "$BQ" "$T/queue.log" | tail -1 | sed "s|^has --repo $P --branch |  each |")" "  each $BQ" "…asked of dispatch-queue's has, over every state (queued too: item 4)"
 echo laptop > "$T/queue-on"
 lk
 has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it here, its session not live yet" "the queue's run is here, no session yet: never a run beside it"
@@ -1814,7 +2172,7 @@ print(m.held_by("/w", {"session": "abcdefgh12", "age": -0.2}, at=True))
 EOF
 )" "0 0 2 16
 held by session abcdefgh at /w, seen 0m ago" "an age never reads -1 when the clock stepped back (mins_ago, held_by); a missing stamp counts from epoch 0, as the claimed card did"
-# T1 under rule 3: an owner's plain ask on an unshared page of a physical: none repo, no run in sight
+# T1 under rule 3: an owner's plain ask on an unshared page without a repo contract field, no run in sight
 BT=claude/laptop/2026-10-21-ask
 doc "$BT"
 pin "$BT" sp-t
@@ -1925,11 +2283,194 @@ has "$T/out" "is not a run the harness started: tell its session in the thread" 
 lk
 check "$(grep -c '^stop sessaskl' "$T/harness.log")" "1" "…never tried again"
 rm -f "$T/harness-stop-rc"
+# lookout-realtime S4's build review: a later session's subscription row on the run's doc never takes the stop
+session sessnewer idle
+python3 - "$B/keel" "demo@$BV:docs/d.md" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+L("m", sys.argv[1]).load_module().subscribe(sys.argv[2], session="sessnewer", host="laptop")
+EOF
 reply sp-v v1 v-stop "stop"
 lk
 has "$T/out" "stop demo@$BV:docs/d.md stop:v1:" "a stop under the starting: reply: a stop event"
 has "$T/out" " — stopped" "…the run stopped"
 check "$(grep -c '^stop sessaskl-0000-full$' "$T/harness.log")" "2" "…by harness stop on its host"
+lacks "$T/harness.log" "stop sessnewer" "…never a later session subscribed to the doc (the stop road reads no row)"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+# …and a row written before the request: the request is hailed to the row's session, so the stop is its too, never
+# the trailer's run, which the stop road would guess without rows (the S4 build review's round 2)
+BX=claude/laptop/2026-10-21-askrow
+doc "$BX" "Claude-Session: sessxrun"
+pin "$BX" sp-x
+session sessxrun idle
+session sessxsub idle
+asks "$BV=D1,D2" "$BX=D1,D2"   # the cases below this one read BV's page still
+echo '{"comments": []}' > "$T/srv/comments-sp-x.txt"
+lk
+python3 - "$B/keel" "demo@$BX:docs/d.md" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+L("m", sys.argv[1]).load_module().subscribe(sys.argv[2], session="sessxsub", host="laptop")
+EOF
+rthread sp-x x1 "rename the first heading to Intro"
+lk
+has "$T/out" "request demo@$BX:docs/d.md request:x1:" "a request on a doc with a row: the request event"
+has <(tail -1 "$T/hail.log") "sessxsub-0000-full" "…hailed to the row's session"
+reply sp-x x1 x-start "starting: renaming the first heading to Intro" claude
+lk
+reply sp-x x1 x-stop "stop"
+lk
+has "$T/out" "stop demo@$BX:docs/d.md stop:x1:" "…the owner's stop under its starting: reply"
+check "$(grep -c '^stop sessxsub-0000-full$' "$T/harness.log") $(grep -c '^stop sessxrun' "$T/harness.log")" "1 0" \
+  "…stops the session the request was hailed to, never the trailer's run"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+# the S4 fix: one request covers every T1 thread of a pass, logged once under the first's id; a stop under a later
+# thread is the same request's, so it stops the session the request was hailed to, never the trailer's run
+BY=claude/laptop/2026-10-21-asktwo
+doc "$BY" "Claude-Session: sessyrun"
+pin "$BY" sp-y
+session sessyrun idle
+session sessysub idle
+asks "$BV=D1,D2" "$BY=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-y.txt"
+lk
+python3 - "$B/keel" "demo@$BY:docs/d.md" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+L("m", sys.argv[1]).load_module().subscribe(sys.argv[2], session="sessysub", host="laptop")
+EOF
+rthread sp-y y1 "rename the first heading to Intro"
+rthread sp-y y2 "rename the second heading to Usage"
+lk
+has "$T/out" "request demo@$BY:docs/d.md request:y1:" "two T1 threads in one pass: one request, under the first's id"
+has <(tail -1 "$T/hail.log") "sessysub-0000-full" "…hailed to the row's session"
+check "$(python3 -c 'import json,sys; print([r.get("threads") for r in map(json.loads, open(sys.argv[1])) if str(r.get("id","")).startswith("request:y1:")][-1])' "$MEMO_STATE_DIR/lookout.jsonl")" \
+  "['y1', 'y2']" "…its row names every thread it covers"
+reply sp-y y1 y1-start "starting: renaming both headings" claude
+reply sp-y y2 y2-start "starting: renaming both headings" claude
+lk
+reply sp-y y2 y2-stop "stop"
+lk
+has "$T/out" "stop demo@$BY:docs/d.md stop:y2:" "a stop under the request's second thread"
+check "$(grep -c '^stop sessysub-0000-full$' "$T/harness.log") $(grep -c '^stop sessyrun' "$T/harness.log")" "1 0" \
+  "…stops the session the request was hailed to, never the trailer's run"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+# …and once that session has ended, the stop stops nothing and cards the owner: never the trailer's run beside it,
+# live on the branch here (the S4 fix's second finding)
+BZ=claude/laptop/2026-10-21-askend
+doc "$BZ" "Claude-Session: sesszrun"
+pin "$BZ" sp-ze
+session sesszrun idle laptop "$BZ"
+session sesszsub idle
+asks "$BV=D1,D2" "$BZ=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-ze.txt"
+lk
+python3 - "$B/keel" "demo@$BZ:docs/d.md" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+L("m", sys.argv[1]).load_module().subscribe(sys.argv[2], session="sesszsub", host="laptop")
+EOF
+rthread sp-ze z1 "rename the first heading to Intro"
+lk
+has "$T/out" "request demo@$BZ:docs/d.md request:z1:" "a request on a doc with a row, the trailer's run live on the branch here"
+has <(tail -1 "$T/hail.log") "sesszsub-0000-full" "…hailed to the row's session"
+reply sp-ze z1 z-start "starting: renaming the first heading to Intro" claude
+lk
+session sesszsub ended
+reply sp-ze z1 z-stop "stop"
+lk
+has "$T/out" "stop demo@$BZ:docs/d.md stop:z1:" "…the owner's stop once that session has ended"
+has "$T/out" "no run of it is live here: it has ended (session sesszsub, which its request was hailed to); no other run is stopped" "…a card naming it"
+lacks "$T/harness.log" "stop sesszrun" "…the trailer's run, live on the branch, never stopped"
+lk
+check "$(grep -c 'stop:z1:' "$T/out")" "0" "…settled: the card is not given again"
+lacks "$T/harness.log" "stop sesszrun" "…nor stopped a pass later"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+session sesszrun ended laptop "$BZ"
+# …and a request another host hailed: no row of it here, so the stop judges the run its rule-1 claim names on the
+# page, never the trailer's run live on the branch here (the S4 fix's build review)
+BC=claude/laptop/2026-10-21-askpeer
+doc "$BC" "Claude-Session: sesscrun"
+pin "$BC" sp-cl
+session sesscrun idle laptop "$BC"
+asks "$BV=D1,D2" "$BC=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-cl.txt"
+lk
+session sesscsub idle peer
+rthread sp-cl c1 "rename the first heading to Intro" c-claim "memo: claiming for peer, 2026-10-21T10:05:00Z, run sesscsub" claude \
+  c-start "starting: renaming the first heading to Intro" claude c-stop "stop" ""
+lk
+has "$T/out" "stop demo@$BC:docs/d.md stop:c1:" "a stop under a request another host hailed"
+has "$T/out" "session sesscsub is idle on peer" "…the claim's run on that host: its lookout acts (gated here, carried)"
+lk
+lacks "$T/harness.log" "stop sesscrun" "…carried to the next pass, the claim's run kept: the trailer's run here never stopped"
+session sesscsub ended peer
+lk
+has "$T/out" "no run of it is live here: it has ended (session sesscsub, which its request's claim names); no other run is stopped" \
+  "…the claim's run not live here: a card naming it"
+lacks "$T/harness.log" "stop sesscrun" "…the trailer's run, live on the branch here, never stopped"
+session sesscsub idle
+reply sp-cl c1 c-stop2 "stop"
+lk
+check "$(grep -c '^stop sesscsub-0000-full$' "$T/harness.log") $(grep -c '^stop sesscrun' "$T/harness.log")" "1 0" \
+  "…the claim's run, live here: it is the one stopped"
+session sesscrun ended laptop "$BC"
+# …and harness status not answering for the session the request was hailed to: harness list, reading it live on the
+# branch here, names it, so it is stopped; one no host names is waited on quietly, never settled as ended at once
+BW=claude/laptop/2026-10-21-askslow
+GIT_COMMITTER_DATE="$(( $(date +%s) - 9000 )) +0000" doc "$BW" "Claude-Session: sesswrun"   # past OWNER_TTL: never `unseen`
+pin "$BW" sp-w
+session sesswrun idle laptop "$BW"
+asks "$BV=D1,D2" "$BW=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-w.txt"
+lk
+rthread sp-w w1 "rename the first heading to Intro"
+lk
+has <(tail -1 "$T/hail.log") "sesswrun-0000-full" "a request hailed to the branch's own run"
+reply sp-w w1 w-start "starting: renaming the first heading to Intro" claude
+lk
+echo 1 > "$T/harness-status-rc"
+reply sp-w w1 w-stop "stop"
+lk
+check "$(grep -c '^stop sesswrun-0000-full$' "$T/harness.log")" "1" \
+  "…harness status not answering, harness list reads it live on the branch here: the stop is its"
+reply sp-w w1 w-start2 "starting: renaming it again" claude
+lk
+session sesswrun ended laptop "$BW"
+python3 - "$T/sessions.json" <<'PY2'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f)); d.pop("sesswrun"); json.dump(d, open(f, "w"))
+PY2
+reply sp-w w1 w-stop2 "stop"
+lk
+has "$T/out" "harness status names no record of session sesswrun" "…no record at all: a quiet gate, tried again"
+lacks "$T/out" "no run of it is live here: it has ended (session sesswrun" "…never settled as ended at once"
+rm -f "$T/harness-status-rc"
+# a later turn under the thread started a run (no target): its stop is that run's, never an older turn's hailed session
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+doc = "demo@claude/laptop/2026-10-21-x:docs/d.md"
+m.PASS_ROWS[:] = [[
+    {"doc": doc, "id": "request:t1:aaa", "action": "hailed", "target": "sess1-0000", "threads": ["t1"]},
+    {"doc": doc, "id": "request:t1:bbb", "action": "claimed", "threads": ["t1"]},
+    {"doc": doc, "id": "request:t1:bbb", "action": "dispatching", "threads": ["t1"]},
+    {"doc": doc, "id": "request:t2:ccc", "action": "hailed", "target": "sess2-0000"},
+]]
+print(m.request_session({"doc": doc, "threads": ["t1"]}), m.request_session({"doc": doc, "threads": ["t2"]}))
+c = lambda i, at, text, own: {"id": i, "at": at, "text": text, "own": own}
+t = {"replies": [c("a", "2026-10-21T10:01:00Z", "memo: claiming for laptop, 2026-10-21T10:01:00Z, run sessold1", True),
+                 c("b", "2026-10-21T10:02:00Z", "memo: claiming for peer, 2026-10-21T10:02:00Z", True),
+                 c("x", "2026-10-21T10:02:30Z", "memo: claiming for laptop, 2026-10-21T10:02:30Z, run sessfake", False),
+                 c("d", "2026-10-21T10:04:00Z", "memo: claiming for laptop, 2026-10-21T10:04:00Z, run sesslate", True)]}
+said = m.epoch("2026-10-21T10:03:00Z")
+print(m.stop_claim_run(t, said), m.stop_claim_run({"replies": t["replies"][:1]}, said), m.stop_claim_run({"replies": []}, said))
+EOF
+)" "None ('the session its request was hailed to', 'sess2-0000')
+None sessold1 None" \
+  "request_session reads the thread's newest request alone (a later started run is no older hail's); an old row by its id; stop_claim_run: the newest claim before the starting: reply, a bare one names none, a typed one counts for nothing"
+asks "$BV=D1,D2"
 check "$(marks sp-v v1 | grep -c '^memo: stopped, ')" "1" "…then the stopped mark"
 session sessaskl ended
 reply sp-v v1 v-stop2 "stop"
@@ -1940,9 +2481,9 @@ check "$(python3 - "$B/keel" <<'EOF'
 import sys
 from importlib.machinery import SourceFileLoader as L
 m = L("k", sys.argv[1]).load_module()
-print(m.thread_tier("act-plain", "", False, True)[0], m.thread_tier("act-plain", "", True, True)[0],
-      m.thread_tier("act-plain", "", False, False)[0], m.thread_tier("act-held", "x", False, True)[0],
-      m.thread_tier("question", "", False, True)[0], m.thread_tier("go", "", True, False)[0])
+print(m.thread_tier("act-plain", "", False)[0], m.thread_tier("act-plain", "", True)[0],
+      m.thread_tier("act-held", "x", False)[0],
+      m.thread_tier("question", "", False)[0], m.thread_tier("go", "", True)[0])
 m.never_mirrored = lambda repo, rel: "secret is private — it is never mirrored"
 t = {"id": "t1", "text": "write it", "at": "2026-10-21T10:00:00Z", "owner": True, "own": False, "bot": False, "replies": [], "resolved": False, "anchor": None}
 called = []
@@ -1956,11 +2497,11 @@ m.never_mirrored = lambda repo, rel: None
 print(m.lookout_tiers("demo@claude/x/2026-10-21-a:docs/d.md", None, "claude/x/2026-10-21-a", "docs/d.md", {"space": "sp"},
                       [dict(t, replies=[dict(t, id="t1r", form="text")])], {"t1": 1}, {}, True)[:2], called)
 EOF
-)" "T1 T2 T2 T2 None go
+)" "T1 T2 T2 None go
 ([], {'t1': 1}) []
 ('act-unclear', 'held', 'not judged: secret is private — it is never mirrored')
 [] ['S5']
-([], {'t1': 1}) []" "T1 only on an unshared page of a physical: none repo; a confidential scope's doc is never judged, and its words never reach the call; the text fallback (no address) is never tiered; a Steps: line from the owner's words, never the quoted anchor"
+([], {'t1': 1}) []" "T1 only on an unshared page without a repo contract field; a confidential scope's doc is never judged, and its words never reach the call; the text fallback (no address) is never tiered; a Steps: line from the owner's words, never the quoted anchor"
 echo "lookout — after landing (routed comments S5): a landed doc on a host with no pin, its commits on main, T1 off main, T3 to the standing skipper"
 rm -f "$T/week" "$T/pickup-rc" "$T/pickup-why" "$T/dispatch-rc" "$T/hail-verdict" "$T/queue-on" "$T/queue-queued" "$T/queue-rc"
 asks   # no open items in the poll: the landed doc is read for its Routed: line alone
@@ -2042,7 +2583,7 @@ PY
 check "$(python3 "$T/s5-old.py" "$B/keel" "$P")" "an answer on main: a run starts from one only on a doc routed within 14 days
 an ask on main: a run starts from one only on a doc routed within 14 days" "an answer or a T1 ask on main to a doc with no Routed: line (an --on-main memo): a card, no run (S5's finish review)"
 # T1 on the landed doc (a state of its own: the answer's run holds the doc for 2 h); an offer still open
-# on the page goes with the seed's --routing, never its blocker (TODO.md [routed-s4] (b))
+# on the page goes with the seed's --routing, never its blocker (issue [routed-s4] (b))
 fresh state-landed-ask
 echo act-plain > "$T/claude-label"
 rthread sp-l l1 "write the intro section, two paragraphs"
@@ -2086,7 +2627,7 @@ has "$T/out" "comment demo@main:docs/d.md comments:" "no standing skipper here: 
 has "$T/out" "new comments, no answer; no run starts for them" "…carded as before"
 check "$(hails)" "$NH" "…nobody hailed"
 unset ASK_MANAGER_DIR ASK_SESSIONS_DIR PLAN_HOST
-# the stop road on a rule-3 seed's branch: its run here is stopped, the one that replied starting: (TODO.md [routed-s4] (a))
+# the stop road on a rule-3 seed's branch: its run here is stopped, the one that replied starting: (issue [routed-s4] (a))
 fresh state-seedstop
 echo '{"comments": []}' > "$T/srv/comments-sp-l.txt"   # the landed page's threads are done with: no noise in this state
 BSS=claude/laptop/2026-10-21-landed-rabc123
@@ -2173,7 +2714,60 @@ PY
 check "$(python3 "$T/s5-gone.py" "$B/keel" "$T/unit-gone")" "gated True False
 no checkout of demo on this Mac
 card a Save on a landed doc's page waits there; no run starts from it" "a checkout gone since the pass: its card names the repo, never this Mac's path; a Save on a landed doc: carded"
-# the offer in a repo that is not physical: none says whose it is, and a dry pass spends no call (TODO.md [routed-s4] (c), (d))
+cat > "$T/s5-topic.py" <<'PY'
+import importlib.machinery as M, importlib.util as U, json, subprocess, sys
+from pathlib import Path
+s = U.spec_from_loader("k_topic", M.SourceFileLoader("k_topic", sys.argv[1]))
+m = U.module_from_spec(s); s.loader.exec_module(m)
+tn_path = Path(sys.argv[1]).resolve().parents[2] / "wharf-runs" / "lib" / "topicname.py"
+ts = U.spec_from_file_location("tn", str(tn_path))
+tn = U.module_from_spec(ts); ts.loader.exec_module(tn)
+st = Path(sys.argv[2]); d = st / m.LOOKOUT_STARTS; d.mkdir(parents=True, exist_ok=True)
+(st / "repo").mkdir(exist_ok=True)
+m.state_dir = lambda: st
+m.lookout_armed = lambda: True
+m.lookout_tool = lambda n: "/stub/" + n
+calls = []
+def run(cmd, **kw):
+    calls.append(cmd)
+    return subprocess.CompletedProcess(cmd, 0, "seeded claude/laptop/2026-12-18-" + cmd[2] + " in demo — x; pushed\n", "")
+m.subprocess.run = run
+bad = ["foo-raw", "foo-prerebase", "foo-pre-reset", "foo-local-pre-reset-2", "foo-stale-abcdef0", "b-r123456\n"]
+bad_ok = []
+for idx, seed in enumerate(bad):
+    f = d / ("bad-%d.json" % idx)
+    f.write_text(json.dumps({"row": {"doc": "demo@b:docs/d.md", "items": ["D1"], "event": "answer", "steps": ["S1"]},
+                             "branch": "b", "top": str(st / "repo"), "seed": seed, "text": "x"}))
+    m.lookout_start(str(f))
+    res = json.loads((d / ("bad-%d.out.json" % idx)).read_text())["result"]
+    bad_ok.append(res["action"] == "gated" and "no seed topic in the request" in res["card"])
+f_ok = d / "good.json"
+f_ok.write_text(json.dumps({"row": {"doc": "demo@b:docs/d.md", "items": ["D1"], "event": "answer", "steps": ["S1"]},
+                            "branch": "b", "top": str(st / "repo"), "seed": "foo-fix", "text": "x"}))
+m.lookout_start(str(f_ok))
+res_ok = json.loads((d / "good.out.json").read_text())["result"]
+orig_common = m._common
+class NoWr:
+    def module_path(self, name): return None
+m._common = lambda: NoWr()
+absent = m._seed_topic_re()
+m._common = orig_common
+broken = st / "broken"; (broken / "lib").mkdir(parents=True, exist_ok=True)
+class BadWr:
+    def module_path(self, name): return broken
+    def load_source(self, *a): return orig_common().load_source(*a)
+m._common = lambda: BadWr()
+raises = []
+for src in ("raise RuntimeError('x')", "import re; TOPIC_RE = re.compile('[')", "TOPIC_RE = nope", "raise SystemExit(1)", "TOPIC_RE = 'x'"):
+    (broken / "lib" / "topicname.py").write_text(src + "\n")
+    raises.append(m._seed_topic_re() is None)
+m._common = orig_common
+print(all(raises), all(bad_ok), len(calls), res_ok["action"], m._seed_topic_re().pattern == tn.TOPIC_RE.pattern,
+      "{2,39}" not in Path(sys.argv[1]).read_text(), absent is None)
+PY
+check "$(python3 "$T/s5-topic.py" "$B/keel" "$T/unit-topic")" "True True 2 dispatched True True True" \
+  "lookout_start reads topicname.TOPIC_RE, refuses backup-named topics and newline tails, runs valid topics, keeps no pattern copy, and reads a broken topicname.py as none"
+# Held-act offers allow go on any checkout, and a dry pass spends no call.
 cat > "$T/s5-units.py" <<'PY'
 import json, sys
 from importlib.machinery import SourceFileLoader as L
@@ -2182,13 +2776,13 @@ t = {"id": "t1", "text": "merge it once green", "at": "2026-10-21T10:00:00Z", "o
      "replies": [], "resolved": False, "anchor": None}
 m.never_mirrored = lambda repo, rel: None
 m.judged_cached = lambda *a, **k: ({"t1": ("act-held", "a held verb", 1.0)}, 0)
-top = m.Path(sys.argv[3]); top.mkdir(parents=True, exist_ok=True); (top / "AGENTS.md").write_text("- physical: a robot arm\n")
+top = m.Path(sys.argv[3]); top.mkdir(parents=True, exist_ok=True)
 ev = m.lookout_tiers("demo@claude/x/2026-10-21-a:docs/d.md", top, "claude/x/2026-10-21-a", "docs/d.md", {"space": "sp"},
                      [t], {"t1": 1}, {}, True)[0][0]
 nt = m.lookout_tiers("demo@claude/x/2026-10-21-a:docs/d.md", None, "claude/x/2026-10-21-a", "docs/d.md", {"space": "sp"},
                      [t], {"t1": 1}, {}, True)[0][0]
-print(ev["kind"], ev.get("how") == m.OFFER_HOW_SKIPPER, nt.get("how") is None)
-print(m.mark_body("would-start", act="x", cls="y", how=ev["how"]))
+print(ev["kind"], ev.get("how") is None, nt.get("how") is None)
+print(m.mark_body("would-start", act="x", cls="y", how=ev.get("how") or m.OFFER_HOW))
 print(m.mark_body("would-start", act="x", cls="y"))
 calls = []
 class G:
@@ -2200,11 +2794,11 @@ print(m.judge_threads([dict(t, text="write the intro")], "demo", call=False)["t1
 rows = m.routed_bench(fixture=sys.argv[2], as_json=False)
 print("calls: %d" % len(calls))
 PY
-check "$(python3 "$T/s5-units.py" "$B/keel" "$(cd "$B/.." && pwd)/bench/comments.jsonl" "$T/unit-physical" | grep -v '^ *[0-9]' | grep -v '^bench:')" "offer True True
-memo: would start: x (y) — not started here: the repo is not \`physical: none\`, its skipper starts it — reply no to close
+check "$(python3 "$T/s5-units.py" "$B/keel" "$(cd "$B/.." && pwd)/bench/comments.jsonl" "$T/unit-offer" | grep -v '^ *[0-9]' | grep -v '^bench:')" "offer True True
+memo: would start: x (y) — reply go to start, no to close
 memo: would start: x (y) — reply go to start, no to close
 act-unclear 0
-calls: 1" "a held act in a repo not physical: none: the offer names its skipper, never a go it would refuse — and only where this Mac read the contract; a dry pass spends no call; the bench makes one call for every writer"
+calls: 1" "a held act offers go without consulting a contract; a dry pass spends no call; the bench makes one call for every writer"
 # standing_for: the narrowest scope's skipper first, an umbrella last; a torn registry hails nobody (S5's finish review)
 cat > "$T/s5-standing.py" <<'PY'
 import sys, types
@@ -2448,6 +3042,2895 @@ rm -f "$T/bin/sparks"
 
 export GATE_TABLE="$T/models.json"; unset CLAUDE_BIN
 session sessaskl ended
+echo "rabbit-holes S5 — the lookout classifies each Save's pick before seeding"
+BS5N=claude/laptop/2026-10-21-s5none
+doc "$BS5N" "" plan
+pin "$BS5N" sp-s5n
+asks "$BS5N=D1"
+save sp-s5n 1 owner D1 "none of these, try a third way"
+lk
+has "$T/out" "save demo@$BS5N:docs/d.md D1 — card" "S5: a Save whose answer picks no listed option cards instead of claiming or seeding"
+has "$T/out" "reopened (D1: no listed option picked); no seed started" "…card says D1 picked no listed option and no seed started"
+# scoped to this Save's branch: the same pass may seed an earlier case's pending event (round 1's review)
+touch "$T/seed-args.log"
+lacks "$T/seed-args.log" "$BS5N" "…pickup seed never called on a none Save"
+lk
+lacks "$T/out" "$BS5N" "…settled once per Save seq: not carded again on the next pass"
+check "$(grep -c "$BS5N" "$T/state/lookout.jsonl")" "1" "…and one row in lookout.jsonl"
+
+s5pick() {   # s5pick TOPIC SPACE [team] [noplan]: a branch whose D1 was reopened, and an owner's Save there that asks for a priority
+BS5P=claude/laptop/2026-10-21-$1
+doc "$BS5P" "" "${4:-plan}"
+gitc "$P" checkout -q "$BS5P"
+python3 - "$P/docs/d.md" <<'PY'
+import sys
+f = sys.argv[1]
+t = open(f).read()
+open(f, "w").write(t.replace("  ➤ Answer:\n", "  ➤ Answer:\n  neither of these\n\n  > **Reopened.** no listed option picked — a new Answer releases the step after this (D1).\n", 1))
+PY
+gitc "$P" commit -qam "intake: D1 reopened" -m "Co-Authored-By: Claude"
+gitc "$P" push -q origin "$BS5P" 2>/dev/null
+gitc "$P" checkout -q main
+pin "$BS5P" "$2"
+asks "$BS5P=D1"
+save "$2" 1 owner D1 "B"
+python3 - "$T/srv/events-$2.json" "$MEMO_SHEEP_STATE/sheep.json" "demo@$BS5P:docs/d.md" "$2" "${3:-}" <<'PY'
+import json, sys
+f, pins, key, space, team = sys.argv[1:]
+evs, d = json.load(open(f)), json.load(open(pins))
+evs[0]["data"]["priority"] = "force"
+json.dump(evs, open(f, "w"))
+if team:
+    d[key].update(team="t1", team_space=space)
+json.dump(d, open(pins, "w"), indent=1)
+PY
+}
+mkdir -p "$(cfg_own keel)"; echo /absolute/bad > "$(cfg_own keel/never-mirrored)"
+s5pick s5idle sp-s5i "" noplan
+lk
+has "$T/out" "no open step waits on D1" "a Save with a priority that no step waits on is a card at once, whatever the scope fence reads: no seed would wait"
+s5pick s5held sp-s5h
+gitc "$P" worktree add -q "$P/.claude/worktrees/s5held" "$BS5P" 2>/dev/null
+WGD=$(git -C "$P/.claude/worktrees/s5held" rev-parse --absolute-git-dir)
+mkdir -p "$WGD/claude"; printf '{"session": "sessheld", "branch": "%s", "seen": %s}\n' "$BS5P" "$(date +%s)" > "$WGD/claude/owner.json"
+lk
+has "$T/out" "held by session sessheld at $P/.claude/worktrees/s5held" "…and on a branch a session here holds, the card names that session, never the fence: no seed would start"
+lacks "$T/out" "so whose priority the Save brings" "…nor says a seed waits"
+s5pick s5pick sp-s5p
+lk
+has "$T/out" "so whose priority the Save brings cannot be told; the seed waits for it" "a Save with a priority seeds nothing while the scope fence does not read (course-priority-steps-s3-redo S3)"
+rm "$(cfg_own keel/never-mirrored)"
+lk
+has "$T/out" "save demo@$BS5P:docs/d.md D1 — claimed" "S5: a Save that picks a listed option over a reopened no-pick branch claims…"
+lk
+has "$T/out" "save demo@$BS5P:docs/d.md D1 — dispatching" "…dispatches…"
+lk
+has "$T/out" "save demo@$BS5P:docs/d.md D1 — dispatched" "…and seeds"
+NP_S5P=$(wc -l < "$T/pickup.log" | tr -d ' ')
+has "$T/seed-args.log" "--save " "…handing pickup seed --save"
+has "$T/save-$NP_S5P.json" '"D1": "B"' "…with the Save payload so keel held judges the Save"
+has "$T/save-$NP_S5P.json" '"priority": "force"' "…its priority with it, for the seed's put (course-priority-steps-s3-redo S3)"
+s5pick s5team sp-s5t team
+lk; lk; lk
+has "$T/out" "save demo@$BS5P:docs/d.md D1 — dispatched" "a Team page's Save by a viewer keel/owner-viewers (unset here) does not name seeds too"
+check "$(grep -c '"priority"' "$T/save-$(wc -l < "$T/pickup.log" | tr -d ' ').json")" "0" "…without its priority: the seed's put cannot tell a Team page's Save"
+
+# round 3 of S5's fix round: the page showed a commit before git's no-pick, so the fold keeps git's answer out of
+# the Save: the card names the Save's answer as kept out, never git's no-pick as the Save's pick
+BS5K=claude/laptop/2026-10-21-s5kept
+doc "$BS5K" "" plan
+S5K_SHA=$(git -C "$P" log -1 --format=%H "$BS5K" -- docs/d.md)
+gitc "$P" checkout -q "$BS5K"
+python3 - "$P/docs/d.md" <<'PY'
+import sys
+f = sys.argv[1]
+t = open(f).read()
+open(f, "w").write(t.replace("  ➤ Answer:\n", "  ➤ Answer:\n  neither of these\n", 1))
+PY
+gitc "$P" commit -qam "D1: the owner's no-pick" -m "Co-Authored-By: Claude"
+gitc "$P" push -q origin "$BS5K" 2>/dev/null
+gitc "$P" checkout -q main
+pin "$BS5K" sp-s5k
+asks "$BS5K=D1"
+python3 - "$T/srv/events-sp-s5k.json" "$S5K_SHA" <<'PY'
+import json, os, sys
+f, sha = sys.argv[1:]
+evs = json.load(open(f)) if os.path.exists(f) else []
+evs.append({"seq": 1, "at": "2026-10-21T09:00:01Z", "name": "memo-save", "from": {"name": "owner"},
+            "data": {"items": {"D1": "B"}, "comments": [], "feedback": "", "savedAt": "2026-10-21T09:00:00Z", "sha": sha}})
+json.dump(evs, open(f, "w"))
+PY
+lk
+has "$T/out" "save demo@$BS5K:docs/d.md D1 — card" "S5: a Save the fold keeps out (git changed D1 after the page's commit) cards"
+has "$T/out" "kept out: git changed it after the page's commit; no seed started" "…naming the Save's answer as kept out, not a no-pick"
+lacks "$T/out" "reopened (D1: no listed option picked)" "…never git's no-pick as the Save's pick"
+
+echo "lookout-realtime S2 — the one-doc pass: one doc read, judged and written; a key every host derives alike"
+rm -f "$T/week" "$T/pickup-rc" "$T/pickup-why" "$T/dispatch-rc" "$T/harness-list-rc" "$T/hail-verdict" "$T/pickup-hold" "$T/pickup-go" "$T/queue-on" "$T/queue-queued" "$T/queue-rc"
+export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop
+"$B/keel" lookout --arm > /dev/null
+session sessidle idle
+stateof() {  # stateof KEY — that key's records in lookout-state.json (open, comments, pending), one JSON line
+  python3 - "$MEMO_STATE_DIR/lookout-state.json" "$1" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1])); k = sys.argv[2]
+print(json.dumps([d["open"].get(k), {c: v for c, v in d["comments"].items() if c.partition("#")[0] == k},
+                  [p for p in d["pending"] if p.get("doc") == k]], sort_keys=True))
+EOF
+}
+rowof() {  # rowof DOC KIND FIELD… — the newest lookout.jsonl row of that doc and event kind: its fields, space-separated
+  python3 - "$MEMO_STATE_DIR/lookout.jsonl" "$@" <<'EOF'
+import json, sys
+f, doc, kind, fields = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+rows = [r for r in map(json.loads, open(f)) if r.get("doc") == doc and r.get("event") == kind]
+print(" ".join(str(rows[-1].get(x)) for x in fields) if rows else "none")
+EOF
+}
+utc() { python3 -c 'import calendar,sys,time; print(float(calendar.timegm(time.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ"))))' "$1"; }
+BO1=claude/laptop/2026-10-21-only1; BO2=claude/laptop/2026-10-21-only2; BO3=claude/laptop/2026-10-21-only3
+for b in "$BO1" "$BO2" "$BO3"; do doc "$b" "Claude-Session: sessidle"; done
+pin "$BO1" sp-o1; pin "$BO2" sp-o2; pin "$BO3" sp-o3
+for s in sp-o1 sp-o2 sp-o3; do echo '{"comments": []}' > "$T/srv/comments-$s.txt"; done
+asks "$BO1=D1,D2" "$BO2=D1,D2" "$BO3=D1,D2"
+lk   # the full pass: every page's baseline, nothing new
+save sp-o1 1 owner D1 "A"; save sp-o2 1 owner D1 "A"
+K1="demo@$BO1:docs/d.md"; K2="demo@$BO2:docs/d.md"; K3="demo@$BO3:docs/d.md"
+# K2's records the scoped pass must keep: a pending event and a page given up (written here, removed after);
+# a start's result for a sibling doc on K1's branch (collected: lookout_gone reads the branch's every row) and K2's (left)
+python3 - "$MEMO_STATE_DIR/lookout-state.json" "$K2" "$K1" <<'PY'
+import json, sys
+f, k, mine = sys.argv[1:]
+d = json.load(open(f))
+d["open"].pop(mine)   # the scoped pass's own record: gone here, written again by it
+d["pending"].append({"doc": k, "id": "kept:1", "kind": "comment", "items": []})
+d["comments"][k + "#gave-up"] = {"g1": 1}
+json.dump(d, open(f, "w"))
+PY
+mkdir -p "$MEMO_STATE_DIR/lookout-starts"
+for x in "e:demo@$BO1:docs/e.md" "k2:$K2"; do
+  printf '{"row": {"doc": "%s", "id": "start-%s", "event": "answer", "items": [], "host": "laptop", "action": "dispatching", "ts": %s}, "result": {"action": "card", "card": "its start failed (a case)", "start": "failed"}}\n' \
+    "${x#*:}" "${x%%:*}" "$(date +%s)" > "$MEMO_STATE_DIR/lookout-starts/0-${x%%:*}.out.json"
+done
+AT0=$(cat "$MEMO_STATE_DIR/lookout-at"); S2_0=$(stateof "$K2"); S3_0=$(stateof "$K3"); TIP2=$(git -C "$P" rev-parse "$BO2"); TIPO1=$(git -C "$T/origin.git" rev-parse "$BO1")
+lk --only "$K1"
+check "$(ls "$MEMO_STATE_DIR/lookout-starts" | grep '^0-') $(grep -c '"id": "start-e"' "$MEMO_STATE_DIR/lookout.jsonl")" "0-k2.out.json 1" \
+  "--only collects the starts of every doc on its doc's branch (a sibling's failed start read as started otherwise), never another branch's"
+has "$T/out" "save $K1 D1 — hailed" "--only: the named doc's Save is taken in and its session hailed"
+lacks "$T/out" "$BO2" "…the other doc with a Save waiting is not read"
+has "$T/out" "lookout --only $K1: 1 doc with open items, 1 event, 1 acted on" "…its summary names the scope"
+check "$(git -C "$P" rev-parse "$BO2")" "$TIP2" "…the other doc's Save is not taken in"
+check "$(grep -c "$BO1" "$T/hail.log") $(grep -c "$BO2" "$T/hail.log")" "1 0" "…one hail, to the named doc's session alone"
+check "$(cat "$MEMO_STATE_DIR/lookout-at")" "$AT0" "…the full pass's stamp untouched: --if-due still waits on the backstop's own (R4)"
+check "$(stateof "$K2") $(stateof "$K3")" "$S2_0 $S3_0" "…the other docs' state kept as the file had it, a pending event and a page given up included: merged per key"
+check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["open"][sys.argv[2]]["tip"])' "$MEMO_STATE_DIR/lookout-state.json" "$K1")" "$TIPO1" "…and its own record written again, at the tip it read"
+python3 - "$MEMO_STATE_DIR/lookout-state.json" "$K2" <<'PY'
+import json, sys
+f, k = sys.argv[1:]
+d = json.load(open(f))
+d["pending"] = [q for q in d["pending"] if q.get("id") != "kept:1"]
+d["comments"].pop(k + "#gave-up", None)
+json.dump(d, open(f, "w"))
+PY
+rm -f "$MEMO_STATE_DIR/lookout-starts/0-k2.out.json"
+check "$(rowof "$K1" save key at)" "save/sp-o1/1 $(utc 2026-10-21T09:00:01Z)" "the Save's row carries its key, the page and the room's seq, and the room event's own time"
+check "$(git check-ref-format "refs/lookout/claude/$BO1/$(rowof "$K1" save key)/1" && echo ok)" "ok" "…a ref name git takes (S7's take is named by it)"
+lk
+has "$T/out" "save $K2 D1 — hailed" "the full pass after it acts on the doc the scoped pass left"
+lacks "$T/out" "save $K1 D1 — hailed" "…and never again on the Save the scoped pass settled: one memory, lookout.jsonl"
+check "$(grep -c "$BO1" "$T/hail.log") $(grep -c "$BO2" "$T/hail.log")" "1 1" "…one hail each"
+asks "$BO1=D2" "$BO2=D2" "$BO3=D1,D2"
+gh_answer "$BO1" D2 "yes"
+lk
+has "$T/out" "answer $K1 D2 — hailed" "a GitHub answer, acted on by the full pass…"
+lk --only "$K1"
+lacks "$T/out" "answer $K1 D2 — hailed" "…is settled for the scoped pass: never hailed twice"
+check "$(grep -c "$BO1" "$T/hail.log")" "2" "…two hails on that doc in all, the Save's and the answer's"
+SHA=$(git -C "$T/origin.git" rev-parse "$BO1")
+check "$(rowof "$K1" answer key at)" "answer/$SHA $(git -C "$T/origin.git" log -1 --format=%at "$SHA").0" "the answer's row: its commit as the key, the commit's author time (a rebase keeps it)"
+gh_answer "$BO2" D2 "yes" "Stood-By: autofinish"
+asks "$BO1=D2" "$BO3=D1,D2"
+lk --only "$K2"
+has "$T/out" "answer $K2 D2 — skipped · stand --apply's" "main's settle cases over the scoped call: a stood answer wakes nobody"
+check "$(grep -c "$BO2" "$T/hail.log")" "1" "…no hail beyond the Save's"
+
+# a comment: two hosts whose baselines differ derive one key. Host B (peer) read the page empty; host A reads t1,
+# then both read t2. A's new words are t2's, B's are t1's and t2's: the ids differ, the key is t2's newest comment
+OB="$T/state-ob"; mkdir -p "$OB"
+MEMO_STATE_DIR="$OB" LOOKOUT_HOST=peer lk --only "$K3"
+has "$T/out" "lookout: disarmed — a dry run" "a disarmed host's scoped pass is a dry run"
+check "$(ls "$OB" | grep -c 'lookout-state.json')" "0" "…which writes no state"
+MEMO_STATE_DIR="$OB" "$B/keel" lookout --arm > /dev/null
+MEMO_STATE_DIR="$OB" LOOKOUT_HOST=peer lk --only "$K3"   # host B's baseline: the page empty
+cthread() {  # cthread SPACE ID BODY — one more thread of the owner's, stamped by page_clock
+  python3 - "$T/srv/comments-$1.txt" "$2" "$3" <<'EOF'
+import json, os, sys
+f, tid, body = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(f))
+from page_clock import next_stamp
+d = json.load(open(f))
+d["comments"].append({"id": tid, "body": body, "anchor_id": "D1", "created_at": next_stamp(d)})
+json.dump(d, open(f, "w"))
+EOF
+}
+cthread sp-o3 t1 "Why this way?"
+lk --only "$K3"
+has "$T/out" "comment $K3 comments:" "host A: the first thread is a comment event"
+cthread sp-o3 t2 "And the second?"
+lk --only "$K3"
+MEMO_STATE_DIR="$OB" LOOKOUT_HOST=peer lk --only "$K3"
+has "$T/out" "comment $K3 comments:" "host B: one comment event for both threads, its run left to the laptop"
+A_ROW=$(rowof "$K3" comment id key at); B_ROW=$(MEMO_STATE_DIR="$OB" rowof "$K3" comment id key at)
+T2AT=$(python3 -c 'import json,sys; print([c["created_at"] for c in json.load(open(sys.argv[1]))["comments"] if c["id"] == "t2"][0])' "$T/srv/comments-sp-o3.txt")
+check "${A_ROW#* } ${B_ROW#* }" "comment/t2/t2 $(utc "$T2AT") comment/t2/t2 $(utc "$T2AT")" "…both hosts: one key, the thread and its newest comment, and its time"
+[ "${A_ROW%% *}" != "${B_ROW%% *}" ] && check same same "…while each host's own id differs (their baselines do)" || check "${A_ROW%% *}" "not ${B_ROW%% *}" "…while each host's own id differs (their baselines do)"
+has <(MEMO_STATE_DIR="$OB" rowof "$K3" comment action why) "gated no live session for $K3" "a deny over the scoped call: the peer leaves the laptop's run alone, a quiet gate"
+check "$(grep -c "$BO3" "$T/hail.log")" "2" "…the laptop hailed its session twice, the peer never"
+
+# the lock: a one-doc pass waits for the pass holding it, then refuses and writes nothing
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").write("1"); time.sleep(60)' \
+  "$MEMO_STATE_DIR/lookout.lock" "$T/locked" & HOLD_PID=$!
+for _ in $(seq 1 50); do [ -s "$T/locked" ] && break; sleep 0.1; done
+cthread sp-o3 t3 "A third"
+R0=$(wc -l < "$MEMO_STATE_DIR/lookout.jsonl")
+LOOKOUT_LOCK_WAIT=1 "$B/keel" lookout --only "$K3" > "$T/out" 2>&1; rc=$?
+kill $HOLD_PID 2>/dev/null; wait $HOLD_PID 2>/dev/null; HOLD_PID=""
+check "$rc $(wc -l < "$MEMO_STATE_DIR/lookout.jsonl")" "1 $R0" "--only while a pass holds the lock: refused after its wait, nothing logged"
+has "$T/out" "a lookout pass holds its lock past 1 s" "…saying why"
+lk --only "$K3"
+check "$(rowof "$K3" comment key)" "comment/t3/t3" "…the next one reads the thread then"
+# a pass that waited is stamped once it holds the lock: its row never reads earlier than the wait's end
+rm -f "$T/locked"
+rm -f "$T/released"
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").write("1"); time.sleep(5); open(sys.argv[3],"w").write(repr(time.time()))' \
+  "$MEMO_STATE_DIR/lookout.lock" "$T/locked" "$T/released" & HOLD_PID=$!
+for _ in $(seq 1 50); do [ -s "$T/locked" ] && break; sleep 0.1; done
+cthread sp-o3 t4 "A fourth"
+LOOKOUT_LOCK_WAIT=30 lk --only "$K3"
+wait $HOLD_PID 2>/dev/null; HOLD_PID=""
+check "$(python3 -c 'import sys; ts, acted, at = (float(x) for x in sys.argv[2:]); print(ts >= float(open(sys.argv[1]).read()) - 0.5, acted >= ts, acted >= at)' "$T/released" $(rowof "$K3" comment ts acted at))" \
+  "True True True" "a scoped pass that waited for the lock: stamped after the wait, its act's own time after the comment's"
+rm -f "$T/locked"
+python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").write("1"); time.sleep(4)' \
+  "$MEMO_STATE_DIR/lookout.lock" "$T/locked" & HOLD_PID=$!
+for _ in $(seq 1 50); do [ -s "$T/locked" ] && break; sleep 0.1; done
+cthread sp-o3 t5 "A fifth"
+N3=$(grep -c "$BO3" "$T/hail.log")
+LOOKOUT_LOCK_WAIT=30 "$B/keel" lookout --only "$K3" > "$T/out" 2>&1 & KP=$!
+sleep 1; "$B/keel" lookout --disarm > /dev/null
+wait $KP; wait $HOLD_PID 2>/dev/null; HOLD_PID=""; settle
+has "$T/out" "lookout: disarmed — a dry run" "a disarm while a scoped pass waits for the lock: the pass runs dry"
+check "$(grep -c "$BO3" "$T/hail.log")" "$N3" "…and hails nobody"
+"$B/keel" lookout --arm > /dev/null
+lk --only "$K3"
+check "$(grep -c "$BO3" "$T/hail.log") $(rowof "$K3" comment key)" "$((N3 + 1)) comment/t5/t5" "…armed again, the next scoped pass acts on it"
+check "$("$B/keel" lookout --only demo-no-key 2>&1; echo "rc=$?")" "memo: demo-no-key: not a doc path nor a pin key (repo@branch:path)
+rc=1" "--only takes doc keys alone"
+check "$("$B/keel" lookout --only "$K3" --if-due 2>&1 | grep -c 'not with --arm, --disarm, --status or --if-due')" "1" "…and is a pass of its own"
+
+# --status: latency by event kind, from each event's own time to the row that settled it
+"$B/keel" lookout --status > "$T/st" 2>&1
+# the suite's earlier sections acted on this state dir too, their rows timed since S2: the shape is checked, the counts below
+check "$(grep -cE '^latency, an event to its act \(7 days\): answer [0-9]+, median [0-9hms ]+, p95 [0-9hms ]+ · .*save [0-9]+, median ' "$T/st")" "1" \
+  "--status: the latency by event kind, a GitHub answer's and a Save's among them"
+check "$("$B/keel" lookout --status --json | python3 -c 'import json,sys; l=json.load(sys.stdin)["latency"]; print(all(k in l for k in ("answer", "comment", "save")), sorted(l["save"]))')" \
+  "True ['median', 'n', 'p95']" "…in --status --json too (median and p95 per kind)"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+rows = [{"doc": "d", "id": "e%d" % i, "event": "save", "action": "hailed", "ts": 100.0 + i, "at": 100.0} for i in range(1, 21)]
+rows += [{"doc": "d", "id": "e1", "event": "save", "action": "hailed", "ts": 900.0, "at": 100.0},     # a later row of e1: not its first
+         {"doc": "d", "id": "x", "event": "answer", "action": "skipped", "ts": 500.0, "at": 100.0},  # settled with no act
+         {"doc": "d", "id": "y", "event": "answer", "action": "waiting", "ts": 150.0, "at": 100.0},  # not settled yet…
+         {"doc": "d", "id": "y", "event": "answer", "action": "hailed", "ts": 160.0, "at": 100.0},   # …its act counts
+         {"doc": "d", "id": "z", "event": "comment", "action": "hailed", "ts": 160.0},              # no `at`: before S2
+         {"doc": "d", "id": "w", "event": "talk", "action": "hailed", "ts": 100.0, "acted": 130.0, "at": 110.0}]   # the time of the act
+print(m.lookout_latency(rows, 0), m.dur(9), m.dur(245), m.dur(7860))
+print(m.event_key("comment", "a:b", "c-1"), m.event_key("save", "sp", 3))
+c = lambda i, at, owner, text="x", **k: dict({"id": i, "at": "2026-10-21T10:0%d:00Z" % at, "owner": owner, "text": text, "bot": False, "replies": []}, **k)   # noqa: E731
+t = c("t1", 0, True, "do it")
+t["replies"] = [c("c2", 1, False, "starting: x", own=True, bot=True), c("c3", 2, True, "stop")]
+k1 = m.said_key([t], ["t1"])["key"]
+t["replies"].append(c("c4", 3, False, "me too"))   # a reply by a collaborator on a shared page
+print(k1, m.said_key([t], ["t1"])["key"], m.said_key([t], ["t1"], owner=False)["key"])
+EOF
+)" "{'answer': {'n': 1, 'median': 60.0, 'p95': 60.0}, 'save': {'n': 20, 'median': 10.0, 'p95': 19.0}, 'talk': {'n': 1, 'median': 20.0, 'p95': 20.0}} 9s 4m 05s 2h 11m
+comment/h$(printf 'a:b' | python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.read().encode()).hexdigest()[:16])')/c-1 save/sp/3
+comment/t1/c3 comment/t1/c3 comment/t1/c4" \
+  "lookout_latency: an event's first settling act at its own time, nearest-rank median and p95, an echo and a row with no time left out; event_key hashes a part git refuses; said_key keys a stop on the owner's words, a comment event on the newest counted words, a collaborator's included"
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+c = lambda i, at, owner, text="x": {"id": i, "at": "2026-10-21T10:0%d:00Z" % at, "owner": owner, "text": text, "bot": False, "replies": []}   # noqa: E731
+t, r1, n1 = c("t1", 0, True), c("r1", 5, True), c("n1", 9, True)
+r1["replies"] = [n1]   # a reply to a reply: open_words never counts it, nor does a key
+t["replies"] = [r1]
+print(m.open_words([dict(t, resolved=False)], {}), m.said_key([t], ["t1"], owner=False)["key"], m.said_key([t], ["t1"])["key"])
+s = m.said_key([t], ["t1"], owner=False)
+print(m.said_at(s, None) == s, m.said_at(s, s["at"] - 1) == s, sorted(m.said_at(s, s["at"])), sorted(m.said_at(s, s["at"] + 600)), m.said_at({}, 5))
+prev = {"open": {}, "comments": {"a": {"t": 1}, "b": {"t": 2}}, "pending": [], "read": {"a": 1.0, "b": 2.0}}
+print(m.lookout_merge(prev, {"open": {}, "comments": {"a": {"t": 3}}, "pending": [], "read": {"a": 9.0}}, {"a"})["read"])
+print(m.page_newest([t]) == m.epoch(r1["at"]), m.page_newest([]), m.page_newest([dict(c("t9", 1, True, ""), bot=True)]))
+EOF
+)" "{'t1': 2} comment/t1/r1 comment/t1/r1
+True True ['key'] ['key'] {}
+{'b': 2.0, 'a': 9.0}
+True None None" \
+  "said_key, a comment event and a stop alike: the newest words open_words counts, never a nested reply (two hosts, one key); said_at: words no newer than the page's newest at this host's last read (a thread reopened) keep the key and no at, page_newest reads the page's clock; lookout_merge keeps another doc's"
+check "$(SPACESHEEP_KEY=x python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+bk, mk, ok = "r@claude/x:docs/a.md", "r@main:docs/a.md", "other@main:x.md"
+m.routed_docs = lambda tops, since, keys=None, unread=None: {mk: {"space": "sp1", "landed": "claude/x"}}   # landed: read under the main key
+def unread(*a, **k):
+    raise RuntimeError("no page here")
+m.sheep_comments = unread
+prev = {"open": {}, "comments": {bk: {"t1": 2}, ok: {"t9": 1}}, "pending": [], "read": {bk: 5.0, ok: 1.0}}
+ev, new = m.lookout_events({}, prev, {}, {}, [None, 0], True, [], only={bk})
+out = m.lookout_merge(prev, new, {bk})
+print(ev, sorted(out["comments"]), sorted(out["read"]))
+ev, new = m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
+print(sorted(new["comments"]), sorted(new["read"]))
+def miss(tops, since, keys=None, unread=None):
+    unread.add("r")
+    return {}
+m.routed_docs = miss
+ev, new = m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
+print(sorted(new["comments"]), sorted(new["read"]))
+# a landed routed doc's open record (its tip, its answers) stands while its repo's walk is unread, in the full pass
+# and in a one-doc pass, so the next read diffs from that tip: never a fresh baseline that hides an answer
+rec = {"items": [], "tip": "abc123", "answered": ["D1"]}
+prev_open = dict(prev, open={mk: rec, "q@main:docs/b.md": rec})
+ev, new = m.lookout_events({}, prev_open, {}, {}, [None, 0], True, [])
+print(sorted(new["open"]), new["open"].get(mk) == rec)
+ev, new = m.lookout_events({}, prev_open, {}, {}, [None, 0], True, [], only={mk})
+print(sorted(m.lookout_merge(prev_open, new, {mk})["open"]), sorted(new["open"]))
+EOF
+)" "[] ['other@main:x.md', 'r@claude/x:docs/a.md'] ['other@main:x.md', 'r@claude/x:docs/a.md']
+[] []
+['r@claude/x:docs/a.md'] ['r@claude/x:docs/a.md']
+['r@main:docs/a.md'] True
+['q@main:docs/b.md', 'r@main:docs/a.md'] ['r@main:docs/a.md']" \
+  "a one-doc pass prunes nothing it did not read: a landed doc's branch key keeps its words and read for the full pass's baseline under main's key (the landing's D1-A); the full pass prunes it, unless its repo's routed walk went unread that pass (node-sweep-starved), and that repo's landed docs keep their open records (tip, answers) in the full pass and the one-doc pass alike"
+check "$(SPACESHEEP_KEY=x python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+bk = "r@claude/x:docs/a.md"
+seen = []
+m.routed_docs = lambda tops, since, keys=None, unread=None: (seen.append(keys), {})[1]
+prev = {"open": {}, "comments": {}, "pending": [], "read": {}}
+m.lookout_events({}, prev, {}, {}, [None, 0], True, [], only={bk})
+m.lookout_events({}, prev, {}, {}, [None, 0], True, [])
+print(seen)
+EOF
+)" "[{'r@claude/x:docs/a.md'}, None]" \
+  "the one-doc pass hands its keys to the routed read (only its docs' routed history is scanned); the full pass reads every doc's"
+check "$(SPACESHEEP_KEY=x python3 - "$B/keel" 2>/dev/null <<'EOF' | tail -1
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+class Wk:
+    busy, bound, abandoned, live = None, 0, False, True
+m.pins, m.open_asks, m.lookout_state = (lambda: {}), (lambda: {}), (lambda: {})
+m.repo_tops = lambda pinned: {"r": "/nonexistent-r", "q": "/nonexistent-q"}
+calls = []
+def rd(tops, horizon, stop=None, deadline=None, unread=None, keys=None):
+    calls.append(deadline is not None)
+    if len(calls) == 1:
+        return {"r@claude/x:docs/a.md": {"space": "sp-a", "at": 1}, "q@claude/y:docs/b.md": {"space": "sp-b", "at": 1}}
+    unread.add("r")
+    return {}
+m.routed_docs = rd
+w = m.Watch("ss_test")
+w.refresh(Wk())
+w.refresh(Wk())
+print(calls, sorted(w.routed_last))
+EOF
+)" "[True, True] ['r@claude/x:docs/a.md']" \
+  "the watch's refresh bounds its routed read by its pass deadline, and a repo that read went unread keeps the last refresh's routed pages; a repo read since without them drops its own (the build review, 2026-12-15)"
+check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1])).get("read") or {}; print(sys.argv[2] in r)' "$MEMO_STATE_DIR/lookout-state.json" "$K3")" "True" \
+  "…and the state keeps each page's newest words at its last read, the one-doc pass's included"
+
+echo "lookout-realtime S3 — the watch: held pages, the sweep, comments where a reader is, tips, the idle retry, the ceiling, a stalled read"
+rm -f "$T/week" "$T/pickup-rc" "$T/pickup-why" "$T/dispatch-rc" "$T/harness-list-rc" "$T/hail-verdict" "$T/pickup-hold" "$T/pickup-go" "$T/queue-on" "$T/queue-queued" "$T/queue-rc"
+export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop
+"$B/keel" lookout --arm > /dev/null
+# the stub page that holds (mcp.py --threaded): the watch's long-polls wait on it, a stall hangs it
+python3 "$T/srv/mcp.py" "$T/srv" --threaded & MCPT_PID=$!; disown $MCPT_PID
+for _ in $(seq 1 25); do [ -s "$T/srv/port-threaded" ] && break; sleep 0.2; done
+MCP_PLAIN="$MEMO_SHEEP_MCP"; APP_PLAIN="$MEMO_SHEEP_APP"
+export MEMO_SHEEP_MCP="http://127.0.0.1:$(cat "$T/srv/port-threaded")/mcp" MEMO_SHEEP_APP="http://127.0.0.1:$(cat "$T/srv/port-threaded")"
+# the watch's clocks, fast; a ceiling no case meets unless it sets its own
+export LOOKOUT_WATCH_HOLD=2 LOOKOUT_WATCH_SWEEP=0.5 LOOKOUT_WATCH_COMMENTS=0.5 LOOKOUT_WATCH_TIPS=1 LOOKOUT_WATCH_IDLE=1 \
+  LOOKOUT_WATCH_REFRESH=1 LOOKOUT_WATCH_BEAT=0.5 LOOKOUT_WATCH_TICK=0.1 LOOKOUT_WATCH_STALL=2 LOOKOUT_WATCH_RETRY=1 \
+  LOOKOUT_WATCH_PASS=60 LOOKOUT_WATCH_CEILING=10000000 LOOKOUT_WATCH_KEY=10000000
+watch_on() {  # watch_on SECONDS — the watch in the background, its output in $T/wout, once its first plan is said
+  : > "$T/wout"
+  "$B/keel" lookout watch --for "$1" > "$T/wout" 2>&1 & WATCH_PID=$!
+  for _ in $(seq 1 100); do grep -q "watch: holding" "$T/wout" && break; sleep 0.1; done
+}
+wsaid() {  # wsaid TEXT [TENTHS] — whether the watch's output says TEXT within TENTHS of a second (default 150)
+  for _ in $(seq 1 "${2:-150}"); do grep -qF -- "$1" "$T/wout" && return 0; sleep 0.1; done; return 1
+}
+wsays() { if wsaid "$1" "${3:-150}"; then echo "  ok   $2"; else echo "  FAIL $2: the watch never said [$1]"; sed 's/^/        /' "$T/wout" | tail -20; fails=$((fails+1)); fi; }
+watch_off() { [ -n "$WATCH_PID" ] && wait "$WATCH_PID" 2>/dev/null; WATCH_PID=""; }
+heartbeat() {  # heartbeat SPACE SEQ — a reader's minute on the page (memo-read), stamped now
+  python3 - "$T/srv/events-$1.json" "$2" <<'EOF'
+import json, os, sys, time
+f, seq = sys.argv[1:]
+evs = json.load(open(f)) if os.path.exists(f) else []
+evs.append({"seq": int(seq), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "name": "memo-read",
+            "from": {"name": "owner", "seed": "s1"}, "data": {"sha": "x"}})
+json.dump(evs, open(f + ".tmp", "w")); os.replace(f + ".tmp", f)
+EOF
+}
+bounded() {  # bounded SECS CMD… — CMD killed past SECS (exit 124): macOS has no `timeout`; an ignored SIGPIPE stays ignored
+  python3 -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]), restore_signals=False).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)' "$@"
+}
+hb() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2], {}, {"d": d}))' "$MEMO_STATE_DIR/lookout-watch.json" "$1"; }
+
+"$B/keel" lookout --disarm > /dev/null
+check "$(bounded 20 "$B/keel" lookout watch --for 30; echo "rc=$?")" \
+  "lookout watch: disarmed — the watch runs only where the lookout is armed (keel lookout --arm)
+rc=0" "a disarmed host runs no watch (R1): it says so and exits at once"
+"$B/keel" lookout --arm > /dev/null
+check "$("$B/keel" lookout --for 3 2>&1 | tail -1)" "memo: lookout: --for goes with watch" "--for alone is refused"
+
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+k = {"hold": 25, "sweep": 5, "comments": 10}
+subs = ["s%02d" % i for i in range(13)]
+a = m.watch_plan(80000, subs[:12], 19, 2, k)
+b = m.watch_plan(80000, subs, 18, 2, k)
+c = m.watch_plan(40000, subs[:12], 19, 2, k)
+d = m.watch_plan(3000, subs[:2], 5, 1, k)
+print(len(a["holds"]), a["sweep"], a["comments"], "|", len(b["holds"]), b["holds"][-1], "|",
+      len(c["holds"]), c["holds"][-1], c["sweep"], "|", len(d["holds"]), d["sweep"], d["comments"])
+EOF
+)" "12 5 10 | 12 s11 | 5 s04 41.54 | 0 900 900" \
+  "the plan (D2-A): 12 held, the rest swept every 5 s, comments every 10 s at 80,000 a day; a 13th subscription is swept; at half the ceiling the sweep slows, then the oldest holds drop until the rest fit; under the pass's own line every read is at its slowest"
+
+check "$(python3 - "$B/keel" "$T/page-saves-state" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+m = L("k", sys.argv[1]).load_module()
+evs = [{"seq": 7, "at": "2026-12-13T18:00:00Z", "from": {"name": "Owner"}, "data": {"items": {"D1": "A", "D2": "B + C", "D3": "", "D4": "because the node is down", "x": "A"}}},
+       {"seq": 8, "data": {"items": {}}}]
+m.page_saves_note("sp-1", {"demo@claude/b:docs/d.md"}, evs, 1797184800.0)
+m.page_saves_note("sp-1", set(), evs, 1797184800.0)   # a page with no doc keys notes nothing
+rows = [json.loads(l) for l in open(os.path.join(sys.argv[2], "page-saves.jsonl"))]
+print(len(rows), rows[0]["keys"], sorted(rows[0]["items"].items()), rows[0]["seq"], rows[0]["from"])
+EOF
+)" "1 ['demo@claude/b:docs/d.md'] [('D1', 'A'), ('D2', 'B + C'), ('D4', 'words')] 7 Owner" \
+  "a Save the watch sees is noted for helm's board at once: its doc keys and each filled item, a letter or set as given, words named words; an empty Save or a page with no doc notes nothing"
+check "$(python3 - "$B/keel" "$T/page-saves-owner" "demo@$BA:docs/d.md" "$(git -C "$P" rev-parse "$BA")" "$P" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+key, sha, top = sys.argv[3:]
+lines = m._config_lines
+m._config_lines = lambda k: ["Sam"] if k == m.OWNER_VIEWERS_KEY else lines(k)   # the owner saves as Sam
+ev = lambda seq, who, sha_: {"seq": seq, "at": "2026-12-13T18:00:00Z", "from": {"name": who}, "data": {"sha": sha_, "items": {"D1": "A"}}}
+m.page_saves_note("sp-o", {key}, [ev(1, "Sam", sha), ev(2, "Alex", sha), ev(3, "Sam", "0" * 40)], 1797184800.0)
+rows = [json.loads(l) for l in open(os.path.join(sys.argv[2], "page-saves.jsonl"))]
+text = m.git(m.Path(top), "show", "%s:docs/d.md" % sha).stdout
+want = m._helmlib().doc_decisions(m, text, {"D1"})[1]["D1"]["hash"]
+print([r["owner"] for r in rows], rows[0]["hashes"] == {key: {"D1": want}}, rows[1]["hashes"] == rows[0]["hashes"], rows[2]["hashes"])
+EOF
+)" "[True, False, True] True True {}" \
+  "each noted Save carries keel's verdict on its viewer (a collaborator's is no owner's) and helm's item hash at the commit the page showed; a commit this host lacks gives none (issues [page-rung-outcome], [donemap-hash])"
+
+check "$(python3 - "$B/keel" "$T/page-saves-team" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+lines = m._config_lines
+m.saved_on_team = lambda key: key.endswith("team.md")   # a Team page, as team_read says of its pin
+ev = {"seq": 1, "at": "2026-12-13T18:00:00Z", "from": {"name": "Sam"}, "data": {"items": {"D1": "A"}}}
+m._config_lines = lambda k: [] if k == m.OWNER_VIEWERS_KEY else lines(k)   # the key unset
+m.page_saves_note("sp-t", {"demo@claude/t:docs/team.md"}, [ev], 1797184800.0)
+m.page_saves_note("sp-n", {"demo@claude/t:docs/plain.md"}, [ev], 1797184800.0)
+m._config_lines = lambda k: ["Sam"] if k == m.OWNER_VIEWERS_KEY else lines(k)
+m.page_saves_note("sp-t", {"demo@claude/t:docs/team.md"}, [ev], 1797184800.0)
+print([r["owner"] for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl")))])
+EOF
+)" "[False, True, True]" \
+  "a Team page's Save is judged as the pull judges it: no one is the owner's while the key is unset, a listed name is; elsewhere the unset key counts every viewer (the review loop)"
+check "$(python3 - "$B/keel" "$T/page-saves-outcome" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+m.pins = lambda: {}
+ev = {"doc": "demo@claude/t:docs/o.md", "id": "save:sp-u0000:3", "space": "sp-u0000-full", "save_ats": [[3, 300.0]]}
+# the pull's commit reached origin, though a later step failed: taken, its kept item named, by each Save's own time
+m.page_saves_outcome(ev, "failed: the receipt push raised", {"space": "sp-u0000-full", "on_origin": True,
+    "taken": [{"seq": 1, "at": 100.0, "kept": ["D2 (git changed it after the page's commit)"]}],
+    "refused": [{"seq": 2, "at": 101.0, "why": "D1 appears twice"}]})
+# the commit is not on origin: held, with the plumb's why
+#  (built with dict(): bash 3.2 brace-expands a literal like this one inside $(… <<'EOF'), and the case then never ran)
+res = dict(space="sp-u0000-full", on_origin=False, refused=list(), taken=[dict(seq=4, at=104.0, kept=list())])
+m.page_saves_outcome(ev, "committed abc1234, not pushed: no route", res)
+# the pull never ran (a host rule overridden): held, named by the event's own Save times
+m.page_saves_outcome(ev, "refused: the host rule says elsewhere", {})
+for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl"))):
+    print(r["seq"], r["save_at"], r["outcome"], sorted((r.get("kept") or {}).items()), (r.get("why") or "-").split()[0])
+EOF
+)" "2 101.0 refused [] D1
+1 100.0 taken [('D2', \"git changed it after the page's commit\")] -
+4 104.0 held [] committed
+3 300.0 held [] refused:" \
+  "the pass's word per Save: taken when its commit is on origin whatever failed after, with the items the doc kept; held when not; refused as the pull set it aside; each by its Save's own time (the review loop)"
+cat > "$T/m19-outcome.py" <<'PY'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_STATE_DIR"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+m.pins = lambda: dict()
+ev = dict(doc="demo@claude/t:docs/o.md", id="save:sp-n0000:3", space="sp-n0000-new")
+# the pull's rows name each Save's own space: one carried from the lost space, one drained from the new; an older row
+# with no space takes the pin's
+m.page_saves_outcome(ev, "committed abc1234", dict(space="sp-n0000-new", on_origin=True,
+    refused=[dict(seq=2, at=100.0, space="sp-o0000-old", why="D1 is closed")],
+    taken=[dict(seq=1, at=101.0, space="sp-n0000-new", kept=list()), dict(seq=5, at=102.0, kept=list())]))
+# the pull never ran: the event's [seq, at, space] triples, and the [seq, at] pairs an older pass wrote
+m.page_saves_outcome(dict(ev, save_ats=[[2, 100.0, "sp-o0000-old"], [3, 103.0, "sp-n0000-new"]]), "refused: elsewhere", dict())
+m.page_saves_outcome(dict(ev, save_ats=[[4, 104.0]]), "refused: elsewhere", dict())
+for r in map(json.loads, open(os.path.join(sys.argv[2], "page-saves.jsonl"))):
+    print(r["seq"], r["space"], r["outcome"])
+PY
+m19_out=$(python3 "$T/m19-outcome.py" "$B/keel" "$T/page-saves-m19" 2>&1)
+check "$m19_out" "2 sp-o0000-old refused
+1 sp-n0000-new taken
+5 sp-n0000-new taken
+2 sp-o0000-old held
+3 sp-n0000-new held
+4 sp-n0000-new held" \
+  "each outcome line names the space its Save was drained from, so a Save carried from a lost space (M19) meets the watch's note there; an older row or pair takes the pin's (issue [page-outcome-m19-space])"
+mkdir -p "$T/m19-drain"
+cat > "$T/m19-drain.py" <<'PY'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+import importlib.util as U
+os.environ["MEMO_SHEEP_STATE"] = sys.argv[2]
+ld = L("k", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("k", ld)); ld.exec_module(m)
+key = "demo@claude/t:docs/o.md"
+# a pin moved to a new space (M19), holding a Save it carried from the lost one
+held = dict(seq=2, at="2026-12-14T10:00:00Z", data=dict(items=dict(D1="A")), space="sp-o0000-old")
+json.dump(dict([(key, dict(space="sp-n0000-new", old_space="sp-o0000-old", saves=[held]))]),
+          open(os.path.join(sys.argv[2], "sheep.json"), "w"))
+class Room:
+    def call(self, name, args):
+        assert name == "live_events" and args["uuid"] == "sp-n0000-new", (name, args)
+        if args["after"]:
+            return dict(events=list(), next_after=args["after"])
+        ev = dict(seq=1, at="2026-12-14T11:00:00Z", name=m.SAVE_EVENT, data=dict(items=dict(D2="B")))
+        ev["from"] = dict(name="Sam")
+        return dict(events=[ev], next_after=1)
+m.drain_saves(Room(), key, "sp-n0000-new")
+for sv in m.pins()[key]["saves"]:
+    print(sv["seq"], sv.get("space"))
+PY
+check "$(python3 "$T/m19-drain.py" "$B/keel" "$T/m19-drain" 2>&1)" "2 sp-o0000-old
+1 sp-n0000-new" \
+  "a drained Save records the space its room was read from, and one carried from a lost space keeps its own (issue [page-outcome-m19-space])"
+
+BW1=claude/laptop/2026-11-22-watch1; BW2=claude/laptop/2026-11-22-watch2; BW3=claude/laptop/2026-11-22-watch3
+for b in "$BW1" "$BW2"; do doc "$b" "Claude-Session: sessidle"; done
+doc "$BW3" "Claude-Session: sesswatch"
+pin "$BW1" sp-w1; pin "$BW2" sp-w2; pin "$BW3" sp-w3
+for s in sp-w1 sp-w2 sp-w3; do echo '{"comments": []}' > "$T/srv/comments-$s.txt"; done
+W1="demo@$BW1:docs/d.md"; W2="demo@$BW2:docs/d.md"; W3="demo@$BW3:docs/d.md"
+asks "$BW1=D1,D2" "$BW2=D1,D2" "$BW3=D1,D2"
+session sessidle idle
+session sesswatch working
+lk   # the full pass: every page's baseline, the pins' cursors
+printf '[{"doc": "%s", "session": "sessidle", "host": "laptop", "at": %s}, {"doc": "%s", "session": "x", "host": "peer", "at": %s}]\n' \
+  "$W1" "$(date +%s)" "$W2" "$(date +%s)" > "$MEMO_STATE_DIR/lookout-subs.json"
+
+watch_on 40
+wsays "holding 1 of 1 subscribed page" "the watch holds the page this host subscribed to; another host's subscription is not this host's"
+"$B/keel" lookout --status > "$T/st" 2>&1
+has "$T/st" "watch: pid $WATCH_PID, last beat" "--status names the running watch, its pid and its last beat"
+N0=$(grep -c "$BW1" "$T/hail.log"); t0=$(date +%s)
+save sp-w1 1 owner D1 "A"
+wsays "a Save, seq 1, on page sp-w1 (held)" "a Save on a held page: the long-poll answers with it"
+wsays "→ keel lookout --only $W1" "…and hands its doc to the one-doc pass (R2: no second judge)"
+wsays "save $W1 D1 — hailed" "…which takes it in and hails the doc's session"
+check "$(( $(date +%s) - t0 <= 10 )) $(( $(grep -c "$BW1" "$T/hail.log") - N0 ))" "1 1" "…within 10 s of the Save (G1), one hail"
+save sp-w2 1 owner D1 "A"
+wsays "a Save, seq 1, on page sp-w2 (swept)" "a Save on a page no one subscribed to: the sweep finds it (R13)"
+wsays "save $W2 D1 — hailed" "…and the pass acts on it"
+# comments: read only where a reader is present (a heartbeat within the window)
+cthread sp-w2 tw1 "A question on the swept page?"
+sleep 2
+lacks "$T/wout" "new words on page sp-w2" "no reader on a page, no comment poll: its new words wait for the pass"
+heartbeat sp-w1 2
+wsays "comments every 0.5s on 1 page with a reader" "a reader's heartbeat on the held page turns its comment poll on"
+sleep 1.5   # its first poll is the watch's baseline
+cthread sp-w1 tw2 "Why this way?"
+wsays "new words on page sp-w1" "…and the owner's new words there are seen"
+wsays "comment $W1 comments:" "…and handed to the pass, which raises the comment event"
+# tips: an answer pushed on GitHub moves the branch; one ls-remote sees it, the pass fetches past helm's mirror
+gh_answer "$BW1" D2 "yes"
+wsays "$BW1 moved on origin" "an answer pushed on GitHub: the watch's ls-remote sees the tip move"
+wsays "answer $W1 D2 — hailed" "…and the pass reads the answer at once (G2)"
+watch_off
+wsays "stopped (--for)" "--for: the watch ends by itself" 10
+check "$(ls "$MEMO_STATE_DIR/lookout-watch-left.json" 2>/dev/null)" "" "…and leaves nothing for the next watch"
+check "$(hb 'd["stopped"], d["reads"]["n"] > 0, d["passes"] >= 4, {"hold", "sweep", "comments"} <= set(d["reads"]["by"])')" "('--for', True, True, True)" \
+  "the heartbeat records the stop, today's reads by kind (G3) and the passes"
+"$B/keel" lookout --status > "$T/st" 2>&1
+has "$T/st" "watch: stopped (--for)" "--status says the watch stopped and why"
+
+echo "lookout-realtime S3 — the watch: an event waiting on a working session is handed again once it idles"
+gh_answer "$BW3" D1 "A"
+asks "$BW1=D1" "$BW2=D2" "$BW3=D1,D2"
+lk
+has "$T/out" "answer $W3 D1 — waiting · sesswatch-0000-full" "a working session: the event waits"
+watch_on 30
+sleep 1.5
+lacks "$T/wout" "session sesswatc idles" "…while the session works, the watch leaves it"
+session sesswatch idle
+wsays "session sesswatc idles → keel lookout --only $W3" "its session idles: the watch hands the doc to the pass at once"
+wsays "answer $W3 D1 — hailed" "…which hails it"
+"$B/keel" lookout --disarm > /dev/null
+t0=$(date +%s); watch_off
+check "$(( $(date +%s) - t0 <= 5 ))" "1" "disarmed during a run: the watch exits within its tick (R1)"
+has "$T/wout" "stopped (disarmed)" "…saying why"
+"$B/keel" lookout --arm > /dev/null
+
+echo "lookout-realtime S3 — the watch: a stalled read bounded from outside it; the back-off; the ceiling; one watch a host"
+touch "$T/srv/stall-sp-w1"
+t0=$(date +%s)
+watch_on 8
+wsays "abandoned a stalled hold sp-w1 call after" "a held read that hangs (the page never answers): the main loop abandons it from outside the call"
+watch_off
+check "$(( $(date +%s) - t0 <= 14 ))" "1" "…and the watch still ends on time: no call holds it"
+rm -f "$T/srv/stall-sp-w1"
+touch "$T/srv/error-all"   # every page the watch reads: one that answers would reset the count between failures
+: > "$T/srv/mcp-threaded.log"
+LOOKOUT_WATCH_BACKOFF=30 watch_on 6
+wsays "Spacesheep failed 3 times in a row" "three failures in a row back off (R5)"
+watch_off
+has "$T/wout" "every read waits 30s" "…every read waits the back-off"
+check "$(( $(grep -c '^live_events' "$T/srv/mcp-threaded.log") <= 4 )) $(grep -c '^initialize' "$T/srv/mcp-threaded.log")" "1 2" \
+  "…no read during it (three, and one in flight), and each worker made its client once: none re-made in a loop"
+rm -f "$T/srv/error-all"
+LOOKOUT_WATCH_CEILING=4000 watch_on 3
+wsays "holding 0 of 1 subscribed page; sweeping" "a ceiling the holds would pass: the sweep slows, then the held page drops to the sweep (R5)"
+watch_off
+check "$(hb 'd["plan"]["holds"], d["plan"]["sweep"] > 100, d["budget"]')" "(0, True, 4000)" "…the heartbeat carries the plan and the day's budget"
+: > "$T/srv/mcp-threaded.log"
+LOOKOUT_WATCH_CEILING=48 watch_on 3   # the hour's share: 2 reads
+watch_off
+check "$(( $(hb 'd["hour"]') <= 3 )) $(( $(grep -c '^live_events' "$T/srv/mcp-threaded.log") <= 2 ))" "1 1" \
+  "past the hour's share of the day's ceiling every read waits"
+check "$(LOOKOUT_WATCH_CEILING=100000 LOOKOUT_WATCH_KEY=150000 python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+m._config_lines = lambda name: ["2"] if name == "keel/lookout-key-hosts" else None
+a = int(m.watch_budget())
+m._config_lines = lambda name: ["two"] if name == "keel/lookout-key-hosts" else None
+print(a, int(m.watch_budget()))
+EOF
+)" "75000 100000" "a key shared by two hosts (keel/lookout-key-hosts): each takes half the key's 150,000 when that is under its own ceiling; an unreadable count reads as one host"
+watch_on 6
+check "$(bounded 10 "$B/keel" lookout watch --for 1)" "lookout watch: another watch runs on this host" "one watch a host: a second says so and exits"
+kill -TERM "$WATCH_PID"
+watch_off
+check "$(hb 'd["stopped"]') $(python3 -c 'import json, sys; print(sorted(json.load(open(sys.argv[1]))))' "$MEMO_STATE_DIR/lookout-watch-left.json")" \
+  "signal 15 ['dirty', 'tips', 'ts', 'words']" "a watch stopped by a signal leaves the next one what it had seen"
+rm -f "$MEMO_STATE_DIR/lookout-watch-left.json"
+: > "$T/wout"
+( trap '' PIPE; bounded 30 "$B/keel" lookout watch --for 2 > "$T/wout" 2>&1; echo "rc=$?" >> "$T/wout" )
+has "$T/wout" "rc=0" "under an ignored SIGPIPE (a CI runner's) the watch still ends on time: no endless producer in a pipe"
+
+echo "lookout-held-miss — a held page whose stream stops delivering still reports its Save within one sweep interval"
+reported_within() {  # reported_within MAX_S TEXT WHAT — TEXT appears in $T/wout within MAX_S from now
+  if python3 - "$1" "$2" "$T/wout" <<'PY'
+import sys, time
+lim, pat, path = float(sys.argv[1]), sys.argv[2], sys.argv[3]
+t0 = time.monotonic()
+while True:
+    try:
+        txt = open(path, errors="replace").read()
+    except OSError:
+        txt = ""
+    if pat in txt:
+        sys.exit(0 if time.monotonic() - t0 <= lim else 1)
+    if time.monotonic() - t0 > lim:
+        sys.exit(1)
+    time.sleep(0.05)
+PY
+  then
+    echo "  ok   $3"
+  else
+    echo "  FAIL $3: the watch did not say [$2] within ${1}s"
+    sed 's/^/        /' "$T/wout" | tail -25
+    fails=$((fails+1))
+  fi
+}
+BHM1=claude/laptop/2026-12-19-hm-after
+BHM2=claude/laptop/2026-12-19-hm-pin
+BHM3=claude/laptop/2026-12-19-hm-stream
+BHM4=claude/laptop/2026-12-19-hm-500
+BHM5=claude/laptop/2026-12-19-hm-unheld
+for b in "$BHM1" "$BHM2" "$BHM3" "$BHM4" "$BHM5"; do doc "$b" "Claude-Session: sessidle"; done
+for s in sp-hm1 sp-hm2 sp-hm3 sp-hm4 sp-hm5; do echo '{"comments": []}' > "$T/srv/comments-$s.txt"; done
+HM1="demo@$BHM1:docs/d.md"; HM2="demo@$BHM2:docs/d.md"; HM3="demo@$BHM3:docs/d.md"; HM4="demo@$BHM4:docs/d.md"; HM5="demo@$BHM5:docs/d.md"
+pin "$BHM3" sp-hm3; pin "$BHM4" sp-hm4; pin "$BHM5" sp-hm5
+# Production timers (sweep 5 s, hold 25 s, stall 30 s, backoff 30 s, refresh 60 s): only a 1-sweep path passes <= 5 s.
+export LOOKOUT_WATCH_HOLD=25 LOOKOUT_WATCH_SWEEP=5 LOOKOUT_WATCH_COMMENTS=10 LOOKOUT_WATCH_TIPS=30 LOOKOUT_WATCH_IDLE=20 \
+  LOOKOUT_WATCH_REFRESH=60 LOOKOUT_WATCH_BEAT=5 LOOKOUT_WATCH_TICK=0.1 LOOKOUT_WATCH_STALL=30 LOOKOUT_WATCH_BACKOFF=30
+# Stamp asks.json after subscribe's `at` without listing BHM1/BHM2 yet (as an in-flight or pre-push ask poll writes `t > at`).
+python3 - "$ASK_CACHE_DIR/asks.json" "$BHM3" "$BHM4" "$BHM5" <<'PY'
+import json, sys, time
+f, b3, b4, b5 = sys.argv[1:]
+rows = []
+for b in (b3, b4, b5):
+    for i in ("D1", "D2"):
+        rows.append({"repo": "demo", "branch": b, "rel": "docs/d.md", "item": i, "title": "x", "key": "demo:%s:docs/d.md#%s" % (b, i)})
+json.dump({"t": int(time.time()) + 15, "asks": rows}, open(f, "w"))
+PY
+printf '{"subs": [{"doc": "%s", "session": "sessidle", "host": "laptop", "at": %s}, {"doc": "%s", "session": "sessidle", "host": "laptop", "at": %s}]}\n' \
+  "$HM3" "$(date +%s)" "$HM4" "$(date +%s)" > "$MEMO_STATE_DIR/lookout-subs.json"
+touch "$T/srv/hold-stall-sp-hm3"   # sp-hm3's held long-poll hangs from the start (25 s hold + 30 s stall)
+watch_on 120
+
+# 1a. A hold taken after the Save's seq (newly deployed pin with no events_after, asks.json t > at without HM1; two Saves already in the room).
+pin "$BHM1" sp-hm1
+save sp-hm1 1 owner D1 "A"
+save sp-hm1 2 owner D2 "B"
+python3 - "$MEMO_STATE_DIR/lookout-subs.json" "$HM1" <<'PY'
+import json, sys, time
+f, doc_key = sys.argv[1:]
+d = json.load(open(f))
+d["subs"].insert(0, {"doc": doc_key, "session": "sessidle", "host": "laptop", "at": time.time()})
+json.dump(d, open(f + ".tmp", "w"))
+import os; os.replace(f + ".tmp", f)
+PY
+reported_within 5 "a Save, seq 1, 2, on page sp-hm1" "a hold taken after two Saves' seqs (no events_after, pre-poll subscription): reported within one sweep interval"
+wsays "save $HM1 D1, D2 — hailed" "…and the one-doc pass takes both Saves in and hails the subscribed session before asks.json lists it"
+
+# 1b. A Save already drained into pin['saves'] (events_after moved to its seq before the watch saw the page).
+pin "$BHM2" sp-hm2
+python3 - "$MEMO_SHEEP_STATE/sheep.json" "$HM2" "$MEMO_STATE_DIR/lookout-subs.json" <<'PY'
+import json, os, sys, time
+sf, doc_key, subf = sys.argv[1:]
+d = json.load(open(sf))
+d[doc_key]["events_after"] = 1
+d[doc_key]["saves"] = [{"seq": 1, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "from": "owner",
+                        "space": "sp-hm2", "data": {"items": {"D1": "A"}}}]
+json.dump(d, open(sf + ".tmp", "w")); os.replace(sf + ".tmp", sf)
+sd = json.load(open(subf))
+sd["subs"].insert(0, {"doc": doc_key, "session": "sessidle", "host": "laptop", "at": time.time()})
+json.dump(sd, open(subf + ".tmp", "w")); os.replace(subf + ".tmp", subf)
+PY
+reported_within 5 "a Save, seq 1, on page sp-hm2 (pin)" "a hold taken after sheep drain moved events_after to the Save's seq: reported within one sweep interval"
+wsays "save $HM2 D1 — hailed" "…and the drained Save is taken in and hailed"
+
+# 2. Dropped connection on a held page's stream (every long-poll closes mid-SSE without delivering).
+touch "$T/srv/hold-drop-sp-hm2"
+sleep 0.4
+save sp-hm2 2 owner D2 "B"
+reported_within 5 "a Save, seq 2, on page sp-hm2 (swept)" "a held page whose long-poll connection drops: sweep reports its Save within one sweep interval"
+wsays "save $HM2 D2 — hailed" "…and the pass takes it in and hails"
+rm -f "$T/srv/hold-drop-sp-hm2"
+
+# 3. A stall on a held page's stream (hold-stall-sp-hm3 hung the long-poll for 120 s; hold=25 s, stall=30 s).
+save sp-hm3 1 owner D1 "A"
+reported_within 5 "a Save, seq 1, on page sp-hm3 (swept)" "a held page whose long-poll stalls: sweep reports its Save within one sweep interval (before hold or stall expires)"
+wsays "save $HM3 D1 — hailed" "…and the pass takes it in and hails"
+rm -f "$T/srv/hold-stall-sp-hm3"
+
+# 4a. A 500 streak on a held page's long-poll stream (wait_seconds > 0 answers 500 three+ times in a row).
+: > "$T/srv/mcp-threaded.log"
+touch "$T/srv/hold-error-sp-hm3"
+for _ in $(seq 1 50); do [ "$(grep -c '^live_events sp-hm3$' "$T/srv/mcp-threaded.log")" -ge 3 ] && break; sleep 0.1; done
+save sp-hm3 2 owner D2 "B"
+reported_within 5 "a Save, seq 2, on page sp-hm3 (swept)" "a 500 streak on a held page's long-poll stream: sweep reports its Save within one sweep interval"
+lacks "$T/wout" "every read waits 30s" "…without freezing the whole watch in a global 30 s back-off"
+wsays "save $HM3 D2 — hailed" "…and the pass takes it in and hails"
+rm -f "$T/srv/hold-error-sp-hm3"
+
+# 4b. A >=6-call (>2.5 s) 500 streak across every read of one held page, with an unheld Save during the streak and a Save on recovery.
+: > "$T/srv/mcp-threaded.log"
+touch "$T/srv/error-sp-hm4"
+for _ in $(seq 1 180); do [ "$(grep -c '^live_events sp-hm4$' "$T/srv/mcp-threaded.log")" -ge 6 ] && break; sleep 0.1; done
+check "$(( $(grep -c '^live_events sp-hm4$' "$T/srv/mcp-threaded.log") >= 6 ))" "1" "…sp-hm4 failed >= 6 calls across hold and poll (>2.5 s streak)"
+save sp-hm5 1 owner D1 "A"
+reported_within 17 "a Save, seq 1, on page sp-hm5 (swept)" "…an unheld page's Save is swept within its 3-page round (<< 30 s backoff) while sp-hm4 500s"
+wsays "save $HM5 D1 — hailed" "…and the pass takes the unheld Save in and hails while sp-hm4 is down"
+save sp-hm4 1 owner D1 "A"
+rm -f "$T/srv/error-sp-hm4"
+reported_within 5 "a Save, seq 1, on page sp-hm4" "a >=6-call HTTP 500 streak on one held page: reported within one sweep interval once the page answers"
+lacks "$T/wout" "every read waits 30s" "…one page's 500 streak never tripped a global 30 s back-off while other pages lived"
+wsays "save $HM4 D1 — hailed" "…and the pass takes the recovered held Save in and hails"
+
+[ -n "$WATCH_PID" ] && kill -TERM "$WATCH_PID" 2>/dev/null
+watch_off
+export LOOKOUT_WATCH_HOLD=2 LOOKOUT_WATCH_SWEEP=0.5 LOOKOUT_WATCH_COMMENTS=0.5 LOOKOUT_WATCH_TIPS=1 LOOKOUT_WATCH_IDLE=1 \
+  LOOKOUT_WATCH_REFRESH=1 LOOKOUT_WATCH_BEAT=0.5 LOOKOUT_WATCH_TICK=0.1 LOOKOUT_WATCH_STALL=2
+unset LOOKOUT_WATCH_BACKOFF
+cat > "$T/hm_unit.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys, time, types
+from pathlib import Path
+
+keel_path, td, repo = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+branch = sys.argv[4]
+os.environ["MEMO_STATE_DIR"] = str(td / "state")
+os.environ["ASK_CACHE_DIR"] = str(td / "ask")
+(td / "state").mkdir(parents=True, exist_ok=True)
+(td / "ask").mkdir(parents=True, exist_ok=True)
+for k in ("HOLD", "SWEEP", "COMMENTS", "TIPS", "IDLE", "REFRESH", "BEAT", "TICK", "STALL", "BACKOFF"):
+    os.environ.pop("LOOKOUT_WATCH_" + k, None)
+
+ld = importlib.machinery.SourceFileLoader("keel_hm", keel_path)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("keel_hm", ld))
+ld.exec_module(m)
+
+key = "demo@%s:docs/d.md" % branch
+pinned = {key: {"space": "sp-sub-u", "repo_path": str(repo)}}
+now = time.time()
+(td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": key, "session": "sessidle", "host": "laptop", "at": now - 5}]}))
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": []}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {key: ["D2"]}, "t > at within grace"
+(td / "ask/asks.json").unlink()
+assert m.sub_asks({}, pinned, "laptop", only=None) == {key: ["D2"]}, "absent asks.json"
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": []}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {}, "past grace skipped for refresh"
+# ...settled from the repo's refs read once, with no git call of its own (the watch runs this on every subs or pins
+# change, the full pass under lookout.lock)
+git_cmds, orig_git_raw = [], m._run_git_raw
+m._run_git_raw = lambda top, args, *a, **kw: (git_cmds.append(args[0] if args else "?") or orig_git_raw(top, args, *a, **kw))
+try:
+    assert m.sub_asks({}, pinned, "laptop", only=None) == {}, "past grace skipped, counted"
+finally:
+    m._run_git_raw = orig_git_raw
+assert git_cmds and set(git_cmds) == {"for-each-ref"} and len(git_cmds) <= 2, git_cmds
+assert m.sub_asks({}, pinned, "laptop", only={key}) == {key: ["D2"]}, "past grace kept for --only"
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": [], "partial": ["demo"]}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {key: ["D2"]}, "partial repo kept"
+past = {"t": int(now) + 10000, "asks": []}
+for extra, want in (({"scanned": ["other"], "whole": False}, {key: ["D2"]}), ({"scanned": ["demo"], "whole": False}, {}),
+                    ({"scanned": ["other"], "whole": True}, {})):
+    (td / "ask/asks.json").write_text(json.dumps(dict(past, **extra)))
+    assert m.sub_asks({}, pinned, "laptop", only=None) == want, extra
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": branch}]}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {}, "ended branch (a poll before `why`) skipped"
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": branch, "why": "pr"}]}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {}, "merged or closed PR's branch skipped"
+assert m.sub_asks({}, pinned, "laptop", only={key}) == {}, "...under --only too"
+(td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": branch, "why": "reply"}]}))
+assert m.sub_asks({}, pinned, "laptop", only=None) == {key: ["D2"]}, "a reply-resolved item's branch keeps its other open items"
+# a branch whose tip origin lacks (a long turn, not pushed yet): no cutoff, however far asks.json's stamp moved on
+import subprocess
+lb = branch + "-local"
+subprocess.run(["git", "-C", str(repo), "branch", "-f", lb, branch], check=True, capture_output=True)
+try:
+    lkey = "demo@%s:docs/d.md" % lb
+    lpinned = {lkey: {"space": "sp-sub-l", "repo_path": str(repo)}}
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": lkey, "session": "sessidle", "host": "laptop", "at": now - 5}]}))
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": []}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "unpushed branch kept past the grace"
+    # ...and once pushed, until a poll that could have read the push: helm's stamp may be from before it
+    old_at = json.dumps({"subs": [{"doc": lkey, "session": "sessidle", "host": "laptop", "at": now - 5400}]})
+    (td / "state/lookout-subs.json").write_text(old_at)
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) - 60, "asks": []}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "a 90-minute row, not pushed yet"
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/" + lb, branch], check=True)
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "a late push no poll has read yet is kept"
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": []}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {}, "...let go once a poll could have listed it"
+    # the push counts, never the commit's date: a tip committed as long ago as its row, pushed just now
+    tree = subprocess.run(["git", "-C", str(repo), "rev-parse", branch + "^{tree}"], check=True, capture_output=True, text=True).stdout.strip()
+    then = "%d +0000" % (now - 5500)
+    aged_tip = subprocess.run(["git", "-C", str(repo), "commit-tree", tree, "-m", "old"], check=True, capture_output=True, text=True,
+                              env=dict(os.environ, GIT_COMMITTER_DATE=then, GIT_AUTHOR_DATE=then)).stdout.strip()
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/" + lb], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/heads/" + lb, aged_tip], check=True)
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) - 60, "asks": []}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "an old tip, not pushed yet"
+    subprocess.run(["git", "-C", str(repo), "update-ref", "--create-reflog", "refs/remotes/origin/" + lb, aged_tip], check=True)
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "...nor let go as it is pushed"
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10000, "asks": []}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {}, "...until a poll could have listed it"
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/heads/" + lb, branch], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/" + lb], check=True)
+    # ...for a day after its row: past that no turn is in flight, a local-only branch helm never lists
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": lkey, "session": "sessidle", "host": "laptop",
+                                                                      "at": now - m.SUB_UNPUSHED_KEEP - 60}]}))
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {}, "an unpushed branch's row a day old is let go"
+    assert m.sub_asks({}, lpinned, "laptop", only={lkey}) == {lkey: ["D2"]}, "...kept for --only"
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": lkey, "session": "sessidle", "host": "laptop", "at": now - 5}]}))
+    # the same branch pushed once and gone from origin since (GitHub deletes a merged head; fetch --prune): landed
+    subprocess.run(["git", "-C", str(repo), "config", "branch.%s.remote" % lb, "origin"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "branch.%s.merge" % lb, "refs/heads/" + lb], check=True)
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {}, "a landed branch whose upstream is gone is never held"
+    assert m.sub_asks({}, lpinned, "laptop", only={lkey}) == {}, "...under --only too"
+    # a branch made off another branch's origin ref tracks that parent: the parent gone is no landing of this one
+    subprocess.run(["git", "-C", str(repo), "config", "branch.%s.merge" % lb, "refs/heads/" + lb + "-parent"], check=True)
+    assert m.sub_asks({}, lpinned, "laptop", only=None) == {lkey: ["D2"]}, "a stacked branch whose parent landed is kept"
+    # a merged head GitHub deleted while this checkout's origin ref was never pruned: the cached PR at this tip decides
+    subprocess.run(["git", "-C", str(repo), "config", "branch.%s.merge" % lb, "refs/heads/" + lb], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/" + lb, branch], check=True)
+    orig_hl = m._helmlib
+    for state, want in (("merged", {}), ("closed", {}), ("open", {lkey: ["D2"]})):
+        m._helmlib = lambda st=state: types.SimpleNamespace(
+            repo_prs=lambda top, cached_only=False: [{"number": 1}],
+            pr_state=lambda prs, br, tip, when: (st, {"number": 1}) if br == lb else (None, None))
+        try:
+            got = m.sub_asks({}, lpinned, "laptop", only={lkey})
+        finally:
+            m._helmlib = orig_hl
+        assert got == want, ("a stale origin ref with the cached PR " + state, got)
+    # helm's `ended` row names no tip: work committed on the branch after its PR ended (pr_state's (None, pr)) is held
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": [], "ended": [{"repo": "demo", "branch": lb, "why": "pr"}]}))
+    for state, want in (("closed", {}), (None, {lkey: ["D2"]})):
+        m._helmlib = lambda st=state: types.SimpleNamespace(
+            repo_prs=lambda top, cached_only=False: [{"number": 1}], pr_state=lambda prs, br, tip, when: (st, {"number": 1}))
+        try:
+            got = m.sub_asks({}, lpinned, "laptop", only=None)
+        finally:
+            m._helmlib = orig_hl
+        assert got == want, ("an ended row beside the PR read at the tip", state, got)
+    # a Team page's branch gone from origin while this checkout's ref is stale: landed, as team_asks reads it
+    tpinned = {lkey: dict(lpinned[lkey], team=True, team_space="sp-sub-l")}
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": []}))
+    orig_heads, orig_foreign = m.origin_heads, m.team_pin_foreign
+    m.team_pin_foreign = lambda *a, **kw: False
+    try:
+        for heads, want in (({lb}, {lkey: ["D2"]}), (None, {lkey: ["D2"]}), (set(), {})):
+            m.origin_heads = lambda top, h=heads: h
+            got = m.sub_asks({}, tpinned, "laptop", only=None)
+            assert got == want, ("a Team page, origin's heads", heads, got)
+    finally:
+        m.origin_heads, m.team_pin_foreign = orig_heads, orig_foreign
+finally:
+    subprocess.run(["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/" + lb], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "branch", "-D", lb], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "--remove-section", "branch." + lb], capture_output=True)
+
+# helm's scan rules hold for a subscribed doc too: a brief asks only its Redesign? item, a test's doc nobody, and an
+# idle branch nobody; the landed test reads the tip sub_asks reads (origin's, past a stale local ref at a merged head)
+def g(*a, env=None):
+    e = dict(os.environ, **(env or {}))
+    return subprocess.run(["git", "-C", str(repo)] + list(a), check=True, capture_output=True, text=True, env=e).stdout.strip()
+DOC = ("# A doc (design, 2026-10-21)\n\nStatus: proposed\n\n- **D1 — Which way?** Body.\n  - A — one\n  - B — two\n\n"
+       "  ➤ Recommended: A\n\n  ➤ Answer:\n\n- **D2 — Redesign? Which road now?** Body.\n  - A — on\n  - B — split\n\n"
+       "  ➤ Answer:\n\n---\n\n## Open feedback\n")
+def commit_on(base, files, when=None, msg="rules"):
+    idx = str(td / "hm-index")
+    env = {"GIT_INDEX_FILE": idx}
+    g("read-tree", base, env=env)
+    for rel in files:
+        blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"], input=DOC, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        g("update-index", "--add", "--cacheinfo", "100644,%s,%s" % (blob, rel), env=env)
+    tree = g("write-tree", env=env)
+    stamp = {"GIT_COMMITTER_DATE": "%d +0000" % when, "GIT_AUTHOR_DATE": "%d +0000" % when} if when else {}
+    return g("commit-tree", tree, "-p", base, "-m", msg, env=stamp)
+made = []
+try:
+    (td / "ask/asks.json").write_text(json.dumps({"t": int(now) + 10, "asks": []}))
+    fresh = commit_on(branch, ["docs/handoff/b.md", "tests/t.md", "docs/r.md"])
+    old = commit_on(branch, ["docs/r.md"], when=int(now) - 9 * 86400)
+    parked = commit_on(branch, ["docs/handoff/c.md"], msg="Cap park\n\nAsk: docs/handoff/c.md#D1")
+    rb, ob, sb, pb = branch + "-rules", branch + "-idle", branch + "-stale", branch + "-parked"
+    for br, sha in ((rb, fresh), (ob, old), (pb, parked)):
+        g("branch", "-f", br, sha); made.append(br)
+    rows, rp = [], {}
+    for k2, sp in (("demo@%s:docs/handoff/b.md" % rb, "sp-r-b"), ("demo@%s:tests/t.md" % rb, "sp-r-t"),
+                   ("demo@%s:docs/r.md" % rb, "sp-r-r"), ("demo@%s:docs/r.md" % ob, "sp-r-o"),
+                   ("demo@%s:docs/handoff/c.md" % pb, "sp-r-c")):
+        rows.append({"doc": k2, "session": "sessidle", "host": "laptop", "at": now - 5})
+        rp[k2] = {"space": sp, "repo_path": str(repo)}
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": rows}))
+    got = m.sub_asks({}, rp, "laptop", only=None)
+    assert got == {"demo@%s:docs/handoff/b.md" % rb: ["D2"], "demo@%s:docs/r.md" % rb: ["D1", "D2"],
+                   "demo@%s:docs/handoff/c.md" % pb: ["D1", "D2"]}, (
+        "a brief asks its Redesign? item and an item an Ask: trailer names (a Cap park), a test doc and an idle "
+        "branch nobody", got)
+    # a local ref left at a merged PR's head while origin moved on past the merge: origin's tip is read and judged
+    g("branch", "-f", sb, branch); made.append(sb)
+    g("update-ref", "refs/remotes/origin/" + sb, fresh)
+    g("config", "branch.%s.remote" % sb, "origin"); g("config", "branch.%s.merge" % sb, "refs/heads/" + sb)
+    head = g("rev-parse", branch)
+    skey = "demo@%s:docs/r.md" % sb
+    (td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": skey, "session": "sessidle",
+                                                                        "host": "laptop", "at": now - 5}]}))
+    orig_hl = m._helmlib
+    real = orig_hl()
+    m._helmlib = lambda: types.SimpleNamespace(
+        doc_item_open=real.doc_item_open, not_an_ask=real.not_an_ask, repo_prs=lambda top, cached_only=False: [{"n": 1}],
+        pr_state=lambda prs, br, tip, when: ("merged", {"n": 1}) if tip == head else (None, {"n": 1}))
+    try:
+        got = m.sub_asks({}, {skey: {"space": "sp-r-s", "repo_path": str(repo)}}, "laptop", only=None)
+    finally:
+        m._helmlib = orig_hl
+    assert got == {skey: ["D1", "D2"]}, ("work origin holds past a merged head stays watched", got)
+finally:
+    for br in made:
+        subprocess.run(["git", "-C", str(repo), "branch", "-D", br], capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/" + br], capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "config", "--remove-section", "branch." + br], capture_output=True)
+(td / "state/lookout-subs.json").write_text(json.dumps({"subs": [{"doc": key, "session": "sessidle", "host": "laptop", "at": now - 5}]}))
+
+# saves=False (routed/talked) -> saves=True flushes pending live Save and keeps noted_seqs open before flush
+w = m.Watch("key"); w.running = False
+w.pages = {"sp-r1": {"keys": {key}, "pin": {"space": "sp-r1"}, "cursor": 0, "top": repo, "saves": False}}
+w.cursor["sp-r1"] = 0
+ev = {"name": m.SAVE_EVENT, "seq": 2, "at": "2026-12-20T00:00:00Z", "from": {"name": "Owner"}, "data": {"items": {"D2": "B"}}}
+w.events("sp-r1", 0, {"events": [ev], "next_after": 2}, "held")
+assert w.dirty == {} and ("sp-r1", 2) not in w.noted_seqs
+w._flush_pending_saves({"sp-r1": {"keys": {key}, "pin": {"space": "sp-r1"}, "cursor": 0, "top": repo, "saves": True}})
+assert key in w.dirty and ("sp-r1", 2) in w.noted_seqs
+
+# watch_plan (including 0 unheld) + poll_gaps stay enabled and under G3 across D2-A, 3-tab, shared keys and 8k
+subs = ["s%02d" % i for i in range(12)]
+k = {"hold": 25, "sweep": 5, "comments": 10}
+p0 = m.watch_plan(4000, subs[:4], 0, 0, k)
+assert len(p0["holds"]) == 0 and p0["sweep"] > 100, p0
+for budget, nh_s, others, pres in ((80000, 12, 19, 2), (80000, 12, 19, 3), (75000, 12, 19, 2), (50000, 6, 10, 1), (8000, 6, 10, 0)):
+    wb = m.Watch("key"); wb.budget = budget; wb.running = False
+    pl = m.watch_plan(budget, subs[:nh_s], others, pres, k); pl["present"] = pres
+    pace, live = wb.poll_gaps(pl, pres, others)
+    rate = len(pl["holds"]) / 25.0 + pres / pl["comments"] + 1.0 / pace
+    assert pace < m.WATCH_SLOWEST and rate <= (budget - m.WATCH_PASS_READS) / 86400.0 + 1e-6, (budget, pace, rate)
+    assert pace <= pl["sweep"] + 0.01 and live >= pace, (budget, pace, live, pl)
+
+def sched(budget, nh, nu, secs, down=(), quiet=(), stalled=(), quiet_from=0.0, present=0, jitter=0.0, recover=(),
+          late_down=None):
+    """poll_choose on a virtual clock: healthy holds answer every 25 s, DOWN holds fail every read, QUIET holds'
+    long-polls never answer from QUIET_FROM s on (not yet down); hold i answers i s into each 25 s, each answer up to
+    JITTER s late (a long-poll's round trip). RECOVER: down holds whose long-polls keep failing (marked down again at
+    each of their own back-offs, 30 s then 60 s) while every sweep of their page answers, through the real events().
+    PRESENT: readers the plan budgets for. LATE_DOWN: {hold: s from which its stream fails}. Returns ({(what, space): reads}, the watch)."""
+    import random
+    rng = random.Random(7)
+    ws = m.Watch("key"); ws.budget = budget; ws.running = False
+    hs, us = ["h%02d" % i for i in range(nh)], ["u%02d" % i for i in range(nu)]
+    ws.pages = {s: {"keys": {s}} for s in hs + us}
+    ws.plan = dict(m.watch_plan(budget, hs, nu, present, k)); ws.plan["holds"] = list(hs); ws.plan["present"] = present
+    t0 = 1000000.0
+    for s in down:
+        ws.hold_down.add(s); ws.down_since[s] = t0
+    for s in stalled:
+        ws.poll_stall[s] = (t0 + secs + 1, 1)
+    for s in hs:
+        ws.held_ok[s] = t0   # reconcile seeds a hold it takes
+    reads, t, ans, refail = {}, t0, {}, {}
+    ws.probes = {}
+    while t < t0 + secs:
+        for i, s in enumerate(hs):
+            due_at = ans.setdefault(s, t0 + i)
+            if t >= due_at:
+                ans[s] = due_at + 25 + rng.uniform(0, jitter)
+                if s not in down and s not in recover and not (s in quiet and t - t0 >= quiet_from):
+                    ws.held_ok[s] = t   # a held answer, as events() records it
+        for s, at in (late_down or {}).items():
+            if t >= t0 + at and s not in ws.hold_down:
+                ws.hold_down.add(s); ws.down_since[s] = t0 + at
+        for s in recover:
+            if t >= refail.setdefault(s, [t0 + 30, 30])[0]:
+                refail[s] = [t + min(60, refail[s][1] * 2), 60]
+                ws.hold_down.add(s); ws.down_since.setdefault(s, t)   # the hold's own retry failed again
+        what, arg = ws.poll_choose(t)
+        if what == "wait":
+            t += max(0.05, arg)
+            continue
+        reads[(what, arg)] = reads.get((what, arg), 0) + 1
+        ws.probes.setdefault(arg, []).append(t)
+        ws.last_probe[arg] = t
+        if arg in recover:
+            real, m.time.time = m.time.time, (lambda: t)
+            try:
+                ws.events(arg, ws.cursor.get(arg), {"events": [], "next_after": 0}, "swept")
+            finally:
+                m.time.time = real
+        t += 0.05
+    return reads, ws
+
+def maxgap(ws, s, start, end):
+    ts = [start] + [p for p in ws.probes.get(s, []) if start <= p <= end] + [end]
+    return max(b - a for a, b in zip(ts, ts[1:]))
+
+# D2-A: the unheld pages keep one read per 5 s (the owner's D2 answer); held backstops take only what is left
+r, ws = sched(80000, 12, 19, 600)
+unheld = sum(v for (w, s), v in r.items() if w == "unheld")
+assert unheld >= 600 / 5.0 - 2, (unheld, r)
+# a low load: the backstop takes the reads the unheld sweep leaves, unheld still at its 5 s clock, under G3
+r, ws = sched(80000, 3, 2, 600)
+unheld = sum(v for (w, s), v in r.items() if w == "unheld")
+lives = [r.get(("live", "h%02d" % i), 0) for i in range(3)]
+assert unheld >= 600 / 5.0 - 2 and sum(lives) >= 600 / 2.5, (unheld, lives)
+assert sum(r.values()) / 600.0 <= (80000 - m.WATCH_PASS_READS) / 86400.0 - 3 / 25.0 + 1e-6, r
+# a silent stall at D2-A with no reader: backstopped within a sweep or so, the stalest stream first
+r, ws = sched(80000, 12, 19, 600, quiet=("h00",), jitter=1.0)   # live holds answer up to 1 s past their 25 s
+assert maxgap(ws, "h00", 1000000.0 + 12, 1000600.0) <= 6.0, sorted(ws.probes.get("h00", []))[:10]   # once every hold answered
+# two holds going silent together mid-run: once each is a suspected stall (a `hold` and a `sweep` unanswered) they
+# take turns, and no live hold's round trip takes their round
+r, ws = sched(80000, 12, 19, 900, quiet=("h00", "h05"), quiet_from=300, jitter=1.0)
+for q in ("h00", "h05"):
+    assert maxgap(ws, q, 1000000.0 + 300 + 30 + 6, 1000900.0) <= 12.0, (q, maxgap(ws, q, 1000336.0, 1000900.0))
+# a hold whose long-polls keep failing while every sweep of its page answers: off the doubling down clock, a suspected
+# stall on the backstop within a sweep or so, the unheld sweep at its 5 s
+for nh, nu in ((12, 19), (3, 2)):
+    r, ws = sched(80000, nh, nu, 900, recover=("h00",), jitter=1.0)
+    unheld_late = sum(1 for s2, ts in ws.probes.items() if s2.startswith("u") for t in ts if t >= 1000000.0 + 300)
+    assert maxgap(ws, "h00", 1000000.0 + 300, 1000900.0) <= 6.0 and unheld_late >= 600 / 5.0 - 2, (
+        nh, nu, maxgap(ws, "h00", 1000300.0, 1000900.0), unheld_late)
+# one hold failing: past its first two back-offs its probes take the backstop clock alone, the unheld sweep its 5 s
+for nh, nu, pres in ((3, 2, 0), (12, 19, 0)):
+    r, ws = sched(80000, nh, nu, 3600, down=("h00",), present=pres)
+    late = [t for t in ws.probes.get("h00", []) if t >= 1000000.0 + 120]
+    unheld_late = sum(1 for s2, ts in ws.probes.items() if s2.startswith("u") for t in ts if t >= 1000000.0 + 120)
+    assert unheld_late >= (3600 - 120) / 5.0 - 2 and late, (nh, nu, unheld_late, len(late))
+# two holds failing on every read: probed fast at first, then backing off, never starving a quiet live hold
+r, ws = sched(80000, 3, 2, 600, down=("h00", "h01"), quiet=("h02",))
+assert r.get(("live", "h02"), 0) >= 30 and r.get(("down", "h00"), 0) < 100, r
+assert ws.down_gap("h00", 2.5, 1000000.0 + 600) > 2.5 * 8 and ws.down_gap("h00", 2.5, 1000000.0 + 10) == 2.5
+# a hold that starts failing beside one long down is probed within its own first back-offs, readers present too: the
+# older one, overdue ahead of it, never holds its place on the unheld clock
+for pres in (2, 3):
+    r, ws = sched(80000, 12, 19, 900, down=("h00",), late_down={"h01": 600}, present=pres)
+    first = min(t for t in ws.probes["h01"] if t >= 1000600.0) - 1000600.0
+    assert first <= 30.0, (pres, first)
+# a silent stall beside a hold that keeps failing: they take turns on the backstop clock, unheld reads between or not
+r, ws = sched(80000, 12, 19, 300, quiet=("h05",), late_down={"h00": 25})
+assert maxgap(ws, "h05", 1000000.0 + 37, 1000300.0) <= 20.0, maxgap(ws, "h05", 1000037.0, 1000300.0)
+# a tight budget: the sweep slows to WATCH_SLOWEST, never stops
+r, ws = sched(3400, 2, 2, 2000)
+assert sum(v for (w, s), v in r.items() if w == "unheld") >= 2, r
+# a page whose read stalled the poller is not read again before its own back-off ends
+r, ws = sched(80000, 2, 3, 120, stalled=("h00", "u00"))
+assert not any(s in ("h00", "u00") for (w, s) in r), r
+wsv = m.Watch("key"); wsv.running = False; wsv.say = lambda msg: None
+wsv.pages = {"sp-a": {"keys": {"a"}}, "sp-b": {"keys": {"b"}}}
+stuck = types.SimpleNamespace(stop=False, busy=time.time() - 100, bound=30, name="poll", space=None, reading="sp-a",
+                              abandoned=False, thread=types.SimpleNamespace(is_alive=lambda: True))
+wsv.holds, wsv.poller, wsv.chores = {}, stuck, None
+wsv.supervise(time.time())
+assert stuck.abandoned and "sp-a" in wsv.poll_stall and wsv.poll_stall["sp-a"][0] > time.time() + 20, wsv.poll_stall
+assert wsv.fail_spaces == {"sp-a"} and wsv.backoff_until == 0.0, (wsv.fail_spaces, wsv.backoff_until)
+# a hold whose long-poll stalls again and again: the first replacement starts at once, one that stalls again before
+# any answer waits a back-off of its own (R5: no client made again in a loop), its page down meanwhile
+stuck_h = types.SimpleNamespace(stop=False, busy=time.time() - 100, bound=55, name="hold sp-a", space="sp-a",
+                                reading=None, abandoned=False, backoffs=0, thread=types.SimpleNamespace(is_alive=lambda: True))
+wsv.holds, wsv.poller = {"sp-a": stuck_h}, None
+wsv.supervise(time.time())
+h1 = wsv.holds["sp-a"]
+assert stuck_h.abandoned and h1 is not stuck_h and h1.init_after == 0.0 and h1.backoffs == 1, (h1.init_after, h1.backoffs)
+assert "sp-a" in wsv.hold_down, wsv.hold_down
+h1.busy, h1.bound = time.time() - 100, 55
+t_sv = time.time()
+wsv.supervise(t_sv)
+h2 = wsv.holds["sp-a"]
+assert h1.abandoned and h2.backoffs == 2 and h2.init_after >= t_sv + wsv.k["backoff"] - 1, (h2.init_after - t_sv, h2.backoffs)
+h2.busy, h2.bound = time.time() - 100, 55
+t_sv = time.time()
+wsv.supervise(t_sv)
+h3 = wsv.holds["sp-a"]
+assert h3.backoffs == 3 and h3.init_after >= t_sv + 2 * wsv.k["backoff"] - 1, (h3.init_after - t_sv, h3.backoffs)
+for h in (h1, h2, h3):
+    h.stop = True
+wsv.running = False
+# a hold whose page fails every read renews its client on a back-off of its own, doubled once at most so a stream that
+# recovers after minutes is held again soon, the page marked down
+wf = m.Watch("key"); wf.running = True; wf.say = lambda msg: None
+wf.pages = {"sp-f": {"keys": {"f"}}, "sp-g": {"keys": {"g"}}}
+class Broken:
+    def call(self, name, args):
+        raise m.Stop("HTTP 500")
+wkf = types.SimpleNamespace(live=True, mcp=Broken(), gen=wf.gen, init_after=0.0, last_init=0.0, fails=0, fail_spaces=set(),
+                            backoffs=0, space="sp-f", abandoned=False, busy=None, bound=0.0, nap=lambda secs: None)
+gaps = []
+for _ in range(3):
+    for _ in range(3):
+        assert wf.sheep(wkf, "hold", "live_events", {"uuid": "sp-f", "after": 1, "wait_seconds": 25}, 25) is None
+    gaps.append(round(wkf.init_after - time.time()))
+    wkf.mcp, wkf.gen, wkf.last_init, wkf.init_after = Broken(), wf.gen, 0.0, 0.0
+assert gaps == [30, 60, 60] and "sp-f" in wf.hold_down and wf.backoff_until == 0.0, (gaps, wf.hold_down)
+# ...and once its page answers a sweep again after failing them, the hold tries at once, its count kept
+answers = iter([None, {"events": [], "next_after": 1}])
+wf.sheep = lambda *a, **kw: next(answers)
+wkf.init_after, wkf.backoffs = time.time() + 900, 3
+wf.holds = {"sp-f": wkf}
+pw = types.SimpleNamespace(reading=None, nap=lambda secs: None)
+wf._sweep_one(pw, "sp-f", False)
+assert wkf.init_after > time.time() + 800 and "sp-f" in wf.sweep_failed
+wf._sweep_one(pw, "sp-f", False)
+assert wkf.init_after == 0.0 and wkf.backoffs == 3 and "sp-f" not in wf.sweep_failed, (wkf.init_after, wkf.backoffs)
+wf.running = False
+
+# refresh runs sub_asks under wk.busy/wk.bound and snapshots subs_sig before _refresh_routed
+wr = m.Watch("key"); wr.running = False; wr.say = lambda msg: None
+wk = types.SimpleNamespace(busy=None, bound=0.0, abandoned=False, live=True)
+seen_busy = []
+orig_sub = m.sub_asks
+wr._refresh_routed = lambda wk_, tops: ((td / "state/lookout-subs.json").write_text(
+    json.dumps({"subs": [{"doc": key, "session": "sessidle", "host": "laptop", "at": time.time()}]})) and {}) or {}
+m.sub_asks = lambda *a, **kw: (seen_busy.append((wk.busy is not None, wk.bound)) or {})
+orig_tops = m.repo_tops
+m.repo_tops = lambda pinned: (seen_busy.append(("tops", wk.busy is not None)) or orig_tops(pinned))
+try:
+    wr.refresh(wk, walk=True)
+finally:
+    m.sub_asks, m.repo_tops = orig_sub, orig_tops
+assert seen_busy == [("tops", True), (True, wr.k["pass"])] and wr.subs_sig != wr._subs_sig(), seen_busy
+
+# a routed page drained on this host keeps its cursor on a pin with no space of its own: refresh seeds it, so a
+# restarted watch never reports the page's old Saves again
+wq = m.Watch("key"); wq.running = False; wq.say = lambda msg: None
+saved = (m.pins, m.open_asks, m.lookout_state, m.repo_tops, m.sub_asks)
+m.pins = lambda: {key: {"events_after": 12, "repo_path": str(repo), "saves": [{"seq": 12, "at": "2026-12-20T00:00:00Z"}]}}
+m.open_asks = lambda: {key: ["D2"]}
+m.lookout_state = lambda: {}
+m.repo_tops = lambda pinned: {"demo": str(repo)}
+m.sub_asks = lambda *a, **kw: {}
+wq._refresh_routed = lambda wk_, tops: {key: {"space": "sp-routed", "at": 1}}
+try:
+    wq.refresh(types.SimpleNamespace(busy=None, bound=0.0, abandoned=False, live=True), walk=True)
+finally:
+    m.pins, m.open_asks, m.lookout_state, m.repo_tops, m.sub_asks = saved
+assert wq.cursor.get("sp-routed") == 12, (wq.cursor, wq.pages)
+assert "seq 12, on page sp-route" in wq.dirty.get(key, ""), ("a Save drained into a pin with no space is handed", wq.dirty)
+
+# one dropped long-poll is retried within a second or so however slow the plan's sweep; only later ones wait a hold
+wh = m.Watch("key"); wh.running = False; wh.say = lambda msg: None
+wh.cursor["sp-h"], wh.plan = 5, dict(wh.plan or {}, sweep=60.0)
+naps = []
+wkh = types.SimpleNamespace(live=True, space="sp-h", fails=0)
+def nap_h(secs):
+    naps.append(secs)
+    wkh.live = len(naps) < 3
+def drop_h(*a, **kw):
+    wkh.fails += 1
+wkh.nap, wh.sheep = nap_h, drop_h
+wh.hold_run(wkh)
+assert naps == [1.0, 1.0, wh.k["hold"]], naps
+
+# a hold's long-poll sent before the poller saw its room restart answers with the old `after`: it takes what lies past
+# the reset cursor and never raises the cursor back, so the fresh room's Saves are reported once
+we = m.Watch("key"); we.running = False
+we.pages = {"sp-rs": {"keys": {key}, "saves": True}}
+we.cursor["sp-rs"] = 100
+hands, notes = [], []
+we.hand = lambda keys, why: hands.append(why)
+orig_note = m.page_saves_note
+m.page_saves_note = lambda space, keys, evs, now: notes.append([e["seq"] for e in evs])
+sv = lambda n: {"name": m.SAVE_EVENT, "seq": n, "at": "2026-12-20T00:00:00Z", "data": {"items": {"D1": "A"}}}
+try:
+    we.events("sp-rs", 100, {"events": [sv(1), sv(2)], "next_after": 2}, "swept")
+    we.events("sp-rs", 100, {"events": [sv(1), sv(2), sv(3)], "next_after": 3}, "held")
+    we.events("sp-rs", we.cursor["sp-rs"], {"events": [], "next_after": 3}, "swept")
+    # ...and an empty stale answer never moves the cursor past a fresh-room Save the watch has not read
+    we.cursor["sp-rs"] = 100
+    we.events("sp-rs", 100, {"events": [], "next_after": 1}, "swept")   # the restart: the cursor goes to 0
+    we.events("sp-rs", 100, {"events": [], "next_after": 2}, "held")    # Save 2 landed since; this read began at 100
+    assert we.cursor["sp-rs"] == 0, we.cursor
+    we.events("sp-rs", 0, {"events": [sv(2)], "next_after": 2}, "swept")
+finally:
+    m.page_saves_note = orig_note
+assert we.cursor["sp-rs"] == 2 and notes == [[1, 2], [3], [2]], (we.cursor, notes, hands)
+assert hands == ["a Save, seq 1, 2, on page sp-rs (swept)", "a Save, seq 3, on page sp-rs (held)",
+                 "its room restarted on page sp-rs (swept)", "a Save, seq 2, on page sp-rs (swept)"], hands
+
+# a watch stopped by a signal leaves the next one its unhanded docs, tips and comment counts, read once and only while
+# young: a tip moved between the two is handed, never a baseline
+wl = m.Watch("key"); wl.running = False
+wl.dirty, wl.words, wl.seen_tips = {key: "a Save, seq 9,"}, {"sp-l": {"t1": 1}}, {(str(repo), "claude/x"): "aaa"}
+wl.leave()
+wt = m.Watch("key"); wt.running = False
+wt.take_over()
+assert (wt.dirty, wt.words, wt.seen_tips) == (wl.dirty, wl.words, wl.seen_tips), (wt.dirty, wt.words, wt.seen_tips)
+left = m.state_dir() / m.WATCH_LEFT
+assert not left.exists()
+wt.dirty, wt.branches = {}, {str(repo): {"claude/x": {key}}}
+wt.moved = lambda *a: None
+orig_run = m.subprocess.run
+m.subprocess.run = lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="bbb\trefs/heads/claude/x\n", stderr="")
+try:
+    wt.tips(types.SimpleNamespace(busy=None, bound=0.0, abandoned=False, live=True))
+finally:
+    m.subprocess.run = orig_run
+assert wt.dirty == {key: "claude/x moved on origin"}, wt.dirty
+for torn in ('{"ts": %s, "dirty": {"a": "b"}, "words": {}, "tips": []}' % (time.time() - m.WATCH_SILENT - 5), "{", '{"ts": "x"}', "[]"):
+    left.write_text(torn)
+    wo = m.Watch("key"); wo.running = False
+    wo.take_over()
+    assert (wo.dirty, wo.words, wo.seen_tips) == ({}, {}, {}), (torn, wo.dirty)
+
+# a pass names one Save event by the newest seq it lacked: its row covers the older seqs a pin still holds
+wn = m.Watch("key"); wn.running = False
+wn.hand = lambda keys, why: wn.dirty.update({k: why for k in keys})
+npinned = {key: {"space": "sp-abcdefgh", "saves": [{"seq": 1, "at": "a"}, {"seq": 2, "at": "b"}]}}
+orig_rows = m.lookout_rows
+m.lookout_rows = lambda: [{"doc": key, "id": "save:sp-abcde:2", "action": "hailed"}]
+try:
+    wn._note_pin_saves({key}, npinned)
+    assert wn.dirty == {}, ("a two-Save row covers both", wn.dirty)
+    wn2 = m.Watch("key"); wn2.running = False
+    wn2.hand = lambda keys, why: wn2.dirty.update({k: why for k in keys})
+    m.lookout_rows = lambda: [{"doc": key, "id": "save:sp-abcde:1", "action": "hailed"}]
+    wn2._note_pin_saves({key}, npinned)
+    assert wn2.dirty == {key: "a Save, seq 2, on page sp-abcde (pin)"}, wn2.dirty
+finally:
+    m.lookout_rows = orig_rows
+print("ok")
+PY
+hm_u=$(python3 "$T/hm_unit.py" "$B/keel" "$T/hm-u" "$P" "$BHM5")
+check "$hm_u" "ok" "sub_asks (t > at, partial, ended, --only), pending saves on routed pages, G3 backstop pacing and bounded refresh"
+asks "$BW1=D1" "$BW2=D2" "$BW3=D1,D2"
+printf '[{"doc": "%s", "session": "sessidle", "host": "laptop", "at": %s}, {"doc": "%s", "session": "x", "host": "peer", "at": %s}]\n' \
+  "$W1" "$(date +%s)" "$W2" "$(date +%s)" > "$MEMO_STATE_DIR/lookout-subs.json"
+
+echo "lookout-realtime S3 — the pass cards a silent watch once (R4); a host that slept is no silence"
+NOW=$(date +%s)
+printf '{"ts": %s, "pid": 1, "host": "laptop", "stopped": null}\n' "$((NOW - 1900))" > "$MEMO_STATE_DIR/lookout-watch.json"
+printf '{"ts": %s}\n' "$((NOW - 1900 + 100))" > "$MEMO_STATE_DIR/lookout-at"   # the last pass ran just after the beat: the host slept
+lk
+lacks "$T/out" "watch the watch" "a beat 31 min old, the last pass just after it: the host slept, no card"
+lk   # this pass ran 31 min after the beat: the watch was silent while the host was up
+has "$T/out" "watch the watch watch:laptop:$((NOW - 1900)) — card · the lookout's watch on laptop has written no heartbeat since" \
+  "a beat 31 min old while passes ran: one card"
+lk
+lacks "$T/out" "watch the watch" "…once: the next pass says nothing more"
+check "$(grep -c '"event": "watch"' "$MEMO_STATE_DIR/lookout.jsonl")" "1" "…one row in lookout.jsonl"
+"$B/keel" lookout --status > "$T/st" 2>&1
+has "$T/st" "card: the lookout's watch on laptop has written no heartbeat" "--status lists the card"
+printf '{"ts": %s, "pid": 1, "host": "laptop", "stopped": null}\n' "$(date +%s)" > "$MEMO_STATE_DIR/lookout-watch.json"
+"$B/keel" lookout --status > "$T/st" 2>&1
+lacks "$T/st" "card: the lookout's watch" "…until the watch beats again"
+check "$(python3 - "$B/keel" "$MEMO_STATE_DIR" "$NOW" <<'EOF'
+import json, sys
+from importlib.machinery import SourceFileLoader as L
+from pathlib import Path
+m = L("k", sys.argv[1]).load_module()
+st, now = Path(sys.argv[2]), int(sys.argv[3])
+out = []
+import os, plistlib
+os.environ["KEEL_WATCH_LAUNCH_DIR"] = str(st / "la"); (st / "la").mkdir()
+pl = m.load_lib("watchjob").plist_path()
+pl.write_bytes(plistlib.dumps({"Label": "x"}))
+for stopped in ("signal 15", "disarmed", "--for", "signal 2", "signal 15"):
+    (st / "lookout-watch.json").write_text(json.dumps({"ts": now - 1900, "pid": 1, "host": "laptop", "stopped": stopped}))
+    out.append(bool(m.watch_silent()))
+    if stopped == "signal 2":
+        pl.unlink()   # install.sh --remove: no job is left to start it again
+(st / "la").rmdir()
+print(out)
+EOF
+)" "[True, False, False, False, False]" "a watch stopped by a TERM (watchjob's restart) that never beats again is carded while its job stands; one disarmed, ended, interrupted or removed is not"
+rm -f "$MEMO_STATE_DIR/lookout-watch.json"
+
+echo "lookout-realtime S3 — a one-doc pass reads origin past helm's mirror, and no pass reads a tip back"
+check "$(python3 - "$B/keel" "$P" "$BW2" "$ASK_CACHE_DIR" <<'EOF'
+import hashlib, subprocess, sys
+from importlib.machinery import SourceFileLoader as L
+from pathlib import Path
+m = L("k", sys.argv[1]).load_module()
+top, branch, cache = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+mirror = cache / "mirrors" / ("%s-%s.git" % (top.name, hashlib.sha1(str(top).encode()).hexdigest()[:8]))
+mirror.parent.mkdir(parents=True, exist_ok=True)
+subprocess.run(["git", "clone", "-q", "--bare", str(top / ".." / "origin.git"), str(mirror)], check=True)
+old = subprocess.run(["git", "-C", str(mirror), "rev-parse", "refs/heads/" + branch], capture_output=True, text=True).stdout.strip()
+out = [m.origin_view(top, branch, fetch_first=False)[0] == mirror]   # the mirror, as before, when nothing newer is here
+gh = top / ".." / "gh"
+subprocess.run(["git", "-C", str(gh), "fetch", "-q", "origin"], check=True)
+subprocess.run(["git", "-C", str(gh), "checkout", "-q", "-B", branch, "origin/" + branch], check=True)
+subprocess.run(["git", "-C", str(gh), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "moved"], check=True)
+subprocess.run(["git", "-C", str(gh), "push", "-q", "origin", branch], check=True, capture_output=True)
+out.append(m.origin_view(top, branch)[0] == mirror)                 # helm's mirror still holds the old tip
+v = m.origin_view(top, branch, fresh=True)                          # the watch's pass: fetched past the mirror
+out.append(v[0] == top and m.git(top, "rev-parse", v[1]).stdout.strip() != old)
+v = m.origin_view(top, branch, fetch_first=False)                   # a later pass: the newer ref here, never back
+out.append(v[0] == top)
+import shutil; shutil.rmtree(mirror)
+print(out)
+EOF
+)" "[True, True, True, True]" "the mirror's tip is read when nothing newer is here; a one-doc pass fetches past it; a later pass keeps the newer tip"
+
+unset LOOKOUT_WATCH_HOLD LOOKOUT_WATCH_SWEEP LOOKOUT_WATCH_COMMENTS LOOKOUT_WATCH_TIPS LOOKOUT_WATCH_IDLE LOOKOUT_WATCH_REFRESH \
+  LOOKOUT_WATCH_BEAT LOOKOUT_WATCH_TICK LOOKOUT_WATCH_STALL LOOKOUT_WATCH_RETRY LOOKOUT_WATCH_PASS LOOKOUT_WATCH_CEILING LOOKOUT_WATCH_KEY
+export MEMO_SHEEP_MCP="$MCP_PLAIN" MEMO_SHEEP_APP="$APP_PLAIN"
+kill $MCPT_PID 2>/dev/null; MCPT_PID=""
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+
+echo "lookout-realtime S4 — subscribing: the row names the doc's session before any guess; a stale row, two docs on one branch, a moved session"
+rm -f "$T/week" "$T/pickup-rc" "$T/pickup-why" "$T/dispatch-rc" "$T/harness-list-rc" "$T/hail-verdict" "$T/queue-on" "$T/queue-queued" "$T/queue-rc"
+"$B/keel" lookout --arm > /dev/null
+sub() {  # sub BRANCH SESSION [AGE_DAYS] [HOST] [REL] — a row as `keel line` writes it, through keel's own writer
+  python3 - "$B/keel" "demo@$1:${5:-docs/d.md}" "$2" "${3:-0}" "${4:-laptop}" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+key, sid, age, host = sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
+row = m.subscribe(key, session=sid, host=host)
+if age:   # an old row: rewritten with its time moved back, the file's other rows kept
+    import json
+    f = m.state_dir() / m.WATCH_SUBS
+    d = json.loads(f.read_text())
+    for r in d["subs"]:
+        if r["doc"] == key and r["session"] == sid:
+            r["at"] -= age * 86400
+    f.write_text(json.dumps(d))
+EOF
+}
+# resolved BRANCH [REL] — what resolve_session answers for the doc's key: how, the session, the source
+resolved() {
+  python3 - "$B/keel" "$P" "$1" "${2:-docs/d.md}" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch, rel = sys.argv[2:]
+how, rec, src = m.resolve_session("demo@%s:%s" % (branch, rel), top, branch, (top, "refs/heads/" + branch), [])
+print(how, (rec or {}).get("session_id", "-")[:8], (rec or {}).get("machine", "-"), src)
+EOF
+}
+BR=claude/laptop/2026-10-21-sub
+doc "$BR" "Claude-Session: sessguess"
+pin "$BR" sp-sub
+asks "$BR=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-sub.txt"
+session sessguess idle
+session sessrow idle
+lk   # the page's baseline
+sub "$BR" sessrow
+check "$(resolved "$BR")" "idle sessrow- laptop subscription row (keel line on laptop)" "the doc's row names its session before the branch's trailer (R6)"
+H0=$(hails)
+gh_answer "$BR" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "1" "a GitHub answer: one hail"
+has <(tail -1 "$T/hail.log") "sessrow-0000-full --kind event --about demo:$BR:docs/d.md#D1" "…to the subscribed session, not the trailer's"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md") and x.get("action") == "hailed"]; print(r[-1].get("target", "")[:7], r[-1].get("via"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BR")" \
+  "sessrow subscription row (keel line on laptop)" "…and lookout.jsonl names the row as the source"
+
+# a stale row: its session ended (no host's harness reads it), so the trailer's guess is read next; a row past
+# SUBS_DAYS is read by no one, the watch included, and the next write drops it
+sub "$BR" sessgone
+check "$(resolved "$BR")" "idle sessrow- laptop subscription row (keel line on laptop)" "a newer row whose session ended: passed over for the next live row"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessrow"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+check "$(resolved "$BR")" "idle sessgues laptop Claude-Session trailer" "…every row's session ended: the trailer's guess, as before S4"
+session sessrow idle
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+sub "$BR" sessrow 15
+check "$(resolved "$BR")" "idle sessgues laptop Claude-Session trailer" "a row older than 14 days, its session live: read by no one"
+check "$(python3 - "$B/keel" "$BR" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+key = "demo@%s:docs/d.md" % sys.argv[2]
+print(m.watch_subs("laptop", {"sp-sub": {"keys": {key}}}))
+EOF
+)" "[]" "…nor held by the watch"
+"$B/keel" lookout subs > "$T/subs.out"
+has "$T/subs.out" "session sessrow on laptop" "lookout subs lists it"
+has "$T/subs.out" "stale: older than 14 days" "  …as stale"
+sub "$BR" sessother
+check "$(python3 -c 'import json,sys; print([r["session"] for r in json.load(open(sys.argv[1]))["subs"]])' "$MEMO_STATE_DIR/lookout-subs.json")" "['sessother']" "…and the next write drops it"
+"$B/keel" lookout subs --json > "$T/subs.json"
+check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["host"], d["watch"], [(r["session"], r["host"], r["state"]) for r in d["subs"]])' "$T/subs.json")" \
+  "laptop False [('sessother', 'laptop', 'no watch runs here: the 15-minute pass reads it')]" "lookout subs --json: the host, whether a watch runs, each row with its state"
+check "$("$B/keel" lookout subs --status 2>&1 | tail -1)" "memo: lookout subs: lists the rows alone (--json only)" "lookout subs refuses a pass's flags"
+
+# two docs on one branch: each doc's row names its own session; the trailer is the same for both
+gitc "$P" checkout -q "$BR"; cp "$P/docs/d.md" "$P/docs/e.md"; gitc "$P" add docs/e.md; gitc "$P" commit -q -m "a second doc" -m "Claude-Session: sessguess"; gitc "$P" checkout -q main
+session sessd idle
+session sesse idle
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+sub "$BR" sessd 0 laptop docs/d.md
+sub "$BR" sesse 0 laptop docs/e.md
+check "$(resolved "$BR" docs/d.md) | $(resolved "$BR" docs/e.md)" \
+  "idle sessd-00 laptop subscription row (keel line on laptop) | idle sesse-00 laptop subscription row (keel line on laptop)" \
+  "two docs on one branch: each doc reaches the session that handed it over"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesse"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+check "$(resolved "$BR" docs/e.md)" "idle sessgues laptop Claude-Session trailer" "…one doc's session ended: that doc falls back to the guess, never the other doc's row"
+
+# lookout-subscriber (2026-12-04): a sibling session relaying the doc's line writes a newer row; the doc's own session,
+# the one the branch's trailer names, still comes first, and the relay's row is read only once that session ends
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+session sessguess idle
+session sessrelay idle
+sub "$BR" sessguess 0 laptop docs/d.md
+sub "$BR" sessrelay 0 laptop docs/d.md
+check "$(resolved "$BR")" "idle sessgues laptop subscription row (keel line on laptop)" \
+  "two sessions handed one doc over: the row the branch's trailer names comes before a newer relay's"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessguess"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+check "$(resolved "$BR")" "idle sessrela laptop subscription row (keel line on laptop)" "…that session ended: the relay's row is read next"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+
+# lookout-subscriber: a session handed the doc over here and is live here, but sits in the primary checkout (no
+# branch for harness list) while a build step runs on another host: it hears of the words, read only
+BQ=claude/laptop/2026-10-21-sub-queued
+doc "$BQ" "Claude-Session: sessguess"
+pin "$BQ" sp-queued
+asks "$BQ=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-queued.txt"
+lk
+session sessmain idle laptop main
+sub "$BQ" sessmain
+echo buildbox > "$T/queue-on"
+H0=$(hails)
+gh_answer "$BQ" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "1" "a step's run on another host, the doc's subscriber live here: one hail from here"
+has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BQ:docs/d.md#D1" "…to the subscriber, not left to buildbox's lookout"
+has <(tail -1 "$T/hail.log") "leave the branch to that run" "…read only: the run on buildbox holds the branch"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("host_rule", "").split(":")[0])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
+  "told the queue runs it on buildbox overridden" "…and the row says the host rule was overridden, told (not settled: buildbox still owes the act)"
+H0=$(hails)
+lk --only "demo@$BQ:docs/d.md"
+check "$(( $(hails) - H0 ))" "0" "…the next pass: the subscriber is never told twice"
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · no live session for demo@$BQ:docs/d.md D1 — the queue runs it on buildbox: that host's lookout acts" \
+  "  …the event stays the run's host's, quiet"
+MEMO_NOW=$(( $(date +%s) + 7300 )) lk --only "demo@$BQ:docs/d.md"
+has "$T/out" "the queue runs it on buildbox, and nothing took it in 2h: its host may be asleep" "  …and OWNER_TTL after the tell, the card the plain hand-over gets"
+check "$(( $(hails) - H0 ))" "0" "  …still no second tell"
+session sessmain idle peer main
+H0=$(hails)
+gh_answer "$BQ" D2 "B"
+lk
+check "$(( $(hails) - H0 ))" "0" "…a subscriber live only on another host: no hail from here, the host rule stands"
+has "$T/out" "the queue runs it on buildbox: that host's lookout acts" "  …left to the run's host"
+# the landing review (2026-12-05): a Save under the override stays on the page, as the run on buildbox may be writing
+# the branch unseen from here; and the trailer's session, live on a peer, is never passed over for a relay live here
+session sessmain idle laptop main
+TIP0=$(git -C "$T/gh" ls-remote origin "refs/heads/$BQ" | cut -f1)
+H0=$(hails)
+save sp-queued 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "2" "a Save under the override: the subscriber hailed (and of D2, left while it was on a peer)"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:12])' "$MEMO_STATE_DIR/lookout.jsonl" "$BQ")" \
+  "not taken in" "…its Save not plumbed"
+check "$(outcome sp-queued 1)" "held not taken in:" "…and the pass notes it held, so the board stops reading it answered (issue [page-rung-outcome])"
+check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BQ" | cut -f1)" "$TIP0" "…and the branch on origin unmoved"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+sub "$BQ" sessguess
+sub "$BQ" sessmain   # the relay's row is the newer: only the named ranking puts the trailer's session first
+session sessguess idle peer
+H0=$(hails)
+save sp-queued 2 owner D2 "C"
+lk
+check "$(( $(hails) - H0 ))" "0" "the trailer's session live on a peer, a relay's row live here: no hail from here"
+has "$T/out" "the queue runs it on buildbox: that host's lookout acts" "  …left to the run's host, a fresh event judged"
+rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
+# no run anywhere (the rule reads none): no override, so a Save reaches the subscriber taken in, as before
+BN=claude/laptop/2026-10-21-sub-norun
+doc "$BN" "Claude-Session: sessmain"   # a push harness accounts for: the rule reads none, not unseen
+pin "$BN" sp-norun
+asks "$BN=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-norun.txt"
+lk
+sub "$BN" sessmain
+H0=$(hails)
+save sp-norun 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "1" "no run anywhere, a subscriber here: one hail"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("plumb", "")[:9], "host_rule" in r[-1])' "$MEMO_STATE_DIR/lookout.jsonl" "$BN")" \
+  "committed False" "…its Save taken in, no host rule overridden"
+check "$(outcome sp-norun 1)" "taken" "…and the pass notes it taken (issue [page-rung-outcome])"
+save sp-norun 2 owner D2 "B
+- **D1 — same as above** z"
+TIPN=$(git -C "$P" rev-parse "$BN")
+lk
+check "$(git -C "$P" rev-parse "$BN") $(outcome sp-norun 2)" "$TIPN refused D1 appears twice," \
+  "a Save the merge refuses: set aside, nothing written, and the pass notes it refused with the why (issue [page-rung-outcome])"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+session sessguess idle
+
+# lookout-dead-host (2026-12-05): the queue's run sits on a host whose row on the hosts ref says its lookout does not
+# act. While no run of it is read there, the event waits here; once its run ends, rule 3 acts here, never `skipped`
+# for a lookout that never read it; a run harness reads there is hailed there from here, a Save left on the page for it
+BD=claude/laptop/2026-10-21-sub-dark
+doc "$BD" "Claude-Session: sessmain"   # a push harness accounts for: with no run, the rule reads none, not unseen
+pin "$BD" sp-dark
+asks "$BD=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-dark.txt"
+lk
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": true}}}' > "$T/host-rows"
+H0=$(hails)
+gh_answer "$BD" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "0" "a run on a host whose lookout acts (its hosts row): no hail from here"
+has "$T/out" "answer demo@$BD:docs/d.md D1 — gated · no live session for demo@$BD:docs/d.md D1 — the queue runs it on buildbox: that host's lookout acts" \
+  "…left to that host, as before"
+has "$T/queue.log" "hosts get --cached" "  …through dispatch-queue hosts get --cached, never a fetch"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+lk
+check "$(( $(hails) - H0 ))" "0" "its row says its lookout does not act, no run of it read there: no hail yet"
+has "$T/out" "the queue runs it on buildbox, whose lookout does not act; acted on from here once its run ends" "…the event waits here, no longer left to buildbox"
+rm -f "$T/queue-on"
+echo refused > "$T/hail-verdict"
+lk
+check "$(( $(hails) - H0 ))" "1" "…its run ended: rule 3 acts here, the branch's own session hailed (busy: it waits)"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("dark_on"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "waiting buildbox" "  …a waiting row, the dark host kept on it"
+rm -f "$T/hail-verdict"
+lk
+check "$(( $(hails) - H0 ))" "2" "…the next pass, after that row: hailed, never skipped for buildbox's lookout"
+has <(tail -1 "$T/hail.log") "sessmain-0000-full --kind event --about demo:$BD:docs/d.md#D1" "  …the trailer's session, live here"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("fallback"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "hailed its run on buildbox ended, and that host's lookout does not act" "  …the row saying why it was not skipped"
+echo buildbox > "$T/queue-on"
+session sessbuild idle buildbox "$BD"
+H0=$(hails)
+gh_answer "$BD" D2 "B"
+echo unreachable > "$T/hail-verdict"
+lk
+has "$T/out" "answer demo@$BD:docs/d.md D2 — gated" "a run on that host no hail reaches: a quiet gate, never a settled card"
+has "$T/out" "no hail reaches it there" "  …saying so"
+rm -f "$T/hail-verdict"
+lk
+check "$(( $(hails) - H0 ))" "2" "a run harness reads on that host: hailed from here, as its own lookout would"
+has <(tail -1 "$T/hail.log") "sessbuild-0000-full --host buildbox --kind event --about demo:$BD:docs/d.md#D2" "  …the run there, over hail's --host"
+has <(tail -1 "$T/hail.log") "an answer landed on GitHub:" "  …with the plain answer text: that run holds the branch"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), r[-1].get("proxy"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BD")" \
+  "hailed buildbox" "  …settled, the row naming the host it acted for"
+TIP0=$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)
+H0=$(hails)
+save sp-dark 1 owner D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "1" "a Save while that run lives: its run hailed"
+has <(tail -1 "$T/hail.log") "a Save waits on the doc's page:" "  …told to take it in itself"
+check "$(git -C "$T/gh" ls-remote origin "refs/heads/$BD" | cut -f1)" "$TIP0" "  …never plumbed from here: the branch on origin unmoved"
+rm -f "$T/queue-on" "$T/host-rows"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessbuild"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+# a subscriber here told read only under a dark host: no elsewhere clock on its row, so the run's end reaches rule 3
+BE=claude/laptop/2026-10-21-sub-darktold
+doc "$BE" "Claude-Session: sessmain"
+pin "$BE" sp-darktold
+asks "$BE=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-darktold.txt"
+lk
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+session sesstold idle laptop main
+sub "$BE" sesstold
+H0=$(hails)
+gh_answer "$BE" D1 "A"
+lk
+check "$(( $(hails) - H0 ))" "1" "a run on a dark host, a subscriber here: told read only"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc", "").endswith(sys.argv[2] + ":docs/d.md")]; print(r[-1].get("action"), "elsewhere_since" in r[-1], r[-1].get("dark_on"))' "$MEMO_STATE_DIR/lookout.jsonl" "$BE")" \
+  "told False buildbox" "  …told, no elsewhere clock, the dark host on the row"
+rm -f "$T/queue-on"
+lk
+check "$(( $(hails) - H0 ))" "2" "  …its run ended: rule 3 acts here, never skipped"
+has <(tail -1 "$T/hail.log") "sesstold-0000-full --kind event --about demo:$BE:docs/d.md#D1" "  …the subscriber hailed as the doc's session now"
+has <(tail -1 "$T/hail.log") "an answer landed on GitHub: " "  …with the plain text: no run holds the branch any more"
+rm -f "$T/host-rows" "$MEMO_STATE_DIR/lookout-subs.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesstold"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# lookout-unknown-sub (2026-12-13): a queue read that times out reads `unknown`; a subscriber live here is told of the
+# event read only (TOLD, never settled), so the pass that reads the queue again still acts. A sheep wait holding the
+# doc's lock gets no second writer: that event waits, as before
+BU=claude/laptop/2026-10-21-sub-unread
+urow() {  # urow FIELD — the newest lookout.jsonl row of BU's doc, its FIELD
+  python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc") == "demo@%s:docs/d.md" % sys.argv[2]]; print(r[-1].get(sys.argv[3]) if r else "-")' \
+    "$MEMO_STATE_DIR/lookout.jsonl" "$BU" "$1"
+}
+session sessmain idle laptop main   # the case's own subscriber, live here, never an earlier case's leftover
+doc "$BU" "Claude-Session: sessmain"
+pin "$BU" sp-unread
+asks "$BU=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-unread.txt"
+lk
+session sessunrd idle laptop main
+sub "$BU" sessunrd
+touch "$T/queue-hang"
+H0=$(hails)
+gh_answer "$BU" D1 "A"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "1" "a queue read that times out, a subscriber live here: told"
+has <(tail -1 "$T/hail.log") "sessunrd-0000-full --kind event --about demo:$BU:docs/d.md#D1" "…the subscriber hailed from here"
+has <(tail -1 "$T/hail.log") "while the fleet queue could not be read" "…read only, its words saying why"
+check "$(urow action) $(urow elsewhere_since)" "told None" "…a told row, unsettled, no elsewhere clock"
+has <(urow host_rule) "the queue could not be read (dispatch-queue has: TimeoutExpired) overridden: session sessunrd" \
+  "…the row naming the unread queue it overrode"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "1" "…the next pass, the queue still stalled: never told twice"
+has "$T/out" "answer demo@$BU:docs/d.md D1 — gated · no live session for demo@$BU:docs/d.md D1 — the queue could not be read (dispatch-queue has: TimeoutExpired)" \
+  "  …the event waits, tried again"
+rm -f "$T/queue-hang"
+lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "2" "…the queue reads again, no run in it: acted on"
+check "$(urow action) $(urow host_rule)" "hailed None" "  …settled by the pass that read the queue, no override"
+# a sheep wait holds the doc's lock: never told beside it, the event waits
+ULOCK=$(python3 -c 'import hashlib,sys; print("wait-%s.lock" % hashlib.sha1(sys.argv[1].encode()).hexdigest()[:16])' "demo@$BU:docs/d.md")
+rm -f "$T/held-u"
+python3 -c 'import fcntl,sys,time; l=open(sys.argv[1],"w"); fcntl.flock(l, fcntl.LOCK_EX); open(sys.argv[2],"w").write("x"); time.sleep(60)' "$MEMO_SHEEP_STATE/$ULOCK" "$T/held-u" & UHOLD=$!
+for _ in $(seq 1 25); do [ -f "$T/held-u" ] && break; sleep 0.2; done
+touch "$T/queue-hang"
+H0=$(hails)
+gh_answer "$BU" D2 "B"
+LOOKOUT_QUEUE_TIMEOUT=2 lk --only "demo@$BU:docs/d.md"
+check "$(( $(hails) - H0 ))" "0" "a queue read that times out, a sheep wait holding the doc's lock: nobody told"
+has "$T/out" "answer demo@$BU:docs/d.md D2 — gated · no live session for demo@$BU:docs/d.md D2 — the queue could not be read (dispatch-queue has: TimeoutExpired)" \
+  "  …the event waits, as before"
+kill "$UHOLD" 2>/dev/null; wait "$UHOLD" 2>/dev/null
+rm -f "$T/queue-hang" "$T/held-u" "$MEMO_STATE_DIR/lookout-subs.json"
+lk --only "demo@$BU:docs/d.md"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessunrd"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# one queue read a repo for every branch a pass judges (dispatch-queue has --each), never one a doc; a dispatch-queue
+# without --each leaves each branch to its own call, and a batch that times out leaves each branch unknown
+check "$(python3 - "$B/keel" "$P" "$T/queue.log" <<'EOF'
+import os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+top, log = sys.argv[2], sys.argv[3]
+n0 = len(open(log).read().splitlines())
+m.QUEUE_MEMO.clear()
+on = os.path.join(os.path.dirname(log), "queue-on")
+open(on, "w").write("buildbox\n")
+m.queue_prefetch([(top, "b1"), (top, "b2"), (top, "b1"), (None, "b3")])
+calls = [l for l in open(log).read().splitlines()[n0:] if not l.startswith("  each ")]
+print(len(calls), calls[0].split(" --each")[0].replace(top, "P") + " --each", m.QUEUE_MEMO.get((top, "b1")), m.QUEUE_MEMO.get((top, "b2")),
+      m.queue_on(top, "b2"), len(open(log).read().splitlines()[n0:]))
+os.remove(on)
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b9")])
+print(m.QUEUE_MEMO)
+EOF
+)" "1 has --repo P --each ('buildbox', None) ('buildbox', None) ('buildbox', None) 3
+{}" "a pass's queue read: one has --each for a repo's branches, each memoized (a lone branch: its own call)"
+mkdir -p "$T/oldq"
+printf '#!/usr/bin/env bash\n[ "$1 $4" = "has --each" ] && { echo "dispatch-queue: unrecognized arguments: --each" >&2; exit 2; }\n[ "$4" = --branch ] && { echo "fleet:k queued"; exit 3; }\nexit 9\n' > "$T/oldq/dispatch-queue"
+chmod +x "$T/oldq/dispatch-queue"
+printf '#!/usr/bin/env bash\nprintf '"'"'{"branch": "b1", "rc": 3, "line": "fleet:k running on peerx"}\\n'"'"'\nexec sleep 30\n' > "$T/oldq/hang"
+chmod +x "$T/oldq/hang"
+check "$(python3 - "$B/keel" "$P" "$T/oldq" <<'EOF'
+import os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("k", sys.argv[1]).load_module()
+top, d = sys.argv[2], sys.argv[3]
+os.environ["LOOKOUT_DISPATCH_QUEUE"] = d + "/dispatch-queue"
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b1"), (top, "b2")])
+print(len(m.QUEUE_MEMO), m.queue_on(top, "b1"))
+os.environ["LOOKOUT_DISPATCH_QUEUE"] = d + "/hang"
+os.environ["LOOKOUT_QUEUE_TIMEOUT"] = "10"   # the stub prints at once, then hangs: room for a loaded start
+m.QUEUE_MEMO.clear()
+m.queue_prefetch([(top, "b1"), (top, "b2")])
+print(m.QUEUE_MEMO.get((top, "b1")), m.QUEUE_MEMO.get((top, "b2")))
+EOF
+)" "0 ('(queued)', None)
+('peerx', None) (None, 'the queue could not be read (dispatch-queue has --each: TimeoutExpired)')" \
+  "…a dispatch-queue without --each: one call a branch, as before; a batch read that times out: the branches it answered keep their answers, the rest unknown"
+
+# the sampler's read: an armed lookout whose last pass is stale (a Mac just awake) is null, never false
+check "$("$B/keel" lookout armed)" '{"armed": true, "live": true}' "keel lookout armed: armed, a pass just now: live"
+check "$(MEMO_NOW=$(( $(date +%s) + 7200 )) "$B/keel" lookout armed)" '{"armed": true, "live": null}' \
+  "  …its last pass two hours old: null, so no other host acts for it beside its own lookout"
+
+# lookout-subscriber's landing review: a newer subscriber at work on the doc's branch itself comes before an older
+# row the branch names; and main's newest trailer, which the branch's history holds below its fork, names no row
+session sesswork idle laptop "$BR"
+sub "$BR" sessguess
+sub "$BR" sesswork
+check "$(resolved "$BR")" "idle sesswork laptop subscription row (keel line on laptop)" \
+  "a newer row whose session is at work on the branch: before the older row the branch's trailer names"
+session sesswork idle
+check "$(resolved "$BR")" "idle sessgues laptop subscription row (keel line on laptop)" "…once it is off the branch: the named row first again"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sesswork"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+gitc "$P" commit -q --allow-empty -m "main's last landing" -m "Claude-Session: sessland"
+gitc "$P" push -q origin main 2>/dev/null
+BT=claude/laptop/2026-10-21-sub-maintrailer
+doc "$BT"
+session sessland idle
+session sessrlay idle
+sub "$BT" sessland
+sub "$BT" sessrlay
+check "$(resolved "$BT")" "idle sessrlay laptop subscription row (keel line on laptop)" \
+  "main's newest trailer below the branch's fork: no row it names is the branch's own, the newest row first"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d.pop(k) for k in ("sessland", "sessrlay")]; json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json"
+
+# a session that moved hosts: its row was written here, harness now reads it on the peer — that host's to hail
+BM=claude/laptop/2026-10-21-sub-moved
+doc "$BM" "Claude-Session: sessguess"
+pin "$BM" sp-moved
+asks "$BM=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-moved.txt"
+lk
+sub "$BM" sessmove
+session sessmove idle peer
+check "$(resolved "$BM")" "idle sessmove peer subscription row (keel line on laptop)" "a session that moved hosts: the row still names it, harness reads where it is now"
+H0=$(hails)
+gh_answer "$BM" D1 "B"
+lk
+check "$(( $(hails) - H0 ))" "0" "…a GitHub answer: no hail from here"
+has "$T/out" "session sessmove is idle on peer: that host's lookout acts" "…the peer's lookout acts (the host rule stands)"
+sub "$BM" sessmove 0 peer
+check "$(python3 - "$B/keel" "$BM" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+key = "demo@%s:docs/d.md" % sys.argv[2]
+rows = [(r["session"], r["host"]) for r in m.subs_rows() if r["doc"] == key]
+print(rows, m.watch_subs("laptop", {"sp-moved": {"keys": {key}}}), m.watch_subs("peer", {"sp-moved": {"keys": {key}}}))
+EOF
+)" "[('sessmove', 'peer')] [] ['sp-moved']" "…its next row names the peer: one row, held by the peer's watch, no longer this one's"
+rm -f "$MEMO_STATE_DIR/lookout-subs.json" "$MEMO_STATE_DIR/lookout-subs.json.lock"
+
+echo "lookout-realtime S6 — wake: the doc's own session before a fresh run, on a host keel/lookout-wake names"
+rm -f "$T/week" "$T/pickup-rc" "$T/pickup-why" "$T/dispatch-rc" "$T/harness-list-rc" "$T/harness-status-rc" "$T/hail-verdict" "$T/queue-on" "$T/queue-queued" "$T/queue-rc"
+"$B/keel" lookout --arm > /dev/null
+# the wake login's transcripts (KEEL_TRANSCRIPTS: wake_roots' stand-in); the detached half's wait cut to 5 s
+WL="$T/logins/.claude-w"
+export KEEL_TRANSCRIPTS="$WL/projects" LOOKOUT_WAKE_WAIT=5
+# dispatch --start PROMPT DIR NAME --resume ID --account L (the wake's road), its arguments read as the real one reads
+# them (exit 2 as it does: AGENTS.md, Traps); logged with the login and the cwd it ran under. Per wake-mode it answers
+# its turn (a prompt row, then an answer with real usage), answers with Claude Code's stand-in (synth), takes the
+# prompt and goes on with no answer past the wait (hang), refuses in dispatch's own run-cap words (cap), or fails;
+# any other call is a seed's
+cat > "$T/bin/dispatch-wake" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = --start ] || exec "$T/bin/dispatch" "\$@"
+[ -n "\$2" ] && [ -n "\$4" ] || { echo "dispatch: --start needs a PROMPT and a NAME" >&2; exit 2; }
+[ -d "\$3" ] || { echo "dispatch: --start: no such dir \$3" >&2; exit 2; }
+sid=; acct=; why=; p=; for a in "\$@"; do [ "\$p" = --resume ] && sid=\$a; [ "\$p" = --account ] && acct=\$a; [ "\$p" = --account-why ] && why=\$a; p=\$a; done
+[ -n "\$sid" ] && [ -n "\$acct" ] && [ -n "\$why" ] || { echo "dispatch: the wake's call names --resume ID, --account L and --account-why TEXT" >&2; exit 2; }
+printf '%s\n' "\$*" >> "$T/wake.log"
+printf '%s %s\n' "\${CLAUDE_CONFIG_DIR:-none}" "\$PWD" >> "$T/wake-env.log"
+printf '%s\n' "\${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$T/wake-token.log"
+f=\$(ls "$WL"/projects/*/"\$sid".jsonl 2>/dev/null | head -1)
+case "\$(cat "$T/wake-mode" 2>/dev/null || echo turn)" in
+  turn) printf '%s\n' '{"type":"user","message":{"content":"woke"}}' \
+          '{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":9}}}' >> "\$f";;
+  synth) printf '%s\n' '{"type":"user","message":{"content":"woke"}}' \
+          '{"type":"assistant","isApiErrorMessage":true,"message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}' >> "\$f";;
+  hang) printf '%s\n' '{"type":"user","message":{"content":"woke"}}' >> "\$f"; sleep 8;;
+  cap)  echo "FAILED: 3 other runs are busy (a, b, c); not starting another (DISPATCH_MAX_RUNS)"; exit 1;;
+  fail) echo "FAILED: claude found no conversation to resume"; exit 1;;
+esac
+EOF
+chmod +x "$T/bin/dispatch-wake"
+export LOOKOUT_DISPATCH="$T/bin/dispatch-wake"
+# account limits --all --parked --json --cached [--repo R]: the wake login's row (eligible unless acct-spent exists;
+# with --repo, denied for R where acct-denied exists, as account's limits_json says it) and another's; --repo logged
+cat > "$T/bin/account" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  "pick --repo "?*" --cached --json"*) printf '%s\n' "\$*" >> "$T/acct-pick.log"
+    [ -f "$T/acct-pick" ] || { echo "account: no account may run this now —" >&2; exit 3; }
+    printf '{"account": "%s"}\n' "\$(cat "$T/acct-pick")"; exit 0;;
+  "limits --all --parked --json --cached") repo=;;
+  "limits --all --parked --json --cached --repo "?*) repo=\$7; printf '%s\n' "\$repo" >> "$T/acct-repo.log";;
+  *) echo "account: unexpected \$*" >&2; exit 2;;
+esac
+ok=true; why="week 10% < 90% (week ceiling)"; [ -f "$T/acct-spent" ] && { ok=false; why="week 95% ≥ 90% (week ceiling)"; }
+den=null; [ -n "\$repo" ] && [ -f "$T/acct-denied" ] && den='"demo"'
+printf '[{"label": "acct-x", "provider": "claude", "home": "$T/logins/.claude-x", "here": true, "eligible": true, "why": "x"},'
+printf ' {"label": "claude-w", "provider": "claude", "home": "$WL", "here": true, "eligible": %s, "why": "%s", "denied": %s}' "\$ok" "\$why" "\$den"
+pr=null; [ -f "$T/acct-probe" ] && pr='"probe@claude-l reached no first turn"'
+[ -f "$T/acct-linked" ] && printf ', {"label": "claude-l", "provider": "claude", "home": "$T/logins/.claude-l", "here": true, "eligible": true, "why": "x", "probe": %s}' "\$pr"
+printf ']\n'
+EOF
+chmod +x "$T/bin/account"
+export LOOKOUT_ACCOUNT="$T/bin/account" KEEL_SESSIONS="$WL/sessions"
+mkdir -p "$WL/sessions"
+mkdir -p "$(cfg_own keel)"
+waking() { printf '%s\n' "$@" > "$(cfg_own keel/lookout-wake)"; }   # waking WORD… — the overlay's key, one word a line
+tx() {  # tx SID DIR TOKENS [synthetic] — the session's transcript under the wake login: its cwd, one reading of TOKENS,
+        # and with `synthetic` Claude Code's own stand-in after it (all-zero usage, model <synthetic>: AGENTS.md, Traps)
+  python3 - "$WL/projects/p-wake/$1.jsonl" "$2" "$3" "${4:-}" <<'EOF'
+import json, os, sys
+f, cwd, n, synth = sys.argv[1:]
+os.makedirs(os.path.dirname(f), exist_ok=True)
+u = {"input_tokens": 3, "cache_read_input_tokens": int(n) - 1003, "cache_creation_input_tokens": 500, "output_tokens": 500}
+rows = [{"type": "user", "cwd": cwd, "timestamp": "2026-10-21T08:00:00Z", "message": {"content": "go"}},
+        {"type": "assistant", "cwd": cwd, "timestamp": "2026-10-21T08:00:05Z", "message": {"model": "claude-opus-5-5", "usage": u}}]
+if synth:
+    rows.append({"type": "assistant", "cwd": cwd, "timestamp": "2026-10-21T08:01:00Z", "message": {
+        "model": "<synthetic>", "usage": {"input_tokens": 0, "output_tokens": 0}, "content": [{"type": "text", "text": "API Error"}]}})
+open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+EOF
+}
+rec() {  # rec ID STATE [ATTENTION] — harness's record of ID (its session_id ID-0000-full), here, on no branch
+  python3 - "$T/sessions.json" "$1" "$2" "${3:-}" <<'EOF'
+import json, sys
+f, sid, state, att = sys.argv[1:]
+d = json.load(open(f))
+d[sid] = {"session_id": sid + "-0000-full", "state": state, "machine": "laptop", "branch": None,
+          "attention": {"kind": att, "message": "x", "since": 0} if att else None}
+json.dump(d, open(f, "w"))
+EOF
+}
+wbranch() {  # wbranch NAME SID — a plan doc whose trailer names SID (8 characters: checkpoint's), its page, its worktree here
+  W="claude/laptop/2026-10-21-$1"; WT="$T/wt-$1"
+  doc "$W" "Claude-Session: $2" plan
+  pin "$W" "sp-$1"
+  git -C "$P" worktree add -q "$WT" "$W" 2>/dev/null
+  asks "$W=D1,D2"
+  lk   # the page's baseline
+}
+answer() { gh_answer "$W" D1 "A"; asks "$W=D2"; git -C "$P" fetch -q origin 2>/dev/null; }
+row_of() {  # row_of BRANCH FIELD — the newest lookout.jsonl row of the branch's doc, its FIELD
+  python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; r=[x for x in r if x.get("doc") == "demo@%s:docs/d.md" % sys.argv[2]]; print(r[-1].get(sys.argv[3]) if r else "-")' \
+    "$MEMO_STATE_DIR/lookout.jsonl" "$1" "$2"
+}
+lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
+
+# R8: off unless the key names this host — the same gone session, unnamed, is today's claim and seed
+wbranch off sesswof1
+rec sesswof1 completed
+tx sesswof1-0000-full "$WT" 120000
+waking peer
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "R8: the key names another host: today's road, the claim before a seed"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — dispatching · " "…and one pass later today's seed"
+check "$(lines "$T/wake.log")" "0" "…nothing resumed"
+
+# process gone, under the ceiling, its worktree free: resumed through dispatch, under its own login, in its worktree
+waking "other, laptop"
+wbranch gone sesswgo1
+rec sesswgo1 completed
+tx sesswgo1-0000-full "$WT" 120000
+P0=$(lines "$T/pickup.log")
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — waking · sesswgo1-0000-full · session sesswgo1, its process gone, 120k tokens under the 200k ceiling" \
+  "process gone, under the ceiling: the doc's own session is woken (R9)"
+check "$(tail -1 "$T/wake.log")" "--start keel lookout woke this session (demo:$W:docs/d.md#D1): $(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.hail_text("answer"))' "$B/keel") $WT gone --resume sesswgo1-0000-full --account claude-w --account-why keel lookout: resume on the transcript's login" \
+  "…by dispatch --start --resume: the hail's pointer as its turn, in its worktree, named after the branch's topic, on its own login"
+check "$(tail -1 "$T/wake-env.log")" "$WL $WT" "…under the login its transcript is in (CLAUDE_CONFIG_DIR), in its worktree"
+check "$(row_of "$W" tokens) $(row_of "$W" via)" "120000 Claude-Session trailer" "…the row keeps the size read and where the session was named"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — woke" "the next pass reads it: woke"
+check "$(row_of "$W" action) $(row_of "$W" start)" "woke woke" "…settled, a woke row"
+check "$(( $(lines "$T/pickup.log") - P0 )) $(lines "$T/wake.log")" "0 1" "…no seed, one resume"
+lk
+check "$(lines "$T/wake.log")" "1" "…and never again for the event"
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x2"}
+t = m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")
+print(t[2], str(t[1]).startswith("a wake of session"))
+EOF
+)" "False False" "…its woken session gone again (no live record, no registry): the woke row holds no later event of the branch"
+
+# live and idle over the ceiling: hailed, as on any host, never woken nor seeded (D3: the ceiling is a cold session's)
+wbranch live sesswli1
+rec sesswli1 idle
+tx sesswli1-0000-full "$WT" 380000
+P0=$(lines "$T/pickup.log"); H0=$(hails)
+answer
+lk
+check "$(( $(hails) - H0 ))" "1" "live and idle at 380k tokens: hailed (R9, at any size)"
+has <(tail -1 "$T/hail.log") "sesswli1-0000-full --kind event --about demo:$W:docs/d.md#D1" "…the doc's session"
+check "$(( $(lines "$T/pickup.log") - P0 )) $(lines "$T/wake.log")" "0 1" "…never seeded, never resumed"
+
+# mid-turn: tried again at its idle, as before; held at a prompt: a card, tried again, nothing written
+wbranch turn sesswmi1
+rec sesswmi1 working
+tx sesswmi1-0000-full "$WT" 90000
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — waiting · sesswmi1-0000-full · sesswmi1 is working — next pass" "mid-turn: waits for its idle"
+rec sesswmi1 input-required permission
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · sesswmi1-0000-full · no live session for demo@$W:docs/d.md D1 — session sesswmi1 waits at a permission prompt; it hears of this once the prompt is answered (tried again each pass)" \
+  "a prompt held: a card naming the prompt, tried again each pass"
+H0=$(hails)
+rec sesswmi1 idle
+check "$(python3 - "$B/keel" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+class Wk:
+    busy, bound, abandoned, live = None, 0, False, True
+w = m.Watch("ss_test")
+w.idle(Wk())
+print(sorted(w.dirty.values()))
+EOF
+)" "['session sesswmi1 idles']" "…answered, it idles: the watch hands the event again at once, as a waiting one (idle())"
+lk
+check "$(( $(hails) - H0 )) $(lines "$T/wake.log")" "1 1" "…and the pass hails it, never resumed"
+waking other
+rec sesswmi1 input-required permission
+gh_answer "$W" D2 "yes"; asks "$W="
+lk
+has "$T/out" "answer demo@$W:docs/d.md D2 — waiting · sesswmi1-0000-full · sesswmi1 is input-required — next pass" "on a host the key does not name: a prompt held waits, as main's"
+waking laptop
+rec sesswmi1 idle
+
+# gone and over the ceiling: today's seed, and the row says why
+wbranch over sesswov1
+rec sesswov1 completed
+tx sesswov1-0000-full "$WT" 250000
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "gone, 250k tokens: today's claim and seed, no wake"
+check "$(row_of "$W" wake)" "session sesswov1 holds 250k tokens, over the 200k ceiling (D3): a fresh run is cheaper" "…the row says why (S10 reads it)"
+check "$(lines "$T/wake.log")" "1" "…nothing resumed"
+
+# a <synthetic> last entry: skipped, the real reading before it decides (a naive last-entry read says 0, under the ceiling)
+wbranch syn sesswsy1
+rec sesswsy1 completed
+tx sesswsy1-0000-full "$WT" 250000 synthetic
+answer
+lk
+check "$(row_of "$W" wake)" "session sesswsy1 holds 250k tokens, over the 200k ceiling (D3): a fresh run is cheaper" "a <synthetic> last entry is skipped: the reading before it decides"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); r = m.wake_reading(sys.argv[2]); print(r["tokens"], r["synthetic"])' "$B/keel" "$WL/projects/p-wake/sesswsy1-0000-full.jsonl")" \
+  "250000 1" "…wake_reading counts the stand-in and keeps the real size"
+
+# its transcript elsewhere: no file on this host — today's seed
+wbranch away sesswaw1
+rec sesswaw1 completed
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "a transcript elsewhere: today's seed"
+check "$(row_of "$W" wake)" "the transcript of session sesswaw1 is not on this host" "…the row says why"
+tx sesswaw1-0000-full "$T/elsewhere" 90000
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x"}
+print(m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")[1])
+EOF
+)" "session sesswaw1's directory is not on this host" "…and one whose directory is gone from this host: the same"
+
+# a wake dispatch refuses: in the cap's words, tried again; any other refusal marks it failed, and the next pass seeds
+wbranch fail sesswfa1
+rec sesswfa1 completed
+tx sesswfa1-0000-full "$WT" 60000
+echo cap > "$T/wake-mode"
+answer
+lk   # waking: the first resume
+lk   # its result: the cap's words
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · no live session for demo@$W:docs/d.md D1 — session sesswfa1 not woken yet: FAILED: 3 other runs are busy (a, b, c); not starting another (DISPATCH_MAX_RUNS)" \
+  "dispatch at its run cap (its own words): a card, the wake tried again"
+echo fail > "$T/wake-mode"
+lk   # judged again: a second resume
+check "$(grep -c -- "--resume sesswfa1-0000-full" "$T/wake.log")" "2" "…the next pass wakes it again"
+lk   # its result: another refusal
+has "$T/out" "session sesswfa1 not woken: dispatch exit 1: FAILED: claude found no conversation to resume; the next pass seeds" "any other refusal: a card, marked failed"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "…the next pass takes today's road"
+check "$(grep -c -- "--resume sesswfa1-0000-full" "$T/wake.log")" "2" "…never resumed a third time"
+rm -f "$T/wake-mode"
+
+# its worktree held by another session: today's road; held by the very session (its own lock, its process gone): woken
+wbranch held sesswhe1
+rec sesswhe1 completed
+tx sesswhe1-0000-full "$WT" 60000
+sub "$W" sesswhe1-0000-full
+gd=$(git -C "$WT" rev-parse --absolute-git-dir); mkdir -p "$gd/claude"
+printf '{"session": "sessother-1", "seen": %s}' "$(date +%s)" > "$gd/claude/owner.json"
+answer
+lk
+check "$(row_of "$W" wake)" "held by session sessothe at $WT, seen 0m ago" "its worktree held by another session: no wake"
+check "$(lines "$T/wake.log")" "3" "…nothing resumed"
+printf '{"session": "sesswhe1-0000-full", "seen": %s}' "$(date +%s)" > "$gd/claude/owner.json"
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x"}
+t = m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")
+print((t[0] or {}).get("session_id"), t[0] and t[0]["via"])
+EOF
+)" "sesswhe1-0000-full subscription row (keel line on laptop)" "…its own lock, left by its gone process: the session is woken"
+# one woken session a worktree: a wake of any session on the branch in flight holds every other doc's (two docs, two rows)
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+m.lookout_log({"doc": "demo@%s:docs/e.md" % branch, "id": "y", "action": m.WAKING, "target": "sessothr-0000-full", "ts": m.now_ts()})
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x"}
+t = m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")
+print(t[0], t[2], t[1])
+EOF
+)" "None True a wake of session sessothr on its branch started 0m ago; it hears of this once it is live" \
+  "a wake of another doc's session on the branch in flight: this one waits (a card), never a second session in the worktree"
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+# a third doc's seed, its start failed: lookout_act keeps the wake's reason in `wake` on the seed road
+m.lookout_log({"doc": "demo@%s:docs/f.md" % branch, "id": "z", "action": "dispatching", "wake": "no session names the doc", "ts": m.now_ts()})
+m.lookout_log({"doc": "demo@%s:docs/f.md" % branch, "id": "z", "action": "card", "wake": "no session names the doc", "start": "failed", "ts": m.now_ts()})
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x"}
+t = m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")
+print(t[0], t[2])
+EOF
+)" "None True" "…a seed's failed start after it, carrying a wake reason, is no wake: the one in flight still holds the worktree"
+check "$(python3 - "$B/keel" "$P" "$W" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, branch = sys.argv[2:]
+# this event's own wake failed before: another doc's wake in flight on the branch still holds it, never a seed beside it
+m.lookout_log({"doc": "demo@%s:docs/d.md" % branch, "id": "x", "action": m.GATED, "card": "no answer", "wake": "failed", "ts": m.now_ts()})
+ev = {"top": m.Path(top), "branch": branch, "doc": "demo@%s:docs/d.md" % branch, "id": "x"}
+t = m.wake_target(ev, (top, "refs/heads/" + branch), [], "laptop")
+print(t[0], t[2])
+EOF
+)" "None True" "…an event whose own wake failed is held by that wake in flight too, not seeded beside it"
+rm -f "$gd/claude/owner.json" "$MEMO_STATE_DIR/lookout-subs.json" "$MEMO_STATE_DIR/lookout-subs.json.lock"
+
+# harness reads no record, but a registry here names the session with a live process: not woken (no record is unknown)
+wbranch reg sesswrg1
+rec sesswrg1 completed
+tx sesswrg1-0000-full "$WT" 60000
+printf '{"pid": %s, "sessionId": "sesswrg1-0000-full", "status": "idle"}' "$$" > "$WL/sessions/$$.json"
+answer
+lk
+check "$(row_of "$W" wake)" "session sesswrg1 is in $WL/sessions with a live process $$: harness did not read it, so it is not woken" \
+  "a live process in a login's registry: never resumed beside it"
+check "$(grep -c -- "--resume sesswrg1" "$T/wake.log")" "0" "…not resumed (once that process is gone, a later pass may wake it)"
+# the same record in an Orca profile's own sessions folder (AGENTS.md: a session registry is not one folder), no KEEL_SESSIONS
+mv "$WL/sessions/$$.json" "$T/live.json"
+check "$(env -u KEEL_SESSIONS HOME="$T/h-orca" python3 - "$B/keel" "$T/live.json" <<'EOF'
+import os, shutil, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+d = os.path.join(os.environ["HOME"], "Library", "Application Support", "orca", "claude-profiles", "p1", "ho" "me", "sessions")
+os.makedirs(d)
+shutil.copy(sys.argv[2], os.path.join(d, "%d.json" % os.getpid()))
+r = m.registry_live("sesswrg1-0000-full")
+import json
+print(r and os.path.basename(os.path.dirname(os.path.dirname(r[0]))), r and r[1] == json.load(open(sys.argv[2]))["pid"])
+EOF
+)" "p1 True" "…found in an Orca profile's own registry too (the core's session_dirs)"
+rm -f "$WL/sessions/$$.json" "$T/live.json"
+
+# its login spent: today's seed — dispatch keeps the caller's login, so the wake asks account itself
+wbranch spent sesswsp1
+rec sesswsp1 completed
+tx sesswsp1-0000-full "$WT" 60000
+touch "$T/acct-spent"
+answer
+lk
+check "$(row_of "$W" wake)" "no login that holds its transcript may run now (claude-w: week 95% ≥ 90% (week ceiling))" "the transcript's login spent: no wake, the row says why"
+check "$(grep -c -- "--resume sesswsp1" "$T/wake.log")" "0" "…not resumed"
+rm -f "$T/acct-spent"
+check "$(tail -1 "$T/acct-repo.log")" "$P" "…account is asked about the doc's repo (--repo)"
+# the login holds the transcript but the repo is denied to it (tenancy, a confinement, a scope's login): no wake
+touch "$T/acct-denied"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.wake_login(m.Path(sys.argv[2]), sys.argv[3])[2])' "$B/keel" "$WL/projects/p-wake/sesswsp1-0000-full.jsonl" "$P")" \
+  "no login that holds its transcript may run now (claude-w: denied for demo)" "a login the repo is denied to: no road (dispatch's --account would refuse it)"
+rm -f "$T/acct-denied"
+
+# resumed, but its first answer is Claude Code's stand-in (an API error): failed, the next pass seeds — a prompt row is no turn
+wbranch synth sesswst1
+rec sesswst1 completed
+tx sesswst1-0000-full "$WT" 60000
+echo synth > "$T/wake-mode"
+answer
+lk
+lk
+has "$T/out" "session sesswst1 resumed, but its first answer is Claude Code's own stand-in (an API error or a stop); the next pass seeds" \
+  "a stand-in first answer: not woke, a card marked failed"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "…the next pass takes today's road"
+
+# resumed, its prompt taken, no answer past the wait: unconfirmed, a wake in flight — no second resume, no seed
+wbranch hang sesswhg1
+rec sesswhg1 completed
+tx sesswhg1-0000-full "$WT" 60000
+echo hang > "$T/wake-mode"
+answer
+lk
+lk
+has "$T/out" "session sesswhg1: dispatch still going after 5s with no answer of its own; a wake on its branch waits" "no answer past the wait: a card, unconfirmed"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · no live session for demo@$W:docs/d.md D1 — a wake of session sesswhg1 on its branch started 0m ago" \
+  "…the next pass reads it as a wake in flight: a card, no second resume"
+check "$(grep -c -- "--resume sesswhg1-0000-full" "$T/wake.log")" "1" "…one resume"
+rec sesswhg1 idle
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — woke · sesswhg1-0000-full · session sesswhg1, resumed for this event, is idle now: its turn named it" \
+  "…the resumed session live later: settled woke, its turn named the event"
+check "$(( $(hails) - H0 ))" "0" "…never hailed a second time about it"
+rm -f "$T/wake-mode"
+# disarmed, or no dispatch, before the detached half starts: tried again (wake: retry), as the seed road's GATED; never failed
+check "$(python3 - "$B/keel" "$T/wreq" "$WT" "$WL/projects/p-wake/sesswhg1-0000-full.jsonl" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+os.makedirs(sys.argv[2], exist_ok=True)
+out = []
+for why, armed, disp in (("disarmed", False, "x"), ("no dispatch", True, None)):
+    m.lookout_armed = lambda a=armed: a
+    m.lookout_tool = lambda name, d=disp: d
+    f = m.Path(sys.argv[2]) / ("w-%d.json" % len(out))
+    req = {"row": {"doc": "demo@b:docs/d.md", "items": ["D1"]}, "wake": {"session": "sesswhg1-0000-full", "dir": sys.argv[3],
+           "transcript": sys.argv[4], "name": "hang", "prompt": "p", "account": "claude-w", "config_dir": ""}}
+    f.write_text(json.dumps(req))
+    m.wake_start(f, req)
+    r = json.loads(f.with_name(f.stem + ".out.json").read_text())["result"]
+    out.append("%s %s" % (r["wake"], r["action"]))
+print(" / ".join(out))
+EOF
+)" "retry gated / retry gated" "a wake disarmed or without dispatch before its start: tried again, never marked failed"
+# a token the pass inherited never reaches the resume: the login is the config dir wake_login judged
+check "$(CLAUDE_CODE_OAUTH_TOKEN=tok-x python3 - "$B/keel" "$T/wreq" "$WT" "$WL/projects/p-wake/sesswhg1-0000-full.jsonl" "$T/bin/dispatch-wake" "$WL" <<'EOF'
+import json, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+m.lookout_armed = lambda: True
+m.lookout_tool = lambda name: sys.argv[5]
+f = m.Path(sys.argv[2]) / "w-token.json"
+req = {"row": {"doc": "demo@b:docs/d.md", "items": ["D1"]}, "wake": {"session": "sesswhg1-0000-full", "dir": sys.argv[3],
+       "transcript": sys.argv[4], "name": "hang", "prompt": "p", "account": "claude-w", "config_dir": sys.argv[6]}}
+f.write_text(json.dumps(req))
+m.wake_start(f, req)
+print(json.loads(f.with_name(f.stem + ".out.json").read_text())["result"]["action"])
+EOF
+) $(tail -1 "$T/wake-token.log")" "woke none" "a pass that inherits CLAUDE_CODE_OAUTH_TOKEN resumes without it: the judged login's config dir runs it"
+# a spawn that fails after the waking row logs its own failure: never left at `waking` by the pass's one-row-per-change rule
+check "$(python3 - "$B/keel" "$P" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+m.lookout_week = lambda top: None
+m.lookout_spawn = lambda req: "Resource temporarily unavailable"
+ev = {"doc": "demo@b:docs/spawn.md", "id": "s1", "items": ["D1"], "kind": "answer", "top": m.Path(sys.argv[2]), "branch": "b"}
+row = {"doc": ev["doc"], "id": "s1", "event": "answer", "items": ["D1"]}
+r = m.lookout_wake(ev, "answer", row, {"session_id": "sesswsp9-0000-full", "tokens": 1000, "dir": "/", "config_dir": "",
+                                       "transcript": "/x", "account": "a"}, "about", gated=True)
+new = [x for x in m.lookout_rows() if x.get("doc") == ev["doc"]][-1]
+print(r.get("logged"), new.get("action"), new.get("wake"))
+EOF
+)" "True gated failed" "…and the event's newest row is the failure, logged by the wake itself"
+for _ in $(seq 1 50); do pgrep -f "$T/bin/dispatch-wake" > /dev/null || break; sleep 0.2; done   # the hung stand-in's 8 s
+
+# an answer the gone session committed itself: it ended after it, so it will not act — today's road, never dropped as its own
+wbranch own sesswow1
+rec sesswow1 completed
+tx sesswow1-0000-full "$WT" 60000
+gh_answer "$W" D1 "A" "Claude-Session: sesswow1"; asks "$W=D2"; git -C "$P" fetch -q origin 2>/dev/null
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — claimed · no run in sight" "its own commit, the session gone: today's claim and seed, not settled as its own"
+check "$(row_of "$W" wake)" "session sesswow1 committed it and has ended: today's road" "…the row says why"
+
+# a Save: the woken session takes it in itself — the branch is not written first, so a wake that fails leaves it on the page
+wbranch save sesswsv1
+rec sesswsv1 completed
+tx sesswsv1-0000-full "$WT" 60000
+save sp-save 1 owner D1 "A"
+TIPS=$(git -C "$T/origin.git" rev-parse "$W")
+lk
+has "$T/out" "save demo@$W:docs/d.md D1 — waking · sesswsv1-0000-full" "a Save: the doc's own session is woken"
+has <(grep -- "--resume sesswsv1" "$T/wake.log") "a Save waits on the doc's page: " "…its turn says the Save waits on the page"
+check "$(git -C "$T/origin.git" rev-parse "$W")" "$TIPS" "…and the branch is not written before the wake"
+
+# a login whose projects link to the wake login's (account's links): the transcript's own login spent, the linked one woken;
+# a linked login whose last start reached no first turn is no road
+mkdir -p "$T/logins/.claude-l"; ln -s "$WL/projects" "$T/logins/.claude-l/projects"
+touch "$T/acct-linked" "$T/acct-spent"
+wbranch linked sesswln1
+rec sesswln1 completed
+tx sesswln1-0000-full "$WT" 60000
+answer
+lk
+has <(grep -- "--resume sesswln1" "$T/wake.log") "--account claude-l" "linked logins: one that may run is woken there, though the transcript was found under another"
+check "$(tail -1 "$T/wake-env.log")" "$T/logins/.claude-l $WT" "…under its own config dir"
+touch "$T/acct-probe"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.wake_login(m.Path(sys.argv[2]))[2])' "$B/keel" "$WL/projects/p-wake/sesswln1-0000-full.jsonl")" \
+  "no login that holds its transcript may run now (claude-w: week 95% ≥ 90% (week ceiling); claude-l: its last start reached no first turn)" \
+  "…a login whose last start reached no first turn: no road (its probe)"
+rm -f "$T/acct-spent" "$T/acct-probe"
+# both linked logins may run it: the walk's own pick decides (account pick --repo, the others skipped), never the folder
+# the transcript was found under first
+echo claude-l > "$T/acct-pick"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.wake_login(m.Path(sys.argv[2]), sys.argv[3])[0])' "$B/keel" "$WL/projects/p-wake/sesswln1-0000-full.jsonl" "$P")" \
+  "claude-l" "two linked logins may run it: account pick's choice, though the transcript sits under the other's folder"
+check "$(tail -1 "$T/acct-pick.log")" "pick --repo $P --cached --json --skip acct-x" "…asked for the doc's repo, every other row skipped"
+rm -f "$T/acct-pick"
+check "$(python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(m.wake_login(m.Path(sys.argv[2]), sys.argv[3])[2])' "$B/keel" "$WL/projects/p-wake/sesswln1-0000-full.jsonl" "$P")" \
+  "no login that holds its transcript may run now (account pick: account: no account may run this now —)" "…a pick that refuses every row: no road"
+rm -f "$T/acct-linked"
+
+# its directory another repo's checkout on a branch of the same name (names repeat across repos): no wake
+wbranch sib sesswsb1
+rec sesswsb1 completed
+git init -q -b main "$T/sib-repo"; gitc "$T/sib-repo" commit -q --allow-empty -m init; gitc "$T/sib-repo" checkout -q -b "$W"
+tx sesswsb1-0000-full "$T/sib-repo" 60000
+answer
+lk
+check "$(row_of "$W" wake)" "session sesswsb1's directory is no worktree of demo on $W here" "another repo's checkout on the same branch name: no wake"
+
+# a request on a wake branch while the week is tight: a card, and no run-naming claim posted for a wake that does not start
+wbranch req sesswrq1
+rec sesswrq1 completed
+tx sesswrq1-0000-full "$WT" 60000
+echo '{"comments": []}' > "$T/srv/comments-sp-req.txt"
+lk
+echo tight > "$T/week"
+# the one call on, the ask read as a plain act (the request cases' stub claude): a request, never an offer
+export GATE_TABLE="$T/models-on.json" CLAUDE_BIN="$T/bin/claude"; echo act-plain > "$T/claude-label"
+rthread sp-req q1 "rename the second heading to Usage"
+lk
+has "$T/out" "request demo@$W:docs/d.md request:q1:" "a request on a wake branch, the week tight"
+has "$T/out" " — gated · " "…gated by the week"
+check "$(marks sp-req q1 | grep -c 'run sesswrq1')" "0" "…no claim naming the session's run before the wake may start"
+check "$(grep -c -- "--resume sesswrq1" "$T/wake.log")" "0" "…nothing resumed"
+rm -f "$T/week"
+export GATE_TABLE="$T/models.json"; unset CLAUDE_BIN
+
+echo "lookout-realtime S7 — the take: one host acts per event, on a create-only ref on the doc's origin"
+unset GIT_PUSH_OK VSCODE_GIT_COMMAND   # the take goes through this host's pre-push hook, never the owner's push
+export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop
+DH=$(python3 -c 'import hashlib; print(hashlib.sha1(b"docs/d.md").hexdigest()[:16])')
+takes() {  # takes BRANCH — origin's take refs for the branch's doc: "<leaf> <host> <how>" each, sorted, `|` apart
+  git -C "$T/origin.git" for-each-ref --format='%(refname)%00%(contents)%1e' "refs/lookout/$1/h$DH/" | python3 -c '
+import re, sys
+out = []
+for rec in sys.stdin.read().split("\x1e"):
+    name, _, text = rec.strip("\n").partition("\x00")
+    if not name:
+        continue
+    f = dict(re.findall(r"^(host|how): (.*)$", text, re.M))
+    out.append("%s %s %s" % (name.rpartition("/")[2], f.get("host"), f.get("how")))
+print("|".join(sorted(out)))'
+}
+mktake() {  # mktake BRANCH KEY LEAF HOST AGE [HOW] [TAKE] [WHO] [EVENT] — another host's take (or `acted`), AGE seconds old, on origin
+  local c msg
+  msg=$(printf 'lookout take %s\n\nhost: %s\nhow: %s\nwho: %s\nat: %s\ntake: %s\n%s' "$3" "$4" "${6:-hail}" "${8:-x}" "$(( $(date +%s) - $5 ))" "${7:-$3}" \
+    "${9:+event: $9}")
+  c=$(git -C "$T/origin.git" -c user.name=t -c user.email=t commit-tree "$(git -C "$T/origin.git" mktree < /dev/null)" -m "$msg")
+  git -C "$T/origin.git" update-ref "refs/lookout/$1/h$DH/$2/$3" "$c"
+}
+akey() { echo "answer/$(git -C "$T/gh" rev-parse HEAD)"; }   # the last GitHub answer's host-independent key
+printf 'on\n' > "$(cfg_own keel/lookout-take)"
+waking other   # this host wakes nobody: the plain roads first
+
+# rule 1 with the take armed: the take, the hail, then `acted` — one ref each on origin, named by the event's key
+wbranch tk1 sesstk01
+rec sesstk01 idle
+answer
+K=$(akey); H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed · sesstk01-0000-full" "the take armed: a live idle session hailed"
+check "$(takes "$W")" "1 laptop hail|acted laptop hail" "…its take made first, then acted, on the doc's origin"
+check "$(row_of "$W" take)" "refs/lookout/$W/h$DH/$K/1" "…named refs/lookout/<branch>/h<doc>/<event key>/<n>, the row keeping it"
+check "$(( $(hails) - H0 ))" "1" "…one hail"
+
+# another host's live take, not acted on: this host stands down and writes nothing, then skips once it acted
+wbranch tk2 sesstk02
+rec sesstk02 idle
+answer
+K=$(akey); mktake "$W" "$K" 1 peer 30
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · " "another host's live take: a quiet gate, never an act"
+has "$T/out" "taken by peer (hail x, take 1), not acted on yet: its lease ends in 10m, then the next host takes it" "…saying whose"
+check "$(( $(hails) - H0 )) $(takes "$W")" "0 1 peer hail" "…nothing hailed, nothing written on origin"
+mktake "$W" "$K" acted peer 5 hail 1
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — skipped · sesstk02-0000-full · taken by peer (hail x, take 1): it acted" "once it acted: skipped, taken by peer"
+check "$(( $(hails) - H0 )) $(takes "$W")" "0 1 peer hail|acted peer hail" "…still nothing of this host's"
+lk
+check "$(( $(hails) - H0 ))" "0" "…and settled"
+
+# a take past its lease with no act (its host slept): the next actor creates the next one and acts
+wbranch tk3 sesstk03
+rec sesstk03 idle
+answer
+mktake "$W" "$(akey)" 1 peer 660
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "a take 11 min old, never acted on: this host succeeds it"
+check "$(takes "$W")" "1 peer hail|2 laptop hail|acted laptop hail" "…take 2, then acted"
+check "$(( $(hails) - H0 ))" "1" "…one hail"
+
+# lookout-subscriber's leftovers with the take armed: a queued run never meets the override (its subscriber is not
+# told, nothing taken), and the override's read-only tell takes nothing on origin
+wbranch tk5 sesstk05
+rec sessq5 idle
+sub "$W" sessq5
+touch "$T/queue-queued"
+answer
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · no live session for demo@$W:docs/d.md D1 — the queue holds a run for it, not placed yet" \
+  "the take armed, a run queued, a subscriber here: a quiet gate"
+check "$(( $(hails) - H0 )) $(takes "$W")" "0 " "…nothing told, no take on origin"
+rm -f "$T/queue-queued"
+echo buildbox > "$T/queue-on"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — told" "…placed on another host: the subscriber told, read only"
+check "$(( $(hails) - H0 )) $(takes "$W")" "1 " "  …one tell, still no take: the run's host takes the event"
+rm -f "$T/queue-on" "$MEMO_STATE_DIR/lookout-subs.json"
+
+# lookout-dead-host's landing review: acting for a host whose lookout does not act, this host takes the event as any
+# actor does, so two hosts that read that host's run never both hail it
+wbranch tk6 sesstk06
+session sessdk6 idle buildbox "$W"
+echo buildbox > "$T/queue-on"
+echo '{"rows": {"buildbox": {"lookout": false}}}' > "$T/host-rows"
+answer
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "the take armed, the run on a host whose lookout does not act: hailed from here"
+check "$(( $(hails) - H0 )) $(takes "$W")" "1 1 laptop hail|acted laptop hail" "  …its take made, then acted, as any actor's"
+rm -f "$T/queue-on" "$T/host-rows"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d.pop("sessdk6"); json.dump(d, open(sys.argv[1], "w"))' "$T/sessions.json"
+
+# the rollout: a host whose pre-push hook predates the namespace fails closed, a card naming repos --hooks
+TPL="$B/../../wharf/templates/code/git-hooks/pre-push"
+python3 - "$TPL" "$P/.git/hooks/pre-push" <<'EOF'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index("\t\t\t\t\trefs/lookout/claude/*)")
+j = s.index("\t\t\t\t\t\t;;\n", i) + len("\t\t\t\t\t\t;;\n")
+open(sys.argv[2], "w").write(s[:i] + s[j:])
+EOF
+chmod +x "$P/.git/hooks/pre-push"
+check "$(printf 'a 1 refs/lookout/claude/x/1 0000000000000000000000000000000000000000\n' | sh "$P/.git/hooks/pre-push" 2>/dev/null; echo $?)" "1" \
+  "the old hook (no lookout row) refuses a take"
+wbranch tk4 sesstk04
+rec sesstk04 idle
+answer
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — gated · " "a take its own hook refuses: GATED, never acted on"
+has "$T/out" "this host's pre-push hook refuses the take's namespace (refs/lookout/claude/**): it predates it, and \`repos --hooks\` puts the current one in; nothing acted" \
+  "…a card naming repos --hooks"
+check "$(( $(hails) - H0 )) $(takes "$W")" "0 " "…nothing hailed, no take on origin"
+cp "$TPL" "$P/.git/hooks/pre-push"; chmod +x "$P/.git/hooks/pre-push"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "the current template: the take passes through the real hook, and the hail follows"
+check "$(takes "$W")" "1 laptop hail|acted laptop hail" "…take and acted made through it"
+rm -f "$P/.git/hooks/pre-push"
+
+# two hosts racing one event on one bare origin, each order: whoever creates take 1 seeds; the other skips, writing nothing
+fresh st7a; fresh st7b
+on() { MEMO_STATE_DIR="$T/$2" LOOKOUT_HOST=$1 lk; }
+for order in "laptop:st7a peer:st7b" "peer:st7b laptop:st7a"; do
+  first=${order%% *}; second=${order#* }
+  BR=claude/laptop/2026-10-21-race-${first%%:*}
+  doc "$BR" "" plan
+  asks "$BR=D1,D2"
+  on ${first%%:*} ${first#*:}; on ${second%%:*} ${second#*:}   # both baselines
+  gh_answer "$BR" D1 "A"; asks "$BR=D2"
+  on ${first%%:*} ${first#*:}; on ${second%%:*} ${second#*:}   # both claim (no thread: a pass's wait)
+  P0=$(lines "$T/pickup.log")
+  on ${first%%:*} ${first#*:}
+  has "$T/out" "answer demo@$BR:docs/d.md D1 — dispatching" "race, ${first%%:*} first: it seeds"
+  on ${second%%:*} ${second#*:}
+  has "$T/out" "answer demo@$BR:docs/d.md D1 — skipped · taken by ${first%%:*} (seed " "…${second%%:*} after it: skipped, taken by ${first%%:*}"
+  check "$(( $(lines "$T/pickup.log") - P0 )) $(takes "$BR")" "1 1 ${first%%:*} seed|acted ${first%%:*} seed" "…one seed, one take, acted by its start"
+done
+check "$(git -C "$T/origin.git" for-each-ref --format='%(contents)' "refs/lookout/$BR/h$DH/" | grep -c '^event: answer$')" "2" \
+  "…the take and its acted name the event's kind, which S8's notice reads"
+# the push itself, two processes at once on one ref, five times: git creates it once
+check "$(python3 - "$B/keel" "$P" "$T" <<'EOF'
+import subprocess, sys, os, time
+keel, top, t = sys.argv[1:]
+code = ("import sys, os, time\nfrom importlib.machinery import SourceFileLoader as L\nm = L('m', sys.argv[1]).load_module()\n"
+        "while not os.path.exists(sys.argv[4]): time.sleep(0.01)\n"
+        "print(m.take_push(m.Path(sys.argv[2]), [sys.argv[3]], ['host: ' + sys.argv[5] + '\\n'])[0])")
+wins = []
+for i in range(5):
+    go = os.path.join(t, "race-go-%d" % i)
+    ref = "refs/lookout/claude/laptop/2026-10-21-push/hx/k%d/1" % i
+    ps = [subprocess.Popen([sys.executable, "-c", code, keel, top, ref, go, h], stdout=subprocess.PIPE, text=True) for h in ("a", "b")]
+    time.sleep(0.5); open(go, "w").close()
+    wins.append(sum(p.communicate()[0].strip() == "True" for p in ps))
+print(wins)
+EOF
+)" "[1, 1, 1, 1, 1]" "two processes pushing one take at once: exactly one makes it, each time"
+
+# the 180 s rule: a wake host gone quiet — a session's push no host here reads (unseen), then a peer that does not answer
+# (unknown) — on the wake host's branch: a take awaited until 180 s after the event, then the fallback starts on this host
+waking laptop
+for road in unseen unknown; do
+  BQ=claude/laptop/2026-10-21-quiet-$road
+  doc "$BQ" "Claude-Session: sessqt0${#road}" plan
+  asks "$BQ=D1,D2"
+  on peer st7b
+  gh_answer "$BQ" D1 "A"; asks "$BQ=D2"
+  [ "$road" = unknown ] && echo 3 > "$T/harness-list-rc"
+  P0=$(lines "$T/pickup.log")
+  LOOKOUT_TAKE_WAIT=3600 on peer st7b
+  has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · " "$road on the wake host's branch: gated…"
+  has "$T/out" "; on laptop's branch a take is awaited until 3600s after the event (" "…awaiting a take until the rule's time after the event"
+  LOOKOUT_TAKE_WAIT=0 on peer st7b
+  has "$T/out" "answer demo@$BQ:docs/d.md D1 — dispatching" "…no take by then: the fallback seeds at once, no pass's wait ($road overridden)"
+  check "$(( $(lines "$T/pickup.log") - P0 )) $(takes "$BQ")" "1 1 peer seed|acted peer seed" "…after its own take"
+  check "$(MEMO_STATE_DIR="$T/st7b" row_of "$BQ" fallback | grep -c "$road overridden")" "1" "…the row saying what it overrode"
+  rm -f "$T/harness-list-rc"
+done
+# not a wake host's branch, or the take not armed: today's quiet gate, however long
+BQ=claude/peer/2026-10-21-quiet-plain
+doc "$BQ" "Claude-Session: sessqtpl" plan; asks "$BQ=D1,D2"; on laptop st7a
+gh_answer "$BQ" D1 "A"; asks "$BQ=D2"
+echo 3 > "$T/harness-list-rc"
+LOOKOUT_TAKE_WAIT=0 on laptop st7a
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · " "a branch no wake host names: unknown stays today's gate"
+lacks "$T/out" "a take is awaited" "…no 180 s rule"
+rm -f "$T/harness-list-rc"
+
+# a wake host that took, then slept before its act: the peer waits out the lease, then takes 2 and seeds; the sleeper's
+# start, waking, re-reads its take and stands down
+BQ=claude/laptop/2026-10-21-quiet-slept
+doc "$BQ" "Claude-Session: sessqtsl" plan; asks "$BQ=D1,D2"; on peer st7b
+gh_answer "$BQ" D1 "A"; asks "$BQ=D2"
+K=$(akey); mktake "$BQ" "$K" 1 laptop 30 wake
+P0=$(lines "$T/pickup.log")
+LOOKOUT_TAKE_WAIT=0 on peer st7b
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · " "the wake host's live take, past 180 s: the peer waits on it…"
+has "$T/out" "taken by laptop (wake x, take 1), not acted on yet" "…naming it"
+mktake "$BQ" "$K" 1 laptop 660 wake   # the lease ran out: its host slept
+LOOKOUT_TAKE_WAIT=0 on peer st7b
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — dispatching" "…past its lease: the peer seeds"
+check "$(( $(lines "$T/pickup.log") - P0 )) $(takes "$BQ")" "1 1 laptop wake|2 peer seed|acted peer seed" "…on take 2, then acted"
+mkdir -p "$T/st7a/lookout-starts"
+python3 - "$T/st7a/lookout-starts/slept.json" "$BQ" "$P" "refs/lookout/$BQ/h$DH/$K" <<'EOF'
+import json, sys
+f, branch, top, prefix = sys.argv[1:]
+json.dump({"row": {"doc": "demo@%s:docs/d.md" % branch, "id": "x", "event": "answer", "items": ["D1"], "steps": ["S1"], "ts": 0},
+           "branch": branch, "top": top, "seed": "quiet-slept-rx", "text": "brief",
+           "take": {"prefixes": [prefix], "ns": [1], "prefix": prefix, "n": 1, "lease": 600, "at": 0}}, open(f, "w"))
+EOF
+P0=$(lines "$T/pickup.log")
+MEMO_STATE_DIR="$T/st7a" LOOKOUT_HOST=laptop "$B/keel" lookout --start "$T/st7a/lookout-starts/slept.json"
+check "$(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))["result"]; print(r["action"], r["why"])' "$T/st7a/lookout-starts/slept.out.json")" \
+  "skipped taken by peer (take 2): it acted while this host's start waited" "the sleeper's start re-reads its take: another host acted, it stands down"
+check "$(( $(lines "$T/pickup.log") - P0 )) $(takes "$BQ")" "0 1 laptop wake|2 peer seed|acted peer seed" "…no seed, nothing written"
+rm -f "$T/st7a/lookout-starts/slept.out.json"
+# the same re-read with the successor's take live and not acted on yet (a retry, never settled), with this host's own take
+# fresh (it holds; `acted` waits for the act), aged past half its lease (renewed as the next take), and a nested part's
+# `acted`, which is no event's own
+check "$(python3 - "$B/keel" "$P" "$T" "$DH" <<'EOF'
+import json, os, subprocess, sys, time
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, t, dh = sys.argv[2:]
+pre = "refs/lookout/claude/laptop/2026-10-21-recheck/h%s/answer/abc" % dh
+def put(leaf, host, age):
+    g = lambda *a, i=None: subprocess.run(["git", "-C", t + "/origin.git", "-c", "user.name=t", "-c", "user.email=t"] + list(a),
+                                         input=i, capture_output=True, text=True).stdout.strip()
+    c = g("commit-tree", g("mktree", i=""), "-m", "host: %s\nhow: seed\nat: %d\ntake: %s\n" % (host, time.time() - age, leaf))
+    g("update-ref", "%s/%s" % (pre, leaf), c)
+os.environ["LOOKOUT_HOST"] = "laptop"
+ev = {"doc": "d", "items": [], "kind": "answer"}
+put("1", "laptop", 700); put("2", "peer", 30)
+mk = lambda p: {"prefixes": [p], "ns": [1], "prefix": p, "n": 1, "lease": 600, "at": 0}   # noqa: E731
+a = m.take_recheck({"top": top, "take": mk(pre)}, ev, "seed")
+pre = pre + "x"
+put("1", "laptop", 30)
+b = m.take_recheck({"top": top, "take": mk(pre)}, ev, "seed")
+_, acted_b, _ = m.take_read(top, pre)
+pre = pre + "y"
+put("1", "laptop", 400)
+req = {"top": top, "take": mk(pre)}
+c = m.take_recheck(req, ev, "seed")
+takes_c, _, _ = m.take_read(top, pre)
+pre = pre + "z"
+put("save/acted", "peer", 5)
+takes_d, acted_d, _ = m.take_read(top, pre)
+print(a["action"], a.get("stood"), "taken by peer (take 2) while" in a["why"], "|", b, acted_b, "|", c, req["take"]["n"],
+      sorted((k, v["host"]) for k, v in takes_c.items()), "|", takes_d, acted_d)
+EOF
+)" "gated True True | None None | None 2 [(1, 'laptop'), (2, 'laptop')] | {} None" \
+  "a re-read: a successor's live take is a retry; a fresh own take holds, acted later; an aged one renewed as take 2; a part's acted is no event's"
+
+# a request no session holds, another host's live take on it: the stand-down posts no `not started` mark (it writes nothing)
+export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop   # this host's own state again, after the two hosts' cases
+export GATE_TABLE="$T/models-on.json" CLAUDE_BIN="$T/bin/claude"; echo act-plain > "$T/claude-label"
+BRQ=claude/laptop/2026-10-21-take-req
+doc "$BRQ" "" plan; pin "$BRQ" sp-trq; asks "$BRQ=D1,D2"
+echo '{"comments": []}' > "$T/srv/comments-sp-trq.txt"
+waking other
+lk
+rthread sp-trq q7 "rename the second heading to Usage"
+lk
+has "$T/out" "request demo@$BRQ:docs/d.md request:q7:" "a request on rule 3's road…"
+has "$T/out" " — claimed · no run in sight: claimed for laptop" "…claimed, as today"
+mktake "$BRQ" "$(row_of "$BRQ" key)" 1 peer 20 seed
+lk
+has "$T/out" "taken by peer (seed x, take 1), not acted on yet" "another host's live take: this host stands down…"
+check "$(marks sp-trq q7 | grep -c 'not started')" "0" "…and posts no \`not started\` mark under the owner's thread"
+export GATE_TABLE="$T/models.json"; unset CLAUDE_BIN
+
+# an awake host takes on sight: a session working here holds a `wait` take, so a peer past 180 s stands down; once
+# it idles the hail acts under that take
+waking laptop
+wbranch tkwt sesstkwt
+rec sesstkwt working
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — waiting · sesstkwt-0000-full" "a working session here: waiting, as today…"
+check "$(takes "$W")" "1 laptop wait" "…holding a wait take on origin"
+LOOKOUT_TAKE_WAIT=0 on peer st7b
+has "$T/out" "taken by laptop (wait sesstkwt, take 1), not acted on yet" "a peer past 180 s, the session unseen from there: it stands down"
+check "$(takes "$W")" "1 laptop wait" "…writing nothing"
+rec sesstkwt idle
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — hailed" "idle: hailed"
+check "$(takes "$W")" "1 laptop wait|acted laptop hail" "…under the same take, then acted"
+
+# an act a gate holds keeps only its take, no `acted`: a wake refused by the run cap, tried again, acted once it woke
+wbranch tkcap sesstkcp
+rec sesstkcp completed
+tx sesstkcp-0000-full "$WT" 90000
+echo cap > "$T/wake-mode"
+answer
+lk; lk
+has "$T/out" "not woken yet: FAILED: 3 other runs are busy" "a wake the cap refuses: tried again…"
+check "$(takes "$W")" "1 laptop wake" "…its take on origin, no acted: a host that sleeps now loses the event at its lease"
+rm -f "$T/wake-mode"
+lk; lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — woke" "the cap lifts: woke"
+check "$(takes "$W")" "1 laptop wake|acted laptop wake" "…acted after the act"
+
+# a queue that cannot be read is no unanswering peer: `unknown` stays today's gate on a wake host's branch
+BQ=claude/laptop/2026-10-21-quiet-queue
+doc "$BQ" "" plan; asks "$BQ=D1,D2"; on peer st7b
+gh_answer "$BQ" D1 "A"; asks "$BQ=D2"
+echo 4 > "$T/queue-rc"
+P0=$(lines "$T/pickup.log")
+LOOKOUT_TAKE_WAIT=0 on peer st7b
+has "$T/out" "answer demo@$BQ:docs/d.md D1 — gated · " "an unread queue on the wake host's branch: gated…"
+lacks "$T/out" "a take is awaited" "…no 180 s rule for it"
+check "$(( $(lines "$T/pickup.log") - P0 ))" "0" "…no seed"
+rm -f "$T/queue-rc"
+
+# an `acted` that did not push after its act is pushed again by the next pass, and the row loses its debt
+OW="refs/lookout/claude/laptop/2026-10-21-owed/h$DH/answer/abc"
+python3 - "$B/keel" "$P" "$OW" <<'EOF'
+import sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+m.lookout_log({"doc": "demo@claude/laptop/2026-10-21-owed:docs/d.md", "id": "answer:abc", "event": "answer", "items": ["D1"],
+               "action": "hailed", "take": sys.argv[3] + "/1", "take_acted": "error: failed", "take_top": sys.argv[2],
+               "take_how": "hail", "take_refs": [sys.argv[3] + "/1"], "ts": m.now_ts() - 60})
+EOF
+lk
+check "$(git -C "$T/origin.git" for-each-ref --format='%(refname:lstrip=-1)' "$OW/")" "acted" "an owed acted: pushed by the next pass"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if "2026-10-21-owed" in l]; p=json.load(open(sys.argv[2])); print(len(r), sum("2026-10-21-owed" in k for k in p))' "$MEMO_STATE_DIR/lookout.jsonl" "$MEMO_STATE_DIR/lookout-take-paid.json")" \
+  "1 1" "…kept paid on its own, no row logged again (the event's newest row and the 2 h guards' clock stay)"
+lk
+check "$(grep -c "2026-10-21-owed" "$MEMO_STATE_DIR/lookout.jsonl")" "1" "…and never pushed again"
+
+# the take's own helpers: a take kept alive under its act, a second actor named for good, the old hooks' refusals
+# alone read as a hook to refresh, one take per thread (two reads sharing a thread share a take), the wait's lease
+check "$(python3 - "$B/keel" "$P" "$T" "$DH" "$TPL" <<'EOF'
+import os, subprocess, sys, time
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+top, t, dh, tpl = sys.argv[2:]
+os.environ["LOOKOUT_HOST"] = "laptop"
+B = "claude/laptop/2026-10-21-helpers"
+pre = "refs/lookout/%s/h%s/answer/k1" % (B, dh)
+_, _, tk = m.take_make(top, [pre], {}, "laptop", "wake", "s", 600)
+req = {"top": top, "take": dict(tk)}
+m.take_keep(req, "wake")
+kept = req["take"]["n"]
+g = lambda *a, i=None: subprocess.run(["git", "-C", t + "/origin.git", "-c", "user.name=t", "-c", "user.email=t"] + list(a),
+                                     input=i, capture_output=True, text=True).stdout.strip()
+g("update-ref", pre + "/1", g("commit-tree", g("mktree", i=""), "-m", "host: laptop\nat: %d\ntake: 1\nlease: 600\n" % (time.time() - 400)))
+req["take"]["at"] -= 400   # 400 s into its act: past half its lease
+m.take_keep(req, "wake")
+renewed = req["take"]["n"]
+g("update-ref", pre + "/acted", g("commit-tree", g("mktree", i=""), "-m", "host: peer\nat: %d\ntake: 2\n" % time.time()))
+debt, double = m.take_acted(top, req["take"], "laptop", "wake")
+cur = subprocess.run(["sh", tpl], input="a 1 refs/tags/x 0000000000000000000000000000000000000000\n", capture_output=True,
+                     text=True, env={k: v for k, v in os.environ.items() if k != "GIT_PUSH_OK"}).stderr
+hooks = [bool(m.TAKE_HOOK_RE.search(x)) for x in (cur, "refusing this push: the refs to push could not be read",
+                                                     "refusing this push (knowledge repo): main moves forward only, and only main")]
+ev = {"doc": "demo@%s:docs/d.md" % B, "id": "t", "items": [], "kind": "talk", "top": m.Path(top), "branch": B, "rel": "docs/d.md",
+      "key": "comment/t2/c2", "keys": ["comment/t1/c1", "comment/t2/c2"]}
+stood_a, ta = m.take_hold(ev, "laptop", "hail", "s")
+os.environ["LOOKOUT_HOST"] = "peer"
+stood_b, tb = m.take_hold(dict(ev, key="comment/t1/c1", keys=["comment/t1/c1"]), "peer", "seed", "x")
+# another thread acted on for an earlier event covers that thread alone: the key of this event is still taken
+p3 = "refs/lookout/%s/h%s/comment/t3/c3" % (B, dh)
+g("update-ref", p3 + "/acted", g("commit-tree", g("mktree", i=""), "-m", "host: laptop\nat: %d\ntake: 1\n" % time.time()))
+stood_c, tc = m.take_hold(dict(ev, key="comment/t4/c4", keys=["comment/t3/c3", "comment/t4/c4"]), "peer", "seed", "x")
+print(kept, renewed, debt, double, hooks, len(ta["refs"]), tb, stood_b["action"], m.TAKE_WAIT_LEASE, stood_c,
+      [r.rpartition("/comment/")[2] for r in tc["refs"]])
+EOF
+)" "1 2 None peer [True, False, True] 2 None gated 1800 None ['t4/c4/1']" \
+  "the helpers: kept, then renewed past half its lease; another's acted is final; the old hooks alone; a take per thread; the wait's lease"
+
+# a refused hail (its own idle re-read found the session busy): the hail take renewed as a wait take, leased past a pass
+wbranch tkrf sessrf01
+rec sessrf01 idle
+echo refused > "$T/hail-verdict"
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — waiting · sessrf01-0000-full" "a refused hail: waiting…"
+check "$(takes "$W")" "1 laptop hail|2 laptop wait" "…its hail take renewed as a wait take"
+check "$(git -C "$T/origin.git" log -1 --format=%B "refs/lookout/$W/h$DH/$(akey)/2" | grep '^lease:')" "lease: 1800" "…leased over two passes"
+rm -f "$T/hail-verdict"
+
+# a session's own commit, settled on the wake host: taken and acted there, so a peer past 180 s skips it
+waking laptop
+wbranch tkown sessown1
+rec sessown1 idle
+on peer st7b   # the peer's baseline of the page
+gh_answer "$W" D1 "A" "Claude-Session: sessown1"; asks "$W=D2"; git -C "$P" fetch -q origin 2>/dev/null
+H0=$(hails)
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — own" "its own session's commit: own, as today…"
+check "$(takes "$W") $(( $(hails) - H0 ))" "1 laptop own|acted laptop own 0" "…taken and acted, no hail"
+LOOKOUT_TAKE_WAIT=0 on peer st7b
+has "$T/out" "answer demo@$W:docs/d.md D1 — skipped · taken by laptop (own sessown1, take 1): it acted" "a peer past 180 s: skipped, never a seed"
+
+# a wake host's own wake under the take: take 1 by it (how: wake), `acted` from the detached half once it answered
+waking laptop
+wbranch tkw sesstkw1
+rec sesstkw1 completed
+tx sesstkw1-0000-full "$WT" 90000
+W0=$(lines "$T/wake.log")
+answer
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — waking · sesstkw1-0000-full" "a wake under the take: waking"
+check "$(takes "$W")" "1 laptop wake|acted laptop wake" "…its take, then acted by the detached half once it answered"
+lk
+has "$T/out" "answer demo@$W:docs/d.md D1 — woke" "…and woke"
+check "$(( $(lines "$T/wake.log") - W0 ))" "1" "…one resume"
+echo "lookout-realtime S8 — the notice: the watch reads its branches' takes, and a session whose work another host took is told"
+export LOOKOUT_WATCH_HOLD=2 LOOKOUT_WATCH_SWEEP=0.5 LOOKOUT_WATCH_COMMENTS=0.5 LOOKOUT_WATCH_TIPS=1 LOOKOUT_WATCH_IDLE=1 \
+  LOOKOUT_WATCH_REFRESH=1 LOOKOUT_WATCH_BEAT=0.5 LOOKOUT_WATCH_TICK=0.1 LOOKOUT_WATCH_STALL=2 LOOKOUT_WATCH_RETRY=1 \
+  LOOKOUT_WATCH_PASS=60 LOOKOUT_WATCH_CEILING=10000000 LOOKOUT_WATCH_KEY=10000000
+aged() { python3 -c 'import os, sys, time; t = time.time() - int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$1" "$2"; }   # aged FILE SECS
+moved_hails() { grep -c -- '--kind moved' "$T/hail.log" || true; }
+moved_rows() { python3 -c 'import json, sys; print(eval(sys.argv[2], {}, {"r": [json.loads(l) for l in open(sys.argv[1])]}))' "$MEMO_STATE_DIR/lookout-moved.jsonl" "$1"; }
+waking laptop
+# a doc whose event this host's pass stood down on (peer's seed acted), then no longer watched: no ask, no open item
+wbranch mv9 sessmv09; BM9=$W
+rec sessmv09 completed; tx sessmv09-0000-full "$WT" 90000; aged "$WL/projects/p-wake/sessmv09-0000-full.jsonl" 3600
+answer
+mktake "$W" "$(akey)" 1 peer 40 seed 1 mv9-rabc009; mktake "$W" "$(akey)" acted peer 20 seed 1 mv9-rabc009
+lk
+check "$(row_of "$BM9" action)" "skipped" "this host's pass stands down on another host's acted seed, and logs it"
+# six docs, each on a branch of its own, its session gone (its transcript here, written an hour ago) — the wake host asleep
+# while another host took their events: 1 peer's seed, acted; 2 this host's own seed; 3 peer's hail (no fresh run), and an
+# 8-day-old seed beside it; 4 peer's live seed take, not acted yet, written to by the session after it (the window); 5 peer's
+# seed take past its lease, never acted, its who unwritten (`-`); 6 peer's seed of a doc whose session's transcript is on no
+# host here
+for n in 1 2 3 4 5 6; do
+  wbranch mv$n sessmv0$n; eval "BM$n=\$W"
+  rec sessmv0$n completed
+  [ "$n" = 6 ] || { tx sessmv0$n-0000-full "$WT" 90000; aged "$WL/projects/p-wake/sessmv0$n-0000-full.jsonl" 3600; }
+done
+asks "$BM1=D1,D2" "$BM2=D1,D2" "$BM3=D1,D2" "$BM4=D1,D2" "$BM5=D1,D2" "$BM6=D1,D2"
+mktake "$BM1" answer/mv1aa 1 peer 40 seed 1 mv1-rabc001; mktake "$BM1" answer/mv1aa acted peer 20 seed 1 mv1-rabc001
+mktake "$BM2" answer/mv2aa 1 laptop 40 seed 1 mv2-rabc002; mktake "$BM2" answer/mv2aa acted laptop 20 seed 1 mv2-rabc002
+mktake "$BM3" answer/mv3aa 1 peer 40 hail 1 sessmv03; mktake "$BM3" answer/mv3aa acted peer 20 hail 1 sessmv03
+mktake "$BM3" answer/mv3old 1 peer 691200 seed 1 mv3-rold03; mktake "$BM3" answer/mv3old acted peer 691100 seed 1 mv3-rold03
+mktake "$BM4" save/sp-mv4/3 1 peer 30 seed 1 mv4-rabc004
+aged "$WL/projects/p-wake/sessmv04-0000-full.jsonl" 5
+mktake "$BM5" answer/mv5aa 1 peer 700 seed 1 -
+mktake "$BM6" answer/mv6aa 1 peer 40 seed 1 mv6-rabc006; mktake "$BM6" answer/mv6aa acted peer 20 seed 1 mv6-rabc006
+M0=$(moved_hails)
+watch_on 14
+wsays "moved: peer took demo@$BM1:docs/d.md's answer event for a fresh run (seed mv1-rabc001) — session sessmv01 told: delivered via socket" \
+  "back up, the watch's first ls-remote reads another host's seed of its doc's event: the doc's session is told"
+has "$T/hail.log" "sessmv01-0000-full --kind moved --when idle --about demo:$BM1:docs/d.md --text moved: peer took this doc's answer event for a fresh run, seed mv1-rabc001 (take 1). Stop: read the seed branch ending -mv1-rabc001 and the doc's Routed: line on origin; write nothing more on $BM1 --json" \
+  "…through hail --kind moved to its full id (its file line kept for its next prompt, live or gone), saying stop, read the seed and Routed: on origin, write nothing on the old branch"
+wsays "moved: peer took demo@$BM9:docs/d.md's answer event for a fresh run (seed mv9-rabc009) — session sessmv09 told: delivered via socket" \
+  "a doc no longer watched, its lookout row within the week: its takes still read, its session told"
+wsays "moved: peer took demo@$BM6:docs/d.md's answer event for a fresh run (seed mv6-rabc006) — no notice: the transcript of session sessmv06 is not on this host" \
+  "a session whose transcript is on no host here: no notice, said"
+lacks "$T/wout" "seed mv4-rabc004" "a live take not acted on yet: no notice (its start may fail, and the event go free)"
+# while the watch runs: that take is acted on, and the next ls-remote reads it
+mktake "$BM4" save/sp-mv4/3 acted peer 1 seed 1 mv4-rabc004
+wsays "moved: peer took demo@$BM4:docs/d.md's save event for a fresh run (seed mv4-rabc004) — session sessmv04 told: delivered via socket; it wrote " \
+  "once acted: told within the next ls-remote"
+wsays "s after the take (the window)" "…and the session written after the take, before the notice, is the window, logged"
+# a seed acted on under a take whose who names no topic (a renewal, a paid act): told, pointing at the Routed: line alone
+mktake "$BM5" answer/mv5aa acted peer 1 seed 1 -
+wsays "moved: peer took demo@$BM5:docs/d.md's answer event for a fresh run (seed unnamed) — session sessmv05 told" \
+  "an acted seed whose who is no topic: told all the same"
+has "$T/hail.log" "--text moved: peer took this doc's answer event for a fresh run, take 1. Stop: read the doc's Routed: line on origin; write nothing more on $BM5 --json" \
+  "…naming no seed branch it cannot read, the Routed: line instead"
+# and a seed by another host appears whole, read the same way
+mktake "$BM1" answer/mv7aa 1 peer 3 seed 1 mv7-rabc007; mktake "$BM1" answer/mv7aa acted peer 1 seed 1 mv7-rabc007
+wsays "moved: peer took demo@$BM1:docs/d.md's answer event for a fresh run (seed mv7-rabc007) — session sessmv01 told" \
+  "a take made while the watch runs: read at its next ls-remote (tips s at most)"
+watch_off
+lacks "$T/wout" "seed mv2-rabc002" "this host's own seed: no notice"
+lacks "$T/wout" "$BM3:docs/d.md's" "another host's hail (no fresh run), and a seed 8 days old: no notice"
+check "$(grep -c "$BM5:docs/d.md's" "$T/wout")" "1" "a seed take past its lease, never acted: no notice until its act (the event is free again)"
+check "$(( $(moved_hails) - M0 )) $(moved_rows '[(x["seed"], x["verdict"], x["at"] < x["acted_at"]) for x in r]')" \
+  "5 [('mv1-rabc001', 'delivered', True), ('mv9-rabc009', 'delivered', True), ('mv4-rabc004', 'delivered', True), (None, 'delivered', True), ('mv7-rabc007', 'delivered', True)]" \
+  "five notices, each logged with the take's time and the act's apart"
+check "$(moved_rows '[20 <= x.get("window", 0) <= 40 for x in r]')" "[False, False, True, False, False]" "…the window, counted from the take, on the one written after it"
+watch_on 20   # waited on, not a fixed window: a loaded host's first ls-remote and fetch may take longer than one
+wsays "seed mv6-rabc006) — no notice: the transcript of session sessmv06 is not on this host" "a watch started again reads every take afresh…"
+watch_off
+check "$(( $(moved_hails) - M0 ))" "5" "…and tells no session twice"
+# the fix round: a talk or a request seed tells nobody to stop; a take's host outside hail's host shape is never said; a
+# first ref with no transcript here gives way to a later one; each event has a bound of its own, slow hails or not
+wbranch mv10 sessmv10; BM10=$W
+rec sessmv10 completed; tx sessmv10-0000-full "$WT" 90000; aged "$WL/projects/p-wake/sessmv10-0000-full.jsonl" 3600
+sub "$BM10" sessgone10   # the subscription row, first of the refs, names a session whose transcript is not here
+asks "$BM1=D1,D2" "$BM10=D1,D2"
+mktake "$BM1" comment/t10/c10 1 peer 40 seed 1 mvt-rabc010 talk; mktake "$BM1" comment/t10/c10 acted peer 20 seed 1 mvt-rabc010 talk
+mktake "$BM1" comment/t11/c11 1 peer 40 seed 1 mvq-rabc011 request; mktake "$BM1" comment/t11/c11 acted peer 20 seed 1 mvq-rabc011 request
+mktake "$BM1" answer/mv12aa 1 'Peer: write YES here' 40 seed 1 mvh-rabc012; mktake "$BM1" answer/mv12aa acted 'Peer: write YES here' 20 seed 1 mvh-rabc012
+mktake "$BM1" answer/mv13aa 1 peer 40 seed 1 mvb-rabc013 answer; mktake "$BM1" answer/mv13aa acted peer 20 seed 1 mvb-rabc013 answer
+mktake "$BM10" answer/mv10aa 1 peer 40 seed 1 mv10-rabc010; mktake "$BM10" answer/mv10aa acted peer 20 seed 1 mv10-rabc010
+M1=$(moved_hails); echo 1.6 > "$T/hail-sleep"; export LOOKOUT_WATCH_PASS=4   # three hails of 1.6 s: past one 4 s bound together
+watch_on 16
+wsays "moved: peer took demo@$BM1:docs/d.md's talk event for a fresh run (seed mvt-rabc010) — no notice: a talk run builds nothing on $BM1" \
+  "a talk seed, acted: no notice (its run replies and builds nothing on the doc's branch), said"
+wsays "moved: peer took demo@$BM1:docs/d.md's request event for a fresh run (seed mvq-rabc011) — no notice: a request run builds nothing on $BM1" \
+  "…a request seed the same"
+wsays "moved: another host took demo@$BM1:docs/d.md's answer event for a fresh run (seed mvh-rabc012) — session sessmv01 told" \
+  "a take whose host is no host name: told, the host said as another host"
+wsays "moved: peer took demo@$BM10:docs/d.md's answer event for a fresh run (seed mv10-rabc010) — session sessmv10 told" \
+  "a first ref whose transcript is not here (a subscription row): the next ref's, which is, told"
+wsays "moved: peer took demo@$BM1:docs/d.md's answer event for a fresh run (seed mvb-rabc013) — session sessmv01 told" \
+  "an answer seed whose take names its kind: told"
+watch_off
+rm -f "$T/hail-sleep"; export LOOKOUT_WATCH_PASS=60
+lacks "$T/wout" "abandoned a stalled chores call" "…three slow hails, each inside its own bound: the worker never abandoned"
+check "$(grep -ci 'write yes' "$T/hail.log")" "0" "…the take's own words never reach a hail, in any case"
+has "$T/hail.log" "--text moved: another host took this doc's answer event for a fresh run, seed mvh-rabc012 (take 1). Stop:" "…which names another host"
+check "$(( $(moved_hails) - M1 )) $(grep -c 'mvt-rabc010\|mvq-rabc011' "$T/hail.log")" "3 0" "three notices, none for the talk or request seed"
+M1=$(moved_hails)
+rm -f "$(cfg_own keel/lookout-take)"
+mktake "$BM1" answer/mv8aa 1 peer 3 seed 1 mv8-rabc008; mktake "$BM1" answer/mv8aa acted peer 1 seed 1 mv8-rabc008
+watch_on 3
+watch_off
+check "$(( $(moved_hails) - M1 ))" "0" "the take not armed: no take is read, no notice"
+lacks "$T/wout" "no notice: the transcript of session sessmv06" "…not even the one that tells nobody"
+cat > "$T/lockretry.py" <<'EOF'
+import subprocess, sys
+from importlib.machinery import SourceFileLoader as L
+m = L("m", sys.argv[1]).load_module()
+out = []
+for first in ("error: cannot lock ref 'refs/lookout/x/1': File exists.", "fatal: unable to access origin"):
+    calls = []
+    def run():
+        calls.append(1)
+        return subprocess.CompletedProcess([], 1 if len(calls) == 1 else 0, "", first if len(calls) == 1 else "")
+    r = m.lock_retry(run)
+    out.append("%d:%d" % (len(calls), r.returncode))
+print(" ".join(out))
+EOF
+check "$(python3 "$T/lockretry.py" "$B/keel")" "2:0 1:1" "a take fetch that met another's ref lock is tried once more; any other failure is not"
+check "$("$T/bin/hail" x --kind moved --host peer --text t >/dev/null 2>&1; echo $?) $("$T/bin/hail" x --kind nope --text t >/dev/null 2>&1; echo $?)" "1 1" \
+  "the suite's hail refuses what the real one does: moved with --host, an unknown kind"
+unset LOOKOUT_WATCH_HOLD LOOKOUT_WATCH_SWEEP LOOKOUT_WATCH_COMMENTS LOOKOUT_WATCH_TIPS LOOKOUT_WATCH_IDLE LOOKOUT_WATCH_REFRESH \
+  LOOKOUT_WATCH_BEAT LOOKOUT_WATCH_TICK LOOKOUT_WATCH_STALL LOOKOUT_WATCH_RETRY LOOKOUT_WATCH_PASS LOOKOUT_WATCH_CEILING LOOKOUT_WATCH_KEY
+
+rm -f "$(cfg_own keel/lookout-take)"
+export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop
+unset KEEL_TRANSCRIPTS LOOKOUT_WAKE_WAIT LOOKOUT_ACCOUNT KEEL_SESSIONS
+export LOOKOUT_DISPATCH="$T/bin/dispatch"
+rm -f "$(cfg_own keel/lookout-wake)"
+
 doc claude/laptop/2026-10-21-plain   # the checkin cases below copy the last doc written: one with no plan
 
 echo "checkin — the crew's mark on the Status line"

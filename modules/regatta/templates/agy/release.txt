@@ -1,0 +1,10 @@
+# The files of an agy-kit release, and nothing else but release-reader.txt's in one with the reader: libexec/agy-release
+# takes them from a published revision.
+LICENSE
+modules/atlas/bin/linked-notes
+modules/atlas/templates/agy/skills/recall/SKILL.md
+modules/atlas/templates/agy/skills/remember/SKILL.md
+modules/lighthouse/bin/agy-proof
+modules/regatta/bin/agy-kit
+modules/regatta/templates/agy/README.md
+modules/regatta/templates/agy/rules/regatta-agy.md

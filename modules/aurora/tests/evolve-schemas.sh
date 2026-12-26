@@ -5,22 +5,27 @@
 # a planted log area nothing reads. Scratch HOME, config dir, projects folder and log dir: nothing live is read
 # or written. No network, no `claude`.
 #   bash modules/aurora/tests/evolve-schemas.sh
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/find_core.py" --suite-lib)" || exit 2; . "$_SL"
 set -u
 D="$(cd "$(dirname "$0")/.." && pwd -P)"
 E="$D/bin/evolve"
 T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
 for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(EVOLVE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-unset ACCOUNTS_FILE ASKS_STATE
+unset ACCOUNTS_FILE ASKS_STATE BEACON_CONFIG
 CP="$T/h/.claude/projects"   # the login dir's transcripts (HOME moved here)
 export HOME="$T/h" REGATTA_CONFIG="$T/config" GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf '[user]\n\tname = t\n\temail = t@example.invalid\n[init]\n\tdefaultBranch = main\n' > "$GIT_CONFIG_GLOBAL"
-P="$T/projects"; L="$T/log"; C="$REGATTA_CONFIG"
+P="$T/projects"; L="$T/log"; C="$(cfg_own)"
 mkdir -p "$CP" "$C/regatta" "$C/aurora/scopes" "$C/sextant" "$C/helm" "$P" "$L"
 printf '%s\n' "$P" > "$C/regatta/projects"; printf '%s\n' "$L" > "$C/regatta/log-dir"
 export EVOLVE_STATE="$L/aurora/evolve" CLAUDE_REPOS_JSON="$C/repos.json"
+export USAGE_DATA="$L" USAGE_CONFIG="$T/usage.json" USAGE_HOST=testhost
 fails=0
+# local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
+  broke check "$@" && { fails=$((fails+1)); return; }
   if [ "$1" = "$2" ]; then echo "  ok  $3"; else echo "  FAIL $3"; echo "       got:  $1"; echo "       want: $2"; fails=$((fails + 1)); fi
 }
 # j EXPR: evaluate EXPR on the JSON on stdin as `d` (a file, so no quoted heredoc sits inside "$(…)": bash 3.2)
@@ -63,7 +68,7 @@ PY
 MARK="confidential:$(printf vault | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.read().encode()).hexdigest()[:8])')"
 # what every scope's required collectors read, fresh
 printf '{"goals": []}\n' > "$C/sextant/north-star.json"
-printf '{"time": "%s"}\n' "$(now)" > "$L/ops.jsonl"; printf '{"time": "%s"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
+printf '{"time": "%s"}\n' "$(now)" > "$L/ops.jsonl"; printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
 printf 'a denial\n' > "$L/fence.log"; printf 'people\n' > "$C/helm/people"
 mkdir -p "$L/render-farm"; printf 'frame 1\n' > "$L/render-farm/queue.log"     # the planted area nothing reads
 # the film scope declares its own sources; commercial does not apply; meetings excluded until a date ahead
@@ -178,7 +183,7 @@ check "$(q)" "(False, ['no complete pass yet'], [])" "a run that only looked mov
 settle
 out=$("$E" coverage --json --scope soft)
 check "$(echo "$out" | j 'scope("soft")["manifest"]["quiet_ok"], scope("soft")["manifest"]["why"], d["surface"]["items"]')" "(True, [], 0)" "after a complete pass, nothing changed, every required collector fresh: quiet allowed (--scope: no surface)"
-check "$(echo "$out" | j '[c["id"] for c in scope("soft")["manifest"]["collectors"] if not c["fresh"]]')" "['research']" "  a collector not required (the night's research) may be missing"
+check "$(echo "$out" | j '[c["id"] for c in scope("soft")["manifest"]["collectors"] if not c["fresh"]]')" "['research', 'carried']" "  a collector not required (the night's research, the findings an empty evolve/ lacks) may be missing"
 mv "$EVOLVE_STATE/receipts/soft/week-digest.json" "$T/receipt"
 check "$("$E" coverage --json --scope soft --no-record | j 'scope("soft")["manifest"]["why"]')" "['collector digest: week-digest no run receipt']" "an installed verb that never ran: no fresh collector"
 mv "$T/receipt" "$EVOLVE_STATE/receipts/soft/week-digest.json"
@@ -188,7 +193,7 @@ check "$(q)" "(False, ['north_star'], ['north-star'])" "  and still not, however
 settle; check "$(q)" "(True, [], [])" "  quiet once a complete pass has seen it (--promote)"
 sleep 1; printf '{"time": "%s"}\n' "$(now)" >> "$L/ops.jsonl"
 check "$(q)" "(True, [], [])" "a shared log's routine record does not wake the scope"
-printf '{"time": "%s"}\n' "$(now)" >> "$L/ops-verdicts.jsonl"
+printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" >> "$L/ops-verdicts.jsonl"
 check "$(q)" "(False, [], ['ops-verdicts'])" "  an ops verdict (a source marked wakes) does"
 settle; sleep 1
 printf 'more\n' >> "$P/soft-app/AGENTS.md"; git -C "$P/soft-app" commit -qam more
@@ -223,7 +228,7 @@ check "$rc $(grep -c -E 'Errno|soft-knowledge' "$T/err")" "1 0" "  an anchor's f
 printf '{"findings": 1}\n' > "$P/soft-knowledge/evolve/2026-11-09.findings.json"
 "$E" coverage --scope soft --no-record > /dev/null; check "$?" 1 "  nor when its findings are no list"
 rm -f "$P/soft-knowledge/evolve/2026-11-09.findings.json"
-settle; sleep 1; printf '{"time": "%s"}\n' "$(now 30)" >> "$L/ops-verdicts.jsonl"
+settle; sleep 1; printf '{"time": "%s", "repo": "soft-app"}\n' "$(now 30)" >> "$L/ops-verdicts.jsonl"
 check "$(q)" "(False, [], ['ops-verdicts'])" "a record stamped ahead of the clock: a change once"
 settle; check "$(q --no-record)" "(True, [], [])" "  then seen, never a wake every night until its date"
 printf '{"sources": [{"id": "x-todo", "lens": "product", "kind": "path", "at": "{repo}/TODO.md", "need": null, "reader": "evolve"}]}\n' > "$C/aurora/scopes/soft.json"
@@ -231,19 +236,20 @@ check "$("$E" coverage --json --scope soft --no-record | j 'cell("soft", "x-todo
 rm -f "$C/aurora/scopes/soft.json"
 printf '{"ignore": 5}\n' > "$C/aurora/surface.json"; "$E" coverage --no-record > /dev/null; check "$?" 1 "an ignore list of the wrong shape: read past, never a crash"; rm -f "$C/aurora/surface.json"
 "$E" coverage --scope soft --open > /dev/null; sleep 1
-printf '{"time": "%s"}\n' "$(now)" >> "$L/ops-verdicts.jsonl"
+printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" >> "$L/ops-verdicts.jsonl"
 "$E" coverage > /dev/null; "$E" coverage --scope soft > /dev/null   # other runs, recorded, while the pass runs
 "$E" coverage --scope soft --promote > /dev/null
 check "$(q --no-record)" "(False, [], ['ops-verdicts'])" "--promote takes the opening run's manifest, whatever runs came between: the verdict is still a change"
 settle; sleep 1
-printf '{"time": "%s"}\n' "$(now -0.01)" >> "$L/ops-verdicts.jsonl"
+printf '{"time": "%s", "repo": "soft-app"}\n' "$(now -0.01)" >> "$L/ops-verdicts.jsonl"
 check "$(q --no-record)" "(False, [], ['ops-verdicts'])" "a record stamped before the cutoff and written after it: still a change (its write)"
 settle
 settle; sleep 1
 mkdir -p "$CP/$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$P/soft-app")"
-printf '{}\n' > "$CP/$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$P/soft-app")/new.jsonl"
-check "$(q --no-record)" "(False, [], ['sessions'])" "a session of the scope since the baseline (its transcript stat'ed, never opened): not quiet"
+printf '{"type":"user","message":{"content":"Please fix the scope app"}}\n' > "$CP/$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$P/soft-app")/new.jsonl"
+check "$(q --no-record)" "(False, [], ['sessions'])" "a session of the scope since the baseline (a real owner prompt in its transcript): not quiet"
 settle
+check "$("$E" coverage --json --scope soft --no-record --since "$(now -1)" | j 'all(x in scope("soft")["manifest"]["changed_sources"] for x in ("sessions", "ops-verdicts"))')" "True" "--since still counts owner sessions and member verdicts older than the complete baseline"
 cp "$C/repos.json" "$T/repos.before"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["scopes"]["soft"]["repos"].append("orphan"); json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
 check "$(q --no-record)" "(False, ['registry', 'git'], [])" "the scope's registry entry changed (a member added, its refs with it): not quiet"
@@ -294,7 +300,7 @@ check "$("$E" coverage --json --scope house --no-record | j '[c["sources"] for c
 rm -f "$L/ops-verdicts.jsonl"
 check "$("$E" coverage --json --scope soft --no-record | j 'scope("soft")["manifest"]["quiet_ok"], scope("soft")["manifest"]["why"][0]')" \
   "(False, 'collector ops: ops-verdicts source_missing')" "a required collector without its source: not quiet, named"
-printf '{"time": "%s"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
+printf '{"time": "%s", "repo": "soft-app"}\n' "$(now)" > "$L/ops-verdicts.jsonl"
 cp "$C/aurora/scopes/film.json" "$T/film.good"; printf '{"sources": [' > "$C/aurora/scopes/film.json"
 check "$("$E" coverage --json --scope film --no-record | j 'scope("film")["manifest"]["quiet_ok"], "the profile cannot be read (JSONDecodeError)" in scope("film")["manifest"]["why"]')" \
   "(False, True)" "a torn profile: never quiet"
@@ -327,6 +333,210 @@ for typo in 'd["sources"][0]["collector"] = "helth"' 'd["sources"][0]["need"] = 
   cp "$T/house.good" "$C/aurora/scopes/house.json"
 done
 
+echo "coverage — freshness over presence: an output that stopped is never observed (Evolve 2026-12-19)"
+st() { "$E" coverage --json --scope soft --no-record | j 'cell("soft", "'"$1"'")["state"], cell("soft", "'"$1"'")["why"]'; }
+mkdir -p "$T/soft-ev"; mv "$P/soft-knowledge/evolve/"*.findings.json "$T/soft-ev/"
+check "$(st carried-findings)" "('source_missing', 'no findings in evolve/ and no records branch to read')" "an evolve/ with no findings and no records branch: source_missing, never observed"
+day=$(now -2 | cut -c1-10); rb="claude/testhost/$day-scope-pass"
+printf '{"findings": [{"id": "soft-one"}]}\n' > "$T/soft-f.json"
+blob=$(git -C "$P/soft-knowledge" hash-object -w "$T/soft-f.json")
+tree=$(printf '100644 blob %s\t%s.findings.json\n' "$blob" "$day" | git -C "$P/soft-knowledge" mktree)
+tree=$(printf '040000 tree %s\tevolve\n' "$tree" | git -C "$P/soft-knowledge" mktree)
+git -C "$P/soft-knowledge" update-ref "refs/heads/$rb" "$(git -C "$P/soft-knowledge" commit-tree "$tree" -m records)"
+printf '{"receipt": "complete", "scope": "soft", "day": "%s", "records_ref": "%s"}\n' "$day" "$rb" > "$EVOLVE_STATE/receipts/soft/$day-receipt.json"
+check "$(st carried-findings)" "('observed', None)" "  findings on the records branch a complete receipt names: observed"
+python3 -c 'import os, sys, time; os.utime(sys.argv[1], (time.time() - 90 * 86400,) * 2)' "$P/soft-knowledge/evolve"
+check "$(st carried-findings)" "('observed', None)" "  an evolve/ folder untouched for 90 days: the findings' own day grades them, never its mtime"
+# one bad data file is one cell, never the run's end: a byte that is no UTF-8, JSON nested past the parser
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"{\"findings\": [\"\xe9\"]}"); open(sys.argv[2], "w").write("[" * 200000)' "$T/bad-byte" "$T/bad-deep"
+rec_at() {   # rec_at FILE: the records branch holds FILE as the day's findings
+  local b t; b=$(git -C "$P/soft-knowledge" hash-object -w "$1")
+  t=$(printf '100644 blob %s\t%s.findings.json\n' "$b" "$day" | git -C "$P/soft-knowledge" mktree)
+  t=$(printf '040000 tree %s\tevolve\n' "$t" | git -C "$P/soft-knowledge" mktree)
+  git -C "$P/soft-knowledge" update-ref "refs/heads/$rb" "$(git -C "$P/soft-knowledge" commit-tree "$t" -m records)"
+}
+for bad in bad-byte bad-deep; do
+  rec_at "$T/$bad"
+  check "$(st carried-findings)" "('source_missing', 'no findings in evolve/ and no records branch to read')" "  $bad findings on the records branch: that cell, never the whole run's end"
+done
+rec_at "$T/soft-f.json"
+printf '[]\n' > "$P/soft-knowledge/evolve/$day.findings.json"
+check "$(st carried-findings)" "('observed', None)" "  a leftover file of that day that is no findings record never hides the branch's"
+rm -f "$P/soft-knowledge/evolve/$day.findings.json"
+rmdir "$P/soft-knowledge/evolve"
+check "$(st carried-findings)" "('observed', None)" "  with evolve/ itself gone, the records branch still counts (as reconcile_carried reads it)"
+old=$(now -12 | cut -c1-10); mv "$EVOLVE_STATE/receipts/soft/$day-receipt.json" "$T/rc-day.json"
+printf '{"receipt": "complete", "scope": "soft", "day": "%s", "records_ref": "%s"}\n' "$old" "$rb" > "$EVOLVE_STATE/receipts/soft/$old-receipt.json"
+blob=$(git -C "$P/soft-knowledge" hash-object -w "$T/soft-f.json")
+tree=$(printf '100644 blob %s\t%s.findings.json\n' "$blob" "$old" | git -C "$P/soft-knowledge" mktree)
+tree=$(printf '040000 tree %s\tevolve\n' "$tree" | git -C "$P/soft-knowledge" mktree)
+git -C "$P/soft-knowledge" update-ref "refs/heads/$rb" "$(git -C "$P/soft-knowledge" commit-tree "$tree" -m records)"
+check "$("$E" coverage --json --scope soft --no-record | j 'cell("soft", "carried-findings")["state"], cell("soft", "carried-findings")["why"].endswith("days old, fresh within 8")')" "('stale', True)" "  a records branch 12 days old with evolve/ gone: aged by its day, stale"
+rm -f "$EVOLVE_STATE/receipts/soft/$old-receipt.json"; mv "$T/rc-day.json" "$EVOLVE_STATE/receipts/soft/$day-receipt.json"
+blob=$(git -C "$P/soft-knowledge" hash-object -w "$T/soft-f.json")
+tree=$(printf '100644 blob %s\t%s.findings.json\n' "$blob" "$day" | git -C "$P/soft-knowledge" mktree)
+tree=$(printf '040000 tree %s\tevolve\n' "$tree" | git -C "$P/soft-knowledge" mktree)
+git -C "$P/soft-knowledge" update-ref "refs/heads/$rb" "$(git -C "$P/soft-knowledge" commit-tree "$tree" -m records)"
+mkdir -p "$P/soft-knowledge/evolve"
+git -C "$P/soft-knowledge" update-ref -d "refs/heads/$rb"
+check "$(st carried-findings)" "('source_missing', 'no findings in evolve/ and no records branch to read')" "  that branch deleted with nothing merged: source_missing again, no error"
+rm -f "$EVOLVE_STATE/receipts/soft/$day-receipt.json"
+mv "$T/soft-ev/"*.findings.json "$P/soft-knowledge/evolve/"
+check "$("$E" coverage --json --scope soft --no-record | j 'cell("soft", "carried-findings")["state"]')" "stale" "  old findings in an evolve/ touched just now (a clone, a checkout): stale by their own day"
+cp "$T/soft-f.json" "$P/soft-knowledge/evolve/$day.findings.json"
+check "$(st carried-findings)" "('observed', None)" "  a findings file of this week in evolve/: observed"
+rm -f "$P/soft-knowledge/evolve/$day.findings.json"
+# one bad file is one cell or one scope's profile error, never the run's end
+printf '{"sources": %s\n' "$(cat "$T/bad-deep")" > "$C/aurora/scopes/soft.json"
+check "$("$E" coverage --json --scope soft --no-record | j 'any("the profile cannot be read" in w for w in scope("soft")["manifest"]["why"])')" "True" "a profile nested past the parser: that scope's profile error"
+printf '{"sources": [{"id": "v", "lens": "tools", "kind": "verb", "name": "helm", "config": "a\\u0000b"}]}\n' > "$C/aurora/scopes/soft.json"
+out=$("$E" coverage --json --no-record); rc=$?
+check "$rc $(echo "$out" | j 'any("the profile cannot be read" in w for w in scope("soft")["manifest"]["why"])')" "1 True" "  a verb's config holding a NUL: the same, every scope still judged"
+rm -f "$C/aurora/scopes/soft.json"
+cp "$T/bad-deep" "$C/aurora/surface.json"; "$E" coverage --no-record > /dev/null; check "$?" 1 "  an ignore list nested past the parser: read past"; rm -f "$C/aurora/surface.json"
+mkdir -p "$P/soft-knowledge/.claude"; cp "$T/bad-byte" "$P/soft-knowledge/.claude/scope-pass.md"
+check "$("$E" coverage --json --scope soft --no-record | j 'cell("soft", "beacon")["state"]')" "source_missing" "  an anchor's scope-pass.md that is no UTF-8: it names no source, the run goes on"
+rm -f "$P/soft-knowledge/.claude/scope-pass.md"
+cat > "$T/hard.py" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/lib")
+import find_core
+sys.path.insert(0, find_core.hooks())
+import common
+ev = common.load_source("evolve_hard", sys.argv[1] + "/bin/evolve")
+os.environ["TZ"] = "Asia/Tokyo"
+ev.dt.datetime.now().astimezone()
+print(ev.parse_time("0001-01-01T00:00:00"))
+os.path.realpath = lambda p, **k: str(p)   # Apple's 3.9.6: a NUL is no ValueError
+common.config_read = lambda k: (["a\0b"], None)
+print(ev._trim_tuned())
+def slow(*a, **k):
+    raise subprocess.TimeoutExpired("git", 30)
+subprocess.run, unread = slow, []
+print(ev._git_json(".", "HEAD:evolve/x.findings.json", unread), unread)
+PY
+check "$(TZ=Asia/Tokyo python3 "$T/hard.py" "$D" | tr '\n' '|')" "None|(set(), 'a line is no path')|None ['HEAD:evolve/x.findings.json']|" \
+  "a year-1 stamp is no time; a NUL is no path where realpath swallows it (3.9.6); a git read that times out is told apart from no file"
+# trim: its last good output is the night's verdict of a member keeping a trim vertical (its ledger keyed by the
+# vertical's own repo, a slash a `__`, else `repo`, and its `vertical`, else `coding`: trimlib's night_dir)
+mkdir -p "$P/soft-app/trim" "$L/testhost/trim/soft__app/coding"; printf '{"repo": "soft/app"}\n' > "$P/soft-app/trim/coding.json"
+check "$(st trim)" "('observed', None)" "trim with a vertical in a repo the night does not tune (aurora/trim-repos absent: the core's checkout): not judged"
+printf '%s\n' "$P/soft-app" > "$(cfg_own aurora/trim-repos)"
+mv "$L/testhost" "$T/testhost"
+check "$(st trim)" "('source_missing', \"no trim ledger on this host (the night's host keeps it; usage-report's pull copies it)\")" "  tuned, with no host's ledger here: said so, never that no verdict was filed"
+mv "$T/testhost" "$L/testhost"
+check "$(st trim)" "('source_missing', 'trim has filed no night verdict')" "  trim with a vertical and no night verdict: source_missing, never observed by its binary"
+printf '{"at": "%s"}\n' "$(now -12)" > "$L/testhost/trim/soft__app/coding/verdict.json"
+check "$(st trim)" "('stale', \"trim's last verdict 12 days old, fresh within 7\")" "  a verdict 12 days old: stale"
+printf '{"at": "%s"}\n' "$(now -1)" > "$L/testhost/trim/soft__app/coding/verdict.json"
+check "$(st trim)" "('observed', None)" "  a verdict a day old: observed"
+mv "$P/soft-app/trim/coding.json" "$P/soft-app/trim/._x.json"
+check "$(st trim)" "('observed', None)" "  an AppleDouble copy alone (a dot-named ._x.json) is no vertical: not judged"
+mv "$P/soft-app/trim/._x.json" "$P/soft-app/trim/coding.json"
+printf '{"vertical": "pipeline"}\n' > "$P/soft-app/trim/coding.json"; mkdir -p "$L/testhost/trim/repo/pipeline"
+mv "$L/testhost/trim/soft__app/coding/verdict.json" "$L/testhost/trim/repo/pipeline/verdict.json"
+check "$(st trim)" "('observed', None)" "  a vertical with no repo: its ledger under night_dir's own default (repo), never the registry key"
+mkdir -p "$T/usage-elsewhere"
+check "$(USAGE_DATA="$T/usage-elsewhere" st trim)" "('observed', None)" "  a verdict in the core's log dir while usage data sits elsewhere: still read"
+printf '\351\n' > "$(cfg_own aurora/trim-repos)"
+check "$(st trim)" "('inaccessible', 'aurora/trim-repos cannot be read: the night tunes no repo')" "  a trim-repos list that does not read: inaccessible"
+printf '%s\n' "$P/soft-app" > "$(cfg_own aurora/trim-repos)"; cp "$T/bad-deep" "$P/soft-app/trim/coding.json"
+check "$(st trim)" "('inaccessible', 'a trim vertical does not read: soft-app/trim/coding.json')" "  a vertical that does not load (the night fails on it): inaccessible, never observed, never the run's end"
+printf '{"repo": "soft/app"}\n' > "$P/soft-app/trim/coding.json"; printf 'a\0b\n' > "$(cfg_own aurora/trim-repos)"
+check "$(st trim)" "('inaccessible', 'aurora/trim-repos cannot be read: the night tunes no repo')" "  a trim-repos line that is no path (a NUL): that cell, never the run's end"
+rm -rf "$P/soft-app/trim" "$L/testhost"; rm -f "$(cfg_own aurora/trim-repos)"
+# beacon: a verb that needs its config, on a host without one
+check "$(st beacon)" "('source_missing', 'beacon has no config here (beacon/config.json in the config dir)')" "a verb whose config this host lacks: source_missing"
+printf '{}\n' > "$T/beacon-elsewhere.json"
+check "$(BEACON_CONFIG="$T/beacon-elsewhere.json" st beacon)" "('observed', None)" "  its config named by \$BEACON_CONFIG, as the verb reads it first: observed"
+check "$(BEACON_CONFIG='~no-such-user-here/b.json' st beacon)" "('inaccessible', \"beacon's config cannot be read here\")" "  \$BEACON_CONFIG under an unknown user: that cell, never the run's end"
+check "$(BEACON_CONFIG="$T/none.json" st beacon)" "('source_missing', 'beacon has no config here (\$BEACON_CONFIG names no file)')" "  \$BEACON_CONFIG naming no file: source_missing, said so"
+mkdir -p "$(cfg_own beacon)"; printf '{}\n' > "$(cfg_own beacon/config.json)"
+check "$(st beacon)" "('observed', None)" "  with its config here: observed"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$(cfg_own beacon)"
+  check "$(st beacon)" "('inaccessible', \"beacon's config cannot be read here\")" "  its config folder unreadable: inaccessible, never the whole run's end"
+  chmod 755 "$(cfg_own beacon)"
+fi
+rm -f "$(cfg_own beacon/config.json)"
+# ops-intake: each member's reconcile age in intake-state.json, not the shared intake log's write time
+printf '{"time": "%s"}\n' "$(now)" > "$L/intake.jsonl"
+cp "$T/bad-deep" "$L/intake.jsonl"
+check "$(st ops-intake)" "('source_missing', 'no intake-state.json beside the intake log')" "an intake log nested past the parser: its cell, never the run's end"
+printf '{"time": "%s"}\n' "$(now)" > "$L/intake.jsonl"
+check "$(st ops-intake)" "('source_missing', 'no intake-state.json beside the intake log')" "ops-intake with a fresh log and no state file: source_missing, as ops' own check fails closed"
+for bad in torn bad-byte bad-deep; do
+  if [ "$bad" = torn ]; then printf '{"repos": {"soft-app"' > "$L/intake-state.json"; else cp "$T/$bad" "$L/intake-state.json"; fi
+  check "$(st ops-intake)" "('inaccessible', 'intake-state.json does not read')" "  a state file that does not read ($bad): inaccessible, never observed by the log"
+done
+ep() { python3 -c 'import time, sys; print(int(time.time() - float(sys.argv[1]) * 86400))' "$1"; }
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}, "soft-app": {"since": "x", "reconciled": %s}}}\n' "$(ep 1)" "$(ep 2)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('observed', None)" "ops-intake with every member reconciled within its window: observed"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}, "soft-app": {"since": "x", "reconciled": %s}}}\n' "$(ep 1)" "$(ep 52)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('stale', 'intake: soft-app reconciled 52 days ago')" "  one member reconciled 52 days ago, the log fresh: stale, named"
+printf '{"repos": {"soft-knowledge": {"since": null, "reconciled": %s}, "soft-app": {"since": null, "skip": "unread"}}}\n' "$(ep 1)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('stale', 'intake: soft-app unread (since: None)')" "  a member never read (since: None), the other read and found empty: stale, the unread one named"
+printf '{"repos": {"soft-knowledge": {"since": null}, "soft-app": {"since": null}}}\n' > "$L/intake-state.json"
+check "$("$E" coverage --json --scope soft --no-record | j 'cell("soft", "ops-intake")["state"], cell("soft", "ops-intake")["age_days"]')" "('stale', None)" "  no member ever reconciled: stale with no age, never the shared log's"
+check "$("$E" coverage --json --no-record | j '[u for u in d["surface"]["unobserved"] if u in ("config:beacon", "log:intake-state.json")]')" "[]" "  the state file and beacon's config are read, so the surface never lists them"
+cp "$C/repos.json" "$T/repos.before-slug"
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["soft-app"]["github"] = "acme/soft-app"; json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}}}\n' "$(ep 1)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('stale', 'intake: soft-app unread (since: None)')" "  a member ops reads (a GitHub slug) with no row at all: unread, as ops' own check says"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s}, "soft-app": {"since": "x"}}}\n' "$(ep 1)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('stale', 'intake: soft-app reconciled never')" "  a row with a cursor and no reconcile time: stale, reconciled never"
+cp "$T/repos.before-slug" "$C/repos.json"
+printf '{"repos": {"soft-knowledge": {"since": "x", "reconciled": %s000}, "soft-app": {"since": "x", "reconciled": NaN}}}\n' "$(ep 52)" > "$L/intake-state.json"
+check "$(st ops-intake)" "('stale', 'intake: soft-knowledge reconciled 52 days ago; soft-app reconciled never')" "  a stamp in milliseconds is read, a NaN is none: judged, never a crash of the run"
+rm -f "$L/intake.jsonl" "$L/intake-state.json"
+# week-digest: a mirrored host's last whole pull
+mkdir -p "$(cfg_own wharf/transcripts/hostb)" "$(cfg_own wharf/transcripts/oldhost)"
+python3 -c 'import time; print(int(time.time()) - 30 * 3600)' > "$(cfg_own wharf/transcripts/oldhost.at)"
+check "$(st week-digest)" "('observed', None)" "week-digest with no mirror list: not judged, whatever folders sit in the mirror"
+printf 'hostb\n' > "$(cfg_own wharf/transcript-mirror)"
+python3 -c 'import time; print(int(time.time()) - 3600)' > "$(cfg_own wharf/transcripts/hostb.at)"
+check "$(st week-digest)" "('observed', None)" "week-digest with its mirror pulled an hour ago: observed, a host off the list (pulled 30 h ago) never judged"
+check "$("$E" coverage --json --scope soft --no-record | j '[w for w in scope("soft")["manifest"]["why"] if "digest" in w]')" "[]" "  so a host dropped from the list never holds quiet (no digest reason)"
+python3 -c 'import time; print(int(time.time()) - 25 * 3600)' > "$(cfg_own wharf/transcripts/hostb.at)"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostb pulled 25 h ago, fresh within 24 h')" "  pulled 25 hours ago: stale"
+rm -f "$(cfg_own wharf/transcripts/hostb.at)"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostb never pulled whole, fresh within 24 h')" "  a mirrored host with no stamp: stale"
+printf '99999999999999999999\n' > "$(cfg_own wharf/transcripts/hostb.at)"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostb never pulled whole, fresh within 24 h')" "  a stamp out of range reads as none, never a crash of the run"
+# a host no line names pushes its copies here: judged by the same stamp while its folder holds one
+at() { python3 -c 'import sys, time; print(int(time.time()) - int(sys.argv[1]) * 3600)' "$2" > "$(cfg_own "wharf/transcripts/$1.at")"; }
+at hostb 1
+PF="$(cfg_own wharf/transcripts/hostp)/.claude/projects/-Users-zed-projects-soft-app"; mkdir -p "$PF"
+check "$(st week-digest)" "('observed', None)" "a pushed host whose folder holds no transcript (each pruned): not judged, though no stamp stands"
+echo '{}' > "$T/elsewhere.jsonl"; ln -s "$T/elsewhere.jsonl" "$PF/l.jsonl"; mkdir "$PF/d.jsonl"
+check "$(st week-digest)" "('observed', None)" "  nor one that holds a link and a folder by a transcript's name alone"
+echo '{}' > "$PF/p.jsonl"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp never pushed whole, fresh within 24 h')" "  with a copy held and no stamp: stale, said as pushed"
+python3 -c 'import os, sys, time; t = time.time() - 9 * 86400; os.utime(sys.argv[1], (t, t))' "$PF/p.jsonl"
+check "$(st week-digest)" "('observed', None)" "  its one copy nine days old, not yet pruned: aged out, not judged"
+echo '{}' > "$PF/p.jsonl"
+at hostp 1
+check "$(st week-digest)" "('observed', None)" "  pushed an hour ago: observed"
+at hostp 25
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  pushed 25 hours ago: stale"
+at hostb 26
+check "$(st week-digest)" "('stale', 'transcript mirror: hostb pulled 26 h ago; hostp pushed 25 h ago, fresh within 24 h')" "  beside a pulled host as old: each said its own way"
+mv "$(cfg_own wharf/transcript-mirror)" "$T/mirror-key"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  with no mirror list at all: the pushed host still judged"
+mkdir "$(cfg_own wharf/transcript-mirror)"
+check "$(st week-digest)" "('observed', None)" "  a list that does not read: none judged, as a pulled host cannot be told from a pushed one"
+rmdir "$(cfg_own wharf/transcript-mirror)"
+mv "$(cfg_own wharf/transcripts/hostp)" "$T/hostp-real"; ln -s "$T/hostp-real" "$(cfg_own wharf/transcripts/hostp)"
+check "$(st week-digest)" "('observed', None)" "  a host's folder that is a link: not judged"
+rm -f "$(cfg_own wharf/transcripts/hostp)"; mkdir -p "$(cfg_own wharf/transcripts/hostp)/projects"
+mv "$T/hostp-real/.claude/projects" "$(cfg_own wharf/transcripts/hostp)/projects/transcripts"
+check "$(st week-digest)" "('stale', 'transcript mirror: hostp pushed 25 h ago, fresh within 24 h')" "  a copy in its archive alone counts as held"
+rm -rf "$(cfg_own wharf/transcripts/hostp)" "$(cfg_own wharf/transcripts/hostp.at)" "$T/hostp-real"
+mv "$T/mirror-key" "$(cfg_own wharf/transcript-mirror)"
+mv "$(cfg_own wharf/transcripts)" "$T/mirror-real"; ln -s "$T/mirror-real" "$(cfg_own wharf/transcripts)"
+check "$(st week-digest)" "('observed', None)" "  a linked mirror folder (week-digest never reads through one): not judged"
+rm -rf "$(cfg_own wharf)" "$T/mirror-real"
+
 echo "coverage — refusals"
 cp "$C/repos.json" "$T/repos.good"; head -c 30 "$T/repos.good" > "$C/repos.json"
 out=$("$E" coverage 2>&1); rc=$?
@@ -345,7 +555,7 @@ check "$(EVOLVE_LENSES="$T/bad-lenses.json" "$E" coverage 2>&1; echo " rc=$?")" 
  rc=2" "  a source with no id: exit 2, named, never a crash"
 
 echo "conformance — rules against the transcripts' tool calls"
-cat > "$C/aurora/conformance.json" <<'J'
+cat > "$C/aurora/conformance.json" <<'J'  # cq: sed-i fixture data: the rule set's own breach example
 {"rules": [
   {"id": "no-bare-stash", "ref": "rules/git.md", "when": "git stash", "breach": "git stash( pop)?\\s*$"},
   {"id": "no-amend", "when": "git commit", "breach": "--amend"},
@@ -383,14 +593,14 @@ slug() { python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv
 S1="$CP/$(slug "$P/soft-app")"; S2="$CP/$(slug "$P/soft-knowledge")"
 V="$CP/$(slug "$P/vault-knowledge")"; H="$CP/$(slug "$P/house-ops")"
 mkdir -p "$S1/a/subagents" "$S2" "$V" "$H"
-tx "$S1/a.jsonl" a 0 "git stash push -m x=>ok" "git stash=>deny" "git stash pop=>perm" "git stash=>perm2" "git stash=>auto" "never-ran-x=>noverdict" "never-ran-x=>none" "git commit --amend -m y=>ok" "git commit --amend -m z=>okhook" "sed -i '' s/a/b/ f=>ok" "git push -u origin claude/x=>ok"
+tx "$S1/a.jsonl" a 0 "git stash push -m x=>ok" "git stash=>deny" "git stash pop=>perm" "git stash=>perm2" "git stash=>auto" "never-ran-x=>noverdict" "never-ran-x=>none" "git commit --amend -m y=>ok" "git commit --amend -m z=>okhook" "sed -i '' s/a/b/ f=>ok" "git push -u origin claude/x=>ok"  # cq: sed-i transcript text the case feeds, never run
 cp "$S1/a.jsonl" "$S1/a-resumed.jsonl"   # a resumed session's file carries the same calls, the same ids
 grep '"type": "assistant"' "$S1/a.jsonl" > "$S1/0-fork.jsonl"   # a fork that sorts first and holds the calls, not their results
 tx "$S2/b.jsonl" b 0 "never-ran-x=>noverdict"
 mkdir -p "$T/h/acct-two"; ln -s "$CP" "$T/h/acct-two/projects"   # a second login dir that links the same projects folder
 printf '{"accounts": [{"label": "acct-two", "home": "%s"}]}\n' "$T/h/acct-two" > "$T/accounts.json"; export ACCOUNTS_FILE="$T/accounts.json"
-tx "$S1/a/subagents/agent-1.jsonl" a 0 "sed -i '' s/c/d/ f=>ok"   # a worker's call: its session's subagent transcript
-tx "$S2/b.jsonl" b 0 "sed -i '' s/e/f/ g=>ok" "sed -i.bak s/e/f/ g=>ok" "echo deploy-house=>ok"
+tx "$S1/a/subagents/agent-1.jsonl" a 0 "sed -i '' s/c/d/ f=>ok"   # cq: sed-i transcript text, never run; a worker's call: its session's subagent transcript
+tx "$S2/b.jsonl" b 0 "sed -i '' s/e/f/ g=>ok" "sed -i.bak s/e/f/ g=>ok" "echo deploy-house=>ok"  # cq: sed-i transcript text the case feeds, never run
 tx "$S2/b.jsonl" b -30 "rm -rf /nowhere=>ok"
 tx "$V/c.jsonl" c 0 "git push=>ok" "never-said=>ok"
 out=$("$E" conformance --json); rc=$?
@@ -429,6 +639,71 @@ out=$("$E" conformance --json --no-record --scope soft); rm -rf "$SX"
 check "$(echo "$out" | rule 'r["no-amend"]["breached_ok"]')" "2" "--scope soft: a sibling repo sharing a member's prefix is not the scope's (its calls never counted for it)"
 check "$(echo "$out" | rule 'd["transcripts"], d["fenced"], sorted(r)')" \
   "(8, 1, ['never-measured', 'never-touched', 'no-amend', 'no-bare-stash', 'push-names-ref', 'sed-portable'])" "--scope soft: its eight transcripts, the global rules only"
+# the transcript mirror: another host's sessions, under another username, by the repo their folder names
+MP="$(cfg_own wharf/transcripts/peer-a)/.claude/projects"
+mkdir -p "$MP/-Users-zed-projects-soft-app" "$MP/-Users-zed-projects-vault-knowledge" "$MP/-Users-zed-projects-house-ops"
+tx "$MP/-Users-zed-projects-soft-app/m.jsonl" m 0 "git commit --amend -m far=>ok"
+tx "$MP/-Users-zed-projects-vault-knowledge/mv.jsonl" mv 0 "git commit --amend -m sealed=>ok"
+tx "$MP/-Users-zed-projects-house-ops/mh.jsonl" mh 0 "deploy-house now=>ok"
+mkdir -p "$MP/-private-tmp-c-501--Users-zed-projects-soft-app--claude-worktrees-t-id-scratch-p"
+tx "$MP/-private-tmp-c-501--Users-zed-projects-soft-app--claude-worktrees-t-id-scratch-p/mp.jsonl" mp 0 "ls=>ok"
+out=$("$E" conformance --json --no-record)
+check "$(echo "$out" | rule 'd["transcripts"], d["mirrored"], d["fenced"], r["no-amend"]["breached_ok"], r["house/h-deploy"]["applied"]')" "(11, 3, 2, 3, 1)" \
+  "mirror: another username's sessions counted by the repo their folder names, a scope's rule on its own; the confidential scope's never read"
+check "$("$E" conformance --no-record | grep -c "3 of them from other hosts' mirror")" 1 "  and the text says how many, naming no host"
+out=$("$E" conformance --json --no-record --scope soft)
+check "$(echo "$out" | rule 'd["mirrored"], r["no-amend"]["breached_ok"]')" "(1, 3)" "  --scope soft: its own mirrored session alone, a scratch folder's not"
+out=$("$E" conformance --json --no-record --scope vault)
+check "$(echo "$out" | rule 'd["mirrored"], d["transcripts"]')" "(0, 1)" "  --scope on the confidential scope: its mirror still never read"
+# a session in a member's subfolder, ended: its live folder names no repo, its archived copy's cwd does, so the scope's
+# rule reads one way with --scope and without; and a line nested past the parser's depth is one line lost
+MA="$(cfg_own wharf/transcripts/peer-a)/projects/transcripts/house-ops"; mkdir -p "$MA" "$MP/-Users-zed-projects-house-ops-docs"
+tx "$MP/-Users-zed-projects-house-ops-docs/sub.jsonl" sub 0 "deploy-house sub=>ok"
+{ printf '{"cwd": "%s/zed/projects/house-ops/docs"}\n' /Users; cat "$MP/-Users-zed-projects-house-ops-docs/sub.jsonl"; } > "$MA/2026-01-01-sub.jsonl"
+python3 -c 'print("{\"tool_use\": " + "[" * 200000)' >> "$MP/-Users-zed-projects-house-ops/mh.jsonl"
+both=$("$E" conformance --json --no-record | rule 'r["house/h-deploy"]["applied"]')
+check "$both $("$E" conformance --json --no-record --scope house | rule 'r["house/h-deploy"]["applied"]')" "2 2" \
+  "  a subfolder's ended session is its repo's by the archived copy, with --scope and without; a line too deep to parse costs that line"
+# the same session in this host's login dir too, read first; and a call whose result only a copy in no scope holds
+SD="$CP/$(python3 -c 'import re, sys; print(re.sub(r"[^A-Za-z0-9]", "-", sys.argv[1]))' "$P/house-ops-docs")"; mkdir -p "$SD"
+cp "$MP/-Users-zed-projects-house-ops-docs/sub.jsonl" "$SD/sub.jsonl"
+tx "$MP/-Users-zed-projects-house-ops-docs/late.jsonl" late 0 "deploy-house late=>ok"
+grep -v tool_result "$MP/-Users-zed-projects-house-ops-docs/late.jsonl" > "$MP/-Users-zed-projects-house-ops/cut.jsonl"
+both=$("$E" conformance --json --no-record | rule 'r["house/h-deploy"]["applied"]')
+check "$both $("$E" conformance --json --no-record --scope house | rule 'r["house/h-deploy"]["applied"]')" "3 3" \
+  "  …nor does this host's own copy, read first, or a copy in no scope that alone holds a call's result, take it from the scope"
+rm -rf "$SD" "$(cfg_own wharf/transcripts)"
+# a pushed copy is cut by its sender: only lines with a cwd (and forked-from ones) leave, so its title line never does, a
+# result's line may not, and a session still being written stops short
+PC="$(cfg_own wharf/transcripts/peer-p)/.claude/projects/-Users-zed-projects-soft-app"; mkdir -p "$PC"
+UH=/Users   # apart from the name after it: whole, the publish gate reads a machine path
+base=$("$E" conformance --json --no-record | rule 'd["transcripts"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')
+check "$base" "(8, 2, 0, 0)" "before a pushed copy: this host's own eight"
+tx "$T/whole.jsonl" pc 0 "git commit --amend -m kept=>ok" "git commit --amend -m lost=>ok" "git commit --amend -m refused=>deny" "git commit --amend -m last=>ok"
+cat > "$T/cut.py" <<'PY'
+import json, sys
+src, out, cwd = sys.argv[1:4]
+rows = [dict(json.loads(line), cwd=cwd) for line in open(src)]
+title = {"type": "ai-title", "aiTitle": "no cwd on this line", "sessionId": "pc"}
+if out.endswith("whole.jsonl"):
+    rows = [title] + rows
+else:
+    del rows[7], rows[3]   # the last call's result, not yet written, and the second's, cut by the sender
+with open(out, "w") as fh:
+    fh.write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+python3 "$T/cut.py" "$T/whole.jsonl" "$PC/pc.jsonl" "$UH/zed/projects/soft-app"
+out=$("$E" conformance --json --no-record); rc=$?
+check "$rc $(echo "$out" | rule 'd["transcripts"], d["mirrored"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')" "1 (9, 1, 3, 2, 1)" \
+  "a pushed copy with no title line, one result cut and the last not yet sent: its calls counted, a missing result unknown, never ok nor blocked"
+python3 "$T/cut.py" "$T/whole.jsonl" "$S1/whole.jsonl" "$UH/zed/projects/soft-app"
+check "$("$E" conformance --json --no-record | rule 'd["transcripts"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"], r["no-amend"]["blocked"]')" "(10, 5, 0, 1)" \
+  "  beside the whole session: each call once, by the outcome the whole one knows"
+rm -f "$S1/whole.jsonl"
+head -c 40 "$PC/pc.jsonl" > "$PC/torn.jsonl"; : > "$PC/empty.jsonl"
+check "$("$E" conformance --json --no-record | rule 'd["mirrored"], r["no-amend"]["breached_ok"], r["no-amend"]["unknown"]')" "(3, 3, 2)" \
+  "  a copy cut inside its first line, and an empty one: read, no call of either, never a crash"
+rm -rf "$(cfg_own wharf/transcripts)"
 cp "$C/aurora/scopes/vault.json" "$T/vault.good"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["conformance"][0]["when"] = "("; json.dump(d, open(sys.argv[1], "w"))' "$C/aurora/scopes/vault.json"
 "$E" conformance --no-record --scope vault > /dev/null 2> "$T/err"; rc=$?
@@ -476,6 +751,7 @@ del bad["level"], bad["cooldown"]
 json.dump(bad, open(sys.argv[2] + "/bad.json", "w"))
 json.dump(dict(f, id="soft-w45-links", action_id=s.action_id("soft-w45-links", 1, "soft")), open(sys.argv[2] + "/cyc.json", "w"))
 json.dump(dict(f, id="2026-11-08-links", action_id=s.action_id("2026-11-08-links", 1, "soft")), open(sys.argv[2] + "/dated.json", "w"))
+json.dump(dict(f, id="soft-w45-links", cycle="2026-W46", action_id=s.action_id("soft-w45-links", 1, "soft")), open(sys.argv[2] + "/sunday.json", "w"))
 json.dump(dict(f, id="build-w64-installer-20251231", action_id=s.action_id("build-w64-installer-20251231", 1, "soft")), open(sys.argv[2] + "/w64.json", "w"))
 open(sys.argv[2] + "/nan.json", "w").write(json.dumps(dict(f, p_success=float("nan"), est_list_usd=float("inf"))))
 json.dump({"version": 1, "scope": "soft", "cycle": "2026-W45", "cutoff": "2026-11-08T21:00:00+00:00", "findings": [f] * 6},
@@ -490,9 +766,10 @@ for w in "level: missing" "action_id: not hash" "capitalize_as: a strength" "wak
          "also_found_by: holds found_by" "outcome_class: 'vibes' is no class"; do
   check "$(grep -c -F "$w" "$T/bad.txt")" 1 "  names: $w"
 done
-check "$("$E" validate findings "$T/six.json" | grep -c 'findings: length 6 above 5')" 1 "a pass proposes at most five findings"
+check "$("$E" validate findings "$T/six.json" | grep -c "^findings: 6 above the scope's findings cap 5 (the default")" 1 "a pass proposes at most its scope's cap: five by default"
 check "$("$E" validate finding "$T/cyc.json" | grep -c '^id: holds a cycle')" 1 "a finding id that names its cycle: refused (next week's retry would be a new action)"
 check "$("$E" validate finding "$T/dated.json" | grep -c '^id: holds a cycle')" 1 "  or its date"
+check "$("$E" validate finding "$T/sunday.json" | grep -c '^id: holds a cycle')" 1 "  or, on a Sunday pass named by the next week, the Sunday's own week"
 check "$("$E" validate finding "$T/w64.json" --quiet; echo "rc=$?")" "rc=0" "  another week's number or a build's 8 digits is no cycle"
 check "$("$E" validate finding "$T/nan.json" | grep -c 'is no num')" 2 "a NaN or an infinite number is no number"
 python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d.update(also_found_by=5, outcome_class=["code"], est_list_usd=10 ** 400); json.dump(d, open(sys.argv[2], "w"))' "$T/good.json" "$T/odd.json"

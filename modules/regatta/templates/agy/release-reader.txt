@@ -1,0 +1,6 @@
+# What a release with the Messages reader holds beside release.txt's files: libexec/agy-release --reader takes them too.
+modules/imessage-rig/bin/imessage-rig
+modules/imessage-rig/window/window.m
+modules/imessage-rig/window/window.py
+modules/regatta/hooks/common.py
+modules/regatta/hooks/login_road.py
