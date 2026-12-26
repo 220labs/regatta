@@ -107,8 +107,17 @@ render` on the deck (method.md, section 5, "The calibrator").
   the document's body or its sidecar) and `"admiral": false` on a slide only the sent deck carries.
   Its last slide links the captain page by the URL the sidecar records. `pitch build <document.md>
   --deck commodore` writes it the first time; after that a plain `pitch build` rebuilds both decks.
+  Where every slide is `"admiral": false`, a plain build writes the sent deck from the start.
   Fifty words a slide, six blocks, three lines a block, nothing under 40 px: when a slide will not
-  fit, the detail belongs on the page, and the link takes the reader there.
+  fit, the detail belongs on the page, and the link takes the reader there. A text-only sent deck
+  builds and publishes as it is; no check counts visuals. A `bars` visual is refused by name
+  (`commodore.evidence` for one in the fence) in every build, check and publish until a chart can be held to a table in
+  the document: remove the chart and keep the table there. Other visual kinds and `key` callouts are
+  not available yet and are refused on build. When slides are added or dropped, `pitch build` merges
+  `deck.json`'s order while keeping your hand order and metadata (delete a dropped slide's file first;
+  the build names it); if an existing `deck.json` is torn
+  or malformed, `pitch build` refuses before writing anything (`deck.index`) — fix or delete
+  `deck.json` and rebuild.
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
   spoken deck) and `claims.commodore_must_appear` (the document and the sent deck), keyed by the

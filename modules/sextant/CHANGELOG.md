@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- pitch-visuals-redo S3: `pitch` registers `commodore.evidence` and refuses any `bars` visual by name
+  ("Chart evidence is unavailable. Remove the chart and keep the table in the document.") in `build_all`
+  (before `deck_source`), `check_documents` (even before a first build) and `publish`, on spoken or sent-only
+  slides and in `slides.json`; pending visual kinds and `key` callouts are also refused explicitly until
+  their steps land. `pitch build` validates and prepares every requested deck's `deck.json` ahead of any write:
+  a missing first index is created on success, added/dropped/duplicate slide ids merge into `order` while
+  keeping hand order and metadata, and a torn or malformed `deck.json` exits 1 with `deck.index` and a repair
+  instruction leaving every deck untouched. The index is replaced whole, never cut short by a failed write, and
+  `pitch build --check` exits 1 where a build would write it. A plain first build of a sent-only fence writes the commodore deck;
+  lone surrogate escapes in slides are refused without writing, lone escapes in index titles stay ASCII on
+  merge, CLI streams use `backslashreplace`, `check_folder_deck` validates `order`, `sections`, `faces` and
+  duplicate ids without tracebacks, `deck_stylesheets` accepts a null `href`, and no check counts visuals
+  (a legacy `commodore.min_visual_share` loads with no effect).
 - `navigate companions` installs its hourly job as `dev.220labs.navigate.companions`. `--install` and `--remove` first boot
   out the job under its old label and delete its plist, so a Mac never runs two passes an hour; an old job that will not go
   stops `--install` before it touches the new one, and `calendar --status` names it.

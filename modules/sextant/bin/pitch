@@ -21,10 +21,12 @@ reads a crash as a finding (AGENTS.md's trap: a probe's "refuse" exit must not b
 or, for the admiral alone, the export's content file (`slides.json`) beside the deck, never both. A
 deck folder builds that deck; a document builds `--deck admiral` (the spoken deck), `commodore` (the
 sent one, from the fence only) or `all`, and by default the admiral plus the commodore once its folder
-exists, so a corrected fence rebuilds both. Every deck named is built in memory first: when any slide
+exists, so a corrected fence rebuilds both (the commodore alone where no slide is spoken). Every deck named is built in memory first: when any slide
 of any of them breaks a rule, nothing is written. `--check` compares only, exit 1 on drift (a slide
-edited by hand, which the next build would silently revert). Given a document with a fence, it makes
-a deck's folder and a first `deck.json` if there are none. Exit 1 on a refusal or drift, 2 when it
+edited by hand, which the next build would silently revert, or a `deck.json` it would write). Given a
+document with a fence, it makes a deck's folder and a first `deck.json` if there are none; in an existing
+one it changes only `order`, when slides were added or dropped, and a torn or malformed one is refused
+(`deck.index`) before anything is written. Exit 1 on a refusal or drift, 2 when it
 could not run.
 
 `memo` writes the captain page, `<stem>-memo.html`, from the document's Markdown; a block it cannot
@@ -76,6 +78,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -112,6 +115,19 @@ def cmd_check(a):
     return 1 if findings else 0
 
 
+def write_index(index, raw):
+    """Replace a deck.json whole: it holds the person's own order and titles, which a write cut short would lose."""
+    index = index.resolve()             # a linked index keeps its link
+    pending = index.with_name(f"{index.name}.{os.getpid()}.tmp")
+    try:
+        pending.write_bytes(raw)
+        if index.exists():
+            shutil.copymode(index, pending)
+        pending.replace(index)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def cmd_build(a):
     target = Path(a.deck).resolve()
     cfg = pl.find_config(target.parent if target.is_file() else target, a.config)
@@ -119,16 +135,17 @@ def cmd_build(a):
     if target.is_file():
         md = target
         kinds = {"admiral": ["admiral"], "commodore": ["commodore"], "all": ["admiral", "commodore"]}.get(a.which)
-        if kinds is None:               # the default: the admiral, and the commodore once it is built
+        if kinds is None:               # the default: the admiral, and the commodore once it is built or is all there is
             built_commodore = md.with_name(md.stem + cfg.naming["commodore_suffix"]).is_dir()
             slides = []
             for _, body in pl.deck_fences(md.read_text(encoding="utf-8"), cfg)[:1]:
                 try:
                     slides = json.loads(body)
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass                # the builder's own refusal names it
             slides = slides if isinstance(slides, list) else []
-            kinds = (["admiral"] if pl.admiral_wanted(slides) else []) + (["commodore"] if built_commodore else [])
+            spoken = pl.admiral_wanted(slides)
+            kinds = (["admiral"] if spoken else []) + (["commodore"] if built_commodore or not spoken else [])
         decks = [md.with_name(md.stem + cfg.naming[f"{k}_suffix"]) for k in kinds]
     else:
         decks = [target]
@@ -149,9 +166,12 @@ def cmd_build(a):
                               f"or a commodore deck (<stem>{cfg.naming['commodore_suffix']})")
         if a.which and md is None and a.which not in ("all", kind):
             raise CouldNotRun(f"pitch build: {deck_dir.name} is the {kind} deck, not --deck {a.which}")
-        plans.append((deck_dir, first, pl.build_all(deck_dir, cfg)))
-    # Only now, every deck built in memory: a refusal in the second leaves the first untouched too.
-    for deck_dir, first, built in plans:
+        built = pl.build_all(deck_dir, cfg)
+        doc = md or deck_dir.parent / (pl.stem_of(deck_dir, cfg) + ".md")
+        index_plan = pl.prepare_deck_index(deck_dir, doc, [b[0] for b in built], cfg)
+        plans.append((deck_dir, first, built, index_plan))
+    # Only now, every deck built and its index validated in memory: a refusal in the second leaves the first untouched too.
+    for deck_dir, first, built, (index, raw_index, index_note) in plans:
         slide_dir = deck_dir / "project" / "slides"
         if a.check and first:
             sys.exit(f"{deck_dir.name} is not built yet: `pitch build {md.name}"
@@ -163,18 +183,18 @@ def cmd_build(a):
             if drifted:
                 sys.exit(f"{deck_dir.name}: slides on disk differ from what {pl.deck_source(deck_dir, cfg)[0]} says: "
                          f"{drifted} — a render was edited by hand, which the next build would silently revert")
+            if raw_index is not None:
+                sys.exit(f"{deck_dir.name}: deck.index · {index.relative_to(deck_dir.parent)} is missing or its order is "
+                         "not the fence's slides: `pitch build` would write it")
             print(f"{len(built)} slides match the generator ({deck_dir.name})")
             continue
         slide_dir.mkdir(parents=True, exist_ok=True)
         for sid, html, _ in built:
             (slide_dir / f"{sid}.html").write_text(html, encoding="utf-8")
         print(f"{deck_dir.name}: {len(built)} slides written:\n  " + "\n  ".join(b[2] for b in built))
-        index = deck_dir / "project" / "deck.json"
-        doc = md or deck_dir.parent / (pl.stem_of(deck_dir, cfg) + ".md")
-        if not index.exists() and doc.exists():
-            index.write_text(json.dumps(pl.deck_index(doc, [b[0] for b in built], cfg), indent=2, ensure_ascii=False)
-                             + "\n", encoding="utf-8")
-            print(f"a first {index.relative_to(deck_dir.parent)}: its order is the deck's, and from now on it is yours")
+        if raw_index is not None:
+            write_index(index, raw_index)
+            print(index_note)
     return 0
 
 
@@ -323,7 +343,7 @@ def deck_stylesheets(index, configured_href=""):
     for name, face in declarations:
         if not isinstance(face, dict) or face.get("src"):
             raise CouldNotRun(f"pitch publish: deck font {name!r} uses an unsupported font resource; use a Google Fonts css2 href")
-        href = face.get("href", "")
+        href = "" if face.get("href") is None else face.get("href")
         if not isinstance(href, str) or href and not href.startswith("https://fonts.googleapis.com/css2?"):
             raise CouldNotRun(f"pitch publish: deck font {name!r} needs a Google Fonts css2 href")
         if href and href not in hrefs:
@@ -754,7 +774,7 @@ def main(argv=None):
     b = sub.add_parser("build", help="write a deck's slides from its deck fence or content file")
     b.add_argument("deck", metavar="deck|doc", help="a <stem>-admiral-deck or <stem>-commodore-deck folder, or its document")
     b.add_argument("--deck", dest="which", choices=["admiral", "commodore", "all"],
-                   help="given a document: which deck (default: the admiral, and the commodore once it is built)")
+                   help="given a document: which deck (default: the admiral, and the commodore once it is built or is the only one)")
     b.add_argument("--config")
     b.add_argument("--check", action="store_true", help="compare only; exit 1 on drift")
     m = sub.add_parser("memo", help="write the captain page from the document's Markdown")
@@ -780,6 +800,9 @@ def main(argv=None):
     k.add_argument("--config")
     k.add_argument("--shots", metavar="DIR", help="render: one PNG per slide into DIR")
     a = ap.parse_args(argv)
+    for s in (sys.stdout, sys.stderr):      # a finding may quote half of a character's escape, which no stream encodes
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(errors="backslashreplace")
     try:
         if a.verb in ("check", "calibrate", "review", "renders", "publish"):
             try:

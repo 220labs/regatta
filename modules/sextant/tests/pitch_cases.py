@@ -23,6 +23,7 @@ the older template, its generated page, its sidecar and both decks from one fenc
 and spike/ (plan-first reviews: one with an admiral deck, one that costs hours and no money, one capped
 step that finds something out). One line per case, `ok` or `FAIL`; exit 1 on any failure.
 """
+import ast
 import base64
 import contextlib
 import html
@@ -2830,6 +2831,285 @@ def group_commodore(scratch):
     case("calibrate render: the commodore's slides are laid out too", calibrate_both)
 
 
+def group_fence_index(scratch):
+    print("fence and index — charts refused, pending visuals refused, order merge, torn index, lone escapes")
+    work = scratch / "fence-index"
+    work.mkdir()
+    cfg = pl.find_config(REVIEW)
+
+    def fence_with(doc, change):
+        text = doc.read_text(encoding="utf-8")
+        fence = pl.deck_fences(text, cfg)[0][1]
+        deck = json.loads(fence)
+        change(deck)
+        doc.write_text(text.replace(fence, json.dumps(deck, ensure_ascii=False)), encoding="utf-8")
+
+    def written(root):
+        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if "-deck" in str(p) and p.is_file()}
+
+    def charts():
+        pair = {"kind": "bars", "table": "Month", "metric": "Saturday visits", "rows": [
+            {"label": "November", "value": "112"}, {"label": "January", "value": "124"}]}
+        n = 0
+        for sid in ("crew", "options"):             # a slide both decks carry, and a sent-only one
+            for chart in ({"kind": "bars"}, dict(pair, rows=5), pair):
+                for absent in (False, True):
+                    n += 1
+                    root, doc = review_copy(work, f"charts-{n}")
+                    if absent:
+                        for kind in ("admiral", "commodore"):
+                            shutil.rmtree(root / f"{REVIEW_STEM}-{kind}-deck")
+                    fence_with(doc, lambda deck: next(s for s in deck if s["id"] == sid).update(visual=chart))
+                    before = written(root)
+                    for args in ((), ("--deck", "admiral"), ("--deck", "commodore"), ("--deck", "all"), ("--check",)):
+                        r = run("build", doc, *args)
+                        assert r.returncode == 1 and f"commodore.evidence · {sid} · {pl.NO_CHARTS}" in r.stderr, (args, r.stderr)
+                        assert "visual is an object" not in r.stderr, r.stderr
+                    assert written(root) == before, "a refused chart left something on disk"
+                    for target in (doc, root):
+                        r = run("check", target, "--json")
+                        got = [f["message"] for f in json.loads(r.stdout) if f["rule"] == "commodore.evidence"]
+                        assert r.returncode == 1 and got == [f"{doc.name}: {sid}: {pl.NO_CHARTS}"], (absent, got)
+    case("bars: refused by name whatever they hold, on a spoken or a sent-only slide, in every build and check, "
+         "with renders stale or absent, and nothing written", charts)
+
+    def charts_content_file():
+        root = work / "charts-json"
+        shutil.copytree(PASSING, root)
+        shutil.copy(FIXTURES / "pitch.json", root)
+        words = root / f"{STEM}-admiral-deck" / "slides.json"
+        deck = json.loads(words.read_text(encoding="utf-8"))
+        deck[0]["visual"] = {"kind": "bars"}
+        words.write_text(json.dumps(deck), encoding="utf-8")
+        before = written(root)
+        r = run("build", root / f"{STEM}-admiral-deck")
+        assert r.returncode == 1 and pl.NO_CHARTS in r.stderr, (r.returncode, r.stderr)
+        assert written(root) == before
+    case("bars: a content file's are refused by the same name, nothing written", charts_content_file)
+
+    def pending_and_nonstring():
+        for kind in pl.PENDING_VISUAL_KINDS:
+            msg = pl._visual_shape({"kind": kind})
+            assert msg and "not available yet" in msg and repr(kind) in msg, (kind, msg)
+        for kind in ("pie", ""):
+            msg = pl._visual_shape({"kind": kind})
+            assert msg and "not supported" in msg, (kind, msg)
+        for kind in (["bars"], {"a": 1}, None, 3):
+            msg = pl._visual_shape({"kind": kind})
+            assert msg and "visual is an object" in msg, (kind, msg)
+        for bad in (None, "bars", ["bars"], 42):
+            msg = pl._visual_shape(bad)
+            assert msg and "visual is an object" in msg, (bad, msg)
+        for val in ("Ship the gate", "", None, 123):
+            msg = pl._slide_shape({"id": "crew", "key": val})
+            assert msg and "not available yet" in msg, (val, msg)
+        for change, want in (
+            (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": "stats", "tiles": []}),
+             "not available yet"),
+            (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": ["bars"]}),
+             "visual is an object"),
+            (lambda deck: next(s for s in deck if s["id"] == "crew").update(key="Open Thursdays"),
+             "not available yet"),
+        ):
+            root, doc = review_copy(work, f"pending-{len(list(work.iterdir()))}")
+            fence_with(doc, change)
+            before = written(root)
+            r = run("build", doc)
+            assert r.returncode == 1 and want in r.stderr and "Traceback" not in r.stderr, (want, r.stderr)
+            assert written(root) == before
+    case("pending visuals, unknown or non-string kinds and key callouts are refused before any write", pending_and_nonstring)
+
+    def sent_only_first():
+        root, doc = review_copy(work, "sentonly")
+        for kind in ("admiral", "commodore"):
+            shutil.rmtree(root / f"{REVIEW_STEM}-{kind}-deck")
+        fence_with(doc, lambda deck: [s.update(admiral=False) for s in deck])
+        r = run("build", doc, "--check")
+        assert r.returncode == 1 and "is not built yet" in r.stderr, (r.returncode, r.stderr)
+        assert not (root / f"{REVIEW_STEM}-commodore-deck").exists()
+        r = run("build", doc)
+        assert r.returncode == 0 and "6 slides written" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        assert not (root / f"{REVIEW_STEM}-admiral-deck").exists(), "a spoken deck of no slides"
+        assert (root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json").exists()
+        assert run("build", doc, "--check").returncode == 0
+    case("build: a first plain build of a fence with no spoken slide writes the sent deck", sent_only_first)
+
+    def order_merge():
+        assert pl.merged_order(["a", "b", "c"], ["a", "b", "c", "d"]) == ["a", "b", "c", "d"]
+        assert pl.merged_order(["c", "a", "b"], ["a", "x", "b", "c"]) == ["c", "a", "x", "b"]
+        assert pl.merged_order(["a", "b", "c"], ["x", "a", "c"]) == ["x", "a", "c"]
+        assert pl.merged_order(["a", "b", "a"], ["a", "b"]) == ["a", "b"]
+        root, doc = review_copy(work, "order")
+        index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        data = json.loads(index.read_text(encoding="utf-8"))
+        data["order"] = [data["order"][-1]] + data["order"][:-1]       # the person's own order: close first
+        data["title"] = "Mine"
+        data["lists"] = "css"
+        index.write_text(json.dumps(data), encoding="utf-8")
+        extra = {"id": "extra", "admiral": False, "headline": "Saturdays see 124 visits",
+                 "statements": ["80 finished repairs"], "note": "Door tally."}
+        fence_with(doc, lambda deck: deck.insert(len(deck) - 1, extra))
+        r = run("build", doc)
+        assert r.returncode == 0, r.stderr
+        got = json.loads(index.read_text(encoding="utf-8"))
+        assert got["title"] == "Mine" and got["lists"] == "css" and got["order"][0] == "close", got
+        assert got["order"].index("extra") == got["order"].index("options") + 1, got["order"]
+        assert not pl.check_root(root, pl.find_config(root))
+        # drop the slide and its file on disk: order follows, metadata and hand order stay
+        fence_with(doc, lambda deck: deck.remove(next(s for s in deck if s["id"] == "extra")))
+        (root / f"{REVIEW_STEM}-commodore-deck" / "project" / "slides" / "extra.html").unlink()
+        r = run("build", doc)
+        assert r.returncode == 0, r.stderr
+        got = json.loads(index.read_text(encoding="utf-8"))
+        assert "extra" not in got["order"] and got["order"][0] == "close" and got["title"] == "Mine" and got["lists"] == "css", got
+        assert not pl.check_root(root, pl.find_config(root))
+        # duplicate id in order: check reports deck.index, build deduplicates it
+        got["order"].append("cover")
+        index.write_text(json.dumps(got), encoding="utf-8")
+        assert "deck.index" in rules(pl.check_folder_deck(index.parent, cfg))
+        r = run("build", doc, "--check")
+        assert r.returncode == 1 and "deck.index" in r.stderr, (r.stdout, r.stderr)
+        assert run("build", doc).returncode == 0
+        assert run("build", doc, "--check").returncode == 0
+        deduped = json.loads(index.read_text(encoding="utf-8"))["order"]
+        assert len(deduped) == len(set(deduped)) and deduped[0] == "close", deduped
+        assert not pl.check_root(root, pl.find_config(root))
+    case("build: added, dropped and duplicate ids merge into deck.json, preserving hand order and metadata", order_merge)
+
+    def index_kept_whole():
+        root, doc = review_copy(work, "cut-short")
+        index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        data = json.loads(index.read_text(encoding="utf-8"))
+        data["order"].remove("crew")
+        index.write_text(json.dumps(data), encoding="utf-8")
+        index.chmod(0o640)
+        before, real = index.read_bytes(), Path.write_bytes
+
+        def cut(path, raw):
+            real(path, raw[:20])
+            raise OSError("no space left")
+        with mock.patch.object(Path, "write_bytes", cut):
+            r = run("build", doc)
+        assert r.returncode == 2 and "no space left" in r.stderr, (r.returncode, r.stderr)
+        assert index.read_bytes() == before and not list(index.parent.glob("*.tmp")), "a failed write cut the index short"
+        assert run("build", doc).returncode == 0
+        assert "crew" in json.loads(index.read_text(encoding="utf-8"))["order"] and index.stat().st_mode & 0o777 == 0o640
+        index.unlink()
+        r = run("build", doc, "--check")
+        assert r.returncode == 1 and "deck.index" in r.stderr, "a missing index passed --check"
+    case("build: a write that fails partway leaves deck.json whole, its mode kept; --check names an index to write",
+         index_kept_whole)
+
+    def torn_index():
+        root, doc = review_copy(work, "torn-index")
+        index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        good = index.read_text(encoding="utf-8")
+        cases = ("{not json", "[]", '{"v": 4, "order": 5}', '{"v": 4, "order": [[1]]}', '{"v": 4, "order": []}',
+                 '{"v": 3, "order": ["cover"]}', '{"v": true, "order": ["cover"]}', "[" * 200000,
+                 '{"v": 4, "order": ["cover"], "sections": [1]}', '{"v": 4, "order": ["cover"], "faces": ["x"]}')
+        for torn in cases:
+            index.write_text(torn, encoding="utf-8")
+            before = written(root)
+            r = run("check", root)
+            assert r.returncode == 1 and "deck.index" in r.stdout and "Traceback" not in r.stderr, (torn[:20], r.stdout[-200:], r.stderr[-200:])
+            for args in ((), ("--check",)):
+                r = run("build", doc, *args)
+                assert r.returncode == 1 and "deck.index" in r.stderr and "delete it and rebuild" in r.stderr, (torn[:20], args, r.stderr[-300:])
+                assert written(root) == before, f"build over torn index changed files: {torn[:20]}"
+        # portable RecursionError at the decoder boundary (traps-portable)
+        index.write_text(good, encoding="utf-8")
+        before = written(root)
+        with mock.patch.object(pl.json, "loads", side_effect=RecursionError("depth")):
+            data, why = pl.read_deck_index(index, index.parent.parent.name, cfg)
+            assert data is None and "does not read" in why, why
+        assert written(root) == before
+        # following the repair instruction: deleting a torn index lets the next build recreate it
+        index.unlink()
+        assert run("build", doc).returncode == 0 and index.exists()
+        assert not pl.check_root(root, pl.find_config(root))
+    case("torn or malformed deck.json: check reports deck.index, build exits 1 leaving files untouched until repaired",
+         torn_index)
+
+    def bad_second_deck():
+        root, doc = review_copy(work, "bad-second")
+        fence_with(doc, lambda deck: next(s for s in deck if s["id"] == "crew").update(
+            statements=["5 fixers ready on Thursdays", "3 for lamps and radios, 2 for bikes"]))
+        com_index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        com_index.write_text("{not json", encoding="utf-8")
+        before = written(root)
+        for args in ((), ("--deck", "all")):
+            r = run("build", doc, *args)
+            assert r.returncode == 1 and "deck.index" in r.stderr and "delete it and rebuild" in r.stderr, (args, r.stderr)
+            assert written(root) == before, "a bad second deck's index let the first deck write"
+    case("build: a torn index on the second deck leaves the first deck's slides and index untouched", bad_second_deck)
+
+    def odd_index():
+        root, _ = review_copy(work, "odd-index")
+        index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        good = json.loads(index.read_text(encoding="utf-8"))
+        for odd in ({"sections": []}, {"sections": [1]}, {"sections": {"a": "b"}}, {"sections": {"a": {}}},
+                    {"sections": {"a": {"start": None}}}, {"sections": {"a": {"start": [1]}}},
+                    {"sections": {"a": {"start": []}}}, {"sections": {"a": {"start": {}}}},
+                    {"faces": []}, {"faces": ["x"]}, {"faces": {"a": "b"}}, {"faces": {"a": {"href": 5}}},
+                    {"faces": {"a": {"src": 5}}}, {"order": good["order"] + ["cover"]}):
+            index.write_text(json.dumps(dict(good, **odd)), encoding="utf-8")
+            assert "deck.index" in rules(pl.check_folder_deck(index.parent, cfg)), odd
+        index.write_text(json.dumps(dict(good, sections={"a": {"start": "cover", "title": "A"}},
+                                         faces={"body": {"family": "Arial", "href": None}})), encoding="utf-8")
+        assert not pl.check_folder_deck(index.parent, cfg)
+    case("deck.index: odd sections, odd faces and duplicate ids are findings, never tracebacks; null href passes", odd_index)
+
+    def half_escapes():
+        root, doc = review_copy(work, "half-escape")
+        text = doc.read_text(encoding="utf-8")
+        old = '"The Thursday crew can start"'
+        assert text.count(old) == 1
+        doc.write_text(text.replace(old, '"The Thu\\ud83drday crew can start"'), encoding="utf-8")
+        held = written(root)
+        r = run("build", doc)
+        assert r.returncode == 1 and "crew: holds half of a character's escape" in r.stderr, (r.stdout, r.stderr)
+        assert held == written(root), "a refused build wrote a slide"
+        # a real process: the in-process run prints to StringIO, which accepts what a UTF-8 stream refuses
+        doc.write_text(text.replace('"id": "crew"', '"id": "cr\\ud83dew"'), encoding="utf-8")
+        for extra in ([], ["--json"]):
+            r = subprocess.run([sys.executable, str(PITCH), "check", str(root), *extra], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            assert r.returncode == 1 and "ud83d" in r.stdout and "Traceback" not in r.stderr, (extra, r.stderr[-400:])
+    case("half of a character's escape is refused by slide with nothing written, and check prints it cleanly", half_escapes)
+
+    def torn_title():
+        root, doc = review_copy(work, "torn-title")
+        index = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "deck.json"
+        for title, raw in (("x\ud83d", '"x\\ud83d"'), ("caf\u00e9", '"caf\u00e9"')):
+            data = json.loads(index.read_text(encoding="utf-8"))
+            data.update(title=title, order=[x for x in data["order"] if x != "money"])
+            index.write_text(json.dumps(data), encoding="utf-8")
+            r = run("build", doc)
+            assert r.returncode == 0, r.stderr
+            assert raw in index.read_text(encoding="utf-8"), index.read_text(encoding="utf-8")
+            got = json.loads(index.read_text(encoding="utf-8"))
+            assert got["title"] == title and "money" in got["order"], got
+    case("build: an index whose title holds half an escape is merged, never emptied", torn_title)
+
+    def defined_once():
+        for path in (Path(pl.__file__), PITCH):
+            names = [n.name for n in ast.parse(path.read_text(encoding="utf-8")).body
+                     if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+            assert len(names) == len(set(names)), (path.name, sorted({n for n in names if names.count(n) > 1}))
+    case("pitchlib and pitch define each function once: a second one silently replaces the first", defined_once)
+
+    def old_decks():
+        for root, stem, kinds in ((PASSING, STEM, ("admiral",)), (REVIEW, REVIEW_STEM, ("admiral", "commodore")),
+                                  (PLAN, PLAN_STEM, ("admiral",))):
+            c = pl.find_config(root)
+            for kind in kinds:
+                deck_dir = root / f"{stem}-{kind}-deck"
+                for sid, built_html, _ in pl.build_all(deck_dir, c):
+                    assert (deck_dir / "project" / "slides" / f"{sid}.html").read_text(encoding="utf-8") == built_html, (
+                        root.name, kind, sid)
+    case("existing decks build byte for byte as before", old_decks)
+
+
 def group_publish(scratch):
     # Policy and publish-count readers must see only this suite's fixture home and registry.
     fixture_home, config = scratch / "publisher-login", scratch / "publisher-config"
@@ -2987,6 +3267,42 @@ def publish_cases(scratch):
             assert "aspect-ratio:1920/1080" in page and 'id="print"' in page
             assert "<script src=" not in page and ".pptx" not in page
     case("all renders: page first, separate deck spaces, exact slides/order, browser controls and notes", decks)
+
+    def all_text():
+        # a pitch.json written for the send gate that was withdrawn still loads, and changes nothing
+        sent = []
+        for i, share in enumerate((None, 0.5, 1, "half")):
+            _, doc, side = fixture(f"alltext-{i}", REVIEW)
+            data = json.loads(side.read_text(encoding="utf-8"))
+            data["published"]["memo"].update(provider="spacesheep", space="space-memo", base_sha="b" * 64)
+            side.write_text(json.dumps(data), encoding="utf-8")
+            if share is not None:
+                conf = doc.parent / "pitch.json"
+                raw = json.loads(conf.read_text(encoding="utf-8"))
+                assert "min_visual_share" not in raw.get("commodore", {})
+                raw.setdefault("commodore", {})["min_visual_share"] = share
+                conf.write_text(json.dumps(raw), encoding="utf-8")
+            with deploys(doc) as (calls, books):
+                r = run("publish", doc, "--render", "commodore")
+            assert r.returncode == 0 and len(calls) == len(books) == 1, (share, r.stdout, r.stderr)
+            sent.append(calls[0][1])
+        assert len(set(sent)) == 1 and "<svg" not in sent[0]
+    case("publish: a sent deck of text alone goes out, a min_visual_share left in pitch.json or not", all_text)
+
+    def charts_unsent():
+        for i, absent in enumerate((False, True)):
+            _, doc, side = fixture(f"charts-{i}", REVIEW)
+            if absent:
+                for kind in ("admiral", "commodore"):
+                    shutil.rmtree(doc.with_name(f"{REVIEW_STEM}-{kind}-deck"))
+            edit_text(doc, '{"id": "crew",', '{"id": "crew", "visual": {"kind": "bars"},')
+            before = side.read_bytes()
+            for render in ("all", "captain", "commodore", "admiral"):
+                with deploys(doc) as (calls, books):
+                    r = run("publish", doc, "--render", render)
+                assert r.returncode == 1 and "commodore.evidence" in r.stderr and pl.NO_CHARTS in r.stderr, (render, r.stderr)
+                assert not calls and not books and side.read_bytes() == before, render
+    case("publish: a fence holding bars sends no render, with an older deck on disk or none", charts_unsent)
 
     def failures():
         _, doc, side = fixture("failed")
@@ -3314,11 +3630,12 @@ def publish_cases(scratch):
         data["face"]["href"] = original_href
         cfg.write_text(json.dumps(data), encoding="utf-8")
         data = json.loads(index.read_text(encoding="utf-8"))
-        data["faces"] = {}
-        index.write_text(json.dumps(data), encoding="utf-8")
-        with deploys(doc) as (calls, _):
-            r = run("publish", doc, "--render", "admiral")
-        assert r.returncode == 0 and len(calls) == 1, (r.stdout, r.stderr)
+        for faces in ({"body": {"family": "Arial", "href": None}}, {}):     # no link, as `pitch check` reads it
+            data["faces"] = faces
+            index.write_text(json.dumps(data), encoding="utf-8")
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc, "--render", "admiral")
+            assert r.returncode == 0 and len(calls) == 1, (faces, r.stdout, r.stderr)
         tree = pl._Tree()
         tree.feed(calls[0][1])
         assert original_href in [n.attrs.get("href") for n in tree.root.iter() if n.tag == "link"]
@@ -3656,7 +3973,8 @@ def main():
         for group, args in ((group_renders, ()), (group_fixtures, (failing_dir,)), (group_controls, (cfg,)),
                             (group_cli, (failing_dir, Path(scratch))), (group_sidecar, (failing_dir, Path(scratch))),
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
-                            (group_commodore, (Path(scratch),)), (group_plan, (Path(scratch),)),
+                            (group_commodore, (Path(scratch),)), (group_fence_index, (Path(scratch),)),
+                            (group_plan, (Path(scratch),)),
                             (group_publish, (Path(scratch),))):
             t = time.monotonic()
             group(*args)

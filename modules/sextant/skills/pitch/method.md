@@ -212,7 +212,7 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `admiral.slide-count` | more than `max_slides` slides |
 | `admiral.invented-number` | a number on a slide or in its note that the document does not contain, magnitude included (`$250M` does not match `$250K`) |
 | `admiral.exemption-stale` | a title exemption naming a slide that no longer exists in either deck, or one without a reason |
-| `deck.index` | `deck.json` out of step with the slide files, or a slide file without exactly one matching `<section>` |
+| `deck.index` | `deck.json` missing, torn, malformed (non-object, bad `order`, `sections` or `faces`, duplicate slide ids), out of step with the slide files, or a slide file without exactly one matching `<section>`. For an order out of step with the fence, or a duplicate id, run `pitch build`: it merges `order` and keeps yours. Fix a torn or malformed `deck.json`, or delete it and rebuild (your order and title are lost) |
 | `deck.generator-drift` | slide files that differ from what the builder writes from the content file (a hand edit the next build would revert), or no content file |
 | `deck.page-number` | a page number on any folder-deck slide |
 | `deck.running-caption` | a caption repeating on three or more slides |
@@ -260,6 +260,7 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `commodore.slide-count` | more than its `max_slides` slides |
 | `commodore.invented-number` | a number on a slide (its detail and link text included) or in its note that the document's body does not contain |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
+| `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
 
 **The markup grammar.** Every check after markup reads the slide through the layout estimate, so a
 slide may use only what the estimate models, per tag. A `<section>` holds one title, body `div`s
@@ -322,9 +323,15 @@ slides.
 
 **The builder.** `pitch build <document>` writes the slides from the document's deck fence (or, for
 the admiral, from the export's content file, `slides.json`, beside the deck; never both), checks every
-slide in memory, and writes nothing unless all pass. `--deck commodore` (or `all`) builds the sent
-deck too, from the fence alone; once it exists, a plain build rebuilds both. Its `--check` mode
-compares the files on disk with what it would write; `deck.generator-drift` runs it, and also refuses
+slide and validates every existing `deck.json` in memory, and writes nothing unless all pass.
+`--deck commodore` (or `all`) builds the sent deck too, from the fence alone; once it exists, a plain
+build rebuilds both, and where every slide is `"admiral": false`, a plain build writes the sent deck
+from the start. When the fence adds or drops slides, `pitch build` merges `deck.json`'s `order` while
+keeping the person's hand order and metadata (a dropped slide's file is deleted by hand first; the build
+names it); a torn or malformed `deck.json` stops the build with
+`deck.index` before any deck is written (fix `deck.json` or delete it and rebuild). No check counts
+visuals, so an all-text sent deck builds and publishes as it is. Its `--check` mode
+compares the files on disk, `deck.json` included, with what it would write; `deck.generator-drift` runs its slide comparison, and also refuses
 a fence nothing has built, or one carrying the commodore's keys with no commodore deck.
 
 **The deck fence.** One ```` ```deck ```` fence at the document's end (in a captain review, above its open-feedback line) holds the slides as a JSON list,

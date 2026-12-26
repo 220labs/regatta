@@ -1405,6 +1405,8 @@ RULES = (
     "commodore.type-floor", "commodore.palette", "commodore.contrast", "commodore.fit.overfull",
     "commodore.fit.lines", "commodore.fit.dangling", "commodore.fit.width", "commodore.title",
     "commodore.slide-count", "commodore.invented-number", "commodore.links",
+    # pitch-visuals-redo S3: a bars visual refused by name until S2 holds each bar to a table cell
+    "commodore.evidence",
     # renders-plan S1: the plan first, its dates and costs, and the captain page's colours
     "plan.block", "plan.dated", "captain.contrast",
     # renders-plan S2: the decks carry the plan
@@ -1427,7 +1429,7 @@ def folder_decks(root, cfg, only=None):
     for md in documents(root, cfg, only):
         for suffix in cfg.deck_suffixes:
             project = md.with_name(md.stem + suffix) / "project"
-            if (project / "deck.json").exists() or (project / "slides").is_dir():
+            if (project / "deck.json").exists() or (project / "deck.json").is_symlink() or (project / "slides").is_dir():
                 out.append((md, suffix, project))
     return out
 
@@ -1694,29 +1696,65 @@ def _commodore_links_cut(text, cfg):
                   lambda m: "<a>" if html.unescape(m.group(1)).startswith(prefixes) else m.group(0), text)
 
 
+def read_deck_index(index_path, label, cfg):
+    """(data, problem): read and structurally validate an existing deck.json. Returns (dict, None) when
+    its shape holds, or (None, message) naming the fault."""
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
+        return None, f"{label}: deck.json does not read: {e}"
+    if not isinstance(index, dict):
+        return None, f"{label}: deck.json is an object whose order is a list of slide ids"
+    raw_order = index.get("order")
+    if not (isinstance(raw_order, list) and all(isinstance(x, str) for x in raw_order)):
+        return None, f"{label}: deck.json is an object whose order is a list of slide ids"
+    for key in ("sections", "faces"):
+        named = index.get(key)
+        if named is None:
+            continue
+        if key == "sections":
+            ok = isinstance(named, dict) and all(isinstance(x, dict) and isinstance(x.get("start"), str)
+                                                 for x in named.values())
+        else:
+            ok = isinstance(named, dict) and all(
+                isinstance(x, dict) and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("href", "src"))
+                for x in named.values())
+        if not ok:
+            return None, (f"{label}: deck.json's {key} is an object of objects, each value in it as the Slides "
+                          "type writes it")
+    return index, None
+
+
 def check_folder_deck(project, cfg):
     out, label = [], project.parent.name
     commodore = deck_kind(project.parent, cfg) == "commodore"
     index_path = project / "deck.json"
-    if not index_path.exists():
+    if not index_path.exists() and not index_path.is_symlink():
         return [("deck.index", f"{label}: slides/ without a deck.json, so no check reads it as a deck")]
-    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index, why = read_deck_index(index_path, label, cfg)
+    if why:
+        return [("deck.index", why)]
     files = {p.stem for p in slide_files(project)}
-    if index.get("v") != cfg.naming["deck_index_version"] or not index.get("order"):
+    v = index.get("v")
+    if isinstance(v, bool) or v != cfg.naming["deck_index_version"] or not index["order"]:
         out.append(("deck.index", f"{label}: deck.json needs v {cfg.naming['deck_index_version']} and a non-empty order"))
-    order = set(index.get("order") or [])
+    order = set(index["order"])
     if order != files:
         out.append(("deck.index", f"{label}: order and slide files differ: order-only {sorted(order - files)}, "
                                   f"file-only {sorted(files - order)}"))
+    twice = sorted({x for x in order if index["order"].count(x) > 1})
+    if twice:
+        out.append(("deck.index", f"{label}: order lists {twice} more than once"))
     # A section pointing at a slide that no longer exists starts the outline nowhere, and comparing
     # only `order` with the file names cannot see it.
     starts = {s.get("start") for s in (index.get("sections") or {}).values()}
     if not starts <= order:
-        out.append(("deck.index", f"{label}: sections start at slides the deck does not have: {sorted(starts - order)}"))
+        out.append(("deck.index", f"{label}: sections start at slides the deck does not have: {sorted(starts - order, key=str)}"))
     # A face is the one place a deck may name a host: Google Fonts by `href`, or an uploaded or
     # installed file by `src`.
     for key, face in (index.get("faces") or {}).items():
-        href, src = face.get("href", ""), face.get("src", "")
+        href = "" if face.get("href") is None else face.get("href")
+        src = "" if face.get("src") is None else face.get("src")
         if href and not href.startswith("https://fonts.googleapis.com/css2?"):
             out.append(("deck.external", f"{label}: face {key!r} loads from {href!r}; only a Google Fonts css2 link"))
         if src and not src.startswith(("/_blob/", "project/ds/")):
@@ -2411,6 +2449,10 @@ def build_all(deck_dir, cfg):
     the mixture.
     """
     kind = deck_kind(deck_dir, cfg) or "admiral"
+    doc = deck_dir.parent / (stem_of(deck_dir, cfg) + ".md")
+    unproved = evidence_problems(doc, cfg)
+    if unproved:
+        sys.exit("refused, nothing written:\n  " + "\n  ".join(f"commodore.evidence · {sid} · {m}" for sid, m in unproved))
     source, slides = deck_source(deck_dir, cfg)
     cfg = cfg.view(kind)
     if not slides:
@@ -2421,10 +2463,15 @@ def build_all(deck_dir, cfg):
     write = look.commodore_html if kind == "commodore" else look.slide_html
     built, refused = [], []
     for i, s in enumerate(slides):
-        html = write(s, i, len(slides))
-        slide = Slide(html, f"{s['id']}.html")
-        refused += [msg for _, msg in problems(slide, f"{stem}/{s['id']}", cfg)]
-        _, column, room, _ = fit(slide, cfg)
+        try:
+            html = write(s, i, len(slides))
+            slide = Slide(html, f"{s['id']}.html")
+            refused += [msg for _, msg in problems(slide, f"{stem}/{s['id']}", cfg)]
+            _, column, room, _ = fit(slide, cfg)
+            html.encode("utf-8")
+        except UnicodeEncodeError:
+            sys.exit(f"{s['id']}: holds half of a character's escape (a lone \\ud83d, say), which no file can keep: write "
+                     "the character itself")
         built.append((s["id"], html, f"{s['id']} ({len(slide.words)} words, column {column:.0f} of {room:.0f}px)"))
     if refused:
         sys.exit("refused, nothing written:\n  " + "\n  ".join(refused))
@@ -2664,6 +2711,36 @@ def document_body(md, cfg):
 
 
 COMMODORE_KEYS = ("detail", "links", "admiral")
+NO_CHARTS = "Chart evidence is unavailable. Remove the chart and keep the table in the document."
+VISUAL_KINDS = {}
+PENDING_VISUAL_KINDS = ("stats", "table", "timeline", "options", "screen", "figure", "image", "flow")
+
+
+def _is_chart(v):
+    return isinstance(v, dict) and v.get("kind") == "bars"
+
+
+def evidence_problems(md, cfg):
+    """[(slide id, message)] for each `bars` visual in a document's deck fence, a sent-only slide's included. A bar
+    may be drawn only once each one can be held to a cell of the document
+    (docs/pitch-visuals-redo-2026-12-22.md); until then the kind alone is refused, whatever else it holds. The
+    builder and the check both ask here, so neither can draw what the other refuses."""
+    slides, _ = fence_slides(Path(md).read_text(encoding="utf-8"), cfg) if Path(md).exists() else (None, {})
+    return [(s["id"] if isinstance(s.get("id"), str) and s["id"] else f"slide {i}", NO_CHARTS)
+            for i, s in enumerate(slides or [], 1) if isinstance(s, dict) and _is_chart(s.get("visual"))]
+
+
+def _visual_shape(v):
+    """What is wrong with one slide's `visual`, or None. No visual kind is admitted yet: `bars` gets NO_CHARTS,
+    pending kinds are refused by name, and non-object or non-string kinds are refused cleanly."""
+    if _is_chart(v):
+        return NO_CHARTS                # a content file's; a fence's is evidence_problems()'s, asked first
+    if not isinstance(v, dict) or not isinstance(v.get("kind"), str):
+        return "visual is an object whose kind is text; no visual kind is available yet"
+    kind = v["kind"]
+    if kind in PENDING_VISUAL_KINDS:
+        return f"visual kind {kind!r} is not available yet; remove it and keep the detail in the document"
+    return f"visual is an object whose kind {kind!r} is not supported; no visual kind is available yet"
 
 
 def _slide_shape(s):
@@ -2676,6 +2753,12 @@ def _slide_shape(s):
         return f"{s['id']}: links is a list of {{\"text\", \"url\"}}, each with its text"
     if "admiral" in s and not isinstance(s["admiral"], bool):
         return f"{s['id']}: admiral is true or false"
+    if "visual" in s:
+        wrong = _visual_shape(s["visual"])
+        if wrong:
+            return f"{s['id']}: {wrong}"
+    if "key" in s:
+        return f"{s['id']}: key callouts are not available yet; remove `key` and keep the point in statements or detail"
     return None
 
 
@@ -2705,7 +2788,7 @@ def deck_source(deck_dir, cfg):
         sys.exit(f"no deck fence in {md.name} and no {content.name} in {deck_dir}")
     try:
         slides = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         sys.exit(f"{where} is not JSON: {e}")
     if not (isinstance(slides, list) and slides and all(
             isinstance(s, dict) and isinstance(s.get("id"), str) and isinstance(s.get("headline"), str)
@@ -2723,6 +2806,53 @@ def deck_source(deck_dir, cfg):
     return where, slides
 
 
+def merged_order(order, ids):
+    """A deck index's order after the fence changed its slides: the slides still there in the person's order, each
+    new one placed after the slide the fence puts before it (or first), each dropped one gone."""
+    keep = []
+    for i in order:
+        if i in ids and i not in keep:
+            keep.append(i)
+    for k, sid in enumerate(ids):
+        if sid in keep:
+            continue
+        prev = next((ids[j] for j in range(k - 1, -1, -1) if ids[j] in keep), None)
+        keep.insert(keep.index(prev) + 1 if prev else 0, sid)
+    return keep
+
+
+def _encode_index(data):
+    """JSON bytes for deck.json, encoded before opening the file so a lone surrogate stays an ASCII escape."""
+    try:
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        return (json.dumps(data, indent=2) + "\n").encode("ascii")
+
+
+def prepare_deck_index(deck_dir, doc, ids, cfg):
+    """Validate an existing deck.json or prepare a first one ahead of any write. Returns (path, bytes_or_None,
+    message_or_None); exits 1 naming `deck.index` and how to repair it when an existing index is torn or malformed."""
+    index = deck_dir / "project" / "deck.json"
+    rel = index.relative_to(deck_dir.parent)
+    if not index.exists() and not index.is_symlink():
+        if not doc.exists():
+            return index, None, None
+        return index, _encode_index(deck_index(doc, ids, cfg)), (
+            f"a first {rel}: its order is the deck's, and from now on it is yours")
+    data, why = read_deck_index(index, deck_dir.name, cfg)
+    if why is None:
+        v = data.get("v")
+        if isinstance(v, bool) or v != cfg.naming["deck_index_version"] or not data["order"]:
+            why = f"{deck_dir.name}: deck.json needs v {cfg.naming['deck_index_version']} and a non-empty order"
+    if why:
+        sys.exit(f"refused, nothing written:\n  deck.index · {why} — fix {rel} or delete it and rebuild")
+    order = data["order"]
+    if set(order) != set(ids) or len(order) != len(set(order)):
+        data["order"] = merged_order(order, ids)
+        return index, _encode_index(data), f"{rel}: its order follows the fence's slides: {data['order']}"
+    return index, None, None
+
+
 def document_title(text):
     """The first `# ` line outside fences and comments, its Markdown dropped; "" when there is none."""
     for _, line in body_lines(text):
@@ -2733,8 +2863,8 @@ def document_title(text):
 
 def deck_index(md, ids, cfg):
     """A first `deck.json` for a deck the fence builds: the Slides type's index, version, title,
-    order and the configured face. The builder writes it once; after that it is the person's, and
-    `deck.index` holds it to the slide files."""
+    order and the configured face. After that it is the person's: the builder changes only its `order`,
+    when slides are added or dropped, and `deck.index` holds it to the slide files."""
     index = {"v": cfg.naming["deck_index_version"], "title": document_title(md.read_text(encoding="utf-8")) or md.stem,
              "order": ids}
     if cfg.face_family and cfg.face_href:
@@ -2753,7 +2883,7 @@ def fence_slides(text, cfg):
         return None, {}
     try:
         slides = json.loads(found[0][1])
-    except ValueError:
+    except (ValueError, RecursionError):
         slides = None                   # the builder's own refusal names it, at `pitch build`
     shown = slides if isinstance(slides, list) else []
     return (shown if isinstance(slides, list) else None), {
@@ -2772,6 +2902,7 @@ def check_documents(root, cfg, only=None):
         slides, want = fence_slides(text, cfg)
         if not want:
             continue
+        out += [("commodore.evidence", f"{md.name}: {sid}: {why}") for sid, why in evidence_problems(md, cfg)]
         if slides is not None:          # a fence that does not parse is the builder's refusal, not a plan's
             out += plan_carried(text, md.name, slides, [k for k, wanted in want.items() if wanted],
                                 cfg.naming["deck_fence"])

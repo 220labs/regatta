@@ -308,7 +308,9 @@ runtime and title lexicon are the admiral's; its sizes are `layout.commodore`.
 | `link_prefixes` | `["https://"]` | what every link's URL must start with (`commodore.links`); each entry must itself start `https://`, so a project can narrow it to a host, never widen it to http | `["https://spacesheep.dev/"]` |
 
 Not a parameter: each link's URL must also be in the document's body (the deck fence cut) or in its
-sidecar. A link the document never names is a claim it cannot correct.
+sidecar. A link the document never names is a claim it cannot correct. No check counts visuals, so an
+all-text sent deck builds and publishes as it is (a legacy `commodore.min_visual_share` key loads and
+has no effect).
 
 ## 16. `review`: the captain review's cutover to the plan first
 

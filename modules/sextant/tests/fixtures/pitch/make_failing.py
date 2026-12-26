@@ -477,6 +477,11 @@ def c_only_pin(r):
     regenerate(r)
 
 
+def c_evidence(r):
+    # A bar chart in the fence, which nothing can hold to the document yet: refused by name, so neither deck builds.
+    edit(review_doc(r), '{"id": "crew",', '{"id": "crew", "visual": {"kind": "bars"},')
+
+
 def m_fence_only_pin(r):
     # The admiral's pinned phrase gone from the body and kept in the fence (and so on the slide).
     edit(review_doc(r), "run by the Thursday crew of 5 fixers", "run by a crew of 5 fixers")
@@ -620,6 +625,7 @@ REVIEW_CASES = [
     ("commodore.detail-number", "commodore.invented-number", c_detail_number, []),
     ("commodore.link-unnamed", "commodore.links", c_link_unnamed, []),
     ("commodore.line-at-floor", None, c_line_at_floor, []),
+    ("commodore.evidence", "commodore.evidence", c_evidence, DRIFT),
     ("fence.commodore-pin", "claims.must-appear", c_only_pin, []),
 ]
 
