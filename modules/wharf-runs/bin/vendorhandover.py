@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import List, Optional, Set, Tuple, Union
 
 import holdcode
 
@@ -21,6 +22,9 @@ HERE = Path(__file__).resolve().parent
 ENQUEUE_TIMEOUT = 300
 MAX_BYTES = 2 * 1024 * 1024
 FINISH_ONLY_RE = re.compile(r"(?mi)^[ \t*>_-]*review[*_]*:[*_ \t]*finish only")
+RESTORED_BRIEF_RE = re.compile(r"\ADocs: restore (?:the dispatch|an older|a spawn's reviewed) brief\b")
+CURATED_SEED_SUBJECT = "Docs: keep the spawn's reviewed brief and its .review for the spawn gate"
+_ABSENT = object()
 
 
 class OriginUnread(OSError):
@@ -92,6 +96,190 @@ def built_past_fork(wt, base):
     return None
 
 
+def _tree_blob(wt: Union[str, Path], rev: str, path: str) -> Union[str, bool, None]:
+    """Regular-file blob oid of PATH at REV, False for another tree entry type, None when absent."""
+    import vendorlib as v
+    out = v.git(wt, "ls-tree", "--full-tree", rev, "--", ":(literal)" + path)
+    if not out:
+        return None
+    meta = out.splitlines()[0].partition("\t")[0].split()
+    if len(meta) != 3:
+        raise ValueError("unexpected ls-tree output")
+    mode, kind, oid = meta
+    if kind != "blob" or mode not in ("100644", "100755"):
+        return False
+    return oid
+
+
+def _curated_prior_blob(wt: Union[str, Path], base: str, parent: str,
+                        brief: str) -> Tuple[Union[str, bool, None], Optional[str], Optional[str]]:
+    """Pre-curation (regular-file blob oid, active curated tip, the raw commit read) for BRIEF from landing-ready.json
+    or `<branch>-raw`."""
+    import vendorlib as v
+    branch = v.git(wt, "branch", "--show-current")
+    if not branch:
+        return None, None, None
+    gd = v.git(wt, "rev-parse", "--absolute-git-dir")
+    rpath = Path(gd) / "claude" / "landing-ready.json"
+    if rpath.is_symlink():
+        raise ValueError("preparation receipt is a symlink")
+    try:
+        receipt = json.loads(rpath.read_text())
+    except FileNotFoundError:
+        receipt = _ABSENT
+    except RecursionError as ex:
+        raise ValueError("preparation receipt is too deep") from ex
+    if receipt is not _ABSENT:
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("branch"), str) or not receipt["branch"]:
+            raise ValueError("preparation receipt is invalid")
+        if receipt["branch"] == branch:
+            tip = receipt.get("tip")
+            if not isinstance(tip, str) or not re.fullmatch(r"[0-9a-f]{40}", tip):
+                raise ValueError("preparation receipt tip is invalid")
+            anc = subprocess.run(
+                ["git", "-c", "core.fsmonitor=false", "-C", str(wt), "merge-base", "--is-ancestor", tip, parent],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+            if anc.returncode not in (0, 1):
+                raise ValueError("merge-base failed for preparation receipt tip")
+            if anc.returncode != 0:
+                return None, None, None
+            brief_path = receipt.get("brief_path")
+            if brief_path is not None and not isinstance(brief_path, str):
+                raise ValueError("preparation receipt brief_path is invalid")
+            raw_older = receipt.get("older")
+            if raw_older is not None:
+                if not isinstance(raw_older, list) or not all(
+                        isinstance(x, list) and len(x) == 2 and all(isinstance(y, str) for y in x)
+                        for x in raw_older):
+                    raise ValueError("preparation receipt older entries are invalid")
+            if brief == brief_path:
+                pin = receipt.get("brief_tip") or receipt.get("raw")
+            elif brief in {x[0] for x in (raw_older or ())}:
+                pin = receipt.get("older_tip") or receipt.get("brief_tip") or receipt.get("raw")
+            else:
+                return None, tip, None
+            if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}", pin):
+                raise ValueError("preparation receipt brief source pin is invalid")
+            return _tree_blob(wt, pin, brief), tip, pin
+    raw_lines = v.git(wt, "for-each-ref", "--format=%(objectname)", "refs/heads/" + branch + "-raw").splitlines()
+    if raw_lines:
+        raw_sha = raw_lines[0].strip()
+        if raw_sha and v.git(wt, "rev-list", "-1", "%s..%s" % (base, raw_sha)).strip():
+            return _tree_blob(wt, raw_sha, brief), None, raw_sha
+    return None, None, None
+
+
+def _own_commits(wt: Union[str, Path], base: str, tip: str) -> List[str]:
+    """The branch's own commits in BASE..TIP, oldest first: no merge, no `Seed:`, none before a `Seeded-From:` seed."""
+    import vendorlib as v
+    own: List[str] = []
+    for rec in v.git(wt, "log", "--reverse", "--first-parent", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e",
+                     base + ".." + tip).split("\x1e"):
+        sha, _, said = rec.strip().partition("\x1f")
+        if not sha:
+            continue
+        subject, _, body = said.partition("\x1f")
+        if not subject.startswith("Seed: "):
+            own.append(sha)
+        elif re.search(r"(?m)^Seeded-From: \S+ [0-9a-f]{40}\s*$", body):
+            own = []
+    return own
+
+
+def _built_since_brief(wt: Union[str, Path], base: str, tip: str, brief: str, net: Set[str],
+                       curated: bool = True) -> bool:
+    """Whether an own commit of BASE..TIP newer than BRIEF's last write there touched a path in NET. CURATED False
+    reads TIP's own history alone, never the receipt or the backup."""
+    import vendorlib as v
+    own = _own_commits(wt, base, tip)
+    wrote = _brief_wrote(wt, base, brief, net, tip, curated) if own else None
+    if wrote:
+        newer = set(v.git(wt, "rev-list", wrote + ".." + tip).split())
+        own = [sha for sha in own if sha in newer]
+    return _touched(wt, own, net)
+
+
+def _touched(wt: Union[str, Path], own: List[str], net: Set[str]) -> bool:
+    """Whether a commit of OWN touched a path in NET."""
+    import vendorlib as v
+    return bool(own) and bool(net & set(v.git(wt, "log", "--no-walk", "--no-renames", "--name-only", "--format=",
+                                              *own).splitlines()))
+
+
+def _unchanged_restore(wt: Union[str, Path], base: str, sha: str, subject: str, brief: str,
+                       first_parents: Set[str], net: Set[str], curated: bool) -> Optional[Set[str]]:
+    """Restore commit group SHAs when SHA in BASE..HEAD restores BRIEF matching pre-removal or curation history. A
+    curated commit no longer says whether its code came after the brief, so there the raw history must say it did."""
+    import vendorlib as v
+    if not RESTORED_BRIEF_RE.search(subject):
+        return None
+    parents = v.git(wt, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+    if len(parents) != 1:
+        return None
+    cur_oid = _tree_blob(wt, sha, brief)
+    if not isinstance(cur_oid, str):
+        return None
+    group = {sha}
+    pre_parent = parents[0]
+    while pre_parent in first_parents and _tree_blob(wt, pre_parent, brief) is not None:
+        p_parents = v.git(wt, "rev-list", "--parents", "-n", "1", pre_parent).split()[1:]
+        if len(p_parents) != 1:
+            return None
+        p_subject = v.git(wt, "-c", "log.showSignature=false", "log", "-1", "--format=%s", pre_parent)
+        if not RESTORED_BRIEF_RE.search(p_subject):
+            return None
+        group.add(pre_parent)
+        pre_parent = p_parents[0]
+    if _tree_blob(wt, pre_parent, brief) is not None:
+        return None
+    curated_oid, active_tip, pin = _curated_prior_blob(wt, base, pre_parent, brief) if curated else (None, None, None)
+    from_pin = False
+    prev_rm = v.git(wt, "-c", "log.showSignature=false", "log", "-1", "-m", "--first-parent", "--no-renames",
+                    "--format=%H", base + ".." + pre_parent, "--", ":(literal)" + brief).strip()
+    if not prev_rm:
+        prev_oid, from_pin = curated_oid, True
+    else:
+        rm_parents = v.git(wt, "rev-list", "--parents", "-n", "1", prev_rm).split()[1:]
+        if not rm_parents:
+            return None
+        rm_p_subject = v.git(wt, "-c", "log.showSignature=false", "log", "-1", "--format=%s", rm_parents[0])
+        if (active_tip is not None and prev_rm == active_tip) or rm_p_subject == CURATED_SEED_SUBJECT:
+            prev_oid, from_pin = curated_oid, True
+        else:
+            prev_oid = _tree_blob(wt, rm_parents[0], brief)
+    if not isinstance(prev_oid, str) or prev_oid != cur_oid:
+        return None
+    if from_pin and not (pin and _built_since_brief(wt, base, pin, brief, net, curated=False)):
+        return None
+    return group
+
+
+def _brief_wrote(wt: Union[str, Path], base: str, brief: str, net: Set[str], tip: str = "HEAD",
+                 curated: bool = True) -> Optional[str]:
+    """Newest commit in BASE..TIP that wrote BRIEF for real, ignoring merges (their paths are main's), deletions and
+    unchanged launcher restores."""
+    import vendorlib as v
+    first_parents = set(v.git(wt, "rev-list", "--first-parent", base + ".." + tip).split())
+    log = v.git(wt, "-c", "log.showSignature=false", "log", "--no-merges", "--no-renames",
+                "--format=%H%x1f%s%x1e", base + ".." + tip, "--", ":(literal)" + brief)
+    skipped: Set[str] = set()
+    for rec in log.split("\x1e"):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        sha, _, subject = rec.partition("\x1f")
+        if sha in skipped:
+            continue
+        if _tree_blob(wt, sha, brief) is None:
+            continue
+        restored = _unchanged_restore(wt, base, sha, subject, brief, first_parents, net, curated)
+        if restored:
+            skipped.update(restored)
+            continue
+        return sha
+    return None
+
+
 def built_by_branch(wt, base, brief=None):
     """Whether the branch's OWN commits built something its net change since BASE still holds: the proof a no-commit
     landing needs (no_commit_landing), stricter than built_past_fork, which counts whatever the branch carries. A build
@@ -101,7 +289,9 @@ def built_by_branch(wt, base, brief=None):
     --beside) starts the branch over: every commit before it is that branch's, held or landed by its own road. A merge's
     paths are main's. BRIEF, the run's brief from the worktree's root, asks whether the build answers it: only commits
     newer than the last one that wrote it count (a later step's brief over an earlier step's build is not built), bar
-    a brief that ends on a fix round, whose build is the one it fixes.
+    a brief that ends on a fix round, whose build is the one it fixes, or a launcher restore whose restored blob matches
+    the last version the branch held before removal (from git history or preparation backup, never by subject alone)
+    and, after a preparation squashed the build, whose raw history holds code newer than the brief.
     Unreadable is None, never a build; a stop signal that lands here stays a stop."""
     import vendorlib as v
     try:
@@ -109,27 +299,12 @@ def built_by_branch(wt, base, brief=None):
                         ":(exclude)TODO.md", ":(exclude,glob)**/CHANGELOG.md").splitlines()) - {""}
         if not net:
             return False
-        own = []
-        for rec in v.git(wt, "log", "--reverse", "--first-parent", "--no-merges", "--format=%H%x1f%s%x1f%b%x1e",
-                         base + "..HEAD").split("\x1e"):
-            sha, _, said = rec.strip().partition("\x1f")
-            if not sha:
-                continue
-            subject, _, body = said.partition("\x1f")
-            if not subject.startswith("Seed: "):
-                own.append(sha)
-            elif re.search(r"(?m)^Seeded-From: \S+ [0-9a-f]{40}\s*$", body):
-                own = []
+        own = _own_commits(wt, base, "HEAD")
         if own and brief:
             import handover
             if not handover.any_fix_round(v.git(wt, "show", "HEAD:" + brief)):
-                wrote = v.git(wt, "log", "-1", "--no-merges", "--format=%H", base + "..HEAD", "--", ":(literal)" + brief).strip()
-                if wrote:
-                    newer = set(v.git(wt, "rev-list", wrote + "..HEAD").split())
-                    own = [sha for sha in own if sha in newer]
-        if not own:
-            return False
-        return bool(net & set(v.git(wt, "log", "--no-walk", "--no-renames", "--name-only", "--format=", *own).splitlines()))
+                return _built_since_brief(wt, base, "HEAD", brief, net)
+        return _touched(wt, own, net)
     except v.Refused as ex:
         if str(ex).startswith("launcher stopped by signal"):
             raise

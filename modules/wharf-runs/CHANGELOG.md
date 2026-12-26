@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- brief-restore-unbuilt (2026-12-26): `vendorhandover.built_by_branch()` no longer treats a launcher restore commit
+  (`Docs: restore ... brief`) whose restored brief matches git's last version before removal (from branch history,
+  active `landing-ready.json` pin or `<branch>-raw`) as a new brief, so a restarted build with no new commits goes to
+  its landing instead of parking `no-commit`; after a preparation squashed the build, the raw history must also hold code
+  newer than the brief. New or changed restores, later-step briefs and unreadable history still count no build, and only
+  the host that prepared the build can prove such a restore: elsewhere it still parks (`tests/test_vendor.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - run-memory-cap (2026-12-26, logbook #6566): on a systemd machine each dispatched run's unit carries its own
   `MemoryMax` (`wharf-runs/run-memory-cap`, changed live with `regatta limit set`: by default a quarter of the machine's

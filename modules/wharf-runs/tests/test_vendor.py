@@ -8129,6 +8129,371 @@ sys.exit(m.main())
         self.assert_no_commit_hold(r, self.state())
         self.assertFalse(hand.no_commit_landing(self.state()))
 
+    def _advance_and_merge_main(self, name="main-move.txt", text="moved\n"):
+        """Commit NAME onto main, push to origin, fetch, and merge origin/main into self.wt."""
+        (self.repo / name).write_text(text)
+        self.git("add", name)
+        self.git("commit", "-qm", "main moved: " + name)
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(cmd("git", "-C", self.wt, "fetch", "-q", "origin", "main").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "merge", "-q", "--no-edit", "origin/main").returncode, 0)
+
+    def test_an_unchanged_restored_brief_still_counts_as_built_and_lands(self):
+        # brief-restore-unbuilt: build, brief restored unchanged, merge of main -> built_by_branch() stays true
+        # and the queue end hands the branch to its landing, both via preparation receipt/-raw and git history
+        import vendorhandover as hand
+        br = hand.review_tool()
+        ready = hand.preparation_tool()
+        self.small_seed()
+        rel = str(self.brief.relative_to(self.wt))
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        self.assertTrue(br.restore_prepared_brief(self.wt, by="dispatch fire"))
+        self._advance_and_merge_main()
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", "HEAD:refs/heads/claude/laptop/build").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # Dropping -raw still proves unchanged via landing-ready.json's pinned brief_tip (adopted host road).
+        branch = cmd("git", "-C", self.wt, "branch", "--show-current").stdout.strip()
+        self.assertEqual(cmd("git", "-C", self.wt, "update-ref", "-d", "refs/heads/" + branch + "-raw").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # Queue end via run-vendor (no-commit) hands the branch to its landing.
+        r = self.launch(NO_COMMIT="1", BUILD_ANSWER="Verified the implementation: already committed.")
+        s = self.state()
+        self.assert_no_commit_hold(r, s, built=True)
+        spec_path = self.root / "finish-spec.json"
+        self.assertEqual(hand.handover_spec(self.wt, self.record, spec_path), 0, s)
+        e = self.ledger_entry()
+        q, out = self.queue_end(e, "--outcome", "built", "--tip-on-origin", "--finish-spec", str(spec_path))
+        self.assertIn("settled: finish-queued", out)
+        self.assertEqual((e["kind"], e["state"], e["tip"]), (q.FINISH, "queued", s["tip"]))
+
+    def test_an_unchanged_restored_brief_in_history_with_edits_before_build_counts(self):
+        # Uncurated removal/restore in base..HEAD, edited before the build and restored twice, plus -raw fallback
+        import vendorhandover as hand
+        self.small_seed()
+        rel = str(self.brief.relative_to(self.wt))
+        self.brief.write_text("Build it v2.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "refine brief before build").returncode, 0)
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        for _ in (1, 2):
+            self.assertEqual(cmd("git", "-C", self.wt, "rm", "-q", rel).returncode, 0)
+            self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: remove the completed build brief").returncode, 0)
+            self.brief.parent.mkdir(parents=True, exist_ok=True)
+            self.brief.write_text("Build it v2.\n")
+            self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+            self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                                 "Docs: restore the dispatch brief for a stopped build\n\nStood-By: build-review end").returncode, 0)
+        self._advance_and_merge_main("main-hist.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # Curated tip without landing-ready.json still proves unchanged via refs/heads/<branch>-raw when ahead of base.
+        ready = hand.preparation_tool()
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        br = hand.review_tool()
+        self.assertTrue(br.restore_prepared_brief(self.wt, by="build-review end"))
+        self._advance_and_merge_main("main-raw.txt")
+        gd = Path(cmd("git", "-C", self.wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        (gd / "claude" / "landing-ready.json").unlink()
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+
+    def test_a_new_or_changed_restored_brief_starts_over(self):
+        # Never trust subject alone: new brief or changed text resets the count and parks no-commit.
+        import vendorhandover as hand
+        rel = str(self.brief.relative_to(self.wt))
+        # 1. A brand-new brief added under a restore subject with no prior version anywhere on the branch
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", "origin/main").returncode, 0)
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build without seed").returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Brand new brief.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self._advance_and_merge_main("main-new.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        r = self.launch(NO_COMMIT="1", BUILD_ANSWER="Nothing to do.")
+        self.assert_no_commit_hold(r, self.state(), built=False)
+
+        # 2. Restored with different text after removal (uncurated history)
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", "origin/main").returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "small seed").returncode, 0)
+        (self.wt / "f.py").write_text("built v2\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "f.py").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "build").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "rm", "-q", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: remove the completed build brief").returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it differently.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: build-review end").returncode, 0)
+        self._advance_and_merge_main("main-diff.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+        # 3. Same text re-added without a launcher restore subject still starts over
+        self.assertEqual(cmd("git", "-C", self.wt, "rm", "-q", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: remove again").returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it differently.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Brief: next step").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+        # 4. Curated history where restored brief differs from preparation receipt/-raw starts over
+        self.assertEqual(cmd("git", "-C", self.root / "origin.git", "update-ref", "-d",
+                             "refs/heads/claude/laptop/build").returncode, 0)
+        ready = hand.preparation_tool()
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it altered after curation.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self._advance_and_merge_main("main-curated-diff.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+    def test_a_later_steps_brief_restored_in_uncurated_history_still_parks(self):
+        import vendorhandover as hand
+        self.small_seed()
+        rel = str(self.brief.relative_to(self.wt))
+        (self.wt / "f.py").write_text("step one\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build step one").returncode, 0)
+        self.brief.write_text("Step two: build g.py.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "Seed: step two").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "rm", "-q", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: remove the completed build brief").returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Step two: build g.py.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self._advance_and_merge_main("main-step2.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        r = self.launch(NO_COMMIT="1", BUILD_ANSWER="Nothing left to do.")
+        self.assert_no_commit_hold(r, self.state(), built=False)
+
+    def _prepare_and_restore(self):
+        """The launcher's own shape: the real preparation squashes the branch, then the real restore."""
+        import vendorhandover as hand
+        hand.preparation_tool().prepare(self.wt, "origin/main", "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex"
+                                        + AT + ">\n", brief=self.brief)
+        self.assertTrue(hand.review_tool().restore_prepared_brief(self.wt, by="dispatch fire"))
+
+    def test_a_prepared_later_steps_brief_over_an_earlier_build_still_parks(self):
+        # The squashed commit no longer says the code came before the brief: the raw history must.
+        import vendorhandover as hand
+        self.small_seed()
+        rel = str(self.brief.relative_to(self.wt))
+        (self.wt / "f.py").write_text("step one\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build step one").returncode, 0)
+        self.brief.write_text("Step two: build g.py.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "Brief: step two").returncode, 0)
+        (self.wt / "docs" / "record.md").write_text("notes\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "docs/record.md").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: a note").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        self._prepare_and_restore()
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        # The -raw road judges the same order
+        gd = Path(cmd("git", "-C", self.wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        receipt = gd / "claude" / "landing-ready.json"
+        saved = receipt.read_text()
+        receipt.unlink()
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        receipt.write_text(saved)
+        r = self.launch(NO_COMMIT="1", BUILD_ANSWER="Nothing left to do.")
+        self.assert_no_commit_hold(r, self.state(), built=False)
+        # Code committed after the restore is this brief's build
+        (self.wt / "f.py").write_text("step two\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build step two").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+
+    def test_a_prepared_beside_seed_never_counts_the_carried_build(self):
+        import vendorhandover as hand
+        rel = str(self.brief.relative_to(self.wt))
+        (self.wt / "f.py").write_text("another branch's\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "carried build").returncode, 0)
+        carried = cmd("git", "-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build beside it.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Seed: beside\n\nSeeded-From: claude/laptop/other " + carried).returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        self._prepare_and_restore()
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+    def test_mains_reword_of_the_brief_never_hides_the_build(self):
+        import vendorhandover as hand
+        rel = "docs/handoff/2026-01-02-onmain.md"
+        (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        self._advance_and_merge_main(rel, "Build it.\n")
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        self._advance_and_merge_main(rel, "Build it, reworded.\n")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+
+    def test_a_d7a_spawn_with_pre_curation_brief_edit_and_two_commit_restore(self):
+        import hashlib
+        import vendorhandover as hand
+        ready = hand.preparation_tool()
+        br = hand.review_tool()
+        rel = str(self.brief.relative_to(self.wt))
+        review = self.brief.with_suffix(".review")
+        rev_rel = str(review.relative_to(self.wt))
+
+        # 1. D7-A spawned branch whose brief was refined (v1 -> v2) before curation: K' sits on SEED_MESSAGE (v1),
+        # while landing-ready.json brief_tip and -raw hold v2. Unchanged restore of v2 must count as built.
+        self.small_seed()
+        review.write_text(json.dumps({"sha256": hashlib.sha256(b"Build it.\n").hexdigest()}) + "\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rev_rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Seed: reviewed spawn").returncode, 0)
+        self.brief.write_text("Build it refined (v2).\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "refine brief before build").returncode, 0)
+        (self.wt / "f.py").write_text("built d7a\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        self.assertTrue(br.restore_prepared_brief(self.wt, by="dispatch fire"))
+        self._advance_and_merge_main("main-d7a.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        branch = cmd("git", "-C", self.wt, "branch", "--show-current").stdout.strip()
+        raw_sha = cmd("git", "-C", self.wt, "rev-parse", "refs/heads/" + branch + "-raw").stdout.strip()
+        self.assertEqual(cmd("git", "-C", self.wt, "update-ref", "-d", "refs/heads/" + branch + "-raw").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # Adopted host with -raw and no receipt still proves v2 unchanged even when K' sits directly on SEED_MESSAGE
+        self.assertEqual(cmd("git", "-C", self.wt, "update-ref", "refs/heads/" + branch + "-raw", raw_sha).returncode, 0)
+        gd = Path(cmd("git", "-C", self.wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        (gd / "claude" / "landing-ready.json").unlink()
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # Restoring stale pre-edit seed v1 instead of v2 must NOT count as unchanged
+        self.assertEqual(cmd("git", "-C", self.wt, "rm", "-q", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "Docs: remove again").returncode, 0)
+        self.brief.write_text("Build it.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+        # 2. Pre-D7-A two-commit spawn restore (C1: reviewed brief v1 + .review, C2: dispatch brief v2):
+        # walking back across consecutive launcher restore commits skips the pair together as unchanged
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", "origin/main").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "update-ref", "-d", "refs/heads/" + branch + "-raw").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.root / "origin.git", "update-ref", "-d",
+                             "refs/heads/" + branch).returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "small seed").returncode, 0)
+        self.brief.write_text("Build it v2.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "refine v2").returncode, 0)
+        (self.wt / "f.py").write_text("built two-commit\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        curated_tip = cmd("git", "-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it.\n")
+        review.write_text(json.dumps({"sha256": hashlib.sha256(b"Build it.\n").hexdigest()}) + "\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel, rev_rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore a spawn's reviewed brief and its .review\n\nStood-By: dispatch fire").returncode, 0)
+        self.brief.write_text("Build it v2.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self._advance_and_merge_main("main-two-commit.txt")
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), True)
+        # If C2 restores different text v3 over C1, it starts over
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", curated_tip).returncode, 0)
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Build it.\n")
+        review.write_text(json.dumps({"sha256": hashlib.sha256(b"Build it.\n").hexdigest()}) + "\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel, rev_rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore a spawn's reviewed brief and its .review\n\nStood-By: dispatch fire").returncode, 0)
+        self.brief.write_text("Build it v3.\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+
+    def test_unreadable_restore_history_is_still_no_build(self):
+        import vendorhandover as hand
+        self.small_seed()
+        rel = str(self.brief.relative_to(self.wt))
+        (self.wt / "f.py").write_text("built\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qam", "build").returncode, 0)
+        ready = hand.preparation_tool()
+        ready.prepare(self.wt, "origin/main",
+                      "wharf-runs: build\n\nBuilt.\n\nCo-Authored-By: Codex <codex" + AT + ">\n", brief=self.brief)
+        br = hand.review_tool()
+        self.assertTrue(br.restore_prepared_brief(self.wt, by="dispatch fire"))
+        self._advance_and_merge_main("main-unread.txt")
+        gd = Path(cmd("git", "-C", self.wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        rpath = gd / "claude" / "landing-ready.json"
+        # Corrupt, null, or symlinked receipt reads as unreadable (None), never falling through to -raw or trusting subject
+        saved = rpath.read_text()
+        for bad in ("{corrupt", "null"):
+            rpath.write_text(bad)
+            self.assertIsNone(hand.built_by_branch(self.wt, "origin/main", rel))
+        rpath.unlink()
+        rpath.symlink_to("missing-receipt.json")
+        self.assertIsNone(hand.built_by_branch(self.wt, "origin/main", rel))
+        rpath.unlink()
+        rpath.write_text(saved)
+        # Malformed tip, missing merge-base object, missing source pin, and malformed older all read as unreadable (None)
+        for edits in (
+            {"tip": "not-a-sha"},
+            {"tip": "0" * 40},
+            {"brief_tip": "", "raw": ""},
+            {"older": 123},
+            {"older": [[["unhashable"], "x"]]},
+        ):
+            rec = json.loads(saved)
+            rec.update(edits)
+            rpath.write_text(json.dumps(rec))
+            self.assertIsNone(hand.built_by_branch(self.wt, "origin/main", rel))
+        # Also verify malformed 'older' when looking up a second brief path fails closed as None (never raises TypeError)
+        other_rel = "docs/handoff/2026-01-01-build.md"
+        (self.wt / other_rel).write_text("older brief\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", other_rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore an older brief a preparation took\n\nStood-By: dispatch fire").returncode, 0)
+        for bad_older in (123, [[["unhashable"], "x"]]):
+            rec = json.loads(saved)
+            rec["older"] = bad_older
+            rpath.write_text(json.dumps(rec))
+            self.assertIsNone(hand.built_by_branch(self.wt, "origin/main", other_rel))
+        rpath.write_text(saved)
+        # Symlink restored at brief path never counts as an unchanged brief
+        head_tip = cmd("git", "-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        self.brief.unlink()
+        self.brief.symlink_to("../f.py")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", rel).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm",
+                             "Docs: restore the dispatch brief for a stopped build\n\nStood-By: dispatch fire").returncode, 0)
+        self.assertIs(hand.built_by_branch(self.wt, "origin/main", rel), False)
+        self.assertEqual(cmd("git", "-C", self.wt, "reset", "-q", "--hard", head_tip).returncode, 0)
+        # Non-UTF-8 commit message in restore history reads as unreadable (None)
+        tree = cmd("git", "-C", self.wt, "write-tree").stdout.strip()
+        parent = cmd("git", "-C", self.wt, "rev-parse", "HEAD").stdout.strip()
+        who = b"Fixture <test@example.invalid> 1700000000 +0000"
+        body = b"tree %s\nparent %s\nauthor %s\ncommitter %s\n\nDocs: non-utf8 caf\xe9\n" % (
+            tree.encode(), parent.encode(), who, who)
+        made = subprocess.run(["git", "-C", str(self.wt), "hash-object", "-t", "commit", "-w", "--stdin"],
+                              input=body, capture_output=True)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertEqual(cmd("git", "-C", self.wt, "update-ref", "HEAD", made.stdout.decode().strip()).returncode, 0)
+        self.assertIsNone(hand.built_by_branch(self.wt, "origin/main", rel))
+
     def test_a_fix_rounds_no_commit_turn_is_marked_built(self):
         self.small_seed()
         (self.wt / "f.py").write_text("built\n")
