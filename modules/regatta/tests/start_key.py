@@ -4,7 +4,8 @@ Each layout of the design's probes k1 and k4 (s10-redo-probes.md beside that doc
 they printed, as a stamper records it: the registry's key of `run_context.start_key(folder)`, a real path outside the
 projects folder. The usual shapes, the held gate's findings by their number (F1 to F10), the two moves a run makes after
 its stamp, a GIT_DIR in the caller's environment, a git that does not answer, and none at all. None is no key, which
-fences every confidential scope. Prints `ok`, else each failure.
+fences every confidential scope. Then `start_own()` (S12): the folder's origin and branch, or None. Prints `ok`, else
+each failure.
 
     python3 -I start_key.py <the core's hooks dir>
 """
@@ -170,10 +171,36 @@ check((key(nested), stamped(nested)), ("umbrella", (["umbrella/open"], False)), 
 shutil.rmtree(nested)
 check(stamped(nested), (["umbrella/open"], False), "nor its folder removed")
 
+# ---- the run's own repository and branch (S12) -----------------------------------------------------------------------
+own = repo("own")
+check(rc.start_own(own), None, "a checkout with no origin: no pair")
+git("-C", own, "remote", "add", "origin", "https://github.com/o/r.git")
+git("-C", own, "config", "url.https://github.com/else/where.insteadOf", "https://github.com/o/r")
+git("-C", own, "checkout", "-q", "-b", "claude/a\u00a0b#1")
+os.makedirs(os.path.join(own, "sub"))
+PAIR = ("https://github.com/o/r.git", "claude/a\u00a0b#1")
+check((rc.start_own(own), rc.start_own(os.path.join(own, "sub"))), (PAIR, PAIR), "the configured address and the branch as named")
+decode, encode = os.fsdecode, os.fsencode
+os.fsdecode, os.fsencode = lambda b: b.decode("latin-1"), lambda s: s.encode("latin-1")
+latin = rc.start_own(own)
+os.fsdecode, os.fsencode = decode, encode
+check(latin, PAIR, "in a Latin-1 locale too")
+git("-C", own, "commit", "-q", "--allow-empty", "-m", "x")
+git("-C", own, "worktree", "add", "-q", os.path.join(T, "own-tree"), "-b", "t")
+check(rc.start_own(os.path.join(T, "own-tree")), (PAIR[0], "t"), "a linked worktree: its own branch")
+git("-C", own, "config", "--add", "remote.origin.url", "https://github.com/o/mirror.git")
+check(rc.start_own(own), None, "an origin of two addresses: no pair")
+git("-C", own, "config", "--unset", "remote.origin.url", "mirror")
+check(rc.start_own(own), PAIR, "and of one again")
+git("-C", own, "checkout", "-q", "--detach")
+check([rc.start_own(x) for x in (own, notes, os.path.join(P, "gone"), None, "own", "/x\0y")], [None] * 6,
+      "HEAD on no branch, no checkout, no folder: no pair")
+
 # ---- the environment, and a git that does not answer -----------------------------------------------------------------
 priv = folder("mono/private")
 os.environ["GIT_DIR"] = os.path.join(other, ".git")
-check(key(priv), "mono", "a GIT_DIR in the caller's environment never reaches the stamp's git")
+check((key(priv), rc.start_own(os.path.join(T, "own-tree"))), ("mono", (PAIR[0], "t")),
+      "a GIT_DIR in the caller's environment never reaches the stamp's git")
 del os.environ["GIT_DIR"]
 real = os.environ["PATH"]
 slow = os.path.join(T, "slow")
@@ -186,6 +213,7 @@ rc._nearest = looked.append
 t0 = time.monotonic()
 check((rc.start_key(r, seconds=0.5), looked), (None, []), "a git that sleeps: no key, and the folder is not looked up after it")
 rc._nearest = nearest
+check(rc.start_own(os.path.join(T, "own-tree"), seconds=0.5), None, "nor a pair")
 check(time.monotonic() - t0 < 30, True, "and no wait for what it started")
 os.environ["PATH"] = os.path.join(T, "h")
 check((rc.start_key(r), rc.start_key(notes)), (None, None), "no git on PATH: no key, in a checkout or out")

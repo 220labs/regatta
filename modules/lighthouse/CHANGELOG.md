@@ -7,6 +7,9 @@
 - The overdraw note names the repo in every scope. The logbook issue used to say "(not named here)" for a confidential
   scope's repo; it now gives the repo's name, a worktree's by its repo. The job, the path and the other logins' skip reasons
   stay out, and `overdraw.jsonl` keeps them on the host. The owner, 2026-12-25: "Names themselves are never confidential."
+- vendor-github-parity-redo S12 (2026-12-26): the SessionStart hook (`tool_path.py`) stamps the start folder's GitHub
+  repository and branch into the session's run record at every start event, for the gh gate (dormant until S4). A session
+  start runs two more gits, two seconds each at most.
 - `secrets_out` now guards `git push` from inside a confidential scope (cr-s2-redo S11): a recognized push passes only
   as one standalone literal call in the current checkout to a configured named or default remote whose effective push
   addresses (from `git remote get-url --push --all`, with NUL-delimited config checked first for embedded line breaks)

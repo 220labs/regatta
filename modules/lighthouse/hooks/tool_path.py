@@ -28,7 +28,9 @@ folder it was given, so that cwd would fence a confidential repo's own session o
 registry's key of the repository it is in (the core's start_key; S14), read as the session starts, before it has run
 anything: the record keeps a folder's first answer, so a later event's changes nothing, and an event at_start() does not
 know for a process's first gives none, since the session has had the disk (it matters where the start itself stamped
-nothing). The session is CLAUDE_PID when it is
+nothing). At every start event goes the folder's origin and the branch checked out in it too (the core's start_own; S12),
+which the gate takes for the run's own repository and pull request: a record keeps each pair, and an event that gives
+none leaves them unknown, as does one at_start() does not know for the first where no start was stamped. The session is CLAUDE_PID when it is
 this hook's ancestor and Claude Code's session registry lists it with the same start; else nothing is stamped,
 which reads as the strictest context where no session above it is stamped, and as the sessions above it say where
 one is.
@@ -105,6 +107,21 @@ def start_key(common, rc, where):
         return None
 
 
+def start_own(common, rc, where):
+    """WHERE's [OWNER/NAME, branch], or None (no origin on github.com, no branch, a core older than S12). Never raises,
+    as start_key."""
+    try:
+        read_own = getattr(rc, "start_own", None)
+        url, branch = read_own(where) or (None, None) if read_own else (None, None)
+        slug = common.repo_slug(url)   # which finds github.com anywhere in the address: only its host counts
+        # a slash ends a URL's host (git takes `github.com:o` for one), a colon that of an address with no scheme (git
+        # reads `github.com/o/r` as a folder here)
+        at_host = re.match(r"(?:(?:https?|git|(?:git\+)?ssh)://(?:[^/?#]*@)?github\.com/|(?:[^/:]*@)?github\.com:)", url or "")
+        return [slug, branch] if slug and at_host else None
+    except Exception:  # cq: broad-except no pair brakes every write the gate could brake, never fewer
+        return None
+
+
 def stamp(event):
     """Write the session process's run record (header); never raises."""
     try:
@@ -113,9 +130,10 @@ def stamp(event):
         pid = session_pid(rc, procs, os.environ)
         if pid:
             where = os.environ.get("CLAUDE_PROJECT_DIR") or (event.get("cwd") if isinstance(event, dict) else None)
-            key = start_key(common, rc, where) if at_start(event) else None
-            rc.stamp(pid, {"unattended": common.unattended_caller(), "folder": where, "key": key, "session": True},
-                     procs=procs)
+            early = at_start(event)
+            key = start_key(common, rc, where) if early else None
+            rc.stamp(pid, {"unattended": common.unattended_caller(), "folder": where, "key": key,
+                           "own": start_own(common, rc, where), "late": not early, "session": True}, procs=procs)
     except Exception:  # cq: broad-silent the hook's boundary: no record reads strictest (or as a stamped session above it), and the session still starts
         pass
 

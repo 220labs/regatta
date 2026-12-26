@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- vendor-github-parity-redo S12 (2026-12-26): the run record keeps the run's own repository and branch, each
+  `[OWNER/NAME, branch]` pair a stamp gives (`own`), and `own_unknown`, which stays once a session's stamp gave none, its
+  first came late (`late`) or a record older than the field stood. `run_context.start_own(folder)` reads the origin and the branch, two seconds each.
 - `hooks/nolookup.py`: the old text walker (`_walk` and `_spelled`) is retired; `under()` and `fold()` are now wrappers
   of `walk()` (vendor-nas-write-guard-redo S5). Limit: a lighthouse or wharf from before S3 or S4 on this core judges a
   path it no longer looks up by its typed text, so it can lose a refusal it gave by following a local link into the

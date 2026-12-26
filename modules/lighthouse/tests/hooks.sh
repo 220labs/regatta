@@ -2224,7 +2224,7 @@ if mode != "unlisted":
     with open(os.path.join(cc, "sessions", "%d.json" % pid), "w") as f:
         json.dump({"pid": pid, "procStart": "1" if mode == "otherstart" else rc.Processes().start(pid)}, f)
 env = {**os.environ, "CLAUDE_PID": str(pid), "CLAUDE_CONFIG_DIR": cc}
-for n in range(2 if mode == "moved" else 1):   # moved: a second start event, after a `git init` in the start folder
+for n in range(2 if mode in ("moved", "twice") else 1):   # a second start event; moved: after a `git init` in the start folder
     event = json.dumps({"hook_event_name": "SessionStart", "cwd": "/work/here", "source": "compact" if n else "startup"})
     r = subprocess.run([sys.executable, hook], input=os.environ.get("SESS_EVENT", event), capture_output=True, text=True, env=env)
     if mode == "moved":
@@ -2266,9 +2266,22 @@ done
 for e in '{"source":"resume","prompt_id":"p1"}' '{"source":"fork","prompt_id":"p1"}' '{"source":"clear"}' '{"source":"compact"}' '{"source":"later-cli"}' '{"source":["startup"]}' '{}' '[]' 'not json'; do
   check "$(first "$e")" "None" "  a first record made at any other: no key, the session may have had the disk: $e"
 done
-mkdir -p "$TPR/old"; cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$TPR/old/"; printf '\ndel start_key\n' >> "$TPR/old/regatta/hooks/run_context.py"
+owned() { python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["own"], r["own_unknown"])' "$TP/rr/$1.json" 2>&1; }
+git -C "$TPR/projects/open" symbolic-ref HEAD refs/heads/claude/x/run
+own_at() { local out; git -C "$TPR/projects/open" config remote.origin.url "$1"; out=$(SESS_MODE=listed sess CLAUDE_PROJECT_DIR="$TPR/projects/open/new" SESS_EVENT="$2"); owned "${out%% *}"; }
+for u in https://github.com/o/r.git ssh://github.com/o/r.git github.com:o/r; do
+  check "$(own_at "$u" '{"source":"startup"}')" "[['o/r', 'claude/x/run']] False" "  the start folder's repository on GitHub and its branch (S12): $u"
+done
+check "$(own_at https://github.com/o/r.git '{"source":"compact"}')" "[['o/r', 'claude/x/run']] True" "  a first record made later: the branch the run started on is not known"
+out=$(SESS_MODE=twice sess CLAUDE_PROJECT_DIR="$TPR/projects/open/new"); check "$(owned "${out%% *}")" "[['o/r', 'claude/x/run']] False" "  a compaction after the start: the start's pair stands"
+for u in work-alias:o/r.git https://gitlab.com/o/r.git https://notgithub.com/o/r.git https://nas.example.invalid/github.com/o/r.git /srv/github.com/o/r.git github.com/o/r file://github.com/o/r ssh://github.com:o/r.git "https://nas.example.invalid?@github.com/o/r" ""; do
+  check "$(own_at "$u" '{"source":"startup"}')" "[] True" "  an origin that is no github.com address: the run's own is unknown: $u"
+done
+git -C "$TPR/projects/open" config remote.origin.url https://github.com/o/r.git
+mkdir -p "$TPR/old"; cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$TPR/old/"; printf '\ndel start_key, start_own\n' >> "$TPR/old/regatta/hooks/run_context.py"
 out=$(H="$TPR/old/lighthouse/hooks"; SESS_MODE=listed sess REGATTA_HOME="$TPR/old/regatta" CLAUDE_PROJECT_DIR="$TPR/projects/open"); pid=${out%% *}
 check "$(rec "$pid") $(keys "$pid")" "None ['$TPR/projects/open'] False True {'$TPR/projects/open': None}" "  a core with no start_key: the record is written all the same, with no key"
+check "$(owned "$pid")" "[] True" "  nor start_own: with no pair"
 mkdir -p "$TPR/bad"; cp -R "$R/modules/regatta" "$R/modules/lighthouse" "$TPR/bad/"; printf '\ndef repo_key(repo):\n    raise RuntimeError("Symlink loop")\n' >> "$TPR/bad/regatta/hooks/common.py"
 out=$(H="$TPR/bad/lighthouse/hooks"; SESS_MODE=listed sess REGATTA_HOME="$TPR/bad/regatta" REGATTA_UNATTENDED=dispatch CLAUDE_PROJECT_DIR="$TPR/projects/open" SESS_EVENT='{"source":"startup"}'); pid=${out%% *}
 check "$(rec "$pid") $(keys "$pid")" "REGATTA_UNATTENDED=dispatch ['$TPR/projects/open'] False True {'$TPR/projects/open': None}" "  a key that cannot be made (a projects link that loops): the record and its marker are written all the same"

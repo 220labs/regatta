@@ -131,7 +131,7 @@ def detached(label, text):
 
 def ctx(unattended, folders=("/work/repo",), fence_all=False, recorded=True):
     return {"recorded": recorded, "unattended": unattended, "folders": list(folders), "fence_all": fence_all,
-            "keys": [f[1:] for f in folders]}
+            "keys": [f[1:] for f in folders], "own": [], "own_unknown": True}   # no stamp here gives a pair
 
 
 UN = ctx("dispatch")
@@ -243,6 +243,55 @@ for bad in (["a"], "a", {"/a": 7}, {"/a": ""}):
     check(keyed("/a", "a")[1], True, "and a stamp over them stays fenced: %r" % (bad,))
 
 
+# ---- the run's own repository and branches (S12): every pair stamped, and unknown for good once a stamp gave none -------
+RO = os.path.join(T, "ro")
+OWNED = os.path.join(RO, "%d.json" % me)
+A, B2 = ["o/r", "claude/x/run"], ["o/r", "a\u00a0b#1"]
+
+
+def owned(own=None, **more):
+    """(own, own_unknown) read after a stamp of OWN over the record standing in RO."""
+    rc.stamp(me, {"unattended": None, "folder": "/a", "key": "a", "session": True, "own": own, **more}, root=RO)
+    got = rc.read(root=RO)
+    return got["own"], got["own_unknown"]
+
+
+def reowned(**fields):
+    """(own, own_unknown) read with FIELDS of the record in RO changed; a field given as None is dropped."""
+    with open(OWNED) as f:
+        rec = {**json.load(f), **fields}
+    with open(OWNED, "w") as f:
+        json.dump({k: v for k, v in rec.items() if v is not None}, f)
+    got = rc.read(root=RO)
+    return got["own"], got["own_unknown"]
+
+
+check(owned(A), ([A], False), "a pair is read back")
+check((owned(tuple(A)), owned(B2)), (([A], False), ([A, B2], False)), "the same pair once, another one added")
+check(owned(None, session=False), ([A, B2], False), "a child's stamp with no pair says nothing of the run's")
+check((owned(None), owned(A)), (([A, B2], True), ([A, B2], True)), "a session's with none: unknown, and a later pair lifts it not")
+os.unlink(OWNED)
+check((owned(A, late=True), owned(B2)), (([A], True), ([A, B2], True)), "a first stamp that came late: unknown for good")
+os.unlink(OWNED)
+check((owned(A), owned(B2, late=True)), (([A], False), ([A, B2], False)), "a late one after the start's: it only adds")
+os.unlink(OWNED)
+owned(None, session=False)
+check(owned(A, late=True), ([A], True), "a child's stamp before it is no start's")
+for bad in ([], ["o/r"], ["o/r", ""], ["r", "b"], ["o/r", 7], "o/r", {"o/r": "b"}):
+    os.unlink(OWNED)
+    check(owned(bad), ([], True), "an unusable pair is none: %r" % (bad,))
+for gone in ({"own": None, "own_unknown": None}, {"own": None}, {"own_unknown": None}):   # as written before the fields
+    os.unlink(OWNED)
+    owned(A)
+    kept = [] if "own" in gone else [A]
+    check((reowned(**gone), owned(A)), ((kept, True), ([A], True)), "a record without %s: unknown, stamped again too" % sorted(gone))
+for bad in ({"own": "o/r"}, {"own": [["o/r"]]}, {"own": [A, None]}, {"own": {"o/r": "b"}}, {"own_unknown": 0}):
+    os.unlink(OWNED)
+    owned(A)
+    check(reowned(**bad), ([], True), "malformed, a damaged record: %r" % (bad,))
+    check((owned(A), rc.read(root=RO)["unattended"]), (([A], True), rc.UNREADABLE), "and a stamp over it only narrows")
+
+
 class Table:   # a stand-in process table: pid -> parent, each start its pid
     def __init__(self, up):
         self.up = up
@@ -267,6 +316,13 @@ def nested(between, hole=None):
 
 
 check(nested(2), ctx("dispatch", ("/inner", "/outer")), "two sessions in one chain: the strictest of both")
+for outer, want in ((A, ([B2, A], False)), (None, ([B2], True))):   # the inner session has a pair either way
+    root = os.path.join(T, "nest-own-%s" % bool(outer))
+    procs_ = Table({103: 102, 102: 101, 101: 1})
+    for pid, own in ((101, outer), (102, B2)):
+        rc.stamp(pid, {"unattended": None, "folder": "/w", "key": "w", "own": own, "session": True}, root=root, procs=procs_)
+    got = rc.read(103, root=root, procs=procs_)
+    check((got["own"], got["own_unknown"]), want, "every record's pairs, unknown where one says so: outer %r" % (outer,))
 for how in ("open", "torn", "link"):   # an unattended session's damaged record under an attended session's
     root = os.path.join(T, "damaged-" + how)
     procs_ = Table({103: 102, 102: 101, 101: 1})

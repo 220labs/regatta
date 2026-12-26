@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- vendor-github-parity-redo S12 (2026-12-26): the gh gate, still dormant, knows the run's own pull request. In a run nobody
+  watches it is one whose head is a branch the run record pairs with the run's repository, or the branch checked out
+  where gh is called; a write to it refuses, a sibling's runs, and `pr create` is a draft in the run's own repository
+  alone. GitHub is asked only where the verdict hangs on it (the repository's present name, each branch's pull requests,
+  the present name of another repository the write names, so a former name of the own counts as it), and no answer
+  refuses. A record with no pair, or with two repositories, keeps the refusal of every such write. `gh_policy`'s verdict
+  names the repositories an unattended write reaches (`reached`).
 - `scopes` takes a path through a symlink loop as an outside scope's glob would, on Python 3.13 and newer too, where such
   a path resolves without an error.
 - `ci-provider --runner fit` no longer stops a runner that has just been given a job. It judged a runner idle by "no
