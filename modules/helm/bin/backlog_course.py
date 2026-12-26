@@ -9,7 +9,6 @@ import datetime as dt
 import fcntl
 import io
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +22,7 @@ import backlog_answers as answers
 import backlog_ideas as ideas
 import backlog_rows
 from backlog_rows import Refused
+import durable
 import helmlib
 
 DOC = "docs/backlog/backlog.md"
@@ -44,29 +44,17 @@ def initialized():
     return state_path().with_suffix(".initialized")
 
 
-def _unique(pairs):
-    if len({k for k, _ in pairs}) != len(pairs):
-        raise ValueError("a key stands twice")
-    return dict(pairs)
-
-
-def _finite(word):
-    if not math.isfinite(float(word)):
-        raise ValueError("no finite number")
-    return float(word)
-
-
 def load():
-    p = state_path()
-    if not os.path.lexists(p):
-        if os.path.lexists(initialized()):
+    try:
+        s = durable.read(state_path())
+        lost = s is None and durable.stands(initialized())
+    except durable.Unread:
+        raise Refused("helm backlog: Course state unreadable; no words taken")
+    if s is None:
+        if lost:
             raise Refused("helm backlog: Course state is gone from a host that had one; restore it, or remove its "
                           ".initialized marker to start afresh; no words taken")
         return {"version": 1, "numbers": {}, "next_id": 1, "words": {}, "asked": {}, "cards": []}
-    try:
-        s = json.loads(p.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique, parse_float=_finite, parse_constant=_finite)
-    except (OSError, ValueError, RecursionError):   # a torn, doubled or non-finite file; bad UTF-8 is a ValueError
-        raise Refused("helm backlog: Course state unreadable; no words taken")
     return check(s)
 
 
@@ -111,28 +99,12 @@ def check(s):
 
 def save(state):
     """Replace the state whole, on disk before this returns: a crash leaves the old file or the new one."""
-    p = state_path()
     check(state)
     try:
         data = json.dumps(state, indent=2, sort_keys=True, allow_nan=False) + "\n"
     except ValueError:
         raise Refused("helm backlog: Course state holds no finite number where one is due; nothing written")
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".%s." % p.name, dir=p.parent)   # mode 0600, for the ideas' identities
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-    finally:
-        Path(tmp).unlink(missing_ok=True)
-    initialized().touch()   # after the state: a crash between the two is mended by the next save
-    folder = os.open(p.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
+    durable.write(state_path(), data, initialized())
 
 
 @contextlib.contextmanager

@@ -48,6 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dayview  # noqa: E402  the day report the board reads (S16)
+import durable  # noqa: E402
 import helmlib  # noqa: E402
 import surfaces  # noqa: E402
 
@@ -93,11 +94,17 @@ def cache_root():
     return Path(os.environ.get("PLAN_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/plan")
 
 
-def _write(p, text):
+def _write(p, text, sync=False):
+    """P replaced whole; with SYNC on disk before this returns, for a file whose reader stops on a torn one."""
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".%d.tmp" % os.getpid())
     tmp.write_text(text)
+    if sync:
+        with tmp.open("rb+") as f:
+            os.fsync(f.fileno())
     tmp.replace(p)
+    if sync:
+        durable.sync(p.parent)
 
 
 def snapshot(state):
@@ -1044,7 +1051,8 @@ def _serve_handler(root, port, token=None, last=None):
             if not valid:
                 return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
             res = act_drain_fresh(root_p, verified=[str(ev["id"]) for ev in valid])
-            return self._send(200, json.dumps({"ok": True, "receipts": public_receipts(res.get("receipts") or {})}, ensure_ascii=False), "application/json")
+            rcpts = public_receipts(res.get("receipts") or {}) if not res.get("blocked") else blocked_receipts(valid, str(res["blocked"]))
+            return self._send(200, json.dumps({"ok": True, "receipts": rcpts}, ensure_ascii=False), "application/json")
 
         def _browser(self):
             """Open this board's page in the default browser, at the path the page names (its own, and a card to land),
@@ -6841,6 +6849,64 @@ def read_board_state(root=None):
             "drained": drained}
 
 
+class BoardUnread(Exception):
+    """One of the board's own files stands and does not read, or one of a pair is lost: its name, for a drain's line."""
+
+
+LATER_KINDS = ("snooze", "done", "bringback", "unsnooze")   # what each cache root applies to its own `later`
+
+
+def drain_board_state(root, other=None):
+    """The board's state for a drain, which writes these files and acts on what they lack: each read whole or BoardUnread
+    raised, with nothing changed (idea-start S3). Drained ids read as none would send every hail and Engine verb in the
+    log again. Only a cache's file that is gone is replaced, by both copies beside the log; read_board_state, which takes a
+    torn file as empty, is for a page's display. OTHER, a set when given, gets the ids the copy alone holds, which another
+    cache root drained. An answer this cache takes again (requeue_diverged) is not drained, whatever the copy says."""
+    def part(p, ok):
+        try:
+            v = durable.read(p, finite=False)   # a page's NaN in a Later row is written as it came
+            if v is None or ok(v):
+                return v
+        except durable.Unread:
+            pass
+        raise BoardUnread("%s does not read" % p.name)
+
+    def ids(v):
+        return isinstance(v, dict) and all(map(_num, v.values()))
+
+    def rows(v):
+        return isinstance(v, list) and all(isinstance(r, dict) and isinstance(r.get("key"), str) for r in v)
+    cache = part(Path(root) / "board-state.json", lambda v: isinstance(v, dict) and ids(v.get("drained")) and rows(v.get("later"))
+                 and isinstance(v.get("receipts"), dict)
+                 and all(isinstance(r, dict) and (r.get("at") is None or _num(r["at"])) for r in v["receipts"].values()))
+    kept, later = part(state_drained_file(), ids), part(state_later_file(), rows)
+    if cache is None:
+        if (kept is None) != (later is None):
+            raise BoardUnread("board-state.json is gone, and %s too" % (state_drained_file() if kept is None else state_later_file()).name)
+        cache = {"later": later or [], "receipts": {}, "drained": {}}
+    else:
+        kept = {k: v for k, v in (kept or {}).items() if k in cache["drained"] or not cache["receipts"].get(k, {}).get("requeued")}
+        if other is not None:
+            other |= set(kept) - set(cache["drained"])
+    return {"later": cache["later"], "receipts": cache["receipts"], "drained": dict(kept or {}, **cache["drained"])}
+
+
+def blocked_receipts(envs, why):
+    """What the page is told of the presses ENVS it just sent while a board file does not read: nothing ran. Never saved. A
+    verified Engine verb runs only in its own POST's drain, so it is refused; any other waits in the log."""
+    out, now = {}, time.time()
+    for e in envs:
+        eid, kind = str(e["id"]), str(e["kind"]).strip()
+        never = ENGINE_KINDS.get(kind) == "verified"
+        out[eid] = {"id": eid, "kind": kind, "key": e.get("key"), "state": "refused" if never else "not drained",
+                    "at": max(now, _at(e) + 0.01),   # past the page's own `sent`, whose rounded clock runs up to half a second ahead
+                    "steps": ["sent", "refused"] if never else ["sent"],
+                    "why": "%s: nothing ran; %s" % (why, "mend it (helm's README), then set it again" if never
+                                                    else "it runs at the first drain after the file is mended")}
+        out[eid]["status"] = out[eid]["state"]
+    return out
+
+
 RECEIPT_DAYS = 7   # a receipt the page shows; `drained` keeps every id, as actions.jsonl keeps every line
 
 
@@ -6903,22 +6969,36 @@ def settle_requeued(bstate: dict, found: set, room_read: bool, was: dict, now: f
 
 def write_board_state(d, root=None):
     cut = time.time() - RECEIPT_DAYS * 86400
+    again = {k for k, v in (d.get("receipts") or {}).items() if isinstance(v, dict) and v.get("requeued")}   # before the cut
     if isinstance(d.get("receipts"), dict):
-        d["receipts"] = {k: v for k, v in d["receipts"].items() if isinstance(v, dict) and (v.get("at") or 0) >= cut}
+        ended = d.get("drained") or {}   # an answer taken again and still owed keeps its receipt, the one mark it is read by
+        d["receipts"] = {k: v for k, v in d["receipts"].items()
+                         if isinstance(v, dict) and ((v.get("at") or 0) >= cut or (v.get("requeued") and k not in ended))}
         for v in d["receipts"].values():
             for f in ("why", "detail"):
                 if v.get(f):
                     v[f] = scrub(v[f])
-    _write(Path(root or cache_root()) / "board-state.json", json.dumps(d, ensure_ascii=False, sort_keys=True))
-    if isinstance(d.get("drained"), dict) and d["drained"]:
-        try:   # what read_board_state took from it is in d already: the whole set, written whole
-            _write(state_drained_file(), json.dumps(d["drained"], ensure_ascii=False, sort_keys=True))
-        except OSError:
+    _write(Path(root or cache_root()) / "board-state.json", json.dumps(d, ensure_ascii=False, sort_keys=True), sync=True)
+    others = {}
+    if isinstance(d.get("drained"), dict):
+        try:   # an empty set too, so the two copies stand together. An id the copy holds and D lacks is another cache
+            # root's, drained since this pass read it, and stays, bar one a pass took back (requeue_diverged, whose mark
+            # its receipt carries until it drains). No lock spans the roots: a save in the same instant can still be lost
+            kept = durable.read(state_drained_file(), finite=False)
+            if not isinstance(kept, (dict, type(None))):
+                raise durable.Unread("no ids")
+            others = {k: v for k, v in (kept or {}).items() if k not in again and k not in d["drained"]}
+            _write(state_drained_file(), json.dumps(dict(others, **d["drained"]), ensure_ascii=False, sort_keys=True), sync=True)
+        except (OSError, durable.Unread):   # a copy torn meanwhile is left for the next pass to name
             pass
     if isinstance(d.get("later"), list):
-        try:
-            _write(state_later_file(), json.dumps(d["later"], ensure_ascii=False, sort_keys=True))
-        except OSError:
+        try:   # with the rows of the ids kept above: this root applies those presses itself on its next pass (act_drain)
+            kept, keys = durable.read(state_later_file(), finite=False), {r.get("key") for r in d["later"] if isinstance(r, dict)}
+            if not isinstance(kept, (list, type(None))):
+                raise durable.Unread("no rows")
+            rows = [r for r in kept or [] if isinstance(r, dict) and str(r.get("id") or "") in others and r.get("key") not in keys]
+            _write(state_later_file(), json.dumps(rows + d["later"], ensure_ascii=False, sort_keys=True), sync=True)
+        except (OSError, durable.Unread):
             pass
 
 
@@ -6927,7 +7007,7 @@ def _at(env):
     error that fails its whole doc's pass (the S4 narrow round's S3)."""
     try:
         v = float((env or {}).get("at") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # a whole number past a double's reach overflows
         return 0.0
     return v if v == v and abs(v) != float("inf") else 0.0   # NaN and ±inf read as 0 (int() of inf raises)
 
@@ -7245,6 +7325,8 @@ def _room_actions(mcp, space, hold=0, status=None):
                 frm = e.get("from")
                 viewer = str(frm.get("name") if isinstance(frm, dict) else frm if isinstance(frm, str) else "").strip()
                 data = {k: v for k, v in e["data"].items() if k not in ("road", "signed", "token")}
+                # half an emoji is JSON but no UTF-8: the state it would be saved in could never be written
+                viewer, data = json.loads(json.dumps([viewer, data], ensure_ascii=False).encode("utf-8", "replace"))
                 got.append({"seq": e.get("seq"), "at": e.get("at"), "from": viewer, "data": data})
         top = max([after] + [e["seq"] for e in evs if isinstance(e.get("seq"), int)])
         if not evs:   # the room's end: an empty page answered in the known shape
@@ -7845,9 +7927,11 @@ def _drain_doc_saves(doc_key, items, bstate, now):
             retry = True if loc.get("origin_only") else _drop_local_commit(k, top, branch, sha, {a[0] for a in accepted} | set(on_after))
     for eid, env, *_ in accepted:
         if retry and eid not in on_after:
+            again = (bstate["receipts"].get(eid) or {}).get("requeued")   # kept: write_board_state takes the id off by it
             bstate["receipts"][eid] = {"id": eid, "kind": env.get("kind"), "key": env.get("key"), "doc": doc_key,
                                        "status": "retry", "state": "retry", "why": why_push, "tries": tries[eid] + 1,
-                                       "steps": ["sent", "drained", "committed", "retry"], "at": now}
+                                       "steps": ["sent", "drained", "committed", "retry"], "at": now,
+                                       **({"requeued": True} if again else {})}
             bstate["receipts"][doc_key] = bstate["receipts"][eid]
             continue   # left undrained: the next pass takes it again
         if eid in on_after:
@@ -8049,11 +8133,14 @@ def _room_time(at, data):
     """A room event's time in epoch seconds: the room's own `at` (seconds, milliseconds or an ISO stamp), else the
     envelope's `at`, the viewer's word; 0 when neither reads, which a bound then reads as old."""
     if isinstance(at, (int, float)) and not isinstance(at, bool) and at == at and abs(at) != float("inf"):
-        return float(at) / 1000.0 if at > 1e11 else float(at)
+        try:
+            return float(at) / 1000.0 if at > 1e11 else float(at)
+        except OverflowError:   # a whole number past a double's reach
+            return _at(data)
     if isinstance(at, str) and at.strip():
         try:
             return dt.datetime.fromisoformat(at.strip().replace("Z", "+00:00")).timestamp()
-        except ValueError:
+        except (ValueError, OverflowError):
             pass
     return _at(data)
 
@@ -8665,12 +8752,16 @@ def act_drain(root=None, deadline=None, verified=None):
         k.GIT_TIMEOUT = DRAIN_GIT_TIMEOUT
     bstate, before_drained, mcp, space = None, set(), None, None
     try:
-        bstate = read_board_state(root_p)
+        try:
+            other = set()
+            bstate = drain_board_state(root_p, other)
+        except BoardUnread as e:   # before the first write or act; the finally below has no state to save either
+            return {"drained": 0, "receipts": {}, "lines": ["board state unread: %s; nothing drained" % e], "blocked": str(e)}
         was_requeued = {}
         requeue_diverged(bstate, was_requeued)
         before_drained = set(bstate["drained"])
         raw_envs = []
-        seen_local = set()
+        seen_local, again_here, newest = set(), set(), {}
         own = asklib.owner()
         own_disp = helmlib.display(own)
         for af in (state_actions_file(), cache_actions_file(root_p)):
@@ -8688,21 +8779,38 @@ def act_drain(root=None, deadline=None, verified=None):
                 if not isinstance(e, dict):
                     continue
                 eid = str(e.get("id") or "")
+                if eid in other and str(e.get("kind") or "").strip() in LATER_KINDS:
+                    # `later` is each cache's own, so a snooze another root drained is applied here once too (idea-start S3)
+                    other.discard(eid)
+                    bstate["drained"].pop(eid, None)
+                    before_drained.discard(eid)
+                    again_here.add(eid)
+                elif eid in bstate["drained"] and str(e.get("kind") or "").strip() in LATER_KINDS:
+                    card = str(e.get("key") or "").strip()
+                    newest[card] = max(newest.get(card, 0.0), _at(e))   # this root's own newest press on the card
                 if not eid or eid in bstate["drained"] or eid in seen_local:
                     continue
                 if e.get("road") == "room":
                     # a room event's copy, written once its drain was done: read again only for an answer requeue_diverged
-                    # put back (issue [requeue-diverged-gone]), whose room event may be gone while this copy holds it whole.
+                    # put back, a failed push's retry of it too (issue [requeue-diverged-gone]), whose room event may be gone
+                    # while this copy holds it whole, and for a snooze another root drained.
                     # It goes on as the room road would, never signed; its viewer passed owner_seen before this copy was
                     # written (every room copy is appended after that check), so it is the owner's display name
                     rq = bstate["receipts"].get(eid)
-                    if not (isinstance(rq, dict) and rq.get("requeued") and (rq.get("state") or rq.get("status")) == "sent"):
+                    if eid not in again_here and not (isinstance(rq, dict) and rq.get("requeued")
+                                                      and (rq.get("state") or rq.get("status")) in ("sent", "retry")):
                         continue
                     seen_local.add(eid)
                     raw_envs.append(({k_: v for k_, v in e.items() if k_ not in ("road", "drained_at", "signed")}, False, own_disp))
                     continue
                 seen_local.add(eid)
                 raw_envs.append((e, e.get("road") == "board (signed)", own_disp))
+        for e, *_ in raw_envs:   # another root's press older than one this root applied to the card already: settled, never applied
+            eid = str(e.get("id") or "")
+            if eid in again_here and _at(e) < newest.get(str(e.get("key") or "").strip(), 0.0):
+                bstate["drained"][eid] = time.time()
+                before_drained.add(eid)
+        raw_envs = [t for t in raw_envs if str(t[0].get("id") or "") not in bstate["drained"]]
         room_at = {}   # a room event's id: the room's own time of it (S5's second landing review: a room hold's age)
         space = board_space(root_p)
         room_read = not space   # no board room here: the log is every road, and what it lacks is gone
@@ -8730,7 +8838,7 @@ def act_drain(root=None, deadline=None, verified=None):
         before_drained |= {e_ for e_ in was_requeued if e_ in bstate["drained"] and not bstate["receipts"].get(e_, {}).get("requeued")}
         # a snooze, done or bring-back applies in its own time's order, not the roads' (local first, then the room):
         # a room snooze older than a local bring-back in one pass never hides the card again (this landing's review)
-        later_at = [i for i, t in enumerate(envs) if str(t[0].get("kind") or "").strip() in ("snooze", "done", "bringback", "unsnooze")]
+        later_at = [i for i, t in enumerate(envs) if str(t[0].get("kind") or "").strip() in LATER_KINDS]
         for i, t in zip(later_at, sorted((envs[i] for i in later_at), key=lambda t: _at(t[0]))):
             envs[i] = t
         now = time.time()
@@ -8770,7 +8878,7 @@ def act_drain(root=None, deadline=None, verified=None):
                                            "steps": ["sent", "drained", "refused"], "at": now}
                 bstate["drained"][eid] = now
                 continue
-            if kind in ("snooze", "done", "bringback", "unsnooze"):
+            if kind in LATER_KINDS:
                 if not key or "\n" in key or "\0" in key:
                     bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "refused", "state": "refused",
                                                "why": "invalid key", "steps": ["sent", "drained", "refused"], "at": now}
@@ -8784,13 +8892,15 @@ def act_drain(root=None, deadline=None, verified=None):
                                        and (exact or kind in ("snooze", "done")
                                             or not (_base_key(r.get("key")) == _base_key(key) and hash_holds(r.get("hash"), str(env.get("hash") or ""))))]
                     if kind in ("snooze", "done"):
+                        until = env.get("until") if kind == "snooze" else None
                         bstate["later"].append({"key": key, "hash": str(env.get("hash") or ""), "kind": kind,
-                                                "until": env.get("until") if kind == "snooze" else None,
-                                                "at": env.get("at") or now, "id": eid})
+                                                # one that is no text reads as passed (read_later), as it did whole
+                                                "until": until if isinstance(until, str) or not until else "unread",
+                                                "at": _at(env) or now, "id": eid})
                     bstate["receipts"][eid] = {"id": eid, "kind": kind, "key": key, "status": "drained", "state": "drained",
                                                "steps": ["sent", "drained"], "at": now}
                 bstate["drained"][eid] = now
-                if not signed:
+                if not signed and eid not in again_here:   # its line is in the log
                     append_local_action(dict(env, road="room", drained_at=now), root_p)
             elif kind == "hail":
                 if late():   # left for the next pass, as a doc is

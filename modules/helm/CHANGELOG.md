@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- idea-start S3 (2026-12-26): a board drain (`helm act`) reads `board-state.json` and the drained and Later copies beside
+  the action log strictly before it writes or acts. A torn or malformed one was read as empty and written over, and with
+  the board file and the drained copy both torn every hail and Engine press in the log went again. Now the pass does
+  nothing, says which file, and leaves it as it stands. A lost cache still reads both copies. The three files are synced
+  to disk as they are written. A drain keeps the drained ids another cache root saved during its pass, and applies a
+  snooze, done or bring-back that root drained to its own cache too, unless a newer press on that card was applied there.
+  `helm open`'s page is told when a torn file stopped its press. An answer taken again after an old "diverged" refusal
+  is retried after a failed push as any other. An event with an `at` past a double's reach, or half an emoji from the room, no
+  longer fails every pass. New `board_inbox.py`: positions, owed work and settled ids of the board's input
+  in one file replaced whole, with no reader yet. `durable.py` holds the strict read and the replacement it shares with
+  `backlog_course.py`. `tests/test_board_inbox.py`.
 - jev-gates-split S11 (2026-12-26): `bin/stalls_tick.py` runs `plan.stall` in shadow (`CLASSIFY_SHADOW = True`),
   dropping "Prefer no when unsure" from `CLASSIFY_CONTEXT`, recording `model` alongside `label`, `p`, and
   `provider` in `classify()`, raising every unsure stall without retrying via `decide(..., shadow=...)`, and

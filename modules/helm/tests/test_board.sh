@@ -3208,13 +3208,18 @@ finally:
     helmlib.repo_tops = real_t
     subprocess.run(G + ["-C", str(h1), "worktree", "remove", "--force", str(wt8)], check=True)
 # a push that failed: the answer is drained again next pass onto origin's tip, its receipt "retry", the branch back at
-# origin's; with the push back, the next pass pushes it
+# origin's; with the push back, the next pass pushes it. This one was refused "diverged" by an older drain first, so its
+# drained mark must leave the copy beside the log too, though the retry's receipt replaced the requeued one (idea-start S3)
 helmlib.repo_tops = lambda: {"demo": [h1]}
 root_rt = work / "cache-retry"; root_rt.mkdir(parents=True, exist_ok=True)
 subprocess.run(G + ["-C", str(h1), "remote", "set-url", "--push", "origin", str(work / "no-such.git")], check=True)
 helmlib.repo_tops = lambda: {"demo": [h1]}
 try:
     h.append_local_action({"v": 1, "id": "ev-retry", "kind": "answer", "key": doc_key_r + "#D3", "hash": decs["D3"]["hash"], "text": "B — beta", "road": "board (signed)", "at": 1700000400}, root_rt)
+    st_rt = h.read_board_state(root_rt)
+    st_rt["receipts"]["ev-retry"] = {"id": "ev-retry", "kind": "answer", "state": "refused", "status": "refused", "why": h.DIVERGED_WHY, "at": time.time()}
+    st_rt["drained"]["ev-retry"] = time.time()
+    h.write_board_state(st_rt, root_rt)
     rr = h.act_drain(root=root_rt)["receipts"]
     assert rr["ev-retry"]["state"] == "retry" and "ev-retry" not in h.read_board_state(root_rt)["drained"], rr["ev-retry"]
     assert subprocess.check_output(G + ["-C", str(h1), "rev-parse", race_b], text=True).strip() == subprocess.check_output(G + ["-C", str(h1), "rev-parse", "refs/remotes/origin/" + race_b], text=True).strip()

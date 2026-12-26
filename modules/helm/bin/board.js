@@ -2038,7 +2038,7 @@
     var st = String(r.state || r.status), why = r.why || r.detail || '', now = Date.now() / 1000, at = ts(r.at) ? ts(r.at) / 1000 : (+r.at || 0);
     var sha = r.sha ? ' · ' + String(r.sha).slice(0, 7) : '', tail = why ? ' — ' + why : '';
     if (st === 'not drained' || (st === 'sent' && at && now - at >= 600))   // the room's poll is 5 min; past 10, name the local road
-      return { state: 'not drained', tone: 'wait', label: 'not drained — open the board locally (helm board --open) or run helm act --drain' };
+      return { state: 'not drained', tone: 'wait', label: 'not drained — ' + (st === 'not drained' && why ? why : 'open the board locally (helm board --open) or run helm act --drain') };
     var w = { sent: ['run', 'sent to the drainer'], drained: ['run', 'drained'], committed: ['run', 'committed' + sha], pushed: ['ok', 'pushed to the doc\'s branch' + sha],
       pending: ['wait', 'pending — ' + (why || 'a session holds the worktree and takes it at its next start')], delivered: ['ok', 'delivered (a pointer, not proof it was taken)'],
       opened: ['ok', 'opened in a new VS Code window'], page: ['ok', 'answered on its page'],
@@ -2169,6 +2169,7 @@
     if (st === 'held') return 'Held' + (why ? ': ' + why : '');
     if (st === 'refused') return (v.kind === 'land' ? 'Land refused' : 'Hold refused') + (why ? ' — ' + why : '');
     if (st === 'unclear') return 'Land not confirmed' + (why ? ' — ' + why : '');
+    if (st === 'not drained' && why) return ({ land: 'Land not run', hold: 'Hold not run', hail: 'Hail not sent' }[v.kind] || 'Not taken') + ' yet — ' + why;   // a torn board file stopped it (idea-start S3)
     return '';
   }
   B.actReceiptText = actReceiptText;
@@ -2187,7 +2188,8 @@
     Object.keys(map).forEach(function (k) {
       var v = map[k]; if (!v || typeof v !== 'object') return;
       var was = rs[k], st = String(v.state || v.status || '');
-      if ((v.kind === 'land' || v.kind === 'hold') && actReceiptText(v) && !(was && String(was.state || was.status || '') === st)) said.push(actReceiptText(v));
+      // the last kinds have no row that shows a receipt: a stop is said here or nowhere
+      if ((v.kind === 'land' || v.kind === 'hold' || (st === 'not drained' && /^(hail|snooze|done|bringback|unsnooze|open)$/.test(v.kind))) && actReceiptText(v) && !(was && String(was.state || was.status || '') === st)) said.push(actReceiptText(v));
       keepRung(rs, k, v);   // each receipt under its own id: a doc's never stands for its items' (round 1's review)
     });
     if (said.length) toast(said[0] + (said.length > 1 ? ' (and ' + (said.length - 1) + ' more)' : ''));

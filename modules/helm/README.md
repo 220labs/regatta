@@ -19,6 +19,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/engine_adapter.js`, `engine.js`, `engine.css` | the Engine room, inlined with the shell: the adapter maps `engine.json` (the poll's `hosts --json`, `ops status --json`, `ops intake --json` and the two CI budget files, through the page's field allowlist, each source with its state and `at`) onto the view — the hosts, the fleet queue, the logins and CI, Intake, and what needs a hand — and a source that did not read says unread, never zero; a press goes to `helm act` by the page's road (engine-room S5: its receipt where the button stood), Limits opens a host's sheet and Ceiling a login's strip, and the Hosts tab draws each host's load from its row's `history` and each login's week from the usage log (`engine.json`'s `usage`, usage-report's plan samples) |
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/scope_reports.py`, `bin/scope_job.py` | the scope's reports, backlog and weekly passes, read inside its anchor by bounded children; its own five-minute job on the scope's yard, else the configured primary laptop (`install.sh --plist-scope`, attended `--schedule-scope` or `--remove-scope`) |
+| `bin/board_inbox.py`, `durable.py` | the board's durable inbox, which no reader feeds yet (idea-start S3), and the strict read and whole replacement it shares with the Backlog's Course state |
 | `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
 | `bin/issues_writer.py` | `regatta helm issues pass`: writes job issues under their step's issue, or their San Francisco day's where they implement no step, a step labelled with its newest job's state and closed once its doc on main reads it done, one comment of queue lines per job per pass, the job's queue state as one label (a person's labels kept), the issue closed at its entry's end and opened again at a re-put, a day's issue closed with its last job; a doc's ship above its steps, every step of the plan under it and blocked by the open or done steps its `after:` names, with a table edited every 15 minutes at most, closed once the doc on main reads built, measured or superseded; ships, steps and days on the Project with `Status` and `Host`; GitHub's limits waited out, a gone issue dropped or made anew, a refused write counted, a write whose answer was lost found by its marker; file/index cursors and quiet text, guarded repos skipped; on a host with no state the map is read back from the issues' markers and the log before anything is written; closed jobs leave the map after 60 days; on the issues host alone, once `helm/issues-armed` reads `yes`. `pass --dry-run` prints the writes on any host with no token; `issues report` reads delays and call counts from the writer's own record; `issues timer --plist\|--check\|--install\|--remove` (`bin/issues_timer.py`) is the 60-second job, for the issues host |
@@ -236,6 +237,25 @@ reach the phone, with Remote Control and mobile notifications on, before either 
 is wired into the ladder. Until that live probe (S8) is complete, both channels retain
 their no-road behavior; quiet hours, the hourly cap and withdrawal continue to apply to
 the existing channels.
+
+## The board's state files
+
+`helm act` keeps what it drained (`drained`), the snoozes and dones (`later`) and the receipts in `board-state.json` in
+the board's cache, with a copy of the first two beside the persistent action log, `actions.drained.json` and
+`actions.later.json`. A drain reads all three before it writes or acts. One that is torn or malformed stops the whole
+pass, hails, holds, landings and Engine verbs included, since drained ids read as none would send every press in the
+log again. `helm act --drain` and the ask poll's line then name the file (`board state unread: …; nothing drained`), and
+the file is left as it is. A press sent from `helm open`'s page meanwhile is answered with that reason. A cache that is gone is read from the two copies, which must both be there.
+
+To mend it, restore the file named. A torn `board-state.json` may also be moved aside: the next drain takes the two
+copies, and only the receipts are lost. On a host with one board cache, a torn copy may be moved aside while
+`board-state.json` still reads; with a second cache (`PLAN_CACHE_DIR`), first rebuild the drained copy from every cache's
+`drained`. A host that never drained anything may lack `actions.drained.json` alone: write `{}` there. Never remove all
+three, which drains the whole log again. The presses that waited run at the first drain after the mend, whatever their age.
+
+`actions.inbox.json` is the inbox (`board_inbox.py`): how far each source was read, the work still owed and the ids that
+are settled, in one file replaced whole. Its `.initialized` marker makes a missing file a loss. Nothing feeds it yet:
+idea-start S25 connects the drain to it.
 
 ## Backlog
 
