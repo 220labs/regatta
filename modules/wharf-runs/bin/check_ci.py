@@ -56,6 +56,7 @@ failed CI log lines are printed. A CI green never populates the local pass memor
 import calendar
 import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -232,6 +233,9 @@ ECHOED_RE = re.compile(r"^##\[group\]Run .*?^##\[endgroup\]", re.M | re.S)
 CASE_RE = re.compile(r"(?:ok|not ok|FAIL|PASS|skip)\b.*\w|test\w* \(")
 PASSED_RE = re.compile(r"ok\b|test\w* \(.*\.\.\. ok$")   # a passing case's words are no failure's
 FAILED_RE = re.compile(r"(?:FAIL|not ok)\b|ERROR: |##\[error\]")   # a failure's own line, before loose words
+EXCERPT_PASSED_RE = re.compile(r"PASS\b|--- PASS:(?:\s|$)")   # excerpt-only pass leaders; keep PASSED_RE for job_words
+EXPLICIT_RE = re.compile(r"--- FAIL:(?:\s|$)|FAILED ")   # extra explicit failure leaders alongside FAILED_RE
+CI_RECORD_RE = re.compile(r"^([^\t\r\n\u2028\u2029]*)\t[^\t\r\n\u2028\u2029]*\t" + STAMP)
 # share.sh's lines, which last_case reads: a pooled command says `started`, and its log comes whole once it ended
 SHARE_STARTED_RE = re.compile(r"=== started (\S+)$")
 SHARE_ENDED_RE = re.compile(r"=== (?:rc=\d+ \d+s$|\S+ ended with no end file)")
@@ -249,6 +253,111 @@ CUT_RE = re.compile(r"##\[error\](?:The operation was cancell?ed|.*has timed out
 NO_LOG_RE = re.compile(r"^gh: .*\bHTTP (404|410)\b", re.M)
 API_RED_LINES = 20   # a whole job's log quotes its last ones: --log-failed gives the failed step alone
 RUN_LOG_JOBS = 5   # jobs of a run-link red whose logs are read one by one
+
+
+def _decode_pipe(data: bytes, newline: "str | None") -> str:
+    with io.TextIOWrapper(io.BytesIO(data), newline=newline) as reader:
+        return reader.read()
+
+
+def failure_line(line: str) -> bool:
+    """Shared failure predicate on stripped text; a passing case's description is no failure."""
+    s = line.strip()
+    return bool((RED_LINE_RE.search(s) or FAILED_RE.match(s)) and not PASSED_RE.match(s))
+
+
+def excerpt_failure(line: str) -> tuple:
+    """Return (matched, explicit) for CI indices and local logs, rejecting PASS and Go --- PASS: leaders."""
+    s = ESCAPES_RE.sub("", line).strip()
+    if not failure_line(s) or EXCERPT_PASSED_RE.match(s):
+        return False, False
+    return True, bool(FAILED_RE.match(s) or EXPLICIT_RE.match(s))
+
+
+def _match_lines(lines: list, *, mask_echoed: bool = False) -> list:
+    cleaned = [ESCAPES_RE.sub("", s) for s in lines]
+    if mask_echoed and cleaned:
+        cleaned = ECHOED_RE.sub(lambda m: "\n" * m[0].count("\n"), "\n".join(cleaned)).split("\n")
+    return [[i, exp] for i, s in enumerate(cleaned) for ok, exp in (excerpt_failure(s),) if ok]
+
+
+def failure_line_indices(log: str, *, mask_echoed: bool = False) -> list:
+    """Matched [line_index, explicit] pairs in source order, ignoring ANSI escapes and skipping CI parsing."""
+    return _match_lines(log.splitlines(), mask_echoed=mask_echoed)
+
+
+def _valid_failure_index(data: object, line_count: int) -> "list | None":
+    if not isinstance(data, list) or type(line_count) is not int or line_count < 0:
+        return None
+    pairs, prev = [], -1
+    for item in data:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        pos, explicit = item
+        if type(pos) is not int or type(explicit) is not bool or pos <= prev or pos >= line_count:
+            return None
+        pairs.append([pos, explicit])
+        prev = pos
+    return pairs
+
+
+def read_failure_index(path: object, line_count: int) -> "list | None":
+    """Read and validate a ci-NN.failures JSON index; None when missing, unreadable or invalid."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return _valid_failure_index(data, line_count)
+
+
+def _trim_outer(raw: str) -> str:
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    start = raw.find(stripped)
+    end = start + len(stripped)
+    while start > 0 and raw[start - 1] in " \t":
+        start -= 1
+    while end < len(raw) and raw[end] in " \t":
+        end += 1
+    return raw[start:end]
+
+
+def index_failed_log(raw_log: str, scrub: object, expected_lines: int) -> "list | None":
+    """Return [[display_line, explicit], ...] for a raw `--log-failed` capture, or None on misalignment."""
+    trimmed = _trim_outer(raw_log)
+    if not trimmed:
+        return [] if expected_lines == 0 else None
+    records = trimmed.split("\n")
+    groups, pos, last = {}, 0, len(records) - 1
+    for rec_i, rec in enumerate(records):
+        if rec_i < last and rec.endswith("\r"):
+            rec = rec[:-1]
+        first, sep, rest = rec.partition("\r")
+        m = CI_RECORD_RE.match(first)
+        job, payload = (m[1].lstrip("\ufeff"), first[m.end():] + sep + rest) if m else (None, rec)
+        cleaned = scrub(ESCAPES_RE.sub("", payload)).replace("\r", "\n")
+        bucket = groups.setdefault(job, [])
+        for line in (cleaned + "\n").splitlines():
+            bucket.append((pos, line))
+            pos += 1
+    if pos != expected_lines:
+        return None
+    matches = [[bucket[rel][0], exp] for bucket in groups.values()
+               for rel, exp in _match_lines([line for _, line in bucket], mask_echoed=True)]
+    matches.sort(key=lambda pair: pair[0])
+    return matches
+
+
+def index_api_logs(entries: list, scrub: object, expected_lines: int) -> "list | None":
+    """Return [[display_line, explicit], ...] for API fallback job bodies, or None on misalignment."""
+    matches, offset = [], 0
+    for name, body in entries:
+        offset += len((scrub("== job %s" % name) + "\n").splitlines())
+        body_lines = (scrub(body) + "\n").splitlines()
+        matches += [[offset + rel, exp] for rel, exp in _match_lines(body_lines, mask_echoed=True)]
+        offset += len(body_lines)
+    return matches if offset == expected_lines else None
 
 
 def unrun_cancel(job: object) -> bool:
@@ -503,10 +612,11 @@ class CI:
                 if timeout <= 0:
                     raise Deadline(WAIT_EXPIRED)
         # Only local recovery calls opt out; abort/reset still have their own bounded timeout.
+        raw_bytes = args[:3] == ("gh", "run", "view") and "--log-failed" in args
         proc = None
         try:
             proc = subprocess.Popen(args, cwd=self.wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                                    text=not raw_bytes, stdin=subprocess.DEVNULL, start_new_session=True,
                                     env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1",
                                              **({"GH_DEBUG": "api"} if args[0] == "gh" else {})))
             self.active_proc = proc
@@ -521,6 +631,11 @@ class CI:
         finally:
             if proc is not None and self.active_proc is proc:
                 self.active_proc = None
+        if raw_bytes:
+            if isinstance(stdout, bytes):
+                stdout = _decode_pipe(stdout, "")
+            if isinstance(stderr, bytes):
+                stderr = _decode_pipe(stderr, None)
         p = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
         if args[0] == "gh" and p.returncode:
             pause = ghpoll.rate_pause(p.stdout + "\n" + p.stderr, time.time())
@@ -932,11 +1047,20 @@ class CI:
             f.write(line + "\n")
 
     @staticmethod
-    def scrub(text):
-        for key, value in os.environ.items():
-            if re.search(r"TOKEN|SECRET|PASSWORD", key, re.I) and len(value) >= 4:
+    def scrubber():
+        """scrub with the environment read once: an index scrubs each of a log's records by itself."""
+        values = [value for key, value in os.environ.items()
+                  if re.search(r"TOKEN|SECRET|PASSWORD", key, re.I) and len(value) >= 4]
+
+        def scrub(text):
+            for value in values:
                 text = text.replace(value, "***")
-        return text
+            return text
+        return scrub
+
+    @staticmethod
+    def scrub(text):
+        return CI.scrubber()(text)
 
     def failed(self, why):
         self.failure = why
@@ -1793,6 +1917,7 @@ class CI:
         """What a red row's summary line quotes of its log, the whole of it kept in ci-NN.log. `--log-failed` gives
         nothing for a job whose step never reported or was cancelled (exit 0, empty) and may be refused, so the job's
         own log is then read through the API: a red nobody can read stopped a landing (logbook #1154)."""
+        self.clear_index(index)
         link = row.get("link") or ""
         match = RUN_RE.search(link)
         if not match:
@@ -1801,12 +1926,18 @@ class CI:
         if match[2]:
             args += ["--job", match[2]]
         try:
-            log = self.gh(*args)
+            got = self.gh(*args, raw=True)
+            raw_log = got.stdout if isinstance(got, subprocess.CompletedProcess) else got
         except (Unavailable, ValueError):   # ValueError: a log whose bytes do not decode
-            log = ""
-        if not log:
+            raw_log = ""
+        display = raw_log.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not display:
             return self.api_failure_lines(row, index, match)
-        log = self.keep_log(index, ESCAPES_RE.sub("", log))
+        log = self.keep_log(index, ESCAPES_RE.sub("", display))
+        saved_lines = (log + "\n").splitlines()
+        matches = index_failed_log(raw_log, self.scrubber(), len(saved_lines))
+        if matches is not None:
+            self.keep_index(index, matches, len(saved_lines))
         lines = [s.strip() for s in log.splitlines() if RED_LINE_RE.search(s)]
         jobs, name = {}, ""   # a run link's text holds every failed job's: one that was cut speaks for itself alone
         for m in map(FAILED_LINE_RE.match, log.splitlines()):
@@ -1821,10 +1952,31 @@ class CI:
         (self.out / ("ci-%02d.log" % index)).write_text(log + "\n", encoding="utf-8", errors="replace")
         return log
 
+    def index_path(self, index: int) -> Path:
+        return self.out / ("ci-%02d.failures" % index)
+
+    def clear_index(self, index: int) -> None:
+        with contextlib.suppress(OSError):
+            self.index_path(index).unlink(missing_ok=True)
+
+    def keep_index(self, index: int, matches: list, line_count: int) -> None:
+        pairs = _valid_failure_index(matches, line_count)
+        if pairs is None:
+            return
+        path = self.index_path(index)
+        tmp = path.with_name(".%s.%d.%d.tmp" % (path.name, os.getpid(), threading.get_ident()))
+        try:
+            tmp.write_text(json.dumps(pairs, separators=(",", ":")) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
     def api_failure_lines(self, row: dict, index: int, match: "re.Match") -> str:
         """failure_lines from the jobs' own logs: each asked once, since the red is already in hand (run()'s one wait on
         a rate limit stands). A job whose log is refused is counted and the next is read; a call out of time ends it."""
-        said, logs, jobs, unlisted = [], [], [], 0
+        self.clear_index(index)
+        said, entries, jobs, unlisted = [], [], [], 0
         try:
             if match[2]:
                 jobs = [self.red_job(row, match[2])]
@@ -1841,12 +1993,17 @@ class CI:
                     break
                 except (Unavailable, ValueError):
                     continue
-                logs += ["== job %s\n%s" % (job.get("name"), log)] if log else []
+                if log:
+                    entries.append((job.get("name"), log))
                 said.append(self.job_words(job, log, gone))
         except (Unavailable, ValueError, TypeError, KeyError, AttributeError):
             pass   # the jobs did not read: what was read before is still said
-        if logs:
-            self.keep_log(index, "\n".join(logs))
+        if entries:
+            saved = self.keep_log(index, "\n".join("== job %s\n%s" % (name, log) for name, log in entries))
+            saved_lines = (saved + "\n").splitlines()
+            matches = index_api_logs(entries, self.scrubber(), len(saved_lines))
+            if matches is not None:
+                self.keep_index(index, matches, len(saved_lines))
         more = len(jobs) - len(said)
         if not said:
             said.append("failed log unavailable")
@@ -1896,7 +2053,7 @@ class CI:
         if not log:
             return ran + " and its log is empty: the red stands, its cause unread"
         lines = [s.strip() for s in ECHOED_RE.sub("", log).splitlines() if s.strip()]
-        reds = [i for i, s in enumerate(lines) if (RED_LINE_RE.search(s) or FAILED_RE.match(s)) and not PASSED_RE.match(s)]
+        reds = [i for i, s in enumerate(lines) if failure_line(s)]
         # a green suite's words (`fatal: …`, `no proposal (ValueError)`) only fill what the failures leave
         reds = sorted(reds, key=lambda i: (not FAILED_RE.match(lines[i]), -i))[:API_RED_LINES]
         quoted = " | ".join([lines[i] for i in sorted(reds)] or lines[-5:])

@@ -21,7 +21,6 @@
   question refused honest repairs. The question goes through the size check, every scope, the pieces and each ask; the
   snapshot's whole change list is read against its parent; a reply passes on its own `work` and `branch` keys alone. A
   snapshot that is not one commit on the merge base holds before a run is paid for. The merge's question is unchanged.
-- fix-turn-log-tail (2026-12-26) — Planned two steps to show buried CI and local failures in fix turns within the existing character limit. Fix turns still receive log tails.
 - park-wakes-redo S27 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): in `on` mode (`wharf-runs/redrive == on`,
   `dispatch-queue`'s `redrive_on()`), the park pass now selects and cards every uncarded overdue non-owner machine park
   at 48 hours (`redrive.py`'s `is_overdue`, `immediate_card`, `_reconcilable_card`, `_reconcile_card` and
@@ -41,6 +40,7 @@
   note, which a sweep in `off` or `dry` files past the deadline (`held_back_card`); a `queue-local` store no pass reads
   keeps its card at settlement (`redrive_reaches`); `_sweep` reads the switch once; and only a copy of the job that still
   moves holds an overdue card (`_moves_elsewhere`), not a shared store that does not read.
+- fix-turn-log-tail (2026-12-26, S1) — `check_ci.py` now captures `--log-failed` bytes without losing lone carriage returns, extracts shared `failure_line` / `excerpt_failure` / `failure_line_indices` matchers and writes a validated `ci-NN.failures` index beside each saved CI log (for both `--log-failed` and API fallback). Fix turns still receive log tails until S2 (`tests/test_check_ci.sh`).
 - park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
   workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past
   GitHub's 1,000 rows into disjoint seconds whose runs must add up to it (GitHub's own count stops at 2,500, so there

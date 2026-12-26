@@ -373,8 +373,15 @@ elif a[:2] == ['run', 'view'] and a[2].isdigit() and a[3:4] == ['--log-failed'] 
         d['pr_head'] = 'other-head'; save()
     elif d.get('head_after_log') == 'unreadable':
         d['head_view_refused'] = True; save()
+    if d.get('log_failed_sleep'): import time; time.sleep(d['log_failed_sleep'])
+    if d.get('log_failed_hex'): sys.stdout.buffer.write(bytes.fromhex(d['log_failed_hex'])); sys.exit(0)
+    if d.get('log_failed_rate_once') and not d.get('log_failed_rated'):
+        d['log_failed_rated'] = True; save()
+        sys.stderr.buffer.write(b'HTTP/2.0 429 Too Many Requests\r\nRetry-After: 0\r\n\r\n'); sys.exit(1)
+    if d.get('log_failed_stderr'):
+        sys.stderr.buffer.write(d['log_failed_stderr'].encode('utf-8')); sys.exit(1)
     if d.get('log_failed') == 'refused': print('failed to get run log', file=sys.stderr); sys.exit(1)
-    if 'log_failed' in d: sys.stdout.write(d['log_failed']); sys.exit(0)   # '' for a cut job, as the real gh answers
+    if 'log_failed' in d: sys.stdout.buffer.write(d['log_failed'].encode('utf-8')); sys.exit(0)   # '' for a cut job, as the real gh answers
     print('job\tstep\tFAIL expected [yes] got [no] ' + os.environ.get('GH_TOKEN', ''))
 else: invalid()
 '''
@@ -1343,6 +1350,369 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         unrun = {'22': jobs['22'], '20': dict(jobs['20'], steps=[], runner_name='')}
         line, _, _ = self.red_log(jobs=unrun, job_logs={'22': logs['22'], '20': 404}, run_jobs={'10': ['20', '22']})
         self.assertIn('job suite 20 (cancelled) got no runner in 5 min and left no log (HTTP 404)', line)
+
+    def _ci_subprocess_capture(self, m, raw_log, *, link='https://github.com/example/checks/actions/runs/10/job/20',
+                               index=1, extra_env=None, **state):
+        """Run CI.failure_lines through the real gh stand-in on PATH and return (summary, saved_lines, index_data)."""
+        from unittest.mock import patch
+        self.out.mkdir(exist_ok=True)
+        self.set_state(pr=True, log_failed=raw_log, **state)
+        env = dict(self.env, **(extra_env or {}))
+        with patch.dict(os.environ, env, clear=True):
+            ci = m.CI(self.wt, self.out, 1, False)
+            ci.slug = 'example/checks'
+            said = ci.failure_lines(dict(name='mac-tests', link=link), index)
+        log_path = self.out / ('ci-%02d.log' % index)
+        idx_path = self.out / ('ci-%02d.failures' % index)
+        saved = log_path.read_text(encoding='utf-8').splitlines() if log_path.exists() else None
+        idx = m.read_failure_index(idx_path, len(saved)) if saved is not None and idx_path.exists() else None
+        return said, saved, idx, idx_path
+
+    def test_failure_predicate_and_local_matcher(self):
+        m = self.ci_module()
+        # failure_line keeps job_words' exact predicate (PASS is not widened globally), while excerpt_failure rejects
+        # ordinary PASS and Go --- PASS: leaders and classifies explicit vs loose failures
+        self.assertTrue(m.failure_line('PASS error description'))
+        self.assertEqual(m.excerpt_failure('PASS error description'), (False, False))
+        self.assertTrue(m.failure_line('--- PASS: TestError (0.00s)'))
+        self.assertEqual(m.excerpt_failure('  --- PASS: TestError (0.00s)'), (False, False))
+        self.assertEqual(m.excerpt_failure('ok error expected FAIL'), (False, False))
+        self.assertEqual(m.excerpt_failure('test_error (m.C.test_error) ... ok'), (False, False))
+        self.assertEqual(m.excerpt_failure('\x1b[32m  PASS error ok\x1b[0m'), (False, False))
+        for line in ('  FAIL a shell case', 'not ok 2 bad', 'ERROR: test_bad (m.C)',
+                     '##[error]Process completed', '  --- FAIL: TestBad (0.01s)',
+                     'FAILED tests/test_a.py::test_x - AssertionError',
+                     '\x1b[31mFAILED tests/test_a.py::test_y\x1b[0m'):
+            with self.subTest(explicit=line):
+                self.assertEqual(m.excerpt_failure(line), (True, True))
+        for line in ('AssertionError: wrong value', 'expected 1 got 2', 'error: bad state',
+                     'Traceback (most recent call last):', 'fatal: not a git repository',
+                     'case.py:14\tAssertionError\twrong value', 'PASSWORD error'):
+            with self.subTest(loose=line):
+                self.assertEqual(m.excerpt_failure(line), (True, False))
+        # 300 ordinary PASS and 500 Go --- PASS: passes mentioning errors, followed by a flood of loose error lines
+        # and explicit FAIL, --- FAIL: and FAILED rows; local matcher skips CI parsing and keeps tabbed bodies intact
+        lines = (['ok error expected'] + ['test_err (m.C.test_err) ... ok']
+                 + ['PASS case %d error expected' % i for i in range(300)]
+                 + ['    --- PASS: TestError_%d (0.00s)' % i for i in range(500)]
+                 + ['error loose %d' % i for i in range(20)]
+                 + ['FAIL\tpkg/a\t2026-12-25T10:00:00Z explicit shell',
+                    '--- FAIL: TestExplicit (0.01s)',
+                    'FAILED tests/test_a.py::test_explicit',
+                    '\x1b[31mcase.py:14\tAssertionError\twrong value\x1b[0m'])
+        local_matches = m.failure_line_indices('\n'.join(lines))
+        base = 802
+        want = [[base + i, False] for i in range(20)] + [
+            [base + 20, True], [base + 21, True], [base + 22, True], [base + 23, False]]
+        self.assertEqual(local_matches, want)
+        # Local matcher does NOT mask Actions echoed blocks; mask_echoed=True does while preserving offsets
+        echoed = '##[group]Run bash check.sh\necho FAIL never ran\n##[endgroup]\nFAIL real\n'
+        self.assertEqual(m.failure_line_indices(echoed), [[1, False], [3, True]])
+        self.assertEqual(m.failure_line_indices(echoed, mask_echoed=True), [[3, True]])
+        # job_words output stays unchanged for PASS lines mentioning error words
+        ci = object.__new__(m.CI)
+        ci.scrub = lambda s: s
+        jw = ci.job_words(dict(name='suite', conclusion='failure'),
+                          '##[group]Run x\necho FAIL\n##[endgroup]\nok error\nPASS error note\nFAIL real\n', '')
+        self.assertIn('PASS error note | FAIL real', jw)
+        self.assertNotIn('echo FAIL', jw)
+        self.assertNotIn('ok error', jw)
+
+    def test_ci_failure_index_preserves_cr_continuations_and_tab_fields(self):
+        m = self.ci_module()
+        stamp = 'job\tstep\t2026-12-25T10:00:00Z '
+        # Round 2 through full check + real gh subprocess: earlier failure, 200 ok error expected, neighbor,
+        # CR continuation with failure in second tab field, neighbor, 100 passes -> indices 0 and 203
+        r2_body = '\n'.join(
+            [stamp + 'FAIL earlier failure']
+            + [stamp + 'ok error expected in case %d' % i for i in range(200)]
+            + [stamp + 'before neighbor',
+               stamp + '10%\rcase.py:14\tAssertionError\twrong value',
+               stamp + 'after neighbor']
+            + [stamp + 'ok trailing %d' % i for i in range(100)]) + '\n'
+        line, kept, calls = self.red_log('never read', r2_body)
+        self.assertEqual(calls, [], 'single --log-failed call, no API log fetch')
+        self.assertIn('FAIL earlier failure', line)
+        saved_lines = kept.splitlines()
+        self.assertNotIn('\r', kept)
+        idx_path = self.out / 'ci-01.failures'
+        raw_idx = idx_path.read_text(encoding='utf-8')
+        self.assertNotIn('AssertionError', raw_idx)
+        self.assertNotIn('FAIL', raw_idx)
+        self.assertEqual(m.read_failure_index(idx_path, len(saved_lines)), [[0, True], [203, False]])
+        self.assertEqual(saved_lines[0], stamp + 'FAIL earlier failure')
+        self.assertEqual(saved_lines[203], 'case.py:14\tAssertionError\twrong value')
+        # Round 3 through full check + real gh subprocess: two consecutive CR continuations ending in
+        # AssertionError\t2026-12-25T11:00:00Z observed N after the same first field -> indices 0, 203 and 204
+        r3_body = '\n'.join(
+            [stamp + 'FAIL earlier failure']
+            + [stamp + 'ok error expected in case %d' % i for i in range(200)]
+            + [stamp + 'before neighbor',
+               stamp + '10%\rcase.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 1'
+               + '\rcase.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 2',
+               stamp + 'after neighbor']
+            + [stamp + 'ok trailing %d' % i for i in range(100)]) + '\n'
+        _, kept3, calls3 = self.red_log('never read', r3_body)
+        self.assertEqual(calls3, [])
+        saved3 = kept3.splitlines()
+        self.assertEqual(m.read_failure_index(self.out / 'ci-01.failures', len(saved3)),
+                         [[0, True], [203, False], [204, False]])
+        self.assertEqual(saved3[203], 'case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 1')
+        self.assertEqual(saved3[204], 'case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 2')
+        # Matrix through CI.failure_lines + real gh subprocess: ten repeated CR continuations, marker across tab
+        # fields, <2 tabs (never looking through CR), U+2028/U+2029, LF/CRLF/blank lines, later steps/jobs without
+        # groups, job named FAIL suite, per-job ECHOED_RE, secret scrubbing, empty matches, unchanged cut summaries
+        ten_cr = stamp + '0%' + ''.join(
+            '\rcase.py:14\tAssertionError\t2026-12-25T11:00:0%dZ observed %d' % (i, i) for i in range(10)) + '\n'
+        _, saved, idx, _ = self._ci_subprocess_capture(m, ten_cr)
+        self.assertEqual(idx, [[i, False] for i in range(1, 11)])
+        self.assertEqual(len(saved), 11)
+        # U+2028 and U+2029, CRLF + lone CR + \r\r\n, marker in tab field 1/2/3, <2 tabs before CR, blank lines
+        mixed = (
+            '\r\n\n'
+            + stamp + 'before\u2028after\r\n'
+            + stamp + 'para\u2029next\n'
+            + '\n'
+            + stamp + '10%\rFAIL\tpkg/a\t0.1s\r\n'
+            + stamp + '20%\rcase.py:14\tAssertionError\twrong\r\n'
+            + stamp + '30%\rcase.py:14\tcheck\tAssertionError: third field\n'
+            + 'only-one-tab\tstill-one\rcase.py:14\tAssertionError\tno strip past cr\n'
+            + stamp + 'trailing cr\r\r\n'
+            + stamp + 'FAILED tests/test_z.py::test_last\r\n\r\n')
+        _, saved, idx, _ = self._ci_subprocess_capture(m, mixed)
+        want_idx = [[6, True], [8, False], [10, False], [12, False], [15, True]]
+        self.assertEqual(idx, want_idx)
+        self.assertEqual([saved[i] for i, _ in want_idx], [
+            'FAIL\tpkg/a\t0.1s',
+            'case.py:14\tAssertionError\twrong',
+            'case.py:14\tcheck\tAssertionError: third field',
+            'case.py:14\tAssertionError\tno strip past cr',
+            stamp + 'FAILED tests/test_z.py::test_last'])
+        # Job named FAIL suite, step named FAIL step, later steps/jobs without groups, trailing empty payload,
+        # and per-job ECHOED_RE (unclosed group in job-a must not hide job-b's failure)
+        multi = '\n'.join([
+            'FAIL suite\tstep 1\t2026-12-25T10:00:00Z ok pass 1',
+            'FAIL suite\tFAIL step\t2026-12-25T10:00:00Z PASS pass 2',
+            'job-a\tstep 1\t2026-12-25T10:00:00Z ##[group]Run bash check.sh',
+            'job-a\tstep 1\t2026-12-25T10:00:00Z echo FAIL never ran',
+            'job-b\tstep 1\t2026-12-25T10:00:00Z --- FAIL: TestInB (0.01s)',
+            'job-a\tstep 1\t2026-12-25T10:00:00Z ##[endgroup]',
+            'job-b\tstep 2\t2026-12-25T10:00:00Z \x1b[31mFAIL later step no group\x1b[0m',
+            'FAIL suite\tstep 2\t',
+        ]) + '\n'
+        _, saved, idx, _ = self._ci_subprocess_capture(m, multi)
+        self.assertEqual(idx, [[4, True], [6, True]])
+        self.assertIn('FAIL later step no group', saved[6])
+        self.assertIn('FAIL suite\tstep 1', saved[0])
+        # Secret scrubbing before matching: a secret containing FAIL is scrubbed and never falsely indexed;
+        # a real failure carrying a secret is indexed and scrubbed in ci-01.log
+        scrub_log = '\n'.join([
+            stamp + 'using value FAILxyz here',
+            stamp + 'FAIL real failure with FAILxyz and fakekey',
+        ]) + '\n'
+        said, saved, idx, idx_path = self._ci_subprocess_capture(
+            m, scrub_log, extra_env={'TEST_SECRET': 'FAILxyz'})
+        self.assertEqual(idx, [[1, True]])
+        self.assertNotIn('FAILxyz', '\n'.join(saved) + said + idx_path.read_text())
+        self.assertNotIn('fakekey', '\n'.join(saved) + said + idx_path.read_text())
+        # The environment is read a fixed number of times, however many records the log holds
+        from unittest.mock import patch
+        reads = []
+        for n in (1, 300):
+            with patch.object(m.CI, 'scrubber', side_effect=m.CI.scrubber) as made:
+                _, _, idx, _ = self._ci_subprocess_capture(m, (stamp + 'FAIL FAILxyz\n') * n, extra_env={'TEST_SECRET': 'FAILxyz'})
+            self.assertEqual(len(idx), n)
+            reads.append(made.call_count)
+        self.assertEqual(reads[0], reads[1])
+        # Unmatched log writes empty JSON list []
+        _, saved, idx, idx_path = self._ci_subprocess_capture(m, stamp + 'ok all good\n' + stamp + 'PASS fine\n')
+        self.assertEqual(idx, [])
+        self.assertEqual(idx_path.read_text(encoding='utf-8').strip(), '[]')
+        # ECHOED_RE framing keeps column-0 anchoring before per-line stripping: indented group markers are output,
+        # indented ##[endgroup] inside an echoed block never closes it early, and trailing space on '##[group]Run ' stays
+        indented_out = '\n'.join([
+            stamp + '  ##[group]Run bash check.sh',
+            stamp + '  FAIL real test failure inside output',
+            stamp + '  ##[endgroup]',
+        ]) + '\n'
+        _, _, idx, _ = self._ci_subprocess_capture(m, indented_out)
+        self.assertEqual(idx, [[1, True]])
+        self.assertEqual(m.index_api_logs([('suite', '  ##[group]Run bash check.sh\n  FAIL real test failure inside output\n  ##[endgroup]')],
+                                          lambda s: s, 4), [[2, True]])
+        nested_end = '\n'.join([
+            stamp + '##[group]Run cat <<EOF',
+            stamp + '  ##[endgroup]',
+            stamp + '  echo FAIL never ran',
+            stamp + '##[endgroup]',
+        ]) + '\n'
+        _, _, idx, _ = self._ci_subprocess_capture(m, nested_end)
+        self.assertEqual(idx, [])
+        self.assertEqual(m.index_api_logs([('suite', '##[group]Run cat <<EOF\n  ##[endgroup]\n  echo FAIL never ran\n##[endgroup]')],
+                                          lambda s: s, 5), [])
+        multiline_run = '\n'.join([
+            stamp + '##[group]Run ',
+            stamp + 'echo FAIL never ran',
+            stamp + '##[endgroup]',
+        ]) + '\n'
+        _, _, idx, _ = self._ci_subprocess_capture(m, multiline_run)
+        self.assertEqual(idx, [])
+        self.assertEqual(m.failure_line_indices('##[group]Run \necho FAIL never ran\n##[endgroup]\n', mask_echoed=True), [])
+        # Cut-job attribution and summary remain unchanged
+        cut_log = ''.join('%s\tthe suite\t%s%s\n' % (k, self.STAMP, s) for k, s in (
+            ('keel', '  ok   keel before hang'),
+            ('keel', "##[error]The action 'the suite' has timed out after 60 minutes."),
+            ('wharf', '  FAIL a case'), ('wharf', '  ok   wharf last')))
+        said, saved, idx, _ = self._ci_subprocess_capture(
+            m, cut_log, link='https://github.com/example/checks/actions/runs/10')
+        self.assertTrue(said.startswith('job keel cut; the last case it printed: ok   keel before hang | keel'), said)
+        self.assertEqual(idx, [[1, True], [2, True]])
+
+    def test_ci_failure_index_api_fallback_and_transport_edges(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        # 1) API fallback across two jobs (one named FAIL suite): headings never matched, ECHOED_RE masked per job,
+        #    tabs inside API bodies never stripped, job_words summary and API call count unchanged
+        job1 = dict(id=20, name='FAIL suite', status='completed', conclusion='failure', runner_name='mac-1',
+                    started_at='2026-12-24T15:00:00Z', completed_at='2026-12-24T15:05:00Z',
+                    steps=[dict(name='s', status='completed', conclusion='failure')])
+        job2 = dict(job1, id=21, name='unit-suite')
+        log1 = '\ufeff' + ''.join(self.STAMP + s + '\n' for s in (
+            '##[group]Run bash check.sh', 'echo FAIL never ran', '##[endgroup]',
+            'ok passing error', 'PASS passing error', '--- PASS: TestOk (0.00s)',
+            'FAIL\tpkg/a\t2026-12-25T10:00:00Z bad row'))
+        log2 = ''.join(self.STAMP + s + '\n' for s in (
+            'ok 1', 'case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 1',
+            'FAILED tests/test_b.py::test_fail'))
+        line, kept, calls = self.red_log(
+            jobs={'20': job1, '21': job2}, job_logs={'20': log1, '21': log2}, run_jobs={'10': ['20', '21']})
+        self.assertEqual(len(calls), 2)
+        self.assertIn('job FAIL suite (failure) ran 5 min | PASS passing error | FAIL\tpkg/a', line)
+        saved = kept.splitlines()
+        # 0: == job FAIL suite, 1..3: echoed, 4..6: passes, 7: FAIL\tpkg/a...,
+        # 8: == job unit-suite, 9: ok 1, 10: case.py:14..., 11: FAILED ...
+        self.assertEqual(m.read_failure_index(self.out / 'ci-01.failures', len(saved)),
+                         [[7, True], [10, False], [11, True]])
+        self.assertEqual(saved[0], '== job FAIL suite')
+        self.assertEqual(saved[7], 'FAIL\tpkg/a\t2026-12-25T10:00:00Z bad row')
+        self.assertEqual(saved[10], 'case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 1')
+        # 2) Non-UTF-8 bytes from --log-failed trigger decode-error fallback to API job log
+        line, kept, calls = self.red_log(self.STAMP + 'FAIL from api after bad bytes\n', log_failed_hex='fffe')
+        self.assertEqual(len(calls), 1)
+        self.assertIn('FAIL from api after bad bytes', line)
+        self.assertEqual(m.read_failure_index(self.out / 'ci-01.failures', len(kept.splitlines())), [[1, True]])
+        # 3) Rate limit with CRLF stderr on --log-failed retries once and indexes the log with no API fallback
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.env['CHECK_CI_RATE_PAUSE_MAX'] = '0'
+        m_rate = self.ci_module()
+        raw = 'job\tstep\t2026-12-25T10:00:00Z 10%\rcase.py:14\tAssertionError\tafter retry\n'
+        said, saved, idx, _ = self._ci_subprocess_capture(m_rate, raw, log_failed_rate_once=True)
+        self.assertIn('AssertionError', said)
+        self.assertEqual(idx, [[1, False]])
+        self.assertEqual(sum(1 for e in self.events() if e[:3] == ['gh', 'run', 'view']), 2)
+        # Also verify stderr universal newlines on --log-failed directly via _run_once
+        self.set_state(pr=True, log_failed_rate_once=True)
+        with patch.dict(os.environ, self.env, clear=True):
+            ci_rl = m_rate.CI(self.wt, self.out, 1, False)
+            ci_rl.slug = 'example/checks'
+            with self.assertRaises(m_rate.RateLimited) as cm:
+                ci_rl._run_once('gh', 'run', 'view', '10', '--log-failed', '--job', '20', '--repo', 'example/checks', raw=True)
+        self.assertIn('rate limit', str(cm.exception))
+        # And non-rate-limit refusal with CRLF/CR stderr restores universal newlines before returning
+        self.set_state(pr=True, log_failed_stderr='line1\r\nline2\rline3\r\n')
+        with patch.dict(os.environ, self.env, clear=True):
+            ci_err = m_rate.CI(self.wt, self.out, 1, False)
+            p_err = ci_err._run_once('gh', 'run', 'view', '10', '--log-failed', '--job', '20', '--repo', 'example/checks',
+                                     ok=(0, 1), raw=True)
+        self.assertEqual(p_err.returncode, 1)
+        self.assertEqual(p_err.stderr, 'line1\nline2\nline3\n')
+        # 4) Timeout on --log-failed preserves timeout fallback to API job log; scope the short timeout to the
+        #    --log-failed call alone so fallback gh api stand-ins keep the full CALL_TIMEOUT under runner load
+        self.tearDown(); self.doCleanups(); self.setUp()
+        real_run_once = m.CI._run_once
+        def short_log_failed(ci_self, *args, **kwargs):
+            if '--log-failed' in args and kwargs.get('timeout') is None:
+                kwargs = dict(kwargs, timeout=0.3)
+            return real_run_once(ci_self, *args, **kwargs)
+        with patch.object(m.CI, '_run_once', short_log_failed):
+            said, saved, idx, _ = self._ci_subprocess_capture(
+                m, '', log_failed_sleep=5,
+                jobs={'20': dict(id=20, name='check', status='completed', conclusion='failure', runner_name='mac-1',
+                                 started_at='2026-12-24T15:00:00Z', completed_at='2026-12-24T15:05:00Z',
+                                 steps=[dict(name='s', status='completed', conclusion='failure')])},
+                job_logs={'20': self.STAMP + 'FAIL after timeout\n'})
+        self.assertIn('FAIL after timeout', said)
+        self.assertEqual(idx, [[1, True]])
+        # 5) Other commands preserve text=True universal newlines
+        ci = m.CI(self.wt, self.out, 1, False)
+        out = ci.run(sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b"a\\rb\\r\\nc\\n")', raw=True).stdout
+        self.assertEqual(out, 'a\nb\nc\n')
+
+    def test_ci_failure_index_lifecycle_validation_and_write_errors(self):
+        from unittest.mock import patch
+        m = self.ci_module()
+        stamp = 'job\tstep\t2026-12-25T10:00:00Z '
+        # 1) Output dir reused: stale index cleared when a later capture has no log or no Actions link
+        _, _, idx, idx_path = self._ci_subprocess_capture(m, stamp + 'FAIL first capture\n')
+        self.assertEqual(idx, [[0, True]])
+        self.assertTrue(idx_path.is_file())
+        said, _, _, _ = self._ci_subprocess_capture(m, '', link='https://example.invalid/not-actions')
+        self.assertIn('failed log unavailable', said)
+        self.assertFalse(idx_path.exists(), 'stale index cleared when link has no Actions run')
+        _, _, idx, _ = self._ci_subprocess_capture(m, stamp + 'FAIL second capture\n')
+        self.assertEqual(idx, [[0, True]])
+        said, _, _, _ = self._ci_subprocess_capture(
+            m, '', jobs={'20': dict(id=20, name='check', status='completed', conclusion='failure')},
+            job_logs={'20': 404})
+        self.assertIn('left no log (HTTP 404)', said)
+        self.assertFalse(idx_path.exists(), 'stale index cleared when API fallback proves unavailable')
+        # 2) Misalignment leaves no index and leaves the summary/verdict intact
+        self.assertIsNone(m.index_failed_log(stamp + 'FAIL a\n', lambda s: s, 99))
+        self.assertIsNone(m.index_api_logs([('j', 'FAIL a')], lambda s: s, 99))
+        # A secret containing a newline collapses display lines vs per-record scrub -> misalignment skips index
+        said, saved, idx, _ = self._ci_subprocess_capture(
+            m, stamp + 'line1\n' + stamp + 'FAIL line2\n', extra_env={'BAD_SECRET': 'line1\n' + stamp})
+        self.assertIn('FAIL line2', said)
+        self.assertFalse(idx_path.exists())
+        self.assertIsNotNone(saved)
+        # 3) Write failure (directory at index path, or os.replace OSError) leaves no temp file and keeps verdict
+        idx_path.mkdir()
+        said, saved, _, _ = self._ci_subprocess_capture(m, stamp + 'FAIL under dir\n')
+        self.assertIn('FAIL under dir', said)
+        self.assertEqual(saved, [stamp + 'FAIL under dir'])
+        self.assertEqual(list(self.out.glob('.ci-01.failures.*.tmp')), [])
+        idx_path.rmdir()
+        with patch.object(m.os, 'replace', side_effect=OSError('disk full')):
+            said, saved, _, _ = self._ci_subprocess_capture(m, stamp + 'FAIL replace fails\n')
+        self.assertIn('FAIL replace fails', said)
+        self.assertFalse(idx_path.exists())
+        self.assertEqual(list(self.out.glob('.ci-01.failures.*.tmp')), [])
+        # 4) read_failure_index rejects missing, unreadable, malformed, unordered, duplicate, out-of-range, deep JSON
+        missing = self.root / 'no-such.failures'
+        self.assertIsNone(m.read_failure_index(missing, 5))
+        dir_idx = self.root / 'dir.failures'
+        dir_idx.mkdir()
+        self.assertIsNone(m.read_failure_index(dir_idx, 5))
+        sample = self.root / 'sample.failures'
+        for bad in ('', '{', '{}', '"[]"', '123', 'null', '[[0]]', '[[0, true, 1]]', '[["0", true]]',
+                    '[[true, true]]', '[[0, 1]]', '[[0.0, true]]', '[[-1, true]]', '[[5, true]]',
+                    '[[2, true], [2, false]]', '[[3, true], [1, false]]', '["bad"]'):
+            with self.subTest(bad=bad):
+                sample.write_text(bad, encoding='utf-8')
+                self.assertIsNone(m.read_failure_index(sample, 5))
+        sample.write_bytes(b'\xff\xfe')
+        self.assertIsNone(m.read_failure_index(sample, 5))
+        sample.write_text('[' * 2000 + ']' * 2000, encoding='utf-8')
+        self.assertIsNone(m.read_failure_index(sample, 5))
+        sample.write_text('[[0, true]]', encoding='utf-8')
+        with patch.object(m.json, 'loads', side_effect=RecursionError('deep')):
+            self.assertIsNone(m.read_failure_index(sample, 5))
+        self.assertIsNone(m.read_failure_index(sample, True))
+        self.assertIsNone(m.read_failure_index(sample, -1))
+        sample.write_text('[]\n', encoding='utf-8')
+        self.assertEqual(m.read_failure_index(sample, 0), [])
+        self.assertEqual(m.read_failure_index(sample, 5), [])
+        sample.write_text('[[0, true], [4, false]]\n', encoding='utf-8')
+        self.assertEqual(m.read_failure_index(sample, 5), [[0, True], [4, False]])
 
     def test_builder_ci_with_no_verdict_is_pending_never_local(self):
         # builder-ci-only: once CI is the branch's road, a vendor build's check never runs the local line; a CI that
