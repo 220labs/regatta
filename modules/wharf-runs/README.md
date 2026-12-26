@@ -380,7 +380,9 @@ first, starts no proof past two minutes, says how many it did not reach and goes
 why, while the studio brake is on or cannot be read (a builder user never can: its owner's pass reaches the same parks), on
 a retired or writes-only host, in a DarkWake, for an unattended session, and while another pass of the host runs. The switch
 and the brake are asked again before each park, after its proof, and once more, with the park itself, between a start's or an
-ask's reservation and its going out. Never the owner's parks nor built work. A row moves only through
+ask's reservation and its going out. Never the owner's parks nor built work. `on` also moves the cards of machine parks: none at settlement, one from the pass
+once the park is 48 hours old and nobody has taken it, outside the cap. Switched back, a sweep files at 48 hours the cards
+this host held back; `off` and `dry` card at settlement as before. A row moves only through
 the proof `redrive.py`'s `HANDLERS` names for it. A handler that lands by a lander road names it
 (`stop`, `restart`: `autofinish-run`'s header), and `autofinish-run lander armed --road R` answers 0 only on a host whose own
 sweep serves R: the landings switch and `wharf-runs/redrive` on, and a sweep's pass in the last two hours. `--dry-run` always lists, whatever the switch says;

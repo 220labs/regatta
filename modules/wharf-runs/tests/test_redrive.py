@@ -697,10 +697,18 @@ rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
 ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 1 stay" in verb()[1], "  with no line the switch is dry, and a host with no Talk key asks nobody")
-for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved"), ("maybe", 0, "redrive is dry")):
+for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 1 stay, 1 carded"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
-    ok(rc == rc_want and words in text and state()[1] == was[1], "  %s: %s" % (word, text.splitlines()[-1]))
+    if word == "on":
+        ok(rc == rc_want and words in text and "card fleet:a:" in text and state()[1] != was[1], "  on: %s" % text.splitlines()[-1])
+        rc2, text2 = verb()
+        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 1 stay, 0 carded" in text2, "  on again: 60 h G4 carded once (%s)" % text2.splitlines()[-1])
+        fleet(PARKS)
+        (q.qdir() / "cards.json").unlink(missing_ok=True)
+        was = state()
+    else:
+        ok(rc == rc_want and words in text and state()[1] == was[1], "  %s: %s" % (word, text.splitlines()[-1]))
     ok("wharf-runs/redrive is %s" % (word if word != "maybe" else "dry") in lift("--cleared", "--dry-run")[1], "  the listing always lists, and says the switch")
 setting("redrive")
 src = (Path(QB).parent / "wharf").read_text()
@@ -791,7 +799,7 @@ def vouched(road="stop"):
 
 ok("no park handler serves" in vouched() and not any(h.road for moves in rd.HANDLERS.values() for h in moves), "  no handler names a road, so none is served")
 with patch.dict(rd.HANDLERS, {"G1": start}, clear=True), patch.object(rd, "snapshots", lambda *a: ([], [])), \
-        patch.object(rd, "chosen", lambda *a: []):
+        patch.object(rd, "chosen", lambda *a, **kw: []):
     for mode, hand in (("dry", False), ("off", False), ("on", True)):
         setting("redrive", mode)
         rd.run(q, hand=hand)

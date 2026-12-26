@@ -8,7 +8,8 @@ writes no queue entry, card, stand or cached judgement and sends nothing; an ask
 `tell_skipper`), which the pass alone calls, under its own reservation (S7, `ask_skipper`). The conditional operation a
 pass commits (S4), whose `carry` runs at every put over a ledger job. And the pass (S5, last): the sweep's and
 `lift --cleared`'s one selection, under one switch, brake, time bound and cap. It moves the rows HANDLERS names and no
-other: today the parks no machine can move, whose skipper is asked. Each later step adds its own.
+other: today the parks no machine can move, whose skipper is asked. It cards every row but the owner's and built work
+once it is past its deadline (S27), outside that cap. Each later step adds its own.
 Every text an entry carries is scanned (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
@@ -484,6 +485,42 @@ def carded(q: Any, e: dict) -> bool:
     return bool(q._whole(on.get("at")) and q._num(e.get("wake_carded")) == q._whole(on.get("at")))
 
 
+def immediate_card(q: Any, e: dict) -> bool:
+    """Whether parked ledger entry E owes an immediate owner card: OWNER with deadline == 0, not D4-C built work."""
+    if not isinstance(e, dict) or q.ledger_state(e) != q.PARKED:
+        return False
+    park = q.park_of(e)
+    if not isinstance(park, dict):
+        return False
+    if q.shown_built(e) and park.get("code") in q.LAND_PARKS:
+        return False
+    d = q.hold_mod().describe(e, park)
+    return bool(d and d["actor"] == q.hold_mod().OWNER and d["deadline"] == 0)
+
+
+def is_overdue(q: Any, e: dict, t: float, d: "dict | None" = None) -> bool:
+    """Whether parked ledger entry E is an uncarded non-owner, non-built park at or past its deadline at time T."""
+    if not q.ledger(e):
+        return False
+    on = mark(q, e)
+    if on is None or not q._whole(on.get("at")) or carded(q, e):
+        return False
+    d = d if d is not None else q.hold_mod().describe(e, q.park_of(e))
+    return bool(d and d["deadline"] and t - q._whole(on["at"]) >= d["deadline"] and _mine(q, d))
+
+
+def _reconcilable_card(q: Any, s: Any, k: str, e: dict) -> "dict | None":
+    """This host's pending `redrive_card` on E whose card went out here (an unconfirmed close to finish). A mark with no
+    `filed` note is a pass cut while it filed: not one, so `_issue_card` files it again."""
+    on = mark(q, e)
+    rc = e.get("redrive_card") if on is not None else None
+    if not isinstance(rc, dict) or rc.get("state") != "pending" or rc.get("park") != on or rc.get("host") != q.host_name():
+        return None
+    if not isinstance(rc.get("rid"), str) or not rc["rid"]:
+        return None
+    return rc if _filed(q, "%s:%s" % (s.name, k), card_mark(q, e)) else None
+
+
 def _relay_state(q: Any, e: dict) -> str:
     """How the skipper relay stands for parked E's card: `delivered`, `exhausted`, `unread` or `unasked`."""
     on = mark(q, e)
@@ -790,6 +827,8 @@ def _close_card(q: Any, cur: dict, op: dict) -> str:
         if rc["park"] != mark(q, cur):
             return "stale"
         cur["redrive_card"] = dict(rc, state="carded", carded_at=op["at"])
+        if q._whole(rc["park"].get("at")) and q.park_of(cur).get("wake") in q.hold_mod().SWEEP_WAKES:
+            cur["wake_carded"] = q._whole(rc["park"]["at"])
     else:
         cur.pop("redrive_card", None)
     return "closed"
@@ -1030,6 +1069,14 @@ def _apart(q: Any, s: Any, k: str, e: dict, read: list) -> str:
     return ""
 
 
+def _moves_elsewhere(q: Any, s: Any, k: str, e: dict, read: list) -> bool:
+    """Whether another copy of parked E's job, in a store that answered, still moves it, so its card can wait. `_apart` is
+    a move's rule: a shared store that does not read, or a second parked copy, moves nothing and holds no card."""
+    return any((st.name, ok) != (s.name, k) and e.get("job_id") and o.get("job_id") == e["job_id"]
+               and o.get("state") != q.TRANSFERRING and q.ledger_state(o) not in (q.DONE, q.PARKED)
+               for st, entries in read for ok, o in entries.items())
+
+
 def propose(q: Any, s: Any, k: str, e: dict, read: list, until: float) -> "tuple[Optional[dict], Optional[Handler], str, int]":
     """(op, its handler, why not, the next try's time or 0) for parked E: the first move of its row that is proved and that
     the ledger would take as E stands. The ledger's own reducer is asked before the proof too, for a commit nobody tried,
@@ -1135,6 +1182,12 @@ def _no_logbook_road(q: Any) -> str:
     return "" if mod is not None else "no logbook road: %s" % why
 
 
+def _filed(q: Any, qid: str, own: str) -> bool:
+    """Whether this host's card of QID under mark OWN went out: its mark stands and so does the note made after it."""
+    seen = q.cards_seen()
+    return seen.get(qid + "#queue-parked") == "queue-parked " + own and seen.get(qid + "#queue-parked filed") == own
+
+
 def _uncard_own(q: Any, qid: str, own: str) -> None:
     """Forget the `queue-parked` mark OWN of QID on this host; another park's mark, written meanwhile, stays."""
     if q.cards_seen().get(qid + "#queue-parked") == "queue-parked " + own:
@@ -1175,6 +1228,8 @@ def _issue_card(q: Any, s: Any, k: str, e: dict, dry: bool = False, by: str = "s
     notes = {"delivered": "skipper was told", "exhausted": "skipper relay exhausted",
              "unread": "skipper relay spend unread", "unasked": "no skipper reached"}
     then = " (past its %d h bound; %s)" % (d_cur["deadline"] // 3600, notes.get(relay, "skipper relay " + relay)) if d_cur.get("deadline") else ""
+    if not _filed(q, qid, own):
+        _uncard_own(q, qid, own)   # a pass cut while it filed left the mark, which would pass this card for said
     try:
         emitted = q.park_card(s, k, cur, pby if pby not in ("", "-") else q.host_name(), park.get("why") or park.get("reason") or d_cur["cause"],
                               q._whole(park.get("at")), code=park.get("code") or None, then=then, overdue=True, mark=own)
@@ -1184,12 +1239,28 @@ def _issue_card(q: Any, s: Any, k: str, e: dict, dry: bool = False, by: str = "s
         _uncard_own(q, qid, own)
         settle(q, s, k, op["rid"], "failed", card=True)
         return "failed"
+    q.card_note(qid, "filed", own)
     closed = settle(q, s, k, op["rid"], "carded", card=True)
     if closed in ("closed", "closed already"):
         q.event("redrive-card", key=qid, rid=op["rid"], code=op["code"], relay=relay, why=op["why"], tip=op.get("tip"))
         return "carded"
     if closed == "stale":
         _uncard_own(q, qid, own)
+    return closed
+
+
+def _reconcile_card(q: Any, s: Any, k: str, e: dict, rc: dict) -> str:
+    """Close this host's pending card RC, which went out (`_filed`)."""
+    qid, on = "%s:%s" % (s.name, k), rc["park"]
+    closed = settle(q, s, k, rc["rid"], "carded", card=True)
+    if closed in ("closed", "closed already"):
+        why = q.hold_mod().describe(e, q.park_of(e))["cause"]
+        tip = on.get("tip") if SHA.fullmatch(str(on.get("tip") or "")) else None
+        q.event("redrive-card", key=qid, rid=rc["rid"], code=on.get("code") or "other",
+                relay=rc.get("relay") or _relay_state(q, e), why=why, tip=tip)
+        return "carded"
+    if closed == "stale":
+        _uncard_own(q, qid, card_mark(q, e))
     return closed
 
 
@@ -1265,10 +1336,11 @@ def _resume(q: Any, row: "Optional[list]" = None, save: bool = False) -> list:
     return []
 
 
-def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple) -> list:
-    """[(when it parked, its store's name, its key, the store, the entry)] of every row a handler may look at, oldest first
-    across the stores; a queued job behind another branch by its queue time, once a step can move one."""
-    rows, whole = [], not unread   # a store unread, as the listing judges it: a malformed entry met below hides nobody else
+def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, overdue: bool = False) -> list:
+    """[(when it parked, its store's name, its key, the store, the entry)] of every row a handler may look at, plus
+    (when OVERDUE) every uncarded overdue non-owner park or local reconcilable card, oldest first across the stores; a
+    queued job behind another branch by its queue time, once a step can move one."""
+    rows, whole, t = [], not unread, q.now()   # a store unread, as the listing judges it: a malformed entry met below hides nobody else
     for s, entries in read:
         for k, e in entries.items():
             try:
@@ -1279,7 +1351,7 @@ def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple) -> list:
                     d, at = q.hold_mod().describe(e, None), q._num(e.get("queued_at"))
                 else:
                     continue
-                if d["row"] in HANDLERS and _mine(q, d):
+                if (d["row"] in HANDLERS and _mine(q, d)) or (overdue and (is_overdue(q, e, t, d) or _reconcilable_card(q, s, k, e))):
                     rows.append((at, s.name, k, s, e))
             except Exception as x:   # noqa: BLE001  # cq: broad-except one malformed entry is named, never the pass's end
                 unread.append({"what": "%s:%s" % (store_said(q, s, say, registry), say(k)), "why": "this entry does not read (%s)" % type(x).__name__})
@@ -1294,9 +1366,9 @@ def _walk(q: Any, got: dict, seen: bool = False) -> None:
         return
     if seen:
         _seen(q)   # before any move: a start this pass makes asks for it
-    say = scanner(q, registry)
+    say, on = scanner(q, registry), got["mode"] == "on"
     read, got["unread"] = snapshots(q, registry, say)
-    rows, start = chosen(q, read, got["unread"], say, registry), _resume(q)
+    rows, start = chosen(q, read, got["unread"], say, registry, overdue=on), _resume(q)
     first = next((i for i, r in enumerate(rows) if list(r[:3]) >= start), 0) if start else 0
     rows, late, used, cap = rows[first:] + rows[:first], None, 0, q.queue_limit(PER_PASS)
     at = q.common.scope_resolver(registry[0] or {})
@@ -1305,30 +1377,63 @@ def _walk(q: Any, got: dict, seen: bool = False) -> None:
             late, got["unexamined"] = list(rows[i][:3]), len(rows) - i
             break
         got["held"] = _changed(q, got["mode"])
-        if got["held"] or used >= cap:
-            got["left"] = len(rows) - i
+        if got["held"]:
+            got["left"] += len(rows) - i
             break
         where = {"store": store_said(q, s, say, registry), "key": say(k)}
         try:
+            rc = _reconcilable_card(q, s, k, e) if on else None
+            if rc:
+                got["cards"].append(dict(where, why=say(q.hold_mod().describe(e, q.park_of(e))["cause"]),
+                                         result=_reconcile_card(q, s, k, e, rc)))
+                continue
+            if used >= cap:
+                if not (on and is_overdue(q, e, q.now())):
+                    got["left"] += 1
+                    continue
+                e = mend(q, s, k, e, read)
+                if e is None or not is_overdue(q, e, q.now()):
+                    continue
+                d_now = q.hold_mod().describe(e, q.park_of(e))
+                if d_now["row"] in HANDLERS and _relay_state(q, e) not in ("delivered", "exhausted", "unread"):
+                    got["left"] += 1
+                    continue
+                if _moves_elsewhere(q, s, k, e, read):
+                    got["stay"] += 1
+                    continue
+                got["held"] = _changed(q, "on")
+                if got["held"]:
+                    got["left"] += len(rows) - i
+                    break
+                got["cards"].append(dict(where, why=say(d_now["cause"]), result=_issue_card(q, s, k, e)))
+                continue
             if e.get("state") == "queued" and not ended_unlanded(q, s, k, e, read, at, q.now())[0]:
                 continue   # its predecessor is not proved dead
-            e = mend(q, s, k, e, read) if got["mode"] == "on" else mended(q, e, k, read)[0]
+            e = mend(q, s, k, e, read) if on else mended(q, e, k, read)[0]
             if e is None:
                 continue   # somebody moved it
-            op, h, _, _ = propose(q, s, k, e, read, until if i else max(until, time.monotonic() + FIRST_S))
-            if not op:
-                got["stay"] += 1
+            op, h, _, due = propose(q, s, k, e, read, until if i else max(until, time.monotonic() + FIRST_S))
+            if op:
+                got["held"] = _changed(q, "on") if on else ""   # its proof took time
+                if got["held"]:
+                    got["left"] += len(rows) - i
+                    break
+                if on and h.act == "send" and i and time.monotonic() + ASK_S > until:
+                    late, got["unexamined"] = list(rows[i][:3]), len(rows) - i   # the next pass starts here, where it always goes out
+                    break
+                result, spent_one = act(q, s, k, op, h) if on else (commit(q, s, op, dry=True), False)
+                used += spent_one
+                got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=result))
                 continue
-            got["held"] = _changed(q, "on") if got["mode"] == "on" else ""   # its proof took time
-            if got["held"]:
-                got["left"] = len(rows) - i
-                break
-            if got["mode"] == "on" and h.act == "send" and i and time.monotonic() + ASK_S > until:
-                late, got["unexamined"] = list(rows[i][:3]), len(rows) - i   # the next pass starts here, where it always goes out
-                break
-            result, spent_one = act(q, s, k, op, h) if got["mode"] == "on" else (commit(q, s, op, dry=True), False)
-            used += spent_one
-            got["moves"].append(dict(where, act=op["act"], why=say(op["why"]), result=result))
+            if on and not due and is_overdue(q, e, q.now()) and not _moves_elsewhere(q, s, k, e, read):
+                got["held"] = _changed(q, "on")
+                if got["held"]:
+                    got["left"] += len(rows) - i
+                    break
+                d_now = q.hold_mod().describe(e, q.park_of(e))
+                got["cards"].append(dict(where, why=say(d_now["cause"]), result=_issue_card(q, s, k, e)))
+                continue
+            got["stay"] += 1
         except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one park's failure never ends the pass
             got["unread"].append({"what": "%(store)s:%(key)s" % where, "why": "its move failed (%s)" % type(x).__name__})
             q.event("redrive-error", key="%s:%s" % (s.name, k), why=type(x).__name__)
@@ -1338,8 +1443,9 @@ def _walk(q: Any, got: dict, seen: bool = False) -> None:
 
 def run(q: Any, hand: bool = False) -> dict:
     """One pass on this host, the sweep's or a HAND's. `on` moves at most redrive-per-pass parks, of every store and act
-    together; `dry` logs every proposal and moves none; `off`, or a hold, looks at nothing."""
-    got: dict = {"mode": q.queue_limit(MODE), "held": "", "moves": [], "stay": 0, "left": 0, "unexamined": 0, "unread": []}
+    together, and cards the overdue ones besides; `dry` logs every proposal, moves none and cards none; `off`, or a hold,
+    looks at nothing."""
+    got: dict = {"mode": q.queue_limit(MODE), "held": "", "moves": [], "cards": [], "stay": 0, "left": 0, "unexamined": 0, "unread": []}
     if got["mode"] == "off":
         return dict(got, held="%s is off" % MODE)
     with _alone(q) as alone:
@@ -1348,13 +1454,14 @@ def run(q: Any, hand: bool = False) -> dict:
         if not got["held"]:
             _walk(q, got, seen=got["mode"] == "on" and not hand)
     q.event("redrive-pass", host=q.host_name(), mode=got["mode"], hand=hand, held=got["held"], moves=len(got["moves"]),
-            **{f: got[f] for f in ("stay", "left", "unexamined")}, unread=len(got["unread"]))
+            cards=len(got["cards"]), **{f: got[f] for f in ("stay", "left", "unexamined")}, unread=len(got["unread"]))
     return got
 
 
 def _said(got: dict) -> "list[str]":
     dry = got["mode"] == "dry"
     out = ["%s %s:%s: %s (%s)" % ("would " + m["act"] if dry else m["act"], m["store"], m["key"], m["why"], m["result"]) for m in got["moves"]]
+    out += ["card %s:%s: %s (%s)" % (c["store"], c["key"], c["why"], c["result"]) for c in got["cards"]]
     if got["held"]:
         out.append("the park pass is held: " + got["held"])
     if got["unexamined"] or got["left"]:
@@ -1378,6 +1485,7 @@ def by_hand(q: Any, as_json: bool = False) -> int:
         print(json.dumps(got, sort_keys=True))
     else:
         moved = 0 if got["mode"] != "on" else sum(m["result"] in ("queued", "started", "sent") for m in got["moves"])
-        print("\n".join(_said(got) + ["%s is %s: %d moved, %d proposed, %d stay" % (
-            MODE, got["mode"], moved, len(got["moves"]), got["stay"])]))
+        carded_n = 0 if got["mode"] != "on" else sum(c["result"] == "carded" for c in got["cards"])
+        print("\n".join(_said(got) + ["%s is %s: %d moved, %d proposed, %d stay, %d carded" % (
+            MODE, got["mode"], moved, len(got["moves"]), got["stay"], carded_n)]))
     return 3 if got["held"] else 4 if got["unread"] else 0

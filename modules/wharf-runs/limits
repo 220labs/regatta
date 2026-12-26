@@ -394,7 +394,8 @@ wharf-runs/retire-floor       plain  21600   bin/dispatch-queue limit wharf-runs
 # bounds: 3600-5184000
 wharf-runs/done-ttl           plain  604800  bin/dispatch-queue limit wharf-runs/done-ttl
 # redrive: the park pass, which moves a parked job once its cause is proved gone (docs/park-wakes-redo-2026-12-22.md; the
-# sweep's and `dispatch-queue lift --cleared`'s, bin/redrive.py): off looks at nothing, dry logs what it would do, on moves and asks.
+# sweep's and `dispatch-queue lift --cleared`'s, bin/redrive.py): off looks at nothing, dry logs what it would do, on moves and asks,
+# and cards a machine's park at 48 hours in place of at its settlement.
 # Switch it on only once every host's dispatch-queue has the pass: an older one drops a job's count of tries.
 # bounds: off|dry|on
 # builders: same

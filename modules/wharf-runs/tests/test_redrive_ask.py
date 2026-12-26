@@ -910,6 +910,222 @@ class Overdue(QueuePass):
         self.assertEqual(self.go(), ["sent"])
         self.assertEqual(self.r._relay_state(self.ns(), self.at()), "delivered")
 
+    def test_settlement_suppresses_machine_parks_in_on_mode_keeps_owner_d4c_and_off_dry(self):
+        self.assertTrue(self.q.redrive_on())
+        built = {"park": {"code": "land", "wake": "landed", "at": self.clock - 60}, "history": [{"outcome": "built", "kind": "build:claude"}]}
+        declined = {"park": {"code": "launch-declined", "wake": "landed", "at": self.clock - 60}, "history": [{"outcome": "built", "kind": "build:claude"}]}
+        for mode, want_machine in (("on", 0), ("dry", 1), ("off", 1)):
+            with self.subTest(mode=mode):
+                self.switch(mode)
+                self.assertIs(self.q.redrive_on(), mode == "on")
+                self.cards.clear()
+                (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+                self.put(self.job(1, park={"code": "no-commit", "at": self.clock - 60}),
+                         self.job(2, park={"code": "cap", "cls": "person", "at": self.clock - 60}),
+                         self.job(3, **built), self.job(4, **declined))
+                self.q.park_card(self.store, "j0", self.at("j0"), "laptop", "it left nothing", self.clock - 60, code="no-commit")
+                self.assertEqual(len(self.cards), want_machine)
+                if mode == "on":
+                    self.assertIsNone(self.card_seen("j0"), "no cards.json mark on suppressed machine park")
+                self.q.park_card(self.store, "j1", self.at("j1"), "laptop", "capped", self.clock - 60, code="cap")
+                self.assertEqual(len(self.cards), want_machine + 1, "owner park carded at once")
+                self.q.park_card(self.store, "j2", self.at("j2"), "laptop", "built", self.clock - 60, code="land")
+                self.q.park_card(self.store, "j3", self.at("j3"), "laptop", "declined", self.clock - 60, code="launch-declined")
+                self.assertEqual(len(self.cards), want_machine + 1, "D4-C built work and built-declined never carded")
+                self.q.park_card(self.store, "j2", self.at("j2"), "laptop", "retired built", self.clock - 60, code="land", force=True)
+                self.assertEqual(len(self.cards), want_machine + 2, "retired_built force=True still cards")
+        self.switch("on")
+        self.cards.clear()
+        (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+        with patch.object(self.q, "committed_entry", return_value=None):
+            self.q.park_card(self.store, "j0", self.at("j0"), "laptop", "it left nothing", self.clock - 60, code="no-commit")
+        self.assertEqual(len(self.cards), 1, "unread entry keeps main behaviour until S25")
+
+    def test_overdue_delivered_exhausted_and_non_handler_card_at_48h_bypassing_cap(self):
+        cap_f = self.t / "config/wharf-runs/redrive-per-pass"
+        cap_f.write_text("1\n")
+        self.addCleanup(cap_f.unlink, missing_ok=True)
+        j0 = self.overdue_job(1, age=48 * 3600 - 1)
+        j0["redrive_receipt"] = {"park": self.r.mark(self.ns(), j0), "rid": "a" * 32, "at": self.clock - 3600}
+        j1 = self.overdue_job(2, age=48 * 3600 - 1, redrive={"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}})
+        j2 = self.overdue_job(3, age=48 * 3600 - 1, kind="finish", park={"code": "G4", "wake": "lander", "by": "ghost"})
+        j3 = self.overdue_job(4, age=60 * 3600, park={"code": "land", "wake": "landed"}, history=[{"outcome": "built", "kind": "build:claude"}])
+        j4 = self.job(5)   # 2 h old: uses the cap=1 slot
+        self.put(j0, j1, j2, j3, j4)
+        self.assertEqual((self.go(), self.last["cards"], len(self.cards)), (["sent"], [], 0), "47:59: no overdue card")
+        self.put(j0, j1, j2, j3, self.job(6))
+        self.events.clear()
+        self.assertEqual(self.go(1), ["sent"], "48:00: cap=1 used by non-overdue ask")
+        self.assertEqual([(c["key"], c["result"]) for c in self.last["cards"]], [("j0", "carded"), ("j1", "carded"), ("j2", "carded")])
+        self.assertEqual((len(self.cards), len(self.posts)), (3, 2), "3 cards issued (D4-C excluded), no fourth send on exhausted")
+        self.assertEqual({ev["relay"] for ev in self.card_events()}, {"delivered", "exhausted", "unasked"})
+        passes = [kw for kind, kw in self.events if kind == "redrive-pass"]
+        self.assertEqual(passes[-1]["cards"], 3)
+        self.assertIn("card fleet:j0:", "\n".join(self.r._said(self.last)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = self.r.by_hand(self.ns())
+        self.assertEqual((rc, len(self.cards)), (0, 3), "repeat pass cards nothing")
+        self.assertIn("0 carded", buf.getvalue())
+
+    def test_exhausted_old_budget_with_newer_same_second_park_gen(self):
+        t0 = self.clock - 48 * 3600
+        j0 = self.job(1, park={"at": t0}, redrive={"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}})
+        self.put(j0)
+        self.assertEqual((self.go(), len(self.cards), len(self.posts)), ([], 1, 0))
+        self.assertEqual(self.card_seen(), "queue-parked " + self.r.card_mark(self.ns(), self.at()))
+        cur = self.at()
+        newer = copy.deepcopy(cur)
+        self.q.number_park(newer, dict(cur, state="queued", park=None))
+        self.assertEqual((newer["park_gen"], "redrive_card" in newer), (2, False))
+        self.put(newer)
+        self.assertEqual((self.go(), len(self.cards), len(self.posts)), ([], 2, 0), "same-second newer park_gen carded with no fourth send")
+        self.assertEqual(self.card_seen(), "queue-parked " + self.r.card_mark(self.ns(), self.at()))
+
+    def test_wake_carded_honored_on_mode_ci_card_sweep_skip_and_clearing(self):
+        t0 = self.clock - 48 * 3600
+        ci_park = {"code": "ci", "wake": "ci", "at": t0, "by": "laptop"}
+        self.put(self.job(1, park=ci_park, wake_carded=t0))
+        self.assertEqual((self.go(), len(self.cards)), ([], 0), "wake_carded honored")
+        fp = self.job(2, kind="finish", park={"code": "finish-pending", "wake": "finished", "at": self.clock - self.q.SWEEP - 10, "by": "laptop"})
+        self.put(self.job(1, park=ci_park), fp)
+        ctx = SimpleNamespace(launchctl="/bin/false", cap=1, prefix="org.example", jobbin="/bin/false")
+        sweep_a = SimpleNamespace(cap=1)
+        with patch.object(self.q, "stores", lambda: [self.store]), patch.object(self.q, "ci_wake", lambda e: None), \
+                patch.object(self.q, "records", lambda: []), patch.object(self.q, "base_wakes", lambda *a, **kw: {}), \
+                patch.object(self.q, "shadow_sweep", lambda *a, **kw: None), patch.object(self.q, "reput_dead", lambda *a, **kw: []), \
+                patch.object(self.q, "claim", lambda *a, **kw: []), patch.object(self.q, "retired_hosts", lambda: set()), \
+                patch.object(self.q, "collect_sweep", lambda *a, **kw: None, create=True), \
+                patch.object(self.q.Fleet, "collect", lambda *a, **kw: None):
+            with patch.object(self.q, "sweep_redrive", lambda: False):
+                self.q._sweep(sweep_a, ctx)
+            self.assertEqual(len(self.cards), 0, "on mode: _sweep skips finish-pending and WAKE_BOUND direct cards")
+            self.assertEqual((self.go(), len(self.cards)), ([], 1), "on mode: redrive cards overdue ci park once")
+            ci_now = self.at("j0")
+            self.assertEqual((ci_now["redrive_card"]["state"], ci_now.get("wake_carded")), ("carded", t0), "sets wake_carded for mixed-mode peers")
+            self.switch("dry")
+            self.q._sweep(sweep_a, ctx)
+            self.assertEqual(len(self.cards), 2, "dry mode: _sweep cards finish-pending but does not double-card ci")
+        # clearing in number_park, ledger_restart and queue_blame._trip_breaker
+        same = copy.deepcopy(ci_now)
+        self.q.number_park(same, ci_now)
+        self.assertTrue("redrive_card" in same and same.get("wake_carded") == t0, "rewording same park keeps marks")
+        left = dict(copy.deepcopy(ci_now), state="queued", park=None)
+        self.q.number_park(left, ci_now)
+        self.assertFalse({"redrive_card", "wake_carded"} & set(left), "number_park clears on leaving park")
+        restarted = copy.deepcopy(ci_now)
+        self.q.ledger_restart(restarted, False)
+        self.assertFalse({"redrive_card", "wake_carded"} & set(restarted), "ledger_restart clears both")
+        qb = self.q.queue_blame()
+        st = qb.new_state(fleet=["buildbox"])
+        st["health"]["buildbox|build:claude"] = {"state": "closed", "ring": [("k1", "bad", "host", 1), ("k2", "bad", "host", 2), ("k3", "bad", "host", 3)],
+                                                 "until": 0, "trips": 0, "trial": None, "canary": False}
+        ee = dict(copy.deepcopy(ci_now), park=dict(ci_now["park"], cls="host", by_evidence=True),
+                  history=[{"i": 0, "n": 1, "host": "buildbox", "cls": "host", "code": "disk", "kind": "build:claude"}])
+        qb._trip_breaker(st, {"k1": ee}, "buildbox", "build:claude", self.clock, qb.LIMITS)
+        self.assertEqual(ee["state"], "queued")
+        self.assertFalse({"redrive_card", "wake_carded"} & set(ee), "_trip_breaker clears both")
+
+    def test_interrupted_close_reconciled_into_one_card_before_cap(self):
+        cap_f = self.t / "config/wharf-runs/redrive-per-pass"
+        cap_f.write_text("1\n")
+        self.addCleanup(cap_f.unlink, missing_ok=True)
+        # Case A: reconcile runs before HANDLERS and asks nothing after it (even with cap available and Talk ON)
+        self.put(self.overdue_job(1, age=48 * 3600))
+        with patch.object(self.r, "settle", lambda *a, **kw: "unconfirmed"):
+            self.assertEqual((self.issue(), len(self.cards), len(self.card_events())), ("unconfirmed", 1, 0))
+        pending = self.at("j0")
+        self.assertEqual(pending["redrive_card"]["state"], "pending")
+        self.assertEqual(self.card_seen("j0"), "queue-parked " + self.r.card_mark(self.ns(), pending))
+        self.assertEqual((self.go(), self.posts), ([], []), "reconcile asks nothing after it")
+        self.assertEqual([(c["key"], c["result"]) for c in self.last["cards"]], [("j0", "carded")])
+        self.assertEqual((len(self.cards), len(self.card_events()), self.at("j0")["redrive_card"]["state"]), (1, 1, "carded"))
+        # Case B: j1 is older (49 h) and fills redrive-per-pass=1; j0 (48 h) still reconciles before used >= cap
+        self.cards.clear()
+        self.events.clear()
+        (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+        self.put(self.overdue_job(2, age=48 * 3600))
+        with patch.object(self.r, "settle", lambda *a, **kw: "unconfirmed"):
+            self.assertEqual((self.issue(), len(self.cards)), ("unconfirmed", 1))
+        pending2 = self.at("j0")
+        self.put(pending2, self.overdue_job(3, age=49 * 3600))
+        self.assertEqual(self.go(), ["sent"], "j1 fills cap=1")
+        self.assertEqual((len(self.posts), "fleet:j1" in self.posts[0]["text"]), (1, True), "only j1 asked; j0 reconciled without asking")
+        self.assertEqual([(c["key"], c["result"]) for c in self.last["cards"]], [("j0", "carded")])
+        self.assertEqual((len(self.cards), len(self.card_events()), self.at("j0")["redrive_card"]["state"]), (1, 1, "carded"))
+        self.assertEqual([c for c in self.cards if c[1] == "fleet:j0"], self.cards, "reconciled park is carded once")
+
+    def test_a_pass_cut_while_it_files_leaves_no_card_said(self):
+        self.put(self.overdue_job(redrive={"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}}))
+
+        class Cut(BaseException):
+            pass
+
+        def cut(*a, **kw):
+            raise Cut
+        with patch.object(self.q, "logbook_card", cut), self.assertRaises(Cut):
+            self.go()
+        self.assertEqual((self.at()["redrive_card"]["state"], self.cards), ("pending", []))
+        self.assertIsNotNone(self.card_seen(), "the mark is written before the logbook is asked")
+        self.assertEqual((self.go(self.q.SWEEP), [c["result"] for c in self.last["cards"]], len(self.cards)), ([], ["carded"], 1), "filed by the next pass")
+        self.assertEqual((self.go(self.q.SWEEP), self.last["cards"], len(self.cards)), ([], [], 1), "and once")
+
+    def test_only_a_copy_that_still_moves_holds_an_overdue_card(self):
+        spent = {"relays": {TIP + " no-commit": {"n": 3, "waits": 0, "at": 1}}}
+        self.put(self.overdue_job(1, redrive=spent, job_id="c" * 32), dict(self.job(2, job_id="c" * 32), state="queued", park=None))
+        self.assertEqual((self.go(), self.last["cards"], self.cards), ([], [], []), "its queued copy still moves the job")
+        self.put(dict(self.overdue_job(1, redrive=spent), fallback_store="gone-store"))
+        self.assertEqual((self.go(), [c["result"] for c in self.last["cards"]]), ([], ["carded"]), "a shared store that does not read holds no card")
+        self.cards.clear()
+        self.put(self.overdue_job(1, redrive=spent, job_id="d" * 32), self.overdue_job(2, redrive=spent, job_id="d" * 32))
+        self.assertEqual((self.go(), len(self.cards)), ([], 2), "two parked copies: neither moves, so neither is silent")
+
+    def sweeping(self, **kw):
+        """_sweep on this one store, everything that is no park of it stood in."""
+        ctx = SimpleNamespace(launchctl="/bin/false", cap=1, prefix="org.example", jobbin="/bin/false")
+        with patch.object(self.q, "stores", lambda: [self.store]), patch.object(self.q, "ci_wake", kw.get("ci_wake", lambda e: None)), \
+                patch.object(self.q, "records", lambda: []), patch.object(self.q, "base_wakes", lambda *a, **k: {}), \
+                patch.object(self.q, "shadow_sweep", lambda *a, **k: None), patch.object(self.q, "reput_dead", lambda *a, **k: []), \
+                patch.object(self.q, "claim", lambda *a, **k: []), patch.object(self.q, "retired_hosts", lambda: set()), \
+                patch.object(self.q, "sweep_redrive", lambda: False), patch.object(self.q.Fleet, "collect", lambda *a, **k: None):
+            self.fresh()
+            self.q._sweep(SimpleNamespace(cap=1), ctx)
+
+    def test_a_card_held_back_while_on_is_filed_after_the_switch_goes_back(self):
+        for mode in ("dry", "off"):
+            with self.subTest(mode=mode):
+                self.switch("on")
+                self.cards.clear()
+                (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+                at = self.clock - 60
+                self.put(self.job(1, park={"code": "no-commit", "at": at, "by": "laptop"}), self.job(2, park={"code": "no-commit", "at": at, "by": "laptop"}))
+                self.q.park_card(self.store, "j0", self.at("j0"), "laptop", "it left nothing", at, code="no-commit")
+                self.assertEqual(self.cards, [])
+                self.switch(mode)
+                self.sweeping()
+                self.assertEqual(self.cards, [], "not before its deadline")
+                self.clock += 48 * 3600
+                self.sweeping()
+                self.sweeping()
+                self.assertEqual([c[1] for c in self.cards], ["fleet:j0"], "once, and never a park whose card nobody held back")
+
+    def test_a_flip_to_on_inside_a_sweep_loses_no_ci_card(self):
+        self.switch("dry")
+        self.put(self.job(1, park={"code": "ci", "wake": "ci", "at": self.clock - 48 * 3600, "by": "laptop"}))
+        self.sweeping(ci_wake=lambda e: self.switch("on"))
+        self.assertEqual((self.at().get("wake_carded"), len(self.cards)), (self.clock - 48 * 3600, 1))
+
+    def test_a_store_no_pass_reads_keeps_its_card_at_settlement(self):
+        local, e = self.q.Local("dock"), self.job(1, park={"code": "no-commit", "at": self.clock - 60})
+        with patch.object(self.q, "committed_entry", return_value=e):
+            self.q.park_card(local, "j0", e, "laptop", "it left nothing", self.clock - 60, code="no-commit")
+            self.assertEqual(self.cards, [], "this host's own pass reads it")
+            with patch.object(self.q, "claims_here", lambda: False):
+                self.q.park_card(self.store, "j0", e, "laptop", "it left nothing", self.clock - 60, code="no-commit")
+                self.assertEqual(self.cards, [], "a peer's pass reads the shared store")
+                self.q.park_card(local, "j0", e, "laptop", "it left nothing", self.clock - 60, code="no-commit")
+        self.assertEqual(len(self.cards), 1, "a writes-only host has no pass, and nobody else reads its own store")
+
 
 if __name__ == "__main__":
     unittest.main()

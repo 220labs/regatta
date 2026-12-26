@@ -22,6 +22,25 @@
   snapshot's whole change list is read against its parent; a reply passes on its own `work` and `branch` keys alone. A
   snapshot that is not one commit on the merge base holds before a run is paid for. The merge's question is unchanged.
 - fix-turn-log-tail (2026-12-26) — Planned two steps to show buried CI and local failures in fix turns within the existing character limit. Fix turns still receive log tails.
+- park-wakes-redo S27 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): in `on` mode (`wharf-runs/redrive == on`,
+  `dispatch-queue`'s `redrive_on()`), the park pass now selects and cards every uncarded overdue non-owner machine park
+  at 48 hours (`redrive.py`'s `is_overdue`, `immediate_card`, `_reconcilable_card`, `_reconcile_card` and
+  `chosen(..., overdue=on)`), silent hosts and non-`HANDLERS` finish stops included, oldest first by `park.at`, while
+  keeping D4-C built work (`deadline is None`) excluded. `_walk` reconciles a local pending card before `used >= cap`
+  and asks nothing after it, runs `HANDLERS` under `used < cap`, and issues overdue cards when no `propose()` wait is
+  due, with `delivered`, `exhausted`, `unread` and non-`HANDLERS` rows bypassing `redrive-per-pass` and never sending a
+  fourth ask (same-second `park_gen` included). Settlement `park_card` returns `None` for committed machine parks in
+  `on` mode (unread entries keep main's behaviour until S25; `force=True` and `overdue=True` stay untouched), `_sweep`
+  skips its direct `finish-pending` and `WAKE_BOUND` cards in `on` mode, `_close_card` sets `wake_carded` for
+  `SWEEP_WAKES` parks so mixed-mode peers do not double-card `ci` parks, and `number_park`, `ledger_restart` and
+  `queue_blame._trip_breaker` clear `redrive_card` and `wake_carded`. `run()`, `redrive-pass`, `_said()` and
+  `by_hand()` report `cards` apart from `moves`, and `docs/contract/live.md` records the cards `lift --cleared` can
+  issue. `off` and `dry` keep every notification unchanged (`tests/test_redrive_ask.py`, `tests/test_redrive.py`,
+  `tests/test_queue.sh`). From its landing review: a mark in `cards.json` counts as a card only with a `filed` note made
+  after the logbook answered, so a pass cut while it files files again; a card held back at settlement leaves an `owed`
+  note, which a sweep in `off` or `dry` files past the deadline (`held_back_card`); a `queue-local` store no pass reads
+  keeps its card at settlement (`redrive_reaches`); `_sweep` reads the switch once; and only a copy of the job that still
+  moves holds an overdue card (`_moves_elsewhere`), not a shared store that does not read.
 - park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
   workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past
   GitHub's 1,000 rows into disjoint seconds whose runs must add up to it (GitHub's own count stops at 2,500, so there

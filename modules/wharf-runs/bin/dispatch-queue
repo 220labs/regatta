@@ -7619,6 +7619,17 @@ def redrive_lib() -> Any:
     return _REDRIVE[0]
 
 
+def redrive_on() -> bool:
+    """Whether this host's park pass is switched on (`wharf-runs/redrive == 'on'`)."""
+    return queue_limit("wharf-runs/redrive") == "on"
+
+
+def redrive_reaches(s: Any) -> bool:
+    """Whether some host's park pass reads store S: a `queue-local` one is this host's alone, and a writes-only host's
+    pass and a builder user's never run (redrive.stands), so a park there keeps its card at settlement."""
+    return not isinstance(s, Local) or (claims_here() and not os.path.lexists(common.CONFIG / "wharf-runs/builder-source"))
+
+
 def cmd_lift(a: Any) -> int:
     """`lift --cleared --dry-run` (park-wakes-redo S3): every park this host's stores hold, what would move it and why it
     stays (redrive.py), whatever `wharf-runs/redrive` says. Without --dry-run (S5) it is the sweep's own pass, by hand:
@@ -8853,7 +8864,7 @@ def ledger_restart(cur, person):
               "refused_until", "failed_on", "host_fails", "wf_refused", "outcome", "died_n", "gate", "ended_at", "end_why",
               "vendor_snapshot", "vendor_snapshot_completion", "vendor_snapshot_behind",
               "head", "heads", "pr", "launched_at", "finish_session", "finish_result_session", "line", "ran_on",
-              "handbacks", *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
+              "handbacks", "redrive_card", "wake_carded", *VENDOR_WAIT_FIELDS):   # the next run owns its end; a woken hand-back counts afresh (S4)
         cur.pop(f, None)
     keep_behind(cur, was)
     if person:
@@ -11900,13 +11911,15 @@ def kind_stops(op):
 
 def number_park(e: dict[str, Any], before: dict[str, Any]) -> None:
     """park-wakes-redo S4: `park_gen` numbers entry E's parks, as one second can hold two; a park only reworded (its
-    tip, its live host) is the same one. A proved delivery (`redrive_receipt`) leaves with the park it was made for."""
+    tip, its live host) is the same one. A proved delivery (`redrive_receipt`) and card record (`redrive_card`,
+    `wake_carded`) leave with the park they were made for."""
     was, park = _as_dict(before.get("park")), _as_dict(e.get("park"))
     if e.get("state") == PARKED and (before.get("state") != PARKED or [was.get(f) for f in ("at", "code")] != [park.get(f) for f in ("at", "code")]):
         e["park_gen"] = max(_whole(before.get("park_gen")), _whole(e.get("park_gen"))) + 1
     elif e.get("state") == PARKED:
         return
-    e.pop("redrive_receipt", None)
+    for f in ("redrive_receipt", "redrive_card", "wake_carded"):
+        e.pop(f, None)
 
 
 def stamp_park_tip(e, before, tip):
@@ -23556,7 +23569,30 @@ def retired_why(h, why):
     return why if why.startswith("host %s retired" % h) else "host %s retired: %s" % (h, why)
 
 
-def park_card(s, k, e, h, why, at, code=None, force=False, then="", overdue=False, mark=None):
+def card_note(qid: str, what: str, value: "str | None") -> None:
+    """Keep VALUE beside QID's `queue-parked` mark in this host's cards.json, None to drop it. WHAT is `filed` (the mark
+    redrive's card went out under: the mark alone is written before the logbook is asked) or `owed` (the park whose card
+    `wharf-runs/redrive` on held back at settlement, for a sweep after the switch went back)."""
+    seen, key = cards_seen(), "%s#queue-parked %s" % (qid, what)
+    if seen.get(key) == value:
+        return
+    seen.pop(key, None)
+    if value is not None:
+        seen[key] = value
+    try:
+        qdir().mkdir(parents=True, exist_ok=True)
+        (qdir() / "cards.json").write_text(json.dumps(seen, sort_keys=True))
+    except OSError as x:
+        event("cards-unwritten", host=host_name(), why=str(x)[:120])
+
+
+def held_back_card(s: Any, k: str, e: dict[str, Any], t: float) -> bool:
+    """Whether this host held back parked E's card while redrive was on, and it is past its deadline and still uncarded."""
+    return cards_seen().get("%s:%s#queue-parked owed" % (s.name, k)) == park_mark(e, _whole(park_of(e).get("at"))) \
+        and redrive_lib().is_overdue(SimpleNamespace(**globals()), e, t)
+
+
+def park_card(s, k, e, h, why, at, code=None, force=False, then="", overdue=False, mark=None, on=None):
     """The one logbook card for ledger job E of store S parked on host H (R18; S3): marked by its job and the park's
     time, so a later park of the same job after a wake is said again. Built work (shown_built's parks) is never carded:
     it is shown as built, and its landing or its pull request's close (unmerged) ends it; a gone branch re-parks it
@@ -23564,7 +23600,9 @@ def park_card(s, k, e, h, why, at, code=None, force=False, then="", overdue=Fals
     alone; past the bound the lander puts its landing instead, land_put_step).
     park-prevention S2 (R6, R16): the card says the park's code and its sentence, scanned as a park's is, so a card
     never carries what the park may not. CODE, where a caller gives it, is the new park's (E may be the entry before).
-    THEN: fixed words of the queue's own, after the scanned text (S4's wake). OVERDUE/MARK: fenced redrive card (S23)."""
+    THEN: fixed words of the queue's own, after the scanned text (S4's wake). OVERDUE/MARK: fenced redrive card (S23).
+    With `wharf-runs/redrive` on, a committed park that is a machine's gets none here: the park pass cards it past its
+    deadline (S27), and this host notes it as owed. ON: the switch as a sweep read it, so one pass judges by one word."""
     unread = False
     if ledger(e) and not overdue:
         # Settlement callers hold the entry from before their write: its park (and answer timestamp) is absent.
@@ -23581,6 +23619,10 @@ def park_card(s, k, e, h, why, at, code=None, force=False, then="", overdue=Fals
                     or not _whole(park_of(parked).get("at")):
                 return None
             e = parked
+            if not force and (redrive_on() if on is None else on) and redrive_reaches(s) \
+                    and not redrive_lib().immediate_card(SimpleNamespace(**globals()), parked):
+                card_note("%s:%s" % (s.name, k), "owed", park_mark(parked, at))
+                return None
     if not force and shown_built(e) and (code or park_of(e).get("code")) in LAND_PARKS:
         return None   # built work is shown as built, never carded (S5), bar a retired park host's (force)
     code = code or _as_dict(e.get("park")).get("code") or ""
@@ -23624,7 +23666,7 @@ def committed_entry(s, k):
 
 def sweep_waked(op):
     """True when OP's park names a wake a sweep proves (park-prevention S2, R8): no card at its park, only one once
-    that wake stays unproved past holdcode's WAKE_BOUND (_sweep)."""
+    that wake stays unproved past holdcode's WAKE_BOUND (_sweep, or the park pass where redrive is on)."""
     return _as_dict(op.get("park")).get("wake") in hold_mod().SWEEP_WAKES
 
 
@@ -25810,6 +25852,7 @@ def _sweep(a, ctx, vendor_rescued=()):
     base_dead, base_spent = set(), [0.0]   # S11: one sweep's dead origins and proof time, across its stores
     land_budget = [LAND_PUTS_PER_SWEEP]   # park-prevention S5 (D4-C): the lander's puts a pass, across its stores
     land_wait = []   # lander_waits(), read once a pass at its first due entry, across its stores
+    pass_on = redrive_on()   # once a sweep: a flip between a card's mark and the card would lose it (S27)
     for s in stores():
         collected, early = False, None
         # on a full or nearly-full disk, reclaim stale temp packs and expired loose objects before fetch() can fail
@@ -25905,10 +25948,14 @@ def _sweep(a, ctx, vendor_rescued=()):
                             no_commit_park_launch(nr["_record_file"])
                 pat = int(_num(pk.get("at")))
                 pby = _low(pk.get("by"))
-                if pk.get("code") == "finish-pending" and t - _num(pk.get("at")) >= SWEEP \
+                if not pass_on and pk.get("code") == "finish-pending" and t - _num(pk.get("at")) >= SWEEP \
                         and (pby in ("", "-", h.lower()) or pby in retired_hosts()):
                     # one host's card, as the `ask` bound's below (S8's landing review, round 2)
-                    park_card(s, k, e, h, "its finish outcome never arrived", _num(pk.get("at")))
+                    park_card(s, k, e, h, "its finish outcome never arrived", _num(pk.get("at")), on=pass_on)
+                elif not pass_on and held_back_card(s, k, e, t):
+                    # S27: it settled here while redrive was on and the switch went back before the pass carded it
+                    park_card(s, k, e, pby if pby not in ("", "-") else h, pk.get("why") or pk.get("reason") or "waits for a person",
+                              pat, on=pass_on)
                 # an owner's question an offline end left uncarded is carded past the bound (card() dedups the one
                 # carded at once), and so is a LAND_PARKS park that is no built work (an end that proved nothing, a review
                 # gate's decline); built work (shown_built) never is: it is shown as built, and past its own bound its landing is
@@ -25993,7 +26040,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                         ops.append(wake_op(k, e, pk["wake"], woke[1], t, verdict=woke[0]))
                         woken[id(ops[-1])] = (qid, pk["wake"], woke)
                         continue
-                    if pat and t - pat >= hold_mod().WAKE_BOUND and not carded:
+                    if not pass_on and pat and t - pat >= hold_mod().WAKE_BOUND and not carded:
                         # the card goes with the mark's write: filed only where that write lands, so two hosts past
                         # the bound together file one (the set is fenced on no mark yet). Written apart from the
                         # sweep's batch and never outboxed (the landing review): a mark the outbox replayed later
@@ -26452,7 +26499,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                 landed = False
             if landed:
                 ck, ce, chost, ctext, cat, ccode = cargs
-                park_card(s, ck, ce, chost, ctext, cat, code=ccode)
+                park_card(s, ck, ce, chost, ctext, cat, code=ccode, on=pass_on)
         for owed_card in room_cards:
             say_room_card(s, h, *owed_card)
         land_budget[0] -= len(land_puts)
