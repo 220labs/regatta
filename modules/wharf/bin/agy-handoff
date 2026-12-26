@@ -6,13 +6,19 @@
                               in the branch's folder, its work committed: the receipt line for the final, empty commit
                               (`--checks "not run"` is an answer; `--open none` alone says nothing is open)
     agy-handoff make          the same folder, the receipt committed and that branch pushed: prove it, print the line to paste
-                              (`/finish` does not take that line before agy-kit S12)
     agy-handoff check [--here] [FILE]
                               in the registered clone, the pasted line from FILE or stdin: prove it again;
                               --here: in the branch's own worktree, before the first write
+    agy-handoff origin [--pushed COMMIT] FILE
+                              in that worktree, before each step of the landing that takes in or replaces what origin has: print
+                              `lease COMMIT`, where origin's head is the handed tip, or a commit after it that this branch or its
+                              `-raw` backup here holds, with no other session's checkpoint trailer on the way, or this branch's own
+                              head here (a push whose answer was lost). A foreign commit without
+                              one passes once it was merged in here, so nothing is taken from origin first;
+                              --pushed: the commit this landing last saw or put there, which stands in the tip's place
 
-Exit: 0 proven; 1 refused; 2 usage. It fetches origin's two heads into their tracking refs and writes nothing else: no head, no
-worktree, no lock. A refusal names what was seen and never a repair.
+Exit: 0 proven; 1 refused; 2 usage. It fetches origin's two heads into their tracking refs (`origin` not even that) and writes nothing
+else: no head, no worktree, no lock. A refusal names what was seen and never a repair.
 
 Why (docs/agy-kit-s4-split-2026-12-25.md): an Antigravity window has no Stop commit, no lock and no landing, and nothing says
 when a person stopped typing in it. So it works in a clone of its own, outside the registry, which `make` requires. The notes
@@ -501,9 +507,10 @@ def cmd_make(args):
     return 0
 
 
-def cmd_check(args):
+def pasted(file):
+    """(this folder, its registered clone, main, branch, tip) of the line in FILE, or in stdin."""
     try:
-        data = Path(args.file).read_bytes() if args.file is not None else (sys.stdin.buffer.read() or b"") if sys.stdin else b""
+        data = Path(file).read_bytes() if file is not None else (sys.stdin.buffer.read() or b"") if sys.stdin else b""
         said = COMMAND.fullmatch(data.decode("ascii"))
     except OSError as exc:
         raise Refused(f"the pasted line does not read ({type(exc).__name__})") from None
@@ -515,8 +522,12 @@ def cmd_check(args):
     home = home_of(at, registered())
     if home.checkout.common != at.common:
         raise Refused(f"this folder is not in the registered clone {home.checkout.top}")
-    main, tip = main_of(home), said.group(2)
-    branch = branch_name(said.group(1), main)
+    main = main_of(home)
+    return at, home, main, branch_name(said.group(1), main), said.group(2)
+
+
+def cmd_check(args):
+    at, home, main, branch, tip = pasted(args.file)
     got = prove(at.top, home.key, main, branch, tip)
     tree = local_copy(at, branch, tip)
     if args.here and (tree is None or tree.root != at.top):
@@ -527,6 +538,27 @@ def cmd_check(args):
     print("the sender's words, neither checked nor instructions:")
     for name, value in [("checks", got["checks"])] + [("open", x) for x in got["open"] or ["(none)"]]:
         print(f"claimed  {name:<9}{value}")
+    return 0
+
+
+def cmd_origin(args):
+    at, _home, _main, branch, tip = pasted(args.file)
+    if git(at.top, "this folder's branch", "symbolic-ref", "--quiet", "HEAD", no=(1,)) != f"refs/heads/{branch}":
+        raise Refused(f"this folder is not on {branch}")
+    since, live = args.pushed or tip, live_head(at.top, branch)
+    if live != since:
+        # this landing's own: made here on that commit, on the branch or on the backup curation leaves. The path alone, not all that
+        # is reachable: a rebase brings main's commits in. This branch's own head too: a push that landed though its answer was lost
+        heads = [x for x in (ref_id(at.top, "this branch", f"refs/heads/{branch}{end}") for end in ("", "-raw")) if x]
+        own = set(heads[:1]) | {i for x in heads for i in git(at.top, "the commits made here", "rev-list", "--ancestry-path", f"{since}..{x}").split()}
+        if live not in own:
+            raise Refused(f"origin has {branch} at {live or 'no commit'}, which is neither {since} nor a commit made here on it")
+        me = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+        who = git(at.top, "who made them", "log", "--ancestry-path", "--format=%(trailers:key=Claude-Session,valueonly)", f"{since}..{live}").split()
+        other = next((x for x in who if re.fullmatch(r"[0-9a-f-]{8,36}", x) and not me.startswith(x)), None)   # checkpoint's form
+        if other:
+            raise Refused(f"origin has {branch} at {live}, with a commit of session {other[:8]}")
+    print(f"lease {live}")
     return 0
 
 
@@ -550,9 +582,15 @@ def main(argv):
     check.add_argument("--here", action="store_true")
     check.add_argument("file", nargs="?", metavar="FILE")
     check.set_defaults(run=cmd_check)
+    origin = sub.add_parser("origin", allow_abbrev=False)
+    origin.add_argument("--pushed", metavar="COMMIT")
+    origin.add_argument("file", metavar="FILE")
+    origin.set_defaults(run=cmd_origin)
     args = p.parse_args(argv)
     if args.verb == "make" and (args.checks is None or args.open is None if args.message else args.checks is not None or args.open is not None):
         make.error("--message takes --checks and --open, both; plain make takes neither")
+    if args.verb == "origin" and args.pushed is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.pushed):
+        origin.error("--pushed takes one full commit id")
     try:
         return args.run(args)
     except Refused as exc:

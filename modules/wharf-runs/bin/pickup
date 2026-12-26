@@ -21,6 +21,11 @@ part — matching the owner's vague description to one branch, and asking when i
         a seed brief's `kind:` / `provider:` lines; a VS Code start is always the primary's,
         so a named secondary is refused there; a label also applies to a reopened Terminal session, and
         is refused past its own limits unless --force
+  pickup open BRANCH --here --exact-tip COMMIT [--repo PATH]
+        a branch handed over by its exact tip (`/finish --handoff`): the whole name, never a part of one, in its worktree
+        here as it stands or in a new one at COMMIT. Exit 1, before any checkout changes, where origin has another tip and
+        on anything `open` would warn of or could not read. Nothing is fast-forwarded, pruned or cleaned, and no lock is
+        taken or released: the first write takes it
   pickup review REF [--repo PATH] [--no-fetch]
         a probably-launched branch, for the owner's call (coding-on-workflow D6): `show`, then why it
         counts as probably launched — each commit's equivalent on main or none, each file as
@@ -455,32 +460,86 @@ from pathlib import Path
 rel, branch, prefixes = sys.argv[1], sys.argv[2], [p for p in sys.argv[3].split(",") if p]
 home = Path.home()
 repo = home / "projects" / rel
-def run(*a):
+unread = []  # what of the branch's state did not read: a hand-off by its tip stops on it
+def run(*a, what=None):
     try:
-        return subprocess.run(a, capture_output=True, text=True, timeout=15).stdout
+        r = subprocess.run(a, capture_output=True, text=True, timeout=15)
+        text, bad = r.stdout, r.returncode
     except Exception:
-        return ""
-out = {"home": str(home), "worktree": None, "dirty": [], "lock": None, "moved": None, "sessions": [], "transcripts": {}}
-for block in run("git", "-C", str(repo), "worktree", "list", "--porcelain").split("\n\n"):
+        text, bad = "", True
+    if bad and what:
+        unread.append(what)
+    return text
+def state(gd, name, what):
+    try:
+        v = json.loads(Path(gd, "claude", name).read_text())
+    except FileNotFoundError:
+        return None
+    except Exception:
+        v = None
+    if isinstance(v, dict) and v:
+        return v
+    unread.append(what)
+def cloned():  # False only where the clone is not there; a link to a disk that is away is a clone that does not read
+    at = home
+    for part in ("projects",) + Path(rel).parts:
+        at = at / part
+        try:
+            os.lstat(at)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        if not os.path.exists(at):
+            return True
+    return True
+def taken_off():  # git lists a worktree as detached while a rebase or a bisect has the branch
+    top = run("git", "-C", str(repo), "rev-parse", "--git-common-dir", what="its worktrees").strip()
+    records = [Path(repo, top)] if top else []
+    try:
+        records += [Path(repo, top, "worktrees", n) for n in os.listdir(Path(repo, top, "worktrees"))] if top else []
+    except FileNotFoundError:
+        pass
+    except OSError:
+        unread.append("its worktrees")
+    for f in [Path(r, n) for r in records for n in ("rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs",
+                                                     "BISECT_START")]:
+        try:
+            if any(x.strip() in (branch, "refs/heads/" + branch) for x in f.read_text().splitlines()):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except Exception:
+            unread.append("its worktrees")
+    return False
+out = {"home": str(home), "worktree": None, "dirty": [], "lock": None, "moved": None, "finishing": False, "busy": False, "unread": unread,
+       "sessions": [], "transcripts": {}}
+here = cloned()   # with no clone of the repo the listing fails too, and there is nothing to say
+for block in run("git", "-C", str(repo), "worktree", "list", "--porcelain",
+                 what="its worktrees" if here else None).split("\n\n"):
     lines = block.splitlines()
     if lines and lines[0].startswith("worktree ") and "branch refs/heads/" + branch in lines:
         out["worktree"] = lines[0][len("worktree "):]
 if out["worktree"]:
     out["dirty"] = [l[3:] for l in run("git", "-C", out["worktree"], "--no-optional-locks", "status",
-                                       "--porcelain").splitlines() if l.strip()]  # never writes its index
-    gd = run("git", "-C", out["worktree"], "rev-parse", "--absolute-git-dir").strip()
-    try:
-        out["lock"] = json.loads(Path(gd, "claude", "owner.json").read_text())
-    except Exception:
-        pass
-    try:  # the /move marker (common.MOVED_FILE): read raw here, worded by bin/pickup
-        out["moved"] = json.loads(Path(gd, "claude", "teleported.json").read_text())
-    except Exception:
-        pass
+                                       "--porcelain", what="its worktree's changes").splitlines() if l.strip()]  # never writes its index
+    gd = run("git", "-C", out["worktree"], "rev-parse", "--absolute-git-dir", what="its worktree's git folder").strip()
+    if gd:
+        out["lock"] = state(gd, "owner.json", "its lock")
+        out["moved"] = state(gd, "teleported.json", "its moved mark")  # common.MOVED_FILE: read raw here, worded by bin/pickup
+        out["finishing"] = Path(gd, "claude", "finishing").exists()
+out["busy"] = here and taken_off()
 for f in (home / ".claude" / "sessions").glob("*.json"):
     try:
         e = json.loads(f.read_text())
-        os.kill(int(e["pid"]), 0)
+        pid = int(e["pid"])
+    except FileNotFoundError:
+        continue
+    except Exception:
+        unread.append("a session's record")
+        continue
+    try:
+        os.kill(pid, 0)
     except Exception:
         continue
     out["sessions"].append({k: e.get(k) for k in ("pid", "sessionId", "cwd", "status", "statusUpdatedAt",
@@ -855,6 +914,18 @@ def live_sessions():
     return live
 
 
+def torn_session():
+    """Whether a session's record here does not read: live_sessions passes over it, and a hand-off by its tip may not."""
+    for f in REGISTRY.glob("*.json"):
+        try:
+            json.loads(f.read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return True
+    return False
+
+
 def this_session():
     """Who is asking: id, entrypoint, and how many prompts it had before /pickup — a session
     that already did other work should not adopt a second topic (--new-tab instead)."""
@@ -888,14 +959,15 @@ def made_on(b, root):
     return "this machine" if b["host"] == common.outbound_names(root, own=True)[0] else f"a host unnamed here ({b['host']})"
 
 
-def peers_for(b, root):
+def peers_for(b, root, every=False):
     """[(host, alias)] of the other machines to ask about this branch, the one its name (or its
     PR) carries first. A branch's name says where it was made, not where it went on: a
     `claude/laptop/…` branch continued on the build Mac was never looked for there, and pickup
     said "no transcript on the other machine" (2026-09-30). So every peer is asked — but only
     when something points away from here: the name or PR names a peer, a commit names a
     session with no transcript on this machine, or no session here worked on it at all.
-    Otherwise the ssh round trip (6 s when a peer sleeps) buys nothing."""
+    Otherwise the ssh round trip (6 s when a peer sleeps) buys nothing. EVERY asks each one all the same: a hand-off by
+    its tip takes no "nothing points away" for an answer."""
     me = common.host_name()
     hosts = dict(PEERS)
     hosts.update({k[len("PICKUP_PEER_"):].lower(): v for k, v in os.environ.items()
@@ -905,7 +977,7 @@ def peers_for(b, root):
     # a stand-in (common.host_word) hides which machine made it, and two may share the bare one, so it points away unless
     # it is this machine's own marked word; every peer is asked then, and none ranks first by name
     veiled = common.is_standin(named) and named not in hosts and named != me and named != common.outbound_names(root, own=True)[0]
-    if not (named in hosts or veiled or b["elsewhere"] or not b["sessions"]):
+    if not (every or named in hosts or veiled or b["elsewhere"] or not b["sessions"]):
         return []
     return sorted(hosts.items(), key=lambda h: h[0] != named)
 
@@ -932,7 +1004,7 @@ def peer_probe_source():
                       inspect.getsource(branch_replies), PEER_PROBE])
 
 
-def probe_peers(root, b):
+def probe_peers(root, b, every=False):
     """Every peer peers_for() names, read: (the best, all). The best holds a transcript of a
     session the commits name, else one with records on the branch, else a session running on
     it, else its worktree; a tie goes to the host the name carries, and one that did not answer
@@ -941,7 +1013,7 @@ def probe_peers(root, b):
         rel = Path(root).resolve().relative_to((Path.home() / "projects").resolve())
     except ValueError:
         return None, []
-    found = [probe_peer(rel, b, host, alias) for host, alias in peers_for(b, root)]
+    found = [probe_peer(rel, b, host, alias) for host, alias in peers_for(b, root, every)]
     if not found:
         return None, []
     named = {e["id"] for e in b["elsewhere"]}
@@ -966,13 +1038,14 @@ def probe_peer(rel, b, host, alias):
     except ValueError:
         return {"host": host, "alias": alias, "error": short(r.stderr or r.stdout or f"exit {r.returncode}", 100)}
     wt = peer.get("worktree")
-    ids = set(prefixes) | {((peer.get("lock") or {}).get("session") or "")[:8]} - {""}
+    ids = set(prefixes) | {str((peer.get("lock") or {}).get("session") or "")[:8]} - {""}
     alive = [s for s in peer.get("sessions", [])
              if (wt and s.get("cwd") and (s["cwd"] == wt or s["cwd"].startswith(wt + "/")))
              or any((s.get("sessionId") or "").startswith(p) for p in ids)]
     return {"host": host, "alias": alias, "home": peer.get("home"), "worktree": wt,
             "dirty": peer.get("dirty") or [], "moved": peer.get("moved") if isinstance(peer.get("moved"), dict) else None,
-            "alive": alive, "transcripts": peer.get("transcripts") or {},
+            "lock": peer.get("lock") if isinstance(peer.get("lock"), dict) else None, "finishing": bool(peer.get("finishing")), "busy": bool(peer.get("busy")),
+            "unread": peer.get("unread") or [], "alive": alive, "transcripts": peer.get("transcripts") or {},
             "context": peer.get("context") or {}, "replies": peer.get("replies") or {}}
 
 
@@ -1046,23 +1119,26 @@ def carry_transcript(b, root, wt, notes, dry):
 
 # ---- GitHub -------------------------------------------------------------------------------
 
-def pull_requests(root):
+def pull_requests(root, head=None):
     """({head branch: PR}, note). An open PR beats a closed one for the same branch; then the
-    most recently updated. PICKUP_PRS names a JSON fixture instead of the API (tests)."""
+    most recently updated. HEAD asks for that one branch's own, however old: the closed ones listed for all are the last 50.
+    PICKUP_PRS names a JSON fixture instead of the API (tests)."""
     fixture = os.environ.get("PICKUP_PRS")
     repo = common.repo_slug(out(root, "remote", "get-url", "origin"))
     if fixture:
         prs = json.loads(Path(fixture).read_text())
     else:
-        if not repo:
-            return {}, None
+        if not repo:   # an ssh alias of GitHub's has no name to ask by
+            alias = head and common.forge(root, main_branch(root)) == "github"
+            return {}, "origin's name on GitHub does not read — PR state unknown" if alias else None
         tok = common.token()
         if not tok:
             return {}, "no GitHub token — PR state unknown"
-        prs = []
-        for state, n in (("open", 100), ("closed", 50)):
-            st, page = common.api("GET", f"/repos/{repo}/pulls?state={state}&per_page={n}"
-                                         f"&sort=updated&direction=desc", tok=tok)
+        prs, asks = [], ["state=open&per_page=100", "state=closed&per_page=50"]
+        if head:
+            asks = [f"state=all&per_page=100&head={repo.split('/')[0]}:{urllib.parse.quote(head, safe='')}"]
+        for ask in asks:
+            st, page = common.api("GET", f"/repos/{repo}/pulls?{ask}&sort=updated&direction=desc", tok=tok)
             if st != 200:
                 return {}, f"GitHub answered {st or 'nothing'} — PR state unknown"
             prs += page or []
@@ -1085,19 +1161,22 @@ def pull_requests(root):
 
 # ---- branches -----------------------------------------------------------------------------
 
-def launched_verdicts(root, main, prs, names=None):
+def launched_verdicts(root, main, prs, names=None, whole=False):
     """{branch: (verdict, proof, carried)} from hooks/branches.py — the one home for "did this
     launch": `launched` only on proof that cannot be wrong (tips on origin/main, or every changed
     path's ls-tree entry identical there), `probably` for a patch-id or reverse-apply hint, and
     carry records as pointers. It looks only at branches idle over a day and not locked, so a
     young branch is never judged. Any failure here leaves every branch a candidate.
-    NAMES, when given, narrows the survey to those branch names alone."""
+    NAMES, when given, narrows the survey to those branch names alone. WHOLE: they are judged however
+    young or locked, and one the survey did not judge is a note."""
     try:
         import branches
         kw = {"main": main, "prs": {n: (p["number"], p["state"]) for n, p in prs.items()},
               "deadline": time.monotonic() + SURVEY_SECONDS}
         if names is not None and "only" in inspect.signature(branches.survey).parameters:
             kw["only"] = set(names).__contains__
+        if whole:   # by a clock ten days on, no commit is young and no lock fresh
+            kw["now"] = time.time() + 10 * 86400
         done, maybe, pending = branches.survey(root, **kw)
     except Exception as e:  # noqa: BLE001 — a broken survey must not cost the pickup
         return {}, f"launched check skipped ({short(str(e), 80)})"
@@ -1107,7 +1186,9 @@ def launched_verdicts(root, main, prs, names=None):
             carried = [f"{c} ({how})" for c, how in getattr(b, "carried", [])]
             if verdict or carried:
                 verdicts[b.name] = (verdict, getattr(b, "proof", None), carried)
-    return verdicts, None
+    judged = {b.name for group in (done, maybe, pending) for b in group if b.checked}
+    left = [n for n in names or [] if n not in judged] if whole else []
+    return verdicts, f"the launched check did not judge {', '.join(left)}" if left else None
 
 
 def _batch_commit_files(root: Path, shas: list) -> object:
@@ -1442,8 +1523,9 @@ def branch_info(root, main, name, loc, rem, wt, pr, transcripts, live, me, verdi
             if len(lr) == 2:
                 b["unpushed"], b["incoming"] = int(lr[0]), int(lr[1])
         commits = []
-        log = out(root, "log", "--format=%h%x1f%ct%x1f%s%x1f%(trailers:key=Claude-Session,valueonly,"
-                               "separator=%x2C)%x1f%b%x1e", f"{main}..{tip}")
+        # not out(): its strip() takes the separators for whitespace, and the oldest commit went missing where it has no body
+        log = git(root, "log", "--format=%h%x1f%ct%x1f%s%x1f%(trailers:key=Claude-Session,valueonly,"
+                               "separator=%x2C)%x1f%b%x1e", f"{main}..{tip}").stdout
         for rec in log.split("\x1e"):
             parts = rec.strip("\n").split("\x1f")
             if len(parts) < 5:
@@ -1545,7 +1627,7 @@ def branch_info(root, main, name, loc, rem, wt, pr, transcripts, live, me, verdi
     return b
 
 
-def collect(root, fetch=True, only=None, seeds_only=False):
+def collect(root, fetch=True, only=None, seeds_only=False, exact=None):
     """Every claude/* branch of ROOT, judged (branch_info). ONLY, a predicate over branch names, judges
     just the names it keeps: `seed` asks whether its topic is taken and then reads back the branch it made,
     and the whole listing (several git calls per branch, a `git status` per worktree, every transcript)
@@ -1554,7 +1636,10 @@ def collect(root, fetch=True, only=None, seeds_only=False):
     in one `for-each-ref`, keeps only refs that can hold an unstarted seed, batches their single-commit
     file lists in one `diff-tree --stdin`, and surveys only the seeds that could get a launched verdict.
     With no name kept, nothing per branch is read: no PR list, transcripts or survey. Its data names the sides
-    whose refs did not read in `unread` ("local", "origin"): an empty or short list there is no "none waiting"."""
+    whose refs did not read in `unread` ("local", "origin"): an empty or short list there is no "none waiting".
+    EXACT, one branch name, is ONLY for that name with nothing taken as read: its own PRs asked for, an unfinished launched check a note."""
+    if exact:
+        only = exact.__eq__
     notes, unread = [], []
     has_origin = git(root, "remote", "get-url", "origin").returncode == 0
     if fetch and has_origin:
@@ -1580,7 +1665,7 @@ def collect(root, fetch=True, only=None, seeds_only=False):
         names = sorted(n for n in set(local) | set(remote) if not n.endswith("-raw") and (only is None or only(n)))
         if only is not None and not names:
             return {"root": root, "main": main, "branches": [], "notes": notes, "host": common.host_name()}
-    prs, note = pull_requests(root) if has_origin else ({}, None)
+    prs, note = pull_requests(root, exact) if has_origin else ({}, None)
     if note:
         notes.append(note)
     transcripts = []
@@ -1596,7 +1681,7 @@ def collect(root, fetch=True, only=None, seeds_only=False):
         survey_names = _seed_survey_names(root, main, names, local, remote, fast)
         verdicts, note = launched_verdicts(root, main, prs, names=survey_names) if survey_names else ({}, None)
     else:
-        verdicts, note = launched_verdicts(root, main, prs, names=names if only is not None else None)
+        verdicts, note = launched_verdicts(root, main, prs, names=names if only is not None else None, whole=bool(exact))
     if note:
         notes.append(note)
     branches = [branch_info(root, main, n, local.get(n), remote.get(n), wts.get(n), prs.get(n),
@@ -2049,6 +2134,22 @@ def lock_text(lock, b):
 
 # ---- open -----------------------------------------------------------------------------------
 
+def free_path(root, topic, taken=()):
+    """.claude/worktrees/<topic>, or the first <topic>-<n> that is neither there nor in TAKEN."""
+    want = base = root / ".claude" / "worktrees" / topic
+    n = 2
+    while want.exists() or str(want) in taken:
+        want, n = Path(f"{base}-{n}"), n + 1
+    return want
+
+
+def link_env(root, want, notes):
+    env = root / ".env"
+    if os.path.lexists(env) and not os.path.lexists(want / ".env"):
+        os.symlink(env, want / ".env")
+        notes.append("✓ .env linked")
+
+
 def ensure_worktree(root, b, s, notes, dry):
     """The branch's worktree: the one it has; else where its session last had it (Claude Code
     goes back there by itself on a reopen); else .claude/worktrees/<topic>. Returns the path."""
@@ -2060,10 +2161,7 @@ def ensure_worktree(root, b, s, notes, dry):
             want = Path(p)
             break
     if want is None:
-        want = base = root / ".claude" / "worktrees" / b["topic"]
-        n = 2
-        while want.exists():
-            want, n = Path(f"{base}-{n}"), n + 1
+        want = free_path(root, b["topic"])
     source = b["name"] if b["local"] else f"origin/{b['name']}"
     if dry:
         notes.append(f"would create worktree {rel(want, root)} from {source}")
@@ -2076,10 +2174,7 @@ def ensure_worktree(root, b, s, notes, dry):
         raise Stop(f"git worktree add failed: {short(r.stderr or r.stdout, 200)}")
     notes.append(f"✓ worktree {rel(want, root)} created from {source}"
                  + (" (tracks it)" if not b["local"] else ""))
-    env = root / ".env"
-    if os.path.lexists(env) and not os.path.lexists(want / ".env"):
-        os.symlink(env, want / ".env")
-        notes.append("✓ .env linked")
+    link_env(root, want, notes)
     b["worktree"], b["wt_missing"], b["local"] = str(want), False, True
     return want
 
@@ -2906,6 +3001,187 @@ def _masked_env_prefix(env: dict) -> str:
     )
 
 
+def status_warning(b):
+    """Why this branch may not be work in progress, or None."""
+    if b["carried"]:
+        return f"carried by {', '.join(b['carried'])}, not proved — the work may go on there"
+    return {"closed": "its PR was closed without merging", "gone": "its upstream is gone from GitHub",
+            **{w: f"probably on main already ({b['proof']})" for w in PROBABLY},
+            "in main": "main already has every commit on it"}.get(b["status"])
+
+
+def running_here(b):
+    """A ⚠ line for each session that worked on this branch and still runs on this machine."""
+    lines = []
+    for v in b["sessions"]:
+        e = v["live"] if not v.get("handed_over") else None
+        if e:
+            end = (f"{BIN}/rc-hosts --end {v['id'][:8]}" if e.get("entrypoint") == "sdk-cli"
+                   else "close it where it runs")
+            lines.append(f"⚠ session {v['id'][:8]} \"{v['title']}\" worked on this branch and is running here"
+                         f" ({e.get('status', '?')}, pid {e.get('pid')}) — two writers on one branch; end it first: {end}")
+    return lines
+
+
+# ---- open --exact-tip: a branch handed over by its tip (docs/agy-kit-s4-split-2026-12-25.md, R17-R18) ----------------
+#
+# A road of its own, not a flag through cmd_open: there a behind copy is fast-forwarded, a vanished worktree's record
+# pruned and a stale or handed-over lock taken before anything is said. Each of those can lose what the hand-off was not
+# told about, and a check that runs after `open` is too late to undo it.
+
+def pinned_ref(root, name, tip):
+    """Origin's head of NAME, fetched now, is TIP; main's comes with it, for the launched check."""
+    main = main_branch(root)
+    # check-ref-format first: a `:` in the name would make the refspec below write another ref
+    if not name.startswith("claude/") or git(root, "check-ref-format", f"refs/heads/{name}").returncode:
+        raise Stop("--exact-tip takes one whole claude/* branch name", 2)
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tip):
+        raise Stop("--exact-tip takes the full commit id", 2)
+    # no maintenance: it prunes the record of a worktree whose folder is gone, the one name of what was committed there
+    r = git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
+            "--refmap=", "origin", *(f"+refs/heads/{n}:refs/remotes/origin/{n}" for n in (main, name)), timeout=120)
+    if r.returncode:   # its own words may quote origin's address, and a login in it
+        raise Stop(f"{name} and {main} were not fetched from origin (git exit {r.returncode}): nothing was opened")
+    got = out(root, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}")
+    if got != tip:
+        raise Stop(f"origin has {name} at {got or 'no commit'}, expected {tip}: nothing was opened")
+
+
+def pinned_refusals(root, b, me, tip, notes):
+    """Everything seen that `open` would warn of, clean up or pass over, one line each."""
+    lines = [f"⚠ {n}" for n in notes]
+    if b["status"] in LAUNCHED:
+        lines.append(f"⚠ already on main ({b['proof']})")
+    elif status_warning(b):
+        lines.append(f"⚠ {status_warning(b)}")
+    for p in b["peers"]:
+        lines += peer_refusals(p, me)
+    keyed, why = common.config_read("wharf-runs/ssh")
+    if why or any(not x.startswith("#") and not all(w.strip() for w in x.partition(":")[::2]) for x in keyed or []):
+        lines.append("⚠ wharf-runs/ssh does not read, or has a line that is not <host>:<alias>, so which other machines to ask is not known")
+    if torn_session():
+        lines.append("⚠ a session's record here did not read, so whether one works on this branch is not known")
+    asked = dict(peers_for(b, root, every=True))
+    if len(b["peers"]) < len(asked):
+        lines.append(f"⚠ {', '.join(asked)} was not asked: this clone is not under the home's projects folder")
+    if not maker_asked(root, b["name"], asked):
+        lines.append(f"⚠ its name says {b['name'].split('/')[1]}, a machine this one has no way to ask, so whether a session there works on it is not known")
+    if b["moved"]:
+        lines.append(f"⚠ {common.moved_reason(b['moved'], b['name'])}")
+    lines += running_here(b)
+    head = out(root, "rev-parse", "--verify", "-q", f"refs/heads/{b['name']}") if b["local"] else tip
+    if head != tip:
+        lines.append(f"⚠ this clone's own {b['name']} is at {head or 'no commit'}, expected {tip}")
+    if b["wt_missing"]:
+        lines.append(f"⚠ its worktree {rel(b['worktree'], root)} is gone, and git still has the record of it")
+    elif b["worktree"]:
+        lines += unsettled(root, b, me, tip)
+    return lines
+
+
+def peer_refusals(p, me):
+    """What one other machine's answer, or its silence, says against taking the branch here."""
+    if p.get("error"):
+        return [f"⚠ {p['host']} did not answer, so whether a session there works on this branch is not known"]
+    lines = peer_warnings({"peer": p}) + [f"⚠ {p['host']} answered, but {what} did not read there" for what in dict.fromkeys(p["unread"])]
+    if p["moved"] and p["moved"].get("to") != common.host_name():
+        lines.append(f"⚠ {moved_text(p['moved'])} — the marker on {p['host']}")
+    if p["finishing"]:
+        lines.append(f"⚠ a /finish is under way in {p['host']}'s worktree, or was left there")
+    if p["busy"]:
+        lines.append(f"⚠ a rebase or a bisect of it is under way on {p['host']}")
+    return lines + lock_refusals(p["lock"], me, f"{p['host']}'s worktree")
+
+
+def lock_refusals(lock, me, tree):
+    """What a worktree's lock says against taking it, by `agy-handoff`'s rule: nothing for a free, own, idle or handed-over one."""
+    if not lock or lock.get("handover"):
+        return []
+    who, seen = lock.get("session"), lock.get("seen")
+    if not isinstance(who, str) or not who or isinstance(seen, bool) or not isinstance(seen, (int, float)) or not 0 <= seen < 1e12:   # NaN too
+        return [f"⚠ the lock of {tree} names no session and time"]
+    return [f"⚠ session {who[:8]} holds {tree}"] if who != me["id"] and time.time() - seen < OWNER_TTL else []
+
+
+def maker_asked(root, name, asked):
+    """Is the machine in the branch's name this one, or one of ASKED? Read from the name itself: NAME_RE takes no capital, `_` or
+    `.` there, and `agy-handoff` does. A stand-in counts for each of them that takes it in this repo."""
+    parts = name.split("/")
+    word = parts[1].lower() if len(parts) == 3 else None
+    if word in (None, common.host_name(), *asked) or own_standin(word, root):
+        return True
+    try:
+        return common.is_standin(word) and bool(common.standin_hosts(root, word, list(asked)))
+    except common.HostWordError:
+        return False
+
+
+def unsettled(root, b, me, tip):
+    """What keeps the branch's own worktree from being taken as it stands."""
+    wt, lines = b["worktree"], []
+    if same_dir(wt, root):
+        lines.append("⚠ the primary checkout itself is on it, and a landing goes from a worktree of its own")
+    status = git(wt, "status", "--porcelain")
+    if status.returncode or status.stdout.strip():
+        lines.append("⚠ its worktree " + ("does not read" if status.returncode else "has uncommitted changes"))
+    if not on_tip(wt, b["name"], tip):
+        lines.append(f"⚠ its worktree is not on {b['name']} at {tip}")
+    if b["finishing"]:
+        lines.append("⚠ a /finish is under way in its worktree, or was left there")
+    return lines + lock_refusals(b["lock"], me, "its worktree")
+
+
+def on_tip(wt, name, tip):
+    return (out(wt, "symbolic-ref", "-q", "HEAD"), out(wt, "rev-parse", "--verify", "-q", "HEAD")) == (f"refs/heads/{name}", tip)
+
+
+def pinned_worktree(root, b, tip, notes):
+    """The branch's worktree as it stands, or a new one at TIP. One that fails half made stays, to be looked at."""
+    if b["worktree"]:
+        notes.append(f"✓ worktree {rel(b['worktree'], root)} is at that commit, left as it is")
+        return Path(b["worktree"])
+    name = b["name"]
+    # a record whose folder is gone keeps its path: git would ask for `-f` or a prune there
+    want = free_path(root, b["topic"], {x[len("worktree "):] for x in out(root, "worktree", "list", "--porcelain").splitlines()
+                                        if x.startswith("worktree ")})
+    r = git(root, "worktree", "add", "-q", *([str(want), name] if b["local"] else ["--no-track", "-b", name, str(want), tip]), timeout=120)
+    if r.returncode or not on_tip(want, name, tip):
+        raise Stop(f"the worktree {rel(want, root)} did not come to {tip} (git exit {r.returncode}); what was made of it stays")
+    notes.append(f"✓ worktree {rel(want, root)} created at that commit")
+    # by the commit, then the upstream: origin's ref may move in between. A clone whose refspec leaves the branch out has none to set
+    up = 0 if b["local"] else git(root, "branch", "-q", f"--set-upstream-to=origin/{name}", name).returncode
+    if up:
+        notes.append(f"· no upstream set (git exit {up}): the landing's first push sets it")
+    if git(want, "check-ignore", "-q", ".env").returncode == 0:   # else the link itself is dirt to the proof that follows
+        link_env(root, want, notes)
+    elif os.path.lexists(root / ".env"):
+        notes.append("· .env not linked: this branch does not ignore it")
+    return want
+
+
+def cmd_open_exact(root, me, args):
+    unattended_stop("open")
+    if not args.here or args.session or args.note or args.dry_run or args.no_fetch or args.json or args.vscode or args.terminal \
+            or args.force or args.account != "auto":
+        raise Stop("--exact-tip goes with --here and --repo alone", 2)
+    name, tip = args.ref, args.exact_tip
+    pinned_ref(root, name, tip)
+    data = collect(root, fetch=False, exact=name)
+    if not data["branches"]:
+        raise Stop(f"{name} is no branch pickup lists: nothing was opened")
+    b = data["branches"][0]
+    b["peer"], b["peers"] = probe_peers(root, b, every=True)   # for this session's own branch too, unlike `open`
+    seen = pinned_refusals(root, b, me, tip, data["notes"])
+    if seen:
+        raise Stop(f"{name} at {tip} was not opened, and nothing here was changed:\n" + "\n".join(f"  {x}" for x in seen))
+    notes = []
+    wt = pinned_worktree(root, b, tip, notes)
+    print(f"{name} → here: handed over at {tip}")
+    print("\n".join(f"  {n}" for n in notes))
+    print(f"  → adopt it here: EnterWorktree {wt}, then `agy-handoff check --here` before the first write; no lock is taken yet")
+    context_bundle(b, data, b["sessions"][0] if b["sessions"] else None)
+
+
 def cmd_open(data, b, me, args):
     root = data["root"]
     if args.note:
@@ -2967,11 +3243,7 @@ def cmd_open(data, b, me, args):
                      f" --note {shlex.quote(args.note)}" if args.note else ""])
     print(f"{b['name']} → choice: reopen ({kind}) or fresh — its conversation is large" if choose
           else f"{b['name']} → {kind}: {why}")
-    warn = {"closed": "its PR was closed without merging", "gone": "its upstream is gone from GitHub",
-            **{w: f"probably on main already ({b['proof']})" for w in PROBABLY},
-            "in main": "main already has every commit on it"}.get(b["status"])
-    if b["carried"]:
-        warn = f"carried by {', '.join(b['carried'])}, not proved — the work may go on there"
+    warn = status_warning(b)
     if warn:
         print(f"  ⚠ {warn} — make sure this is the work meant")
     for w in peer_warnings(b):
@@ -2987,13 +3259,8 @@ def cmd_open(data, b, me, args):
         # `--here` overrides the `live` plan, and a lock idle over 2 h is released silently, so
         # without this nothing says the branch's own session is still up — the /finish <branch>
         # case: an idle Remote Control session in another slot (review, 2026-09-25).
-        for v in b["sessions"]:
-            e = v["live"] if not v.get("handed_over") else None
-            if e:
-                end = (f"{BIN}/rc-hosts --end {v['id'][:8]}" if e.get("entrypoint") == "sdk-cli"
-                       else "close it where it runs")
-                print(f"  ⚠ session {v['id'][:8]} \"{v['title']}\" worked on this branch and is running here"
-                      f" ({e.get('status', '?')}, pid {e.get('pid')}) — two writers on one branch; end it first: {end}")
+        for line in running_here(b):
+            print(f"  {line}")
     if kind == "live":
         e = s["live"]
         print(f"  session {s['id'][:8]} \"{s['title']}\" is running: {e.get('entrypoint')} "
@@ -6772,6 +7039,7 @@ def main(argv):
         how = ap.add_mutually_exclusive_group()
         for flag in ("--here", "--new-tab", "--transcript", "--reopen", "--fresh"):
             how.add_argument(flag, action="store_true")
+        ap.add_argument("--exact-tip", metavar="COMMIT")
     args = ap.parse_args(argv)
     root = repo_root(Path(args.repo).expanduser())
     if root is None and cmd in ("list", "seeds"):
@@ -6872,6 +7140,9 @@ def main(argv):
         else:
             b = resolve(ref, data["branches"])
         cmd_move(data, b, me, args)
+        return 0
+    if cmd == "open" and args.exact_tip is not None:
+        cmd_open_exact(root, me, args)
         return 0
     data = collect(root, fetch=not args.no_fetch)
     if cmd == "archive":

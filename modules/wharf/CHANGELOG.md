@@ -11,6 +11,11 @@
   names the repositories an unattended write reaches (`reached`).
 - `scopes` takes a path through a symlink loop as an outside scope's glob would, on Python 3.13 and newer too, where such
   a path resolves without an error.
+- `/finish --handoff BRANCH TIP` (agy-kit S12, 2026-12-25) takes the line `agy-handoff make` prints: `skills/finish/handoff.md`
+  proves it, opens the branch at that commit (wharf-runs' `pickup open --exact-tip`), proves it again before the first write and
+  lands it with every gate kept. The receipt's open items wait for the owner, its checks count for nothing, each rebuild starts
+  at the merge base with origin's main as fetched, and the receipt commit falls away. `agy-handoff origin [--pushed COMMIT] FILE` is new:
+  it prints the commit to lease a push on, or refuses a push that is not this landing's. The spine is trimmed to hold its bound.
 - `ci-provider --runner fit` no longer stops a runner that has just been given a job. It judged a runner idle by "no
   `Runner.Worker`" alone, which is so for a second or more after the listener takes a job; its stop now asks the listener
   too, by the text lighthouse's `burst` drain runs (the core's `runner_claim`), and leaves up a runner whose listener
@@ -35,7 +40,7 @@
   branch, main, base, checks, open items) travel in the last, empty commit as one `Agy-Handoff:` line; `make --message` prints that
   line, `make` proves the pushed branch and prints `/finish --handoff BRANCH TIP`, `check` and `check --here` prove it again in the
   registered clone, and `home` names that clone. Any other local tip, a dirty, busy, locked, held or damaged worktree, or a
-  record that does not read stops it, and nothing is repaired. `/finish` does not take the line yet: that is S12.
+  record that does not read stops it, and nothing is repaired.
   Cases in `tests/test_agy_handoff.py`, sync's 2 h and autofinish's 40 min windows among them.
 - tend-commits-hidden S1 (2026-12-25): the session-start pass saves a dead session's work by what plain `git status` shows.
   Untracked files that `status.showUntrackedFiles=no` hides, and a submodule's new commit that `ignore = all` hides, are no

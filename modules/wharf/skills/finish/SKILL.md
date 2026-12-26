@@ -31,10 +31,11 @@ earlier message already sent.
 launch, or a chain the owner started ends green; never on "ship it", from a subagent, or because the work merely
 looks done. Starting a `/finish` in another repo is no part of it. The reasons (and `effort: medium`): `about.md`.
 
-**Arguments.** A branch (flags aside, ONE word — `claude/…`, `#N`/`prN` or a topic — that `pickup show '<word>'`
+**Arguments.** **`--handoff`** anywhere in them: `handoff.md` before all else, never resolved, never free text.
+A branch (flags aside, ONE word — `claude/…`, `#N`/`prN` or a topic — that `pickup show '<word>'`
 resolves to exactly one open branch; anything longer is free text) or `--merge`: name the branch in your first line,
-read `other-branch.md` now, in full, and follow it. **`--unattended`** (alone or with `--yolo`, `--dnd`, `--hold`,
-`--merge`, `--from=<host>`): read `unattended.md` now, in full, and follow it — its first act comes before step 0.
+`other-branch.md`. **`--unattended`** (alone or with `--yolo`, `--dnd`, `--hold`,
+`--merge`, `--from=<host>`): `unattended.md` — its first act comes before step 0.
 **`--here`**, or a `hooks/cold_prompt.py` context line handing this `/finish` to the launcher: `here.md`.
 
 **Project override first.** If the project has its own `/finish` —
@@ -80,7 +81,7 @@ rebase (11.1) come before the last whole review; step 1 names the gates, never a
 
 **A build already prepared this tip** (`<git dir>/claude/landing-ready.json` names this branch, or
 `<git dir>/claude/build-review.json` holds a `preparation` key (read either with Read), or a prepared spawn's
-`.review` sits on the tip with no brief beside it): read `prepared.md` now, in full, and follow it before step 0; its
+`.review` sits on the tip with no brief beside it): `prepared.md`, before step 0; its
 parts add to steps 0 and 5 and replace the ordinary text of steps 8, 9 and 11.2.
 
 0. **⚠ Gate — this session owns the checkout.** `cat "$(git rev-parse --git-dir)/claude/owner.json"`
@@ -93,7 +94,7 @@ parts add to steps 0 and 5 and replace the ordinary text of steps 8, 9 and 11.2.
 Read the whole branch first — it is the session's record:
 `git log --reverse --format='%h %s%n%b' main..HEAD` and `git diff --stat main...HEAD`.
 Every `wip(no-summary)` / `wip: changes between turns` commit: `git show` it, the diff is
-the summary. Commits whose `Claude-Session:` trailer isn't this session's are another
+the summary. An `Agy-Handoff:` line: `handoff.md`, "A later run". Commits whose `Claude-Session:` trailer isn't this session's are another
 session's work sharing the branch — note them; they're reported separately.
 
 1. **Check, then review, on the tip that will land.** Before step 2: a `live:` system, `live.md`'s step 1 part;
@@ -102,8 +103,7 @@ session's work sharing the branch — note them; they're reported separately.
    CI's run at step 11.2. It passes only with exit 0 and a summary ending `DONE <n>/<n>` (`SKIP`, `PASSED` pass).
    Step 11.3 cannot launch until the check passes and the review is clean. Unattended: `unattended.md`'s
    step 1 part starts and polls it. Anything but plain passes (a red, `ABSENT`, `UNRUN`, `not run on this host`, a
-   killed script, `no private word list`): read `check.md` now, in full, and follow it before calling the check
-   failed.
+   killed script, `no private word list`): `check.md`, before calling the check failed.
 
    Then **the review gate** (docs/record/review-gate-2026-10-02.md): commit any fix first, `git fetch -q origin`,
    `build-review covers <this worktree> --base origin/<main>`. Exit 0 (`covered: …`): `covered.md`. Otherwise,
@@ -125,7 +125,7 @@ Steps 2–5 in full: `wrap-up.md`; read it as step 2 starts.
    auto-memory notes saying "still open", and every line
    `paste-paths` prints for the dated docs the branch changed. A finding a land-split carried (`build-review
    carried <this worktree>` exits 0) is no open item unless it is an S1. Empty: say "No open items". Not empty:
-   **stop here, before Phase 2**: read `open-items.md` now, in full, and follow it.
+   **stop here, before Phase 2**: `open-items.md`.
 
    **Nothing to launch** (`git rev-list --count main..HEAD` is 0 or all `Seed:` commits, `git status --porcelain`
    empty): `nothing-to-launch.md` — steps 5–11 are skipped.

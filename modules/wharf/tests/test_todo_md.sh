@@ -488,6 +488,30 @@ out=$("$TM" drain); check "$?|$(issues_of)" "0|1" "  the drain finds it by its m
 has "$out" "filed as synthetic/logbook#1" "  and names it"
 check "$(ls "$T/outbox" | wc -l | tr -d ' ')" "0" "  the outbox empty"
 
+# finish's handoff.md, step 4 (agy-kit S12): a defect an Antigravity hand-off carries, noted in TODO.md too, ends in one place
+handed() {  # handed <repo> <key>: the branch's own TODO.md item for it, cited once
+  printf -- '- [%s] **A handed defect** — from the window.\n' "$2" >> "$P/$1/TODO.md"
+  printf 'Left as it is: %s [%s].\n' TODO.md "$2" > "$P/$1/$2.md"; git -C "$P/$1" add -A; git -C "$P/$1" commit -qm "$2"
+}
+records() {  # records <repo> <key>: issues, outbox entries and TODO.md items that hold it
+  echo "$(issues_of)|$(ls "$T/outbox" 2>/dev/null | grep -c json | tr -d ' ')|$(grep -c "^- \[$2\]" "$P/$1/TODO.md")"
+}
+settle() {  # settle <repo> <key>: file it, then take the TODO.md item out and turn the citation `done` names
+  one "$2" > "$T/f.json"; out=$(cd "$P/$1" && "$TM" file --json "$T/f.json") || return
+  out=$("$TM" done "$2" "$P/$1"); has "$out" "$2.md" "  done names the file that cites it"
+  sed "s/TODO.md \[$2\]/issue [$2]/" "$P/$1/$2.md" > "$T/hand.cite" && cat "$T/hand.cite" > "$P/$1/$2.md"; git -C "$P/$1" commit -qam "$2 routed"
+  "$TM" lint "$P/$1" >/dev/null; check "$?" 0 "  and the lint passes"
+}
+HANDED_OPEN=$(git -C "$P/open" rev-parse HEAD); HANDED_OFF=$(git -C "$P/off" rev-parse HEAD)
+gh_reset; handed open hand-on; settle open hand-on
+check "$(records open hand-on)" "1|0|0" "a handed defect where bugs are issues: the issue is its one record"
+(cd "$P/open" && "$TM" file --json "$T/f.json" >/dev/null); check "$(records open hand-on)" "1|0|0" "  pasted again, still one"
+gh_reset ', "fail_create": 1'; handed open hand-wait; settle open hand-wait
+check "$(records open hand-wait)" "0|1|0" "where GitHub does not take it: the outbox receipt is"
+gh_reset; handed off hand-off; settle off hand-off
+check "$(records off hand-off)" "0|0|1" "where filing is off: the TODO.md item is"
+git -C "$P/open" reset -q --hard "$HANDED_OPEN"; git -C "$P/off" reset -q --hard "$HANDED_OFF"   # as the cases below had them
+
 gh_reset ', "fail_create": 1'
 one k-later > "$T/f.json"
 out=$(cd "$P/open" && "$TM" file --json "$T/f.json"); check "$?|$(issues_of)" "0|0" "a create refused: the finding waits in the outbox, recorded"

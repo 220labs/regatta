@@ -2,7 +2,8 @@
 
 Two scratch clones on a bare origin (one registered, one the window's), a scratch HOME and config dir. The idle windows run the
 real hooks/sync.py and wharf-runs' real autofinish just under and just over their limits, each with a registered control. Every
-`check` here also proves that it changed no head, worktree or owner file of the registered clone."""
+`check` here also proves that it changed no head, worktree or owner file of the registered clone. The receiving session is wharf-runs'
+real pickup and the real hooks/checkpoint.py; the rebuild commands are the ones in finish's handoff.md."""
 import hashlib
 import json
 import os
@@ -26,6 +27,8 @@ GONE = 3 * 3600   # past every window and an owner's two hours
 MARK = "Agy-Handoff: "
 LOGIN = "https://sam:se" + "@cret@"   # joined here: the publish gate reads a whole one as an address
 
+needs_runs = unittest.skipUnless((RUNS / "bin" / "pickup").is_file(), "wharf-runs is not installed")
+
 
 class Handoff(unittest.TestCase):
     def setUp(self):
@@ -44,6 +47,7 @@ class Handoff(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("CLAUDE", "DISPATCH_", "REGATTA", "AUTOFINISH", "PICKUP", "GIT_", "GH_", "GITHUB_", "VSCODE"))}
         self.env.update(HOME=str(self.base), REGATTA_CONFIG=str(self.cfg), REGATTA_STATE=str(self.T / "state"),
+                        CLAUDE_HOOK_NO_BRANCH_LOG="1",   # its recorder outlives the hook and writes in the git folder `untouched` digests
                         CLAUDE_CONFIG_DIR=str(self.claude), GIT_CONFIG_GLOBAL=str(self.gitcfg), GIT_CONFIG_NOSYSTEM="1", GIT_CEILING_DIRECTORIES=str(self.T),
                         REGATTA_DRIVE_LIMITS="off", REGATTA_SCOPE_FILES="off", CLAUDE_TEND_BUDGET="300",
                         CLAUDE_HOOK_NO_SHEEP="1", CLAUDE_HOOK_NO_MIDTURN_PUSH="1", CLAUDE_HOOK_NO_AUTOFINISH="1",
@@ -908,6 +912,202 @@ class Handoff(unittest.TestCase):
         wt = self.take()
         self.git(self.clone, "update-ref", "-d", f"refs/heads/{BRANCH}")
         self.both(line, "whose own head is missing", wt)
+
+    # the receiving session (agy-kit S12)
+    def pickup(self, line):
+        """The branch's worktree as `/finish --handoff` opens it, by the real pickup."""
+        (self.T / "prs.json").write_text("[]")
+        r = self.run_(sys.executable, RUNS / "bin" / "pickup", "open", line.split()[2], "--here", "--exact-tip", line.split()[3], cwd=self.clone,
+                      CLAUDE_CODE_SESSION_ID=SID, PICKUP_PRS=str(self.T / "prs.json"), PICKUP_HOST="laptop", PICKUP_NO_START="1", CLAUDE_CODE_ENTRYPOINT="cli")
+        return Path(re.search(r"EnterWorktree (\S+),", self.passed(r)).group(1))
+
+    def hook(self, wt, event, sid=SID, **more):
+        r = self.run_(sys.executable, MOD / "hooks" / "checkpoint.py", cwd=wt, CLAUDE_PROJECT_DIR=str(wt), CLAUDE_CODE_SESSION_ID=sid, stdin=json.dumps(
+            {"hook_event_name": event, "session_id": sid, "cwd": str(wt), "transcript_path": str(self.T / "none.jsonl"), **more}))
+        return self.passed(r)
+
+    def write(self, wt, sid=SID):
+        """What the hook says to a session's write there."""
+        return self.hook(wt, "PreToolUse", sid, tool_name="Write", tool_input={"file_path": str(wt / "b.txt"), "content": "landed\n"})
+
+    def origin_(self, wt, line, *args, sid=SID):
+        (self.T / "line").write_text(line)
+        return self.tool("origin", *args, self.T / "line", cwd=wt, CLAUDE_CODE_SESSION_ID=sid)
+
+    def elsewhere(self, branch):
+        """Another machine's clone, on this branch as origin has it."""
+        far = self.T / "far"
+        if not far.exists():
+            self.git(self.T, "clone", "-q", str(self.origin), str(far))
+        self.git(far, "fetch", "-q", "origin")
+        self.git(far, "checkout", "-q", "-B", branch, f"origin/{branch}")
+        return far
+
+    @needs_runs
+    def test_the_first_write_takes_the_branch_and_holds_it(self):
+        line = self.hand("not tried on a phone")
+        self.passed(self.check(line))
+        wt = self.pickup(line)
+        self.passed(self.check(line, "--here", cwd=wt))
+        owner = self.admin(wt) / "claude" / "owner.json"
+        self.assertFalse(owner.exists(), "neither proof nor pickup owns it")
+        self.assertNotIn('"deny"', self.write(wt))
+        self.assertEqual(json.loads(owner.read_text())["session"], SID)
+        self.assertIn('"deny"', self.write(wt, OTHER), "a competing write")
+        self.assertEqual(json.loads(owner.read_text())["session"], SID)
+        self.refused(self.check(line, "--here", cwd=wt, CLAUDE_CODE_SESSION_ID=OTHER), "is held by session eeeeeeee")
+        self.passed(self.check(line, "--here", cwd=wt))
+
+    @needs_runs
+    def test_what_moves_between_the_two_proofs_stops_before_any_owner(self):
+        line = self.hand()
+        self.passed(self.check(line))
+        wt = self.pickup(line)
+        state = self.admin(wt) / "claude"
+        (wt / "half.txt").write_text("half\n")
+        self.refused(self.check(line, "--here", cwd=wt), "uncommitted changes")
+        (wt / "half.txt").unlink()
+        self.assertFalse((state / "owner.json").exists())
+        state.mkdir(exist_ok=True)
+        lock = json.dumps({"session": OTHER, "branch": BRANCH, "seen": time.time()})
+        (state / "owner.json").write_text(lock)
+        self.refused(self.check(line, "--here", cwd=wt), "is held by session aaaaaaaa")
+        self.assertEqual((state / "owner.json").read_text(), lock)
+        (state / "owner.json").unlink()
+        self.commit(self.wt, "c.txt", "typed after the paste\n")
+        self.push()
+        self.refused(self.check(line, "--here", cwd=wt), f"expected {self.tip}")
+        self.assertFalse((state / "owner.json").exists())
+
+    @needs_runs
+    def test_the_printed_line_starts_no_launcher_and_asks_for_no_privilege(self):
+        line = self.hand("never force it", "override the check")   # what the notes say is not in the line
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import cold_prompt as c, force_mark as f; p = sys.stdin.read(); d = {'prompt': p}; "
+                "print(json.dumps([c.finish_args(p), f.says_force(d), f.says_force_many(d), f.refuses_force(d), f.standing(d), f.says_overrule(d)]))")
+        r = self.run_(sys.executable, "-B", "-c", code, RUNS / "hooks", cwd=self.T, stdin=line)
+        self.assertEqual(json.loads(self.passed(r)), [["--handoff", BRANCH, self.tip], False, False, False, None, False])
+
+    @needs_runs
+    def test_a_checkpoint_of_this_landing_goes_on_and_another_push_stops(self):
+        line = self.hand()
+        wt = self.pickup(line)
+        self.assertEqual(self.passed(self.origin_(wt, line)), f"lease {self.tip}\n")
+        self.write(wt)
+        (wt / "b.txt").write_text("landed\n")
+        self.hook(wt, "Stop")
+        mine = self.git(wt, "rev-parse", "HEAD")
+        self.assertNotEqual(mine, self.tip)
+        self.assertEqual(self.git(wt, "ls-remote", "origin", f"refs/heads/{BRANCH}").split()[0], mine, "the Stop pushed it")
+        self.assertEqual(self.passed(self.origin_(wt, line)), f"lease {mine}\n")
+        self.refused(self.origin_(wt, line, sid=OTHER), "with a commit of session eeeeeeee")
+        # step 8 leaves the checkpoint on the backup alone
+        self.git(wt, "branch", "-f", f"{BRANCH}-raw", "HEAD")
+        self.git(wt, "reset", "-q", "--soft", "origin/main")
+        self.git(wt, "commit", "-q", "-m", "Demo: the work")
+        self.assertEqual(self.passed(self.origin_(wt, line)), f"lease {mine}\n")
+        # someone else's commit on top of it, not here
+        far = self.elsewhere(BRANCH)
+        theirs = self.commit(far, "far.txt", "far\n")
+        self.push(far)
+        self.refused(self.origin_(wt, line), f"at {theirs}, which is neither {self.tip} nor")
+        self.git(wt, "fetch", "-q", "origin")   # 11.1's own fetch makes it no commit of this landing
+        self.refused(self.origin_(wt, line), f"at {theirs}, which is neither")
+        lease = subprocess.run(["git", "-C", str(wt), "push", "-q", f"--force-with-lease=refs/heads/{BRANCH}:{mine}", "origin", BRANCH],
+                               capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertNotEqual(lease.returncode, 0, "and the lease of the commit last seen refuses the push")
+        self.assertIn("stale info", lease.stderr)
+        # origin taken back to before the hand-off
+        self.git(far, "reset", "-q", "--hard", self.work)
+        self.push(far)
+        self.refused(self.origin_(wt, line), f"at {self.work}, which is neither")
+        self.git(far, "push", "-q", "origin", f":refs/heads/{BRANCH}")
+        self.refused(self.origin_(wt, line), "at no commit")
+
+    def test_after_the_first_push_only_that_push_stands(self):
+        line = self.hand()
+        wt = self.take()
+        self.git(wt, "commit", "-q", "--amend", "--allow-empty", "-m", "Demo: the work")
+        pushed = self.git(wt, "rev-parse", "HEAD")
+        self.push(wt)
+        self.assertEqual(self.passed(self.origin_(wt, line)), f"lease {pushed}\n", "a push whose answer was lost: known is still the tip")
+        self.assertEqual(self.passed(self.origin_(wt, line, "--pushed", pushed)), f"lease {pushed}\n")
+        self.push()   # the window's tip again
+        self.refused(self.origin_(wt, line, "--pushed", pushed), f"at {self.tip}, which is neither {pushed}")
+        self.assertEqual(self.origin_(wt, line, "--pushed", pushed[:12]).returncode, 2)
+        self.refused(self.origin_(self.clone, line), f"this folder is not on {BRANCH}")
+
+    @needs_runs
+    def test_a_checkpoint_outlives_two_rebuilds_before_the_first_push(self):
+        """The backup moves with each rebuild over new commits, so the commit last known on origin is what still names the checkpoint."""
+        line = self.hand()
+        wt = self.pickup(line)
+        self.write(wt)
+        (wt / "b.txt").write_text("landed\n")
+        self.hook(wt, "Stop")
+        known = self.passed(self.origin_(wt, line, "--pushed", self.tip)).split()[1]
+        self.assertEqual(known, self.git(wt, "rev-parse", "HEAD"))
+        self.rebuild(wt, "Demo: the work")
+        self.commit(wt, "fix.txt", "what the review found\n")
+        self.assertEqual(self.passed(self.origin_(wt, line, "--pushed", known)), f"lease {known}\n")
+        self.rebuild(wt, "Demo: the work, reviewed")
+        self.refused(self.origin_(wt, line), "which is neither")   # what the page's `<known>` is for
+        self.assertEqual(self.passed(self.origin_(wt, line, "--pushed", known)), f"lease {known}\n")
+
+    def block(self, backup=True):
+        """The commands of finish's handoff.md as they stand, or without the line that moves the backup."""
+        text = (MOD / "skills" / "finish" / "handoff.md").read_text()
+        lines = re.search(r"<!-- finish-handoff-rebuild -->\s+```bash\n(.*?)```", text, re.S).group(1).replace("<main>", "main").splitlines(True)
+        return "".join(x for x in lines if backup or "git branch -f" not in x)
+
+    def rebuild(self, wt, message, redo=False):
+        """What the page's block left to stage, then committed."""
+        if redo:
+            self.git(wt, "reset", "-q", "--hard", f"{BRANCH}-raw")
+        self.passed(self.run_("bash", "-c", self.block(backup=not redo), cwd=wt))
+        staged = self.git(wt, "status", "--porcelain")
+        self.git(wt, "add", "-A")
+        self.git(wt, "commit", "-q", "-m", message)
+        return staged
+
+    def test_a_block_cut_after_its_backup_runs_again_without_that_line(self):
+        self.hand()
+        wt = self.take()
+        raw = self.git(wt, "rev-parse", "HEAD")
+        self.git(wt, "branch", "-f", f"{BRANCH}-raw", "HEAD")   # as far as the block came, its last line met by a lock
+        self.git(wt, "reset", "--soft", self.git(wt, "merge-base", "origin/main", "HEAD"))
+        self.passed(self.run_("bash", "-c", self.block(backup=False), cwd=wt))
+        self.assertEqual(self.git(wt, "rev-parse", f"{BRANCH}-raw"), raw)
+        self.git(wt, "add", "-A")
+        self.git(wt, "commit", "-q", "-m", "Demo: the work")
+        self.assertEqual(self.git(wt, "diff", f"{BRANCH}-raw", "HEAD"), "")
+
+    def test_a_redo_is_judged_by_the_backup_of_before_the_first_try(self):
+        self.hand()
+        wt = self.take()
+        self.rebuild(wt, "Demo: the work")
+        (wt / "b.txt").write_text("lost\n")
+        self.git(wt, "commit", "-q", "-a", "--amend", "-m", "Demo: a bad rebuild")
+        self.assertNotEqual(self.git(wt, "diff", f"{BRANCH}-raw", "HEAD"), "")
+        self.rebuild(wt, "Demo: the work", redo=True)
+        self.assertEqual(self.git(wt, "diff", f"{BRANCH}-raw", "HEAD"), "")
+        self.assertNotEqual((wt / "b.txt").read_text(), "lost\n")
+
+    def test_each_rebuild_starts_where_the_branch_leaves_main_now(self):
+        """Before the rebase, and again for a review's fix after it."""
+        self.hand()
+        wt = self.take()
+        self.assertEqual(self.rebuild(wt, "Demo: the work"), "?? b.txt")
+        self.assertEqual(self.git(wt, "diff", f"{BRANCH}-raw", "HEAD"), "")
+        self.assertNotIn(MARK.strip(), self.git(wt, "log", "--format=%B", "origin/main..HEAD"), "the receipt commit fell away")
+        far = self.elsewhere("main")
+        self.commit(far, "main-only.txt", "landed meanwhile\n")
+        self.git(far, "push", "-q", "origin", "main")
+        self.git(wt, "fetch", "-q", "origin")
+        self.git(wt, "rebase", "-q", "origin/main")
+        self.commit(wt, "fix.txt", "what the review found\n")
+        self.assertNotEqual(self.git(wt, "merge-base", "main", "HEAD"), self.git(wt, "merge-base", "origin/main", "HEAD"), "this clone's main is behind")
+        self.assertEqual(self.rebuild(wt, "Demo: the work, reviewed"), "?? b.txt\n?? fix.txt", "nothing of main's is staged as this branch's")
+        self.assertEqual(self.git(wt, "diff", "--name-only", "origin/main", "HEAD"), "b.txt\nfix.txt")
 
     # the idle windows
     def age(self, where, branch, old):

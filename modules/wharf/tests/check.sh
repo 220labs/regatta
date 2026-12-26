@@ -122,7 +122,7 @@ echo "== the gh gate, started by name before a stand-in gh (vendor-github-parity
 python3 -B "$D/test_gh_gate.py" || rc=1
 fi
 if want test_agy_handoff; then
-echo "== a branch frozen in an Antigravity window, by its exact tip (agy-kit S4)"
+echo "== a branch frozen in an Antigravity window, by its exact tip, and the session that receives it (agy-kit S4, S12)"
 python3 -B "$D/test_agy_handoff.py" || rc=1
 fi
 if want test_sync_worktrees; then

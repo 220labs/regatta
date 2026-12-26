@@ -296,6 +296,15 @@ class FinishReport(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("check reply:", result.stderr)
 
+    def test_a_hand_off_stop_owes_no_finish_line(self):
+        """agy-kit S12: `⚠ step N` makes the preflight ask for an autofinish-run line, and that run would take in the foreign push."""
+        first = re.search(r"its first line `(⚠ [^`]*?) — <the refusal>`", (SKILL.parent / "handoff.md").read_text()).group(1)
+        for head, owes in ((first, False), ("⚠ step 5", True)):
+            with self.subTest(head=head):
+                result = self.preflight_reply(f"{head} — origin has moved, so this landing stopped.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — say which copy stands\n")
+                self.assertEqual("the line that finishes it from outside" in result.stdout + result.stderr, owes, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 3 if owes else 0, result.stdout + result.stderr)
+
     def test_empty_draft_is_no_pass(self):
         result = self.preflight_reply("\n")
         self.assertEqual(result.returncode, 2)
@@ -347,6 +356,25 @@ class FinishSpine(unittest.TestCase):
         for name in ("check-road", "review", "wrap-up", "curate", "report", "launch", "stops"):
             self.assertIn(f"`{name}.md`", spine)
             self.assertNotRegex(spine, rf"`{name}\.md`(; read it)? now\b")
+
+    def test_a_hand_off_is_read_before_any_word_of_it_is_resolved(self):
+        """agy-kit S12, R16: a malformed line must reach the check, never `pickup show` or a plain /finish."""
+        spine = SKILL.read_text()
+        args = spine[spine.index("**Arguments.**"):]
+        self.assertLess(args.index("**`--handoff`** anywhere in them: `handoff.md` before all else"), args.index("A branch (flags aside"))
+        self.assertIn("An `Agy-Handoff:` line: `handoff.md`, \"A later run\"", spine)
+        page = (SKILL.parent / "handoff.md").read_text()
+        steps = ["agy-handoff home", "agy-handoff check <line>", "--here --exact-tip <tip>", "`EnterWorktree` with", "agy-handoff check --here <line>",
+                 "agy-handoff origin --pushed <known> <line>"]
+        at = [page.index(s) for s in steps]
+        self.assertEqual(at, sorted(at), "both proofs, and the pinned open between them, come before the phases")
+        for tool, line in (("modules/wharf/bin/agy-handoff", ("check --here", "origin", "home")), ("modules/wharf-runs/bin/pickup", ("open",))):
+            if (ROOT / tool).is_file():
+                for verb in line:
+                    said = subprocess.run([sys.executable, str(ROOT / tool), *verb.split()[:1], "--help"], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(said.returncode, 0, said.stderr)
+                    if verb == "open":
+                        self.assertIn("--exact-tip", said.stdout)
 
     def test_every_named_step_file_exists(self):
         folder = SKILL.parent

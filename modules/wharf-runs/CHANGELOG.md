@@ -32,6 +32,10 @@
   the queue holds no pull request for (proved from main's own content, or merged by hand) has no merge time and names its
   commits. No new request to GitHub, and which entry is proved, parked or handed on does not change
   (`tests/test_queue_cohort.py`).
+- `pickup open BRANCH --here --exact-tip COMMIT` (agy-kit S12, 2026-12-25) opens a branch handed over by its tip: the whole name
+  alone, origin's head compared before any checkout changes, its worktree taken as it stands or a new one made at that commit.
+  Whatever `open` would warn of, a lock or a `/finish` here or on a peer, dirt, or a peer, a session record, a PR or a launched check that did not read stops it; it never
+  fast-forwards, prunes, or takes or clears a lock. Plain `open` is as it was. `/finish --handoff` runs it.
 - builder-token-rotation (2026-12-25): a build on a yard node no longer fails its push, its proof or its hand-over because
   its owner's GitHub token was renewed. gh's expiring login (`gh auth login --expiring`) replaces its token about every
   8 hours and GitHub refuses the old one at once, while the builders' copy followed up to 15 minutes later. Now an owner
@@ -81,6 +85,7 @@
   so that landing leaves its build host; an owner's "land as is" stays an unprepared build's. `dispatch` no longer parks
   a proved prepared fix round whose queue entry only this host may take, unless this host claims no finish. This ends docs/finish-evidence-redo-2026-12-23.md:
   a prepared build is pinned to its build host only where origin is not proved to hold its evidence.
+- `pickup` lists a branch's oldest commit where it has no body: it was dropped from the bundle and the counts.
 - pickup-named-by-redo S1 (2026-12-25, docs/pickup-named-by-redo-2026-12-22.md): `pickup` gains its single-tip document
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command

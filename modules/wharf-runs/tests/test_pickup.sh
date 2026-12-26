@@ -3180,5 +3180,204 @@ PY
 nb_out="$(python3 "$T/named_by.py" "$B/pickup" "$T" 2>&1)"
 check "$nb_out" "OK" "named-by S1: replay, docs/handoff/top, inheritance, deletion, binary, bounds, hunks, move, legacy, unsafe, fail, timeout, overflow"
 
+echo "open --exact-tip: a branch handed over by its tip (agy-kit S12)"
+XR="$HOME/projects"/exact; XO="$T/exact.git"; git init -q --bare "$XO"
+mkdir -p "$XR/.claude" && git -C "$XR" init -q . && echo '{"checkpoint": true, "main": "main"}' > "$XR/.claude/workflow.json"
+printf '.env\n.claude/worktrees/\nkept.txt\n' > "$XR/.gitignore"; echo "SECRET=x" > "$XR/.env"
+git -C "$XR" add -A && git -C "$XR" commit -qm init && git -C "$XR" remote add origin "$XO" && git -C "$XR" push -q origin main
+XR=$(cd "$XR" && pwd -P); XU="$T/exact-ui"; git clone -q "$XO" "$XU"
+XB=claude/laptop/2026-12-25-exact; XW="$XR/.claude/worktrees/exact"; XH="$T/exact-peer"; mkdir -p "$XH"
+echo '[]' > "$T/exact-prs.json"
+xwork() { echo "$2" > "$XU/$1"; git -C "$XU" add -f "$1" && git -C "$XU" commit -qm "work on $1" && git -C "$XU" push -q origin $XB; }
+xtip() { git -C "$XU" rev-parse HEAD; }
+git -C "$XU" checkout -q -b $XB; xwork one.txt one
+# buildbox answers with nothing of this repo, unless a case says otherwise
+XP() { PEER_HOME="$XH" PICKUP_SSH="${XSSH:-$T/ssh-peer}" PICKUP_PRS="${XPRS:-$T/exact-prs.json}" PICKUP_NO_START=1 P "$@" --repo "$XR"; }
+# every head, worktree record, checked-out file and owner file of the registered clone
+xstate() { { git -C "$XR" for-each-ref refs/heads; git -C "$XR" worktree list --porcelain
+  find "$XR" \( -path "$XR/.git/objects" -o -path "$XR/.git/refs/remotes" -o -path "$XR/.git/logs/refs/remotes" -o -name index \) -prune -o -type f -print | sort | tr '\n' '\0' | xargs -0 cat; } | cksum; }
+# xrefused <exit> <text> <label> <open's words…>: that exit, that line, and nothing of the clone changed
+xrefused() {
+  local rc="$1" text="$2" label="$3" was; shift 3; was=$(xstate)
+  check "$(XP open "$@")" "$rc" "$label: refused"; has "$T/out" "$text" "…and said"
+  check "$(xstate)" "$was" "…with no head, worktree, file or lock changed"
+}
+X0=$(xtip); XZ=$(printf '%040d' 0)
+xrefused 1 "origin has $XB at $X0, expected $XZ" "another tip" $XB --here --exact-tip $XZ
+xrefused 2 "takes one whole claude/* branch name" "a part of the name" exact --here --exact-tip $X0
+xrefused 2 "takes one whole claude/* branch name" "origin/ before it" origin/$XB --here --exact-tip $X0
+xrefused 2 "takes one whole claude/* branch name" "a name that holds a refspec" "$XB:refs/heads/main" --here --exact-tip $X0
+xrefused 1 "were not fetched from origin" "a name origin lacks" ${XB%t} --here --exact-tip $X0
+xrefused 2 "takes the full commit id" "a short id" $XB --here --exact-tip ${X0:0:12}
+for x in "" "--here --no-fetch" "--here --note go" "--here --dry-run" "--fresh"; do
+  xrefused 2 "goes with --here and --repo alone" "beside [${x:-no --here}]" $XB --exact-tip $X0 $x
+done
+XSSH="$T/ssh-down" xrefused 1 "buildbox did not answer" "a silent peer" $XB --here --exact-tip $X0
+# what a stopped first landing leaves: a closed session here with records on the branch, which plain open takes as "nothing points away"
+transcript "$HOME/.claude/projects/$(slug "$XR")/dddddddd-0000-4000-8000-000000000012.jsonl" dddddddd-0000-4000-8000-000000000012 "$XR" $XB "Exact, an earlier try" "$XR" "" "land it"
+XSSH="$T/ssh-down" xrefused 1 "buildbox did not answer" "a silent peer, with a closed session here" $XB --here --exact-tip $X0
+mkdir -p "$XH/projects" "$XH/.claude/sessions" && git clone -q "$XO" "$XH/projects/exact" && git -C "$XH/projects/exact" checkout -q $XB
+echo half > "$XH/projects/exact/half.txt"
+xrefused 1 "1 uncommitted file(s) in buildbox's worktree" "a peer's warning" $XB --here --exact-tip $X0
+XI="$XH/projects/exact/.git"; mv "$XI/index" "$T/exact-index"; echo broken > "$XI/index"
+xrefused 1 "buildbox answered, but its worktree's changes did not read there" "a peer whose git status fails over that file" $XB --here --exact-tip $X0
+mv "$T/exact-index" "$XI/index"; mv "$XI/HEAD" "$T/exact-HEAD"
+xrefused 1 "buildbox answered, but its worktrees did not read there" "a peer whose clone does not read" $XB --here --exact-tip $X0
+mv "$T/exact-HEAD" "$XI/HEAD"; rm "$XH/projects/exact/half.txt"
+XM="$(git -C "$XH/projects/exact" rev-parse --absolute-git-dir)/claude"; mkdir -p "$XM"
+echo "{\"to\":\"cloud\",\"at\":$(date +%s),\"branch\":\"$XB\",\"pending\":false}" > "$XM/teleported.json"
+xrefused 1 "the marker on buildbox" "a peer's mark that the branch moved on" $XB --here --exact-tip $X0
+rm "$XM/teleported.json"; : > "$XM/finishing"
+xrefused 1 "a /finish is under way in buildbox's worktree" "a finish's mark on a peer" $XB --here --exact-tip $X0
+rm "$XM/finishing"; echo "{\"session\":\"dead0000-0000-4000-8000-000000000000\",\"seen\":$(date +%s)}" > "$XM/owner.json"
+xrefused 1 "session dead0000 holds buildbox's worktree" "a lock on a peer, its session not seen running" $XB --here --exact-tip $X0
+for x in '{' '[]' '{}'; do
+  echo "$x" > "$XM/owner.json"
+  xrefused 1 "buildbox answered, but its lock did not read there" "a peer's lock that does not read [$x]" $XB --here --exact-tip $X0
+done
+echo '{"session":"dead0000","seen":"now"}' > "$XM/owner.json"
+xrefused 1 "the lock of buildbox's worktree names no session and time" "a peer's lock with no time" $XB --here --exact-tip $X0
+rm "$XM/owner.json"
+echo '{"pid": 1, "sess' > "$XH/.claude/sessions/torn.json"
+xrefused 1 "buildbox answered, but a session's record did not read there" "a peer's torn session record" $XB --here --exact-tip $X0
+rm "$XH/.claude/sessions/torn.json"
+XC="$XH/projects/exact"; git -C "$XC" bisect start -q >/dev/null 2>&1; git -C "$XC" checkout -q --detach
+xrefused 1 "a rebase or a bisect of it is under way on buildbox" "a peer's bisect of the branch" $XB --here --exact-tip $X0
+git -C "$XC" bisect reset >/dev/null 2>&1; git -C "$XC" checkout -q -b clash origin/main; echo other > "$XC/one.txt"
+git -C "$XC" add -f one.txt; git -C "$XC" commit -qm clash; git -C "$XC" worktree add -q "$XH/side" $XB
+git -C "$XH/side" rebase -q clash >/dev/null 2>&1
+xrefused 1 "a rebase or a bisect of it is under way on buildbox" "a peer's worktree stopped in a rebase" $XB --here --exact-tip $X0
+git -C "$XH/side" rebase --abort; git -C "$XH/side" checkout -q --detach; git -C "$XC" checkout -q $XB
+mv "$XH/projects" "$XH/away"; ln -s "$XH/no-disk" "$XH/projects"
+xrefused 1 "buildbox answered, but its worktrees did not read there" "a peer whose projects folder is a link to nothing" $XB --here --exact-tip $X0
+rm "$XH/projects"; mv "$XH/away" "$XH/projects"
+XL="$HOME"; echo '{"pid": 1, "sess' > "$XL/.claude/sessions/torn.json"
+xrefused 1 "a session's record here did not read" "a torn session record here" $XB --here --exact-tip $X0
+rm "$XL/.claude/sessions/torn.json"
+echo '{"session":"dead0000-0000-4000-8000-000000000000","seen":1}' > "$XM/owner.json"   # past its two hours: the opens below pass over it
+git -C "$XH/projects/exact" checkout -q main
+printf '[{"number": 9, "state": "closed", "merged_at": "2026-12-24T00:00:00Z", "title": "X", "html_url": "https://example.test/pull/9", "updated_at": "2026-12-24T00:00:00Z", "head": {"ref": "%s"}, "body": ""}]' $XB > "$T/exact-merged.json"
+XPRS="$T/exact-merged.json" xrefused 1 "already on main (PR #9 merged)" "a launched branch" $XB --here --exact-tip $X0
+sed 's/"merged_at": "[^"]*"/"merged_at": null/' "$T/exact-merged.json" > "$T/exact-closed.json"
+XPRS="$T/exact-closed.json" xrefused 1 "its PR was closed without merging" "a closed one" $XB --here --exact-tip $X0
+
+XC="$T/exact-main"; git clone -q "$XO" "$XC"; echo one > "$XC/one.txt"; git -C "$XC" add -f one.txt; git -C "$XC" commit -qm "one, another way"
+XM0=$(git -C "$XC" rev-parse origin/main); git -C "$XC" push -q origin HEAD:main
+xrefused 1 "already on main" "a branch minutes old whose work is on main" $XB --here --exact-tip $X0
+git -C "$XC" push -q --force origin $XM0:refs/heads/main
+
+git -C "$XR" branch -q "$XB-more" main; mkdir -p "$XW"   # a second name that holds this one, and a folder in the way
+check "$(XP open exact --here)" "2" "a part of the name is ambiguous to plain open"
+check "$(XP open $XB --here --exact-tip $X0)" "0" "the exact name opens beside it"
+XN="$XW-2"
+has "$T/out" "→ adopt it here: EnterWorktree $XN" "…in a worktree beside the folder that was there"
+has "$T/out" "Commits on main..branch (1, newest first):" "…with the bundle"
+check "$(git -C "$XN" rev-parse HEAD) $(git -C "$XN" symbolic-ref --short HEAD) $(git -C "$XN" rev-parse --abbrev-ref '@{u}')" "$X0 $XB origin/$XB" "…at the commit, on the branch, its upstream set"
+check "$(readlink "$XN/.env")" "$XR/.env" "…its .env linked"
+XG=$(git -C "$XN" rev-parse --absolute-git-dir)
+check "$([ -e "$XG/claude/owner.json" ] || echo none)" "none" "…and no lock taken"
+mkdir -p "$XG/claude"; xlock() { echo "{\"session\":\"dead0000-0000-4000-8000-000000000000\",\"branch\":\"$XB\",\"seen\":$1${2:-}}" > "$XG/claude/owner.json"; }
+xlock "$(date +%s)" ",\"handover\":$(date +%s)"; was=$(xstate)
+check "$(XP open $XB --here --exact-tip $X0)" "0" "again: the worktree there is taken as it stands"
+has "$T/out" "is at that commit, left as it is" "…said"
+check "$(xstate)" "$was" "…a handed-over lock left for the first write"
+xlock 1; was=$(xstate)
+check "$(XP open $XB --here --exact-tip $X0)" "0" "a lock past its two hours"
+check "$(xstate)" "$was" "…is not cleared"
+xlock "$(date +%s)"
+xrefused 1 "session dead0000 holds its worktree" "a lock whose owner is not running" $XB --here --exact-tip $X0
+rm "$XG/claude/owner.json"; : > "$XG/claude/finishing"
+xrefused 1 "a /finish is under way" "a finish's mark" $XB --here --exact-tip $X0
+rm "$XG/claude/finishing"; echo half > "$XN/half.txt"
+xrefused 1 "has uncommitted changes" "a dirty worktree" $XB --here --exact-tip $X0
+rm "$XN/half.txt"
+
+# the design's 3.1: a behind copy whose ignored file the newer commit would write over
+echo mine > "$XN/kept.txt"; xwork kept.txt theirs; xlock "$(date +%s)" ",\"handover\":$(date +%s)"
+xrefused 1 "this clone's own $XB is at $X0, expected $(xtip)" "a copy that is behind" $XB --here --exact-tip "$(xtip)"
+check "$(cat "$XN/kept.txt")" "mine" "…its ignored file as it was"
+rm "$XN/kept.txt"
+check "$(XP open $XB --here)" "0" "plain open of the same copy"
+has "$T/out" "✓ fast-forwarded 1 commit(s) from origin" "…still catches up"
+has "$T/out" "✓ took over the lock session dead0000 handed over" "…and still takes the lock"
+rm "$XG/claude/owner.json"; mv "$XN" "$T/exact-away"
+xrefused 1 "is gone, and git still has the record of it" "a worktree whose folder is gone" $XB --here --exact-tip "$(xtip)"
+mv "$T/exact-away" "$XN"; git -C "$XR" worktree remove "$XN"; git -C "$XR" checkout -q $XB
+xrefused 1 "the primary checkout itself is on it" "the branch out in the primary" $XB --here --exact-tip "$(xtip)"
+git -C "$XR" checkout -q main
+check "$(XP open $XB --here --exact-tip "$(xtip)")" "0" "a local head at the tip with no worktree"
+check "$(git -C "$XN" rev-parse HEAD) $(git -C "$XN" symbolic-ref --short HEAD)" "$(xtip) $XB" "…gets one there"
+
+XB=claude/farbox/2026-12-25-afar; git -C "$XU" checkout -q -b $XB; xwork afar.txt afar
+xrefused 1 "its name says farbox, a machine this one has no way to ask" "a machine with no road to it" $XB --here --exact-tip "$(xtip)"
+XB=claude/Far.box/2026-12-25-dotted; git -C "$XU" checkout -q -b $XB; xwork dotted.txt dotted
+xrefused 1 "its name says Far.box, a machine this one has no way to ask" "one spelled as pickup's own names never are" $XB --here --exact-tip "$(xtip)"
+python3 - "$B/pickup" "$XR" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "regatta/hooks"))
+import common
+m = common.load_source("pickup_maker", sys.argv[1])
+common.host_words = lambda root, host=None: {"node", "node-xffffffff"} if host in (None, "laptop") else set()
+common.standin_hosts = lambda root, word, hosts: [h for h in hosts if word in ("node-x0a1b2c3d",) and h == "peer-a"]
+for name, asked, want in (("claude/laptop/2026-12-25-x", {}, True), ("claude/Laptop/2026-12-25-x", {}, True),
+                          ("claude/node-x0a1b2c3d/2026-12-25-x", {"peer-a": "a"}, True), ("claude/node-x0a1b2c3d/2026-12-25-x", {}, False),
+                          ("claude/far_box/2026-12-25-x", {"peer-a": "a"}, False)):
+    assert m.maker_asked(sys.argv[2], name, asked) is want, (name, asked, want)
+PY
+check "$?" "0" "a stand-in is judged by the machines that take it, a capital by the same machine's name"
+python3 - "$B/pickup" "$XR" <<'PY'
+import sys
+from pathlib import Path
+from types import SimpleNamespace as NS
+sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[2] / "regatta/hooks"))
+import common
+m = common.load_source("pickup_proof", sys.argv[1])
+import branches
+m.os.environ.pop("PICKUP_PRS", None)
+root, name, asked = Path(sys.argv[2]), "claude/laptop/2026-12-25-x", []
+common.repo_slug, common.token = lambda url: "acme/exact", lambda: "t"
+pr = {"number": 7, "state": "closed", "head": {"ref": name}}
+def api(verb, path, tok=None):
+    asked.append(path)
+    return answer
+common.api = api
+answer = (200, [pr])
+prs, note = m.pull_requests(root, name)
+assert note is None and prs[name]["state"] == "closed" and len(asked) == 1, (prs, note, asked)
+assert "state=all" in asked[0] and "head=acme:claude%2Flaptop%2F2026-12-25-x" in asked[0], asked
+answer = (502, None)
+assert "PR state unknown" in m.pull_requests(root, name)[1]
+asked.clear(); answer = (200, [])
+m.pull_requests(root)
+assert ["state=open&per_page=100" in asked[0], "state=closed&per_page=50" in asked[1], len(asked)] == [True, True, 2], asked
+common.repo_slug, common.forge = lambda url: None, lambda *a: "github"
+assert "PR state unknown" in m.pull_requests(root, name)[1] and m.pull_requests(root)[1] is None
+common.forge = lambda *a: "git"
+assert m.pull_requests(root, name) == ({}, None)
+branches.survey = lambda root, main=None, prs=None, now=None, deadline=None, only=None: ([], [], [NS(name=name, checked=False, carried=[])])
+assert m.launched_verdicts(root, "main", {}, [name]) == ({}, None)
+assert name in m.launched_verdicts(root, "main", {}, [name], whole=True)[1]
+branches.survey = lambda root, main=None, prs=None, now=None, deadline=None, only=None: ([], [], [])
+assert name in m.launched_verdicts(root, "main", {}, [name], whole=True)[1]
+key = None, "not readable"
+common.config_read = lambda name: key if name == "wharf-runs/ssh" else (None, None)
+b = {"status": "open", "proof": None, "carried": [], "peers": [], "name": name, "moved": None, "sessions": [], "local": False, "wt_missing": False, "worktree": None}
+m.peers_for, m.maker_asked = lambda *a, **k: [], lambda *a: True
+for key, want in (((None, "not readable"), 1), ((["# note", "buildbox"], None), 1), ((["buildbox:"], None), 1), ((["# note", "buildbox:b"], None), 0)):
+    got = m.pinned_refusals(root, b, {"id": "x"}, "0" * 40, [])
+    assert len(got) == want and all("which other machines to ask is not known" in x for x in got), (key, got)
+PY
+check "$?" "0" "the branch's own PRs are asked for, and an unfinished launched check or an unreadable peer list is said"
+XB=claude/laptop/2026-12-25-narrow; git -C "$XU" checkout -q -b $XB; xwork narrow.txt narrow
+git -C "$XR" config remote.origin.fetch "+refs/heads/main:refs/remotes/origin/main"
+check "$(XP open $XB --here --exact-tip "$(xtip)")" "0" "a clone that fetches main alone"
+has "$T/out" "no upstream set" "…says the branch has no upstream"
+git -C "$XR" config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+XB=claude/laptop/2026-12-25-linkless; git -C "$XU" checkout -q -b $XB
+xwork .gitignore kept.txt   # as a branch that forked before main ignored .env
+check "$(XP open $XB --here --exact-tip "$(xtip)")" "0" "a branch that does not ignore .env"
+has "$T/out" "this branch does not ignore it" "…says it is not linked"
+check "$(git -C "$(dirname "$XW")/linkless" status --porcelain)" "" "…and its worktree stays clean for the proof that follows"
 echo
 [ "$fails" -eq 0 ] && echo "all pickup tests pass" || { echo "$fails pickup test(s) FAILED"; exit 1; }
