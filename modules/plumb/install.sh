@@ -13,12 +13,18 @@
 #                Loaded through wharf-runs' bin/systemd-launchctl (a user timer from the plist), under
 #                `<wharf-runs/label-prefix>.usage` where that key is set: the Macs' own label for the job
 #   --remove-usage   unload that job and delete its plist
+#   --schedule-captures   write and load `step-report capture` (queue-root-cause S21) at load and on Mondays and Thursdays
+#                at 05:20 local time, for this login's own scopes: each host that writes the queue takes them, builder logins
+#                too. Each reaches back 12 days, so one or two lost in a row (a home that did not answer, a host that was off)
+#                leave no gap. It runs until --remove-captures, so a cutoff and its follow-up need no more than the next one
+#   --remove-captures   unload that job and delete its plist; the captures stay
 # Nothing here runs by itself: the job exists only after someone runs --schedule.
 #
 # Environment (the tests use it, so they never touch the real launchd):
 #   PLUMB_LAUNCH_DIR  where the plist goes        (default ~/Library/LaunchAgents)
 #   PLUMB_LAUNCHCTL   the launchctl to call      (default launchctl)
 #   PLUMB_LABEL       the job's label             (default dev.regatta.plumb.crew-report)
+#   PLUMB_CAPTURE_LABEL the captures job's label  (default dev.regatta.plumb.step-capture)
 #   PLUMB_USAGE_LABEL the usage job's label       (default <wharf-runs/label-prefix>.usage, else dev.regatta.usage)
 #   PLUMB_OS          this system's name          (default `uname`; Darwin is a Mac)
 #   PLUMB_LOG_DIR     the usage job's log folder  (default ~/Library/Logs/claude-weekly, the Macs' usage.log's)
@@ -196,6 +202,56 @@ PY
     rm -f "$uplist"
     echo "plumb: removed $ulabel"
     ;;
+  --schedule-captures|--remove-captures)
+    clabel=${PLUMB_CAPTURE_LABEL:-dev.regatta.plumb.step-capture}
+    cplist="$la/$clabel.plist"
+    [ "$os" = Darwin ] || [ -x "$ulc" ] || [ -n "${PLUMB_LAUNCHCTL:-}" ] || { echo "plumb: no wharf-runs bin/systemd-launchctl beside this module ($ulc): nothing loads or unloads the job here" >&2; exit 1; }
+    if [ "$1" = --remove-captures ]; then   # from either domain, so with no core to ask which
+      for dom in gui user; do "$ulc" bootout "$dom/$(id -u)/$clabel" 2>/dev/null || true; done
+      rm -f "$cplist"
+      echo "plumb: removed $clabel"
+      exit 0
+    fi
+    # the login's own domain: a Mac's builder login has no gui one
+    dom=$(python3 - "$here/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])  # cq: path-load the installer loads its own module, ahead of a common.py in the folder it runs from
+import find_core
+sys.path.insert(0, find_core.require())  # cq: path-load the installer loads its own module, ahead of a common.py in the folder it runs from
+import common
+print(common.launchd_domain())
+PY
+)
+    logs=${PLUMB_LOG_DIR:-$HOME/Library/Logs/claude-weekly}
+    mkdir -p "$la" "$logs"
+    python3 - "$job" "$clabel" "$cplist" "$logs" "$dom" "$here/lib" <<'PY'
+import os, plistlib, sys
+here, label, out, logs, dom, lib = sys.argv[1:7]
+sys.path.insert(0, lib)  # cq: path-load the installer loads its own module, ahead of a common.py in the folder it runs from
+import find_core
+sys.path.insert(0, find_core.require())  # cq: path-load the installer loads its own module, ahead of a common.py in the folder it runs from
+import common
+env = {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + os.path.expanduser("~/.local/bin")}
+# A job does not inherit the installer's shell: carry the overrides that say where things are.
+for k in ("REGATTA_CONFIG", "REGATTA_HOME", "CLAUDE_REPOS_JSON", "DISPATCH_HOST"):
+    if os.environ.get(k):
+        env[k] = os.environ[k]
+with open(out, "wb") as f:
+    plistlib.dump({
+        "Label": label,
+        "ProgramArguments": ["/usr/bin/python3", os.path.join(here, "bin", "step-report"), "capture"],   # stands through upgrades
+        "StartCalendarInterval": [{"Weekday": d, "Hour": 5, "Minute": 20} for d in (1, 4)],
+        "RunAtLoad": True,
+        "EnvironmentVariables": env,
+        "StandardOutPath": os.path.join(logs, "step-capture.log"),
+        "StandardErrorPath": os.path.join(logs, "step-capture.log"),
+        **common.launchd_session_keys(dom),
+    }, f)
+PY
+    "$ulc" bootout "$dom/$clabel" 2>/dev/null || true
+    "$ulc" bootstrap "$dom" "$cplist" 2>/dev/null || { sleep 2; "$ulc" bootstrap "$dom" "$cplist"; }
+    echo "plumb: scheduled $clabel (at load, Mondays and Thursdays 05:20) — $cplist"
+    ;;
   "") echo "plumb: the plugin needs no install; --schedule adds the weekly job, --check says what is set" ;;
-  *) echo "usage: install.sh [--check | --schedule | --remove | --schedule-usage [--export] | --remove-usage]" >&2; exit 2 ;;
+  *) echo "usage: install.sh [--check | --schedule | --remove | --schedule-usage [--export] | --remove-usage | --schedule-captures | --remove-captures]" >&2; exit 2 ;;
 esac

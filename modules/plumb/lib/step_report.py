@@ -10,7 +10,10 @@ confidential scope its parts name, each read by the core's rules (`entry_takes`,
                events of a scope's own store by the bare key
   its repo     `repo`, a registry key or a checkout's path on any host; else the repo word before `--` in its key,
                where the registry lists one repo of that name. An open store's word is taken there: a glob with a
-               folder in it (`org/*`) could take a repo of any name, and is not weighed against a bare word
+               folder in it (`org/*`) could take a repo of any name, and is not weighed against a bare word. Where
+               neither says one the registry knows, `placed`, which a capture's own host read it as (step_capture.py);
+               a key's word that is a confidential scope's repo here, or that its glob takes, still speaks against another;
+               where the word is two listed repos' and `placed` is one of them, it is that one
 
 A line is counted and left out where its owner is not known (`unowned`), its key's word is two repos' (`ambiguous`), or
 two confidential scopes own it, or its parts disagree (`conflict`). Open (`*`) and an open scope, an umbrella included,
@@ -62,6 +65,11 @@ class Slice(NamedTuple):
 def word(name: str) -> str:
     """NAME as dispatch-queue spells it in a key or a folder, case folded (a Mac's disk folds it)."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", name).casefold()
+
+
+def key_words(bare: str) -> list[str]:
+    """What the repo's name may be in the key BARE. It may hold `--`, or end in `-`, as a topic may: each place it could end."""
+    return [bare[:m.start()].casefold() for m in re.finditer("(?=--)", bare)]
 
 
 def markers(line: dict[str, Any]) -> list[Any]:
@@ -151,14 +159,29 @@ class Fence:
         keys = list(keys)
         return frozenset(n for n in self.secret if any(self._takes(n, k) for k in keys))
 
+    def _hits(self, words: Iterable[str], *tables: dict[str, set[str]]) -> set[str]:
+        return {k for t in tables for w in words for k in t.get(w, ())}
+
     def _listed(self, words: Iterable[str], *tables: dict[str, set[str]]) -> Optional[str]:
         """The one listed repo any of WORDS names in TABLES, None for none."""
         words = list(words)
-        hits = {k for t in tables for w in words for k in t.get(w, ())}
+        hits = self._hits(words, *tables)
         # a glob may take a repo of that name nobody lists: then the word is two repos'
         if len(hits) > 1 or (hits and self._owners(words) - self._owners(hits)):
             raise LeftOut("ambiguous")
         return next(iter(hits), None)
+
+    def _key_owners(self, bare: str, placed: str) -> frozenset[str]:
+        """The confidential scopes that own the repo the key BARE names, or take its word where nothing lists it; where the
+        word is two repos' and PLACED, which says which, is one the registry lists, those that own either."""
+        words = key_words(bare)
+        try:
+            key = self._listed(words, self.words, self.folders)
+        except LeftOut:
+            if placed not in self.listed:
+                raise
+            return self._owners([*words, *self._hits(words, self.words, self.folders)])
+        return self._repo(key)[1] if key else self._owners(words)
 
     def _repo(self, repo: str) -> tuple[str, frozenset[str]]:
         """(registry key, the confidential scopes that own it) of REPO, a key or a path; judged once a spelling."""
@@ -284,22 +307,40 @@ class Fence:
         if "\0" in bare:
             raise LeftOut("unowned")
         owner = self._store_scope(store, line)
-        key, owners = None, frozenset()
+        key, owners, theirs = None, frozenset(), frozenset()
+        placed = line.get("placed")
+        placed = placed if isinstance(placed, str) and not placed.startswith("/") else ""
         if repo:
             try:
                 key, owners = self._repo(repo)
             except LeftOut as x:
-                if owner is None or str(x) != "unowned":
+                if str(x) != "unowned" or (owner is None and not placed):
                     raise   # else the store says whose it is: a scope's own run in a worktree since gone
-            heads = {word(os.path.basename(x)) + "--" for x in (key, repo.rstrip("/")) if x}   # a put may name a worktree
+                if bare and owner is None:
+                    theirs = self._key_owners(bare, placed)
+            heads = {word(os.path.basename(x)) + "--" for x in (key or placed, repo.rstrip("/")) if x}   # a put may name a worktree
             if bare and not bare.casefold().startswith(tuple(heads)):
                 raise LeftOut("conflict")
         elif bare:
-            # a repo's name may hold `--`, or end in `-`, as a topic may: each place it could end is tried
-            key = self._listed((bare[:m.start()].casefold() for m in re.finditer("(?=--)", bare)), self.words, self.folders)
+            words = key_words(bare)
+            try:
+                key = self._listed(words, self.words, self.folders)
+            except LeftOut:
+                hits = self._hits(words, self.words, self.folders)
+                if not placed or placed not in hits:
+                    raise
+                key, theirs = placed, self._owners([*words, *hits])
             if key:
                 key, owners = self._repo(key)
-        if len(owners) > 1 or (owner and owners and owner not in owners):
+            elif placed and owner is None:
+                theirs = self._key_owners(bare, placed)
+        if placed and not owners and (key is None or not (key.startswith("/") or key in self.listed)):
+            try:   # the line's own words say nothing here
+                key, owners = self._repo(placed)
+            except LeftOut:
+                if owner is None:
+                    raise
+        if len(owners) > 1 or (owner and owners and owner not in owners) or theirs - owners - {owner}:
             raise LeftOut("conflict")
         owner = owner or next(iter(owners), None)
         if owner is None and (key is None or not store):
@@ -333,15 +374,20 @@ class Fence:
         return Slice(rows, counts)
 
 
+def parsed(lines: Iterable[bytes]) -> Iterator[Any]:
+    """Each of LINES as JSON, None for one that does not parse (a full disk cut it short, a byte is damaged)."""
+    for raw in lines:
+        if raw.strip():
+            try:
+                yield json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                yield None
+
+
 def json_lines(path: Path) -> Iterator[Any]:
-    """Each line of a JSON-lines file, None for one that does not parse (a full disk cut it short, a byte is damaged)."""
+    """Each line of a JSON-lines file, as `parsed` reads it."""
     try:
         with open(path, "rb") as f:
-            for raw in f:
-                if raw.strip():
-                    try:
-                        yield json.loads(raw.decode("utf-8"))
-                    except (ValueError, RecursionError):
-                        yield None
+            yield from parsed(f)
     except (OSError, ValueError):
         raise Refused("an input does not read", 4) from None

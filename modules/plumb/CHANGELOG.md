@@ -31,6 +31,11 @@
   collect, and takes no size the ledger already holds. No other figure moves.
 - `day-report` reads the host from the card of a landing that waits for room (`queue-no-room`, wharf-runs).
 - `knowledge-numbers` G6 leaves out `keel open`'s approved plans: a plan ready to build is no open doc (keel-approve-split S1).
+- `step-report capture` (queue-root-cause S21) saves a dated copy of what a scope may read of this host's queue events and
+  attempt receipts and of the moves log, with who took it, its bounds and the audit's word, no free text in it: beside the
+  logs, or in a confidential scope's own `.git`. `install.sh --schedule-captures` takes two a week, off until someone runs
+  it. The report takes `--since`, `--until` and `--days`, joins captures from any number of hosts into one row a line,
+  leaves out lines whose copies disagree, and says whether the window is complete and, by count, which writers are missing.
 - `landing-report` gives G3 the evidence GitHub states directly (landing-conflicts S10): every force-push event of a landed PR,
   once, with whether the head it replaced was green (each required context with one whole attempt that succeeded in a second
   before the push) and, with `--repo`, whether the patch changed. `at_least` is the unchanged ones over every landing, a lower

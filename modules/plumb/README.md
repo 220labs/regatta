@@ -10,11 +10,15 @@ rotates (the core's `scope_rotates`: no `"rotation": false`) is collected namele
 that opts out is refused, as every confidential scope was before scope-rotation (2026-11-04).
 Aurora's night runs it weekly with `--night`, its ledger under usage-report's data folder and host name, and usage-report's daily report
 carries the verdict's state in one `Trim:` line.
-`step-report [--scope NAME] [--logs DIR] [--moves FILE] [--json]` will say who moved each step of the queue and when
+`step-report [--scope NAME] [--logs DIR] [--moves FILE] [--since T] [--until T] [--days N] [--json]` will say who moved each step of the queue and when
 (queue-root-cause S20 to S27). Today it says how many lines of each input a scope may read: every input passes one fence
 (`lib/step_report.py`), which leaves out and counts a line whose owner it cannot name, and hands a confidential scope's
 lines to that scope's name alone. It prints counts, never a repo, a path or a line's text, and refuses (exit 3) where the
-scope registry does not read.
+scope registry does not read. The queue's own moves log keeps 14 days, so `step-report capture` saves a dated copy of this
+host's logs and of that log (`lib/step_capture.py`): `install.sh --schedule-captures` takes two a week, on every host and
+builder login that writes the queue. The report joins the captures it is given, one row a line, and says whether they hold
+the whole window: every host that wrote in it captured before it opened and ten minutes or more after it closed, its own
+ledger lines audited.
 `day-report` is the daily report of sessions (the issue loop's S5): the owner's own beside the ones a launcher started,
 each with its reason, cost (list and effective), outcome and pull request, from usage-report's day CSVs, dispatch's run
 records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read

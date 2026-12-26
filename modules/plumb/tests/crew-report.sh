@@ -509,6 +509,33 @@ printf 'org.old.claude\n' > "$T/ucfg/wharf-runs/label-prefix-previous"; : > "$T/
   || bad "usage job: --remove-usage leaves the old prefix's job" "$(ls "$T/la") $(cat "$STUB_LAUNCHCTL_LOG")"
 rm -f "$T/ucfg/wharf-runs/label-prefix-previous"
 
+# step-report's captures (queue-root-cause S21), on a Mac and off one
+CLABEL=dev.regatta.plumb.step-capture
+for o in Darwin Linux user; do   # user: a Mac's builder login, which has no gui domain
+  dom=gui; [ "$o" != user ] || { dom=user; mkdir -p "$T/ucfg/wharf-runs"; echo user > "$T/ucfg/wharf-runs/launchd-domain"; }
+  : > "$STUB_LAUNCHCTL_LOG"; out=$(UOS=${o/user/Darwin} uinst --schedule-captures); urc=$?
+  [ $urc = 0 ] && grep -q "bootstrap $dom/$(id -u) $T/la/$CLABEL.plist" "$STUB_LAUNCHCTL_LOG" && ok "captures job: loaded ($o)" || bad "captures job: loaded ($o)" "$out"
+  python3 - "$T/la/$CLABEL.plist" "$JOB" "$T/ucfg" "$dom" <<'PY' && ok "captures job: the main checkout's step-report capture, twice a week and at load ($o)" || bad "captures job: plist ($o)" "see the python error above"
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+assert p["ProgramArguments"] == ["/usr/bin/python3", sys.argv[2] + "/bin/step-report", "capture"], p["ProgramArguments"]
+assert p["StartCalendarInterval"] == [{"Weekday": d, "Hour": 5, "Minute": 20} for d in (1, 4)] and p["RunAtLoad"] is True, p
+assert p["EnvironmentVariables"]["REGATTA_CONFIG"] == sys.argv[3], p["EnvironmentVariables"]
+assert (p.get("LimitLoadToSessionType") == "Background") == (sys.argv[4] == "user"), p
+PY
+  out=$(UOS=${o/user/Darwin} uinst --remove-captures)
+  [ ! -e "$T/la/$CLABEL.plist" ] && grep -q "bootout $dom/$(id -u)/$CLABEL" "$STUB_LAUNCHCTL_LOG" && ok "captures job: removed ($o)" || bad "captures job: removed ($o)" "$out"
+done
+rm -f "$T/ucfg/wharf-runs/launchd-domain"
+mkdir -p "$T/own-common"; echo 'x = 1' > "$T/own-common/common.py"
+out=$(cd "$T/own-common" && UOS=Darwin uinst --schedule-captures); urc=$?
+[ $urc = 0 ] && [ -e "$T/la/$CLABEL.plist" ] && ok "captures job: scheduled from a folder with a common.py of its own" || bad "captures job: scheduled from a folder with a common.py of its own" "$urc $out"
+out=$(UOS=Darwin uinst --remove-captures)
+# plumb alone, the core gone: the job still comes off
+mkdir -p "$T/lone-plumb"; cp -R "$D/install.sh" "$D/lib" "$T/lone-plumb/"; : > "$T/la/$CLABEL.plist"; : > "$STUB_LAUNCHCTL_LOG"
+out=$(env -u REGATTA_HOME HOME="$T/lone-plumb" REGATTA_CONFIG="$T/lone-plumb/cfg" PLUMB_OS=Darwin PLUMB_LAUNCH_DIR="$T/la" PLUMB_LAUNCHCTL="$T/launchctl" sh "$T/lone-plumb/install.sh" --remove-captures 2>&1); urc=$?
+[ $urc = 0 ] && [ ! -e "$T/la/$CLABEL.plist" ] && grep -q "bootout gui/$(id -u)/$CLABEL" "$STUB_LAUNCHCTL_LOG" && ok "captures job: removed with no core" || bad "captures job: removed with no core" "$urc $out"
+
 # no systemd-launchctl to unload with (wharf-runs absent beside the module): --remove-usage refuses, the plist stays
 : > "$T/la/org.example.claude.usage.plist"
 # a copy of install.sh with no wharf-runs beside it (as a lone module would sit)
