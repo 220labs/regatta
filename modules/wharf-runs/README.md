@@ -1496,7 +1496,9 @@ user's home, `.gemini`, `.codex`, `.claude`, `.claude.json`, config dir and
 host row `<host>-agy` (agy-linux-host): it writes the node's
 `wharf-runs/slot-share` (`/var/lib/regatta-slots`) and runs `builder-host make
 antigravity` through the node user's sudo, with no `--cap`: an existing builder run-cap row stays, and a new one
-takes the owner's `wharf-runs/run-cap` row for the builder's row, else the node's own. Where the
+takes the owner's `wharf-runs/run-cap` row for the builder's row, else the node's own (neither: none is seeded, and
+the row is held until the table names one). `up` then delivers the agy builder's sign-ins (`account-tokens`) and judges
+it: its walk row, its feature, its pre-flight; the node's 5-minute pass tests a held row again about hourly. Where the
 node's `wharf-runs/builder-gh-as` names one, it shares that gh account with the builder (the
 owner's word; without it gh and the clone stay owed). `builder-host`'s Linux road
 reads the user step 8 made (never makes it), gives the builder its config dir, its

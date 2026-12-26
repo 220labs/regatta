@@ -6218,7 +6218,7 @@ printf 'main\n' > "$(cfg_own wharf-runs/nodes/box-b/logins)"
 mkdir -p "$T/node-core/modules/wharf-runs/node" "$T/node-fenced/.config/regatta/wharf-runs/node" "$T/peer-mac/.config/regatta"
 echo "$T/node-core" > "$T/node-fenced/.config/regatta/home"
 printf 'seat-tok\n' > "$T/node-fenced/.config/regatta/wharf-runs/node/logins"
-printf '#!/bin/sh\necho linked > "%s/linked-flag"\n' "$T/node-fenced" > "$T/node-core/modules/wharf-runs/node/link-logins"
+printf '#!/bin/sh\necho "linked ${NODE_UP_NO_RETEST:-}" > "%s/linked-flag"\n' "$T/node-fenced" > "$T/node-core/modules/wharf-runs/node/link-logins"
 chmod +x "$T/node-core/modules/wharf-runs/node/link-logins"
 cat > "$T/tok-ssh" <<'EOF'
 #!/bin/sh
@@ -6242,6 +6242,7 @@ hasnt "$T/tok-ssh.calls" "box-b-ssh" "…unfenced node (seat-tok not in logins) 
 check "$(cat "$T/peer-mac/.claude-acct-tok/.oauth-token") $(cat "$T/node-fenced/.claude-acct-tok/.oauth-token")" "$TOKVAL $TOKVAL" "…peer Mac and fenced node received .oauth-token"
 check "$(if test -f "$T/node-fenced/linked-flag"; then echo 0; else echo 1; fi) $(if test -e "$T/node-fenced/.config/regatta/lighthouse/accounts.json"; then echo 0; else echo 1; fi)" "0 1" \
   "…node ran link-logins and never wrote its walk (node-up's own, under its narrowing)"
+check "$(cat "$T/node-fenced/linked-flag")" "linked 1" "…told to test no held builder in that call, which takes minutes"
 has "$T/out" "yard-node up" "…and names node-up's road for the walk's missing row"
 has "$T/tok-ssh.calls" '/.local/bin:$PATH" python3 -c' "…the far command puts the login's .local/bin first, where claude lives (a plain ssh login lacks it)"
 # a Mac keeps its own yard node's settings under wharf-runs/node/: on a peer Mac that folder never makes it a node
@@ -7111,7 +7112,7 @@ rm_own "$T/link-real"
 mkdir -p "$T/lnode-user" "$T/lnode-cfg/wharf-runs/node" "$T/lnode-cfg/lighthouse" "$T/lnode-cfg/regatta" "$T/lnode-core/modules/wharf-runs/node" "$T/lnode-site"
 ln -sfn "$HOME/projects/privy/_secrets" "$T/lnode-cfg/regatta/secrets"
 echo "$T/lnode-core" > "$T/lnode-cfg/home"
-printf '#!/bin/sh\necho linked > "%s/lnode-linked"\n' "$T" > "$T/lnode-core/modules/wharf-runs/node/link-logins"
+printf '#!/bin/sh\necho "linked ${NODE_UP_NO_RETEST:-}" > "%s/lnode-linked"\n' "$T" > "$T/lnode-core/modules/wharf-runs/node/link-logins"
 chmod +x "$T/lnode-core/modules/wharf-runs/node/link-logins"
 printf 'seat-orca\nseat-fx-in\n' > "$T/lnode-cfg/wharf-runs/node/logins"
 printf '{"accounts": [{"label": "seat-orca", "provider": "claude", "home": "~/.claude-orca-node"}]}\n' > "$T/lnode-cfg/lighthouse/.accounts.json.node"
@@ -7139,6 +7140,7 @@ has "$T/out" "seat-fx-out@nodebox: skipped" "…unfenced fixed-home row skipped 
 check "$(LNAT --local)" 0 "Linux-node --local delivers fenced rows and runs link-logins instead of account add"
 check "$(if test -f "$T/lnode-linked" && ! test -e "$T/lnode-user/.claude-fx-out"; then echo 0; else echo 1; fi)" 0 \
   "…local node ran link-logins and left unfenced home untouched"
+check "$(cat "$T/lnode-linked")" "linked 1" "…told the same on the node itself"
 ln -s "$T" "$T/lnode-user/.claude-orca-node/skills"
 check "$(LNAT --check --local)" 0 "Linux-node --check --local exits 0 after delivery without demanding account add"
 has "$T/out" "seat-orca@nodebox: ok" "…fenced via: orca row checks ok on local node"

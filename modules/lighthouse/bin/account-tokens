@@ -451,7 +451,9 @@ def write_local_token(label, row_home, tok, mint_ts, orca_profile=False, provide
             ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
             if ll and ll.is_file():
                 step = "link-logins"
-                wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                # node-up tests no held builder in this call: that takes minutes, and the timer's pass does it
+                wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                       env=dict(os.environ, NODE_UP_NO_RETEST="1"))
         elif not orca_profile and not is_def and not home_wired(h) and (BIN / "account").is_file():
             step = f"account add {label} --no-login"
             wired = subprocess.run([sys.executable, str(BIN / "account"), "add", label, "--no-login"],
@@ -720,7 +722,9 @@ try:
         ll = core_root / "modules" / "wharf-runs" / "node" / "link-logins" if core_root else None
         if ll and ll.is_file():
             step = "link-logins"
-            wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            # node-up tests no held builder in this call: that takes minutes, and the timer's pass does it
+            wired = subprocess.run(["sh", str(ll)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                                   env=dict(os.environ, NODE_UP_NO_RETEST="1"))
     else:
         acct = core_root / "modules" / "lighthouse" / "bin" / "account" if core_root else None
         if add_owed():

@@ -43,6 +43,22 @@
   hourly limit waits for the reset the reply names, where three short tries used to park it for a person. A vendor
   build waits up to 65 minutes and, still refused, is queued again by itself for the reset, its work kept; a Claude
   build waits up to 25 in the call, then sleeps to the reset and prepares again (`build-review prepare` exits 75).
+- agy-node-ready (2026-12-25): a node's Antigravity builder takes builds after `yard-node up`, or the `up` fails and says
+  why. `up` now delivers the builder's sign-ins from the vault itself (`account-tokens`), then judges the builder end to
+  end: its login's row in the node's walk, its feature, and the build road's own pre-flight. A FAIL there never pauses the
+  node's other claims, and a spent usage limit is `owed`. `yard-node check --node`/`--all` reads the same, and names a
+  builder's cap that differs from the node's table. A node heals itself between `up`s: its 5-minute pass writes the
+  missing row of a login that has become a full one, and tests a builder it held again about hourly, giving the feature
+  back once `builder-host`'s check passes (`builder-host feature`, new). A row or feature a person switched off stays off.
+  So does a login an `up` declined (`node/agy-declined`), until an `up` that names it and whose tenancy handover stood; a
+  node writes no missing row before its first `up` on this version, which starts that record.
+  A first make on a node whose table names no cap yet seeds none, where it seeded a 1 that then stood for good.
+  An `up` sends no sign-in, full login or decline for a login its fence leaves out; a confined login's route still goes to
+  a shared node, which may hold a row of its own for it, and never to a scope node that holds the login back. A builder that waits for its sign-in on an
+  ephemeral node is `owed`, and a node with no agy builder user is sent no sign-in. A re-test ends itself on root's side
+  before node-up gives it up, and none runs in the `link-logins` call an `account-tokens` delivery waits 60 s for.
+  `builder-host check` fails a Mac builder's sweep still installed at the `Background` class (`tests/node.sh`,
+  `tests/test_builder_host.sh`).
 - finish-evidence-redo S6 (2026-12-25): a fix round its review loop prepared lands on any host, whatever that host's
   landing switch says. The preparation takes the round's brief off the tip, where the queue and the claim looked for it;
   the put and the claim now also judge it against the preparation's own brief commit, from the evidence on origin or the

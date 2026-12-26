@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `account-tokens` tells the `link-logins` it runs on a node to test no held builder (`NODE_UP_NO_RETEST`): that test takes
+  minutes, and the call is given 60 s, so a delivered token could be reported as failed (agy-node-ready).
 - The overdraw note names the repo in every scope. The logbook issue used to say "(not named here)" for a confidential
   scope's repo; it now gives the repo's name, a worktree's by its repo. The job, the path and the other logins' skip reasons
   stay out, and `overdraw.jsonl` keeps them on the host. The owner, 2026-12-25: "Names themselves are never confidential."
