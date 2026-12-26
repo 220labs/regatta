@@ -371,7 +371,7 @@ STATES = {name: {"word": word, "mover": mover, "bound": bound, "move": move} for
     ("waits", None, BEFORE, OVERDUE, "the branch it waits on lands"),
     ("room", None, HOST, OVERDUE, "the hold on it lifts, then a host claims it"),
     ("diverged work", None, OWNER, OVERDUE, "a person settles its two copies, then a put"),
-    ("redraw", None, TUG, MOVE_BOUND, "the dispatch host's sweep draws its arm again"),
+    ("redraw", None, TUG, MOVE_BOUND, "the sweep that judges it draws its arm again"),
     ("migrating", None, OWNER, OVERDUE, "a person's put, or its wake, clears the job parked in its scope's store"),
     ("claimed", None, HOST, 30 * 60, "its run starts"),
     ("expired", "requeue", TUG, MOVE_BOUND, "its reservation is freed and it is queued again"),
