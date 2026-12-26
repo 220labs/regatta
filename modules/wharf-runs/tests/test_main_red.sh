@@ -6,7 +6,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/seat" "$T/config/regatta"
 printf '%s\n' "$T/logs" > "$T/config/regatta/log-dir"
-echo "one bounded answer from GitHub Actions (park-wakes-redo S41): tests/test_ci_actions.py"
+echo "bounded answers and whole listings from GitHub Actions (park-wakes-redo S41, S42): tests/test_ci_actions.py"
 TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" python3 -B "$M/tests/test_ci_actions.py"
 env -i PATH="$PATH" TMPDIR="$T" HOME="$T/seat" REGATTA_CONFIG="$T/config" PYTHONDONTWRITEBYTECODE=1 \
   python3 -B - "$M" "$T" <<'PY'

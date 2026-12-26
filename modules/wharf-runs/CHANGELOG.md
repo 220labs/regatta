@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- park-wakes-redo S42 (2026-12-26): `bin/ci_actions.py` lists what GitHub Actions holds, whole or `Unknown`. `runs` gives a
+  workflow's runs for one event by exact head or by an inclusive window of creation times, and halves a window past
+  GitHub's 1,000 rows into disjoint seconds whose runs must add up to it (GitHub's own count stops at 2,500, so there
+  they may be more); `around` is the comparison's window, a week either side of a failure and none past now. `run`,
+  `attempts`, `jobs`, `statuses` and `check_runs` give the rest, pending and failed rows too. A count that changes, a page
+  that is not full, a repeated id or a row that was not asked for refuses the whole listing. One `Actions` starts gh 120
+  times at most, `json`, `job` and `log` included. Nothing calls it yet (`tests/test_ci_actions.py`).
 - park-wakes-redo S23 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): `redrive.py` adds fenced overdue card
   reservations (`CARD_PENDING_TTL`, `CLOSES["card"]`, `card_mark`, `carded`, `_relay_state`, `_card`, `_close_card`,
   `_card_kept`, `_issue_card`) and `dispatch-queue`'s `park_card` accepts `overdue=False, mark=None` and returns
