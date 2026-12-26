@@ -5132,9 +5132,11 @@ def _on_github(repo, url):
     import shlex
     try:
         cmd = os.environ.get("GIT_SSH_COMMAND") or subprocess.run(
-            ["git", "-C", str(repo), "config", "core.sshCommand"], capture_output=True, text=True, timeout=10).stdout.strip()
+            ["git", "-C", str(repo), "config", "core.sshCommand"], capture_output=True, text=True, timeout=10,
+            stdin=subprocess.DEVNULL).stdout.strip()
         argv = shlex.split(cmd) or [os.environ.get("GIT_SSH") or "ssh"]   # git runs GIT_SSH unsplit, a program
-        r = subprocess.run([*argv, "-G", host], capture_output=True, text=True, timeout=10)
+        r = subprocess.run([*argv, "-G", host], capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL)   # the caller's may be a body it has yet to send
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     names = [l.split(None, 1)[1].strip() for l in r.stdout.splitlines() if l.lower().startswith("hostname ")]

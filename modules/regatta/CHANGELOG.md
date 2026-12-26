@@ -14,6 +14,8 @@
   output or written file, a step left `owed` that is no person's, a second run that writes, a rollback or a removal that leaves
   something behind, or two homes that end unlike. It refuses a disk that records no reads. Unsigned releases get a key made for the run;
   a signed one is judged as it lies, by the release key. `tests/agy-kit.sh` runs its cases.
+- `common._on_github` gives the `git` and `ssh -G` it asks about an ssh alias no stdin, so neither can read what the caller
+  was sent (vendor-github-parity-redo S11, 2026-12-25).
 - `settings/models.json`: `lighthouse.judge.codex` and `lighthouse.judge.antigravity`, the two vendors `ops judge` has read a
   bug whose file changed since it was filed (issue-loop S28). `regatta role desk --check` knows its job.
 - The suites of `jev`, `gate`, `cost` and `secrets` move in from the layer (`tests/<name>.sh`), each on a config dir of its

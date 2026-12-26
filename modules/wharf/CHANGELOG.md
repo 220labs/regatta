@@ -221,6 +221,17 @@
 - `github-repo`'s first push may take 30 minutes, not two: it carries a whole history, and one cut at that bound says the push
   failed, with no traceback (test-env S21, 2026-12-22).
 
+- vendor-github-parity-redo S11 (2026-12-25): the gh gate, still dormant, judges calls on a host whose registry holds a
+  confidential scope, where it refused each one. The scope is open only where every repository the run record says a
+  session started in is inside it, judged by the entry's text and never by where its path leads now. Else a call refuses that names one of its repositories in its words, `GH_REPO` or,
+  where neither that nor `-R` names a repository, the folder's remotes and `gh-resolved` keys; and so do `--search`, `--org`, a blank or a
+  parenthesis in a list's filter, `pr create --head OWNER:branch`, a `repo` verb's repository without its owner, a
+  discussion named by a comment's ID, `skill publish` with a folder named, a verb that may run git where git's url
+  rewrites turn one repository's address into another's, a clone given a git flag off a short list (its depth, branch,
+  filter and output), and a clone or an `extension` verb where a remote in the login's own git config names one of the
+  scope's. GitHub is asked nothing, so a former name or a fork passes, as before the gate. `{owner}` and `{repo}` in
+  `gh api` are the one repository on github.com the folder's remotes name. A call that names no repository refuses
+  where git does not answer, a verb on the host's own login apart (but `extension` under a fence).
 - vendor-github-parity-redo S13 (2026-12-25): `gate/gh`, the gh gate's frame, dormant (nothing puts it on PATH before
   S4). A `gh` started by name is judged from its final words and the files they name, then the next gh on PATH runs. Its
   context is the run record alone: the caller's environment moves neither the record, the registry nor the login's
