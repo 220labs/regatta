@@ -388,9 +388,6 @@ class AttendedLoop(unittest.TestCase):
         self.git("branch", "-m", "main", "trunk")
         refused("no main here")
         self.git("branch", "-m", "trunk", "main")
-        self.git("remote", "add", "origin", "https://github.com/some-one/theirs.git")
-        refused("the registry lists as its owner's")
-        self.git("remote", "set-url", "origin", "https://github.com/our-org/thing.git")
         self.call("start")
 
     def test_origin_is_ours_by_its_owner_and_every_address(self):
@@ -417,13 +414,11 @@ class AttendedLoop(unittest.TestCase):
     # ---- the text
 
     def text_for(self, origin=None, at=None):
-        """The text for this session, a guest's too: its refusal is lifted here, as S4 will."""
-        loop = self.common.load_source("attended_test_loop", str(ROOT / "modules/wharf-runs/lib/review_loop.py"))
+        """The text for this session, an ORIGIN on GitHub given first."""
         if origin:
             self.git("remote", "add", "origin", "https://github.com/%s.git" % origin, at=at)
             self.git("update-ref", "refs/remotes/origin/main", "main", at=at)
-        with patch.object(loop, "foreign", return_value=None):
-            return loop.attended_prompt(self.br, str(at or self.repo))
+        return self.call("prompt", at=at)
 
     def test_the_text_is_a_builds_loop_and_none_of_its_ends(self):
         values = {k: "V" for k in ("brief", "p_check", "p_review", "rv_answer", "rv_cap", "rv_file", "rv_gate", "rv_main", "rv_route")}
@@ -573,10 +568,6 @@ class AttendedLoop(unittest.TestCase):
             self.assertIn("review-gate is not installed here", self.call("prompt", rc=2))
         with patch.object(self.br, "core", return_value=None):
             self.assertIn("core does not load", self.call("prompt", rc=2))
-        self.git("remote", "add", "origin", "https://github.com/some-one/theirs.git")
-        why = "origin is no repo the registry lists as its owner's"
-        self.assertIn(why, self.call("prompt", rc=2))
-        self.assertIn(why, self.call("start", rc=2))   # one read for both
 
     # ---- the slice
 
@@ -1228,6 +1219,347 @@ class AttendedLoop(unittest.TestCase):
         self.call(*CLEAN)
         (self.repo / "TODO.md").write_text("- b\n")
         self.assertIn("uncommitted changes", self.call(*END, rc=2))
+
+    # ---- a guest clone, the handover read and a vendor's session (S4)
+
+    def guest(self, address="https://github.com/some-one/theirs.git"):
+        """(clone, its origin's folder): an origin that answers and takes a push, by an address that is not ours."""
+        near = self.pair()[0]
+        bare = self.git("config", "--get-regexp", r"^url\.", at=near).split(".", 1)[1].rsplit(".insteadof", 1)[0]
+        self.git("config", "url.%s.insteadOf" % bare, address, at=near)
+        self.git("config", "remote.origin.url", address, at=near)
+        self.git("fetch", "-q", "origin", "main:refs/remotes/origin/main", at=near)
+        return near, bare
+
+    def kinds_at(self, bare):
+        """The kinds on the round ref ORIGIN holds, [] for no ref of ours of any kind."""
+        refs = self.git("for-each-ref", "--format=%(refname)", at=bare).split()
+        if not [x for x in refs if not x.startswith("refs/heads/")]:
+            return []
+        return self.refs_words(at=bare)
+
+    def test_an_attended_loop_leaves_nothing_on_an_origin_that_is_not_ours(self):
+        ours = "https://github.com/our-org/thing.git"
+        for name, address, registry in (("unlisted", "https://github.com/some-one/new.git", OURS),
+                                        ("a guest's", "https://github.com/some-one/theirs.git", OURS),
+                                        ("a torn registry", ours, "{torn"), ("ours", ours, OURS)):
+            with self.subTest(name), self.online() as net:
+                self.repo = self.new_repo()
+                self.repo, bare = self.guest(address)
+                (self.t / "repos.json").write_text(registry)
+                said = self.call("start")
+                self.assertEqual("stays in this clone" in said, name != "ours")
+                self.reviewed()
+                self.call(*self.found(fixed="0"))
+                self.assertEqual("nothing else reviews the branch where origin is not ours" in self.call("end", "--outcome", "held", "--why", "q"),
+                                 name != "ours")
+                self.assertIn("nobody answered it", self.start_as("two", rc=2))   # met in its own clone still
+                self.start_as("two", "--go-on", "go on")
+                want = ["round", "stop", "continue"]
+                self.assertEqual(self.refs_words(), want)
+                self.assertEqual(self.kinds_at(bare), want if name == "ours" else [])
+                self.assertEqual(net.called, name == "ours")   # nor is it asked
+                self.assertEqual("may be published" in self.br.move_reader(self.repo, self.repo, "HEAD", "main", "attended"),
+                                 name != "ours")
+                self.covers()   # no verb of the loop's: it reads origin as a build's does, and sends no guest anything
+                self.assertEqual(self.kinds_at(bare), want if name == "ours" else [])
+
+    def test_a_builds_round_ref_goes_to_a_guest_origin_until_an_attended_loop_wrote_on_it(self):
+        self.repo, bare = self.guest()
+        with self.online():
+            self.reviewed("build")
+            self.call(*CLEAN, phase="build")
+            self.assertEqual(self.kinds_at(bare), ["round"])
+            self.call(*END, phase="build")
+            self.assertEqual(self.kinds_at(bare), ["round", "clean"])
+            with self.as_session("person"):
+                self.clean_loop()
+            with self.as_session("later"):   # its push would carry the attended loop's commits too
+                self.reviewed("build")
+                self.assertIn("was not pushed: its origin does not read as ours", self.call(*CLEAN, phase="build"))
+                self.assertIn("not pushed to origin", self.br.append(   # what park reads before it dispatches
+                    str(self.repo), BRANCH, "a count", "park session=later n=1", pushed=True)[1])
+            self.assertEqual(self.refs_words(), ["round", "clean"] * 2 + ["round", "park"])
+            self.assertEqual(self.kinds_at(bare), ["round", "clean"])
+
+    def test_an_attended_start_sends_no_guest_a_builds_unpushed_rounds(self):
+        self.repo, bare = self.guest()
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")   # origin out of reach
+        with self.online(), self.as_session("person"):
+            self.call("start")
+        self.assertEqual(self.kinds_at(bare), [])
+
+    def test_a_torn_registry_hides_no_other_hosts_stop_from_finish(self):
+        near, far = self.pair()
+        with self.online():
+            self.clean_loop(at=near)
+            self.git("fetch", "-q", "origin", "+refs/build-review/*:refs/build-review/*", at=far)
+            self.br.append(str(far), BRANCH, "elsewhere", "stop session=other source=attended outcome=cap", push=True)
+            (self.t / "repos.json").write_text("{torn")
+            self.br._ATTENDING.clear()   # autofinish-run's own load of the file, which ran no verb
+            with patch.object(self.br, "audit_draw", return_value=(False, 50, 0)):
+                self.assertFalse(self.br.covers(str(near), "main", audit=False, sync=False)[0])
+            self.assertIn("a loop stopped after it (cap", self.covers(at=near)[1])
+
+    def handoff(self, *args, at=None):
+        with patch.object(self.br, "net", side_effect=AssertionError("a fetch")), \
+                patch.object(self.br, "_ls_remote_origin", side_effect=AssertionError("a read of origin")):
+            rc, out = self.run_verb("covers", "--handoff", *args, phase="build", at=at)
+        return rc == 0, out
+
+    def test_the_handover_read_takes_what_the_last_review_read(self):
+        self.assertIn("no review loop is recorded", self.handoff()[1])
+        self.work("TODO.md", "- a line\n")
+        self.call("start")
+        self.reviewed()
+        self.call(*CLEAN)
+        self.assertIn("never ended", self.handoff()[1])
+        self.call(*END)
+        for who in ("me", "another"):
+            with self.as_session(who):
+                self.assertEqual(self.handoff()[0], True, self.handoff()[1])
+        ended = self.git("rev-parse", "HEAD")
+        said = json.loads(self.handoff("--json")[1])
+        self.assertEqual((said["covered"], said["tip"], said["base"]), (True, ended, "main"))
+        (self.repo / "new.py").write_text("x")
+        self.assertIn("uncommitted changes", self.handoff()[1])
+        (self.repo / "new.py").unlink()
+        for name, text in (("app.py", "value = 9\n"), ("TODO.md", "- another\n"), ("test_x.py", "x\n")):
+            with self.subTest(name), self.as_session("another"):   # a commit of another's too
+                self.work(name, text)
+                self.assertIn("the branch changed since", self.handoff()[1])
+                self.git("reset", "-q", "--hard", ended)
+        self.git("commit", "-q", "--amend", "-m", "one curated commit")
+        for how in (("rebase", "-q"), ("merge", "-q", "--no-edit")):
+            self.main_moves("other-%s.py" % how[0], "other = 1\n", how)
+            self.assertEqual(self.handoff()[0], True, self.handoff()[1])
+
+    def test_a_clean_end_at_the_cap_over_an_unread_move_is_no_handover(self):
+        one = {"name": "small", "build_loop": True, "round_cap": 1}
+        for name, text in (("app.py", "value = 2\n"), ("TODO.md", "- a line\n")):
+            with self.subTest(name), patch.object(self.br, "review_lane", return_value=one):
+                self.repo = self.new_repo()
+                self.call("start")
+                self.reviewed()
+                self.call(*CLEAN)
+                self.work(name, text)
+                self.call(*END)
+                self.assertIn("ended clean over a change no review read", self.handoff()[1])
+
+    def test_a_fix_below_the_bar_is_the_one_move_a_handover_takes(self):
+        def loop(*moves):
+            self.repo = self.new_repo()
+            (self.repo / "docs").mkdir()
+            self.work("docs/a.md", "one\n")
+            self.call("start")
+            self.reviewed()
+            for name in moves:
+                self.work(name, "two\n")
+            self.call(*self.found("docs/a.md", "D"))
+            self.call(*END)
+        loop("docs/a.md")
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        self.assertIn("but for its fixes below the bar in docs/a.md", self.handoff()[1])
+        with patch.object(self.br, "gated_paths", return_value=("docs/a.md",)):
+            self.assertIn("ended clean over a change no review read", self.handoff()[1])
+        self.work("docs/a.md", "three\n")   # after the end: no fix of that round's
+        self.assertIn("the branch changed since", self.handoff()[1])
+        for name in ("evil.py", "TODO.md"):   # beside the fix, a file its finding does not name
+            with self.subTest(name):
+                loop("docs/a.md", name)
+                self.assertIn("ended clean over a change no review read", self.handoff()[1])
+
+    def test_a_submodule_moved_after_the_end_is_seen_whatever_the_repo_ignores(self):
+        self.work(".gitmodules", '[submodule "dep"]\n\tpath = dep\n\turl = ./dep\n\tignore = all\n')
+        def dep(sha):
+            self.git("update-index", "--add", "--cacheinfo", "160000,%s,dep" % (sha * 40))
+            self.git("commit", "-qm", "dep")
+        dep("1")
+        (self.repo / "dep").mkdir()
+        self.clean_loop()
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        dep("2")
+        self.assertIn("the branch changed since", self.handoff()[1])
+
+    def test_mains_edit_beside_the_branchs_own_is_no_move(self):
+        text = "".join("line %d\n" % n for n in range(1, 20))
+        self.main_moves("near.py", text, ("rebase", "-q"))
+        self.work("near.py", text.replace("line 10\n", "ours\n"))
+        self.clean_loop()
+        self.main_moves("near.py", text.replace("line 13\n", "main's\n"), ("rebase", "-q"))
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+
+    def test_a_guests_last_round_says_what_a_change_past_its_review_costs(self):
+        self.assertIn("takes no change the last review did not read", self.text_for("some-one/theirs"))
+        self.assertNotIn("takes no change the last review did not read", self.text_for("our-org/thing", at=self.new_repo()))
+        with patch.object(self.br, "review_lane", return_value={"name": "small", "build_loop": True, "round_cap": 1}):
+            self.call("start")
+            self.reviewed()
+            self.work("app.py", "value = 2\n")   # an S3 fixed in passing
+            self.assertIn("the code moved since its review", self.call(*CLEAN))
+
+    def test_a_launched_build_runs_on_a_branch_whose_ref_stays_here(self):
+        self.repo, bare = self.guest()
+        with self.online():
+            self.clean_loop()
+            for said in ("dispatched trace on", "dispatch trace stands on"):
+                out = self.call("dispatched", phase="build")
+                self.assertIn(said, out)
+                self.assertIn("stays on this clone's round ref", out)
+            self.assertEqual(self.br.split_strict(str(self.repo), BRANCH, {"agent": "codex"}, "build"), (False, None))
+        self.assertEqual(self.kinds_at(bare), [])
+
+    def test_a_parks_land_says_its_ref_stays_here(self):
+        self.repo, bare = self.guest()
+        with self.online(), patch.object(self.br, "review_lane", return_value={
+                "name": "small", "build_loop": True, "round_cap": 1}):
+            self.clean_loop()
+            self.reviewed("build")
+            self.work("app.py", "value = 9\n")
+            self.call(*self.found(), phase="build")
+            self.call("end", "--outcome", "cap", phase="build")
+            out = self.call("park", phase="build")
+        self.assertIn("parked (land) at", out)
+        self.assertIn("the land stays on this clone's round ref", out)
+        self.assertEqual(self.refs_words()[-1], "land")
+        self.assertEqual(self.kinds_at(bare), [])
+
+    def test_a_registry_that_stops_reading_is_said(self):
+        self.repo = self.pair()[0]
+        with self.online():
+            self.call("start")
+            self.reviewed()
+            self.call(*self.found(fixed="0"))
+            (self.t / "repos.json").write_text("{torn")
+            self.assertIn("the round ref was not pushed", self.call("end", "--outcome", "cap"))
+        self.assertIn("the registry does not read", self.call("prompt"))
+
+    def test_a_base_that_goes_back_is_no_handover(self):
+        first = self.git("rev-parse", "main")
+        self.main_moves("mine.py", "x = 1\n", ("rebase", "-q"))   # on the local main alone, so no part of what is reviewed
+        self.clean_loop()
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        self.git("update-ref", "refs/remotes/origin/main", first)
+        self.assertIn("against origin/main it starts earlier", self.handoff()[1])
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+
+    def test_a_line_moved_past_a_rebase_is_no_handover(self):
+        lists = "# To do\n\n## Do\n\n%s- one\n\n## Never\n\n%s- two\n"
+        self.main_moves("TODO.md", lists % ("", ""), ("rebase", "-q"))
+        self.work("TODO.md", lists % ("", "- drop the table\n"))
+        self.clean_loop()
+        self.main_moves("other.py", "other = 1\n", ("rebase", "-q"))
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        self.work("TODO.md", lists % ("- drop the table\n", ""))
+        self.assertIn("the branch changed since", self.handoff()[1])
+
+    def test_a_handover_takes_what_the_text_has_the_session_do_after_a_clean_end(self):
+        (self.repo / "docs/handoff").mkdir(parents=True)
+        step = "- **S1 — a** — b · after: — · status: %s\n"
+        self.work("docs/plan.md", step % "not started")
+        self.work("docs/handoff/2026-12-24-work.md", "the brief\n")
+        self.clean_loop()
+        self.work("docs/plan.md", step % "done 2026-12-25 claude/h/work")
+        self.git("rm", "-q", "docs/handoff/2026-12-24-work.md")
+        self.git("commit", "-qm", "the brief off")
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+
+    def test_a_stopped_or_unread_loop_hands_nothing_over(self):
+        self.stop()
+        self.assertIn("ended held", self.handoff()[1])
+        self.repo = self.new_repo()
+        self.clean_loop()
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "stop session=o source=attended outcome=cap", push=False)
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "continue session=o by=user source=attended", push=False)
+        self.assertIn("a loop stopped after it (cap, on the round ref)", self.handoff()[1])
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "clean session=o source=attended", push=False)
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        with patch.object(self.br, "armed_since_continue", return_value=1):
+            self.assertIn("an armed rule nobody answered", self.handoff()[1])
+        with patch.object(self.br, "local_trailers", return_value=None):
+            self.assertIn("round ref does not read", self.handoff()[1])
+        d = self.record()
+        d["rounds"][0]["open_s1"] = 1
+        self.br.save(self.repo / ".git/claude/build-review-attended.json", d)
+        self.assertIn("left 1 S1", self.handoff()[1])
+        d["rounds"][0].update(open_s1=0, reviewed=None)
+        self.br.save(self.repo / ".git/claude/build-review-attended.json", d)
+        self.assertIn("which commit its last review read", self.handoff()[1])
+        (self.repo / ".git/claude/build-review-attended.json").write_text("{torn")   # the log's line still says clean
+        self.assertIn("build-review-attended.json does not read", self.handoff()[1])
+        self.repo = self.new_repo()
+        self.clean_loop()
+        self.br.append(str(self.repo), BRANCH, "elsewhere", "stop session=o source=attended outcome=cap", push=False)
+        ref = self.repo / ".git/refs/build-review" / BRANCH
+        for torn in ("garbage\n", "", None):
+            ref.write_text(torn) if torn is not None else ref.unlink()
+            self.assertIn("does not read, or holds no clean end", self.handoff()[1])
+
+    def test_a_handover_names_the_main_it_lacks(self):
+        self.clean_loop()
+        self.git("branch", "-m", "main", "trunk")
+        self.assertIn("no main here to read the change against (neither origin/main nor main names a commit)", self.handoff()[1])
+
+    def test_a_builds_loop_hands_over_on_the_same_terms(self):
+        self.reviewed("build")
+        self.call(*CLEAN, phase="build")
+        self.call(*END, phase="build")
+        self.assertTrue(self.handoff()[0], self.handoff()[1])
+        with patch.object(self.br, "oversight", return_value={"claude": 0}):
+            self.assertIn("claude word is 0", self.handoff()[1])
+        self.work("TODO.md", "- prose no review read\n")
+        self.assertIn("the branch changed since", self.handoff()[1])
+
+    def test_a_handover_takes_no_base_and_no_road(self):
+        for extra in (("--base", "main"), ("--road", "yard")):
+            with self.assertRaises(SystemExit) as got:
+                self.handoff(*extra)
+            self.assertEqual(got.exception.code, 2)
+
+    def test_a_vendors_session_keeps_its_loop_under_its_own_key(self):
+        key = "codex:0199-ab"
+        me = ("--session", key)
+        with patch.dict(os.environ):
+            os.environ.pop("CLAUDE_CODE_SESSION_ID")
+            self.assertIn("--session <cli>:<id>", self.call("start", rc=2))
+            state = self.repo / ".git/claude"
+            state.mkdir(exist_ok=True)
+            (state / self.common.OWNER_FILE).write_text(json.dumps({"session": key, "branch": BRANCH, "seen": time.time()}))
+            text = self.call("prompt", *me)
+            for line in re.findall(r"`(/[^`]*/build-review (?:start|cap|round|narrow|end) [^`]+)`", text):
+                self.assertIn(" --session " + key, line)
+            self.assertNotRegex(text, r"review-gate[^`]*--session")
+            self.call("start", *me)   # the hooks' own marker of it: no other session at work
+            self.assertEqual((self.record()["session"], self.record()["agent"]), (key, "codex"))
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "other"
+            self.assertIn("session codex:0199-ab is at work", self.call("start", rc=2))
+        self.assertEqual([self.br.short_session(k) for k in ("antigravity:0123456789", "0123456789", None)],
+                         ["antigravity:01234567", "01234567", ""])
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="0199-ab"):   # a bare id of the same letters
+            self.assertIn("keeps no open attended loop", self.call(*CLEAN, rc=2))
+        with patch.dict(os.environ, CLAUDE_CODE_SESSION_ID=""):
+            self.reviewed()
+            self.call(*CLEAN, *me)
+            for said in (self.call(*CLEAN, *me, rc=4), self.br.user_road(self.repo), self.br.no_attended_loop(self.repo)):
+                for line in re.findall(r"build-review (?:start|round|end) [^\n]*", said):
+                    self.assertIn(" --session " + key, line)
+            self.call(*END, *me)
+            self.assertTrue(self.handoff()[0], self.handoff()[1])
+            self.assertIn("vendor review credit is off", self.covers()[1])   # /finish: the owner's word on vendors
+
+    def test_a_session_key_is_a_vendors_and_an_attended_loops(self):
+        for args, phase in ((("start", "--session", "0199-ab"), "attended"), (("start", "--session", "claude:1"), "attended"),
+                            (("start", "--session", "codex:"), "attended"), (CLEAN + ("--session", "codex:1"), "build"),
+                            (CLEAN + ("--session", "codex:1"), "finish"), (("prompt", "--mode", "build", "--session", "codex:1"), "")):
+            with self.subTest(args=args, phase=phase), self.assertRaises(SystemExit) as got:
+                self.run_verb(*args, phase=phase)
+            self.assertEqual(got.exception.code, 2)
+        (self.repo / ".git/claude").mkdir()
+        (self.repo / ".git/claude/autofinish.json").write_text('{"session": "me"}')
+        self.assertIn("the landing's run", self.call("start", "--session", "codex:1", rc=2))
+        self.assertEqual(os.environ["CLAUDE_CODE_SESSION_ID"], "me")
 
     def test_prose_moved_within_its_file_is_an_edit(self):
         lists = "# To do\n\n## Do\n\n%s- one\n\n## Never\n\n%s- two\n"

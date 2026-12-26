@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
 import time
 
 TEMPLATE = Path(__file__).resolve().with_name("review-loop.md")
@@ -66,9 +67,8 @@ def attended_prompt(br, wt):
     if not top:
         raise ValueError("%s is no git checkout" % wt)
     common = br.core()
-    why = NO_CORE if common is None else foreign(br, top)
-    if why:
-        raise ValueError(why)
+    if common is None:
+        raise ValueError(NO_CORE)
     gate = common.tool("review-gate")
     if not gate:
         raise ValueError("wharf's review-gate is not installed here, and the loop plans and merges its reviews with it")
@@ -82,10 +82,13 @@ def attended_prompt(br, wt):
         fetch += " so that %s is current," % shlex.quote(ref) if fetched else (
             " (never fetched here: where that brings %s, print this text again and follow that one, which reads the change "
             "against it; where origin has none yet, go on)," % shlex.quote(ref))
-    values = dict(wt=at, base=shlex.quote(base), phase=br.ATTENDED, loop_phase=br.phase_flag(br.ATTENDED), gate_repo=" --repo " + at,
+    values = dict(wt=at, base=shlex.quote(base), phase=br.ATTENDED, loop_phase=br.phase_flag(br.ATTENDED), as_session=br.session_flag(), gate_repo=" --repo " + at,
                   p_review=shlex.quote(str(br.HERE / "build-review")), p_check=shlex.quote(str(br.HERE / "check")),
                   rv_gate=shlex.quote(str(gate)), p_keel=shlex.quote(str(common.tool("keel") or "keel")),
                   rv_cap=str(br.rounds_cap()), rv_file="", fetch=fetch)
+    if (br.git(top, "remote") or "") and common.registry_unreadable():
+        print("build-review: the registry does not read, so this is the text for a clone whose origin is not ours: mend it "
+              "and print the text again where the repo is ours", file=sys.stderr)
     return render({br.ATTENDED, "ours" if origin_ours(br, top) else "guest"}, values)
 
 
@@ -107,12 +110,12 @@ def start(br, wt, go_on=None):
         go_on_from(br, wt, branch, session, go_on, stop, tip, mine)
     elif stop:
         held = br.held_goes_on(wt, old, branch, session)
-        raise ValueError("%s. Tell the user what is open and why; on their word alone: build-review start %s --go-on "
-                         "'<their words>'%s" % (stop, wt, ", or this session's next round goes on in its held loop" if held
+        raise ValueError("%s. Tell the user what is open and why; on their word alone: build-review start %s%s "
+                         "--go-on '<their words>'%s" % (stop, wt, br.session_flag(), ", or this session's next round goes on in its held loop" if held
                                                 else ""))
     br.replace_record(wt, path, old, br.fresh_record(wt, branch, repo, session, br.ATTENDED), branch, repo, session)
     return "attended loop opened on %s; it reads %s...HEAD%s" % (
-        branch, base, "; origin's round ref did not read, so a stop made elsewhere is not known here"
+        branch, base, "; its origin does not read as ours, so the loop's record stays in this clone" if not origin_ours(br, wt) else "; origin's round ref did not read, so a stop made elsewhere is not known here"
         if br._SYNCED.get((str(wt), branch)) == "failed" else "")
 
 
@@ -136,7 +139,7 @@ def stopped(br, wt, branch):
     for stop in [t for t in stops if t["kind"] == "stop" or t in last]:
         taken = stop["kind"] == "cap" and any(t["kind"] == "park-taken" for t in ts[ts.index(stop):])   # its Cap park answered
         said.append("%s loop on %s, session %s's, ended %s and %s" % (
-            "an attended" if stop["kind"] == "stop" else "a build's", branch, (stop.get("session") or "?")[:8],
+            "an attended" if stop["kind"] == "stop" else "a build's", branch, br.short_session(stop.get("session") or "?"),
             stop.get("outcome") or "cap", "the round its owner's answer started has not ended clean" if taken else
             "nobody answered it"))
     return "; ".join(said) or None, tip
@@ -151,8 +154,8 @@ def go_on_from(br, wt, branch, session, words, stop, tip, mine):
     if not stop:
         raise ValueError("nothing is stopped on %s: run it without --go-on" % branch)
     if mine:
-        raise ValueError("this session's loop on %s is open still, and %s: end it first (build-review end %s --phase "
-                         "attended --outcome held, or diverging after an armed hit)" % (branch, stop, wt))
+        raise ValueError("this session's loop on %s is open still, and %s: end it first (build-review end %s%s "
+                         "--outcome held, or diverging after an armed hit)" % (branch, stop, wt, br.phase_flag(br.ATTENDED)))
     sha, why = br.append(wt, branch, "The user said to go on: " + said,
                          "continue session=%s by=user source=%s" % (session, br.ATTENDED), expect=tip)
     if not sha:
@@ -168,18 +171,16 @@ def refusal(br, wt, path, branch, repo, session):
     if who:
         return "this run is unattended (%s): its loop is its launcher's" % who
     if not session:
-        return "no CLAUDE_CODE_SESSION_ID: run it from the session that made the change"
+        return ("no CLAUDE_CODE_SESSION_ID: run it from the session that made the change (Codex's or Antigravity's: with "
+                "--session <cli>:<id>)")
     if br.landing_session(wt, session) or finishing(path.parent / "finishing"):
         return "a landing is under way in this checkout, and it keeps its own loop (--phase finish)"
     if branch in ("", "HEAD"):
         return "HEAD is on no branch, and a loop's record is a branch's: check out the work's branch first"
-    other = foreign(br, wt)
-    if other:
-        return other
     other = at_work(br, common, path, session)
     if other:
         return ("session %s is at work in this checkout (its last write is under %d hours old): let it end, or hand the "
-                "checkout over, first" % (other[:8], common.OWNER_TTL // 3600))
+                "checkout over, first" % (br.short_session(other), common.OWNER_TTL // 3600))
     base = br.base_ref(wt, repo)
     tip = br.git(wt, "rev-parse", "--verify", "-q", base + "^{commit}")
     if not tip:
@@ -214,13 +215,6 @@ def finishing(marker):
         return False
     except OSError:
         return True
-
-
-def foreign(br, wt):
-    """Why neither the loop nor its text opens in a checkout whose origin is not ours, or None (S4 drops this for both)."""
-    return None if origin_ours(br, wt) else (
-        "this checkout's origin is no repo the registry lists as its owner's, or the registry does not read: a review "
-        "leaves nothing of ours in someone else's repo")
 
 
 def origin_ours(br, wt):

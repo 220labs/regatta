@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- attended-review-split S4 (2026-12-25): the review loop a person's own session runs opens in a clone of someone else's
+  repo too, and sends that origin nothing: its round ref stays in the clone, neither fetched nor pushed, also where the
+  registry does not read. `build-review covers <checkout> --handoff` says whether a loop ended clean on exactly what HEAD
+  holds, prose and tests included, and its last review read it: the read before a publication no `/finish` follows.
+  `--session codex:<id>` or `antigravity:<id>` keeps the loop of a person's session in those CLIs under its own key.
 - hold-read-waits-reset (2026-12-25, issue [hold-read-waits-reset]): a build whose read of its pull request's hold meets GitHub's spent
   hourly limit waits for the reset the reply names, where three short tries used to park it for a person. A vendor
   build waits up to 65 minutes and, still refused, is queued again by itself for the reset, its work kept; a Claude

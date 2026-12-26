@@ -223,9 +223,8 @@ starts no run where that fails.
 
 A person's own session can run the same loop before `/finish`, as the phase `attended`
 (docs/attended-review-split-2026-12-22.md S11). `build-review start CHECKOUT` opens it against the repo's main, and
-refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, an origin that is not
-the registry's `owner_account`'s, and a branch with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show`
-take `--phase attended`, as review-gate's `plan` and `merge` do. The loop reviews the branch's prose as well as its code: a
+refuses, saying why, an unattended caller, a landing, a checkout another session is at work in, and a branch
+with nothing past main. Then `round`, `narrow`, `cap`, `end` and `show` take `--phase attended`, as review-gate's `plan` and `merge` do. The loop reviews the branch's prose as well as its code: a
 CHANGELOG line changed after a review owes a round, and main's own beside it does not (at the cap no round is left: the clean end takes it unread and says so). `covers` credits a clean one as it
 does a build's (S3), to the session that ran it too, so `/finish` skips its review of the same code; code changed since is
 reviewed again, bar a check's fix in tests/ alone. A stop on the round ref after it, another host's too,
@@ -236,8 +235,8 @@ reviewers, and which `/finish` skips stood on it.
 
 `build-review prompt CHECKOUT` prints that loop for the session to follow, from any folder of the checkout: the wrap-up and
 the pull request's text first, then `start`, the rounds with `--phase attended`, the check, and what to ask the user at a
-stop. It is a build's text less its preparation, park and next dispatch. It refuses, saying why, a checkout whose origin
-is not ours, as `start` does, a folder outside git, and a host without wharf's `review-gate`. No skill names it yet.
+stop. It is a build's text less its preparation, park and next dispatch. It refuses, saying why, a folder
+outside git and a host without wharf's `review-gate`. No skill names it yet.
 
 A loop that ends `cap`, `held` or `diverging` writes a `stop` on the branch's round ref, and `start` then opens no other,
 in any session, worktree or clone that reads that ref, until the user says so: `build-review start CHECKOUT --go-on "<their
@@ -247,6 +246,21 @@ own session may go on with its next round while the cap leaves one, or at the ca
 "land it as it is" included, or the owner's answer to the `Redesign?` item an unattended run wrote for it. The round ref reaches origin from a `claude/*` branch alone, so a stop on any other branch, or
 one whose push failed, is seen in its own clone only; and where origin's ref does not read, `start` opens on what the clone
 knows and says so. The user's words travel with the ref: whoever reads origin can read them.
+
+An attended loop runs in a guest clone too, one whose origin is not the registry's `owner_account`'s or a twin's owner's
+(S4). Nothing of it reaches that origin, and the loop asks it nothing: the round ref stays in the clone, so a stop made
+in another clone of the same repo is not seen. A registry that does not read counts every origin as a guest's. A build's
+round ref is pushed as before, until an attended loop has written on it; the push then says that it was not made.
+
+`build-review covers CHECKOUT --handoff` is the read before a publication no `/finish` follows: exit 0 only when the
+branch's newest loop, attended or a build's, ended clean, the checkout is clean, and HEAD holds what that loop ended on and its last review read,
+prose and tests included. Fixes below the bar in the files their findings name, plan steps stamped done and the branch's own briefs taken off are the only
+moves it takes; main moving on is none. A clean end at the cap over an unread change, which `/finish` would review, is no
+yes here. It fetches nothing. With `--json` it prints `covered`, `why`, `tip` and `base`, and the yes is that tip's alone.
+
+A Codex or Antigravity session a person sits at names itself, `--session codex:<id>` or `antigravity:<id>`, on `start`,
+`prompt`, `round`, `narrow`, `cap` and `end`; every command those print carries it. The loop is then that session's own,
+and `/finish` credits it only where the owner's word on that vendor's reviews allows, as for a build.
 
 Each build loop's end saves `coverage` in its worktree record and durable log: `version: 1`,
 `covered`, `why`, `at` (epoch seconds), `tip`, `base`, `base_tip`, `reviewed`, `code_hash` (the
