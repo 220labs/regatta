@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `navigate companions` installs its hourly job as `dev.220labs.navigate.companions`. `--install` and `--remove` first boot
+  out the job under its old label and delete its plist, so a Mac never runs two passes an hour; an old job that will not go
+  stops `--install` before it touches the new one, and `calendar --status` names it.
 - `bin/sparks`: the comment on the redaction taxonomy names the live `sparks.redact` row's threshold (0.5) beside the
   bench's 0.3, which it had given as the row's.
 - Sparks no longer drops an intake command for a pass ("could not start (PermissionError)") when macOS refuses the
