@@ -38,6 +38,10 @@ The same rows reach the standalone page, Markdown and Helm's Reports view; fence
 Open machine-class issues (S22) join beside them from the logbook's open list and lighthouse's shared class table:
 silent machine-class outages still open are listed on the page, Markdown and Helm's Reports view, with confidential
 scopes, guarded repos and unread-host rows counted and never named, and an unavailable read marked unread, never zero.
+Each repo's backlog line (backlog-flow S6) joins too: the desk's live takeable bugs against their bound, and beside it the
+filer's counts (`not_here` by reason, class B from a branch's own diff, findings left in a comment, refusals left unfixed).
+A count that did not read says unread. The desk keeps no row for a confidential or guarded repo and their filings stay in
+their own git dir, unread, so both are normally missing here; a stray row for one is counted, never named.
 The vendor builders' spend (S21) joins it beside the Claude spend: each Codex or agy run priced on the day it ended by its
 vendor's own ratio, labelled by vendor; a run that settles after its day's report was written is counted on the day it
 settles, named so, and the earlier day is never rewritten.

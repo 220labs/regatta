@@ -23,6 +23,16 @@
   bar a bare `*`, in every input: such a line read as open before. An open repo with the same name as the tail now reads as the
   scope's, and one in a folder of that name is left out as `conflict`. A capture also keeps what a landed proof says on an entry's departure
   (`proved`), whose answer a wake carried (`answered`), and that a line's step was cut (`cohort_out`).
+- backlog-flow S6 (2026-12-18): `day-report` (`lib/day_backlog.py`) gains the per-repo backlog bound line from the desk's
+  `ops-verdicts.jsonl` (`event: bound`, read on the desk's host via `roles.desk` or `lighthouse/ops-host`, locally or over
+  ssh through the fenced peer list, matching `ops_bound.line(row)` with `unread` printed as `unread`, never 0, and
+  flagging passes stale past 3 h or over bound two passes in a row), plus beside it the filer's counts from
+  `bug-filings.jsonl` across this host and open ssh peers (`not_here` by reason, own-diff class B, comment-left findings,
+  and per-`(repo, branch, key)` refusals judged unfixed via `todo_gate.paths_patch` against the branch or landed PR head,
+  null/missing patches unread). The desk keeps no row for a confidential or guarded repo and their private
+  `<git-common-dir>/claude/bug-filings.jsonl` files are never read, so both are normally missing here; a stray row for one
+  is counted and never named. `lib/day-report.html` renders the Backlog section.
+  Cases: `tests/day-backlog.sh`.
 - `trim judge` and `trim advise` now blame a thinly read new cohort's escapes floor only when it is also worse than its
   reference — the old cohort, else the four-week baseline (overhead-roi S14, D6-A). A crossed floor at or below its
   reference blames nothing, and a loosening with no readable reference reads `thin`, without masking a failing
