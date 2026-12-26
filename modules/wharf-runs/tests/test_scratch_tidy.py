@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """scratch-tidy's cases. Run by test_scratch_tidy.sh. Every case runs the real tool as a process against a scratch temp
-root (SCRATCH_TIDY_TMP), HOME and config dir, so none reads anything of the machine's, and each run is held to have left
-the temp root as it was. A file's ctime cannot be set back, so ages are made the other way: the tool's `time.time` is hours
-ahead. Every name is synthetic."""
+root (SCRATCH_TIDY_TMP), HOME, config dir and process table (SCRATCH_TIDY_PROC, a folder shaped as /proc), so none reads
+anything of the machine's, bar the two real-process cases of InUse, which read the real /proc, and each run is held to have left the temp root as it was. A file's ctime cannot be set back,
+so ages are made the other way: the tool's `time.time` is hours ahead. Every name is synthetic."""
 import hashlib
 import json
 import os
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -19,6 +20,7 @@ MOD = HERE.parent
 TOOL = MOD / "libexec" / "scratch-tidy"
 UID = os.getuid()
 HOUR = 3600
+BASE_MOUNT = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
 DROP = ("CLAUDE", "REGATTA", "AUTOFINISH", "HEADROOM", "DISPATCH", "ACCOUNT", "SCRATCH_TIDY", "GIT_")
 # The tool on a clock T_AHEAD seconds on, with a case's own hook run on its module first
 RUN = """
@@ -74,15 +76,18 @@ class Case(unittest.TestCase):
         root = "/tmp" if len(os.path.realpath(tempfile.gettempdir())) > 60 and os.path.isdir("/tmp") else None
         self.t = Path(os.path.realpath(tempfile.mkdtemp(prefix="scratch-tidy-case.", dir=root)))
         self.addCleanup(self.clear)
-        self.tmp, self.usr = self.t / "tmp", self.t / "usr"
+        self.tmp, self.usr, self.proc = self.t / "tmp", self.t / "usr", self.t / "proc"
         self.cfg, self.projects = self.t / "cfg", self.t / "projects"
         for d in (self.tmp / ("claude-%d" % UID) / "s", self.usr / ".claude" / "projects",
-                  self.cfg / "wharf-runs", self.cfg / "regatta", self.cfg / "wharf", self.projects):
+                  self.proc, self.cfg / "wharf-runs", self.cfg / "regatta", self.cfg / "wharf", self.projects):
             d.mkdir(parents=True)
         (self.cfg / "home").write_text(str(MOD.parent.parent) + "\n")
         (self.cfg / "regatta" / "projects").write_text(str(self.projects) + "\n")
         (self.cfg / "wharf-runs" / "host").write_text("node-a\n")
         self.registry({})
+        self.process("self")
+        os.symlink("self/net", self.proc / "net")
+        self.process(100, cmdline=["sleep", "9"])
 
     def empty(self, *folders):
         """The projects folder, and FOLDERS, as before the case's first row."""
@@ -130,6 +135,24 @@ class Case(unittest.TestCase):
             (t / (s + ".jsonl")).write_text("{}\n")
         return d
 
+    def process(self, pid, cmdline=(), cwd="/", root="/", exe="/usr/bin/true", fds=(), environ=(), maps="", mountinfo=None, ns="mnt:[1]", net_ns=None, sockets=""):
+        d = self.proc / str(pid)
+        if d.exists():
+            shutil.rmtree(d)
+        (d / "fd").mkdir(parents=True)
+        (d / "ns").mkdir()
+        (d / "net").mkdir()
+        (d / "net" / "unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n" + sockets)
+        (d / "cmdline").write_bytes(b"\0".join(os.fsencode(str(c)) for c in cmdline) + b"\0")
+        (d / "environ").write_bytes(b"\0".join(os.fsencode(e) for e in environ))
+        (d / "maps").write_text(maps)
+        (d / "mountinfo").write_text(BASE_MOUNT if mountinfo is None and pid == "self" else (mountinfo or ""))
+        net = net_ns or ("net:[%d]" % pid if pid != "self" else "net:[0]")
+        for name, to in [("cwd", cwd), ("root", root), ("exe", exe), ("ns/mnt", ns), ("ns/net", net)] + \
+                [("fd/%d" % n, f) for n, f in enumerate(fds)]:
+            os.symlink(str(to), d / name)
+        return d
+
     def git(self, cwd, *args):
         r = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
                            cwd=cwd, capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
@@ -145,8 +168,8 @@ class Case(unittest.TestCase):
 
     def run_tool(self, *args, hook="", ahead=48 * HOUR, **env):
         e = clean_env()
-        e.update(HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), SCRATCH_TIDY_TMP=str(self.tmp), SCRATCH_TIDY_OS="Linux", T_HOOK=hook,
-                 T_AHEAD=str(ahead))
+        e.update(HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), SCRATCH_TIDY_TMP=str(self.tmp), SCRATCH_TIDY_OS="Linux",
+                 SCRATCH_TIDY_PROC=str(self.proc), T_HOOK=hook, T_AHEAD=str(ahead))
         for k, v in env.items():
             if v is None:
                 e.pop(k, None)
@@ -173,7 +196,12 @@ class Case(unittest.TestCase):
 
     def judged(self, **kw):
         """The open pass's counts."""
+        until = time.monotonic() + 60
         r = self.run_tool("--json", **kw)
+        # the real table holds the login's other processes too, a second copy of this file's deep tree among them
+        while r.returncode == 4 and "a live process's" in r.stderr and kw.get("SCRATCH_TIDY_PROC", "") is None and time.monotonic() < until:
+            time.sleep(0.5)
+            r = self.run_tool("--json", **kw)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)[0]
 
@@ -367,22 +395,6 @@ class Judged(Case):
         os.chmod(d / "notes", 0)
         self.assertEqual(self.keeps("unreadable")["roots"], 1)
         self.keeps("unreadable", ahead=0)   # said before `fresh`, which passes by itself
-
-    def test_a_tree_deeper_than_a_path_may_be_long(self):
-        d = self.session(1)
-        at, size = os.open(d, os.O_RDONLY), disk(d, d / "notes", d / "notes" / "a.txt")
-        self.addCleanup(lambda: os.close(at))
-        for _ in range(45):
-            os.mkdir("x" * 100, dir_fd=at)
-            to = os.open("x" * 100, os.O_RDONLY, dir_fd=at)
-            os.close(at)
-            at = to
-            size += os.fstat(at).st_blocks * 512
-        self.tree = lambda: None   # its own look goes by whole paths
-        self.assertEqual(self.takes()["cleared_bytes"], size)
-        os.mkdir(".git", dir_fd=at)
-        res = self.judged()
-        self.assertEqual((res["trimmed"], res["roots"], res["kept"]), (1, 1, {}))
 
     def test_an_entry_that_does_not_stat(self):
         """Went since it was listed, or a mount that is dead: what stands beside it counts all the same."""
@@ -882,6 +894,447 @@ class Stores(Case):
         self.assertTrue(calls)
         for word in [w for c in calls for w in c]:
             self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+
+
+class InUse(Case):
+    def test_each_way_a_process_holds_a_folder(self):
+        ways = {
+            "cwd": lambda d: {"cwd": d / "notes"},
+            "root": lambda d: {"root": d / "notes"},
+            "exe": lambda d: {"exe": d / "notes" / "tool"},
+            "open": lambda d: {"fds": ["/dev/null", d / "notes" / "a.txt"]},
+            "deleted": lambda d: {"fds": ["%s (deleted)" % (d / "gone")]},
+            "mapped": lambda d: {"maps": "7f0-7f1 r-xp 0 08:01 5   %s/notes/lib.so\n" % d},
+            "argument": lambda d: {"cmdline": ["python3", "run.py", "--out=%s/out" % d]},
+            "prompt": lambda d: {"cmdline": ["claude", "-p", "write to %s." % d]},
+            "environment": lambda d: {"environ": ["TMPDIR=%s" % d]},
+            "socket": lambda d: {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d},
+            "bind mount": lambda d: {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d, "ns": "mnt:[2]"},
+            "overlay": lambda d: {"mountinfo": BASE_MOUNT + "40 22 0:60 / /merged rw - overlay overlay rw,lowerdir=/usr,upperdir=%s/up,workdir=%s/wk\n" % (d, d),
+                                  "ns": "mnt:[2]"},
+        }
+        self.process("self", mountinfo=BASE_MOUNT)
+        for n, (way, make) in enumerate(ways.items(), 1):
+            with self.subTest(way=way):
+                d = self.session(n)
+                self.process(200, **make(d))
+                try:
+                    self.keeps("live", hook=shut("p.startswith(%r)" % str(d)))
+                    self.keeps("live", hook="real = m.Uses.__init__\ndef init(s, r):\n    real(s, r)\n    s.sids, s.nums = set(), set()\n"
+                                            "m.Uses.__init__ = init")   # by its path alone, no id read
+                finally:
+                    shutil.rmtree(self.proc / "200")
+                    shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_tree_deeper_than_a_path_may_be_long(self):
+        # here, never beside the cases of the real table: a link this deep does not read, which stops the tool
+        d = self.session(1)
+        at, size = os.open(d, os.O_RDONLY), disk(d, d / "notes", d / "notes" / "a.txt")
+        self.addCleanup(lambda: os.close(at))
+        for _ in range(45):
+            os.mkdir("x" * 100, dir_fd=at)
+            to = os.open("x" * 100, os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = to
+            size += os.fstat(at).st_blocks * 512
+        self.tree = lambda: None   # its own look goes by whole paths
+        self.assertEqual(self.takes()["cleared_bytes"], size)
+        os.mkdir(".git", dir_fd=at)
+        res = self.judged()
+        self.assertEqual((res["trimmed"], res["roots"], res["kept"]), (1, 1, {}))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the real /proc is Linux's")
+    def test_a_real_process_in_the_real_table(self):
+        # ids of their own: the classes run side by side, and another's process that names sid(1) is in this table too
+        d = self.session(int.from_bytes(os.urandom(4), "big"))
+        self.session(int.from_bytes(os.urandom(4), "big"))
+        p = subprocess.Popen(["sleep", "600"], cwd=d / "notes", env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        z = subprocess.Popen(["true"])
+        try:
+            res = self.judged(SCRATCH_TIDY_PROC=None)
+        finally:
+            p.kill()
+            p.wait()
+            z.wait()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+        res = self.judged(SCRATCH_TIDY_PROC=None)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+
+    def test_a_process_that_names_the_session_alone(self):
+        self.session(1, numbered=True)
+        self.session(2, numbered=True)
+        self.process(200, environ=["CLAUDE_CODE_SESSION_ID=" + sid(1)])
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+
+    def test_a_mount_point_inside(self):
+        d = self.session(1)
+        for at in (d / "notes", d):
+            with self.subTest(at=at.name):
+                self.process("self", mountinfo=BASE_MOUNT + "31 22 8:1 /srv %s rw - ext4 a rw\n" % at)
+                try:
+                    self.keeps("live")
+                finally:
+                    self.process("self")
+
+    def test_a_bind_mount_under_stacked_mounts(self):
+        """Topmost active mount wins over an obscured mount at the same mount point (/ or <tmp>)."""
+        d = self.session(1)
+        rel = os.path.relpath(d, self.tmp)
+        cases = (
+            ("stacked root", "20 1 0:2 / / rw - tmpfs a rw\n22 20 8:1 / / rw - ext4 /dev/sda1 rw\n",
+             "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d),
+            ("stacked tmp", "22 1 8:1 / / rw - ext4 a rw\n25 22 8:2 / %s rw - ext4 b rw\n26 25 0:45 / %s rw - tmpfs c rw\n" % (self.tmp, self.tmp),
+             "30 26 0:45 /%s /work rw - tmpfs c rw\n" % rel),
+        )
+        for name, own, other in cases:
+            with self.subTest(name=name):
+                self.process("self", mountinfo=own)
+                self.process(200, mountinfo=own + other, ns="mnt:[2]")
+                try:
+                    self.keeps("live")
+                finally:
+                    self.process("self")
+                    shutil.rmtree(self.proc / "200")
+
+    def test_a_mount_point_in_another_mount_namespace(self):
+        d = self.session(1)
+        self.process("self", mountinfo=BASE_MOUNT)
+        for at in (d / "notes", d):
+            with self.subTest(at=at.name):
+                self.process(200, mountinfo=BASE_MOUNT + "31 22 8:2 /srv %s rw - ext4 b rw\n" % at, ns="mnt:[2]")
+                try:
+                    self.keeps("live")
+                finally:
+                    shutil.rmtree(self.proc / "200")
+
+    def test_an_exiting_process_in_a_shared_namespace(self):
+        """A pid that exits between reading ns/* and mountinfo or net/unix does not hide a surviving sibling."""
+        d = self.session(1)
+        self.process("self", mountinfo=BASE_MOUNT)
+        self.process(150, ns="mnt:[2]", net_ns="net:[2]")
+        (self.proc / "150" / "mountinfo").unlink()
+        (self.proc / "150" / "net" / "unix").unlink()
+        ordered = "real = m.os.listdir\nm.os.listdir = lambda p: sorted(real(p)) if p == %r else real(p)" % str(self.proc)
+        for kind, kw in (
+            ("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d}),
+            ("socket", {"mountinfo": BASE_MOUNT, "sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d}),
+        ):
+            with self.subTest(kind=kind):
+                self.process(200, ns="mnt:[2]", net_ns="net:[2]", **kw)
+                try:
+                    self.keeps("live", hook=ordered)
+                finally:
+                    shutil.rmtree(self.proc / "200")
+
+    def test_a_mount_or_socket_in_the_hosts_own_namespace(self):
+        d = self.session(1)
+        for way, kw in (("socket", {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d}),
+                        ("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d})):
+            with self.subTest(way=way):
+                self.process("self", **kw)
+                self.keeps("live")
+        self.process("self")
+        self.takes()
+
+    def test_a_mount_from_a_filesystem_below_the_temp_root(self):
+        d = self.session(1)
+        base = self.tmp / ("claude-%d" % UID)
+        own = BASE_MOUNT + "24 22 0:50 / %s rw - tmpfs t rw\n" % base
+        self.process("self", mountinfo=own)
+        self.takes()
+        bind = "30 22 0:50 /%s/notes /work rw - tmpfs t rw\n" % os.path.relpath(d, base)
+        self.process(200, ns="mnt:[2]", mountinfo=own + bind)
+        self.keeps("live")
+        shutil.rmtree(self.proc / "200")
+        self.process("self", mountinfo=own + bind)
+        self.keeps("live")
+
+    def test_a_process_that_names_the_number_alone_keeps_both_layouts(self):
+        self.session(1)
+        d = self.session(1, numbered=True)
+        self.session(2)
+        self.process(200, cmdline=["bash", "-c", "python3 %s/poll.py" % d])
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 2}), res)
+
+    def test_a_live_process_whose_namespace_nobody_answers_for(self):
+        self.session(1)
+        for name in ("mountinfo", "net/unix"):
+            with self.subTest(name=name):
+                p = self.process(200, ns="mnt:[2]")
+                (p / name).unlink()
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_tables_read_where_the_namespace_link_is_refused(self):
+        """Another user's container: its `ns` links are refused, its mounts and sockets read."""
+        d = self.session(1)
+        for way, kw in (("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d}),
+                        ("socket", {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d})):
+            with self.subTest(way=way):
+                p = self.process(200, ns="mnt:[2]", **kw)
+                refused = ("r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no'))"
+                           " if q.startswith(%r) else r(q)" % str(p / "ns"))
+                self.keeps("live", hook=refused)
+                for name in ("mountinfo", "net/unix"):   # refused or absent as well: skipped
+                    (p / name).unlink()
+                self.takes(hook=refused)
+
+    def test_a_chrooted_process_answers_for_no_sibling(self):
+        d = self.session(1)
+        ordered = "real = m.os.listdir\nm.os.listdir = lambda p: sorted(real(p)) if p == %r else real(p)" % str(self.proc)
+        self.process(200, ns="mnt:[2]", mountinfo=BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d)
+        for root, rows in (("/srv/jail", "40 22 8:3 / / rw - ext4 c rw\n"), ("/", "")):
+            with self.subTest(root=root):
+                self.process(150, ns="mnt:[2]", root=root, mountinfo=rows)
+                self.keeps("live", hook=ordered)
+
+    def test_a_numbered_folder_seen_under_another_path(self):
+        """A bind mount of a folder above `s/<n>` shows it elsewhere: its number in a link or a map still names it."""
+        a = self.session(1, numbered=True)
+        self.session(2, numbered=True)
+        inside = "/scratch/s/%s/notes" % a.name
+        for way, kw in (("cwd", {"cwd": inside}), ("open", {"fds": [inside + "/a.txt"]}),
+                        ("mapped", {"maps": "7f0-7f1 r-xp 0 08:01 5   %s/lib.so\n" % inside})):
+            with self.subTest(way=way):
+                self.process(200, **kw)
+                res = self.judged()
+                self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+
+    def hollow(self, pid):
+        """A process whose main thread ended, as the kernel shows it, with one thread left: the thread's folder."""
+        p = self.process(pid)
+        (p / "cmdline").write_bytes(b"")
+        for link in ("cwd", "root", "exe"):
+            (p / link).unlink()
+        t = self.process(pid + 1)
+        (p / "task" / str(pid)).mkdir(parents=True)
+        t.rename(p / "task" / str(pid + 1))
+        return p / "task" / str(pid + 1)
+
+    def test_a_process_whose_main_thread_ended(self):
+        d = self.session(1)
+        t = self.hollow(200)
+        self.takes()
+        (t / "cwd").unlink()
+        os.symlink(str(d / "notes"), t / "cwd")
+        self.keeps("live")
+        for name in ("environ", "maps"):   # as Linux 6.16 answers for a thread with no memory
+            gone = "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.ESRCH, 'gone')) if q == %r else r(q)"
+            self.keeps("live", hook=gone % str(self.proc / "200" / name))
+        (t / "cmdline").unlink()   # a running thread that does not read stops the run
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        shutil.rmtree(t.parent)    # and so does a thread list that does not read
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the real /proc is Linux's")
+    def test_a_real_process_whose_main_thread_ended(self):
+        d = self.session(int.from_bytes(os.urandom(4), "big"))
+        code = ("import ctypes, threading, time\nthreading.Thread(target=time.sleep, args=(600,)).start()\n"
+                "print('up', flush=True)\nctypes.CDLL(None).pthread_exit(None)\n")
+        p = subprocess.Popen([sys.executable, "-c", code], cwd=d / "notes", stdout=subprocess.PIPE,
+                             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        try:
+            self.assertEqual(p.stdout.readline(), b"up\n")
+            until = time.monotonic() + 30
+            while os.path.lexists("/proc/%d/cwd" % p.pid) and time.monotonic() < until:
+                try:
+                    os.readlink("/proc/%d/cwd" % p.pid)
+                except OSError:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(p.poll())
+            self.keeps("live", SCRATCH_TIDY_PROC=None)
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+
+    def test_a_process_that_names_a_numbered_folder_by_a_relative_argument(self):
+        a, b = self.session(1, numbered=True), self.session(2, numbered=True)
+        c, d = self.session(3, numbered=True), self.session(4, numbered=True)
+        self.session(5, numbered=True)
+        base = self.tmp / ("claude-%d" % UID)
+        self.process(200, cmdline=["python3", "claude-%d/s/%s/serve.py" % (UID, a.name), "--at=./claude-%d/s/%s" % (UID, b.name)],
+                     cwd=self.tmp)
+        self.process(201, cmdline=["python3", "%s/serve.py" % c.name, "--at=./%s" % d.name], cwd=base / "s")
+        for hook in ("", "m.NUM_WORD = m.re.compile('(?!)')"):   # _relative alone keeps all four
+            res = self.judged(hook=hook)
+            self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 4}), res)
+
+    def test_a_shell_loop_naming_a_numbered_folder_in_its_script_text(self):
+        """Finding 19: a 12-digit session number standing anywhere in a command line keeps its `s/<n>` folder."""
+        a, b, free = self.session(1, numbered=True), self.session(2, numbered=True), self.session(3, numbered=True)
+        self.process(200, cmdline=["bash", "-c", "while :; do python3 %s/poll.py; sleep 20; done" % a.name],
+                     cwd=self.tmp / ("claude-%d" % UID) / "s")
+        self.process(201, cmdline=["sh", "-c", "echo %s" % b.name], cwd="/")
+        self.process(202, cmdline=["python3", "tick.py", "1" + free.name], cwd="/")   # a longer number is no match
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 2}), res)
+
+    def test_no_process_table_removes_nothing(self):
+        self.session(1)
+        self.session(2)
+        # baseline mountinfo and sockets failures
+        for label, path in (("missing_mountinfo", self.proc / "self" / "mountinfo"), ("missing_sockets", self.proc / "self" / "net" / "unix")):
+            with self.subTest(baseline=label):
+                saved = path.read_bytes()
+                path.unlink()
+                try:
+                    r = self.run_tool()
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                finally:
+                    path.write_bytes(saved)
+        (self.proc / "self" / "mountinfo").write_text("")
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self.process("self")
+        # unlistable process table (injected so it runs even as root, plus real chmod when non-root)
+        deny_proc = "real = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'denied')) if p == %r else real(p)" % str(self.proc)
+        r = self.run_tool(hook=deny_proc)
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        if UID:
+            os.chmod(self.proc, 0)
+            try:
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+            finally:
+                os.chmod(self.proc, 0o700)
+        # missing and empty process table during a later pass (must say stopped, not nothing looked at)
+        self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-a", "berths": ["node-a"]}}, ["hush"])
+        self.session(3, self.slug("hush"))
+        for mode in ("missing", "empty", "unlistable"):
+            with self.subTest(later_pass=mode):
+                act = ("__import__('shutil').rmtree(p)" if mode == "missing" else
+                       "__import__('shutil').rmtree(p); os.mkdir(p)" if mode == "empty" else
+                       "real_ld = m.os.listdir; m.os.listdir = lambda q: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'denied')) if q == p else real_ld(q)")
+                hook = ("real, seen = m.Uses, [0]\ndef uses(r):\n    seen[0] += 1\n    p = %r\n"
+                        "    if seen[0] == 2:\n        %s\n    return real(r)\nm.Uses = uses" % (str(self.proc), act))
+                try:
+                    r = self.run_tool(hook=hook)
+                    self.assertEqual(r.returncode, 4, r.stderr)
+                    self.assertIn("stopped", r.stderr)
+                    self.assertNotIn("nothing looked at", r.stderr)
+                    for word in ("vault", "hush", sid(1)):
+                        self.assertNotIn(word, r.stdout + r.stderr)
+                finally:
+                    self.proc.mkdir(exist_ok=True)
+                    self.process("self")
+                    if not (self.proc / "net").is_symlink():
+                        os.symlink("self/net", self.proc / "net")
+                    self.process(100, cmdline=["sleep", "9"])
+        # missing and empty process table on first pass
+        shutil.rmtree(self.proc)
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self.proc.mkdir()   # exists, lists no process
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_vanished_process_is_skipped(self):
+        self.session(1)
+        self.session(2)
+        p201 = self.process(201, cmdline=["sleep", "1"])
+        hook = (
+            "real_ld, real_rf = m.os.listdir, m._read_proc_file\n"
+            "m.os.listdir = lambda p: real_ld(p) + ['200'] if p == %r else real_ld(p)\n"
+            "def rf(p):\n"
+            "    if p == %r:\n"
+            "        __import__('shutil').rmtree(%r)\n"
+            "    return real_rf(p)\n"
+            "m._read_proc_file = rf" % (str(self.proc), str(p201 / "cmdline"), str(p201))
+        )
+        res = self.judged(hook=hook)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+
+    def test_a_folder_handed_to_a_child_while_the_table_is_read(self):
+        d = self.session(1)
+        self.process(200, cwd=d / "notes")
+        late = ("real, n = m.os.listdir, [0]\ndef ls(p):\n    if p != %r:\n        return real(p)\n    n[0] += 1\n"
+                "    return %s\nm.os.listdir = ls")
+        self.keeps("live", hook=late % (str(self.proc), "[q for q in real(p) if q != '200' or n[0] > 1]"))
+        self.keeps("live", hook=late % (str(self.proc), "[q for q in real(p) if q != '200' or n[0] > 2] + [str(900 + n[0])]"))
+        shutil.rmtree(self.proc / "200")
+        self.takes(hook=late % (str(self.proc), "real(p) + [str(900 + n[0])]"))   # a new one at each listing: it ends
+        gone = "real(p) if n[0] < 2 else (_ for _ in ()).throw(OSError(m.errno.EIO, 'io'))"
+        r = self.run_tool(hook=late % (str(self.proc), gone))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_live_process_with_refused_entries_still_reads_cmdline(self):
+        d1 = self.session(1)
+        self.session(2)
+        p = self.process(200, cmdline=["gpg-agent", "--homedir", str(d1)])
+        if UID:
+            for target in (p / "environ", p / "maps", p / "fd", p / "ns"):
+                os.chmod(target, 0)
+        try:
+            for err in ("EACCES", "EPERM"):
+                with self.subTest(err=err):
+                    hook = (
+                        "code = getattr(m.errno, %r)\n"
+                        "real_rl, real_rf, real_ld = m.os.readlink, m._read_proc_file, m.os.listdir\n"
+                        "m.os.readlink = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q.startswith(%r) else real_rl(q)\n"
+                        "m._read_proc_file = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q in (%r, %r) else real_rf(q)\n"
+                        "m.os.listdir = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q == %r else real_ld(q)"
+                        % (err, str(p) + "/", str(p / "environ"), str(p / "maps"), str(p / "fd"))
+                    )
+                    res = self.judged(hook=hook)
+                    self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+        finally:
+            if UID:
+                for target, mode in ((p / "environ", 0o600), (p / "maps", 0o600), (p / "fd", 0o700), (p / "ns", 0o700)):
+                    os.chmod(target, mode)
+        # a non-permission failure on a live process's other entries stops at exit 4
+        for kind, hook in (
+            ("environ_eio", "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "environ")),
+            ("cwd_eio", "r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "cwd")),
+            ("fd_eio", "r = m.os.listdir\nm.os.listdir = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "fd")),
+            ("ns_eio", "r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "ns" / "mnt")),
+        ):
+            with self.subTest(fail=kind):
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        (p / "environ").unlink()
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_live_process_with_unreadable_cmdline_stops_the_pass(self):
+        self.session(1)
+        self.session(2)
+        p = self.process(200, cmdline=["sleep", "9"])
+        cmd = p / "cmdline"
+        # injected EACCES/EPERM/EIO (runs even as root)
+        for err in ("EACCES", "EPERM", "EIO"):
+            with self.subTest(err=err):
+                hook = "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.%s, 'bad')) if q == %r else r(q)" % (err, str(cmd))
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (4, "", 1), r.stderr)
+                self.assertNotIn(sid(1), r.stderr)
+        if UID:
+            os.chmod(cmd, 0)
+            try:
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+            finally:
+                os.chmod(cmd, 0o600)
+        cmd.unlink()   # missing cmdline while process is still live
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        cmd.mkdir()   # directory instead of regular file
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        # another user's process whose cmdline does not read is skipped
+        other = (
+            "real_st = m.os.stat\n"
+            "class St:\n    def __init__(s, st): s.st = st\n"
+            "    def __getattr__(s, k): return s.st.st_uid + 1 if k == 'st_uid' else getattr(s.st, k)\n"
+            "m.os.stat = lambda q, *a, **k: St(real_st(q, *a, **k)) if q == %r else real_st(q, *a, **k)" % str(p)
+        )
+        res = self.judged(hook=other)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
 
 
 class _Scoped(Case):

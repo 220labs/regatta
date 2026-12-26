@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for libexec/scratch-tidy (node-scratch-tidy-redo S1, 2026-12-25): whose each temp folder of a
 # Linux node's sessions is, and what of it a pass would clear.
-# The cases are test_scratch_tidy.py's; each runs the tool as a process on a scratch temp root, HOME and config dir,
+# The cases are test_scratch_tidy.py's; each runs the tool as a process on a scratch temp root, HOME, config dir and process table
+# (two of InUse's read the real one),
 # in an environment of its own, so its classes run side by side.
 #   bash modules/wharf-runs/tests/test_scratch_tidy.sh
 set -u

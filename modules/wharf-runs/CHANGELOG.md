@@ -160,6 +160,20 @@
   hourly limit waits for the reset the reply names, where three short tries used to park it for a person. A vendor
   build waits up to 65 minutes and, still refused, is queued again by itself for the reset, its work kept; a Claude
   build waits up to 25 in the call, then sleeps to the reset and prepares again (`build-review prepare` exits 75).
+- node-scratch-tidy-redo S10 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still
+  dry only) now reads the Linux process table (`Uses`, `proc_root`, `NUM_WORD`, `named_paths`, `unescaped`, `words_of`,
+  `used`) after fenced selection and before `walk` in each pass, keeping folders held by a live process's paths (`cwd`,
+  `root`, `exe`, open/deleted fds, `maps`, `cmdline` arguments and relative arguments from `<tmp>`, `environ`), Unix
+  sockets, mount points and bind mounts across mount/network namespaces (topmost stacked mount wins; retries surviving
+  siblings when a process exits mid-read), session UUIDs and 12-digit numbers in command lines. Missing, empty or
+  unlistable `/proc` (including on a later pass, which reports `stopped`), failed
+  baseline mount/socket reads, or a still-live process of this login whose `cmdline` fails or whose other entries fail
+  with anything other than a permission refusal (`EACCES`/`EPERM`, which are skipped while `cmdline` is still read)
+  stop at exit 4; vanished PIDs, closed fds and absent-by-design kernel links are skipped. Where the main thread ended the
+  other threads are read; where a namespace link is refused its mount and socket tables are still read; a chrooted process's
+  mount table answers for no sibling; a 12-digit number counts in links and maps too, and keeps both of its session's
+  layouts; an overlay's folders count as in use; the table is listed again for what started meanwhile. Session-registry (S11) and
+  held-work (S12–S14) checks are still missing (`tests/test_scratch_tidy.py`: `InUse`).
 - agy-node-ready (2026-12-25): a node's Antigravity builder takes builds after `yard-node up`, or the `up` fails and says
   why. `up` now delivers the builder's sign-ins from the vault itself (`account-tokens`), then judges the builder end to
   end: its login's row in the node's walk, its feature, and the build road's own pre-flight. A FAIL there never pauses the

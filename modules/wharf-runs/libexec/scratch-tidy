@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scratch-tidy — what a pass would clear of the temp folders a Linux node's ended sessions left (node-scratch-tidy-redo S2, 2026-12-25).
+"""scratch-tidy — what a pass would clear of the temp folders a Linux node's ended sessions left (node-scratch-tidy-redo S10, 2026-12-26).
 
     regatta scratch-tidy                  the open pass, then the own pass of each confidential scope that runs here
     regatta scratch-tidy --scope NAME     that scope's own pass alone, on a host the registry gives it
@@ -7,9 +7,10 @@
     regatta scratch-tidy --limit KEY      the value the pass reads (the limits file's trial read)
 
 Why: a node refused every claim for hours, its disk under headroom's floor, with 50 GB of 117 in the temp folders of
-sessions that had ended. This is the second step of the tool that clears them (docs/node-scratch-tidy-redo-2026-12-25.md):
-it is DRY ONLY. It removes nothing and has no flag that would. It does not know yet which sessions still run or may be
-resumed: a folder of theirs that nothing changed in for the age counts as one to clear.
+sessions that had ended. This step adds process-table live checks (docs/node-scratch-tidy-redo-2026-12-25.md):
+it is DRY ONLY. It removes nothing and has no flag that would. Still missing: login and Orca session registries (S11) and
+the queue, run records and job files for held work (S12–S14): an idle session or parked/queued run with no live process
+naming it still counts as one to clear once past the age.
 
 What it looks at, each login its own files only: Claude Code's session folders under `<tmp>/claude-<uid>/`, in both layouts,
 `<project slug>/<session id>` and `s/<n>`, n being the first 16 hex digits of sha256(session id) mod 10**12, 12 digits
@@ -36,7 +37,9 @@ One line a pass, counts alone, never a folder's or a scope's name:
   clear     folders with no git root in them, which would go whole, and their GB
   trim      folders with one, and the GB beside it that would go
   stand     the git roots in every folder walked, a kept one's too, and their GB, bar one the time ran out in
-  kept      folders that would stay as they are, by reason: `fresh`, something in it changed within the age or went as it was read;
+  kept      folders that would stay as they are, by reason: `live`, a process has its cwd, root, program, an open or mapped
+            file, a socket, a mount, an argument or an environment value in it, or names its session ID or 12-digit number;
+            `fresh`, something in it changed within the age or went as it was read;
             `roots`, nothing but git roots in it; `link`, `foreign` (another user's, or it holds something that is), `mount` (it
             holds another filesystem), `unreadable` (a folder in it does not list), `file` (no folder at all), `time` (the
             run's 45 minutes ran out). A folder above the sessions' that is a link, another user's or does not list counts
@@ -46,7 +49,14 @@ scope, where no overlay is installed. A session's folder is opened with its acce
 goes by it.
 
 Limits: a work tree no `.git` entry marks, one only `core.worktree` or a `--work-tree` flag names, counts as plain files. A repository made in a folder above a session's is not seen either. When a
-file's other names are removed, its last one reads as changed then, so its folder stands one age more. GB are blocks on disk,
+file's other names are removed, its last one reads as changed then, so its folder stands one age more. A session's 12-digit
+number held only in a script file's text, read by a process standing elsewhere, is not seen. Private fields (`cwd`, `root`,
+`exe`, `fd`, `environ`, `maps`, `ns`) refused with EACCES or EPERM on a live process of this login are skipped while its
+`cmdline` is still read: a folder only such a process uses, and its command line does not name, is not seen (the age still
+keeps a fresh one). Another user's process commonly shows its command line, mounts and sockets alone. A Unix socket bound by a relative name is not seen by its
+place, since the kernel lists the name as it was given. A thread with a working folder or descriptors of its own is
+read only where its process is this login's and its main thread has ended. A folder that passes from process to process through
+all of a reading's five listings of the table may be missed. In a sandbox with a process table of its own, only the sandbox's processes are seen. GB are blocks on disk,
 a hard-linked file's shared among its names.
 
 A slug is a path with its other characters made `-`, so `shop-x` is a folder beside the open repo `shop` or one in it. On a host
@@ -57,9 +67,9 @@ stands at an open repo's path or under its `.claude` too. A scope's folder insid
 A scope's checkout named by its path that stands in <tmp>, or whose repository does, ends the run at exit 4: its worktrees are
 not to be known without reading git's files there.
 
-Exit: 0 (a Mac too: it does nothing there) · 2 usage, or the age does not read · 3 not a HOME or a host this may judge · 4 what says whose a folder is
+Exit: 0 (a Mac too: it does nothing there) · 2 usage, or the age does not read · 3 not a HOME or a host this may judge · 4 what says whose a folder is, or the process table (or a live process of this login whose `cmdline` or non-permission-refused entry does not read),
 does not read, a checkout an entry names by its path among it · 5 the scope registry does not read, or an overlay's is not
-there; at 2 to 5 no temp folder was looked at.
+there; at 2 to 5 no session's folder was opened (except where the process table stops a later pass, which says stopped).
 Python 3.9+, stdlib only.
 """
 import sys
@@ -95,12 +105,16 @@ GIT_S = 120   # one git call's
 SLUG_MAX = 200   # Claude Code cuts a longer slug here and ends it in a hash
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 NUMBER = re.compile(r"[0-9]{12}")
+NUM_WORD = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NOATIME", 0)
 STEP = 1000   # characters of a path one open takes: four bytes each at most, and Linux stops at 4096
+PID_READS = 5   # listings of the process table one reading takes at most: a busy node always has a new process
+PERM_ERR = (errno.EACCES, errno.EPERM)
+GONE_ERR = (errno.ENOENT, errno.ESRCH)
 
 
 class Unread(Exception):
-    """Something that says whose a folder is did not read: nothing is judged on it."""
+    """Something a verdict rests on did not read: the run stops."""
 
 
 class Stopped(Exception):
@@ -109,6 +123,10 @@ class Stopped(Exception):
 
 def temp_root():
     return os.path.realpath(os.environ.get("SCRATCH_TIDY_TMP") or "/tmp")
+
+
+def proc_root():
+    return os.environ.get("SCRATCH_TIDY_PROC") or "/proc"
 
 
 def within(path, top):
@@ -506,6 +524,246 @@ def numbered(scopes, scope):
     return out, whole
 
 
+# ---- what is in use ---------------------------------------------------------------------------------------------
+
+def _read_proc_file(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            return f.read()
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _vanished(d, st0):
+    """Whether the process folder D is gone or was reused since ST0."""
+    try:
+        st = os.stat(d)
+    except OSError as x:
+        return x.errno in GONE_ERR
+    return not os.path.samestat(st, st0)
+
+
+class Uses:
+    """One reading of every process: the temp paths they hold, to three parts under the root, the sessions named, and
+    the 12-digit numbers standing anywhere in what was read (a bind mount may show `s/<n>` under another path)."""
+
+    def __init__(self, root):
+        self.paths, self.sids, self.nums, self._seen = set(), set(), set(), set()
+        roots = {root, "/tmp"} if root == os.path.realpath("/tmp") else {root}
+        part = r"/+([A-Za-z0-9._-]+)"
+        self.find = re.compile("(?:%s)%s(?:%s(?:%s)?)?" % ("|".join(re.escape(r) for r in sorted(roots)), part, part, part))
+        self.root, uid, proc = root, os.getuid(), proc_root()
+        pids = self._pids(proc)
+        try:
+            raw = _read_proc_file(os.path.join(proc, "self", "mountinfo"))
+        except OSError:
+            raise Unread("the process table's mounts do not read")
+        self.mounts = self._mounts(raw)
+        if not self.mounts:
+            raise Unread("the process table's mounts are empty")
+        self._base = max((m for m in reversed(self.mounts) if within(self.root, m[2])), key=lambda m: len(m[2]), default=None)
+        self.mount_points = set()
+        self._binds(raw)
+        try:
+            self.take(os.fsdecode(_read_proc_file(os.path.join(proc, "net", "unix"))))
+        except OSError:
+            raise Unread("the process table's sockets do not read")
+        spaces, missed = set(), []
+        for kind in ("mnt", "net"):
+            try:
+                space = os.readlink(os.path.join(proc, "self", "ns", kind))
+            except OSError:
+                space = None
+            if space is not None:
+                spaces.add(space)
+        done = set()
+        for _ in range(PID_READS):   # again for what started meanwhile: a parent may hand its folder to a child and end
+            for pid in pids:
+                self._scan_pid(os.path.join(proc, pid), uid, spaces, missed)
+            done.update(pids)
+            pids = [p for p in self._pids(proc) if p not in done]
+            if not pids:
+                break
+        for space, kind, d, st0 in missed:
+            if space in spaces or _vanished(d, st0):
+                continue
+            try:
+                os.readlink(os.path.join(d, "ns", kind))
+            except OSError as x:
+                if x.errno in GONE_ERR or x.errno in PERM_ERR:
+                    continue
+            raise Unread("a live process's %s do not read" % ("mounts" if kind == "mnt" else "sockets"))
+
+    @staticmethod
+    def _pids(proc):
+        try:
+            pids = [p for p in os.listdir(proc) if p.isdigit()]
+        except OSError as x:
+            raise Unread("the process table does not list (%s)" % x.strerror)
+        if not pids:
+            raise Unread("the process table lists no process")
+        return pids
+
+    def _scan_pid(self, d, uid, spaces, missed):
+        try:
+            st0 = os.stat(d)
+        except OSError as x:
+            if x.errno in GONE_ERR:
+                return   # it ended
+            raise Unread("a process entry does not read")
+        if not stat.S_ISDIR(st0.st_mode):
+            return
+        mine = st0.st_uid == uid
+        if not self._scan_task(d, st0, mine, spaces, missed):
+            return
+        try:   # its main thread ended: what its other threads hold shows under them alone
+            tids = [t for t in os.listdir(os.path.join(d, "task")) if t != os.path.basename(d)]
+        except OSError as x:
+            self._check(d, st0, mine, x, "a live process's threads do not list", PERM_ERR)
+            return
+        for tid in tids:
+            t = os.path.join(d, "task", tid)
+            try:
+                st = os.stat(t)
+            except OSError as x:
+                if x.errno in GONE_ERR:
+                    continue
+                raise Unread("a live process's thread does not read")
+            self._scan_task(t, st, mine, spaces, missed)
+
+    def _scan_task(self, d, st0, mine, spaces, missed):
+        """Read the process or thread folder D. True where it is this login's and shows no memory or no working folder: its main
+        thread may have ended while others run."""
+        cmd_text, hollow = None, False
+        for name in ("cmdline", "environ", "maps") if mine else ("cmdline",):
+            try:
+                text = os.fsdecode(_read_proc_file(os.path.join(d, name)))
+            except OSError as x:
+                why = "a live process's %s does not read" % ("command line" if name == "cmdline" else "entry")
+                if self._check(d, st0, mine, x, why, () if name == "cmdline" else PERM_ERR):
+                    return False
+                continue
+            self.take(text)
+            if name == "cmdline":
+                cmd_text, hollow = text, mine and not text
+        fds, at_root = [], False
+        try:
+            fds = ["fd/" + n for n in os.listdir(os.path.join(d, "fd"))]
+        except OSError as x:
+            if self._check(d, st0, mine, x, "a live process's descriptors do not list", PERM_ERR):
+                return
+        for link in ["cwd", "root", "exe"] + fds:
+            try:
+                to = os.readlink(os.path.join(d, link))
+            except OSError as x:
+                if self._check(d, st0, mine, x, "a live process's link does not read", PERM_ERR + (errno.ENOENT,)):
+                    return False
+                hollow = hollow or mine and link == "cwd" and x.errno == errno.ENOENT
+                continue
+            at_root = at_root or link == "root" and to == "/"
+            self.take(to)
+            if link == "cwd" and cmd_text is not None and within(to, self.root):
+                self._relative(cmd_text, to)
+        for kind in ("mnt", "net"):   # a sandbox's bind mounts show under other paths inside it, its sockets there alone
+            try:
+                space = os.readlink(os.path.join(d, "ns", kind))
+            except OSError as x:
+                if self._check(d, st0, mine, x, "a live process's namespace does not read", PERM_ERR + (errno.ENOENT,)):
+                    return False
+                if x.errno not in PERM_ERR:
+                    continue
+                space = None   # the link alone is refused: the tables behind it may read
+            if space in spaces:
+                continue
+            try:
+                raw = _read_proc_file(os.path.join(d, "mountinfo" if kind == "mnt" else "net/unix"))
+            except OSError as x:
+                why = "a live process's %s do not read" % ("mounts" if kind == "mnt" else "sockets")
+                if self._check(d, st0, mine, x, why, PERM_ERR + (errno.ENOENT, errno.EINVAL)):
+                    return False
+                if mine and space is not None and x.errno in GONE_ERR + (errno.EINVAL,):
+                    missed.append((space, kind, d, st0))
+                continue
+            if raw not in self._seen:
+                self._seen.add(raw)
+                if kind == "mnt":
+                    self._binds(raw)
+                else:   # the bound sockets' paths: a process's own link to one names no path
+                    self.take(os.fsdecode(raw))
+            # a process in a chroot sees only the mounts under its own root, so its table answers for no sibling
+            if space is not None and (kind == "net" or at_root and raw):
+                spaces.add(space)
+        return hollow
+
+    @staticmethod
+    def _check(d, st0, mine, x, why, allow):
+        """Handle OSError X on D: True if vanished, False to skip, else raise Unread(WHY)."""
+        if not mine:
+            return False
+        if _vanished(d, st0):
+            return True
+        if x.errno in allow or allow and x.errno == errno.ESRCH:   # a main thread that ended has no memory to read: go on
+            return False
+        raise Unread(why)
+
+    def _relative(self, cmd_text, cwd):
+        """What the arguments of a process that stands in the temp root name from there (`s/012345678901/serve.py`, `--at=x`)."""
+        for w in cmd_text.split("\0"):
+            for to in {w, w.partition("=")[2]} - {""}:
+                self.take(os.path.normpath(os.path.join(cwd, to)))
+
+    @staticmethod
+    def _mounts(raw):
+        """[(device, root inside it, mount point)] of a mountinfo file's bytes."""
+        rows = [os.fsdecode(l).split(" ") for l in raw.splitlines()]
+        return [(r[2], unescaped(r[3]), unescaped(r[4])) for r in rows if len(r) > 5]
+
+    def _binds(self, raw):
+        """What a mountinfo file's bytes name: each mount whose source lies under the temp root, as this host names it, each mount
+        point under it, and whatever stands in a row's own text (an overlay's folders, a session's id in a source)."""
+        self.take(unescaped(os.fsdecode(raw)))
+        base = self._base
+        for dev, inner, target in self._mounts(raw):
+            if within(target, self.root):
+                self.mount_points.add(target)
+            if base is not None and dev == base[0] and within(inner, base[1]):
+                self.take(os.path.normpath(os.path.join(base[2], os.path.relpath(inner, base[1]))))
+
+    def take(self, text):
+        self.paths |= named_paths(self.find, text)
+        self.sids |= set(UUID.findall(text))
+        self.nums |= set(NUM_WORD.findall(text))
+
+    def mounted(self, path):
+        return any(within(mp, path) for mp in self.mount_points)
+
+
+def named_paths(find, text):
+    """Every path under the temp root that TEXT names, to three parts, with each folder above it."""
+    out = set()
+    for m in find.finditer(text):
+        got = [g for g in m.groups() if g]
+        for n in range(1, len(got) + 1):
+            p = "/".join(got[:n])
+            out |= {p, p.rstrip(".-_")}   # a path that ends a sentence in a prompt
+    return out
+
+
+def unescaped(s):
+    """A mountinfo field as the path it names: the kernel writes a space as \\040."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def words_of(sids):
+    """Every word a session's folder may be named by: its id, and its number."""
+    return set(sids) | {number_of(s) for s in sids}
+
+
 # ---- what is in a folder ----------------------------------------------------------------------------------------
 
 Verdict = collections.namedtuple("Verdict", "why bytes roots inside")   # why it stays, or None and the bytes that would go; its git roots and theirs
@@ -643,10 +901,23 @@ def candidates(scopes, scope, kept, first):
 
 def one_pass(scopes, scope, age, deadline, first):
     """One pass over the open folders, or over SCOPE's: its counts. FIRST: of its run."""
-    kept, now, res = collections.Counter(), time.time(), collections.Counter()
+    root, kept, now, res = scopes.root, collections.Counter(), time.time(), collections.Counter()
     found = candidates(scopes, scope, kept, first)
-    for rel, _ in found:
-        got = walk(os.path.join(scopes.root, rel), now - age * 3600, now, deadline)
+
+    def used(rel, word, uses, words):
+        named = bool(word) and (word in words or bool(UUID.fullmatch(word)) and number_of(word) in words)
+        return named or rel in uses.paths or uses.mounted(os.path.join(root, rel))
+
+    uses = Uses(root)
+    proc_words = words_of(uses.sids) | uses.nums
+    for rel, word in found:
+        if time.monotonic() > deadline:
+            kept["time"] += 1
+            continue
+        if used(rel, word, uses, proc_words):
+            kept["live"] += 1
+            continue
+        got = walk(os.path.join(root, rel), now - age * 3600, now, deadline)
         res.update(roots=got.roots, roots_bytes=got.inside)
         if got.why:
             kept[got.why] += 1
@@ -703,10 +974,13 @@ def run(root, only, as_json):
         raise Stopped(4, "a checkout does not read (%s): nothing looked at" % x.strerror)
     if only is not None and only not in scopes.runs:
         raise Stopped(3, "no such confidential scope runs here")
-    for scope in [only] if only is not None else [None] + sorted(scopes.runs):
-        out.append(one_pass(scopes, scope, age, deadline, not out))
-        if not as_json:
-            print("%s %s (dry: nothing is removed)" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), line_of(out[-1])), flush=True)
+    try:
+        for scope in [only] if only is not None else [None] + sorted(scopes.runs):
+            out.append(one_pass(scopes, scope, age, deadline, not out))
+            if not as_json:
+                print("%s %s (dry: nothing is removed)" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), line_of(out[-1])), flush=True)
+    except Unread as x:
+        raise Stopped(4, "%s: %s" % (x, "stopped" if out else "no session's folder was opened"))
     if as_json:
         print(json.dumps(out, sort_keys=True))
 
