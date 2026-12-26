@@ -347,6 +347,22 @@ class Command(unittest.TestCase):
         self.assertEqual(out["inputs"]["attempts"], [None])
         self.assertEqual((out["scope_kind"], out["inputs"]["queue"][0]["torn"]), ("fleet", 1))
 
+    def test_it_counts_the_window_s_runs_and_stops(self):
+        folder = T / "timeline"
+        folder.mkdir()
+        own = {"store": "fleet", "repo": HERE + "/alpha", "branch": "claude/x/t", "job_id": "j", "attempt": "a1", "lease_n": 1}
+        (folder / "attempts.jsonl").write_text("".join(json.dumps({**own, **x}) + "\n" for x in (
+            {"t": T0 + 20, "event": "attempt"}, {"t": T0 + 30, "event": "confirmed"},
+            {"t": T0 + 95, "event": "failed", "attempt": "a2", "lease_n": 2, "gate": "no-branch"})), encoding="utf-8")
+        line = {"key": "fleet:alpha--t", "id": "e", "job_id": "j", "host": "one"}
+        moves = [{"at": T0 + 10, "move": "put", "state": "queued", "repo": "alpha", "branch": "claude/x/t"},
+                 {"at": T0 + 90, "move": "word", "op": "settle", "was": "running", "state": "parked", "lease": 1, "code": "cap review"}]
+        (folder / "moves.jsonl").write_text("".join(json.dumps({**line, "uid": "u%d" % i, **x}) + "\n" for i, x in enumerate(moves)), encoding="utf-8")
+        for since, until, want in ((T0, T0 + 99, [1, 1, 1, 1]), (T0 + 40, T0 + 95, [0, 0, 1, 1]), (T0 + 91, T0 + 99, [0, 1, 0, 1])):
+            r = tool("--logs", folder, "--moves", folder / "moves.jsonl", "--since", since, "--until", until, "--json")
+            got = json.loads(r.stdout)["timeline"]
+            self.assertEqual(([got[k] for k in ("runs", "failed", "stops", "standing")], got["unread"], got["unseen"]), (want, 0, 0))
+
 
 DAY = 86400
 T0 = 1798156800   # 2026-12-25T00:00Z

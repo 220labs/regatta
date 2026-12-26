@@ -49,6 +49,10 @@
   collect, and takes no size the ledger already holds. No other figure moves.
 - `day-report` reads the host from the card of a landing that waits for room (`queue-no-room`, wharf-runs).
 - `knowledge-numbers` G6 leaves out `keel open`'s approved plans: a plan ready to build is no open doc (keel-approve-split S1).
+- `step-report` joins the queue's moves and the attempt receipts into one timeline a step (`lib/step_timeline.py`,
+  queue-root-cause S22), which every later measure reads: a run counts from its confirmed receipt alone, a stop once however
+  many records say it, and a wake ends a stop only where nothing shows that it came to nothing. The report prints the
+  window's runs, failed starts and stops; `unread` and `unseen` count what the logs leave unknown.
 - `step-report capture` (queue-root-cause S21) saves a dated copy of what a scope may read of this host's queue events and
   attempt receipts and of the moves log, with who took it, its bounds and the audit's word, no free text in it: beside the
   logs, or in a confidential scope's own `.git`. `install.sh --schedule-captures` takes two a week, off until someone runs

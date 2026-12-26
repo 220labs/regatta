@@ -12,3 +12,4 @@ printf '[user]\n\tname = Suite\n\temail = suite\n[init]\n\tdefaultBranch = main\
 mkdir -p "$T/Fixture-user/projects"
 python3 "$D/step_report_cases.py" "$T" "$D/../bin/step-report"
 python3 "$D/step_outcomes_cases.py" "$T" "$D/../bin/step-report"
+python3 "$D/step_timeline_cases.py" "$D/../lib"
