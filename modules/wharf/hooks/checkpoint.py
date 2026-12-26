@@ -960,7 +960,7 @@ def runner_token_cmd(command: str, depth: int = 0, parent_vars: object = None) -
 
 def git(*args, input=None, check=True, env=None):
     return subprocess.run(["git", *args], cwd=ROOT, input=input,
-                          capture_output=True, text=True, check=check, env=env)
+                          capture_output=True, text=True, errors="surrogateescape", check=check, env=env)
 
 
 def is_forbidden(path):
@@ -3721,16 +3721,97 @@ def record_branch_session(state, toplevel, branch, session, kind="write"):
         return
 
 
-def checkpoint(summary_path, prompts, fallback, claude_made_it, session, response=""):
-    """Commit everything. Returns (note for the user, whether a commit was made)."""
-    git("add", "-A")
-    staged = [p for p in git("diff", "--cached", "--name-only", "-z").stdout.split("\0") if p]
+KEEP_OUT = ":(top,glob,exclude)"
+
+
+def kept_out(spec):
+    """The path a KEEP_OUT pathspec of staging_args names."""
+    return re.sub(r"\\(.)", r"\1", spec[len(KEEP_OUT):], flags=re.S)
+
+
+def _git_names(top, *args, env=None):
+    """The NUL-ended names (or values) a git command in `top` prints, byte for byte: text mode would
+    rewrite a name's carriage return. Raises on a failure, and past 30 seconds."""
+    r = subprocess.run(["git", "-C", str(top), *args], capture_output=True, check=True, timeout=30, env=env)
+    return [n for n in os.fsdecode(r.stdout).split("\0") if n]
+
+
+def staging_args(top):
+    """`git add`'s arguments that stage what plain `git status` shows in `top` and nothing git's config
+    hides there (sync.py's D5). `-u` where status.showUntrackedFiles hides untracked files, else `-A`. Both
+    flags stage a submodule's new commit that `ignore = all` hides, so each such path is kept out by name:
+    one whose worktree column shows only once the setting is overruled. Its first letter is escaped beside
+    the wildcards: `git add -A` refuses a plain name under an ignored folder, even to leave it out (git
+    2.43). Raises when git cannot say."""
+    key = "status.showUntrackedFiles"
+    value = (_git_names(top, "config", "--null", "--default=normal", "--get", key)   # a key with no value is true, an
+             or _git_names(top, "config", "--null", "--type=bool", "--get", key) or [""])[0]   # empty one false
+    if value.lower() in ("no", "false", "off", "0", ""):
+        flag = "-u"
+    elif value in ("normal", "all") or value.lower() in ("true", "yes", "on", "1"):
+        flag = "-A"
+    else:
+        raise ValueError(f"{key} is {value!r}")
+    shown, pointers = ({n[3:] for n in _git_names(top, "--no-optional-locks", "status", "--porcelain", "-z",
+                                                  "--no-renames", "-uno", *more) if n[1] != " "}
+                       for more in ((), ("--ignore-submodules=dirty",)))
+    hidden = [KEEP_OUT + re.sub(r"^.|[*?[\\]", r"\\\g<0>", n, flags=re.S) for n in sorted(pointers - shown)]
+    return (flag, "--", *hidden) if hidden else (flag,)
+
+
+def refusal(staged, gone=()):
+    """Why a commit of these names is refused, or None. Printable, whatever bytes a name holds. A name
+    under one of `gone`, the forbidden names the commit deletes, is refused with them: a `.env` that
+    became a folder still holds the secrets."""
+    bad = ", ".join(p for p in staged if is_forbidden(p) or any(str(q) in gone for q in Path(p).parents))
+    bad = bad.encode("utf-8", "replace").decode()
+    return f"⚠ checkpoint REFUSED — would commit {bad}. Nothing committed; fix .gitignore." if bad else None
+
+
+def refused_save(top, env=None, push=True):
+    """refusal() for D5's save of the index in `top` (`env` may name another). A deletion is no secret
+    committed, but the save's push publishes every commit not on origin yet, so a save is refused while
+    one of those holds a forbidden name, unless the save stays local (`push` False: kept_local). Beside a deletion a
+    file in a folder of a forbidden name counts too, as in refusal(); alone it does not, as in every other
+    checkpoint. `-c`: a merge counts for what it added itself, never for what it brought from main."""
+    def staged(kind):
+        return _git_names(top, "diff", "--cached", "--ignore-submodules=none", "--no-renames",
+                          f"--diff-filter={kind}", "--name-only", "-z", env=env)
+
+    def answers(*args):
+        return subprocess.run(["git", "-C", str(top), *args], capture_output=True, timeout=30).returncode == 0
+
+    out = {p for p in staged("D") if is_forbidden(p)}
+    refused = refusal(staged("d"), out)
+    if refused:   # .gitignore does not reach a file already staged
+        return f"{refused} If staged: git reset -- <path>"
+    # publish()'s own question, so an origin with a push address alone counts; a branch may have no commit yet
+    if push and answers("remote", "get-url", "origin") and answers("rev-parse", "-q", "--verify", "HEAD"):
+        held = {p for p in _git_names(top, "log", "-c", "--root", "--no-show-signature", "--format=", "--name-only",
+                                      "--no-renames", "--diff-filter=d", "-z", "HEAD", "--not", "--remotes=origin",
+                                      "--")   # a file named HEAD makes the bare word ambiguous
+                if is_forbidden(p) or (out and any(is_forbidden(str(q)) for q in Path(p).parents if q.name))}
+        if held:
+            names = ", ".join(sorted(held)).encode("utf-8", "replace").decode()
+            return (f"⚠ checkpoint REFUSED — would push {names}, which a commit not on origin yet holds. Nothing "
+                    "committed; take it out of that commit (git reset --soft to before it, or a rebase).")
+    return None
+
+
+def checkpoint(summary_path, prompts, fallback, claude_made_it, session, response="", add=None, push=True):
+    """Commit everything, or what `add` (staging_args) stages (`push`: refused_save's). Returns (note for
+    the user, whether a commit was made)."""
+    git("add", *(add or ("-A",)))
+    if add:   # a staged submodule commit that `ignore = all` hides is committed too, so it is named here
+        staged = _git_names(ROOT, "diff", "--cached", "--ignore-submodules=none", "--name-only", "-z")
+    else:
+        staged = [p for p in git("diff", "--cached", "--name-only", "-z").stdout.split("\0") if p]
     if not staged:
         return None, False
-    bad = [p for p in staged if is_forbidden(p)]
-    if bad:
+    refused = refused_save(ROOT, push=push) if add else refusal(staged)
+    if refused:
         git("reset", "-q")
-        return f"⚠ checkpoint REFUSED — would commit {', '.join(bad)}. Nothing committed; fix .gitignore.", False
+        return refused, False
     summary = summary_path.read_text() if summary_path and summary_path.is_file() else ""
     derived = False
     if not summary.strip() and response.strip():
@@ -4021,6 +4102,22 @@ def end_held(state):
         return (f"its run ended with a ready PR at {held[:8]}, half-done (push --end held it back) — label the PR "
                 f"hold or make it a draft and run `python3 {Path(__file__).resolve()} push {top} --end`, or commit on")
     return None
+
+
+def kept_local(top, main, state, branch):
+    """(end_held's reason or None, whether D5's save in `top` stays off origin), read before the save: publish()'s
+    lasting refusals, a head `push --end` held back, a forge of `none`, a landing GitHub already told of. Not
+    CLAUDE_HOOK_NO_PUSH: that save is pushed at a later start. Points this module at `top` and `main`."""
+    global ROOT, MAIN
+    ROOT, MAIN = str(top), main
+    held = end_held(state)
+    return held, bool(held or forge_here() == "none" or landed(state, branch, ask=False))
+
+
+def landed_kept(state, branch):
+    """landed(), asking GitHub, and only where the yes is on disk too: publish() then reads the same answer."""
+    state.mkdir(parents=True, exist_ok=True)
+    return bool(landed(state, branch) and landed(state, branch, ask=False))
 
 
 def push_held(state, session, side_ref=False):

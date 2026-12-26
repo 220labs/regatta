@@ -704,10 +704,10 @@ class SyncWorktreeTests(unittest.TestCase):
             body = (wt / "old" / f"f{i}.txt").read_text()
             (wt / "new" / f"g-{i}.md").write_text(body + "edited\n")
             (wt / "old" / f"f{i}.txt").unlink()
-        self.assertFalse(self.sync.lost_files(wt, gd))
+        self.assertIsNone(self.sync.plan_left(wt, gd)[1])
         for i in range(12):
             (wt / "new" / f"g-{i}.md").unlink()
-        self.assertTrue(self.sync.lost_files(wt, gd))
+        self.assertEqual(self.sync.plan_left(wt, gd)[1], self.sync.LOST)
 
     # ---- Fix 2: cursor resumes across starts and wraps round -------------------------------
 
@@ -935,7 +935,7 @@ class SyncWorktreeTests(unittest.TestCase):
         repo1, _ = self.make_repo("solo", files={"only.txt": "sole\n"}, checkpoint_on=False)
         wt1, gd1 = self.add_worktree(repo1, "wt-solo", "claude/laptop/2026-12-06-solo", age_s=3 * 3600)
         (wt1 / "only.txt").unlink()
-        self.assertTrue(self.sync.lost_files(wt1, gd1))
+        self.assertEqual(self.sync.plan_left(wt1, gd1)[1], self.sync.LOST)
 
         # Replacing a tracked folder (> half of tracked files) with a symlink is also caught
         repo_sym, _ = self.make_repo("symdir", files={"keep.txt": "k\n", "sub/a.txt": "1\n",
@@ -948,7 +948,7 @@ class SyncWorktreeTests(unittest.TestCase):
             (decoy / f).write_text("decoy\n")
         (wt_sym / "sub").rmdir()
         (wt_sym / "sub").symlink_to(decoy)
-        self.assertTrue(self.sync.lost_files(wt_sym, gd_sym))
+        self.assertEqual(self.sync.plan_left(wt_sym, gd_sym)[1], self.sync.LOST)
 
     def test_deleted_tree_over_500_files_with_old_survivors_still_reports_lost_files(self):
         files = {f"f{i:04d}.txt": f"body-{i}\n" for i in range(520)}
@@ -965,8 +965,7 @@ class SyncWorktreeTests(unittest.TestCase):
         (wt / "a_untracked.txt").write_text("old untracked\n")
         os.utime(wt / "a_untracked.txt", (old_ts, old_ts))
 
-        st = self.sync.git_paths(wt, "--no-optional-locks", "status", "--porcelain", "-z").stdout
-        rels = self.sync.dirty_paths(st)
+        rels = self.sync.dirty_paths(self.plain(wt))
         self.assertFalse(self.sync.recently_touched(wt, rels, time.time()))
         seen_add = []
         real_git_paths = self.sync.git_paths
@@ -977,7 +976,7 @@ class SyncWorktreeTests(unittest.TestCase):
             return real_git_paths(*args, **kwargs)
 
         with patch.object(self.sync, "git_paths", side_effect=spy_git_paths):
-            self.assertTrue(self.sync.lost_files(wt, gitdir, st))
+            self.assertEqual(self.sync.plan_left(wt, gitdir)[1], self.sync.LOST)
         self.assertEqual(len(seen_add), 1)
         self.assertIn("core.fsync=none", seen_add[0])
         self.assertIn("core.fsmonitor=false", seen_add[0])
@@ -1613,6 +1612,740 @@ class SyncWorktreeTests(unittest.TestCase):
         note = self.sync.drop(repo, wt, br, gitdir, "a proof", False, "merged")
         self.assertIn("could not remove", note)
         self.assertTrue((wt / "new.txt").is_file())
+
+    # ---- D5 saves what plain status shows, and only that (tend-commits-hidden S1) -----------------
+
+    OLD = 3 * 3600
+    STAGES = {"DD": "1", "AU": "2", "UA": "3", "UD": "12", "DU": "13", "AA": "23", "UU": "123"}
+
+    def left_dirty(self, name, files, hide=True, push=False, **config):
+        """A repo whose git hides untracked files (`hide`) and a worktree three hours idle in it."""
+        repo, origin = self.make_repo(name, files=files, checkpoint_on=False)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "exclude").write_text(".claude/\n")
+        (repo / ".claude").mkdir()
+        (repo / ".claude" / "workflow.json").write_text('{"checkpoint": true, "main": "main"}\n')
+        for key, value in dict({"status.showUntrackedFiles": "no"} if hide else {}, **config).items():
+            _run_git(repo, "config", key, value)
+        wt, gitdir = self.add_worktree(repo, f"wt-{name}", f"claude/laptop/2026-12-25-{name}", push=push)
+        return repo, origin, wt, gitdir, f"claude/laptop/2026-12-25-{name}"
+
+    def put(self, wt, files):
+        """Write `files` (None: delete; a file or a link in the way goes) and date the whole worktree old."""
+        for rel, body in files.items():
+            p = wt / rel
+            for q in (*[a for a in p.parents if wt in a.parents], p):
+                if q.is_symlink() or (q.is_file() and (q != p or body is None)):
+                    q.unlink()
+            if body is not None:
+                if p.is_dir():
+                    subprocess.run(["rm", "-r", str(p)], check=True)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body)
+        self.age(wt)
+
+    def age(self, wt):
+        old = time.time() - self.OLD
+        for p in wt.rglob("*"):
+            os.utime(p, (old, old), follow_symlinks=False)
+
+    def conflict(self, wt, code, *rels):
+        """Leave `rels` unmerged in the index as `code`, as a merge that stopped does."""
+        for rel in rels:
+            sha = _run_git(wt, "rev-parse", f"HEAD:{rel}")
+            _run_git(wt, "update-index", "--force-remove", rel)
+            subprocess.run(["git", "-C", str(wt), "update-index", "--index-info"], check=True, timeout=30,
+                           input="".join(f"100644 {sha} {n}\t{rel}\n" for n in self.STAGES[code]).encode())
+            self.assertIn(f"{code} {rel}\0", self.plain(wt))
+
+    def plain(self, wt, *more):
+        return self.sync.git_paths(wt, "status", "--porcelain", "-z", *more).stdout
+
+    def tree(self, repo, ref):
+        """{name: content or gitlink id} of a commit, names byte for byte."""
+        out = {}
+        for row in self.sync.git_paths(repo, "ls-tree", "-r", "-z", ref).stdout.split("\0")[:-1]:
+            meta, name = row.split("\t", 1)
+            mode, _, sha = meta.split()
+            out[name] = sha if mode == "160000" else self.sync.git_paths(repo, "cat-file", "blob", sha).stdout
+        return out
+
+    def pass_says(self, repo, dry=False):
+        with self.with_fake_gh(FakeGH()):
+            return "\n".join(self.sync.tend_worktrees(repo, "main", repo, dry=dry))
+
+    def saved(self, repo, origin, wt, br):
+        """Dry says commit, live commits and pushes; returns origin's tree."""
+        self.assertIn(f"  commit  {wt.name} ", self.pass_says(repo, dry=True))
+        self.assertIn(f"left in {wt.name}", self.pass_says(repo))
+        self.assertEqual(self.origin_tip(origin, br), _run_git(wt, "rev-parse", "HEAD"))
+        return self.tree(origin, br)
+
+    def refused(self, repo, origin, wt, gitdir, br, why):
+        """Neither dry nor live, twice, touches HEAD, the index or origin, and both say `why`."""
+        def held():
+            return (_run_git(wt, "rev-parse", "-q", "--verify", "HEAD", check=False), (gitdir / "index").read_bytes(),
+                    self.origin_tip(origin, br))
+        before = held()
+        for dry in (True, False, False):
+            said = self.pass_says(repo, dry=dry)
+            self.assertIn(why, said)
+            self.assertNotIn("  commit  ", said)
+            self.assertEqual(held(), before)
+
+    def test_hidden_files_alone_keep_a_worktree_without_a_commit(self):
+        repo, origin = self.tip_repo()
+        _run_git(repo, "config", "status.showUntrackedFiles", "no")
+        idle, _, br, tip = self.merged_wt(repo, "wt-hidopen", merged=[])
+        gone, _, br_gone, tip_gone = self.merged_wt(repo, "wt-hidgone")
+        _run_git(repo, "merge", "-q", "--no-edit", br_gone)
+        _run_git(origin, "update-ref", "-d", f"refs/heads/{br_gone}")
+        _run_git(repo, "push", "-q", "origin", "main")
+        _run_git(repo, "fetch", "-q", "--prune", "origin")
+        for wt in (idle, gone):
+            self.put(wt, {"note.txt": "only here\n", "folder/more.txt": "here too\n"})
+        with patch.object(self.sync, "commit_left") as commit_left:
+            dry = "\n".join(self.tend(repo, dry=True))
+            for wt in (idle, gone):
+                self.assertRegex(dry, f"  keep    {wt.name} .*2 uncommitted, hidden by git config")
+            self.assertEqual(self.tend(repo) + self.tend(repo), [])
+        commit_left.assert_not_called()
+        self.assertEqual([_run_git(wt, "rev-parse", "HEAD") for wt in (idle, gone)], [tip, tip_gone])
+        self.assertEqual((self.origin_tip(origin, br), self.origin_tip(origin, br_gone)), (tip, ""))
+        self.assertTrue((idle / "folder/more.txt").is_file() and (gone / "note.txt").is_file())
+
+    def test_a_visible_edit_is_saved_without_the_hidden_files_beside_it(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("mixed", {"a": "a\n", "b": "b\n", "c/d": "d\n", "e": "e\n"})
+        self.put(wt, {"a": "edited\n", "note": "private\n", "folder/n": "private\n", "b/child": "private\n"})
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", "c/d": "d\n", "e": "e\n"})
+        self.assertEqual(_run_git(wt, "ls-files").split(), ["a", "c/d", "e"])
+        for rel in ("note", "folder/n", "b/child"):
+            self.assertEqual((wt / rel).read_text(), "private\n")
+        tip = _run_git(wt, "rev-parse", "HEAD")
+        self.assertRegex(self.pass_says(repo, dry=True), r"  keep    wt-mixed .*3 uncommitted, hidden by git config")
+        self.assertEqual(self.pass_says(repo), "")
+        self.assertEqual(_run_git(wt, "rev-parse", "HEAD"), tip)
+        # an addition staged by name is visible, and a fresh visible edit still holds the worktree
+        self.put(wt, {"named": "staged\n"})
+        _run_git(wt, "add", "named")
+        (wt / "a").write_text("fresh\n")
+        self.assertIn("changed within 2 h", self.pass_says(repo, dry=True))
+        self.age(wt)
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "fresh\n", "c/d": "d\n", "e": "e\n", "named": "staged\n"})
+
+    def test_a_missed_push_is_retried_while_hidden_files_stay(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("owed", {"a": "a\n", "b": "b\n"})
+        mark = gitdir / "claude" / self.sync.UNPUSHED
+        self.put(wt, {"a": "edited\n", "note": "private\n"})
+        _run_git(repo, "remote", "set-url", "origin", str(self.case / "missing.git"))
+        self.assertIn("not on origin yet", self.pass_says(repo))
+        tip = _run_git(wt, "rev-parse", "HEAD")
+        _run_git(repo, "remote", "set-url", "origin", str(origin))
+        self.assertRegex(self.pass_says(repo, dry=True), r"  keep    wt-owed .*hidden by git config; its push is retried")
+        said = mark.read_text()
+
+        def kept(line):   # no push, no commit, the mark and the idle clock as they were
+            clock = mark.stat().st_mtime_ns, mark.parent.stat().st_mtime_ns, mark.read_text()
+            self.assertRegex(self.pass_says(repo, dry=True), line)
+            with patch.object(self.sync, "push_again") as push_again, patch.object(self.sync, "commit_left") as commit:
+                self.pass_says(repo)
+            push_again.assert_not_called()
+            commit.assert_not_called()
+            self.assertEqual((mark.stat().st_mtime_ns, mark.parent.stat().st_mtime_ns, mark.read_text()), clock)
+            self.assertTrue((wt / "note").is_file())
+
+        plain_keep = r"  keep    wt-owed .*hidden by git config$"
+        mark.write_text(self.sync.RESCUE_MARK + said)
+        kept(plain_keep)   # a rescue's mark is no leave to push
+        mark.write_text(said)
+        with patch.object(self.branches, "prove", return_value="merged"):
+            kept(plain_keep)
+        real = self.sync.git
+        with patch.object(self.sync, "git", lambda r, *a, **k: subprocess.CompletedProcess(a, 128, "", "torn")
+                          if r == wt and a == ("rev-parse", "HEAD") else real(r, *a, **k)):
+            kept(plain_keep)
+        moved = {"host": "elsewhere", "at": "now"}
+        with patch.object(self.common, "moved", return_value=moved), \
+                patch.object(self.common, "moved_line", return_value="it moved"):
+            kept(r"  keep    wt-owed .*it moved — 1 uncommitted, hidden by git config$")
+        with patch.object(self.sync, "TEND_BUDGET", -1):
+            self.assertIn("out of time", self.pass_says(repo))
+        self.assertEqual(self.origin_tip(origin, br), "")
+        self.assertIn("pushed what session", self.pass_says(repo))
+        self.assertEqual((self.origin_tip(origin, br), mark.exists()), (tip, False))
+        self.assertEqual(self.tree(origin, br), {"a": "edited\n", "b": "b\n"})
+        self.assertEqual(self.pass_says(repo), "")
+
+    def gitlinks(self, name, paths, hide=True, **config):
+        """left_dirty() with a checked-out submodule at each path, and {path: its first commit}."""
+        src = self.case / f"{name}-src"
+        _run_git(self.case, "init", "-q", "-b", "main", str(src))
+        (src / "lib").write_text("v1\n")
+        _run_git(src, "add", "lib")
+        _run_git(src, "commit", "-qm", "v1")
+        modules = "".join(f'[submodule "s{i}"]\n\tpath = {json.dumps(p)}\n\turl = {src}\n' for i, p in enumerate(paths))
+        repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n", ".gitmodules": modules}, hide, **config)
+        for p in paths:
+            (wt / p).parent.mkdir(parents=True, exist_ok=True)
+            _run_git(wt, "clone", "-q", str(src), str(wt / p))
+            _run_git(wt, "--literal-pathspecs", "-c", "advice.addEmbeddedRepo=false", "add", p)
+        _run_git(wt, "commit", "-qm", "submodules")
+        _run_git(wt, "push", "-q", "-u", "origin", br)
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        return repo, origin, wt, gitdir, br, _run_git(src, "rev-parse", "HEAD")
+
+    def advance(self, wt, path):
+        (wt / path / "lib").write_text(f"{time.time_ns()}\n")
+        _run_git(wt / path, "commit", "-qam", "local")
+        self.age(wt)
+        return _run_git(wt / path, "rev-parse", "HEAD")
+
+    def test_an_edit_inside_an_ignored_submodule_makes_no_commit(self):
+        repo, origin, wt, _, br, first = self.gitlinks("inner", ["sub"], **{"submodule.s0.ignore": "dirty"})
+        tip = _run_git(wt, "rev-parse", "HEAD")
+        self.put(wt, {"sub/lib": "local tweak\n"})
+        with patch.object(self.sync, "commit_left") as commit_left:
+            self.assertRegex(self.pass_says(repo, dry=True), r"  keep    wt-inner .*1 uncommitted, hidden by git config")
+            self.assertEqual(self.pass_says(repo) + self.pass_says(repo), "")
+        commit_left.assert_not_called()
+        self.assertEqual(self.origin_tip(origin, br), tip)
+        self.put(wt, {"a": "edited\n"})
+        got = self.saved(repo, origin, wt, br)
+        self.assertEqual((got["a"], got["sub"], (wt / "sub/lib").read_text()), ("edited\n", first, "local tweak\n"))
+        # `dirty` hides no new commit: that one is the owner's visible work
+        second = self.advance(wt, "sub")
+        self.assertEqual(self.saved(repo, origin, wt, br)["sub"], second)
+
+    def test_a_dry_run_beside_a_dirty_submodule_puts_no_save_off(self):
+        repo, origin, wt, _, br, _ = self.gitlinks("clock", ["sub"])
+        self.assertTrue((wt / "sub" / ".git").is_dir())   # its index is a file under the dated folder
+        self.put(wt, {"a": "edited\n", "sub/lib": "inner edit\n"})
+        for _ in range(2):
+            self.assertIn(f"  commit  {wt.name} ", self.pass_says(repo, dry=True))
+        self.assertIn(f"left in {wt.name}", self.pass_says(repo))
+        self.assertEqual(_run_git(origin, "show", f"{br}:a"), "edited")
+
+    def test_a_submodule_commit_git_hides_is_not_published(self):
+        odd = [":m[oe]*", ":mo1", "deep/er/m\\\\d"]
+        for hide in (True, False):
+            with self.subTest(hide=hide):
+                name = f"ptr{int(hide)}"
+                keys = [f"submodule.s{i}.ignore" for i in range(3)] if hide else ["diff.ignoreSubmodules"]
+                repo, origin, wt, _, br, first = self.gitlinks(name, odd, hide, **dict.fromkeys(keys, "all"))
+                for p in odd:
+                    self.advance(wt, p)
+                self.assertRegex(self.pass_says(repo, dry=True), f"  keep    wt-{name} .*3 uncommitted, hidden by git config")
+                self.put(wt, {"a": "edited\n", "b": None})
+                got = self.saved(repo, origin, wt, br)
+                self.assertEqual((got["a"], "b" in got, [got[p] for p in odd]), ("edited\n", False, [first] * 3))
+                self.assertEqual(self.pass_says(repo), "")
+                # a staged id is the owner's word, and a later hidden advance is not
+                staged = self.advance(wt, odd[0])
+                _run_git(wt, "update-index", "--cacheinfo", f"160000,{staged},{odd[0]}")
+                self.advance(wt, odd[0])
+                got = self.saved(repo, origin, wt, br)
+                self.assertEqual([got[p] for p in odd], [staged, first, first])
+
+    def test_a_hidden_submodule_in_an_ignored_folder_holds_nothing_back(self):
+        for hide in (True, False):
+            with self.subTest(hide=hide):
+                repo, origin, wt, _, br, first = self.gitlinks(f"ign{int(hide)}", ["vendor/mod"], hide,
+                                                               **{"submodule.s0.ignore": "all"})
+                (repo / ".git" / "info" / "exclude").write_text(".claude/\nvendor/\n")
+                self.advance(wt, "vendor/mod")
+                self.put(wt, {"a": "edited\n"})
+                got = self.saved(repo, origin, wt, br)
+                self.assertEqual((got["a"], got["vendor/mod"]), ("edited\n", first))
+
+    def test_a_hidden_submodule_under_a_folder_now_a_file_holds_the_worktree(self):
+        for hide in (True, False):
+            for link in (True, False):
+                with self.subTest(hide=hide, link=link):
+                    name = f"above{int(hide)}{int(link)}"
+                    repo, origin, wt, gitdir, br, first = self.gitlinks(name, ["deep/mod"], hide,
+                                                                        **{"submodule.s0.ignore": "all"})
+                    self.advance(wt, "deep/mod")
+                    (wt / "deep").rename(self.case / f"{name}-aside")
+                    if link:
+                        (wt / "deep").symlink_to(self.case / f"{name}-aside")
+                    self.put(wt, {"a": "edited\n"} if link else {"a": "edited\n", "deep": "a file\n"})
+                    if not hide:   # one tree cannot hold the visible `deep` and the hidden pointer below it
+                        self.refused(repo, origin, wt, gitdir, br, "not committed")
+                    elif "not committed" not in self.pass_says(repo):   # `deep` is hidden: the edit may go alone
+                        self.assertEqual(self.tree(origin, br)["a"], "edited\n")
+                    self.assertEqual(self.tree(origin, br)["deep/mod"], first)
+
+    def test_the_mode_git_reads_decides_what_is_staged(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("mode", {"a": "a\n"}, hide=False)
+        self.assertEqual(self.cp.staging_args(wt), ("-A",))
+        real = self.cp._git_names
+
+        def config_says(value):
+            return patch.object(self.cp, "_git_names", lambda top, *a: value if a[0] == "config" else real(top, *a))
+
+        # a key with no value reads as an empty string: git's own reading of it as a boolean decides
+        for said, flag in (("true", "-A"), ("false", "-u")):
+            with patch.object(self.cp, "_git_names", lambda top, *a: [said] if "--type=bool" in a else []):
+                self.assertEqual(self.cp.staging_args(wt), (flag,))
+        for flag, values in {"-u": ("no", "No", "false", "OFF", "0", ""),
+                             "-A": ("normal", "all", "true", "Yes", "ON", "1")}.items():
+            for value in values:
+                with config_says([value] if value else []):
+                    self.assertEqual(self.cp.staging_args(wt), (flag,), value)
+        self.put(wt, {"a": "edited\n"})
+        for value in ("Normal", "ALL", "no ", "2", "maybe"):
+            with config_says([value]):
+                self.assertRaises(ValueError, self.cp.staging_args, wt)
+        with config_says(["maybe"]):
+            self.refused(repo, origin, wt, gitdir, br, "could not be read (status.showUntrackedFiles is 'maybe')")
+        slow = subprocess.TimeoutExpired(["git"], 30)
+        with patch.object(self.cp, "_git_names", side_effect=slow):
+            self.refused(repo, origin, wt, gitdir, br, "git took over 30 s")
+        for broken in ("ls-tree", "add", "diff"):
+            real_paths = self.sync.git_paths
+            with patch.object(self.sync, "git_paths", lambda r, *a, **k: subprocess.CompletedProcess(a, 1, "", "torn")
+                              if broken in a else real_paths(r, *a, **k)):
+                self.refused(repo, origin, wt, gitdir, br, "the preview failed, what git would save could not be read (torn)")
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n"})
+
+    def test_every_other_checkpoint_still_takes_the_whole_tree(self):
+        _, _, wt, _, _ = self.left_dirty("turn", {"a": "a\n"})
+        self.put(wt, {"note": "a session's own new file\n"})
+        with patch.object(self.cp, "ROOT", str(wt)):
+            self.assertTrue(self.cp.checkpoint(None, [], "wip: turn", False, "s")[1])
+        self.assertIn("note", self.tree(wt, "HEAD"))
+
+    def test_a_secret_beside_hidden_files_still_refuses_the_commit(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("secret", {"a": "a\n", "b": "b\n"})
+        self.put(wt, {"a": "edited\n", "conf/.env": "x\n", "named": "staged\n"})
+        _run_git(wt, "add", "conf/.env", "named")
+        self.refused(repo, origin, wt, gitdir, br, "checkpoint REFUSED — would commit conf/.env")
+        self.refused(repo, origin, wt, gitdir, br, "fix .gitignore. If staged: git reset -- <path>")
+        _run_git(wt, "reset", "-q", "--", "conf/.env")   # the way out it names: what was staged by name is saved
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", "b": "b\n", "named": "staged\n"})
+
+    def test_a_secret_taken_out_of_git_is_no_secret_committed(self):
+        for hide in (True, False):
+            with self.subTest(hide=hide):
+                repo, origin, wt, _, br = self.left_dirty(f"untracked{hide}", {"a": "a\n", "b": "b\n", "c": "c\n",
+                                                                               "conf/.env": "x\n"}, hide=hide)
+                self.put(wt, {"a": "edited\n", ".gitignore": ".env\n"})
+                _run_git(wt, "rm", "-q", "--cached", "conf/.env")
+                _run_git(wt, "add", ".gitignore")
+                self.assertEqual(self.saved(repo, origin, wt, br),
+                                 {"a": "edited\n", "b": "b\n", "c": "c\n", ".gitignore": ".env\n"})
+                self.assertEqual((wt / "conf/.env").read_text(), "x\n")
+
+    def test_a_secret_an_unpushed_commit_holds_is_not_pushed_by_its_removal(self):
+        for name, cached in (("cached", True), ("gone", False)):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n", ".gitignore": ".env\n"},
+                                                               hide=False, push=True)
+                self.put(wt, {"conf/.env": "x\n"})
+                _run_git(wt, "add", "-f", "conf/.env")
+                _run_git(wt, "commit", "-qm", "by hand")
+                _run_git(wt, "rm", "-q", *(["--cached"] if cached else []), "conf/.env")
+                self.put(wt, {"a": "edited\n"})
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                self.refused(repo, origin, wt, gitdir, br, "would push conf/.env, which a commit not on origin yet holds")
+                self.assertNotIn(".gitignore", self.pass_says(repo))
+                _run_git(wt, "reset", "-q", "--soft", "HEAD~1")   # the way out: the commit goes, the work stays
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                self.age(wt)
+                self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", "b": "b\n", ".gitignore": ".env\n"})
+                self.assertNotIn("conf/.env", _run_git(origin, "log", "--format=", "--name-only", br))
+
+    def test_a_secret_an_unpushed_commit_holds_is_not_pushed_by_a_move_to_a_plain_name(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("moved", {"a": "a\n", "b": "b\n"}, hide=False, push=True)
+        self.put(wt, {"conf/.env": "x\n"})
+        _run_git(wt, "add", "-f", "conf/.env")
+        _run_git(wt, "commit", "-qm", "by hand")
+        _run_git(wt, "mv", "conf/.env", "settings.txt")
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.age(wt)
+        self.refused(repo, origin, wt, gitdir, br, "would push conf/.env, which a commit not on origin yet holds")
+
+    def test_a_secret_an_unpushed_commit_holds_is_not_pushed_by_another_ones_removal(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("other", {"a": "a\n", "b": "b\n", "conf/.env": "x\n"}, hide=False,
+                                                       push=True)
+        self.put(wt, {"prod/.env": "y\n"})
+        _run_git(wt, "add", "-f", "prod/.env")
+        _run_git(wt, "commit", "-qm", "by hand")
+        _run_git(wt, "rm", "-q", "conf/.env")
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.refused(repo, origin, wt, gitdir, br, "would push prod/.env, which a commit not on origin yet holds")
+
+    def test_a_secret_an_unpushed_commit_holds_is_not_pushed_by_any_save(self):
+        folder = "conf/.env/deep/prod"
+        for name, by_hand, then, why in (
+                ("edit", {"prod/.env": "y\n"}, None, "prod/.env"),
+                ("hidden", {"prod/.env": "y\n"}, None, "prod/.env"),   # the hidden secret is no longer staged
+                ("pushurl", {"prod/.env": "y\n"}, "conf/.env", "prod/.env"),
+                ("folder", {folder: "y\n"}, "other/.env", folder)):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(
+                    name, {"a": "a\n", "b": "b\n", "c": "c\n", "conf/.env": "x\n", "other/.env": "z\n"},
+                    hide=name == "hidden", push=True)
+                if name == "folder":
+                    _run_git(wt, "rm", "-q", "conf/.env")
+                self.put(wt, by_hand)
+                _run_git(wt, "add", "-f", *by_hand)
+                _run_git(wt, "commit", "-qm", "by hand")
+                if then:
+                    _run_git(wt, "rm", "-q", then)
+                self.put(wt, {"a": "edited\n", **({"new/.env": "hidden\n"} if name == "hidden" else {})})
+                if name == "pushurl":
+                    _run_git(repo, "config", "--unset", "remote.origin.url")
+                    _run_git(repo, "config", "remote.origin.pushurl", str(origin))
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                self.refused(repo, origin, wt, gitdir, br, f"would push {why}, which a commit not on origin yet holds")
+
+    def test_a_secret_an_orphan_branchs_first_commit_holds_is_not_pushed(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("orphan", {"a": "a\n"}, hide=False, **{"log.showRoot": "false"})
+        self.put(wt, {"conf/.env": "x\n"})
+        _run_git(wt, "add", "-f", "conf/.env")
+        root = _run_git(wt, "commit-tree", "-m", "by hand", _run_git(wt, "write-tree"))
+        _run_git(wt, "reset", "-q", "--hard", root)
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.refused(repo, origin, wt, gitdir, br, "would push conf/.env, which a commit not on origin yet holds")
+
+    def test_a_save_that_stays_local_is_made_beside_an_unpushed_secret(self):
+        for name in ("held", "forge", "landed"):
+            forge = {"forge_here": lambda: "none"} if name == "forge" else {}   # the fake GitHub answers `github`
+            with self.subTest(name), patch.multiple(self.cp, **forge) if forge else contextlib.nullcontext():
+                repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n"}, hide=False)
+                self.put(wt, {"conf/.env": "x\n"})
+                _run_git(wt, "add", "-f", "conf/.env")
+                _run_git(wt, "commit", "-qm", "by hand")
+                by_hand = _run_git(wt, "rev-parse", "HEAD")
+                state = gitdir / "claude"
+                state.mkdir(exist_ok=True)
+                if name == "held":
+                    (state / self.cp.END_HELD).write_text(by_hand + "\n")
+                elif name == "landed":
+                    (state / self.cp.SPENT_NAME).write_text(json.dumps({"branch": br, "number": 7, "origin": ""}))
+                self.put(wt, {"a": "edited\n"})
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                self.assertIn(f"  commit  {wt.name} ", self.pass_says(repo, dry=True))
+                self.assertIn(f"left in {wt.name}", self.pass_says(repo))
+                self.assertEqual(_run_git(wt, "rev-parse", "HEAD~1"), by_hand)
+                self.assertEqual(self.tree(wt, "HEAD")["a"], "edited\n")
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                self.pass_says(repo)
+                self.assertEqual(self.origin_tip(origin, br), "")
+
+    def beside_a_secret(self, name):
+        """left_dirty's worktree, pushed once, an edit in it beside a hand-made unpushed commit of a secret."""
+        repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n"}, hide=False, push=True)
+        self.put(wt, {"conf/.env": "x\n"})
+        _run_git(wt, "add", "-f", "conf/.env")
+        _run_git(wt, "commit", "-qm", "by hand")
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        merged = {"number": 7, "state": "closed", "merged_at": "2026-12-25T01:00:00Z", "html_url": "u",
+                  "head": {"ref": br, "sha": "0" * 40}}
+        return repo, origin, wt, gitdir, br, merged
+
+    def test_a_landed_branch_is_asked_about_before_its_save_is_refused(self):
+        for status in (200, 500):
+            with self.subTest(status):
+                repo, origin, wt, gitdir, br, merged = self.beside_a_secret(f"asked{status}")
+                before, tip = self.origin_tip(origin, br), _run_git(wt, "rev-parse", "HEAD")
+                for _ in range(2):
+                    with self.with_fake_gh(FakeGH([merged], status=status)):
+                        said = "\n".join(self.sync.tend_worktrees(repo, "main", repo))
+                    self.assertEqual(self.origin_tip(origin, br), before)
+                    if status == 500:
+                        self.assertIn("would push conf/.env", said)
+                        self.assertEqual(_run_git(wt, "rev-parse", "HEAD"), tip)
+                if status == 200:
+                    self.assertEqual(_run_git(wt, "rev-parse", "HEAD~1"), tip)
+                    self.assertFalse((gitdir / "claude" / self.sync.UNPUSHED).exists())
+
+    def test_a_landed_branchs_save_out_of_time_owes_no_push(self):
+        repo, origin, wt, gitdir, br, _ = self.beside_a_secret("late")
+        state, before = gitdir / "claude", self.origin_tip(origin, br)
+        state.mkdir(exist_ok=True)
+        (state / self.cp.SPENT_NAME).write_text(json.dumps({"branch": br, "number": 7}))
+        with self.with_fake_gh(FakeGH(status=500)):
+            said = self.sync.commit_left(repo, "main", wt, br, gitdir, deadline=0)
+        self.assertIn("already landed as #7", said)
+        self.assertFalse((state / self.sync.UNPUSHED).exists())
+        self.assertEqual(self.origin_tip(origin, br), before)
+
+    def test_a_file_named_head_does_not_stop_a_save(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("head", {"a": "a\n", "HEAD": "h\n"}, hide=False, push=True)
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", "HEAD": "h\n"})
+
+    def test_a_folder_of_a_secrets_name_that_never_was_a_file_is_saved_as_before(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("never", {"a": "a\n"}, hide=False, push=True)
+        self.put(wt, {".env/prod": "y\n"})
+        _run_git(wt, "add", "-A")
+        _run_git(wt, "commit", "-qm", "by hand")
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", ".env/prod": "y\n"})
+
+    def test_a_secret_a_merge_or_a_signed_commit_holds_is_not_pushed_by_its_removal(self):
+        gpg = self.case / "gpg"
+        gpg.write_text("#!/bin/sh\ncat >/dev/null\necho '[GNUPG:] SIG_CREATED ' >&2\n"
+                       "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' 'eA==' '-----END PGP SIGNATURE-----'\n")
+        gpg.chmod(0o755)
+        for name in ("merge", "signed", "main"):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n", "c": "c\n"}, hide=False,
+                                                               push=True, **{"gpg.program": str(gpg)})
+                if name == "main":   # what a merge brings from main is on origin already
+                    self.put(repo, {"conf/.env": "x\n"})
+                    _run_git(repo, "add", "conf/.env")
+                    _run_git(repo, "commit", "-qm", "main holds it")
+                    _run_git(repo, "push", "-q", "origin", "main")
+                else:
+                    _run_git(repo, "commit", "-q", "--allow-empty", "-m", "main moves")
+                self.put(wt, {"b": "work\n"})
+                _run_git(wt, "commit", "-qam", "work")
+                if name == "signed":
+                    _run_git(repo, "config", "log.showSignature", "true")
+                else:
+                    _run_git(wt, "merge", "-q", "--no-ff", "--no-commit", "main")
+                if name != "main":
+                    self.put(wt, {"conf/.env": "x\n"})
+                    _run_git(wt, "add", "conf/.env")
+                _run_git(wt, "commit", "-qm", "by hand", *(["-S"] if name == "signed" else []))
+                _run_git(wt, "rm", "-q", "conf/.env")
+                self.put(wt, {"a": "edited\n"})
+                self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+                if name == "main":
+                    self.assertEqual(self.saved(repo, origin, wt, br), {"a": "edited\n", "b": "work\n", "c": "c\n"})
+                else:
+                    self.refused(repo, origin, wt, gitdir, br, "would push conf/.env, which a commit not on origin yet holds")
+
+    def test_a_secret_taken_out_after_the_branch_merged_is_saved_here(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("squashed", {"a": "a\n", "b": "b\n", "c": "c\n"}, hide=False)
+        self.put(wt, {"b": "work\n", "conf/.env": "x\n"})
+        _run_git(wt, "add", "-A")
+        _run_git(wt, "commit", "-qm", "by hand")
+        _run_git(wt, "push", "-q", "-u", "origin", br)
+        _run_git(repo, "merge", "-q", "--squash", br)
+        _run_git(repo, "commit", "-qm", "squash (#1)")
+        _run_git(repo, "push", "-q", "origin", "main")
+        _run_git(origin, "update-ref", "-d", f"refs/heads/{br}")
+        _run_git(repo, "fetch", "-q", "--prune", "origin")
+        _run_git(wt, "rm", "-q", "conf/.env")
+        self.put(wt, {"a": "edited\n"})
+        self.age_worktree(repo, br, gitdir, int(time.time() - self.OLD))
+        self.assertIn("  commit  wt-squashed ", self.pass_says(repo, dry=True))
+        self.assertIn("kept local: ", self.pass_says(repo))
+        self.assertEqual(self.tree(wt, "HEAD"), {"a": "edited\n", "b": "work\n", "c": "c\n"})
+        self.assertEqual(self.origin_tip(origin, br), "")
+
+    def test_a_branch_with_no_commit_yet_is_saved(self):
+        repo, origin, wt, gitdir, _ = self.left_dirty("born", {"a": "a\n", "b": "b\n"}, hide=False)
+        br = "claude/laptop/2026-12-25-orphan"
+        _run_git(wt, "checkout", "-q", "--orphan", br)
+        self.put(wt, {"a": "edited\n", "new": "new\n", "conf/.env": "x\n"})
+        _run_git(wt, "add", "conf/.env")
+        self.refused(repo, origin, wt, gitdir, br, "would commit conf/.env. ")
+        self.put(wt, {".gitignore": ".env\n", "conf/.env": "changed since\n"})
+        _run_git(wt, "reset", "-q", "--", "conf/.env")   # the way out it names works with no commit to restore from
+        self.assertEqual(self.saved(repo, origin, wt, br),
+                         {"a": "edited\n", "b": "b\n", "new": "new\n", ".gitignore": ".env\n"})
+        self.assertEqual(self.pass_says(repo), "")
+
+    def test_a_doc_name_that_is_not_utf8_costs_the_hook_no_message(self):
+        repo, _, wt, gitdir, br = self.left_dirty("docs", {"a": "a\n"}, hide=False)
+        days = int(time.time()) - 3 * 86400
+        blob = subprocess.run(["git", "-C", str(wt), "hash-object", "-w", "--stdin"], input=b"# T\n\n- [ ] still to do\n",
+                              check=True, capture_output=True, timeout=30).stdout.strip()
+        for args in ([b"--add", b"--cacheinfo", b"100644," + blob + b",docs/caf\xe9.md"],   # a Mac's disk refuses the name
+                     [b"--skip-worktree", b"docs/caf\xe9.md"]):
+            if args[0] == b"--skip-worktree":
+                _run_git(wt, "commit", "-qm", "doc", env=dict(os.environ, GIT_AUTHOR_DATE=f"{days} +0000",
+                                                              GIT_COMMITTER_DATE=f"{days} +0000"))
+            subprocess.run([b"git", b"-C", os.fsencode(wt), b"update-index", *args], check=True, timeout=30)
+        _run_git(wt, "push", "-q", "-u", "origin", br)
+        _run_git(wt, "push", "-q", "origin", f"{br}:main")
+        self.age_worktree(repo, br, gitdir, days)
+        r = subprocess.run([sys.executable, str(MOD / "hooks" / "sync.py"), "--report", str(repo)], capture_output=True,
+                           timeout=120, env=dict(os.environ, CLAUDE_HOOK_NO_GITHUB="1"))
+        said = r.stdout.decode("utf-8")
+        self.assertIn("docs/caf?.md", said)
+        self.assertNotIn("failed", said)
+
+    def test_a_secret_renamed_to_another_secret_is_still_refused(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("moved", {"a": "a\n", "b": "b\n", "conf/.env": "x\n"})
+        self.put(wt, {"a": "edited\n"})
+        (wt / "new").mkdir()
+        _run_git(wt, "mv", "conf/.env", "new/.env")
+        self.age(wt)
+        self.refused(repo, origin, wt, gitdir, br, "would commit new/.env. ")
+
+    def test_a_secret_that_became_a_folder_is_still_refused(self):
+        for name, secret in (("env", ".env"), ("nested", "conf/.env.local"), ("yaml", "secrets.yaml")):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(name, {"a": "a\n", "b": "b\n", secret: "x\n"}, hide=False)
+                (wt / secret).unlink()
+                self.put(wt, {"a": "edited\n", f"{secret}/deep/prod": "another\n"})
+                self.refused(repo, origin, wt, gitdir, br, f"would commit {secret}/deep/prod. ")
+                _run_git(wt, "add", "-A")
+                self.assertIn(f"would commit {secret}/deep/prod. ", self.cp.refused_save(wt, push=False))
+                _run_git(wt, "reset", "-q")
+                self.put(wt, {".gitignore": f"{Path(secret).name}\n"})   # the way out it names
+                self.assertEqual(self.saved(repo, origin, wt, br),
+                                 {"a": "edited\n", "b": "b\n", ".gitignore": f"{Path(secret).name}\n"})
+                self.assertEqual((wt / secret / "deep/prod").read_text(), "another\n")
+
+    @unittest.skipIf(sys.platform == "darwin", "APFS refuses a name that is not UTF-8")
+    def test_a_refused_name_that_is_not_utf8_can_be_printed(self):
+        repo, origin, wt, gitdir, br = self.left_dirty("bytes", {"a": "a\n"}, hide=False)
+        self.put(wt, {"a": "edited\n", os.fsdecode(b"caf\xe9/.env"): "x\n"})
+        self.refused(repo, origin, wt, gitdir, br, "would commit caf?/.env")
+        for dry in (True, False):
+            self.pass_says(repo, dry=dry).encode("utf-8")
+
+    @unittest.skipIf(sys.platform == "darwin", "APFS refuses a name that is not UTF-8")
+    def test_a_name_git_warns_about_that_is_not_utf8_is_saved(self):
+        repo, origin, wt, _, br = self.left_dirty("crlf", {"a": "a\n"}, hide=False, **{"core.autocrlf": "input"})
+        self.put(wt, {"a": "edited\n"})
+        (wt / os.fsdecode(b"caf\xe9.txt")).write_bytes(b"one\r\n")
+        self.age(wt)
+        self.assertIn("  commit  ", self.pass_says(repo, dry=True))
+        self.pass_says(repo)
+        self.assertEqual(_run_git(origin, "show", f"{br}:a"), "edited")
+        self.assertIn("caf", _run_git(origin, "ls-tree", "--name-only", br))
+        self.age(wt)   # the next start judges the clean worktree by the names its commit changed
+        self.assertEqual(self.pass_says(repo), "")
+        survey = self.branches.survey
+        with patch.object(self.branches, "survey", lambda *a, **k: survey(*a, **dict(k, now=time.time() + 2 * 86400))), \
+                self.with_fake_gh(FakeGH()):
+            self.assertNotIn("failed", str(self.sync.report(repo, "main", act=True)))
+
+    @unittest.skipIf(sys.platform == "darwin", "APFS refuses a name that is not UTF-8")
+    def test_an_ignored_or_untracked_name_that_is_not_utf8_ends_no_pass(self):
+        repo, origin = self.tip_repo()
+        name = os.fsdecode(b"caf\xe9.log")
+        wts = []
+        for n in ("wt-bytes", "wt-plain"):
+            wt, _, br, _ = self.merged_wt(repo, n)
+            _run_git(repo, "merge", "-q", "--no-edit", br)
+            _run_git(origin, "update-ref", "-d", f"refs/heads/{br}")
+            wts.append(wt)
+        _run_git(repo, "push", "-q", "origin", "main")
+        _run_git(repo, "fetch", "-q", "--prune", "origin")
+        (repo / ".git" / "info" / "exclude").write_text(".claude/\n*.log\n")
+        (wts[0] / name).write_text("only here\n")
+        self.assertIn(f"holds ignored {name}", "\n".join(self.tend(repo, dry=True)))
+        self.tend(repo)
+        self.assertEqual([w.exists() for w in wts], [True, False])
+        (repo / os.fsdecode(b"caf\xe9.txt")).write_text("x\n")   # beside it, what keeps main from a fast-forward
+        self.assertIn(os.fsdecode(b"caf\xe9.txt"), self.sync.gated_dirt(repo))
+
+    def test_hidden_files_never_stand_in_for_lost_ones(self):
+        files = {n: f"body {n}\n" for n in "abcdef"}
+        four = "abcd"
+        for name, hide in (("copies", True), ("unrelated", True), ("rdno", True), ("rdignored", False)):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(name, files, hide)
+                if name.startswith("rd"):   # four staged renames, their new names deleted, the old ones hidden
+                    (repo / ".git" / "info" / "exclude").write_text(".claude/\n/[abcd]\n")
+                    for n in four:
+                        _run_git(wt, "mv", n, f"moved-{n}")
+                    self.put(wt, dict({f"moved-{n}": None for n in four}, **{n: "hidden\n" for n in four}))
+                    self.assertEqual(self.plain(wt).count("RD "), 4)
+                else:
+                    self.put(wt, dict({n: None for n in four}, **{
+                        f"new/{n}": files[n] if name == "copies" else "other\n" for n in four}))
+                self.refused(repo, origin, wt, gitdir, br, "lost its files")
+        # the same renames with their new names in place are a move, saved without the hidden sources
+        repo, origin, wt, _, br = self.left_dirty("moved", files)
+        for n in four:
+            _run_git(wt, "mv", n, f"moved-{n}")
+        self.put(wt, {n: "hidden\n" for n in four})
+        self.assertEqual(sorted(self.saved(repo, origin, wt, br)), ["e", "f"] + [f"moved-{n}" for n in four])
+        # exactly half may go
+        repo, origin, wt, _, br = self.left_dirty("half", files)
+        self.put(wt, dict({n: None for n in "abc"}, note="private\n"))
+        self.assertEqual(sorted(self.saved(repo, origin, wt, br)), ["d", "e", "f"])
+
+    def test_names_keep_their_bytes_through_a_large_move(self):
+        files = dict({n: f"body {n}\n" for n in "abcd"}, **{"e\rx": "v1\n"})
+        repo, origin, wt, _, br = self.left_dirty("cr", files, hide=False)
+        self.put(wt, dict({n: None for n in "abcd"}, **{f"moved/{n}": files[n] for n in "abcd"},
+                          **{"e\rx": "v2\n", "Icon\r": "icon\n"}))
+        os.utime(wt / "Icon\r")
+        self.assertIn("changed within 2 h", self.pass_says(repo, dry=True))
+        self.age(wt)
+        self.assertEqual(self.saved(repo, origin, wt, br), dict(
+            {f"moved/{n}": files[n] for n in "abcd"}, **{"e\rx": "v2\n", "Icon\r": "icon\n"}))
+
+    def test_a_conflicted_file_on_disk_is_saved_as_it_stands(self):
+        four = {n: f"{n}\n" for n in "abcd"}
+        for name, code, rels, hide in (("ud", "UD", "a", True), ("udmost", "UD", "abc", True), ("dd", "DD", "a", True),
+                                       ("ddmost", "DD", "abc", True), ("udignored", "UD", "a", False)):
+            with self.subTest(name):
+                repo, origin, wt, gitdir, br = self.left_dirty(name, four, hide)
+                if not hide:   # tracked by force: an add must not take the ignore rule's word
+                    (repo / ".git" / "info" / "exclude").write_text(".claude/\n/a\n")
+                self.conflict(wt, code, *rels)
+                live = {n: f"live {n}\n" for n in rels}
+                self.put(wt, live)
+                self.assertEqual(self.sync._staged_deletions(wt, gitdir, self.cp.staging_args(wt))[0], 0)
+                self.assertEqual(self.saved(repo, origin, wt, br), dict(four, **live))
+                self.assertEqual(self.plain(wt, *self.sync.SEE_ALL), "")
+
+    def test_a_folder_or_link_in_a_files_place(self):
+        four = {"m": "m\n", "n": "n\n", "s/x": "x\n", "z": "z\n"}
+        for code in ("", "UU", "DU", "AA", "AU", "UA"):
+            for hide in (False, True):
+                with self.subTest(code=code, hide=hide):
+                    repo, origin, wt, gitdir, br = self.left_dirty(f"dir{code.lower()}{int(hide)}", four, hide)
+                    if code:
+                        self.conflict(wt, code, "m")
+                    self.put(wt, {"m/child": "child\n"})
+                    want = {k: v for k, v in four.items() if k != "m"}
+                    self.assertEqual(self.sync._staged_deletions(wt, gitdir, self.cp.staging_args(wt))[0], int(hide))
+                    self.assertEqual(self.saved(repo, origin, wt, br), want if hide else dict(want, **{"m/child": "child\n"}))
+                    self.assertEqual((wt / "m/child").read_text(), "child\n")
+        repo, origin, wt, _, br = self.left_dirty("dirs", four, hide=False)   # most of the tree, each a folder now
+        self.conflict(wt, "UU", "m", "n", "z")
+        self.put(wt, {f"{n}/child": n for n in "mnz"})
+        self.assertEqual(sorted(self.saved(repo, origin, wt, br)), ["m/child", "n/child", "s/x", "z/child"])
+        decoy = self.case / "decoy"
+        decoy.mkdir()
+        (decoy / "x").write_text("not ours\n")
+        self.age(decoy)
+        for code in ("", "UU"):
+            for hide in (False, True):
+                with self.subTest(parent=code, hide=hide):
+                    repo, origin, wt, _, br = self.left_dirty(f"link{code.lower()}{int(hide)}", four, hide)
+                    if code:
+                        self.conflict(wt, code, "s/x")
+                    subprocess.run(["rm", "-r", str(wt / "s")], check=True)
+                    (wt / "s").symlink_to(decoy)
+                    self.put(wt, {"m": "edited\n"})
+                    want = {"m": "edited\n", "n": "n\n", "z": "z\n"}
+                    self.assertEqual(self.saved(repo, origin, wt, br), want if hide else dict(want, s=str(decoy)))
+
+    def test_a_repo_inside_and_an_add_that_fails(self):
+        four = {"m": "m\n", "n": "n\n", "o": "o\n", "z": "z\n"}
+        for born in (False, True):
+            with self.subTest(born=born):
+                repo, origin, wt, gitdir, br = self.left_dirty(f"nested{int(born)}", four, hide=False)
+                self.conflict(wt, "UU", "m")
+                self.put(wt, {"m/file": "inner\n"})
+                _run_git(wt / "m", "init", "-q", "-b", "main")
+                if born:
+                    _run_git(wt / "m", "add", "-A")
+                    _run_git(wt / "m", "commit", "-qm", "inner")
+                self.age(wt)
+                if born:   # git add's own outcome: a gitlink
+                    self.assertEqual(self.saved(repo, origin, wt, br)["m"], _run_git(wt / "m", "rev-parse", "HEAD"))
+                else:
+                    self.refused(repo, origin, wt, gitdir, br, "could not be read (")
 
     def test_a_gone_branchs_worktree_has_the_same_guards(self):
         repo, origin = self.tip_repo()

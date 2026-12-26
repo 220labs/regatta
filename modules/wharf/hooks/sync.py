@@ -43,11 +43,12 @@ under way (docs/record/shipping-and-pickup-2026-09-25.md, the owner's D4 and D5)
     through Bash, the owner by hand) is still at it. A push that fails or runs out of time leaves
     `sync-unpushed` in the worktree's state and is retried at the next start. A branch GitHub
     already merged and deleted is committed but never pushed: that would put it back, with a
-    WIP PR of commits main has. D5 refuses a checkpoint whose staged change deletes most of the
-    tracked tree (more than half the tracked files), writing no commit and saying once per start
-    that the worktree lost its files. A push rejected non-fast-forward on a branch whose PR GitHub
-    closed or merged is said once with the PR and not retried. From then on the branch is complete
-    on origin and /pickup sees everything.
+    WIP PR of commits main has. What git's config hides (untracked files, a submodule's new commit)
+    is never committed, and alone it only keeps the worktree. D5 refuses a checkpoint that would
+    delete most of the tracked tree (more than half its files), or that git cannot preview: no
+    commit, and once per start it says that the worktree lost its files, or why. A push rejected
+    non-fast-forward on a branch whose PR GitHub closed or merged is said once with the PR and not
+    retried. From then on the branch is complete on origin and /pickup sees everything.
   - one that is CLEAN, whose branch GitHub deleted (`[gone]`: merged there) and whose tip is
     proved on main — hooks/branches.py's proof (an ancestor, or every changed file identical),
     else GitHub's word as in the next kind (hooks/merged_tip.py) — is removed with `git worktree
@@ -241,10 +242,21 @@ def git(repo, *args, timeout=30, env=None, errors=None):
                           timeout=timeout, env=env, errors=errors)
 
 
-def git_paths(repo, *args, **kw):
+def git_paths(repo, *args, timeout=30, env=None):
     """git() for output that names paths: a byte that is not UTF-8 reads as a surrogate, never a
-    UnicodeDecodeError that ends the whole hook (the landing review's round 2), as health_ff's run() reads."""
-    return git(repo, *args, errors="surrogateescape", **kw)
+    UnicodeDecodeError that ends the whole hook (the landing review's round 2), as health_ff's run() reads,
+    and a carriage return in a name stays one (text mode makes it a newline)."""
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=timeout, env=env)
+    r.stdout, r.stderr = os.fsdecode(r.stdout), os.fsdecode(r.stderr)
+    return r
+
+
+def git_must(repo, *args, env=None):
+    """git_paths()' output, or a ValueError with git's own words."""
+    r = git_paths(repo, *args, env=env)
+    if r.returncode:
+        raise ValueError(" ".join(r.stderr.split()) or f"git {args[0]} exited {r.returncode}")
+    return r.stdout
 
 
 def primary(cwd):
@@ -638,7 +650,7 @@ def gated_dirt(repo):
     overwrite a dirty file by itself (probed, docs/record/personal-on-workflow-2026-09-29.md section 1),
     and a record nobody else touched rides along untouched. bin/health uses this too."""
     entries = in_place_entries(repo)
-    rels = dirty_paths(git(repo, "status", "--porcelain", "-z").stdout)
+    rels = dirty_paths(git_paths(repo, "status", "--porcelain", "-z").stdout)
     return [r for r in rels if not any(r.rstrip("/") == e or r.startswith(e + "/") for e in entries)]
 
 
@@ -732,106 +744,75 @@ def write_push_stopped(state: Path, branch: str, head: str, number: int, how: st
         return False
 
 
-def _tracked_entries(path: Path) -> Optional[list]:
-    """[(mode, rel)] for every tracked entry in HEAD of `path`, or None on error."""
-    r = git_paths(path, "ls-tree", "-r", "-z", "HEAD")
-    if r.returncode:
-        return None
-    out = []
-    for entry in r.stdout.split("\0"):
-        if not entry or "\t" not in entry:
-            continue
-        meta, rel = entry.split("\t", 1)
-        parts = meta.split()
-        if len(parts) == 3:
-            out.append((parts[0], rel))
-    return out
+LOST = "lost its files — not committed; restore it with git checkout or retire it"
 
 
-def _candidate_deletions(path: Path, entries: list, status_z: Optional[str]) -> int:
-    """Upper bound on HEAD entries `git add -A` could delete (missing on disk, replaced by a
-    directory, or deleted in `git status`). Fast and strictly read-only."""
-    if status_z is None:
-        st = git_paths(path, "--no-optional-locks", "status", "--porcelain", "-z")
-        status_z = st.stdout if st.returncode == 0 else ""
-    status_del, skip = set(), False
-    for item in status_z.split("\0"):
-        if skip:
-            skip = False
-            continue
-        if len(item) > 3:
-            if item[0] == "D" or item[1] == "D":
-                status_del.add(item[3:])
-            skip = item[0] in "RC" or item[1] in "RC"
-    missing = 0
-    for mode, rel in entries:
-        full = path / rel
-        if mode == "160000":
-            absent = full.is_symlink() or not full.is_dir()
-        else:
-            absent = (not os.path.lexists(full)) or (full.is_dir() and not full.is_symlink())
-        if absent or rel in status_del:
-            missing += 1
-    return missing
-
-
-def _staged_deletions(path: Path, gitdir: Optional[Path], fallback: int) -> int:
-    """Count HEAD files deleted by `git add -A` in `path`, net of files it adds, using a scratch
-    index and scratch object dir (with the repo's objects as alternate): it writes no ref, index or
-    new object, though git still runs clean filters and freshens existing objects' mtimes. `-M`
+def _staged_deletions(path: Path, gitdir: Optional[Path], add: tuple, push: bool = True) -> Tuple[int, Optional[str]]:
+    """(HEAD files `git add` with `add`'s arguments would delete in `path`, net of files it adds;
+    checkpoint's refusal of a forbidden name). Works on a scratch index and object dir (the repo's
+    objects as alternate): no ref, index or object is written, but clean filters run. `-M`
     pairs a move; past diff.renameLimit git stops pairing renamed-and-edited files, so the count is
     deletions less added regular files: a large move still nets to nothing, and a wiped tree, or a
-    folder swapped for a link, still reads as lost (the finish review, 2026-12-08)."""
+    folder swapped for a link, still reads as lost (the finish review, 2026-12-08). Raises where git
+    cannot say, or where the add would change a path `add` keeps out."""
     import tempfile
-    cdir = git_paths(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if cdir.returncode or not cdir.stdout.strip():
-        return fallback
-    real_objs = os.environ.get("GIT_OBJECT_DIRECTORY") or str(Path(cdir.stdout.strip()) / "objects")
+    import checkpoint as cp  # noqa: E402
+    common = git_must(path, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    gitdir = gitdir or git_must(path, "rev-parse", "--path-format=absolute", "--git-dir").strip()
+    real_objs = os.environ.get("GIT_OBJECT_DIRECTORY") or str(Path(common) / "objects")
     if os.pathsep in real_objs or '"' in real_objs:
         real_objs = '"' + real_objs.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    real_idx = Path(gitdir) / "index" if gitdir else None
-    if real_idx is None:
-        gd = git_paths(path, "rev-parse", "--path-format=absolute", "--git-dir")
-        real_idx = Path(gd.stdout.strip()) / "index" if gd.returncode == 0 and gd.stdout.strip() else None
+    if os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        real_objs += os.pathsep + os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+    kept_out = {cp.kept_out(a) for a in add if a.startswith(cp.KEEP_OUT)}
+    with tempfile.TemporaryDirectory(prefix="sync-idx-") as td:
+        objs, idx = Path(td) / "objects", Path(td) / "index"
+        objs.mkdir()
+        shutil.copy2(Path(gitdir) / "index", idx)
+        env = dict(os.environ, GIT_INDEX_FILE=str(idx), GIT_OPTIONAL_LOCKS="0",   # nor a submodule's index
+                   GIT_OBJECT_DIRECTORY=str(objs), GIT_ALTERNATE_OBJECT_DIRECTORIES=real_objs)
+
+        def held():
+            rows = git_must(path, "ls-files", "-s", "-z", env=env).split("\0") if kept_out else []
+            return [row for row in rows if row.partition("\t")[2] in kept_out]
+
+        before = held()
+        git_must(path, "-c", "core.fsmonitor=false", "-c", "core.fsync=none", "add", *add, env=env)
+        if held() != before:   # a folder above it is a file now: git drops the entry, exclusion or not
+            raise ValueError("it would drop a submodule change git's config hides")
+        diff = git_must(path, "diff", "--cached", "-M", "--no-ext-diff", "--no-textconv",
+                        "--ignore-submodules=none", "--raw", "-z", "--diff-filter=AD", env=env)
+        refused = cp.refused_save(path, env, push)
+    # `:<old mode> <new mode> <old> <new> <status>` then the path; an added link or
+    # submodule offsets nothing (a folder swapped for a link to elsewhere is still lost).
+    heads = [w for w in diff.split("\0")[0::2] if w.startswith(":")]
+    gone = sum(1 for h in heads if h.split()[-1] == "D")
+    added = sum(1 for h in heads if h.split()[-1] == "A" and h.split()[1] in ("100644", "100755"))
+    return max(0, gone - added), refused
+
+
+def git_said(exc: Exception) -> str:
+    """One short printable line for a git call that failed or ran out of time."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"git took over {exc.timeout:.0f} s"
+    said = os.fsdecode(getattr(exc, "stderr", None) or str(exc))
+    return " ".join(said.split())[:160].encode("utf-8", "replace").decode()
+
+
+def plan_left(path: Path, gitdir: Optional[Path] = None, push: bool = True) -> Tuple[tuple, Optional[str]]:
+    """(`git add`'s arguments for D5 in `path`, why it must not run): LOST when it would delete most of
+    HEAD's tracked tree (more than half its entries), a forbidden name (refused here, the index still holds
+    what was staged by name; `push` False: the save stays local), git's own words when the preview failed, else None."""
+    import checkpoint as cp  # noqa: E402
     try:
-        with tempfile.TemporaryDirectory(prefix="sync-idx-") as td:
-            td_path = Path(td)
-            objs = td_path / "objects"
-            objs.mkdir()
-            idx = td_path / "index"
-            if real_idx and real_idx.is_file():
-                shutil.copy2(real_idx, idx)
-            alts = real_objs
-            if os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
-                alts += os.pathsep + os.environ["GIT_ALTERNATE_OBJECT_DIRECTORIES"]
-            env = dict(os.environ, GIT_INDEX_FILE=str(idx),
-                       GIT_OBJECT_DIRECTORY=str(objs), GIT_ALTERNATE_OBJECT_DIRECTORIES=alts)
-            if git_paths(path, "-c", "core.fsmonitor=false", "-c", "core.fsync=none", "add", "-A", env=env).returncode != 0:
-                return fallback
-            diff = git_paths(path, "diff", "--cached", "-M", "--no-ext-diff", "--no-textconv",
-                             "--ignore-submodules=none", "--raw", "-z", "--diff-filter=AD", "HEAD", env=env)
-            if diff.returncode != 0:
-                return fallback
-            # `:<old mode> <new mode> <old> <new> <status>` then the path; an added link or
-            # submodule offsets nothing (a folder swapped for a link to elsewhere is still lost).
-            heads = [w for w in diff.stdout.split("\0")[0::2] if w.startswith(":")]
-            gone = sum(1 for h in heads if h.split()[-1] == "D")
-            added = sum(1 for h in heads if h.split()[-1] == "A" and h.split()[1] in ("100644", "100755"))
-            return max(0, gone - added)
-    except (OSError, subprocess.SubprocessError):
-        return fallback
-
-
-def lost_files(path: Path, gitdir: Optional[Path] = None, status_z: Optional[str] = None) -> bool:
-    """True when D5 staging `path` (`git add -A`) would delete most of HEAD's tracked tree
-    (more than half the tracked files, including deleting every tracked file under the root)."""
-    entries = _tracked_entries(path)
-    if not entries:
-        return False
-    cand = _candidate_deletions(path, entries, status_z)
-    if cand * 2 <= len(entries):
-        return False
-    return _staged_deletions(path, gitdir, cand) * 2 > len(entries)
+        add = cp.staging_args(path)
+        born = not git(path, "rev-parse", "-q", "--verify", "HEAD").returncode   # no commit yet: nothing to lose
+        entries = git_must(path, "ls-tree", "-r", "-z", "--name-only", "HEAD").count("\0") if born else 0
+        lost, refused = _staged_deletions(path, gitdir, add, push)
+        return add, LOST if lost * 2 > entries else refused and f"holds files a dead session left — {refused}"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return (), ("holds files a dead session left, not committed: the preview failed, what git would save could not be "
+                    f"read ({git_said(exc)})")
 
 
 def worktree_sid(state: Path, cp: object) -> str:
@@ -844,11 +825,10 @@ def worktree_sid(state: Path, cp: object) -> str:
 
 
 def push_left(cp, state, name, sid):
-    """publish(), then whether origin has the branch's tip — or, for a branch that already landed
-    (publish refuses it, cp.landed) or whose push was rejected non-fast-forward while its PR on
-    GitHub is closed or merged, True with a one-line note: it is never retried. A miss leaves
-    the UNPUSHED marker, so the next session start tries again — the worktree is clean by then and
-    nothing else would look at it (review, 2026-09-25)."""
+    """publish(), then whether origin has the branch's tip — or, for a branch that already landed (publish refuses
+    it, cp.landed) or whose push was rejected non-fast-forward while its PR on GitHub is closed or merged, True with a
+    one-line note: it is never retried. A miss leaves the UNPUSHED marker, so the next session start tries again —
+    the worktree is clean by then and nothing else would look at it (review, 2026-09-25)."""
     state.mkdir(parents=True, exist_ok=True)
     # no wait for another push of the checkout (a dead run's detached verb): its ↷ leaves UNPUSHED, and the
     # pass keeps its TEND_BUDGET (run-push-midturn's round 5)
@@ -876,27 +856,30 @@ def push_left(cp, state, name, sid):
     return pushed, False
 
 
-def commit_left(repo, main, path, name, gitdir, deadline, merged=False, status_z=None):
-    """D5: checkpoint what a dead session left in `path`, through checkpoint.py's own path, and
-    push it — unless its branch was merged and deleted on GitHub (`merged`): a push would put
-    the branch back, with a WIP PR of commits main already has, so that commit stays local and
-    the note says so. Refuses a checkpoint that deletes most of the tracked tree. Returns a note."""
-    if lost_files(path, gitdir, status_z):
-        return f"{repo.name}: {path.name} lost its files — not committed; restore it with git checkout or retire it"
+def commit_left(repo, main, path, name, gitdir, deadline, merged=False):
+    """D5: checkpoint what a dead session left in `path`, through checkpoint.py's own path, and push it — unless its
+    branch was merged and deleted on GitHub (`merged`): a push would put the branch back, with a WIP PR of commits
+    main already has, so that commit stays local and the note says so. Refuses a checkpoint that deletes most of the
+    tracked tree, or that git could not preview. What git's config hides is never staged. Returns a note."""
     import checkpoint as cp  # noqa: E402 — lazily: only a dirty dead worktree pays for it
     state = gitdir / "claude"
+    held, stays = cp.kept_local(path, main, state, name)  # held: what a run `push --end` held back left is half-done too
+    push = not (merged or stays)
+    add, unsafe = plan_left(path, gitdir, push)
+    if push and "would push" in (unsafe or "") and cp.landed_kept(state, name):
+        stays, push = True, False   # GitHub, asked only here, says it landed: publish() would not push it
+        add, unsafe = plan_left(path, gitdir, push)
+    if unsafe:
+        return f"{'' if unsafe == LOST else '⚠ '}{repo.name}: {path.name} {unsafe}"
     queue = cp.load_queue(state / "prompts.json")
     sid = worktree_sid(state, cp)
-    cp.ROOT, cp.MAIN = str(path), main
-    held = cp.end_held(state)  # a run push --end held back: what it left is half-done too, kept local with it
     fallback = (f"wip: left by session {sid[:8]}, committed at session start "
                 f"({cp.host_word(path) or 'a host unnamed here'}, {time.strftime('%Y-%m-%d %H:%M')})")
     try:
         note, made = cp.checkpoint(None, [e["prompt"] for e in queue], fallback,
-                                   claude_made_it=False, session=sid)
-    except subprocess.CalledProcessError as exc:
-        return f"⚠ {repo.name}: {path.name} holds files a dead session left; committing failed: " \
-               f"{(exc.stderr or str(exc)).strip()[:160]}"
+                                   claude_made_it=False, session=sid, add=add, push=push)
+    except subprocess.SubprocessError as exc:
+        return f"⚠ {repo.name}: {path.name} holds files a dead session left; committing failed: {git_said(exc)}"
     if not made:
         return f"⚠ {repo.name}: {path.name} ({name}) holds files a dead session left — {note}" if note else None
     cp.save_queue(state / "prompts.json", [])
@@ -908,7 +891,7 @@ def commit_left(repo, main, path, name, gitdir, deadline, merged=False, status_z
         state.mkdir(parents=True, exist_ok=True)
         (state / cp.END_HELD).write_text(git(path, "rev-parse", "HEAD").stdout.strip() + "\n")
         return said + f" — kept local: {held}"
-    if time.monotonic() > deadline:
+    if time.monotonic() > deadline and not stays:   # that one owes no push: push_left says why, asking no one
         state.mkdir(parents=True, exist_ok=True)
         (state / UNPUSHED).write_text(sid)
         return said + " — not pushed yet, out of time; the next session start pushes it"
@@ -955,7 +938,7 @@ def push_unpushed(repo: Path, main: str, path: Path, name: str, gitdir: Path) ->
 def keepers(path):
     """Ignored files in a worktree that removing it would lose — everything but DISPOSABLE and
     a `.env` link — or None when git could not say."""
-    r = git(path, "--no-optional-locks", "status", "--porcelain", "--ignored", *SEE_ALL, "-z")
+    r = git_paths(path, "--no-optional-locks", "status", "--porcelain", "--ignored", *SEE_ALL, "-z")
     if r.returncode:
         return None
     kept = []
@@ -1468,6 +1451,44 @@ def _save_cursor(cursor_path: Path, last: Optional[str], timed_out: bool, eligib
         return False
 
 
+def _tend_unpushed(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: float,
+                   deadline: float, commits: bool, dry: bool, b: object, went: object,
+                   hidden: Optional[str], timed: Optional[list]) -> Optional[str]:
+    """The retry a clean worktree's UNPUSHED mark asks for; a note line or None. `hidden`: what git's config
+    hides in it, which keeps the worktree, its mark and its idle clock, whatever is proved: only a D5
+    commit's push is retried there, never a rescue's."""
+    import branches  # noqa: E402
+    keep = f"  {'keep':<7} {path.name} ({name}): {hidden}"
+    mark = (gitdir / "claude" / UNPUSHED).read_text(errors="replace").strip()
+    if hidden and mark.startswith(RESCUE_MARK):
+        return keep if dry else None
+    if branches.never_pushed(repo, name):
+        if hidden:   # the caller judged no emptiness
+            b = branches.Branch(name)
+            b.local = git(path, "rev-parse", "HEAD").stdout.strip() or None
+        tgt = branches.target(repo, main) if b and b.local else None
+        proved = tgt and branches.prove(repo, b, tgt)
+        if hidden and (proved or not b.local):
+            return keep if dry else None
+        # Proved, the mark stays until the worktree goes with it: unlinking it here moved the claude/ dir's mtime,
+        # the idle clock remove_unpushed reads, and restarted the 7-day grace (the landing review, 2026-12-11).
+        # A rescue push that missed: its holders, records and GitHub's answer may have changed since, so it is judged
+        # again in full, never retried blind (the finish review, 2026-12-08); a push it still owes writes the mark
+        # again, and a keep for a holder, a record or GitHub's word clears it. A D5 commit's miss (a dead session's
+        # own work, no rescue mark) is retried as on main (the review, 2026-12-09).
+        if proved or (b and b.local and mark.startswith(RESCUE_MARK)):
+            return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
+                                   commits=commits, went=went, timed=timed)
+    if dry:
+        owed = "a commit made at an earlier session start is not on origin yet"
+        return f"{keep}; its push is retried: {owed}" if hidden else f"  {'push':<7} {path.name} ({name}): {owed}"
+    if time.monotonic() >= deadline:
+        if timed is not None:
+            timed.append(True)
+        return None
+    return push_again(repo, main, path, name, gitdir)
+
+
 def _tend_one(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: float,
               deadline: float, commits: bool, gone: set, dry: bool,
               emptiness: object, asked: object, reaped: Optional[list],
@@ -1475,11 +1496,16 @@ def _tend_one(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: f
     """Tend one unattended claude/* worktree. Returns a note line or None."""
     import branches  # noqa: E402
     import common  # noqa: E402
-    status = git_paths(path, "--no-optional-locks", "status", "--porcelain", *SEE_ALL, "-z")
-    if status.returncode:
+    # Plain status says what to save. What only SEE_ALL shows is the owner's to keep here: it is never
+    # committed, and it stops every removal below.
+    look = ("--no-optional-locks", "status", "--porcelain", "-z")
+    plain = git_paths(path, *look)
+    seen = plain if plain.returncode or plain.stdout else git_paths(path, *look, *SEE_ALL)
+    if seen.returncode:
         return None
-    rels = dirty_paths(status.stdout)
-    files = len(rels)
+    rels = dirty_paths(plain.stdout)
+    files, unseen = len(rels), 0 if plain.stdout else len(dirty_paths(seen.stdout))
+    hidden = f"{unseen} uncommitted, hidden by git config" if unseen else None
     went = common.moved(gitdir / "claude")
 
     def say(verb: str, why: str) -> str:
@@ -1487,16 +1513,15 @@ def _tend_one(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: f
 
     # Empty (docs/record/branch-reaping-2026-10-04.md): only for a clean worktree the /move marker
     # does not hand elsewhere — a moved branch may be growing on the other machine.
-    b, found = (None, None) if files or went else emptiness(path, name)
+    b, found = (None, None) if files or hidden or went else emptiness(path, name)
     if went and (files or (gitdir / "claude" / UNPUSHED).exists()):
-        # The /move marker: the branch goes on elsewhere — never committed or pushed here (a
-        # commit would fork the branch from the one growing there). Files changed after the
-        # move are said at every start: nothing else would carry them. Clean, it goes the
-        # way any other does below — but only once its tip proves, and a tip the target
-        # rewrote rarely does (review, 2026-10-02: E3's return leg is the real cleanup).
+        # The /move marker: the branch goes on elsewhere — never committed or pushed here (a commit would fork the
+        # branch from the one growing there). Visible files changed after the move are said at every start: nothing
+        # else would carry them. Clean, it goes the way any other does below — but only once its tip proves, and a
+        # tip the target rewrote rarely does (review, 2026-10-02: E3's return leg is the real cleanup).
         if dry:
             return say("keep", common.moved_line(went)
-                       + (f" — {files} uncommitted left behind" if files else ""))
+                       + (f" — {files} uncommitted left behind" if files else f" — {hidden}" if hidden else ""))
         if files:
             return (f"⚠ {repo.name}: {path.name} ({name}) {common.moved_line(went)}, "
                     f"but {files} file(s) changed here since — not committed; carry them over or drop them")
@@ -1507,37 +1532,16 @@ def _tend_one(repo: Path, main: str, path: Path, name: str, gitdir: Path, now: f
         return say("keep", f"{files} uncommitted, changed within 2 h — someone may be at it") if dry else None
     if files:
         if dry:
-            if lost_files(path, gitdir, status.stdout):
-                return say("keep", "lost its files — not committed; restore it with git checkout or retire it")
-            return say("commit", f"{files} uncommitted, nobody in it"
-                       + (" — kept local: merged on GitHub" if name in gone else ""))
-        return commit_left(repo, main, path, name, gitdir, deadline, merged=name in gone, status_z=status.stdout)
+            import checkpoint as cp  # noqa: E402
+            stays = cp.kept_local(path, main, gitdir / "claude", name)[1]
+            unsafe = plan_left(path, gitdir, push=not (stays or name in gone))[1]
+            kept = " — kept local: merged on GitHub" if name in gone else ""
+            return say("keep", unsafe) if unsafe else say("commit", f"{files} uncommitted, nobody in it{kept}")
+        return commit_left(repo, main, path, name, gitdir, deadline, merged=name in gone)
     if commits and (gitdir / "claude" / UNPUSHED).exists() and name not in gone:
-        if branches.never_pushed(repo, name) and b and b.local:
-            tgt = branches.target(repo, main)
-            if tgt and branches.prove(repo, b, tgt):
-                # the mark stays until the worktree goes with it: unlinking it here moved the
-                # claude/ dir's mtime, the idle clock remove_unpushed reads, and restarted the 7-day
-                # grace (the landing review, 2026-12-11)
-                return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
-                                       commits=commits, went=went, timed=timed)
-            # A rescue push that missed: its holders, records and GitHub's answer may have changed
-            # since, so it is judged again in full, never retried blind (the finish review,
-            # 2026-12-08); a push it still owes writes the mark again. A D5 commit's miss (a dead
-            # session's own work, no rescue mark) is retried as on main (the review, 2026-12-09).
-            mark = (gitdir / "claude" / UNPUSHED).read_text(errors="replace").strip()
-            if mark.startswith(RESCUE_MARK):
-                # the mark stays for the judgement (removing it first would reset the idle clock it
-                # reads); a keep for a holder, a record or GitHub's word clears it, a push replaces it
-                return remove_unpushed(repo, main, path, name, gitdir, now, dry, deadline,
-                                       commits=commits, went=went, timed=timed)
-        if dry:
-            return say("push", "a commit made at an earlier session start is not on origin yet")
-        if time.monotonic() >= deadline:
-            if timed is not None:
-                timed.append(True)
-            return None
-        return push_again(repo, main, path, name, gitdir)
+        return _tend_unpushed(repo, main, path, name, gitdir, now, deadline, commits, dry, b, went, hidden, timed)
+    if hidden:
+        return say("keep", f"{common.moved_line(went)} — {hidden}" if went else hidden) if dry else None
     if name in gone and not (found and found[0].startswith("seed")):
         return remove_merged(repo, main, path, name, gitdir, deadline, dry, tips)
     if found:
@@ -2988,6 +2992,7 @@ def emit(for_user, for_model):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # a name that is not UTF-8 costs no message
     try:
         main()
     except Exception as exc:

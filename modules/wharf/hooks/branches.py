@@ -175,7 +175,7 @@ EMPTY_NEVER = "seed never started"  # the one empty reason that waits SEED_TTL, 
 def git(repo, *args, input=None, timeout=GIT_TIMEOUT, env=None, text=True):
     try:
         return subprocess.run(["git", "-C", str(repo), *args], input=input, capture_output=True,
-                              text=text, timeout=timeout, env=env)
+                              text=text, errors="surrogateescape" if text else None, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "" if text else b"", "timeout")
     except OSError as exc:  # E2BIG, ENOENT…: a failure, not an answer

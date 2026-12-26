@@ -30,6 +30,14 @@
   registered clone, and `home` names that clone. Any other local tip, a dirty, busy, locked, held or damaged worktree, or a
   record that does not read stops it, and nothing is repaired. `/finish` does not take the line yet: that is S12.
   Cases in `tests/test_agy_handoff.py`, sync's 2 h and autofinish's 40 min windows among them.
+- tend-commits-hidden S1 (2026-12-25): the session-start pass saves a dead session's work by what plain `git status` shows.
+  Untracked files that `status.showUntrackedFiles=no` hides, and a submodule's new commit that `ignore = all` hides, are no
+  longer committed or pushed, alone or beside an edit. They still keep the worktree, and a missed push is still retried.
+  Each such commit is previewed in full first, small ones too: one git cannot preview is held with the reason, and staged
+  renames whose new names are gone count as lost files. A secret the session took out of git no longer holds its work,
+  unless a folder of the same name took its place. A save is refused, a plain edit's too, while a commit not on origin yet
+  holds a secret its push would publish. A file name that is not UTF-8 no longer stops a checkpoint or the session-start
+  message.
 - `scopes check` fails on an address in a guard list (`regatta/guarded`, the registry's `guarded`), which fences no
   contents (bar a clone's under that very path, for `github.com/…` with no scheme) and may hide every repo name on the host. It gives the line's place, never its text, and asks for the registry
   key. A path that names no registry key is a note (names-open S14).
