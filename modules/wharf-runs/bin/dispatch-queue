@@ -314,6 +314,11 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            A line of an entry that builds a ship's doc step says which as
                                            `cohort`: {kind, ship, repo, doc, step}, with the `id` and `at`
                                            of the step's first put (keep_cohort)
+                                           A landed job's `word` line, or its `depart` line where its --next
+                                           took the key, says the merge as `landed` (landed_said): whichever of
+                                           `at` (GitHub's merge time, an epoch), `pr`, `head`, `merge`, `tip`,
+                                           `sha` and `base` (the branch it merged into where that is not main,
+                                           `?` unread) its proof holds; none is promised
     dispatch-queue mine QID [--label L] [--job-id J] [--json|--entry|--peek]
                                            the fired job's check: still its claim? exit 0 yes, 3 no, 4 unreadable;
                                            --json prints the entry on yes (a finish's job reads its rights there);
@@ -12282,17 +12287,28 @@ def apply_all(entries, ops):
     return entries
 
 
+def landed_said(proof: Any) -> dict[str, Any]:
+    """What a landed PROOF knows of its merge, for its line (queue-root-cause S42): when GitHub merged it (`at`), its pull
+    request, head and merge commit, and its `base` where that is not main; a proof that names no pull request (main's own
+    content, or one merged by hand) names the tip and main's commit then (`sha`), and no time. None is promised: {} says landed alone."""
+    p = _as_dict(proof)
+    return {f: p[f] for f in ("at", "pr", "head", "merge", "base", "tip", "sha") if p.get(f)}
+
+
 def _op_move_depart(op: dict[str, Any], before: dict[str, Any], after: Optional[dict[str, Any]], action: str) -> dict[str, Any]:
     """BEFORE's departure line. A tombstone's carries its own outcome and a removal's its op's, so a reader never judges
-    the end from a free-text why; `built` where the lander's done road took a held park as built work (queue-issues S7)."""
+    the end from a free-text why; `built` where the lander's done road took a held park as built work (queue-issues S7);
+    `landed` where a landed step's waiting --next took its key, which no word line says (queue-root-cause S42)."""
     outcome = (after or {}).get("outcome") if action == "tombstoned" else op.get("outcome") if action == "removed" else None
     built = action == "replaced" and before.get("state") == PARKED and done_take(before, after or {})
+    handed = action == "replaced" and op.get("op") == "prove" and op.get("road") != "superseded"
     return {f: v for f, v in (
         ("move", "depart"), ("key", op.get("key")), ("action", action), ("op", op.get("op")), ("id", before.get("id")),
         ("state", before.get("state")), ("kind", before.get("kind") or "build"), ("branch", before.get("branch")),
         ("running_on", before.get("running_on")), ("next_id", (after or {}).get("id") if action == "replaced" else None),
         ("job_id", before.get("job_id")), ("proof", departure_proof(before, after, action, op)), ("why", op.get("why")),
-        ("outcome", outcome), ("built", built or None)) if v not in (None, "")}
+        ("outcome", outcome), ("built", built or None),
+        ("landed", landed_said(op.get("proof")) if handed else None)) if v not in (None, "")}
 
 
 def _op_move_judged(after: dict[str, Any], line: dict[str, Any]) -> None:
@@ -12300,7 +12316,7 @@ def _op_move_judged(after: dict[str, Any], line: dict[str, Any]) -> None:
     finished's, an outbox replay's); the code of the park a word or a set leaves, and `built` where the queue shows it
     as built work (shown_built: a `land` park alone may be an end that proved nothing), `fixable` where its own review
     gate declined it; and the `road` of the proof a job is done by (landed, cancelled, or superseded: its work never
-    landed)."""
+    landed), a landed one's merge beside it (`landed`, landed_said)."""
     fields = line.get("fields") or []
     if "outcome" in fields and not line.get("outcome"):
         line["outcome"] = after.get("outcome")
@@ -12309,6 +12325,8 @@ def _op_move_judged(after: dict[str, Any], line: dict[str, Any]) -> None:
         line.update(park_code=park.get("code"), built=shown_built(after) or None, fixable=bool(park.get("fixable")) or None)
     if after.get("state") == DONE and line.get("move") == "word":
         line["road"] = _as_dict(after.get("proof")).get("road")
+        if line["road"] == "landed":
+            line["landed"] = landed_said(after.get("proof"))
 
 
 def op_moves(op, before, after, action):
@@ -32724,7 +32742,7 @@ PR_BATCH = 50
 PR_PREFETCH_KEEP = 900   # seconds a prefetched answer serves: its own sweep's pass (one sweep is 600 s apart)
 _PR_NUM = re.compile(r"[0-9]+")   # ASCII digits only: str.isdigit() takes "²", which int() refuses
 _PR_PREFETCH = {}   # (slug lower-cased, PR number as text) -> (when, the REST-shaped fields landing_sweep_op reads)
-_PR_QUERY = ("p%s: pullRequest(number: %s) { number state mergedAt mergeCommit { oid } headRefName headRefOid "
+_PR_QUERY = ("p%s: pullRequest(number: %s) { number state mergedAt mergeCommit { oid } headRefName headRefOid baseRefName "
              "mergeStateStatus }")
 
 
@@ -32744,7 +32762,7 @@ def _pr_shape(n):
     return {"number": n["number"], "state": "open" if state == "OPEN" else "closed",
             "merged_at": n.get("mergedAt") if state == "MERGED" else None,
             "merge_commit_sha": _as_dict(n.get("mergeCommit")).get("oid"),
-            "head": {"ref": n.get("headRefName"), "sha": n.get("headRefOid")},
+            "head": {"ref": n.get("headRefName"), "sha": n.get("headRefOid")}, "base": {"ref": n.get("baseRefName")},
             "mergeable_state": str(n.get("mergeStateStatus") or "unknown").lower()}
 
 
@@ -32800,6 +32818,22 @@ def landing_pr(slug, number):
     return common.api("GET", "/repos/%s/pulls/%s" % (slug, number))
 
 
+def merged_when(pr: dict[str, Any], repo: str) -> dict[str, Any]:
+    """{at, base} a landed proof takes from merged PR (queue-root-cause S42): GitHub's merge time as an epoch, left out where
+    it does not read, and the branch it merged into where that is not REPO's main, `?` where either does not read. Said
+    for the log alone: never raises, so neither holds the proof back."""
+    into = _as_dict(pr.get("base")).get("ref")
+    try:
+        main = landed_mod().main_read(repo)   # main_name says `main` over a workflow.json that does not read too
+    except Exception:   # noqa: BLE001  # cq: broad-except a log field never holds a proof back
+        main = None
+    if not (into and main and isinstance(into, str) and isinstance(main, str)):
+        base = "?"
+    else:
+        base = None if into == main else into[:200]
+    return {f: v for f, v in (("at", _gh_time(pr.get("merged_at"))), ("base", base)) if v}
+
+
 def landing_sweep_op(k, e, t, h, fresh=False):
     """Read completion in the job's own repo/store. An API failure never proves a departure.
 
@@ -32835,7 +32869,8 @@ def landing_sweep_op(k, e, t, h, fresh=False):
                             if chain:
                                 proof["restacks"] = chain
                     if proof:
-                        return dict(op, op="prove", proof=proof, why="its pull request %s merged" % e["pr"],
+                        return dict(op, op="prove", proof=dict(proof, **merged_when(pr, repo)),
+                                    why="its pull request %s merged" % e["pr"],
                                     **said_tip(proof["head"]))
                 if st == LANDING and pr.get("state") == "closed" and not pr.get("merged_at"):
                     return dict(op, op="unland", code="pr-closed", why="its pull request closed unmerged", **stood)

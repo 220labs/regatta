@@ -380,13 +380,20 @@ def branches_mod():
 @lru_cache(maxsize=128)
 def main_name(repo):
     """The repo's main: workflow.json's `main` in the repo's main checkout, else `main` (branches.main_branch)."""
-    top = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return main_read(repo) or "main"
+
+
+def main_read(repo):
+    """main_name's read, uncached: None where a workflow.json is there and none of them read, `main` where there is none."""
+    top, torn = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), False
     for root in [Path(repo)] + ([Path(top).parent] if top else []):
         try:
             return json.loads((root / ".claude" / "workflow.json").read_text()).get("main") or "main"
-        except (OSError, ValueError, AttributeError):
+        except FileNotFoundError:
             continue
-    return "main"
+        except (OSError, ValueError, AttributeError):
+            torn = True
+    return None if torn else "main"
 
 
 @lru_cache(maxsize=128)

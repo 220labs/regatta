@@ -608,6 +608,11 @@ A landing is the step that last ran on its branch, whatever the newest brief nam
 that step is not known it names none. A landing of work the queue never saw is
 its brief's step, where the topic's briefs name no other. A step whose brief has a `Steps:` line and no `Ship:` line, put by
 hand, carries no `cohort`: its put line's `steps` name it.
+A landed job's `word` line, or its `depart` line where the step's `--next` took the key, says the merge as `landed`
+(queue-root-cause S42): `at`, GitHub's merge time as an epoch, `pr`, `head`, `merge`, and `base`, the branch it merged into
+where that is not main (`?`: not read); a landing the queue holds no pull request for (proved from main's own content, or
+merged by hand) has `tip` and `sha` and no time. None is promised, so `landed` may be `{}`. Without `landed.at`, the
+line's own `at` is the time a sweep saw the landing, never earlier than the merge.
 
 A tug verdict is published, never set by hand (queue-root-cause S29): `dispatch-queue tug publish tug-s1|tug-s2 --project
 SCOPE --result pass|fail|off --rollout T --since T --until T --why TEXT`, attended only. It locks the key on the fleet's

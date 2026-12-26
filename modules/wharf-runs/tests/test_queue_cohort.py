@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The ship's doc step an entry builds, with the step's first put, on every line of the moves log (queue-root-cause S25; R16,
-G1): `cohort` {kind, ship, repo, doc, step, id, at}. Two hosts and one queue home, on test_queue_tips.py's fixture. Run by
-test_queue.sh. No launchd or network; every name is synthetic."""
+G1): `cohort` {kind, ship, repo, doc, step, id, at}; and what a landed line says of its merge (S42): `landed`. Two
+hosts and one queue home, on test_queue_tips.py's fixture. Run by test_queue.sh. No launchd or network; every name is
+synthetic."""
 import copy
 import json
 import os
@@ -619,6 +620,159 @@ class Cohort(unittest.TestCase):
     def test_every_copy_of_an_entry_carries_it(self):
         self.assertIn("cohort", self.q.RESUME_COPY)
         self.assertIn("cohort", self.q.REPUT_FIELDS)
+
+
+class Landed(unittest.TestCase):
+    """queue-root-cause S42: a landed line says when GitHub merged it, and where."""
+    setUpClass = classmethod(tips.Tips.setUpClass.__func__)
+    git, commit, setUp, move, own, job = tips.Tips.git, tips.Tips.commit, tips.Tips.setUp, Cohort.move, staticmethod(Cohort.own), Cohort.job
+    H, M, AT = "c" * 40, "d" * 40, 1798192800   # 2026-12-25T10:00:00Z
+    WHOLE = {"at": AT, "pr": 7, "head": H, "merge": M}
+
+    def answers(self, base, at="2026-12-25T10:00:00Z"):
+        """GitHub's two answers for the merged pull request: the prefetch's, through its own query and shape, and the REST one."""
+        node = {"number": 7, "state": "MERGED", "mergedAt": at, "mergeCommit": {"oid": self.M}, "headRefName": self.job("f")["branch"],
+                "headRefOid": self.H, "mergeStateStatus": "UNKNOWN", "baseRefName": base}
+        self.assertEqual([f for f in node if f not in self.q._PR_QUERY.split()], [])   # only what the query asks for
+        rest = {"number": 7, "state": "closed", "merged_at": at, "merge_commit_sha": self.M, "mergeable_state": "unknown",
+                "head": {"ref": node["headRefName"], "sha": self.H}, "base": {"ref": base}}
+        return self.q._pr_shape(node), rest
+
+    def landing(self, **f):
+        return {"repo--x": self.job("f", "S1", kind="finish", state="landing", pr=7, head=self.H, launched_at=100, **f)}
+
+    def sweep(self, E, pr, workflow='{"main": "main"}', reader=None):
+        """The sweep's own op for the landing in E, its pull request read as PR, in a clone whose workflow.json says WORKFLOW."""
+        repo = self.t / "clone"
+        (repo / ".claude").mkdir(parents=True, exist_ok=True)
+        wf = repo / ".claude/workflow.json"
+        wf.unlink(missing_ok=True)
+        if workflow is not None:
+            wf.write_text(workflow)
+        lm = self.q.landed_mod()
+        with patch.object(self.q, "git_in", return_value=(0, "https://github.com/o/r.git")), \
+                patch.object(self.q, "repo_path", return_value=repo), patch.object(self.q, "landing_pr", return_value=(200, pr)), \
+                patch.object(lm, "main_read", reader or lm.main_read):
+            return self.q.landing_sweep_op("repo--x", E["repo--x"], self.AT + 600, "laptop")
+
+    def said(self, base, at="2026-12-25T10:00:00Z", **kw):
+        """What the word line says, the same through both reads, the landing done by road `landed` whatever it says."""
+        got = []
+        for pr in self.answers(base, at):
+            E = self.landing()
+            line, = self.move(E, self.sweep(E, pr, **kw))
+            self.assertEqual((line["move"], line["state"], line["road"], E["repo--x"]["state"]), ("word", "done", "landed", "done"))
+            self.assertEqual(line["landed"].items() - E["repo--x"]["proof"].items(), set())
+            got.append(line["landed"])
+        self.assertEqual(got[0], got[1])
+        return got[0]
+
+    def test_a_merge_into_main_says_its_time_and_no_base(self):
+        self.assertEqual(self.said("main"), self.WHOLE)
+        self.assertEqual(self.said("main", workflow=None), self.WHOLE, "no workflow.json: main")
+        self.assertEqual(self.said("trunk", workflow='{"main": "trunk"}'), self.WHOLE)
+
+    def test_a_merge_into_another_branch_names_it(self):
+        for wf in ('{"main": "main"}', "{}", None):
+            self.assertEqual(self.said("integration/x", workflow=wf), dict(self.WHOLE, base="integration/x"))
+
+    def test_a_time_that_does_not_read_is_left_out(self):
+        no_time = {f: v for f, v in self.WHOLE.items() if f != "at"}
+        for at in ("soon", "2026-12-25T10:00:00", 5):
+            self.assertEqual(self.said("main", at=at), no_time)
+            self.assertEqual(self.said("integration/x", at=at), dict(no_time, base="integration/x"))
+
+    def test_a_base_or_a_main_that_does_not_read_is_a_question_mark(self):
+        unread = dict(self.WHOLE, base="?")
+        self.assertEqual([self.said(b) for b in (None, "", 5)], [unread] * 3)
+        for wf in ("{torn", "[]", '{"main": 5}'):
+            self.assertEqual([self.said(b, workflow=wf) for b in ("trunk", "main")], [unread] * 2, wf)
+        self.assertEqual(self.said("main", reader=lambda r: 1 / 0), unread)
+
+    def test_a_linked_worktrees_main_is_the_one_that_read(self):
+        lm = self.q.landed_mod()
+        top, wt = self.t / "top", self.t / "wt"
+        for d in (top, wt):
+            (d / ".claude").mkdir(parents=True)
+        for here, there, want in ((None, "{torn", None), ("{torn", '{"main": "trunk"}', "trunk"), ("{torn", None, None), (None, None, "main")):
+            for d, text in ((wt, here), (top, there)):
+                (d / ".claude/workflow.json").unlink(missing_ok=True)
+                if text is not None:
+                    (d / ".claude/workflow.json").write_text(text)
+            with patch.object(lm, "_out", return_value=str(top / ".git")):
+                self.assertEqual(lm.main_read(wt), want, (here, there))
+
+    def test_a_merge_at_another_head_parks_and_says_nothing(self):
+        E = self.landing()
+        E["repo--x"]["head"] = "e" * 40
+        with patch.object(self.q, "restack_receipts", return_value=[]):
+            op = self.sweep(E, self.answers("main")[0])
+        line, = self.move(E, op)
+        self.assertEqual((line["state"], line["park_code"], "landed" in line), ("parked", "head moved", False))
+
+    def test_a_merge_while_the_next_step_waits_is_the_departures(self):
+        for base, more in (("main", {}), ("integration/x", {"base": "integration/x"})):
+            E = self.landing(next=self.job("n", "S2"))
+            out, word = self.move(E, self.sweep(E, self.answers(base)[0]))
+            self.assertEqual((out["move"], out["action"], out["cohort"]["step"], out["landed"]), ("depart", "replaced", "S1", dict(self.WHOLE, **more)))
+            self.assertEqual((word["move"], word["id"], word["cohort"]["step"], "landed" in word), ("word", "n", "S2", False))
+        E = {"repo--x": self.job("a", "S1", next=self.job("n", "S2"))}
+        out = self.move(E, {"op": "prove", "job_id": "job-a", "at": 200, "proof": {"why": "main holds it", "by": "laptop"}})[0]
+        self.assertEqual((out["move"], out["action"], out["landed"]), ("depart", "replaced", {}))
+
+    def test_a_proof_with_no_pull_request_says_its_commits(self):
+        read = {"tip": "a" * 40, "sha": "b" * 40}
+        for proof, want in ((dict(read, why="main holds it"), read), ({"why": "main holds it", "by": "laptop"}, {})):
+            E = {"repo--x": self.job("a", "S1")}
+            line, = self.move(E, {"op": "prove", "job_id": "job-a", "at": 200, "proof": proof})
+            self.assertEqual((line["road"], line["landed"]), ("landed", want))
+
+    def finish(self):
+        return {"repo--x": self.job("f", "S1", kind="finish", state="running", running_on="laptop", claimed_by="laptop", claimed_at=110,
+                                    session="run-1", lease_n=1, tip="a" * 40)}
+
+    def test_a_forge_with_no_pull_requests(self):
+        E = self.finish()
+        proof = {"forge": "none", "sha": "b" * 40, "head": self.H, "tip": "a" * 40, "session": "run-1", "by": "laptop"}
+        line = self.move(E, {"op": "finish-result", "job_id": "job-f", "n": 1, "session": "run-1", "outcome": "launched", "at": 200,
+                             "main_proof": proof})[-1]
+        self.assertEqual((line["road"], line["landed"]), ("landed", {"head": self.H, "tip": "a" * 40, "sha": "b" * 40}))
+
+    def test_the_fire_paths_settle(self):
+        for tip, out, want in (("a" * 40, "landed", {"tip": "a" * 40}), ("", "landed", {}), ("a" * 40, "cancelled", None)):
+            E = self.finish()
+            E["repo--x"]["tip"] = tip
+            line = self.move(E, {"op": "settle", "host": "laptop", "n": 1, "job_id": "job-f", "outcome": out, "at": 200})[-1]
+            self.assertEqual((line["road"], line.get("landed")), (out, want))
+
+    def test_superseded_and_cancelled_say_nothing(self):
+        for op in ({"op": "prove", "road": "superseded", "proof": dict(self.WHOLE, why="closed")}, {"op": "cancel", "person": True}):
+            for more in ({}, {"next": self.job("n", "S2")}):
+                E = {"repo--x": self.job("a", "S1", state="parked", park={"reason": "x", "cls": "person", "code": "ask", "at": 1}, **more)}
+                self.assertEqual([m for m in self.move(E, dict(op, job_id="job-a", at=200)) if "landed" in m], [])
+
+    def test_a_departure_no_proof_made_says_nothing(self):
+        run = {"repo--x": self.job("a", "S1", state="running", running_on="laptop", claimed_by="laptop", claimed_at=110, session="run-1",
+                                   lease_n=1, next=self.job("n", "S2"))}
+        parked = {"repo--x": self.job("a", "S1", state="parked", park={"reason": "x", "cls": "person", "code": "ask", "at": 1})}
+        for E, op in ((run, Cohort.SETTLE), (parked, {"op": "put", "entry": self.job("b", "S2"), "person": True})):
+            out = self.move(E, op)
+            self.assertEqual((out[0]["move"], out[0]["action"]), ("depart", "replaced"))
+            self.assertEqual([m for m in out if "landed" in m], [])
+
+    def test_an_outbox_replay_keeps_the_merges_time(self):
+        self.q._FRESH.clear()
+        self.q._DOWN.clear()
+        s, k = self.q.Fleet(str(self.t / "queue.git")), "repo--" + self.name
+        E = self.landing()
+        s.do([{"op": "put", "key": k, "entry": dict(self.job("f", "S1"), key=k, needs=[]), "person": True}], "put")
+        s.do([{"op": "set", "key": k, "cond": {"id": "f"}, "fields": {"kind": "finish", "state": "landing", "pr": 7, "head": self.H}}], "landing")
+        job = s.entries()[k]["job_id"]
+        self.q.outbox_add(dict(self.sweep(E, self.answers("main")[1]), key=k, job_id=job, cond={"id": "f"}))
+        self.q.flush(s)
+        line = [x for x in self.q.ref_moves(s, s.cached()) if x["key"].endswith(k)][-1]
+        self.assertEqual((line["move"], line["landed"]), ("word", self.WHOLE))
+        self.assertTrue(line["deferred_at"] and line["at"] != self.AT)
 
 
 def tips_env(case):

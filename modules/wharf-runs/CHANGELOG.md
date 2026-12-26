@@ -17,6 +17,12 @@
   numeric timeout (`build-review review`'s two hours) now covers the whole round, not each turn. Refused reads,
   outside/invalid paths, low budget, `code_review`, both reformatters and the verifier still hold immediately
   (`tests/test_vendor.py`).
+- queue-root-cause S42 (2026-12-25): a landed job's line in the queue's moves log says when GitHub merged it, not only when
+  a sweep saw it (`landed`: `at`, its pull request, head and merge commit, and `base` where it merged into a branch that is
+  not main). It is on the `word` line, or on the departure where the step's waiting `--next` took the key. A landing
+  the queue holds no pull request for (proved from main's own content, or merged by hand) has no merge time and names its
+  commits. No new request to GitHub, and which entry is proved, parked or handed on does not change
+  (`tests/test_queue_cohort.py`).
 - builder-token-rotation (2026-12-25): a build on a yard node no longer fails its push, its proof or its hand-over because
   its owner's GitHub token was renewed. gh's expiring login (`gh auth login --expiring`) replaces its token about every
   8 hours and GitHub refuses the old one at once, while the builders' copy followed up to 15 minutes later. Now an owner

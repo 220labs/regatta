@@ -3184,7 +3184,7 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
                and "mergeStateStatus" in q_text, "the prefetch asks the repo's PRs by number in one query")
             return 200, {"data": {"repository": {"p7": {
                 "number": 7, "state": "MERGED", "mergedAt": "2026-12-10T00:00:00Z", "mergeCommit": {"oid": "c" * 40},
-                "headRefName": E[k]["branch"], "headRefOid": SHA, "mergeStateStatus": "UNKNOWN"}}}}
+                "headRefName": E[k]["branch"], "headRefOid": SHA, "baseRefName": "main", "mergeStateStatus": "UNKNOWN"}}}}
         return 503, {}
     P = dict(E)
     P[k] = dict(E[k], pr="7", head=SHA)
@@ -3193,12 +3193,12 @@ with patch.object(q, "git_in", return_value=(0, "https://github.com/test/repo.gi
         op = q.landing_sweep_op(k, P[k], 500, "buildbox")
     ok([c for c in calls if c[0] == "GET"] == [] and len([c for c in calls if c[0] == "POST"]) == 1,
        "a prefetched PR costs one GraphQL query and no REST read (%s)" % (calls,))
-    ok((op or {}).get("op") == "prove" and op["proof"] == {"pr": "7", "head": SHA, "merge": "c" * 40},
+    ok((op or {}).get("op") == "prove" and op["proof"] == {"pr": "7", "head": SHA, "merge": "c" * 40, "at": 1796860800},
        "the prefetched merge proves the landing as the REST read did (%s)" % (op,))
     shaped = q._pr_shape({"number": 8, "state": "OPEN", "mergedAt": None, "mergeCommit": None, "headRefName": "b",
-                          "headRefOid": SHA, "mergeStateStatus": "DIRTY"})
+                          "headRefOid": SHA, "baseRefName": "main", "mergeStateStatus": "DIRTY"})
     ok(shaped == {"number": 8, "state": "open", "merged_at": None, "merge_commit_sha": None,
-                  "head": {"ref": "b", "sha": SHA}, "mergeable_state": "dirty"},
+                  "head": {"ref": "b", "sha": SHA}, "base": {"ref": "main"}, "mergeable_state": "dirty"},
        "an open conflicted PR reads as REST's open and dirty (%s)" % (shaped,))
     ok(q._pr_shape({"number": 9, "state": "CLOSED", "mergedAt": "x", "headRefName": "b"})["merged_at"] is None
        and q._pr_shape(None) is None and q._pr_shape({"number": 9, "state": "?"}) is None,
