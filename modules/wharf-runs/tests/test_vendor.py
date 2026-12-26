@@ -16488,6 +16488,8 @@ else:
         subprocess.run(['git','commit','--allow-empty','-qm','fixture: '+mode],check=True)
     if mode=='build' and os.environ.get('CORRUPT_GITFILE'):
         (wt/'.git').write_text('gitdir: /nonexistent-git-dir\n')
+    if mode=='build' and os.environ.get('PUSH_U_IN_TURN'):   # checkpoint.publish()'s own command, as `dispatch --end` runs it
+        subprocess.run(['git','push','-q','-u','origin',os.environ['PUSH_U_IN_TURN']],check=True)
     if mode=='build' and os.environ.get('PLANT_ALTERNATES'):
         gd=subprocess.run(['git','rev-parse','--path-format=absolute','--git-common-dir'],capture_output=True,text=True).stdout.strip()
         alt=pathlib.Path(gd)/'objects/info/alternates'
@@ -19941,6 +19943,62 @@ class AntigravityTests(unittest.TestCase):
                 self_hook.write_bytes(tampered); self_hook.chmod(0o755)
                 self.assertTrue(v.agybuild.git_trust_tainted(ts0, v.agybuild.git_trust(self_wt)), str(cfg_home))
 
+    def test_own_branch_first_push_u_mid_turn_is_no_taint(self):
+        # `dispatch --end` pushes the run's own branch with -u while the agy turn still runs: the two tracking lines
+        # that push writes never hold the turn, and every other line on the own branch still does
+        cfg = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'config'
+        orig = cfg.read_bytes()
+        mine = v.git(self.wt, 'branch', '--show-current')
+        own, twin = 'branch.%s.' % mine, 'refs/heads/' + mine
+        self.assertNotIn(b'[branch "%s"]' % mine.encode(), orig, 'the case is about a first push -u')
+        t0 = v.agybuild.git_trust(self.wt)
+
+        def tainted(*rows):
+            try:
+                for row in rows:
+                    v.git(self.wt, 'config', '--file', cfg, *row)
+                return v.agybuild.git_trust_tainted(t0, v.agybuild.git_trust(self.wt))
+            finally:
+                cfg.write_bytes(orig)
+        pushed = ((own + 'remote', 'origin'), (own + 'merge', twin))
+        self.assertFalse(tainted(*pushed))
+        for name, rows in (
+            ('a remote elsewhere', ((own + 'remote', '/tmp/elsewhere.git'), pushed[1])),
+            ('a second remote', (*pushed, ('--add', own + 'remote', 'elsewhere'))),
+            ('the local repo as remote', ((own + 'remote', '.'), pushed[1])),
+            ('merge to main', (pushed[0], (own + 'merge', 'refs/heads/main'))),
+            ('merge to another claude branch', (pushed[0], (own + 'merge', 'refs/heads/claude/laptop/other'))),
+            ('a second merge', (*pushed, ('--add', own + 'merge', 'refs/heads/main'))),
+            ('pushRemote, even origin', (*pushed, (own + 'pushRemote', 'origin'))),
+            ('rebase', (*pushed, (own + 'rebase', 'true'))),
+            ('mergeOptions', (*pushed, (own + 'mergeOptions', '--no-ff'))),
+            ('an editor note', (*pushed, (own + 'gh-merge-base', 'main'))),
+            ('a push url beside them', (*pushed, ('remote.origin.pushurl', '/tmp/elsewhere.git'))),
+            ('a push default beside them', (*pushed, ('push.default', 'matching'))),
+            ('hooksPath beside them', (*pushed, ('core.hooksPath', '/tmp/planted'))),
+            ('an include beside them', (*pushed, ('include.path', '/tmp/planted.cfg'))),
+        ):
+            with self.subTest(name):
+                self.assertTrue(tainted(*rows))
+        # once the upstream is there, a turn that turns it elsewhere is held
+        try:
+            for row in pushed:
+                v.git(self.wt, 'config', '--file', cfg, *row)
+            t1 = v.agybuild.git_trust(self.wt)
+            v.git(self.wt, 'config', '--file', cfg, own + 'merge', 'refs/heads/main')
+            self.assertTrue(v.agybuild.git_trust_tainted(t1, v.agybuild.git_trust(self.wt)))
+        finally:
+            cfg.write_bytes(orig)
+
+    def test_a_run_whose_own_branch_is_pushed_u_mid_turn_is_not_held(self):
+        # git's own first `push -u` inside a turn, not rows a case wrote: the run goes on to its review and ends well
+        mine = v.git(self.wt, 'branch', '--show-current')
+        r = self.launch(PUSH_U_IN_TURN=mine)
+        state = json.loads(self.record.read_text())
+        self.assertNotIn("config or hooks", str(state.get('end_reason')), r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(v.git(self.wt, 'rev-parse', '--abbrev-ref', '@{u}'), 'origin/' + mine)
+
     def test_template_hook_bytes_under_foreign_name_are_held(self):
         pp_tpl = B.parents[1] / 'wharf/templates/code/git-hooks/pre-push'
         gd = Path(v.git(self.wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
@@ -20148,9 +20206,6 @@ class AntigravityTests(unittest.TestCase):
         self.assertTrue(moved(sib_b+'.pushremote','origin'))
         self.assertTrue(moved(sib_b+'.rebase','interactive'))
         self.assertTrue(moved(sib_b+'.mergeoptions','--no-ff'))
-        # the turn's own branch is hashed whole, even at push -u's values
-        mine=v.git(self.wt,'branch','--show-current')
-        self.assertTrue(moved('branch.%s.remote' % mine,'origin','branch.%s.merge' % mine,'refs/heads/%s' % mine))
         # an include row's file is hashed: a change to a file the config already includes moves it
         inc=gd/'extra.cfg'
         inc.write_text('[user]\n\tname = a\n')

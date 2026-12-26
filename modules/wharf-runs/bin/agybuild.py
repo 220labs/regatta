@@ -665,13 +665,16 @@ def signed_in(who, domain, email=None):
     return bool(w) and w.rpartition("@")[2].lower() == domain and (not email or w.lower() == email.strip().lower())
 
 
-# A sibling branch's lines in the common config that git_trust leaves out (issue [agy-trust-config]): what a
-# sibling's `push -u` writes, `branch.<name>.remote` = origin and `.merge` = refs/heads/<name>, at those values only
-# (another remote, URL or ref still moves it, as does `pushRemote` or `rebase`: an argless push or a pull would
-# follow them); and editors' notes git never reads, at any value (VS Code's merge base, the GitHub Pull Requests
-# extension's and gh's PR keys). The turn's own branch is hashed whole: tidy and sync read its upstream as a fact.
-SIBLING_PUSH_U = {b"remote": lambda name, value: value == b"origin",
-                  b"merge": lambda name, value: value == b"refs/heads/" + name}
+# The branch lines in the common config that git_trust leaves out (issue [agy-trust-config]): what `push -u` writes,
+# `branch.<name>.remote` = origin and `.merge` = refs/heads/<name>, at those values only (another remote, URL or ref
+# still moves it, as does `pushRemote` or `rebase`: an argless push or a pull would follow them). The turn's own branch
+# too (2026-12-26): `dispatch --end` and the lifetime cap push it with -u while the turn still runs, then stop the run,
+# whose after-turn check read the fleet's own two lines as the turn's. They name only the ref the launcher itself
+# pushes; vendorcheckpoint's HARMLESS_BRANCH, judged before each push, leaves them out as well. On a sibling only,
+# editors' notes git never reads, at any value (VS Code's merge base, the GitHub Pull Requests extension's and gh's PR
+# keys): on the own branch no fleet push writes one, so one still holds.
+PUSH_U = {b"remote": lambda name, value: value == b"origin",
+          b"merge": lambda name, value: value == b"refs/heads/" + name}
 EDITOR_NOTE_VARS = (b"vscode-merge-base", b"github-pr-owner-number", b"github-pr-base-branch", b"gh-merge-base")
 HOOK_TEMPLATES_REL = (b"modules", b"wharf", b"templates", b"code", b"git-hooks")
 HOOK_TEMPLATE_MAX = 1 << 20
@@ -1103,8 +1106,8 @@ def git_trust(wt, review=False, *, forbidden=()):
         return head[len(b"ref: refs/heads/"):] if head.startswith(b"ref: refs/heads/") else None
 
     def add_config(tag, b_path):
-        """The clone's common config, every row in file order but a sibling branch's push -u lines and editor notes
-        (SIBLING_PUSH_U, EDITOR_NOTE_VARS; issue [agy-trust-config]): each sibling run on the clone writes its
+        """The clone's common config, every row in file order but a branch's push -u lines and a sibling's
+        editor notes (PUSH_U, EDITOR_NOTE_VARS; issue [agy-trust-config]): each run on the clone writes its
         branch's tracking lines at its `push -u` while this turn may still run (a node's 55-minute turn held on
         2026-12-15 by a sibling's push). Every other row stays in, the remotes, aliases and merge drivers among them
         (the launcher's merge runs a driver), and a row naming an include also hashes the file it names, as
@@ -1136,8 +1139,8 @@ def git_trust(wt, review=False, *, forbidden=()):
             section, _, rest = key.partition(b".")
             sub, dot, var = rest.rpartition(b".")
             section, var = section.lower(), var.lower()
-            if section == b"branch" and dot and sub and sub != mine and nl:
-                if var in EDITOR_NOTE_VARS or (var in SIBLING_PUSH_U and SIBLING_PUSH_U[var](sub, value)):
+            if section == b"branch" and dot and sub and nl:
+                if (var in PUSH_U and PUSH_U[var](sub, value)) or (sub != mine and var in EDITOR_NOTE_VARS):
                     continue
             feed(b"row:" + row + b"\0")
             if nl and var == b"path" and (section == b"include" or (section == b"includeif" and dot and sub)):

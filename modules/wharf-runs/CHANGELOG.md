@@ -33,6 +33,12 @@
   group killed and gh reaped on a timeout or an overflow. A job's log comes with the API's own row of that run attempt's
   job, once ended, and the SHA-256 of its raw bytes. Whatever is not whole raises `Unknown` with a fixed reason, never a
   part of the answer or gh's words. Nothing calls it yet (`tests/test_ci_actions.py`, run by `test_main_red.sh`).
+- agy-own-push-trust (2026-12-26): an Antigravity turn's after-turn git trust leaves out the turn's own branch's
+  `push -u` lines too (`branch.<name>.remote` = origin, `.merge` = refs/heads/<name>, at those values only), as
+  vendorcheckpoint's `code_trust` already did. `dispatch --end` and the lifetime cap push the branch with `-u` while the
+  turn still runs, then stop the run, and its last check read the fleet's own two lines as the turn's: the run ended
+  `held: an agy turn changed the git dir's config or hooks`, whose words bar any later push or rescue of its work. Any
+  other value or key on the own branch, an editor's note included, still holds (`tests/test_vendor.py`).
 - review-unread-files-redo S2 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): the JSON code reviewer gets the
   same one more turn as the plain reviewer (S1 below), so both discovery readers of a vendor round, whole or narrow, on
   Codex and Antigravity, can finish files they ran out of time to read. Its answer is a partial JSON list (or nothing)
