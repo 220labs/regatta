@@ -18,6 +18,8 @@ comms sends --report [--days N] [--json]
 comms migrate --check|--apply
 comms migrate --rig imessage --check [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
 comms migrate --rig imessage --apply --plan TOKEN [--bind ENTRY=#N[,#N...]]... [--drop ENTRY|#N|all]...
+comms migrate --rig imessage --rollback --check [--accept #N|ENTRY|NAME|opens]...
+comms migrate --rig imessage --rollback --apply --plan TOKEN [--accept #N|ENTRY|NAME|opens]...
 comms migrate --rig telegram [--rollback] --check
 comms migrate --rig telegram [--rollback] --apply --plan TOKEN
 ```
@@ -130,8 +132,30 @@ A contact with other handles that the book holds closed now, by an iMessage hand
 One file is written, in one rename: a cut before it changes nothing, and after it the list is on the book. The plan's contacts take the place of
 every iMessage handle there, bar a shared contact that names a confidential scope: that scope's, it stays and goes on hiding its chat. The record
 says which old entry each key came from, and the public list gets its account where there is none. Other channels, accounts and records stay, and so does
-the old list, which is read no more. A list on the book is never imported again (`ok`, exit `0`), so a chat taken off on another host stays off. No verb
-takes an iMessage list back yet.
+the old list, which is read no more. A list on the book is never imported again (`ok`, exit `0`), so a chat taken off on another host stays off.
+
+`comms migrate --rig imessage --rollback` takes the caller's own list back, by the same two steps. **The public list first, once, then each
+scope's**: a scope's refuses while the public one is on the book. Every host that shares the book then reads its own old list again, so ask
+`--rollback --check` on each of them first. Only the record changes, to `legacy`: the contacts stay in the book file, where the rigs read no list from
+them, and a later move takes their place. An unedited move goes back to the access there was before it.
+
+The preview compares this host's old list with the book, by imessage-rig's own rules, and shows the word that accepts each change:
+
+- `--accept '#4'`: a chat that the old list would list and the book does not, or, for a scope's list, one that would be seen outside.
+- `--accept 3`: an old entry that is not on the book, or not all of it: let go at the move, or taken off since, its chat here or not; or one
+  that would list, inside a confidential scope, a chat not shown here. A group is judged by its id. A person is judged by the keys that came of the entry,
+  and by whether the move let a chat of it go, while the old list is the one that moved (the record holds its digest), else by the chats here.
+- `--accept 'Sam Sample'`: a contact the old list does not list, or, in a scope, may not hide any more, its chat here or not. A shared contact that
+  names a confidential scope goes by its place, `--accept 'contact 4'`, and its chat is not named. For the public list, a contact that came with the
+  move and that the old list may not hold is a note, as is a chat the book lists that would not be shown here: neither opens a thing.
+- `--accept opens`: a scope's list here never moved, and closes iMessage outside its scope only while the public list is on the book. The preview counts
+  the chats that would be seen here.
+
+`--apply --plan TOKEN`, with the same words, refuses while one of these waits, or once anything the preview read has moved. It goes by the record
+alone, so it is open where the book refuses for want of an account, or where this host's memory does not read, once every other list here has a
+record of its own, on the book or back from it. It refuses where another list's book is lost or does not read, or has an entry with no name, or a contact with no
+chat's key, that closes iMessage here, where a confidential scope's checkout is not on this host, where this host's old list does not read, and with no Contacts store where
+that list names a person or, for a scope's, the book lists one.
 
 ## Where the book lives
 

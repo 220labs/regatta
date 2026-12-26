@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import comms as suite
 import imessage_preview as preview
@@ -574,18 +574,18 @@ def moved_cases(h: Host) -> None:
 CASES = (order_cases, drop_cases, twin_cases, shared_name_cases, cut_cases, lost_cases, stop_cases, shown_cases, nested_cases, anchor_cases, moved_cases)
 
 
-def on_a_host(root: Path) -> tuple[list[tuple[str, object, object]], str]:
+def on_a_host(root: Path, case: Callable[[Host], None]) -> tuple[list[tuple[str, object, object]], str]:
     root.mkdir()
     h = Host(root)
-    CASES[int(root.name.rsplit("-", 1)[1])](h)
+    case(h)
     return preview.results, "".join(h.heard + h.said)
 
 
-def run_tests(root: Path, names: list[str]) -> None:
+def run_tests(root: Path, names: list[str], cases: tuple[Callable[[Host], None], ...] = CASES, word: str = "apply") -> None:
     suite.own_config.own(root, "modules/comms/tests/check.sh")
-    chosen = [n for n, f in enumerate(CASES) if not names or f.__name__ in names]
+    chosen = [(root / ("%s-%d" % (word, n)), f) for n, f in enumerate(cases) if not names or f.__name__ in names]
     with multiprocessing.get_context("fork").Pool(len(chosen), maxtasksperchild=1) as pool:
-        done = pool.map(on_a_host, [root / ("apply-%d" % n) for n in chosen], chunksize=1)
+        done = pool.starmap(on_a_host, chosen, chunksize=1)
     for found, _ in done:
         for one in found:
             suite.check(*one)
@@ -595,13 +595,13 @@ def run_tests(root: Path, names: list[str]) -> None:
                 [x for x in (*keys, *rig_suite.SECRETS, view.SAM_MAIL) if x.rsplit(":", 1)[-1] in heard], [])
 
 
-def main() -> None:
+def main(cases: tuple[Callable[[Host], None], ...] = CASES, word: str = "apply") -> None:
     if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]):
-        return run_tests(Path(sys.argv[1]), sys.argv[2:])
+        return run_tests(Path(sys.argv[1]), sys.argv[2:], cases, word)
     with tempfile.TemporaryDirectory(prefix="comms-apply-") as made:
         root = Path(made).resolve()
         suite._prepare_standalone_env(root)
-        run_tests(root, sys.argv[1:])
+        run_tests(root, sys.argv[1:], cases, word)
 
 
 if __name__ == "__main__":

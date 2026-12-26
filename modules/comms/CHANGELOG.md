@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An iMessage list back from the book (imessage-book-split S11): `comms migrate --rig imessage --rollback --check` compares this host's old
+  list with the book and names each chat that would open, each old entry the book lacks and each contact added since, its chat in the store or not.
+  `--apply --plan TOKEN`, at the owner's terminal, sets the record to `legacy` once each is accepted (`--accept '#4'`, `3` or a name), the public
+  list first. The record of a move now holds a digest of the old list, `list`, beside `applied`. `API` stays 1.
+
 - Moving an iMessage list to the book (imessage-book-split S10): `comms migrate --rig imessage --apply --plan TOKEN`, at the owner's terminal
   and with the preview's answers, writes the plan in one file: the list's contacts by key, its switch record and, for the public list, the
   account. It refuses a plan that has moved or is not settled, the public list before the scopes' here, a file that would close a live contact, and a

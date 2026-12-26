@@ -21,6 +21,11 @@
                                                   or the whole list; still writes nothing
   comms migrate --rig imessage --apply --plan TOKEN [--bind ...]... [--drop ...]...
                                                   move the list, at the owner's terminal, as that preview said
+  comms migrate --rig imessage --rollback --check [--accept #N|ENTRY|NAME|opens]...
+                                                  what going back to the old list opens, brings back and leaves out; each is
+                                                  accepted there, by the word shown beside it; writes nothing
+  comms migrate --rig imessage --rollback --apply --plan TOKEN [--accept ...]...
+                                                  go back, at the owner's terminal, as that preview said
   comms migrate --rig telegram [--rollback] --check
                                                   what switching Telegram's list to the book, or back, changes; a plan
                                                   token at the owner's terminal
@@ -118,10 +123,12 @@ def cmd_accounts(a: argparse.Namespace) -> int:
 def cmd_migrate(a: argparse.Namespace) -> int:
     if (a.bind or a.drop) and a.rig != "imessage":
         raise commslib.Refused("refused: --bind and --drop settle an iMessage list: add --rig imessage")
+    if a.accept and not (a.rollback and a.rig == "imessage"):
+        raise commslib.Refused("refused: --accept goes with --rig imessage --rollback")
     if a.rig == "telegram":
         return _migrate_telegram(a)
-    if a.rollback:
-        raise commslib.Refused("refused: --rollback goes with --rig telegram")
+    if a.rollback and a.rig is None:
+        raise commslib.Refused("refused: --rollback goes with --rig imessage or --rig telegram")
     if a.rig == "imessage":
         return _migrate_imessage(a)
     if a.plan is not None:
@@ -141,10 +148,16 @@ def _check_plan_flag(a: argparse.Namespace) -> None:
 
 def _migrate_imessage(a: argparse.Namespace) -> int:
     import comms_imessage
+    import comms_imessage_back as back
     _check_plan_flag(a)
+    if a.rollback and (a.bind or a.drop):
+        raise commslib.Refused("refused: --bind and --drop settle a move to the book: --rollback takes --accept")
     answers = comms_imessage.read_answers(a.bind, a.drop)
     caller, book = _open_book()
-    lines, code = comms_imessage.apply(caller, answers, a.plan) if a.apply else comms_imessage.preview(book, caller, answers)
+    if a.rollback:
+        lines, code = back.apply(caller, a.accept, a.plan) if a.apply else back.preview(book, caller, a.accept)
+    else:
+        lines, code = comms_imessage.apply(caller, answers, a.plan) if a.apply else comms_imessage.preview(book, caller, answers)
     for line in lines:
         print(line)  # each name was scrubbed alone: over the whole line a long `#N` would read as a phone number
     return code
@@ -354,6 +367,7 @@ def build_parser() -> SafeParser:
     mig.add_argument("--plan", metavar="TOKEN")
     mig.add_argument("--bind", action="append", default=[], metavar="ENTRY=#N[,#N...]")
     mig.add_argument("--drop", action="append", default=[], metavar="ENTRY|#N|all")
+    mig.add_argument("--accept", action="append", default=[], metavar="#N|ENTRY|NAME|opens")
     mig.set_defaults(fn=cmd_migrate)
     con = ws.add_parser("contacts")
     con.add_argument("--channel", choices=commslib.CHANNELS)

@@ -16,7 +16,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import commslib as c
 from comms_migrate import peer
@@ -73,6 +73,7 @@ class Plan(NamedTuple):
     keyless: tuple[int, ...]  # and those whose iMessage handle is no chat's key: what it hides is not known, so no apply
     behind: int  # for the public list, the scopes here whose old lists still hold entries
     fault: str | None  # why this host or this file could not take the move
+    digest: str  # of the old list, for the record: the way back asks whether it is still the one that moved
 
     @property
     def loose(self) -> tuple[int, ...]:
@@ -131,6 +132,21 @@ def _old_list(lists: dict[str, Any], unit: str) -> tuple[list[Any], bool]:
         return lists["cfg"].get("chats", []), "chats" not in lists["cfg"]
     info = lists["scopes"][unit]
     return info["raw_doc"]["chats"], not os.path.lexists(info["path"])
+
+
+def list_digest(old: list[Any]) -> str:
+    return _token("list", old)
+
+
+def stored_chats(rig: Any, cfg: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """(every chat of the store with its key, whether a Contacts store was found)."""
+    addresses = rig.config_self_addresses(cfg)
+    store = rig.Store(rig.db_path())
+    try:
+        names = rig.Names(rig.books_path())
+        return store.chats(names, addresses, c), names.stores_found > 0
+    finally:
+        store.close()
 
 
 def _seen_chats(rig: Any, lists: dict[str, Any], own: str | None, chats: list[dict[str, Any]], hid: set[int]) -> list[dict[str, Any]]:
@@ -307,13 +323,7 @@ def plan(book: Mapping[str, Any], caller: c.Caller) -> Plan | None:
         lists = rig.load_lists(caller.reg, units)
         # With no list taken for one on the book, main's own rule for an entry of another scope with no name: refuse.
         rig.require_lists_ready(dict(lists, book={}), "own" if own else "open", own, need_all_scopes=True)
-        addresses = rig.config_self_addresses(lists["cfg"])
-        store = rig.Store(rig.db_path())
-        try:
-            names = rig.Names(rig.books_path())
-            chats = store.chats(names, addresses, c)
-        finally:
-            store.close()
+        chats, cards = stored_chats(rig, lists["cfg"])
         was_on = mine.answer == "lost"
         entries = c.imessage_entries(raw, unit, caller.reg) if raw else []
         kept_shut = _shared_hides(rig, entries, caller, chats, was_on) if not own else set()
@@ -357,8 +367,8 @@ def plan(book: Mapping[str, Any], caller: c.Caller) -> Plan | None:
                    [[r[3:], [keys[n] for ids in r[3:6] for n in ids]] for r in rows])
     return Plan(unit, mine.answer == "lost", gone, rows, tuple(
         x for x in chats if x["id"] not in named and x["key"] is not None), replaced, left,
-        account, names.stores_found > 0, token, {x["id"]: x for x in chats}, tuple(kept),
-        _live_shared(book, own, kept) if own else (), ends, once, stays, keyless, behind, _fault(book, cfg, pj, unit))
+        account, cards, token, {x["id"]: x for x in chats}, tuple(kept),
+        _live_shared(book, own, kept) if own else (), ends, once, stays, keyless, behind, _fault(book, cfg, pj, unit), list_digest(old))
 
 
 def _live_shared(book: Mapping[str, Any], own: str, kept: list[tuple[int, Any]]) -> tuple[Mapping[str, Any], ...]:
@@ -482,8 +492,18 @@ def _written(book: Mapping[str, Any], p: Plan, s: Settled) -> dict[str, Any]:
     if p.unit == PUBLIC and not any(a["_file"] is None and a["rig"] == "imessage" for a in book["accounts"]):
         new["accounts"] = [*new.get("accounts", []), ACCOUNT]
     new["contacts"] = [*(row for _, row in p.kept), *s.contacts]
-    new["switched"] = {**new.get("switched", {}), "imessage": {**RECORD, "applied": s.applied}}
+    new["switched"] = {**new.get("switched", {}), "imessage": {**RECORD, "applied": s.applied, "list": p.digest, **_let_go(p, s)}}
     return new
+
+
+def _let_go(p: Plan, s: Settled) -> dict[str, list[Any]]:
+    """For the record, the places alone of the entries that stay without a chat they name, and the keys an entry was bound
+    to that it would not list: the way back tells of both."""
+    short = [row.position for row in p.rows if row.position not in s.entries and set(row.names) & set(s.chats)]
+    # A chat stands under the first of the entries that list it, so one of the same name lists what that one does.
+    lists = {row.position: {*row.grants, *(n for j in row.repeats if p.rows[j - 1].title == row.title for n in p.rows[j - 1].grants)} for row in p.rows}
+    bound = sorted(key for (key, place), ids in zip(s.applied.items(), s.rows) if not set(ids) <= lists[place])
+    return {**({"let_go": short} if short else {}), **({"bound": bound} if bound else {})}
 
 
 def _turned(book: Mapping[str, Any], p: Plan, new: Mapping[str, Any]) -> tuple[list[tuple[str, str]], list[tuple[bool, int, int]]]:
@@ -724,6 +744,11 @@ def preview(book: Mapping[str, Any], caller: c.Caller, answers: Answers = NO_ANS
 def apply(caller: c.Caller, answers: Answers, token: str) -> tuple[list[str], int]:
     """Write the plan `token` names, with the same answers, at the owner's terminal: one file, in one rename. The old list
     stays as it is. A cut before the rename leaves everything as it was; after it, the list is on the book."""
+    return at_terminal(caller, lambda: _apply_locked(caller, answers, token))
+
+
+def at_terminal(caller: c.Caller, write: Callable[[], tuple[list[str], int]]) -> tuple[list[str], int]:
+    """`write` under both locks, for the owner's terminal alone."""
     said = c._hand_decision({}, caller, "migrate-apply", None, set(), {})
     if said != "runs at the terminal":
         raise c.Refused(str(said))
@@ -732,7 +757,7 @@ def apply(caller: c.Caller, answers: Answers, token: str) -> tuple[list[str], in
     try:
         # The rig's own lock first, as its `allow` takes them: an edit of the old list waits, or is in the plan.
         with rig.list_lock(), c.comms_state.file_lock(st / "comms" / ".book.lock"):
-            return _apply_locked(caller, answers, token)
+            return write()
     except rig.Refused as e:
         raise c.Refused("refused: %s" % e)
 
