@@ -1191,6 +1191,8 @@ python3 "$T/capped.py" 60 sh -c "trap '' TERM; echo \$\$ > '$T/grp'; sleep 100" 
 sleep 1; t0=$(date +%s); kill -TERM $w; sleep 3; kill -TERM $w 2>/dev/null; wait $w
 check $? 143 "a TERM to the wrapper is re-raised: 143"
 s=$(( $(date +%s) - t0 )); check "$([ $s -ge 14 ] && [ $s -le 17 ] && echo one)" one "  after one 15 s grace, a second TERM ignored (${s}s)"
+# The KILL is the wrapper's last act, so the dead group's reaping is init's: on Linux a zombie still answers kill -0.
+for _ in $(seq 50); do kill -0 -- -"$(cat "$T/grp")" 2>/dev/null || break; sleep 0.1; done
 check "$(kill -0 -- -"$(cat "$T/grp")" 2>/dev/null && echo alive || echo gone)" gone "  and the group, TERM-deaf, is gone"
 
 echo; [ $fails -eq 0 ] && echo "all passed" || { echo "$fails FAILED"; exit 1; }

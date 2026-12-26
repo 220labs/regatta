@@ -40,10 +40,10 @@ class IntakeTests(unittest.TestCase):
     def command(self, code, label="fixture"):
         return {"command": [sys.executable, "-c", code], "label": label}
 
-    def pass_command(self, *args, fast_timeout=False, slow_start=False):
+    def pass_command(self, *args, fast_timeout=False, slow_start=False, late_group=False):
         self.config.write_text(json.dumps(self.cfg))
         command = [sys.executable, str(SPARKS), *args]
-        if fast_timeout or slow_start:
+        if fast_timeout or slow_start or late_group:
             harness = self.root / "timeout.py"
             harness.write_text(
                 "import fcntl, os, runpy, sys, time\nfrom pathlib import Path\n"
@@ -61,6 +61,14 @@ class IntakeTests(unittest.TestCase):
                 "    return original_exec(file, argv)\n"
                 "os.waitpid = wait\n"
                 + ("os.execvp = execute\n" if slow_start else "") +
+                # macOS's setpgid race: EPERM in the worker, whose own group shows only a moment later
+                ("real_setpgid, real_getpgrp, stale = os.setpgid, os.getpgrp, [1, 1, 1]\n"
+                 "def setpgid(pid, group):\n"
+                 "    real_setpgid(pid, group)\n"
+                 "    if pid == 0:\n"
+                 "        raise PermissionError(1, 'the other side is setting it')\n"
+                 "os.setpgid, os.getpgrp = setpgid, lambda: stale.pop() if stale else real_getpgrp()\n"
+                 if late_group else "") +
                 "sys.argv = sys.argv[1:]\n"
                 "module = runpy.run_path(sys.argv[0], run_name='intake_test')\n"
                 "original = module['intake_command']\n"
@@ -79,8 +87,8 @@ class IntakeTests(unittest.TestCase):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             signal.signal(sig, signal.SIG_DFL)
 
-    def run_pass(self, *args, fast_timeout=False, slow_start=False):
-        command = self.pass_command(*args, fast_timeout=fast_timeout, slow_start=slow_start)
+    def run_pass(self, *args, **harness):
+        command = self.pass_command(*args, **harness)
         result = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
@@ -270,6 +278,11 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(self.marker.exists())
         self.assertIn("entry 1: invalid label or argv", self.log.read_text())
 
+    def test_a_group_that_shows_late_still_runs_the_command(self):
+        self.cfg["intake"] = [self.command("open(%r, 'w')" % str(self.marker))]
+        self.assertIn("nothing new", self.run_pass("-v", late_group=True))
+        self.assertTrue(self.marker.exists(), self.log.read_text())
+
     def test_unencodable_tilde_word_is_an_invalid_entry(self):
         # expanduser's pwd lookup raises on a lone surrogate after "~": the entry, never the pass
         self.cfg["intake"] = [{"label": "bad", "command": ["~\ud800/reader"]},
@@ -277,7 +290,7 @@ class IntakeTests(unittest.TestCase):
         self.assertIn("1 invalid entry", self.run_pass("--dry-run"))
         out = self.run_pass("-v")
         self.assertIn("nothing new", out)
-        self.assertTrue(self.marker.exists())
+        self.assertTrue(self.marker.exists(), self.log.read_text())
         self.assertIn("entry 1: invalid label or argv", self.log.read_text())
 
     def test_log_is_utf8_under_an_ascii_locale(self):

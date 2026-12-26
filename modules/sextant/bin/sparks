@@ -2237,8 +2237,8 @@ def intake_exec(command, fh, errors, mask):
             os.close(lock.fileno())
         try:
             os.setpgid(0, 0)
-        except PermissionError:  # macOS may answer so once the parent's setpgid won: the group stands
-            if os.getpgrp() != os.getpid():
+        except PermissionError:  # macOS may answer so while the parent's setpgid wins: the group stands, or shows within 0.5 ms
+            if not any(os.getpgrp() == os.getpid() or time.sleep(.001) for _ in range(1000)):  # sleep answers None
                 raise
         for sig in INTAKE_SIGNALS:  # a signal the pass's caller ignored stays ignored (nohup)
             if signal.getsignal(sig) is not signal.SIG_IGN:
