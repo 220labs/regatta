@@ -12,7 +12,8 @@ verbs and exit codes), scoped by the regatta registry's confidentiality model.
 | `bin/imessage-rig read --chat NAME\|#N\|self [--last N] [--since ISO] [--all] [--json]` | reads a listed chat's messages (`--last` defaults to 30 unless `--since` is set, `--all` adds tapbacks and group events), printed as data under a non-instruction header |
 | `bin/imessage-rig allow NAME\|#N [--scope public\|own]` | adds a named person or group to the shared `public` list or the caller's confidential scope list (attended callers only) |
 | `bin/imessage-rig disallow NAME\|#N [--scope public\|own]` | removes a chat from the shared `public` list or the caller's confidential scope list (attended callers only) |
-| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the keys' (`tests/keys.py`) and the view's (`tests/view.py`); macOS and Linux |
+| `window/window.m`, `window/window.py` | `Regatta Messages.app`, the rig behind a window for a Mac with the core's Antigravity kit: it asks before each command, answers there and tells its caller nothing. The core's `agy-kit messages on` builds it (its README, "The Antigravity kit") |
+| `tests/check.sh` | runs the synthetic store and registry suite (`tests/imessage.py`), the keys' (`tests/keys.py`), the view's (`tests/view.py`) and the window program's (`tests/window.py`); macOS and Linux |
 
 ## How the store and lists work
 

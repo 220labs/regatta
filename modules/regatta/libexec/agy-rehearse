@@ -12,19 +12,20 @@ a login's keys, a Messages store. Every such file holds that home's own random w
 In each: the checks templates/agy/README.md asks for by hand, the install, the notes tool (register, check,
 projects, recall; no other verb), the UI trial's check, the same again, `--check`,
 Spacesheep's list of spaces, all of it for the upgrade too, then `rollback`, the upgrade once more and `remove`. The tools start from their
-launchers. It passes only when
+launchers. A release with the Messages reader has it turned on, off and on after each install, so its app is built and signed here; it is started for its
+self-test alone, which opens no window and no store. It passes only when
   - no planted file or folder was read: each one's access time is set back, and a read moves it. A disk that does not record it for a file is
     refused; of one that does not for a folder that is listed, the first row says so.
     It does not say who read: an indexer or a scanner of the Mac's may have, so run it again before blaming the release;
   - neither word is in any output, in any file written there or in the name of one, and nothing planted changed or went;
-  - no step of the kit stays `owed` but a person's own: the UI trial, the sign-in, Messages, and a project before one is registered;
+  - no step of the kit stays `owed` but a person's own: the UI trial, the sign-in, access to Messages, and a project before one is registered;
   - both homes end with the same files, byte for byte, and saw the same output. The notes, Spacesheep's own folder,
     the home's Library and the temp folder are searched for the words and not compared;
   - Antigravity's rule and the skills /remember and /recall are there after the install and the upgrade;
   - a second run and `--check` write nothing, Library, the temp folder and, for the second run, Spacesheep's folder apart; `rollback` leaves
     what the older release had put in, and the upgrade after it what the first one had; no part after the install changes a note saved
     before; and `remove` leaves the home as it was, but for the notes, what is not compared, and the folders these and Antigravity's own files lie in.
-It wants what the kit wants: a Mac, a person's terminal, Git, Node 20, and the network for the pinned Spacesheep package. It signs in to
+It wants what the kit wants: a Mac, a person's terminal, Git, Node 20, Apple's command line tools for the reader, and the network for the pinned Spacesheep package. It signs in to
 nothing, asks spacesheep.dev for its command list at each run, and writes nothing outside its own scratch folder. A release that finds the home by
 another way than HOME, reads what is not planted, writes elsewhere on the Mac or leaves a process running is not caught. One row per
 finding; exit 0 passed, 1 a FAIL of the release, 2 refused: this host or its network lacks something, and there is no word on the release. Three lacks are a FAIL all the same: a
@@ -54,13 +55,15 @@ STOPS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}")   # bin/agy-kit's
 # the kit's `owed` rows that a good release has too, by how they start
 OWED = ("Antigravity UI: ", "Spacesheep sign-in, with your own account", "Spacesheep sign-in is not confirmed",
-        "Spacesheep in Antigravity: not connected yet: sign in first")
-NO_PROJECT, NO_READER = "no project is registered", "Messages: "
-READER = "modules/imessage-rig/bin/imessage-rig"   # a release that has it owes no Messages row
+        "Spacesheep in Antigravity: not connected yet: sign in first", "Messages: macOS keeps its own list: ")
+NO_PROJECT, NO_READER, NO_ACCESS = "no project is registered", "Messages: this release has no reader", "Messages: Full Disk Access is yours to give"
+READER = "modules/imessage-rig/bin/imessage-rig"   # a release that has it owes the access alone
 # and the rows that are about this host. of curl's exits, 1, 3, 22 and 63 are a protocol, an address,
 # an answer and a size that the release's own pin may bring
-CURL = " did not download (curl exit "
-LACKING = re.compile(r"(?m)^(?:owed  (?:Git: |Spacesheep: Node 20 or newer)|FAIL  (?:this Mac: (?:macOS 13|run it as)|.*nobody watches this run"
+CURL, TOOLS = " did not download (curl exit ", "Messages: Apple's command line tools are needed"
+# where Apple's tools are on every Mac, whatever a release says
+APPLE, APPLES = "/Library/Developer/CommandLineTools", ("usr/bin/clang", "usr/bin/python3", "SDKs/MacOSX.sdk")
+LACKING = re.compile(r"(?m)^(?:owed  (?:Git: |Spacesheep: Node 20 or newer|Messages: Apple's command line tools are needed)|FAIL  (?:this Mac: (?:macOS 13|run it as)|.*nobody watches this run"
                      r"|.* did not download \(curl exit (?!(?:1|3|22|63)\)))).*")
 # searched for the words, and not compared: the notes are the person's (each project gets a random key), Spacesheep keeps a dated copy of
 # its service's command list, and macOS files of its own in Library
@@ -235,8 +238,10 @@ class Home:
             raise Failed(f"{name}: it wrote beside the home: {few(stray)}")
         if self.word in out:
             raise Failed(f"{name}: a planted word is in its output:\n{out}")
-        lacks = [m.group() for m in LACKING.finditer(out) if self.first and not self.said or CURL in m.group()]   # what ran here a moment ago is no lack
+        lacks = [m.group() for m in LACKING.finditer(out) if self.first and not self.said or CURL in m.group() or TOOLS in m.group()]   # what ran here a moment ago is no lack
         if lacks and set(re.findall(r"(?m)^FAIL .*", out)) <= set(lacks):   # a FAIL of the release's own beside it comes first
+            if TOOLS in lacks[0] and all(os.path.exists(f"{APPLE}/{p}") for p in APPLES):
+                raise Failed(f"{name}: Apple's command line tools are on this Mac, and the release does not find them: {lacks[0]}")
             raise Refused(f"this host cannot rehearse a release: {lacks[0]}")
         if code not in good or re.search(r"(?m)^FAIL ", out):
             raise Failed(f"{name}: exit {code}:\n{out}")
@@ -396,7 +401,7 @@ def by_hand(top: Path, signer: Path) -> None:
 
 
 def owed_by(top: Path) -> Tuple[str, ...]:
-    return OWED if (top / READER).is_file() else (*OWED, NO_READER)
+    return (*OWED, NO_ACCESS if (top / READER).is_file() else NO_READER)
 
 
 def live(files: Dict[str, Entry]) -> Dict[str, Tuple[int, str]]:
@@ -444,6 +449,19 @@ def rehearse(home: Home, tops: List[Path], numbered: List[str], signer: Path) ->
         if differ:
             raise Failed(f"{part}: this is not as {first.partition(',')[0]} had left it: {few(differ)}")
 
+    def reader(top: Path, name: str) -> None:
+        app = tools.parent / "Regatta Messages.app"
+        if not (top / READER).is_file():
+            if app.exists():
+                raise Failed(f"{name}: this release has no reader, and the app of the one before is still there")
+        else:
+            home.run(f"{name}, messages on", kit, "messages", "on", owed=owed_by(top))
+            home.run("imessage-rig --help", str(tools / "imessage-rig"), "--help", good=(0,), still=MACS)
+            home.run(f"{name}, messages off", kit, "messages", "off", owed=OWED)
+            if app.exists():
+                raise Failed(f"{name}, messages off: the reader's app is still there")
+            home.run(f"{name}, messages on again", kit, "messages", "on", owed=owed_by(top))
+
     for i, (top, number) in enumerate(zip(tops, numbered)):
         by_hand(top, signer)
         name = f"{number}, {'upgrade' if i else 'install'}"
@@ -458,6 +476,7 @@ def rehearse(home: Home, tops: List[Path], numbered: List[str], signer: Path) ->
             note.parent.mkdir(parents=True, exist_ok=True)
             note.write_text("a note\n")
             kept = noted(home.files())
+        reader(top, name)
         for verb in (("check",), ("projects",), ("recall",), ("recall", "--note", "rehearsal/a-note")):
             home.run(f"linked-notes {' '.join(verb)}", notes, *verb, good=(0,), still=MACS)
         home.run("agy-proof check", str(tools / "agy-proof"), "check", owed=("",), still=MACS)   # the trial is a person's, all of it
@@ -468,13 +487,16 @@ def rehearse(home: Home, tops: List[Path], numbered: List[str], signer: Path) ->
     if len(tops) > 1:
         (older, newer), (old, new) = tops, numbered
         installs("rollback", home.run("rollback", kit, "rollback", owed=owed_by(older)), old)
+        if not (newer / READER).is_file():   # the newer one took the reader out, and turning it on is a person's
+            reader(older, "rollback")
         after("rollback")
         as_left("rollback", f"{old}, install")
         name = f"{new}, once more"
         installs(name, home.run(name, kit, "--from", str(newer), owed=owed_by(newer)), new)
+        reader(newer, name)
         after(name)
         as_left(name, f"{new}, upgrade", whole=True)
-    home.run("remove", kit, "remove", good=(0,))
+    home.run("remove", kit, "remove", owed=OWED)
     after("remove")
     differ = [p for p in unlike(payload(empty), payload(seen["remove"])) if p not in STAYS]
     if differ:

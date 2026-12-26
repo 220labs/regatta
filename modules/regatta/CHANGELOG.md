@@ -11,6 +11,9 @@
   judges the entry itself (`tests/host_word.py`). `repo_name_guard()` withholds a path through a loop on every Python, and
   so does wharf's `scopes`. An entry that cannot be judged (a folder this login may not search, a NUL) ends in
   `HostWordError`.
+- `bin/agy-kit messages on|off` (agy-kit S8, 2026-12-25): a kit release may bring a Messages reader, off until a person turns it on. The kit builds and signs an app of
+  its own for it on that Mac, the one thing given Full Disk Access; the launcher `imessage-rig` opens it and gets no text back. `agy-release --reader` makes
+  such a release (`templates/agy/release-reader.txt`), and `agy-rehearse` turns the reader on in both homes. Built and tested with stand-ins on Linux; no Mac has built the app yet.
 - `hooks/runner_claim.py`: the check that takes an idle self-hosted runner out of service and never one that holds a job,
   moved here from lighthouse's `burst` so that wharf's `ci-provider --runner fit` runs the same text.
 - `libexec/agy-rehearse` (agy-kit S7, 2026-12-25): `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]` installs a kit release and its

@@ -28,6 +28,7 @@ CORE = Path(__file__).resolve().parent.parent
 ROOT = CORE.parent.parent
 KIT = "modules/regatta/bin/agy-kit"
 LIST = "modules/regatta/templates/agy/release.txt"
+READER_LIST = "modules/regatta/templates/agy/release-reader.txt"
 AT = "~/"   # as agy-kit shows the home folder
 REAL = os.environ.get("AGY_KIT_SPACESHEEP_TGZ")
 
@@ -70,6 +71,44 @@ if not bare and os.path.isdir(os.path.dirname(os.path.dirname(skill))):   # as t
 print(json.dumps({"harnesses": [{"id": w} for w in who], "skills": [] if bare else [{"file": "~" + skill[len(H):]}], "official_skills": []}))
 '''
 
+# Apple's compiler, as far as the kit uses it. The app it makes runs the program sealed in it as window.m does, on this host's Python:
+# the frames go to the file `window`, and the file `click` is the person
+CLANG = r'''
+import os, sys
+a, at = sys.argv[1:], os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0])))))
+out, sealed = a[a.index("-o") + 1], a[a.index("-sectcreate") + 1:][:3]
+if a[-1] != "window.m" or '"-I", "-S", "-B", "-X", "pycache_prefix=/var/empty", "-c",' not in open("window.m").read() or sealed != ["__TEXT", "__program", "program"] or a[a.index("-isysroot") + 1] != at + "/apple/SDKs/MacOSX.sdk":
+    sys.exit("unknown arguments %r" % a)
+if os.path.exists(at + "/no compiler"):
+    sys.exit("no compiler: these are its words")
+text = """#!%s
+import json, os, subprocess, sys
+AT, PROGRAM = %r, %r
+testing = sys.argv[1:] == ["--self-test"]
+if os.path.exists(AT + "/no start") and testing or os.path.exists(AT + "/not there") and not os.path.exists("program"):
+    sys.exit("no start: these are its words")
+r, w = os.pipe()
+start = "import os, sys\\nexec(compile(os.fdopen(int(sys.argv.pop(1)), encoding='utf-8').read(), 'window.py', 'exec'))"
+p = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-X", "pycache_prefix=/var/empty", "-c", start, str(r), *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "READER_IS": "itself", "IMESSAGE_RIG_APP": AT}, pass_fds=(r,))
+os.close(r)
+with open(w, "wb") as f:
+    f.write(PROGRAM)
+ready = False
+for line in p.stdout:
+    frame = json.loads(line)
+    ready = "ready" in frame
+    if not testing:
+        open(AT + "/window", "ab").write(line)
+    if "ask" in frame:
+        p.stdin.write(open(AT + "/click", "rb").read()); p.stdin.flush()
+p.stdin.close(); p.wait()
+sys.exit(1 if testing and not ready else 0)
+""" % (sys.executable, at, open("program", "rb").read())
+open(out, "w").write(text)
+os.chmod(out, 0o755)
+'''
+
 # the service's command list, as far as the real package needs it for `spaces list`
 DOORS = json.dumps({"services": [{"methods": [{
     "method": "ListSpaces", "service": "S", "verb": "List", "noun": "Space", "http": "GET", "path": "/v1/spaces", "where": "query",
@@ -107,6 +146,7 @@ def snapshot(top):
 
 class Case(unittest.TestCase):
     real = False   # the package the kit pins, or the stand-in
+    reader = False   # does a release that build() makes hold the Messages reader?
 
     def setUp(self):
         self.t = Path(os.path.realpath(tempfile.mkdtemp(prefix="agy-kit.")))
@@ -129,12 +169,13 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
                     "PYTHONDONTWRITEBYTECODE": "1", "CLAUDE_CODE_SESSION_ATTENDED": "1", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
                     "TZ": f"MID{datetime.datetime.now(datetime.timezone.utc).hour - 12:+d}"}   # midday: no case meets midnight
         self.repo = self.t / "public"
-        for p in [LIST, *self.listed()]:
+        for p in [LIST, READER_LIST, *self.listed(), *self.listed(READER_LIST)]:
             (self.repo / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / p, self.repo / p)
         self.git("init", "-q", "-b", "main")
         if not self.real:
             self.pin(sha512, tree)
+        self.apple()
         self.commit()
         self.key = self.t / "key"
         self.sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", self.key)
@@ -153,6 +194,25 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
     def mac(self, version, system="Darwin arm64"):
         self.tool("uname", f'[ "$1" = -sm ] && echo {system}')
         self.tool("sw_vers", f"echo {version}")
+
+    def apple(self):
+        """Stand-ins for what the kit takes from Apple by a fixed path."""
+        apple = self.t / "apple"
+        (apple / "usr" / "bin").mkdir(parents=True)
+        (apple / "SDKs" / "MacOSX.sdk").mkdir(parents=True)
+        (apple / "usr" / "bin" / "clang").write_text(f"#!{sys.executable}\n{CLANG}")
+        (apple / "usr" / "bin" / "clang").chmod(0o755)
+        (apple / "usr" / "bin" / "python3").symlink_to(sys.executable)
+        self.tool("codesign", '''if [ "$1" = --verify ]; then [ -f "$3/Contents/_CodeSignature/CodeResources" ]; exit; fi
+[ "$*" = "-s - -f -o runtime -i dev.220labs.regatta-messages Regatta Messages.app" ] || exit 2
+mkdir -p "$8/Contents/_CodeSignature" && cksum < "$8/Contents/Info.plist" > "$8/Contents/_CodeSignature/CodeResources"''')
+        self.tool("open", f'''[ "$1 $2 $4" = "-n -W --args" ] || exit 2
+app="$3"; shift 4; echo "$@" >> '{self.t}/opened'; exec "$app/Contents/MacOS/regatta-messages" "$@" > /dev/null 2>&1''')
+        f = self.repo / KIT
+        line = f"TOOLS, CODESIGN, OPEN = {str(apple)!r}, {str(self.stub / 'codesign')!r}, {str(self.stub / 'open')!r}"
+        text, n = re.subn(r"(?m)^TOOLS, CODESIGN, OPEN = .*$", lambda _: line, f.read_text())
+        self.assertEqual(n, 1)
+        f.write_text(text)
 
     def node(self, major):
         self.tool("node", f'[ "$1" = --version ] && {{ echo v{major}.1.0; exit 0; }}\n[ "$1" = -p ] && {{ echo "$0"; exit 0; }}\n'
@@ -187,8 +247,8 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
     # releases
 
     @staticmethod
-    def listed():
-        return [x for x in (ROOT / LIST).read_text().splitlines() if x and not x.startswith("#")]
+    def listed(name=LIST):
+        return [x for x in (ROOT / name).read_text().splitlines() if x and not x.startswith("#")]
 
     def pin(self, sha512, tree, version="9.9.9"):
         f = self.repo / KIT
@@ -200,9 +260,10 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && cp '{self.t}/p.tgz' "$2"; shift; done; e
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", "x")
 
-    def build(self, version, sign=True, rev="HEAD"):
+    def build(self, version, sign=True, rev="HEAD", reader=None):
         out = self.t / f"unpacked {version} {len(list(self.t.iterdir()))}"
-        self.sh(sys.executable, CORE / "libexec" / "agy-release", rev, version, out, "--repo", self.repo)
+        self.sh(sys.executable, CORE / "libexec" / "agy-release", rev, version, out, "--repo", self.repo,
+                *(["--reader"] if (self.reader if reader is None else reader) else []))
         if sign:
             self.sign(out)
         return out
@@ -1199,7 +1260,7 @@ class Ownership(Case):
             for args in ((), ("remove",)):
                 self.assertRegex(self.kit(*args, rc=1), "own record, does not read: delete it and run `.*/bin/agy-kit'` by itself, before any --from")
         (self.state / "kit.json").unlink()
-        self.assertIn("all but /sheep, then remove", self.kit("remove"))
+        self.assertIn("all but /sheep and the Messages reader, then remove", self.kit("remove"))
         self.assertTrue((self.data / "releases" / "1.0.0").exists())
         self.kit()
         self.kit("remove", rc=0)
@@ -1771,9 +1832,11 @@ class Shipped(unittest.TestCase):
         listed = set(Case.listed())
         self.assertLessEqual({kit.KIT, kit.NOTES_TOOL, kit.PROOF, kit.RULE, kit.SKILLS % "recall", kit.SKILLS % "remember"}, listed)
         self.assertNotIn(kit.READER, listed)
+        more = set(Case.listed(READER_LIST))
+        self.assertEqual({*kit.SEALED, kit.WINDOW + ".py", kit.WINDOW + ".m"}, more)
         public = ROOT / ".helloworld" / "allowlist.txt"
         if public.is_file():   # the twin has none
-            self.assertLessEqual(listed | {LIST}, set(public.read_text().split("\n")))
+            self.assertLessEqual(listed | more | {LIST, READER_LIST}, set(public.read_text().split("\n")))
 
 
 def main(file, names):

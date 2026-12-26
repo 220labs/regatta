@@ -22,8 +22,8 @@ dependency by bare name.
 | `bin/hand` | a step a session hands the owner, watched: `hand new` stores the script and prints one line to hand (an absolute path, an id and the script's digest), the owner pastes it in a terminal, and `hand wait ID` in the background wakes the session on its start and its end (exit, last output lines), so the owner types nothing back; the road for any loop or multi-line paste (a vault value stays on `secrets paste`). Where sessions run as another user than the owner's terminal, `regatta/hand-dir` names a shared folder and the line carries it (`--in`); `hand shared` says which |
 | `bin/regatta` | `root`, `has <module>`, `which <tool>`, `check`, `shim <path>`, and `regatta <name>` for a tool kept off PATH |
 | `libexec/flare`, `/regatta:flare` | a bug report, an idea or a question, filed as an issue on the fleet's private repo, or on Regatta's public repo on a yes to it, with the evidence attached (below) |
-| `bin/agy-kit` | the small Antigravity kit on one person's Mac: linked notes, the UI trial and Spacesheep, from a signed release (`--from`, `--check`, `rollback`, `remove`; below) |
-| `libexec/agy-release` | `regatta agy-release REV VERSION OUT`: the files of a kit release from one published revision, ready to sign (below) |
+| `bin/agy-kit` | the small Antigravity kit on one person's Mac: linked notes, the UI trial, Spacesheep and, off by default, a Messages reader, from a signed release (`--from`, `--check`, `rollback`, `remove`, `messages on\|off`; below) |
+| `libexec/agy-release` | `regatta agy-release REV VERSION OUT [--reader]`: the files of a kit release from one published revision, ready to sign (below) |
 | `libexec/agy-rehearse` | `regatta agy-rehearse RELEASE [NEXT] [--signer FILE]`: that release tried in two empty homes before anyone gets it (below) |
 | `libexec/attribution` | `regatta attribution add\|list`: count a session, or the sessions under a folder, to a project in every report of time or cost (below) |
 
@@ -392,9 +392,9 @@ umbrella taking the repo does not refuse a confidential scope's send to its own 
 ## The Antigravity kit
 
 For a person who works in Antigravity and has no Regatta: atlas's `linked-notes` with `/remember` and `/recall`, lighthouse's
-`agy-proof`, one always-on rule and Spacesheep. `templates/agy/README.md` is what that person reads, and ships in the release.
+`agy-proof`, one always-on rule, Spacesheep and, in a release made with `--reader`, imessage-rig behind a window. `templates/agy/README.md` is what that person reads, and ships in the release.
 
-- **A release** holds the files `templates/agy/release.txt` lists and no other, taken from Git's objects at one revision.
+- **A release** holds the files `templates/agy/release.txt` lists (with `--reader`, `release-reader.txt`'s too) and no other, taken from Git's objects at one revision.
   `SHA256SUMS` covers every file and is signed with `ssh-keygen -Y sign -n agy-kit`, so a Mac's own `ssh-keygen` and `shasum` can check it before
   anything of it runs. The person gets the key by another road; the kit pins it at the first install and refuses any other.
 - **Whole or not at all.** A missing or unlisted file, a link, a path out of the folder, a changed byte or an older version
@@ -411,18 +411,26 @@ For a person who works in Antigravity and has no Regatta: atlas's `linked-notes`
   entry and `/sheep` it made there, so no other tool's file is within its reach. The text of `/sheep` is fetched from
   spacesheep.dev and is not pinned. The launcher refuses the commands that would install, update, connect or disconnect other tools,
   report sessions or leave a background job behind.
+- **Messages** are read by an app of their own, `Regatta Messages`, so that Full Disk Access goes to nothing else: a grant to a terminal, Python
+  or Antigravity reaches whatever they start. `agy-kit messages on` seals the rig, the core it needs and the kit's registry into one program
+  (`imessage-rig/window/`), compiles and signs it on that Mac and starts its self-test. The app runs Apple's Python, from a root-owned path, on
+  that sealed text: it loads nothing else from disk but Python's own library. Each command asks in a window before a store is opened, `self` too, takes at most 50 rows and
+  answers in that window; the caller gets one fixed line. It refuses while the kit's `wharf/repos.json` is gone or edited, since a missing one means open,
+  and goes by the copy sealed in it. In its own two folders it follows no link, it reads no other setting, and it starts no other program: each would lend its access to whoever put it there.
+  Those folders lie in `.config` and `.local/state`, which may be links themselves.
+  macOS ties the access to the exact build: a changed reader is built again and asks for it again, an unchanged one keeps it.
 - **`--check` opens no note**: `linked-notes check` does, and the kit names that command instead of running it.
 
 **Making a release** is a person's, at a Mac, in a terminal. `regatta agy-release REV VERSION OUT --repo <a clone of the public
 repository>` writes the files. `regatta agy-rehearse OUT` then installs them in two empty homes, one after the other at the same path, and
 upgrades each to the same files under the next number, rolls that back, upgrades again and removes the kit. Each home holds planted files the kit must not open (another configuration, keys,
 notes, a Messages store), with a random word of its own in every one and in the variables around each command. It passes when no planted file
-was read (by its access time), no word came out in the output or in a written file, nothing but a person's own steps stayed `owed`,
+was read (by its access time; a release with the reader has it built and self-tested in both homes, with no window and no store), no word came out in the output or in a written file, nothing but a person's own steps stayed `owed`,
 a rollback left what the older release had put in, a removal left the notes and nothing else of the kit's, and both
 homes hold the same byte for byte after each part. The notes, Spacesheep's own folder, the home's `Library` and the temp folder are searched for
 the words and not compared. What is not planted, is found by another way than `HOME` or is written elsewhere on the Mac is not watched, and of the notes tool only `register`, `check`,
 `projects` and `recall` are run. It needs
-Node 20 and the network, as the kit does: exit 2 says that this host lacks something, exit 1 that the release failed. An access time does not
+Node 20, the network and, for the reader, Apple's command line tools, as the kit does: exit 2 says that this host lacks something, exit 1 that the release failed. An access time does not
 say who read, and a Spacesheep service or a package registry that is down, or a disk that fills, looks like a fault of the release, so run a failure
 again before blaming it. It signs its copy with a key made for the run, so it comes before the release key is used.
 
@@ -430,13 +438,14 @@ Then sign with the command `agy-release` printed, pack with `COPYFILE_DISABLE=1 
 the kit refuses) and publish. `{ printf 'agy-kit '; cat <the key>.pub; } > release-key` makes the file a person gets of the key. Download the release again as
 anyone would, compare its `SHA256SUMS` with the one signed, and run `regatta agy-rehearse <the unpacked download> --signer release-key` before
 anyone is told of it. For a later release run `agy-rehearse OLDER NEWER` as well, which tries the
-real upgrade and not NEWER's first install, both unsigned: `agy-release` gives the older one's bytes again.
+real upgrade and not NEWER's first install, both unsigned: `agy-release` gives the older one's bytes again. A release with the Messages reader is made with
+`--reader`, and so is each one after it: without the flag an upgrade takes the reader out. The output says which it made.
 
 ## Check
 
 `bash modules/regatta/tests/check.sh` — scratch paths only; it runs `tests/flare.sh` and
-`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub), and `tests/agy-kit.sh` (the kit and its rehearsal, on stand-ins for macOS, curl, Node and
-the Spacesheep package). With `AGY_KIT_SPACESHEEP_TGZ` naming the pinned npm tarball, that last one also runs the package itself,
+`tests/attribution.sh` too (a stand-in `gh`, nothing reaches GitHub), and `tests/agy-kit.sh` (the kit and its rehearsal, on stand-ins for macOS, Apple's compiler, curl, Node and
+the Spacesheep package; on a Mac with Apple's command line tools it also builds and self-tests the real reader app). With `AGY_KIT_SPACESHEEP_TGZ` naming the pinned npm tarball, that last one also runs the package itself,
 against a server on loopback: run it so when the pin moves.
 
 ## Without GitHub

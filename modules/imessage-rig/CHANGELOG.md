@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `window/` (agy-kit S8, 2026-12-25): `Regatta Messages.app`, the rig behind a window for the core's Antigravity kit. It holds the rig and the core in its
+  signed body, asks before each `check`, `chats`, `read`, `allow` or `disallow`, takes at most 50 rows, refuses while the kit's registry is gone or edited,
+  and answers in its window alone. The rig itself is unchanged.
+
 - A scope's list and git (imessage-book-split S10): `allow` and `disallow` also keep `.regatta/.imessage-rig.json.*`, what a write that was
   cut short leaves beside the list with the same names, out of git. Both refuse, with nothing written, where git does not read the scope's checkout or its
   exclude file cannot be written.

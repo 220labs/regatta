@@ -33,10 +33,10 @@ class Rehearsal(Case):
         except mod.Refused as e:   # `noatime`: the tool refuses this disk, as it should
             self.skipTest(str(e))
 
-    def rehearse(self, *args, rc=0, **env):
+    def rehearse(self, *args, rc=0, tool=TOOL, **env):
         """Its output. Whatever it says, its scratch folder goes and the caller's home stays as it was."""
         there = {k: v for k, v in {**self.env, "TMPDIR": str(self.tmp), **env}.items() if v is not None}
-        r = subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True, env=there, stdin=subprocess.DEVNULL, timeout=300)
+        r = subprocess.run([sys.executable, str(tool), *map(str, args)], capture_output=True, text=True, env=there, stdin=subprocess.DEVNULL, timeout=300)
         self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
         self.assertEqual(list(self.tmp.iterdir()), [])
         self.assertEqual(snapshot(self.user), {})
@@ -66,6 +66,70 @@ class Rehearsal(Case):
             self.assertIn(row, said)
         self.assertNotIn("look at these names yourself", said)
         self.assertEqual(snapshot(out), before)
+
+    def test_one_with_the_reader(self):
+        """After a release without it: its app is built in each home, and the way back takes it out."""
+        base, more = self.build("1.0.0", sign=False), self.build("1.1.0", sign=False, reader=True)
+        said = self.rehearse(base, more)
+        for row in ("ok    first home: 30 commands", "ok    rollback: both homes hold the same", "ok    1.1.0, once more: both homes hold the same"):
+            self.assertIn(row, said)
+        self.assertFalse((self.t / "window").exists())   # no app started but for its self-test
+
+    def test_one_that_takes_the_reader_out(self):
+        said = self.rehearse(self.build("1.0.0", sign=False, reader=True), self.build("1.1.0", sign=False))
+        self.assertIn("ok    rollback: both homes hold the same", said)
+
+    def test_one_that_leaves_the_reader_in(self):
+        text = (self.repo / KIT).read_text()
+        reader = self.build("1.0.0", sign=False, reader=True)
+        head = "    def other_releases(self) -> None:\n"
+        self.assertEqual(text.count(head), 1)
+        (self.repo / KIT).write_text(text.replace(head, head + "        self.wanted |= set(APP_FILES)\n"))   # its files stay in the record, so no row names them
+        self.commit()
+        self.assertIn("and the app of the one before is still there", self.rehearse(reader, self.build("1.1.0", sign=False), rc=1))
+
+    def test_an_app_that_stays(self):
+        head = "    def messages_off(self) -> None:\n"
+        text = (self.repo / KIT).read_text()
+        self.assertEqual(text.count(head), 1)
+        (self.repo / KIT).write_text(text.replace(head, head + "        return\n"))
+        self.commit()
+        self.assertIn("messages off: the reader's app is still there", self.rehearse(self.build("1.0.0", sign=False, reader=True), rc=1))
+
+    def test_a_first_one_with_the_reader(self):
+        said = self.rehearse(self.build("1.1.0", sign=False, reader=True))
+        self.assertIn("ok    1.1.1, upgrade: both homes hold the same", said)
+
+    def test_a_reader_that_must_not_go_out(self):
+        (self.t / "no start").write_text("")
+        self.assertIn("did not start on this Mac", self.rehearse(self.build("1.0.0", sign=False, reader=True), rc=1))
+        (self.t / "no start").unlink()
+        rig = self.repo / "modules/imessage-rig/bin/imessage-rig"
+        rig.write_text(rig.read_text().replace('if __name__ == "__main__":', "open(db_path()).read()\nif __name__ == '__main__':"))
+        self.commit()   # its self-test reads the store
+        self.assertRegex(self.rehearse(self.build("1.0.0", sign=False, reader=True), rc=1), r"read what it must not, or took it away: Library/Messages/chat\.db")
+
+    def test_a_host_without_apples_tools(self):
+        """The row comes after the first command, and is this host's lack all the same."""
+        (self.t / "apple" / "usr" / "bin" / "clang").unlink()
+        tool = self.tool_here()
+        self.assertIn("cannot rehearse a release: owed  Messages: Apple's command line tools", self.rehearse(self.build("1.0.0", sign=False, reader=True), rc=2, tool=tool))
+
+    def tool_here(self):
+        """The tool, with this case's stand-ins as the place Apple's tools are in."""
+        text, there = TOOL.read_text(), self.t / "agy-rehearse"
+        place = 'APPLE, APPLES = "/Library/Developer/CommandLineTools", '
+        self.assertEqual(text.count(place), 1)
+        there.write_text(text.replace(place, f"APPLE, APPLES = {str(self.t / 'apple')!r}, "))
+        return there
+
+    def test_a_release_that_looks_for_them_elsewhere(self):
+        text, place = (self.repo / KIT).read_text(), repr(str(self.t / "apple"))
+        self.assertEqual(text.count(place), 1)
+        (self.repo / KIT).write_text(text.replace(place, repr(str(self.t / "apple-typo"))))
+        self.commit()
+        said = self.rehearse(self.build("1.0.0", sign=False, reader=True), rc=1, tool=self.tool_here())
+        self.assertIn("are on this Mac, and the release does not find them: owed  Messages: ", said)
 
     def test_a_signed_one(self):
         out, later = self.build("1.0.0"), self.build("1.1.0")
