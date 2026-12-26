@@ -68,6 +68,11 @@ def when(line: dict[str, Any]) -> int:
     return made if isinstance(made, int) and not isinstance(made, bool) else stamp(line) or 0
 
 
+def answerer(line: dict[str, Any], actor: Any) -> str:
+    """Whose answer LINE, moved by ACTOR, carried: its own word, else a person's who moved it; a machine only carried it."""
+    return str(line["answered"]) if line.get("answered") in ("person", "session") else "person" if actor == "person" else "unknown"
+
+
 def road(line: dict[str, Any]) -> Optional[str]:
     """The road of a departure's proof."""
     proof = line.get("proof")
@@ -111,8 +116,7 @@ class _Step:
         self.person: list[tuple[int, Any]] = []
 
     def answer(self, line: dict[str, Any]) -> None:
-        op = line.get("op_id") or line.get("uid")
-        who = line["answered"] if line.get("answered") in ("person", "session") else "person" if line.get("actor") == "person" else "unknown"
+        op, who = line.get("op_id") or line.get("uid"), answerer(line, line.get("actor"))
         if op not in self.answers or who != "unknown":
             self.answers[op] = (when(line), who)
 

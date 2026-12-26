@@ -10,8 +10,8 @@ rotates (the core's `scope_rotates`: no `"rotation": false`) is collected namele
 that opts out is refused, as every confidential scope was before scope-rotation (2026-11-04).
 Aurora's night runs it weekly with `--night`, its ledger under usage-report's data folder and host name, and usage-report's daily report
 carries the verdict's state in one `Trim:` line.
-`step-report [--scope NAME] [--logs DIR] [--moves FILE] [--since T] [--until T] [--days N] [--json]` will say who moved each step of the queue and when
-(queue-root-cause S20 to S27). Today it says how many lines of each input a scope may read: every input passes one fence
+`step-report [--scope NAME] [--logs DIR] [--moves FILE] [--since T] [--until T] [--days N] [--json]` says who moved each step of the queue and when
+(queue-root-cause S20 to S27). It says how many lines of each input a scope may read: every input passes one fence
 (`lib/step_report.py`), which leaves out and counts a line whose owner it cannot name, and hands a confidential scope's
 lines to that scope's name alone. It prints counts, never a repo, a path or a line's text, and refuses (exit 3) where the
 scope registry does not read. The queue's own moves log keeps 14 days, so `step-report capture` saves a dated copy of this
@@ -21,7 +21,13 @@ rest stand, whose merge is not known, and who answered or moved them (`lib/step_
 The report joins the captures it is given, one row a line, and says whether they hold
 the whole window: every host that wrote in it captured before it opened and ten minutes or more after it closed, its own
 ledger lines audited. It then counts the window's runs, starts that failed and stops, each once, from one timeline a step
-(`lib/step_timeline.py`): the queue's moves joined to the attempts' receipts by entry, branch and job.
+(`lib/step_timeline.py`): the queue's moves joined to the attempts' receipts by entry, branch and job. From that timeline
+(`lib/step_verdict.py`) it says who moved the window's stops on and how long after, by which gate they stopped, a person's
+moves by week, two actors at one job within a minute, runs by who started them, and the wait from a run's end to the step's
+next run (G2). Its verdict is `pass` where more than half of the judged stops waited over an hour or were a person's to
+move, else `fail`, and `unread` where the window is not all there, lost over 2 % of its lines for want of an owner, holds under 20 such stops, or turns on moves nobody is known to have made or on landings nobody knows the time of.
+What stands is counted as of the newest capture, not of the hour the report is asked.
+`--json` holds every goal's key, null with its reason under `pending` until S26 and S27 measure it.
 `day-report` is the daily report of sessions (the issue loop's S5): the owner's own beside the ones a launcher started,
 each with its reason, cost (list and effective), outcome and pull request, from usage-report's day CSVs, dispatch's run
 records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read

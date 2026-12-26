@@ -17,9 +17,12 @@ rows join by entry id, by branch and by job, a run's to its claim by the lease t
   its end  `wake` (a put, a resume or a word that takes it out of parked) or `restart` (a run began with no wake), once
            nothing shows that it came to nothing: parked again, or tried in vain and then put again or cancelled. A claim
            handed back for want of room was a try in vain too. A put held behind a live job is a wake when it takes over.
-           Else `cancelled`, or the road its work was proved by (`landed`, `superseded`), or None: it stands
+           Else `cancelled`, or the road its work was proved by (`landed`, `superseded`), or None: it stands. A stop
+           whose work landed ends when it merged, where a line says when; else when the queue saw it, which is by when
 
 What a settle does to other entries (`poison-park`, `evidence-unpark`) is the queue's own move: its mover reads `sweep`.
+Who moved a stop at an ask, or any stop by an answer (`resume`), is who answered, as step_outcomes counts it: a machine that
+carried an answer whose line does not say whose is `unknown`.
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from step_capture import Read, stamp
+from step_outcomes import ASKS, answerer
 from step_report import Row
 
 HOUR = 3600
@@ -55,6 +59,7 @@ class End(NamedTuple):
     actor: str
     tip: Optional[str]
     op: str   # the operation's id, or the try's for a restart
+    exact: bool = True   # else it was over by `at`, and nobody knows when
 
 
 @dataclass
@@ -96,9 +101,14 @@ class Stop:
             return None
         return self.tip == self.end.tip
 
+    @property
+    def untimed(self) -> bool:
+        """Whether nobody knows that it waited over one hour, or not: it was told over by then, and no line says since when."""
+        return self.end is not None and not self.end.exact and self.end.at - self.at > HOUR
+
     def qualifies(self, cutoff: int) -> bool:
         """The verdict's numerator: over one hour, or a person's to move."""
-        return self.wait(cutoff) > HOUR or bool(self.end and self.end.how in ("wake", "restart") and self.end.actor == "person")
+        return self.wait(cutoff) > HOUR and not self.untimed or bool(self.end and self.end.how in ("wake", "restart") and self.end.actor == "person")
 
 
 @dataclass
@@ -197,7 +207,7 @@ class _Walk:
         self.early: Optional[Stop] = None   # raised by a landing's receipt, before a line parks it
         self.direct: Optional[Try] = None   # the last run no queue took
         self.past: set[str] = set()   # entries that stood parked or ended when it began, and have not moved since
-        self.idle: set[str] = set()   # those that stand so now
+        self.idle: dict[str, int] = {}   # those that stand so now, and since when
         self.begun: set[str] = set()   # tries whose `confirmed` is told
         self.stores: dict[str, str] = {}   # by entry, as are the next seven
         self.kinds: dict[str, str] = {}
@@ -214,15 +224,19 @@ class _Walk:
             self.stop.end = end or self.stop.end
         self.stop, self.vain = None, False
 
+    def by(self, actor: str, line: dict[str, Any]) -> str:
+        """Who moved on the stop that stands, where ACTOR did, by LINE."""
+        return answerer(line, actor) if self.stop and self.stop.gate in ASKS or line.get("op") == "resume" else actor
+
     def ran(self, at: int, t: Optional[Try]) -> None:
         """A run began: the wake that stands took effect, or the run itself ends the stop: T, or one no receipt tells of."""
         if self.stop:
             stands = self.stop.end and not (self.vain and t and t.store == "direct")   # that one is no try of the wake's
-            self.close(None if stands else End(at, "restart", t.actor, t.tip, t.id) if t else End(at, "restart", "unknown", None, ""))
+            self.close(None if stands else End(at, "restart", self.by(t.actor, {}), t.tip, t.id) if t else End(at, "restart", "unknown", None, ""))
 
     def wake(self, row: Row, at: int) -> None:
         if self.stop and (self.stop.end is None or self.vain):
-            self.stop.end = End(at, "wake", mover(row), row.line.get("tip"), _op(row))
+            self.stop.end = End(at, "wake", self.by(mover(row), row.line), row.line.get("tip"), _op(row))
             self.vain = False
 
     def halt(self, stop: Stop, gate: str) -> None:
@@ -246,7 +260,9 @@ class _Walk:
     def over(self, at: int, how: str, row: Row) -> None:
         if self.stop:
             stands = self.stop.end is not None and not self.vain
-            self.close(None if stands else End(at, how, mover(row), row.line.get("tip"), _op(row)))
+            merged = next((t for t in map(stamp, (row.line.get("landed"), row.line.get("proved"))) if t is not None), None)
+            self.close(None if stands else End(at if merged is None else max(merged, self.stop.at), how, mover(row), row.line.get("tip"), _op(row),
+                                               merged is not None or how not in ("landed", "done")))   # `done`: a host from before S13 named no road
 
     def line(self, row: Row) -> None:
         x, at, entry = row.line, stamp(row.line) or 0, str(row.line["id"])
@@ -267,7 +283,8 @@ class _Walk:
         if move == "claim":
             self.started.discard(entry)
         if (state if move == "depart" else was) in LIVE:
-            tries = tries or self.tried.get(entry, [])   # a line may name no lease
+            if x.get("lease") is None:   # one it names is of another claim than the last one seen where that claim's line is lost
+                tries = tries or self.tried.get(entry, [])
             for t in tries:
                 if t.confirmed is not None and t.confirmed <= at:
                     self.confirm(t)   # of this very second: it ran before it was over
@@ -280,9 +297,9 @@ class _Walk:
         if move in ("claim", "put"):
             self.took.discard(entry)
         if move != "depart" and state in (*STILL, "ended"):
-            self.idle.add(entry)
+            self.idle.setdefault(entry, at)
         else:
-            self.idle.discard(entry)
+            self.idle.pop(entry, None)
         if entry not in self.idle or move == "put":
             self.past.discard(entry)
         if move == "claim":
@@ -391,7 +408,7 @@ class _Walk:
         elif t.store == "direct":
             if t.confirmed is None:
                 self.ran(t.ended or 0, t)   # a launcher's own work was the whole of it, or that line is lost
-                self.direct, self.past = t, set(self.idle)
+                self.direct, self.past = t, {e for e, since in self.idle.items() if since <= (t.at or 0)}   # not one that ended while it ran
             self.receipt(t, t.ended or 0, t.actor)
 
     def receipt(self, t: Try, at: int, actor: str, entry: str = "") -> Optional[Stop]:

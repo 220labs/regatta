@@ -4,16 +4,18 @@
   step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--since T] [--until T] [--days N] [--json]
   step-report capture [--scope NAME]
 
-Today it says how much of each input the scope may read, whether a window is all there, how many doc steps were first put
-in it and what became of them (lib/step_outcomes.py), and how many runs and stops it holds (lib/step_timeline.py); the
-measures are S23 to S27's. Read-only: `capture` alone writes, a dated copy of what this host's logs and the moves log say, on this host.
+It says how much of each input the scope may read, whether a window is all there, how many doc steps were first put in it
+and what became of them (lib/step_outcomes.py), how many runs and stops it holds (lib/step_timeline.py), who moved each
+stop on and when, how long steps waited between runs, and the verdict on the window: `pass`, `fail` or `unread`
+(lib/step_verdict.py). `--json` holds every goal's key; those of S26 and S27 are null, and `pending` says so. Read-only:
+`capture` alone writes, a dated copy of what this host's logs and the moves log say, on this host.
 
   --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
             confidential scope's name, its own lines alone. `capture` without it takes `*` and each confidential scope
             with a listed checkout of its own here; an open scope's is `*`'s
   --logs    a folder holding queue.jsonl and attempts.jsonl, a capture, or captures brought from another host (default:
             this host's logs and captures); a log it lacks is `null`, not zero
-  --moves   the moves log, as `dispatch-queue moves --json` prints it
+  --moves   the moves log, as `dispatch-queue moves --json` prints it now; with none, what stands is as of the newest capture
   --since, --until, --days   the window [since, until), in UTC: 2026-12-25 (its midnight), 2026-12-25T07:30Z or an epoch.
             Two of the three at most; 14 days by default, from --since where it stands alone, else up to --until or now
 
@@ -44,6 +46,7 @@ import step_capture  # noqa: E402
 import step_outcomes  # noqa: E402
 import step_report  # noqa: E402
 import step_timeline  # noqa: E402
+import step_verdict  # noqa: E402
 
 HERE = Path.home() / "Library" / "Logs" / "claude-weekly"
 DAYS = 14
@@ -122,14 +125,48 @@ def measure(a: argparse.Namespace, since: int, until: int) -> dict:
     fence = step_report.Fence(common, a.scope)
     folders = a.logs or [HERE, *(r for r in step_capture.roots(fence, HERE) if a.scope in fence.secret and r.is_dir())]
     read = step_capture.load(fence, folders, a.moves)
-    said = a.moves or any(c.counts["moves"] is not None for c in read.captures)   # else no moves log is here, which is not none put
+    logged = a.moves or any(c.counts["moves"] is not None for c in read.captures)   # else no moves log is here, which is not none put
+    coverage, cutoff = step_capture.coverage(read, since, until), min(until, int(time.time()))
+    seen_by = read   # what the measures are read from
+    if logged and not a.moves:   # nothing is known past the newest capture; a --moves file is as of now
+        held = [c for c in read.captures if c.counts["moves"] is not None]
+        seen = [c.at for c in held if c.moves == "read"] + [t + 1 for t in read.cached]   # a cached copy was read some time before
+        if not seen:   # a copy that lacks lines says less: it counts, up to its last line, where there is no other
+            seen = [t + 1 for t in (*(step_capture.stamp(r.line) or 0 for r in read.rows["moves"]), *(t for c in held for ts in c.listed.values() for t in ts))]
+        if max(seen, default=0) > since:
+            cutoff = min(cutoff, max(seen))
+        else:   # none of the window's moves are here, which is not none made
+            logged, seen_by = False, read._replace(captures=[c._replace(counts={**c.counts, "moves": None}) for c in read.captures])
+    steps = step_timeline.build(read, cutoff)
     kind = "fleet" if a.scope == step_report.OPEN else "confidential" if a.scope in fence.secret else "open"
     return {"v": 1, "scope_kind": kind, "inputs": read.inputs, "window": {"since": since, "until": until},
             "captures": [{k: v for k, v in c._asdict().items() if k not in ("host", "scope", "home", "listed")} for c in read.captures],
             "rows": {k: sum(since <= (step_capture.stamp(r.line) or 0) < until for r in rows) for k, rows in read.rows.items()},
-            "steps": step_outcomes.counts(fence, read.rows["moves"], since, until) if said else None,
-            "timeline": counted(step_timeline.build(read, min(until, int(time.time()))), since),
-            "coverage": step_capture.coverage(read, since, until)}
+            "steps": step_outcomes.counts(fence, read.rows["moves"], since, until) if logged else None,
+            "timeline": {**counted(steps, since), **({} if logged else dict.fromkeys(("unread", "stops", "unseen", "standing")))}, "coverage": coverage,
+            **step_verdict.report(seen_by, steps, since, until, cutoff, coverage, kind == "open")}
+
+
+def said(got: object) -> str:
+    """GOT, counts in counts, on one line."""
+    if isinstance(got, dict):
+        return ", ".join("%s (%s)" % (k, said(x) or "none") if isinstance(x, dict) else "%s %s" % (k, said(x)) for k, x in got.items())
+    return "unknown" if got is None else " ".join(map(str, got)) or "none" if isinstance(got, list) else str(got)
+
+
+def show(out: dict) -> None:
+    """The measures and the verdict."""
+    for k in ("stops", "person", "doubles", "starts", "boundary"):
+        print("%s: %s" % (k, "not here" if out[k] is None else said(out[k])))
+    for k, got in out["goals"].items():
+        print("%s: %s" % (k, "null, %s" % out["pending"][k] if got is None else said(got)))
+    v = out["verdict"]
+    print("counted as of %s" % dt.datetime.fromtimestamp(v["window"]["cutoff"], dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ"))
+    print("verdict: %s%s, %d of %d judged stops waited over an hour or were a person's to move; %s" % (
+        v["result"], " (%s)" % " ".join(v["why"]) if v["why"] else "", v["numerator"], v["denominator"],
+        said({k: v[k] for k in ("unknown", "left_out", "unplaced", "unended", "unended_before")})))
+    print("verdict's gates, qualified of judged: %s" % (", ".join("%s %d/%d" % (k, g["qualified"], g["judged"]) for k, g in v["gates"].items()) or "none"))
+    print("a host that ran only what no queue took is in no moves line, so nothing here says it is missing")
 
 
 def main() -> int:
@@ -168,7 +205,8 @@ def main() -> int:
         print("doc steps first put: not here")
     for k, got in out["steps"].items() if out["steps"] else ():
         print("%s: %s" % (HEADS[k], ", ".join("%s %d" % x for x in got.items()) or "0" if isinstance(got, dict) else got))
-    print("timeline: %s" % ", ".join("%s %d" % x for x in out["timeline"].items()))
+    print("timeline: %s" % said(out["timeline"]))
+    show(out)
     got = out["coverage"]
     print("window: %s, %d capture(s), %s; moves %s; writers: %s; contradictory %d, lost %d, local %d" % (
         "complete" if got["complete"] else "NOT complete", len(out["captures"]),

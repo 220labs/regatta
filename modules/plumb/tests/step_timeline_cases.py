@@ -389,6 +389,21 @@ class Timeline(unittest.TestCase):
         log.move(T0 + 960, "word", "parked", op="finish-result", word="finish-result", gate="G1r", tip=A)   # the landing's late result
         self.assertEqual(self.ends(self.one(log)), [(0, ("restart", "person", 900), None)])
 
+    def test_a_landing_that_ended_while_a_launcher_s_own_work_ran_keeps_its_late_result(self):
+        for began, want in ((-60, [(960, "G1r", A)]), (60, [])):   # before the landing ended, and after it
+            log = Log().put(T0 - 900, "session", tip=A, kind="finish").start(T0 - 800, "session", A).move(T0, "word", "ended", op="settle", lease=1)
+            log.direct(T0 + began, "attempt", kind="vendor").direct(T0 + 900, "ended", kind="vendor", outcome="clean")
+            log.move(T0 + 960, "word", "parked", op="finish-result", word="finish-result", gate="G1r", tip=A)
+            self.assertEqual([(s.at - T0, s.gate, s.tip) for s in self.one(log).stops], want)
+
+    def test_a_run_whose_claim_and_start_are_lost_is_not_judged_by_the_claim_before_it(self):
+        def ended(**lease):
+            log = ran().put(T0 + 300, "tick", "e2", A).claim(T0 + 360).receipt(T0 + 370, "failed", outcome="refused", gate="no-branch")
+            step = self.one(log.move(T0 + 9000, "word", "parked", was="running", op="settle", tip=B, park_code="ask", **lease))
+            return self.ends(step), step.unread
+        self.assertEqual(ended(lease=3), ([(0, ("wake", "tick", 300), True), (9000, None, None)], [T0 + 9000]))
+        self.assertEqual(ended(), ([(0, None, None)], []))   # it names none: the claim that was refused is all there is
+
     def test_a_run_no_receipt_tells_of_is_unknown(self):
         log = ran().put(T0 + 60, "tick", "e2").claim(T0 + 70).move(T0 + 80, "start", "running", lease=2).park(T0 + 900)
         step = self.one(log)

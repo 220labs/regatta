@@ -15,6 +15,13 @@
   blocks go by its own prompts. A hand-off sent again after an `unknown` one keeps its row, unless the reply before the block handed off too. knowledge-numbers' cell says when a result is partial. JSON gains
   `peers` (each host's copy age and its sessions of the last 8 days) and `coverage`, the closing line that names what
   stays this host's alone (mirror-push-split S8).
+- `step-report` says who moved each stop on and when, and gives the window's verdict (queue-root-cause S23,
+  `lib/step_verdict.py`): the stops by gate and by mover, those moved on from the very commit they stopped at, a person's
+  moves by week, candidate doubles, runs by who started them, and the wait between a step's runs, a machine's and a
+  person's apart (G2). The verdict is `pass`, `fail` or `unread` with why, its numerator, denominator, gates, coverage and
+  window. `--json` holds every goal's key from now on, null with a reason where a later step measures it. In the timeline, a line that
+  names its lease is no longer judged by an earlier claim, and a landing that ended while a launcher's own work ran keeps
+  its late result.
 - `step-report` counts what became of each doc step first put in the window (queue-root-cause S43, `lib/step_outcomes.py`):
   merged into main, by GitHub's time or by when the queue saw it; not merged, by where it stands; merge unknown, by why;
   who answered it; whether a person moved it. All of it is read from the moves log's own lines, with no git and no GitHub. A

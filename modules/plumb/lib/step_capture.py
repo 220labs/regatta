@@ -97,6 +97,7 @@ class Read(NamedTuple):
     inputs: dict[str, list[Optional[dict[str, int]]]]
     contradictory: list[set[int]]   # each such line's times
     lost: list[set[Optional[int]]]   # each lost line's times
+    cached: tuple[int, ...] = ()   # of each capture of a cached copy, its last line's time: it tells of nothing later
 
 
 def stamp(line: Any) -> Optional[int]:
@@ -369,6 +370,7 @@ def load(fence: Fence, folders: Iterable[Path], moves: Iterable[Path]) -> Read:
     inputs: dict[str, list[Optional[dict[str, int]]]] = {k: [] for k in (*LOGS, "moves")}
     sources: dict[str, list[list[Row]]] = {k: [] for k in KINDS}
     captures: dict[Path, Capture] = {}
+    cached: list[int] = []
     most: dict[str, Counter[tuple[str, ...]]] = {k: Counter() for k in KINDS}   # the lost lines, by name
     times: dict[tuple[str, ...], set[Optional[int]]] = {}
     hidden: dict[str, set[tuple[str, ...]]] = {k: set() for k in KINDS}   # the lines one copy says are a confidential scope's
@@ -415,6 +417,8 @@ def load(fence: Fence, folders: Iterable[Path], moves: Iterable[Path]) -> Read:
                 for kind in KINDS:
                     if c.counts[kind] is not None:
                         add(kind, json_lines(path / (kind + ".jsonl")), captured=True)
+                if c.moves == "cached" and c.counts["moves"] is not None:   # this scope's lines, or its own host's of any
+                    cached.append(max([stamp(r.line) or 0 for r in sources["moves"][-1]] + [t for ts in c.listed.values() for t in ts], default=0))
     for path in moves:
         inputs["moves"].append(add("moves", json_lines(path)))
     joined = {k: _union(k, [[r for r in rows if _name(k, r.line) not in no] for rows in sources[k]], fence.listed)
@@ -422,7 +426,7 @@ def load(fence: Fence, folders: Iterable[Path], moves: Iterable[Path]) -> Read:
     return Read({k: rows for k, (rows, *_) in joined.items()}, sorted(captures.values(), key=lambda c: (c.at, c.host)), inputs,
                 [t for _, bad, _ in joined.values() for t in bad.values()],
                 [times[n] for k in KINDS for n, m in most[k].items()
-                 if n not in hidden[k] and (n in untold or n not in joined[k][2]) for _ in range(m)])
+                 if n not in hidden[k] and (n in untold or n not in joined[k][2]) for _ in range(m)], tuple(cached))
 
 
 def covered(spans: Iterable[tuple[int, int]], since: int, until: int) -> bool:

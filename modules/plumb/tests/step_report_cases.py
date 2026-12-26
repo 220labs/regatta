@@ -26,6 +26,8 @@ if T not in Path(os.environ.get("CLAUDE_REPOS_JSON", "")).parents:
 import common  # noqa: E402
 import step_capture as sc  # noqa: E402
 import step_report as sr  # noqa: E402
+import step_timeline  # noqa: E402
+import step_verdict as sv  # noqa: E402
 
 HERE = str(common.PROJECTS)   # with a capital in it, as a Mac's has
 REGISTRY = {
@@ -362,6 +364,16 @@ class Command(unittest.TestCase):
             r = tool("--logs", folder, "--moves", folder / "moves.jsonl", "--since", since, "--until", until, "--json")
             got = json.loads(r.stdout)["timeline"]
             self.assertEqual(([got[k] for k in ("runs", "failed", "stops", "standing")], got["unread"], got["unseen"]), (want, 0, 0))
+        for extra in (["--moves", folder / "moves.jsonl"], []):
+            args = ("--logs", folder, *extra, "--since", T0, "--until", T0 + 99)
+            out, text = json.loads(tool(*args, "--json").stdout), tool(*args)
+            self.assertEqual((out["verdict"]["result"], out["verdict"]["why"], out["verdict"]["window"]),
+                             ("unread", ["coverage", "few"], {"since": T0, "until": T0 + 99, "cutoff": T0 + 99}))
+            self.assertEqual((len(out["goals"]), out["goals"]["G4_parks_no_wake"], "G4_parks_no_wake" in out["pending"]), (11, None, True))
+            self.assertEqual(out["stops"] and out["stops"]["gates"], {"cap-review": 1} if extra else None)
+            self.assertEqual((text.returncode, text.stderr), (0, ""))
+            self.assertIn("verdict: unread (coverage few), 0 of 0 judged stops", text.stdout)
+            self.assertIn("stops: %s" % ("n 1, gates (cap-review 1)" if extra else "not here"), text.stdout)
 
 
 DAY = 86400
@@ -432,6 +444,96 @@ class Fortnight(unittest.TestCase):
         self.assertEqual((len(got.rows["attempts"]), len(got.rows["queue"])), (15, 1))   # the overlaps are one line each
         self.assertNotIn("words", json.dumps([r.line for rows in got.rows.values() for r in rows]))
         self.assertEqual({r.line["repo"] for r in got.rows["attempts"]}, {"alpha"})      # as another host's fence can read it
+
+    def test_a_captured_fortnight_has_a_verdict(self):
+        self.ledger = [move("%s%d" % (h, d), T0 + d * DAY + 60, h) for h in ("one", "two") for d in range(21)]
+        for i in range(20):
+            own = {"id": "e%d" % i, "job_id": "j%d" % i, "branch": "claude/x/t%d" % i, "key": "fleet:alpha--t%d" % i}
+            self.ledger += [move("p%d" % i, T0 + 2 * DAY + i, move="word", was="running", state="parked", code="cap review", **own),
+                            move("w%d" % i, T0 + 2 * DAY + i + 60, move="put", op="put", state="queued", repo="alpha", actor="person" if i < 11 else "tick", **own)]
+        for d in (0, 7, 14):
+            for h in ("one", "two"):
+                self.take(h, T0 + d * DAY)
+        until = T0 + 14 * DAY
+        got, cov = self.read(until=until)
+        said = sv.report(got, step_timeline.build(got, until), T0, until, until, cov)["verdict"]
+        self.assertEqual((said["result"], said["numerator"], said["denominator"], said["coverage"], said["unplaced"]),
+                         ("pass", 11, 20, True, {"moves": 0.0, "attempts": 0.0}))
+
+    def test_what_stands_is_as_of_the_newest_capture_and_a_named_scope_s_loss_is_its_own(self):
+        at = int(time.time()) - 2 * DAY   # captures come twice a week, and the report is asked any day
+        own = {"id": "e", "job_id": "j", "branch": "claude/x/t", "key": "fleet:alpha--t"}
+        self.ledger = [move("p", at - 7200, move="put", op="put", state="queued", repo="alpha", actor="session", **own),
+                       move("w", at - 600, move="word", was="running", state="parked", code="cap review", **own),
+                       move("x", at - 500, move="put", key="fleet:twin--t")] + [move("q%d" % i, at - 400, "two", key="fleet:near--t") for i in range(60)]   # another scope's
+        taken = self.take("one", at)
+        for scope, share in (("*", 0.0159), ("umbrella", 0.0159), ("oss", 0.3333)):
+            out = json.loads(tool("--logs", self.base / "one", "--scope", scope, "--json").stdout)
+            self.assertEqual((out["verdict"]["window"]["cutoff"], out["stops"]["open"], out["verdict"]["denominator"]), (taken.at, {"n": 1, "over_1h": 0}, 0))
+            self.assertEqual((scope, out["verdict"]["unplaced"]["moves"]), (scope, share))
+        self.assertIn("counted as of %s" % time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(taken.at)), tool("--logs", self.base / "one").stdout)
+
+    def test_a_window_the_captured_moves_do_not_reach_has_none_not_zero(self):
+        at = int(time.time()) - 2 * DAY
+        own = {"id": "e", "job_id": "j", "branch": "claude/x/t", "key": "fleet:alpha--t"}
+        def ledger(end):
+            return [move("p", end - 7200, move="put", op="put", state="queued", repo="alpha", actor="session", **own),
+                    move("w", end - 600, move="word", was="running", state="parked", code="cap review", **own)]
+        self.ledger = ledger(at)
+        self.take("one", at)
+        live = [{**receipt(90, int(time.time()) - 7000, e), "actor": "session"} for e in ("attempt", "confirmed")]
+        with open(self.base / "one/attempts.jsonl", "a") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in live))
+        out = json.loads(tool("--logs", self.base / "one", "--days", 1, "--json").stdout)
+        self.assertEqual((out["stops"], out["person"], out["steps"], out["starts"]["session"], out["timeline"]["runs"]), (None, None, None, 1, 1))
+        self.assertGreater(out["verdict"]["window"]["cutoff"], out["window"]["since"])
+        self.assertEqual([out["timeline"][k] for k in ("unread", "stops", "unseen", "standing")], [None] * 4)
+        self.assertIn("stops unknown", tool("--logs", self.base / "one", "--days", 1).stdout)
+        self.setUp()
+        self.exits, self.ledger = {"json": 5, "audit": 5}, ledger(at - 2 * DAY)   # a copy fetched two days before the capture
+        self.assertEqual(self.take("one", at).moves, "cached")
+        out = json.loads(tool("--logs", self.base / "one", "--json").stdout)
+        self.assertEqual((out["verdict"]["window"]["cutoff"], out["stops"]["open"]), (at - 2 * DAY - 599, {"n": 1, "over_1h": 0}))
+
+    def test_a_cached_copy_is_known_up_to_its_last_line_whoever_s_it_is(self):
+        now = int(time.time())
+        own = {"id": "e", "job_id": "j", "branch": "claude/x/t", "key": "fleet:alpha--t"}
+        def stop(at):
+            return [move("p", at - 7200, move="put", op="put", state="queued", repo="alpha", actor="session", **own),
+                    move("w", at, move="word", was="running", state="parked", code="cap review", **own)]
+        def said(*args):
+            out = json.loads(tool("--logs", self.base / "one", *args, "--json").stdout)
+            return out["verdict"]["window"]["cutoff"], out["stops"]["open"]
+        self.ledger = [move("a", now - 5 * DAY, key="fleet:alpha--x")]
+        self.take("one", now - 4 * DAY)   # read, before the window
+        self.ledger += stop(now - DAY - 600)
+        self.exits = {"json": 5, "audit": 5}
+        self.assertEqual(self.take("one", now - DAY).moves, "cached")
+        for days in (3, 13):
+            self.assertEqual(said("--days", days), (now - DAY - 599, {"n": 1, "over_1h": 0}))
+        self.setUp()
+        self.exits, self.ledger = {"json": 5, "audit": 5}, [*stop(now - 5 * DAY), move("z", now - 7200, key="fleet:near--t")]
+        self.take("one", now - 3600)
+        for scope in ("*", "oss"):   # the last line is another scope's
+            self.assertEqual((scope, said("--scope", scope)), (scope, (now - 7199, {"n": 1, "over_1h": 1})))
+
+    def test_a_torn_copy_takes_the_cutoff_no_further_than_a_whole_read(self):
+        now = int(time.time())
+        own = {"id": "e", "job_id": "j", "branch": "claude/x/t", "key": "fleet:alpha--t"}
+        self.ledger = [move("a", now - 6 * DAY, key="fleet:alpha--x")]
+        whole = self.take("one", now - 5 * DAY)
+        self.ledger += [move("w", now - 3 * DAY, move="word", was="running", state="parked", code="cap review", **own), move("b", now - 2 * DAY, key="fleet:alpha--x")]
+        answer = self.run_queue
+        with mock.patch.object(self, "run_queue", side_effect=lambda args: (0, answer(args)[1] + (b"" if "--audit" in args else b'{"uid": "k", "at"\n'))):
+            self.assertEqual(self.take("one", now - 2 * DAY + 60).moves, "torn")   # the line lost may be the one that woke it
+        out = json.loads(tool("--logs", self.base / "one", "--json").stdout)
+        self.assertEqual((out["verdict"]["window"]["cutoff"], out["stops"]["n"]), (whole.at, 0))
+        self.exits = {"json": 5, "audit": 5}   # beside it, a cached copy tells up to its own last line, not the torn one's
+        for i, (last, cutoff, stops) in enumerate(((now - 6 * DAY, whole.at, 0), (now - 4 * DAY, now - 4 * DAY + 1, 0), (now - 3 * DAY + 60, now - 3 * DAY + 61, 1))):
+            self.ledger = [move("a", now - 6 * DAY, key="fleet:alpha--x"), *([move("c%d" % i, last, key="fleet:alpha--x")] if i else [])]
+            self.assertEqual(self.take("one", now - DAY + i).moves, "cached")
+            out = json.loads(tool("--logs", self.base / "one", "--json").stdout)
+            self.assertEqual((i, out["verdict"]["window"]["cutoff"], out["stops"]["n"]), (i, cutoff, stops))
 
     def test_three_weeks_join_and_no_single_read_proves_them(self):
         self.fortnight(days=(0, 7, 14, 21))
