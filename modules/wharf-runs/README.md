@@ -272,7 +272,8 @@ round ref is pushed as before, until an attended loop has written on it; the pus
 branch's newest loop, attended or a build's, ended clean, the checkout is clean, and HEAD holds what that loop ended on and its last review read,
 prose and tests included. Fixes below the bar in the files their findings name, plan steps stamped done and the branch's own briefs taken off are the only
 moves it takes; main moving on is none. A clean end at the cap over an unread change, which `/finish` would review, is no
-yes here. It fetches nothing. With `--json` it prints `covered`, `why`, `tip` and `base`, and the yes is that tip's alone.
+yes here. It fetches nothing. With `--json` it prints `covered`, `why`, `tip`, `base` and `ours` (whether origin
+is ours, not a guest's), and the yes is that tip's alone.
 
 A Codex or Antigravity session a person sits at names itself, `--session codex:<id>` or `antigravity:<id>`, on `start`,
 `prompt`, `round`, `narrow`, `cap` and `end`; every command those print carries it. The loop is then that session's own,

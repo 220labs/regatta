@@ -2,7 +2,7 @@
 # wharf's shell face. Nothing is installed or removed outside the plugin: its hooks are wired by
 # a settings file's `hooks` block, which this prints (--hooks) and never writes — the plugin
 # carries no hooks/hooks.json yet, so a Mac whose overlay wires them never runs one twice (C4).
-# --check: whether the core and each optional peer are found (keel, autofinish, pickup,
+# --check: whether the core and each optional peer are found (keel, autofinish, pickup, build-review,
 # usage-report, tier_check, claude-settings, sheep, trust-projects, rc-hosts, knowledge-commit,
 # helmlib (planlib before rename S5), the GARM timers' burst, deadman and ask), and what is lost without each.
 # --schedule [--dry-run]: the transcript mirror's hourly job, `tend --mirror` from the main checkout, handed to
@@ -31,6 +31,7 @@ import common
 for name, lost in (("keel", "no D-list page and no hand-over-line block at Stop (G4); no D-list read per branch (G5)"),
                    ("autofinish", "no launcher child at Stop and SessionEnd (G1)"),
                    ("pickup", "the probably-launched review line names the bare `pickup` (G3)"),
+                   ("build-review", "reviewed runs gh with no loop to ask"),
                    ("usage-report", "review-gate logs in the core's log dir; no account record at session start (G7)"),
                    ("tier_check.py", "review-gate plans at the default tier (G7)"),
                    ("claude-settings", "no declared-settings note at session start (G8)"),

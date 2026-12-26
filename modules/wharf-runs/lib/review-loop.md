@@ -2,15 +2,15 @@
 # a person's own session through `build-review prompt <checkout>`.
 # A line is a sentence, or a part of one where a reader's words differ; the lines a reader gets are joined with one space.
 # A line opening with a mark is for the readers it names, one or several ([build ours]); an unmarked line is everyone's.
-# [build] is dispatch's prompt, [attended] a person's own session, which is [ours] or [guest] too, by whose origin it is.
+# [build] is dispatch's prompt, [attended] a person's own session, which is [ours] or [guest] too, by whose origin it is, and [finish] or [publish], by the address origin is read from.
 # @name@ is a value, filled once: what a value holds is never read for marks or slots (lib/review_loop.py). The build's
 # words are held by digest in tests/test_review_loop.py, so a change to them is made there too. A # line is no text.
 [attended] What you were asked to build is built: before you hand it on, review it until it is clean, every round in this session and never a new dispatch: first, (a) finish the wrap-up before the last whole review: capture learnings, add the module CHANGELOG lines, remove test state and settle real open items.
 [attended] Save what was asked for, the intent (the brief, below), to a file outside the checkout for the reviewers.
-[ours] Leave the brief on the branch, its plan steps unmarked: they are marked after this loop, and /finish reads them there, then removes it.
-[guest] Then remove a finished brief from the branch.
-[attended] Where this work gets a pull request, write its title and body to a file outside the checkout too, before the last whole review, and name it to the reviewers, who read it beside the diff; correct in that file what they find wrong in it, leave those items out of (c) and of the round's counts (the counts are of the branch's change: a round whose only such items were in that file is recorded with `--found 0`), and hand on that text as it was reviewed and corrected; have the text of an issue or a comment read the same way before you post it.
-[ours] The work's branch is a `claude/*` one, the only kind CI judges: name it so before the loop opens, since the record is kept by the branch's name.
+[finish] Leave the brief on the branch, its plan steps unmarked: they are marked after this loop, and /finish reads them there, then removes it.
+[publish] Then remove a finished brief from the branch.
+[attended] Where this work gets a pull request, write its title and its body to two files outside the checkout too, before the last whole review, and name them to the reviewers, who read them beside the diff; correct in those files what they find wrong in them, leave those items out of (c) and of the round's counts (the counts are of the branch's change: a round whose only such items were in those files is recorded with `--found 0`), and hand on that text as it was reviewed and corrected; have the text of an issue or a comment read the same way before you post it.
+[finish] The work's branch is a `claude/*` one, the only kind CI judges: name it so before the loop opens, since the record is kept by the branch's name.
 [attended] Commit all of it on the work's own branch, keeping its history,@fetch@ then run `@p_review@ start @wt@@as_session@`: it opens this loop's record against @base@, the repo's main, or says why it opens none, which comes first.
 [attended] Ask `@rv_gate@ plan@gate_repo@ --phase attended --base @base@` for the lane: it is computed from the completed diff, and a docs lane keeps its reviewers here, so prose is reviewed too.
 [build] Before your last line, review your own build until it is clean (build-review, the owner 2026-10-30), every round in this session and never a new dispatch: first, (a) finish the wrap-up before the last whole review: capture learnings, add the module CHANGELOG lines, remove test state and settle real open items as /finish steps 2–5 require.
@@ -55,7 +55,7 @@ Then (f), once a round found nothing real at the bar and the check is green, run
 [build] Then mark the brief's steps done as above; that prose stamp needs no new review.
 [build] Do no further code wrap-up or curation after this end.
 [attended] Do no further wrap-up after this end, prose included, bar what follows here.
-[ours] Then mark done each plan step the brief names that this work finished, by its doc's path in this checkout (`@p_keel@ step @wt@/<doc> <S> done --branch <branch> --stamp`), and commit that; after any other end leave them open.
+[finish] Then mark done each plan step the brief names that this work finished, by its doc's path in this checkout (`@p_keel@ step @wt@/<doc> <S> done --branch <branch> --stamp`), and commit that; after any other end leave them open.
 Past that cap (and the narrow round, where one ran), or on a finding this run may not fix (a live write, a gated change the brief does not cover), record the round first, then run `@p_review@ end @wt@@loop_phase@ --outcome cap` or `--outcome held --why '<what>'` instead
 [build] and leave the brief's steps open.
 [attended] and stop there: tell the user which findings are open and why the loop stopped, and ask what they want.
@@ -72,9 +72,9 @@ Past that cap (and the narrow round, where one ran), or on a finding this run ma
 [build] @rv_answer@
 [build] A stopped loop (cap, held, diverging) schedules no next step itself (no dispatch --next: a cap's fix rounds are `@p_review@ park`'s), bar a cap that took park's land road, which goes on as a clean one; a clean one writes the next step's brief and runs dispatch --next only after (f), since preparation and the fixes count as work after a brief.
 [attended] A stopped loop (cap, held, diverging) goes on only on the user's word, never to get a clean end: on it alone add what they decide to the intent file and run `@p_review@ start @wt@@as_session@ --go-on '<their words>'`, which opens a loop with a new count: those words are their decision in a few plain ones, never the answer as it was written, with no client, person or private name, since the branch's review record keeps them and origin may carry it.
-[ours] Where they would land it as it is, record that in the same few plain words with --go-on, mark the finished steps as after a clean end, then /finish.
+[finish] Where they would land it as it is, record that in the same few plain words with --go-on, mark the finished steps as after a clean end, then /finish.
 [attended] Once they answer, a held loop alone needs no --go-on from its own session while the cap leaves it a round: your next round goes on in it.
 S3 findings and those you judged not real go into your reply, one line each.@rv_file@
 [build] /finish reviews the landing itself unless `@p_review@ covers` finds this loop ended clean on the same code.
-[ours] /finish skips its own review where this loop ended clean and its last review read the code being landed, in this session too, bar an audited share and a principal build; code or config changed since that review it reviews again, bar a check's fix in tests/ alone; a change of prose alone it does not, and in the vault it reviews everything.
-[guest] No /finish follows here and nothing reviews after this loop: where you hand the work on, say what no round read.
+[finish] /finish skips its own review where this loop ended clean and its last review read the code being landed, in this session too, bar an audited share and a principal build; code or config changed since that review it reviews again, bar a check's fix in tests/ alone; a change of prose alone it does not, and in the vault it reviews everything.
+[publish] No /finish follows here and nothing reviews after this loop: where the user wants the pull request, open it with `cd @wt@ && @p_reviewed@ gh pr create --title "$(cat <title file, its whole path>)" --body-file <body file, its whole path>`, or hand over a draft of it with `cd @wt@ && @p_reviewed@ gh pr ready`, which run gh only on a commit this loop ended clean on, pushed to origin's branch of the same name (a head that is on a fork alone it does not open: where origin takes no push of theirs, the user opens it by hand); and where you hand the work on, say what no round read.

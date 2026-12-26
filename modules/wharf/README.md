@@ -48,6 +48,7 @@ the vendor fence against that login. Another enabled row's native sign-in cannot
 | `templates/ci/` | the CircleCI part `ci-provider` writes; its Actions file is `templates/code/`'s check.yml |
 | `bin/list-merge` | git's merge driver for `TODO.md`, `CHANGELOG.md` and `.claude/rules/traps-*.md` / `docs/traps/traps-*.md` (by item: a done stands, a continuation stays under its bullet, a CHANGELOG line stays under `## Unreleased`). Traps take their own `merge=traps` driver; their uncertainty, a rewrite it cannot pair included, takes git's plain merge, never union, and a clone without the driver text-merges them; other union files use union. `install <repo>` registers the union, traps and keel drivers without replacing an owner's driver; sync.py installs them in each tended clone. The keel driver delegates plan headers to keel's Status reader, else text-merges; `--union-only` checks or installs the union and traps drivers alone, for restacking |
 | `bin/todo-md` | a repo's `TODO.md` items by id (`/todo`'s shape): `lint` (an item without an id, a duplicate, a numbered citation, a cited id `TODO.md` lacks, the `merge=union` line; `--base <ref>`: an item done there that a union merge brought back; an item a `todo-moved.json` in the repo (not ignored) says `move` filed, or such a record that does not read), `list`, `done <id>`, `migrate` from a numbered list; `route` and `file`: a confirmed defect as a quiet logbook issue where the registry's `issues` key says so (else `todo <why>`, today's road), three a review loop (`wharf/bug-file-max`, `limit`), judged before the outbox (`lib/todo_gate.py`: refuses an own-diff small class A fix-here finding with exit 5 unless `not_here` says `host <name>`, `landed` or `brief` or `wharf/fix-here` is `off`, refuses a class B the loop's `build-review*.json` calls A, labels class B `latent` and larger/non-auto/non-reversible class A `held`, and records `not_here`, own-diff class B, overflow-comment findings and exit-5 refusals in `bug-filings.jsonl`), a lost reply settled by its marker, a failed filing in the outbox (`drain`, which sends without re-judging); before a create, an open bug or 30-day `expired` close the gate row `todo.same` calls the same defect takes the finding as a `Seen again` comment (reopening and restoring its own state, clock reset; cite that bug's key, printed), and a similar one is linked from the new issue's `Related:` line; `issue [<key>]` cites one; `touched [--base REF]` lists the open bugs whose `Where:` names a file the branch changed, for `/finish`'s `Covers:` lines (issue-loop S27; reads only); `manifest` (a dry sort of every item) and `move` (its defect items filed as `imported` issues and taken out of the list, `lib/todo_import.py`) |
+| `bin/reviewed`, `lib/reviewed.py` | runs `gh pr create` or `gh pr ready` only on a commit a review loop ended clean on; `--check` says whether it would ("Handing a pull request over") |
 | `bin/agy-handoff` | a branch frozen in an Antigravity window, proven by its exact tip in that window's clone (`make`) and in the registered one (`check`), and origin's head judged before each push of its landing (`origin`), its notes in the last commit ("From an Antigravity window") |
 | `bin/quality` | the code-quality gate in the check line: `--base <ref>\|auto` holds a change's files to its base (a diff ratchet of eleven metrics, the trap lint's 19 rules, `/bin/bash -n`, a new trap's `rule:` or `prose:`, and each `.claude/rules/traps-*.md` file's closed `paths:` frontmatter and its row in AGENTS.md's Traps index), `--whole` runs the hard rules over the tree; ruff over every Python file and shellcheck's ratchet on the change's shell files, the two binaries pinned by sum in `settings/tools.json` (`--fetch-tools <dir>` fetches them; `hooks/sync.py` at a session start); a legitimate hit takes `# cq: <rule> <reason>`, printed as WAIVER (`lib/qualitylib.py` holds the rules) |
 | `bin/tend` | `sync.py`'s worktree pass over every registered repo cloned here, after the transcript mirror (`--mirror` alone: the clock's hourly job, which `install.sh --schedule` installs), which pulls the other hosts' transcripts into the config dir for aurora's week-digest, a confidential scope's folders never copied, and (without `wharf/transcript-mirror-to`) prunes fenced folders and `>8`-day transcripts in pushed-only `<host>` folders under `wharf/transcripts/`; `--mirror --counts` (and push-key `--mirror --dry-run`) scans this host's 8-day Claude login windows through `lib/openplace.py` and prints counts and share only, without staging, sending or saving state |
@@ -66,7 +67,8 @@ Needs the core (`regatta`) and git. `gh` for `ci-provider`, which drives GitHub 
 `repos --hooks`, which opens its pull requests with `gh pr create`; elsewhere `repos` and `pr` call
 GitHub's API with a token (`GH_TOKEN`, `~/.git-credentials`, else `gh auth token`). Optional peers, each found through the
 core's `common.tool()` and skipped with the loss named when absent (`install.sh --check` lists
-them): keel (the D-list page and the hand-over-line block), wharf-runs' `autofinish` and `pickup`,
+them): keel (the D-list page and the hand-over-line block), wharf-runs' `autofinish`, `pickup` and
+`build-review` (`reviewed` runs gh with no loop to ask),
 plumb's `usage-report` and `tier_check`, lighthouse's `claude-settings` and `trust-projects`, for the armed GARM
 timers lighthouse's `burst` (absent: every meter tick closes rent) and `deadman` (no ping, the desk's tick fails) and
 helm's `ask` (alarms undelivered, the desk's tick fails),
@@ -693,6 +695,29 @@ and a job names them directly. A runner's name stays an identity for people: no 
 A repo may use a capability of its own; the table above is wharf's vocabulary, not a closed list.
 A capability is what a job needs from the machine, never whether the machine is there: being awake
 or on the network is availability, which no label routes on (the owner, 2026-10-31).
+
+## Handing a pull request over
+
+A pull request in someone else's repo has a reader before anything of ours reviews it. So an attended session runs the review loop
+first (wharf-runs' `build-review prompt CHECKOUT`), its title and body in files the reviewers read, and publishes through the verb:
+
+    reviewed gh pr create --title "$(cat TITLE)" --body-file BODY
+    reviewed gh pr ready [NUMBER | URL | BRANCH]
+
+It asks `build-review covers --handoff` whether a loop ended clean on all that HEAD holds, then runs gh with those words
+(prompts off, the head named where they name none, and a pull request by its address) if the pull request is of origin's own repository, onto the main the loop read, and its head, as origin or GitHub
+says it now, is that very commit. Else it exits 1 with one line that says why; with no loop, the line names the command that prints
+the loop's text. `reviewed --check [DIR]` gives the verdict on the checkout alone.
+
+Refused whatever the loop says: a body on the command line, a template, a browser or an editor (that text no reviewer saw); joined
+short flags, and a flag given twice that gh takes once; `--dry-run`, `--help` and `--undo`, which publish nothing (run gh itself); a run marked unattended;
+for `create`, a head that is on a fork alone, which someone who cannot push to origin opens by hand;
+and a workflow repo of ours, which `/finish` opens and readies. A guest's clone that carries a `workflow.json` is no such repo:
+whose origin it is decides. With no wharf-runs there is no loop to ask about: it says so and runs gh; one that is
+recorded as installed and not found refuses.
+
+Each call that ran is a line of `reviewed.jsonl` in the core's log dir, with the repo, the commit and a hash of the title and body
+(what `--fill` takes is hashed as the commits' messages, whole; gh reads those itself, a moment later). The hash marks the text handed to gh (a body file's bytes go on its stdin as they were hashed), not that a reviewer read it. It is a guard against an accident, not a lock: plain gh still runs.
 
 ## From an Antigravity window
 

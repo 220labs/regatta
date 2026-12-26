@@ -396,7 +396,7 @@ class AttendedLoop(unittest.TestCase):
         self.assertTrue(ours())   # no remote: nothing can leave
         self.git("remote", "add", "origin", "x")
         at = "git" + "@github.com:"
-        for url, want in (("https://github.com/Our-Org/thing", True), (at + "our-org/thing.git", True),
+        for url, want in (("https://github.com/Our-Org/thing", True), (at + "our-org/thing.git", True), (at + "/our-org/thing.git", True),
                           ("ssh://git" + "@github.com/our-public/thing.git", True), ("https://github.com/some-one/theirs", False),
                           ("https://github.com/our-org/unlisted", False), ("https://host.invalid/github.com/our-org/thing", False),
                           (str(self.t / "bare.git"), False)):
@@ -405,7 +405,13 @@ class AttendedLoop(unittest.TestCase):
         self.git("remote", "set-url", "origin", "https://github.com/our-org/thing")
         self.git("remote", "set-url", "--push", "origin", "https://github.com/some-one/theirs")
         self.assertFalse(ours())
+        fetched = lambda: loop.origin_ours(self.br, self.repo, fetch=True)   # `reviewed`'s: a mirror makes our repo no guest's
+        self.assertTrue(fetched())
+        self.assertTrue(json.loads(self.handoff("--json")[1])["ours"])
         self.git("config", "--unset", "remote.origin.pushurl")
+        self.git("config", "--add", "remote.origin.url", "https://github.com/some-one/theirs")   # git reads the first of two
+        self.assertEqual((ours(), fetched()), (False, True))
+        self.git("config", "--replace-all", "remote.origin.url", "https://github.com/our-org/thing")
         self.git("remote", "rename", "origin", "upstream")
         self.assertTrue(ours())
         (self.t / "repos.json").write_text("{torn")
@@ -437,8 +443,8 @@ class AttendedLoop(unittest.TestCase):
                      "hand-over line", "WAITING line", "brief's steps", "prose-only", "landing-brief.md", "D-item", "D11",
                      "exits 6", "coverage", "--phase build"):
             self.assertNotIn(ends, plain)
-        self.assertNotRegex(text, r"@[a-z_]+@|\[(build|attended|ours|guest)")
-        order = [text.index(w) for w in ("its title and body to a file", "Commit all of it", "build-review start", "Then each round (b)",
+        self.assertNotRegex(text, r"@[a-z_]+@|\[(build|attended|ours|guest|finish|publish)")
+        order = [text.index(w) for w in ("its title and its body to two files", "Commit all of it", "build-review start", "Then each round (b)",
                                          "(c) when", "(d) run", "(e) record", "Then (f)", "--outcome cap", "--go-on '<their words>'")]
         self.assertEqual(order, sorted(order))
         for user in ("tell the user which findings are open and why the loop stopped", "only on the user's word"):
@@ -484,6 +490,26 @@ class AttendedLoop(unittest.TestCase):
             self.repo = self.new_repo()
             text = self.text_for(origin)
             self.assertEqual([w in text for w in words(self.repo)], [ours, ours, not ours, not ours], origin)
+            lines = [shlex.split(re.sub(r"<[^>]*>", "1", x)) for x in re.findall(r"`cd %s && (/[^`]*/reviewed [^`]+)`" % re.escape(shlex.quote(str(self.repo))), text)]
+            # what publishes, a guest's alone, each in the loop's own checkout wherever the shell stands
+            self.assertEqual(len(lines), len(re.findall(r"/reviewed gh", text)), origin)
+            self.assertEqual([x[1:4] for x in lines], [] if ours else [["gh", "pr", "create"], ["gh", "pr", "ready"]], origin)
+            for x in lines:
+                self.common.load_source("attended_test_reviewed", str(ROOT / "modules/wharf/lib/reviewed.py")).read(x[3], x[4:])
+
+    def test_the_text_of_our_repo_with_a_mirror_sends_it_to_finish_as_reviewed_does(self):
+        self.git("remote", "add", "origin", "https://github.com/our-org/thing.git")
+        self.git("remote", "set-url", "--push", "origin", "https://mirror.example/thing.git")
+        text = self.text_for()
+        self.assertIn("run the repository's own test command", text)   # nothing of the loop's goes to the mirror
+        self.assertIn("/finish skips its own review where this loop ended clean", text)
+        self.assertNotIn("bin/reviewed", text)
+        self.assertTrue(json.loads(self.handoff("--json")[1])["ours"])
+        for said, there in (("The work's branch is a `claude/*` one", True), ("Leave the brief on the branch", True), ("Then mark done each plan step", True), ("remove a finished brief", False)):
+            self.assertEqual(said in text, there, said)   # /finish reads the brief and its steps
+        self.call("start")
+        self.assertIn("/finish reviews the branch either way", self.call("end", "--outcome", "held", "--why", "q"))
+        self.assertNotIn("not ours", self.br.move_reader(str(self.repo), "thing", "HEAD", "origin/main", "attended"))
 
     def test_a_finished_step_is_marked_after_a_clean_end_in_this_checkout(self):
         text = self.text_for("our-org/thing")
@@ -1249,6 +1275,7 @@ class AttendedLoop(unittest.TestCase):
                 (self.t / "repos.json").write_text(registry)
                 said = self.call("start")
                 self.assertEqual("stays in this clone" in said, name != "ours")
+                self.assertEqual(json.loads(self.handoff("--json")[1])["ours"], name == "ours")   # what wharf's `reviewed` asks
                 self.reviewed()
                 self.call(*self.found(fixed="0"))
                 self.assertEqual("nothing else reviews the branch where origin is not ours" in self.call("end", "--outcome", "held", "--why", "q"),
@@ -1321,7 +1348,16 @@ class AttendedLoop(unittest.TestCase):
                 self.assertEqual(self.handoff()[0], True, self.handoff()[1])
         ended = self.git("rev-parse", "HEAD")
         said = json.loads(self.handoff("--json")[1])
-        self.assertEqual((said["covered"], said["tip"], said["base"]), (True, ended, "main"))
+        self.assertEqual((said["covered"], said["tip"], said["base"], said["ours"]), (True, ended, "main", True))
+        verb = self.common.load_source("attended_test_reviewed", str(ROOT / "modules/wharf/lib/reviewed.py"))   # its one real asker
+        asked = lambda: verb.vouched(str(ROOT / "modules/wharf-runs/bin/build-review"), str(self.repo))
+        self.assertIn("no address for origin", asked().why)
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.assertIn("no address for origin", asked().why)   # a ref left over is none
+        self.git("config", "remote.origin.url", "https://github.com/some-one/theirs.git")   # as a clone with an origin has it
+        self.assertEqual((asked().why, asked().tip, asked().main), (None, ended, "main"))
+        self.git("config", "--remove-section", "remote.origin")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
         (self.repo / "new.py").write_text("x")
         self.assertIn("uncommitted changes", self.handoff()[1])
         (self.repo / "new.py").unlink()

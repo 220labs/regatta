@@ -244,7 +244,8 @@ read, or have moved from it by fixes below the bar alone, in the files that roun
 /finish would review, buys no publication. It reads this clone alone, with no fetch, no audit draw and no principal rule;
 a stop, an armed hit or an S1 left UNVERIFIABLE refuses, as does a build's loop builder-oversight gives no credit. A
 rebase that joined the branch's lines with main's, by hand or by a union driver, reads as another change. `--json` prints {covered, why, tip,
-base}: the yes is that tip's alone.
+base, ours}: the yes is that tip's alone, and `ours` says whether the repository origin
+is read from is ours, whatever it is pushed to (review_loop.py's origin_ours, `fetch`).
 
 At a build loop's end, the same judge runs on that loop's record before it is saved and logged. Its `coverage`
 object (version 1) keeps `covered`, `why`, `at`, `tip`, `base`, `base_tip`, `reviewed` and `code_hash` for the yard's
@@ -2467,7 +2468,7 @@ def move_reader(wt, repo, head, base, phase):
     vault whatever moved. An attended loop counts prose too, and elsewhere /finish skips a change of prose alone and
     credits the same code beside other prose, or beside a check's fix in tests/, unless a round left an S1 open. In a
     guest clone nobody does."""
-    if phase == ATTENDED and not is_ours(wt):
+    if phase == ATTENDED and not is_ours(wt, fetch=True):
         return "no later review reads the move where origin is not ours, and covers --handoff says whether it may be published"
     d = attended_record(wt)[0] if phase == ATTENDED else None
     if any(r.get("open_s1") for r in (d or {}).get("rounds") or []):
@@ -2871,10 +2872,10 @@ def kept_here(wt, branch):
 KEPT_HERE = "its origin does not read as ours, and an attended loop's rounds stay in their clone, unseen in any other"
 
 
-def is_ours(wt):
-    """lib/review_loop.py's origin_ours: whether origin reads as ours. A peer's load of this file is in no sys.modules."""
+def is_ours(wt, fetch=False):
+    """lib/review_loop.py's origin_ours: whether origin reads as ours, by its FETCH address alone or by each. A peer's load of this file is in no sys.modules."""
     loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
-    return loop.origin_ours(types.SimpleNamespace(git=git, core=core), wt)
+    return loop.origin_ours(types.SimpleNamespace(git=git, core=core), wt, fetch)
 
 
 def sync_ref(wt, branch):
@@ -12989,7 +12990,8 @@ def main(argv):
         ok, why = handoff(a.worktree)
         if ok and git(a.worktree, "rev-parse", "HEAD") != tip:
             ok, why = False, "HEAD moved while it was judged"
-        print(json.dumps({"covered": ok, "why": why, "tip": tip, "base": base_ref(a.worktree, where(a.worktree)[2])}, sort_keys=True)
+        print(json.dumps({"covered": ok, "why": why, "tip": tip, "base": base_ref(a.worktree, where(a.worktree)[2]),
+                          "ours": is_ours(a.worktree, fetch=True)}, sort_keys=True)
               if a.json else ("covered: " if ok else "not covered: ") + why)
         return 0 if ok else 1
     if a.verb == "covers":
@@ -13768,7 +13770,7 @@ def main(argv):
                % ((reviewed or "")[:9] or "no logged head")) if clean and stale and n < cap
               else " — nothing found and the check green, but the code moved since its review read %s: end it (%s--outcome clean); %s" % (
                   (reviewed or "")[:9] or "no logged head", own, move_reader(a.worktree, repo, reviewed, base_ref(a.worktree, repo), phase))
-              if clean and stale and phase == ATTENDED and not is_ours(a.worktree)
+              if clean and stale and phase == ATTENDED and not is_ours(a.worktree, fetch=True)
               else " — nothing found and the check green: end it (%s--outcome clean)" % own if clean and (not stale or phase != "finish")
               else "" if n < cap else
               " — nothing found, but the code moved since its review read %s, at the cap: end it clean only on a "
@@ -14128,7 +14130,7 @@ def main(argv):
                                                if held_goes_on(a.worktree, d, branch, session) else "", a.worktree, session_flag(),
                                                "until then the hit holds a landing too"
                                                if a.outcome == "diverging" else "/finish reviews the branch either way"
-                                               if is_ours(a.worktree) else "nothing else reviews the branch where origin is not ours"))
+                                               if is_ours(a.worktree, fetch=True) else "nothing else reviews the branch where origin is not ours"))
     if phase == "build":
         print("build-review: coverage %s: %s" % (
             "covered" if d["coverage"]["covered"] else "not covered", d["coverage"]["why"]))

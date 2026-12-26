@@ -108,6 +108,8 @@
   numeric timeout (`build-review review`'s two hours) now covers the whole round, not each turn. Refused reads,
   outside/invalid paths, low budget, both reformatters and the verifier still hold immediately
   (`tests/test_vendor.py`).
+- attended-review-split S5: the attended review text has a pull request's title and body in two files, and in a guest's clone
+  names wharf's `reviewed` as what publishes them. `build-review covers --handoff --json` says too whether origin is ours (`ours`).
 - queue-root-cause S42 (2026-12-25): a landed job's line in the queue's moves log says when GitHub merged it, not only when
   a sweep saw it (`landed`: `at`, its pull request, head and merge commit, and `base` where it merged into a branch that is
   not main). It is on the `word` line, or on the departure where the step's waiting `--next` took the key. A landing

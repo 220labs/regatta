@@ -13,7 +13,10 @@ import sys
 import time
 
 TEMPLATE = Path(__file__).resolve().with_name("review-loop.md")
-READERS = {"build", "attended", "ours", "guest"}   # an attended session is `ours` or `guest` too, by its origin
+# an attended session is `ours` or `guest` too, by every address of its origin, and `finish` or `publish` by the one it is read
+# from, as wharf's `reviewed` reads it (which asks for a workflow.json too): a mirror our own repo pushes to makes its loop a
+# guest's, and its brief, its plan's steps and its landing /finish's still
+READERS = {"build", "attended", "ours", "guest", "finish", "publish"}
 # what dispatch's build prompt fills in, beside the worktree: shell values, printed as they come
 BUILD_VALUES = {"brief", "p_check", "p_review", "rv_answer", "rv_cap", "rv_file", "rv_gate", "rv_main", "rv_route"}
 MARK_RE = re.compile(r"\[([a-z]+(?: [a-z]+)*)\] ")
@@ -24,7 +27,7 @@ NO_CORE = "Regatta's core does not load, and it says who is at work here and whi
 FINISHING_TTL = 2 * 3600   # wharf's checkpoint.FINISHING_TTL: an older `finishing` marker is an abandoned /finish
 # owner/name of an address on GitHub itself: a mirror's or a look-alike's holds the same words further in
 GITHUB_RE = re.compile(r"(?:(?:https?|git|(?:git\+)?ssh)://(?:[^/@\s]*@)?(?:www\.|ssh\.)?github\.com\.?(?::\d+)?/"
-                       r"|(?:[^/@\s]+@)?(?:ssh\.)?github\.com\.?:)([^/\s]+/[^/\s]+?)(?:\.git)?/?", re.I)
+                       r"|(?:[^/@\s]+@)?(?:ssh\.)?github\.com\.?:/?)([^/\s]+/[^/\s]+?)(?:\.git)?/?", re.I)
 
 
 def render(readers, values, template=None):
@@ -85,11 +88,13 @@ def attended_prompt(br, wt):
     values = dict(wt=at, base=shlex.quote(base), phase=br.ATTENDED, loop_phase=br.phase_flag(br.ATTENDED), as_session=br.session_flag(), gate_repo=" --repo " + at,
                   p_review=shlex.quote(str(br.HERE / "build-review")), p_check=shlex.quote(str(br.HERE / "check")),
                   rv_gate=shlex.quote(str(gate)), p_keel=shlex.quote(str(common.tool("keel") or "keel")),
+                  p_reviewed=shlex.quote(str(common.tool("reviewed") or "reviewed")),
                   rv_cap=str(br.rounds_cap()), rv_file="", fetch=fetch)
     if (br.git(top, "remote") or "") and common.registry_unreadable():
         print("build-review: the registry does not read, so this is the text for a clone whose origin is not ours: mend it "
               "and print the text again where the repo is ours", file=sys.stderr)
-    return render({br.ATTENDED, "ours" if origin_ours(br, top) else "guest"}, values)
+    return render({br.ATTENDED, "ours" if origin_ours(br, top) else "guest",
+                   "finish" if origin_ours(br, top, fetch=True) else "publish"}, values)
 
 
 def start(br, wt, go_on=None):
@@ -217,17 +222,18 @@ def finishing(marker):
         return True
 
 
-def origin_ours(br, wt):
+def origin_ours(br, wt, fetch=False):
     """Whether every address origin is read from or pushed to is a repo the registry lists under its `owner_account` or a
     twin's owner. A guest's repo is listed too, so being listed is not enough. True with no remote at all: nothing can
-    leave. With no `origin` every remote is asked (`git clone -o upstream`). An absent or unread registry lists none."""
+    leave. With no `origin` every remote is asked (`git clone -o upstream`). An absent or unread registry lists none.
+    FETCH: the first address it is read from alone, which is the repository gh opens a pull request on."""
     remotes = (br.git(wt, "remote") or "").split()
     if not remotes:
         return True
     urls = set()
     for name in ["origin"] if "origin" in remotes else remotes:
-        for key in ("url", "pushurl"):   # as configured: `remote get-url` applies the login's rewrites
-            urls.update((br.git(wt, "config", "--get-all", "remote.%s.%s" % (name, key)) or "").split("\n"))
+        for key in ("url",) if fetch else ("url", "pushurl"):   # as configured: `remote get-url` applies the login's rewrites
+            urls.update((br.git(wt, "config", "--get-all", "remote.%s.%s" % (name, key)) or "").split("\n")[:1 if fetch else None])
     urls.discard("")
     if not urls:
         return False

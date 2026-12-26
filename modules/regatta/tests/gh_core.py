@@ -37,6 +37,7 @@ NO_CORE = {
     "modules/shakedown/bin/shakedown_node.py": "loaded by bin/shakedown, which imports the core before it",
     "modules/shakedown/targets/live.py": "loaded by bin/shakedown's runner, after the core",
     "modules/wharf-runs/lib/ghpoll.py": "loaded by bin/check_ci.py, which imports the core",
+    "modules/wharf/bin/reviewed": "imports its own lib/reviewed.py first, which imports the core",
     "modules/wharf/lib/garm_floor.py": "never in a session: a CI runner host's systemd service "
                                        "(templates/runner/garm-floor.service)",
 }

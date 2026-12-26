@@ -14,6 +14,10 @@
   overlay-missing registry, absent `mirror_fence`, a pull list with a bad line, or any link layer fails closed and deletes nothing (`WARN` in bare
   `tend`, exit 1 under `--mirror`), and `--dry-run` deletes nothing. A host named only in a note, or as this
   host's own name, is left whole with a WARN.
+- `reviewed` (attended-review-split S5): an attended session's way to open or ready a pull request outside our workflow
+  repos. It runs `gh pr create` or `gh pr ready` only when a review loop ended clean on the commit the pull request will
+  have, onto origin's own main, with the body from a file or the commits; `reviewed --check` gives the verdict alone. Each
+  call that ran is logged with its commit and a hash of its text. With no wharf-runs it says that no loop exists and runs gh.
 - `review-gate` lets Jev decide confident pairs again: `jev-1.14.0`, the version `jev-latest` has answered as since
   2026-10-22, joins `TAKES` on its re-measurement (35,169 pairs beside Opus, 54.4% confident, 0.12% disagreements). A
   version outside `TAKES` stays shadow, and a merge now says so once on stderr, naming it.
