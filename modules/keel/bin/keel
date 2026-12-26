@@ -8585,6 +8585,58 @@ def tag_above(raw, top):
     return not READER_PROSE_RE.match(l)
 
 
+def reader_drawn(lines, head=None):
+    """Errors for a reader's copy whose LINES draw no top-level `# ` title or no text outside headings and head rows,
+    judged on render_md's own HTML (with no local-link resolution). HEAD, if given, is the head line's index in LINES,
+    drawn as a blank line so it neither counts as text nor joins a head row above it; omit it when LINES has already
+    blanked the head line."""
+    from html.parser import HTMLParser
+
+    class Drawn(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.title = self.body = False
+            self.depth = self.skip = self.in_h1 = 0
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "h1" and not self.depth:
+                self.in_h1 += 1
+            if tag in ("blockquote", "ul", "ol", "li"):
+                self.depth += 1
+            if tag in ("h1", "h2", "h3", "h4", "h5", "h6", "dl"):
+                self.skip += 1
+
+        def handle_endtag(self, tag):
+            if tag == "h1" and self.in_h1:
+                self.in_h1 -= 1
+            if tag in ("blockquote", "ul", "ol", "li") and self.depth:
+                self.depth -= 1
+            if tag in ("h1", "h2", "h3", "h4", "h5", "h6", "dl") and self.skip:
+                self.skip -= 1
+
+        def handle_data(self, data):
+            if self.in_h1 and data.strip():
+                self.title = True
+            if not self.skip and re.search(r"\w", data):
+                self.body = True
+
+    drawn = ["" if k == head else l for k, l in enumerate(lines)] if head is not None else lines
+    was, seen = dict(LINK_SURFACE), Drawn()
+    try:
+        LINK_SURFACE["source_only"] = True
+        seen.feed(render_md(drawn))
+        seen.close()
+    finally:
+        LINK_SURFACE.clear()
+        LINK_SURFACE.update(was)
+    errors = []
+    if not seen.title:
+        errors.append("no title for the reader: add a `# ` heading at the top")
+    if not seen.body:
+        errors.append("nothing is left to read outside headings and head rows")
+    return errors
+
+
 def reader_copy(text):
     """None for a doc with no `Reader copy:` line, else {"mode": "on" | "private", or None with any error, "line": the
     first such line's index in the doc, "errors": [str], "lines": the lines left without comments and hides, "raw_idx": each
@@ -8639,6 +8691,9 @@ def reader_copy(text):
             good = m
             continue
         found.append((k, why))
+    if not found:
+        for why in reader_drawn(lines, raw_idx.index(hits[0])):
+            found.append((hits[0], why))
     errors = ["reader copy: line %d: %s" % (at + 1, why) for at, why in sorted(found)]
     return {"mode": good.group(1) if good and not errors else None, "line": hits[0], "errors": errors,
             "lines": lines, "raw_idx": raw_idx}

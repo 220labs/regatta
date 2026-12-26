@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- In a doc with a `Reader copy:` line, `keel lint` now refuses a copy whose lines draw no top-level `# ` title or no text
+  outside headings and head rows (`reader_drawn`, judged on `render_md`'s own HTML with the head line drawn as a blank line,
+  so text straight under it stays its own paragraph and a code fence with a word in it, or a figure, counts as text). A refused copy draws
+  the author's form with `<meta name="keel-reader" content="form">`, and `keel build` says why (reader-page S8).
+
 - send-host-text (2026-12-25): a lookout take's `host:` line, and its acted mark's, names a host called after a
   confidential scope by the core's `own_word` in an open repo: a stand-in with that host's own mark, so two such hosts
   never claim each other's take. A scope's own repo, an ordinary host and an older core keep the real name. Readers know a

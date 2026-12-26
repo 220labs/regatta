@@ -30,7 +30,8 @@ def ck(got, want, what):
 
 WORDS = ("opened here never closes", "text stands after", "holds another", "starts inside a line", "half a comment",
          "opens inside the one", "three fence marks", "appears twice", "opens inside another", "closes nothing",
-         "is no hide tag", "stands as text", "a hide tag stands in", "a feedback title stands")
+         "is no hide tag", "stands as text", "a hide tag stands in", "a feedback title stands",
+         "no title", "nothing is left to read")
 
 
 def copy(text):
@@ -147,7 +148,7 @@ left(src, src, [0, 1, 2, 3, 4, 5, 6], "so does one deep under a nested bullet")
 src = "````\n```\n~~~\n````\nb"
 left(src, src, [0, 1, 2, 3, 4], "shorter marks and the other kind are a fence's text")
 
-NEVER, AFTER, HOLDS, INLINE, HALF, INFENCE, MARKS, TWICE, NESTED, STRAY, NEAR, ASTEXT, INSIDE, TITLE = WORDS
+NEVER, AFTER, HOLDS, INLINE, HALF, INFENCE, MARKS, TWICE, NESTED, STRAY, NEAR, ASTEXT, INSIDE, TITLE, NOTITLE, EMPTY = WORDS
 bad("a\n<!-- zq\nb", [(2, NEVER)], "one that never closes")
 bad("<!-- zq\nwq --> tail", [(2, AFTER)], "text after its close")
 bad("<!-- a --> <!-- b -->", [(1, AFTER)], "a second one behind it")
@@ -638,9 +639,48 @@ for _ in range(2000):
 ck((drew[:1], lost[:1]), ([], []), "2,000 docs: no hidden word is drawn, and no heading lost")
 ck(passed > 500, True, "%d of them hid a word and passed" % passed)
 
+print("title and empty-copy rule:")
+ck(copy("## T\n\nReader copy: on\n\nText.\n"), (None, 3, [(3, NOTITLE)]), "`## T` alone has no `# ` title")
+ck(copy("## T\n\nReader copy: on\n"), (None, 3, [(3, NOTITLE), (3, EMPTY)]), "`## T` with no text fails both")
+ck(copy("<!--\n# T\n-->\n\nReader copy: on\n\nText.\n"), (None, 5, [(5, NOTITLE)]), "a title in a comment is none")
+ck(copy("%s\n\nReader copy: on\n\nText.\n" % (HIDE % "# T")), (None, 5, [(5, NOTITLE)]), "a title in a hide is none")
+ck(copy("- a\n# T\n\nReader copy: on\n\nText.\n"), (None, 4, [(4, NOTITLE)]), "a title a list item takes in is refused")
+ck(copy("> # T\n\nReader copy: on\n\nText.\n"), (None, 3, [(3, NOTITLE)]), "a title in a quote is none")
+ck(copy("- a\n  ```text\n  x\n  ```\n  # T\n\nReader copy: on\n"), (None, 7, [(7, NOTITLE)]), "a title inside a list item under a fence is none")
+ck(copy("# ** **\n\nReader copy: on\n\nText.\n"), (None, 3, [(3, NOTITLE)]), "a title with only spaces is none")
+ck(copy("# -\n\nReader copy: on\n\n## -\n\nText.\n"), ("on", 3, []), "empty-heading rule dropped: `# -` and `## -` pass")
+ck(copy("```\n- a\n```\n# T\n\nReader copy: on\n"), ("on", 6, []), "a title under a fence that holds a list passes")
+ck(copy("# T\n\nReader copy: on\n\n%s\n" % (HIDE % "Text.")), (None, 3, [(3, EMPTY)]), "all text hidden leaves nothing to read")
+ck(copy("# T\n\nStatus: proposed\nVerdict: firm\nGate: none\nRouted: 2026-12-24\nPriority: high\nApproved to build: yes\n\nReader copy: on\n\n## Summary\n\n### More\n"),
+   (None, 10, [(10, EMPTY)]), "head rows and headings alone leave nothing to read")
+ck(copy("# T\n\nReader copy: on\n\n---\n"), (None, 3, [(3, EMPTY)]), "a rule alone leaves nothing to read")
+ck(copy("# T\n\nReader copy: on\n\n```\n```\n"), (None, 3, [(3, EMPTY)]), "an empty fence leaves nothing to read")
+ck(copy("# T\n\nReader copy: on\n\n...\n"), (None, 3, [(3, EMPTY)]), "punctuation alone leaves nothing to read")
+ck(copy("# T\n\nReader copy: on\n\n< & >\n"), (None, 3, [(3, EMPTY)]), "an escaped `< & >` is not a word")
+ck(copy("# T\n\nWritten by X\n\nReader copy: on\n"), ("on", 5, []), "`Written by` is text until S2 leaves it out")
+ck(copy("# T\n\nReader copy: on\n\n**Legend.** S1 a step.\n"), ("on", 3, []), "`Legend` is text until S2 leaves it out")
+ck(copy("# T\n\nReader copy: on\n\n```\nx = 1\n```\n"), ("on", 3, []), "a fence alone is text")
+ck(copy("# T\n\nReader copy: on\n\n![Flow](a.svg)\n"), ("on", 3, []), "a figure alone is text")
+ck(copy("# T\n\nStatus: proposed\nReader copy: on\nText straight under it.\n"), ("on", 4, []), "text straight under the head line is text, below a head row too")
+ck(copy("# T\nReader copy: on\nText straight under it.\n"), ("on", 2, []), "and straight under the title")
+ck(copy("# T\nReader copy: on\n"), (None, 2, [(2, EMPTY)]), "the head line itself is not text")
+ck(copy("## T\n\nReader copy: on\n\n<!-- unclosed\n"), (None, 3, [(5, NEVER)]), "with an earlier error, title and empty are not added")
+ck(copy("# T\n\nReader copy: on\n\n%s\nText.\n" % OPEN), (None, 3, [(5, NEVER)]), "nor with an unclosed hide")
+ck(k.reader_drawn(["# T", "", ""]), ["nothing is left to read outside headings and head rows"], "reader_drawn on already-blanked lines (S2)")
+ck(k.reader_drawn(["# T", "", "Reader copy: on"], 2), ["nothing is left to read outside headings and head rows"], "reader_drawn with head index")
+asked, href = [], k.local_href
+k.local_href = lambda target: asked.append(target)
+try:
+    drawn = k.reader_drawn(["# T", "", "[note](/no/such/path)"])
+finally:
+    k.local_href = href
+ck((drawn, asked, "source_only" in k.LINK_SURFACE), ([], [], False), "reader_drawn resolves no local link, and puts the link surface back")
+
 print("the page's own word for it:")
 for head, want in (("Reader copy: private", "private"), ("Reader copy: yes", "form"), ("Status: x", None)):
     ck(k.render_form(doc(head), "t.md", draw=False)[1]["reader"], want, "ctx says %s for `%s`" % (want, head))
+ck(k.render_form("## T\n\nReader copy: on\n\nText.\n", "t.md", draw=False)[1]["reader"], "form", "ctx says form when title is missing")
+ck(k.render_form("# T\n\nReader copy: on\n\n%s\n" % (HIDE % "Text."), "t.md", draw=False)[1]["reader"], "form", "ctx says form when all text is hidden")
 sys.exit(1 if fails else 0)
 PY
 python3 "$T/cases.py" "$B/keel" > "$T/cases.out" 2>&1; rc=$?
@@ -652,16 +692,29 @@ for d in good:'Reader copy: on' refused:'Reader copy: yes' inline:'Reader copy: 
   python3 "$B/keel" lint "$T/$n.md" > "$T/$n.lint" 2>&1; echo $? > "$T/$n.rc"
   python3 "$B/keel" build "$T/$n.md" -o "$T/$n.html" > "$T/$n.build" 2>&1; check "$?" 0 "the $n doc's page is built"
 done
+printf '## No h1\n\nReader copy: on\n\nThe text.\n' > "$T/notitle.md"
+printf '# A small plan\n\nReader copy: on\n\n<!-- reader-hide -->\nThe text.\n<!-- /reader-hide -->\n' > "$T/empty.md"
+for n in notitle empty; do
+  python3 "$B/keel" lint "$T/$n.md" > "$T/$n.lint" 2>&1; echo $? > "$T/$n.rc"
+  python3 "$B/keel" build "$T/$n.md" -o "$T/$n.html" > "$T/$n.build" 2>&1; check "$?" 0 "the $n doc's page is built"
+done
 check "$(cat "$T/good.rc") $(cat "$T/plain.rc")" "0 0" "lint passes a good head line, and a doc with none, whatever its comments"
 check "$(cat "$T/refused.rc")" 1 "lint fails another value"
 has "$T/refused.lint" 'reader copy: line 3: `Reader copy: yes` is not read: write `Reader copy: on` or' "names the line and what to write"
 check "$(cat "$T/inline.rc")" 1 "lint fails a comment inside a line"
 has "$T/inline.lint" 'reader copy: line 5: a comment starts inside a line: put it on lines of its own' "names the line and the fix"
+check "$(cat "$T/notitle.rc") $(cat "$T/empty.rc")" "1 1" "lint fails a copy with no title or no text left"
+has "$T/notitle.lint" 'reader copy: line 3: no title for the reader' "names the missing title"
+has "$T/empty.lint" 'reader copy: line 3: nothing is left to read' "names the empty copy"
 mark='<meta name="keel-reader" content="form">'
 has "$T/refused.html" "$mark" "the refused copy's page is marked"
 has "$T/inline.html" "$mark" "so is a page with a comment inside a line"
+has "$T/notitle.html" "$mark" "so is a page with no title"
+has "$T/empty.html" "$mark" "so is a page with nothing left to read"
 has "$T/refused.html" 'id="card-feedback"' "and is the author's form"
 has "$T/refused.build" "the author's form — reader copy: line 3:" "keel build says so"
+has "$T/notitle.build" "the author's form — reader copy: line 3: no title" "keel build says so for no title"
+has "$T/empty.build" "the author's form — reader copy: line 3: nothing is left to read" "keel build says so for an empty copy"
 for n in good plain; do
   check "$(grep -c 'keel-reader' "$T/$n.html")" 0 "no mark on the $n doc's page"
   check "$(grep -c "author's form" "$T/$n.build")" 0 "nor a word from keel build"
