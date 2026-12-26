@@ -504,6 +504,33 @@ class Bound(unittest.TestCase):
         B.bound(ops.OPS, self.now, write=False)
         self.assertFalse(self.writes or self.logs.exists())
 
+    def test_a_week_of_takeable_filings_is_counted(self):   # S5: helm's starter follows it
+        for n, age in ((1, 0), (2, 6), (3, 8), (4, 13)):
+            self.issue(n, age)
+        self.issue(5, 1, cls="B")
+        self.issue(6, 1, labels=["held"])
+        self.issue(7, 3)
+        self.issues[7].update(state="closed", state_reason="completed", closed_at=iso(T0 - DAY), updated_at=iso(T0 - DAY))
+        counts, _ = self.run_at(0)
+        self.assertEqual((counts["demo"]["filed_week"], counts["demo"]["filed"]), (3, 5))
+        self.cfg["lighthouse/bug-bound-days"] = ["6"]   # closes read for six days alone: no week's count
+        self.assertIsNone(self.run_at(0.1)[0]["demo"]["filed_week"])
+
+    def test_a_rider_of_a_fix_under_way_does_not_expire(self):   # S5: a latent rider has no label that says so
+        for n in (1, 2, 3):
+            self.issue(n, 90, cls="B", labels=["latent"])
+        self.issue(4, 1)
+        self.now = T0 + 13 * DAY
+        text = "Riders: x\n\n<!-- helm-riders: claude/h/2027-01-13-bl-bug-4-x -->\nRider: %s#%d [bug-%d]"
+        self.say(4, text % ("ex/log", 1, 1))
+        self.say(4, text % ("ex/other", 2, 2))
+        self.say(4, text % ("ex/log", 3, 3), by="stranger")
+        self.run_at(20)
+        self.assertEqual([self.state(n)[0] for n in (1, 2, 3)], ["open", "closed", "closed"])
+        self.assertEqual(self.labels(1), ["bug", "latent"])   # no sighting: it is not put back
+        self.run_at(27.1)
+        self.assertEqual(self.state(1)[0], "closed")
+
     # ---- the latent expiry (R9)
 
     def test_a_moved_bug_stays_14_days_more(self):
@@ -568,6 +595,49 @@ class Bound(unittest.TestCase):
         self.assertEqual(self.state(1)[0], "closed")
         self.run_at(20.05)
         self.assertEqual(self.state(1), ("open", ["bug", "latent"]))
+
+    def test_a_fix_that_takes_a_rider_between_the_read_and_the_close(self):   # S5: the marker is on the lead
+        for n in (1, 2):
+            self.issue(n, 90, cls="B", labels=["latent"])
+        self.issue(4, 1)
+        self.run_at(1)
+        real = self.write
+
+        def write(method, path, body):
+            if method == "PATCH" and body["state"] == "closed" and path.endswith("/1"):
+                self.now += 5
+                self.say(4, "Riders: x\n\n<!-- helm-riders: claude/h/2027-01-13-bl-bug-4-x -->\nRider: ex/log#1 [bug-1]")
+                self.now += 5
+            real(method, path, body)
+        with patch.object(ops, "gh_write", write):
+            self.run_at(20)
+        self.assertEqual([self.state(n)[0] for n in (1, 2)], ["closed", "closed"])
+        for at in (20.05, 21):
+            self.run_at(at)
+            self.assertEqual([self.state(n)[0] for n in (1, 2)], ["open", "closed"])
+        self.assertEqual(self.labels(1), ["bug", "latent"])
+
+    def test_a_moved_bug_a_fix_takes_as_it_expires_stays_latent(self):   # a ride is no sighting: nothing moves out for it
+        for n in (1, 2, 3):
+            self.issue(n, 90 - n)
+        self.issue(4, 1)
+        for at in (0.1, 5, 10, 14):
+            self.run_at(at)
+        self.assertEqual(self.labels(1), ["bug", "latent"])
+        real = self.write
+
+        def write(method, path, body):
+            if method == "PATCH" and body["state"] == "closed" and path.endswith("/1"):
+                self.now += 5
+                self.say(4, "Riders: x\n\n<!-- helm-riders: claude/h/2027-01-13-bl-bug-4-x -->\nRider: ex/log#1 [bug-1]")
+                self.now += 5
+            real(method, path, body)
+        with patch.object(ops, "gh_write", write):
+            self.run_at(14.2)
+        self.assertEqual(self.state(1)[0], "closed")
+        for at in (14.3, 14.4):
+            self.run_at(at)
+            self.assertEqual((self.state(1), self.state(3)), (("open", ["bug", "latent"]), ("open", ["bug"])))
 
     def test_an_answer_that_is_no_issue_stops_the_pass_and_says_so(self):
         for n in (1, 2, 3, 4):

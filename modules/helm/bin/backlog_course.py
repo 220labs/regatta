@@ -1578,9 +1578,15 @@ def built(args, state, fence, only, bar, now):
     if only and bar is None:
         import backlog_start
         bar = backlog_start.pre_bar(backlog_start.started_rows(now), now, queue=backlog_start.Reads().queue())
+    more = {}
+    if bar is None:   # a typed publish ranks by the bugs' line as the starter does, or a step's sail and grace end with it
+        import backlog_start
+        more["started"] = []   # a record that does not read holds every start, never this page nor a step's slot
+        with contextlib.suppress(Refused, b.ScopeRefused):
+            more["started"] = backlog_start.started_rows(now)
     doc = b.build(args.repo, None, course_state=state, fence=fence, keep=getattr(args, "keep", None),
                   fetch_entries=bool(only) or getattr(args, "fetch_entries", False), bar=bar,
-                  extra=pass_extra(args, state, now))
+                  extra=pass_extra(args, state, now), **more)
     if only and not set([only] if isinstance(only, str) else only) <= {i["key"] for i in doc["items"]}:
         raise Refused("helm backlog: scoped idea unread or absent; card pending")
     if doc["fenced"]["items"] is None:

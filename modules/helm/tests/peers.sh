@@ -50,6 +50,8 @@ check "$(unset HELM_LAUNCHCTL; py 'import issues_timer as t; t.sys.platform = "l
 mkdir -p "$T/config/helm"; echo example/logbook > "$T/config/helm/logbook-repo"
 check "$(py 'import backlog_sources as s, helmlib; from types import SimpleNamespace as N; r=N(common=helmlib._common(), fence=N(reg={}, key_hidden=lambda k: False), states={}); s.Sources.bugs(r); print(r.states["bugs"])')" \
       "lighthouse ops absent; bugs skipped" "backlog bugs without lighthouse name the skipped source"
+check "$(py 'import backlog_bugs as g, helmlib; print(g.refresh_price(helmlib._common(), {"/none"}, 1.0), g.read_price(helmlib._common()))')" \
+      "the usage records did not read (35.0, 0)" "a bug's price without lighthouse: the prior, and why (backlog-flow S5)"
 check "$(py 'import backlog, helmlib; p = backlog.priors(helmlib._common()); print(p["sizes_state"], "sizes" in p)')" \
       "plumb's trim absent; size estimates use the linear prior False" "backlog estimates without plumb's trim name the skip and keep the linear prior"
 check "$(py 'import backlog_sources as s; from types import SimpleNamespace as N; r=N(states={}); s.Sources.ideas(r); print(r.states["ideas"])')" \

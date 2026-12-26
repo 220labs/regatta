@@ -56,6 +56,10 @@ def bug(**kw):
     }, **kw))
 
 
+# the bugs' own line, wide enough that only its own cases (BugLine) meet it
+WIDE = {"week": 7350.0, "share": {"demo": 7350.0}, "price": 35.0, "priced": 10, "inflow": {"demo": 70.0}}
+
+
 class Guards(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="backlog-start-")
@@ -270,12 +274,14 @@ class PassBase(unittest.TestCase):
         self.items = [step()]
         self.projects = [{"name": "demo", "share_list": 300.0}]
         self.lanes = {}
+        self.bug_line = copy.deepcopy(WIDE)
         self.sources = {k: "ok" for k in st.AT_SEA_READS + ("bug_verdicts",)}
         self.started = []
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(st.helmlib, "_common", return_value=self.common))
         stack.enter_context(patch.object(b, "public", side_effect=lambda doc, fence: doc))
+        stack.enter_context(patch.object(st.bugs, "gh_prs", return_value=None))   # no case asks GitHub for a PR
         self.build = stack.enter_context(patch.object(b, "build", side_effect=self.fake_build))
         self.start = stack.enter_context(patch.object(st, "start", side_effect=self.fake_start))
         stack.enter_context(patch.object(st, "todo_text", return_value="- [fix-it] the item whole"))
@@ -286,7 +292,7 @@ class PassBase(unittest.TestCase):
     def fake_build(self, repos, scope, keep=None, **kw):
         keep.update(raw={"items": copy.deepcopy(self.items), "limits": dict(self.limits), "projects": self.projects,
                          "budgets": {"money": {"lanes": self.lanes}}, "roots": {"demo": str(self.root / "projects/demo")},
-                         "sources": dict(self.sources)},
+                         "sources": dict(self.sources), "bug_line": copy.deepcopy(self.bug_line)},
                     fence=getattr(self, "fence", None) or Fence(self.common))
 
     def fake_start(self, i, root, text=None):
@@ -1455,7 +1461,7 @@ class SourcesS4(unittest.TestCase):
 
         def item(key, **kw):
             i = b.item("demo", "todo", key, "T " + key, class_sails=False, word_why="TODO item: two sorts owed")
-            i.update(est={"cost_list": 10.0, "ci_minutes": 0}, **kw)
+            i.update(est={"cost_list": 10.0, "lines": 100, "ci_minutes": 0}, **kw)
             return i
 
         limits = {k: str(v) for k, v in b.LIMITS.items()}
@@ -1510,9 +1516,9 @@ class BugStarts(unittest.TestCase):
         self.common.weekly = ("run", "", [])
         self.common.weekly_host = lambda job: self.common.weekly
         # public_target's list: a fixture value, so no Mac's own config decides a case
-        p = patch.object(st, "public_repos", return_value=(["pubrepo"], None))
-        p.start()
-        self.addCleanup(p.stop)
+        for p in (patch.object(st, "public_repos", return_value=(["pubrepo"], None)), patch.object(st.bugs, "gh_prs", return_value=None)):
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_bug_guards_without_course_word(self):
         self.assertIsNone(st.guard(bug(), self.repo))
@@ -1649,6 +1655,7 @@ class BugStarts(unittest.TestCase):
                                            issue_ref="example/logbook#13", est={"cost_list": 5.0, "ci_minutes": 0})],
                              "limits": {"arm": "bugs", "starts-pass": "1", "todo-starts": "1",
                                         "queue-max": "2", "week-list-usd": "25.0"},
+                             "bug_line": copy.deepcopy(WIDE),
                              "projects": [{"name": "demo", "share_list": 25.0}],
                              "budgets": {"money": {"lanes": {}}}, "roots": {"demo": str(self.repo)},
                              "sources": {k: "ok" for k in st.AT_SEA_READS + ("bug_verdicts",)}},
@@ -1683,6 +1690,7 @@ class BugStarts(unittest.TestCase):
             keep.update(raw={"items": copy.deepcopy(items),
                              "limits": {"arm": arm, "starts-pass": "2", "todo-starts": "2",
                                         "queue-max": "5", "week-list-usd": "100.0"},
+                             "bug_line": copy.deepcopy(WIDE),
                              "projects": [{"name": "demo", "share_list": 100.0}],
                              "budgets": {"money": {"lanes": {}}}, "roots": {"demo": str(self.repo)},
                              "sources": sources or {k: "ok" for k in st.AT_SEA_READS + ("bug_verdicts",)}},
@@ -1948,6 +1956,7 @@ class BugStarts(unittest.TestCase):
             keep.update(raw={"items": copy.deepcopy(items),
                              "limits": {"arm": "bugs", "starts-pass": "3", "todo-starts": "1",
                                         "queue-max": "5", "week-list-usd": "100.0"},
+                             "bug_line": copy.deepcopy(WIDE),
                              "projects": [{"name": "demo", "share_list": 100.0}],
                              "budgets": {"money": {"lanes": {}}}, "roots": {"demo": str(self.repo)},
                              "sources": {k: "ok" for k in st.AT_SEA_READS + ("bug_verdicts",)}},
@@ -2283,6 +2292,7 @@ print("started " + sys.argv[1])
                 keep.update(raw={"items": [copy.deepcopy(item_i)],
                                  "limits": {"arm": "bugs", "starts-pass": "2", "todo-starts": "2",
                                             "queue-max": "5", "week-list-usd": "100.0"},
+                                 "bug_line": copy.deepcopy(WIDE),
                                  "projects": [{"name": "demo", "share_list": 100.0}],
                                  "budgets": {"money": {"lanes": {}}}, "roots": {"demo": str(self.repo)},
                                  "sources": {k: "ok" for k in st.AT_SEA_READS + ("bug_verdicts",)}},

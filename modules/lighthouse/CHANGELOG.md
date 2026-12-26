@@ -13,6 +13,10 @@
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
 - `account-tokens` tells the `link-logins` it runs on a node to test no held builder (`NODE_UP_NO_RETEST`): that test takes
   minutes, and the call is given 60 s, so a delivered token could be reported as failed (agy-node-ready).
+- `ops bound`'s row a repo gains `filed_week`, the takeable bugs filed in the last seven days (null where
+  `lighthouse/bug-bound-days` is under seven), and `lib/ops_land.py` gains `fix_costs`, each fix branch's cost in the usage
+  records: helm's backlog starter reads both (backlog-flow S5). A fix run's `helm-riders` comment starts anew the expiry
+  clock of each bug it names, so a latent bug being fixed as a rider does not expire meanwhile.
 - The overdraw note names the repo in every scope. The logbook issue used to say "(not named here)" for a confidential
   scope's repo; it now gives the repo's name, a worktree's by its repo. The job, the path and the other logins' skip reasons
   stay out, and `overdraw.jsonl` keeps them on the host. The owner, 2026-12-25: "Names themselves are never confidential."

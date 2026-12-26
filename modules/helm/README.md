@@ -20,7 +20,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/scope_reports.py`, `bin/scope_job.py` | the scope's reports, backlog and weekly passes, read inside its anchor by bounded children; its own five-minute job on the scope's yard, else the configured primary laptop (`install.sh --plist-scope`, attended `--schedule-scope` or `--remove-scope`) |
 | `bin/board_inbox.py`, `durable.py` | the board's durable inbox, which no reader feeds yet (idea-start S3), and the strict read and whole replacement it shares with the Backlog's Course state |
-| `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
+| `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog_bugs.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the bugs' weekly line, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
 | `bin/issues_writer.py` | `regatta helm issues pass`: writes job issues under their step's issue, or their San Francisco day's where they implement no step, a step labelled with its newest job's state and closed once its doc on main reads it done, one comment of queue lines per job per pass, the job's queue state as one label (a person's labels kept), the issue closed at its entry's end and opened again at a re-put, a day's issue closed with its last job; a doc's ship above its steps, every step of the plan under it and blocked by the open or done steps its `after:` names, with a table edited every 15 minutes at most, closed once the doc on main reads built, measured or superseded; ships, steps and days on the Project with `Status` and `Host`; GitHub's limits waited out, a gone issue dropped or made anew, a refused write counted, a write whose answer was lost found by its marker; file/index cursors and quiet text, guarded repos skipped; on a host with no state the map is read back from the issues' markers and the log before anything is written; closed jobs leave the map after 60 days; on the issues host alone, once `helm/issues-armed` reads `yes`. `pass --dry-run` prints the writes on any host with no token; `issues report` reads delays and call counts from the writer's own record; `issues timer --plist\|--check\|--install\|--remove` (`bin/issues_timer.py`) is the 60-second job, for the issues host |
 | `bin/sendlib.py` | `regatta helm send`: a blueprint file, a branch that adds a blueprint or a `--text` task handed to its scope's skipper — pinned on a pushed `claude/*` branch with `skipper: scope`, laid on the scope's yard over ssh (`wharf apply --yard`), then a charter of it (below) and a wait for the pickup (`PICKED UP … this session may close`); `--listen` pulls `helm skipper --line` every 5 minutes into the sending session instead of the charter, `--detach` returns once laid, neither |
@@ -46,8 +46,10 @@ this source with a note. A bug is takeable only with its `ops:takeable` label, w
 but never stands in for; pending confirmations, cap refusals and failed attempts stay visible, and the
 Course doc asks no word for a bug bar two: the release of a hold already on one, and the approve of a bug
 outside the unattended class that your approve may start (the issue loop's S19, below).
+A bug labelled `held` (or `imported`) starts on that approve alone, even beside an `ops:takeable`; a latent one (class B,
+or labelled `latent`) is blocked and asked nothing: it only rides on a fix of its file (below).
 A bug naming no registered repo is counted on the source's state. Size estimates use 20, 100,
-400 and 1,081 lines for xs, s, m and l respectively, as assumptions. Issue briefs and `ops:auto`
+400 and 1,081 lines for xs, s, m and l respectively, as assumptions; a bug's cost is the landed fix's, whatever its size (below). Issue briefs and `ops:auto`
 fix pull requests mark existing work at sea; an `Issue:` line counts only qualified (`owner/name#N`, a key),
 never a bare `#N`. This source starts nothing.
 
@@ -385,7 +387,8 @@ its age clears a label rollback error. Its branch, topic `bl-bug-`, lands under 
 start carries up to `helm/bug-group-max` (default 4, lighthouse's one reader, ASCII digits alone) riders (the issue
 loop's S23): open bugs of its target repo whose `Where:` names its file (a word with a `/` and an extension, or a repo
 path like `modules/…`), the unattended class first, then by rank, each passing the desk's gate as if it sailed alone
-(in the class only one labelled `ops:takeable`; outside it only beside an approved bug, only `Reversible: yes`, and
+(in the class only one labelled `ops:takeable`, or a latent one, last, with no held class in its text, filed by the
+machine account or you; outside it only beside an approved bug, only `Reversible: yes`, and
 only one the approve road takes), never one `ops:failed`, at sea, its own alias, held or killed on the Course doc, or
 refused by the start record. A lead the desk does not follow (started on an approve alone, never labelled takeable)
 carries none until issue [s19-desk-follow]: the desk would never close it, so its riders would read at sea for good.
@@ -403,7 +406,7 @@ budgets, read live: every arm the
 builder odds can draw passes its start floor for a normal entry (`dispatch-queue start-floor --check`,
 D4-A) and has room (an eligible login; a vendor arm also a North Star ceiling above 0; the vendor's
 week spend under it has no reader yet); the week's `backlog-week-list-usd` and each project's share
-at the estimate of every start of the last seven days; the backlog's own queued entries (topic `bl-`,
+at the estimate of every start of the last seven days, a bug's apart (next paragraph); the backlog's own queued entries (topic `bl-`,
 branch in `state/helm/backlog-started.json`) under `backlog-queue-max`; `backlog-starts-pass`; a
 read CI lane for an item that reaches CI. The pass's room comes from lighthouse's `drain plan --json`
 (account-drain S6): under this host's `lighthouse/drain` mode `on`, each 3 points of the logins' slack
@@ -421,12 +424,35 @@ attempt recorded by `node_id` is kept for good (adding `ops:auto` before removin
 start, restoring `ops:takeable` before deleting `ops:auto` on failure). A bug starts only where the desk's verdict
 log reads on the backlog host, never into a public repo (`projects/oss/`, or a name in `wharf-runs/public-repos`,
 whose absence holds every bug), and under `bugs` a takeable bug in ready is judged too, as rank's Sailing slots may
-go to dry items. A dispatch that refuses a seeded bug gives its label back and is retried a day on, dispatching
-that same seed again, only while that seed alone reads it at sea, no live queue entry holds it and origin still has
-it (gone, it is seeded afresh), and at most three times; a dispatch that does not answer, or whose queue put may have
-landed, keeps `ops:auto` and is never retried; a failed label rollback (`label_error`) holds the bug until its row is removed from
-`state/helm/backlog-started.json` by hand, once its labels are put right. A word
-on an item outside D2's class (a doc revised back to proposed) starts it only if it is approve. With `backlog-arm` `on` (or `bugs` for bugs alone while steps and TODO items stay dry; `off` by default) a start is
+go to dry items; under `on` one in ready takes the slot of a sailing item, a step too, that started nothing before it. Two bug starts tried
+and refused in a pass, a retried seed's among them, leave the ready bugs, and the seeds still to
+retry, behind them for the next. A dispatch that refuses a seeded bug gives its label back and is retried a day on,
+dispatching that same seed again, only while that seed alone reads it at sea, no live queue entry holds it and origin
+still has it (gone, it is seeded afresh), and at most three times; a dispatch that does not answer, or whose queue put
+may have landed, keeps `ops:auto` and is never retried; a failed label rollback (`label_error`) holds the bug until its
+row is removed from `state/helm/backlog-started.json` by hand, once its labels are put right. A word on an item outside
+D2's class (a doc revised back to proposed) starts it only if it is approve.
+
+**The bugs' own line** (backlog-flow S5, `bin/backlog_bugs.py`). A bug start spends `helm/bug-week-list-usd` (list dollars a
+week, 735 by default), never the envelope: one line for the fleet, split by `backlog-project-share`'s weights among the
+projects that have an open bug, and a spent one refuses bugs while steps go on. Each start is charged the median landed fix
+of the last 30 days of usage records, or $35 until ten are read: a `bl-bug-` branch whose pull request merged and whose
+landing is in the records, summed over every host whose day files this host holds, Claude's calls alone (a vendor builder's
+tokens are not priced). A pass reads it at most once a day into `state/helm/backlog-fix-price.json`; records that do not read, or that hold
+fewer than ten fixes after a price was measured, keep the last price. A host that holds no other host's day files prices
+from its own. The unattended starts of a day (24 hours, a project) follow the desk's count of takeable filings, the mean
+of its last seven days rounded up, up to the line's own day (the share over seven, over the price, rounded up too).
+No week passes the whole line, whoever's share it was charged to. That count is `filed_week` on `ops bound`'s row of the
+verdict log; one absent or over two days old starts no unattended bug. A start on your approve meets the line alone,
+also where the desk made the bug takeable since. Bugs lead by how often they were seen again (the filers' `Seen again`
+comments, read for the bugs that could start unattended), then by how many bugs on their first file could ride, then by
+cost and key. A bug whose line or day is spent holds no Sailing slot. Each armed pass puts `ops:auto` on the pull
+request of each bug run of the last week, a start on your approve too, so the desk's `max_open_auto_prs` counts them all.
+The pull request of a bug that wore `ops:takeable` at its start is left to `ops land` for a day, since the desk labels
+those of the bugs it follows. A latent rider keeps its labels, since the desk closes no rider labelled `ops:auto`; the
+marker comment that names it starts its expiry clock anew.
+
+With `backlog-arm` `on` (or `bugs` for bugs alone while steps and TODO items stay dry; `off` by default) a start is
 `pickup seed bl-<slug> --file <brief> --no-start`, then `dispatch <branch> --repo <repo>` (`--needs landings`
 for a bug, queueing cleanly if no host's landing switch is on): unpinned,
 normal, under `REGATTA_UNATTENDED` with `DISPATCH_DEPTH` one below `DISPATCH_MAX_DEPTH`, so the run

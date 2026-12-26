@@ -396,13 +396,13 @@ process.stdout.write(view.html());
                 self.assertIn("Needs your word · 1</h2>", rendered.stdout)
                 self.assertIn("Waiting on: failed attempt; needs you", rendered.stdout)
                 self.assertNotIn("Waiting on: existing fix", rendered.stdout)
-                self.assertIn("Cost from: backlog linear prior. Run hours", rendered.stdout)
+                self.assertIn("Cost from: landed fix prior, 0 of 10 read. Run hours", rendered.stdout)
         self.assertEqual(self.git("status", "--short"), "")
 
     def test_card_names_where_its_cost_came_from(self):
         sizes = {"m": {"n": 9, "priced_n": 9, "cost_list": 30.0, "cost_eff": 1.5}}
         prior = dict(b.PRIORS, sizes=sizes, sizes_n=9, sizes_date="2026-12-13")
-        i = {"key": "bug:x", "project": "harbor", "kind": "bug", "title": "x", "source": "bug", "tier": None, "human": False,
+        i = {"key": "x", "project": "harbor", "kind": "proposal", "title": "x", "source": "proposal", "tier": None, "human": False,
              "lines": 450, "decisions": 0, "group": "word", "rank": 1, "shown": True}
         i["est"] = b.estimate(i, prior, .01, {})
         doc = dict(b.empty("ok"), items=[i])
@@ -647,6 +647,20 @@ process.stdout.write(window.BACKLOG_VIEW({D: () => doc, esc: x => String(x == nu
         self.assertEqual([w["shown"] for w in words], [True, True, False, True])
         self.assertNotIn("approvable", b.ITEM_FIELDS)
 
+    def test_a_small_held_bug_is_asked_before_the_larger_words_whatever_a_fix_costs(self):
+        import backlog_course as bc
+        limits = {k: str(v) for k, v in b.LIMITS.items()}
+        for size, lines in (("xs", 20), ("s", 100)):   # an s bug ties a TODO word's lines
+            bug = dict(self.approvable_bug(), lines=lines, size=size)
+            items = [bug] + [b.item("demo", "todo", "_demo:TODO.md[%02d]" % n, "decide %d" % n, decisions=1) for n in range(12)]
+            for i in items:
+                i["est"] = b.estimate(i, b.PRIORS, .01, {})
+            self.assertGreater(bug["est"]["cost_list"], items[1]["est"]["cost_list"])
+            b.rank(items, limits)
+            asked = bc.choose({"items": items, "limits": limits}, {"asked": {}, "numbers": {}, "next_id": 1, "words": {}}, 1_800_000_000)
+            self.assertEqual(len(asked), 10)
+            self.assertEqual((asked[0][0]["key"], bug["shown"]), (bug["key"], True), size)
+
     def test_s19_r6_refusals_make_no_approvable_bug(self):
         cases = [
             ("Reversible is not yes", {}, dict(body="Repo: demo\nSize: m\nAuto: yes\nKey: route-fix\n\nEvidence\n")),
@@ -807,7 +821,7 @@ process.stdout.write(window.BACKLOG_VIEW({D: () => doc, esc: x => String(x == nu
             i["est"] = b.estimate(i, b.PRIORS, .01, {})
         b.rank(r.items, {k: str(v) for k, v in b.LIMITS.items()})
         self.assertEqual([i["kind"] for i in r.items[:3]], ["bug", "bug", "step"])
-        self.assertEqual([i["est"]["lines"] for i in r.items if i["kind"] == "bug"], [20, 100, 400, 1081])
+        self.assertEqual([i["est"]["lines"] for i in r.items if i["kind"] == "bug"], [100, 20, 400, 1081])   # one price: by key; words by lines
 
     def test_bugs_pr_read_selects_labels_and_remote_issue_brief(self):
         r = self.bugs([[self.bug()]])

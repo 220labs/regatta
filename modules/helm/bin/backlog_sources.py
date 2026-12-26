@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path
 
+import backlog_bugs
 from backlog import (STEP_FIELD, citations, item, load_peer, peer_read, read_json, run)
 
 BRIEF_STEPS = re.compile(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)", re.M)
@@ -110,6 +111,8 @@ def bug_judgement(v, head, labels, repo):
     """One logbook bug's standing from its head, its labels and the desk's newest verdict on it:
     (failed, takeable, word, desk line, wait reason). Split out of Sources.bugs for the length ratchet."""
     size = head.get("Size")
+    state = desk_state(head, labels, v)
+    latent, held = state == "latent", state == "held"
     # S7's row names `target` and leaves it None when the desk refused the place; rows before S7 and alarm rows
     # carry no `target` at all, and are reduced like a verdict on an earlier Repo (the narrow round's review)
     placeless = bool(v) and not v.get("error") and "target" in v and v["target"] is None
@@ -124,14 +127,15 @@ def bug_judgement(v, head, labels, repo):
     # only vetoes. An unarmed desk logs `takeable` with no label (laid false), and a label the owner removed
     # leaves that verdict newest (S9's landing review).
     labelled = "ops:takeable" in labels
-    takeable = safe and labelled and not failed and not waits and not v.get("error") and not v.get("unlabel") and (
+    # backlog-flow S5: a latent bug only rides and a held one starts on an approve alone, whatever label the desk left
+    takeable = safe and labelled and not latent and not held and not failed and not waits and not v.get("error") and not v.get("unlabel") and (
         not v or v.get("target") == repo and (v.get("takeable") is True or v.get("rung") == 1))
     confirmed = v.get("takeable") is True and not labelled and v.get("target") == repo
     unlaid = confirmed and not v.get("laid") and not v.get("label_error")
     desk = ("desk verdict unread" if not v or v.get("error") or v.get("rung") is None else
             "rung %s · %s · %s" % (v["rung"], v.get("would") or "unread", v.get("rung_why") or "")) \
         if v or not takeable else "takeable (ops:takeable)"
-    wait = ("failed attempt; needs you" if failed else "; ".join(waits) if waits else
+    wait = ("failed attempt; needs you" if failed else backlog_bugs.LATENT_WHY if latent else backlog_bugs.HELD_WHY if held else "; ".join(waits) if waits else
             "Size unread" if size not in BUG_LINES else "Auto, Size or Reversible needs your word" if not safe else
             "desk verdict unread" if v.get("error") else "desk refused its place" if placeless else
             "desk must judge current Repo" if v and v.get("target") != repo else
@@ -141,9 +145,49 @@ def bug_judgement(v, head, labels, repo):
             "desk's label since removed" if confirmed else
             "second desk verdict a day apart" if v.get("rung") == 1 else
             "desk verdict unread" if not v else v.get("rung_why") or "desk review")
-    word = failed or not safe or v.get("rung") in (2, 3, 4) or any(
+    if latent:   # no word starts it either: it is asked nothing
+        return failed, False, False, desk, wait
+    word = failed or held or not safe or v.get("rung") in (2, 3, 4) or any(
         caps.get(k, "ok") != "ok" for k in APPROVE_OVERRIDES)
     return failed, takeable, word, desk, wait
+
+
+def desk_state(head, labels, v):
+    """"held", "latent" (R3, R9: a class B bug, or one the desk's valve moved) or None, by the order lighthouse's
+    ops_bound state_of keeps: a held or failed label or an importance of 4 or 5, class B, an import, and what outranks a
+    `latent` label on class A: a head or a verdict that asks the owner's word (with no such label bug_judgement asks it
+    and says which). The desk writes its labels only once armed, so a bug is read here as it would be labelled."""
+    cls = str(head.get("Class") or "").split(" ")[0].strip(".,;:").upper()
+    judged = v.get("labels") if isinstance(v.get("labels"), dict) else {}
+    if labels & {"held", "ops:failed"} or judged.get("importance") in ("4", "5"):
+        return "held"
+    if cls == "B":
+        return "latent"
+    if "latent" not in labels or "imported" in labels:
+        return "held" if "imported" in labels else None
+    size, *yes = [str(head.get(k) or "").split(" ")[0].strip(".,;:").lower() for k in ("Size", "Auto", "Reversible")]
+    asks = size not in ("xs", "s") or yes != ["yes", "yes"] or judged.get("cost") in ("m", "l") \
+        or any(" unread" not in str(x) for x in v.get("held") or [])
+    return "held" if asks else "latent"
+
+
+def latent_refusal(ops, v, row, repo, filers):
+    """Why a latent bug may not ride, or None. The desk never judges one, so its rung 1 refusals are read here: a held
+    class in its text, a filer neither the machine account nor the owner, and what an older verdict of it said, its
+    refused caps among them but those on the room of a day or a week, which the lead's start meets."""
+    scan, filer_of = getattr(ops, "held_classes", None), getattr(ops, "filer_of", None)
+    if not callable(scan) or not callable(filer_of):
+        return "held classes or its filer unread"
+    held = scan(str(row.get("title") or "") + "\n" + str(row.get("body") or ""), None) or v.get("held")
+    if held:
+        return "held: %s" % ", ".join(str(x) for x in held)
+    if filer_of(row, *filers) not in ("self", "owner"):
+        return "filed by neither the machine account nor the owner"
+    caps = v.get("caps") if isinstance(v.get("caps"), dict) else {}
+    if v and (v.get("error") or v.get("rung") not in (None, 1) or v.get("target", repo) != repo
+              or any(x != "ok" for k, x in caps.items() if k not in ROOM_WINDOW)):
+        return "the desk's last verdict on it is not the unattended class"
+    return None
 
 
 # The desk's caps an owner's approve overrides (S19): the unattended class's own, rung 1's alone in ops' judge_caps
@@ -317,6 +361,7 @@ class Sources:
     def __init__(self, common, fence, repos=None, fetch_entries=False):
         self.common, self.fence, self.fetch_entries = common, fence, bool(fetch_entries)
         self.states, self.docs, self.items, self.sea, self.takeable = {}, {}, [], set(), {}
+        self.filed = {}   # {project: (ts, takeable bugs filed in 7 days)}, the desk's newest count
         self.sea_by = {}   # key -> what read it at sea (a branch's name, `pr:<head>`): the starter's retry road reads it
         self.ideas_whole = False   # the ideas' source answered, be some notes without a proposal
         self.repos = {}
@@ -580,7 +625,7 @@ class Sources:
         except (OSError, UnicodeError):
             self.states["bug_verdicts"] = "unread (the desk's local verdict log is unavailable)"
             return {}
-        out = {}
+        out, counts = {}, {}
         self.states["bug_verdicts"] = "ok"
         for line in lines:
             try:
@@ -588,11 +633,29 @@ class Sources:
             except ValueError:
                 self.states["bug_verdicts"] = "some verdict rows unread"
                 continue
-            if isinstance(row, dict) and isinstance(row.get("key"), str) and "amends" not in row:
+            if isinstance(row, dict) and row.get("event") == "bound" and isinstance(row.get("bound_of"), str) \
+                    and isinstance(row.get("ts"), (int, float)):
+                counts[row["bound_of"]] = (row["ts"], row.get("filed_week"))   # the desk's counts of a repo, its newest row
+            elif isinstance(row, dict) and isinstance(row.get("key"), str) and "amends" not in row:
                 key = issue_identity(row["key"])
                 out.pop(key, None)
                 out[key] = row  # append order breaks whole-second ties; cost amendments are no verdict
+        # each name's identity once: the log holds a row an hour of each. Two names can be one repo (a sub-folder's key since
+        # dropped): the newest row stands, and of one pass's the repo's own, the shorter name
+        for name, count in sorted(counts.items(), key=lambda c: -len(c[0])):
+            repo = self.repo_identity(name)
+            if repo and not self.fence.key_hidden(repo) and count[0] >= self.filed.get(repo, count)[0]:
+                self.filed[repo] = count
         return out
+
+    def bug_words(self, wait, latent, *road):
+        """(approve_why, approve_waits, approvable, wait) of a bug that WAITs so: no word starts a LATENT one, and a held
+        one that no approve starts as it stands (ROAD, approve_road's arguments) says why, not that one would."""
+        never, waits, approvable = (backlog_bugs.LATENT_WHY, None, False) if latent else self.approve_road(*road)
+        why = never if never or approvable else "the desk's verdicts are unread"
+        if wait == backlog_bugs.HELD_WHY and not approvable:
+            wait = why if why.startswith("held: ") else "held: " + why
+        return why, waits, approvable, wait
 
     def approve_road(self, ops, row, filers, v, head, repo, outside):
         """(never, waits, approvable) for one bug (S19): a bug outside the unattended class (OUTSIDE) that an owner's
@@ -677,17 +740,19 @@ class Sources:
                 takeable, wait = False, "the desk's verdicts are unread"
             num = row["number"] if isinstance(row.get("number"), int) and not isinstance(row.get("number"), bool) else None
             node_id = row.get("node_id") if isinstance(row.get("node_id"), str) and row.get("node_id").strip() else None
-            never, waits, approvable = self.approve_road(ops, row, filers, v, head, repo, word and not takeable)
+            latent = desk_state(head, labels, v) == "latent"
+            approve_why, waits, approvable, wait = self.bug_words(
+                wait, latent, ops, row, filers, v, head, repo, word and not takeable)
             i = item(repo, "bug", key, str(row.get("title") or ref), lines=BUG_LINES.get(size),
                      size=size if size in BUG_LINES else None, approvable=approvable,
-                     approve_why=never if never or approvable else "the desk's verdicts are unread", approve_waits=waits,
+                     approve_why=approve_why, approve_waits=waits,
                      class_sails=not word, decisions=int(word), blocked=not takeable and not approvable,
                      blocked_why=wait if not takeable and not word else None, word_why=wait if word else None,
                      failed_attempt=failed, at_sea=not failed and "ops:auto" in labels,
-                     labelled_takeable="ops:takeable" in labels,
+                     labelled_takeable="ops:takeable" in labels, latent=latent,
+                     latent_why=latent_refusal(ops, v, row, repo, filers) if latent else None,
                      issue_ref=ref, issue_url="https://github.com/" + slug + "/issues/" + str(row["number"]),
-                     desk_verdict=desk, wait_why=wait,
-                     takeable=bool(takeable), node_id=node_id, issue_slug=slug, issue_number=num,
+                     desk_verdict=desk, wait_why=wait, takeable=bool(takeable), node_id=node_id, issue_slug=slug, issue_number=num,
                      issue_key=sid if re.fullmatch(r"[\w-]{1,24}", sid) else None,
                      issue_auto=head.get("Auto"), issue_reversible=head.get("Reversible"),
                      issue_where=head.get("Where"), done_means=head.get("Done means"),

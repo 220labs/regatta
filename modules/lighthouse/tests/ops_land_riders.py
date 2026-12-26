@@ -963,6 +963,37 @@ p = mkpass(o, T0 + 8000, False, bugs)
 p.one("log#12", bugs["log#12"], TARGET)
 check((o.writes, sorted(e["event"] for e in p.events if e["event"] == "would")[:1]), ([], ["would"]), "no write, a would row")
 
+print("fix_costs (backlog-flow S5): what helm's starter prices a landed fix by")
+with tempfile.TemporaryDirectory() as d:
+    old, now = os.environ["USAGE_DATA"], datetime.datetime(2026, 12, 20, 12).timestamp()
+    FIX = "claude/h/2026-12-%02d-bl-bug-%d-x"
+
+    def day(host, name, *rows):
+        p = Path(d) / host / "calls" / (name + ".csv")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("title,skill,branch,cost\n" + "".join("%s,%s,%s,%s\n" % r for r in rows))
+
+    os.environ["USAGE_DATA"] = d
+    try:
+        day("h1", "2026-12-10", ("a build", "", FIX % (10, 1), 20), ("a build", "", FIX % (9, 2), 50), ("x", "", "claude/h/2026-12-10-other", 9))
+        day("export/h1", "2026-12-10", ("a stale copy", "", FIX % (10, 1), 900))
+        day("export/h2", "2026-12-10", ("x", "", "claude/h/2026-12-10-other", 1))
+        day("h4", "2026-12-14", ("a build", "", FIX % (13, 7), 12), ("/finish it", "", FIX % (13, 7), 1))   # its 12-13 is unread
+        day("h1", "2026-12-15", ("more of it", "", FIX % (13, 7), 2))
+        day("export/h2", "2026-12-11", ("/finish it", "", FIX % (10, 1), 10.5), ("more", "wharf:finish", FIX % (11, 3), 4), ("fix the finish loop", "code-review", FIX % (11, 4), 7),
+            ("\u201c/finish claude/h/x", "code-review", FIX % (11, 6), 3))
+        got = ops_land.fix_costs(None, now - 30 * 86400)
+        check(got, {FIX % (10, 1): (30.5, True), FIX % (11, 3): (4.0, True), FIX % (11, 4): (7.0, False), FIX % (11, 6): (3.0, True)},
+              "each fix branch over every host, a landing told by the finish skill or a /finish session, one begun before the first day of a host it ran on left out")
+        check(sorted(ops_land.fix_costs(None, datetime.datetime(2026, 12, 12, 12).timestamp())), [FIX % (11, 3), FIX % (11, 4), FIX % (11, 6)],
+              "one begun before the window is left out")
+        day("h3", "2026-12-12", ("a", "", FIX % (12, 5), "much"))
+        check(ops_land.fix_costs(None, now - 30 * 86400), None, "a cost that does not read: unread, never a cheaper fix")
+        os.environ["USAGE_DATA"] = d + "/none"
+        check(ops_land.fix_costs(None, 0), None, "no usage data: unread")
+    finally:
+        os.environ["USAGE_DATA"] = old
+
 print()
 if fails:
     print("ops_land_riders: %d FAILED" % fails)

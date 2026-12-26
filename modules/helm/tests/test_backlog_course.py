@@ -15,6 +15,7 @@ from unittest.mock import ANY, patch
 
 import test_backlog as fixtures
 import backlog_course as c
+import backlog_start as st
 import backlog_answer_cases as answer_cases
 import backlog_row_cases as row_cases
 
@@ -564,6 +565,14 @@ class Course(unittest.TestCase):
                 self.publish(self.only_args(**kw))
                 self.assertEqual(path.exists(), cached)
 
+    def test_a_typed_publish_ranks_by_what_the_bugs_line_has_spent(self):   # backlog-flow S5
+        rows = [{"key": "bug:x", "kind": "bug", "at": self.now}]
+        for read, want in ((dict(return_value=rows), {"started": rows}), (dict(side_effect=st.Refused("torn")), {"started": []})):
+            with self.subTest(want), patch.object(b, "build", return_value=copy.deepcopy(self.doc)) as build, \
+                    patch.object(st, "started_rows", **read):
+                c.built(self.only_args(only=None), self.state, None, None, None, self.now)
+                self.assertEqual({k: v for k, v in build.call_args.kwargs.items() if k == "started"}, want)
+
     def test_off_page_idea_hold_uses_consistent_go_lease(self):
         self.check_off_page_idea_word("hold")
 
@@ -1078,7 +1087,7 @@ class Course(unittest.TestCase):
         for _ in range(2):
             items = copy.deepcopy(raw)
             for i in items:
-                i["est"] = {"cost_list": 1}
+                i["est"] = {"cost_list": 1, "lines": i["lines"]}
             c.constrain(items, state, self.now)
             b.rank(items, limits)
             self.assertFalse(items[1]["shown"])

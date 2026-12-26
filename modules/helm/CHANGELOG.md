@@ -42,6 +42,16 @@
   after all decisions are chosen; keeps sweep unread sets (`orphan_repos`, `orphan_branches`) separate from `lander_repos`
   via `stalls_tick.orphan_gap` so `pr stuck` and `upkeep` are untouched; updates `stucklib.commit_of` and `_branch_tip`.
   `tests/lander_tick_cases.py`.
+- backlog-flow S5 (2026-12-25): a bug start spends the bugs' own weekly line, `helm/bug-week-list-usd` (735), at the median
+  landed fix of the usage records ($35 until ten are read), no longer the steps' envelope at a size's prior. The
+  unattended starts a day follow the desk's 7-day mean of takeable filings up to that line, and an unread count starts none.
+  Leads go by `Seen again` comments, then by the bugs on their file. A latent bug (class B, or labelled) rides only, after
+  the takeable ones; one labelled `held` starts on an approve alone, whatever other label it has. Under `helm/backlog-arm on`
+  a sailing item that starts nothing, a step the spent envelope holds too, gives its slot to the next ready bug, and two bug starts tried and refused in a pass, under
+  `bugs` too, leave the ready bugs behind them, and the seeds to retry, for the next pass.
+- Each pull request of the starter's bug runs gets `ops:auto`, a day on where the desk may follow the bug and label it
+  first: none of the 64 merged between 2026-12-07 and 2026-12-25 had it, since the desk
+  labels only those of the bugs it follows, and a bug that never wore `ops:takeable` is none.
 - park-wakes-redo S13 (2026-12-25): `lander_tick.py` reads the lander's roads `stop` and `restart`, which the queue's sweep
   alone puts. The tick picks neither, and starts neither if a stall names one.
 - backlog-flow S6 (2026-12-18): the board's Reports Day report (`helm_render.py`'s `DAY_ALLOW` and `board.js`'s

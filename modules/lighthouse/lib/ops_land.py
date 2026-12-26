@@ -666,22 +666,63 @@ def branch_cost(o, branch, since):
     """The list USD the usage data's day CSVs hold for `branch` from the day before epoch `since` on (a zone's edge),
     each host's folder once (its own over an export's copy), or None when the folder is unread. Claude's calls only:
     a vendor builder's run is priced elsewhere (the report's S17)."""
-    data = usage_data(o)
-    if data is None or not Path(data).is_dir():
+    files = _day_files(o, since)
+    return None if files is None else round(sum(_csv_cost(f, branch) for f in files), 6)
+
+
+FIX_BRANCH = re.compile(r"claude/[^/]+/(\d{4}-\d\d-\d\d)-bl-bug-[1-9]\d*-[\w-]+")   # the backlog starter's topic
+
+
+def fix_costs(o, since):
+    """{branch: (list USD, whether a landing's rows are among them)} of each fix branch made since epoch SINCE, over the
+    files branch_cost reads (a landing: a row of the finish skill, or of a session that opened with /finish), or None when the folder is unread:
+    what helm's starter prices a fix by (backlog-flow S5). A branch older than the first day read of a host
+    that holds rows of it is left out, its first days there being unread. Claude's calls only, as branch_cost: a vendor
+    builder's fix counts its landing here."""
+    files, out, first, partial = _day_files(o, since), {}, {}, set()
+    if files is None:
         return None
-    day0 = datetime.datetime.fromtimestamp(since - 86400).strftime("%Y-%m-%d")
-    hosts, total = {}, 0.0
+    for f in files:
+        first[f.parent] = min(f.stem, first.get(f.parent, f.stem))
+    for f in files:
+        try:
+            with open(f, newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    m = FIX_BRANCH.fullmatch(row.get("branch") or "")
+                    if m and m.group(1) < first[f.parent]:
+                        partial.add(row["branch"])
+                    elif m:
+                        usd, landing = out.get(row["branch"], (0.0, False))
+                        landing = landing or (row.get("skill") or "").split(":")[-1] == "finish" \
+                            or (row.get("title") or "").lstrip("\u201c\"' ").startswith("/finish")
+                        out[row["branch"]] = (usd + float(row.get("cost") or 0), landing)
+        except (OSError, ValueError, csv.Error):   # an undecodable byte is a ValueError too
+            return None   # a day missing from the sums would read as cheaper fixes
+    return {branch: cost for branch, cost in out.items() if branch not in partial}
+
+
+def _day_of(at):
+    return datetime.datetime.fromtimestamp(at - 86400).strftime("%Y-%m-%d")
+
+
+def _day_files(o, since):
+    """The usage data's day CSVs from the day before epoch SINCE on, each host's folder once, or None when unread."""
+    data = usage_data(o)
+    if data is None:
+        return None
+    day0 = _day_of(since)
+    hosts, out = {}, []
     try:   # a share that answers its stat and refuses its listing (a stale mount, a mode) is a cost unread, never a crash
+        if not Path(data).is_dir():
+            return None
         for root in (Path(data) / "export", Path(data)):   # the export first, so a host's own folder replaces its copy
             if root.is_dir():
                 hosts.update({h.name: h / "calls" for h in root.iterdir() if h.name != "export" and (h / "calls").is_dir()})
         for _, calls in sorted(hosts.items()):
-            for f in sorted(calls.glob("*.csv")):
-                if re.fullmatch(r"\d{4}-\d\d-\d\d", f.stem) and f.stem >= day0:
-                    total += _csv_cost(f, branch)
+            out += [f for f in sorted(calls.glob("*.csv")) if re.fullmatch(r"\d{4}-\d\d-\d\d", f.stem) and f.stem >= day0]
     except OSError:
         return None
-    return round(total, 6)
+    return out
 
 
 def _csv_cost(f, branch):

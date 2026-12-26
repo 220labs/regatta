@@ -18,9 +18,10 @@ from pathlib import Path
 import helmlib
 
 GROUPS = ("sailing", "ready", "word", "blocked", "at_sea")
-LIMITS = {"decisions-week": 10, "grace": 60, "week-list-usd": 300,
+LIMITS = {"decisions-week": 10, "grace": 60, "week-list-usd": 300, "bug-week-list-usd": 735,
           "project-share": "equal", "queue-max": 2, "starts-pass": 2, "todo-starts": 1,
           "arm": "off", "model": "off"}
+LIMIT_KEYS = {"bug-week-list-usd": "helm/bug-week-list-usd"}   # a limit whose key is not helm/backlog-<name>
 PRIORS = {"version": 1, "source": "backtest 2026-11-06: 297 measured landings, 46 joined by tier",
           "lines": {"worker": 635, "sr-worker": 1081, "human": 0, "todo": 100, "proposal": 400},
           "fixed_list": 12.0, "per_line_list": 0.018, "week_point_list": 27.7572,
@@ -122,7 +123,7 @@ def limit_value(name, common=None):
     if name not in LIMITS:
         raise ValueError("unknown backlog limit")
     c = common or helmlib._common()
-    words, why = c.config_read("helm/backlog-" + name)
+    words, why = c.config_read(LIMIT_KEYS.get(name, "helm/backlog-" + name))
     if why:
         raise ValueError("backlog limit unreadable")
     value = " ".join(words).strip() if words else str(LIMITS[name])
@@ -147,7 +148,7 @@ def limit_value(name, common=None):
     else:
         if not re.fullmatch(r"\d+(?:\.\d+)?", value) or not math.isfinite(float(value)):
             raise ValueError("backlog limit must be a finite nonnegative number")
-        if name != "week-list-usd" and not value.isdigit():
+        if name not in ("week-list-usd", "bug-week-list-usd") and not value.isdigit():
             raise ValueError("backlog count must be an integer")
     return value
 
@@ -702,6 +703,17 @@ def _arm_row(arms, arm, vendor):
     return None, None
 
 
+def _fix_cost(prior, runs_n, claude_ratio):
+    """A bug's price with no arm named, whatever its size: the median landed fix (backlog_bugs.read_price)."""
+    import backlog_bugs
+    usd, n = prior.get("fix_price") or (backlog_bugs.FIX_PRIOR, 0)
+    cost, read = round(usd * runs_n, 2), n >= backlog_bugs.FIX_MIN
+    basis = "measured" if read else "prior"
+    return (cost, basis, "median landed fix, n %d" % n if read else "landed fix prior, %d of %d read" % (n, backlog_bugs.FIX_MIN),
+            None if claude_ratio is None else round(cost * claude_ratio, 4), "unmeasured" if claude_ratio is None else basis,
+            "cost ratio unread" if claude_ratio is None else "cost ratio x %.4f" % claude_ratio)
+
+
 def _est_cost(human, default_arm, vendor, ab_key, ab_row, band_row, prior, n, runs_n, date_tag, arm_ratio, claude_ratio):
     """A named arm (`claude` included) prices from its own row; no arm named prices from the band's fleet mix,
     its effective figure trim's own per-provider median, never the mixed list at Claude's ratio."""
@@ -824,7 +836,8 @@ def estimate(i, prior, ratio, ci, *, runs=None, arm=None, money=None, asks=None,
     ab_key, ab_row = _arm_row(band_arms, chosen_arm, vendor)
     ao_key, ao_row = _arm_row(top_arms, chosen_arm, vendor)
     date_tag = " (%s)" % prior["sizes_date"] if prior.get("sizes_date") else ""
-    cost, cost_basis, cost_from, cost_eff, eff_basis, eff_from = _est_cost(
+    cost, cost_basis, cost_from, cost_eff, eff_basis, eff_from = _fix_cost(prior, runs_n, claude_ratio) \
+        if i.get("kind") == "bug" and default_arm and not human else _est_cost(
         human, default_arm, vendor, ab_key, ab_row, band_row, prior, n, runs_n, date_tag, arm_ratio, claude_ratio)
     vtok, vt_basis, vt_from = _est_vendor(
         human, vendor, provider, ab_key, ab_row, ao_key, ao_row, runs_n, arm_ratio, date_tag)
@@ -887,11 +900,8 @@ def lifted(limits, extra):
     return out
 
 
-def rank(items, limits):
-    projects = sorted({i["project"] for i in items})
-    # `ideas` with no real item is where homeless and guarded ideas wait: none can sail, so it takes no share
-    real = {i["project"] for i in items if not (i["kind"] == "idea" and i["project"] == "ideas")}
-    envelope = float(limits["week-list-usd"])
+def split(projects, real, limits, envelope):
+    """{project: its share of ENVELOPE} by helm/backlog-project-share's weights, among the REAL ones of PROJECTS."""
     weights = dict(x.split("=") for x in limits["project-share"].split(",")) if limits["project-share"] != "equal" else {}
     # a project the line does not name weighs the named average, whatever their scale (`a=0.7,b=0.3`
     # or `a=70,b=30`), never weight 1 against fractions; a line naming one project is so the same as equal
@@ -904,9 +914,24 @@ def rank(items, limits):
     share = {p: envelope * (weights.get(p, 0.0) / total) for p in projects}
     if not all(math.isfinite(s) for s in share.values()):
         raise ValueError("backlog calculated shares must be finite")
-    spent = {p: 0.0 for p in projects}
+    return share
+
+
+def rank(items, limits, line=None):
+    """Group and order ITEMS in place; each project's row. A bug spends the bugs' line and no envelope (backlog-flow S5).
+    LINE, the starter's backlog_bugs.Line, bounds the slots its bugs hold to what they may start now: a bug whose line or
+    day is spent waits in ready, and the step behind it sails."""
+    import backlog_bugs
+    projects = sorted({i["project"] for i in items})
+    # `ideas` with no real item is where homeless and guarded ideas wait: none can sail, so it takes no share
+    real = {i["project"] for i in items if not (i["kind"] == "idea" and i["project"] == "ideas")}
+    envelope = float(limits["week-list-usd"])
+    share, bug_share = split(projects, real, limits, envelope), backlog_bugs.shares(items, limits)
+    near, spent, bug_spent = backlog_bugs.mates(items), {p: 0.0 for p in projects}, {p: 0.0 for p in projects}
+    free = {p: line.free(p) if line else math.inf for p in bug_share}
+    bugs_left = int(limits["todo-starts"]) if line else math.inf   # what one pass starts of them
     pools = {p: sorted([i for i in items if i["project"] == p and i["class_sails"] and not i["decisions"]
-                       and not i["blocked"] and not i["at_sea"]], key=lambda i: (i["kind"] != "bug", i["est"]["cost_list"], i["key"])) for p in projects}
+                       and not i["blocked"] and not i["at_sea"]], key=lambda i: (i["kind"] != "bug", *backlog_bugs.lead_key(i, near), i["est"]["cost_list"], i["key"])) for p in projects}
     order = []
     while any(pools.values()):
         for p in projects:
@@ -915,13 +940,19 @@ def rank(items, limits):
     room, sailing = envelope, 0
     for n, i in enumerate(order, 1):
         cost, p = i["est"]["cost_list"], i["project"]
-        fits = (spent[p] + cost <= share[p] and cost <= room and sailing < int(limits["starts-pass"])
-                and sailing < int(limits["queue-max"]))
+        bug = i["kind"] == "bug"
+        fits = ((free[p] > 0 < bugs_left and bug_spent[p] + cost <= bug_share[p] + 1e-9 if bug else spent[p] + cost <= share[p] and cost <= room)
+                and sailing < int(limits["starts-pass"]) and sailing < int(limits["queue-max"]))
         i["rank"], i["group"] = n, "sailing" if fits else "ready"
         if fits:
             sailing += 1
-            spent[p] += cost
-            room -= cost
+            if bug:
+                bug_spent[p] += cost
+                free[p] -= 1
+                bugs_left -= 1
+            else:
+                spent[p] += cost
+                room -= cost
     for i in items:
         if i["at_sea"]:
             i["group"] = "at_sea"
@@ -931,9 +962,10 @@ def rank(items, limits):
             i["group"] = "word"
         elif "group" not in i:
             i["group"] = "blocked"
-    # an unread step status is a doc to fix, not a decision: it ranks after every real word
+    # an unread step status is a doc to fix, not a decision: it ranks after every real word. By lines, not cost: every
+    # bug costs a landed fix, so by cost ten small TODO words would keep a small held bug's approve from being asked
     words = sorted((i for i in items if i["group"] == "word"), key=lambda i: (i.get("word_why") == "step status unread", i["kind"] != "step", i["human"],
-                                                                                i["est"]["cost_list"], i["key"]))
+                                                                                i["est"]["lines"], i["kind"] != "bug", i["key"]))
     for n, i in enumerate(words):
         i["rank"] = n + 1
     mark_shown(words, limits)
@@ -1113,7 +1145,7 @@ def refence(doc, fence):
 
 
 def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetch_entries=False, bar=None, extra=0,
-          preview=None):
+          preview=None, started=None):
     """The public backlog. KEEP, a dict, also receives the applied doc before its projection (`raw`, with each read
     repo's root under `roots`) and the fence: the starter judges a start by fields the page never shows. BAR, the
     starter's, is item, root, CI lanes -> why it could never start the item, or None: such an item is blocked before
@@ -1130,7 +1162,8 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
     if fence.blind:
         return empty("repository guards unreadable; every source fenced")
     limits = {k: limit_value(k, common) for k in LIMITS}
-    prior = priors(common)
+    import backlog_bugs
+    prior = dict(priors(common), fix_price=backlog_bugs.read_price(common))
     sources = Sources(common, fence, repos, fetch_entries=fetch_entries)
     state = backlog_course.load() if course_state is None else course_state
     now = dt.datetime.now(dt.timezone.utc).timestamp()
@@ -1164,7 +1197,10 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
             if why:   # `barred` (never public): blocked even where the item owes a word, so no page asks for one
                 i.update(blocked=True, blocked_why=why, barred=True)
     lift = lifted(limits, extra)
-    projects = rank(items, lift)
+    line = {"week": float(limits["bug-week-list-usd"]), "share": backlog_bugs.shares(items, limits), "price": prior["fix_price"][0], "priced": prior["fix_price"][1],
+            "inflow": backlog_bugs.inflow(sources.filed, now)}
+    started = getattr(bar, "started", started)   # the start record: what the bugs' line has spent (STARTED where no BAR is)
+    projects = rank(items, lift, None if started is None else backlog_bugs.line_of({"bug_line": line}, started, now))
     acc = {k: prior.get("accuracy", {}).get(k) for k in PRIORS["accuracy"]}
     if prior.get("sizes_n") is not None:
         acc["sizes_n"] = prior["sizes_n"]
@@ -1174,7 +1210,7 @@ def build(repos=None, scope=None, course_state=None, fence=None, keep=None, fetc
                    "counts": {g: sum(i["group"] == g for i in items) for g in GROUPS},
                    "counts_real": {g: sum(i["group"] == g for i in items) for g in GROUPS}, "items_real": len(items),
                    "fenced": {"repos": len(fence.fenced_repos), "items": fence.fenced_items}, "items": items,
-                   "projects": projects, "limits": limits, "accuracy": acc,
+                   "projects": projects, "limits": limits, "accuracy": acc, "bug_line": line,   # raw alone, never public
                    "sources": sources.states,
                    "budgets": {"attention": {"allowance_decisions": int(limits["decisions-week"]), "used_decisions": None},
                                "tokens": {"auto_list_week": float(limits["week-list-usd"]), "auto_list_used": None, "in_flight_list": None, "ratio": ratio},
@@ -1273,7 +1309,8 @@ def command(args):
         return backlog_course.publish(args) if action == "publish" else backlog_course.narrow(args)
     if args.limit:
         try:
-            value = bug_group_max() if args.limit == GROUP_KEY else limit_value(args.limit.removeprefix("helm/backlog-"))
+            value = bug_group_max() if args.limit == GROUP_KEY else limit_value(
+                {v: k for k, v in LIMIT_KEYS.items()}.get(args.limit) or args.limit.removeprefix("helm/backlog-"))
         except ValueError as e:
             if str(e) == "backlog limit unreadable":
                 raise

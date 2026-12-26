@@ -23,6 +23,10 @@ and start nothing more; a plan, a room or a mode that does not read lifts nothin
 eligible login per arm, the floor, the envelope and the project's share, the TODO starts. The extra starts come from
 the starter's own roads: steps, and TODO items, tidy's C11 candidates among them; a sounding stays Sextant's (its
 queue is the owner's, and its start writes the vault's queue).
+
+A bug start spends the bugs' own weekly line at a landed fix's measured cost, never the envelope, and its unattended starts
+a day follow the desk's count of takeable filings (backlog-flow S5: backlog_bugs). Leads go by sightings, then by the bugs
+on their file that could ride; a latent bug rides only, and a held one starts on the owner's approve alone.
 """
 import contextlib
 import datetime as dt
@@ -42,6 +46,7 @@ from pathlib import Path
 
 import helmlib
 import backlog as b
+import backlog_bugs as bugs
 import backlog_sources as bsrc
 
 TIERS = ("worker", "sr-worker")
@@ -117,7 +122,8 @@ def clip_text(val, cap):
 
 
 SEEN_HEAD = "Seen again: "   # the first words of wharf's `todo-md file` comment on a bug a later filing repeats (S24)
-_SEEN = {}                   # (slug, number) -> the quoted lines: one read an issue a process
+_SEEN = {}                   # (slug, number) -> the comments, None unread: one read an issue a process
+BLIND_MAX = 3                # bugs whose comments did not read before a pass reads no more: each may wait a minute
 SEEN_PAGES = 10              # pages of 100 comments read at most; an issue past them reads as unread
 
 
@@ -127,19 +133,32 @@ def seen_again_lines(i):
     line, marker lines dropped; bug_brief clips them with the rest of the issue's prose under pickup's caps. [] when
     the issue has no comment, no filer is known or PLAN_NO_GH is set; one line saying so when the comments do not read,
     which never holds a start."""
+    got = sightings(i)
+    if got is None:
+        return ["    |", "    | (its Seen again comments did not read)"]
+    out = []
+    for body in got:
+        out.append("    |")
+        out.extend("    | " + ln.replace("\x00", "") if ln.strip() else "    |"
+                   for ln in body.replace("\r\n", "\n").strip().splitlines() if not ln.startswith("<!-- regatta-op:"))
+    return out
+
+
+def sightings(i):
+    """Bug I's `Seen again` comments by its filers, [] where there is nothing to read, None where GitHub did not answer:
+    what seen_again_lines quotes and the leads are ranked by (backlog-flow R14)."""
     n, slug, count = i.get("issue_number"), i.get("issue_slug"), i.get("issue_comments")
     filers = {str(f).lower() for f in i.get("issue_filers") or [] if f}
     if not (type(n) is int and type(count) is int and count > 0 and isinstance(slug, str) and filers) \
             or os.environ.get("PLAN_NO_GH"):
         return []
-    if (slug, n) not in _SEEN:
+    if _SEEN.get((slug, n)) is None:   # one that did not answer is asked again: the rank's read is not the brief's
         _SEEN[(slug, n)] = _seen_read(slug, n, filers)
-    return list(_SEEN[(slug, n)])
+    return _SEEN[(slug, n)]
 
 
 def _seen_read(slug, n, filers):
     gh = os.environ.get("HELM_BACKLOG_GH") or os.environ.get("LIGHTHOUSE_OPS_GH") or "gh"
-    unread = ["    |", "    | (its Seen again comments did not read)"]
     rows = []
     for page in range(1, SEEN_PAGES + 1):   # every page: a busy issue's sighting may sit past its first 100 comments
         try:
@@ -149,21 +168,19 @@ def _seen_read(slug, n, filers):
         except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
             got = None
         if not isinstance(got, list):
-            return unread
+            return None
         rows += got
         if len(got) < 100:
             break
     else:
-        return unread
+        return None
     out = []
     for c in rows:
         body = str(c.get("body") or "") if isinstance(c, dict) else ""
         who = str(((c.get("user") or {}) if isinstance(c, dict) and isinstance(c.get("user"), dict) else {}).get("login") or "")
         if who.lower() not in filers or not body.lstrip().startswith(SEEN_HEAD):
             continue
-        out.append("    |")
-        out.extend("    | " + ln.replace("\x00", "") if ln.strip() else "    |"
-                   for ln in body.replace("\r\n", "\n").strip().splitlines() if not ln.startswith("<!-- regatta-op:"))
+        out.append(body)
     return out
 
 
@@ -172,7 +189,7 @@ def _seen_read(slug, n, filers):
 RIDER_CLIP = {"title": 200, "where": 300, "done_means": 600}
 RIDER_RESERVE = (8, 800)
 # Pooled small-fix medians (15 measured fixes); xs/s labels were not joined.
-# Packing only: backlog_sources.BUG_LINES still prices the reservation.
+# Packing only: a start is charged the landed fix (backlog_bugs), whatever its size.
 BUG_PAIRS = {"xs": (50, 110), "s": (50, 110)}
 
 
@@ -711,7 +728,8 @@ def rider_why(lead, r, file, started=(), now=None):
     made, a refusal within the day, as NOW judges it). It passes the desk's own gate as if it sailed alone: in the
     unattended class only one the desk labelled takeable and lets sail (rung 1, no refused cap, nothing held); outside
     it only beside a lead the owner approved, only `Reversible: yes`, and only one the approve road takes
-    (`approvable`, no `approve_why`: never held, an alarm, unjudged or a stranger's)."""
+    (`approvable`, no `approve_why`: never held, an alarm, unjudged or a stranger's). A latent bug, which the desk never
+    judges, rides by the source's own reading of the same refusals, in the unattended class alone (backlog-flow R3)."""
     if r is lead or r.get("kind") != "bug":
         return "not another bug"
     if "<scope>" in str(r.get("key")) or "<scope>" in str(r.get("project")):
@@ -733,11 +751,15 @@ def rider_why(lead, r, file, started=(), now=None):
         return "a duplicate Key"
     if file not in (r.get("where_files") or []) and not related(lead, r):
         return "its Where names another file, and no Related line links it to the lead"
-    if r.get("blocked"):
+    if r.get("latent") and not bugs.rides_latent(r):
+        return r.get("latent_why") or r.get("blocked_why") or "blocked"   # the Course's hold or kill among them
+    if r.get("blocked") and not r.get("latent"):
         return r.get("blocked_why") or "blocked"   # the Course's hold or kill among them
     why = label_error_why(started, r) or (started_why(started, r, now) if now is not None else None)
     if why:
         return why
+    if r.get("latent"):
+        return None if rider_class(r) else "latent, and outside the unattended class"
     if rider_class(r):
         if not r.get("takeable") or not r.get("class_sails"):
             return r.get("word_why") or "the desk does not let it sail alone (not ops:takeable)"
@@ -773,8 +795,8 @@ def ride_reason(lead, r, file):
 
 def pick_riders(lead, items, limit, taken, started=(), now=None):
     """S23: up to LIMIT open bugs to ride with bug LEAD's start, those its brief holds whole (fit_riders): the
-    unattended class first, then by the backlog's rank (ITEMS' order); none already TAKEN this pass, none with a lead
-    whose Where names no file, and none beside a lead the desk does not follow (one started on the owner's approve
+    unattended class first, its latent bugs last, then by the backlog's rank (ITEMS' order); none already TAKEN this
+    pass, none with a lead whose Where names no file, and none beside a lead the desk does not follow (one started on the owner's approve
     alone, never labelled takeable: until issue [s19-desk-follow] the desk never links or closes it, so its riders
     would read at sea for good). A bug sized above s, or unsized, neither leads nor rides: no measured prior packs it
     (BUG_PAIRS). STARTED and NOW: the start record, as rider_why judges each by it. A rider shares the
@@ -784,7 +806,7 @@ def pick_riders(lead, items, limit, taken, started=(), now=None):
         return []
     order = {id(r): n for n, r in enumerate(items)}
     picks = sorted((r for r in items if r.get("key") not in taken and not rider_why(lead, r, files[0], started, now)),
-                   key=lambda r: (not rider_class(r), order[id(r)]))
+                   key=lambda r: (not rider_class(r), bool(r.get("latent")), order[id(r)]))
     selected = []
     for rider in picks:
         if rider.get("size") not in BUG_PAIRS:
@@ -820,7 +842,8 @@ def guard(i, root):
     if i["at_sea"] and not retry_only_own_seed(i):
         return "at sea"
     if i["kind"] == "bug":
-        # run_pass judges a ready bug only under `bugs`, and an at-sea one only to dispatch its own refused seed again
+        # run_pass judges a ready bug under `bugs`, or under `on` in the place of a sailing item that started nothing before
+        # it, and an at-sea one only to dispatch its own refused seed again
         if i["group"] not in ("sailing", "ready") and not i.get("retry_branch"):
             return "outside sailing"
         if not i.get("takeable"):
@@ -867,8 +890,9 @@ def guard(i, root):
 
 
 class Budget:
-    """The pass's live budgets: the week envelope and each project's share in list dollars, at the estimate of every
-    start of the last week (in flight until its ledger row lands: S2 joins it), the backlog's own queued entries,
+    """The pass's live budgets: the week envelope and each project's share in list dollars, the bugs' own line apart
+    (backlog_bugs.Line), at the estimate of every start of the last week (in flight until its ledger row lands: S2
+    joins it), the backlog's own queued entries,
     the starts and TODO starts of this pass, and under a granted room the slack left once each backlog entry still
     queued past the owner's queue-max is charged as a slack start (D2-A of the S6 fix round: the drain's committed
     count is live runs, so an earlier pass's slack start still in the queue is in no slack the plan reads)."""
@@ -880,7 +904,8 @@ class Budget:
         self.slack = dict(room["slack"]) if granted else {}
         self.charged = {}
         self.share = {p["name"]: p["share_list"] for p in doc.get("projects") or []}
-        recent = [r for r in started if r["at"] > now - WEEK]
+        self.line = bugs.line_of(doc, started, now)
+        recent = [r for r in started if r["at"] > now - WEEK and r.get("kind") != "bug"]
         self.spent = sum(float(r.get("cost_list") or 0) for r in recent)
         self.by_project = Counter()
         for r in recent:
@@ -920,6 +945,8 @@ class Budget:
             return "the backlog's queued entries are at helm/backlog-queue-max%s" % self.lift_note("queue-max")
         if i["kind"] in ("todo", "bug") and self.todos >= int(self.limits["todo-starts"]):
             return "this pass's TODO starts are spent (helm/backlog-todo-starts)"
+        if i["kind"] == "bug":
+            return self.line.refuse(i)
         if self.spent + cost > float(self.limits["week-list-usd"]):
             return "the week's envelope is spent (helm/backlog-week-list-usd)"
         if self.by_project[i["project"]] + cost > float(self.share.get(i["project"], 0)):
@@ -955,23 +982,26 @@ class Budget:
             self.charged[i["key"]] = self.arm_shares(arms)
             for p, need in self.charged[i["key"]].items():
                 self.slack[p] = self.slack.get(p, 0) - need
-        cost = float(i["est"]["cost_list"] or 0)
         self.starts += 1
         self.todos += i["kind"] in ("todo", "bug")
         self.queued += 1
-        self.spent += cost
-        self.by_project[i["project"]] += cost
+        self.charge(i, 1)
 
     def give_back(self, i):
         """A start whose seed refused queued nothing and spent nothing: its slot and money go back for the next item."""
         for p, need in self.charged.pop(i["key"], {}).items():
             self.slack[p] += need
-        cost = float(i["est"]["cost_list"] or 0)
         self.starts -= 1
         self.todos -= i["kind"] in ("todo", "bug")
         self.queued -= 1
-        self.spent -= cost
-        self.by_project[i["project"]] -= cost
+        self.charge(i, -1)
+
+    def charge(self, i, sign):
+        if i["kind"] == "bug":
+            return self.line.move(i, sign)
+        cost = sign * float(i["est"]["cost_list"] or 0)
+        self.spent += cost
+        self.by_project[i["project"]] += cost
 
 
 BRIEF_LINES, BRIEF_CHARS = 60, 4000   # pickup's own caps on a brief (pickup's BRIEF_LINES, BRIEF_CHARS)
@@ -1311,6 +1341,7 @@ def pre_bar(started, now, queue=...):
     run_pass judges each again at the start. A step that could take a slot is also judged
     against the doc's copies on other refs (done_elsewhere), so a step built elsewhere gives its slot away."""
     read = done_reader()
+    blind = []   # a mark each time GitHub did not answer for a bug's comments
 
     def bar(i, root, lanes):
         if queue is not Ellipsis and i["kind"] == "bug" and i.get("failed_attempt"):
@@ -1350,7 +1381,12 @@ def pre_bar(started, now, queue=...):
         if not why and i["kind"] == "step" and i.get("tier") in TIERS and i.get("status") == "not started" \
                 and not i.get("decisions"):
             why = done_elsewhere(i, root, read)
+        if not why and i["kind"] == "bug" and i.get("takeable") and len(blind) < BLIND_MAX:   # R14, for the rank that follows
+            got = sightings(i)
+            blind.extend([1] if got is None else [])
+            i["sightings"] = len(got or [])
         return why
+    bar.started = started   # build() ranks the bugs by what this record leaves of their line
     return bar
 
 
@@ -1484,8 +1520,8 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
     attempt = {"key": i["key"], "branch": None, "project": i["project"], "at": now,
                "cost_list": 0, "kind": i["kind"], "state": "attempting"}
     if i["kind"] == "bug":
-        if i.get("work"):
-            attempt["work"] = i["work"]
+        attempt.update({"work": i["work"]} if i.get("work") else {},
+                       **bugs.start_row(i))
         # for every bug: an empty list is a solo membership a fresh offer may not grow, and with the work unknown too a
         # retry reads its seed's membership here once a rider has left the items
         attempt["rider_items"] = [rider_item(r) for r in riders]
@@ -1536,10 +1572,39 @@ def pass_item(i, root, item_armed, item_budget, dry_budget, started, moved, read
     return row
 
 
+def bug_line_said(doc, why):
+    """The pass's row of the bugs' line, lists where a project is named (a fence word never renames a key)."""
+    d = doc.get("bug_line") or {}
+    return {"week": doc["limits"].get("bug-week-list-usd"), "price": d.get("price"), "priced": d.get("priced"),
+            "price_why": why, "inflow": sorted([p, round(n, 2)] for p, n in (d.get("inflow") or {}).items())}
+
+
 def paused_node(common):
     """A yard node whose own pause stands (yard-node's advice on a red `up`): with no queue home, `dispatch` would run a
     start on this very node, blind to the fleet's queue. On a Mac `off` only turns the queue off, and starts run as before it."""
     return sys.platform != "darwin" and (common.config_read("wharf-runs/queue-repo")[0] or [""])[0].lower() == "off"
+
+
+class Slots:
+    """Which bugs outside Sailing next a pass of arm MODE judges too, inside the same real budget. Under `bugs` rank still
+    hands Sailing slots to dry steps and TODO items, so a takeable bug ranked behind them waits in ready (the landing
+    review's finding). Under `on` a ready one takes the slot of any sailing item that started nothing: rank hands bugs
+    `todo-starts` a pass, and it knows no spent envelope, which stops the steps and no bug (backlog-flow S5). Two starts tried
+    and refused end both, and the retries of refused seeds, judged last: what failed them (GitHub, dispatch) would fail each
+    bug behind them, bar it for a day and spend a retry."""
+
+    def __init__(self, mode):
+        self.mode, self.spare, self.missed = mode, 0, 0
+
+    def admits(self, i):
+        if i["kind"] != "bug" or self.missed >= 2:
+            return False
+        return bool(i.get("retry_branch")) or i["group"] == "ready" and (self.mode == "bugs" or self.mode == "on" and self.spare > 0)
+
+    def done(self, i, verdict):
+        self.missed += i["kind"] == "bug" and verdict in ("refused", "seeded")
+        if i["group"] == "sailing" or i["kind"] == "bug" and i["group"] == "ready":
+            self.spare += (i["group"] == "sailing") - (verdict == "start")
 
 
 def run_pass(args, reads=None, now=None):
@@ -1585,6 +1650,7 @@ def run_pass(args, reads=None, now=None):
         whole = (None if ok else "the Course pass refused: %s" % course) \
             or ("what is at sea did not read (%s)" % ", ".join(unread) if unread else None)
         roots, verdicts, moved = doc.get("roots") or {}, [], set()
+        slots = Slots(arm_mode)
         try:
             group_max = int(b.bug_group_max())
         except ValueError:
@@ -1592,6 +1658,7 @@ def run_pass(args, reads=None, now=None):
         group = {"items": doc["items"], "max": group_max, "taken": set(), "now": now}
         for i in doc["items"]:
             if i["key"] in group["taken"]:
+                slots.done(i, "skip")
                 # S23: a rider of a start this pass (or a lead already started) never starts alone in the same pass
                 verdicts.append({"key": fence.scrub(i["key"]), "verdict": "skip", "why": "rides with a start of this pass"})
                 continue
@@ -1600,12 +1667,10 @@ def run_pass(args, reads=None, now=None):
             if i["kind"] == "bug" and i.get("node_id") and armed:
                 held = retry_of(i, started, queue, roots.get(i["project"]), now)
                 if held:
+                    slots.done(i, "skip")
                     verdicts.append({"key": fence.scrub(i["key"]), "verdict": "skip", "why": fence.scrub(held)})
                     continue
-            # under `bugs` rank still hands Sailing slots to dry steps and TODO items, so a takeable bug ranked behind
-            # them waits in ready; it is judged too, inside the same real budget (the landing review's finding)
-            if i["group"] != "sailing" and not i.get("retry_branch") \
-                    and not (arm_mode == "bugs" and i["kind"] == "bug" and i["group"] == "ready"):
+            if i["group"] != "sailing" and not slots.admits(i):
                 continue
             if i["kind"] == "bug" and i.get("failed_attempt"):   # failed_live: an earlier attempt queued still
                 i["live_run"] = bsrc.bug_queue_live(i, queue)
@@ -1613,8 +1678,14 @@ def run_pass(args, reads=None, now=None):
             item_budget = budget if item_armed or arm_mode != "bugs" else dry_budget
             verdicts.append(pass_item(i, roots.get(i["project"]), item_armed, item_budget, dry_budget,
                                       started, moved, reads, floors, rooms, doc, whole, fence, now, group))
+            slots.done(i, verdicts[-1]["verdict"])
+        by_bug = {i["project"] for i in doc["items"] if i["kind"] == "bug"}
+        price_why = None
         if armed:
+            bugs.label_prs(started, roots, gh_label, now)   # R17: each bug run's, a day on where the desk may first
             save_started(started)
+        if not args.dry_run:
+            price_why = bugs.refresh_price(common, {roots[p] for p in by_bug if roots.get(p)}, now)   # the next pass's
         if not args.dry_run:   # the board reads it rather than building every 5 minutes
             for i in doc["items"]:
                 if i["key"] in moved:   # what this pass seeded is at sea now, not Sailing next
@@ -1626,6 +1697,7 @@ def run_pass(args, reads=None, now=None):
                   "drain": dict({k: v for k, v in room.items() if k != "odds"}, why=fence.scrub(room["why"]),
                                 slack=fence.scrub(room["slack"]),
                                 lift={k: b.lifted(doc["limits"], room["extra"])[k] for k in b.LIFTED}),
+                  "bug_line": {k: fence.scrub(v) for k, v in bug_line_said(doc, price_why).items()},
                   "owner_limits": {k: doc["limits"][k] for k in b.LIFTED}, "group_max": group_max,
                   "items": verdicts}
         say_pass(args, common.LOG_DIR, record, fence, course)

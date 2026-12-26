@@ -3,6 +3,8 @@
 helm/backlog-decisions-week plain 10 libexec/helm backlog --limit decisions-week
 helm/backlog-grace plain 60 libexec/helm backlog --limit grace
 helm/backlog-week-list-usd plain 300 libexec/helm backlog --limit week-list-usd
+# The bugs' own weekly line, list USD at a landed fix's measured cost, apart from the envelope (backlog-flow D2-B)
+helm/bug-week-list-usd plain 735 libexec/helm backlog --limit helm/bug-week-list-usd
 helm/backlog-project-share plain equal libexec/helm backlog --limit project-share
 helm/backlog-queue-max plain 2 libexec/helm backlog --limit queue-max
 helm/backlog-starts-pass plain 2 libexec/helm backlog --limit starts-pass

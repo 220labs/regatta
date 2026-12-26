@@ -28,10 +28,11 @@ One pass, a repo at a time:
   labels   an open bug lacking its state's label gets it; one open again loses `expired` and `fixed`, and one closed again
            other than as completed loses `fixed`
 
-A clock starts at the latest of the filing, the arming, the valve's move, the last `Seen again` comment and a reopening.
+A clock starts at the latest of the filing, the arming, the valve's move, the last `Seen again` comment, a reopening and
+the marker comment of a fix run that carries the bug as a rider (helm's `helm-riders`, on the lead).
 The pass reads sightings from the logbook's comments since its cursor; an expiry reads the bug's own comments and events
-again before it writes. A bug changed since the pass's list is left for the next pass, and a `Seen again` that landed as
-the desk closed its bug reopens it on the next one.
+again before it writes. A bug changed since the pass's list is left for the next pass, and a `Seen again` or a fix run's
+marker that landed as the desk closed its bug reopens it on the next one.
 
 A read that fails changes nothing (R10): the lists, the comments, a limit or a state file unread end the pass, and a repo with a
 completed close nobody has asked about yet moves and expires nothing. A confidential scope's logbook is never read.
@@ -82,7 +83,7 @@ SEEN_RE = re.compile(r"^Seen: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)[ \t]*$", re.M)
 MARK = "<!-- ops-bound: %s %s -->"   # `moved` or `expired`, and when
 MARK_RE = ops_land.BOUND_MARK
 BUSY = "a land pass is running"
-MAPS = ("seen", "posted", "moved", "back", "expired", "failed")   # {issue number: epoch}
+MAPS = ("seen", "posted", "moved", "back", "expired", "failed", "rides")   # {issue number: epoch}
 
 
 def state_file(o: Any) -> Any:
@@ -274,6 +275,10 @@ class Pass:
                 moved = self.o.epoch(when) or 0
                 if kind == "moved" and moved > (self.st["back"].get(n) or 0):   # an older one is over: read again, no new move
                     self.later("moved", n, moved)
+            if ops_land.RIDERS_MARK.search(body):   # a fix run carries these (S5): no label says so, and it may take days
+                for slug, rider, _ in ops_land.RIDER_LINE.findall(body):
+                    if slug.casefold() == self.slug.casefold():
+                        self.later("rides", rider, at)
 
     def mine(self, c: dict) -> bool:
         return str((c.get("user") or {}).get("login") or "").lower() in self.logins
@@ -380,7 +385,7 @@ class Pass:
 
     def clock(self, b: SimpleNamespace) -> int:
         moved = self.st["moved"].get(str(b.n)) or 0 if b.state == LATENT else 0
-        return max(self.last_seen(b), self.armed_at, moved)
+        return max(self.last_seen(b), self.armed_at, moved, self.st["rides"].get(str(b.n)) or 0)
 
     # ---- fixed (R18)
 
@@ -749,13 +754,13 @@ class Pass:
             return why
         raise refused or self.o.Refused("the close did not read back")
 
-    def reopen(self, b: SimpleNamespace) -> Optional[str]:
-        """An expired bug open again, in its own state."""
+    def reopen(self, b: SimpleNamespace, seen: bool = True) -> Optional[str]:
+        """An expired bug open again, in its own state; one no sighting brought back (SEEN) keeps the `latent` of its move."""
         issue, why = self.fresh(b)
         if why:
             return why
         wears = {x.lower(): x for x in labels_of(issue)}
-        if LATENT in wears and (b.takeable or b.state == HELD):
+        if LATENT in wears and (seen and b.takeable or b.state == HELD):
             self.drop_label(b, wears[LATENT])
         self.o.gh_write("PATCH", self.path(b.n), {"state": "open"})
         if EXPIRED in wears:   # last: a close that stands keeps the label it is found by
@@ -768,12 +773,13 @@ class Pass:
     # ---- the pass
 
     def mend(self) -> None:
-        """What earlier passes left: a bug seen as the desk closed it, a comment owed, a closed bug's label on an open one."""
+        """What earlier passes left: a bug seen or taken by a fix as the desk closed it, a comment owed, a closed bug's label
+        on an open one."""
         for b in self.closed:
-            at, posted = self.st["expired"].get(str(b.n)), self.st["posted"].get(str(b.n)) or 0
+            at, posted, rides = (self.st[k].get(str(b.n)) or 0 for k in ("expired", "posted", "rides"))
             if at and b.repo and EXPIRED in b.low and b.reason == "not_planned" and abs(b.closed - at) <= CLOSE_NEAR \
-                    and posted >= at - 60:   # the pass that closed it read every earlier one (60 s: two clocks)
-                self.act(b, "reopened", lambda b=b: self.reopen(b))
+                    and max(posted, rides) >= at - 60:   # the pass that closed it read every earlier one (60 s: two clocks)
+                self.act(b, "reopened", lambda b=b, seen=posted >= at - 60: self.reopen(b, seen))
         away = {str(b.n) for b in self.open + self.closed if not b.repo}   # out of the desk's reach since: told nothing
         for n in sorted(self.st["owed"], key=int):   # after the reopenings, which owe no word of the close
             if n in away:
@@ -818,6 +824,9 @@ class Pass:
                    "latent": sum(1 for b in mine if b.state == LATENT), "held": sum(1 for b in mine if b.state == HELD),
                    "unsorted": sum(1 for b in mine if b.state is None),
                    "filed": sum(1 for b in mine + gone if b.takeable and b.created >= cut),
+                   # helm's starter follows it (S5); a window under a week does not read every close it needs
+                   "filed_week": sum(1 for b in mine + gone if b.takeable and b.created >= self.now - 7 * 86400)
+                   if self.limits["bound-days"] >= 7 else None,
                    "forgotten": sum(1 for b in gone if b.takeable and EXPIRED in b.low and b.reason == "not_planned"
                                     and b.closed >= cut)}
             if repo in unread:   # its fixes are not all counted: nothing leaves this repo's pile on a guess (R10)

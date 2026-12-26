@@ -24,6 +24,7 @@ NO_CORE = {
                                                "load_comms() imported (its `c.common` argument)",
     "modules/helm/bin/backlog_sources.py": "loaded by keel and helm's backlog tools, which import the core (keel's "
                                            "core(), helmlib's _common())",
+    "modules/helm/bin/backlog_bugs.py": "runs gh through backlog.py, which imports helmlib, whose _common() loads the core",
     "modules/helm/bin/backlog_start.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
     "modules/helm/bin/issues.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
     "modules/helm/bin/scope_reports.py": "imports helmlib, whose _common() loads the core (lazily: S4's carry)",
