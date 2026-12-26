@@ -794,6 +794,71 @@ git("checkout", "-q", branch)
 _after = "Built.\n\n" + common.IDLE_PREFIX + "built\n\nOne more thing: I'll also update the docs."
 check(h.reply_stop(_after, common.ending, problem=True) == "its closing line is incomplete or followed by more work"
       and h.reply_stop(_after, common.ending) == "", "reply_stop reads a line run past its close only with problem=True")
+# bare-waiting-line (logbook #6401): a clean vendor build whose last turn recorded `done` hands over when its last line
+# is a bare closing line with no reason after it; every other hold and every non-vendor / non-done build holds as before
+bare_wait = common.ADDRESS + "THIS SESSION IS WAITING FOR SOMETHING"
+bare_idle = common.ADDRESS + "THIS SESSION IS WAITING FOR NOTHING"
+clean_facts = {"open": [], "landing": [], "stamps": [], "owed": [], "wip": set(), "titles": {},
+               "top": str(top), "relays": [], "asked": []}
+for line in (bare_wait, "⏳ " + bare_wait, common.PENDING_PREFIX.rstrip(), bare_wait + ".", bare_idle, "✅ " + bare_idle):
+    reply = "Built and checked.\n\n" + line
+    check(h.judge(reply, clean_facts, common.ending, bare_closing=True) == "",
+          "bare closing line hands over with bare_closing=True: " + line)
+    check(h.judge(reply, clean_facts, common.ending) == "its closing line is incomplete or followed by more work",
+          "bare closing line still holds without bare_closing (Claude / no typed done): " + line)
+check(h.reply_stop("Built and checked.\n\n" + bare_wait, common.ending, problem=True)
+      == "its closing line is incomplete or followed by more work",
+      "reply_stop(problem=True) still holds on a bare closing line for builds no hand-over judged")
+for label, reply, extra_facts, want in (
+        ("a ⚠ stop", "⚠ build incomplete\n\n" + bare_wait, {}, "⚠ stop"),
+        ("a Do-this-now step", "Built.\n\n## Do this now\n\n```\nmake token\n```\n\n" + bare_wait, {}, "Do-this-now"),
+        ("a note for the owner", "Built.\n\n" + common.FINISH_LINES[1], {}, "note for the owner"),
+        ("work moved elsewhere", "Built.\n\n" + common.ADDRESS + "THIS SESSION MOVED TO laptop — CLOSE THIS TAB. THE WORK CONTINUES THERE.", {}, "moved its work"),
+        ("a line that gives a reason", "Built.\n\n" + common.PENDING_PREFIX + "the integration check", {}, "waits on its own work"),
+        ("a line with a hyphen reason", "Built.\n\n" + bare_wait + " - the integration check", {}, "incomplete or followed by more work"),
+        ("WAITING FOR YOU with a reason", "Built.\n\n" + common.WAITING_PREFIX + "your decision on D1", {}, "stops for the owner"),
+        ("WAITING FOR YOU without a reason", "Built.\n\n" + common.ADDRESS + "THIS SESSION IS WAITING FOR YOU", {}, "incomplete or followed by more work"),
+        ("WAITING FOR YOU with trailing dash", "Built.\n\n" + common.WAITING_PREFIX.rstrip(), {}, "incomplete or followed by more work"),
+        ("a bare WAITING FOR YOU above the bare line", "Built.\n\n" + common.ADDRESS + "THIS SESSION IS WAITING FOR YOU\n\n⏳ " + bare_wait, {}, "incomplete or followed by more work"),
+        ("a stop mark on bare WAITING FOR SOMETHING", "Built.\n\n🛑 " + bare_wait, {}, "incomplete or followed by more work"),
+        ("a bare THIS SESSION IS DONE", "Built.\n\n" + common.ADDRESS + "THIS SESSION IS DONE", {}, "incomplete or followed by more work"),
+        ("an open question", "Built.\n\n" + bare_wait, {"open": ["docs/design.md D1"]}, "open for the owner"),
+        ("an unanswered relay", "Built.\n\n" + bare_wait, {"asked": [{"rel": "docs/design.md", "item": "D2"}]}, "no settled answer"),
+        ("an open step", "Built.\n\n" + bare_wait, {"owed": [("docs/course.md", "S3", "wip")], "stamps": ["docs/course.md S3 — wip"], "wip": {("docs/course.md", "S3")}}, "open steps"),
+        ("text after the hand-over line", "Built.\n\n" + common.HANDOVER_LINE + "\n\nMore work to do.", {}, "incomplete or followed by more work"),
+        ("text after an idle line", _after, {}, "incomplete or followed by more work")):
+    got = h.judge(reply, dict(clean_facts, **extra_facts), common.ending, bare_closing=True)
+    check(want in got, "bare_closing=True still holds on %s (%s)" % (label, got))
+# dispatch's _judge_build_proof: only a clean vendor build with typed result `done` passes a bare closing line
+clean_br = "claude/buildbox/2026-12-26-bare-wait"
+git("checkout", "-qb", clean_br, "main")
+(top / "file").write_text("base\nupdated\n")
+git("add", "file"); git("commit", "-qm", "clean build")
+clean_tip = git("rev-parse", "HEAD")
+orig_branch, branch = branch, clean_br
+ask_file.unlink(missing_ok=True)
+for road in ("headless", "rc"):
+    _, ok_claude = build_end("Built.\n\n" + bare_wait, road, record={"result": {"outcome": "done", "tip": clean_tip}})
+    check(ok_claude == "0", "Claude %s build holds on bare closing line even with a result field" % road)
+for label, rec, want_ok in (
+        ("clean vendor with done result", {"mode": "vendor", "outcome": "clean", "tip": clean_tip, "result": {"outcome": "done", "tip": clean_tip}, "last_answer": "Built.\n\n" + bare_wait}, "1"),
+        ("vendor with no result", {"mode": "vendor", "outcome": "clean", "tip": clean_tip, "last_answer": "Built.\n\n" + bare_wait}, "0"),
+        ("vendor with non-done result", {"mode": "vendor", "outcome": "clean", "tip": clean_tip, "result": {"outcome": "no result", "why": "no result"}, "last_answer": "Built.\n\n" + bare_wait}, "0"),
+        ("vendor with non-clean outcome", {"mode": "vendor", "outcome": "held", "tip": clean_tip, "result": {"outcome": "done", "tip": clean_tip}, "last_answer": "Built.\n\n" + bare_wait}, "0")):
+    _, ok_v = build_end("Built.\n\n" + bare_wait, "headless", record=rec)
+    check(ok_v == want_ok, "_judge_build_proof on %s -> %s" % (label, ok_v))
+# an open D-item under a bare line settles as before (a park, never an `ask`): the bare line is excused for a landing alone
+(top / "docs/open-bare.md").write_text(digest("Choose storage"))
+git("add", "."); git("commit", "-qm", "an open D-item")
+clean_tip = git("rev-parse", "HEAD")
+for label, last, want_code in (("a bare line", bare_wait, "judge"), ("the hand-over line", common.HANDOVER_LINE, "ask")):
+    build_end("Built.\n\n" + last, "headless", record={
+        "mode": "vendor", "outcome": "clean", "tip": clean_tip, "result": {"outcome": "done", "tip": clean_tip},
+        "launch": "no launch — open for the owner: docs/open-bare.md D1", "last_answer": "Built.\n\n" + last})
+    got = Path(str(state) + ".proof-why").read_text().split("\t")[0].strip()
+    check(got == want_code, "an open D-item under %s is refused as `%s` (%s)" % (label, want_code, got))
+branch = orig_branch
+git("checkout", "-q", branch)
 print("handover: %d checks, all passed" % checks)
 PY
 [ $? = 0 ] || exit 1

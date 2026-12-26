@@ -2295,11 +2295,19 @@ for reply, said in (("Built it.\n\n⚠ the token is missing: paste it first", "c
                     ("Built.\n\n" + q.common.WAITING_PREFIX + "D1 in docs/x.md (the token)", "the WAITING line"),
                     ("Built. Shall I land it?", "asks (ends in ?)"),
                     (CLEAN_REPLY + "\n\nOne more thing: I'll also update the docs.", "followed by more work"),
+                    ("Built.\n\n" + q.common.PENDING_PREFIX.split(" — ", 1)[0], "incomplete or followed by more work"),
                     ("", "its last reply does not read")):
     land_record("s-s5lc", reply, at=50050)
     with patch.dict(os.environ, PLANS_DIR=str(PLANS)):
         got = str(q.lander_declines(entry("s5lc")))
     ok(said in got and got.endswith(": the owner lands it"), "  a last reply that holds it declines its put: %r (%s)" % (said, got))
+# bare-waiting-line (logbook #6401): a build no hand-over judged keeps its reply judgement even with a vendor `done` result
+land_record("s-s5lc", "Built.\n\n" + q.common.PENDING_PREFIX.split(" — ", 1)[0], at=50050,
+            mode="vendor", outcome="clean", result={"outcome": "done", "tip": "a" * 40})
+with patch.dict(os.environ, PLANS_DIR=str(PLANS)):
+    got = str(q.lander_declines(entry("s5lc")))
+ok("incomplete or followed by more work" in got and got.endswith(": the owner lands it"),
+   "  no-handover bare closing line still declines with typed done result (%s)" % got)
 for reply in (CLEAN_REPLY, "Built.\n\n" + q.common.HANDOVER_LINE):
     land_record("s-s5lc", reply, at=50050)
     with patch.dict(os.environ, PLANS_DIR=str(PLANS)):

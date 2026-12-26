@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- bare-waiting-line (2026-12-26, logbook #6401): a clean vendor build whose last turn recorded a typed `done` result now
+  hands over to its landing when its last line is a bare `WAITING FOR SOMETHING` / `WAITING FOR NOTHING` line with no
+  reason after it (`handover.bare_closing_line`, `handover.judge(..., bare_closing=…)`, `vendorhandover.prepare_handover`,
+  `dispatch`'s `_judge_build_proof`), logging that the reason was missing and not needed; every other reply hold, open
+  ask/step, non-done/absent result, Claude build, and the lander's `no-handover` reply check still hold as before
+  (`tests/test_handover.sh`, `tests/test_vendor.py`, `tests/test_queue_keeps.py`).
 - A build chained with `--after` no longer waits for good on a predecessor that merged, on a clone that never fetched the
   commit its entry recorded as `seen` (2026-12-26). A landing that rewrote the branch and deleted its ref leaves that
   commit in no ref, so `landed.py` answered `unknown`, "a tip it was seen at (…) is not here", at every pass on such a

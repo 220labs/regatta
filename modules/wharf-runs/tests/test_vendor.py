@@ -13849,6 +13849,125 @@ First step description.
                 self.assertTrue(launch.startswith("no launch — ") and want in launch,launch)
                 self.assertIn("; to land: ",launch)
 
+    def test_bare_waiting_line_hands_over_when_typed_done_and_clean(self):
+        # bare-waiting-line (logbook #6401): a vendor build whose last turn recorded `done`, with review and check
+        # clean, hands over when its last line is a bare closing line with no reason after it, and logs that the
+        # reason was missing and not needed. Every other hold, non-done result, or unclean review still holds.
+        import io
+        import vendorhandover as hand
+        r = self.launch(CLEAN_REVIEWS="1", HANDOVER_LINE=v.common.HANDOVER_LINE)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        base_state = self.state()
+        self.assertEqual((base_state["outcome"], (base_state.get("result") or {}).get("outcome")), ("clean", "done"))
+        bare_wait = v.common.ADDRESS + "THIS SESSION IS WAITING FOR SOMETHING"
+        bare_idle = v.common.ADDRESS + "THIS SESSION IS WAITING FOR NOTHING"
+        spec = self.root / "bare-finish-spec.json"
+        real_run = subprocess.run
+
+        def run_spec(patch_state):
+            st = dict(base_state); st.pop("launch", None); st["dispatch_mode"] = "default"
+            st.update(patch_state)
+            for k in [k for k, val in patch_state.items() if val is None]:
+                if k == "_drop_result":
+                    st.pop("result", None); st.pop(k, None)
+            v.save(self.record, st); spec.unlink(missing_ok=True)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = hand.handover_spec(self.wt, self.record, spec)
+            return rc, buf.getvalue(), str(self.state().get("launch") or "")
+
+        # Exact last line of the parked builds and bare variants hand over on both handover_spec and handover(), with log line.
+        for line in (bare_wait, "⏳ " + bare_wait, v.common.PENDING_PREFIX.rstrip(), bare_idle):
+            with self.subTest(bare_line=line):
+                rc, out, launch = run_spec({"last_answer": "Built and checked.\n\n" + line})
+                self.assertEqual(rc, 0, out + launch)
+                self.assertTrue(spec.exists())
+                self.assertIn("no reason after the closing words", out)
+                self.assertIn("not needed", out)
+        st = dict(base_state); st.pop("launch", None); st["dispatch_mode"] = "default"
+        st["last_answer"] = "Built and checked.\n\n" + bare_wait
+        v.save(self.record, st)
+        puts, buf = [], io.StringIO()
+        def fake_enqueue(argv, **kwargs):
+            if str(B / "dispatch-queue") in list(map(str, argv)):
+                puts.append(json.loads(argv[argv.index("--finish") + 1]))
+                return subprocess.CompletedProcess(argv, 0, '{"result":"queued"}', "")
+            return real_run(argv, **kwargs)
+        with patch.object(hand.subprocess, "run", side_effect=fake_enqueue), contextlib.redirect_stdout(buf):
+            hand.handover(self.wt, self.record)
+        self.assertEqual(len(puts), 1, self.state())
+        self.assertTrue(self.state()["launch"].startswith("queued"), self.state()["launch"])
+        self.assertIn("no reason after the closing words", buf.getvalue())
+        self.assertIn("not needed", buf.getvalue())
+
+        # Normal hand-over line does not print the missing-reason note.
+        rc, out, _ = run_spec({"last_answer": "Built and checked.\n\n" + v.common.HANDOVER_LINE})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("no reason after the closing words", out)
+
+        # Missing or non-done typed result, or non-clean outcome, still holds.
+        for label, patch_state in (
+                ("no result key", {"last_answer": "Built.\n\n" + bare_wait, "_drop_result": None}),
+                ("result None", {"last_answer": "Built.\n\n" + bare_wait, "result": None}),
+                ("result no result", {"last_answer": "Built.\n\n" + bare_wait, "result": {"outcome": "no result", "why": "no result"}}),
+                ("result blocked", {"last_answer": "Built.\n\n" + bare_wait, "result": {"outcome": "blocked", "why": "D1"}}),
+                ("no-commit held outcome", {"outcome": "held", "hold_code": "no-commit", "no_commit_built": True,
+                                            "last_answer": "Built.\n\n" + bare_wait})):
+            with self.subTest(bad_result=label):
+                rc, out, launch = run_spec(patch_state)
+                self.assertEqual(rc, 3, label + ": " + out)
+                self.assertIn("incomplete or followed by more work", launch)
+                self.assertNotIn("no reason after the closing words", out)
+
+        # Every reply hold still holds even with a `done` typed result.
+        for label, answer, want in (
+                ("⚠ stop", "⚠ build incomplete\n\n" + bare_wait, "⚠ stop"),
+                ("Do-this-now", "Built.\n\n## Do this now\n\n```\nmake token\n```\n\n" + bare_wait, "Do-this-now"),
+                ("note for owner", "Built.\n\n" + v.common.FINISH_LINES[1], "note for the owner"),
+                ("work moved", "Built.\n\n" + v.common.ADDRESS + "THIS SESSION MOVED TO laptop — CLOSE THIS TAB. THE WORK CONTINUES THERE.", "moved its work"),
+                ("line with reason", "Built.\n\n" + v.common.PENDING_PREFIX + "the integration check", "waits on its own work"),
+                ("line with hyphen reason", "Built.\n\n" + bare_wait + " - the integration check", "incomplete or followed by more work"),
+                ("WAITING FOR YOU with reason", "Built.\n\n" + v.common.WAITING_PREFIX + "pick an option", "stops for the owner"),
+                ("WAITING FOR YOU bare", "Built.\n\n" + v.common.ADDRESS + "THIS SESSION IS WAITING FOR YOU", "incomplete or followed by more work"),
+                ("WAITING FOR YOU bare above the bare line", "Built.\n\n" + v.common.ADDRESS + "THIS SESSION IS WAITING FOR YOU\n\n⏳ " + bare_wait, "incomplete or followed by more work"),
+                ("text after closing line", "Built.\n\n" + v.common.HANDOVER_LINE + "\n\nMore work to do.", "incomplete or followed by more work")):
+            with self.subTest(reply_hold=label):
+                rc, out, launch = run_spec({"last_answer": answer})
+                self.assertEqual(rc, 3, label + ": " + out)
+                self.assertIn(want, launch)
+                self.assertNotIn("no reason after the closing words", out)
+
+        # Unclean review declines and never logs the missing-reason note.
+        with patch.object(hand, "collect", side_effect=ValueError("vendor evidence lacks its run, review or gate rows")):
+            rc, out, launch = run_spec({"last_answer": "Built.\n\n" + bare_wait})
+            self.assertEqual(rc, 3)
+            self.assertIn("declined:", launch)
+            self.assertNotIn("no reason after the closing words", out)
+
+        # Open D-item and open step still hold with a bare waiting line and `done` typed result.
+        design = self.wt / "docs/open-bare.md"
+        design.parent.mkdir(parents=True, exist_ok=True)
+        design.write_text("# Design\n\n- **D1 — Choose storage.**\n  - A — one\n  - B — two\n\n  Reversible: yes\n\n  ➤ Recommended: A\n\n  ➤ Answer:\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", str(design)).returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "open d1").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", base_state["branch"]).returncode, 0)
+        rc, out, launch = run_spec({"tip": v.git(self.wt, "rev-parse", "HEAD"), "last_answer": "Built.\n\n" + bare_wait})
+        self.assertEqual(rc, 3)
+        self.assertIn("open for the owner", launch)
+        self.assertNotIn("no reason after the closing words", out)
+        design.unlink()
+        course = self.wt / "docs/course-bare.md"
+        course.write_text("# Plan\n\n## Action plan\n\n- **S1 — Build it.** — in progress.\n")
+        self.brief.parent.mkdir(parents=True, exist_ok=True)
+        self.brief.write_text("Task: build it\nSteps: S1 of docs/course-bare.md\n")
+        self.assertEqual(cmd("git", "-C", self.wt, "add", "-A").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "commit", "-qm", "open step").returncode, 0)
+        self.assertEqual(cmd("git", "-C", self.wt, "push", "-q", "origin", base_state["branch"]).returncode, 0)
+        rc, out, launch = run_spec({"tip": v.git(self.wt, "rev-parse", "HEAD"), "last_answer": "Built.\n\n" + bare_wait})
+        self.assertEqual(rc, 3)
+        self.assertIn("open steps", launch)
+        self.assertNotIn("no reason after the closing words", out)
+
     def test_uninstalled_cross_vendor_reviewer_falls_back_to_builder(self):
         p=Path(os.environ["REGATTA_CONFIG"]) / "wharf-runs/features"
         text=p.read_text(); p.write_text("laptop:codex,agy\n")

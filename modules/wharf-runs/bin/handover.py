@@ -654,8 +654,27 @@ def reply_stop(text, ending, problem=False):
     return ""
 
 
-def judge(text, data, ending, next_branch=None):
-    """A hold reason, or empty. NEXT_BRANCH is supplied only for this run's recorded continuation."""
+def bare_closing_line(text: str, ending: object) -> bool:
+    """True when the one closing line TEXT attempts is its last: a bare WAITING FOR SOMETHING or WAITING FOR NOTHING line
+    with no reason after it. ending() names the last line alone, so a bare WAITING FOR YOU above it is looked for here."""
+    problem = ending(text)[2]
+    if not (isinstance(problem, tuple) and len(problem) == 2 and problem[0] == "unknown"):
+        return False
+    common = sys.modules.get(getattr(ending, "__module__", "")) or _common()
+    raws = (text or "").splitlines()
+    if sum(1 for raw, inside in zip(raws, common.fenced(raws)) if not inside and common._OPENER_RE.match(common.bare(raw.strip()))) != 1:
+        return False
+    mark, stripped = common.mark_of(problem[1]).rstrip("|"), common.bare(problem[1])
+    for prefix, want in ((common.PENDING_PREFIX, common.MARKS["pending"]), (common.IDLE_PREFIX, common.MARKS["idle"])):
+        if mark in ("", want) and re.fullmatch(re.escape(prefix.split(" — ", 1)[0]) + r"(?:\s*[—–-]+|\.)?", stripped):
+            return True
+    return False
+
+
+def judge(text, data, ending, next_branch=None, bare_closing=False):
+    """A hold reason, or empty. NEXT_BRANCH is supplied only for this run's recorded continuation. BARE_CLOSING excuses
+    only a bare WAITING FOR SOMETHING or WAITING FOR NOTHING line with no reason after it (a clean vendor build whose
+    last turn's typed result is `done`); every other closing-line fault and reply hold still holds."""
     kind, line, problem = ending(text)
     stop = reply_stop(text, ending)
     if stop:
@@ -668,7 +687,7 @@ def judge(text, data, ending, next_branch=None):
     unanswered = [x for x in unanswered if x not in data["landing"]]
     if unanswered:
         return "its relayed or waiting question has no settled answer: " + "; ".join(unanswered) + " (relayed, unanswered)"
-    if problem:
+    if problem and not (bare_closing and bare_closing_line(text, ending)):
         return "its closing line is incomplete or followed by more work"
     held = waived(data, kind, line)[1]
     if held:

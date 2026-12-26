@@ -5896,7 +5896,10 @@ try:
     has_next = handover.recorded_next(state, repo, branch, st.get("session"), queue)
     end_kind, _, end_problem = common.ending(text)
     next_branch = branch if end_kind == "pending" and has_next else None
-    refusal = handover.judge(text, facts, common.ending, next_branch=next_branch)
+    res = st.get("result")
+    bare_ok = (st.get("mode") == "vendor" and st.get("outcome") == "clean"
+               and isinstance(res, dict) and res.get("outcome") == "done")
+    refusal = handover.judge(text, facts, common.ending, next_branch=next_branch, bare_closing=bare_ok)
     if not refusal:
         print("unproved" if held else "ok"); sys.exit(0)
     vlaunch = str(st.get("launch") or "") if st.get("mode") == "vendor" else ""

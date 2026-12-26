@@ -673,13 +673,22 @@ def _origin_has_tip(wt, run, v, split=False):
         return False, "origin could not vouch for this build tip (%s)" % type(ex).__name__
 
 
-def prepare_handover(wt, run, check_origin=None, on_main=False):
+def typed_done(run: object) -> bool:
+    """True when RUN is a clean vendor build whose last turn recorded a typed `done` result."""
+    if not isinstance(run, dict) or run.get("mode") != "vendor" or run.get("outcome") != "clean":
+        return False
+    res = run.get("result")
+    return isinstance(res, dict) and res.get("outcome") == "done"
+
+
+def prepare_handover(wt, run, check_origin=None, on_main=False, log=False):
     """Judge RUN for a vendor landing hand-over. Returns (rights, data, None) when eligible,
     or (None, None, launch_msg) when declined or no launch. CHECK_ORIGIN reads the tip on origin first, and None does so
     for the ends whose own push proved nothing or whose evidence is on origin: a no-commit landing, a land-split. A
     land-split's origin that does not answer raises OriginUnread, and a stop its Refused: the caller writes no launch and
     may ask again. ON_MAIN (dispatch's end_on_main, by run-vendor's --settled-on-main) counts settled a D-item a session's
-    reply settled on main and this branch left alone (handover.facts); off, such an item is open for the owner."""
+    reply settled on main and this branch left alone (handover.facts); off, such an item is open for the owner. LOG
+    prints that a bare closing line was excused; off for dispatch's `_judge_build_proof`, whose stdout is its verdict."""
     import handover as ho
     import vendorlib as v
     # a no-commit turn on a built branch (no_commit_landing) ran no review loop: it carries no vendor evidence, and
@@ -727,7 +736,9 @@ def prepare_handover(wt, run, check_origin=None, on_main=False):
         waived_rows, unwaived = [], []
         for row in facts.get("owed", []):
             (waived_rows if ho.waivable(row, lambda r: end[0] == "handed", facts.get("wip", ())) else unwaived).append(row)
-        hold = ho.judge(text, dict(facts, owed=unwaived), v.common.ending)
+        done = typed_done(run)
+        bare = done and ho.bare_closing_line(text, v.common.ending)
+        hold = ho.judge(text, dict(facts, owed=unwaived), v.common.ending, bare_closing=done)
         if hold:
             action = ho.next_action(hold) or "repair the named refusal, then retry the hand-over"
             return None, None, "no launch — %s; to land: %s" % (hold, action)
@@ -753,6 +764,8 @@ def prepare_handover(wt, run, check_origin=None, on_main=False):
             rights["owed"] = owed
         if origin_has_tip:
             rights["origin_has_tip"] = True
+        if log and bare:
+            print("== vendor hand-over: its last line gave no reason after the closing words; not needed (typed result is done)")
         return rights, data, None
     except OriginUnread:
         raise
@@ -782,7 +795,7 @@ def handover_spec(wt, record, out_path, on_main=False):
     if str(run.get("launch") or "").startswith(("queued", "declined:", "no launch")):
         return 3
     try:
-        rights, data, decline = prepare_handover(wt, run, check_origin=True, on_main=on_main)
+        rights, data, decline = prepare_handover(wt, run, check_origin=True, on_main=on_main, log=True)
     except (OriginUnread, v.Refused) as ex:   # a Refused that gets here is a stop
         print("== vendor hand-over: not judged, to be tried again: %s" % ex)
         return 4
@@ -839,7 +852,7 @@ def handover(wt, record, on_main=False, last=True):
     # a clean end's own push raises when refused; a held end's is suppressed, so its tip is proved on origin here
     # (check_origin None), as a split's evidence is
     try:
-        rights, data, decline = prepare_handover(wt, run, on_main=on_main)
+        rights, data, decline = prepare_handover(wt, run, on_main=on_main, log=True)
     except OriginUnread as ex:
         if not last:
             print("== vendor hand-over: not judged, to be tried again: %s" % ex)
