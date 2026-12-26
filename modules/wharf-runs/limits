@@ -275,6 +275,10 @@ wharf-runs/landing-audit  project  0  bin/build-review limit wharf-runs/landing-
 # group: overhead
 # bounds: claude|codex|antigravity
 wharf-runs/landing-reviewer  project  claude  bin/build-review limit wharf-runs/landing-reviewer --project {project}
+# what a review reader must show to be kept, dropped or swapped (docs/review-quality-2026-12-18.md S4; the terms:
+# bin/readerscore.py's header), read by `build-review compare --readers` alone: it changes no review by itself. The four
+# samples only rise (R4); a name left out keeps its default, and a value that does not read is the defaults, said on stderr.
+wharf-runs/reader-rule  plain  looks=30,items=20,a=10,s=15,commits=20,pool=60,margin=15,noise=2,minutes=1.5,credit=0.2  bin/build-review limit wharf-runs/reader-rule
 # codex-effort-max is the owner's ceiling on a Codex run's reasoning effort (2026-11-09: GPT-6 Astra at xhigh, "now and
 # moving forward"): an ask above it runs at it (harness_adapters/codex.py's effort_capped: the council's Codex arm, the
 # builder arms, Orca's Codex terminal). A fleet value, one line: none, minimal, low, medium, high, xhigh, max or ultra.

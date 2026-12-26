@@ -427,6 +427,13 @@ out=$("$L" limit set --why t landing-reviewer '*:gpt' --on host-a 2>&1); rc=$?
 check "$rc" 2 "  a reviewer it does not know is refused: $out"
 "$L" limit unset --why t landing-reviewer '*' --on host-a > /dev/null 2>&1
 check "$("$W/bin/build-review" limit landing-reviewer)" claude "  unset again: claude"
+check "$("$W/bin/build-review" limit reader-rule)" "looks=30,items=20,a=10,s=15,commits=20,pool=60,margin=15,noise=2,minutes=1.5,credit=0.2" \
+  "reader-rule: compare --readers' defaults (review-quality S4)"
+"$L" limit set --why t reader-rule looks=60,a=8 --on host-a > /dev/null 2>&1
+check "$("$W/bin/build-review" limit reader-rule)" "looks=60,a=8" "  a live value reads back as itself"
+"$L" limit set --why t reader-rule looks=5 --on host-a > /dev/null 2>&1; rc=$?
+check "$rc" 2 "  and one under the least sample is refused"
+"$L" limit unset --why t reader-rule --on host-a > /dev/null 2>&1
 # landing-review-edges: a project's own vendor line beside a `*:claude` one, read for each project
 "$L" limit set --why t landing-reviewer '*:claude' 'shop:codex' --on host-a > /dev/null 2>&1
 check "$("$L" limit get landing-reviewer --project shop --on host-a 2>/dev/null | awk '{print $3}')" codex \

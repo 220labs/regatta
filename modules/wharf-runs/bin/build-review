@@ -18,6 +18,7 @@
     build-review show  <worktree> [--phase build|finish|attended]
     build-review gate  <worktree> --session ID
     build-review compare [--utility] [--since YYYY-MM-DD] [--verified-since YYYY-MM-DD] [--repo DIR] [--logs DIR] [--json]
+    build-review compare --readers [--replay FILE] [--since YYYY-MM-DD] [--repo DIR] [--logs DIR] [--json]
     build-review covers <worktree> [--base REF] [--json] [--road yard | --handoff]
     build-review landing-review <worktree> [--base REF] [--write] [--intent FILE]
     build-review prepare <worktree> --message-file FILE [--brief FILE] [--base REF]
@@ -207,7 +208,9 @@ phase, the verifier's blocks by verdict, heuristic class (`code-defect`, `test-g
 `design-text`) and verifier class (`A`–`D`), WRONG and code S1/S2 rates per round, joined review spend and reviewer share
 of `calls/*.csv`, and the slice table (confirmed code S1/S2 catches at rounds after the first — inside or outside the
 previous round's fix hunks of `git diff -U0 <prev> <head>` in `--repo` or the record's checkout, D2's population, and
-landing round 1 by build outcome).
+landing round 1 by build outcome). `--readers` (docs/review-quality-2026-12-18.md S4) scores each review reader from the
+rounds' `ledger` and says keep, drop, swap or thin under `wharf-runs/reader-rule`: bin/readerscore.py's header has the
+terms. It reads no confidential scope's line; exit 3 where the registry, the core or a log does not read.
 
 `covers` is /finish step 1's read (docs/finish-second-review-2026-11-02.md's D1-B, the owner, 2026-11-02: the finish's second review found no S1
 on four build-reviewed landings): exit 0 when the finish may skip its review because the build's own loop already
@@ -7170,6 +7173,41 @@ def compare_utility(folder, since_str="2026-10-30", vsince_str="2026-11-03", rep
     }
 
 
+READER_RULE_KEY = "wharf-runs/reader-rule"
+_READER_SCORES = []
+
+
+def reader_scores() -> types.ModuleType:
+    """bin/readerscore.py, the scoring of `compare --readers`: loaded where it is asked for, never by a round, and once
+    (a second load would run it anew, and its Refused would be another class than the one raised)."""
+    if not _READER_SCORES:
+        _READER_SCORES.append(_load_source("readerscore", str(HERE / "readerscore.py")))
+    return _READER_SCORES[0]
+
+
+def reader_rule() -> "tuple[dict[str, float], list[str] | None]":
+    """(rule, names): `wharf-runs/reader-rule` as readerscore reads it and the names its value holds, every name where
+    there is none; the defaults, said on stderr, where the value does not read."""
+    rs = reader_scores()
+    words, why = config_words(READER_RULE_KEY)
+    rule, bad = rs.parse_rule([] if why else words or [])
+    if why or bad:
+        print("build-review: %s %s — the defaults" % (READER_RULE_KEY, why or bad), file=sys.stderr)
+    return rule, None if why or bad else rs.rule_names(words or [])
+
+
+def compare_readers(folder: Path, since: str, repo_arg: str = "", replay: str = "", br_only: "Path | None" = None,
+                    rg_only: "Path | None" = None) -> "dict[str, object]":
+    """`compare --readers`'s read as a dict (readerscore.score). Raises its Refused, or its BadReplay on a replay file that does not read."""
+    try:
+        text = Path(replay).read_text(encoding="utf-8") if replay else None
+    except (OSError, ValueError) as err:
+        raise reader_scores().BadReplay(getattr(err, "strerror", None) or type(err).__name__) from err
+    peer = types.SimpleNamespace(core=core, epoch=epoch, dedup=_dedup_files, sent=_item_is_sent, repo=repo_arg,
+                                 readers=lambda names: _resolve_readers(None, None, names if isinstance(names, list) else [])[1])
+    return reader_scores().score(Path(folder), peer, reader_rule()[0], _date_ts(since, "2026-10-30"), text, br_only, rg_only)
+
+
 def _pct_str(a, b):
     return f"{100.0 * a / b:.0f}%" if b else "—"
 
@@ -12373,6 +12411,8 @@ def main(argv):
     c = sub.add_parser("compare")
     c.add_argument("--json", action="store_true")
     c.add_argument("--utility", action="store_true")
+    c.add_argument("--readers", action="store_true")
+    c.add_argument("--replay", default="")
     c.add_argument("--since", default="2026-10-30", type=_iso_day)
     c.add_argument("--verified-since", default="2026-11-03", type=_iso_day)
     c.add_argument("--repo", default="")
@@ -12751,10 +12791,14 @@ def main(argv):
         if key == LANDING_KEY:
             print(landing_reviewer())   # a value that does not read prints claude, its reason on stderr
             return 0
+        if key == READER_RULE_KEY:
+            # the names the value holds, so what a trial tried reads back as itself; one that does not read, the defaults
+            print(reader_scores().rule_text(*reader_rule()))
+            return 0
         if key not in DIVERGE:
             print("build-review: limit takes %s" % ", ".join(sorted(DIVERGE) + [NARROW_KEY, BAR_KEY, ROUNDS_KEY,
                                                                    CAP_ACTION_KEY, OVERSIGHT_KEY, TRUST_KEY, AUDIT_KEY,
-                                                                   LANDING_KEY]),
+                                                                   LANDING_KEY, READER_RULE_KEY]),
                   file=sys.stderr)
             return 2
         print(diverge_limit(key))
@@ -12804,11 +12848,27 @@ def main(argv):
         print(json.dumps(d, sort_keys=True) if d else "none: no ended build loop in %s for this branch" % log_path())
         return 0 if d else 1
     if a.verb == "compare":
-        if a.utility:
-            lp = log_path()
+        if a.readers and a.utility or a.replay and not a.readers:
+            print("build-review: compare takes --readers or --utility, and --replay with --readers alone", file=sys.stderr)
+            return 2
+        lp = log_path() if a.utility or a.readers else None
+        if lp:
             folder = Path(a.logs) if a.logs else lp.parent
             br_only = lp if not a.logs and os.environ.get("BUILD_REVIEW_LOG") else None
             rg_only = Path(os.environ["REVIEW_GATE_LOG"]) if not a.logs and os.environ.get("REVIEW_GATE_LOG") else None
+        if a.readers:
+            try:
+                got = compare_readers(folder, a.since, a.repo, a.replay, br_only, rg_only)
+            except reader_scores().Refused as err:
+                print("build-review: compare --readers refused, nothing read: %s" % err, file=sys.stderr)
+                return 3
+            except reader_scores().BadReplay as err:
+                print("build-review: the replay file does not read: %s" % err, file=sys.stderr)
+                return 2
+            print(json.dumps(got, indent=2) if a.json else reader_scores().render(got, _money) if got["looks"] or got["swaps"] or got["reference"] else
+                  "no round with a finding ledger in %s" % folder)
+            return 0
+        if a.utility:
             u = compare_utility(folder, a.since, a.verified_since, a.repo, br_only=br_only, rg_only=rg_only)
             if a.json:
                 print(json.dumps(u, indent=2))

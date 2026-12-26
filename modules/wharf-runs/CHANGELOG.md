@@ -48,6 +48,13 @@
   turn still runs, then stop the run, and its last check read the fleet's own two lines as the turn's: the run ended
   `held: an agy turn changed the git dir's config or hooks`, whose words bar any later push or rescue of its work. Any
   other value or key on the own branch, an editor's note included, still holds (`tests/test_vendor.py`).
+- review-quality S4 (2026-12-26, docs/review-quality-2026-12-18.md): `build-review compare --readers` says what each review
+  reader is worth. From the rounds' finding ledger it prints, for every stage, role, CLI, model and effort: its confirmed
+  S1/S2, those only it raised, what a peer or a later look found on lines it had read, its noise, minutes and cost, and a
+  verdict (`keep`, `drop`, `swap` or `thin`) under the new limit `wharf-runs/reader-rule`; then what the landing's first
+  look still confirmed after a clean build loop. `--replay FILE` judges the replay's arms by the same rule, the only
+  source of a `swap`: no commit is read twice in production. A confidential scope's lines are never decoded. It is a
+  read: no review changes (`bin/readerscore.py`, `tests/test_reader_score.py`).
 - review-unread-files-redo S2 (2026-12-25, docs/review-unread-files-redo-2026-12-25.md): the JSON code reviewer gets the
   same one more turn as the plain reviewer (S1 below), so both discovery readers of a vendor round, whole or narrow, on
   Codex and Antigravity, can finish files they ran out of time to read. Its answer is a partial JSON list (or nothing)
