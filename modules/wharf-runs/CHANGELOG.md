@@ -13,6 +13,17 @@
   `dispatch`'s `_judge_build_proof`), logging that the reason was missing and not needed; every other reply hold, open
   ask/step, non-done/absent result, Claude build, and the lander's `no-handover` reply check still hold as before
   (`tests/test_handover.sh`, `tests/test_vendor.py`, `tests/test_queue_keeps.py`).
+- park-wakes-redo S43 (2026-12-26): `bin/ci_log.py` reads a GitHub Actions job's checkout and tools strictly from its
+  own verified steps (`split_steps`, `read_checkout`, `read_tools`, `read_setup`, `context_diff`). Step boundaries are
+  bound to the job's step list, timestamps and `Complete job name:` / cleanup markers; echoed script lines
+  (`ESC[36;1m`) and suite bodies are ignored. Only the S40 saved pairs (hosted PR, self-hosted PR, self-hosted nightly)
+  are accepted; hosted nightlies, a self-hosted PR on the plain checkout and unsupported events stay `Unknown`, and the
+  workflow run is always required. Verifies detached, branch (`git log -1
+  --format=%H`, quoted or not) and `HEAD_SHA`-corroborated seed checkouts, rejecting ambiguous abbreviations, conflicts
+  and missing confirmations, and compares OS, shell, coreutils, runner class, architecture, Node, Claude CLI, Python
+  environment and `ruff`/`shellcheck` versions independently of `kept` vs `fetched` messages (`tests/test_ci_log.py`,
+  run by `test_main_red.sh`).
+
 - A build chained with `--after` no longer waits for good on a predecessor that merged, on a clone that never fetched the
   commit its entry recorded as `seen` (2026-12-26). A landing that rewrote the branch and deleted its ref leaves that
   commit in no ref, so `landed.py` answered `unknown`, "a tip it was seen at (…) is not here", at every pass on such a
