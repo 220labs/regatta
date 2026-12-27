@@ -22,6 +22,15 @@
   stays dry, and the same line again delivers it with the counts as published, once.
 - `day-report` (ship-at S6, 2026-12-27): `_HOST_RXS` now extracts the host from `ship-at-failed` Queue cards (`a scheduled ship failed on <host>` / `scheduled ship fire stopped on <host>`) so prior reports naming an unread host are withheld (`tests/day_report_cases.py`).
 - park-wakes-redo S11 (2026-12-27): the step report no longer reads the queue's own end of a park as a wake.
+- `lib/families.py` (work-sizing S12): pure observation readers, canonical set-union evidence merge and start projections
+  (`evidence`, `merge_evidence`, `merge_intervals`, `run_obs`, `rotation_obs`, `usage_obs`, `loop_row`, `fix_link_obs`,
+  `finish_row`, `pr_obs`, `proof_obs`, `read_run_files`, `read_usage_files`, `project_start`, `start`, `minutes`, `spend`,
+  `effective_of`, `session_spend`). Reads individual run records and per-file daily usage snapshots before last-row
+  selection, merges observations by set union and coverage intervals by interval union (idempotent, commutative and
+  associative across permutations, binary groupings and night cuts), keeps earliest stretch start fields (`kind` and `by`
+  together), unique identity (conflicts and explicit null ids stay unknown), last terminal evidence, running-stretch
+  minutes only across multi-day resumes, and deduplicated list/effective spend (leaving missing prices or effective ratios
+  unknown). Leaves `collect`, the fix and overhead tables and advice unchanged (`tests/trim_families.py`).
 - `bench/stalls/score.py` (jev-gates-split S13): lists each stall helm's tick raised unsure while `plan.stall` runs in
   shadow, once, with the classifier's label, p, provider and model, from the tick's own log (`STALLS_LOG`) or `--stalls`
   files of several hosts. A log it cannot read exits 2, never reads as no stalls.
