@@ -2670,7 +2670,7 @@ def loop(path, st, start, busy, started):
         time.sleep(0.1)
     return 0   # its run ended: the requeue ended it
 rc.watch_loop = loop
-rc.watch("x")
+rc.watch(d + ".run")   # never a bare name: watch() locks <path>.finish.lock, which would land in the caller's folder
 print("returned done=%s" % os.path.exists(os.path.join(d, "done")))
 PYPW
 pw() { DISPATCH_POWER_FAKE="$T/pw" DISPATCH_REQUEUE_BIN="$T/rqstub" DISPATCH_REQUEUE_ACK_S=0.5 CLAUDE_UNATTENDED=dispatch REGATTA_UNATTENDED=dispatch \
