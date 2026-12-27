@@ -1,5 +1,6 @@
 """Doc alone (idea-start S21): checked persistent signed append, bounded log snapshots, one classifier for signed and
 room input, Save child accounting, conflict detection, truncation and missing initialized log."""
+import datetime as dt
 import hashlib
 import io
 import json
@@ -33,6 +34,7 @@ import board_inbox as inbox  # noqa: E402
 import board_input as bi  # noqa: E402
 import durable  # noqa: E402
 import helm_render as h  # noqa: E402
+import idea_capture as ic  # noqa: E402
 
 DOC_KEY = "demo@claude/laptop/2026-12-25-bl:docs/backlog/backlog.md"
 OTHER_DOC = "demo@claude/laptop/2026-12-25-bl:docs/other.md"
@@ -889,6 +891,71 @@ class SnapshotsCorruptionTruncationAndPost(Base):
         res = h.act_drain(root=self.cache_dir)
         self.assertEqual(res["drained"], 1)
         self.assertFalse(inbox.path(self.log).exists())
+
+
+
+@unittest.skipUnless((ROOT / "modules/sextant/lib/startword.py").is_file(), "sextant's startword is not in this tree")
+class IdeaStartWord(Base):
+    """A start word in an idea's own text counts from when the idea was sent (idea-entry S17). It stands here, not in
+    idea_capture_cases.py: it reads the envelope, and no real `sparks drop` runs."""
+
+    def at(self, *a):
+        return dt.datetime(2026, 12, *a).timestamp()
+
+    def drain(self, env, sent, clock, signed=False, fail=False):
+        """`(the start handed to sparks drop or "no drop", the receipt, the proof record)` for one drain at `clock`."""
+        starts, bstate = [], {"later": [], "receipts": {}, "drained": {}}
+        (self.cache_dir / "overview-space.txt").write_text("demo")
+
+        def drop(text, road, start=None, **_kw):
+            starts.append(start)
+            if fail:
+                return None, ic.INBOX_AWAY[0], True
+            out = self.dir / ("drop-%s.txt" % env["id"])
+            out.write_text(text, encoding="utf-8")
+            return {"path": str(out), "source": road, "start": start}, None, False
+
+        with patch.object(ic, "_run_drop", drop), patch.object(ic.time, "time", lambda: clock):
+            ic.drain_idea(env, bstate, clock, signed, self.cache_dir, actions_file=self.log, room_time=None if signed else sent,
+                          verified={ic.verified_binding(env)} if signed else None)
+        rec = ic.load_proofs(self.log)["proofs"][env["id"]]
+        return starts[0] if starts else "no drop", bstate["receipts"][env["id"]], rec
+
+    def test_the_words_are_read_as_of_the_send(self):
+        for words, sent, clock, want in (
+            ("Add a chart. Cast off at 9.", self.at(28, 8, 58), self.at(28, 9, 3), ("2026-12-28 09:00", True)),
+            ("Add a chart. Cast off at 9.", self.at(28, 8, 50), self.at(28, 8, 55), (None, False)),
+            ("Add a chart. Cast off in 5 hours.", self.at(28, 8, 0), self.at(28, 9, 0), ("2026-12-28 13:00", False)),
+            ("Add a chart. Cast off tonight.", self.at(27, 22, 30), self.at(28, 8, 0), ("2026-12-27 22:30", True)),
+            ("Add a chart. Cast off tonight.", self.at(27, 21, 0), self.at(27, 22, 30), ("2026-12-27 22:00", True)),
+            ("Add a chart. Cast off now.", self.at(25, 8, 0), self.at(28, 8, 0), (None, False)),
+            ("Add a legend cast off tomorrow at 9", self.at(25, 8, 0), self.at(28, 8, 0), (None, False)),   # trailing
+            ("Add a chart.", self.at(25, 8, 0), self.at(28, 8, 0), (None, False)),
+            ("Add a chart. Cast off at 9.", None, self.at(28, 9, 3), (None, False)),
+            ("Add a chart. Cast off at 9.", self.at(28, 9, 5), self.at(28, 9, 3), (None, False)),   # a send ahead of the clock
+        ):
+            with self.subTest(words=words, sent=sent):
+                self.assertEqual(ic._word_as_sent(words, sent, clock), want)
+
+    def test_a_late_room_idea_keeps_its_time_and_its_replay_is_the_same_idea(self):
+        env = {"id": "word-late", "kind": "idea", "text": "Add a filter. Cast off tomorrow at 9."}
+        sent, clock = self.at(24, 15, 0), self.at(27, 15, 0)
+        start, receipt, rec = self.drain(env, sent, clock)
+        self.assertEqual((start, receipt["state"]), ("2026-12-25 09:00", "kept"))
+        self.assertIn("has passed", receipt["detail"])
+        self.assertEqual((rec["status"], rec["start"]), ("filed", None))
+        start, receipt, _ = self.drain(env, sent, clock)
+        self.assertEqual((start, receipt["state"]), ("no drop", "kept"))
+
+    def test_a_press_retried_after_its_time_is_never_queued_a_day_late(self):
+        env = {"id": "word-retry", "kind": "idea", "text": "Add an axis. Cast off at 9.", "road": "board (signed)",
+               "received_at": self.at(28, 8, 58)}
+        env["capture_proof"] = ic.token_proof(env, "tok", "http://localhost:43219", env["received_at"])
+        start, receipt, _ = self.drain(env, None, self.at(28, 8, 59), signed=True, fail=True)
+        self.assertEqual((start, receipt["state"]), (None, "retry"))
+        start, receipt, _ = self.drain(env, None, self.at(28, 9, 3), signed=True)
+        self.assertEqual((start, receipt["state"]), ("2026-12-28 09:00", "kept"))
+        self.assertIn("has passed", receipt["detail"])
 
 
 if __name__ == "__main__":

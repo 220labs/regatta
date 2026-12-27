@@ -23,7 +23,7 @@ unset CLAUDE_CONFIG_DIR   # the week line from the moved HOME, never this login'
 # the moved HOME drops check.yml's git identity, and the S4 case commits through keel's plumb_commit (AGENTS.md's trap)
 printf '[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n' > "$T/gitconfig"; export GIT_CONFIG_GLOBAL="$T/gitconfig"
 printf %s "{\"providers\": {\"anthropic\": {\"ratio\": 0.0166, \"week_ending\": \"2026-11-01\"}}}" > "$T/ratio.json"
-unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS HELM_BOARD_POLL STALLS_DEADLINE
+unset CLAUDE_CODE_SESSION_ID CLAUDE_UNATTENDED REGATTA_UNATTENDED AUTOFINISH_CALLER_UNATTENDED CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ATTENDED WEEKLY_RUN HELM_BOARD_POLL STALLS_DEADLINE
 mkdir -p "$HOME" "$PLANS_DIR" "$PLAN_PROJECTS_DIR"
 fails=0
 
@@ -4789,6 +4789,10 @@ print(b.canonical({"v": 1, "kind": "land", "repo": "o/r", "branch": "claude/x/20
 else
   echo "  skip the canonical-bytes case: no wharf-runs boardsign.py or no node here"
 fi
+
+echo "idea capture on the board and CLI (idea-entry S17)"
+if [ -f "$B/../../sextant/bin/sparks" ]; then python3 "$TD/idea_capture_cases.py" "$T" "$B" || fails=$((fails+1))
+else echo "  SKIP idea capture cases: sextant's sparks is not in this tree"; fi
 
 echo
 skipped=$(grep -q "^SKIP" "$T/frames.out" && echo " (the render cases skipped: $(sed -n "s/^SKIP //p" "$T/frames.out" | head -1))")

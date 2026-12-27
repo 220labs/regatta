@@ -30,6 +30,7 @@
     helm board [--deploy] [--json] [--open]   # the board over every ship, memo doc, orphan run, PR and stall; --open serves it locally
     helm board --scope NAME                   # a confidential scope's own document, its cards whole, written inside it (scope_doc.py)
     helm act [--drain | --listen | --stats] [--json] [--idle S] [--once]   # the board's action road (helm-board-ux S4; the Engine room's presses, engine-room S5)
+    helm idea [<text>] [--start WHEN] [--source cli|editor] [--config PATH] [--dry-run] [--json]   # file an idea via sparks drop; refused/yours/kept receipt, starts nothing (idea-entry S17)
     helm backlog [publish|hold KEY|kill KEY] [--repo DIR]... [--scope SCOPE] [--course-repo DIR] [--json]  # rank; publish/hold/kill: the Course
     helm backlog approve bug:KEY    # an attended session's approve of a bug outside the unattended class (S19)
     helm backlog start [--dry-run] [--repo DIR]... [--json]   # the starter's hourly pass (S4): the Course, then starts while armed
@@ -1962,6 +1963,13 @@ def main(argv=None):
     g = s.add_mutually_exclusive_group()
     g.add_argument("--drain", action="store_true"); g.add_argument("--listen", action="store_true"); g.add_argument("--stats", action="store_true")
     s.add_argument("--json", action="store_true"); s.add_argument("--idle", type=float, default=7200.0); s.add_argument("--once", action="store_true")
+    s = sp.add_parser("idea", help="file an idea into Sparks (refused, yours or kept receipt; starts nothing)")
+    s.add_argument("text", nargs="?", help="idea text, or '-' to read stdin")
+    s.add_argument("--start", help="optional start time (now, reset, clock time)")
+    s.add_argument("--source", help="capture road (cli or editor; unattended callers always record unattended)")
+    s.add_argument("--config", help="sparks config path override")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true", help="validate and preview receipt without writing")
+    s.add_argument("--json", action="store_true", help="print receipt as JSON")
     s = sp.add_parser("backlog", help="backlog preview, Course publication, attended hold/kill/approve and the starter's pass")
     s.add_argument("action", nargs="?", choices=("publish", "hold", "kill", "start", "approve")); s.add_argument("key", nargs="?")
     s.add_argument("--dry-run", action="store_true", help="start: judge and log, start nothing, whatever helm/backlog-arm says")
@@ -2131,6 +2139,9 @@ def main(argv=None):
     if a.cmd == "act":
         import helm_render
         return helm_render.act_main(a)
+    if a.cmd == "idea":
+        import idea_capture
+        return idea_capture.cli_idea(a)
     if a.cmd in ("tail", "digest", "compile"):
         a.id, rest = (a.args[0], a.args[1:]) if len(a.args) > 1 else (None, a.args)
         setattr(a, {"tail": "task", "digest": "doc", "compile": "doc"}[a.cmd], rest[0])

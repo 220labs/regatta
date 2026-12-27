@@ -51,6 +51,7 @@ import board_input  # noqa: E402
 import dayview  # noqa: E402  the day report the board reads (S16)
 import durable  # noqa: E402
 import helmlib  # noqa: E402
+import idea_capture  # noqa: E402  board and CLI idea capture (idea-entry S17)
 import surfaces  # noqa: E402
 
 # The two people columns come first, the owner's and everyone else's (helmlib.columns(): the config
@@ -727,9 +728,9 @@ def _v6_taken(port):
 
 def _code_stamp(me):
     """The server's code: this file, and the helmlib and keel the /doc route runs (keel is loaded once per process) and
-    the files that save a press (board_input, board_inbox, durable: do_POST appends in the server), so a fix to any reaches a server the board's poll keeps alive (round 2's review)."""
+    the files that save a press (board_input, board_inbox, durable, idea_capture: do_POST appends in the server), so a fix to any reaches a server the board's poll keeps alive (round 2's review)."""
     h = hashlib.sha256()
-    for p in (me, getattr(helmlib, "__file__", None), helmlib.peer("keel"), board_input.__file__, board_input.inbox.__file__, durable.__file__):
+    for p in (me, getattr(helmlib, "__file__", None), helmlib.peer("keel"), board_input.__file__, board_input.inbox.__file__, durable.__file__, idea_capture.__file__):
         try:
             h.update(Path(p).resolve().read_bytes())
         except (OSError, TypeError):
@@ -785,7 +786,7 @@ def open_page(pid=None):
         # the page's drafts and modes live in localStorage, which is per origin, port included: the new server takes
         # the old port so this browser's picks stay with the board (S11's round-3 review)
         s = s if isinstance(s, dict) else {}
-        who = _unattended()
+        who = _unattended() or idea_capture.unattended_marker()   # every marker an idea's capture is judged by
         if who:
             # the server would carry this run's marker into every drain it starts, and autofinish-run refuses each land
             # an unattended caller hands on: an unattended run neither starts nor replaces it (the landing's review)
@@ -1030,7 +1031,8 @@ def _serve_handler(root, port, token=None, last=None):
                 return self._browser()
             if not re.fullmatch(r"/(?:[^/]+/)?action", p):
                 return self._send(404, '{"ok":false,"error":"not found"}', "application/json")
-            if (self.headers.get("Origin") or "").rstrip("/") not in origins:
+            origin = (self.headers.get("Origin") or "").rstrip("/")
+            if origin not in origins:
                 return self._send(403, '{"ok":false,"error":"refused: invalid Origin"}', "application/json")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
@@ -1047,14 +1049,13 @@ def _serve_handler(root, port, token=None, last=None):
                 return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
             valid = []
             for e in envs:
-                ev = dict(e, id=str(e["id"]).strip(), road="board (signed)", received_at=time.time())
-                ev.pop("token", None)
+                ev = idea_capture.post_envelope(e, tok, origin)
                 try:
                     append_local_action(ev, root_p, strict=True)
                 except OSError:
                     return self._send(500, '{"ok":false,"error":"could not persist action"}', "application/json")
                 valid.append(ev)
-            res = act_drain_fresh(root_p, verified=[str(ev["id"]) for ev in valid])
+            res = act_drain_fresh(root_p, verified=idea_capture.verified_args(valid))
             rcpts = public_receipts(res.get("receipts") or {}) if not res.get("blocked") else blocked_receipts(valid, str(res["blocked"]))
             return self._send(200, json.dumps({"ok": True, "receipts": rcpts}, ensure_ascii=False), "application/json")
 
@@ -6910,16 +6911,22 @@ def drain_board_state(root, other=None):
 
 def blocked_receipts(envs, why):
     """What the page is told of the presses ENVS it just sent while a board file does not read: nothing ran. Never saved. A
-    verified Engine verb runs only in its own POST's drain, so it is refused; any other waits in the log."""
+    verified Engine verb runs only in its own POST's drain, so it is refused; an idea waits 16 minutes and files unverified
+    without token capture proof unless resubmitted with the same id; any other waits in the log."""
     out, now = {}, time.time()
     for e in envs:
         eid, kind = str(e["id"]), str(e["kind"]).strip()
         never = ENGINE_KINDS.get(kind) == "verified"
+        if never:
+            tail = "mend it (helm's README), then set it again"
+        elif kind == "idea":
+            tail = "after mending the file it waits 16 minutes and files unverified without token capture proof unless resubmitted with the same id"
+        else:
+            tail = "it runs at the first drain after the file is mended"
         out[eid] = {"id": eid, "kind": kind, "key": e.get("key"), "state": "refused" if never else "not drained",
                     "at": max(now, _at(e) + 0.01),   # past the page's own `sent`, whose rounded clock runs up to half a second ahead
                     "steps": ["sent", "refused"] if never else ["sent"],
-                    "why": "%s: nothing ran; %s" % (why, "mend it (helm's README), then set it again" if never
-                                                    else "it runs at the first drain after the file is mended")}
+                    "why": "%s: nothing ran; %s" % (why, tail)}
         out[eid]["status"] = out[eid]["state"]
     return out
 
@@ -7341,7 +7348,7 @@ def _room_actions(mcp, space, hold=0, status=None):
             if e.get("name") == ACTION_EVENT and isinstance(e.get("data"), dict):
                 frm = e.get("from")
                 viewer = str(frm.get("name") if isinstance(frm, dict) else frm if isinstance(frm, str) else "").strip()
-                data = {k: v for k, v in e["data"].items() if k not in ("road", "signed", "token")}
+                data = {k: v for k, v in e["data"].items() if k not in ("road", "signed", "token", "capture_proof")}
                 # half an emoji is JSON but no UTF-8: the state it would be saved in could never be written
                 viewer, data = json.loads(json.dumps([viewer, data], ensure_ascii=False).encode("utf-8", "replace"))
                 got.append({"seq": e.get("seq"), "at": e.get("at"), "from": viewer, "data": data})
@@ -8791,6 +8798,9 @@ def act_drain(root=None, deadline=None, verified=None):
         before_drained = set(bstate["drained"])
         raw_envs = []
         seen_local, again_here, newest = set(), set(), {}
+        idea_binds = idea_capture.parse_verified_bindings(verified)
+        idea_proof = idea_capture.load_proof_lookup(state_actions_file())
+        idea_proof_fallback = {}
         own = asklib.owner()
         own_disp = helmlib.display(own)
         for af in (state_actions_file(), cache_actions_file(root_p)):
@@ -8817,7 +8827,11 @@ def act_drain(root=None, deadline=None, verified=None):
                 elif eid in bstate["drained"] and str(e.get("kind") or "").strip() in LATER_KINDS:
                     card = str(e.get("key") or "").strip()
                     newest[card] = max(newest.get(card, 0.0), _at(e))   # this root's own newest press on the card
-                if not eid or eid in bstate["drained"] or eid in seen_local:
+                eid_s = eid.strip()
+                if not eid_s or eid in bstate["drained"] or eid_s in bstate["drained"] or eid in seen_local or eid_s in seen_local:
+                    continue
+                bind = idea_binds.get(eid_s)
+                if bind is not None and not idea_capture.matches_binding(e, bind):
                     continue
                 if e.get("road") == "room":
                     # a room event's copy, written once its drain was done: read again only for an answer requeue_diverged
@@ -8829,10 +8843,16 @@ def act_drain(root=None, deadline=None, verified=None):
                     if eid not in again_here and not (isinstance(rq, dict) and rq.get("requeued")
                                                       and (rq.get("state") or rq.get("status")) in ("sent", "retry")):
                         continue
-                    seen_local.add(eid)
+                    seen_local.add(eid_s)
                     raw_envs.append(({k_: v for k_, v in e.items() if k_ not in ("road", "drained_at", "signed")}, False, own_disp))
                     continue
-                seen_local.add(eid)
+                if bind is None:
+                    proof = idea_proof(eid_s)
+                    if proof is not None and not idea_capture.matches_proof(e, proof):
+                        if str(e.get("kind") or "").strip() == "idea":
+                            idea_proof_fallback.setdefault(eid_s, (e, e.get("road") == "board (signed)", own_disp))
+                        continue
+                seen_local.add(eid_s)
                 raw_envs.append((e, e.get("road") == "board (signed)", own_disp))
         for e, *_ in raw_envs:   # another root's press older than one this root applied to the card already: settled, never applied
             eid = str(e.get("id") or "")
@@ -8853,12 +8873,24 @@ def act_drain(root=None, deadline=None, verified=None):
                     for rev in room_evs:
                         d = rev["data"]
                         eid = str(d.get("id") or "")
-                        if eid and eid not in bstate["drained"] and eid not in seen_local:
-                            seen_local.add(eid)   # the room may hold one id twice: once per pass (round 2's review, item 2)
-                            room_at[eid] = _room_time(rev.get("at"), d)
+                        eid_s = eid.strip()
+                        if eid_s and eid not in bstate["drained"] and eid_s not in bstate["drained"] and eid not in seen_local and eid_s not in seen_local:
+                            proof = idea_proof(eid_s)
+                            if proof is not None and not idea_capture.matches_proof(d, proof):
+                                if str(d.get("kind") or "").strip() == "idea":
+                                    idea_proof_fallback.setdefault(eid_s, (d, False, rev["from"]))
+                                continue
+                            seen_local.add(eid_s)   # the room may hold one id twice: once per pass (round 2's review, item 2)
+                            room_at[eid_s] = _room_time(rev.get("at"), d)
                             raw_envs.append((d, False, rev["from"]))
             except Exception as e:   # noqa: BLE001
                 print("helm act: live_events unreadable (%s)" % str(e)[:120], file=sys.stderr)
+        if idea_proof_fallback:
+            seen_stripped = {s.strip() for s in seen_local}
+            for eid_s, item in idea_proof_fallback.items():
+                if eid_s not in seen_stripped and eid_s not in bstate["drained"]:
+                    seen_local.add(eid_s)
+                    raw_envs.append(item)
         envs = _expand_envelopes(raw_envs)
         # a requeued answer is taken again only where this pass found its envelope (issue [requeue-diverged-gone])
         settle_requeued(bstate, {str(t[0].get("id") or "") for t in envs}, room_read, was_requeued, time.time())
@@ -8965,6 +8997,25 @@ def act_drain(root=None, deadline=None, verified=None):
                     _open_vscode(root_p, env, bstate, now, signed)
                 except Exception as e:   # noqa: BLE001 — one action never costs the pass the rest
                     _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+            elif kind == "idea":
+                if late():
+                    continue
+                try:
+                    took = idea_capture.drain_idea(
+                        env, bstate, now, signed, root_p, verified=verified,
+                        actions_file=state_actions_file(), unattended=idea_capture.unattended_marker(),
+                        deadline=deadline if deadline is not None else _drain_by(),
+                        room_time=room_at.get(eid),
+                    )
+                except Exception as e:   # noqa: BLE001  # cq: broad-except one action never costs the pass the rest
+                    took = _refuse(bstate, eid, kind, key, None, now, "the drain failed (%s)" % type(e).__name__)
+                if took:
+                    try:
+                        write_board_state(bstate, root_p)
+                    except OSError as exc:
+                        print("helm act: idea board state not saved (%s)" % type(exc).__name__, file=sys.stderr)
+                if took and not signed and eid in bstate["drained"]:
+                    append_local_action(dict(env, road="room", drained_at=now), root_p)
             elif kind in ENGINE_KINDS or kind in ENGINE_UNBUILT:   # the Engine room's envelopes (engine-room S5)
                 if late():   # left for the next pass, as a hail is
                     continue

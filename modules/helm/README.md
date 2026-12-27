@@ -19,6 +19,7 @@ question takes instead of a prompt nobody would answer, and the board that shows
 | `bin/engine_adapter.js`, `engine.js`, `engine.css` | the Engine room, inlined with the shell: the adapter maps `engine.json` (the poll's `hosts --json`, `ops status --json`, `ops intake --json` and the two CI budget files, through the page's field allowlist, each source with its state and `at`) onto the view — the hosts, the fleet queue, the logins and CI, Intake, and what needs a hand — and a source that did not read says unread, never zero, as a host whose run cap is 0 says paused, never unread; a press goes to `helm act` by the page's road (engine-room S5: its receipt where the button stood), Limits opens a host's sheet and Ceiling a login's strip, and the Hosts tab draws each host's load from its row's `history` and each login's week from the usage log (`engine.json`'s `usage`, usage-report's plan samples) |
 | `bin/scope_doc.py` | `regatta helm board --scope NAME`: a confidential scope's own document, written inside the scope to `console/` in its anchor's git common dir, never deployed; its cards whole, each guarded one keyed to the shared page's placeholder (`shared_key`), host and cost as typed fields. The shared board never opens it |
 | `bin/scope_reports.py`, `bin/scope_job.py` | the scope's reports, backlog and weekly passes, read inside its anchor by bounded children; its own five-minute job on the scope's yard, else the configured primary laptop (`install.sh --plist-scope`, attended `--schedule-scope` or `--remove-scope`) |
+| `bin/idea_capture.py` | an idea said on the board or by `helm idea "<text>"`: filed through `sparks drop`, started by nothing here, with its receipt and capture proof |
 | `bin/board_inbox.py`, `board_input.py`, `durable.py` | the board's durable inbox (`board_inbox.py`), checked persistent signed append, bounded log snapshots and raw envelope classifier (`board_input.py`, disconnected from `act_drain` until idea-start S25), and the strict read and whole replacement (`durable.py`) shared with the Backlog's Course state |
 | `bin/backlog.py`, `backlog_sources.py`, `backlog_ideas.py`, `backlog_idea_brief.py`, `backlog_answers.py`, `backlog_rows.py`, `backlog_course.py`, `backlog_start.py`, `backlog_bugs.py`, `backlog.js`, `backlog.css` | `regatta helm backlog`: the derived items, estimates and rank, the bugs' weekly line, the rolling Course branch and its words, the hourly starter; the board's read-only Backlog view, through an output field allowlist into `backlog.json` beside `state.json` |
 | `bin/issues.py` | `regatta helm issues setup`: sets up and checks the GitHub Issues and Project home for ships, steps and jobs (`--check` anywhere: the keys, the 11 labels, the Project, its `Status` and `Host` fields and `Ships` and `Steps` views, no auto-add filter taking `job`, the machine account's `WRITER` role and its token's `project` scope; `--create` under the owner's login creates them) |
@@ -253,7 +254,13 @@ To mend it, restore the file named. A torn `board-state.json` may also be moved 
 copies, and only the receipts are lost. On a host with one board cache, a torn copy may be moved aside while
 `board-state.json` still reads; with a second cache (`PLAN_CACHE_DIR`), first rebuild the drained copy from every cache's
 `drained`. A host that never drained anything may lack `actions.drained.json` alone: write `{}` there. Never remove all
-three, which drains the whole log again. The presses that waited run at the first drain after the mend, whatever their age.
+three, which drains the whole log again. The presses that waited run at the first drain after the mend, whatever their age;
+an idea waits 16 minutes and is then filed without its token capture proof, unless it is sent again under the same id.
+
+`actions.idea-proofs.json` holds one signed record per idea (`idea_capture.py`): what was filed, by which road, and
+whether a verified press stood behind it. `actions.idea-proof-key` is its key and `.idea-proofs.initialized` makes a
+missing file a loss. While one does not read, every idea is refused and nothing is filed. Restore the file named, then
+say the idea again under a new id.
 
 `actions.inbox.json` is the inbox (`board_inbox.py`): how far each source was read (with optional per-source prefix
 digests against log truncation), the work still owed and the ids that are settled, in one file replaced whole. Its

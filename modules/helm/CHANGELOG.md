@@ -14,6 +14,16 @@
 - `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
   answers, takes and feedback undrained while that worktree is detached mid-rebase, held or not; one older than
   `RECEIPT_DAYS` is refused with a word that names the rebase (`tests/test_board.sh`; keel-approve-split S4).
+- idea-entry S17 (2026-12-26): board and CLI idea capture without starting work (`bin/idea_capture.py`, `bin/helm_render.py`,
+  `libexec/helm`). `act_drain` handles `kind: "idea"` through `sparks drop` (4,000-char cap, `--source board` on the local
+  server's verified token road, `--source room` on the deploying host alone for room events so a room start word only asks,
+  `--source board_log` on an unverified local log line), retries transient drop failures once, deduplicates second taps and
+  purged-cache replays, never repeats a drop whose outcome is unknown (its receipt says it may be filed), refuses a room
+  idea older than 7 days that this host has no record of, and stores durable MAC-bound token capture proof in `actions.idea-proofs.json` (mode `0600`) for
+  idea-start S13 alongside non-secret `capture_proof` metadata on the `actions.jsonl` act. Added `regatta helm idea "<text>"`
+  (`--start`, `--source`, `--config`, `--dry-run`, `--json`) and `queued`, `refused`, `yours` (keel's held-act floor) and
+  `kept` receipts carrying no raw idea text or paths. `helm open` starts no board server under any marker that would
+  record its ideas as unattended. `tests/test_board.sh`, `tests/idea_capture_cases.py`.
 - idea-start S5 (2026-12-27): `bin/backlog_idea_brief.py` prepares one idea's private brief and starts nothing. It reads
   the note again by key, judges its home, checkout, fences and public-repo lists afresh, and quotes the note as data under
   pickup's caps, without its start word, its `## Your notes` part or a fenced name. No caller yet: S8 seeds it.
