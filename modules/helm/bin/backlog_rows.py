@@ -12,6 +12,7 @@ import backlog_ideas as ideas
 
 DAY = 86400
 KILL = 90 * DAY            # a kill's cooldown
+CLOCKS = 300               # s two hosts' clocks may differ: two events closer than this have no known order
 UNANSWERED = 7 * DAY       # a published offer nobody answered is held
 SEALS = 3                  # sealed attempts in one generation before a kept choice is asked again
 TAPS = ("course", "board", "session")          # roads of a verified choice; "word" is a start word
@@ -19,7 +20,10 @@ STOPS = ("hold", "kill", "ambiguous", "unanswered")
 OUTCOMES = ("landed", "died", "cancelled")
 OFFERED = ("waiting", "go", "refused", "starting")   # states with a current offer; the others have spent theirs
 COMMON = set("state at generation revision offer published spent seen worded reoffered due fixed attempts".split())
-# state: (the fields it must hold, the ones it may), beside COMMON
+# when the owner's newest release lifted a stop, and when a kill last ran out by itself: a row without them had neither yet,
+# or a release Saved on the page alone, which covers no stop read late
+RELEASES = {"released", "kill_released"}
+# state: (the fields it must hold, the ones it may), beside COMMON and RELEASES
 FIELDS = {"waiting": ((), ("grant", "reserve")), "go": (("grant",), ("reserve",)), "refused": (("why",), ("grant",)),
           "held": (("stop",), ()), "starting": (("attempt",), ("stop",)), "started": (("attempt",), ("stop",)),
           "ended": (("attempt",), ("stop",))}
@@ -80,7 +84,8 @@ def _row(r):
     grant, reserve, stop = r.get("grant"), r.get("reserve"), r.get("stop")
     word = grant is not None and grant["by"] == "word"
     named = [a for a in r["attempts"] if a["id"] == r.get("attempt")]
-    return (COMMON | set(must) <= set(r) <= COMMON | set(must) | set(may)
+    return (COMMON | set(must) <= set(r) <= COMMON | RELEASES | set(must) | set(may)
+            and all(number(r[k]) for k in RELEASES & set(r))
             and all(isinstance(r[k], list) for k in ("spent", "seen", "attempts"))
             and number(r["at"]) and type(r["generation"]) is int and r["generation"] >= 1 and _revision(r["revision"])
             and (bool(re.fullmatch(r"D[1-9]\d*", r["offer"])) if r["state"] in OFFERED else r["offer"] is None)
@@ -250,8 +255,29 @@ def _hold(r, stop):
     r["stop"] = stop
 
 
+def covered(r, kind, at):
+    """Whether a stop of KIND given at AT was over before it was read: words that hold, surely older than the owner's last
+    release; a kill, once a release or its own expiry came after its whole cooldown. In any other order the stop stands."""
+    if kind == "kill":
+        return max(r.get("released", 0), r.get("kill_released", 0)) >= at + KILL
+    return kind in ("hold", "ambiguous") and at + CLOCKS < r.get("released", 0)
+
+
+def cut(state, now):
+    """No release is later than NOW: one read under a clock since put back would cover a stop given today."""
+    for r in state.get("ideas", {}).values():
+        r.update({k: min(r[k], now) for k in RELEASES & set(r)})
+    return state
+
+
+def _lifted(r, key, at):
+    r[key] = max(r.get(key, 0), at)
+
+
 def _stop(d, r, e):
     need(e["kind"] in STOPS)
+    if covered(r, e["kind"], e["at"]):
+        return   # its id is recorded as seen
     if e["kind"] == "unanswered":
         need(r["state"] in ("waiting", "refused") and "grant" not in r and r["published"] is not None
              and e["at"] >= r["published"] + UNANSWERED, "this offer's seven days have not run out")
@@ -267,7 +293,10 @@ def _stop(d, r, e):
 def _release(d, r, e):
     need(r["state"] == "held")
     _lifts(r["stop"], e)
-    need(r["stop"]["kind"] == "kill" or e.get("by") in TAPS and e.get("id"), "a hold needs the owner's release")
+    owners = e.get("by") in TAPS and bool(e.get("id"))
+    need(r["stop"]["kind"] == "kill" or owners, "a hold needs the owner's release")
+    if not e.get("pulled"):   # a page Save's own instant is not known here: a stop given before its pull may be the newer word
+        _lifted(r, "released" if owners else "kill_released", e["at"])
     _wait(d, r)
 
 
@@ -319,6 +348,7 @@ def _again(d, r, e):
     need(e["by"] == "session", "only an attended Go starts an ended idea again")
     if "stop" in r:
         _lifts(r["stop"], e)
+        _lifted(r, "released", e["at"])
     r["generation"] += 1
     _wait(d, r)
     _choose(d, r, dict(e, offer=r["offer"]))
@@ -358,7 +388,7 @@ def _apply(state, identity, event):
         EVENTS[kind](draft, row, event)
         if row == state["ideas"][identity]:
             return False
-    row["at"] = event["at"]
+    row["at"] = max(row.get("at", 0), event["at"])   # a stop read late is no newer change
     draft["ideas"][identity] = row
     check(draft)
     state.update(next_id=draft["next_id"], ideas=draft["ideas"])

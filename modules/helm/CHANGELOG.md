@@ -14,6 +14,14 @@
   failed with time to spare or with the whole pass to themselves, so a lasting overrun leaves no repo
   surely this host's unread for good. The key holds the registry's own key, as two may share a last part. A reopened card's note gives the new reason.
   `tests/lander_tick_cases.py`, `tests/topic_cases.py`, `tests/test_orphans.py`.
+- idea-start S19 (2026-12-26): a hold given before the owner's last release and read only after it no longer holds the idea
+  again. It is recorded as seen when it is more than five minutes older than the release; closer than that it still holds.
+  A hold Saved on the page counts from when it is pulled, and a release Saved there covers no late stop, for the pass knows
+  only when it pulled it. A kill read late stops the idea and takes its Go, however old, unless a release or the recorded
+  end of an earlier kill came ninety days or more after it was given; that end alone lifts no hold. A release time ahead
+  of the host's clock is cut to it. A row keeps the two times (`released`, `kill_released`), and one without
+  them reads as before. A stop is no older than the commits before it on the Course branch, so a wrong clock hides none; a
+  release keeps its commit's own time, and one that reads as older than the standing stop is asked again.
 - idea-start S3 (2026-12-26): a board drain (`helm act`) reads `board-state.json` and the drained and Later copies beside
   the action log strictly before it writes or acts. A torn or malformed one was read as empty and written over, and with
   the board file and the drained copy both torn every hail and Engine press in the log went again. Now the pass does

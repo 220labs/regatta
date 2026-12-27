@@ -938,12 +938,13 @@ def cases(course):
                                                                     offer=self.idea_row(i)["offer"]))
                     _, sent = c.prepare_save(self.keel, self.repo, self.branch, self.state, self.blob(), dict(save, seq=9))
                     self.assertEqual((sent["data"]["items"], self.idea_row(i)["state"]), ({}, "go"))
-                    self.answer(row["id"], "")
-                    self.answer(row["id"], said, "Web edit")
+                    self.now = later + 60   # what is typed now comes after the release
+                    self.typed_ago(row["id"], "", 0, "Web edit")
+                    self.typed_ago(row["id"], said, 0, "Web edit")
                     cards = len(self.state["cards"])
                     self.read()
                     self.assertEqual((self.idea_row(i)["state"], len(self.state["cards"])), ("go", cards))
-                    self.answer(row["id"], "stop this one", "Web edit")
+                    self.typed_ago(row["id"], "stop this one", 0, "Web edit")
                     self.read()
                     self.assertEqual(self.held(i), "ambiguous", "new words on the old number still stop")
 
@@ -1506,7 +1507,7 @@ def cases(course):
             real, seen = c.git, []
             def run(repo, *args, **kw):
                 out = real(repo, *args, **kw)
-                if "--format=%ct" not in args:
+                if args[0] != "show" or "--format=%ct" not in args:
                     return out
                 if args[-1] not in seen:
                     seen.append(args[-1])
@@ -1891,6 +1892,162 @@ def cases(course):
             self.assertEqual(self.idea_row(i)["state"], "waiting")
             c.constrain([i], self.state, at + rows.UNANSWERED)
             self.assertEqual((self.held(i), i["blocked_why"]), ("unanswered", "held: unanswered for seven days"))
+
+        def torn_hold(self, ident):
+            """A hold that no parsed version of the doc shows: salvage() alone reads it."""
+            text = self.keel.merge(self.blob(), {"items": {ident: "hold"}, "comments": [], "feedback": ""})[0]
+            self.torn(self.git("rev-parse", "refs/heads/" + self.branch), text)
+
+        def freed_at(self, i, ago):
+            """The owner's release AGO seconds back, and a Go since, on the page as it stands."""
+            rows.transition(self.state, i["identity"], dict(event="release", by="course", id="freed", at=self.now - ago))
+            rows.transition(self.state, i["identity"], dict(event="choose", by="course", id="gone", at=self.now - ago + 1, choice="go",
+                                                            offer=self.idea_row(i)["offer"]))
+
+        def test_a_stop_committed_after_the_release_stands_whatever_its_clock_said(self):
+            """issue [idea-late-hold]: the branch's order beats a clock an hour behind, also over a pass that ended on such a commit."""
+            for said, kind, why in (("hold", "hold", None), ("not now", "ambiguous", answers.UNPICKED), ("kill", "kill", None),
+                                    ("B", "ambiguous", answers.CHANGED), ("broken", "hold", None)):
+                for between in (False, True):
+                    with self.subTest(said=said, between=between):
+                        self.setUp()
+                        i, _ = self.asked_release()
+                        self.freed_at(i, 0)
+                        self.next_page()
+                        ident = self.idea_row(i)["offer"]
+                        with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (self.now - 3600)):
+                            if between:
+                                c.commit(self.repo, self.branch, self.git("rev-parse", "refs/heads/" + self.branch), self.blob() + "\nA note.\n", "Web edit")
+                                self.read()
+                                self.assertEqual(self.idea_row(i)["state"], "go")
+                            if said == "broken":
+                                self.torn_hold(ident)
+                            else:
+                                self.answer(ident, said, "Web edit\n\nSaved-By: Sam")
+                        self.read()
+                        self.assertEqual((self.held(i), "grant" in self.idea_row(i)), (kind, False))
+                        if why:
+                            self.assertEqual(self.state["cards"][-1], {"id": ident, "why": why})
+
+        def test_a_commits_place_never_makes_an_owners_release_newer(self):
+            """A hold typed in a session after the release was written, under a branch whose last commit is later than both."""
+            i, ident = self.asked_release()
+            self.idea_stop(i, self.now - 600)
+            self.state["numbers"][i["key"]]["stop"] = self.idea_row(i)["stop"]["event"]
+            self.typed_ago(ident, "A", 1200, "Course: Save\n\nSaved-By: Sam")
+            self.read()
+            self.assertEqual((self.held(i), self.state["cards"][-1]["why"]), ("hold", answers.LATER))
+
+        def diverged(self, said, ago, broken=False):
+            """The release question's page a day old, released an hour ago; SAID was typed AGO on a copy of the branch read only now."""
+            with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (self.now - 86400)):
+                self.setUp()   # its first commits are as old as the page
+                i, ident = self.asked_release(90000)
+            self.freed_at(i, 3600)
+            self.state["cards"] = []
+            with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (self.now - ago)):
+                self.torn_hold(ident) if broken else self.answer(ident, said, "Web edit")
+            self.read()
+            return i, ident
+
+        def test_a_stop_from_surely_before_the_release_is_only_seen(self):
+            for said, broken in (("hold", False), ("B", False), ("not now", False), ("hold", True)):
+                with self.subTest(said=said, broken=broken):
+                    i, ident = self.diverged(said, 3600 + c.CLOCKS + 60, broken)
+                    self.assertEqual(self.idea_row(i)["state"], "go")
+                    self.assertIn(answers.said(ident, said), self.idea_row(i)["seen"])
+                    self.assertEqual([k for k in self.state["cards"] if k["id"] == ident], [])
+                    c.save(self.state)
+                    self.state = c.load()
+                    if broken:
+                        continue   # no Save folds into a doc that does not parse
+                    tab, new = self.saves(("Sam", {ident: said}), ("Sam", {ident: "stop this one"}))
+                    self.pull_events([tab])   # the page it was typed on, still open
+                    self.assertEqual(self.idea_row(i)["state"], "go")
+                    self.pull_events([new])
+                    self.assertEqual(self.held(i), "ambiguous", "new words on the old number still stop")
+
+        def test_a_stop_within_the_clocks_of_the_release_or_a_kill_stands(self):
+            for said, ago, kind in (("hold", 3600 + c.CLOCKS - 60, "hold"), ("not now", 3500, "ambiguous"), ("kill", 80000, "kill")):
+                with self.subTest(said=said):
+                    i, ident = self.diverged(said, ago)
+                    self.assertEqual((self.held(i), len([k for k in self.state["cards"] if k["id"] == ident])), (kind, said == "not now"))
+
+        def test_words_read_late_hide_no_same_words_said_after_a_refused_yes(self):
+            i, ident = self.asked_release(90000)
+            self.freed_at(i, 3600)
+            title, n = "release: Idea · " + i["key"], [i["identity"]]
+            answers.refused_yes(self.state, ident, self.now - 60)
+            for _ in range(2):
+                self.assertIsNone(answers.take(self.state, ident, title, "not now", [], self.now - 7200, "e1", False, False))
+                self.assertIsNone(answers.take(self.state, None, title, "not now", [], self.now - 7200, "e2", False, False))
+            self.assertEqual(self.idea_row(i)["state"], "go")
+            self.assertEqual(answers.typed(self.state, ident, n, "not now", "ambiguous", self.now), "new")
+            self.assertEqual(self.held(i), "ambiguous")
+
+        def test_a_hold_given_between_a_page_releases_press_and_its_pull_stands(self):
+            """The release's commit bears the time of its pull, so it says nothing of a hold given before that."""
+            for said, kind in (("hold", "hold"), ("not now", "ambiguous")):
+                with self.subTest(said=said), patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (self.now - 86400)):
+                    self.setUp()
+                    i, ident = self.asked_release(90000)
+                    base = self.git("rev-parse", "refs/heads/" + self.branch)
+                    self.typed_ago(ident, said, 1800, "Web edit")
+                    late = self.git("rev-parse", "refs/heads/" + self.branch)
+                    self.git("update-ref", "refs/heads/" + self.branch, base)
+                    self.typed_ago(ident, "A", 0, "Save\n\nTaken-By: keel sheep pull --plumb\nSaved-By: Sam")
+                    self.read()
+                    self.assertEqual((self.idea_row(i)["state"], rows.RELEASES & set(self.idea_row(i))), ("waiting", set()))
+                    self.git("update-ref", "refs/heads/" + self.branch, late)   # origin's, adopted over the Save's lost push
+                    self.state["cursor"] = base
+                    self.read()
+                    self.assertEqual(self.held(i), kind)
+            self.setUp()
+            i, ident = self.asked_release()
+            self.pull_events(self.saves(("Sam", {ident: "A"})))   # the real drain's own commit
+            self.assertEqual(self.idea_row(i)["state"], "waiting")
+            self.assertTrue(answers.stop(self.state, [i["identity"]], "hold", self.now - 1200, "board:1"))
+            self.assertEqual(self.held(i), "hold")
+
+        def test_a_stop_given_now_stands_over_a_release_read_under_a_fast_clock(self):
+            for road in ("session", "commit", "save"):
+                with self.subTest(road=road):
+                    self.setUp()
+                    i, _ = self.asked_release()
+                    self.freed_at(i, -3600)
+                    self.next_page()   # saves the state
+                    self.state = c.load()
+                    self.assertLessEqual(self.idea_row(i)["released"], c.time.time())
+                    ident = self.idea_row(i)["offer"]
+                    if road == "session":
+                        self.assertEqual(answers.session_stop(self.state, i["key"], "hold", c.time.time()), "row")
+                    elif road == "commit":
+                        self.answer(ident, "hold", "Web edit")
+                        self.read()
+                    else:
+                        self.pull_events(self.saves(("Sam", {ident: "hold"})))
+                    self.assertEqual(self.held(i), "hold")
+
+        def test_a_hold_committed_after_a_release_in_one_pass_stands_whatever_its_clock_said(self):
+            with patch.dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % (self.now - 86400)):
+                self.setUp()
+                i, ident = self.asked_release(90000)
+            self.typed_ago(ident, "A", 60, "Web edit")
+            self.typed_ago(ident, "hold", 3600, "Web edit")
+            self.read()
+            self.assertEqual(self.held(i), "hold")
+
+        def test_a_kill_that_ran_out_covers_its_own_resend_and_no_hold_laid_meanwhile(self):
+            i, row = self.idea_page()
+            killed = self.now - rows.KILL
+            self.idea_stop(i, killed, "kill")
+            c.constrain([i], self.state, self.now)
+            c.save(self.state)
+            self.state = c.load()
+            self.assertEqual({k: self.idea_row(i).get(k) for k in rows.RELEASES}, {"released": None, "kill_released": self.now})
+            for word, at, wanted in (("kill", killed, "waiting"), ("hold", killed + rows.DAY, "held")):
+                answers.take(self.state, row["id"], "go: Idea · " + i["key"], word, [], at, "e", False, False)
+                self.assertEqual(self.idea_row(i)["state"], wanted)
 
     for name in BORROWED:
         setattr(Answers, name, course.__dict__[name])

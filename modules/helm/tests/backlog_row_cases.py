@@ -264,3 +264,111 @@ class Rows(unittest.TestCase):
         for usd in (0, -1, float("inf"), True, "20"):
             self.no("start", 1002, "unreadable", attempt="t1", usd=usd)
         self.no("propose", 1002, "unreadable", identity=B, revision=rev())   # one key, two notes
+
+    def late(self, at, kind, over):
+        """A stop of KIND given at AT and read now: OVER, it is only seen; else it takes the permission and stands."""
+        was, ident = copy.deepcopy(self.r), "late-%d" % len(self.r["seen"])
+        self.assertTrue(self.on("stop", at, id=ident, kind=kind))
+        self.assertGreaterEqual(self.r["at"], was["at"], "the row's own time never runs back")
+        if over:
+            was["seen"].append(ident)
+            self.assertEqual(self.r, was)
+        else:
+            self.assertEqual((self.r["state"], "grant" in self.r, self.r["stop"]["event"]), ("held", False, ident))
+        self.assertFalse(self.on("stop", at, id=ident, kind=kind), "read again it says nothing")
+
+    def test_a_hold_surely_older_than_the_owners_release_is_over(self):
+        """issue [idea-late-hold]"""
+        released = 90000
+        for kind in ("hold", "ambiguous"):
+            for before, over in ((rows.CLOCKS + 1, True), (rows.CLOCKS, False), (1, False), (0, False), (-1, False)):
+                with self.subTest(kind=kind, before=before):
+                    self.setUp()
+                    self.assertFalse(rows.RELEASES & set(self.r), "a row from before the two times reads, and says no release")
+                    self.on("stop", 1500, kind="hold")
+                    self.on("release", released, by="course")
+                    self.on("propose", released + 1, revision=rev(2))   # an edit keeps it
+                    self.go(released + 2)
+                    self.late(released - before, kind, over)
+        self.on("release", released + 10, by="course")
+        self.on("stop", released + 11, kind="hold")
+        self.on("release", released + 12, by="course")
+        self.assertEqual((self.r["released"], "kill_released" in self.r), (released + 12, False))
+
+    def test_a_kill_is_over_only_once_a_release_follows_its_whole_cooldown(self):
+        killed = 5000
+        for owners in (True, False):
+            for at, over in ((killed - 1, True), (killed, True), (killed + 1, False)):
+                with self.subTest(owners=owners, at=at):
+                    self.setUp()
+                    self.on("stop", killed, kind="kill")
+                    self.on("release", killed + rows.KILL, **({"by": "course"} if owners else {"id": None}))
+                    self.assertEqual({k: self.r[k] for k in rows.RELEASES & set(self.r)},
+                                     {"released" if owners else "kill_released": killed + rows.KILL})
+                    self.late(at, "kill", over)
+        self.setUp()
+        self.on("stop", killed, kind="kill")
+        self.on("release", killed + rows.KILL, id=None)
+        self.late(killed + 10 * DAY, "hold", False)   # its expiry is no word of the owner's on a hold laid meanwhile
+        self.on("release", killed + rows.KILL + 9, by="course")
+        self.go(killed + rows.KILL + 10)
+        self.late(killed + 80 * DAY, "hold", True)
+        self.late(killed + 80 * DAY, "kill", False)   # one that overlaps the release runs its own ninety days
+        self.no("release", killed + rows.KILL + 20, "cooldown", by="course")
+
+    def test_a_late_kill_with_no_release_takes_every_permission_past_day_ninety(self):
+        late = 1000 + 95 * DAY
+        def timed():
+            self.go()
+            self.on("defer", 1002, due=late)
+            self.on("due", late)
+        def retried():
+            self.go()
+            self.on("fail", late, why="busy", keep=True)
+            self.on("retry", late + 1)
+        def failed():
+            self.go()
+            self.on("fail", late, why="busy", keep=True)
+        def spoken():
+            self.on("word", 1001, usd=9, due=late, fixed=True)
+            self.on("due", late)
+        def again():   # an attended Go over no stop is no release
+            self.go()
+            self.run_()
+            self.on("ended", late, attempt="t1", outcome="landed")
+            self.on("again", late + 1, clean=True, choice="go", by="session")
+        for permission in (timed, retried, failed, spoken, again):
+            for kind in ("kill", "hold"):
+                with self.subTest(permission=permission.__name__, kind=kind):
+                    self.setUp()
+                    permission()
+                    self.assertFalse(rows.RELEASES & set(self.r))
+                    self.late(1003, kind, False)
+        self.setUp()
+        self.go()
+        self.run_()
+        self.on("ended", late, attempt="t1", outcome="died")
+        self.on("stop", 1003, kind="kill")
+        self.no("reoffer", late + 1, "once", clean=True)
+
+    def test_an_attended_go_over_a_stop_releases_it(self):
+        self.go()
+        self.run_()
+        self.on("stop", 1003, kind="kill")
+        self.on("stop", 1004, kind="hold")
+        self.on("ended", 1005, attempt="t1", outcome="died")
+        lift = 1003 + rows.KILL
+        self.no("again", lift - 1, "cooldown", clean=True, choice="go", by="session")
+        self.on("again", lift, clean=True, choice="go", by="session")
+        self.assertEqual((self.r["state"], self.r["generation"], self.r["released"]), ("go", 2, lift))
+        self.late(lift - rows.CLOCKS - 1, "hold", True)
+        self.late(1003, "kill", True)
+        self.late(1004, "kill", False)
+
+    def test_a_release_time_that_is_no_number_is_unreadable(self):
+        for field in rows.RELEASES:
+            for bad in (-1, None, True, "2000", float("nan"), float("inf")):
+                self.s["ideas"][A][field] = bad
+                self.assertRaises(rows.Refused, rows.check, self.s)
+            self.s["ideas"][A][field] = 2000
+            rows.check(self.s)

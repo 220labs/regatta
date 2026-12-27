@@ -21,13 +21,12 @@ import backlog as b
 import backlog_answers as answers
 import backlog_ideas as ideas
 import backlog_rows
-from backlog_rows import Refused
+from backlog_rows import CLOCKS, Refused
 import durable
 import helmlib
 
 DOC = "docs/backlog/backlog.md"
 DAY = 86400
-CLOCKS = 300  # s two hosts' clocks may differ: a Save and a commit closer than this have no known order
 LEASE = 14 * DAY  # a D-number is held per item key this long after its last pass
 OPTIONS = {"sail": ("sail", "hold", "kill"), "approve": ("approve", "hold", "kill"),
            "raise": ("raise", "hold", "kill"), "release": ("release", "hold"), "go": ("go", "hold", "kill")}
@@ -55,7 +54,7 @@ def load():
             raise Refused("helm backlog: Course state is gone from a host that had one; restore it, or remove its "
                           ".initialized marker to start afresh; no words taken")
         return {"version": 1, "numbers": {}, "next_id": 1, "words": {}, "asked": {}, "cards": []}
-    return check(s)
+    return backlog_rows.cut(check(s), time.time())
 
 
 def check(s):
@@ -229,11 +228,11 @@ def salvage_idea(state, ident, title, answer, at, sha):
             save_card(state, row.get("id") or "commit " + sha[:12], why)
 
 
-def salvage(keel, repo, sha, state, before, at, gap=None):
+def salvage(keel, repo, sha, state, before, at, gap=None, floor=0):
     """Hold and kill from a commit whose doc does not parse, each box read by the title above it
     (keel's gap_answers: a title two items share reads as no answer). Only narrowing words: they
     need no owner commit, and a letter means the fixed option render writes for that action. `gap`
-    holds the unparseable commits before this one."""
+    holds the unparseable commits before this one; an idea's stop is no older than FLOOR (answers.take)."""
     text = git(repo, "show", sha + ":" + DOC, optional=True) or ""
     by_lease = {key: row for key, row in state["numbers"].items()}
     # an idea's box is known by its number, so that a reworded title makes no old answer a new one: its newest answer counts
@@ -253,7 +252,7 @@ def salvage(keel, repo, sha, state, before, at, gap=None):
                 save_card(state, ident, OTHERS_KEY)
                 continue
             if not yolo(keel, answer) and answer != last.get((ident, answers.key_of(title)), was.get(ident)):
-                salvage_idea(state, ident, title, answer, at, sha)
+                salvage_idea(state, ident, title, answer, max(at, floor), sha)
             continue
         m = TITLE.fullmatch(title or "")
         row = by_lease.get(m.group(2)) if m else None
@@ -298,7 +297,12 @@ def gap_boxes(keel, repo, sha, before, gap, gap_shared, at):
         gap[title] = (answer, sha, body, parents, at, idents.get(title))
 
 
-def idea_answer(keel, state, ident, it, author, when):
+def newest(repo, sha):
+    """The latest time any of the last commits up to SHA claims: what is read after them on the branch came after them."""
+    return max(map(int, git(repo, "log", "--first-parent", "-n", "200", "--format=%ct", sha).split()))
+
+
+def idea_answer(keel, state, ident, it, author, when, floor):
     """Take one changed answer on an idea's question; AUTHOR is (sha, body, parents), its body None where
     no one commit can be named."""
     said = it.get("answer") or ""
@@ -308,7 +312,8 @@ def idea_answer(keel, state, ident, it, author, when):
         lease = answers.lease_of(state, ident)
         why = answers.take(state, ident, it["title"], said, it["options"], when, "save:%s:%s" % (author[0], ident),
                            author[1] is not None and keel.owners_commit(author[1], author[2]),
-                           bool(lease) and lease["seen"] >= when - LEASE, author[0])
+                           bool(lease) and lease["seen"] >= when - LEASE, author[0], floor,
+                           any(t in (author[1] or "") for t in (keel.TAKEN_BY, keel.SAVED_BY)))
         if why == answers.ROOM and author[1] is None:
             why = "answer written in an unparseable commit; retype it; refused"
     if why:
@@ -341,18 +346,19 @@ def read_answers(keel, repo, branch, state, now):
     # 2026-11-27). A cursor left on an unparseable commit seeds them from the commits a previous
     # pass read after `before` (their narrowing words were salvaged then), so the fix is no author
     # of what they wrote (the landing's review, 2026-11-30).
-    gap, gap_shared = {}, set()
+    gap, gap_shared, floor = {}, set(), newest(repo, cursor)
     for sha in reversed(unparsed):
         gap_boxes(keel, repo, sha, before, gap, gap_shared, int(git(repo, "show", "-s", "--format=%ct", sha)))
     for place, sha in enumerate(git(repo, "rev-list", "--reverse", "--first-parent", cursor + ".." + tip).splitlines()):
         at = int(git(repo, "show", "-s", "--format=%ct", sha))
+        floor, tick = max(floor, at), place * answers.TICK
         try:
             after = snapshot(keel, repo, sha)
         except keel.Stop:
             # One unparseable commit never stops the ledger: a later commit that fixes the doc is read.
             # Its narrowing words are taken now: the pass rewrites an unparseable tip whole, so a hold
             # typed in the same edit would otherwise never become a word (build review, 2026-11-27).
-            salvage(keel, repo, sha, state, before, min(at, now) + place * answers.TICK, gap)
+            salvage(keel, repo, sha, state, before, min(at, now) + tick, gap, min(floor, now) + tick)
             gap_boxes(keel, repo, sha, before, gap, gap_shared, at)
             state["cards"].append({"id": "commit " + sha[:12],
                                    "why": "Course doc unparseable in this commit; only hold and kill taken"})
@@ -373,7 +379,7 @@ def read_answers(keel, repo, branch, state, now):
                         author, when = gap[it["title"]][1:4], gap[it["title"]][4]
                     elif ident not in confirmed and it["title"] in gap_shared:
                         author = (sha, None, 0)
-                    idea_answer(keel, state, ident, it, author, min(when, now) + place * answers.TICK)
+                    idea_answer(keel, state, ident, it, author, min(when, now) + tick, min(floor, now) + tick)
                 continue
             expected = by_id.get(ident)
             title = TITLE.fullmatch(it["title"])
@@ -412,8 +418,7 @@ def read_answers(keel, repo, branch, state, now):
                 continue
             state["words"][key] = {"word": w, "at": when, "sha": author[0] if author else sha}
         before, gap, gap_shared = after, {}, set()
-    state["cursor"] = tip
-    state["cards"] = state["cards"][-40:]
+    state.update(cursor=tip, cards=state["cards"][-40:])
     return tip
 
 

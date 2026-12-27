@@ -109,6 +109,10 @@ def typed(state, ident, targets, answer, word, at, over=False):
         before = [e for e in row["seen"] if e == base or e.startswith(base + ":")]
         later = max((k for k, e in enumerate(row["seen"]) if e.startswith("other:%s:" % ident)), default=-1)
         minded = before and row["seen"].index(before[-1]) < later
+        if rows.covered(row, word, at):   # over already: seen, under a name of its own where words said again would count as older than a yes
+            if not before:
+                stop(state, [n], word, at, base if later < 0 else "late:" + base)
+            continue
         stands, asks = (row.get("stop") or {}).get("event", ""), lease_of(state, ident) or {}
         again = not stands and row["state"] == "waiting" and asks.get("action") == "release" and asks.get("idea") == n
         if stands in before and not over:
@@ -149,8 +153,9 @@ def record(state, key, word, at, sha=None, event=None):
 
 
 def stop(state, targets, word, at, event):
-    """Hold (or kill) every idea of TARGETS, whatever offer the answer was on; whether a row changed."""
-    return any([rows.transition(state, n, {"event": "stop", "kind": word, "at": at, "id": event}) for n in targets])
+    """Hold (or kill) every idea of TARGETS, whatever offer the answer was on; whether a row took it, and no release covers it."""
+    return any([rows.transition(state, n, {"event": "stop", "kind": word, "at": at, "id": event})
+                and not rows.covered(state["ideas"][n], word, at) for n in targets])
 
 
 def asked_now(lease, row, ident):
@@ -164,22 +169,24 @@ def asked_now(lease, row, ident):
             stop_.get("event") if lease["action"] == "release" and stop_ and stop_["at"] <= lease["seen"] else None)
 
 
-def take(state, ident, title, answer, options, at, event, owner, live, sha=None):
+def take(state, ident, title, answer, options, at, event, owner, live, sha=None, floor=0, saved=False):
     """One answer read from the Course branch; why it did not stand as given, or None. OWNER: its commit is the owner's.
-    LIVE: its number was leased when it was written."""
+    LIVE: its number was leased when it was written. FLOOR: the newest instant among the commits before its own. A stop is no older
+    than that, whatever its clock said; a yes or a release keeps its own time, so that a wrong clock never lifts a stop.
+    SAVED: its commit took it in from the page (a Save or a comment), so its time is the pull's, not the owner's."""
     key, lease = key_of(title), lease_of(state, ident)
     word = read(answer, options, asked(lease, title, options))
-    said_here = said(ident, answer) if ident else event
+    said_here, stopped = said(ident, answer) if ident else event, max(at, floor)
     if "ideas" not in state:
-        return _unmigrated(state, key, lease, word, at, sha, owner, live, said_here)
+        return _unmigrated(state, key, lease, word, stopped if word in STOPS else at, sha, owner, live, said_here)
     targets = named(state, ident, key)
     if not targets:
         if word in STOPS and note_of(state, ident, title):
-            record(state, note_of(state, ident, title), word, at, sha, said_here)
+            record(state, note_of(state, ident, title), word, stopped, sha, said_here)
             return KEPT
         return UNKNOWN
     if word in STOPS:
-        heard = typed(state, ident, targets, answer, word, at) if ident else stop(state, targets, word, at, event)
+        heard = typed(state, ident, targets, answer, word, stopped) if ident else stop(state, targets, word, stopped, event)
         return UNPICKED if word == "ambiguous" and heard else None
     if any(event in state["ideas"][n]["seen"] for n in targets):
         return None
@@ -197,11 +204,11 @@ def take(state, ident, title, answer, options, at, event, owner, live, sha=None)
     if (offer is None) if choice else lifts is None or lifts != (row.get("stop") or {}).get("event"):
         return STALE
     if choice and offer == row["offer"] and row["state"] == "go" and row["grant"]["choice"] != word:
-        typed(state, ident, targets, answer, "ambiguous", at)   # two answers to one question: neither starts anything
+        typed(state, ident, targets, answer, "ambiguous", stopped)   # two answers to one question: neither starts anything
         return CHANGED
     try:
         rows.transition(state, targets[0], {"event": "choose", "offer": offer, "choice": word, "by": "course", "at": at, "id": event}
-                        if choice else {"event": "release", "by": "course", "at": at, "id": event})
+                        if choice else {"event": "release", "by": "course", "at": at, "id": event, "pulled": saved})
     except rows.Refused:
         return STALE if choice else LATER
     if not choice:
