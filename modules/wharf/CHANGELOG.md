@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `review-gate`: listing a brand-new file in `.helloworld/allowlist.txt` no longer forces the top review tier
+  (ev26-allowlist-floor). Where a diff only adds lines to that list and each names a file new in the same diff (no rename or
+  copy git detects of a file the base has), the list leaves the floor set: it stays gated, with both readers and the same one-round cap,
+  and takes its size tier's effort. A removed line, a file the base has, `exemptions.txt`, a diff that does not read or any
+  other floor path beside it keeps the top tier.
 - `todo-md stale [<repo>] [--days N]` prints a `TODO.md`'s item count against its cap of 10, each item first dated more than
   30 days ago (oldest first) and how many carry no date. `todo-md lint --base <ref>` prints one `NOTE` line, and fails
   nothing, when a branch grows a list over the cap; the core's suite shows it in a PR's check log.

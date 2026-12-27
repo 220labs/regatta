@@ -225,6 +225,104 @@ git -C "$T/g3" -c user.email=t@t -c user.name=t commit -qam list
 check "$(python3 "$B/review-gate" plan --repo "$T/g3" --json | python3 -c "import json,sys; p=json.load(sys.stdin); print(p['gated'], p['lane']['floor'], p['review_road']['why'])")" \
   "None .claude/workflow.json floor" "  committing workflow.json leaves hooks/ off base's gated list while workflow.json hits the floor"
 check "$(plan "$T/g3")" "small normal reviewer xhigh main...HEAD"          "  and .claude/workflow.json's floor plans xhigh effort"
+# ev26-allowlist-floor: a new file and its own line on the publish list take the size tier; every other change to
+# the lists keeps the floor. In the core's layout (every judge there), and in a repo without it at the end
+alrepo() {  # alrepo DIR CORE — main lists two files and keeps private.py off the list
+  git init -q -b main "$1"; mkdir -p "$1/.claude" "$1/.helloworld" "$1/hooks"
+  printf '{"autofinish_exclude": [".helloworld/", "hooks/"], "autofinish_leaks": [".helloworld/"]}\n' > "$1/.claude/workflow.json"
+  printf '# what goes public\nREADME.md\nold.py\n' > "$1/.helloworld/allowlist.txt"
+  printf 'README.md:a word\n' > "$1/.helloworld/exemptions.txt"; echo 'a = 1' > "$1/hooks/h.py"
+  echo 'a word' > "$1/README.md"; echo 'old = 1' > "$1/old.py"
+  python3 -c "import sys; open(sys.argv[1], 'w').write(''.join('private_%d = %d\n' % (i, i * 7) for i in range(40)))" "$1/private.py"
+  if [ "$2" = core ]; then
+    python3 - "$1" "$M/../regatta/hooks" <<'PY'
+import pathlib, sys
+sys.path.insert(0, sys.argv[2])
+from path_classes import JUDGES
+for name in list(JUDGES) + ["modules/regatta/hooks/common.py"]:
+    p = pathlib.Path(sys.argv[1], name)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("")
+PY
+  fi
+  git -C "$1" add -A && git -C "$1" -c user.email=t@t -c user.name=t commit -q -m init
+}
+alnew() { git -C "$AL" checkout -qB claude/x main; }   # a fresh branch off main
+alset() { printf '%b' "$1" > "$AL/.helloworld/allowlist.txt"; }
+alfile() { echo "new = '$1'" > "$AL/$1"; }
+alwhy() {  # commit what stands, then: why, both readers' efforts, floor, gated, judge
+  git -C "$AL" add -A && git -C "$AL" -c user.email=t@t -c user.name=t commit -q -m change
+  python3 "$B/review-gate" plan --repo "$AL" --json | python3 -c "import json,sys; p=json.load(sys.stdin); r=p['review_road']; print(r['why'], p['reviewer']['effort'], p['code_review']['level'], r['floor'], r['gated'], p['lane']['judge'])"
+}
+ALF=".helloworld/allowlist.txt"; ALBASE='# what goes public\nREADME.md\nold.py\n'
+ALON="floor xhigh xhigh $ALF $ALF $ALF"
+AL="$T/al-core"; alrepo "$AL" core
+alnew; alfile new.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "gated high high None $ALF $ALF"             "a new file and its own line on the publish list: its size tier, still gated"
+check "$(lanecr "$AL")" "full code-reviewer"                   "  both readers stay, never the small lane"
+alnew; alfile new.py; alfile two.py; alset "# what goes public\nREADME.md\n\n# the new ones\nnew.py\nold.py\ntwo.py\n"
+check "$(alwhy)" "gated high high None $ALF $ALF"             "  two new files, a blank line and a comment: the same"
+alnew; alfile new.py; python3 -c "import sys; open(sys.argv[1]+'/new.py','w').write(''.join('n%d = 1\n' % i for i in range(200)))" "$AL"; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "gated high xhigh None $ALF $ALF"            "  200 lines of it: the medium tier"
+alnew; alset "${ALBASE}private.py\n"
+check "$(alwhy)" "$ALON"                                       "  listing a file main has: the floor"
+alnew; alfile new.py; alset "${ALBASE}new.py\nprivate.py\n"
+check "$(alwhy)" "$ALON"                                       "  a new file listed beside a file main has: the floor"
+alnew; echo 'private_40 = 1' >> "$AL/private.py"; alset "${ALBASE}private.py\n"
+check "$(alwhy)" "$ALON"                                       "  listing a file the branch edits: the floor"
+alnew; git -C "$AL" mv private.py new.py; echo 'more = 1' >> "$AL/new.py"; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "  listing a renamed private file: the floor"
+alnew; cp "$AL/private.py" "$AL/new.py"; echo 'more = 1' >> "$AL/new.py"; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "  listing a copy of a private file the branch leaves alone: the floor"
+git -C "$AL" config diff.renames false; git -C "$AL" config diff.renameLimit 1
+alnew; cp "$AL/private.py" "$AL/new.py"; echo 'more = 1' >> "$AL/new.py"; alfile two.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "    whatever the login's git config says of renames and their limit"
+git -C "$AL" config --unset diff.renames; git -C "$AL" config --unset diff.renameLimit
+alnew; alfile late.py; alset "${ALBASE}late.py\n"; git -C "$AL" add -A; git -C "$AL" -c user.email=t@t -c user.name=t commit -q -m late
+git -C "$AL" checkout -q main; echo 'late = 1' > "$AL/late.py"; git -C "$AL" add -A; git -C "$AL" -c user.email=t@t -c user.name=t commit -q -m "main has it now"
+git -C "$AL" checkout -q claude/x; echo 'more = 1' >> "$AL/late.py"
+check "$(alwhy)" "$ALON"                                       "  a file main took under the same name since the fork: the floor"
+alnew; git -C "$AL" checkout -q main; python3 -c "import sys; open(sys.argv[1], 'w').write(''.join('since_%d = %d\n' % (i, i * 3) for i in range(40)))" "$AL/since.py"
+git -C "$AL" add -A; git -C "$AL" -c user.email=t@t -c user.name=t commit -q -m "main gains a file"
+git -C "$AL" checkout -q claude/x; git -C "$AL" show main:since.py > "$AL/new.py"; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "  a copy of a file main gained since the fork: the floor"
+alnew; git -C "$AL" checkout -q main; git -C "$AL" rm -q since.py; git -C "$AL" -c user.email=t@t -c user.name=t commit -q -m "main drops it"
+git -C "$AL" checkout -q claude/x; cp "$AL/since.py" "$AL/new.py"; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "  a copy of a file main dropped since the fork: the floor"
+alnew; alset "${ALBASE}# a note\n\n"
+check "$(alwhy)" "$ALON"                                       "  a comment and a blank line that list nothing: the floor"
+alnew; alset '# what goes public\nREADME.md\n'
+check "$(alwhy)" "$ALON"                                       "  removing a line: the floor"
+alnew; alfile new.py; alset '# what goes public\nREADME.md\nnew.py\n'
+check "$(alwhy)" "$ALON"                                       "  a new file listed in another's place: the floor"
+alnew; alfile new.py; alset "${ALBASE}new.py\n# note\fprivate.py\n"
+check "$(alwhy)" "$ALON"                                       "  a file main has behind a form feed in a comment, a line of its own to helloworld: the floor"
+alnew; alfile new.py; alset "${ALBASE}new.py\ngone.py\n"
+check "$(alwhy)" "$ALON"                                       "  a listed name the diff does not add: the floor"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"; chmod +x "$AL/$ALF"
+check "$(alwhy)" "$ALON"                                       "  the list's own mode changed too: the floor"
+alnew; echo 'README.md:another word' >> "$AL/.helloworld/exemptions.txt"
+check "$(alwhy)" "floor xhigh xhigh .helloworld/exemptions.txt .helloworld/exemptions.txt .helloworld/exemptions.txt" "  editing exemptions.txt: the floor"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"; echo 'README.md:another word' >> "$AL/.helloworld/exemptions.txt"
+check "$(alwhy)" "floor xhigh xhigh .helloworld/exemptions.txt $ALF $ALF" "  a new file and its line beside it: the floor, by exemptions.txt"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"; echo 'x = 1' >> "$AL/modules/wharf/bin/review-gate"
+check "$(alwhy)" "floor xhigh xhigh modules/wharf/bin/review-gate $ALF $ALF" "  beside a judge: the floor, by the judge"
+AL="$T/al-plain"; alrepo "$AL" plain
+alnew; alfile new.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "gated high high None $ALF $ALF"             "  a repo without the core's judges: a new file's line takes its size tier too"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"; echo 'b = 2' >> "$AL/hooks/h.py"
+check "$(alwhy)" "floor xhigh xhigh hooks/h.py $ALF $ALF"      "    and beside a protected path the floor holds"
+git -C "$AL" checkout -q main; mkdir -p "$AL/.claude"; echo '{"review_xhigh": [".helloworld/"]}' > "$AL/.claude/workflow.json"
+git -C "$AL" -c user.email=t@t -c user.name=t commit -qam "review_xhigh"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "    and review_xhigh keeps the top tier on the list"
+git -C "$AL" checkout -q main; echo '{}' > "$AL/.claude/workflow.json"; git -C "$AL" -c user.email=t@t -c user.name=t commit -qam "nothing listed"
+alnew; alfile new.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "size high high None None None"              "    and a list nothing protects is still not gated"
+git -C "$AL" checkout -q main; git -C "$AL" worktree add -qb claude/wt "$T/al-wt" main
+echo '{"review_xhigh": [".helloworld/"]}' > "$AL/.claude/workflow.json"   # the primary checkout's own restriction, uncommitted
+AL="$T/al-wt"; alfile new.py; alset "${ALBASE}new.py\n"
+check "$(alwhy)" "$ALON"                                       "    and one the primary checkout alone lists stays on the floor"
 if [ -n "$TC" ]; then
 week 85
 check "$(plan "$T/g2")" "small tight reviewer xhigh main...HEAD"           "  a tight week never lowers a gated path's review effort either (R6)"

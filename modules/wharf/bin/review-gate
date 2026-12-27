@@ -573,8 +573,10 @@ def lane(repo, base, head="HEAD", full=False):
     `full` reads the paths at every size, so `judge` names a judge's path on a diff of `one` lines or more too
     (stamp()'s reading); the lane's name and cap are the same either way. `inserted` and `band` say the size read
     (band None where the size does not read: a failed diff, a binary file). `floor` names the first path that is a
-    judge or a leak gate itself (D2-B; in a repo without the core's judges, any path the lane protects), read where
-    the paths are: build-review keeps such a diff at the largest band's round word, and its one round under `one`
+    judge or a leak gate itself (D2-B; in a repo without the core's judges, any path the lane protects), bar the
+    publish list (`.helloworld/allowlist.txt`) where the diff only adds lines to it and each names a brand-new file of
+    the same diff: that stays `judge` and `gated` and takes its size tier (ev26-allowlist-floor). It is read where the
+    paths are: build-review keeps a diff with a `floor` at the largest band's round word, and its one round under `one`
     lines holds only under FLOOR_ONE. Paths are matched with case folded, as bin/autofinish matches them.
     """
     one, _ = tiers(repo)
@@ -672,22 +674,71 @@ def lane(repo, base, head="HEAD", full=False):
         # case folded, as bin/autofinish folds it for APFS: a branch adding `Hooks/x.py` is the hooks folder there
         folded = {p.lower() for p in protected}
         fprefixes = tuple(p.lower() for p in prefixes)
-        judge = next((p for p in sorted(paths) if p.lower() in folded or (fprefixes and p.lower().startswith(fprefixes))
-                      or p.lower() == ".claude/workflow.json"), None)
+
+        def protects(p: str) -> bool:
+            return p.lower() in folded or p.lower().startswith(fprefixes) or p.lower() == ".claude/workflow.json"
+
+        judge = next((p for p in sorted(paths) if protects(p)), None)
+        allowlist = ".helloworld/allowlist.txt"
+
+        def lists_only_new_files() -> bool:
+            """Whether the diff only adds lines to the allowlist, naming new files alone (comments and blanks aside): no
+            file the base or the fork has, and no rename or copy of one that git detects (50% alike). False on anything
+            that does not read, so it stays on the floor."""
+            def diff(*args: str) -> bytes:
+                r = subprocess.run(["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-textconv", "--no-color", *args],
+                                   capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                if r.returncode:
+                    raise ValueError("git diff failed")
+                return r.stdout
+
+            if not trees[base].get(allowlist) == trees[head].get(allowlist) == "100644":
+                return False
+            span = "%s...%s" % (base, head)
+            try:
+                hunks = diff("-U0", "--no-renames", "--text", span, "--", allowlist).partition(b"\n@@")[2].split(b"\n")[1:]
+                if not hunks or any(x.startswith(b"-") for x in hunks):
+                    return False
+                # cut into lines as helloworld cuts the list: a form feed or a lone CR starts a new entry there too
+                named = {x.strip() for x in b"\n".join(x[1:] for x in hunks if x.startswith(b"+")).decode().splitlines()}
+                named = {x for x in named if x and not x.startswith("#")}
+                # against the fork and the base's tip: a copy of a file main gained since shows only in the second.
+                # -l0: past the rename limit git stops looking for copies and calls each one a new file
+                for revs in ((span,), (base, head)):
+                    new = set()
+                    row = iter(diff("--name-status", "-z", "-M", "-C", "--find-copies-harder", "-l0", *revs, "--").split(b"\0"))
+                    for status in row:
+                        path = next(row, b"")
+                        if status[:1] in (b"R", b"C"):
+                            next(row, b"")
+                        elif status == b"A":
+                            new.add(os.fsdecode(path))
+                    if not named or not named <= new:
+                        return False
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return False
+            return True
+
+        # `review_xhigh`, and a restriction the primary checkout alone lists (`extra`), keep their word on the allowlist
+        pinned = tuple(p.lower() for p in extra + gated_entries(cfg, ("review_xhigh",)))
+        listing = (allowlist in paths and protects(allowlist) and not allowlist.startswith(pinned)
+                   and lists_only_new_files())
+        floorable = sorted(p for p in paths if not (listing and p == allowlist))
         # D2-B's floor set: the judges and the leak gates themselves, never what they load (that takes its band's word).
         # A repo the core's judges are not in, or a core without the list: every path the lane protects.
         if any(p.startswith("modules/regatta/") for p in trees[base]) and JUDGES is not None:
             fjudges = {j.lower() for j in JUDGES}
             fleaks = tuple(p.lower() for p in leaks + extra)
-            floor = next((p for p in sorted(paths) if p.lower() in fjudges or (fleaks and p.lower().startswith(fleaks))
+            floor = next((p for p in floorable if p.lower() in fjudges or (fleaks and p.lower().startswith(fleaks))
                           or p.lower() == ".claude/workflow.json"), None)
         else:
-            floor = judge
+            floor = next((p for p in floorable if protects(p)), None)
         # A gated path (the lists' own prefixes, case folded) keeps main's reach for the small lane and the one round,
         # whatever a live `one` says: a wider `one` reaches only paths no list names (the finish review of S5)
         # in_place too: no road holds it either, so it keeps the full lane (the landing review's round 1)
         fdeclared = tuple(p.lower() for p in gated_entries(cfg))
-        gated = next((p for p in sorted(paths) if fdeclared and p.lower().startswith(fdeclared)), None)
+        gated = next((p for p in sorted(paths) if fdeclared and p.lower().startswith(fdeclared)), None) or (
+            allowlist if listing else None)
         cut = min(one, FLOOR_ONE) if floor or gated else one
         result.update(judge=judge, floor=floor, gated=gated,
                       round_cap=1 if size_split.within_cap(code, tests, cut) else None)
