@@ -202,6 +202,15 @@
   `issue [strict-realpath-temp]` and `issue [strict-doubted-twins]` and checks symlinks inside `objects`/`refs`. Ordinary
   `cmd_list`, `takes_here` and `cmd_claimable` stay unchanged; nothing calls `strict_rows` until S14
   (`tests/test_scratch_tidy.py`, `QueueRows` and `QueueMoves`).
+- park-wakes-redo S45 (2026-12-26): `bin/ci_profile.py` ties a pull request's `check-linux.yml` job and the nightly's
+  `check.yml` job to workflow and setup files someone reviewed: a frozen table of Git blobs, pinned by path, mode and
+  SHA-256. Each side is proved by itself, workflow apart from checkout. A pull request needs its 2-parent merge commit and
+  the base branch's tip, and is refused where the base edited the workflow between that merge and the run. Refused too: a
+  stray `.gitattributes` or a tracked name that shadows a module the setup imports, a pair whose runners differ in lane,
+  and any reader but a real Git repository, so no caller or fixture extends production trust. An edited file reads as
+  `Unknown` until its entry is reviewed; the suite then proves that refusal and skips its replay
+  (`tests/test_ci_profile.py`, run in-repo and standalone by `test_main_red.sh`). Nothing calls it yet.
+
 - A build chained with `--after` no longer waits for good on a predecessor that merged, on a clone that never fetched the
   commit its entry recorded as `seen` (2026-12-26). A landing that rewrote the branch and deleted its ref leaves that
   commit in no ref, so `landed.py` answered `unknown`, "a tip it was seen at (…) is not here", at every pass on such a
