@@ -2057,13 +2057,17 @@ known = {
     ("modules/wharf-runs/lib/mergeprompt.py", "merge_prompt"),   # the same merge, a Claude merge run's prompt
     ("modules/wharf-runs/bin/run-vendor", "remedy_merge"),       # park-prevention S3: a merge remedy's launcher merge
     ("modules/wharf-runs/bin/run-vendor", "sandbox_prompt"),     # park-prevention S3: a sandbox remedy's snapshot merge
+    ("modules/wharf-runs/bin/remedy.py", "_open_merge"),         # remedy-wall S2: a remedy's merge in its private candidate
 }
+if not (root / "modules/wharf-runs/bin/remedy.py").is_file():   # the public twin's tree, which does not hold it
+    known = {k for k in known if k[0] != "modules/wharf-runs/bin/remedy.py"}
 # The sites whose merge is left open, or settled by a commit that writes its own message; every other known one commits,
 # so it carries -m: git's own subject names the branch merged into, and so its host (node-identity-redo S4, R7)
 left_open = {
     ("modules/wharf-runs/bin/run-vendor", "merge_run"),
     ("modules/wharf-runs/lib/mergeprompt.py", "merge_prompt"),
     ("modules/wharf-runs/bin/run-vendor", "sandbox_prompt"),
+    ("modules/wharf-runs/bin/remedy.py", "_open_merge"),
 }
 GIVEN = re.compile(r'\s-m\s|["\']-m["\']')
 
@@ -2134,12 +2138,18 @@ if bare:
 print(f"OK:{len(found)}")
 PY
 REPO_ROOT="$(cd "$B/../../.." && pwd)"
-check "$(python3 "$T/check_mergers.py" "$REPO_ROOT")" "OK:9" "R11 grep: lists exactly the known main mergers' sites across modules/"
+mergers=9
+[ ! -f "$B/remedy.py" ] || mergers=10   # not published
+known_bins() {
+  cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
+  [ ! -f "$B/remedy.py" ] || cp "$B/remedy.py" "$T/fake-mod/modules/wharf-runs/bin/"
+}
+check "$(python3 "$T/check_mergers.py" "$REPO_ROOT")" "OK:$mergers" "R11 grep: lists exactly the known main mergers' sites across modules/"
 mkdir -p "$T/fake-mod/modules/wharf-runs/bin" "$T/fake-mod/modules/other/bin"
-cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
+known_bins
 mkdir -p "$T/fake-mod/modules/wharf-runs/lib"
 cp "$B/../lib/mergeprompt.py" "$B/../lib/review-loop.md" "$T/fake-mod/modules/wharf-runs/lib/"
-check "$(python3 "$T/check_mergers.py" "$T/fake-mod")" "OK:9" "  the isolated known sites include the public prompt helper"
+check "$(python3 "$T/check_mergers.py" "$T/fake-mod")" "OK:$mergers" "  the isolated known sites include the public prompt helper"
 printf '#!/bin/sh\ngit merge --no-edit origin/main\ngit -C "$wt" merge -m x origin/main\ngit -c a=b merge --no-ff "$tip"\n' > "$T/fake-mod/modules/other/bin/sixth"
 printf 'subprocess.run(["git", "merge", "--no-ff", "origin/main"])\nv.git(wt, "merge", tip)\ngit("check-attr", "merge", "--", rel)\n' > "$T/fake-mod/modules/other/bin/sixth.py"
 python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  another main merger fails the grep check"
@@ -2153,7 +2163,7 @@ python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  a n
 for site in "bin/dispatch|dispatch --after)|" "bin/dispatch|the run starts on current main|" "lib/review-loop.md|before the build is prepared|" \
     "bin/check_ci.py|the check runs on current main|" "bin/run-vendor|REMEDY_MERGE|" "bin/run-vendor|the vendor build runs|"; do
   f=${site%%|*}; w=${site#*|}; w=${w%|}
-  cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
+  known_bins
   cp "$B/../lib/review-loop.md" "$T/fake-mod/modules/wharf-runs/lib/"
   python3 - "$T/fake-mod/modules/wharf-runs/$f" "$w" <<'PY'
 import re, sys
@@ -2170,7 +2180,7 @@ PY
   python3 "$T/check_mergers.py" "$T/fake-mod" > "$T/m6.out"; check "$?" "1" "  a committing merge without -m fails ($f: $w)"
   has "$T/m6.out" "NO -m: modules/wharf-runs/$f:" "  and is named"
 done
-cp "$B/dispatch" "$B/check_ci.py" "$B/run-vendor" "$T/fake-mod/modules/wharf-runs/bin/"
+known_bins
 cp "$B/../lib/review-loop.md" "$T/fake-mod/modules/wharf-runs/lib/"
 python3 - "$T/fake-mod/modules/wharf-runs/bin/check_ci.py" <<'PY'
 import re, sys

@@ -39,6 +39,12 @@
   give still holds: it is asked for again only after the caller's GitHub recheck (`tips_asked` in `after-landed.json`)
   (`tests/test_landed_tips.py`).
 - `check_ci` records ghpoll's REST replies through the core's GitHub call recorder before handling refusals; 304s and exhausted-limit replies stay visible without changing the CI wait (gh-call-record, 2026-12-26).
+- remedy-wall S2 (2026-12-26, docs/remedy-wall-2026-12-26.md): `remedy.private_merge` opens a remedy's merge in a private
+  candidate repository only the launcher writes, freezes every path's modes, ids and bytes, and copies it for the walled
+  editor. It borrows the live checkout's objects one way and takes none of the caller's git settings; it registers no
+  worktree, remote or ref, so a launcher that dies leaves a folder no later git enters. It holds before a turn is paid
+  where the conflict does not come out the same, a merge driver differs, a hook or a filter would run the checkout's own
+  content, git would convert a touched file, or links or submodules conflict. No remedy uses it yet: S7 switches.
 - remedy-wall S1 (2026-12-26, docs/remedy-wall-2026-12-26.md): a `sandbox` remedy's judge is asked whether the builder's
   snapshot is still there, repaired and not weakened (`remedy.QUESTIONS`, `judge --question sandbox`), where the merge's
   question refused honest repairs. The question goes through the size check, every scope, the pieces and each ask; the
