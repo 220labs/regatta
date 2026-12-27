@@ -31,6 +31,8 @@
   together), unique identity (conflicts and explicit null ids stay unknown), last terminal evidence, running-stretch
   minutes only across multi-day resumes, and deduplicated list/effective spend (leaving missing prices or effective ratios
   unknown). Leaves `collect`, the fix and overhead tables and advice unchanged (`tests/trim_families.py`).
+- `lib/day_fixed.py` recognizes `ops bound`'s `Closed as not planned: pruned on proof (` comment in `AFTER_CLOSE` as a
+  closer's disposition (`ops-prune` S1).
 - `bench/stalls/score.py` (jev-gates-split S13): lists each stall helm's tick raised unsure while `plan.stall` runs in
   shadow, once, with the classifier's label, p, provider and model, from the tick's own log (`STALLS_LOG`) or `--stalls`
   files of several hosts. A log it cannot read exits 2, never reads as no stalls.
