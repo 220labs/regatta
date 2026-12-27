@@ -72,6 +72,15 @@ check "$(cap)" 5 "  dispatch --cap reads 5 on its next call"
 check "$("$L" limit get run-cap --on host-a | awk '{print $3, $4}')" "5 live" "  get: 5, from the live layer"
 check "$(grep -c '"key": "wharf-runs/run-cap"' "$HOME/.local/state/regatta/limits.jsonl")" 1 "  a log row"
 
+echo "limit: a run cap of 0 is a value, the host's pause"
+out=$("$L" limit set --why t run-cap host-a:0 2>&1); rc=$?
+check "$rc" 0 "set run-cap host-a:0: its trial reads 0 back"
+check "$(cap) $("$L" limit get run-cap --on host-a | awk '{print $3, $4}')" "0 0 live" "  dispatch --cap and limit get read 0, never the default"
+out=$("$L" limit set --why t run-cap host-a:00 2>&1); rc=$?
+check "$([ "$rc" != 0 ] && echo refused) $(cap)" "refused 0" "  a 00 is no cap: refused, the pause kept"
+"$L" limit set --why t run-cap host-a:5 > /dev/null 2>&1
+check "$(cap)" 5 "  a positive value resumes it"
+
 echo "limit: it outlives the overlay's --config"
 # the overlay rewrites every key it holds, through a temporary file and a rename (bootstrap.sh's cmd_config)
 printf 'host-a:3\n' > "$C/wharf-runs/run-cap.tmp" && mv -f "$C/wharf-runs/run-cap.tmp" "$C/wharf-runs/run-cap"
@@ -602,7 +611,7 @@ False False False' "a receipt is consumed once, removed from the environment, an
 
 echo "limit: a value the reader refuses"
 before=$(cd "$C/live" && find . -type f -exec cat {} + | sort | tr '\n' ' ')
-for bad in "run-cap host-a:0" "run-cap host-a:abc" "run-cap host-a:1000" "claim-floor host-a:0" "claim-floor host-a:x" \
+for bad in "run-cap host-a:00" "run-cap host-a:abc" "run-cap host-a:1000" "claim-floor host-a:0" "claim-floor host-a:x" \
            "headroom host-a:avail=x" "headroom host-a:free=10" "load-max host-a:fast" "claim-floor host-a:High!" \
            "builder-odds host-a:2:1" "builder-odds host-a:3/5" "builder-odds host-a:opus-high=x" "builder-odds host-a:haiku=1" \
            "builder-odds host-a:opus-high=1,opus-high=2" \
@@ -679,7 +688,7 @@ check "$rc" 3 "set under DISPATCH_MAX_RUNS: written, but exit 3"
 case "$out" in *"its reader reads 7, not 6"*) echo "  ok     naming what the reader reads";; *) echo "  FAIL   names the override: $out"; fails=$((fails+1));; esac
 "$L" limit unset --why t run-cap host-a > /dev/null 2>&1
 check "$("$L" limit unset --why t run-cap host-a 2>&1 >/dev/null | grep -m1 'to unset')" "regatta limit: wharf-runs/run-cap on host-a has no live line for host-a to unset" "an unset with nothing there says so"
-printf 'host-a:0\n' > "$C/wharf-runs/run-cap"
+printf 'host-a:00\n' > "$C/wharf-runs/run-cap"
 check "$("$L" limit get run-cap --on host-a | awk '{print $3, $4, $5, $6, $7, $8}')" "3 config; its reader reads 3" "get on this host: what its reader reads, not a line it ignores"
 printf 'host-a:3\n' > "$C/wharf-runs/run-cap"
 printf 'host-a:force' > "$C/live/wharf-runs/claim-floor"

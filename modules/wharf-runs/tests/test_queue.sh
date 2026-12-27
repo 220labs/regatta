@@ -1323,7 +1323,7 @@ check "$(qget repo--p3 state claimed_by)" "queued None" "the preferred host at i
 check "$([ "$(qget repo--p3 prefer_off)" != None ] && echo set)" "set" "  …and marks the entry prefer_off"
 has "$QL" '"event": "prefer-released"' "  said in queue.jsonl"
 DISPATCH_HOST=laptop python3 "$QB" list --all "${QC[@]}" > "$T/out" 2>&1
-has "$T/out" "prefers laptop (released: the run cap (0 of 0 busy on laptop))" "  the listing says it is anyone's now, and why"
+has "$T/out" "prefers laptop (released: the run cap (0 of 0 busy on laptop; the run cap is 0: starts" "  the listing says it is anyone's now, and why"
 P3OFF=$(qget repo--p3 prefer_off)
 DISPATCH_HOST=laptop python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null 2>&1
 check "$(qget repo--p3 prefer_off) $(grep -c '"event": "prefer-released"' "$QL")" "$P3OFF 1" "  once: the full host's next pass writes nothing again"
@@ -1649,7 +1649,7 @@ echo "  the review's round 1: a put this Mac could not claim now keeps the kick 
 hreset; brow buildbox "$(date +%s)" 0 3
 "${BFQ[@]}" --branch claude/laptop/2026-11-16-bz --prefer-berth --cap 0 > /dev/null 2>&1
 check "$(qget repo--bz state prefer claimed_by)" "queued  None" "a full Mac (no room under its cap): no preference, so the peers it kicks claim at once, as before"
-has "$QL" "could not claim it now (no room: 0 of 0 busy)" "  said in queue.jsonl"
+has "$QL" "could not claim it now (no room: 0 of 0 busy; the run cap is 0: starts are paused here)" "  said in queue.jsonl"
 hreset; brow buildbox "$(date +%s)" 0 3
 DISPATCH_HOST=buildbox python3 "$QB" switch off buildbox --lane builds "${QC[@]}" > /dev/null 2>&1
 "${BFQ[@]}" --branch claude/laptop/2026-11-16-ca --prefer-berth > /dev/null 2>&1

@@ -1232,6 +1232,7 @@ cat > "$T/cfg/wharf-runs/run-cap" <<'EOF'
 4 (default cap)
 buildbox:5 (base cap)
 node-a-agent:6 (node room)
+pausedbox:0 (paused)
 EOF
 mkdir -p "$T/cfg/live/wharf-runs"
 cat > "$T/cfg/live/wharf-runs/run-cap" <<'EOF'
@@ -1249,6 +1250,19 @@ spec.loader.exec_module(m)
 assert m.read_run_cap_fallback("buildbox", "buildbox") == 2
 assert m.read_run_cap_fallback("node-a-agent", "buildbox") == 6
 assert m.read_run_cap_fallback("unlisted-node", "buildbox") == 4
+assert m.read_run_cap_fallback("pausedbox", "buildbox") == 0
+# a paused host, and one whose published cap does not read, have no idle room; the latter never takes the fallback's 4
+import time, types
+from unittest.mock import patch
+fence = types.SimpleNamespace(open_marks=set(), is_conf_scope=False, scope_arg=None, here="buildbox",
+                              host_blocked=lambda h: False, host_is_confidential_skip=lambda h, r: False)
+for host, slots, cap, idle in (("pausedbox", {}, 0, []), ("unlisted-node", {"busy": 1, "cap": None}, None, []),
+                               ("unlisted-node", {"busy": 1, "cap": 3}, 3, ["unlisted-node"])):
+    row = {"at": time.time(), "mem": {"avail": 80}, "slots": slots, "headroom": {"room": True}, "limits": {}}
+    with patch.object(m, "cached_state", return_value=(None, {"hosts": {host: row}, "ref": {}})):
+        c6, by = m.collect_hosts(fence, {"hosts": set()}, [])
+    assert by[host]["run_cap"] == cap, (host, slots, by[host])
+    assert [x["host"] for x in c6["idle_room"]] == idle, (host, slots, c6["idle_room"])
 print("ok")
 PY
 check "$(TIDY_HOST=buildbox python3 -B "$T/check_8c.py" "$T/tree/modules/wharf-runs/libexec/tidy" 2>&1)" "ok" "read_run_cap_fallback parses notes, multi-line entries, local live cap, and bare default"

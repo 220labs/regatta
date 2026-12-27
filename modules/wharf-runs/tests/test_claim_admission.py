@@ -1135,6 +1135,9 @@ class Admission(unittest.TestCase):
                 self.assertTrue(q.taker_word(e, "buildbox", row, t, qid=qid).startswith("has room"), qid)
             full = dict(row, slots={"busy": 2, "cap": 2})
             self.assertTrue(q.taker_word(e, "buildbox", full, t, qid=key).startswith("full"))
+            for cap, want in ((None, "its run cap did not read"), (0, "paused: its run cap is 0")):
+                row0 = dict(row, slots={"busy": 0, "cap": cap})
+                self.assertTrue(q.taker_word(e, "buildbox", row0, t, qid=key).startswith(want), cap)
             # the row's own word (S34) after the hold on this entry: a held build takes its CLI off `takes` for every other
             words = dict(row, takes={"codex": "low"})
             self.assertEqual(q.taker_word(e, "buildbox", words, t, qid=key), "waits for a login there: " + said)

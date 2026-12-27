@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- zero-limits-split S1 (2026-12-26): `regatta limit set run-cap <host>:0` is accepted, since dispatch now reads the 0 back as
+  the host's pause (`tests/limit.sh`).
 - The GitHub call record holds up under threads and load: it never opens its database outside SQLite (which dropped
   another thread's lock), replaces a damaged one, waits for no disk sync and no program, lives in the user's cache folder
   (a file in the config dir fails a builder's check), loads once however many threads ask first, allows for a slow clock, and counts a GraphQL refusal at an exhausted limit as free. `regatta gh-calls` waits for

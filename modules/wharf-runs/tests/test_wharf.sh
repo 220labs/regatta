@@ -985,6 +985,9 @@ check "$(vf bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr claude")" "None" "  
 out=$(vf env STUB_OWNS=1 STUB_SLOTS="3 3" bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
 case "$out" in *"3 runs are busy of 3"*"the next step waits for a run to end"*) r=capped;; *) r="$out";; esac
 check "$r" "capped" "  the run cap full: an Orca codex step waits, in the cap's waiting words (review: F6's tick)"
+out=$(vf env STUB_OWNS=1 STUB_SLOTS="0 0" bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
+case "$out" in *"0 runs are busy of 0"*"starts are paused here"*"the next step waits for a run to end"*) r=paused;; *) r="$out";; esac
+check "$r" "paused" "  a run cap of 0: the pause named in the same words"
 out=$(vf env STUB_OWNS=1 STUB_SLOTS_FAIL=1 bash -c "$(declare -f wsr); B='$B' VR='$VR' wsr codex")
 case "$out" in *"run cap did not read"*) r=held;; *) r="$out";; esac
 check "$r" "held" "  a cap that does not read holds it: the tick carries no marker"

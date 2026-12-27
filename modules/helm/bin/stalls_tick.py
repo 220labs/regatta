@@ -599,7 +599,7 @@ def decide(s, mem, t, mode_now, label=None, queued=None, shadow=None):
     if what in ("redispatch", "start"):
         cap = run_cap(s)
         if cap and cap[0] >= cap[1]:
-            return {"action": "wait", "why": "the run cap is full here (%d of %d)" % cap}
+            return {"action": "wait", "why": "the run cap is full here (%d of %d%s)" % (*cap, stalls.pause_words(cap[1]))}
     fleet_put = (what == "relaunch" and s.get("limit") and not no_acct
                  and stalls._queue_claims_here(s.get("host")) and origin_holds_tip(s))
     if not fleet_put:

@@ -21849,6 +21849,10 @@ class PublishLockTests(unittest.TestCase):
         self.publish_block(200)
         self.rc.peer_slots([], 0)
         gate()   # fresh: carried, it still routes
+        paused = json.loads((self.mine / 'runs.json').read_text())
+        paused['cap'] = 0
+        (self.mine / 'runs.json').write_text(json.dumps(paused))
+        gate()   # the owner's run cap of 0 pauses new starts: a build already running keeps its fence
         stale = self.publish_block(v.agybuild.SLOT_FRESH + 60)
         # the count starts a detached refresh of the due block (agy-fence-domain): held here, so the carry is judged
         with patch.object(self.rc.subprocess, 'Popen') as popen:

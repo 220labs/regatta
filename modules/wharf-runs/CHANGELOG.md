@@ -36,6 +36,15 @@
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its
   run and no unit is stopped for a lost process; the run's log says when one was (`bin/systemd-launchctl`,
   `tests/test_systemd.sh`). Standing jobs and macOS are as before.
+- zero-limits-split S1 (2026-12-26): a run cap of 0 pauses a host. `wharf-runs/run-cap <host>:0` and `DISPATCH_MAX_RUNS=0`
+  read as 0 (the file's 0 was refused and read as the default 3), and nothing starts or is claimed there: fleet and
+  node-local entries, a pin, force (which took one slot over a cap of 0), a direct start and the builder lanes, which an
+  owner's published 0 pauses too. Entries stay queued, an unpinned one for any other host; running work finishes, a paused
+  builder's still counted on its machine. Each refusal names the key that paused the host (`dispatch-rc run-pause`), in the
+  cap's waiting words; attended research, which asks no cap, goes on. `claimable` counts none there, `takes` says none, `claim` and `cap` given no `--cap` read the pause, and
+  `builder-host make` seeds a paused row from `--cap 0` or the owner's 0 on the builder's own row, never from the machine's
+  (`tests/test_priority.sh`, `test_dispatch.sh`, `test_builder_room.py`, `test_claimable_here.py`, `test_builder_host.sh`,
+  `test_tidy.sh`).
 - issue-loop S38 (2026-12-26): `lib/judge_store.py`, the store of `refs/regatta/judge` on the fleet queue's repo: one
   leased question from the desk's `ops judge` to a reading Mac and its answer, moved by `offer`, `take`, `answer` and
   `retire` from a fresh fetch under an exact lease. Rows are checked both ways and hold ids, times, an outcome and a hash,

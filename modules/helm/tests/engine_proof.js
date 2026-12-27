@@ -60,6 +60,24 @@ ok('the board names the landing floor apart from the start floor', landView && t
     { slots: { busy: 2, cap: 3, reserved: 0 } }, { builder: true }, { slots: { busy: 0, cap: 2, reserved: 0 } }].every((r) => /^claimable: node-1 has room/.test(at(r, 'normal'))));
 }
 
+// a run cap of 0: the owner's pause, known and never unread, its runs still going (zero-limits-split S1)
+{
+  const at = (slots, pin) => {
+    const s = clone(SRC), h = s.hosts.hosts['node-1'], b = clone(h);
+    Object.assign(h, { slots, headroom: { room: true } }); h.limits = Object.assign({}, h.limits, { cap: slots.cap });
+    Object.assign(b, { host: 'node-2', runs: [], slots: { busy: 1, cap: 3, reserved: 0 }, headroom: { room: true }, login_holds: {}, limits: { cap: 3 } });
+    s.hosts.hosts = { 'node-1': h, 'node-2': b };
+    s.hosts.queue.entries = [{ qid: 'fleet:k', topic: 'k', repo: 'tide', state: 'queued', priority: 'force', host: pin || '' }];
+    return run('a cap of ' + slots.cap, s);
+  };
+  const idle = at({ busy: 0, cap: 0, reserved: 0 }), busy = at({ busy: 2, cap: 0, reserved: 0 }, 'node-1'), none = at({ busy: 0, cap: null, reserved: 0 });
+  const row = (E) => E.hosts.find((h) => h.id === 'node-1');
+  ok('a cap of 0: the host reads paused and full, an unpinned force entry goes to the other host alone', row(idle).word === 'paused' && row(idle).full && idle.queue[0].state === 'claimable: node-2 has room', JSON.stringify([row(idle).word, idle.queue[0].state]));
+  ok('  its two runs still counted, and none of them taken from the other host\'s free slots', row(busy).live === 2 && busy.ops.free === 2 && noNaN(busy).length === 0, JSON.stringify([row(busy).live, busy.ops.free]));
+  ok('  an entry pinned there waits, and says why', busy.queue[0].state === 'waits for room on node-1' && busy.queue[0].why === 'node-1\'s run cap is 0: starts are paused there', busy.queue[0].why);
+  ok('  a cap that did not read is unread, never paused', row(none).slotsUnread && !row(none).paused && row(none).word === 'room ?', row(none).word);
+}
+
 // 1. the fixture whole: the night as the real tools would print it
 let E = run('the fixture', SRC);
 if (E) {
@@ -470,6 +488,11 @@ const buttons = (h) => [...h.matchAll(/<button[^>]*data-verb="e:([a-z]+):([^:"]*
 
 // 8e. the finish review's cases: every awake host's slots unread, a cap of 0, no login in the answer, no hosts tool
 {
+  const z = clone(SRC), h1 = z.hosts.hosts['node-1'], h2 = clone(h1);
+  Object.assign(h1, { slots: { busy: 3, cap: 0, reserved: 0 } }); Object.assign(h2, { host: 'node-2', runs: [], slots: { busy: 1, cap: 3, reserved: 0 } });
+  z.hosts.hosts = { 'node-1': h1, 'node-2': h2 };
+  const tile = view(z, 'press').v.html().split('data-k="kp-ci"')[0].split('data-k="kp-slots"')[1];
+  ok('a paused host still finishing 3 runs: the tile counts the rest against the caps, and says the 3 apart', /1 \/ 3/.test(text(tile)) && /2 free/.test(text(tile)) && /3 over a host's cap/.test(text(tile)) && /width:33/.test(tile), tile.slice(0, 400));
   const s = clone(SRC); Object.values(s.hosts.hosts).forEach((r) => { if (r && typeof r === 'object') r.slots = { busy: null, cap: null, reserved: null }; });
   const r1 = view(s, 'press');
   ok('every awake host\'s slots unread: runs unknown, never "0 runs at work"; the capacity tile unread', r1.E.ops.runsUnknown && /runs unread/.test(text(r1.head.h1)) && !/\b0 runs at work/.test(text(r1.head.h1)), text(r1.head.h1));

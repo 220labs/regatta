@@ -68,18 +68,39 @@ fenq() { mkdir -p "$FM"; : > "$FM/s-suite"; CLAUDE_CODE_SESSION_ID=s-suite enq "
 rec() { mkdir -p "$RUNS"; printf '{"session": "%s", "pid": %s, "prio": "%s", "branch": "%s-own", "repo": "%s", "started": %s}\n' \
           "$1" "$2" "$3" "$BR" "$T/repo" "$(date +%s)" > "$RUNS/$1.json"; }
 
+# one live run of another repo, dispatch's record of it: the host is full at a cap of 1
+pst() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" | xargs; }   # what dispatch records as proc_start
+full1() { mkdir -p "$RUNS"; sleep 600 & FULLP=$!
+  printf '{"mode":"headless","repo":"%s","topic":"full1","pid":%s,"proc_start":"%s","session":"s-full1","started":%s}' "$T/elsewhere" "$FULLP" "$(pst "$FULLP")" "$(date +%s)" > "$RUNS/full1.json"; }
+unfull() { kill "$FULLP" 2>/dev/null; wait "$FULLP" 2>/dev/null; rm -f "$RUNS/full1.json"; }
+
 echo "the claim: force one slot over the cap, at most one above it; a second force entry waits first in line (D2-A)"
 qreset
 fenq sp --priority force > /dev/null
 check "$([ -f "$FM/s-suite" ] && echo kept || echo spent)" "spent" "a force put that lands spends the session's mark (enqueue)"
 qreset
 enq n1 > /dev/null; fenq f1 --priority force > /dev/null; fenq f2 --priority force > /dev/null
-python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+full1; python3 "$QB" claim --cap 1 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null; unfull
 check "$(qget repo--n1 state) $(qget repo--f1 state) $(qget repo--f2 state)" "queued claimed queued" \
-  "a full host (cap 0): the first force entry claimed one slot over it, the normal entry and the second force entry wait"
+  "a full host (one run at a cap of 1): the first force entry claimed one slot over it, the normal entry and the second force entry wait"
 python3 "$QB" list --json "${QC[@]}" > "$T/list"
 check "$(python3 -c 'import json,sys; print([e["topic"] for e in json.load(open(sys.argv[1]))["entries"] if e["state"] == "queued"][0])' "$T/list")" "f2" \
   "  the second force entry is first in line"
+qreset
+enq n1 > /dev/null; enq p1 --pin laptop > /dev/null; fenq f1 --priority force > /dev/null
+python3 "$QB" claim --cap 0 "${QC[@]:2}" > /dev/null
+check "$(qget repo--n1 state) $(qget repo--p1 state host) $(qget repo--f1 state)" "queued queued laptop queued" \
+  "a cap of 0 is a pause: an idle host claims no normal, pinned or force entry, and keeps each queued"
+echo "laptop:0" > "$(cfg_own wharf-runs/run-cap)"
+python3 "$QB" claim "${QC[@]:2}" > /dev/null
+check "$(qget repo--n1 state) $(qget repo--p1 state) $(qget repo--f1 state)" "queued queued queued" \
+  "  nor does a claim given no --cap, on a host whose wharf-runs/run-cap is 0"
+has "$QL" "wharf-runs/run-cap is 0 for laptop: starts are paused here" "  its no-room line names the key that paused it"
+check "$(python3 "$QB" claimable "${QC[@]:2}") $(python3 "$QB" cap --priority force)" "0 0" "  nothing is claimable here, and force's cap is 0"
+echo "laptop:2" > "$(cfg_own wharf-runs/run-cap)"
+python3 "$QB" claim --cap 2 "${QC[@]:2}" > /dev/null
+check "$(qget repo--f1 state)" "claimed" "  a positive cap again: the kept entries are claimed, force first"
+rm -f "$(cfg_own wharf-runs/run-cap)"
 check "$(python3 "$QB" cap --priority force --cap 6) $(python3 "$QB" cap --priority high --cap 6) $(python3 "$QB" cap --cap 6)" "7 6 6" \
   "dispatch-queue cap: force's cap is the host's plus one, every other rank's the host's"
 # Count refusal conditions, excluding the extra cap comparison that selects a refusal's failure code.
@@ -102,9 +123,9 @@ enq n1 > /dev/null; enq r1 > /dev/null; enq r2 > /dev/null
 python3 "$T/rqf.py" "$QB" "$T/queue.git" repo--r1 repo--r2
 check "$(qget repo--r1 state priority) $(qget repo--r2 state priority) $(qget repo--n1 state priority)" "queued force queued force queued normal" \
   "a normal entry requeued by the op is force; an entry nobody requeued keeps its rank"
-python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+full1; python3 "$QB" claim --cap 1 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null; unfull
 check "$(qget repo--r1 state) $(qget repo--r2 state) $(qget repo--n1 state)" "claimed queued queued" \
-  "  claimed on a full host (cap 0): the first requeued entry took force's one slot over it, the second and the normal entry wait"
+  "  claimed on a full host (one run at a cap of 1): the first requeued entry took force's one slot over it, the second and the normal entry wait"
 python3 "$QB" list --json "${QC[@]}" > "$T/list"
 check "$(python3 -c 'import json,sys; print([e["topic"] for e in json.load(open(sys.argv[1]))["entries"] if e["state"] == "queued"][0])' "$T/list")" "r2" \
   "  the second requeued entry is first in line, ahead of the normal one"
@@ -605,9 +626,9 @@ fin lh --priority high > /dev/null
 check "$(order)" "lf lh hi ln" "a high finish: ahead of the high build, below the forced one"
 python3 "$QB" list "${QC[@]}" > "$T/list"
 has "$T/list" "queued force · rank 1 · a finish of ${TIP:0:7}" "the queue's list (and so dispatch --status) shows a finish and its priority"
-python3 "$QB" claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null
+full1; python3 "$QB" claim --cap 1 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > /dev/null; unfull
 check "$(qget repo--lf state) $(qget repo--lh state) $(qget repo--ln state) $(qget repo--hi state)" "claimed queued queued queued" \
-  "a full host (cap 0): the forced finish takes force's one slot over the cap, the rest wait"
+  "a full host (one run at a cap of 1): the forced finish takes force's one slot over the cap, the rest wait"
 python3 "$QB" raise --repo "$T/repo" --branch "$BR-lf" --priority high "${QC[@]}" > "$T/out"; check "$?" "0" \
   "raise on a claimed finish (its job starting it): 0, never 3 (a build or a second start beside it)"
 has "$T/out" "kept fleet:repo--lf at force" "  a claimed forced finish is never lowered"

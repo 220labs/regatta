@@ -249,6 +249,18 @@ def _load_bin(name):
     return mod
 
 
+def pause_words(cap: int) -> str:
+    """At a run cap of 0, the key that paused this host (`dispatch-rc run-pause`), after a `; `; else nothing."""
+    if cap != 0:
+        return ""
+    try:
+        r = subprocess.run([str(helmlib.peer("dispatch-rc") or "dispatch-rc"), "run-pause", helmlib.host(), "0"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""   # the wait stands without its key
+    return "; " + r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else ""
+
+
 def adapter():
     if not ADAPTER:
         return None
@@ -2208,7 +2220,8 @@ def limit_wait(why, pin=None):
     retired = RETIRED_RE.match(w)
     if retired:
         return not pin or str(pin).casefold() != retired.group(1).casefold()
-    if w.endswith(FINISH_CAP_WAIT) or HEADROOM_WAIT_RE.match(w):
+    # a paused host's (a run cap of 0) names its key after the count
+    if w.endswith(FINISH_CAP_WAIT) or FINISH_CAP_WAIT + "; " in w or HEADROOM_WAIT_RE.match(w):
         return True
     if w.startswith(LANDER_HEAD) or (LANDER_ROAD in w and (LANDER_SPENT in w or OWN_RESET in w)):
         return _lander_wait(w)

@@ -77,7 +77,7 @@
       // the last slot of a small cap is kept for a high or force entry (dispatch-queue's high_slot_full, on the threshold
       // the host published; a builder's row names no Mac total, so it is never judged by it)
       var kept = !slotsUnread && r.builder !== true && cap >= 2 && cap < (num(lim.high_slot_below) || 0) && busy === cap - 1;
-      var full = !slotsUnread && cap > 0 && busy >= cap, room = hr.room === true ? true : hr.room === false ? false : null;
+      var full = !slotsUnread && busy >= cap, paused = !slotsUnread && cap === 0, room = hr.room === true ? true : hr.room === false ? false : null;
       var swapGb = num(mem.swap_gb), swapT = num(mem.swap_total_gb);
       var swap = swapGb == null ? '' : swapT ? swapGb + ' of ' + swapT + ' GB' : swapGb + ' GB';
       var runs = Array.isArray(r.runs) ? r.runs : null;
@@ -86,13 +86,13 @@
         id: name, os: typeof r.os === 'string' ? r.os : '', role: typeof r.role === 'string' ? r.role : '', here: r.source === 'here', source: r.source || 'ref',
         ci: r.ci === true, builder: r.builder === true, quiet: stale && r.source !== 'here' && (docAt - r.at) > QUIET * 60,
         state: stale ? 'unread' : 'awake',
-        word: stale ? 'unread' : room === false ? 'no room' : full ? 'full' : room == null || slotsUnread ? 'room ?' : 'room',
+        word: stale ? 'unread' : paused ? 'paused' : room === false ? 'no room' : full ? 'full' : room == null || slotsUnread ? 'room ?' : 'room',
         runs: [busy, cap], live: live, reserved: slotsUnread ? 0 : reserved, slotsUnread: slotsUnread,
         features: Array.isArray(r.features) ? r.features.filter(function (f) { return typeof f === 'string'; }) : null,
         loginHolds: obj(r.login_holds),   // {entry: why}: no login has room there, though a slot may be free (queue-root-cause S4)
         load: r.load ? num(r.load.per_core_5m) : null, mem: num(mem.avail), swap: swap, rate: num(mem.rate) || 0,
         age: age, note: stale ? 'no sample for ' + (age < 120 ? age + ' min' : Math.round(age / 60) + ' h') + (r.role ? ' · the ' + r.role : '') : '',
-        room: room, full: full, kept: kept, reason: typeof hr.reason === 'string' ? hr.reason : '', near: Array.isArray(hr.near) ? hr.near : [], limits: lim,
+        room: room, full: full, paused: paused, kept: kept, reason: typeof hr.reason === 'string' ? hr.reason : '', near: Array.isArray(hr.near) ? hr.near : [], limits: lim,
         runsList: (runs || []).filter(function (x) { return x && typeof x === 'object'; }).map(function (x) { var ts = topicStep(x.topic); return { topic: String(x.topic || '?'), ship: ts.ship, step: ts.step, repo: last(x.repo), login: typeof x.login === 'string' ? x.login : null, state: x.state || 'busy', prio: x.prio || null, since: num(x.started) > 0 ? mins(x.started) : null }; }),
         runsUnread: runs === null, unreadable: !!fn.unreadable, confined: num(fn.confined) || 0,
         // a record count that did not read is unknown (null), never 0 (S4: `records.stale` null with a note)
@@ -172,7 +172,7 @@
       else if (q.pin && !pinned) { q.state = 'cannot start: ' + q.pin + ' has no row'; q.tone = 'bad'; q.why = 'pinned to a host the hosts ref does not list'; q.acts = ['cancel']; }
       else if (q.pin && pinned.state !== 'awake') { q.state = 'cannot start: ' + q.pin + ' ' + pinned.state; q.tone = 'bad'; q.why = 'pinned to ' + q.pin + ' · ' + pinned.note; q.acts = ['cancel']; }
       else if (q.pin && pinned.slotsUnread) { q.state = 'waits: room on ' + q.pin + ' unknown'; q.tone = 'wait'; q.why = q.pin + '\'s run slots did not read'; q.acts = ['kick', 'cancel']; }
-      else if (q.pin && (pinned.room === false || pinned.full)) { q.state = 'waits for room on ' + q.pin; q.tone = 'wait'; q.why = pinned.room === false ? pinned.reason : pinned.live + ' of ' + pinned.runs[1] + ' runs' + (pinned.reserved ? ', ' + pinned.reserved + ' reserved' : ''); q.acts = ['kick', 'cancel']; }
+      else if (q.pin && (pinned.room === false || pinned.full)) { q.state = 'waits for room on ' + q.pin; q.tone = 'wait'; q.why = pinned.paused ? q.pin + '\'s run cap is 0: starts are paused there' : pinned.room === false ? pinned.reason : pinned.live + ' of ' + pinned.runs[1] + ' runs' + (pinned.reserved ? ', ' + pinned.reserved + ' reserved' : ''); q.acts = ['kick', 'cancel']; }
       else if (q.pin && pinned.kept && !high) { q.state = 'waits for room on ' + q.pin; q.tone = 'wait'; q.why = KEPT; q.acts = ['kick', 'raise', 'cancel']; }
       else if (q.pin && loginHeld(pinned)) { q.state = 'waits for a login on ' + q.pin; q.tone = 'wait'; q.why = pinned.loginHolds[q.qid]; q.acts = ['kick', 'cancel']; }
       else if (q.pin) { q.state = 'claimable: ' + q.pin + ' has room'; q.tone = 'ok'; q.acts = ['kick', 'cancel']; }
@@ -253,6 +253,9 @@
     var runsUnknown = !unread.hosts && awake.length > 0 && !counted.length;   // every awake host's slots unread: unknown, never 0
     var runs = unread.hosts ? null : counted.reduce(function (a, x) { return [a[0] + x.live, a[1] + x.runs[1]]; }, [0, 0]);
     var reserved = counted.reduce(function (a, x) { return a + x.reserved; }, 0);
+    // each host's own free slots: a paused host's runs still going (over its cap of 0) take none of another's
+    var free = counted.reduce(function (a, x) { return a + Math.max(0, x.runs[1] - x.runs[0]); }, 0);
+    var over = counted.reduce(function (a, x) { return a + Math.max(0, x.live - x.runs[1]); }, 0);   // a cap lowered under them, or force's one
     var queueUnknown = unread.hosts || !!Q.unreadable || !!Q.fence_unreadable || !!Q.guard_unread;
 
     /* what needs a hand: one line each, the action beside it — the page's first list, and its badge */
@@ -306,7 +309,7 @@
     return {
       here: H.here || '', at: num(H.at) != null ? H.at : num(src.at), unread: unread, queueUnknown: queueUnknown, hosts: hosts, queue: queue, queued: queued, claimed: claimed, dropped: num(Q.dropped) || 0, localOnly: num(Q.local_only) || 0, fenceUnreadable: !!Q.fence_unreadable, queueUnreadable: !!Q.unreadable, ref: H.ref && typeof H.ref === 'object' ? H.ref : {},
       queueHealth: src.queue_health || null,
-      ops: { runs: runs, runsUnknown: runsUnknown, runsPartial: counted.length < awake.length, reserved: reserved, ci: ciWeek, logins: logins, ci_budgets: budgets, partial: !!(row && row.partial), host: opsHost, stale: !!(row && O.stale) },
+      ops: { runs: runs, runsUnknown: runsUnknown, runsPartial: counted.length < awake.length, reserved: reserved, free: free, over: over, ci: ciWeek, logins: logins, ci_budgets: budgets, partial: !!(row && row.partial), host: opsHost, stale: !!(row && O.stale) },
       records: H.records && typeof H.records === 'object' ? { stale: num(H.records.stale), oldest_days: num(H.records.oldest_days) || 0 } : { stale: unread.hosts ? null : 0, oldest_days: 0 },
       intake: intake, intakeGuarded: guarded, alarms: alarms, needs: needs, sources: sources, guardUnread: !!Q.guard_unread, usage: usage,
       // a null CI week is "no week share set" only when the row's budget read and every budget in it read ok; a budget

@@ -969,7 +969,7 @@ def near(mem, lim, load_pc, lmax, slots):
         if k in lim and isinstance(mem.get(mk), (int, float)) and lim[k]:
             if (side == "min" and mem[mk] < lim[k] * (1 + NEAR)) or (side == "max" and mem[mk] > lim[k] * (1 - NEAR)):
                 out.append(k)
-    if isinstance(slots.get("busy"), int) and slots.get("cap") and slots["busy"] >= slots["cap"] * (1 - NEAR):
+    if isinstance(slots.get("busy"), int) and isinstance(slots.get("cap"), int) and slots["busy"] >= slots["cap"] * (1 - NEAR):
         out.append("cap")
     if load_pc is not None and lmax and load_pc >= lmax * (1 - NEAR):
         out.append("load")
@@ -1044,6 +1044,9 @@ def sample(h=None, cap=None, logins=None, keep_history=True):
     busy = int(bits[0]) if rc == 0 and bits and bits[0].isdigit() else None
     if cap is None and rc == 0 and len(bits) > 1 and bits[1].isdigit():
         cap = int(bits[1])
+        # a builder whose owner's cap does not read prints 0 too (dispatch-rc's shared_cap): unread, never the pause
+        if cap == 0 and (m := rc_mod()) and not m.run_pause(h, 0):
+            cap = None
     lmax = load_max()
     limits = dict(lim, cap=cap, load_max=lmax)
     rc, out = run("dispatch-queue", "reserved", "--host", h, env=env)

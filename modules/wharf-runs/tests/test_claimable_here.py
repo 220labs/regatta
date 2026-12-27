@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -323,6 +324,30 @@ class ClaimableHere(unittest.TestCase):
             pending.unlink()
             with self.assertRaises(RuntimeError):   # nothing held before it: still no verdict, never "nothing held"
                 self.q.held_here(str(repo), branch)
+
+    def test_a_paused_host_claims_nothing(self):
+        # zero-limits-split S1: at a run cap of 0 no entry counts as claimable, a pinned and a forced one alike
+        entries = [self.entry("a"), self.entry("b", host=HOST), self.entry("c", priority="force")]
+        rs = [(Store(), e["topic"], e) for e in entries]
+        args = types.SimpleNamespace(json=True)
+        (self.config / "wharf-runs").mkdir()
+        cap = self.config / "wharf-runs/run-cap"
+
+        def counted(**env):
+            out = io.StringIO()
+            with mock.patch.object(self.q, "rows", return_value=(rs, [])), mock.patch.object(self.q, "dark_wake", return_value=False), \
+                    mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+                self.q.cmd_claimable(args, args)
+            return json.loads(out.getvalue())["count"]
+        self.assertEqual(counted(), 3, "no line: the default cap, no pause")
+        cap.write_text("%s:0\n" % HOST)
+        self.assertEqual(counted(), 0)
+        self.assertEqual([self.q.cap_for(self.q.rc_mod().run_cap(HOST), p) for p in self.q.RANKS], [0] * len(self.q.RANKS))
+        self.assertEqual(counted(DISPATCH_MAX_RUNS="2"), 3, "the variable over the file")
+        cap.write_text("%s:2\n" % HOST)
+        self.assertEqual(counted(), 3)
+        self.assertEqual(counted(DISPATCH_MAX_RUNS="0"), 0)
+        self.assertEqual([self.q.cap_for(2, p) for p in ("normal", "force")], [2, 3], "force's slot over a positive cap stands")
 
     def test_a_diverged_hold_waits_for_an_answered_read_on_every_road(self):
         # a silent origin, or one without the branch, proves nothing: no road that rewrites a held pin turns a diverged

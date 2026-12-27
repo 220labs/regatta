@@ -7620,6 +7620,7 @@ print([stalls.limit_wait(w) for w in ("no account may run this now — a: week 9
       "/q/lockd is held for 150 s (another run starting?); the next step waits for a run to end",
       "never started interactively on h, and the start lock was held for its retry",
       "2 other runs are busy (dispatch --status; warm or waiting ones not counted)", "h: no room: 4 % free (vm_stat)",
+      "0 other runs are busy (dispatch --status; warm or waiting ones not counted); wharf-runs/run-cap is 0 for h: starts are paused here",
       "no login has room now (no account may run: a: week 100%): the limit road waits",
       "account pick named no login with room (none): the limit road waits",
       "acct-a already took a limit relaunch in this 5-hour window: the limit road waits",
@@ -7682,7 +7683,7 @@ S6 raise owner ['testhost', 'local=hushscope:repo--sc-loc', 'stuck'] no host may
 ['fleet:repo--sc-acct', 'fleet:repo--sc-old', 'fleet:repo--sc-retp', 'fleet:repo--sc-rqr', 'fleet:repo--sc-vfc', 'fleet:repo--sc-x', 'fleet:repo--sc-yard', 'local=hushscope:repo--sc-loc']
 {'fleet:repo--sc-acct': False, 'fleet:repo--sc-old': False, 'fleet:repo--sc-retp': False, 'fleet:repo--sc-rqr': False, 'fleet:repo--sc-vfc': False, 'fleet:repo--sc-x': False, 'local=hushscope:repo--sc-loc': True}
 0 0 0 0 {'queue': True} 0
-[True, True, True, True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, True, True, True, False, True, True, False, True, False, True, False, True, False]
+[True, True, True, True, True, True, True, True, True, True, False, False, True, False, False, False, False, True, False, True, True, True, True, False, True, False, True, False, True, True, False, False, False, True, True, True, False, True, True, True, True, True, False, True, True, False, True, False, True, False, True, False]
 [True, True, False, True]
 0 {}
 0 {'queue': True}

@@ -1779,7 +1779,7 @@ def read_run_cap_fallback(host, here=None):
     for w, v in common.config_entries(lines):
         val = v.split()[0] if v else ""
         if w == me:
-            return int(val) if re.fullmatch(r"[1-9][0-9]{0,2}", val) else 3
+            return int(val) if re.fullmatch(r"0|[1-9][0-9]{0,2}", val) else 3   # 0: the owner's pause
         if w is None and bare_default is None and re.fullmatch(r"[1-9][0-9]{0,2}", val):
             bare_default = int(val)
     return bare_default if bare_default is not None else 3
@@ -1826,7 +1826,7 @@ def collect_hosts(fence, conf_counts, not_verified):
             runs_v = len(row["runs"]) if isinstance(row.get("runs"), list) else 0
         cap = slots.get("cap")
         lims = row.get("limits") if isinstance(row.get("limits"), dict) else {}
-        if not isinstance(cap, int):
+        if not isinstance(cap, int) and not ("cap" in slots and isinstance(slots.get("busy"), int)):   # else unread there
             cap = lims.get("cap") if isinstance(lims.get("cap"), int) else read_run_cap_fallback(h, fence.here)
         at_v = row.get("at")
         age_min = max(0, int((d_at - float(at_v)) // 60)) if isinstance(at_v, (int, float)) and not isinstance(at_v, bool) else 0

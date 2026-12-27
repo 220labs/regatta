@@ -120,7 +120,7 @@ host, a login, `*`) replaces the config's entry for that word, on whatever line,
 the config's plain lines. Nothing but the verb writes `live/`, so an overlay that rewrites the config keeps the
 value; `regatta check` prints one note per live key. Which keys are limits, their shape and how a value is tried
 before it is written are in each module's `limits` file and `libexec/limit`'s header; a value the key's own reader
-would read as anything else is refused, and a host the verb cannot reach is named, its value unchanged.
+would read as anything else is refused (a run cap of 0 is a value: it pauses the host's starts), and a host the verb cannot reach is named, its value unchanged.
 
 Local read-back (`get`, `list` and after a write) runs the reader from the checkout named in the config dir's
 `home` file, as it does on a peer. A missing or unreadable home, or a checkout without that module, falls back

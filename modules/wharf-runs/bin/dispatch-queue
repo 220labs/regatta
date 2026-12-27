@@ -5437,7 +5437,7 @@ def sample_soon(refresh=False, wait=0, ignore_gap=False):
             pass
         stamp.touch()
         # no --cap: the sampler reads it from `dispatch --slots`, the cap's one home (wharf-runs/run-cap per host); a sweep
-        # run as `dispatch-queue sweep` with no --cap holds argparse's default here, not this host's cap
+        # run as `dispatch-queue sweep` with no --cap holds UNSAID_CAP here, not this host's cap
         args = [sys.executable, str(tool), "sample", "--put", "--host", host_name()] + (["--refresh"] if refresh else [])
         out = qdir() / "hosts-sample.out"
         try:
@@ -16040,14 +16040,19 @@ def high_slot_full(row, priority, n, cap):
 def cap_for(cap, priority, kind=None, landing=False):
     """The cap a start of PRIORITY meets here. Force (D2-A of docs/dispatch-queue-2026-10-25.md) may take one
     slot over it: no other priority starts at CAP or more, and force never at CAP + 1, so at most one run is
-    ever above the cap, and a second force entry waits first in line (its rank). From a cap of 2 up, a build
+    ever above the cap, and a second force entry waits first in line (its rank). A cap of 0 is a pause: nothing starts
+    here at any priority, whichever cap set it (this host's row, a builder's own, its owner's published one). From a cap
+    of 2 up, a build
     (any kind but a finish) below force leaves one free slot (`c - 1`) while a queued finish this host could
     claim now waits (`landing`); _claim narrows inline, and that slot is the claim's alone. The slot a small cap keeps
     for high work is the claim's too, judged beside this cap (high_slot_bars). Judged by the
-    claiming host, from its own cap; dispatch's fire path asks `cap` for force's slot only. A builder's shared cap (S9) is applied first, so force keeps its one slot over it, a cap of
-    0 included; a builder that refuses claims gets none."""
+    claiming host, from its own cap; dispatch's fire path asks `cap` for force's slot only. A builder's
+    shared cap (S9) is applied first, so force keeps its one slot over a positive one; a builder that refuses claims gets
+    none."""
     rc = rc_mod()
     c = rc.shared_cap(cap)
+    if c <= 0:
+        return 0
     if priority != "force":
         return c - 1 if landing and kind != FINISH and c >= 2 else c
     return 0 if rc.builder_refusal() else c + 1
@@ -17690,7 +17695,11 @@ def taker_word(e, x, row, t, sw=None, health=None, qid=None):
         return "silent: its row here is %s old" % (ago(at).replace(" ago", "") if at else "of no age")
     sl = row.get("slots") if isinstance(row.get("slots"), dict) else {}
     busy, cap = sl.get("busy"), sl.get("cap")
+    if isinstance(busy, int) and "cap" in sl and cap is None:
+        return "its run cap did not read, so it starts nothing now"
     if isinstance(busy, int) and isinstance(cap, int) and busy >= cap:
+        if cap == 0:
+            return "paused: its run cap is 0 (%d still busy)" % busy
         if not row.get("builder"):
             return "full: %d of %d slots busy" % (busy, cap)
         runs = row.get("runs")
@@ -19763,7 +19772,8 @@ def claim_hold_here(e, h, ctx, entries=None, counts=None):
                   for o in (entries or {}).values())
     cap = cap_for(ctx.cap, pri, e.get("kind"), landing=landing)
     if n >= cap:
-        return "no room: %d of %d busy" % (n, cap)
+        paused = rc.run_pause(h, cap) if cap <= 0 else None
+        return "no room: %d of %d busy%s" % (n, cap, "; %s" % paused if paused else "")
     if held and pri not in HIGH_PRIORITIES:
         return "no room: %d of %d busy; %s" % (n, ctx.cap, HIGH_SLOT_WORDS)
     if oc is not None:
@@ -19892,6 +19902,9 @@ def berth_preference(e, h, feats=None, entries=None, ctx=None):
                 continue
             slots = row.get("slots") if isinstance(row.get("slots"), dict) else {}
             busy, cap = slots.get("busy"), slots.get("cap")
+            if isinstance(busy, int) and "cap" in slots and cap is None:
+                passed.append("%s: its run cap did not read" % x)
+                continue
             if all(isinstance(v, int) and not isinstance(v, bool) for v in (busy, cap)):
                 # the puts that prefer it already, since its row was sampled or not: each takes a slot once it claims
                 # and the entries it claimed since its row was sampled, which its `busy` does not count yet (round 1)
@@ -19900,6 +19913,9 @@ def berth_preference(e, h, feats=None, entries=None, ctx=None):
                         (o.get("state") == "queued" and _low(o.get("prefer")) == x and not o.get("host")
                          and not o.get("prefer_off") and t - _num(o.get("put_at")) < PREFER_GRACE)
                         or (o.get("state") in LIVE and _low(o.get("claimed_by")) == x and _num(o.get("claimed_at")) > at))]
+                if cap == 0:
+                    passed.append("%s: paused (its run cap is 0)" % x)
+                    continue
                 if busy + len(held) >= cap:
                     passed.append("%s: full (%d of %d busy%s)" % (x, busy, cap, ", %d preferred to it or claimed since its sample" % len(held) if held else ""))
                     continue
@@ -20768,6 +20784,12 @@ def handed_back(e, h, t=None):
     return isinstance(at, (int, float)) and not isinstance(at, bool) and (now() if t is None else t) - at < SKIP
 
 
+def asked_cap(ctx: Any) -> int:
+    """The cap CTX judges by: 0 where its verb was given no --cap (main's UNSAID_CAP) and a run cap of 0 pauses this
+    host, asked where a start is judged, so no other verb loads dispatch-rc for it."""
+    return 0 if getattr(ctx, "cap_unsaid", False) and rc_mod().run_pause(host_name()) else ctx.cap
+
+
 @machine_pass()
 def _claim(ctx, out=None):
     """Claim and start what this host has room for, best first: [(qid, label, log)]. The count and the
@@ -20776,7 +20798,7 @@ def _claim(ctx, out=None):
     held() counts the claims meanwhile)."""
     out = [] if out is None else out
     h = host_name()
-    ctx.cap = rc_mod().shared_cap(ctx.cap)
+    ctx.cap = rc_mod().shared_cap(asked_cap(ctx))
     # S10(g): a host whose home is for its own writes claims nothing, and no host claims in a DarkWake: the
     # entry it took would start as the sleep resumes, its own requeued run among them
     why_not = "this host's queue-mode is writes" if not claims_here() else "a DarkWake" if dark_wake() else None
@@ -21092,6 +21114,11 @@ def _claim(ctx, out=None):
 
     def cap_why(n, kept_qid=None, land_qid=None, cap=None, later=False, high=False):
         extra = []
+        # a cap of 0 is a pause: the words name the key that set it, and no bound or run holds the entry beside it
+        paused = rc_mod().run_pause(h, ctx.cap) if ctx.cap <= 0 else None
+        if paused:
+            bound_held[0] = None
+            return "the run cap (%d of %d busy on %s; %s)" % (n, ctx.cap, h, paused)
         # builder-room: a builder's reason says which bound held, its own runs or its Mac's total (CAP: the one the
         # entry met, force's slot over included; this host's cap where the pass no longer knows it). LATER, under the
         # start lock: the words wait for bound_owed's read after start_unlock, as builder_bound counts every run record
@@ -21549,8 +21576,8 @@ def _claim(ctx, out=None):
         elif bound_held[0] and (ctx.no_room or "").startswith("the run cap ("):
             # builder-room: a builder's line names the bound that held it, its own runs or its Mac's total
             kw.update(why=ctx.no_room, bound=bound_held[0])
-        elif not landing_slot and HIGH_SLOT_WORDS in (ctx.no_room or ""):
-            kw["why"] = ctx.no_room
+        elif ctx.cap <= 0 or (not landing_slot and HIGH_SLOT_WORDS in (ctx.no_room or "")):
+            kw["why"] = ctx.no_room   # a pause names its key, a kept slot its rule
         event("no-room", host=h, keys=no_room, busy=next((x for x in (full, build_full, high_full) if x is not None), None),
               cap=ctx.cap, **kw)
         # S12: what prefers this host and found no room here goes to any host with room now, not after the grace
@@ -29230,6 +29257,8 @@ def takes_here(ctx: Any) -> Optional[tuple[dict[str, str], Optional[str]]]:
     if any(open_fleet(s) and h in active_retirements(s.retirements) for s in viewed):
         return {}, None   # as _claim: nothing from the fleet, nor from a scope's store
     ctx = argparse.Namespace(**dict(vars(ctx), cap=rc_mod().shared_cap(ctx.cap)))   # as _claim takes it
+    if ctx.cap <= 0 and rc_mod().run_pause(h, ctx.cap):
+        return {}, None   # paused: nothing starts here, so no work waits on this host's room
     with _wip_list_quiet(), token_unasked():
         ready = set(claimable_here(rs, h, t, view=view))
     mine = {q: e for q, e in (("%s:%s" % (s.name, k), e) for s, k, e in rs)
@@ -34888,7 +34917,7 @@ def cmd_floor(a, ctx):
 
 def cmd_cap(a, ctx):
     """The cap a start of --priority meets here (cap_for): dispatch's fire path counts against it."""
-    print(cap_for(ctx.cap, a.priority))
+    print(cap_for(asked_cap(ctx), a.priority))
     return 0
 
 
@@ -35032,13 +35061,16 @@ def cmd_health(a: Any, ctx: Any) -> int:
     return 0
 
 
+UNSAID_CAP = 3   # what a verb given no --cap judges by (dispatch always gives its own); asked_cap reads a pause
+
+
 def cmd_claimable(a, ctx):
     """The count of claimable_here() (--json: the keys too, and which stores did not read). As the claim (_claim): a
     host whose queue-mode is writes, or in a DarkWake, claims nothing, and a host retired on the fleet ref nothing from
     it; a store that did not read (torn, or a fleet home unreachable, whose last fetch rows() shows) counts none, so an
     unread queue reads as no demand, never as more."""
     bad_stores, h = [], host_name()
-    if not claims_here() or dark_wake():
+    if not claims_here() or dark_wake() or rc_mod().run_pause(h):   # a paused host (a run cap of 0) claims nothing
         rs, bad = [], []
     else:
         viewed = []
@@ -35073,7 +35105,7 @@ def main(argv=None):
 
     def ctxargs(sp):
         sp.add_argument("--host")
-        sp.add_argument("--cap", type=int, default=3)
+        sp.add_argument("--cap", type=int)   # none given: main's UNSAID_CAP
         sp.add_argument("--jobbin", default=str(HERE / "dispatch"))
         sp.add_argument("--prefix", default=DEFAULT_PREFIX)
         sp.add_argument("--prefix-previous", default="")   # wharf-runs/label-prefix-previous: jobs still draining
@@ -35281,7 +35313,6 @@ def main(argv=None):
     ctxargs(sub.add_parser("claims"))
     tk = sub.add_parser("takes")
     ctxargs(tk)
-    tk.set_defaults(cap=None)   # never ctxargs' 3: a cap nobody gave gives no word
     for v in ("has", "ended"):
         sp = sub.add_parser(v)
         ctxargs(sp)
@@ -35503,6 +35534,8 @@ def main(argv=None):
     u.add_argument("--label", default="")
     a = p.parse_args(argv)
     _HOST = (getattr(a, "host", None) or "").lower() or None
+    if a.verb != "takes" and "cap" in a and a.cap is None:   # takes: a cap nobody gave gives no word
+        a.cap, a.cap_unsaid = UNSAID_CAP, True
     if a.verb == "home":
         # a writes-only home (S10(g)) is no home to dispatch: nothing of this host's own is enqueued or claimed
         h = home() if claims_here() else None

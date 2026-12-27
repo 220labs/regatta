@@ -1181,7 +1181,7 @@ def show_host(keys, tab, h, fl, rows, project=None, targets=None):
         return 1
     own = own_name(got, h) if want_host else h
     # each host's reader's own answer, a peer's included (its checkout through its home file), so a line it
-    # ignores (a cap of 0, a typo, a checkout that predates the layer) shows as what it does, and one it
+    # ignores (a cap of 00, a typo, a checkout that predates the layer) shows as what it does, and one it
     # refuses shows refused (the round-1 review). A builder row's host keys are asked as its own wharf-runs/host
     # (reader_names), so a mid-rename row shows the line its readers actually take.
     asked = [k for k in keys if tab[k]["shape"] not in WORD_SHAPES

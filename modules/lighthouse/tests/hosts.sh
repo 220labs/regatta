@@ -147,6 +147,15 @@ echo '{}' > "$(cfg_own wharf-runs/builder-source)"
 check "$(DISPATCH_HOST=delta python3 "$H" sample --host delta | j 'd["builder"], d["features"], "built" in d.get("claims", ())')" "(True, [], True)" "  a builder row with its vendor feature off says them too"
 rm -f "$(cfg_own wharf-runs/builder-source)"
 printf 'alpha: macos, gpu\nbeta: linux\ndelta: agy\n' > "$(cfg_own wharf-runs/features)"
+# a run cap of 0 is the owner's pause: the row says cap 0 with the runs still busy, never the null of a cap that did not read
+printf '#!/bin/sh\ncase "$*" in --cap) echo 0;; --slots) echo "2 0";; *) exit 2;; esac\n' > "$T/bin/dispatch-paused"
+printf '#!/bin/sh\nexit 1\n' > "$T/bin/dispatch-unread"
+chmod +x "$T/bin/dispatch-paused" "$T/bin/dispatch-unread"
+check "$(HOSTS_TOOL_DISPATCH="$T/bin/dispatch-paused" python3 "$H" sample | j 'd["slots"]["busy"], d["slots"]["cap"], d["limits"]["cap"], "cap" in d["headroom"]["near"]')" "(2, 0, 0, True)" \
+  "a paused host's row: cap 0, its two runs still busy, the cap named as met"
+check "$(HOSTS_TOOL_DISPATCH="$T/bin/dispatch-unread" python3 "$H" sample | j 'd["slots"]["busy"], d["slots"]["cap"], "cap" in d["headroom"]["near"]')" "(None, None, False)" "  a cap that did not read stays null, no pause"
+BC="$T/builder-cfg"; cp -R "$REGATTA_CONFIG" "$BC"; mkdir -p "$BC/wharf-runs"; echo '{}' > "$BC/wharf-runs/builder-source"
+check "$(REGATTA_CONFIG="$BC" HOSTS_TOOL_DISPATCH="$T/bin/dispatch-paused" python3 "$H" sample | j 'd["slots"]["busy"], d["slots"]["cap"], d["limits"]["cap"]')" "(2, None, None)" "  a builder whose owner's cap does not read: null, never its 0"
 cat > "$T/claimslast.py" <<'PY'
 import sys
 from importlib.machinery import SourceFileLoader

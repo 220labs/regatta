@@ -465,7 +465,7 @@
 #     that run started from (DISPATCH_BRIEF, the brief's blob): it would run the same step again;
 #   - a run starts only while fewer than $max_runs other runs are busy — 3 on every host
 #     (the owner, 2026-10-31; the dispatch host took more from 2026-10-08 until then), a host's line in
-#     wharf-runs/run-cap over that (`<host>:<n>`), DISPATCH_MAX_RUNS over both; a warm, idle run does not count (D1 of docs/dispatch-warm-hour-2026-10-08.md), nor one
+#     wharf-runs/run-cap over that (`<host>:<n>`; 0 pauses every start), DISPATCH_MAX_RUNS over both; a warm, idle run does not count (D1 of docs/dispatch-warm-hour-2026-10-08.md), nor one
 #     waiting at a prompt or a question (dispatch-rc parked(); the owner, 2026-10-08: "don't clog the
 #     pipeline"). A host whose memory, battery or disk is past its wharf-runs/headroom line has no room either, whatever its
 #     count (bin/headroom, 2026-10-22). With no room the run is queued, never refused (S3 of
@@ -1011,7 +1011,7 @@ cap_here() {   # this host's line of wharf-runs/run-cap, its first; a line that 
   for l in $runcaps; do
     [ "${l%%:*}" = "$me" ] || continue
     case "${l#*:}" in
-      ''|0*|*[!0-9]*|????*) echo "dispatch: wharf-runs/run-cap: \`$l\` is no cap (a whole number, 1 to 999) — the default here" >&2;;
+      ''|0?*|*[!0-9]*|????*) echo "dispatch: wharf-runs/run-cap: \`$l\` is no cap (a whole number, 0 to 999; 0 pauses starts) — the default here" >&2;;
       *) echo "${l#*:}";;
     esac
     return 0
@@ -1208,7 +1208,9 @@ refresh_cap() {
   local c
   [ -n "${DISPATCH_MAX_RUNS:-}" ] && return 0
   c=$("$here/bin/dispatch" --cap 2>/dev/null)
-  case "$c" in ''|0*|*[!0-9]*) return 0;; esac
+  case "$c" in ''|0?*|*[!0-9]*) return 0;; esac
+  # 0 is a cap where a key pauses this host; a builder whose owner does not read prints it too, and keeps the one held
+  [ "$c" != 0 ] || [ -n "$(python3 "$here/bin/dispatch-rc" run-pause "$self_host" 1 2>/dev/null)" ] || return 0
   max_runs="$c"; qctx[3]="$c"   # qctx: --host H --cap N …
 }
 # The cap this run's start meets here: force's one slot over it (dispatch-queue's cap_for, the one home of
@@ -1221,6 +1223,13 @@ pcap() {
   elif [ -n "$slotshare" ]; then
     python3 "$here/bin/dispatch-rc" shared-cap "$max_runs" || echo 0
   else echo "$max_runs"; fi
+}
+# At a cap of 0, the words that name the key that paused this host (dispatch-rc's run_pause), behind $1; else nothing
+cap_pause() {
+  local w
+  [ "$(pcap)" = 0 ] || return 0
+  w=$(python3 "$here/bin/dispatch-rc" run-pause "$self_host" "$max_runs" 2>/dev/null)
+  [ -z "$w" ] || printf '%s%s' "${1:-}" "$w"
 }
 # A second ceiling on this user's own slots. Read at every judgement, including under the start lock;
 # the same topic and own reservation are left out as in the machine count. Force never borrows builder room.
@@ -4741,7 +4750,7 @@ if [ "$next" = 1 ]; then
   if [ -n "$on" ] || ! queue_on; then
     n=0; [ -n "$on" ] || n=$(python3 "$here/bin/dispatch-rc" live "$repo" "$topic") || n=0
     if [ -z "$on" ] && own_full; then echo "dispatch: $ownwhy — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line (dispatch --next once one has)" >&2; exit 2; fi
-    [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already (dispatch --status; warm or waiting ones not counted) — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
+    [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already (dispatch --status; warm or waiting ones not counted)$(cap_pause '; ') — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
     [ -n "$on" ] || why=$(roomy) || { echo "dispatch: $why — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line — the next step waits for a run to end and room to free (dispatch --next once one has)" >&2; exit 2; }
     [ -n "$on" ] || queue_on || wip_limit_refuse
   fi
@@ -7242,7 +7251,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
       if ! queue_on; then
         n=$(python3 "$here/bin/dispatch-rc" live "$repo" "$topic") || n=0
         if own_full; then echo "dispatch: $ownwhy, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line (dispatch --next once one has)" >&2; exit 2; fi
-        [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already here, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
+        [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already here$(cap_pause '; '), and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
         why=$(roomy) || { echo "dispatch: $why here, and the peer is unreachable — refused, with no queue home here (wharf-runs/queue-repo): end with the WAITING line" >&2; exit 2; }
         wip_limit_refuse "and the peer is unreachable"
       fi
@@ -7282,7 +7291,7 @@ print(int(r) + int((sys.argv[1] or "+10").lstrip("+")) * 60)
       if [ "$next" = 1 ] && [ -z "$on" ]; then
         n=$(python3 "$here/bin/dispatch-rc" live "$repo" "$topic") || n=0
         if own_full; then echo "dispatch: $ownwhy, and the queue could not take it (above) — refused: end with the WAITING line (dispatch --next once one has)" >&2; exit 2; fi
-        [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already, and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
+        [ "$n" -lt "$(pcap)" ] || { echo "dispatch: $n runs are busy already$(cap_pause '; '), and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end (dispatch --next once one has)" >&2; exit 2; }
         why=$(roomy) || { echo "dispatch: $why, and the queue could not take it (above) — refused: end with the WAITING line — the next step waits for a run to end and room to free (dispatch --next once one has)" >&2; exit 2; }
       fi
       [ -z "$on" ] && wip_limit_refuse "and the queue could not take it (above)"
@@ -8534,8 +8543,9 @@ run_vendor() {
     drop_lock
     set_fail_class wait "${ownwhy:+own-cap}"
     [ -n "$qcode" ] || { [ "$n" -ge "$(pcap)" ] && qcode=run-cap || qcode=headroom; }
-    queue_refused "vendor build waits: ${ownwhy:-${why:-the run cap}}" \
-      || echo "FAILED: vendor build waits; the next step waits for a run to end"
+    pausedby=$(cap_pause "the run cap: ")   # ahead of a headroom reason: room lifts no pause
+    queue_refused "vendor build waits: ${ownwhy:-${pausedby:-${why:-the run cap}}}" \
+      || echo "FAILED: vendor build waits${pausedby:+: $pausedby}; the next step waits for a run to end"
     exit 1
   fi
   start_floor_gate "$vendor_kind"   # the CLI's own floor, under the start lock (its held road drops it)
@@ -8654,8 +8664,9 @@ run_remedy() {
     drop_lock
     set_fail_class wait "${ownwhy:+own-cap}"
     [ -n "$qcode" ] || { [ "$n" -ge "$(pcap)" ] && qcode=run-cap || qcode=headroom; }
-    queue_refused "remedy run waits: ${ownwhy:-${why:-the run cap}}" \
-      || echo "FAILED: the remedy run waits; the next step waits for a run to end"
+    pausedby=$(cap_pause "the run cap: ")   # ahead of a headroom reason: room lifts no pause
+    queue_refused "remedy run waits: ${ownwhy:-${pausedby:-${why:-the run cap}}}" \
+      || echo "FAILED: the remedy run waits${pausedby:+: $pausedby}; the next step waits for a run to end"
     exit 1
   fi
   start_floor_gate claude   # Claude's floor, under the start lock (its held road drops it), before issuing the merge receipt
@@ -10409,7 +10420,7 @@ fi
     scap=$(pcap)   # force's one slot over the cap (force-any: a landing's force, as a build's)
     if own_full || [ "$n" -ge "$scap" ] || [ "$room" = 1 ]; then
       drop_lock
-      full="$n other runs are busy (dispatch --status; warm or waiting ones not counted)"; [ "$n" -ge "$scap" ] || full="$why"
+      full="$n other runs are busy (dispatch --status; warm or waiting ones not counted)$(cap_pause '; ')"; [ "$n" -ge "$scap" ] || full="$why"
       [ -z "$ownwhy" ] || full="$ownwhy"
       # a claimed finish (--queued) gives its claim back, queued again, rather than lose it: its claim held the
       # slot, so this is a slot taken meanwhile, or memory (finish-as-task). A start of no claim is refused
@@ -10417,6 +10428,7 @@ fi
         lcode=own-cap; lmsg="$full"; ltag="wharf-runs/own-cap"
       elif [ "$n" -ge "$scap" ]; then
         lcode=run-cap; lmsg="$full"; ltag="DISPATCH_MAX_RUNS"
+        case "$full" in *"starts are paused here"*) ltag="the run cap";; esac   # its key is named before the tag
       else
         lcode=headroom; lmsg="$why"; ltag="wharf-runs/headroom"
       fi
@@ -11075,8 +11087,9 @@ The owner's ask mode (mode ask, skipper-modes S1): nothing answers this run's qu
     set_fail_class wait run-cap
     # builder-room: a builder user's refusal names the bound that held it, its own runs or its Mac's total
     capbound=""; [ -z "$slotshare" ] || capbound=$(python3 "$here/bin/dispatch-rc" cap-bound "$repo" "$topic" "$(qreserved)" "$(pcap)" 2>/dev/null)
+    pausedby=$(cap_pause); [ -z "$pausedby" ] || capbound="$pausedby"
     queue_refused "the run cap ($n of $max_runs busy on $self_host${capbound:+; $capbound})" \
-      || echo "FAILED: $n other runs are busy (dispatch --status; warm or waiting ones not counted); not starting another (DISPATCH_MAX_RUNS)"
+      || echo "FAILED: $n other runs are busy (dispatch --status; warm or waiting ones not counted); not starting another (${pausedby:-DISPATCH_MAX_RUNS})"
     exit 1
   fi
   if [ "$room" = 1 ]; then

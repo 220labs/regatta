@@ -500,7 +500,9 @@ printf 'node1:4\nother:5\n' > "$RC/run-cap"
 check "$(DISPATCH_HOST=node1 "$B/dispatch" --cap) $(DISPATCH_HOST=mac1 "$B/dispatch" --cap)" "4 3" "dispatch --cap: this host's line in wharf-runs/run-cap, the default elsewhere"
 check "$(DISPATCH_HOST=node1 DISPATCH_MAX_RUNS=2 "$B/dispatch" --cap)" "2" "  DISPATCH_MAX_RUNS over it"
 check "$(DISPATCH_HOST=node1 "$B/dispatch" --slots | cut -d' ' -f2)" "4" "  --slots, berth's read over ssh, says the same"
-for bad in node1:0 node1:many node1: node1:-1 node1:99999999999999999999; do
+echo node1:0 > "$RC/run-cap"
+check "$(DISPATCH_HOST=node1 "$B/dispatch" --cap 2> "$T/err")$(cat "$T/err")" "0" "  node1:0 is a cap, the host's pause: 0, nothing on stderr"
+for bad in node1:00 node1:many node1: node1:-1 node1:99999999999999999999; do
   echo "$bad" > "$RC/run-cap"
   check "$(DISPATCH_HOST=node1 "$B/dispatch" --cap 2> "$T/err")" "3" "  $bad is no cap: the default…"
   has "$T/err" "wharf-runs/run-cap" "  …said on stderr"

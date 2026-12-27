@@ -845,8 +845,8 @@ def start_refusal(bp, st, repo, dry=False, task=None, mine=None):
         if slots is None:
             return "the run cap did not read (dispatch --slots): no %s worker starts until it does" % agent
         if slots[0] >= slots[1]:
-            return ("%d runs are busy of %d (dispatch --slots): no %s worker starts; the next step waits for a run "
-                    "to end" % (slots[0], slots[1], agent))
+            return ("%d runs are busy of %d (dispatch --slots)%s: no %s worker starts; the next step waits for a run "
+                    "to end" % (slots[0], slots[1], harness().pause_words(slots[1]), agent))
         # and the owner's own ceiling (wharf-runs/own-cap): a ship's Orca worker of another vendor is an own run
         why = harness().own_run_refusal()
         if why:
@@ -2490,9 +2490,9 @@ class Ship:
             return "raised: %d launch%s under way (--launches %d): it waits" % (running, "" if running == 1 else "es", cap)
         busy, most = self.runs_busy(wt)
         if busy is not None and busy >= most:
-            return "raised: %s%d runs busy, dispatch's cap is %d (dispatch --status): the launch waits for one to end" % (
+            return "raised: %s%d runs busy, dispatch's cap is %d (dispatch --status)%s: the launch waits for one to end" % (
                 "held — its last start was refused by the run cap (a landing queues at the cap only where a queue home is set: wharf-runs/queue-repo, S9); "
-                if refused else "", busy, most)
+                if refused else "", busy, most, harness().pause_words(most))
         call = self.merge_flags()
         argv = [os.environ.get("WHARF_AUTOFINISH_RUN") or str(HERE / "autofinish-run"), str(wt)] + (["--session", me] if me else []) + call
         if self.dry:

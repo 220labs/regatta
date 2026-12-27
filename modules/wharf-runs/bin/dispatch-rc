@@ -1535,13 +1535,13 @@ def _cap_words(rows):
 
 
 def parse_run_cap(host, rows):
-    """(raw value, cap) of the first active host row; cap is None for a missing or invalid row."""
+    """(raw value, cap) of the first active host row; cap is None for a missing or invalid row, 0 for a pause."""
     host = re.sub(r"[^a-z0-9-]", "-", host.lower()).strip("-")
     words = _cap_words(rows)
     for i, w in enumerate(words):
         if w.endswith(":") and re.sub(r"[^a-z0-9-]", "-", w[:-1].lower()).strip("-") == host:
             v = words[i + 1] if i + 1 < len(words) else ""
-            return v, int(v) if re.fullmatch(r"[1-9][0-9]{0,2}", v) else None
+            return v, int(v) if re.fullmatch(r"0|[1-9][0-9]{0,2}", v) else None
     return None, None
 
 
@@ -1550,6 +1550,28 @@ def run_cap(host=None, default=3):
     host = host or os.environ.get("DISPATCH_HOST") or common.host_name()
     _, cap = parse_run_cap(host, common.config_lines("wharf-runs/run-cap") or [])
     return cap if cap is not None else default
+
+
+def run_pause(host: "str | None" = None, cap: "int | None" = None) -> "str | None":
+    """Why no run starts here at a run cap of 0, in words that name the key that set it, or None where nothing pauses
+    this host. CAP is the cap the caller judged, for a 0 no key here explains. A builder is paused by its own row or by
+    its owner's published cap; state that does not read is no pause (builder_refusal names it)."""
+    env = os.environ.get("DISPATCH_MAX_RUNS")
+    if env and env.isdigit() and int(env) == 0:
+        return "DISPATCH_MAX_RUNS is 0: starts are paused here"
+    if common is None:
+        return "the run cap is 0: starts are paused here" if cap == 0 else None
+    host = host or os.environ.get("DISPATCH_HOST") or common.host_name()
+    try:
+        source, owner = builder_state()
+    except (OSError, ValueError, KeyError, TypeError):   # a builder whose owner does not read: its own row still pauses it
+        return "wharf-runs/run-cap is 0 for %s: starts are paused here" % host if run_cap(host) == 0 else None
+    if run_cap(host) == 0 and (source is not None or not env):   # off a builder the variable is read over the row
+        return "wharf-runs/run-cap is 0 for %s: starts are paused here" % host
+    if source is not None and owner["cap"] == 0:
+        return ("the owner's run cap is 0 on this machine (its wharf-runs/run-cap or DISPATCH_MAX_RUNS): starts are "
+                "paused here")
+    return "the run cap is 0: starts are paused here" if cap == 0 else None
 
 
 _VALUE = r"[1-9][0-9]{0,2}"
@@ -1726,7 +1748,7 @@ def builder_state(cfg=None, share=None):
             return None, None
     source = slot_data(marker, marker.parent.stat().st_uid)
     _, owner = read_peer(share or slot_share(), source["owner"])
-    if not fresh(owner) or type(owner.get("cap")) is not int or not 1 <= owner["cap"] <= 999:
+    if not fresh(owner) or type(owner.get("cap")) is not int or not 0 <= owner["cap"] <= 999:
         raise ValueError("owner publication missing or stale")
     return source, owner
 
@@ -2502,7 +2524,7 @@ def shared_cap(cap):
 
 def builder_total():
     """The Mac's total a builder user meets (its owner's freshly published cap), or None off a builder and wherever the
-    builder's state does not read (shared_cap is then 0, so nothing is widened)."""
+    builder's state does not read (shared_cap is then 0, so nothing is widened). 0 is the owner's pause, a known total."""
     if common is None:
         return None
     try:
@@ -2512,7 +2534,7 @@ def builder_total():
     if source is None or not isinstance(owner, dict):
         return None
     total = owner.get("cap")
-    return total if type(total) is int and total > 0 else None
+    return total if type(total) is int and total >= 0 else None
 
 
 def peer_slack(cap=None):
@@ -2528,7 +2550,7 @@ def peer_slack(cap=None):
         c = min(int(cap if cap is not None else (os.environ.get("DISPATCH_MAX_RUNS") or row)), row, total)
     except (OSError, ValueError, TypeError):
         return 0   # a cap that does not read: the whole Mac counted, as before builder-room
-    return max(0, total - c) if c > 0 else 0   # a cap of 0 claims nothing: no slack would let force's slot past the Mac
+    return max(0, total - c)   # a paused builder (0) leaves the whole Mac to the others, so it counts its own runs alone
 
 
 def bound_words(own, cap, total, total_cap):
@@ -4044,8 +4066,9 @@ def peer_cap(name):
     """The owner's cap for this local user, under the row peer_row names."""
     if common is None or common.config_line("wharf-runs/only"):
         return PEER_MAX
-    # Only the owner's config selects the row; a peer's published host or cap cannot hide its runs.
-    return run_cap(peer_row(name), default=run_cap())
+    # Only the owner's config selects the row; a peer's published host or cap cannot hide its runs. A paused row (0)
+    # bounds nothing: the runs that builder already has go on, and still hold their slots on this Mac.
+    return run_cap(peer_row(name), default=run_cap()) or PEER_MAX
 
 
 def peer_runs(d, name):
@@ -6978,6 +7001,11 @@ if __name__ == "__main__":
         sys.exit(0)
     if verb == "shared-cap" and len(sys.argv) == 3:
         print(shared_cap(int(sys.argv[2])))
+        sys.exit(0)
+    if verb == "run-pause" and len(sys.argv) == 4:
+        words = run_pause(sys.argv[2], int(sys.argv[3]))
+        if words:
+            print(words)
         sys.exit(0)
     if verb == "own-cap" and len(sys.argv) == 2:
         cap = own_cap()

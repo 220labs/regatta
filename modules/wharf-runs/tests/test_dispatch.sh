@@ -3890,6 +3890,17 @@ check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap) $(DISPATCH_HOST=elsewhere "
 printf 'nodehost:5\nbuildbox: 4\nbuildbox:9\n' > "$(cfg_own wharf-runs/run-cap)"
 check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap) $(DISPATCH_HOST=NodeHost "$B/dispatch" --cap) $(DISPATCH_HOST=elsewhere "$B/dispatch" --cap) $(DISPATCH_HOST=buildbox DISPATCH_MAX_RUNS=2 "$B/dispatch" --cap)" \
   "4 5 3 2" "run-cap: this host's first line, case-blind; any other host the default; DISPATCH_MAX_RUNS over it"
+printf 'buildbox:0\n' > "$(cfg_own wharf-runs/run-cap)"
+check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap 2> "$T/err") $(DISPATCH_HOST=elsewhere "$B/dispatch" --cap) $(DISPATCH_HOST=buildbox DISPATCH_MAX_RUNS=2 "$B/dispatch" --cap) $(DISPATCH_HOST=elsewhere DISPATCH_MAX_RUNS=0 "$B/dispatch" --cap)" \
+  "0 3 2 0" "  a 0 is the host's pause, in the file or DISPATCH_MAX_RUNS, never the default"
+check "$(cat "$T/err")" "" "  …a cap like any other: nothing on stderr"
+DISPATCH_HOST=buildbox DISPATCH_LOG="$T/paused-start.log" "$B/dispatch" --start go "$T/repo" paused --headless > "$T/out" 2>&1
+check "$?" "1" "  a direct --start on a paused, idle host is refused"
+has "$T/paused-start.log" "wharf-runs/run-cap is 0 for buildbox: starts are paused here" "  …naming the key that paused it"
+own sess-A
+FIRE=" " DISPATCH_HOST=buildbox nx > "$T/out" 2>&1; check "$?" "2" "  --next there with no queue home: refused"
+has "$T/out" "wharf-runs/run-cap is 0 for buildbox: starts are paused here" "  …naming the key"
+has "$T/out" "the next step waits for a run to end" "  …in the cap's waiting words"
 printf 'buildbox:many\n' > "$(cfg_own wharf-runs/run-cap)"
 check "$(DISPATCH_HOST=buildbox "$B/dispatch" --cap 2> "$T/err")" "3" "  a line that is no cap reads as none…"
 has "$T/err" 'wharf-runs/run-cap: `buildbox:many` is no cap' "  …said on stderr"
@@ -6587,6 +6598,14 @@ has "$T/out" "SESSION IS WAITING FOR SOMETHING — queued $NB (normal); the next
   "  the one closing line: the pending kind, the cap's waiting words in it (CAP_RE, ASK_EXEMPT_RE)"
 check "$(qget repo--step state)" "queued" "  the entry waits in the ref"
 qreset; own sess-A
+# a paused host (a run cap of 0): typed work still reaches the fleet, unpinned; a hard pin here waits
+echo "laptop:0" > "$(cfg_own wharf-runs/run-cap)"
+FIRE=" " nx > "$T/out" 2>&1; check "$?" "0" "--next on a host whose wharf-runs/run-cap is 0: queued, exit 0"
+has "$T/out" "no room on this Mac now (the run cap (0 of 0 busy on laptop; wharf-runs/run-cap is 0 for laptop: starts are paused here))" "  …the line names the key that paused it"
+has "$T/out" "the next step waits for a run to end" "  …in the cap's waiting words"
+check "$(qget repo--step state host)" "queued " "  the entry waits unpinned, for any host"
+rm -f "$(cfg_own wharf-runs/run-cap)"
+qreset; own sess-A
 # S8: the full host kicks its peer as it enqueues (the kick in this process, its ssh the suite's stand-in)
 echo "buildbox:ssh" > "$(cfg_own wharf-runs/kick-roads)"; : > "$T/ssh.calls"
 FIRE=" " DISPATCH_MAX_RUNS=0 DISPATCH_KICK_SYNC=1 nx > "$T/out" 2>&1; check "$?" "0" "S8: --next on a full host with a kick road: queued, exit 0…"
@@ -6767,7 +6786,7 @@ HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null; check "$(q
 QPB=$(qplists "$HB" | head -1); QLB=$(qenv "$QPB" DISPATCH_LOG)
 (export HOME="$HB" DISPATCH_HOST=buildbox DISPATCH_MAX_RUNS=0; qfire "$QPB")
 check "$(qget repo--demo state refused_by)" "queued buildbox" "a claimed job refused at fire time: back to queued, that host noted"
-has "$QLB" "queued again: the run cap (0 of 0 busy on buildbox)" "  said in its log, with why (S3's fire-time line)…"
+has "$QLB" "queued again: the run cap (0 of 0 busy on buildbox; DISPATCH_MAX_RUNS is 0: starts are paused here)" "  said in its log, with why (S3's fire-time line)…"
 grep -q "^FAILED" "$QLB"; check "$?" "1" "  …in place of the FAILED one"
 HOME="$HB" python3 "$QB" claim --host buildbox "${QC[@]}" >/dev/null; check "$(qget repo--demo state)" "queued" "  that host skips it for the hour"
 
@@ -7730,7 +7749,7 @@ kill $LK 2>/dev/null; wait $LK 2>/dev/null
 check "$(q3 down-memo "$T/no-such.git")" "1 0 fast" "item 13: a home that did not answer is not fetched again in the same process"
 check "$(qload 'q.Local("acme corp").name')" "local=acme_corp" "item 14: a scope's queue has one name, its folder's"
 python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-10-27-nr17 --claim --cap 0 --launchctl "$T/launchctl" --prefix org.example.claude --jobbin "$B/dispatch" > "$T/out"
-has "$T/out" '"no_room": "the run cap (0 of 0 busy on laptop)"' "item 17: an enqueue left queued says why (the cap, or memory)"
+has "$T/out" '"no_room": "the run cap (0 of 0 busy on laptop; the run cap is 0: starts are paused here)"' "item 17: an enqueue left queued says why (the cap, or memory)"
 qreset
 check "$(q3 headroom)" "0" "item 18: an empty queue samples no memory"
 qreset

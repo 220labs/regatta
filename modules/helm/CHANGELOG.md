@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- zero-limits-split S1 (2026-12-26): the Engine room says `paused` for a host whose run cap is 0, with the runs still going
+  there, and an entry pinned to it says why it waits; it read as room, with a cap of `—`. The free slots are counted host by
+  host, so a paused host's runs take none of another's (`tests/engine_proof.js`).
 - `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
   answers, takes and feedback undrained while that worktree is detached mid-rebase, held or not; one older than
   `RECEIPT_DAYS` is refused with a word that names the rebase (`tests/test_board.sh`; keel-approve-split S4).

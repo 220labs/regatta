@@ -302,7 +302,7 @@ def _builder_fence(wt: str) -> tuple:
         owner = _slot_json(os.path.join(share, owner_name, "runs.json"), uid)
         if type(owner.get("at")) is not int or not (0 <= time.time() - owner["at"] <= SLOT_FRESH):
             raise ValueError("owner publication missing or stale")
-        if type(owner.get("cap")) is not int or not (1 <= owner["cap"] <= 999):
+        if type(owner.get("cap")) is not int or not (0 <= owner["cap"] <= 999):   # 0: a pause of new starts, which this running build is not
             raise ValueError("owner publication missing or stale")
     except Exception as ex:   # noqa: BLE001 — fail closed on missing/stale/torn builder state
         raise LimitsHeld("owner's fence: limits unknown (%s)" % ex) from ex

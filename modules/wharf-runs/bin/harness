@@ -675,6 +675,19 @@ def dispatch_bin():
     return os.environ.get("HARNESS_DISPATCH") or os.path.join(coding_root(), "bin", "dispatch")
 
 
+def pause_words(cap: int, form: str = "; %s") -> str:
+    """At a run cap of 0, the key that paused this host (`dispatch-rc run-pause`) in FORM; else, or unread, nothing."""
+    if cap != 0:
+        return ""
+    try:
+        r = subprocess.run([sys.executable, os.path.join(coding_root(), "bin", "dispatch-rc"), "run-pause",
+                            os.environ.get("DISPATCH_HOST", ""), "0"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""   # the refusal stands without its key
+    said = r.stdout.strip()
+    return form % said if said else ""
+
+
 def run_slots():
     """(busy, cap) from `dispatch --slots`, or None when it does not read. dispatch-rc's live count holds the
     harness's Codex runs and Orca's non-Claude workers since vendor-fence (2026-10-29), so a Codex start asks
@@ -1049,7 +1062,8 @@ def _research_room_once(ctx, hold=True, lock_wait=60, req=None, own_only=False):
         if n >= cap:
             q.start_unlock(lock)
             # the cap's own waiting words (AGENTS.md: a new refusal reuses them)
-            return "%d runs are busy, this Mac's cap is %d: the next step waits for a run to end" % (n, cap), True
+            return "%d runs are busy, this Mac's cap is %d%s: the next step waits for a run to end" % (
+                n, cap, pause_words(cap, " (%s)")), True
         if hold:
             _SLOT.append((q, lock))
         else:
@@ -1384,8 +1398,8 @@ def guard(req, harness):
         if slots is None:
             warn("the run cap did not read (%s --slots): starting, as an attended caller" % dispatch_bin())
         elif slots[0] >= slots[1]:
-            fail("%d runs are busy of %d (dispatch --slots): no %s run starts; the next step waits for a run to end"
-                 % (slots[0], slots[1], vendor), 2)
+            fail("%d runs are busy of %d (dispatch --slots)%s: no %s run starts; the next step waits for a run to end"
+                 % (slots[0], slots[1], pause_words(slots[1]), vendor), 2)
         why = own_run_refusal(dispatched=True, worker=req.get("_resume_worker"))
         if why:
             fail(why, 2)
