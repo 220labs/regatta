@@ -24,3 +24,4 @@ SH
 chmod +x "$T/bin/spacesheep"
 export MEMO_SHEEP_BIN="$T/bin/spacesheep" SPACESHEEP_KEY=ss_test APPROVE_T="$T"
 python3 "$D/approve.py" || exit 1
+python3 "$D/approve_tip.py" || exit 1

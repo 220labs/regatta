@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `plumb_where(memo, origin_tip=False)` adds origin-tip mode (no local branch required; stops on a held, mid-rebase
+  including detached `rebase-merge`/`rebase-apply`, or tracked-dirty worktree, a local branch strictly ahead of origin,
+  or a failed fetch; leaves a diverged local branch untouched; always returns `origin_only=True`). `plumb_commit`
+  pushes `origin_only` commits with `--force-with-lease=refs/heads/<branch>:<base>` so a dropped or moved branch is
+  refused (`stranded`) and never recreated, then fast-forwards an ancestor local branch (and clean, free worktree) via
+  `plumb_advance`. `sheep_pull` adds `origin_tip=False, wake_park=True`. Live at once on the roads there are: a worktree
+  detached mid-rebase stops every plumbed pull, a take-in past a diverged branch pushes under the lease, and
+  `origin_view` adds `moved_since`, so a rebased checkout ref fetched or pushed after helm's last read of origin wins
+  over an older `ask_mirror` commit; a Team page's Save still looks for its commit in the mirror (keel-approve-split S4).
+
 - A room or a pin map that does not read whole no longer costs a Save. A drain refuses a `live_events` answer with no
   event list or cursor, an event with no number, a Save with no answers or a page that repeats, and moves no cursor: once
   the room answers whole, the next drain takes what the bad one showed. A bad Save the room keeps stops that page's
