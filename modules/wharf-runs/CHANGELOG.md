@@ -18,6 +18,16 @@
   a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
   to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails
   a later check; a running build keeps its login, and the log names a login by its opaque label (`tests/test_vendor.py`).
+- ship-at S7 (2026-12-27, docs/ship-at-steps-2026-12-21.md): the fleet's row of a scheduled ship says how its last fire
+  failed. `dispatch-queue ship-schedule put` takes `--state retrying|failed --tries N [--max-tries M] [--error TEXT]`; a row
+  with none is `scheduled` and has S3's four fields, as before. `list --all` (text and `--json`), `ship-schedule get` (one
+  `state=…` word more in `--plain`) and `dispatch --ship DOC --dry-run` show the state, the try and why. `bin/dispatch`
+  writes a fixed phrase and the exit code there, never `shipqueue.py`'s words. A fire that fails with no retry now leaves a
+  `failed` row, never `overdue`, until a new `--at` or a `--cancel` takes it off; it drops its row as before where a newer
+  schedule of the doc stands on that host, the schedule lock is not to be had, the row cannot be written, or the repo is
+  gone. A put over a `failed` row names no former job,
+  and a `--cancel` typed on any host clears the row without asking the host it names. `_ship_scrub` clears `~name/x` and `/_x/y` too, and the logbook card
+  points to `dispatch --queue --all` (`tests/test_queue_ships.py`, `tests/test_ship.sh`).
 - early-redesign S25 (2026-12-26, logbook #5855 [approach-step-identity], #5856 [approach-step-ended]): `build-review`'s
   `step_identity` keys a brief by the steps its lines name whatever the verb, and a `keel step` call names one only where no
   line does; a step on a `Ship:` line alone, or in lower case, is refused as unread and no longer keyed as a brief of no

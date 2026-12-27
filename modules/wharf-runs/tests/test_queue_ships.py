@@ -353,6 +353,40 @@ ok(list(on_ref()) == ["ships-out:" + DOC], "one with no link, outside the projec
 ok(put("a b", now + 60)[0] == 2 and cli("ship-schedule", "put", "--repo", str(REPO))[0] == 2, "a label that is none and a put with no doc: refused")
 subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
 
+print("  ship-at S7: a row says how its last fire failed")
+for text, want in (("~name/x said", "<path> said"), ("at /_x/y, then", "at <path>, then"), ("(~" + "/a) =/b/c", "(<path>) =<path>"), ("/.x/y", "<path>"),
+                   ("the ship failed, exit 1; no retry", "the ship failed, exit 1; no retry"), ("claude/x/y 1/3", "claude/x/y 1/3")):
+    ok(q._ship_scrub(text) == want, "scrubbed: %s -> %s" % (text, q._ship_scrub(text)))
+FAILED = ("--state", "failed", "--tries", "3", "--max-tries", "3")
+put(LABEL + "1", now + 300, "--state", "retrying", "--tries", "1", "--error=the ship failed, exit 1")
+ok(on_ref()[KEY] == {"host": "laptop", "label": LABEL + "1", "when": now + 300, "picks": [], "state": "retrying", "tries": 1, "max_tries": 3,
+                     "last_error": "the ship failed, exit 1"}, "a retrying row's fields (%s)" % on_ref())
+ok("· retrying after try 1 of 3: the ship failed, exit 1 · fires " in cli("list", "--all", host="buildbox")[1], "  as another host lists it")
+ok(cli(*GET, DOC)[1] == "laptop %s1 %d state=retrying:try_1_of_3:_the_ship_failed,_exit_1\n" % (LABEL, now + 300), "  get --plain: one word more")
+put(LABEL + "1", now - 3700, "--state", "retrying", "--tries", "1")
+ok("retrying after try 1 of 3 · overdue: was to fire " in cli("list", "--all")[1], "  a retry an hour past its time is overdue")
+rc, out, _ = put(LABEL + "2", now - 90000, *FAILED, "--error", "gone from /srv/a/b offline", "--plain", "--gone", LABEL + "1")
+ok((rc, out) == (0, "") and on_ref()[KEY]["last_error"] == "gone from <path> offline", "a failed row, its error scrubbed (%s)" % on_ref())
+out = cli("list", "--all")[1]
+ok("· failed at try 3 of 3: gone from <path> offline · was due " in out and "(cleared by dispatch --ship %s --cancel --repo " % DOC in out and "overdue" not in out,
+   "  never overdue, and how it is cleared (%s)" % out[-300:])
+r7 = json.loads(cli("list", "--all", "--json")[1])["scheduled_ships"]["ships"][0]
+ok((r7["state"], r7["tries"], r7["max_tries"], r7["last_error"], r7["overdue"]) == ("failed", 3, 3, "gone from <path> offline", False), "  --json holds it (%s)" % r7)
+ok(cli(*GET, DOC)[1].split()[3:] == ["state=failed:try_3_of_3:_gone_from_<path>_offline"], "  get --plain: a word of the error is no mark")
+ok(put(LABEL + "3", now + 60, "--plain", host="buildbox")[:2] == (0, "") and "state" not in on_ref()[KEY], "a new schedule over it: no former job is named, and the row is four fields again")
+write_raw(json.dumps({KEY: dict(on_ref()[KEY], state="failed", tries=True, max_tries=-1, last_error=["x"]), "shipped:docs/b.md": dict(on_ref()[KEY], state=["odd"], tries=2)}))
+v = json.loads(cli("list", "--all", "--json")[1])["scheduled_ships"]
+ok(not v["bad"] and sorted((r["state"], r["tries"], r["last_error"]) for r in v["ships"]) == [("failed", None, None), ("scheduled", None, None)], "fields of another kind are dropped, the row read (%s)" % v)
+ok("· failed at a try · " in cli("list", "--all")[1], "  and listed")
+registry(sealed)
+ok(json.loads(put(LABEL + "3", now, *FAILED)[1])["result"] == "skipped-confidential" and KEY not in (on_ref() or {}), "a confidential repo's failure has no row")
+registry({})
+for bad in (("--tries", "1"), ("--error", "x"), ("--state", "scheduled", "--tries", "1"), ("--state", "failed"), ("--state", "failed", "--tries", "4"),
+            ("--state", "failed", "--tries", "0"), ("--state", "odd")):
+    ok(put(LABEL + "1", now + 60, *bad)[0] == 2, "put refuses %s" % " ".join(bad))
+ok(cli("ship-schedule", "drop", "--label", LABEL + "1", "--state", "failed")[0] == 2 and cli(*GET, DOC, "--tries", "1")[0] == 2, "  as do drop and get any of them")
+subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
+
 print("  ship-at S6: redacted logbook card on fire failure")
 GH_STUB = Path(__file__).resolve().with_name("gh_issues_stub.py")
 GH_STATE, GH_CALLS = T / "ship-card-gh.json", T / "ship-card-calls.jsonl"
@@ -407,8 +441,8 @@ try:
        and iss.get("labels") == ["stall"], "card filed redacted as #1 with stall label (%d %s %s)" % (rc, out, iss))
     body = iss.get("body") or ""
     ok("buildbox" in body and "try 3 of 3" in body and "Library/Logs/claude-weekly/" in body and "close it once read" in body
-       and not any(w in body for w in ("~", "dispatch --queue --all", "shipped", DOC)),
-       "  body names host, tries, fire logs folder and manual close alone (%s)" % body)
+       and "dispatch --queue --all" in body and not any(w in body for w in ("~", "shipped", DOC)),
+       "  body names host, tries, the fleet's list, fire logs folder and manual close alone (%s)" % body)
     ev = [json.loads(l) for l in (q.logdir() / "queue.jsonl").read_text().splitlines() if l.strip()]
     ok(any(e.get("event") == "logbook" and e.get("card") == "ship-at-failed" and e.get("key") == "host:buildbox"
            and e.get("issue") == 1 and e.get("opened") is True and e.get("why") is None for e in ev),
@@ -419,7 +453,7 @@ try:
     c1 = (st["issues"]["1"].get("comments") or [{}])[-1].get("body") or ""
     ok(rc == 0 and json.loads(out) == {"host": "buildbox", "issue": 1, "opened": False, "result": "carded", "why": None}
        and len(st["issues"]) == 1 and len(st["issues"]["1"]["comments"]) == 1
-       and "buildbox" in c1 and "try 1 of 3" in c1 and "Library/Logs/claude-weekly/" in c1,
+       and "buildbox" in c1 and "try 1 of 3" in c1 and "Library/Logs/claude-weekly/" in c1 and "dispatch --queue --all" in c1,
        "second failure on same host comments on open #1 (%d %s %s)" % (rc, out, c1))
 
     QR_CFG.unlink(missing_ok=True)
@@ -492,10 +526,9 @@ try:
         ok(rc == 6 and "did not read" in out, "unreadable helm/logbook-repo exits 6 (%d %s)" % (rc, out))
 
     for bad in (("--repo", str(REPO)), ("--doc", DOC), ("--label", LABEL + "1"), ("--when", str(now + 60)),
-                ("--pick=--only",), ("--of", "laptop"), ("--gone", LABEL + "1"), ("--also", str(REPO)),
+                ("--pick=--only",), ("--of", "laptop"), ("--gone", LABEL + "1"), ("--also", str(REPO)), ("--state", "failed"), ("--error", "x"),
                 ("--tries", "0"), ("--max-tries", "0"), ("--tries", "4", "--max-tries", "3")):
         ok(card_cli(*bad)[0] == 2, "card refuses %s (exit 2)" % (" ".join(bad),))
-    ok(put(LABEL + "1", now + 60, "--tries", "1")[0] == 2, "put refuses --tries in S6 (exit 2)")
 finally:
     _restore_card_cfg()
 

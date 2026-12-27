@@ -224,7 +224,9 @@
 #               now; --cancel takes it off, or says it is firing. At its fire the job removes itself, then queues as a typed --ship would: steps
 #               done, queued or live by then are skipped as ever. One that fails runs again 5 minutes on, 3 tries in all
 #               (DISPATCH_SHIP_TRY), each a job of its own that --cancel finds; never after a refusal no wait mends
-#               (ship_refused), nor over a newer schedule of the doc. When a failing fire stops with no retry (try 3,
+#               (ship_refused), nor over a newer schedule of the doc. The row says so (ship-at S7): `retrying` with the try
+#               that failed and why (a fixed phrase and the exit), or `failed`, kept with no job until a new --at or a
+#               --cancel takes it off. When a failing fire stops with no retry (try 3,
 #               refusal, no lock, launcher failure, or a gone repo), it files one redacted host-only logbook card
 #               (dispatch-queue ship-schedule card, ship-at-failed). Typed picks need an attended caller when scheduled, as
 #               they do now; a caller inside a confidential scope the repo is not in is refused as its typed --ship is,
@@ -1640,7 +1642,7 @@ if [ "${ship_job:-0}" = 1 ]; then
     for x in "$@"; do a+=(--label "$x"); done
     [ "$#" -gt 0 ] || return 0
     [ -n "$qkeys" ] || { s_kept=1; return 0; }
-    o=$(ship_rec drop "${a[@]}") || { s_kept=1; echo "dispatch: the fleet's record of $* could not be taken off (${o:-no answer}): dispatch --queue --all may list it still, overdue once its time is past" >&2; }
+    o=$(ship_rec drop "${a[@]}") || { s_kept=1; echo "dispatch: the fleet's record of $* could not be taken off (${o:-no answer}): dispatch --queue --all may list it still" >&2; }
   }
   # ship-at S6: one redacted host-only logbook card when a fire stops with no retry (try 3, refusal, no lock, launcher
   # failure, or a repo gone at sloc); never names the doc or repo, works with no queue home, and stops nothing on error
@@ -2016,14 +2018,45 @@ if any(UNREAD.match(w) and (i not in now or UNREAD.match(now[i]) or SEEDED.match
 if any(SEEDED.match(w) for _, w in held):
     print("seeded")' "$1" 8>&-
   }
+  # the doc's schedules newer than this fire, by its plists and marks alone, read under the lock, never by a row. A fire of
+  # an earlier minute is no newer one: it yields to this one's retry in its turn
+  ship_newer() {
+    local l
+    ship_jobs; ship_firing | while IFS= read -r l; do [ "${l##*.}" -le "${DISPATCH_LABEL##*.}" ] || echo "$l"; done
+  }
+  # a fire's row of the doc, under the name this host has today, how the fire failed with it (ship-at S7): swhy, a fixed
+  # phrase and the exit, never the ship's own words, as a row leaves this host. Each schedule whose row it took the place of
+  # is named, as it may fire still. The caller holds the lock; 1, o the reason, where it was not written
+  ship_failed_row() {   # LABEL WHEN STATE WHAT (the row, in the words of a schedule that lost its own to it)
+    local a x h
+    a=("${swho[@]}" --doc "$srel" --label "$1" --when "$2" --gone "$DISPATCH_LABEL" --state "$3" --tries "$stry" --max-tries 3 "--error=$swhy")
+    for x in ${ship_picks[@]+"${ship_picks[@]}"}; do a+=("--pick=$x"); done
+    o=$(ship_rec put "${a[@]}") || return 1
+    while read -r h x; do
+      case "$h $x" in " "|"$(lc "$shost") $DISPATCH_LABEL") continue;; esac
+      if [ "$h" = "$(lc "$self_host")" ]; then ! ship_apart "$x" || echo "dispatch: it fires too" >&2
+      elif [ "$h" = "?" ]; then echo "dispatch: another row of the doc did not read, and $4 took its place: a schedule on the host it named, if one stands, fires too" >&2
+      else echo "dispatch: the fleet's record named $h as holding a schedule of the doc, $x, and now names $4: it may stand there still, on no list, and fire too: a --cancel --on here of it typed on $h takes it off" >&2; fi
+    done <<<"$o"
+    [ "$(lc "$shost")" = "$(lc "$self_host")" ] || ship_unrecord --of "$shost" "$DISPATCH_LABEL"
+  }
+  # a fire that failed and has no retry: the doc's row says so, with no job of its own. 1 where no row was written, and its
+  # old one goes as after any fire: with no lock, or where a newer schedule stands or fires now, whose row it would be
+  ship_failed() {
+    local o rc=0
+    [ -n "$qkeys" ] && ship_lock --try "so the fleet's record does not say this one failed" || return 1
+    if [ -n "$(ship_newer)" ]; then echo "dispatch: a newer schedule of $srel stands here, or fires now: the fleet's record keeps no word of this failure"; rc=1
+    elif ! ship_failed_row "$DISPATCH_LABEL" "${swas:-$(date +%s)}" failed "this failure"; then
+      echo "dispatch: the fleet's record does not say this one failed (${o:-no answer})" >&2; rc=1
+    fi
+    exec 9>&-; return "$rc"
+  }
   # a failed fire's next try, a job of the doc's own family some 5 minutes on: 0 once it stands, 2 where a newer schedule of
-  # the doc does or fires now (this fire yields), 1 where none could be made. Its plists and marks alone say so, under the
-  # lock, never a row. A fire of an earlier minute is no newer one: it yields to this retry in its turn
+  # the doc does or fires now (this fire yields), 1 where none could be made
   ship_retry() {   # TRY
-    local w l x o h bad="" a
+    local w l o bad=""
     ship_lock --try "so no retry of the scheduled ship is written" || return 1
-    x=$(ship_jobs; ship_firing | while IFS= read -r l; do [ "${l##*.}" -le "${DISPATCH_LABEL##*.}" ] || echo "$l"; done)
-    if [ -n "$x" ]; then
+    if [ -n "$(ship_newer)" ]; then
       exec 9>&-; echo "dispatch: a newer schedule of $srel stands here, or fires now: no retry is written beside it"; return 2
     fi
     w=$(( $(date +%s) + 300 )); w=$((w - w % 60)); l="$sbase.$(dateat "$w" +%Y%m%d%H%M)"
@@ -2043,16 +2076,9 @@ if any(SEEDED.match(w) for _, w in held):
     fi
     echo "dispatch: try $1 of 3 is scheduled for $(dateat "$w" '+%Y-%m-%d %H:%M') as $l; $scmd --cancel --on here takes it off"
     # the doc's row names the retry from now on, under the name this host has today
-    a=("${swho[@]}" --doc "$srel" --label "$l" --when "$w" --gone "$DISPATCH_LABEL")
-    for x in ${ship_picks[@]+"${ship_picks[@]}"}; do a+=("--pick=$x"); done
-    o=$(ship_rec put "${a[@]}") || { echo "dispatch: the retry stands, but the fleet's record of it was not written (${o:-no answer}): dispatch --queue --all may list the try before it, overdue once its time is past" >&2; o=""; }
-    while read -r h x; do
-      case "$h $x" in " "|"$(lc "$shost") $DISPATCH_LABEL") continue;; esac
-      if [ "$h" = "$(lc "$self_host")" ]; then ! ship_apart "$x" || echo "dispatch: both would fire" >&2
-      elif [ "$h" = "?" ]; then echo "dispatch: another row of the doc did not read, and the retry's took its place: a schedule on the host it named, if one stands, fires too" >&2
-      else echo "dispatch: the fleet's record named $h as holding a schedule of the doc, $x, and now names this retry: it may stand there still, on no list, and fire too: a --cancel --on here of it typed on $h takes it off" >&2; fi
-    done <<<"$o"
-    [ "$(lc "$shost")" = "$(lc "$self_host")" ] || ship_unrecord --of "$shost" "$DISPATCH_LABEL"
+    ship_failed_row "$l" "$w" retrying "this retry" || {
+      echo "dispatch: the retry stands, but the fleet's record of it was not written (${o:-no answer}): dispatch --queue --all may list the try before it, overdue once its time is past" >&2
+      [ "$(lc "$shost")" = "$(lc "$self_host")" ] || ship_unrecord --of "$shost" "$DISPATCH_LABEL"; }
     job_file "$l" > /dev/null || ship_unrecord "$l"   # a put slower than its minute: it fired, and found no row to take off
     exec 9>&-
   }
@@ -2064,14 +2090,15 @@ if any(SEEDED.match(w) for _, w in held):
     swas=$(epochof "$(ship_when "$DISPATCH_LABEL")") || swas=""
     # sfinal: 1 for a refusal no wait mends (stry was set at fire start).
     # Under the name this host had when it scheduled (none in a plist from before the record): it may have changed since
-    sfinal=0
+    # swhy: how it failed, in the row's words: fixed ones, as the row is read on every host
+    sfinal=0; swhy=""
     shost="${DISPATCH_SHIP_HOST:-$self_host}"
     if [ -n "$swas" ] && [ "$(( $(date +%s) - swas ))" -gt 2592000 ]; then
       echo "dispatch: the scheduled ship $DISPATCH_LABEL was for $(ship_when "$DISPATCH_LABEL"), over 30 days ago; not running"; src=0
     elif ! queue_on; then
-      echo "dispatch: the scheduled ship $DISPATCH_LABEL is refused at its fire — this host has no queue home (wharf-runs/queue-repo) now; run dispatch --ship $srel on a host with one, --repo its checkout there"; src=2; sfinal=1
+      echo "dispatch: the scheduled ship $DISPATCH_LABEL is refused at its fire — this host has no queue home (wharf-runs/queue-repo) now; run dispatch --ship $srel on a host with one, --repo its checkout there"; src=2; sfinal=1; swhy="no queue home there"
     elif ship_deep; then   # before the run: each put would be refused, its seed pushed already
-      echo "dispatch: the scheduled ship $DISPATCH_LABEL is refused at its fire — its puts would be run $((10#$sdepth + 1)) of a chain of unattended runs, each started by the one before (DISPATCH_DEPTH); past ${DISPATCH_MAX_DEPTH:-5} a person starts the next: $scmd"; src=2; sfinal=1
+      echo "dispatch: the scheduled ship $DISPATCH_LABEL is refused at its fire — its puts would be run $((10#$sdepth + 1)) of a chain of unattended runs, each started by the one before (DISPATCH_DEPTH); past ${DISPATCH_MAX_DEPTH:-5} a person starts the next: $scmd"; src=2; sfinal=1; swhy="refused, past the bound of a chain of unattended runs"
     else
       echo "dispatch: the scheduled ship $DISPATCH_LABEL fires: dispatch --ship $srel${size_why:+ --size-why}${ship_picks[*]+ ${ship_picks[*]}} (try $stry of 3)"
       sq_args
@@ -2080,32 +2107,40 @@ if any(SEEDED.match(w) for _, w in held):
       sclean=(env -u DISPATCH_LABEL -u DISPATCH_QUEUE_JOB -u DISPATCH_QUEUE_LEASE -u DISPATCH_QUEUE_SPAWN -u DISPATCH_SPAWN_HELD -u DISPATCH_HOST_PREFER_TYPED -u DISPATCH_SHIP_AT -u DISPATCH_SHIP_HOST -u DISPATCH_SHIP_TRY -u DISPATCH_YEAR -u DISPATCH_LOG PYTHONUNBUFFERED=1)
       "${sclean[@]}" python3 "$here/bin/shipqueue.py" "${sqa[@]}" 2>&1 8>&- | tee "$serr" 8>&-
       src=${PIPESTATUS[0]}
-      [ "$src" = 0 ] || ! ship_refused "$serr" || sfinal=1
+      swhy="the ship failed"
+      [ "$src" = 0 ] || ! ship_refused "$serr" || { sfinal=1; swhy="the ship was refused, which no wait mends"; }
       echo "dispatch: the scheduled ship's fire ended, exit $src"
       x=$(ship_left "$serr")
       case "$x" in *unread*)   # beside a refusal too: the wait may mend this step
         echo "dispatch: a step of it is held as its own project did not read (above): counted as a failure a wait may mend"
         [ "$src" != 0 ] || src=1
-        sfinal=0;; esac
+        sfinal=0; swhy="a step is held, as its own project did not read";; esac
       # an unattended ship never puts a step that is seeded and in no queue, as a person may have cancelled it: it holds
       # the step and exits 0. After a failed try it may be the one that try seeded and could not put, lost if unsaid
       case "$src$stry $x" in "01 "*) ;; *seeded*)
         echo "dispatch: a step of it is seeded and in no queue (above), which only a person's $scmd puts there"
-        [ "$src" != 0 ] || { src=1; sfinal=1; };; esac
+        [ "$src" != 0 ] || { src=1; sfinal=1; swhy="a step is seeded and in no queue"; };; esac
       rm -f "$serr"
     fi
     # sretry: how a failed fire goes on, ship_retry's 0, 1 or 2; 1 too where it is not asked
-    sretry=1
+    sretry=1; swhy="$swhy, exit $src"
     if [ "$src" = 0 ]; then :
     elif [ "$sfinal" = 1 ]; then echo "dispatch: no retry follows: a wait does not mend this refusal"
     elif [ "$stry" = 3 ]; then echo "dispatch: that was try 3 of 3: no further one follows"
-    else ship_retry $((stry + 1)); sretry=$?; fi
-    if [ "$sretry" != 0 ]; then
+    else ship_retry $((stry + 1)); sretry=$?; [ "$sretry" != 1 ] || swhy="$swhy; no retry could be made"; fi
+    # failed for good: its row stays and says so, unless it could not be written
+    if [ "$src" != 0 ] && [ "$sretry" = 1 ] && ship_failed; then :
+    elif [ "$sretry" != 0 ]; then
       # its row, and one of an earlier job here that this one replaced while the home was away: no job stands for it. A
-      # schedule made since has its plist before its row, so its row is never taken for that one
+      # schedule made since has its plist before its row, so its row is never taken for that one; one that fired and failed
+      # since has none either, and its `failed` row stays
       srows=("$DISPATCH_LABEL")
       if [ -n "$qkeys" ] && srecs=$(ship_rec get "${swho[@]}" --doc "$srel"); then
-        for l in $(ship_rows "$shost"); do [ "$l" = "$DISPATCH_LABEL" ] || job_file "$l" > /dev/null || srows+=("$l"); done
+        while read -r x l _ swas; do
+          [ "$x" = "$(lc "$shost")" ] && [ "$l" != "$DISPATCH_LABEL" ] || continue
+          case "$swas" in state=failed:*) [ "${l##*.}" -le "${DISPATCH_LABEL##*.}" ] 2>/dev/null || continue;; esac
+          job_file "$l" > /dev/null || srows+=("$l")
+        done <<<"$srecs"
       fi
       ship_unrecord --of "$shost" "${srows[@]}"
     fi
@@ -2246,6 +2281,22 @@ if any(SEEDED.match(w) for _, w in held):
     elif [ -z "$qkeys$ship_host" ] && [ "$on_here" = 0 ] && [ -n "$peers" ]; then   # no other dispatch host to ask for it
       echo "dispatch: this host has no queue home (wharf-runs/queue-repo), so the fleet's record was not read: a schedule on a host that was the dispatch host before is not known — type --cancel on a host with a queue home" >&2; sunk=1
     fi
+    # a `failed` row has no job: it goes from here, its host asked nothing, as that one may be away or gone. Not where
+    # another host's new schedule asked for one job, nor another host's row where this host alone was asked for
+    if [ -z "$sonly" ]; then
+      sread=""
+      while read -r srh srl srw x; do
+        case "$x" in state=failed:*)
+          if [ "$srh" = "$(lc "$self_host")" ] || [ "$on_here${DISPATCH_SHIP_ASK:-}" != 1 ]; then
+            if [ "$dry" = 1 ]; then echo "would clear the failed scheduled ship $srl of $srh from the fleet's record"
+            else ship_unrecord --of "$srh" "$srl"; [ -n "$s_kept" ] || echo "cleared the failed scheduled ship $srl of $srh from the fleet's record"; fi
+            continue
+          fi;;
+        esac
+        [ -z "$srh" ] || sread="$sread$srh $srl $srw $x$nl"
+      done <<<"$srecs"
+      srecs="$sread"
+    fi
     # a row that holds a name this host had: its job is here, and no other host is asked for it. srecs is then the other hosts' rows
     sown=$(ship_rows "$self_host"); sread=""
     while read -r srh srl x; do
@@ -2358,8 +2409,15 @@ if any(SEEDED.match(w) for _, w in held):
     if [ "$src" != 7 ]; then
       if [ "$src" = 0 ]; then
         while read -r srh srl srw x; do
+          [ -n "$srh" ] || continue
+          sst=""; case "$x" in state=*) sst=${x%% *}; x=${x#"$sst"};; esac   # how its last fire failed, one word: the marks come after it
           case "$x" in *offline*) x=", as this host last read it";; *) x="";; esac
-          [ -z "$srh" ] || echo "the fleet's record$x: $srl on $srh, for $(dateat "$srw" '+%Y-%m-%d %H:%M') (this host's time) — $scmd --cancel looks there too"
+          x="the fleet's record$x: $srl on $srh, for $(dateat "$srw" '+%Y-%m-%d %H:%M') (this host's time)"; s_said=${sst#*:}; s_said=${s_said//_/ }
+          case "$sst" in
+            state=failed:*) echo "$x, failed at $s_said; no job stands for it — $scmd --cancel clears the row";;
+            state=*) echo "$x, retrying after $s_said — $scmd --cancel looks there too";;
+            *) echo "$x — $scmd --cancel looks there too";;
+          esac
         done <<<"$sread"
         case "$sread" in *" damaged"*) echo "dispatch: another row of the doc in the fleet's record does not read" >&2;; esac
         case "$sread" in *" partial"*) echo "dispatch: the projects folder's links did not read: a row under another name of the repo is not listed" >&2;; esac
@@ -2513,9 +2571,11 @@ PY
     done <<<"$smean"
     # a third host's row the dispatch host left standing, as it does not know the repo by the name that one is under
     while read -r srh srl x; do
-      case "$srh" in ""|"$(lc "$scaller")"|"$(lc "$self_host")"|"$(lc "$ship_host")") continue;; esac
-      case "$snamed" in *"$nl$srh $srl$nl"*) continue;; esac
+      [ -n "$srh" ] || continue
       case "$nl$sread" in *"$nl$srh $srl "*) ;; *) continue;; esac
+      case "$x" in *" state=failed:"*) ship_unrecord --of "$srh" "$srl"; continue;; esac   # any host's: it has no job to take off
+      case "$srh" in "$(lc "$scaller")"|"$(lc "$self_host")"|"$(lc "$ship_host")") continue;; esac
+      case "$snamed" in *"$nl$srh $srl$nl"*) continue;; esac
       # one of this very minute may be the job just made, under another name of that host's: said, never cancelled
       if [ "${x%% *}" = "$when" ]; then echo "dispatch: the fleet's record names $srh for this very minute too, so no cancel was sent there: unless that is the name $ship_host gives itself, a schedule there fires too" >&2
       elif [ -n "$sunread" ]; then   # it may be newer than this call's own: said, never cancelled
