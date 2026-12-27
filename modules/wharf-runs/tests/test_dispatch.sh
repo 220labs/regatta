@@ -1019,6 +1019,10 @@ has "$T/claude.calls" "should split refuse, take the exit-5 road above instead" 
 has "$T/claude.calls" "the round says so and exits 0, one more cap" "    an armed first trip continues by itself"
 has "$T/claude.calls" "bin/build-review split*)" "    split has an allow rule for a build"
 check "$(grep -c '\[ "\$start" = 0 \] && tools+=("Bash(\$p_review split\*)"' "$B/dispatch")" "1" "    for a build only, never a --start run"
+for w in suspect approach rebuild design-pass; do
+  has "$T/claude.calls" "bin/build-review $w*)" "    early redesign S22: $w has an allow rule for a build"; done
+check "$(grep -c '\[ "\$start" = 0 \] && tools+=(.*"Bash(\$p_review [rd]e[a-z-]*\*)")' "$B/dispatch")" "2" "    for a build only: a landing never asks"
+has "$T/claude.calls" "bin/build-review approach $T/repo/.claude/worktrees/demo --verdicts" "    and the prompt asks approach before a round's fixes"
 has "$T/claude.calls" "bin/build-review narrow*)" "    and build-review's narrow read, which the prompt names at the cap (review-narrow-round)"
 has "$T/claude.calls" "bin/build-review cap*)" "    and build-review's cap read, which the prompt names before each round (framework overhead S6)"
 has "$T/claude.calls" "bin/build-review narrow $T/repo/.claude/worktrees/demo\` and do what it prints" "  at the cap, one narrow round over the fix where build-review grants it (review-narrow-round)"

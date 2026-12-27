@@ -497,11 +497,11 @@ class SplitResumeCases(SplitRoadCases):
         one_turn, resolve = v._design_turn, v.resolve_role
 
         def as_cli(cli):   # the role's provider alone changes, so CLI's receipt rule is judged with no CLI here
-            def design(*a):
-                def told(p, provider, on_pid=a[8]["on_pid"]):
+            def design(root, by, what, turn_args, on_turn_end):
+                def told(p, provider, on_pid=turn_args["on_pid"]):
                     self.assertEqual(provider, "codex")
                     on_pid(p, cli)
-                return one_turn(*a[:8], dict(a[8], on_pid=told), *a[9:])
+                return one_turn(root, by, what, dict(turn_args, on_pid=told), on_turn_end)
             return design
         for cli, sid in (("antigravity", "second"), ("codex", "third")):
             rows.clear()

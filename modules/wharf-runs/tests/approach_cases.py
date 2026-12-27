@@ -173,7 +173,7 @@ row = m.approach_row(got, {"verdict": "redesign", "valid": True, "role": {"provi
                      "withheld", "a control step", {"pilot": {"code": 1}})
 ck("the log row", {k: row[k] for k in ("kind", "step", "reviewed", "arm", "gated", "verdict", "provider", "model", "effort", "fallback",
                                        "outcome", "valid", "agent", "repo", "pilot", "candidate")},
-   {"kind": "early-redesign", "step": ID, "reviewed": c.head, "arm": got["arm"], "gated": False, "verdict": "redesign", "provider": "codex",
+   {"kind": "early-redesign", "step": ID, "reviewed": c.head, "arm": None, "gated": False, "verdict": "redesign", "provider": "codex",
     "model": "mm", "effort": "high", "fallback": "none", "outcome": "withheld", "valid": True, "agent": "codex", "repo": os.path.realpath(R),
     "pilot": {"code": 1}, "candidate": None})
 ck("  a round's line to every reader, never a loop's", (row["kind"] in m.DIVERGE_KINDS, "rounds" in row or "ended" in row), (True, False))

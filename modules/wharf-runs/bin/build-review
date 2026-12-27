@@ -10,6 +10,8 @@
     build-review redesign <worktree> [--doc DOC] [--phase build|finish]
     build-review answer <worktree> [DOC Dn]
     build-review split <worktree> [--phase build|finish]
+    build-review design-pass <worktree> [--reply FILE]
+    build-review rebuild <worktree> (--prepare | --finish [--verdicts FILE --items N | --found 0])
     build-review carried <worktree>
     build-review hit <worktree>
     build-review split-standing <worktree> [--stuck HIT]
@@ -640,7 +642,8 @@ ruling acts under `arm`, and under `ab` for a step of the treatment arm; `triage
 repo it acts only as `wharf-runs/diverge-early-gated` says too (`off` never, the default; `ab` in the treatment arm;
 `on`). Where none may act, `why` is one line for all three. The state is `<git dir>/claude/approach.json`; every way out
 of a reservation writes one approach_row, `rebuild`'s once its replacement stands or falls; `end`, or a later call, writes
-one still owed (its run died, or went on without it), `lost` or `discarded`. An empty or missing reply is a lost judge.
+one still owed (its run died, or went on without it), `lost` or `discarded`. A round whose signal stands and whose step
+cannot be judged reserves nothing and spends nothing: `log_unjudged` writes its own `kind: early-unjudged` line, once. An empty or missing reply is a lost judge.
 Before its reply the same call answers the same `judge` again, and one whose push had no answer finds its reservation,
 judged on the report and brief it was made on once the check is green. The judge is told where a split is not open:
 `wharf-runs/diverge-road` is `ask`, or HEAD's brief names other steps than the reservation's.
@@ -723,7 +726,10 @@ is `verdict: CARRIED`, which `round` and `picks` leave uncounted only while such
 every other CARRIED block reads as WRONG, for every later reader of the round (an S1 still stops the landing). Nothing of
 this acts in shadow. run-vendor takes the same road for a vendor's build (early-redesign S13): the split, its design pass by
 a fresh vendor turn, the stamps, the tip on origin, then the end. A split refused before that takes `redesign`, which for a
-vendor writes no item until origin holds the hit's `road=ask`. A landing that
+vendor writes no item until origin holds the hit's `road=ask`. A Claude build (S22) takes `design-pass` after its split, and
+`rebuild` where `approach` ruled a replacement: each prints one JSON line whose `next` the session follows, the fresh agent
+its own to start. A replacement is measured and checked, then reviewed in its copy, and only then promoted; a dropped one
+leaves the branch as it was, and the loop fixes as ever. A landing that
 meets a build's unwritten split takes the owner's Redesign? road (exit 5); it never takes over that split. A finish
 split or land-split end requires a recorded round in this session's own finish loop.
 A replay copies a host's unpushed commits onto origin's tip, holding back a clean, continue, land or split (copied as
@@ -769,7 +775,7 @@ import tempfile
 import time
 import types
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import quote, unquote
 
 ROUNDS_KEY = "wharf-runs/build-review-rounds"
@@ -898,7 +904,7 @@ MODES = ("shadow", "arm")
 EARLY_MODES = ("off", "shadow", "triage", "ab", "arm")
 EARLY_SILENT, EARLY_ACTS = ("off", "shadow"), ("ab", "arm")
 EARLY_GATED = ("off", "ab", "on")
-DIVERGE_KINDS = ("diverge", "diverge-early", "early-redesign")   # the log's lines about one round, never a loop's own line
+DIVERGE_KINDS = ("diverge", "diverge-early", "early-redesign", "early-unjudged")   # the log's lines about one round, never a loop's own line
 # split (D11-B): a first trip continues one more cap by itself, a second trip or a flat loop after it lands and splits;
 # ask (D1-A): every trip is the owner's Redesign? item. Either way D11's exceptions are the owner's
 ROADS = ("split", "ask")
@@ -933,8 +939,10 @@ REDESIGN = "redesign-auto"
 # round, restarts, ends and answers nothing, grants no cap, and stays spent whatever became of the judge (reserve_approach)
 APPROACH = "approach"
 # how a reservation ends, on its log line (approach_row): the judge said patch; its redesign or split was advice alone (a
-# control step, triage, a gated path); a replacement was promoted, or dropped; the split road took it; no judge answered
+# control step, triage, a gated path); a replacement was promoted, or dropped; the split road took it; no judge answered, or origin
+# never said whether the replacement sent to it stands
 APPROACH_ENDS = ("patched", "withheld", "replaced", "discarded", "split", "lost")
+UNJUDGED = "early-unjudged"   # the log's line of a round whose signal stands and whose step no judge may rule on (log_unjudged)
 EARLY_FINDINGS = 3   # the confirmed, tagged findings a judge is asked on, vendorredesign.MIN_FINDINGS
 TRAILER_RE = re.compile(r"^Build-review:\s*(round|cap|clean|continue|land|split|redesign-auto|approach|park-taken|park|stop|road|dispatched|landing-held|replayed-[a-z-]+)(?=\s|$)(.*)$")
 LANDING_TRANSIENT = ("usage limit:", "owner unsure:", "host not ready:", "github limit:", "pending CI:")
@@ -4632,11 +4640,14 @@ def vault_judge(wt, base, entries):
         return True
 
 
+def gate_log() -> Path:
+    return Path(os.environ["REVIEW_GATE_LOG"]) if os.environ.get("REVIEW_GATE_LOG") else log_path().parent / "review-gate.jsonl"
+
+
 def gate_heads(project, branch, phase="build"):
     """[(epoch, head)] of the review-gate lines of this phase for project and branch: the commits that phase's reviews read."""
-    gate = Path(os.environ["REVIEW_GATE_LOG"]) if os.environ.get("REVIEW_GATE_LOG") else log_path().parent / "review-gate.jsonl"
     out = []
-    for g in jsonl(gate):
+    for g in jsonl(gate_log()):
         t = epoch(g.get("ts"))
         if g.get("phase") == phase and g.get("project") == project and g.get("branch") == branch and g.get("head") \
                 and t is not None:
@@ -7573,11 +7584,11 @@ def _is_loc(word, roots=()):
     return bool(m) and re.split(r"#L\d", m.group(1), maxsplit=1)[0].rstrip("`*:") in roots
 
 
-def root_files(wt):
-    """The names of the files at the root of the branch's tree and of its base's (one the branch deletes), for _is_loc.
+def root_files(wt, *more):
+    """The names of the files at the root of the branch's tree, of its base's (one the branch deletes) and of MORE's, for _is_loc.
     Read as bytes: a name need not be UTF-8."""
     out = set()
-    for ref in ("HEAD", base_ref(wt, wt)):
+    for ref in ("HEAD", base_ref(wt, wt), *more):
         try:
             r = subprocess.run(["git", "-C", str(wt), "ls-tree", "-z", ref], capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
@@ -11525,8 +11536,8 @@ def publish_redesign(wt: str, branch: str, session: str, pre: str, expect: str) 
     origin's commit with this SESSION and PRE on EXPECT is this call's own, whatever was written over it since, short of
     the step's end. A 2 is final on a first call; after a 4 only where origin's ref had left EXPECT when the call began:
     a push nobody answered may land until then. A loop or a step that ended before the grant is owed no cap: the call
-    again is refused (2) for good, the restart, where origin took it, standing. No verb runs it: S22 wires it behind its
-    judge."""
+    again is refused (2) for good, the restart, where origin took it, standing. promote()
+    alone runs it."""
     def stop(code, why):
         print("build-review: the early redesign is %s: %s; no cap granted" % ("refused" if code == 2 else "held", why),
               file=sys.stderr)
@@ -11709,11 +11720,14 @@ def approach_arm(identity: str, share: float) -> str:
 
 
 def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: str, units: "set[str]", brief: str, report: str, check: str,
-                        reviewed: str, proposed: bool, mode: str) -> "tuple[str, dict]":
+                        reviewed: str, proposed: bool, mode: str, unfit: str = "",
+                        road: "Callable[[], tuple[int, str] | None]" = lambda: None) -> "tuple[str | tuple[int, str], dict]":
     """(why, {signal, count_round}) of a round reviewed and verified, not yet fixed or recorded: why no judge may rule on it,
     "" where one may. It is an ordinary build review, round 1 or 2 of the step, of the code at HEAD with its check green;
     REPORT, the verifier's, holds EARLY_FINDINGS confirmed findings tagged S1 or S2; the early signal fires on them, or the
-    fixer PROPOSED; nothing is the owner's or a stop's."""
+    fixer PROPOSED; nothing is the owner's or a stop's; and UNFIT, what the caller found amiss with the step's evidence, is "".
+    ROAD, asked once all that stands, says why a replacement could not be checked here, with its own code (unchecked).
+    `signal` is named from where it was read on, in a refusal after it too."""
     counted, since, short, _, _ = count_rounds(wt, d, branch, tip, None)
     before, n = open_rounds(ts), len(counted) + 1
     signal = {"signal": "", "count_round": n}
@@ -11748,24 +11762,27 @@ def approach_ineligible(wt: str, branch: str, d: dict, ts: "list[dict]", tip: st
     if not owner and LIVE_LINE_RE.search(brief):   # the run's own brief: HEAD's may be the next step's
         owner = "a live system (the brief's Live: line)"
     # last: a colour is asked for (`none`) only of a round a judge would be asked about
-    colour = "" if check == "green" else "check the reviewed head first" if check == "none" else \
+    colour = "" if check == "green" else APPROACH_CHECK if check == "none" else \
         "the check of the reviewed code is %s" % (check or "not recorded")
-    return ("the owner's: %s" % owner if owner else colour), signal
+    return ("the owner's: %s" % owner if owner else unfit or road() or colour), signal
 
 
 def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str, check: str, reviewed: str,
-                     proposed: bool = False, ready: "Callable[[], str]" = lambda: "", pend: "Callable[[dict], None]" = lambda got: None) -> dict:
+                     proposed: bool = False, ready: "Callable[[], str]" = lambda: "", pend: "Callable[[dict], None]" = lambda got: None,
+                     unfit: str = "", road: "Callable[[], tuple[int, str] | None]" = lambda: None) -> dict:
     """The step's one early redesign decision, reserved on the round ref before a judge starts (the header): {code, why} and,
     on code 0 alone, what approach_row logs, with `tip`, the round ref's tip publish_redesign takes as its `expect`. BRIEF is
     the text of the brief the run was started on, REPORT the verifier's, CHECK and REVIEWED the reviewed head's colour and
-    sha, PROPOSED whether a proposal of the fixer's stands. READY says why the judge cannot start now, "" where it can: asked
-    once nothing else refuses, so no turn that cannot start costs the chance. PEND is given the whole code-0 answer before the
-    push, to keep: a push whose own answer is lost may stand all the same. Code 2: refused, no judge. Code 4: no judge now
+    sha, PROPOSED whether a proposal of the fixer's stands, UNFIT why the step cannot be judged whatever its round holds. READY says why the judge cannot start now, "" where it can: asked
+    once nothing else refuses, so no turn that cannot start costs the chance; ROAD is approach_ineligible's. PEND is given the whole code-0 answer before the
+    push, to keep: a push whose own answer is lost may stand all the same. Code 2: refused, no judge; from the signal on it
+    holds the round too, for log_unjudged. Code 4: no judge now
     (READY's word), or origin was not read to hold it, so no judge either, and the chance may be spent. A reservation that
     stands is spent, but to a caller that kept it unruled. `approach` alone runs it."""
     def no(code: int, why: str) -> dict:
-        return {"code": code, "why": why}
+        return {"code": code, "why": why, **(asked if code == 2 else {})}
 
+    asked = {}   # the round, once its signal was read
     path, _, repo = where(wt, "build")
     ref, d = round_ref(branch), load(path)
     if not (d and session and d.get("branch") == branch and d.get("session") == session):   # round 1: no record yet
@@ -11789,34 +11806,36 @@ def reserve_approach(wt: str, branch: str, session: str, brief: str, report: str
     try:
         identity, units = step_identity(wt, brief) if (brief or "").strip() else ("", set())
         rest = split_remainder(wt, units)
+        unfit = unfit or ("" if identity else "the run has no brief: whose chance it is cannot be told")
     except Exception as err:  # noqa: BLE001  # cq: broad-except keel's and briefdocs' own classes: unread is no identity
-        return no(2, "the step does not read (%s)" % err)
-    if not identity:
-        return no(2, "the run has no brief: whose chance it is cannot be told")
+        identity, units, rest, unfit = "", set(), None, unfit or "the step does not read (%s)" % err
     used, budget = approaches_spent(ts, units) + bool(rest), diverge_limit("wharf-runs/early-redesign-max")
     if used >= budget:
         return no(2, "the step's early redesigns are spent (%d of %d, wharf-runs/early-redesign-max)%s" % (
             used, budget, ": the design pass of the split into %s was its chance" % rest if rest else ""))
-    why, signal = approach_ineligible(wt, branch, d, ts, tip, units, brief, report, check, reviewed, proposed, mode)
+    # a step that does not read is unfit, so this refuses it, once the signal is known
+    why, signal = approach_ineligible(wt, branch, d, ts, tip, units, brief or "", report, check, reviewed, proposed, mode, unfit, road)
+    asked = {"mode": mode, "branch": branch, "session": session, **{k: d[k] for k in ("project", "repo", "agent") if d.get(k)},
+             "step": identity, "reviewed": reviewed, **signal}
     if why:
-        return no(2, why)
+        return no(*(why if isinstance(why, tuple) else (2, why)))
     why = ready()
     if why:
         return no(4, why)
-    got = {"step": identity, "reviewed": reviewed, "arm": approach_arm(identity, diverge_limit("wharf-runs/diverge-early-ab-share")),
+    got = {"arm": approach_arm(identity, diverge_limit("wharf-runs/diverge-early-ab-share")),
            # an unread lane or path rule is gated, as every narrowing that does not read
-           "gated": bool(landing_floor(wt, base=base) or in_place(wt, repo, base)), **signal}
+           "gated": bool(landing_floor(wt, base=base) or in_place(wt, repo, base)),
+           "gated_mode": diverge_limit("wharf-runs/diverge-early-gated")}
     # the nonce: two runs of one session in one second would else write one sha, and both read it back as theirs
     sha, why = trailer_commit(wt, tip, "Review loop: one early redesign decision reserved at %s" % reviewed[:9],
                               "%s step=%s reviewed=%s arm=%s gated=%s signal=%s session=%s nonce=%s" % (
                                   APPROACH, identity, reviewed, got["arm"], "yes" if got["gated"] else "no",
-                                  got["signal"] or "-", session, os.urandom(4).hex()))
+                                  signal["signal"] or "-", session, os.urandom(4).hex()))
     if not sha:
         return no(2, why)
     if ref_tip(wt, ref) != tip:   # asked last: a push now would spend the chance on a tip that moved
         return no(2, "the round ref moved while the round was judged")
-    whole = {"code": 0, "why": "", "tip": sha, "mode": mode, "branch": branch, "session": session,
-             **{k: d[k] for k in ("project", "repo", "agent") if d.get(k)}, **got}
+    whole = {"code": 0, "why": "", "tip": sha, **asked, **got}
     pend(whole)
     held, said, code = push_commit(wt, branch, sha, tip)
     if code:
@@ -11836,14 +11855,28 @@ def approach_row(got: dict, ruled: "dict | None", outcome: str, why: str = "", s
     """The one log line of a reservation GOT (reserve_approach's, code 0) once its decision is settled, for `log`: RULED is
     vendorredesign.judge's answer, None where the judge gave none; OUTCOME one of APPROACH_ENDS, WHY it in words; SIZES
     the `pilot`'s (approach.json's) and rebuild's `candidate`'s. It holds `repo` beside a vendor's `agent`: without the repo usage-report's push would
-    judge it by the bare project name. It has no `rounds` and no `ended`: no reader takes it for a loop's own line."""
+    judge it by the bare project name. It has no `rounds` and no `ended`: no reader takes it for a loop's own line. `arm` is
+    None where the draw decides nothing (approach_idle): outside `ab`, or on a gated step whose dial is off, a step is no A/B's control. A Claude judge's row names
+    the agent it was asked of (`judge_agent`), and no model: which one served is not known here."""
     if outcome not in APPROACH_ENDS:
         raise ValueError("%s is no outcome of a reservation: %s" % (outcome, ", ".join(APPROACH_ENDS)))
-    role = (ruled or {}).get("role") or {}
+    role, drawn = (ruled or {}).get("role") or {}, "ab" in (
+        got["mode"], got["gated_mode"] if got["gated"] and got["mode"] in EARLY_ACTS else "") and not (got["gated"] and got["gated_mode"] == "off")
     return {"kind": "early-redesign", "at": int(time.time()), **{k: v for k, v in got.items() if k not in ("code", "why", "tip")},
-            "reservation": got["tip"], "verdict": (ruled or {}).get("verdict"), "valid": (ruled or {}).get("valid"),
-            **{k: role.get(k) for k in ("provider", "model", "effort", "fallback")}, "outcome": outcome, "why": why,
+            "arm": got["arm"] if drawn else None, "reservation": got["tip"], "verdict": (ruled or {}).get("verdict"), "valid": (ruled or {}).get("valid"),
+            **{k: role.get(k) for k in ("provider", "model", "effort", "fallback")}, "judge_agent": role.get("agent"), "outcome": outcome, "why": why,
             **{k: (sizes or {}).get(k) for k in ("pilot", "candidate")}}
+
+
+def log_unjudged(got: dict) -> None:
+    """The one log line of a round whose early signal stands and whose step no judge may rule on: GOT, reserve_approach's
+    refusal, says why. Of its own kind, and with no `reservation`, `arm`, `verdict` or `outcome`: it is no decision, spent
+    nothing and is in no arm. Once a round, the reviewed commit of its branch, whatever was asked of it again; where a
+    reservation of that commit is logged as well, the step was judged after all."""
+    if got["code"] != 2 or not got.get("signal") or got["why"] == APPROACH_CHECK or any(
+            (r.get("kind"), r.get("branch"), r.get("reviewed")) == (UNJUDGED, got["branch"], got["reviewed"]) for r in jsonl(log_path())):
+        return
+    log({"kind": UNJUDGED, "at": int(time.time()), **{k: x for k, x in got.items() if k != "code"}})
 
 
 # approach.json's `action` where its reservation may still owe the log its line: a push not yet known to have landed, a vendor's
@@ -11851,7 +11884,10 @@ def approach_row(got: dict, ruled: "dict | None", outcome: str, why: str = "", s
 # it), a line the log did not take
 APPROACH_OPEN = ("reserving", "judging", "judge", "splitting", "rebuild", "owed")
 APPROACH_TURN_S = 1200   # a judge's turn at most: with the calls round it, under the 30 minutes one Bash call may take
-APPROACH_READER = "no vendor takes it: one fresh read-only Claude reviewer rules on the prompt, then --reply"
+APPROACH_AGENT = "reviewer-high"   # the Claude agent that rules where no vendor does, as the loop's text spawns it
+APPROACH_READER = "no vendor takes it: one fresh read-only %s rules on the prompt, then --reply" % APPROACH_AGENT
+APPROACH_CHECK = "check the reviewed head first"   # the loop's words send the call again on this very `why`
+APPROACH_NO_CRITERIA = "; that is no ruling on the code: go on with the fix, and name it in your run's last message"
 APPROACH_IDLE = "the ruling is on record and acts on nothing here: go on with the fix"
 
 
@@ -11861,11 +11897,35 @@ def settle_approach(path, st, outcome, why, candidate=None):
     already is not written again: a run may be cut in between, or another call have settled it."""
     tip = st["reservation"]["tip"]
     done = any(r.get("kind") == "early-redesign" and r.get("reservation") == tip for r in jsonl(log_path())) or \
-        log(approach_row(st["reservation"], st.get("ruled"), outcome, why, {"pilot": st.get("pilot"), "candidate": candidate}), path)
+        log(approach_row(st["reservation"], {"role": st.get("role"), **(st.get("ruled") or {})}, outcome, why, {"pilot": st.get("pilot"), "candidate": candidate}), path)
     st.update(action="settled" if done else "owed", outcome=outcome, why=why, candidate=candidate)
     with contextlib.suppress(OSError):   # the line stands, and the next call reads it there
         if ((load(path) or st).get("reservation") or {}).get("tip") == tip:   # never over a later reservation's
             save(path, st)
+
+
+def promotion_sent(path: Path) -> bool:
+    """Whether the replacement of the ruling at PATH, unsettled, may be on origin: `rebuild` marks it as promote()'s push leaves."""
+    st, own = load(path) or {}, load(path.with_name("rebuild.json")) or {}
+    return st.get("action") == "rebuild" and own.get("sent") == st["reservation"]["tip"]
+
+
+def promotion_stands(wt: str, path: Path) -> "bool | None":
+    """Whether origin holds that replacement as the branch's commit, by the trailer that one push takes with it; None where
+    one was sent and origin does not say."""
+    if not promotion_sent(path):
+        return False
+    st = load(path)
+    read_origin(wt, st["branch"])
+    tip, why, _ = inspect_ref_tip(wt, st["branch"])
+    ts = None if why else trailers(wt, tip)
+    return None if ts is None else bool(own_redesign(wt, st["session"], st["reservation"]["tip"], ts, st["reviewed"]))
+
+
+def candidate_sizes(own: dict) -> "dict | None":
+    """What the log line says of the replacement of OWN, rebuild.json: its sizes, its count and what its check took."""
+    new = {k: x for k, x in (own.get("candidate") or {}).items() if k != "paths"}
+    return dict(new, **{k: own[k] for k in ("check_s",) if k in own}) or None
 
 
 def split_landed(wt, st):
@@ -11884,11 +11944,17 @@ def settle_open(path, wt):
         return   # nothing owed: no push of it is known to have landed
     if act == "owed":
         settle_approach(path, st, st["outcome"], st["why"], st.get("candidate"))
+    elif act == "rebuild":
+        own, stands = load(path.with_name("rebuild.json")) or {}, promotion_stands(wt, path)
+        settle_approach(path, st, *{True: ("replaced", "origin has it, and the run ended before this host took it"),
+                                    False: ("discarded", "the run went on without it"),
+                                    None: ("lost", "it was sent, and origin did not say whether it stands")}[stands],
+                        candidate_sizes(own) if own.get("reservation") == got["tip"] else None)
     elif act == "splitting":
         landed = split_landed(wt, st)
         settle_approach(path, st, "split" if landed else "withheld", st["ruled"]["reason"] if landed else "the run went on without its split")
     else:
-        settle_approach(path, st, "discarded" if act == "rebuild" else "lost", "the run went on without it")
+        settle_approach(path, st, "lost", "the run went on without it")
 
 
 def _err_words(err):
@@ -12067,7 +12133,7 @@ def approach_turn(path, st, d, text, proposed, seat, say):
         else:
             prompt = path.with_name("approach-judge.md")
             prompt.write_text(vendorredesign.claude_ask(wt, *asked, **more), encoding="utf-8")
-            st["action"] = "judge"
+            st.update(action="judge", role={"provider": "claude", "agent": APPROACH_AGENT})
             save(path, st)
             return say("judge", APPROACH_READER, prompt=str(prompt))
     except BaseException as err:  # noqa: BLE001  # cq: broad-except the reservation is spent and owes its line, whatever ended this
@@ -12078,6 +12144,18 @@ def approach_turn(path, st, d, text, proposed, seat, say):
         tainted = isinstance(err, vendorlib.Tainted)
         return say("patch", "the judge gave no ruling: %s" % _err_words(err), 4 if tainted else 0, **({"tainted": True} if tainted else {}))
     return approach_rule(path, st, ruled, say)
+
+
+def unchecked(wt: str) -> "tuple[int, str] | None":
+    """(code, why) where no replacement of WT's build could be checked, None where one could: 2 for good, so the step is in no
+    arm, and 4 for now, where the road gave no answer."""
+    import vendorlib  # noqa: PLC0415
+    import vendorredesign  # noqa: PLC0415
+    try:
+        off = vendorredesign.no_ci(wt)
+    except vendorlib.Held as err:
+        return 4, _err_words(err)
+    return (2, off) if off else None
 
 
 def approach_locked(a, session, at, mode, notes, say):
@@ -12103,6 +12181,8 @@ def approach_locked(a, session, at, mode, notes, say):
             if kept and (a.check != "green" or dirty_paths(wt, prose=True) != []):   # still there for the call that may use it
                 return say("patch", "check the reviewed head first" if a.check == "none" else
                            "the reservation waits for a green check and a clean worktree at the reviewed head")
+    if (st.get("branch"), st.get("session")) == (branch, session) and promotion_sent(path):   # no patch on a head origin may have left
+        return say("rebuild", st["ruled"]["reason"])
     if not kept:
         settle_open(path, wt)   # a run that died, or one that went on without its judge: its line first
     if mode in EARLY_SILENT:
@@ -12125,20 +12205,20 @@ def approach_locked(a, session, at, mode, notes, say):
     d = d if d and d.get("branch") == branch and d.get("session") == session else fresh_record(wt, branch, repo, session)
     try:
         brief = approach_brief(wt, branch, str(keep["brief"]) if kept else a.brief)
-        if vendorredesign.partial_clone(wt):
-            return say("patch", "a partial clone lacks what a replacement needs")
-        proposed, unfit = vendorredesign.proposal(said, vendorredesign.findings(text), wt, reviewed, branch)
-        if unfit:
-            notes["proposal"] = unfit
-        held, why = vendorredesign.criteria(brief, wt, base)
+        unfit = ("a partial clone lacks what a replacement needs" if vendorredesign.partial_clone(wt) else
+                 vendorredesign._unhandled(wt, reviewed, reviewed))   # what promote() would refuse once all is paid for
+        proposed, why = vendorredesign.proposal(said, vendorredesign.findings(text), wt, reviewed, branch)
+        if why:
+            notes["proposal"] = why
+        held, unheld = ({}, "") if unfit else vendorredesign.criteria(brief, wt, base)
         pilot = {k: x for k, x in vendorredesign.sizes(wt, base, reviewed).items() if k != "paths"}
         pilot["at_bar"] = bar_judge(text, wt, repo)["at_bar"]
+        # before the draw, so in both arms alike: the ordinary fix ends such a round
+        unfit = unfit or ("" if pilot["at_bar"] else "no finding is at the bar, so no replacement can have fewer")
     except Exception as err:  # noqa: BLE001  # cq: broad-except landingready's Refused is a fresh class per load
         if not isinstance(err, (vendorlib.Refused, OSError, ValueError, subprocess.SubprocessError)) and type(err).__name__ != "Refused":
             raise
         return say("patch", "the round's evidence does not read (%s)" % _err_words(err))
-    if not held:
-        return say("patch", why)
     seat = {}
     st = {"branch": branch, "session": session, "wt": wt, "reviewed": reviewed, "base": base, "builder": builder, "ruled": None,
           "held": held, "report": str(keep["report"]), "brief": str(keep["brief"]), "reservation": None, "at": int(time.time()),
@@ -12156,6 +12236,8 @@ def approach_locked(a, session, at, mode, notes, say):
         return ""
 
     def pend(whole):
+        if a.check_s is not None:   # what the check of the reviewed head cost, for the log's line
+            whole["check_s"] = a.check_s
         st["reservation"] = whole
         path.parent.mkdir(parents=True, exist_ok=True)
         keep["report"].write_text(text, encoding="utf-8")
@@ -12163,16 +12245,319 @@ def approach_locked(a, session, at, mode, notes, say):
         save(path, st)
 
     try:
-        got = ({"code": 4, "why": ready()} if kept else
-               reserve_approach(wt, branch, session, brief, text, a.check, reviewed, bool(proposed), ready=ready, pend=pend))
+        got = ({"code": 4, "why": unfit or unheld or ready()} if kept else
+               reserve_approach(wt, branch, session, brief, text, a.check, reviewed, bool(proposed), ready=ready, pend=pend, unfit=unfit or unheld,
+                                road=lambda: unchecked(wt)))
         if kept and not got["why"]:
             got = kept
             pend(kept)
     except OSError as err:
         return say("patch", "the decision's state does not save (%s)" % _err_words(err), 4)
     if got["code"]:
-        return say("patch", got["why"], 4 if got["code"] == 4 else 0)
+        log_unjudged(got)
+        return say("patch", got["why"] + (APPROACH_NO_CRITERIA if unheld and got["why"] == unheld else ""), 4 if got["code"] == 4 else 0)
     return approach_turn(path, st, d, text, proposed, seat, say)
+
+
+@contextlib.contextmanager
+def rebuild_lock(path: Path) -> "Iterator[bool]":
+    """Whether this call is the one at work on the replacement of PATH's checkout, held to the end of the block. The kernel
+    lets it go however the call ends."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name("rebuild.lock"), "a", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+
+
+REBUILD_CHECK_S = 3 * 3600   # how long a replacement's check may give no answer, a slow CI queue's wait, before it is dropped
+
+
+def sweep_copies(wt: str, repo: str, path: Path, session: str) -> None:
+    """Remove the copies that a killed run or an ended loop left beside WT, and close its replacement's pull request; nothing of
+    a replacement this SESSION still works on, or a call of `rebuild` that is at work."""
+    st, at = load(path.with_name("approach.json")) or {}, path.with_name("rebuild.json")
+    if (st.get("action"), st.get("session")) == ("rebuild", session) or not (
+            candidate_open(load(at) or {}) or any((Path(repo) / ".claude" / "worktrees").glob("*-redesign.*"))):
+        return   # the import below is dear for none
+    import vendorredesign  # noqa: PLC0415
+    with rebuild_lock(path) as mine:
+        if mine:
+            vendorredesign.sweep(wt)
+            close_candidate(wt, at, load(at) or {}, "its run ended without it")
+
+
+def candidate_open(own: dict) -> bool:
+    """Whether the check of rebuild.json's OWN may have left a pull request that nobody closed yet."""
+    return bool(own.get("tip")) and own.get("closed") != own["tip"]
+
+
+def close_candidate(wt: str, at: Path, own: dict, what: str) -> None:
+    """Close the pull request the check of OWN, the state at AT, left; one GitHub did not take is asked for again by the next call."""
+    import vendorredesign  # noqa: PLC0415
+    if candidate_open(own) and vendorredesign.close_check(wt, own.get("branch") or "", own["tip"], what):
+        own["closed"] = own["tip"]
+        save(at, own)
+
+
+def rebuild_next(wt: str) -> "dict[str, str]":
+    """What the session does after each action `rebuild` prints."""
+    line = "%s rebuild %s --finish" % (shlex.quote(str(HERE / "build-review")), shlex.quote(str(wt)))
+    return {"spawn": "spawn one fresh sr-worker on the prompt file, to work in the folder alone; once it ended run `%s` with "
+                     "the longest Bash timeout there is, 30 minutes: it waits for CI" % line,
+            "review": "run the loop's (b) and (c) once more on the folder in place of the worktree: review-gate with `--repo "
+                      "<folder> --as %s`, plan and merge alike (the copy has neither this build's brief nor its project), each agent on `git diff <base> <tip>` there; fix nothing in it. Give each report, list and verdicts file of "
+                      "this review a new name with `rebuild` in it, and neither remove nor write over this round's own: `patch` "
+                      "goes on with those. Then run `%s --verdicts "
+                      "<that verifier's file> --items <how many of the merged list's items it was given: each S1, S2, S? and WRONG one>`, "
+                      "or `--found 0` where the merged list held none of those" % (shlex.quote(str(wt)), line),
+            "promoted": "the replacement is on the branch as one commit: correct the final message file to it, then go on at "
+                        "(c)'s fixes, (d) and (e) with that review as this round's and, for its `--verdicts`, the file this answer's "
+                        "`verdicts` names: the same report, its paths the branch's own. Where this answer has a `why`, "
+                        "the loop or its step ended meanwhile and no extra round comes with the replacement: fix and check once, and "
+                        "where `round` or `cap` has none left for it, end there",
+            "patch": "the branch is as it was: go on at (c)'s fixes with this round's own verdicts, not the replacement's"}
+
+
+def timed_check(check: "Callable[[Path, str], tuple[bool, str]]", at: Path, own: dict) -> "Callable[[Path, str], tuple[bool, str]]":
+    """CHECK, its seconds added to OWN's `check_s`, a held one's wait too: it is part of what the replacement cost."""
+    def timed(folder: Path, tip: str) -> "tuple[bool, str]":
+        own.pop("closed", None)
+        save(at, own)   # what was measured outlives a run cut off in the check
+        start = time.time()
+        try:
+            return check(folder, tip)
+        finally:
+            own["check_s"] = own.get("check_s", 0) + round(time.time() - start)
+    return timed
+
+
+def replacement_review(branch: str, project: str, read: str) -> "dict[str, object]":
+    """review-gate's newest merge line of the replacement READ, logged under PROJECT, its copy's name; {} for none."""
+    return next((g for g in reversed(jsonl(gate_log())) if (g.get("project"), g.get("branch"), g.get("head")) == (project, branch, read)), {})
+
+
+def promoted_review(wt: str, repo: str, branch: str, project: str, read: str, tip: str) -> None:
+    """The review logged under PROJECT, the copy's name, at its commit READ is the branch's now, and of the promotion TIP, whose
+    tree is the one it read (promote's word): the copy's commit is on no ref. ASCII, as review-gate writes it: a claim may
+    hold a character that ends a line for jsonl()."""
+    with open(gate_log(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(dict(replacement_review(branch, project, read), project=os.path.basename(repo), repo=str(wt), head=tip, read=read)) + "\n")
+
+
+def replacement_checked(wt: str, branch: str, st: dict, at: Path, own: dict) -> dict:
+    """What the agent left for the ruling ST, measured and checked, with OWN, the state at AT, saved: {why, held}. No `why`: it
+    is ready for its review. HELD: the check gave no answer yet; once REBUILD_CHECK_S brought none, it is a plain `why`."""
+    import vendorlib as v  # noqa: PLC0415
+    import vendorredesign as vr  # noqa: PLC0415
+    late, over = time.time() - own.setdefault("asked", int(time.time())) > REBUILD_CHECK_S, (
+        "its check gave no answer in %d hours" % (REBUILD_CHECK_S // 3600))
+    if late and own.get("late"):   # the one call past the time was cut off too
+        return {"why": over, "held": False}
+    own["late"] = late
+    try:
+        got = vr.answered(wt, st["base"], st["reviewed"], branch, own, timed_check(vr.candidate_check(wt, branch), at, own))
+        own["candidate"], own["checked"] = got["candidate"], int(time.time())
+        return {"why": got["why"], "held": False}
+    except v.Held as ex:
+        return {"why": "%s: %s" % (over, ex), "held": False} if late else {"held": True, "why": (
+            "%s; wait ten minutes, then run the same line again: it answers `patch` itself once %d hours brought no verdict" % (
+                ex, REBUILD_CHECK_S // 3600))}
+    finally:
+        save(at, own)
+
+
+def review_unsaid(wt: str, branch: str, own: dict, verdicts: "str | None", found: "int | None", items: "int | None") -> str:
+    """Why `rebuild --finish` was not told of a review of the replacement OWN, "" when it was: a verifier's file on as many
+    ITEMS as the review's merge logged to verify, or FOUND 0 where that is none."""
+    if verdicts is not None:
+        try:
+            blocks = _blocks(Path(verdicts).read_text(encoding="utf-8"))[1]
+        except (OSError, ValueError) as ex:
+            return "the verdicts of %s do not read: %s" % (own["folder"], ex)
+        if not blocks:   # a verifier that died leaves the same file as one with nothing to say
+            return "%s holds no verdict: have the verifier write it, or say --found 0 where nothing was to verify" % verdicts
+    # logged under the copy's own folder name: under the repository's, a dropped replacement's review would read as the
+    # newest of the branch, and the round of the code that stayed would be recorded on it
+    project = os.path.basename(own["folder"])
+    if round_reviewed_head(wt, project, branch, own["checked"] - 1) != own["tip"]:
+        return "no review of the replacement %s is logged: run review-gate merge --repo %s" % (own["tip"][:9], own["folder"])
+    given, logged = items or 0, replacement_review(branch, project, own["tip"]).get("items")
+    sent = sum(_item_is_sent(x) for x in logged if isinstance(x, dict)) if isinstance(logged, list) else given
+    if verdicts is not None and items is None or given != sent or found is not None and given:
+        return "say with --items how many findings the verifier was given%s, or --found 0 alone where that is none" % (
+            ": the review's merge logged %d to verify" % sent if isinstance(logged, list) else "")
+    return ""
+
+
+def push_pending(wt: str, branch: str, own: dict, reserved: str) -> bool:
+    """Whether a promotion that an earlier call sent over RESERVED, and nobody answered, may land yet, by OWN, rebuild.json:
+    until origin's round ref has left it, a refusal is no last word (promote's docstring)."""
+    return own.get("sent") == reserved and may_land(wt, branch, reserved, ref_tip(wt, round_ref(branch)) or "")
+
+
+@contextlib.contextmanager
+def push_marked(tool: types.ModuleType, at: Path, own: dict, reserved: str) -> "Iterator[None]":
+    """OWN, saved at AT, says `sent` from the moment the block's atomic push leaves: from there on origin may hold the
+    promotion over RESERVED, whatever becomes of the call, and before it a call that failed sent nothing. TOOL is the
+    build-review promote() pushes by."""
+    real = tool.net
+
+    def net(wt: str, *args: str, **more: object) -> object:
+        if "--atomic" in args:
+            own["sent"] = reserved
+            save(at, own)
+        return real(wt, *args, **more)
+    tool.net = net
+    try:
+        yield
+    finally:
+        tool.net = real
+
+
+def rebuild_asked(wt: str, branch: str, st: dict) -> "tuple[dict, str]":
+    """(vendorredesign.asked()'s answer on the ruling ST, ""), or ({}, why there is none) where its report or brief does not read."""
+    import vendorredesign as vr  # noqa: PLC0415
+    try:
+        report, brief = (Path(st[k]).read_text(encoding="utf-8") for k in ("report", "brief"))
+    except (OSError, ValueError) as ex:
+        return {}, "what the approach was ruled on does not read: %s" % ex
+    return vr.asked(wt, st["base"], st["reviewed"], branch, st["ruled"], report, st["held"], brief), ""
+
+
+def rebuild(wt: str, branch: str, session: str, finish: bool, verdicts: "str | None", found: "int | None",
+            items: "int | None" = None) -> int:
+    """`rebuild`: a Claude build's replacement (early-redesign S22), from what `approach` left in approach.json. The
+    session starts each fresh agent; vendorredesign measures, checks and promotes as it does for a vendor's. --prepare
+    makes the copy (`spawn`); --finish measures and checks what the agent left there (`review`), then, with the VERDICTS on
+    ITEMS findings, or FOUND 0, of a review of that very commit, promotes it (`promoted`). `patch` anywhere: it is dropped, and the ordinary
+    fixes go on. `next` says what the session does. rebuild.json keeps the state, so a call repeated after a hold or a lost
+    answer goes on from there. Exit 2 refused, nothing changed; 4 held: the same line again, and only a promotion origin did
+    not answer ends the loop held, since a check that gives no answer drops the replacement after REBUILD_CHECK_S."""
+    import vendorredesign as vr  # noqa: PLC0415
+    path, _, repo = where(wt, "build")
+    wt = git(wt, "rev-parse", "--show-toplevel") or wt   # `.` or a folder of it names no copy
+    ruled = path.with_name("approach.json")
+    at, plain, st = path.with_name("rebuild.json"), path.with_name("rebuild-verdicts.md"), load(ruled) or {}
+    taken, own = st.get("reservation") or {}, load(at) or {}
+    if own.get("reservation") != taken.get("tip"):
+        own = {"reservation": taken.get("tip"), "branch": branch}
+    said, judged = own.get("said") or {}, verdicts is not None or found is not None
+    over = said.get("action") in ("patch", "promoted")
+
+    def no(code: int, why: str) -> int:
+        print("build-review: rebuild %s: %s" % ("held" if code == 4 else "refused", why), file=sys.stderr)
+        return code
+    if landing_session(wt, session) or (st.get("branch"), st.get("session")) != (branch, session) or not (
+            st.get("action") == "rebuild" or over and st.get("action") in ("settled", "owed")):
+        return no(2, "no approach of this build session ruled a rebuild here")
+
+    def say(action: str, why: str = "", **more: object) -> int:
+        """Print the answer and keep it, for a call repeated. `patch` and `promoted` settle the chance: its one row, no copy."""
+        own["said"] = {"action": action, "why": why, "next": rebuild_next(wt)[action], **more}
+        save(at, own)
+        if action in ("patch", "promoted"):
+            if st["action"] == "rebuild":
+                settle_approach(ruled, st, "replaced" if action == "promoted" else "discarded", why, candidate_sizes(own))
+            if own.get("box"):
+                vr.drop(wt, own["box"])
+        close_candidate(wt, at, own, {"review": "it passed, and its review goes on in the build's run", "patch": "it was dropped",
+                                      "promoted": "the build's branch has it as one commit"}.get(action, ""))
+        print(json.dumps(own["said"], sort_keys=True))
+        return 0
+    vr.sweep(wt, own.get("box") or "")   # what a call cut off in its check left
+    if over:   # said again, and settled where the call that decided it was cut before that
+        return say(said["action"], said["why"], **{k: x for k, x in said.items() if k not in ("action", "why", "next")})
+    if not finish and own.get("tip"):
+        return no(2, "the agent's work is measured already: go on with rebuild %s --finish" % wt)
+    if not judged and said.get("action") == ("review" if finish else "spawn") and Path(own["folder"]).is_dir():
+        print(json.dumps(said, sort_keys=True))
+        return 0
+    if not finish:
+        try:
+            got, unread = rebuild_asked(wt, branch, st)
+        except vr.v.Held as ex:
+            return no(4, "%s; wait some minutes, then run the same line again, three times at most, then go on at the ordinary fixes" % ex)
+        if unread:
+            return no(2, unread)
+        own.update({k: got[k] for k in ("pilot", "candidate")}, **{k: str(got.get(k) or "") for k in ("box", "folder")})
+        return say("patch", got["why"]) if got["why"] else say("spawn", folder=own["folder"], prompt=str(got["prompt"]))
+    if not said:
+        return no(2, "nothing was prepared: rebuild %s --prepare comes first" % wt)
+    if not judged:
+        got = replacement_checked(wt, branch, st, at, own)
+        if got["held"]:
+            return no(4, got["why"])
+        return say("patch", got["why"]) if got["why"] else say("review", folder=own["folder"], tip=own["tip"], base=own["base"])
+    if said["action"] != "review":
+        return no(2, "the replacement is not measured and checked yet: rebuild %s --finish alone comes first" % wt)
+    project, why = os.path.basename(own["folder"]), review_unsaid(wt, branch, own, verdicts, found, items)
+    if why:
+        return no(2, why)
+    # counted once more here, before the push: a promotion that an earlier call sent is never weighed again
+    seen = vr.weighed(wt, trailers(wt, taken["tip"]) or [], verdicts, found)
+    if seen:
+        own["candidate"]["at_bar"] = seen[0]
+        save(at, own)
+    unread = unread_report(seen[2], items, root_files(wt, own["tip"])) if seen and verdicts is not None else []
+    if unread and not own.get("unread"):   # as `round` does, once: the next one is promote's to refuse, and a patch
+        own["unread"] = True
+        save(at, own)
+        return no(2, "%s does not read whole (%s): have its verifier write the same verdicts again to a new file, one block an "
+                     "item, and run the same line with that; a second that does not read drops the replacement" % (verdicts, unread[0]))
+    if seen and verdicts is not None:   # `round` reads it next, and knows no path under the copy's folder
+        plain.write_text(seen[2], encoding="utf-8")
+    pending = push_pending(wt, branch, own, taken["tip"])
+    with push_marked(vr._br(), at, own, taken["tip"]):
+        done = vr.promote(wt, branch, session, st["base"], st["reviewed"], st["ruled"],
+                          {"stands": True, "why": "", **{k: own[k] for k in ("tip", "pilot", "candidate")}}, taken["tip"],
+                          **({"found": found} if verdicts is None else {"verdicts": verdicts, "items": items}))
+    if done["code"] == 4 and done["why"].startswith(vr.PERSONS):
+        return no(4, "%s; run the same line once more in a minute, since a git command may just have been at work here. Where it "
+                     "says the same, end the loop held and name that in the final message: it is a person's to clear, and never patch: "
+                     "the replacement is on origin's branch" % done["why"])
+    if done["code"] == 4 or pending and not done["promoted"]:
+        return no(4, "%s; wait ten minutes, then run the same line again, six times at most, then end the loop held, never patch: "
+                     "origin may hold the replacement" % done["why"])
+    if not done["promoted"]:
+        return say("patch", done["why"])
+    promoted_review(wt, repo, branch, project, own["tip"], done["tip"])
+    return say("promoted", done["why"], tip=done["tip"], **({} if verdicts is None else {"verdicts": str(plain)}))   # a `why`: promoted, and no restart granted (promote's 3)
+
+
+def design_pass(wt: str, branch: str, session: str, reply: "str | None") -> int:
+    """`design-pass`: a Claude build's split gets the pass its new step waits for (early-redesign S22), as a vendor's does
+    (S12): by a free vendor's turn (`done`), else by a fresh Claude architect the session starts on `prompt` (`spawn`), its
+    answer taken by REPLY. Both stamp the steps it came from done. Exit 2: refused, nothing written, and the step stays held;
+    4: the turn tainted the worktree (vendorlib.Tainted), and no git runs in it before a person looked."""
+    import vendorlib as v  # noqa: PLC0415
+    path, _, _ = where(wt, "build")
+    wt = git(wt, "rev-parse", "--show-toplevel") or wt
+    why, sp = (("this session is the landing's", None) if landing_session(wt, session) else split_refusal(wt, branch))
+    try:
+        if why:
+            raise v.Refused(why)
+        answer = Path(reply).read_text(encoding="utf-8") if reply else None
+        got = v.design_pass(wt, branch, sp, "claude", lambda *_: [], intent=brief_text(wt, branch)[1] or "", timeout=1500, answer=answer)
+        said = {"action": "done", "step": got["step"], "doc": got["doc"], "stamped": [sid for _, sid in got["stamped"]],
+                "next": "end the loop land-split"}
+    except v.Tainted as ex:
+        print(json.dumps({"action": "held", "tainted": True, "why": str(ex)[:300], "next": "run no git, no check and no build-review "
+                          "verb in this worktree again: end your run here, held, and say why"}, sort_keys=True))
+        return 4
+    except v.NoVendor as ex:
+        ask = path.parent / "design-pass.md"
+        ask.write_text(ex.prompt, encoding="utf-8")
+        said = {"action": "spawn", "why": str(ex), "prompt": str(ask), "next": "spawn one fresh architect on the prompt file, "
+                "editing nothing; write its whole answer to a file and run the same line with `--reply <that file>`"}
+    except (v.Refused, OSError, ValueError, subprocess.SubprocessError) as ex:
+        print("build-review: no design pass: %s; the step stays held for one" % ex, file=sys.stderr)
+        return 2
+    print(json.dumps(said, sort_keys=True))
+    return 0
 
 
 def park(wt, d, branch, repo, session, dry=False):
@@ -13054,6 +13439,7 @@ def main(argv, ruled=""):
     da.add_argument("worktree")
     da.add_argument("--verdicts", default=None)
     da.add_argument("--check", choices=("green", "red", "none"), default="none")
+    da.add_argument("--check-s", type=lambda s: count(round(float(s))), default=None, metavar="SECONDS", help="how long a check run for this call alone took")
     da.add_argument("--proposal", default=None, help="the fixer's final answer, where it may hold a PROPOSE_REDESIGN block")
     da.add_argument("--reply", default=None, help="the whole answer of the reader a `judge` action asked for")
     da.add_argument("--brief", default=None, help="the brief the run was started on, where the branch may hold another")
@@ -13148,6 +13534,19 @@ def main(argv, ruled=""):
     sp = sub.add_parser("split")
     sp.add_argument("worktree")
     sp.add_argument("--phase", choices=PHASES, default="build", action=Once)
+    rl = sub.add_parser("rebuild")
+    rl.add_argument("worktree")
+    half, read = rl.add_mutually_exclusive_group(required=True), rl.add_mutually_exclusive_group()
+    half.add_argument("--prepare", action="store_true")
+    half.add_argument("--finish", action="store_true")
+    read.add_argument("--verdicts", metavar="FILE", help="with --finish: the verifier's file from the review of the replacement")
+    read.add_argument("--found", type=int, choices=(0,), help="with --finish: that review's merged list held nothing to verify")
+    rl.add_argument("--items", type=lambda s: count(int(s)), help="with --verdicts: how many findings that verifier was given")
+    de = sub.add_parser("design-pass")
+    de.add_argument("worktree")
+    de.add_argument("--reply", metavar="FILE", help="a fresh architect's answer to the prompt an earlier call named")
+    for p in (rl, de):
+        p.add_argument("--json", action="store_true", help="what it prints either way")
     cr = sub.add_parser("carried")
     cr.add_argument("worktree")
     pa = sub.add_parser("park")
@@ -13219,7 +13618,8 @@ def main(argv, ruled=""):
     if a.verb == "prompt":
         loop = _load_source("review_loop", str(HERE.parent / "lib" / "review_loop.py"))
         try:
-            print(loop.build_prompt(a.worktree, json.loads(sys.stdin.read())) if a.mode == "build"
+            print(loop.build_prompt(a.worktree, json.loads(sys.stdin.read()),
+                                    diverge_limit("wharf-runs/diverge-early-mode") in EARLY_ACTS) if a.mode == "build"
                   else loop.attended_prompt(sys.modules[__name__], a.worktree))
             return 0
         except (OSError, ValueError) as ex:   # a UnicodeError and a JSON one are ValueErrors
@@ -13246,6 +13646,7 @@ def main(argv, ruled=""):
         if owner and owner.get("session") != session:
             print("build-review: another session owns this checkout; nothing prepared", file=sys.stderr)
             return 2
+        sweep_copies(a.worktree, repo, path, session)
         try:
             def scan(wt, base):
                 hw = core().tool("helloworld")
@@ -13755,6 +14156,16 @@ def main(argv, ruled=""):
                  "build-review cap-action %s --phase finish says whether this landing fixes it and lands, "
                  "or the cap stands (end it cap)" % a.worktree if phase == "finish" else "the cap stands, end it cap"))
         return 0
+    if a.verb == "rebuild":
+        if a.prepare and (a.verdicts is not None or a.found is not None) or a.items is not None and a.verdicts is a.found is None:
+            ap.error("--verdicts and its --items, or --found, go with --finish")
+        with rebuild_lock(path) as mine:
+            if mine:
+                return rebuild(a.worktree, branch, session, a.finish, a.verdicts, a.found, a.items)
+        print("build-review: rebuild held: another call of it is at work here: wait for it, then run the same line again", file=sys.stderr)
+        return 4
+    if a.verb == "design-pass":
+        return design_pass(a.worktree, branch, session, a.reply)
     if a.verb == "cap-action":
         # this session's open loop alone; it writes only its verdict on that record, which `end --outcome fixed-at-cap`
         # reads back (the header's cap's end)
@@ -14427,7 +14838,8 @@ def main(argv, ruled=""):
             # REVIEWED, whose contract keeps the brief off so `checked` compares the reviewed tree).
             if a.outcome == "cap" or a.outcome in REOPENS:
                 before = git(a.worktree, "rev-parse", "--verify", "HEAD")
-                restore_prepared_brief(a.worktree)
+                if promotion_stands(a.worktree, path.with_name("approach.json")) is False:   # else a commit here leaves origin's
+                    restore_prepared_brief(a.worktree)
                 # what this restore put on HEAD, for park's land road, which takes it off again as a clean end leaves
                 # HEAD (retire_restored). A restore with nothing to bring back keeps an earlier end's record: a held
                 # end's restored briefs a reopened loop never took off are still on HEAD
@@ -14663,6 +15075,7 @@ def main(argv, ruled=""):
     if phase != ATTENDED:   # an early decision nobody came back to: a person's own loop beside the build is not its end
         settle_open(path.with_name("approach.json"), a.worktree)
     if phase == "build":
+        sweep_copies(a.worktree, repo, path, session)
         # D2-C: the loop ended, so the durable record carries the preparation and origin's per-branch intent ref is
         # spent: replace it with a tree of its obligations, for another host's next preparation, and the landing's
         # evidence. A reviewed end leaves that off until `checked` (publish_checked): its put stays on this host

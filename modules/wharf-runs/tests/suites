@@ -18,6 +18,7 @@ test_harness_mac
 test_agy
 test_vendor
 test_vendor_promote
+test_claude_road
 test_vendor_mac
 test_hail
 test_clock

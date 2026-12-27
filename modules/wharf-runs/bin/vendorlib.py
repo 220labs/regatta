@@ -202,6 +202,13 @@ class Tainted(Held):
     pre-push hook, or carry a reviewer's commit): agybuild.Held."""
 
 
+class NoVendor(Held):
+    """A Claude build's role turn that no vendor took: PROMPT is what its session asks a fresh Claude agent."""
+    def __init__(self, why: object, prompt: str) -> None:
+        super().__init__(str(why))
+        self.prompt = prompt
+
+
 class LimitStop(Held):
     """A usage limit stopped the turn (account-drain S5, R16): a Codex fire's own reading before its first turn
     (codex_limits), Antigravity's limits gate where the login's own reading
@@ -909,12 +916,17 @@ def merge_suites(wt, files):
 def on_ci(wt, exe=None):
     """Whether WT's whole suites run on CI and never here (`check --road`: checks-ci-only, 2026-12-22). Anything but its
     exact `ci` is no: that check then runs the line here, or refuses, by its own rules."""
+    return ci_road(wt, exe) is True
+
+
+def ci_road(wt, exe=None):
+    """on_ci's answer, or None where `check --road` gave none (it did not start, or ran out of time)."""
     exe = exe or os.environ.get("VENDOR_CHECK") or str(HERE / "check")
     try:
         r = subprocess.run([exe, str(wt), "--road"], capture_output=True, text=True, errors="replace", timeout=120,
                            stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
     return r.returncode == 0 and r.stdout.strip() == "ci"
 
 
@@ -1503,11 +1515,13 @@ def design_pass_lines(root, answer, mine=None, earlier=(), doc=""):
 
 
 def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_at=None, origin="", env=None, on_pid=None,
-                on_thread=None, on_turn_end=None, on_usage=None, timeout=7200):
+                on_thread=None, on_turn_end=None, on_usage=None, timeout=7200, answer=None):
     """Give the step SPLIT wrote (build-review's `split` record: `doc`, `step`, `from`, `hit`) its design pass and mark the
     steps it came from done, for the CLI that built BRANCH: one fresh read-only turn of the vendor.design-pass role, its
     answer committed as `Design-pass: <doc> S<m>`, then stamp_steps' commit. A pass the section holds already is kept
     and no turn runs. ON_PID gets the pid and the role's provider. ON_TURN_END clears what ON_PID recorded, however the turn ended.
+    CLI `claude`: no launcher here runs one, so where no vendor's turn answers NoVendor carries the prompt, and ANSWER is
+    what its session's fresh agent wrote.
 
     Refused: this call's half change is undone. A refused stamp leaves the pass committed, which a retry keeps where the
     step's own hold is gone, without proving again that no other went with it. Held: the evidence stands. The caller pushes, and undoes
@@ -1515,7 +1529,8 @@ def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_a
     exe, keel = _keel()
     root = Path(os.path.realpath(str(wt)))
     rel, step, src = split["doc"], split["step"], list(split["from"])
-    fence(root, cli, origin, paths=True)
+    if cli != "claude":   # there the fence bars the vendor's turn alone
+        fence(root, cli, origin, paths=True)
     if git(root, "status", "--porcelain"):
         raise Held("a design pass needs a clean worktree: commit or keep its work first")
     doc, files, lint_args = _doc_set(keel, root, rel, "design pass")
@@ -1560,13 +1575,20 @@ def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_a
         if (step, keel.SPLIT_ITEM) not in before:
             raise Refused("keel does not hold %s of %s for a design pass" % (step, rel))
         earlier = sorted(_earlier_splits(sections, mine), key=lambda s: s["at"])
-        result = _design_turn(root, cli, mine, rel, earlier, intent, intent_at, origin,
-                              dict(on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout), on_turn_end)
+        asked = (mine, rel, earlier, intent, intent_at, origin)
+        try:
+            result = _design_turn(root, cli, asked, dict(on_pid=on_pid, on_thread=on_thread, on_usage=on_usage, timeout=timeout),
+                                  on_turn_end) if answer is None else {"last_answer": answer, "role": dict(CLAUDE_DESIGN)}
+        except Refused as ex:
+            if cli != "claude" or isinstance(ex, Tainted) or _stopped(ex):
+                raise
+            raise NoVendor(ex, role_prompt(CLAUDE_DESIGN, _design_ask(root, CLAUDE_DESIGN, *asked))) from ex
         # a lone surrogate, which JSON may carry, encodes nowhere below
         answer, done["role"] = (result["last_answer"] or "").encode("utf-8", "replace").decode("utf-8"), result["role"]
         if _head(root) != at or git(root, "status", "--porcelain") or doc.read_bytes() != raw:
             raise Held("the worktree changed during the read-only design turn: nothing was written")
-        fence(root, done["role"]["provider"], origin, answer, paths=True)
+        if done["role"]["provider"] != "claude":
+            fence(root, done["role"]["provider"], origin, answer, paths=True)
         added = ["", *design_pass_lines(root, answer, mine, earlier, rel)]
         new = "\n".join(lines[:mine["at"] + 1] + added + lines[mine["at"] + 1:])
 
@@ -1593,32 +1615,22 @@ def design_pass(wt, branch, split, cli, identity_args_fn, *, intent="", intent_a
     return done
 
 
-def _design_turn(root, cli, mine, rel, earlier, intent, intent_at, origin, turn_args, on_turn_end):
-    """design_pass's one model turn: a review turn's pre-flight, home, box and brief, on the design role's shape."""
+# a Claude build's own answer to the pass, its model the architect agent's
+CLAUDE_DESIGN = {"site": "vendor.design-pass", "provider": "claude", "model": "architect", "effort": "", "fallback": "same"}
+
+
+def _design_turn(root, cli, asked, turn_args, on_turn_end):
+    """design_pass's one model turn on what is ASKED (_design_ask's): a review turn's pre-flight, home and box, on the
+    design role's shape."""
     import vendorreview   # it imports this module
     role = resolve_role("vendor.design-pass", cli, root)
-    provider = role["provider"]
+    provider, origin = role["provider"], asked[-1]
+    if provider == "claude":   # no turn here runs one
+        raise Held("no vendor is free for the design pass")
     why = vendorreview.ready(provider, role["model"], role["effort"], root, cli)
     if why:
         raise vendorreview.refuse(provider, why)
-
-    def scan(text):   # the turn fences what is sent alone, and the vendor is told where to read the rest
-        fence(root, provider, origin, text, text_limit=len(text.encode("utf-8")))
-    if intent:
-        scan(intent)
-    room, shown = MESSAGE_CAP // 2, {}   # the split itself first, then the newest; one that does not fit is named, never cut
-    for s in [mine, *reversed(earlier)]:
-        size = len(s["text"].encode("utf-8"))
-        shown[s["at"]] = s["text"] if size <= room else "(long: read `%s` in %s)" % (s["text"].split("\n")[0], rel)
-        if size <= room:
-            room -= size
-        else:
-            scan(s["text"])
-    words = {"step": mine["step"], "doc": rel, "src": ", ".join(mine["from"]), "main": main_name(root),
-             "section": shown[mine["at"]]}
-    words["repeat"] = PASS_ASK_REPEAT % dict(words, earlier="\n\n".join(shown[s["at"]] for s in earlier)) if earlier else ""
-    prompt = vendorreview.with_intent(vendorreview.turn_name(vendorreview.turn_topic(root), "design") + PASS_ASK % words, intent,
-                                      provider, wrap=lambda p: role_prompt(role, p), at=intent_at, wt=root, who="design pass")
+    prompt = _design_ask(root, role, *asked)
     on_pid = turn_args.get("on_pid")
     if on_pid:   # told here: a callback that asked again would pick a login between the CLI's start and its prompt
         turn_args = dict(turn_args, on_pid=lambda p: on_pid(p, provider))
@@ -1638,3 +1650,28 @@ def _design_turn(root, cli, mine, rel, earlier, intent, intent_at, origin, turn_
     if on_turn_end:
         on_turn_end()
     return result
+
+
+def _design_ask(root, role, mine, rel, earlier, intent, intent_at, origin):
+    """The design turn's prompt, what goes to a vendor scanned as it is written."""
+    import vendorreview   # it imports this module
+    provider = role["provider"]
+
+    def scan(text):   # the turn fences what is sent alone, and the vendor is told where to read the rest
+        if provider != "claude":
+            fence(root, provider, origin, text, text_limit=len(text.encode("utf-8")))
+    if intent:
+        scan(intent)
+    room, shown = MESSAGE_CAP // 2, {}   # the split itself first, then the newest; one that does not fit is named, never cut
+    for s in [mine, *reversed(earlier)]:
+        size = len(s["text"].encode("utf-8"))
+        shown[s["at"]] = s["text"] if size <= room else "(long: read `%s` in %s)" % (s["text"].split("\n")[0], rel)
+        if size <= room:
+            room -= size
+        else:
+            scan(s["text"])
+    words = {"step": mine["step"], "doc": rel, "src": ", ".join(mine["from"]), "main": main_name(root),
+             "section": shown[mine["at"]]}
+    words["repeat"] = PASS_ASK_REPEAT % dict(words, earlier="\n\n".join(shown[s["at"]] for s in earlier)) if earlier else ""
+    return vendorreview.with_intent(vendorreview.turn_name(vendorreview.turn_topic(root), "design") + PASS_ASK % words, intent,
+                                    provider, wrap=lambda p: role_prompt(role, p), at=intent_at, wt=root, who="design pass")

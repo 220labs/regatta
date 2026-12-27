@@ -83,7 +83,7 @@
   `--reply`. A split ruling records the round armed (rule `J`, road split), so `build-review split` takes it. Every way out of
   a reservation logs one `kind: early-redesign` line, `end` writing one nobody came back to. `wharf-runs/diverge-early-mode` takes `triage`, `ab` and `arm` beside `off`
   and `shadow`, and the new `wharf-runs/diverge-early-gated` (`off`, `ab`, `on`; default `off`) says whether a ruling may act on a
-  gated path. Nothing calls the verb yet and the default stays `shadow`, under which it asks and writes nothing
+  gated path. A Claude build's loop calls the verb (S22); the default stays `shadow`, under which it asks and writes nothing
   (`tests/decide_cases.py`). The judge is not offered a split where none could be carried out (`wharf-runs/diverge-road` is
   `ask`, or HEAD's brief names other steps), a split cut while its round was written is finished by the next call, and a
   prompt too long for the vendor costs no chance.
@@ -101,8 +101,34 @@
   has, finishing a move that was cut off (a killed git's `index.lock` is named, for a person to remove); 3 is promoted with
   no restart, the loop having ended meanwhile. A submodule, a sparse checkout, a name changed by case alone on a disk that
   knows none, a `.gitignore` that loses a rule or gains a `!`, and an `index.lock` that stands for some seconds are refused
-  before the push. No verb calls it yet. Its cases
+  before the push. `build-review rebuild` calls it (S22). Its cases
   are a suite of their own in the shard vendor-1, so a later gated fix's cases can be vouched for (`tests/test_vendor_promote.sh`).
+- A Claude build has the early redesign's road (2026-12-26, early-redesign S22). Its loop asks `build-review approach` once
+  the verdicts are in and before any fix; with the mode off or in shadow that changes nothing. `build-review rebuild
+  --prepare` and `--finish` give a fresh agent a copy of the build, then measure, check and promote what it left by the
+  vendor road's own code: `vendorredesign.rebuild` is split at its turn. The replacement's whole diff is reviewed in its copy
+  before it may reach the branch; an empty verdicts file, or `--found 0` with no review of that very tip, is refused. `build-review
+  design-pass` gives a Claude build's split the pass its new step waits for, by a free vendor or a fresh architect.
+  `dispatch` allows `suspect`, `approach`, `rebuild` and `design-pass` for a build alone; a landing or an attended loop
+  never asks. The `early-redesign` line keeps the seconds the reviewed head's extra check and the replacement's took. A
+  check with no answer is asked again for three hours, then the replacement is dropped; a repo whose check does not run on CI
+  gets none. Once checked or given up, its held pull request is closed (the branch stays), by `end` too. A copy is removed by
+  one function, by the folder it was made in and only where no worktree can stand in it. The row's `candidate` has the
+  `at_bar` of the replacement's own review beside the pilot's; its `arm` is null where the A/B's draw decides nothing, and
+  `judge_agent` names a Claude judge. In `triage`, `ab` and `arm`, a round whose signal stands and whose step no judge may
+  rule on (no criteria, a partial clone, the owner's, a red check) logs one `kind: early-unjudged` line with its `why`. The
+  judge is told the two sizes a rebuild is held to. `rebuild --finish --verdicts FILE` takes `--items N`, how many findings that
+  verifier was given: a count other than the review's merge logged is refused, and a report that does not read whole is asked
+  for once more before it drops the replacement. A promotion whose loop ended meanwhile says that no extra round comes with it.
+  One that stopped on what only a person can clear is tried once more, not six times. A repository with a submodule or a
+  sparse checkout, or a round with no finding at the bar, costs no judge, and a replacement `promote` has no road for no check
+  and no review. A loop that ends after its promotion was sent asks origin: its row says `replaced`, `discarded` or, where origin
+  does not say, `lost`, with the replacement's sizes, and the brief is put back on no head that origin may have left behind
+  The copy's review is planned with review-gate's `--as`, so it keeps the build's own tier. `promoted` names a `verdicts` file for
+  the round, its paths the branch's. A repo whose check does not run on CI is found before a judge is paid (`early-unjudged`), and
+  a road that gives no answer is asked again. A refusal while an earlier unanswered push may still land is held, never a patch
+  (`tests/test_claude_road.sh`, a suite of its own in the shard vendor-2, and `tests/decide_cases.py`).
+
 - queue-start-first (2026-12-26, logbook #6644): a start that loses the queue ref's swap now says so at its host's own `refs/regatta/waiting/<host>` (a time and no job), and every host's sweep writes and outbox replays leave their ops in the outbox while a signal is under 90 s old, at most 5 minutes in a row (where no minute poll runs, a held op waits for the next sweep); a run's or a person's word and a probe's verdict never wait, and `queue.jsonl` says `write-held` and for whom (`tests/test_queue_start_retry.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - park-wakes-redo S44 (2026-12-26): `bin/ci_log.py` reads one verified suite result from the actual outer `share.sh`

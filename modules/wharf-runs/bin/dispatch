@@ -7603,7 +7603,9 @@ needs_chrome
 # the repo's registry `issues` key is on and its own fences pass, and says `todo …` otherwise, writing nothing
 [ -n "$p_gate" ] && [ -n "${p_todo:-}" ] && [ "$start" = 0 ] && tools+=("Bash($p_todo route*)" "Bash($p_todo file*)")
 # land and split (rabbit-holes S8): the split an exit 6 writes into the Course doc before its land-split end
-[ -n "$p_gate" ] && [ "$start" = 0 ] && tools+=("Bash($p_review split*)")
+[ -n "$p_gate" ] && [ "$start" = 0 ] && tools+=("Bash($p_review split*)" "Bash($p_review design-pass*)")
+# early redesign (S22): a build's one decision before its first fixes, and the replacement it may lead to; never a landing's
+[ -n "$p_gate" ] && [ "$start" = 0 ] && tools+=("Bash($p_review suspect*)" "Bash($p_review approach*)" "Bash($p_review rebuild*)")
 # bin/pr (and wharf's libexec/pr, the no-overlay path /finish names, and the core's `regatta pr`, its C1 way in) by its launch verbs only: `*bin/pr*` would also refuse /usr/bin/printf and `git log -- bin/pr`
 # AskUserQuestion: nobody watches a run, and in auto mode the classifier would answer it (R2 of
 # docs/session-asks-2026-10-09.md); the PreToolUse hook (hooks/ask_guard.py) is the guard, this the belt

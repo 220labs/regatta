@@ -18,15 +18,15 @@ import review_loop
 # printed for them before the text moved into the template (its own line, run through bash). A change to a build's words
 # is made on purpose: the failing case prints the new digests to put here.
 BUILDS = {
-    "plain": ("d189ee4611f95a544fd064fa20ebb2a5dc214c528041e04519363213dfaf1400", "/w/repo/.claude/wt", dict(
+    "plain": ("5c4defd89a842d1d4b728ebfdc98af6593ef426549a414e8aca2cd429fd39424", "/w/repo/.claude/wt", dict(
         brief="/w/repo/.claude/wt/docs/handoff/b.md", p_check="/r/bin/check", p_review="/r/bin/build-review",
         rv_answer="A run on a branch whose loop stopped: read `/r/bin/build-review answer /w`.", rv_cap="2",
         rv_file=" A small defect is filed: `/r/bin/todo-md route /w`.", rv_gate="/r/bin/review-gate", rv_main="main",
         rv_route="`/r/libexec/pr route`")),
-    "bare": ("8fcc555ded6e7fe9fed4df3d86e9c752f7c9fb872c3df0696e75b42a82cc8bc1", "/w/other", dict(
+    "bare": ("c1ea84d2b39c7347aec23c31a0b128aed7fccc0c4097e0154358e6a2e27ee626", "/w/other", dict(
         brief="/w/other/b.md", p_check="check", p_review="build-review", rv_answer="Answer.", rv_cap="1", rv_file="",
         rv_gate="review-gate", rv_main="master", rv_route="wharf's `pr route`")),
-    "odd": ("eb344083621abbb75c6504d8e73a81be902440c14d69602675d5f3881c37e33f", "/w/a b/@base@", dict(
+    "odd": ("fa7796d9308329ac83ef508d630f6904c4ee395327c19843ca02ae5e9bfbfd2f", "/w/a b/@base@", dict(
         brief="/w/a b/@wt@ & \\1 $HOME `x`.md", p_check="/r o/check", p_review="/r o/build-review",
         rv_answer="Two\nlines — “quoted” \"text\" @rv_cap@.", rv_cap="2,3", rv_file=" [build] # no mark", rv_gate="/r o/gate",
         rv_main="release/1.x", rv_route="`/r o/pr route`")),
@@ -54,6 +54,15 @@ class ReviewLoop(unittest.TestCase):
             self.assertEqual((p.returncode, p.stderr), (0, b""))
             got[name] = hashlib.sha256(p.stdout[:-1]).hexdigest()   # less print's newline
         self.assertEqual(got, {name: row[0] for name, row in BUILDS.items()})
+
+    def test_a_redesign_is_offered_only_where_its_ruling_may_act(self):
+        key = Path(self.env["REGATTA_CONFIG"]) / "wharf-runs/diverge-early-mode"
+        key.parent.mkdir()
+        _, wt, values = BUILDS["plain"]
+        for mode, offered in (("off", False), ("shadow", False), ("ab", True), ("arm", True)):
+            key.write_text(mode + "\n")
+            p = self.prompt(wt, "--mode", "build", stdin=json.dumps(values))
+            self.assertEqual((p.returncode, p.stderr, b"PROPOSE_REDESIGN" in p.stdout), (0, b"", offered), mode)
 
     def test_a_value_missing_extra_or_torn_gets_no_text(self):
         _, wt, values = BUILDS["plain"]

@@ -291,6 +291,7 @@ class VendorRedesignTests(unittest.TestCase):
 
     def test_the_judge_is_one_fresh_read_only_turn_of_its_own_role(self):
         row = v.resolve_role(r.ROLE, "codex", inspect_only=True)
+        support, code = r.budget(r.sizes(self.wt, "main", self.head))   # the numbers a rebuild is held to
         sent = []
 
         def turn(cli, wt, prompt, **kw):
@@ -308,7 +309,7 @@ class VendorRedesignTests(unittest.TestCase):
                 self.assertEqual((cli, kw["review"], kw["conversation"]), ("codex", True, None))
                 self.assertNotIn("claim 5", prompt, "what the verifier refuted is no evidence")
                 for part in (words, block(1).strip(), block(4, "").strip(), BRIEF.strip(), "- C2: the check is green", "git diff main...%s" % self.head,
-                             "Do not perform\nthe redesign", "judge it as a stranger would"):
+                             "Do not perform\nthe redesign", "judge it as a stranger would", "more than %d lines to\ntest files" % support, "more than %d to every" % code):
                     self.assertIn(part, prompt)
             resolve.assert_called_with(r.ROLE, "codex", self.wt)
             self.assertEqual(fence.call_args.args[3], reply(), "the reply is fenced before it is read")

@@ -16,7 +16,8 @@ TEMPLATE = Path(__file__).resolve().with_name("review-loop.md")
 # an attended session is `ours` or `guest` too, by every address of its origin, and `finish` or `publish` by the one it is read
 # from, as wharf's `reviewed` reads it (which asks for a workflow.json too): a mirror our own repo pushes to makes its loop a
 # guest's, and its brief, its plan's steps and its landing /finish's still
-READERS = {"build", "attended", "ours", "guest", "finish", "publish"}
+# and a build is `early` too where a ruling on its approach may act
+READERS = {"build", "early", "attended", "ours", "guest", "finish", "publish"}
 # what dispatch's build prompt fills in, beside the worktree: shell values, printed as they come
 BUILD_VALUES = {"brief", "p_check", "p_review", "rv_answer", "rv_cap", "rv_file", "rv_gate", "rv_main", "rv_route"}
 MARK_RE = re.compile(r"\[([a-z]+(?: [a-z]+)*)\] ")
@@ -55,12 +56,13 @@ def render(readers, values, template=None):
     return SLOT_RE.sub(lambda m: values[m.group(1)], text)
 
 
-def build_prompt(wt, values):
-    """The loop as dispatch's build prompt holds it: `values` are dispatch's own (BUILD_VALUES), all of them, each text."""
+def build_prompt(wt, values, early=False):
+    """The loop as dispatch's build prompt holds it: `values` are dispatch's own (BUILD_VALUES), all of them, each text.
+    EARLY: a redesign may be proposed, as its ruling may act."""
     if not isinstance(values, dict) or set(values) != BUILD_VALUES or any(not isinstance(v, str) for v in values.values()):
         raise ValueError("--mode build reads dispatch's values as one JSON object of text on stdin: %s"
                          % ", ".join(sorted(BUILD_VALUES)))
-    return render({"build"}, dict(values, wt=wt, base="origin/" + values["rv_main"], phase="build", loop_phase="", gate_repo=""))
+    return render({"build", "early"} if early else {"build"}, dict(values, wt=wt, base="origin/" + values["rv_main"], phase="build", loop_phase="", gate_repo=""))
 
 
 def attended_prompt(br, wt):

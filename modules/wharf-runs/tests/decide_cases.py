@@ -25,6 +25,10 @@ m.diverge_limit = lambda k: LIMITS.get(k.split("/")[1], m.DIVERGE[k][0])   # the
 os.environ["BUILD_REVIEW_LOG"] = LOG = os.path.join(T, "decide-log.jsonl")
 os.environ["REVIEW_GATE_LOG"] = GATE = os.path.join(T, "decide-gate.jsonl")
 os.environ.pop("REGATTA_BUILD_AGENT", None)
+os.environ["VENDOR_CHECK"] = os.path.join(T, "decide-check")   # `check --road`: this repo's check runs on CI
+with open(os.environ["VENDOR_CHECK"], "w") as fh:
+    fh.write("#!/bin/sh\nprintf 'ci\\n'\n")
+os.chmod(os.environ["VENDOR_CHECK"], 0o755)
 
 
 def ck(name, got, want):
@@ -144,6 +148,9 @@ class Case:
     def rows(self):
         return [x for x in m.jsonl(LOG) if x.get("kind") == "early-redesign" and x.get("branch") == self.b]
 
+    def unjudged(self):
+        return [x for x in m.jsonl(LOG) if x.get("kind") == "early-unjudged" and x.get("branch") == self.b]
+
     def ends(self):
         return [(x["outcome"], x["verdict"], x["valid"]) for x in self.rows()]
 
@@ -183,17 +190,17 @@ LIMITS["diverge-early-mode"] = "arm"
 c = Case("order")
 for name, words, kw in (
         ("no colour yet, a judge would be asked", "check the reviewed head first", {"check": "none"}),
-        ("a red check", "is red", {"check": "red"}),
         ("no signal, no colour asked for", "no early signal", {"check": "none", "text": report(3)}),
         ("too few findings", "fewer than 3", {"text": report(2)})):
     was = c.seen()
     ck(name, (c.ask(**kw), words in c.got["why"]), ((0, "patch"), True)); ck("  nothing written", c.seen(), was)
 for name, text in (("an empty report", ""), ("a report with no verdict", "it all looks fine\n")):
     was = c.seen(); ck(name + ": refused, never nothing found", c.ask(text=text), (2, None)); ck("  nothing written", c.seen(), was)
+ck("a red check", (c.ask(check="red"), "is red" in c.got["why"]), ((0, "patch"), True))
 ck("a report that is not there", c.said("--verdicts", T + "/none", "--check", "green"), (2, None))
 ck("no report named", c.said("--check", "green"), (2, None))
 ck("a proposal that is not there", c.ask("--proposal", T + "/none"), (2, None))
-was = c.seen()
+was = c.seen()[:4]
 with patched(r, partial_clone=lambda wt: True):
     ck("a partial clone", (c.ask(), "partial clone" in c.got["why"]), ((0, "patch"), True))
 ck("a proposal that does not stand says why", (c.ask("--proposal", c.file(PROPOSE.replace("F1, F3", "F1, F9")), text=report(3)), "names no confirmed" in c.got.get("proposal", ""), "F9" in c.got["why"]),
@@ -203,9 +210,31 @@ ck("  beside a signal the colour is still asked for, word for word", (c.ask("--p
 os.environ["REGATTA_BUILD_AGENT"] = "codex"
 ck("a vendor's build with no seat free: held, retryable, the chance kept", (c.ask(), "no vendor is free" in c.got["why"]), ((4, "patch"), True))
 del os.environ["REGATTA_BUILD_AGENT"]
-ck("  nothing written by any of them", c.seen(), was)
-c2 = Case("bare", brief="Steps: S1 of docs/plan.md\n"); was = c2.seen()
-ck("no Done means, no criteria", (c2.ask(), "Done means" in c2.got["why"]), ((0, "patch"), True)); ck("  nothing written", c2.seen(), was)
+ck("  nothing written by any of them", c.seen()[:4], was)
+ck("  but the line of the signal that no judge could take", [(x["why"][:16], x["count_round"]) for x in c.unjudged()], [("the check of the", 1)])
+
+# --- a signal that stands on a step no judge may rule on leaves one line, and nothing any reader counts
+for topic, brief, words in (("bare", "Steps: S1 of docs/plan.md\n", "the brief has no Done means"),
+                            ("nostep", BRIEF.replace("S1", "S9"), "not in the tree the branch left: S9 of docs/plan.md")):
+    c2 = Case("un-" + topic, brief=brief); was = c2.seen()
+    for how in ({"text": report(3)}, {"text": report(2)}):
+        ck(topic + ": no signal, no line", (c2.ask(**how), c2.seen()), ((0, "patch"), was))
+    for mode in ("shadow", "off", "ab", "triage", "arm"):
+        LIMITS["diverge-early-mode"] = mode
+        ck("%s under %s" % (topic, mode), (c2.ask(check="none"), c2.got["why"].startswith(words)), ((0, "patch"), mode in ("ab", "triage", "arm")))
+        ck("  silent until a mode asks a judge, then once a round", len(c2.unjudged()), int(mode not in ("shadow", "off")))
+    ck("  the session is told it is no ruling, and to name it", c2.got["why"].endswith(m.APPROACH_NO_CRITERIA), True)
+    ck("  its line, whole", {k: x for k, x in c2.unjudged()[0].items() if k != "at"},
+       {"kind": "early-unjudged", "project": "decide-repo", "repo": os.path.realpath(R), "branch": c2.b, "session": c2.s, "mode": "ab",
+        "step": "decide-repo:docs/plan.md#S1" if topic == "bare" else "", "reviewed": c2.head, "count_round": 1, "signal": "E1", "why": words})
+    ck("  nothing else written, no chance spent", (c2.seen()[:4], c2.there, c2.rows(), "early-unjudged" in m.DIVERGE_KINDS), (was[:4], "", [], True))
+c2 = Case("un-clone")
+with patched(r, partial_clone=lambda wt: True):
+    ck("a partial clone's, by another session too", (c2.ask(), setattr(c2, "s", "dec-other"), c2.ask(), [x["why"] for x in c2.unjudged()]),
+       ((0, "patch"), None, (0, "patch"), ["a partial clone lacks what a replacement needs"]))
+c2 = Case("un-below", text=report(7).replace("code.py", "docs/a.md")); was = c2.seen()   # in both arms: nothing is drawn
+ck("no finding at the bar: no judge, no chance spent", (c2.ask(), [x["why"] for x in c2.unjudged()], c2.seen()[:4]),
+   ((0, "patch"), ["no finding is at the bar, so no replacement can have fewer"], was[:4]))
 g(c.wt, "mv", "docs/handoff/2026-12-24-dec-order.md", "docs/handoff/2026-12-25-dec-order.md")
 g(c.wt, "checkout", "-q", "HEAD", "--", "docs/handoff"); g(c.wt, "add", "."); g(c.wt, "commit", "-q", "-m", "two briefs"); c.read([])
 ck("two briefs of the topic: the run's is not guessed", (c.ask(), "--brief" in c.got["why"]), ((0, "patch"), True))
@@ -224,7 +253,7 @@ ck("a judge is asked for", c.ask("--proposal", c.file(PROPOSE)), (0, "judge"))
 prompt = open(c.got["prompt"]).read()
 for words in ("claim alphaalpha breaks (raised by 2 readers)", "claim bravobravo breaks (raised by 1 reader)", "claim charliecharlie breaks\n",
               "ASSUMPTION: every caller sorts", "- C1: the list is sorted", "Sort by name", "Do not perform\nthe redesign", "as a stranger would",
-              "evidence: traced: f(6) raises", BRIEF.strip(), "git diff %s...%s" % (g(c.wt, "merge-base", "main", "HEAD"), c.head)):
+              "adds more than 10 lines to\ntest files", "or more than 30 to every other file", "evidence: traced: f(6) raises", BRIEF.strip(), "git diff %s...%s" % (g(c.wt, "merge-base", "main", "HEAD"), c.head)):
     ck("the prompt holds %r" % words[:40], words in prompt, True)
 ck("  no vendor's or reader's name, nothing refuted", [x for x in ("zcli", "code-review", "zulu", "What earlier rounds") if x in prompt], [])
 st = c.state
@@ -246,6 +275,7 @@ for name, text, want in (("patch", reply("PATCH"), [("patched", "PATCH", True)])
                          ("chatty", "I think you should redesign it.\n", [("patched", "PATCH", False)]), ("blank", " \n", [("lost", None, None)])):
     c = Case("r-" + name); c.ask()
     ck("a reply that is %s: patch, one row" % name, (c.reply(text), c.ends()), ((0, "patch"), want))
+    ck("  the row says who was asked, and guesses no model", [c.rows()[0][k] for k in ("provider", "judge_agent", "model", "effort")], ["claude", "reviewer-high", None, None])
     ck("  no other reply is taken", (c.reply(reply("SPLIT_AND_REDO", n)), len(c.rows())), ((2, None), 1))
 c = Case("r-none"); c.ask()
 ck("a reply that was never written", (c.said("--reply", T + "/none"), c.ends()), ((0, "patch"), [("lost", None, None)]))
@@ -268,6 +298,7 @@ for topic, limits, gated, want in (
         ("ab-c", {"diverge-early-mode": "ab", "diverge-early-ab-share": 0}, False, "patch"),
         ("arm-c", {"diverge-early-mode": "arm", "diverge-early-ab-share": 0}, False, "rebuild"),
         ("gate-off", {"diverge-early-mode": "arm", "diverge-early-ab-share": 1}, True, "patch"),
+        ("gate-off-in-ab", {"diverge-early-mode": "ab", "diverge-early-ab-share": 1}, True, "patch"),
         ("gate-ab-t", {"diverge-early-mode": "arm", "diverge-early-gated": "ab", "diverge-early-ab-share": 1}, True, "rebuild"),
         ("gate-ab-c", {"diverge-early-mode": "arm", "diverge-early-gated": "ab", "diverge-early-ab-share": 0}, True, "patch"),
         ("gate-on", {"diverge-early-mode": "arm", "diverge-early-gated": "on", "diverge-early-ab-share": 0}, True, "rebuild"),
@@ -277,6 +308,9 @@ for topic, limits, gated, want in (
         ck("%s: judged" % topic, c.ask(), (0, "judge"))
         ck("%s: %s" % (topic, want), c.reply(reply("REDESIGN_IN_PLACE", n)), (0, want))
     ck("  its row", c.ends(), [("withheld", "REDESIGN_IN_PLACE", True)] if want == "patch" else [])
+    c.br("end", c.wt, "--outcome", "cap")
+    ck("  which names an arm where the draw decides alone", c.rows()[0]["arm"],
+       {"t": "treatment", "c": "control"}[topic[-1]] if "ab-" in topic else None)
 LIMITS.clear(); LIMITS["diverge-early-mode"] = "arm"
 
 # --- a split: the round armed as exit 6 leaves it, and the real split verb takes it
@@ -431,8 +465,8 @@ r.seat = lambda *a: dict(ROW)
 v.role_turn, v.fence, v.vendor_home = turn, (lambda *a, **k: None), (lambda *a: contextlib.nullcontext("home"))
 ANSWER = reply("PATCH"); c = Case("v-patch", items=ITEMS)
 ck("a vendor judges in the call itself", (c.ask(), c.ends(), len(sent)), ((0, "patch"), [("patched", "PATCH", True)], 1))
-ck("  its row names the judge", {k: c.rows()[0][k] for k in ("provider", "model", "effort", "mode", "arm")},
-   {"provider": "codex", "model": "mm", "effort": "high", "mode": "arm", "arm": c.state["reservation"]["arm"]})
+ck("  its row names the judge", {k: c.rows()[0][k] for k in ("provider", "model", "effort", "judge_agent", "mode")},
+   {"provider": "codex", "model": "mm", "effort": "high", "judge_agent": None, "mode": "arm"})
 ck("  told the counts, never who", ("(raised by 2 readers)" in sent[0][0], "zcli" in sent[0][0]), (True, False))
 ck("  a read-only turn, its time under one Bash call's", (sent[0][1]["review"], sent[0][1]["timeout"] < 1800), (True, True))
 ANSWER = reply("REDESIGN_IN_PLACE", n); c = Case("v-redo"); ck("  a replacement", (c.ask(), c.ends()), ((0, "rebuild"), []))
