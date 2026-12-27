@@ -389,7 +389,7 @@ def _stale_info_git(fail_pushes):
     real_git = q.Fleet.git
     seen = []
     def fake_git(self, *args, **kw):
-        if args and args[0] == "push":
+        if args and args[0] == "push" and not any(q.WAITING_REF in str(a) for a in args):   # a start's signal is no ask
             seen.append(args)
             if len(seen) <= fail_pushes:
                 return subprocess.CompletedProcess(

@@ -2480,14 +2480,14 @@ def cv_unread_sweep(fail, mark=False, lose=0, budget=60, dark=False):
     "between" for one that begins once the first ask has failed. How often they asked it."""
     real_fetch, real_canaries, asks, inside = q.Fleet.fetch, q.sweep_canaries, [], [False]
 
-    def fetch(self, timeout=30):
+    def fetch(self, timeout=30, **kw):
         down = q._DOWN.get(self.down_key())
         if inside[0] and not (down and q.time.monotonic() - down[0] < q.DOWN_S):
             asks.append(1)
             if len(asks) <= fail:
                 q._DOWN[self.down_key()] = (q.time.monotonic(), "timed out after 30 s")
                 raise q.Unreachable("timed out after 30 s")
-        return real_fetch(self, timeout)
+        return real_fetch(self, timeout, **kw)
 
     def canaries(ctx, h):
         inside[0] = True
@@ -2557,7 +2557,7 @@ class CvStore(q.Fleet):
     def ob_ops(self):
         return []
 
-    def fetch(self, timeout=30):
+    def fetch(self, timeout=30, **kw):
         return "0" * 40
 
     def read(self, sha, cached=False):
@@ -2588,7 +2588,7 @@ class CvMissed(CvStore):
     def down_key(self):
         return "cv-" + self.name
 
-    def fetch(self, timeout=30):
+    def fetch(self, timeout=30, **kw):
         cv_seq.append("ask " + self.name)
         if self.name == "one" and cv_seq.count("ask one") == 1:
             raise q.Unreachable("timed out after 30 s")
@@ -2610,7 +2610,7 @@ ok(cv_seq == ["ask one", "ask two", "probe", "write two", "ask one", "write one"
 class CvDropped(CvMissed):
     contended = False
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, **kw):
         if self.name == "two":
             raise q.Unreachable("could not resolve host")
         cv_seq.append("write %s %s" % (self.name, ops[0]["ok"]))
@@ -2645,7 +2645,7 @@ cv_room, cv_wrote = [], []
 class CvFull(CvStore):
     clone = T / "cv-clone"
 
-    def fetch(self, timeout=30):
+    def fetch(self, timeout=30, **kw):
         if not cv_room:
             raise q.Unreachable("no space left on device")
         return "0" * 40
@@ -2675,7 +2675,7 @@ ok(cv_room == ["early", "again"] and len(cv_wrote) == 1, "  a collection that fa
 class CvNoRoom(CvStore):
     contended = False
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, **kw):
         raise q.Unreachable("could not write the entries")
 
     def ob_add(self, op):
@@ -2714,7 +2714,7 @@ class CvKept(CvStore):
     def ob_files(self):
         return sorted(self.folder.glob("*.json"))
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, **kw):
         self.rounds += 1
         raise q.Unreachable("the push timed out")
 
@@ -2731,7 +2731,7 @@ ok(cv_flushed == ([], 0) and cv_store.rounds == 1 and len(cv_store.ob_files()) =
 class CvBusy(CvKept):
     contended, lose = True, 0
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, **kw):
         self.rounds += 1
         if self.rounds <= self.lose:
             raise q.Unreachable("stale info")
@@ -2753,7 +2753,7 @@ class CvOutage(CvStore):
         super().__init__("outage", 50)
         self.contended, self.kept = contended, []
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, **kw):
         raise q.Unreachable("could not resolve host")
 
     def ob_add(self, op):

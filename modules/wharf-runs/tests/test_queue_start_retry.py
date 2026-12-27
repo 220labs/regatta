@@ -8,6 +8,9 @@ home answers git's push: a stale-info reject (the client's lease), a ref lock mi
 expected`), and an unpublished start permission (a push the home never answered: `start permission was not published`).
 Each against both start words dispatch asks: `mine` (its fence under the start lock) and `started` (its record's word).
 
+queue-start-first (2026-12-26): a start that lost an ask says so at refs/regatta/waiting/<host>, and a background write
+on any host gives way to it for a bounded time (the last block).
+
 Run by test_queue.sh, inside its scratch HOME, config dir, queue home and stand-in launchctl:
     python3 test_queue_start_retry.py DISPATCH_QUEUE T
 Every name is synthetic. Deletes stay under T."""
@@ -55,7 +58,22 @@ def own(p):
     return p
 
 
+def queue_push(args):
+    """A push of the queue, not of a start's waiting signal: the pushes a case counts and fails."""
+    return bool(args) and args[0] == "push" and not any(q.WAITING_REF in str(a) for a in args)
+
+
+def signals():
+    """{ref: commit message} of the waiting signals the home holds."""
+    r = subprocess.run(QGIT + ["for-each-ref", "--format=%(refname)", q.WAITING_REF], capture_output=True, text=True)
+    return {x: subprocess.run(QGIT + ["log", "-1", "--format=%B", x], capture_output=True, text=True).stdout
+            for x in r.stdout.split()}
+
+
 def reset():
+    for x in signals():
+        subprocess.run(QGIT + ["update-ref", "-d", x], capture_output=True)
+    q._SAID.clear(); q._PAST_BOUND.clear()
     subprocess.run(QGIT + ["update-ref", "-d", q.REF], capture_output=True)
     subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
     for p in (q.qdir(), QL, q.logdir() / "run-seed-runs"):
@@ -134,7 +152,7 @@ def home_answers(rc, out, err, times, before=None):
     seen = []
 
     def git(self, *args, **kw):
-        if args and args[0] == "push":
+        if queue_push(args):
             seen.append(args)
             if len(seen) <= times:
                 if before and len(seen) == times:
@@ -281,7 +299,7 @@ for word in ("mine", "started"):
         git, seen = home_answers(prc, out, err, losses * q.TRIES)
 
         def slow_git(self, *args, **kw):
-            if args and args[0] == "push":
+            if queue_push(args):
                 clock.sleep(40.0 / q.TRIES)
             return git(self, *args, **kw)
 
@@ -352,6 +370,9 @@ for losses, fetch_s, push_s, lock_s, pending, down_first in (
         return real_locked(self, wait=wait)
 
     def queued_slow_git(self, *args, **kw):
+        if calls and calls[-1][0][0] == "mine" and args and args[0] == "push" and not queue_push(args):
+            clock.sleep(10)   # the waiting signal and its clearing, within their own bound
+            return git(self, *args, **kw)
         if calls and calls[-1][0][0] == "mine" and args and args[0] in ("fetch", "push"):
             cost = fetch_s if args[0] == "fetch" else push_s
             assert cost < kw.get("timeout", 60), "fixture exceeds an individual transport timeout"
@@ -486,7 +507,7 @@ reset()
 qid, label = claimed_here("l")
 seen = []
 def landed_then_down(self, *args, **kw):
-    if args and args[0] == "push" and not seen:
+    if queue_push(args) and not seen:
         seen.append(args)
         real_git(self, *args, **kw)
         return subprocess.CompletedProcess(args, 128, "", "fatal: the remote end hung up unexpectedly")
@@ -605,6 +626,350 @@ src = Path(QB).read_text()
 perm = src[src.index("    def start_permission(self, host):"):src.index("    def put(self, host, row, refresh=False):")]
 ok('if st == "refused":\n' in perm and "self.write_refused = last" in perm,
    "  Hosts.start_permission records the home's no as write_refused, as Fleet.do does")
+
+print("queue-start-first: a start that lost once wins because the other host's sweep held")
+
+
+def queued(topic):
+    """A queued entry a background write stamps, put by this host with no claim."""
+    rc, out, err = cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-" + topic, *CTX)
+    assert rc == 0 and (entry(topic) or {}).get("state") == "queued", (rc, out, err)
+    return "repo--" + topic
+
+
+def stamp(key, at, actor="sweep"):
+    return {"op": "set", "key": key, "fields": {"by_seen": at}, "actor": actor}
+
+
+def background(at=None, host="buildbox", key="repo--bg", actor="sweep", store=None):
+    """One sweep write of HOST's, as _sweep makes it: (True when it was held in the outbox, the store)."""
+    env = {"DISPATCH_HOST": host}
+    if at is not None:
+        env["DISPATCH_QUEUE_NOW"] = str(at)
+    with patch.dict(os.environ, env):
+        st = store or q.Fleet(URL)
+        had = len(st.ob_files())
+        st.do([stamp(key, q.now(), actor)], "sweep by %s" % host, give_way=True)
+        return len(st.ob_files()) > had, st
+
+
+def waiting(at, host="laptop", store=None):
+    """HOST's start says it waits at AT, and dies: nothing clears the signal."""
+    with patch.dict(os.environ, {"DISPATCH_HOST": host, "DISPATCH_QUEUE_NOW": str(at)}):
+        st = store or q.Fleet(URL)
+        st.fetch()
+        st.say_waiting()
+    q._SAID.clear()
+
+
+prc, _, out, err = SHAPES["a stale-info reject"]
+for word in ("mine", "started"):
+    reset()
+    qid, label = claimed_here("first")
+    queued("bg")
+    inside, held, asked = [], [], []
+
+    def raced(self, *args, **kw):
+        """Before each push of the start's, buildbox's sweep writes: a real write, which takes the lease."""
+        if queue_push(args) and not inside:
+            asked.append(args)
+            inside.append(1)
+            try:
+                held.append(background()[0])
+            finally:
+                inside.pop()
+        return real_git(self, *args, **kw)
+
+    with patch.object(q.Fleet, "git", raced):
+        rc, said = run([word, qid, "--label", label] + (["--session", "sess-f"] if word == "started" else []) + CTX)
+    ok(rc == 0 and len(asked) == q.TRIES + 1 and held == [False] * q.TRIES + [True]
+       and (entry("first") or {}).get("state") == ("claimed" if word == "mine" else "running"),
+       "%s: one ask lost to the sweep's writes, the next wins as the sweep holds (%s; %d pushes; held %s; %s)"
+       % (word, rc, len(asked), held, said.strip()[-160:]))
+    ev = events("write-held")
+    ok(len(ev) == 1 and ev[0].get("for") == ["laptop"] and ev[0].get("why") == "sweep by buildbox",
+       "  queue.jsonl says the write held, and for whom (%s)" % ev)
+    ok(not signals() and len(q.outbox_files()) == 1,
+       "  the start cleared its signal as it won, and the sweep's op waits in the outbox (%s)" % signals())
+    with patch.dict(os.environ, {"DISPATCH_HOST": "buildbox"}):
+        q.flush(q.Fleet(URL), give_way=True)
+    ok(not q.outbox_files() and (entry("bg") or {}).get("by_seen"), "  whose replay writes it once nobody waits")
+
+print("  a start that gives up clears its signal too, and leaves a sibling's newer one")
+reset()
+qid, label = claimed_here("gives-up")
+git, seen = home_answers(prc, out, err, 99)
+asked_of = []
+
+
+def watched(self, *args, **kw):
+    if args and args[0] == "push" and not queue_push(args):
+        asked_of.append(args)
+    return git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", watched), patch.object(q.time, "sleep", lambda _s: None):
+    rc, said = run(["mine", qid, "--label", label] + CTX)
+ok(rc == 4 and said.startswith(q.CONTENDED) and len(asked_of) == q.START_LOST_MAX and not signals(),
+   "a signal after each lost ask but the last, then cleared (%s; %d signal pushes; %s)" % (rc, len(asked_of), signals()))
+first = q.Fleet(URL)
+first.fetch()
+first.say_waiting()
+mine = dict(q._SAID)
+q._SAID.clear()
+first.say_waiting()
+newer = signals()
+q._SAID.clear(); q._SAID.update(mine)
+q.waiting_clear()
+ok(newer and signals() == newer, "a start's clearing takes its own signal alone (%s)" % signals())
+
+t0 = int(time.time())
+print("  a signal counts for %d s: a dead start's ages out" % q.WAITING_TTL)
+reset()
+queued("bg")
+waiting(t0)
+ok(background(at=t0 + q.WAITING_TTL)[0], "held at %d s" % q.WAITING_TTL)
+ok(not background(at=t0 + q.WAITING_TTL + 1)[0] and signals(), "written one second later, the dead signal still there")
+
+print("  a host holds its background writes %d s in a row at most, whatever the signals say" % q.GIVE_WAY_MAX)
+reset()
+queued("bg")
+got = []
+for after in (0, 200, q.GIVE_WAY_MAX - 1, q.GIVE_WAY_MAX):
+    waiting(t0 + after)
+    got.append(background(at=t0 + after)[0])
+ok(got == [True, True, True, False], "held, held, held, then written under a fresh signal (%s)" % got)
+ok(not background(at=t0 + q.GIVE_WAY_MAX)[0], "  and so is the rest of that pass")
+q._PAST_BOUND.clear()
+waiting(t0 + q.GIVE_WAY_MAX + 60)
+ok(not background(at=t0 + q.GIVE_WAY_MAX + 60)[0], "  and a later pass, while the held ops still wait")
+q._PAST_BOUND.clear()
+with patch.dict(os.environ, {"DISPATCH_HOST": "buildbox"}):
+    q.flush(q.Fleet(URL))
+waiting(t0 + q.GIVE_WAY_MAX + 120)
+ok(background(at=t0 + q.GIVE_WAY_MAX + 120)[0], "  once they are written, a new row may hold")
+reset()
+queued("bg")
+waiting(t0)
+a = background(at=t0)[0]
+with patch.dict(os.environ, {"DISPATCH_HOST": "buildbox"}):
+    q.flush(q.Fleet(URL))
+waiting(t0 + 600)
+ok(a and background(at=t0 + 600)[0], "held ops that another road wrote end their row: ten minutes on, a new one holds")
+q._PAST_BOUND.clear()
+reset()
+queued("bg")
+waiting(t0)
+a = background(at=t0)[0]
+for x in signals():
+    subprocess.run(QGIT + ["update-ref", "-d", x], capture_output=True)
+b = background(at=t0 + 10)[0]
+waiting(t0 + q.GIVE_WAY_MAX)
+c = background(at=t0 + q.GIVE_WAY_MAX)[0]
+ok((a, b, c) == (True, False, True), "a write with no start waiting ends the row (%s)" % ((a, b, c),))
+
+print("  a run's word, a person's, a claim and a park never hold; a start's own replay neither")
+reset()
+queued("bg")
+waiting(t0)
+for actor in ("session", "person", "tick"):
+    ok(not background(at=t0, actor=actor)[0], "a %s's write goes through" % actor)
+asked_signals = []
+
+
+def reads(self, *args, **kw):
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+        asked_signals.append(args)
+    return real_git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", reads), patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(t0)}):
+    for op in ("claim", "finish-result", q.REDRIVE, "set"):
+        q.Fleet(URL).do([{"op": op, "key": "repo--none", "cond": {"id": "none"}, "actor": "sweep"}], "w", give_way=True)
+ok(len(asked_signals) == 1, "nor do the sweep's claim, finish result or redrive read a signal (%d read)" % len(asked_signals))
+ok(q.parks([{}], [(True, q.PARKED)]) and q.parks([{"fields": {"state": q.PARKED}}], [(True, "set")])
+   and not q.parks([{}, {"fields": {"state": q.PARKED}}], [(True, "queued"), (False, "moved")]),
+   "a batch that parks an entry is told from one that does not")
+q.outbox_add(stamp("repo--bg", t0))
+with patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(t0)}):
+    got = q.flush(q.Fleet(URL), give_way=True)
+    ok(got == [] and len(q.outbox_files()) == 1, "a background replay stays for the next pass (%s)" % got)
+    q.flush(q.Fleet(URL))
+    ok(not q.outbox_files(), "  the replay a start makes before its own word goes through")
+    q.outbox_add(stamp("repo--bg", t0 + 1))
+    q.outbox_add(stamp("repo--bg", t0 + 2, "session"))
+    q.flush(q.Fleet(URL), give_way=True)
+    ok(not q.outbox_files() and (entry("bg") or {}).get("by_seen") == t0 + 2,
+       "  and so does a background replay holding a run's word")
+
+print("  the replay before a claim gives way too; a probe's verdict never does, kept or new")
+reset()
+queued("bg")
+q.outbox_add(stamp("repo--bg", t0))
+waiting(t0)
+with patch.object(q, "claim", lambda ctx: []), patch.object(q, "poll_tend", lambda *a, **k: None):
+    rc, said = run(["claim", *CTX], at=t0, env={"DISPATCH_HOST": "buildbox"})
+ok(rc == 0 and len(q.outbox_files()) == 1 and [x.get("why") for x in events("write-held")] == ["outbox of buildbox"],
+   "claim's replay left the sweep's op for the next pass (%s; %s)" % (rc, events("write-held")))
+reset()
+queued("bg")
+asked_way, real_do = [], q.Fleet.do
+
+
+def told(self, ops, why, defer=True, **kw):
+    if ops[0].get("op") == "canary":
+        asked_way.append(kw.get("give_way", False))
+        raise q.Unreachable("test: not written")
+    return real_do(self, ops, why, defer, **kw)
+
+
+verdict = {"op": "canary", "at": t0, "ok": True, "why": "w", "breaker_host": "buildbox", "breaker_kind": "build:claude"}
+q.outbox_add(dict(verdict))
+with patch.object(q.Fleet, "do", told), patch.dict(os.environ, {"DISPATCH_QUEUE_NOW": str(t0)}):
+    q.flush_canaries(q.Fleet(URL))
+    q.canary_write(q.Fleet(URL), dict(verdict), "w")
+ok(asked_way == [False, False], "neither the replay nor the probe's write asks to give way (%s)" % asked_way)
+
+print("  the sweep's own verb gives way: its replay and its own batch")
+reset()
+rc, said, errs = cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-mine", "--pin", "laptop", "--why", "x",
+                     *CTX, at=t0)
+assert rc == 0 and (entry("mine") or {}).get("state") == "queued", (rc, said, errs)
+q.outbox_add(stamp("repo--mine", t0))
+waiting(t0)
+rc, said, errs = cli("sweep", *CTX, host="buildbox", at=t0)
+ev = events("write-held")
+ok(rc == 0 and [x.get("why") for x in ev] == ["outbox of buildbox", "outbox of buildbox", "sweep by buildbox"]   # the replay again before the batch
+   and all(x.get("for") == ["laptop"] for x in ev) and not (entry("mine") or {}).get("inelig_buildbox")
+   and any(o.get("fields", {}).get("inelig_buildbox") for o in q.outbox_ops()),
+   "both held for laptop's start, the batch's word on the entry in the outbox (%s; %s; %s)" % (rc, ev, errs.strip()[-200:]))
+rc, said, errs = cli("sweep", *CTX, host="buildbox", at=t0 + q.WAITING_TTL + 1)
+ok(rc == 0 and not q.outbox_files() and (entry("mine") or {}).get("inelig_buildbox"),
+   "  and the next pass writes them (%s; %s)" % (rc, errs.strip()[-200:]))
+
+print("  a start that ends between a pass's replay and its batch: the held ops still land first")
+reset()
+rc, said, errs = cli("enqueue", "--repo", REPO, "--branch", "claude/laptop/2026-11-25-mine", "--pin", "laptop", "--why", "x",
+                     *CTX, at=t0)
+assert rc == 0 and (entry("mine") or {}).get("state") == "queued", (rc, said, errs)
+waiting(t0)
+rc, said, errs = cli("sweep", *CTX, host="buildbox", at=t0)
+assert rc == 0 and q.outbox_files(), (rc, said, errs)
+waiting(t0 + 10)
+ended = []
+
+
+def start_ends(self, ops, why, defer=True, **kw):
+    try:
+        return real_do(self, ops, why, defer, **kw)
+    finally:
+        if why == "outbox of buildbox" and not ended:   # the pass's first replay was held; now the start ends
+            ended.append(1)
+            for x in signals():
+                subprocess.run(QGIT + ["update-ref", "-d", x], capture_output=True)
+
+
+with patch.object(q.Fleet, "do", start_ends), patch.object(q, "claim", lambda ctx: []), \
+        patch.object(q, "poll_tend", lambda *a, **k: None), patch.object(q, "sample_soon", lambda *a, **k: None):
+    rc, said = run(["sweep", *CTX], at=t0 + 10, env={"DISPATCH_HOST": "buildbox"})
+ok(rc == 0 and ended and not q.outbox_files() and (entry("mine") or {}).get("inelig_buildbox") == t0 + 10,
+   "the newer pass's stamp stands, nothing left to replay over it (%s; %s; %s)"
+   % (rc, len(q.outbox_files()), (entry("mine") or {}).get("inelig_buildbox")))
+
+print("  a signal that does not read, fetch or write leaves things as they were")
+reset()
+queued("bg")
+empty = subprocess.run(QGIT + ["hash-object", "-w", "--stdin"], input="", capture_output=True, text=True).stdout.strip()
+tree = subprocess.run(QGIT + ["mktree"], input="", capture_output=True, text=True).stdout.strip()
+torn = subprocess.run(QGIT + ["-c", "user.name=t", "-c", "user.email=t", "commit-tree", tree, "-m", "waiting soon"],
+                      capture_output=True, text=True).stdout.strip()
+for name, sha in (("blob", empty), ("torn", torn)):
+    subprocess.run(QGIT + ["update-ref", "%s/%s" % (q.WAITING_REF, name), sha], check=True)
+ok(not background()[0], "a signal that is no `waiting <time>` commit holds nothing")
+odd = subprocess.run(QGIT + ["-c", "user.name=t", "-c", "user.email=t", "commit-tree", tree], input=b"waiting \xe9\n",
+                     capture_output=True).stdout.decode().strip()
+subprocess.run(QGIT + ["update-ref", "%s/odd" % q.WAITING_REF, odd], check=True)
+ok(not background()[0], "nor does one whose words are no UTF-8, and the write does not raise")
+waiting(t0)
+
+
+def no_signals(self, *args, **kw):
+    if args and args[0] == "fetch" and any(q.WAITING_REF in str(x) for x in args):
+        return subprocess.CompletedProcess(args, 128, "", "fatal: bad object refs/regatta/waiting/x")
+    return real_git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", no_signals):
+    ok(not background(at=t0)[0], "a fetch the signals break is asked again without them, and the write goes through")
+stray = q.Fleet(URL).clone / q.WAITING_REF / "stray"
+stray.parent.mkdir(parents=True, exist_ok=True)
+stray.write_text("1" * 40 + "\n")
+ok(background(at=t0)[0] and not stray.exists(), "a broken local copy is removed before any fetch reads it")
+reset()
+qid, label = claimed_here("unsaid")
+git, seen = home_answers(prc, out, err, q.TRIES)
+
+
+def unsaid(self, *args, **kw):
+    if args and args[0] == "push" and not queue_push(args):
+        return subprocess.CompletedProcess(args, 1, "", "remote: denied")
+    return git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", unsaid):
+    rc, said = run(["mine", qid, "--label", label] + CTX)
+ok(rc == 0 and len(seen) == q.TRIES + 1 and events("waiting-unsaid") and not signals(),
+   "a signal the home refuses: the start asks again as before and wins (%s %s)" % (rc, said.strip()[-120:]))
+
+print("  a confidential scope's queue: the signal names no job, and holds that store's writes alone")
+reset()
+queued("bg")
+scope_home = own(T / "scope-waiting.git")
+if scope_home.exists():
+    shutil.rmtree(scope_home)
+subprocess.run(["git", "init", "-q", "--bare", str(scope_home)], check=True)
+sc = q.Scope("qz-sealed", str(scope_home))
+sc.do([{"op": "put", "key": "repo--bg", "entry": entry("bg")}], "test: the scope's entry", defer=False)
+waiting(t0, store=sc)
+r = subprocess.run(["git", "--git-dir=%s" % scope_home, "for-each-ref", "--format=%(refname)%0a%(contents)", q.WAITING_REF],
+                   capture_output=True, text=True).stdout
+ok(q.re.fullmatch(r"refs/regatta/waiting/laptop\nwaiting %d\n\nwrite [0-9a-f]{32}\n+" % t0, r),
+   "its ref is the host's and its words a time and a nonce (%r)" % r)
+ok(background(at=t0, store=sc)[0] and not background(at=t0)[0],
+   "the scope's background write gives way, the fleet's (no signal there) does not")
+
+print("  a second signal that does not land, and git output that does not decode")
+reset()
+st = q.Fleet(URL)
+st.fetch()
+st.say_waiting()
+
+
+def timed_out(self, *args, **kw):
+    if args and args[0] == "push" and any(str(a).startswith("+") for a in args):
+        return subprocess.CompletedProcess(args, 124, "", "timed out after 15 s")
+    return real_git(self, *args, **kw)
+
+
+with patch.object(q.Fleet, "git", timed_out):
+    st.say_waiting()
+q.waiting_clear()
+ok(not signals(), "the clearing takes the earlier signal the ref still holds (%s)" % signals())
+
+
+def garbled(self, *args, **kw):
+    if args and args[0] == "push" and not queue_push(args):
+        raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid continuation byte")
+    return real_git(self, *args, **kw)
+
+
+reset()
+st = q.Fleet(URL)
+st.fetch()
+with patch.object(q.Fleet, "git", garbled):
+    st.say_waiting()
+    q.waiting_clear()
+ok(len(events("waiting-unsaid")) == 2, "neither the signal nor its clearing raises (%s)" % events("waiting-unsaid"))
 
 reset()
 print("%d failed" % len(fails) if fails else "all passed")

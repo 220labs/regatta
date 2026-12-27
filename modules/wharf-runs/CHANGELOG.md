@@ -8,6 +8,7 @@
   its landing instead of parking `no-commit`; after a preparation squashed the build, the raw history must also hold code
   newer than the brief. New or changed restores, later-step briefs and unreadable history still count no build, and only
   the host that prepared the build can prove such a restore: elsewhere it still parks (`tests/test_vendor.py`).
+- queue-start-first (2026-12-26, logbook #6644): a start that loses the queue ref's swap now says so at its host's own `refs/regatta/waiting/<host>` (a time and no job), and every host's sweep writes and outbox replays leave their ops in the outbox while a signal is under 90 s old, at most 5 minutes in a row (where no minute poll runs, a held op waits for the next sweep); a run's or a person's word and a probe's verdict never wait, and `queue.jsonl` says `write-held` and for whom (`tests/test_queue_start_retry.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - node-scratch-tidy-redo S11 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still dry
   only) now checks every login's and Orca profile's session registries before walking candidates (`path_parts`,

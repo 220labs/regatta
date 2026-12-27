@@ -518,12 +518,12 @@ resfiles = list(q.claims_dir().glob("*.json"))
 own(T / "calls").unlink(missing_ok=True)   # ignore the initial job load's own bootout
 real_do = q.Fleet.do
 won = []
-def start_wins(self, ops, why, defer=True):
+def start_wins(self, ops, why, defer=True, **kw):
     if why.startswith("cancel stalled claim") and not won:
         won.append(True)
         real_do(self, [{"op": "set", "key": "repo--race", "fields": {"state": "running", "session": "winner", "started": now}}],
                 "concurrent started", defer=False)
-    return real_do(self, ops, why, defer=defer)
+    return real_do(self, ops, why, defer=defer, **kw)
 with patch.object(q.Fleet, "do", start_wins), patch.dict(os.environ, DISPATCH_QUEUE_NOW=str(e["claimed_at"] + q.SWEEP + 5)):
     q.main(["sweep", *CTX])
 ok(won and (entry("race") or {}).get("state") == "running" and (entry("race") or {}).get("session") == "winner",
@@ -4368,10 +4368,10 @@ ok((entry("h2sw") or {}).get("state") == "parked" and not [ev for ev in events("
 # the landing review: the mark is written apart and never outboxed; a home that does not take it files no card and
 # leaves no mark, so the next sweep cards the park
 real_do = q.Fleet.do
-def mark_down(self, ops, why, defer=True):
+def mark_down(self, ops, why, defer=True, **kw):
     if "an unproved wake's card" in why:
         raise q.Unreachable("the home did not answer")
-    return real_do(self, ops, why, defer)
+    return real_do(self, ops, why, defer, **kw)
 with patch.object(q.Fleet, "do", mark_down):
     sweep_at(pat + q.hold_mod().WAKE_BOUND + 10)
 ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.get("branch") == e["branch"]]

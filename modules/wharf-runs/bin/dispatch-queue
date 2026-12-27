@@ -378,6 +378,14 @@ hands the claim back (`refused --start-held`, its claim_back) rather than leave 
 the cache clone, and the ref it moves after a push, holds the clone's lock: two fetches at once raced
 on the ref and read as the home being down (items 3 and 8).
 
+A waiting start goes before background writes (queue-start-first, 2026-12-26): a start that lost an ask pushes its
+host's own `refs/regatta/waiting/<host>` (WAITING_REF: a time and no job) and takes it back as it ends. The sweep's
+deferred write and a background outbox replay read every host's in the fetch that reads the queue ref, and while one
+is within WAITING_TTL they leave their ops in the outbox (`write-held` in queue.jsonl), for no more than GIVE_WAY_MAX in
+a row. A claim, a run's or a person's word, a write that parks an entry and a probe's verdict never wait; a signal that
+does not write or read changes nothing. Both bounds are judged at each attempt: where no minute poll runs (a full host,
+a scope's store), a held op waits for the next pass.
+
 Every entry leaving by removal, replacement or a finish's end is audited at the store's write boundary,
 including outbox replays: `removal-prepared` in queue.jsonl before the write, then `removed`, `replaced` or
 `tombstoned` once it lands, with the queue id, entry id, prior state and reason. A fleet event also names the
@@ -670,6 +678,16 @@ START_RETRY_PAUSE = 2    # queue-claim-dead: seconds, jittered: the first pause 
 START_CONTEND_S = 60
 START_LOST_MAX = 6
 START_PAUSE_MAX = 8      # the pause doubles per lost ask from START_RETRY_PAUSE, up to this, then jittered 0.5-1.5x
+# queue-start-first (2026-12-26): a start that lost an ask says so at refs/regatta/waiting/<host> in the store it lost
+# (its own ref, no shared lease, naming no job). The sweep's deferred write and a background outbox replay read every
+# host's in the fetch that reads the queue ref, and give way: their ops stay in the outbox
+WAITING_REF = "refs/regatta/waiting"
+WAITING_LINE = re.compile(re.escape(WAITING_REF) + r"/(\S+) waiting ([0-9]{1,12})")
+WAITING_TTL = 90         # s: an older signal counts for nothing, so a dead start's ages out
+GIVE_WAY_MAX = 5 * 60    # s: a host holds its background writes to a store no longer than this in a row
+SIGNAL_PUSH_S = 15       # s: the bound on a signal's push and on its clearing
+_SAID = {}               # url -> (store, ref, shas): the signals this process's start pushed, cleared as main() ends
+_PAST_BOUND = set()      # clones whose hold reached GIVE_WAY_MAX in this process: its later writes go on too
 NOT_QUEUED = 6           # enqueue's exit for a put the home refused every try: nothing queued, nothing scheduled
 REMOVALS_FILE = "removals.jsonl"   # S14: the queue ref's own log of departures, at its root (Fleet.write)
 REMOVALS_KEEP = 500      # lines kept: about twelve days of the fleet's departures at ~40 a day (2026-11), so on a busy
@@ -1559,6 +1577,7 @@ class Fleet:
         self.write_refused_text = ""   # that push's whole text (push_text), for the write-refused event
         self.push_out = ""          # the last failed push's whole text (push_text)
         self.contended = False      # the last do() lost the lease TRIES times while the home answered
+        self.waiting = {}           # queue-start-first: {host: at}, the signals the last fetch(signals=True) read
         self.retirements = {}       # retired.json on the queue ref, in the same lease as every claim
         self.removals = []          # S14: removals.jsonl on the queue ref, the departures any host reads
         self.leases = {}            # S1: leases.json, each key's high-water lease number {key: {n, at}}
@@ -1628,7 +1647,9 @@ class Fleet:
                     raise Unreachable("this host's queue clone is busy (another queue call held it %d s)" % wait)
                 time.sleep(0.2)
 
-    def fetch(self, timeout=30):
+    def fetch(self, timeout=30, signals=False):
+        # SIGNALS: every host's waiting signal too, into self.waiting (queue-start-first)
+        self.waiting = {}
         # 30 s, not a minute: a fetch of one small ref answers in a second or two, and a hanging home cost an
         # enqueue its whole timeout (once: _DOWN; the first review's item 10)
         down = _DOWN.get(self.down_key())
@@ -1637,14 +1658,19 @@ class Fleet:
             raise Unreachable(down[1])
         self.ensure()
         with self.locked(timeout + 15):
+            # the signals' local copies live only inside this lock: a broken one left by a killed reader fails every fetch
+            shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
             dropped = self.heal(timeout)
-            for _ in range(2):
-                r = self.git("fetch", "--no-tags", "-q", self.url, "+%s:%s" % (self.ref, self.ref), timeout=timeout)
-                if r.returncode == 0 or "cannot lock ref" not in r.stderr.lower():
-                    break
-                # under the clone's lock no writer of it runs: a ref lock left behind is a killed fetch's
-                for lk in (self.clone / (self.ref + ".lock"), self.clone / "packed-refs.lock"):
-                    lk.unlink(missing_ok=True)
+            r = self.signals_fetch(timeout) if signals else None
+            # signals that will not fetch cost today's fetch, never the read; a timeout is the home's, not asked twice
+            if r is None or r.returncode not in (0, 124):
+                for _ in range(2):
+                    r = self.git("fetch", "--no-tags", "-q", self.url, "+%s:%s" % (self.ref, self.ref), timeout=timeout)
+                    if r.returncode == 0 or "cannot lock ref" not in r.stderr.lower():
+                        break
+                    # under the clone's lock no writer of it runs: a ref lock left behind is a killed fetch's
+                    for lk in (self.clone / (self.ref + ".lock"), self.clone / "packed-refs.lock"):
+                        lk.unlink(missing_ok=True)
             answered = r.returncode == 0 or "couldn't find remote ref" in r.stderr.lower()
             if r.returncode == 0:
                 self.mend(timeout)
@@ -1661,6 +1687,65 @@ class Fleet:
         self.offline = (r.stderr.strip().splitlines() or ["git fetch exit %d" % r.returncode])[-1][:200]
         _DOWN[self.down_key()] = (time.monotonic(), self.offline)
         raise Unreachable(self.offline)
+
+    def signals_fetch(self, timeout):
+        """The queue ref and every host's waiting signal in one fetch, under the caller's lock; self.waiting is filled
+        from the refs that read, and their local copies go again."""
+        r = self.git("fetch", "--no-tags", "-q", self.url, "+%s:%s" % (self.ref, self.ref),
+                     "+%s/*:%s/*" % (WAITING_REF, WAITING_REF), timeout=timeout)
+        if r.returncode == 0:
+            refs = self.gitb("for-each-ref", "--format=%(refname) %(contents:subject)", WAITING_REF, timeout=timeout)
+            listed = refs.stdout.decode("utf-8", "replace") if refs.returncode == 0 else ""   # no UTF-8 reads as no signal
+            said = (WAITING_LINE.fullmatch(x) for x in listed.splitlines())
+            self.waiting = {m[1]: int(m[2]) for m in said if m}
+        shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
+        return r
+
+    def say_waiting(self):
+        """A start that lost an ask tells this store's background writes: this host's own ref, forced. Never raises:
+        unsaid, everything is as it was."""
+        ref = "%s/%s" % (WAITING_REF, row_name(host_name()))
+        try:
+            tree = _sha(self.git("mktree", input=""), "the signal's tree")
+            sha = _sha(self.git("commit-tree", tree, "-m", "waiting %d\n\nwrite %s" % (now(), uuid.uuid4().hex)),
+                       "the waiting signal")
+            shas = _SAID[self.url][2] if self.url in _SAID else []
+            shas.append(sha)   # first: a push that timed out may have landed
+            _SAID[self.url] = (self, ref, shas)
+            r = self.git("push", "--porcelain", self.url, "+%s:%s" % (sha, ref), timeout=SIGNAL_PUSH_S)
+            if r.returncode:
+                event("waiting-unsaid", store=self.name, why=push_text(r.stdout + r.stderr)[:300])
+            else:
+                del shas[:-1]   # the ref holds this one
+        except Exception as x:  # noqa: BLE001  # cq: broad-except a signal never changes a start's verdict
+            event("waiting-unsaid", store=self.name, why=str(x)[:300])
+
+    def give_way_to(self):
+        """The hosts whose waiting start this background write gives way to, [] to go on: a signal within WAITING_TTL,
+        and less than GIVE_WAY_MAX since the first write held in a row (a file beside the clone, which speaks only
+        while the outbox still holds something: held ops another road wrote end the row). A file that does not read or
+        write holds nothing."""
+        t = now()
+        hosts = sorted(h for h, at in self.waiting.items() if abs(t - at) <= WAITING_TTL)
+        mark = self.clone.parent / "held-since"
+        try:
+            if not hosts:
+                mark.unlink(missing_ok=True)
+                return []
+            if self.clone in _PAST_BOUND:
+                return []
+            try:
+                since = int(mark.read_text()) if self.ob_files() else None
+            except (FileNotFoundError, ValueError):
+                since = None
+            if since is None or since > t:
+                mark.write_text("%d\n" % t)
+            elif t - since >= GIVE_WAY_MAX:
+                _PAST_BOUND.add(self.clone)   # the mark stays: a write that loses its lease now is not held anew
+                return []
+        except OSError:
+            return []
+        return hosts
 
     def down_key(self):
         """The key of this store's down mark in _DOWN: the url, shared by the queue's and the hosts' ref as before;
@@ -2447,20 +2532,24 @@ class Fleet:
         except Unreachable as e:
             return self.with_outbox(self.read(self.cached(), cached=True)), str(e)
 
-    def do(self, ops, why, defer=True):
+    def do(self, ops, why, defer=True, give_way=False):
         """Apply OPS in one CAS round; [result per op]. Unreachable or contended thrice: the ops that
         change something go to the outbox (defer) and the results are the offline view's; with defer
-        False, Unreachable instead — a claim never rests on a write the home has not taken."""
+        False, Unreachable instead — a claim never rests on a write the home has not taken.
+        GIVE_WAY, a background write whose ops are kept (deferred, or an outbox replay's): a waiting start
+        (give_way_to) ends the round as an unreachable home does. Only where every op is the sweep's own, never a
+        run's or a person's word, and none parks an entry (that card is this pass's alone to file)."""
         last = ""
         whole = ""   # the last failed push's whole text, when a push is why this round ended
         self.write_refused = None
         self.write_refused_text = ""
         self.contended, self.minted, self.copy_down = False, {}, None
         mark_ops(ops)
+        give_way = give_way and all(o["actor"] == "sweep" and o.get("op") not in ("claim", "finish-result", REDRIVE) for o in ops)
         _FRESH.pop(self.url, None)
         for i in range(TRIES):
             try:
-                base = self.fetch()
+                base = self.fetch(signals=True) if give_way else self.fetch()
                 entries = self.read(base)
                 hbase = None
                 # A host may have returned while a retirement lost its previous lease.
@@ -2492,6 +2581,12 @@ class Fleet:
             if not any(c for c, _ in res):
                 _FRESH[self.url] = (time.monotonic(), json.dumps(entries), json.dumps(self.retirements))
                 return [r for _, r in res]
+            waiting = self.give_way_to() if give_way and not parks(ops, res) else []
+            if waiting:
+                last, whole = "held: a start is waiting on %s" % ", ".join(waiting), ""
+                self.offline = last
+                event("write-held", store=self.name, why=why, ops=[o.get("op") for o in ops], **{"for": waiting})
+                break
             guard, self.last_try = None, i == TRIES - 1   # last_try: read once, by the push (work_guard)
             self.removals = removal_log(self.removals, departures, why, self.name)
             # S1: this round's moves, built from this round's read alone, so a round that loses the lease leaves no line
@@ -2533,6 +2628,10 @@ class Fleet:
             # with no word of the outbox (the fourth review's item 11)
             self.contended = True
             self.offline = "the lease lost %d times (other hosts writing): %s" % (TRIES, (last.splitlines() or [""])[-1][:160])
+        return self.unwritten(ops, why, defer, last, whole)
+
+    def unwritten(self, ops, why, defer, last, whole):
+        """do()'s answer for OPS no round wrote (LAST why, WHOLE the push's words): into the outbox, or Unreachable."""
         if not defer or any(op.get("op") in ("claim", REDRIVE) for op in ops):
             # A cached register cannot prove this host was not retired since the last fetch,
             # even for an entry only its own outbox holds. Claims always need the home's CAS.
@@ -2547,6 +2646,25 @@ class Fleet:
             out.append(r)
         event("outbox", ops=[o.get("op") for o in ops], why=why, error=push_text(last), **({"push": whole} if whole and whole != push_text(last) else {}))
         return out
+
+
+def parks(ops, res):
+    """True when this round's judgement RES ([(changed, result)]) of OPS parks an entry."""
+    return any(changed and (r == PARKED or _as_dict(o.get("fields")).get("state") == PARKED) for o, (changed, r) in zip(ops, res))
+
+
+def waiting_clear():
+    """The signals this process's start pushed, taken back as it ends (it won or gave up), each only while its ref still
+    holds one of this process's (a sibling start's newer one stays). One that does not go ages out. Never raises."""
+    while _SAID:
+        _, (s, ref, shas) = _SAID.popitem()
+        try:
+            for sha in reversed(shas):   # an earlier one only when a later push did not land: the lease is refused (1)
+                if s.git("push", "--porcelain", "--force-with-lease=%s:%s" % (ref, sha), s.url, ":%s" % ref,
+                         timeout=SIGNAL_PUSH_S).returncode != 1:
+                    break
+        except Exception as x:  # noqa: BLE001  # cq: broad-except runs as main() ends: it never replaces the exit code
+            event("waiting-unsaid", store=s.name, why=str(x)[:300])
 
 
 def tug_change(s: Any, change: Any, why: str) -> dict[str, Any]:
@@ -10782,7 +10900,8 @@ def land_write(s, op, h):
     answer leaves the op in the outbox, as a finish's put is left: its cond names the very park and try, so its replay
     lands that one or nothing, and flush drops one a day old: its park stays built, judged again while it has tries."""
     try:
-        got = (s.do([op], "sweep by %s: the lander's put" % h) or [None])[0]
+        way = {"give_way": True} if isinstance(s, Fleet) else {}
+        got = (s.do([op], "sweep by %s: the lander's put" % h, **way) or [None])[0]
     except (Unreachable, Torn) as x:
         got = "the queue did not take it (%s)" % type(x).__name__
     if got != "queued":
@@ -14306,7 +14425,7 @@ def outbox_only(key):
     return any(o.get("op") == "put" and o.get("key") == key for o in outbox_ops())
 
 
-def flush(fleet, ready=(), replay=False):
+def flush(fleet, ready=(), replay=False, give_way=False):
     """The outbox in one CAS round, oldest first, each op as conditional as when it was written. A put
     older than OUTBOX_TTL is kept in the outbox's kept/ folder with a card (R15), never written onto a branch that
     has moved on since. A
@@ -14314,7 +14433,8 @@ def flush(fleet, ready=(), replay=False):
     host that claims the entry finds the cut run's work; READY names outbox files the verb proved so now.
     [(op, result)] of the ops the home answered ([] when none was sent): an op that came back stale is
     kept under kept/ with a card (S3), never deleted, and a caller waiting on its own put reads why (S2a's landing
-    review, item 5)."""
+    review, item 5). GIVE_WAY, a background replay (the sweep's, the poll's): a waiting start leaves the sweep's own
+    ops where they are for the next pass (Fleet.do)."""
     files = fleet.ob_files()
     if not files:
         return []
@@ -14364,7 +14484,7 @@ def flush(fleet, ready=(), replay=False):
     for op in ops:
         mark_ops([op], legacy_actor(op))   # an op an older writer left: never the replaying caller's word
     try:
-        res = fleet.do(ops, "outbox of %s" % host_name(), defer=False)
+        res = fleet.do(ops, "outbox of %s" % host_name(), defer=False, **({"give_way": True} if give_way else {}))
     except (Unreachable, Torn):   # a torn ref: the outbox waits, and the caller's own read says so
         return []
     for p, op, r in zip(keep, ops, res):
@@ -14427,6 +14547,7 @@ def flush_canaries(fleet: Any, budget: float = 0) -> list[tuple[dict[str, Any], 
             canary_event("canary-dropped", fleet, op, why="unsent for %d min: the next sweep probes again" % (CANARY_FRESH // 60))
         else:
             try:
+                # never gives way to a waiting start: a verdict past CANARY_FRESH is deleted, so a hold could lose it
                 r = canary_do(fleet, op, "outbox of %s" % host_name(), end)
             except Unreachable:
                 break
@@ -16173,7 +16294,7 @@ def _wip_check_subject(a: argparse.Namespace) -> tuple:
         try:
             s, k = split_qid(a.qid)
             if isinstance(s, (Fleet, Scope)):
-                flush(s)
+                flush(s, give_way=True)
             entries, _ = s.view()
             qe = entries.get(k) if isinstance(entries, dict) else None
         except (Refused, Torn, Unreachable, OSError):
@@ -20915,7 +21036,8 @@ def say_room_card(s: Any, h: str, mark: dict[str, Any], e: dict[str, Any], why: 
         # by the wait alone, whatever became of the entry meanwhile, and outboxed: one lost write would silence every host
         op = {"op": "set", "key": mark["key"], "fields": {"no_room": dict(said, carded=None)}, "cond": {"no_room": said}}
         try:
-            got = str((s.do([op], "sweep by %s: a landing's card for room was not filed" % h) or [None])[0])
+            way = {"give_way": True} if isinstance(s, Fleet) else {}
+            got = str((s.do([op], "sweep by %s: a landing's card for room was not filed" % h, **way) or [None])[0])
         except (Unreachable, Torn) as x:
             got = "%s: %s" % (type(x).__name__, x)
         if got != "set":
@@ -23379,6 +23501,12 @@ def start_retry(s, x, what, qid, down=True):
         return False
     event("start-retry", key=qid, host=host_name(), what=what, why=push_text(str(x))[:300],
           lost=tl["lost"], spent=round(t - t0, 1))
+    if lost and isinstance(s, Fleet):   # queue-start-first: the background writes give this start way
+        t1 = time.monotonic()
+        s.say_waiting()
+        said = time.monotonic() - t1
+        tl["ask_s"] += max(0.0, said - pause)   # past the pause, the signal's time is no wait of the contention budget's
+        pause = max(0.0, pause - said)
     time.sleep(pause)
     return True
 
@@ -23448,7 +23576,7 @@ def drop_outbox_put(k, eid, d=None):
 def cmd_claim(a, ctx):
     for s in stores():
         if isinstance(s, Fleet):
-            flush(s)
+            flush(s, give_way=True)
     for qid, label, log in claim(ctx):
         print("claimed %s: job %s, log %s" % (qid, label, log))
     poll_tend(ctx, closed=retired_skip())
@@ -25716,7 +25844,7 @@ def kicks_mid_pass(ctx, h):
     for s in stores():
         if isinstance(s, Fleet):
             try:
-                flush(s)
+                flush(s, give_way=True)
             except (Unreachable, Torn):   # as the pass's own loop: a torn ref skips the flush, not the claim
                 pass
     got = claim(ctx)
@@ -25801,7 +25929,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             early = _sweep_collect(s) if _clone_ready(s) and _disk_low(s.clone) else None
             _lift_down(s, early)
             try:
-                n = len(flush(s, replay=True)) + len(flush_canaries(s))   # a verdict kept before the mode changed
+                n = len(flush(s, replay=True, give_way=True)) + len(flush_canaries(s))   # a verdict kept before the mode changed
             except (Unreachable, Torn) as x:
                 event("sweep-unreachable", store=s.name, why=str(x))
                 continue
@@ -25864,7 +25992,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             if isinstance(s, Fleet):
                 if retirement_error is not None and open_fleet(s):
                     raise Torn(retirement_error)
-                flush(s, replay=True)
+                flush(s, replay=True, give_way=True)
             entries = s.entries()
         except (Unreachable, Torn) as x:
             print("queue unreachable (%s): %s" % (s.name, x))
@@ -26438,7 +26566,10 @@ def _sweep(a, ctx, vendor_rescued=()):
                     event("arm-redraw-dropped" if o.get("drawn") else "arm-stamp-dropped" if "arm_busy_since" in o["fields"] else "no-carrier-dropped" if o.get("no_carrier") else "owed-redraw-dropped" if o.get("owed") else "stranded-op-dropped", key=o["qid"], host=h, redraw=bool(o.get("redraw")), why=str(x))
         if ops or done:
             if ops:
-                done += zip(ops, s.do(ops, "sweep by %s" % h) or [])
+                way = {"give_way": True} if isinstance(s, Fleet) else {}
+                if way:   # what this pass's replay left held goes first: replayed later, it would undo this batch
+                    flush(s, give_way=True)
+                done += zip(ops, s.do(ops, "sweep by %s" % h, **way) or [])
             post = None
             for o, r in done:
                 if o.get("said") and r == "set":   # a laptop's reroute, said once its write landed (laptop_prefer)
@@ -31960,7 +32091,7 @@ def _has_reads(listed):
                 s = todo.pop(0)
                 try:
                     if isinstance(s, Fleet):
-                        flush(s)
+                        flush(s, give_way=True)
                     got.append((s, apply_all(s.entries(), s.ob_ops()) if isinstance(s, Fleet) else s.entries(), None))
                 except (Unreachable, Torn) as x:
                     got.append((s, None, x))
@@ -32814,7 +32945,7 @@ def cmd_poll(a, ctx):
     holds, t = admission_holds(), now()
     if sha != f.fetched_tip() or outbox_files() or any(not claimable(e, h, fleet=True, floor=floors) and not admission_held(
             "%s:%s" % (f.name, k), e, t, holds) for k, e in seen.items()):
-        flush(f)
+        flush(f, give_way=True)
         flush_canaries(f)
         ctx.after_cached = True   # S9: the poll's claim reuses a young after hold (after_holds)
         # the row sampled only when this pass claimed: an idle host's pass on each ref move would otherwise start the
@@ -34933,6 +35064,7 @@ def main(argv=None):
         print("dispatch-queue: %s failed (%s: %s) — could not tell" % (a.verb, type(x).__name__, x), file=sys.stderr)
         return 4 if getattr(a, "cached_code", False) else 5   # there 5 says a cached read, which a crash is not
     finally:
+        waiting_clear()
         _COMMAND[0] = outer
 
 
