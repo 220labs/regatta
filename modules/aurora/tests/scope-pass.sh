@@ -20,7 +20,8 @@ S="$D/bin/scope-pass"; W="$D/bin/weekly-run"
 T="$(mktemp -d)" && [ -n "$T" ] && T="$(cd "$T" && pwd -P)" || exit 2
 cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
 trap '[ -n "${KEEP:-}" ] || rm -rf "$T"' EXIT; [ -n "${KEEP:-}" ] && echo "scratch $T"
-for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+for v in $(env | sed -n 's/^\(REGATTA[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CLAUDE[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ATLAS[A-Za-z0-9_]*\)=.*/\1/p; s/^\(WEEKLY[A-Za-z0-9_]*\)=.*/\1/p; s/^\(GATE_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(ACCOUNT[A-Za-z0-9_]*\)=.*/\1/p; s/^\(DISPATCH[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+unset TENANTS_FILE CLOCK_CANARY_DIR DRAIN_HOST SECRETS_DIR SSH_CONNECTION
 export HOME="$T/u" REGATTA_CONFIG="$T/config" ACCOUNTS_FILE="$T/no-accounts.json" CLAUDE_REPOS_JSON="$T/repos.json" \
        WEEKLY_LOG_DIR="$T/logs" SCOPE_PASS_COMMIT="$T/kc" SCOPE_PASS_PR="$T/pr" \
        GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
@@ -1197,7 +1198,8 @@ out=$("$W" aurora --scope node --dry-run); check $? 0 "--dry-run: exit 0"
 echo "$out" | grep -q "recorded today, waiting on its pull request"; check $? 0 "  says the pass is recorded today and waits on its pull request (proof 5, not landed)"
 echo "$out" | grep -qE '^  2 dream +claude -p "/aurora dream --scope node" from '"$P/node-knowledge"' \(confidential: yes\)'; check $? 0 "  the session from the anchor"
 "$W" aurora --scope node; check "$? $(grep -c 'already, before this run' "$lg")" "0 1" "a real run on a landed day: its proof, no session"
-check "$("$W" aurora --scope pub --dry-run | grep -c '^  1 login   the one this run starts on (the scope names none)$')" 1 "  a scope with no login: the login line reads plainly"
+check "$("$W" aurora --scope node --dry-run | grep -c '^  1 login   the one this run starts on (the scope names none)$')" 1 "  a confidential scope with no login: does not walk open logins"
+check "$("$W" aurora --scope pub --dry-run | grep -cF "  1 login   account pick --room fable --repo $P/pub-knowledge (open scope; the scope names none; allowed on scope repos, vault and layer)")" 1 "  an open scope with no login: walks account pick --room fable"
 out=$("$W" aurora --scope np --dry-run); check "$? $(echo "$out" | grep -c 'refused: scope np is not ready — dreams/ is not in')" "1 1" "a scope not ready: refused in one line"
 out=$("$W" aurora --scope 'x;y' 2>&1); check "$?" 2 "a scope name that is no name: exit 2"
 out=$("$W" sextant --scope pub 2>&1); check "$?" 2 "--scope is aurora's alone"
@@ -1210,6 +1212,7 @@ mkdir -p "\$a/dreams"
 printf '# Dream — %s — %s\n\nP1. x — AGENTS.md\nP2. y — TODO.md\n' "\$s" "\$d" > "\$a/dreams/\$d.md"
 printf '# Upstream — %s — %s (1 lines)\n\nU1. %s — rules/x.md\n' "\$s" "\$d" "\${FAKE_LINE:-A generalised line}" > "\$a/dreams/\$d-upstream.md"
 echo "CONFIG=\${CLAUDE_CONFIG_DIR:-default} SECTIONS=\$sections PWD=\$PWD" >> "$T/sessions.log"
+[ -n "\${FAKE_EXTRA_LOG:-}" ] && { printf 'CONFIG=%s TOKEN=%s\n' "\${CLAUDE_CONFIG_DIR:-default}" "\${CLAUDE_CODE_OAUTH_TOKEN:-unset}" > "\$FAKE_EXTRA_LOG"; printf '%s\n' "\${WEEKLY_ALLOWED:-}" > "\$FAKE_EXTRA_LOG.allowed"; }
 [ "\${FAKE_STEP:-record}" = record ] && "$S" record "\$s"
 true
 EOF
@@ -1353,7 +1356,8 @@ p = sys.argv[1]; d = json.load(open(p)); d["scopes"]["seat"]["confidential"] = F
 json.dump(d, open(p, "w"))
 PY
 CLAUDE_CONFIG_DIR="$T/caller-dir" WEEKLY_ACCOUNT="$T/acct" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
-check "$(cat "$T/acct.args")" "pick --repo $P/node-knowledge --json" "account pick --repo <anchor>"
+check "$(cat "$T/acct.args")" "pick --repo $P/node-knowledge --json" "account pick --repo <anchor> (named scope omits --room fable)"
+check "$("$W" aurora --scope seat --dry-run | grep -cF "  1 login   seat-login, by account pick --repo $P/node-knowledge")" 1 "  named scope dry-run omits --room fable"
 check "$(grep 'SECTIONS=dream --scope seat' "$T/sessions.log" | tail -1 | cut -d' ' -f1)" "CONFIG=$T/seat-dir" "  an open scope runs in the copy's picked login after a Drive timeout, never the caller's login"
 grep -q '== account stderr: .*Drive config read timed out' "$lg"; check $? 0 "  the timeout warning stays in the log, outside the parsed JSON"
 
@@ -1399,11 +1403,13 @@ printf 'xhigh\n' > "$(cfg_own aurora/scope-pass-effort)"
 printf 'acct-g\n' > "$(cfg_own aurora/scope-pass-account)"
 lg="$T/logs/$day-aurora-pub.log"
 out=$("$W" aurora --scope pub --dry-run); check $? 0 "--dry-run with a vendor named: exit 0"
+echo "$out" | grep -qF "  1 login   acct-g, by aurora/scope-pass-account (agy)"; check $? 0 "  its login line names the login the key gives harness"
 echo "$out" | grep -qF "  2 dream   agy, model gemini-4-neon-xhigh, effort xhigh, login acct-g: harness run --harness agy --mode pass from $P/pub-knowledge"
 check $? 0 "  names the harness, the model, the effort and the login, and the road it starts"
 unpub; rm -f "$lg" "$T/harness.log"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+printf '#!/bin/sh\necho "{\\"skipped\\": [[\\"acct-a\\", \\"week 100%% >= 90%%\\"]]}"\nexit 3\n' > "$T/acct-full"; chmod +x "$T/acct-full"
 REGATTA_BUILD_AGENT= CODEX_THREAD_ID= CODEX_SESSION_ID= AGY_SESSION_ID= ANTIGRAVITY_CONVERSATION_ID= GEMINI_SESSION_ID= CLAUDE_CODE_SESSION_ID=typed \
-  CLAUDE_CODE_OAUTH_TOKEN=tk WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+  CLAUDE_CODE_OAUTH_TOKEN=tk WEEKLY_ACCOUNT="$T/acct-full" WEEKLY_HARNESS="$T/fake-harness" WEEKLY_PASS_POLL=0.2 WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
 check "$?" 1 "a pass on agy in an anchor nothing lands from: exit 1, as on Claude"
 check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no Claude session started"
 check "$(grep '^ARGS ' "$T/harness.log" | sed 's/--timeout [0-9]*/--timeout N/')" "ARGS run --harness agy --mode pass --cwd $P/pub-knowledge --prompt-file $T/logs/$day-aurora-pub.pass-prompt.md --name evolve-pub --json --timeout N --model gemini-4-neon-xhigh --effort xhigh --account acct-g --account-why aurora/scope-pass-account" \
@@ -1481,5 +1487,518 @@ printf 'claude\n' > "$(cfg_own aurora/scope-pass-harness)"
 out=$("$W" aurora --scope pub --dry-run); echo "$out" | grep -qF '  2 dream   claude -p "/aurora dream --scope pub"'; check $? 0 "  claude: the claude -p pass, as before"
 rm -f "$(cfg_own aurora/scope-pass-harness)" "$(cfg_own aurora/scope-pass-model)" "$(cfg_own aurora/scope-pass-effort)"
 out=$("$W" aurora --scope pub --dry-run); echo "$out" | grep -qF '  2 dream   claude -p "/aurora dream --scope pub"'; check $? 0 "  no key: the claude -p pass"
+
+echo "weekly-run --scope: open-scope login walk (evolve-any-node S3)"
+# 1. Open scope walks account pick --room fable to a non-default login with room and verifies account allowed across
+#    scope repos and vault; caller's exhausted dir and token are replaced, picked/skipped logins named in the log, and
+#    the picked dir's skill tools are allowed.
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick)
+    echo "\$*" > "$T/acct-walk.args"
+    printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}, "reason": "week 12%% < 90%%", "skipped": [["acct-a", "week 100%% >= 90%%"]]}\n' "$T"
+    ;;
+  allowed)
+    echo "\${CLAUDE_CONFIG_DIR:-default} \$2" >> "$T/acct-walk.allowed"
+    exit 0
+    ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra" "$T/extra.allowed" "$T/acct-walk.args" "$T/acct-walk.allowed"
+CLAUDE_CONFIG_DIR="$T/caller-exhausted" CLAUDE_CODE_OAUTH_TOKEN=oldtk FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/acct-walk.args")" "pick --room fable --repo $P/pub-knowledge --json" "open scope: calls account pick --room fable --repo <anchor> --json"
+grep -qF "$T/acct-b-dir $V" "$T/acct-walk.allowed"; check $? 0 "  verifies account allowed on the vault under the picked dir"
+grep -qF "$T/acct-b-dir $P/open" "$T/acct-walk.allowed"; check $? 0 "  verifies account allowed on non-anchor scope members"
+check "$(cat "$T/extra")" "CONFIG=$T/acct-b-dir TOKEN=unset" "  runs on the picked login's dir and drops inherited token"
+grep -qF "== account acct-b ($T/acct-b-dir): week 12% < 90%" "$lg"; check $? 0 "  log names the login taken and its reason"
+grep -qF "== account skipped: acct-a: week 100% >= 90%" "$lg"; check $? 0 "  log notes the skipped login"
+grep -qF "Bash($T/acct-b-dir/skills/aurora/../../bin/weekly-run where)" "$T/extra.allowed"; check $? 0 "  picked dir's weekly-run where is allowed"
+grep -qF "Bash($T/acct-b-dir/skills/aurora/../../bin/memory-diff:*)" "$T/extra.allowed"; check $? 0 "  picked dir's memory-diff is allowed"
+
+# 2. Pick returns default dir (env: {}): unsets caller's CLAUDE_CONFIG_DIR (for allowed check and session) and allows the default dir's skill tools
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick) printf '{"account": "acct-a", "env": {}, "reason": "week 8%% < 95%%"}\n' ;;
+  allowed) echo "\${CLAUDE_CONFIG_DIR:-default} \$2" >> "$T/acct-walk.allowed"; exit 0 ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra" "$T/extra.allowed" "$T/acct-walk.allowed"
+CLAUDE_CONFIG_DIR="$T/caller-other" CLAUDE_CODE_OAUTH_TOKEN=oldtk FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=default TOKEN=unset" "picked default row: unsets caller's CLAUDE_CONFIG_DIR and token"
+grep -qF "default $V" "$T/acct-walk.allowed"; check $? 0 "  checks account allowed with CLAUDE_CONFIG_DIR unset for the default row"
+grep -qF "== account acct-a: week 8% < 95%" "$lg"; check $? 0 "  log names the default login taken"
+grep -qF "Bash($T/u/.claude/skills/aurora/../../bin/weekly-run where)" "$T/extra.allowed"; check $? 0 "  default dir's weekly-run where is allowed"
+
+# 3. Pick returns a token login: reads token_file into CLAUDE_CODE_OAUTH_TOKEN (never logged); bad token file refuses
+printf 'tk42\n' > "$T/tok-good"
+tf="$T/tok-good"
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick) printf '{"account": "acct-tok", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-tok-dir"}, "token_file": "%s", "reason": "week 5%% < 90%%"}\n' "$T" "$tf" ;;
+  allowed) exit 0 ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra"
+FAKE_EXTRA_LOG="$T/extra" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/acct-tok-dir TOKEN=tk42" "picked token row: exports token from token_file"
+check "$(grep -c 'tk42' "$lg")" 0 "  never prints the token in the log"
+grep -qF "== account acct-tok ($T/acct-tok-dir): week 5% < 90%" "$lg"; check $? 0 "  log names the token login"
+printf '   \n' > "$T/tok-good"
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "empty token file: exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started"
+grep -qF "FAILED scope pub $day: its login acct-tok's token does not read" "$lg"; check $? 0 "  FAILED names the picked login"
+printf 'tk42 extra\n' > "$T/tok-good"
+unpub; rm -f "$lg"
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "whitespace in token file: exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started on malformed token"
+
+# 4. Exit 3 (no login with room): refuses, never borrows the clock session's login, keeps reasons out of bulletin
+printf '#!/bin/sh\necho "{\\"account\\": null, \\"skipped\\": [[\\"acct-a\\", \\"week 100%% >= 90%%\\"], [\\"acct-b\\", \\"5h 100%% >= 80%%\\"]]}"\nexit 3\n' > "$T/acct-walk"
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log"); b0=$(wc -l < "$V/bulletin.md")
+CLAUDE_CONFIG_DIR="$T/caller-exhausted" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "exit 3 (all logins full): exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started on exhausted clock login"
+grep -qF "FAILED scope pub $day: no account may run it now (acct-a: week 100% >= 90%; acct-b: 5h 100% >= 80%)" "$lg"; check $? 0 "  FAILED in log with each skipped reason"
+check "$(( $(wc -l < "$V/bulletin.md") - b0 )) $(grep -c '5h 100%' "$V/bulletin.md")" "1 0" "  one bulletin line, skipped details kept in log alone"
+
+# 4b. A login tenancy rejects is only a candidate: picked with --no-notes, and the accepted one picked again without it.
+#     With no other login the refusal names the rejected one and account's warning, never its raw JSON.
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick)
+    echo "\$*" >> "$T/acct-walk.args"
+    case "\$*" in
+      *"--skip acct-emp"*)
+        if [ -e "$T/acct-walk.only" ]; then
+          echo "account: logins.json: Drive config read timed out" >&2
+          echo '{"account": null, "skipped": [["acct-emp", "skipped (--skip)"]]}'; exit 3
+        fi
+        printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}}\n' "$T" ;;
+      *) printf '{"account": "acct-emp", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-emp-dir"}}\n' "$T" ;;
+    esac ;;
+  allowed) case "\$CLAUDE_CONFIG_DIR" in *acct-emp-dir) echo "vault is off acct-emp: tenants"; exit 1 ;; esac ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra" "$T/acct-walk.args" "$T/acct-walk.only"
+FAKE_EXTRA_LOG="$T/extra" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+pick="pick --room fable --repo $P/pub-knowledge --json"
+check "$(cat "$T/acct-walk.args")" "$(printf '%s\n' "$pick --no-notes" "$pick --no-notes --skip acct-emp" "$pick --skip acct-emp")" \
+  "candidates are picked with --no-notes, the accepted login again without it"
+check "$(cat "$T/extra")" "CONFIG=$T/acct-b-dir TOKEN=unset" "  runs on the accepted login"
+: > "$T/acct-walk.only"; unpub; rm -f "$lg"
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "every login rejected by tenancy: exit 1"
+grep -qF "no account may run it now (acct-emp: vault is off acct-emp: tenants; account: logins.json: Drive config read timed out)" "$lg"
+check $? 0 "  FAILED names the rejected login and the warning, no raw JSON"
+
+# 4c. The second, noted pick answers another login (its own paths are checked, and it is the one used) or none (refused).
+#     account's standing warnings are logged once, and a failure quotes the last stderr line, where the cause stands.
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick)
+    case "\$*" in
+      *--no-notes*) printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}}\n' "$T" ;;
+      *) [ ! -e "$T/acct-walk.full" ] || { echo '{"account": null, "skipped": [["acct-b", "week 91% >= 90%"]]}'; exit 3; }
+         printf '{"account": "acct-c", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-c-dir"}}\n' "$T" ;;
+    esac ;;
+  allowed)
+    echo "account: budgets.json names a login no row has" >&2
+    echo "\$CLAUDE_CONFIG_DIR \$2" >> "$T/acct-walk.allowed"
+    [ ! -e "$T/acct-walk.crash" ] || { echo "ImportError: the cause" >&2; exit 1; } ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra" "$T/acct-walk.allowed" "$T/acct-walk.full" "$T/acct-walk.crash"
+FAKE_EXTRA_LOG="$T/extra" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/acct-c-dir TOKEN=unset" "the noted pick answers another login: runs on that one"
+grep -qF "$T/acct-c-dir $V" "$T/acct-walk.allowed"; check $? 0 "  its own paths were checked"
+check "$(grep -c 'budgets.json names' "$lg")" 1 "  account allowed's standing warning is logged once"
+: > "$T/acct-walk.full"; unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "the noted pick finds no room: exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started"
+rm -f "$T/acct-walk.full"; : > "$T/acct-walk.crash"; unpub; rm -f "$lg"
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "account allowed crashes after a warning: exit 1"
+grep -qF "account allowed failed for acct-b (ImportError: the cause)" "$lg"; check $? 0 "  FAILED quotes the cause, not the warning"
+
+# 5. Exit 4 (no registry on this host): falls back to the login this run started on
+printf '#!/bin/sh\necho "account: no registry at %s/no-accounts.json" >&2\nexit 4\n' "$T" > "$T/acct-walk"
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra"
+CLAUDE_CONFIG_DIR="$T/caller-start" FAKE_EXTRA_LOG="$T/extra" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra" | cut -d' ' -f1)" "CONFIG=$T/caller-start" "exit 4 (no registry): runs on the login it started on"
+grep -qF "== account: no account registry here — the login this run was started with" "$lg"; check $? 0 "  log notes absent registry"
+
+# 6. Crashed pick (exit 1 / torn registry / bad JSON) or crashed account allowed: refuses, never borrows clock login
+printf '#!/bin/sh\necho "account: accounts.json is not valid JSON: bad" >&2\nexit 1\n' > "$T/acct-walk"
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log"); b0=$(wc -l < "$V/bulletin.md")
+CLAUDE_CONFIG_DIR="$T/caller-start" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "crashed account pick (exit 1): exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started"
+grep -qF "FAILED scope pub $day: account pick failed — no login selected (account: accounts.json is not valid JSON: bad)" "$lg"; check $? 0 "  FAILED quotes stderr reason in log"
+check "$(( $(wc -l < "$V/bulletin.md") - b0 )) $(grep -c 'not valid JSON' "$V/bulletin.md")" "1 0" "  one bulletin line, stderr kept in log alone"
+printf '#!/bin/sh\necho "not json"\n' > "$T/acct-walk"; chmod +x "$T/acct-walk"
+unpub; rm -f "$lg"
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "malformed JSON from account pick: exit 1"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started on malformed JSON"
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick) printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}}\n' "$T" ;;
+  allowed) echo "account: tenants.json is not readable JSON" >&2; exit 1 ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg"
+WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "crashed account allowed: exit 1 (fail closed)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started when account allowed fails"
+grep -qF "FAILED scope pub $day: account allowed failed for acct-b (account: tenants.json is not readable JSON)" "$lg"; check $? 0 "  FAILED quotes allowed error"
+
+# 7. Optional lighthouse peer absent (aurora + regatta alone, no lighthouse beside them): falls back to caller's login
+mkdir -p "$T/mods-nolh"; cp -R "$D" "$T/mods-nolh/aurora"; cp -R "$D/../regatta" "$T/mods-nolh/regatta"
+unpub; rm -f "$lg" "$T/extra"
+CLAUDE_CONFIG_DIR="$T/caller-peerless" FAKE_EXTRA_LOG="$T/extra" WEEKLY_CLAUDE="$T/fake-claude" "$T/mods-nolh/aurora/bin/weekly-run" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra" | cut -d' ' -f1)" "CONFIG=$T/caller-peerless" "lighthouse absent: runs on the login it started on"
+grep -qF "== account: no account tool here — the login this run was started with" "$lg"; check $? 0 "  log notes absent account tool"
+
+# 8. Confidential scope naming no login: still does not walk open logins
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+echo "called" > "$T/acct-node.called"
+printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}}\n' "$T"
+EOF
+chmod +x "$T/acct-walk"
+unrecord "$P/node-knowledge"; rm -f "$P/node-knowledge/dreams/$day"* "$T/acct-node.called" "$T/logs/$day-aurora-node.log"
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/node.md; git -C "$V" commit -qam "undo node for s3" > /dev/null 2>&1; true
+CLAUDE_CONFIG_DIR="$T/caller-node" WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope node > /dev/null 2>&1
+check "$([ -e "$T/acct-node.called" ] && echo called || echo skipped)" skipped "confidential scope naming no login: never walks account pick"
+grep -qF "== account: the one this run started on (scope node names none)" "$T/logs/$day-aurora-node.log"; check $? 0 "  the run reached the login step"
+
+# 9. Real lighthouse account tool end-to-end (--room fable): walks past non-Fable acct-pro and Fable-exhausted acct-fex
+#    to acct-fok with Fable room (zero network)
+mkdir -p "$T/real-pro" "$T/real-fex" "$T/real-fok"
+python3 - "$T" <<'PY'
+import json, os, sys, time
+t = sys.argv[1]; now = time.time()
+reg = {"accounts": [
+    {"label": "acct-pro", "provider": "claude", "home": os.path.join(t, "real-pro"), "enabled": True, "rules": {"week_max": 90}},
+    {"label": "acct-fex", "provider": "claude", "home": os.path.join(t, "real-fex"), "enabled": True, "rules": {"week_max": 90}},
+    {"label": "acct-fok", "provider": "claude", "home": os.path.join(t, "real-fok"), "enabled": True, "rules": {"week_max": 90}},
+]}
+open(os.path.join(t, "real-accounts.json"), "w").write(json.dumps(reg))
+rows = [
+    ("real-pro", "11111111-1111-1111-1111-111111111111", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", {"plan": "pro", "fable": False, "seven_day": 10, "five_hour": 5}),
+    ("real-fex", "22222222-2222-2222-2222-222222222222", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", {"plan": "max", "fable": True, "seven_day": 20, "five_hour": 5, "fable_week": 100}),
+    ("real-fok", "33333333-3333-3333-3333-333333333333", "cccccccc-cccc-cccc-cccc-cccccccccccc", {"plan": "max", "fable": True, "seven_day": 15, "five_hour": 5, "fable_week": 12}),
+]
+for name, uid, org, lim in rows:
+    d = os.path.join(t, name)
+    open(os.path.join(d, ".claude.json"), "w").write(json.dumps({"oauthAccount": {"accountUuid": uid, "organizationUuid": org}}))
+    open(os.path.join(d, ".credentials.json"), "w").write(json.dumps({"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}))
+    open(os.path.join(d, "usage-probe.json"), "w").write(json.dumps({"at": now, "account": uid[:8], "org": org[:8], "limits": lim}))
+PY
+unpub; rm -f "$lg" "$T/extra"
+ACCOUNTS_FILE="$T/real-accounts.json" ACCOUNT_CLAUDE=/bin/false CLAUDE_CONFIG_DIR="$T/real-pro" FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/real-fok TOKEN=unset" "real account pick --room fable: walks past non-Fable acct-pro and Fable-exhausted acct-fex to acct-fok"
+grep -qE "^== account acct-fok \($T/real-fok\): .*Fable's week 12%" "$lg"; check $? 0 "  log names acct-fok and its Fable headroom"
+grep -qF "acct-pro: no Fable on its plan" "$lg"; check $? 0 "  log names skipped non-Fable acct-pro"
+grep -qF "acct-fex: Fable's week 100%" "$lg"; check $? 0 "  log names skipped Fable-exhausted acct-fex"
+
+# 10. Multi-tenant safety (real account + tenants.json): an un-tenanted open scope's anchor never lets an employer seat
+#     run a Claude pass that reads the owner vault, layer, or tenanted member repos (registered, unregistered,
+#     absolute-path, or space-containing).
+mkdir -p "$T/mt-own" "$T/mt-emp" "$(cfg_own lighthouse)" "$P/my-vault" "$P/my-layer" "$P/emp-app" "$P/emp app"
+printf 'my-vault\n' > "$(cfg_own lighthouse/vault)"
+cat > "$T/mt-accounts.json.tenants" <<'EOF'
+{
+  "own": {"repos": ["my-vault", "my-layer"], "logins": ["acct-own"]},
+  "emp": {"repos": ["emp-app", "emp app"], "logins": ["acct-emp"]}
+}
+EOF
+mt_seed() {  # mt_seed <own_week> <emp_week> <order: own-first|emp-first>
+  python3 - "$T" "$1" "$2" "$3" <<'PY'
+import json, os, sys, time
+t, ow, ew, order = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+now = time.time()
+r_own = {"label": "acct-own", "provider": "claude", "home": os.path.join(t, "mt-own"), "enabled": True, "rules": {"week_max": 90}}
+r_emp = {"label": "acct-emp", "provider": "claude", "home": os.path.join(t, "mt-emp"), "enabled": True, "rules": {"week_max": 90}}
+reg = {"accounts": [r_emp, r_own] if order == "emp-first" else [r_own, r_emp]}
+open(os.path.join(t, "mt-accounts.json"), "w").write(json.dumps(reg))
+for name, uid, org, wk in (("mt-own", "44444444-4444-4444-4444-444444444444", "dddddddd-dddd-dddd-dddd-dddddddddddd", ow),
+                           ("mt-emp", "55555555-5555-5555-5555-555555555555", "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", ew)):
+    d = os.path.join(t, name)
+    open(os.path.join(d, ".claude.json"), "w").write(json.dumps({"oauthAccount": {"accountUuid": uid, "organizationUuid": org}}))
+    open(os.path.join(d, ".credentials.json"), "w").write(json.dumps({"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}))
+    open(os.path.join(d, "usage-probe.json"), "w").write(json.dumps({"at": now, "account": uid[:8], "org": org[:8], "limits": {"plan": "max", "fable": True, "seven_day": wk, "five_hour": 5, "fable_week": wk}}))
+PY
+}
+# 10a: acct-own exhausted (100%), acct-emp has room (10%): refuses rather than sending owner vault data to acct-emp
+mt_seed 100 10 own-first
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: acct-own full and acct-emp free refuses pub (exit 1)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started on employer seat acct-emp"
+grep -qF "FAILED scope pub $day: no account may run it now" "$lg"; check $? 0 "  FAILED in log"
+grep -qF "acct-emp: my-vault is off acct-emp" "$lg"; check $? 0 "  log records acct-emp refused on my-vault"
+
+# 10b: acct-emp listed first (10%) and acct-own second (15%): skips acct-emp via account allowed + --skip, picks acct-own
+mt_seed 15 10 emp-first
+unpub; rm -f "$lg" "$T/extra"
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/mt-own TOKEN=unset" "multi-tenant: skips employer acct-emp and walks on to owner acct-own"
+grep -qF "== account acct-own ($T/mt-own):" "$lg"; check $? 0 "  log names acct-own"
+grep -qF "acct-emp: my-vault is off acct-emp" "$lg"; check $? 0 "  log records skipped acct-emp"
+
+# 10c: scope has an employer non-anchor member repo (emp-app) beside owner vault: neither seat is allowed on all paths -> refuses
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["repos"]["emp-app"] = {}
+d["scopes"]["pub"]["repos"] = ["pub-knowledge", "open", "emp-app"]
+json.dump(d, open(p, "w"))
+PY
+mt_seed 15 10 own-first
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: scope mixing owner vault and employer member repo refuses (exit 1)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started on either seat"
+grep -qF "acct-own: emp-app is off acct-own" "$lg"; check $? 0 "  log records acct-own refused on emp-app"
+grep -qF "acct-emp: my-vault is off acct-emp" "$lg"; check $? 0 "  log records acct-emp refused on my-vault"
+
+# 10c2: the same member absent here and kept off this host by the clone policy: still refused, since week-digest reads its
+#       sessions from the transcript mirror and the local archive
+rmdir "$P/emp-app"
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["repos"]["emp-app"] = {"hosts": ["otherhost"]}
+json.dump(d, open(p, "w"))
+PY
+unpub; rm -f "$lg" "$T/extra"
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: a member kept off this host is still checked (exit 1)"
+check "$([ -e "$T/extra" ] && echo ran || echo refused)" refused "  no session started"
+grep -qF "acct-own: emp-app is off acct-own" "$lg"; check $? 0 "  log records acct-own refused on absent emp-app"
+mkdir -p "$P/emp-app"
+
+# 10d: absolute-path employer member not registered in repos: still checked and refused
+python3 - "$CLAUDE_REPOS_JSON" "$P/emp-app" <<'PY'
+import json, sys
+p, abs_emp = sys.argv[1], sys.argv[2]; d = json.load(open(p))
+d["repos"].pop("emp-app", None)
+d["scopes"]["pub"]["repos"] = ["pub-knowledge", "open", abs_emp]
+json.dump(d, open(p, "w"))
+PY
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: unregistered absolute-path member refuses (exit 1)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started for unregistered absolute-path member"
+grep -qF "acct-own: emp-app is off acct-own" "$lg"; check $? 0 "  log records acct-own refused on absolute-path emp-app"
+
+# 10e: unregistered relative employer member key not in repos: still checked and refused
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["repos"].pop("emp-app", None)
+d["scopes"]["pub"]["repos"] = ["pub-knowledge", "open", "emp-app"]
+json.dump(d, open(p, "w"))
+PY
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: unregistered relative member refuses (exit 1)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started for unregistered relative member"
+grep -qF "acct-own: emp-app is off acct-own" "$lg"; check $? 0 "  log records acct-own refused on unregistered emp-app"
+
+# 10f: registered member key containing a space: NUL-delimited path keeps it intact and refuses
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["repos"]["emp app"] = {}
+d["scopes"]["pub"]["repos"] = ["pub-knowledge", "open", "emp app"]
+json.dump(d, open(p, "w"))
+PY
+unpub; rm -f "$lg"; n0=$(grep -c 'scope pub' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 1 "multi-tenant: member key with space refuses (exit 1)"
+check "$(grep -c 'scope pub' "$T/sessions.log")" "$n0" "  no session started for space-containing member"
+grep -qF "acct-own: emp app is off acct-own" "$lg"; check $? 0 "  log records acct-own refused on space-containing emp app"
+
+# 10g: named/confidential scope omits --room fable so real account runs on unread probe (unread_own) and team plan
+mkdir -p "$T/mt-seat"
+python3 - "$CLAUDE_REPOS_JSON" "$T" <<'PY'
+import json, os, sys
+rp, t = sys.argv[1], sys.argv[2]
+d = json.load(open(rp))
+d["scopes"]["seat"]["confidential"] = True
+d["scopes"]["seat"]["login"] = "seat-a"
+json.dump(d, open(rp, "w"))
+reg = {"accounts": [{"label": "seat-a", "provider": "claude", "home": os.path.join(t, "mt-seat"), "enabled": True, "rules": {"week_max": 90}}]}
+open(os.path.join(t, "seat-accounts.json"), "w").write(json.dumps(reg))
+open(os.path.join(t, "seat-accounts.json.tenants"), "w").write(json.dumps({"cli": {"repos": ["node-knowledge"], "logins": ["seat-a"]}}))
+sd = os.path.join(t, "mt-seat")
+open(os.path.join(sd, ".claude.json"), "w").write(json.dumps({"oauthAccount": {"accountUuid": "66666666-6666-6666-6666-666666666666", "organizationUuid": "ffffffff-ffff-ffff-ffff-ffffffffffff"}}))
+open(os.path.join(sd, ".credentials.json"), "w").write(json.dumps({"claudeAiOauth": {"accessToken": "t", "refreshToken": "t"}}))
+PY
+rm -f "$T/mt-seat/usage-probe.json" "$T/extra" "$T/logs/$day-aurora-seat.log"
+unrecord "$P/node-knowledge"; rm -f "$P/node-knowledge/dreams/$day"*
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/seat.md; git -C "$V" commit -qam "undo seat for s3" > /dev/null 2>&1; true
+ACCOUNTS_FILE="$T/seat-accounts.json" ACCOUNT_CLAUDE=/bin/false FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/mt-seat TOKEN=unset" "named confidential scope (unread probe): runs via unread_own without --room fable"
+python3 - "$T/mt-seat/usage-probe.json" <<'PY'
+import json, sys, time
+open(sys.argv[1], "w").write(json.dumps({"at": time.time(), "account": "66666666", "org": "ffffffff",
+    "limits": {"plan": "team", "fable": None, "seven_day": 15, "five_hour": 5}}))
+PY
+rm -f "$T/extra" "$T/logs/$day-aurora-seat.log"
+unrecord "$P/node-knowledge"; rm -f "$P/node-knowledge/dreams/$day"*
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/seat.md; git -C "$V" commit -qam "undo seat2 for s3" > /dev/null 2>&1; true
+ACCOUNTS_FILE="$T/seat-accounts.json" ACCOUNT_CLAUDE=/bin/false FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/mt-seat TOKEN=unset" "named confidential scope (team plan, fable=null): runs without --room fable"
+
+# 10h: wildcard/overlapping open scope beside a confidential scope in another tenant skips fenced confidential members
+#      and picks the owner seat, while still checking non-confidential employer members
+newrepo "$P/all-knowledge" '["memory/", "dreams/", "evolve/"]' '["dreams/"]'
+python3 - "$CLAUDE_REPOS_JSON" "$T" <<'PY'
+import json, os, sys
+rp, t = sys.argv[1], sys.argv[2]
+d = json.load(open(rp))
+d["repos"].pop("emp app", None)
+d["repos"].pop("emp-app", None)
+d["repos"]["all-knowledge"] = {}
+d["scopes"]["all"] = {"file": "a", "repos": ["all-knowledge", "*"], "confidential": False}
+json.dump(d, open(rp, "w"))
+ten = {
+    "own": {"repos": ["my-vault", "my-layer"], "logins": ["acct-own"]},
+    "client": {"repos": ["node-knowledge", "sec"], "logins": ["acct-emp"]},
+}
+open(os.path.join(t, "mt-accounts.json.tenants"), "w").write(json.dumps(ten))
+PY
+mt_seed 15 10 own-first
+rm -f "$T/extra" "$T/logs/$day-aurora-all.log"
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope all > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/mt-own TOKEN=unset" "multi-tenant wildcard open scope: skips confidential scope members in another tenant and runs on acct-own"
+grep -qF "== account acct-own ($T/mt-own):" "$T/logs/$day-aurora-all.log"; check $? 0 "  log names acct-own for wildcard open scope"
+# Adding a non-confidential employer repo under the same wildcard scope is still checked and refused
+python3 - "$CLAUDE_REPOS_JSON" "$T" <<'PY'
+import json, os, sys
+rp, t = sys.argv[1], sys.argv[2]
+d = json.load(open(rp))
+d["repos"]["emp-app"] = {}
+json.dump(d, open(rp, "w"))
+ten = json.load(open(os.path.join(t, "mt-accounts.json.tenants")))
+ten["emp"] = {"repos": ["emp-app"], "logins": ["acct-emp"]}
+open(os.path.join(t, "mt-accounts.json.tenants"), "w").write(json.dumps(ten))
+PY
+unrecord "$P/all-knowledge"; rm -f "$P/all-knowledge/dreams/$day"* "$T/logs/$day-aurora-all.log"
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/all.md; git -C "$V" commit -qam "undo all for emp-app" > /dev/null 2>&1; true
+n0=$(grep -c 'SECTIONS=dream --scope all' "$T/sessions.log")
+ACCOUNTS_FILE="$T/mt-accounts.json" ACCOUNT_CLAUDE=/bin/false ATLAS_LAYER="$P/my-layer" \
+  WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope all > /dev/null 2>&1
+check "$? $(grep -c 'SECTIONS=dream --scope all' "$T/sessions.log")" "1 $n0" "  wildcard open scope with non-confidential employer repo still refuses"
+grep -qF "acct-own: emp-app is off acct-own" "$T/logs/$day-aurora-all.log"; check $? 0 "  log records acct-own refused on non-confidential emp-app"
+
+# Restore pub's members and drop multi-tenant files for the quiet case below
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["repos"].pop("emp app", None)
+d["repos"].pop("emp-app", None)
+d["repos"].pop("all-knowledge", None)
+d["scopes"].pop("all", None)
+d["scopes"]["pub"]["repos"] = ["pub-knowledge", "open"]
+json.dump(d, open(p, "w"))
+PY
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/all.md; git -C "$V" commit -qam "clean all" > /dev/null 2>&1; true
+rm -f "$(cfg_own lighthouse/vault)" "$T/mt-accounts.json.tenants" "$T/seat-accounts.json" "$T/seat-accounts.json.tenants"
+
+# 11. Quiet open scope earns $0 quiet receipt BEFORE scope_account runs (even when all Claude logins are full or pick fails)
+unpub
+git -C "$P/open" init -q -b main && git -C "$P/open" commit -q --allow-empty -m init
+ql="$T/u/.local/state/regatta"; qnow=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+mkdir -p "$(cfg_own sextant)" "$ql"
+printf '{"goals": [{"id": "g1"}]}\n' > "$(cfg_own sextant/north-star.json)"
+printf 'ok\n' > "$ql/fence.log"
+printf '{"time": "%s"}\n' "$qnow" > "$ql/ops.jsonl"
+printf '{"time": "%s"}\n' "$qnow" > "$ql/ops-verdicts.jsonl"
+"$D/bin/evolve" open pub --day "$day" > /dev/null 2>&1
+"$D/bin/evolve" coverage --scope pub --promote > /dev/null 2>&1
+printf '#!/bin/sh\necho "called" > "%s/quiet-acct.called"\necho "{\\"account\\": null, \\"skipped\\": [[\\"acct-a\\", \\"week 100%% >= 90%%\\"]]}"\nexit 3\n' "$T" > "$T/acct-quiet"
+chmod +x "$T/acct-quiet"
+rm -f "$lg" "$T/quiet-acct.called"; n0=$(grep -c 'scope pub' "$T/sessions.log"); b0=$(wc -l < "$V/bulletin.md")
+WEEKLY_ACCOUNT="$T/acct-quiet" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 0 "quiet open scope with all logins full (exit 3): exit 0"
+grep -qF "RECEIPT quiet: evolve open pub --day $day earned it at zero cost, no session" "$lg"; check $? 0 "  earns quiet receipt at \$0"
+check "$([ -e "$T/quiet-acct.called" ] && echo called || echo uncalled) $(grep -c 'scope pub' "$T/sessions.log") $(( $(wc -l < "$V/bulletin.md") - b0 ))" "uncalled $n0 0" \
+  "  never calls account pick, starts no session, posts no bulletin alert"
+printf '#!/bin/sh\necho "called" > "%s/quiet-acct.called"\necho "account: accounts.json is not valid JSON" >&2\nexit 1\n' "$T" > "$T/acct-quiet"
+chmod +x "$T/acct-quiet"
+rm -f "$lg" "$T/quiet-acct.called"
+WEEKLY_ACCOUNT="$T/acct-quiet" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1; check $? 0 "quiet open scope with crashing account pick (exit 1): exit 0"
+grep -qF "RECEIPT quiet: evolve open pub --day $day earned it at zero cost, no session" "$lg"; check $? 0 "  still earns quiet receipt at \$0"
+check "$([ -e "$T/quiet-acct.called" ] && echo called || echo uncalled)" uncalled "  account pick still never called"
+
+# 12. Sweep-style start (no session login behind it: CLAUDE_CONFIG_DIR and CLAUDE_CODE_OAUTH_TOKEN unset) walks to a
+#     login with room, and refuses with its own line when none has room; an open scope that names a login keeps today's
+#     unproved fallback to the start login (never walking) while still refusing exit 3.
+cat > "$T/acct-walk" <<EOF
+#!/bin/sh
+case "\$1" in
+  pick) printf '{"account": "acct-b", "env": {"CLAUDE_CONFIG_DIR": "%s/acct-b-dir"}, "reason": "week 10%% < 90%%"}\n' "$T" ;;
+  allowed) exit 0 ;;
+  *) exit 2 ;;
+esac
+EOF
+chmod +x "$T/acct-walk"
+unpub; rm -f "$lg" "$T/extra" "$P/pub-knowledge/dreams/$day"*
+# make pub awake again (remove quiet markers created by case 11)
+rm -f "$T/u/.local/state/regatta/fence.log" "$T/u/.local/state/regatta/ops.jsonl" "$T/u/.local/state/regatta/ops-verdicts.jsonl" "$(cfg_own sextant/north-star.json)"
+env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_ACCOUNT="$T/acct-walk" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope pub > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/acct-b-dir TOKEN=unset" "sweep start (no session login): walks to acct-b and runs on it"
+python3 - "$CLAUDE_REPOS_JSON" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["scopes"]["seat"]["confidential"] = False
+d["scopes"]["seat"]["login"] = "seat-login"
+json.dump(d, open(p, "w"))
+PY
+unrecord "$P/node-knowledge"; rm -f "$P/node-knowledge/dreams/$day"* "$T/extra" "$T/logs/$day-aurora-seat.log"
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/seat.md; git -C "$V" commit -qam "undo seat for open-named" > /dev/null 2>&1; true
+printf '#!/bin/sh\necho "{\\"account\\": \\"acct-b\\", \\"env\\": {\\"CLAUDE_CONFIG_DIR\\": \\"%s/acct-b-dir\\"}}"\n' "$T" > "$T/acct-other"
+chmod +x "$T/acct-other"
+CLAUDE_CONFIG_DIR="$T/caller-open-named" FAKE_EXTRA_LOG="$T/extra" \
+  WEEKLY_ACCOUNT="$T/acct-other" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+check "$(cat "$T/extra")" "CONFIG=$T/caller-open-named TOKEN=unset" "open scope naming a login (pick chose another): keeps start-login fallback, never walks"
+grep -qF "== account: seat-login unproved (account pick chose acct-b) — the one this run started on, as an open scope may" "$T/logs/$day-aurora-seat.log"
+check $? 0 "  log states the unproved fallback for an open named scope"
+unrecord "$P/node-knowledge"; rm -f "$P/node-knowledge/dreams/$day"* "$T/logs/$day-aurora-seat.log"
+git -C "$V" rm -q --ignore-unmatch inbox/upstream/seat.md; git -C "$V" commit -qam "undo seat for open-named-ex3" > /dev/null 2>&1; true
+printf '#!/bin/sh\necho "{\\"skipped\\": [[\\"seat-login\\", \\"week 100%% >= 90%%\\"]]}"\nexit 3\n' > "$T/acct-other"
+chmod +x "$T/acct-other"
+n0=$(grep -c 'SECTIONS=dream --scope seat' "$T/sessions.log")
+CLAUDE_CONFIG_DIR="$T/caller-open-named" WEEKLY_ACCOUNT="$T/acct-other" WEEKLY_CLAUDE="$T/fake-claude" "$W" aurora --scope seat > /dev/null 2>&1
+check "$? $(grep -c 'SECTIONS=dream --scope seat' "$T/sessions.log")" "1 $n0" "open scope naming a login (exit 3): refuses, no session"
+grep -qF "FAILED scope seat $day: its login seat-login cannot run it now (seat-login: week 100% >= 90%)" "$T/logs/$day-aurora-seat.log"
+check $? 0 "  log states named-login refusal"
 
 echo; [ "$fails" -eq 0 ] && echo "scope-pass: all ok" || { echo "scope-pass: $fails failed"; exit 1; }

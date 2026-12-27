@@ -122,8 +122,10 @@ fi
 job="${1:?aurora|sextant}"
 # `weekly-run aurora --scope <scope> [--dry-run]`: one scope's pass (knowledge-layers S5) instead of
 # the night — no tend, no classify, no due: the dream section alone, scoped, from the scope's anchor
-# (bin/scope-pass where finds it), on the scope's login when the registry names one, then
-# scope-pass record as a backstop and scope-pass proof as the night's LAUNCHED, WAITING (the dream's
+# (bin/scope-pass where finds it), on the scope's login when the registry names one (else, for an open
+# scope's Claude pass, walking `account pick --room fable --repo <anchor>` and verifying `account allowed`
+# across the scope's repos, vault and layer, after `evolve open --quiet-exit` so quiet weeks stay at $0),
+# then scope-pass record as a backstop and scope-pass proof as the night's LAUNCHED, WAITING (the dream's
 # pull request not merged yet: no failure) or FAILED line. Its
 # own log, $day-aurora-<scope>.log; what schedules it is the clock's (S7), not `due`.
 # The pass runs on any supported vendor, picked by config (2026-12-18; the owner: "we should be using any supported
@@ -601,6 +603,73 @@ elif verb == "retire":
             f.replace(f.with_name("verdict.retired.json"))
             n += 1
     print(n)
+elif verb == "scope-paths":
+    sc_name, anchor, vault, layer = (sys.argv[3:7] + ["", "", "", ""])[:4]
+    reg, bad = common.read_registry()
+    if bad or not isinstance(reg, dict):
+        sys.stderr.write("registry cannot be read\n" if bad else "no registry\n")
+        sys.exit(1)
+    repos = reg.get("repos")
+    scopes = reg.get("scopes")
+    if repos is None:
+        repos = {}
+    if scopes is None:
+        scopes = {}
+    if not isinstance(repos, dict) or not isinstance(scopes, dict):
+        sys.stderr.write("registry repos or scopes is not an object\n")
+        sys.exit(1)
+    sc = scopes.get(sc_name)
+    if not isinstance(sc, dict):
+        sys.stderr.write("scope %s is not in the registry\n" % sc_name)
+        sys.exit(1)
+    ms = sc.get("repos")
+    if ms is not None and (not isinstance(ms, list) or any(not isinstance(m, str) for m in ms)):
+        sys.stderr.write("scope %s repos is not a list of strings\n" % sc_name)
+        sys.exit(1)
+    if common.registry_malformed(reg):
+        sys.stderr.write("registry confidential scope repos is malformed\n")
+        sys.exit(1)
+    lv_lines, lv_why = common.config_read("lighthouse/vault")
+    if lv_why:
+        sys.stderr.write("lighthouse/vault cannot be read (%s)\n" % lv_why)
+        sys.exit(1)
+    pj = str(common.PROJECTS)
+    def resolve_key(k):
+        if not k:
+            return ""
+        e = os.path.expanduser(k)
+        return e if os.path.isabs(e) else os.path.join(pj, k)
+    conf = {n: csc for n, csc in common.confidential_scopes(reg=reg).items() if n != sc_name}
+    conf_matchers = [common.scope_match(n, reg=reg) for n in conf]
+    conf_keys = set()
+    conf_entries = []
+    for csc in conf.values():
+        conf_keys.update(common.scope_members(csc, repos))
+        cms = csc.get("repos")
+        if isinstance(cms, list):
+            conf_entries.extend(e for e in cms if isinstance(e, str))
+    def fenced(m, p):
+        if m in conf_keys or any(common.entry_takes(e, m) for e in conf_entries):
+            return True
+        return bool(p) and any(fn(p) for fn in conf_matchers)
+    seen = set()
+    out = []
+    def emit(p):
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    emit(anchor)
+    emit(vault)
+    if lv_lines:
+        emit(resolve_key(lv_lines[0]))
+    emit(layer)
+    # A member not here is asked about too, whatever the clone policy says: week-digest reads its sessions from the
+    # transcript mirror and the local archive.
+    for m in common.scope_members(sc, repos):
+        rp = resolve_key(m)
+        if not fenced(m, rp):
+            emit(rp)
+    sys.stdout.buffer.write(b"\0".join(os.fsencode(p) for p in out) + (b"\0" if out else b""))
 elif verb == "wait":
     # The day the week ends on, and how long to wait for every host day file of it. A Mac tick
     # collects a day only after it ends (usage-report: its first tick after midnight, then the push;
@@ -751,8 +820,17 @@ scope_plan() {
          echo "  evolve refuses it: not ready — $ev_why; a real run stops there, no session"
        fi ;;
   esac
-  if [ "$sp_login" = none ] || [ -z "$sp_login" ]; then echo "  1 login   the one this run starts on (the scope names none)"
-  else echo "  1 login   $sp_login, by account pick --repo $cwd"; fi
+  if [ -n "$sp_login" ] && [ "$sp_login" != none ]; then
+    echo "  1 login   $sp_login, by account pick --repo $cwd"
+  elif [ "$sp_conf" != yes ] && [ "${pass_h:-claude}" = claude ]; then
+    echo "  1 login   account pick --room fable --repo $cwd (open scope; the scope names none; allowed on scope repos, vault and layer)"
+  elif [ "$sp_conf" != yes ] && [ -n "$pass_account" ]; then
+    echo "  1 login   $pass_account, by aurora/scope-pass-account ($pass_h)"
+  elif [ "$sp_conf" != yes ]; then
+    echo "  1 login   picked by harness ($pass_h; the scope names none)"
+  else
+    echo "  1 login   the one this run starts on (the scope names none)"
+  fi
   if [ "$pass_h" = claude ]; then
     echo "  2 dream   claude -p \"/aurora dream --scope $scope\" from $cwd (confidential: $sp_conf)"
   else
@@ -1433,69 +1511,233 @@ branches_check() {
   fi
 }
 
-# A scope's pass (knowledge-layers S5). First a day already recorded or LEAKED (scope-pass proof), then
-# evolve where's refusal, then the login: a scope whose registry entry names one runs
-# there alone, through lighthouse's `account pick --repo <anchor>` (it picks that row or none, exit 3);
-# a confidential scope that cannot prove its seat — no account tool, no registry, no answer — does
-# not run, never on another seat. Then one session, the backstop record, and the proof. A bulletin
-# line names the scope and the log, never a repo of it: the bulletin is read by every session, and
-# account's and evolve's reasons can name the anchor (its key, its workflow.json path), so they go to the log alone.
-# WEEKLY_ACCOUNT replaces the account command for the suite.
+# A scope's pass (knowledge-layers S5; evolve-any-node S3). First a day already recorded or LEAKED (scope-pass proof),
+# then evolve where's refusal, then `evolve open --quiet-exit` (earning a $0 quiet receipt before touching any login),
+# then the login: a scope whose registry entry names one keeps today's pin through lighthouse's `account pick --repo
+# <anchor> --json` (no `--room fable`; it picks that row or none, exit 3 refusing with `its login <login> cannot run it
+# now`; when unproved — missing tool, no registry, crashed pick, or another label answered — a confidential scope
+# refuses rather than running on another seat, while an open scope naming a login still falls back to the login this run
+# started on rather than walking other logins); an open scope whose entry names no login walks
+# `account pick --room fable --repo <anchor>` on a Claude pass (working with no session login behind it, as a sweep
+# start has) and verifies `account allowed` on every repo the pass reads or writes (anchor, the scope members resolved
+# from the registry bar those a confidential scope fences, vault, and layer when configured), retrying with `--skip` past any seat tenancy refuses (no
+# account tool or exit 4 keeps the login this run started on; exit 3 refuses with its own line `no account may run it
+# now` and a failed pick/allowed/registry read refuses, never borrowing a caller's login; a vendor pass leaves the login
+# to `harness`). Then one session, the backstop record, and the proof. A bulletin line names the scope and the
+# log, never a repo of it: the bulletin is read by every session, and account's and evolve's reasons can name the anchor
+# (its key, its workflow.json path), so they go to the log alone. WEEKLY_ACCOUNT replaces the account command for the
+# suite.
 scope_refused() {  # $1: why the pass did not start, $2: account's or evolve's detail, for the log alone
   echo "FAILED scope $scope $day: $1${2:+ ($2)}"
   post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: $1. Log: $log"
 }
 scope_account() {
-  local acct out rc line err detail
-  [ -n "$sp_login" ] && [ "$sp_login" != none ] || { echo "== account: the one this run started on (scope $scope names none)"; return 0; }
+  local acct out rc line err detail named=""
+  if [ -n "$sp_login" ] && [ "$sp_login" != none ]; then
+    named=1
+  elif [ "$sp_conf" = yes ]; then
+    echo "== account: the one this run started on (scope $scope names none)"; return 0
+  elif [ "${pass_h:-claude}" != claude ]; then
+    local vwho="harness picks its login"
+    [ -z "${pass_account:-}" ] || vwho="login $pass_account by aurora/scope-pass-account"
+    echo "== account: vendor pass on $pass_h ($vwho; scope $scope names none)"; return 0
+  fi
   acct=${WEEKLY_ACCOUNT:-$(tool account)}
-  err=$(mktemp)
-  if [ -n "$acct" ]; then out=$("$acct" pick --repo "$cwd" --json 2>"$err"); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
-  # Warnings (including a Drive timeout recovered from a local copy) are log detail, never JSON.
-  detail=$(cat "$err"); rm -f "$err"
-  [ -z "$detail" ] || printf '== account stderr: %s\n' "$detail"
-  line=$(printf '%s' "$out" | python3 -c '
+  if [ -z "$named" ] && [ -z "$acct" ]; then
+    echo "== account: no account tool here — the login this run was started with"; return 0
+  fi
+  local pick_args=(pick)
+  [ -z "$named" ] && [ "${pass_h:-claude}" = claude ] && pick_args+=(--room fable)
+  pick_args+=(--repo "$cwd" --json)
+  # Open-scope Claude passes read/write anchor, the scope members scope-paths emits (from the registry directly, keeping unregistered,
+  # absolute-path and space-containing entries), the vault (and lighthouse/vault key) and layer.
+  local check_paths=() rp
+  if [ -z "$named" ]; then
+    local pout perr pdetail prc
+    pout=$(mktemp) || { scope_refused "could not make a temp file for scope paths"; return 1; }
+    perr=$(mktemp) || { rm -f "$pout"; scope_refused "could not make a temp file for scope paths"; return 1; }
+    python3 -I -B -c "$TRIM_PY" "$HOOKS" scope-paths "$scope" "$cwd" "$P" "$C" >"$pout" 2>"$perr"; prc=$?
+    pdetail=$(cat "$perr" 2>/dev/null)
+    if [ "$prc" != 0 ]; then
+      rm -f "$pout" "$perr"
+      scope_refused "could not resolve scope $scope paths for account allowed" "${pdetail:-exit $prc}"
+      return 1
+    fi
+    while IFS= read -r -d '' rp; do
+      [ -z "$rp" ] || check_paths+=("$rp")
+    done < "$pout"
+    rm -f "$pout" "$perr"
+    if [ "${#check_paths[@]}" -eq 0 ]; then
+      scope_refused "no paths resolved for scope $scope account allowed check"
+      return 1
+    fi
+  fi
+  # A candidate is picked with --no-notes, so a login tenancy then rejects leaves no lift or lend row; the accepted one
+  # is picked again without it, and that answer is the one used (its paths checked again only if its label differs).
+  local skip_list=() rejected_notes=() tries=0 accepted="" alogged="" verdict label dir tokf skipped why
+  while :; do
+    tries=$((tries + 1))
+    local call_args=("${pick_args[@]}")
+    [ -n "$named" ] || [ -n "$accepted" ] || call_args+=(--no-notes)
+    if [ "${#skip_list[@]}" -gt 0 ]; then
+      local skip_csv; skip_csv=$(IFS=,; printf '%s' "${skip_list[*]}")
+      call_args+=(--skip "$skip_csv")
+    fi
+    err=$(mktemp) || { scope_refused "could not make a temp file for account pick"; return 1; }
+    if [ -n "$acct" ]; then out=$("$acct" "${call_args[@]}" 2>"$err"); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
+    # Warnings (including a Drive timeout recovered from a local copy) are log detail, never JSON.
+    detail=$(cat "$err" 2>/dev/null); rm -f "$err"
+    [ -z "$detail" ] || printf '== account stderr: %s\n' "$detail"
+    line=$(printf '%s' "$out" | python3 -I -B -c '
 import json, sys
 rc = int(sys.argv[1]); text = sys.stdin.read()
+# the last line: warnings come first, and a crash names its cause last
+err = " ".join(([l for l in sys.argv[2].splitlines() if l.strip()] or [""])[-1].split())
 try:
     d = json.loads(text)
 except ValueError:
     d = None
-if rc == 0 and isinstance(d, dict) and d.get("account"):
-    print("ok\x1f%s\x1f%s\x1f%s" % (d["account"], (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", ""), d.get("token_file") or ""))
+def clean(v):
+    return " ".join(str(v or "").split())
+def safe(v):
+    return isinstance(v, str) and "\n" not in v and "\r" not in v and "\x1f" not in v
+def fmt_skipped(raw):
+    sk = []
+    for item in (raw if isinstance(raw, list) else []):
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            w = clean(item[1])
+            if w == "skipped (--skip)":
+                continue
+            sk.append("%s: %s" % (clean(item[0]), w))
+    return "; ".join(sk)
+summary = "; ".join(x for x in (err, clean(text)) if x)[:160] or ("no answer (exit %d)" % rc)
+if rc == 0 and isinstance(d, dict):
+    acct = d.get("account")
+    env = d.get("env")
+    cfg = env.get("CLAUDE_CONFIG_DIR", "") if isinstance(env, dict) else ("" if env is None else None)
+    if cfg is None and isinstance(env, dict) and env.get("CLAUDE_CONFIG_DIR") is None:
+        cfg = ""
+    tokf = d.get("token_file")
+    tokf = "" if tokf is None else tokf
+    if safe(acct) and acct.strip() == acct and acct and safe(cfg) and safe(tokf):
+        print("ok\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s" % (acct, cfg, tokf, fmt_skipped(d.get("skipped"))[:200], clean(d.get("reason"))[:200]))
+        sys.exit(0)
+    print("unknown\x1f\x1f\x1f\x1f\x1f" + summary)
 elif rc == 3 and isinstance(d, dict):
-    print("no\x1f\x1f" + "; ".join("%s: %s" % (l, w) for l, w in d.get("skipped") or []))
+    print("no\x1f\x1f\x1f\x1f\x1f" + (fmt_skipped(d.get("skipped")) or err[:160]))  # never the JSON itself
+elif rc == 4:
+    print("noreg\x1f\x1f\x1f\x1f\x1f" + summary)
 else:
-    print("unknown\x1f\x1f" + (text.strip().splitlines() or ["no answer"])[-1][:160])
-' "$rc")
-  local verdict label dir tokf
-  IFS=$'\x1f' read -r verdict label dir tokf <<<"$line"
+    print("unknown\x1f\x1f\x1f\x1f\x1f" + summary)
+' "$rc" "$detail")
+    verdict=""; label=""; dir=""; tokf=""; skipped=""; why=""
+    IFS=$'\x1f' read -r verdict label dir tokf skipped why <<<"$line"
+    if [ -n "$named" ] || [ "$verdict" != ok ]; then break; fi
+    local seen=0 s
+    for s in ${skip_list[@]+"${skip_list[@]}"}; do
+      [ "$s" = "$label" ] && { seen=1; break; }
+    done
+    if [ "$seen" = 1 ] || [ "$tries" -gt 64 ]; then
+      verdict=unknown; why="account pick ignored --skip and repeated $label"; break
+    fi
+    [ "$label" != "$accepted" ] || break
+    local bad_path="" bad_why="" aout aerr adetail arc
+    for rp in ${check_paths[@]+"${check_paths[@]}"}; do
+      aerr=$(mktemp) || { scope_refused "could not make a temp file for account allowed"; return 1; }
+      if [ -n "$dir" ]; then
+        aout=$(CLAUDE_CONFIG_DIR="$dir" "$acct" allowed "$rp" 2>"$aerr"); arc=$?
+      else
+        aout=$(env -u CLAUDE_CONFIG_DIR "$acct" allowed "$rp" 2>"$aerr"); arc=$?
+      fi
+      adetail=$(cat "$aerr" 2>/dev/null); rm -f "$aerr"
+      # its standing warnings are the same on every path: each text is logged once
+      if [ -n "$adetail" ] && [ "$adetail" != "$alogged" ]; then
+        printf '== account allowed stderr: %s\n' "$adetail"; alogged=$adetail
+      fi
+      [ "$arc" = 0 ] && continue
+      if [ "$arc" = 1 ] && [[ "$aout" == *" is off "* ]]; then
+        bad_path="$rp"
+        bad_why=$(printf '%s' "$aout" | python3 -I -B -c 'import sys; print(" ".join(sys.stdin.read().split())[:160])')
+        break
+      fi
+      local amsg
+      amsg=$(python3 -I -B -c 'import sys; e = [l for l in sys.argv[1].splitlines() if l.strip()] or [""]; print("; ".join(x for x in (" ".join(e[-1].split()), " ".join(sys.argv[2].split())) if x)[:160])' "$adetail" "$aout")
+      scope_refused "account allowed failed for $label" "${amsg:-exit $arc}"; return 1
+    done
+    if [ -z "$bad_path" ]; then
+      [ -z "$accepted" ] || break
+      accepted=$label; continue
+    fi
+    accepted=""
+    skip_list+=("$label")
+    rejected_notes+=("$label: $bad_why")
+  done
+  local rej_text="" rn
+  for rn in ${rejected_notes[@]+"${rejected_notes[@]}"}; do
+    rej_text="${rej_text:+$rej_text; }$rn"
+  done
   # pick finds the scope by the anchor itself and walks every row when it cannot (another scope
   # listing the anchor first, its core import failing): an answer that is not the scope's login is
   # no proof (S5 landing review).
-  if [ "$verdict" = ok ] && [ "$label" != "$sp_login" ]; then
-    dir="account pick chose $label"; verdict=unknown
+  if [ -n "$named" ] && [ "$verdict" = ok ] && [ "$label" != "$sp_login" ]; then
+    why="account pick chose $label"; verdict=unknown
   fi
   if [ "$verdict" = ok ]; then
+    # a token login (lighthouse's account names its file, never the token): read here, into this run's env only
+    local tok=""
+    if [ -n "$tokf" ]; then
+      tok=$(python3 -I -B -c '
+import sys
+try:
+    t = open(sys.argv[1], encoding="utf-8").read().strip()
+except (OSError, UnicodeDecodeError):
+    sys.exit(1)
+if not t or any(c.isspace() for c in t):
+    sys.exit(1)
+sys.stdout.write(t)
+' "$tokf") || { scope_refused "its login $label's token does not read" "$tokf"; return 1; }
+    fi
     if [ -n "$dir" ]; then
       export CLAUDE_CONFIG_DIR="$dir"
-      tools+=("Bash($dir/skills/aurora/../../bin/weekly-run where)")  # the skill's form in the picked login
-    else unset CLAUDE_CONFIG_DIR; fi
-    # a token login (lighthouse's account names its file, never the token): read here, into this run's env only
-    if [ -n "$tokf" ]; then
-      CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\r\n' < "$tokf") || { scope_refused "its login $sp_login's token does not read" "$dir"; return 1; }
-      export CLAUDE_CODE_OAUTH_TOKEN
-    else unset CLAUDE_CODE_OAUTH_TOKEN   # an OAuth row: a caller's inherited token would outrank its dir
+    else
+      unset CLAUDE_CONFIG_DIR
     fi
-    echo "== account $label${dir:+ ($dir)}: scope $scope runs on $sp_login"; return 0
+    local skdir="${dir:-$HOME/.claude}"
+    tools+=("Bash($skdir/skills/aurora/../../bin/weekly-run where)" "Bash($skdir/skills/aurora/../../bin/memory-diff:*)")
+    if [ -n "$tokf" ]; then
+      export CLAUDE_CODE_OAUTH_TOKEN="$tok"
+    else
+      unset CLAUDE_CODE_OAUTH_TOKEN   # an OAuth row: a caller's inherited token would outrank its dir
+    fi
+    if [ -n "$named" ]; then
+      echo "== account $label${dir:+ ($dir)}: scope $scope runs on $sp_login"
+    else
+      echo "== account $label${dir:+ ($dir)}: ${why:-picked for scope $scope}"
+      local all_sk="$rej_text"
+      [ -z "$skipped" ] || all_sk="${all_sk:+$all_sk; }$skipped"
+      [ -z "$all_sk" ] || echo "== account skipped: $all_sk"
+    fi
+    return 0
   fi
   if [ "$verdict" = no ]; then
-    scope_refused "its login $sp_login cannot run it now" "$dir"; return 1
+    if [ -n "$named" ]; then
+      scope_refused "its login $sp_login cannot run it now" "$why"; return 1
+    fi
+    local all_no="$rej_text"
+    [ -z "$why" ] || all_no="${all_no:+$all_no; }$why"
+    scope_refused "no account may run it now" "${all_no:-account gave no reason}"; return 1
   fi
-  if [ "$sp_conf" = yes ]; then
-    scope_refused "confidential, and its login $sp_login could not be proved here — not run on another seat" "$dir"; return 1
+  if [ "$verdict" = noreg ] && [ -z "$named" ]; then
+    echo "== account: no account registry here — the login this run was started with"; return 0
   fi
-  echo "== account: $sp_login unproved ($dir) — the one this run started on, as an open scope may"
+  if [ -n "$named" ]; then
+    if [ "$sp_conf" = yes ]; then
+      scope_refused "confidential, and its login $sp_login could not be proved here — not run on another seat" "$why"; return 1
+    fi
+    echo "== account: $sp_login unproved ($why) — the one this run started on, as an open scope may"
+    return 0
+  fi
+  scope_refused "account pick failed — no login selected" "$why"; return 1
 }
 scope_run() {
   local d rc out why rout rrc ws="" wd=""
@@ -1520,7 +1762,6 @@ scope_run() {
   # scope's repo): the bulletin gets a pointer, the FAILED line in the log the reason.
   [ "${rc:-}" = 4 ] || words_stop "${rc:-}" "${out:-}" || {
   ev_refusal && { scope_refused "not ready (evolve where $scope says why)" "$ev_why"; return 1; }
-  scope_account || return 1
   # Evolve S5: a quiet week is earned at zero tokens before any session starts (the scope-pass component's quiet
   # receipt); exit 3 wrote the quiet receipt, or kept the day's complete one (its output says which); proof cannot
   # see a quiet one, so it is the pass landed. Exit 0 (not
@@ -1541,6 +1782,7 @@ scope_run() {
     post "Aurora's scope pass did not land" "weekly-run aurora --scope $scope $day: $why. Log: $log"
     return 1
   fi
+  scope_account || return 1
   snapshot
   if [ "${pass_h:-claude}" = claude ]; then
     echo "== dream --scope $scope in $cwd"

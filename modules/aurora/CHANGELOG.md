@@ -8,6 +8,22 @@
   wait on a named person, with their age, oldest first, the undated counted, and the names `helm/people` holds (absent is
   said so). The lens had one source and nothing read it, so a wait of weeks on a collaborator never reached a pass. The
   scope pass runs it beside `evolve meetings`; `evolve coverage` no longer calls the source `unread`.
+- `weekly-run aurora --scope <scope>` now walks `account pick --room fable --repo <anchor> --json` for an open scope
+  whose registry entry names no login on a Claude pass (evolve-any-node S3), instead of running on the clock session's
+  login: works for sweep starts with no session login behind them, runs after `evolve open --quiet-exit` so quiet weeks
+  still earn a zero-cost receipt even when all Claude logins are full (every scope's, one that names a login and a
+  confidential one included), verifies `account allowed` across the anchor,
+  every non-confidential scope member resolved from the registry (skipping repositories fenced by confidential scopes,
+  while keeping unregistered, absolute-path, space-containing and absent open entries),
+  the vault and the layer (retrying with `--skip` past any seat tenancy refuses, e.g. an employer seat), exports the
+  picked login's `CLAUDE_CONFIG_DIR` (or unsets it for the default dir) and token from `token_file`, allows its skill
+  paths, logs the login taken and any skipped logins, keeps the caller's login only when `account` is absent or returns
+  exit 4 (no registry), and refuses on exit 3 (with its own log line `no account may run it now`) or a failed
+  pick/allowed/registry check rather than borrowing an exhausted or disallowed login. A scope whose registry entry names
+  a login keeps `account pick --repo <anchor> --json` without `--room fable` and refuses on exit 3 (`its login <login>
+  cannot run it now`); when unproved, a confidential scope still refuses while an open scope naming a login keeps its
+  fallback to the caller's login rather than walking other logins. A vendor pass leaves its login to `harness`, and a
+  confidential scope naming no login does not walk open logins.
 - `evolve probes --board` gains the stage `board_fresh`: it fails when helm's board on this host was last rendered over 3 hours
   ago, and passes where there is none or one over 7 days old. The nightly run now takes `--board --limit 10`, so it probes the
   docs with decisions open too; under `WEEKLY_ANY_HOST` it stays on evolve's own fixture.
