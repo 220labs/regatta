@@ -157,7 +157,8 @@ DEFAULTS = {
                       "row_gap_px": 32,
                       # A slide with a visual or a key: its statements beside the visual, the key's callout, the
                       # visual's column and tallest height, a drawn visual's labels and big values. "" for the tint
-                      # (a callout's and a tile's ground) means the other slide ground, "" for quiet (an arrow) `muted`.
+                      # (the ground of a callout, a tile, a flow's box, a highlighted row, a picked option) means the
+                      # other slide ground, "" for quiet (arrows, a table's rules, a timeline, card edges) `muted`.
                       "visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560,
                       "label_px": 32, "value_px": 72, "tint": "", "quiet": ""},
     },
@@ -571,27 +572,42 @@ class Slide:
         # beside a drawing each line is read by itself: none lends its number to the label that follows it
         lines = [n.text() if n.tag in TEXT_TAGS else _own_text(n) for n in self.nodes
                  if n.tag in TEXT_TAGS or n.tag in ("section", "div", "title", "desc")]
-        return set().union(numbers(self.note), *alts, *map(numbers, lines + [x for tile in self.tiles for x in tile]))
+        return set().union(numbers(self.note), *alts, *map(numbers, lines + [x for card in self.cards for x in card]))
 
     @property
-    def tiles(self):
-        """(value, label) of each group a drawn visual holds, the label's lines joined; a label outside any group is a
-        value alone."""
-        groups = {}
-        for n in self.nodes:
-            if n.tag == "text":
-                groups.setdefault(id(n.parent if n.parent.tag == "g" else n), []).append(n.text())
-        return [(lines[0], " ".join(lines[1:])) for lines in groups.values()]
+    def cards(self):
+        """The labels of each group a drawn visual holds (a tile, a table's row, a step, an option), in order. The lines
+        of one size and weight on one <rect> are one label, so a wrapped line is whole and a value stands apart from the
+        label under it; a <rect> with no text is an empty label, so what stands on either side of a gap is not
+        neighbours; a label outside any group stands alone."""
+        out = []
+        for g in (n for n in self.nodes if n.tag == "g" or n.tag == "text" and n.parent.tag != "g"):
+            labels, style = [], None
+            for n in [g] if g.tag == "text" else (c for c in g.children if isinstance(c, Node)):
+                if n.tag == "rect":
+                    labels.append([])
+                    style = None
+                elif n.tag == "text":
+                    now = (n.attrs.get("font-size"), n.attrs.get("font-weight"))
+                    if not labels or style not in (None, now):
+                        labels.append([])
+                    labels[-1].append(n.text())
+                    style = now
+            out.append([" ".join(lines) for lines in labels])
+        return out
 
     @property
     def joined(self):
-        """[(number, value, label)] for each magnitude only a value and the label under it make together: `250` over
-        `million rows` is read as 250M, over `K rows` as 250K."""
-        return [(n, a, b) for a, b in self.tiles for n in sorted(numbers(_as_one(a, b)) - numbers(a) - numbers(b))]
+        """[(number, value, label, heading)] for each magnitude only two neighbouring labels of one card make together:
+        `250` over `million rows`, or in the cell before it, is read as 250M, over `K rows` as 250K. HEADING says whether
+        they are two headings of a drawn table."""
+        table = any(n.tag == "title" and n.text() == DRAWN_KINDS["table"] for n in self.nodes)
+        return [(n, a, b, table and not i) for i, card in enumerate(self.cards) for a, b in zip(card, card[1:])
+                for n in sorted(numbers(_as_one(a, b)) - numbers(a) - numbers(b))]
 
 
 def _as_one(value, label):
-    """A tile's value and label as the one run of text a reader makes of them: a unit that opens the label stands
+    """A value and the label after it as the one run of text a reader makes of them: a unit that opens the label stands
     where `numbers` and `plan_figures` look for it, on its number, and the value's `+` and any edge space are dropped."""
     edge = r"[\s\u200b\u2060\ufeff]*"
     value, label = re.sub(rf"{edge}\+?{edge}$", "", value), re.sub(rf"^{edge}", "", label)
@@ -729,15 +745,16 @@ ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}, "img
 #     set its width (the contrast rule reads its ground, the estimate its padding and its edge);
 #   an image: an <img> with an alt and a set width and height, cropped to that box, its source on the configured
 #     asset host (image_problems);
-#   a drawn visual: an <svg> holding exactly what draw_stats emits (SVG_SHAPES), its labels measured by label_width.
+#   a drawn visual: an <svg> holding exactly what Look's draw_* emit (SVG_SHAPES), its labels measured by label_width.
 CALLOUT_STYLE = dict(LAYOUT_STYLE, **{
     "background": HEX, "padding": rf"{LEN}(?: {LEN}){{0,3}}", "border-left": rf"\d+px solid {HEX}",
     "border-radius": r"\d+px", "width": LEN,
 })
 IMG_STYLE = {"flex": r"none", "width": LEN, "height": LEN, "border-radius": r"\d+px", "object-fit": r"cover"}
 NUM = r"[0-9]+(?:\.[0-9]+)?"             # ASCII, as SVG reads a number
-# A drawn visual's elements: the parents each may have, and the attributes it carries, all of them and no other. So
-# nothing in one is styled, scaled, moved, faded or left to SVG's default black, and the checks read what is drawn.
+# A drawn visual's elements: the parents each may have, and the attributes it carries, all of them and no other but
+# SVG_OPTIONAL's. So nothing in one is styled, scaled, moved, faded or left to SVG's default black, and the checks read
+# what is drawn. Every label stands on a <rect>, the last one before it in its group: its ground and its box.
 SVG_SHAPES = {
     "svg": (("section", "div"), {"width": NUM, "height": NUM, "viewbox": rf"0 0 {NUM} {NUM}"}),
     "title": (("svg",), {}),
@@ -746,7 +763,9 @@ SVG_SHAPES = {
     "text": (("g",), {"x": NUM, "y": NUM, "font-size": NUM, "font-weight": r"[1-9]00", "fill": HEX}),
     "line": (("svg",), {"x1": NUM, "y1": NUM, "x2": NUM, "y2": NUM, "stroke": HEX, "stroke-width": NUM}),
     "polygon": (("svg",), {"points": rf"{NUM},{NUM}(?: {NUM},{NUM})+", "fill": HEX}),
+    "circle": (("g",), {"cx": NUM, "cy": NUM, "r": NUM, "fill": HEX}),
 }
+SVG_OPTIONAL = {"text": {"text-anchor": r"middle|end"}}        # none: the label starts at its x
 
 
 def _grammar(node, cfg):
@@ -769,20 +788,20 @@ def _svg_markup(n):
     """What is wrong with one node of a drawn visual, as messages."""
     if n.tag not in SVG_SHAPES:
         return ["is outside what a drawn visual may hold"]
-    parents, attrs = SVG_SHAPES[n.tag]
+    (parents, attrs), extra = SVG_SHAPES[n.tag], SVG_OPTIONAL.get(n.tag, {})
     kids = [c.tag for c in n.children if isinstance(c, Node)]
     out = [] if n.parent.tag in parents else [f"inside a <{n.parent.tag}>: it belongs in a <{'> or a <'.join(parents)}>"]
-    for k in sorted(set(attrs) ^ set(n.attrs)):
+    for k in sorted(set(attrs) ^ set(n.attrs) - set(extra)):
         out.append(f"carries {k}, which no drawn visual uses" if k in n.attrs
                    else f"sets no {k}, so a browser would guess it")
-    out += [f"{k}={n.attrs[k]!r} is not a form a drawn visual uses" for k, form in attrs.items()
+    out += [f"{k}={n.attrs[k]!r} is not a form a drawn visual uses" for k, form in {**attrs, **extra}.items()
             if k in n.attrs and not re.fullmatch(form, n.attrs[k] or "")]
     if n.tag == "svg" and not out and n.attrs["viewbox"] != f"0 0 {n.attrs['width']} {n.attrs['height']}":
         out.append(f"viewBox={n.attrs['viewbox']!r} scales a {n.attrs['width']} by {n.attrs['height']} drawing")
     if n.tag == "svg" and not (kids[:1] == ["title"] and kids.count("title") == 1 and "g" in kids):
-        out.append("holds one <title>, first, and its tiles")
-    if n.tag == "g" and not (kids[:1] == ["rect"] and kids.count("rect") == 1 and kids.count("text") > 1):
-        out.append("is a tile: one <rect>, then its value and its label")
+        out.append("holds one <title>, first, and its groups")
+    if n.tag == "g" and not (kids[:1] == ["rect"] and "text" in kids):
+        out.append("is a tile, a row, a card or a step: a <rect> first, then the labels on it")
     if n.tag in ("title", "text"):
         if kids or not _own_text(n):
             out.append("holds text, and text only")
@@ -865,7 +884,7 @@ def density_problems(slide, cfg):
                                         "- cut it, or move it to the note"))
     if cfg.links and len(slide.label_words) > cfg.max_label_words:
         out.append((f"{cfg.rid}.words", f"{slide.name}: {len(slide.label_words)} words in its visual (limit "
-                                        f"{cfg.max_label_words}) - fewer tiles, shorter labels, or the detail on the page"))
+                                        f"{cfg.max_label_words}) - fewer or shorter labels, or the detail on the page"))
     if len(slide.statements) > cfg.max_statements:
         out.append((f"{cfg.rid}.statements", f"{slide.name}: {len(slide.statements)} statements "
                                              f"(limit {cfg.max_statements})"))
@@ -911,10 +930,29 @@ def image_problems(slide, cfg):
     return [(f"{cfg.rid}.image", f"{slide.name}: an image from {src[:80]!r}: {why}") for src, why in found if why]
 
 
+# What a painted part of a drawing is called where its colour is too faint.
+DRAWN_PARTS = {"rect": "tile or card edge", "line": "line", "polygon": "arrow", "circle": "dot"}
+
+
+def _is_edge(n):
+    """Whether a box or a dot shows as the edge of the next one, drawn on it and inside it: a card's, a hollow dot's. A
+    table's gap is followed by a box beside it."""
+    kids = [c for c in n.parent.children if isinstance(c, Node)]
+    inner = next(iter(kids[kids.index(n) + 1:]), None)
+    if inner is None or inner.tag != n.tag or n.tag not in ("rect", "circle"):
+        return False
+    a, b = ({k: float(v) for k, v in m.attrs.items() if re.fullmatch(NUM, v)} for m in (n, inner))
+    if n.tag == "circle":
+        return (a["cx"], a["cy"]) == (b["cx"], b["cy"]) and b["r"] < a["r"]
+    return (a["x"] < b["x"] and a["y"] < b["y"] and b["x"] + b["width"] < a["x"] + a["width"]
+            and b["y"] + b["height"] < a["y"] + a["height"])
+
+
 def visual_problems(slide, cfg):
     """A drawn visual's rules, read from the slide (markup_problems held its grammar first): every colour in the
-    palette; a label at the label floor or over it, legible on its tile and inside it; a mark that carries meaning (the
-    arrow, the stressed tile's fill) at the mark contrast on the slide's ground; nothing past the drawing's edge.
+    palette; a label at the label floor or over it, legible on its box and inside it (the last <rect> before it in its
+    group: a tile, a cell, a line's own); a mark that carries meaning (an arrow, a rule, a dot, a card's edge, any other
+    fill but a ground) at the mark contrast on the slide's ground; nothing past the drawing's edge.
     Parts moved onto each other, or a line thinned to nothing, are a hand's edit: deck.generator-drift's."""
     out = []
     grounds = {parse_colour(c) for c in (cfg.layout["paper"], cfg.layout["raised"], cfg.layout["commodore"]["tint"])}
@@ -932,31 +970,38 @@ def visual_problems(slide, cfg):
             at = {k: float(v) for k, v in n.attrs.items() if re.fullmatch(NUM, v)}
             if n.tag == "text":
                 words_, px = n.text(), at["font-size"]
-                tile = next(c for c in n.parent.children if isinstance(c, Node))
-                x, y, w, h = (float(tile.attrs[k]) for k in ("x", "y", "width", "height"))
+                before = n.parent.children[:n.parent.children.index(n)]
+                box = [c for c in before if isinstance(c, Node) and c.tag == "rect"][-1]
+                x, y, w, h = (float(box.attrs[k]) for k in ("x", "y", "width", "height"))
                 if px < cfg.label_px:
                     out.append((f"{cfg.rid}.type-floor", f"{slide.name}: label “{words_[:30]}” renders at {px:g}px (the "
                                                          f"label floor is {cfg.label_px}px)"))
-                ground = parse_colour(tile.attrs["fill"])
+                ground = parse_colour(box.attrs["fill"])
                 need = cfg.large_text_contrast if px >= cfg.large_text_px else cfg.text_contrast
                 if contrast(paint, ground) < need:
                     out.append((f"{cfg.rid}.contrast", f"{slide.name}: label “{words_[:30]}” in {paint} on {ground} is "
                                                        f"{contrast(paint, ground):.2f}:1 at {px:g}px (needs {need}:1)"))
-                right = at["x"] + label_width(words_, px, cfg, int(n.attrs["font-weight"]), _family(n))
-                if outside([(at["x"], at["y"] - px * 0.7), (right, at["y"])], x, y, w, h):
-                    out.append((f"{cfg.rid}.fit.width", f"{slide.name}: label “{words_[:30]}” runs past its tile"))
+                wide = label_width(words_, px, cfg, int(n.attrs["font-weight"]), _family(n))
+                left = at["x"] - wide * {"middle": 0.5, "end": 1}.get(n.attrs.get("text-anchor"), 0)
+                if outside([(left, at["y"] - px * 0.7), (left + wide, at["y"])], x, y, w, h):
+                    out.append((f"{cfg.rid}.fit.width", f"{slide.name}: label “{words_[:30]}” runs past its box"))
                 continue
             if n.tag == "rect":
                 points = [(at["x"], at["y"]), (at["x"] + at["width"], at["y"] + at["height"])]
             elif n.tag == "line":
                 points = [(at["x1"], at["y1"]), (at["x2"], at["y2"])]
+            elif n.tag == "circle":
+                points = [(at["cx"] - at["r"], at["cy"] - at["r"]), (at["cx"] + at["r"], at["cy"] + at["r"])]
             else:
                 points = [tuple(map(float, p.split(","))) for p in n.attrs["points"].split(" ")]
             if outside(points, 0, 0, width, height):
                 out.append((f"{cfg.rid}.fit.width", f"{slide.name}: a <{n.tag}> runs past its drawing's edge"))
             ground = _ground(svg)
-            if not (n.tag == "rect" and paint in grounds) and contrast(paint, ground) < cfg.mark_contrast:
-                out.append((f"{cfg.rid}.contrast", f"{slide.name}: a drawn {'tile' if n.tag == 'rect' else 'arrow'} in {paint} "
+            kids = [c for c in n.parent.children if isinstance(c, Node)]
+            hole = n.tag == "circle" and kids.index(n) > 0 and _is_edge(kids[kids.index(n) - 1])
+            ground_only = paint in grounds and (n.tag == "rect" and not _is_edge(n) or hole)
+            if not ground_only and contrast(paint, ground) < cfg.mark_contrast:
+                out.append((f"{cfg.rid}.contrast", f"{slide.name}: a drawn {DRAWN_PARTS[n.tag]} in {paint} "
                                                    f"on {ground} is {contrast(paint, ground):.2f}:1 (needs {cfg.mark_contrast}:1)"))
     return out
 
@@ -1876,24 +1921,25 @@ def admiral_slides(project, cfg):
 
 
 def page_reading(text, cfg):
-    """(pairs, lines) of what the captain page draws from a document: every two cells side by side in one body row of a
-    table, either way round, as _fold() reads them; and each paragraph, list item, heading and cell by itself, as
+    """(pairs, heads, lines) of what the captain page draws from a document: every two cells side by side in one body row
+    of a table, either way round, as _fold() reads them; the same of its headings; and each paragraph, list item, heading and cell by itself, as
     written. Read from the page's own blocks, so neither holds what stands in code or a comment."""
     tree = _Tree()
     try:
         tree.feed(_blocks(list(enumerate(text.split("\n"), 1)), cfg, [], _FigureLinks()))
         tree.close()
     except RecursionError:              # nested past reading: it vouches for nothing
-        return set(), []
-    pairs = set()
+        return set(), set(), []
+    pairs, heads = set(), set()
     for tr in (n for n in tree.root.iter() if n.tag == "tr"):
-        cells = [_label_key(c.text(inline=CLAIM_INLINE)) for c in tr.children if isinstance(c, Node) and c.tag == "td"]
-        pairs |= set(zip(cells, cells[1:])) | set(zip(cells[1:], cells))
+        for tag, found in (("td", pairs), ("th", heads)):
+            cells = [_label_key(c.text(inline=CLAIM_INLINE)) for c in tr.children if isinstance(c, Node) and c.tag == tag]
+            found |= set(zip(cells, cells[1:])) | set(zip(cells[1:], cells))
     # a list item's nested blocks are lines of their own
     own = ("p", "ul", "ol", "pre", "table", "blockquote", "figure", "h1", "h2", "h3", "h4", "h5", "h6")
     lines = [_spaced(n.text(skip=own, inline=CLAIM_INLINE)) for n in tree.root.iter()
              if re.fullmatch(r"p|li|h[1-6]|t[dh]", n.tag)]
-    return pairs, lines
+    return pairs, heads, lines
 
 
 def _spaced(text):
@@ -1950,15 +1996,16 @@ def check_admiral(md, project, cfg):
     out += [(f"{R}.invented-number", f"{s.name}: {n} appears nowhere in {md.name}")
             for _, s in slides for n in sorted(s.figures - doc_nums)]
     if cfg.links:
-        # A magnitude only a tile's value and label make together: the document says it, in these very words (`250 m of
-        # cable`) or as that number, or holds the two as cells side by side in one table row. The words and the row
-        # vouch for this tile alone, never for a line that says the number.
+        # A magnitude only a value and the label after it make together: the document says it, in these very words (`250 m of
+        # cable`) or as that number, or holds the two as cells side by side in one body row of a table (two
+        # headings, in its heading row). The words and the row
+        # vouch for this pair alone, never for a line that says the number.
         split = [(s, *x) for _, s in slides for x in s.joined if x[0] not in doc_nums | s.figures]
-        rows, lines = page_reading(body, cfg) if split else (set(), [])
-        out += [(f"{R}.invented-number", f"{s.name}: “{a}” over “{b}” reads as {n}, which appears nowhere in {md.name}: say "
+        rows, heads, lines = page_reading(body, cfg) if split else (set(), set(), [])
+        out += [(f"{R}.invented-number", f"{s.name}: “{a}” next to “{b}” reads as {n}, which appears nowhere in {md.name}: say "
                                          "that number or these very words there, letter case too, or give the two cells side by side in "
-                                         "one row of a table")
-                for s, n, a, b in split if (_label_key(a), _label_key(b)) not in rows and not _in_words(a, b, lines)]
+                                         f"{'the headings' if head else 'one body row'} of a table")
+                for s, n, a, b, head in split if (_label_key(a), _label_key(b)) not in (heads if head else rows) and not _in_words(a, b, lines)]
         out += link_sources(md, slides, body, cfg)
     out += check_builder(project.parent, cfg)
     return out
@@ -2799,6 +2846,14 @@ def _check_renders(found, cfg):
 #      "visual": {"kind": "stats", "arrow": true, "caption": "...",         optional: 2 to 4 tiles, full width, under it;
 #                 "tiles": [{"value": 40, "label": "minutes"},              `key` stresses one, `arrow` points from the
 #                           {"value": "12", "label": "after", "key": true}]}  first of two to the second
+#      "visual": {"kind": "table", "columns": ["Route", "Trips"],           optional: 2 to 5 columns, 1 to 6 rows, a cell
+#                 "rows": [["North", 7], ["East", 12]], "highlight": 1}     text or a number; `highlight` counts from 0
+#      "visual": {"kind": "timeline", "now": 0,                             optional: 2 to 6 steps; `now` counts from 0
+#                 "steps": [{"when": "9 March", "what": "Pilot opens"}, ...]}
+#      "visual": {"kind": "options", "options": [{"name": "Rent", "lines":  optional: 2 to 4 cards, up to 4 lines each;
+#                 ["$3K a month"], "pick": true}, {"name": "Buy"}]}         `pick` marks one Recommended
+#      "visual": {"kind": "flow", "highlight": 1,                           optional: 2 to 4 steps, `body` optional; the
+#                 "steps": [{"label": "Ask", "body": "by mail"}, ...]}      one drawing a cover takes, beside its title
 #
 # The admiral deck skips a slide marked `"admiral": false` and never shows `detail`, `links`, `key` or `visual`;
 # the commodore shows every slide, its statements, its detail and its links, each a block of its own. Neither
@@ -2825,6 +2880,35 @@ def _fmt(x):
 
 def _cell(x):
     return x if isinstance(x, str) else _fmt(x)
+
+
+# A table's column of figures, set to its right edge: an amount (a sign, a currency, a number, a short unit or a count of
+# time, a rate: `−$3`, `A$5`, `12 000 km`, `$30/month`, `5 days`), a range of two (`10-12`, `$3K–$5K`), a ratio (`4.5:1`) or
+# a score (`8/10`), beside the gaps such a column has. A date (`14 May`, `14/03`, `03/2026`, `2026-03`, `14.03.2026`) and a
+# time of day (`10:30`, `9 am`) are no figures. `14.03` alone cannot be told from a number, nor `3/14` from a score, and a
+# short month is known in English and German only (`5 avr` reads as a unit).
+_SIGN = r"[-+\u2212\u2013\u00b1~\u2248<>\u2264\u2265]?\s?"
+_CURRENCY = (r"(?:(?:[a-z]{1,3})?[$\u00a2-\u00a5\u20a0-\u20cf]\s?|(?:USD|EUR|GBP|CHF|JPY|CNY|INR|AUD|CAD|NZD|SGD|HKD|SEK|NOK|DKK|PLN|CZK|"
+             r"HUF|RON|TRY|ILS|RUB|UAH|KRW|BRL|MXN|ZAR|AED|THB)\s?)?")
+_NUMBER = r"(?:\d{1,3}(?:(?:[\s.'\u2019]\d{3})+|(?:,\d{2,3})*,\d{3})(?:[.,]\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)"
+_NO_UNIT = r"(?!\s?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|m\u00e4r|mrz|mai|okt|dez|[ap]\.?m\b))"
+_UNIT = (r"(?:\s?(?:(?:thousand|million|billion|second|sec|minute|min|hour|hr|day|week|month|quarter|year)s?|h\d\d|"
+         r"[^\s\d()/:.,\u2013-]{1,3}[23]?))?(?:\s?/\s?[^\W\d]{1,8})?")
+_AMOUNT = _CURRENCY + _SIGN + _NUMBER + _NO_UNIT + _UNIT
+_FIGURE = rf"{_SIGN}{_AMOUNT}(?:\s?[-\u2013]\s?{_AMOUNT}|:\d(?!\d))?"
+FIGURE_CELL = re.compile(rf"{_FIGURE}|\({_FIGURE}\)", re.I)
+MONTH_CELL = re.compile(r"\d{1,2}\s?/\s?(?:19|20)\d\d|(?:19|20)\d\d-(?:0[1-9]|1[0-2])")
+SCORE_CELL = re.compile(r"(\d+(?:\.\d+)?)\s?/\s?([1-9]\d*)")
+
+
+def _is_figure(cell):
+    if MONTH_CELL.fullmatch(cell):
+        return False
+    score = SCORE_CELL.fullmatch(cell)
+    return float(score[1]) <= int(score[2]) if score else bool(FIGURE_CELL.fullmatch(cell))
+
+
+NO_FIGURE = ("", "-", "\u2212", "\u2013", "\u2014", "n/a")
 
 
 def _label(x):
@@ -2895,7 +2979,7 @@ class Look:
                 f'<a href="{_href(link["url"])}">{link["text"]}</a></p>')
 
     def _tint(self, ground):
-        """A callout's and a tile's ground on a slide of this ground."""
+        """The ground of a callout, and of what a drawing tints, on a slide of this ground."""
         tint = self.cfg.layout["commodore"]["tint"]
         if tint and parse_colour(tint) != parse_colour(ground):
             return tint
@@ -2916,7 +3000,7 @@ class Look:
 
     def _lines(self, sid, text, width, px, weight=400, most=3, what="label"):
         """A drawn label (_label's text) set in lines of at most `width` px, broken at ordinary spaces; refused where a
-        word is wider than that or the lines pass `most`: SVG text neither wraps nor shrinks, it is cut."""
+        word is wider than that or the lines pass `most`: SVG text neither wraps nor shrinks, and the next box is painted over it."""
         lines = []
         for word in text.split(" "):
             if label_width(word, px, self.cfg, weight) > width:
@@ -2931,13 +3015,34 @@ class Look:
         return lines
 
     @staticmethod
-    def _t(x, y, text, px, fill, weight=400):
-        return (f'<text x="{x:.0f}" y="{y:.0f}" font-size="{px}" font-weight="{weight}" fill="{fill}">'
+    def _t(x, y, text, px, fill, weight=400, anchor=""):
+        at = f' text-anchor="{anchor}"' if anchor else ""
+        return (f'<text x="{x:.0f}" y="{y:.0f}" font-size="{px}" font-weight="{weight}" fill="{fill}"{at}>'
                 f"{html.escape(text, quote=False)}</text>")
 
-    def _block(self, x, top, lines, px, fill, weight=400, lead=1.25):
+    def _block(self, x, top, lines, px, fill, weight=400, lead=1.25, anchor=""):
         """Lines set down from top, each baseline three tenths of the type above its line's foot."""
-        return "".join(self._t(x, top + px * lead * (i + 1) - px * 0.3, ln, px, fill, weight) for i, ln in enumerate(lines))
+        return "".join(self._t(x, top + px * lead * (i + 1) - px * 0.3, ln, px, fill, weight, anchor)
+                       for i, ln in enumerate(lines))
+
+    @staticmethod
+    def _rect(x, y, w, h, fill, rx=0):
+        return f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{rx}" fill="{fill}"></rect>'
+
+    @property
+    def quiet(self):
+        """An arrow's, a rule's and a card's edge's colour: a mark, so the check holds it at 3:1 on the slide."""
+        return self.cfg.layout["commodore"]["quiet"] or self.muted
+
+    def _arrow(self, a, b, y):
+        """An arrow from a to b at the height y."""
+        return (f'<line x1="{a}" y1="{y}" x2="{b - 20}" y2="{y}" stroke="{self.quiet}" stroke-width="8"></line>'
+                f'<polygon points="{b - 20},{y - 22} {b},{y} {b - 20},{y + 22}" fill="{self.quiet}"></polygon>')
+
+    @staticmethod
+    def _held(sid, what, h, hmax, cut):
+        if h > hmax:
+            sys.exit(f"{sid}: its {what} {h}px, and the slide leaves {hmax}px (at most layout.commodore.visual_h): {cut}")
 
     def draw_stats(self, sid, v, w, hmax, ground):
         """(svg, height) of two to four tiles, a big value over its label; the `key` one filled, an arrow between two."""
@@ -2950,20 +3055,129 @@ class Look:
                 for t in tiles]
         top = pad + big * 1.1 + 12
         h = math.ceil(top + max(len(lines) for _, lines, _ in laid) * px * 1.25 + pad)
-        if h > hmax:
-            sys.exit(f"{sid}: its tiles need {h}px, and the slide leaves {hmax}px (at most layout.commodore.visual_h): "
-                     "shorten their labels, cut the text above them, or split the slide")
+        self._held(sid, "tiles need", h, hmax, "shorten their labels, cut the text above them, or split the slide")
         out = []
         for i, (value, lines, key) in enumerate(laid):
             x = i * (tw + gap)
             fill, ink, num = (self.accent, self.paper, self.paper) if key else (self._tint(ground), self.ink, self.accent)
-            out.append(f'<g><rect x="{x}" y="0" width="{tw}" height="{h}" rx="16" fill="{fill}"></rect>'
+            out.append("<g>" + self._rect(x, 0, tw, h, fill, 16)
                        + self._t(x + pad, pad + big * 0.9, value, big, num, 800)
                        + self._block(x + pad, top, lines, px, ink) + "</g>")
         if arrow:
-            quiet, a, b, y = C["quiet"] or self.muted, tw + 32, tw + gap - 32, h // 2
-            out.append(f'<line x1="{a}" y1="{y}" x2="{b - 20}" y2="{y}" stroke="{quiet}" stroke-width="8"></line>'
-                       f'<polygon points="{b - 20},{y - 22} {b},{y} {b - 20},{y + 22}" fill="{quiet}"></polygon>')
+            out.append(self._arrow(tw + 32, tw + gap - 32, h // 2))
+        return "".join(out), h
+
+    def draw_table(self, sid, v, w, hmax, ground):
+        """(svg, height) of a heading row and one to six rows, a line each: a column of figures set to its right edge,
+        the `highlight` row bold on the tint. Each cell has a box of its own, so no cell runs into the next."""
+        px, pad, hot = self.cfg.layout["commodore"]["label_px"], 24, v.get("highlight", -1) + 1
+        rows = [[_label(c) if _shown_value(c) else "" for c in r] for r in (v["columns"], *v["rows"])]
+        weights = [700 if i in (0, hot) else 400 for i in range(len(rows))]
+        need = [max(math.ceil(label_width(c, px, self.cfg, weight)) for c, weight in zip(col, weights)) + 2 * pad
+                for col in zip(*rows)]
+        spare = w - sum(need)
+        if spare < 0:
+            sys.exit(f"{sid}: its table needs {sum(need)}px across, and has {w}px: fewer columns, or shorter cells")
+        edges = [0]
+        for n in need:
+            edges.append(edges[-1] + n + spare * n // sum(need))
+        edges[-1] = w
+        told = [[c for c in col[1:] if c.lower() not in NO_FIGURE] for col in zip(*rows)]
+        right = [bool(cells) and all(map(_is_figure, cells)) for cells in told]
+        rh = px * 2
+        h = rh * len(rows)
+        self._held(sid, "table needs", h, hmax, "fewer rows, cut the text above it, or split the slide")
+        out = []
+        for i, (r, weight) in enumerate(zip(rows, weights)):
+            ink, fill = self.ink if i else self.muted, self._tint(ground) if i and i == hot else ground
+            cells = [self._rect(a, i * rh, b - a, rh, fill)
+                     + (self._t(b - pad if end else a + pad, i * rh + px * 1.35, c, px, ink, weight, "end" if end else "")
+                        if c else "") for c, a, b, end in zip(r, edges, edges[1:], right)]
+            out.append("<g>" + "".join(cells) + "</g>")
+        # the rules last, over the rows' grounds
+        out += [f'<line x1="0" y1="{i * rh}" x2="{w}" y2="{i * rh}" stroke="{self.quiet if i > 1 else self.ink}" '
+                f'stroke-width="{2 if i > 1 else 3}"></line>' for i in range(1, len(rows))]
+        return "".join(out), h
+
+    def draw_timeline(self, sid, v, w, hmax, ground):
+        """(svg, height) of two to six steps on one line, each a dot with its `when` over it and its `what` under it; the
+        step `now` bold, its dot larger and in the accent."""
+        px, steps, now = self.cfg.layout["commodore"]["label_px"], v["steps"], v.get("now")
+        slot = w // len(steps) // 2 * 2         # even, so a label's middle is a whole pixel
+        room, wide = slot - 24, slot - 8        # a date is one line, so it has the wider box: `14 September` among six steps
+        laid = [(self._lines(sid, _label(x["when"]), wide, px, 700, 1, "step's when"),
+                 self._lines(sid, _label(x["what"]), room, px, 700 if i == now else 400, 3, "step's what"))
+                for i, x in enumerate(steps)]
+        over = math.ceil(px * 1.25)
+        y, under = over + 36, over + 72
+        deep = math.ceil(max(len(what) for _, what in laid) * px * 1.25)
+        h = under + deep
+        self._held(sid, "timeline needs", h, hmax, "shorten its steps, cut the text above it, or split the slide")
+        first, last = slot // 2, slot * (len(steps) - 1) + slot // 2
+        out = [f'<line x1="{first}" y1="{y}" x2="{last}" y2="{y}" stroke="{self.quiet}" stroke-width="6"></line>']
+        for i, (when, what) in enumerate(laid):
+            x, hot = i * slot + 12, i == now
+            mid = first + i * slot
+            dots = ((20, self.accent),) if hot else ((17, self.quiet), (11, ground))
+            out.append("<g>" + self._rect(x - 8, 0, wide, over, ground)
+                       + self._block(mid, 0, when, px, self.ink, 700, anchor="middle")
+                       + "".join(f'<circle cx="{mid}" cy="{y}" r="{r}" fill="{c}"></circle>' for r, c in dots)
+                       + self._rect(x, under, room, deep, ground)
+                       + self._block(mid, under, what, px, self.ink, 700 if hot else 400, anchor="middle") + "</g>")
+        return "".join(out), h
+
+    def draw_options(self, sid, v, w, hmax, ground):
+        """(svg, height) of two to four cards, a name over up to four lines; the `pick` on the tint, its edge in the
+        accent, and marked Recommended. Each line has a box of its own, so a wrapped one reads as one line."""
+        px, opts, gap, pad = self.cfg.layout["commodore"]["label_px"], v["options"], 32, 32
+        head = round(px * 1.2)
+        cw = (w - gap * (len(opts) - 1)) // len(opts)
+        room = cw - 2 * pad
+        laid = [(self._lines(sid, _label(o["name"]), room, head, 800, 2, "option's name"),
+                 [self._lines(sid, _label(x), room, px, 400, 3, "option's line") for x in o.get("lines", [])],
+                 o.get("pick", False)) for o in opts]
+        tag, picked = "Recommended", any(pick for *_, pick in laid)
+        if picked and label_width(tag, px, self.cfg, 800) > room:
+            sys.exit(f"{sid}: the mark “{tag}” on its `pick` needs {label_width(tag, px, self.cfg, 800):.0f}px, and a card has "
+                     f"{room:.0f}px: fewer options, no `pick`, or a smaller layout.commodore.label_px")
+        named = pad + (math.ceil(px * 1.25) + 8 if picked else 0)
+        top = named + math.ceil(max(len(name) for name, *_ in laid) * head * 1.2)
+        h = top + max(sum(12 + math.ceil(len(b) * px * 1.25) for b in body) for _, body, _ in laid) + pad
+        self._held(sid, "options need", h, hmax, "fewer or shorter lines, cut the text above them, or split the slide")
+        out = []
+        for i, (name, body, pick) in enumerate(laid):
+            x, y = i * (cw + gap), top
+            edge, line, fill = (6, self.accent, self._tint(ground)) if pick else (3, self.quiet, ground)
+            card = [self._rect(x, 0, cw, h, line, 16), self._rect(x + edge, edge, cw - 2 * edge, h - 2 * edge, fill, 16 - edge)]
+            if pick:
+                card.append(self._block(x + pad, pad, [tag], px, self.ink, 800))
+            card.append(self._block(x + pad, named, name, head, self.ink, 800, 1.2))
+            for b in body:
+                deep = math.ceil(len(b) * px * 1.25)
+                card.append(self._rect(x + pad, y + 12, room, deep, fill) + self._block(x + pad, y + 12, b, px, self.ink))
+                y += 12 + deep
+            out.append("<g>" + "".join(card) + "</g>")
+        return "".join(out), h
+
+    def draw_flow(self, sid, v, w, hmax, ground):
+        """(svg, height) of two to four boxes joined by arrows, a label over an optional body; the `highlight` one filled."""
+        px, steps, hot, gap, pad = self.cfg.layout["commodore"]["label_px"], v["steps"], v.get("highlight"), 88, 28
+        head = round(px * 1.15)
+        bw = (w - gap * (len(steps) - 1)) // len(steps)
+        room = bw - 2 * pad
+        laid = [(self._lines(sid, _label(x["label"]), room, head, 800, 2, "step's label"),
+                 self._lines(sid, _label(x["body"]), room, px, 400, 3, "step's body") if "body" in x else [])
+                for x in steps]
+        h = math.ceil(2 * pad + max(len(a) * head * 1.2 + (12 + len(b) * px * 1.25 if b else 0) for a, b in laid))
+        self._held(sid, "flow needs", h, hmax, "shorten its steps, cut the text above it, or split the slide")
+        out = []
+        for i, (label, body) in enumerate(laid):
+            x = i * (bw + gap)
+            fill, ink = (self.accent, self.paper) if i == hot else (self._tint(ground), self.ink)
+            out.append("<g>" + self._rect(x, 0, bw, h, fill, 16) + self._block(x + pad, pad, label, head, ink, 800, 1.2)
+                       + self._block(x + pad, pad + len(label) * head * 1.2 + 12, body, px, ink) + "</g>")
+            if i:
+                out.append(self._arrow(x - gap + 14, x - 14, h // 2))
         return "".join(out), h
 
     def drawing(self, sid, v, width, hmax, ground):
@@ -3018,15 +3232,15 @@ class Look:
     def rich_html(self, s, index, count):
         """A sent slide with a key or a visual: the title, then the callout and the text, and an image beside them,
         or full width under them where the fence says `wide` or no text stands beside it; a drawn visual always is. A
-        cover sets its title in the text's column, and takes an image alone. The visual has the height the estimate
+        cover sets its title in the text's column, and takes an image or a flow beside it. The visual has the height the estimate
         leaves it: an image fills it, a drawn one keeps its own and is refused past it, so no slide overflows quietly."""
         C, v, cover = self.cfg.layout["commodore"], s.get("visual"), index == 0
         full, ground = self.cfg.canvas_w - 2 * self.cfg.margin, self.paper if index % 2 else self.raised
         drawn_kind = bool(v) and v["kind"] in DRAWN_KINDS
-        if cover and drawn_kind:
-            sys.exit(f"{s['id']}: a cover takes an image as its visual, and no {v['kind']}: move it to a slide of its own")
+        if cover and v and v["kind"] not in COVER_KINDS:
+            sys.exit(f"{s['id']}: a cover takes an image or a flow as its visual, and no {v['kind']}: move it to a slide of its own")
         texts = s.get("key") or s["statements"] or s.get("detail") or s.get("links")
-        side = bool(v) and not drawn_kind and (cover or (bool(texts) and not v.get("wide")))
+        side = bool(v) and (cover or (not drawn_kind and bool(texts) and not v.get("wide")))
         col = full - C["visual_gap_px"] - C["side_w"] if side else self.text_w
         px = C["cover_statement_px"] if cover else C["visual_statement_px"] if v else C["statement_px"]
         rows = [self.callout(s["key"], col, ground)] if s.get("key") else []
@@ -3375,10 +3589,13 @@ KEY_WORDS = 14          # a key point is read at a glance: about three seconds o
 MIN_VISUAL_H = 120      # a visual shorter than this shows nothing
 NO_CHARTS = "Chart evidence is unavailable. Remove the chart and keep the table in the document."
 # The visuals a commodore slide may carry, and the keys each takes beside `kind` and `caption`.
-VISUAL_KINDS = {"image": ("url", "alt", "wide"), "stats": ("tiles", "arrow")}
-# The ones the builder draws, full width and never on a cover, and the name each drawing is read out by.
-DRAWN_KINDS = {"stats": "Key figures"}
-PENDING_VISUAL_KINDS = ("table", "timeline", "options", "screen", "figure", "flow")
+VISUAL_KINDS = {"image": ("url", "alt", "wide"), "stats": ("tiles", "arrow"), "table": ("columns", "rows", "highlight"),
+                "timeline": ("steps", "now"), "options": ("options",), "flow": ("steps", "highlight")}
+# The ones the builder draws, full width but on a cover, and the name each drawing is read out by.
+DRAWN_KINDS = {"stats": "Key figures", "table": "A table", "timeline": "A timeline", "options": "The options",
+               "flow": "A flow"}
+COVER_KINDS = ("image", "flow")         # what may stand beside a cover's title
+PENDING_VISUAL_KINDS = ("screen", "figure")
 
 
 def _is_chart(v):
@@ -3398,6 +3615,16 @@ def evidence_problems(md, cfg):
 def _shown_text(x):
     """Whether a fence value is text with something in it to read, its entities as characters."""
     return isinstance(x, str) and bool(html.unescape(x).strip())
+
+
+def _shown_value(x):
+    """The same of a value a drawing shows, which may be a number too."""
+    return _shown_text(x) or isinstance(x, int) and not isinstance(x, bool) or isinstance(x, float) and math.isfinite(x)
+
+
+def _index_in(v, key, items):
+    """Whether v[key], where given, counts one of items, from 0."""
+    return key not in v or isinstance(v[key], int) and not isinstance(v[key], bool) and 0 <= v[key] < len(items)
 
 
 def _visual_shape(v):
@@ -3421,17 +3648,14 @@ def _visual_shape(v):
         return f"visual {kind!r}: caption is a line of text, its scope or its source"
     if kind == "image" and not (_shown_text(v.get("url")) and _shown_text(v.get("alt"))):
         return f"visual {kind!r} has a url (https, on publish.asset_host) and an alt saying what it shows"
-    return _stats_shape(v) if kind == "stats" else None
+    return DRAWN_SHAPES[kind](v) if kind in DRAWN_SHAPES else None
 
 
 def _stats_shape(v):
     tiles = v.get("tiles")
     if not (isinstance(tiles, list) and 2 <= len(tiles) <= 4):
         return "visual 'stats': tiles is a list of 2 to 4"
-
-    def value(x):
-        return _shown_text(x) or isinstance(x, int) and not isinstance(x, bool) or isinstance(x, float) and math.isfinite(x)
-    if not all(isinstance(t, dict) and set(t) <= {"value", "label", "key"} and value(t.get("value"))
+    if not all(isinstance(t, dict) and set(t) <= {"value", "label", "key"} and _shown_value(t.get("value"))
                and _shown_text(t.get("label")) and isinstance(t.get("key", False), bool) for t in tiles):
         return ("visual 'stats': each tile is {\"value\": text or a number, \"label\": text}, and \"key\": true on the "
                 "one to stress")
@@ -3444,13 +3668,73 @@ def _stats_shape(v):
     return None
 
 
+def _table_shape(v):
+    cols, rows = v.get("columns"), v.get("rows")
+    if not (isinstance(cols, list) and 2 <= len(cols) <= 5 and all(map(_shown_text, cols))):
+        return "visual 'table': columns is a list of 2 to 5 headings, each a text"
+    if not (isinstance(rows, list) and 1 <= len(rows) <= 6):
+        return "visual 'table': rows is a list of 1 to 6"
+    for i, r in enumerate(rows):
+        if not (isinstance(r, list) and len(r) == len(cols) and all(isinstance(c, str) or _shown_value(c) for c in r)
+                and any(map(_shown_value, r))):
+            return (f"visual 'table': row {i} (from 0) is a list of {len(cols)} cells, one a column, each text or a number, "
+                    "\"\" for a gap and not every one a gap")
+    return None if _index_in(v, "highlight", rows) else "visual 'table': highlight is a row's number, from 0"
+
+
+def _timeline_shape(v):
+    steps = v.get("steps")
+    if not (isinstance(steps, list) and 2 <= len(steps) <= 6):
+        return "visual 'timeline': steps is a list of 2 to 6"
+    if not all(isinstance(x, dict) and set(x) == {"when", "what"} and all(map(_shown_text, x.values())) for x in steps):
+        return "visual 'timeline': each step is {\"when\": text, \"what\": text}"
+    return None if _index_in(v, "now", steps) else "visual 'timeline': now is a step's number, from 0"
+
+
+def _options_shape(v):
+    opts = v.get("options")
+    if not (isinstance(opts, list) and 2 <= len(opts) <= 4):
+        return "visual 'options': options is a list of 2 to 4"
+    if not all(isinstance(o, dict) and set(o) <= {"name", "lines", "pick"} and _shown_text(o.get("name"))
+               and isinstance(o.get("lines", []), list) and len(o.get("lines", [])) <= 4
+               and all(map(_shown_text, o.get("lines", []))) and isinstance(o.get("pick", False), bool) for o in opts):
+        return ("visual 'options': each option is {\"name\": text, \"lines\": up to 4 texts}, and \"pick\": true on the "
+                "recommended one")
+    return "visual 'options' picks one option at most" if sum(o.get("pick", False) for o in opts) > 1 else None
+
+
+def _flow_shape(v):
+    steps = v.get("steps")
+    if not (isinstance(steps, list) and 2 <= len(steps) <= 4):
+        return "visual 'flow': steps is a list of 2 to 4"
+    if not all(isinstance(x, dict) and {"label"} <= set(x) <= {"label", "body"} and all(map(_shown_text, x.values()))
+               for x in steps):
+        return "visual 'flow': each step is {\"label\": text}, and a \"body\" text under it where it needs one"
+    return None if _index_in(v, "highlight", steps) else "visual 'flow': highlight is a step's number, from 0"
+
+
+DRAWN_SHAPES = {"stats": _stats_shape, "table": _table_shape, "timeline": _timeline_shape, "options": _options_shape,
+                "flow": _flow_shape}
+
+
+def visual_cards(v):
+    """The texts of a drawn visual, from the fence, a list a card (a tile, a row, a step, an option) as Slide.cards reads
+    them off the slide; none for a visual the builder does not draw or refuses."""
+    if not isinstance(v, dict) or _visual_shape(v) is not None or v["kind"] not in DRAWN_KINDS:
+        return []
+    return {"stats": lambda: [[_cell(t["value"]), t["label"]] for t in v["tiles"]],
+            "table": lambda: [[_cell(c) for c in r] for r in (v["columns"], *v["rows"])],
+            "timeline": lambda: [[x["when"], x["what"]] for x in v["steps"]],
+            "options": lambda: [[o["name"], *o.get("lines", [])] for o in v["options"]],
+            "flow": lambda: [[x["label"], *([x["body"]] if "body" in x else [])] for x in v["steps"]]}[v["kind"]]()
+
+
 def visual_text(v):
-    """The text a visual shows, an entry each, for plan.carried: a tile's value and its label are two, so `3` over
+    """The text a visual shows, an entry each, for plan.carried: a value and its label, or two cells, are two, so `3` over
     `April` is no date. An image's alt is not on screen, so it states no anchor."""
     if not isinstance(v, dict) or _visual_shape(v) is not None:
         return []
-    caption = [v["caption"]] if "caption" in v else []
-    return caption + [x for t in v.get("tiles", []) for x in (_cell(t["value"]), t["label"])]
+    return ([v["caption"]] if "caption" in v else []) + [x for card in visual_cards(v) for x in card]
 
 
 def _slide_shape(s):
@@ -4863,12 +5147,15 @@ def _figures_shown(entries):
 
 
 def _whole_sums(entries, v, body):
-    """ENTRIES with a tile's value read with the unit its label opens with (`$730` over `million raised`), where BODY
-    states that sum: the slide shows it, and no sum of $730."""
-    for t in v["tiles"] if isinstance(v, dict) and v.get("kind") == "stats" and _visual_shape(v) is None else ():
-        value, whole = _cell(t["value"]), _as_one(_label(t["value"]), (_label(t["label"]).split() or [""])[0])
-        sums = {k for k in plan_figures(whole) if k not in plan_figures(value)}
-        if sums and all(isinstance(k[0], str) for k in sums) and sums <= set(body) and value in entries:
+    """ENTRIES with a value read with the unit the label after it in its card opens with (`$730` over `million raised`),
+    where BODY states that sum: the slide shows it, and no sum of $730."""
+    for value, label in ((a, b) for card in visual_cards(v) for a, b in zip(card, card[1:])):
+        whole = _as_one(_label(value), (_label(label).split() or [""])[0])
+        alone, both = plan_figures(value), plan_figures(whole)
+        sums = {k for k in both if k not in alone}
+        # what the value loses by the joining is money too: a date before a cost (`March 21`, `$5K`) stays a date
+        lost = {k for k in alone if k not in both}
+        if sums and all(isinstance(k[0], str) for k in sums | lost) and sums <= set(body) and value in entries:
             entries[entries.index(value)] = whole
     return entries
 

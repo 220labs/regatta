@@ -140,8 +140,9 @@ sentences a slide. The owner, reading one with a visual on every slide (2026-12-
 the author decides slide by slide, and no check counts visuals. A visual shows a structure, a path, a
 comparison, a location or the real screen when words alone fall short; one that repeats the slide's lines,
 decorates a list or draws dates and numbers a line already conveys is left out, and two slides that say the
-same thing are merged. Text alone is fine. Available today: the `key` callout, a hosted `image` and
-`stats` tiles, which the builder draws as inline SVG; every other kind is refused by name.
+same thing are merged. Text alone is fine. Available today: the `key` callout, a hosted `image`, and
+`stats` tiles, a `table`, a `timeline`, `options` and a `flow`, which the builder draws as inline SVG; every other
+kind is refused by name.
 
 | Rule | commodore | Where it comes from |
 | --- | --- | --- |
@@ -151,9 +152,11 @@ same thing are merged. Text alone is fine. Available today: the `key` callout, a
 | An image's height | what the slide leaves it, up to `visual_h` (560 px); under 120 px the build refuses | a house rule: the text is never squeezed to fit a picture |
 | Words in a drawn visual's labels | **60**, beside the slide's 50 | labels are looked up, not read through; past sixty the drawing is a page |
 | A label's type | at `label_px` (28) or over; the builder sets 32 | a house rule: smaller than prose, since a label is a few words beside a big number |
-| A value over its label | one number: in the body as that number or in those very words, or the two side by side in one table row | `250` over `million rows` says 250M, whatever each says alone |
+| Two neighbouring labels of one tile, row, step or card | one number: in the body as that number or in those very words, or the two side by side in one body row of a table (two headings of a drawn table, in a heading row) | `250` over `million rows` says 250M, whatever each says alone; rows, cards and steps are read apart |
 
-A drawn label neither wraps nor shrinks: past its tile it is cut. So its width is estimated high, and a label that
+A drawn label neither wraps nor shrinks: past its box the next one is painted over it, and past the drawing it is cut. So its
+width is estimated high, against a box of its own (a tile, a table's cell, a step's words, an option's line) and at the
+weight it is drawn, bold for a heading and the row or step stressed. A label that
 only just fits is refused. A glyph measured in `face.glyphs` counts at its table width; with none, a capital counts at its
 width in a bold sans at every weight, a wide Greek or Cyrillic letter at its own, an accented one at its base
 letter's at least, a letter of a script with no capitals at a whole em (a guess: look at the slide), the arrows,
@@ -275,18 +278,18 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes and an image's alt included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
 | `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included; or more than `max_label_words` (60) in a drawn visual |
 | `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines, links, a `key` and a caption |
-| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width), an `<img>` with a src, an alt and a set size, and an `<svg>` holding what the builder's tiles are made of, each with all its attributes and no other |
+| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width), an `<img>` with a src, an alt and a set size, and an `<svg>` holding what the builder's drawings are made of, each with all its attributes and no other |
 | `commodore.runtime-limits` | a note over 4,000 characters; more than 200 elements |
 | `commodore.type-floor` | a block that renders under its `min_font_px` (40), or a drawn label under `label_px` (28); a size in any unit but px |
 | `commodore.palette` | a hex colour outside the palette; a colour named by word or function |
-| `commodore.contrast` | text or a painted mark below its WCAG ratio; a link is read in its paragraph's colour, a drawn label on its tile; an arrow and a stressed tile are marks on the slide's ground |
+| `commodore.contrast` | text or a painted mark below its WCAG ratio; a link is read in its paragraph's colour, a drawn label on its box; an arrow, a rule, a dot, a card's edge and a stressed tile are marks on the slide's ground |
 | `commodore.fit.overfull` | an estimated column taller than the room |
 | `commodore.fit.lines` | a title or block running to more than its `max_lines` (3) lines |
 | `commodore.fit.dangling` | a line ending on one of the dangling words |
-| `commodore.fit.width` | a declared width wider than its column; a word wider than its box; a drawn label past its tile, or a shape past its drawing |
+| `commodore.fit.width` | a declared width wider than its column; a word wider than its box; a drawn label past its box, or a shape past its drawing |
 | `commodore.title` | a title that names a topic instead of stating a message, unless exempted with a reason |
 | `commodore.slide-count` | more than its `max_slides` slides |
-| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain. A tile's value and its own label are also read together: that number is in the body, or those very words, or the two are neighbouring cells of one body row of a table on the page (one in code or a comment is not), and the words and the row back that tile alone |
+| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain. Two neighbouring labels of one tile, row, step or card are also read together: that number is in the body, or those very words, or the two are neighbouring cells of one body row of a table on the page (two headings of a drawn table, of its heading row; one in code or a comment is not), and the words and the row back that pair alone |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
 | `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
 | `commodore.image` | an `<img>` not loaded by https from `publish.asset_host` (none set: every image), or whose URL holds a space, a quote, an angle bracket or a backslash. Put the file on that host, or set the host in `pitch.json`; write such a character as its % code; then rebuild |
@@ -304,7 +307,8 @@ line-height 0. Each is now a control the suite must refuse (the controls group i
 `tests/pitch_cases.py`). The commodore's grammar adds four shapes: a `div`
 holding text may be a callout (a ground, padding, a left edge and a width, all of which the estimate counts);
 an `<img>` with a src, an alt and a set width and height; an `<svg>` drawn at its own scale, holding one `<title>`,
-tiles (a `<g>` of one `<rect>` and its `<text>` lines) and an arrow (`<line>`, `<polygon>`), with no style, class,
+groups (a `<g>` that opens with a `<rect>`; each `<text>` stands on the last `<rect>` before it, its ground and its box,
+and a timeline's dot is a `<circle>`), and lines and arrows (`<line>`, `<polygon>`), with no style, class,
 transform or group in a group, since each could move, hide or resize what the checks read; and a `p` may hold links, each an `<a>`
 with an `href` and nothing else, holding text only. Unstyled, a link inherits its paragraph's face,
 size, weight and colour, so the estimate measures it as the run of text it is and the contrast rule

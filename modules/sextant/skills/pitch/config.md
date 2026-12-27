@@ -143,7 +143,7 @@ generated page of a plan-first captain review, `captain.contrast` holds `ink`, `
 | `head_gap_px`, `row_gap_px` | `72`, `48` | space under the title, and between statements |
 | `transition` | `"fade"` | the slide's `data-transition` |
 | `commodore` | `{"head_px": 88, "cover_head_px": 120, "statement_px": 52, "cover_statement_px": 48, "detail_px": 40, "link_px": 40, "head_letter_spacing_px": -4, "head_gap_px": 56, "row_gap_px": 32}` | the commodore's sizes and gaps; a value under `commodore.min_font_px` makes the builder refuse every slide it touches. Its widths, leading and colours are the admiral's above |
-| `commodore`, on a slide with a `key` or a `visual` | `{"visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560, "label_px": 32, "value_px": 72, "tint": "", "quiet": ""}` | a statement's size beside or above a visual, and the callout's; the width of a visual beside the text and the gap between them; a visual's tallest height (it takes less where the slide leaves less, and is refused under 120 px); a `stats` tile's label and its value; the ground of a callout and of a tile, a palette colour (empty, or the slide's own ground: the other of `paper` and `raised`; set it where those two are one colour); an arrow's colour (empty: `muted`), which needs 3:1 on the slide |
+| `commodore`, on a slide with a `key` or a `visual` | `{"visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560, "label_px": 32, "value_px": 72, "tint": "", "quiet": ""}` | a statement's size beside or above a visual, and the callout's; the width of a visual beside the text and the gap between them; a visual's tallest height (it takes less where the slide leaves less, and is refused under 120 px); a drawn visual's labels and a `stats` tile's value; the ground of a callout, a tile, a flow's box, a table's highlighted row and a picked option, a palette colour (empty, or the slide's own ground: the other of `paper` and `raised`; set it where those two are one colour); the colour of an arrow, a table's rules, a timeline's line and a card's edge (empty: `muted`), which needs 3:1 on the slide |
 
 ## 11. `publish`: how the renders reach a reader
 
@@ -306,7 +306,7 @@ runtime and title lexicon are the admiral's; its sizes are `layout.commodore`.
 | `max_lines` | `3` | lines a title or block may run to | `3` |
 | `min_font_px` | `40` | the smallest type any block may render at; the caption floor, so no body line is furniture | `40` |
 | `max_slides` | `12` | slides in one commodore deck, the `"admiral": false` ones included | `12` |
-| `max_label_words` | `60` | words in a drawn visual's labels, a tile's value included, counted apart from `max_words` | `60` |
+| `max_label_words` | `60` | words in a drawn visual's labels, a tile's value and a table's cells included, counted apart from `max_words` | `60` |
 | `label_px` | `28` | the smallest a drawn label may be; `layout.commodore.label_px` is the size the builder sets | `28` |
 | `link_prefixes` | `["https://"]` | what every link's URL must start with (`commodore.links`); each entry must itself start `https://`, so a project can narrow it to a host, never widen it to http | `["https://spacesheep.dev/"]` |
 

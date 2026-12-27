@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- pitch-visuals-redo S7: a slide of the sent deck may take four more drawings as its `visual`: a `table` (2 to 5
+  `columns`, 1 to 6 `rows`, one row `highlight`ed, a column of figures set to its right edge), a `timeline` (2 to 6
+  `steps` of `when` and `what`, one of them `now`), `options` (2 to 4 cards of a `name` and up to 4 `lines`, one `pick`
+  marked Recommended) and a `flow` (2 to 4 `steps` of a `label` and an optional `body`, one `highlight`ed). Each is full
+  width under the text; a cover takes a flow beside its title. A label that may not fit its cell, card or step, and a
+  drawing taller than the room, refuse the whole build: shorten the text, drop a column or a step, or split the slide.
+  Every label stands on a box of its own, so fit and contrast are judged there, and a rule, a dot and a card's edge need
+  3:1 on the slide. `commodore.invented-number` reads two neighbours in one row, step or card as it reads a tile's value
+  and label, and its message now says `“250” next to “million rows”`; it never joins one row or card with the next.
+  Tiles and every other slide build byte for byte as before.
 - pitch-visuals-redo S6: a slide of the sent deck may take a `visual` of kind `stats`: two to four tiles, a big
   `value` over its `label`, one stressed with `key`, an `arrow` between two, full width under the text and never on a
   cover. The builder draws them as inline SVG and measures each label before it writes: a value that may not fit its

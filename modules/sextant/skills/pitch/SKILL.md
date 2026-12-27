@@ -118,7 +118,8 @@ render` on the deck (method.md, section 5, "The calibrator").
   or malformed, `pitch build` refuses before writing anything (`deck.index`) — fix or delete
   `deck.json` and rebuild.
 - **A visual where it helps the reader.** Decide slide by slide. A slide may take a `key`, its point (14 words
-  at most) in a tinted callout, and one `visual`: an image from the project's asset host, or tiles of big numbers. A visual earns its
+  at most) in a tinted callout, and one `visual`: an image from the project's asset host, or a drawing: tiles of big
+  numbers, a table, a timeline, options side by side or a flow. A visual earns its
   place when words alone fall short: a structure or a path, a comparison, where something sits, the product's
   real screen. Leave it out when it repeats the slide's lines, decorates a short list, or shows two or three
   dates or numbers a line already gives. Two slides that say the same thing become one. Text alone is fine.
@@ -136,14 +137,27 @@ render` on the deck (method.md, section 5, "The calibrator").
     values and labels of a slide sixty words, beside the slide's fifty. Refused for height? Shorten the labels or cut the text above.
     Write a value as the document does: `2400` is not its `2,400`, so give that one as text. Write a date or the
     plan's total whole, in the value or in the label: `14` over `March` is read as no date, `$3.6` over `K` as no total.
-  - A value and the label under it are read as one number: `250` over `million rows` is 250M, over `K rows` 250K.
+  - The other drawings, full width under the text, each with an optional `caption`; an index counts from 0:
+    - `{"kind": "table", "columns": ["Night", "Visits"], "rows": [["Saturday", 124], ["Thursday", "31"]], "highlight": 1}`:
+      facts looked up across a row. Two to five columns, one to six rows, each row as many cells as columns, `""` for a
+      gap; a cell is one line. A column of figures (`−5%`, `$3K`, `180 ms`, `5 days`, gaps aside) ends at its right edge; dates do not.
+    - `{"kind": "timeline", "steps": [{"when": "9 February", "what": "The group decides"}, …], "now": 0}`: when things
+      happen. Two to six steps, `when` on one line, `what` on three at most.
+    - `{"kind": "options", "options": [{"name": "Open Thursdays", "lines": ["$2.4K", "5 fixers"], "pick": true}, …]}`:
+      a choice. Two to four cards of up to four lines, one `pick` at most, which is marked Recommended.
+    - `{"kind": "flow", "steps": [{"label": "Bring it", "body": "by 13:00"}, …], "highlight": 1}`: what leads to what.
+      Two to four boxes, `body` optional. The one drawing a cover takes, beside its title in 820 px, which holds two
+      or three short steps.
+    Refused as too wide or too tall? Shorten the text, drop a column or a step, or split the slide.
+  - Two neighbours in one tile, row, step or card (a value and the label under it, a cell and the next) are read as one
+    number: `250` over `million rows` is 250M, over `K rows` 250K. Rows, cards and steps are read apart.
     The document says that number, or those very words (`250 m of cable`), or holds the two as cells side by side in
-    one row of a table. An `M` is not an `m` in either, and a label that is a unit alone (`250` over `M`) takes the
-    number or the row. The words and the row back that tile alone: a title, a note or a single label with
+    one body row of a table (two headings of a drawn table, in a heading row). An `M` is not an `m` in either, and a label that is a unit alone (`250` over `M`) takes the
+    number or the row. The words and the row back that pair alone: a title, a note or a single label with
     `250 million` needs the document to say it.
-  - A number in a key, a caption, a tile or an alt must be in the document's body. An alt is not on the screen, so it
+  - A number in a key, a caption, a drawing or an alt must be in the document's body. An alt is not on the screen, so it
     pins no claim and states no plan date: say it in a line or the caption.
-  - A `graphic` shares a slide with neither. `table`, `timeline`, `options`, `screen`, `figure` and `flow`
+  - A `graphic` shares a slide with neither. `screen` and `figure`
     visuals are not available yet and are refused by name: remove the visual and keep the point in text.
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
