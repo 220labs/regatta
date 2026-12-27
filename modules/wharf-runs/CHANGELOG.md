@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- early-redesign S25 (2026-12-26, logbook #4918 [redesign-steps-aside]): a brief's steps are read by one rule. Where every
+  `Steps:` line opens `S1, S2 of <doc>`, as dispatch writes it, that line decides, and a Task line that adds a step beside
+  its doc, or holds one keel's reading took from its prose (`Once S1 of <doc> lands`), is refused. With no such line, a
+  Task, Step(s) or Ship line or a `## Task` or `## Steps` section may name steps only as `S1 and S2 of <doc>`, each one keel
+  read, or on a bare `Steps: S1`: anything else (`S1 to 3`, `S1, 2`, `s2`, `(<doc> S2)`, `<doc>, S3`, `Steps: all of <doc>`,
+  a step waited on or only mentioned) refuses the redesign in words, and the build gets its ordinary fix. It takes the place
+  of two patterns that guessed which step was a mention. Of 2,337 briefs since 1 December 144 more are refused (142 of them
+  have no clear Steps line), one is read that a file's name had refused, and none is read otherwise. `_done_means` refuses a
+  list past a pasted block, a block at the margin after a list, a list no deeper than its bulleted label and a label line
+  under a `## Done means` heading; a step's entry that holds a fenced block is refused (`tests/test_vendor_redesign.py`,
+  `tests/test_build_review.sh`).
 - node-boot-sweep (2026-12-26): a restarted Linux node runs its first queue sweep a minute after the user manager
   starts, not ten, so a `queue-poll` unloaded when the node was full is loaded again by that sweep and dead runs are
   reconciled. The Linux sweep plists alone (`dispatch-queue`'s `job_plist`, `builder-host`'s `linux_sweep`) set

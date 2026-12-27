@@ -19,10 +19,10 @@ DOC = "docs/plan-2026-12-01.md"
 BRIEF = ("# shop\nTask: Build S2 of %s.\nSteps: S2 of %s\nDone means: the list is sorted; the check is green. Nothing is "
          "sent\nNot this: a new flag; a rewrite\n" % (DOC, DOC))
 PLAN = ("# Plan\n\nStatus: building — 0 of 0 decisions answered · action plan: 0 of 2 steps done\n\n## Action plan\n\n"
-        "- **S1 — first** · status: not started\n  - Not of this build.\n"
+        "- **S1 — first** · status: not started\n  - Not of this build.\n  ```\n  - an example\n  ```\n"
         "- **S2 — second.** · Keep the old flag · session `worker` | project `x` ·\n  after: S1 · meets: R1, R2, R4, G1, other R3 · "
         "status: not started\n  - Sort by name,\n    then by date.\n    - ties keep order\n"
-        "  - not met: R2 — dropped,\n    with a reason\n  ```\n  - an example\n  ```\n"
+        "  - not met: R2 — dropped,\n    with a reason\n"
         "  - Refuse an empty list.\n  - carry: from S1: read it once\n\nAfter the plan.\n\n"
         "## Requirements\n\n- **R1 · must** — Ties keep\n  their order.\n- **R2 · should** — It is quick.\n- **R4 · dropped** — It mails the owner.\n")
 
@@ -158,7 +158,7 @@ class VendorRedesignTests(unittest.TestCase):
         for brief, why in (("Task: tidy up\n", "no Done means"), (BRIEF.replace("S2", "S9"), "S9"),
                            (BRIEF.replace("plan-", "gone-"), "S2"),
                            (BRIEF.replace("Steps: S2 of docs/plan", "Steps: S2 of docs/gone"), "S2 of docs/gone"),
-                           (BRIEF.replace("Steps: S2", "Steps: S2 and S3"), "steps do not read: S3 of docs/plan"),
+                           (BRIEF.replace("Steps: S2", "Steps: S2 and S3"), "steps do not read: Steps: S2 and S3 of docs/plan"),
                            (BRIEF.replace("Steps: S2 of %s" % DOC, "Steps: S2 of %s; S2 of docs/b.md" % DOC), "S2 of docs/b.md"),
                            (BRIEF.replace("Steps: S2 of %s" % DOC, "Steps: S2 of `%s` and `docs/b.md`" % DOC), "S2 of docs/b.md"),
                            (BRIEF.replace("Steps: S2 of", "- **Steps:** S3 of"), "S3 of docs/plan"),
@@ -174,7 +174,23 @@ class VendorRedesignTests(unittest.TestCase):
                            ("- **Done means:** one.\n- **Budget:** 3h\n", "next line: - **Budget:** 3h"),
                            ("Done means:\n\nThe list is sorted.\n\n## Fix round\nDone means: b holds\n", "no criterion on it"),
                            ("Done means: the list is sorted.\nTests: a case for each road.\n", "next line: Tests: a case"),
+                           ("## Done means\n\n- it runs\nCheck: it is green\n", "next line: Check: it is green"),
+                           ("Done means:\n- it runs\n```\nmake\n```\nNot this: x\n", "at the margin after the list"),
+                           ("Done means: all of:\n```\nmake\n```\n\n- one\n- two\n", "past a pasted block: - one"),
+                           # a flat list: nothing says which of the bullets beside its label are its own
+                           *(("- **Done means:**\n- one\n" + x, "no deeper than its own label: - one") for x in (
+                               "- two\n- **Not this:**\n  - a flag\n  - a rewrite\n", "- Check: it is green\n- **Not this:** x\n", "- Why: its cause\n- two\n")),
                            ("## Task\n\nBuild S2 of the plan, %s.\n\n## Done means\n\n- one\n" % DOC, "do not read: Build S2 of the plan"),
+                           # with no clear Steps line, a step in any form but `S2 of <doc>`, a mention too
+                           *(("Task: %s\nDone means: it runs\n" % x.replace("DOC", DOC), "do not read: Task:") for x in (
+                               "Build S1 to 3 of DOC", "Build S1 thru S3 of DOC", "Build S1, 2 of DOC", "Build S1; 2 of DOC", "Build s1-s3 of DOC", "Build steps 1/2 of DOC", "Complete s2 of DOC",
+                               "Build S2 of DOC, S3", "Build S2 of DOC\nand S3 too", "Build S2 of DOC; S3 of docs/b.md", "sort it (DOC S2)", "sort it (DOC) S2", "sort it as S2 of the plan at DOC",
+                               "revise DOC before S5 lands", "wait on the queue (`DOC`, S1-S3 at least)", "build step S3 of the shop's design", "Build S2 of DOC (read S1 first)")),
+                           *((BRIEF.replace("Steps: S2", x), y) for x, y in (("Step: S3", "Step: S3 of"), ("Steps: S1, 3", "Steps: S1, 3 of"), ("Steps: all", "Steps: all of"), ("Steps: s1", "Steps: s1 of"),
+                                                                             ("## Steps\n\nS1", "do not read: S1 of"), ("Steps:\n\n- S2\n- S3", "Steps: - S2"))),
+                           ("Task: the next step.\nShip: %s S2\nDone means: it runs\n" % DOC, "do not read: Ship:"),
+                           # a clear Steps line, and a step keel took from the Task line's prose
+                           (BRIEF.replace("Build S2 of", "fix the S1 findings for S2 of"), "do not read: S1"),
                            *(("Task: %s\nDone means: it runs\n" % (x % DOC), "do not read: Task:") for x in (
                                "Build S2 of the plan (%s)", "Implement S2 for %s", "Build step 2 of %s", "S2 — the sort (%s)", "%s — build S2", "%s, step S2: the sort")),
                            (BRIEF.replace("Build S2 of %s." % DOC, "Build S2 of %s and S3." % DOC), "do not read: S3"),
@@ -187,14 +203,20 @@ class VendorRedesignTests(unittest.TestCase):
                      "Steps: S2 of %s, as docs/b.md asks"):   # S1 is named and not built
             held, why = r.criteria(BRIEF.replace("Steps: S2 of %s" % DOC, said % DOC), self.wt, "main")
             self.assertEqual((why, len(held)), ("", 7))
-        for said in ("revise docs/plan-2026-12-01.md before S5 lands", "wait on the queue (docs/plan-2026-12-01.md, S1-S3 at least)",
-                     "wait on the queue (`docs/plan-2026-12-01.md`, S1-S3 at least)"):   # a mention names no step
+        for task in ("Build S2 of %s: S1's list, S3" % DOC, "the desk (S1 landed)", "After S1, S3 and S4 land, build S2 of %s" % DOC,
+                     "Build S2 of %s; not S3 of %s" % (DOC, DOC)):   # the clear Steps line says what is built
+            self.assertEqual(len(r.criteria(BRIEF.replace("Build S2 of %s" % DOC, task), self.wt, "main")[0]), 7)
+        for more in ("## Task\nAfter: S1 and S3 of %s land" % DOC, "- **Task:** Build S2 of %s\n- **After:** S1 of %s" % (DOC, DOC), "Ship: %s S1 (queued)" % DOC):
+            self.assertEqual(len(r.criteria(more + "\n" + BRIEF.split("\n", 2)[2], self.wt, "main")[0]), 7)
+        for said in ("tidy docs/s2-notes.md and its name-s4 branch", "the desk\nSteps: none (a follow-up of %s)" % DOC):   # no step
             self.assertEqual(r.criteria("Task: %s\nDone means: it runs\n" % said, self.wt, "main"), ({"C1": "it runs"}, ""))
         after = BRIEF.replace("Build S2 of %s" % DOC, "Build S2 of %s after S3 of docs/b.md lands" % DOC)
         self.assertEqual(r.criteria(after, self.wt, "main")[1], "")
         self.commit(PLAN.replace("meets: R1", "scope: the list alone · meets: R1"))
         self.assertIn("S2 — second. · Keep the old flag · scope: the list alone", r.criteria(BRIEF, self.wt, "HEAD")[0].values())
         self.assertIn("do not read", r.criteria(BRIEF, self.wt, "no-such-base")[1])
+        self.commit(PLAN.replace("  - Refuse an", "  - Print:\n    ```\n    a\n    ```\n  - Refuse an"))
+        self.assertIn("S2's entry holds a fenced block", r.criteria(BRIEF, self.wt, "HEAD")[1])
         self.commit(PLAN.replace("status: not started\n  - Sort", "status: not started — keep the sort stable\n  - Sort"))
         self.assertIn("S2 — second. · Keep the old flag · keep the sort stable", r.criteria(BRIEF, self.wt, "HEAD")[0].values())
         self.commit(PLAN.replace("status: not started\n  - Sort", "status: not started. Keep the sort stable\n  - Sort"))

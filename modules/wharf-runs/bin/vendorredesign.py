@@ -63,16 +63,16 @@ NEXT_RE = re.compile(r"^(?:#{1,6}(?:\s|$)| {0,3}(?:[-*]\s+)?[*_]*(?:%s)[*_]*:|[*
                      r"Last step|Decide yourself|Do|Check|Verify|Issue|Where|Note)[*_]*:)"
                      % "|".join(blueprintlib.BRIEF_LINES))
 WORD_RE = re.compile(r"^[*_]*[A-Z][\w-]*(?: [\w-]+){0,2}[*_]*:(?:[\s*_]|$)")
-STEPS_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Steps[*_]*:[*_]*(.*)$")
-TASK_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Task[*_]*:")
-# there a step right beside its doc, in a form keel does not read: `S6 (<doc>)`, `S6 from <doc>`, `<doc> S1`; a doc that
-# opens a bracket with its steps after it (`the queue's work (<doc>, S1-S3)`) is a mention
-BESIDE_RE = re.compile(r"\bS\d+(?:[\s(,:—–-]{1,4}|\s+(?:from|per)\s+)%s|(?<![(\w./~`\[<\"'-])%s[`\]\s),:#—–-]{1,4}S\d+\b"
-                       % ((briefdocs._DOC,) * 2))
-# with no step read, a Task line that opens with its step, or says `build S2` or `step S2` right after its doc; and a step
-# joined straight to the doc before it (`S2 of <doc> and S3`). Any looser rule takes past briefs' mentions for steps
-NAMED_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*Task[*_]*:[*_]*\s*(?:(?:build|do|finish|land|implement)\s+)?(?:(?:step\s+)?S|step\s+)\d+\b.*?%s"
-                      r"|%s[`\])>\"']*[\s,:;—–-]+(?:build\s+S|step\s+S?)\d+\b" % ((briefdocs._DOC,) * 2), re.I)
+# a line that says what is built, `Step:` and a queued ship's `Ship:` too
+WORK_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_]*(Task|Steps?|Ship)[*_]*:[*_]*(.*)$")
+# a clear Steps line opens as keel reads one, `S1, S2 of <doc>`; a bare one is its ids alone
+CLEAR_RE = re.compile(r"\s*S\d+(?:\s*,\s*S\d+)*\s+(?:of|in)\s+" + briefdocs._DOC)
+BARE_RE = re.compile(r"^Steps:([\s`*_]*%s[\s`*_.]*)$" % briefdocs._IDS, re.M)
+GROUP_RE = re.compile(r"\b(%s)\s+(?:of|in)\s+%s" % (briefdocs._IDS, briefdocs._DOC))
+STEP_RE = re.compile(r"\bS\d+\b|(?<![\w/.-])s\d+\b|\b(?i:steps?)\s+\d")   # a step in any spelling, `s2` and `step 2` too
+# `S2:<doc>`: the doc's own pattern takes the step for its path
+GLUED_RE = re.compile(r"(?<![\w/.-])S\d+[,:;@—–/-]+[^\s`\[\]()<>]+\.md")
+# beside a clear Steps line, what a Task line adds to it: a step joined straight to the doc before it (`S2 of <doc> and S3`)
 JOINED_RE = re.compile(briefdocs._DOC + r"[`\])>\"']*,?\s+(?:and|then|&)\s+(?:then\s+)?(?:step\s+)?(S\d+)\b")
 SECTION_RE = re.compile(r"^#+\s+[*_]*(?:Task|Steps)\b[*_:]*\s*$")
 PAIR_RE = re.compile(r"\b(S\d+)\s+(?:of|in)\s+" + briefdocs._DOC)
@@ -301,19 +301,23 @@ def _done_means(brief: str, keel: ModuleType) -> "list[str]":
             continue
         inline, listed, gap = [m.group(1)] if m and m.group(1) else [], [], False
         own = ITEM_RE.match(line)   # itself a bullet: a label on a bullet beside it is the brief's next line, no item
-        depth = len(line) - len(line.lstrip("#"))
+        depth, pasted = len(line) - len(line.lstrip("#")), False
         for j in range(i + 1, len(lines)):
             line, item = lines[j], ITEM_RE.match(lines[j])
             part = listed or inline
             if fence[j] and (part or not gap) and (not gap or listed or head or part[-1].rstrip().endswith(":")):
                 if line.strip():   # a pasted block is its line's or item's own text, blank lines and `- ` in it included
+                    if listed and not line[0].isspace():
+                        raise Malformed("a block at the margin after the list: %s" % line.strip()[:80])
                     part[-1:] = [" ".join(part[-1:] + [line.strip()])]
-                gap = False
+                gap, pasted = False, True
                 continue
             if head and not fence[j] and re.match(r"#{1,6}(?:\s|$)", line):
                 if len(line) - len(line.lstrip("#")) <= depth:
                     break
                 continue
+            if head and NEXT_RE.match(line):   # the brief's next line and the end of the list, or one more criterion
+                raise Malformed("a criterion or the brief's next line: %s" % line.strip()[:80])
             beside = own and item and len(item.group(1)) <= len(own.group(1))
             own_line = item.group(2) if beside else line   # a label on a bullet beside a bulleted `Done means`
             if m and not fence[j] and (NEXT_RE.match(own_line) or WORD_RE.match(own_line) and (
@@ -323,7 +327,11 @@ def _done_means(brief: str, keel: ModuleType) -> "list[str]":
                 break
             if m and gap and line.strip() and not line[0].isspace() and not (
                     item and (listed or not inline or inline[-1].rstrip().endswith(":"))):
+                if item and pasted:   # the colon before a pasted block may be the list's
+                    raise Malformed("a list past a pasted block: %s" % line.strip()[:80])
                 break
+            if beside and not fence[j]:   # nothing says which later bullet is the list's and which the brief's
+                raise Malformed("a list no deeper than its own label: %s" % line.strip()[:80])
             gap = not line.strip()
             if not gap or listed:
                 (listed if item or listed else inline).append(line)
@@ -335,15 +343,18 @@ def _done_means(brief: str, keel: ModuleType) -> "list[str]":
 
 def _step(keel: ModuleType, lines: "list[str]", sid: str) -> "list[str]":
     """The criteria of step SID of a Course doc's LINES, by keel's own readers: its sentence (with its `scope:` or `check`
-    field, and the work written after `not started —`), its sub-bullets and the requirements it meets, in the doc's words. No criterion: its other fields, a `not met:` record, a fenced example, a
-    goal (measured once it is built) and a `carry:` note (an earlier step's advice, there or in the doc's carry folder)."""
+    field, and the work written after `not started —`), its sub-bullets and the requirements it meets, in the doc's words. No criterion: its other fields, a `not met:` record, a
+    goal (measured once it is built) and a `carry:` note (an earlier step's advice, there or in the doc's carry folder).
+    Malformed where the entry holds a fenced block: an example or what it must print, and nothing says which."""
     k = next(s["line"] for s in keel.keel_parse(lines)["steps"] if s["id"].upper() == sid)
     item, fence, unmet = keel.step_item(lines, k, len(lines[k]) - len(lines[k].lstrip())), keel.fenced(lines), set()
     keel.step_not_met(lines, k, fence, unmet)
+    if any(fence[j] and j not in unmet for j in range(item["start"], item["end"])):
+        raise Malformed("%s's entry holds a fenced block" % sid)
     card = keel.step_card("- " + " ".join(item["text"]))
     said = [card["what"], card["lead"], *(x for x in card["other"] if x.startswith(("check", "scope:"))),
             card["note"] if (card["status"] or card["note"].lower()[:11]) == "not started" else "", " ".join(item["cont"])]
-    body = _items([lines[j] for j in range(item["start"], item["end"]) if not fence[j] and j not in unmet])
+    body = _items([lines[j] for j in range(item["start"], item["end"]) if j not in unmet])
     reqs = keel.req_parse(lines)
     known = {x["id"]: "%s (%s): %s" % (x["id"], x["pri"] or "no priority", x["text"]) for x in reqs}
     retired = {x["id"] for x in reqs if x["pri"] == "dropped"}
@@ -353,29 +364,24 @@ def _step(keel: ModuleType, lines: "list[str]", sid: str) -> "list[str]":
 
 
 def _unread(text: str, steps: "list[tuple[str, str]]") -> "list[str]":
-    """What a brief's own TEXT names as built and STEPS, keel's reading of it, does not hold: a step on a `Steps:` line in
-    any shape (`S2 and S3 of <doc>`, a list, two docs), one beside its doc on a Task line keel read no step from, or its
-    second `S3 of <doc>` or `and S3`; on either line the steps between the ends of a range; and, with no step read, a
-    `## Task` or `## Steps` section that names one. A step the line negates, or only comes after, is none."""
+    """What a brief's own TEXT names as built and STEPS, keel's reading of it, does not hold. A clear Steps line decides:
+    where every `Steps:` line opens `S1, S2 of <doc>`, only a step more on one of them is unread, or one a Task line adds
+    beside its doc, joined to it, by a range, or as a mention keel's reading took (all but one after `after` or a `not`). With none, _unclear judges each line."""
     out, lines, known = [], text.split("\n"), {sid for _, sid in steps}
-    for i, line in enumerate(lines):
-        if not steps and SECTION_RE.match(line):
-            under = " ".join(itertools.takewhile(lambda x: not re.match(r"#{1,6}\s", x), lines[i + 1:]))
-            out += [under.strip()[:80]] if re.search(r"\bS\d+\b", under) and re.search(briefdocs._DOC, under) else []
-        m = STEPS_RE.match(line)
-        if not m and TASK_LINE_RE.match(line):
-            out += [line.strip()[:80]] if not steps and (BESIDE_RE.search(line) or NAMED_RE.search(line)) else []
+    marks = [WORK_RE.match(line) for line in lines]
+    stated = [m.group(2) for m in marks if m and m.group(1) == "Steps"]
+    clear = stated and all(map(CLEAR_RE.match, stated))
+    for i, (line, m) in enumerate(zip(lines, marks)):
+        if not clear:
+            out += _unclear(lines, i, steps)
+        elif m and m.group(1) == "Task":
             out += [x.group(2) for x in JOINED_RE.finditer(line) if x.group(2) not in known]
             out += ["%s of %s" % x.groups() for x in PAIR_RE.finditer(line) if not briefdocs._NOT_RE.search(line[:x.start()])
                     and (os.path.expanduser(x.group(2)), x.group(1)) not in steps]
             out += _between(line, known)
-        if not m:
+        if not (clear and m and m.group(1) == "Steps"):
             continue
-        said = m.group(1)
-        for x in lines[i + 1:]:
-            if NEXT_RE.match(x) or WORD_RE.match(x) or not x.strip() and said.strip():
-                break
-            said += " " + x
+        said = _whole(m.group(2), lines[i + 1:])
         at, ids = 0, []
         for doc in re.finditer(briefdocs._DOC, said):
             part = said[at:doc.start()]
@@ -384,7 +390,53 @@ def _unread(text: str, steps: "list[tuple[str, str]]") -> "list[str]":
             out += ["%s of %s" % (x, doc.group(1)) for x in ids if (os.path.expanduser(doc.group(1)), x) not in steps]
             at = doc.end()
         out += [x for x in _ids(said[at:], at) if x not in known] + _between(said, known)
+    # a step keel's reading took from a Task line's prose (`the S2 findings for S5 of <doc>`, `Once S1 of <doc> lands`)
+    # and none of them opens a Steps line, which is all keel reads of one
+    own = [(os.path.expanduser(m.group(1)), x) for m in map(CLEAR_RE.match, stated if clear else ()) for x in re.findall(r"S\d+", m.group(0)[:m.start(1)])]
+    for m in briefdocs.TASK_DOC_RE.finditer(text) if clear else ():
+        doc = os.path.expanduser(m.group(1))
+        out += ["%s of %s (Steps: %s)" % (x, doc, ", ".join("%s of %s" % (sid, d) for d, sid in own))
+                for x in briefdocs._task_ids(text[m.start():m.start(1)])
+                if not any(x == sid and _same(doc, d) for d, sid in own)]
     return out
+
+
+def _same(a: str, b: str) -> bool:
+    """Whether docs A and B may be one, written from the root on one line and from the repo's top on another."""
+    a, b = sorted(map(os.path.normpath, (a, b)), key=len)
+    return a == b or os.path.isabs(b) and b.endswith("/" + a)
+
+
+def _whole(said: str, lines: "list[str]") -> str:
+    """SAID, a label's own text, with the lines of LINES it goes on over."""
+    for x in lines:
+        if NEXT_RE.match(x) or WORD_RE.match(x) or not x.strip() and said.strip():
+            break
+        said += " " + x
+    return said
+
+
+def _unclear(lines: "list[str]", i: int, steps: "list[tuple[str, str]]") -> "list[str]":
+    """Line I of LINES, a brief with no clear Steps line, where it is unread: a Task, Step(s) or Ship line with its wrapped
+    lines, or a `## Task` or `## Steps` section, that names a step in any way but `S1 and S2 of <doc>` with each of them
+    in STEPS, or a bare `Steps: S1` whose steps are; and a Steps line that names a doc and no step of it, but for `none`.
+    A step it only mentions, negates or waits on is refused too, but for a mention keel read as `S2 of <doc>`, which counts
+    as built: no rule here tells one from a step lost, and a refusal costs the ordinary fix, a guess a criterion."""
+    m, label = WORK_RE.match(lines[i]), ""
+    if m:
+        label, said = lines[i][:m.start(2)].strip() + " ", _whole(m.group(2), lines[i + 1:])
+        if BARE_RE.match(lines[i]) and {sid for _, sid in steps}.issuperset(re.findall(r"S\d+", m.group(2))):
+            said = said[len(m.group(2)):]
+    elif SECTION_RE.match(lines[i]):
+        said = " ".join(itertools.takewhile(lambda x: not re.match(r"#{1,6}\s", x), lines[i + 1:]))
+    else:
+        return []
+    held = set(steps)
+    rest = briefdocs.KEEL_STEP_CMD_RE.sub(lambda x: " " if (os.path.expanduser(x["doc"]), x["id"]) in held else x[0], said)
+    rest = GROUP_RE.sub(lambda x: " " if held.issuperset((os.path.expanduser(x[2]), sid) for sid in re.findall(r"S\d+", x[1])) else x[0], rest)
+    lost = GLUED_RE.search(rest) or STEP_RE.search(re.sub(briefdocs._DOC, " ", rest)) or m and m.group(1).startswith("Step") and re.search(
+        briefdocs._DOC, rest) and not re.match(r"\W*none\b", said, re.I)
+    return [(label + said.strip())[:80]] if lost else []
 
 
 def _between(said: str, known: "set[str]") -> "list[str]":
