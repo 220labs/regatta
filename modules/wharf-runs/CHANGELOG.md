@@ -8,6 +8,22 @@
   its landing instead of parking `no-commit`; after a preparation squashed the build, the raw history must also hold code
   newer than the brief. New or changed restores, later-step briefs and unreadable history still count no build, and only
   the host that prepared the build can prove such a restore: elsewhere it still parks (`tests/test_vendor.py`).
+- `build-review approach` runs the whole early redesign decision once a round is verified and before any of it is fixed
+  (early-redesign S21): what can refuse first, then one reservation a step, then one judge, and it prints `patch`, `judge`,
+  `rebuild` or `split`. A Claude build with no vendor free gets a prompt for one fresh Claude reader and hands its answer back by
+  `--reply`. A split ruling records the round armed (rule `J`, road split), so `build-review split` takes it. Every way out of
+  a reservation logs one `kind: early-redesign` line, `end` writing one nobody came back to. `wharf-runs/diverge-early-mode` takes `triage`, `ab` and `arm` beside `off`
+  and `shadow`, and the new `wharf-runs/diverge-early-gated` (`off`, `ab`, `on`; default `off`) says whether a ruling may act on a
+  gated path. Nothing calls the verb yet and the default stays `shadow`, under which it asks and writes nothing
+  (`tests/decide_cases.py`). The judge is not offered a split where none could be carried out (`wharf-runs/diverge-road` is
+  `ask`, or HEAD's brief names other steps), a split cut while its round was written is finished by the next call, and a
+  prompt too long for the vendor costs no chance.
+- `build-review suspect --json` adds `raised_by`, how many readers raised each confirmed finding tagged S1 or S2: `suspect`,
+  `approach` and `round` pair a report with its review through one helper (`pair_round`). The judge is told that count, never
+  which reader, with what earlier rounds confirmed; what the verifier refuted no longer reaches it. A reply that names a
+  second verdict anywhere is a patch, HTTP's `PATCH` aside. `vendorredesign.candidate_check` checks a replacement under a branch
+  and a CI run of its own, which stay on origin with the pull request held (early-redesign S21).
+
 - queue-start-first (2026-12-26, logbook #6644): a start that loses the queue ref's swap now says so at its host's own `refs/regatta/waiting/<host>` (a time and no job), and every host's sweep writes and outbox replays leave their ops in the outbox while a signal is under 90 s old, at most 5 minutes in a row (where no minute poll runs, a held op waits for the next sweep); a run's or a person's word and a probe's verdict never wait, and `queue.jsonl` says `write-held` and for whom (`tests/test_queue_start_retry.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - node-scratch-tidy-redo S11 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still dry

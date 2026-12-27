@@ -8162,8 +8162,9 @@ echo "== early-redesign S5: the early signals, recorded in shadow"
 EM="$(cfg_own wharf-runs/diverge-early-mode)"; rm -f "$EM"
 check "$(for k in early-mode r1-floor r2-pair-a r2-pair-b r2-sum r2-delta r2-delta-floor; do br limit "diverge-$k"; done | tr '\n' ' ')" \
   "shadow 7 5 4 10 100 3 " "the limits' defaults"
-for m in triage arm; do printf '%s\n' "$m" > "$EM"; out=$(br limit diverge-early-mode)
-  has "$out" "is none of off, shadow — the default, shadow" "  diverge-early-mode $m: no code acts on it yet, so the default, said on stderr"; done
+for m in triage ab arm; do printf '%s\n' "$m" > "$EM"; check "$(br limit diverge-early-mode)" "$m" "  diverge-early-mode $m reads (S21)"; done
+printf 'maybe\n' > "$EM"; has "$(br limit diverge-early-mode)" "is none of off, shadow, triage, ab, arm — the default, shadow" "  another word: the default, said on stderr"
+check "$(br limit diverge-early-gated)" "off" "  diverge-early-gated: off by default"
 printf 'off\n' > "$EM"; check "$(br limit diverge-early-mode)" "off" "  off reads"
 rm -f "$EM"
 cat > "$T/early.py" <<'PYEARLY'
@@ -8361,7 +8362,7 @@ rnd suc "$W6" 5 >/dev/null; br_as suc round "$W6" --found 0 --fixed 0 --check gr
 pvw suc2 "$W6" "$(vf 7)" E1@1 "after a clean end the count starts again"
 W6=$(nwt sus-off); printf 'off\n' > "$EM"; has "$(CLAUDE_CODE_SESSION_ID=suo br suspect "$W6" --verdicts "$(vf 9)")" "no early signal (wharf-runs/diverge-early-mode is off)" "the mode off is said"
 pvw suo "$W6" "$(vf 9)" none "the mode off"
-printf 'triage\n' > "$EM"; sus suo "$W6" --found 0 >/dev/null; check "$(grep -c 'is none of off, shadow' "$T/sus.err")" "1" "a mode that is no value is said once"; rm -f "$EM"
+printf 'maybe\n' > "$EM"; sus suo "$W6" --found 0 >/dev/null; check "$(grep -c 'is none of off, shadow' "$T/sus.err")" "1" "a mode that is no value is said once"; rm -f "$EM"
 W6=$(nwt sus-fin); grow "$W6" 10; rg "$(nbr "$W6")" "$W6" finish; grow "$W6" 50
 check "$(sus suf "$W6" --found 0 --phase finish | python3 -c 'import json, sys; print(json.load(sys.stdin)["added"])')" "[10]" "--phase finish reads the landing's own review"
 PV_PHASE=finish pvw suf "$W6" "$(vf 7)" E1@1 "a landing's own round"
@@ -8826,6 +8827,7 @@ ABS="$(cfg_own wharf-runs/diverge-early-ab-share)"; printf '1.5\n' > "$ABS"
 has "$(br limit diverge-early-ab-share)" "is no number from 0 to 1 — the default, 0.5" "  a share above one is the default, said on stderr"
 printf '0.25\n' > "$ABS"; check "$(br limit diverge-early-ab-share)" "0.25" "  and one below it is read"; rm -f "$ABS"
 check "$(python3 "$(dirname "$0")/approach_cases.py" "$B/build-review" "$T" 2>&1)" "ok" "who may ask, one winner, a lost answer, both orders with S7's redesign, the arm and the row"
+check "$(python3 "$(dirname "$0")/decide_cases.py" "$B/build-review" "$T" 2>&1)" "ok" "S21's approach: every mode, what refuses before the reservation, one judge, one row on every way out, the split's armed round (decide_cases.py)"
 # the signal on real rounds: suspect previews it, the round keeps and logs it, nothing else moves
 redo_at() { git -C "$1" update-ref "$(rref "$1")" "$(printf 'Review loop: early redesign\n\nBuild-review: redesign-auto session=x pre=- pre_added=%s\n' "$2" | git -C "$1" commit-tree "$(git -C "$1" mktree </dev/null)" -p "$(rref "$1")")"; }
 SGL=${REVIEW_GATE_LOG-}; export REVIEW_GATE_LOG="$T/log/rg-redo.jsonl"

@@ -131,10 +131,11 @@ wharf-runs/diverge-second plain  any               bin/build-review limit wharf-
 wharf-runs/diverge-flat   plain  on                bin/build-review limit wharf-runs/diverge-flat
 # the early signals (docs/early-redesign-2026-12-16.md S5), read at rounds 1 and 2 of the count, before rule A's round 3.
 # diverge-early-mode shadow records a signal on the round and in build-review.jsonl (`kind: diverge-early`), and nothing
-# acts on it; off records nothing. Round 1 signals at diverge-r1-floor real findings; round 2 at pair-a then pair-b, at
+# acts on it; off records nothing. The wider words let `build-review approach` (S21) ask a judge, a paid turn, on a signal or
+# a proposal: triage logs its ruling, ab acts on it for the steps of the treatment arm, arm on every one. Round 1 signals at diverge-r1-floor real findings; round 2 at pair-a then pair-b, at
 # sum over both rounds, or at delta more code lines added, the last two with delta-floor still found, or at rule B's own
 # growth. 0 turns off each clause that reads the key.
-# bounds: off|shadow
+# bounds: off|shadow|triage|ab|arm
 # builders: same
 wharf-runs/diverge-early-mode     plain  shadow  bin/build-review limit wharf-runs/diverge-early-mode
 # bounds: 0-100000
@@ -175,6 +176,11 @@ wharf-runs/early-redesign-bloat-lines plain  100   bin/build-review limit wharf-
 # bounds: 0-1
 # builders: same
 wharf-runs/diverge-early-ab-share     plain  0.5   bin/build-review limit wharf-runs/diverge-early-ab-share
+# whether a ruling may act where the build touches a gated path or its repo is in_place, beside what diverge-early-mode lets
+# it do elsewhere: off never, ab for the treatment arm alone, on as elsewhere. It is judged and logged either way.
+# bounds: off|ab|on
+# builders: same
+wharf-runs/diverge-early-gated    plain  off   bin/build-review limit wharf-runs/diverge-early-gated
 # the build loop's narrow round past its round cap (review-narrow-round; docs/finish-second-review-2026-11-02.md D2, the
 # owner's 2026-11-08 pick): on grants one round over the capped round's fix where its findings are all fixed and its
 # check green; off keeps the plain cap and holds a gated cap fix, as does a value that does not read there (S5). Read at

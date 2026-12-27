@@ -43,7 +43,7 @@ def patched(**kw):
 
 LIMITS = {}
 m.diverge_limit = lambda k: LIMITS.get(k.split("/")[1], m.DIVERGE[k][0])   # the shipped values, whatever the config holds
-LIMITS["diverge-early-mode"] = "arm"   # the word S2 brings: under the shipped shadow no judge is ever asked
+LIMITS["diverge-early-mode"] = "arm"   # under the shipped shadow no judge is ever asked
 
 # --- what is spent, on trailers alone
 A, B = "p:docs/plan.md#S1", "p:docs/plan.md#S2"
