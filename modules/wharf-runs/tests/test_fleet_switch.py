@@ -3,7 +3,8 @@
 held or opened in real time from any host, through SWITCH_FILE at the root of the fleet's hosts ref. Off holds this
 host's new claims (claimable()), a name covers its builder rows, an entry or a file that does not read holds (fail
 closed), an unattended caller turns on only what its own session turned off, every other writer of the ref keeps the
-file, an on says who sent it (switch-wiped), and eligibility() (the enqueue's need test) never reads it. Run by test_queue.sh. A scratch bare repo is the
+file, an on says who sent it (switch-wiped), an off may end by itself and a program may match its own by its words
+(node-autoscale S3), and eligibility() (the enqueue's need test) never reads it. Run by test_queue.sh. A scratch bare repo is the
 queue home; no launchd, ps or network, and a scratch config dir and HOME per case. Every name is synthetic."""
 import importlib.machinery
 import importlib.util
@@ -13,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -304,6 +306,34 @@ class FleetSwitch(unittest.TestCase):
         _, out = self.cli("off", "shed")
         self.assertEqual(("pinned" in out, self.cards()), (False, []), out)
 
+    def test_a_lease_files_no_card_and_the_off_that_replaces_it_does(self):
+        self.put(self.pinned("ebb"))
+        now, seen = int(time.time()), []
+        lease, proof = ("off", "shed", "--for", "30m", "--why", "careen: roll"), ("off", "shed", "--only-why", "careen: roll")
+        for minute, args in ((0, lease), (10, lease), (25, lease), (60, lease), (70, proof), (71, proof),
+                             (72, ("off", "shed", "--why", "gone for weeks"))):
+            rc, out = self.cli(*args, DISPATCH_QUEUE_NOW=str(now + 60 * minute))
+            self.assertEqual(rc, 0, out)
+            self.assertIn("tide--ebb", out)   # what waits is printed under a lease too
+            self.assertEqual("ends by itself in 30m" in out, args is lease, out)
+            seen.append(len(self.cards()))
+        self.assertEqual(seen, [0, 0, 0, 0, 1, 1, 1])
+        self.assertEqual(self.q._jread(self.q.HOST_OFF_OWED), {})
+
+    def test_a_card_owed_before_a_lease_is_not_filed_under_it(self):
+        self.put(self.pinned("ebb"))
+        far = {"at": 1, "why": "careen: roll", "marked": True, "until": int(time.time()) + 3600}
+        row = {"off": ["builds", "finishes"], "at": 1, "lanes": {"builds": far, "finishes": far}}
+        view = {"rows": {"shed": row}, "bad": set(), "unreadable": None, "offline": None}
+        self.q._jupdate(self.q.HOST_OFF_OWED, lambda d: d.__setitem__("shed", "m1"))
+        with patch.object(self.q, "logbook_card", return_value=True) as ask:
+            with patch.object(self.q, "switch_look", return_value=view):
+                self.q.host_off_owed()
+            self.assertEqual((ask.call_count, self.q._jread(self.q.HOST_OFF_OWED)), (0, {}))
+            view["rows"]["shed"] = dict(row, lanes=dict(row["lanes"], builds={"at": 1, "why": "its disk"}))
+            self.assertTrue(self.q.host_off_card("shed", view, None, "m2"))   # a lane off with no end beside a leased one
+        self.assertEqual(ask.call_count, 1)
+
     def test_a_card_of_several_repos_is_shut_by_any_a_confidential_scope_takes(self):
         hl = self.q.SimpleNamespace(guarded=lambda r: r == "shut")
         reg = {"repos": {}, "scopes": {"nx": {"confidential": True, "repos": ["nx/*"]}}}
@@ -443,7 +473,8 @@ class FleetSwitch(unittest.TestCase):
         try:
             self.fresh()
             with self.assertRaises(self.q.Refused) as cm:
-                self.q.cmd_switch(type("A", (), dict(switch_verb="on", name="laptop", lane=None, why="", json=False))(), None)
+                self.q.cmd_switch(type("A", (), dict(switch_verb="on", name="laptop", lane=None, why="",
+                                                            lease=None, only_why=None, json=False))(), None)
             self.assertEqual(cm.exception.code, 6)
             self.fresh()
             self.assertIn("lane switch does not read", self.q.switch_hold(self.entry(), "laptop"))
@@ -841,6 +872,336 @@ class FleetSwitch(unittest.TestCase):
         self.cli("off", "skiff", "--lane", "finishes")
         rc, out = self.cli("on", "skiff-codex")
         self.assertIn("still held: finishes by skiff", out)
+
+    # ---- a lease: an off that ends by itself, and the words a program matches its own off by (node-autoscale S3) ----
+
+    MARK = "careen: roll"
+
+    def at(self, minutes):
+        """The clock, here and in every cli() after it, MINUTES past the case's first call of this."""
+        if not hasattr(self, "t0"):
+            self.t0 = self.q.now()
+            self.addCleanup(os.environ.pop, "DISPATCH_QUEUE_NOW", None)
+        os.environ["DISPATCH_QUEUE_NOW"] = str(self.t0 + 60 * minutes)
+        self.fresh()
+
+    def ok(self, *args, **env):
+        rc, out = self.cli(*args, **env)
+        self.assertEqual(rc, 0, out)
+        return out
+
+    def refused(self, *args, code=2, **env):
+        """The refusal of ARGS, which wrote nothing."""
+        before = self.tip()
+        rc, out = self.cli(*args, **env)
+        self.assertEqual(rc, code, out)
+        self.assertEqual(self.tip(), before)
+        return out
+
+    def tip(self):
+        return subprocess.run(["git", "--git-dir=%s" % self.bare, "rev-parse", self.q.HOSTS_REF], capture_output=True, text=True).stdout
+
+    def row(self, name="skiff"):
+        return json.loads(self.home_file(self.q.SWITCH_FILE))[name]
+
+    def lease(self, *args, **env):
+        return self.ok("off", "skiff", "--for", "30m", "--why", self.MARK, *args, **env)
+
+    def held(self, h="skiff"):
+        return bool(self.hold(self.entry(), h)), bool(self.hold(self.finish(), h))
+
+    def test_a_lease_holds_until_its_end_and_no_longer(self):
+        self.at(0)
+        self.assertIn("off (builds, finishes) for 30m", self.lease())
+        self.assertEqual({w["until"] for w in self.row()["lanes"].values()}, {self.t0 + 1800})
+        self.assertIn("ends in 30 min", self.ok("list"))
+        self.at(29)
+        self.assertEqual((self.held(), self.held("skiff-codex")), ((True, True), (True, True)))
+        self.at(30)
+        self.assertEqual((self.held(), self.held("skiff-codex")), ((False, False), (False, False)))
+        self.assertIsNone(self.q.switch_off("skiff", "builds"))
+        self.at(35)
+        self.assertRegex(self.ok("list"), r"skiff +on — builds, finishes: the off ended 5 min ago · by laptop · careen: roll")
+        self.assertEqual(json.loads(self.ok("--json"))["hosts"]["skiff"], {"builds": "on", "finishes": "on"})
+        self.assertNotIn("skiff (", self.q.switch_footer())
+
+    def test_a_hosts_own_claim_reads_the_end(self):
+        self.at(0)
+        self.ok("off", "--for", "2h", "--why", self.MARK)   # this host's
+        self.at(119)
+        self.assertIn("build lane switched off on laptop", self.q.claimable(self.entry(), HOST))
+        self.at(120)
+        self.assertIsNone(self.q.claimable(self.entry(), HOST))
+
+    def test_a_kept_view_older_than_an_end_is_read_again(self):
+        # a sweep claims again long after its first read: the lease it saw end was renewed meanwhile
+        self.at(0)
+        self.ok("off", "skiff", "--for", "30m", "--why", self.MARK)
+        self.at(10)
+        for h in ("skiff", "skiff-codex"):
+            self.assertIn("switched off", self.q.switch_hold(self.entry(), h))
+        kept = dict(self.q._SWITCH)
+        self.at(20)
+        self.lease()
+        self.at(35)
+        for h in ("skiff", "skiff-codex"):
+            self.q._SWITCH.update(kept)
+            self.assertIn("switched off", self.q.switch_hold(self.entry(), h))
+            self.q._SWITCH.update(kept)
+            self.assertTrue(self.q.switch_off(h, "builds"))
+            # an advisory reader fetches nothing: an end the view is too old to know is still a hold
+            self.q._SWITCH.update(kept)
+            self.assertTrue(self.q.switched_off(h, "builds"))
+        self.assertIsNone(self.q.prefer_wait(self.entry(prefer="skiff", put_at=self.q.now()), HOST, self.q.now()))
+        # a home that does not answer leaves the end in hand standing, and is asked once
+        self.at(51)
+        self.q._SWITCH.update(kept)
+        with patch.object(self.q, "switch_fetch", side_effect=self.q.Unreachable("away")) as asked:
+            self.assertIsNone(self.q.switch_hold(self.entry(), "skiff"))
+            self.assertIsNone(self.q.switch_hold(self.entry(), "skiff"))
+        self.assertEqual(asked.call_count, 1)
+
+    def test_a_busy_clones_old_copy_is_no_word_on_an_end(self):
+        # the lease was renewed since this host last fetched, and another call holds its clone's lock for a while
+        import fcntl
+        import threading
+        self.at(0)
+        self.ok("off", "--for", "30m", "--why", self.MARK)
+        self.assertTrue(self.hold(self.entry()))
+        old = self.tip().strip()
+        self.at(25)
+        self.ok("off", "--for", "30m", "--why", self.MARK)
+        clone = self.q.Hosts(str(self.bare)).clone
+        subprocess.run(["git", "--git-dir=%s" % clone, "update-ref", self.q.HOSTS_REF, old], check=True)
+        self.at(35)
+        self.assertTrue(self.q.switched_off(HOST, "builds"))   # the copy here alone, older than the end it shows
+        self.fresh()
+        lock = open(self.q.qdir() / "clone.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        threading.Timer(2, lock.close).start()
+        self.assertIn("switched off", self.q.claimable(self.entry(), HOST))
+        self.at(56)
+        self.assertIsNone(self.hold(self.entry()))
+
+    def test_a_copy_written_after_an_end_knows_it_came(self):
+        self.at(0)
+        self.ok("off", "skiff", "--for", "30m", "--why", self.MARK)
+        g = ["git", "--git-dir=%s" % self.bare]
+        for written, off in ((29, True), (31, False)):   # another host's write of the ref, before the end and after it
+            self.at(written)
+            c = subprocess.run(g + ["commit-tree", self.q.HOSTS_REF + "^{tree}", "-m", "hosts: buildbox"], capture_output=True, text=True,
+                               check=True, env=dict(os.environ, GIT_COMMITTER_DATE="@%d +0000" % self.q.now())).stdout.strip()
+            subprocess.run(g + ["update-ref", self.q.HOSTS_REF, c], check=True)
+            self.assertEqual(self.q.Hosts(str(self.bare)).fetch(), c)
+            self.at(40)
+            self.assertEqual(self.q.switched_off("skiff", "builds"), off, written)
+
+    def test_a_retired_host_leaves_the_list_when_its_lease_ends(self):
+        self.at(0)
+        hs = self.q.Hosts(str(self.bare))
+        base = hs.fetch()
+        rec = {"retired": True, "at": 1, "who": "t", "why": "gone", "from": HOST}
+        self.assertEqual(hs.push(hs.register_commit(base, {"skiff": rec}), base)[0], "ok")
+        self.lease()
+        self.assertIn("skiff", json.loads(self.ok("--json"))["hosts"])
+        self.at(31)
+        self.assertEqual(json.loads(self.ok("--json"))["retired"], ["skiff"])
+
+    def test_the_list_tells_two_ends_apart(self):
+        self.at(0)
+        self.ok("off", "skiff", "--lane", "builds", "--for", "30m", "--why", self.MARK)
+        self.ok("off", "skiff", "--lane", "finishes", "--for", "1h", "--why", self.MARK)
+        self.assertIn("builds: ends in 30 min, finishes: ends in 60 min", self.ok("list"))
+        self.at(70)
+        self.assertRegex(self.ok("list"), r"skiff +on — builds: the off ended 40 min ago · by laptop · careen: roll; "
+                                          r"finishes: the off ended 10 min ago · by laptop · careen: roll\n")
+
+    def test_an_ended_lease_is_no_lane_to_carry_over(self):
+        self.at(0)
+        self.lease()
+        self.at(31)
+        self.ok("off", "skiff", "--lane", "finishes")
+        self.assertEqual((self.row()["off"], self.held()), (["finishes"], (False, True)))
+        self.at(32)
+        self.ok("on", "skiff")
+        self.lease()   # ended under any words, a lane is on: the next lease takes it
+        self.at(63)
+        self.ok("on", "skiff", CLAUDE_UNATTENDED="dispatch", CLAUDE_CODE_SESSION_ID="s-1")   # opens nothing another holds
+        self.assertEqual(self.row()["off"], [])
+
+    def test_an_end_that_does_not_read_never_comes(self):
+        for until in ("soon", None, True, 1.5):
+            rec = {"at": 1, "by": "dory", "session": "", "why": self.MARK, "until": until}
+            self.plant(json.dumps({"skiff": {"off": ["builds"], "at": 1, "lanes": {"builds": rec}}}))
+            self.assertEqual(self.held(), (True, False), until)
+            self.assertIn("its end does not read", self.ok("list"))
+            self.assertIn("no end", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK))
+        self.ok("off", "skiff")   # a person's off is one with no end that reads
+        self.assertNotIn("until", self.row()["lanes"]["builds"])
+
+    def test_a_lease_over_an_owners_off_is_refused(self):
+        self.ok("off", "skiff", "--lane", "finishes", "--why", "a meeting")
+        for lanes in ([], ["--lane", "builds"]):
+            self.assertIn("a meeting", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK, *lanes))
+        self.assertEqual(self.held(), (False, True))
+        self.ok("on", "skiff")
+        self.ok("off", "skiff")   # an off that gave no reason is no lease's either
+        self.assertIn("no reason given", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK))
+        self.ok("off", "skiff", "--why", self.MARK)   # nor one in the lease's own words, with no end
+        self.assertIn("with no end", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK))
+
+    def test_an_owners_off_over_a_lease_stands_past_its_end(self):
+        for words in ([], ["--why", "a meeting"], ["--why", self.MARK]):
+            self.at(0)
+            self.ok("on", "skiff")
+            self.lease()
+            self.at(5)
+            self.assertNotIn("already off", self.ok("off", "skiff", *words))
+            self.assertEqual([("until" in w, w["why"]) for w in self.row()["lanes"].values()], [(False, (words or [0, ""])[1])] * 2)
+            self.refused("off", "skiff", "--for", "30m", "--why", self.MARK)   # the lease is lost: no renewal
+            self.assertIn("nothing off under", self.ok("on", "skiff", "--only-why", self.MARK))   # and no lift
+            self.at(31)
+            self.assertEqual(self.held(), (True, True))
+        # one lane alone: the other stays the lease's, and ends with it
+        self.at(0)
+        self.ok("on", "skiff")
+        self.lease()
+        self.ok("off", "skiff", "--lane", "builds")
+        self.at(31)
+        self.assertEqual(self.held(), (True, False))
+        self.assertIn("finishes: the off ended 1 min ago", self.ok("list"))
+
+    def test_a_renewal_moves_the_end(self):
+        self.at(0)
+        self.lease()
+        self.at(20)
+        self.lease()
+        self.at(45)
+        self.assertEqual(self.held(), (True, True))
+        self.assertIn(self.MARK, self.refused("off", "skiff", "--for", "30m", "--why", "other words"))
+        self.at(50)
+        self.assertEqual(self.held(), (False, False))
+        self.lease()   # late: the lane is on, and taken again
+        self.assertEqual(self.held(), (True, True))
+
+    def test_a_failed_proofs_off_has_no_end(self):
+        self.at(0)
+        self.lease()
+        self.ok("off", "skiff", "--only-why", self.MARK)
+        self.assertIn("already off", self.ok("off", "skiff", "--only-why", self.MARK))
+        self.assertIn("with no end", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK))
+        self.at(24 * 60)
+        self.assertEqual(self.held(), (True, True))
+        self.ok("on", "skiff", "--only-why", self.MARK)
+        self.assertEqual(self.held(), (False, False))
+        self.lease()   # and one written after the lease ran out
+        self.at(25 * 60)
+        self.ok("off", "skiff", "--only-why", self.MARK)
+        self.at(48 * 60)
+        self.assertEqual(self.held(), (True, True))
+
+    def test_a_persons_bare_off_over_a_failed_proofs_off_is_theirs(self):
+        self.lease()
+        self.ok("off", "skiff", "--only-why", self.MARK)
+        self.assertNotIn("already off", self.ok("off", "skiff"))
+        self.assertIn("nothing off under those words", self.ok("on", "skiff", "--only-why", self.MARK))
+        self.assertEqual(self.held(), (True, True))
+        self.assertIn("already off", self.ok("off", "skiff"))
+
+    def test_a_failed_proof_after_a_persons_off_leaves_it(self):
+        self.lease()
+        self.ok("off", "skiff", "--lane", "builds", "--why", "a meeting")
+        self.assertIn("a meeting", self.refused("off", "skiff", "--only-why", self.MARK))
+        self.ok("off", "skiff", "--only-why", self.MARK, "--lane", "finishes")   # the lane still the lease's own
+        row = self.row()["lanes"]
+        self.assertEqual((row["builds"]["why"], row["finishes"]["why"], "until" in row["finishes"]), ("a meeting", self.MARK, False))
+        out = self.ok("on", "skiff", "--only-why", self.MARK)
+        self.assertIn("skiff: on (finishes); still held: builds by skiff", out)
+        self.assertEqual(self.held(), (True, False))
+        self.assertIn("nothing off under those words", self.ok("on", "skiff", "--only-why", self.MARK))
+
+    def test_a_lease_and_a_builder_rows_own_off(self):
+        self.ok("off", "skiff-codex", "--why", "a meeting")
+        self.assertIn("skiff-codex's builds: a meeting", self.refused("off", "skiff", "--for", "30m", "--why", self.MARK))
+        self.ok("on", "skiff-codex")
+        self.lease()
+        self.assertEqual(self.held("skiff-codex"), (True, True))
+        self.ok("off", "skiff-codex", "--why", "a meeting")   # in the middle of the roll: the lease goes on
+        self.lease()
+        self.ok("off", "skiff", "--only-why", self.MARK)
+        self.assertIn("still held: skiff-codex's builds, finishes", self.ok("on", "skiff", "--only-why", self.MARK))
+        self.assertEqual((self.held(), self.held("skiff-codex")), ((False, False), (True, True)))
+        self.ok("off", "skiff", "--why", "a meeting")   # and a row's own lease meets its host's off
+        self.ok("on", "skiff-antigravity")
+        self.assertIn("skiff's builds", self.refused("off", "skiff-antigravity", "--for", "30m", "--why", self.MARK))
+
+    def test_a_reader_and_a_writer_older_than_leases(self):
+        self.at(0)
+        self.lease()
+        self.at(31)
+        # the older reader's whole test of a lane: the entry reads, and the lane is in `off`. It holds past the end
+        rows, bad = self.q.switch_rows(json.loads(self.home_file(self.q.SWITCH_FILE)))
+        self.assertEqual((bad, "until" in rows["skiff"], rows["skiff"]["off"]), (set(), False, ["builds", "finishes"]))
+        self.ok("on", "skiff", "--only-why", self.MARK)   # so an on over an ended lease is written, for that reader
+        self.assertEqual(self.row()["off"], [])
+        # the older writer carries a lane it does not name over as its record stands
+        self.at(0)
+        self.lease("--lane", "builds")
+        self.assertEqual(self.q.lane_who(self.row(), "builds")["until"], self.t0 + 1800)
+        self.ok("off", "skiff", "--lane", "finishes")
+        self.assertEqual(self.row()["lanes"]["builds"]["until"], self.t0 + 1800)
+
+    def test_an_unattended_run_ends_no_lease_by_an_off_and_an_on(self):
+        u = dict(CLAUDE_UNATTENDED="dispatch", CLAUDE_CODE_SESSION_ID="s-1")
+        self.at(0)
+        self.lease()
+        self.refused("on", "skiff", "--only-why", self.MARK, **u)
+        nobody = dict(CLAUDE_UNATTENDED="dispatch", CLAUDE_CODE_SESSION_ID=None)   # it could not renew or lift its own
+        self.assertIn("no session id", self.refused("off", "buildbox", "--for", "30m", "--why", self.MARK, **nobody))
+        self.assertIn("another session", self.refused("off", "skiff", "--for", "9h", "--why", self.MARK, **u))
+        self.ok("off", "skiff", **u)   # any plain off drops the end
+        self.refused("on", "skiff", **u)
+        self.at(31)
+        self.assertEqual(self.held(), (True, True))
+        self.ok("on", "skiff")
+        self.lease(**u)   # its own lease it renews, takes over and opens
+        self.lease(**u)
+        self.ok("off", "skiff", **u)
+        self.ok("on", "skiff", **u)
+        self.assertEqual(self.held(), (False, False))
+
+    def test_marked_words_that_do_not_read_write_nothing(self):
+        for args in (("off", "skiff", "--for", "30m"), ("off", "skiff", "--for", "30m", "--why", " "),
+                     ("off", "skiff", "--for", "0m", "--why", "x"), ("off", "skiff", "--for", "30", "--why", "x"),
+                     ("off", "skiff", "--for", "", "--why", "x"), ("off", "skiff", "--for", "30m", "--why", "x" * 201),
+                     ("off", "skiff", "--for", "30m", "--only-why", "x"), ("off", "skiff", "--only-why", ""),
+                     ("off", "skiff", "--only-why", "x", "--why", "y"), ("on", "skiff", "--only-why", ""),
+                     ("on", "skiff", "--for", "30m"), ("list", "--only-why", "x"), ("list", "--for", "30m")):
+            self.refused(*args)
+        self.plant("{not json")   # a torn file is the owner's to rewrite, an entry that does not read too
+        for args in (("off", "--for", "30m", "--why", "x"), ("off", "--only-why", "x"), ("on", "--only-why", "x")):
+            self.assertIn("does not read", self.refused(args[0], "skiff", *args[1:], code=4))
+        self.plant(json.dumps({"skiff": {"off": "builds", "at": 1}}))
+        self.assertIn("does not read", self.refused("off", "skiff", "--for", "30m", "--why", "x"))
+        self.assertIn("does not read", self.refused("off", "skiff", "--only-why", "x"))
+        self.assertIn("still held", self.ok("on", "skiff", "--only-why", "x"))
+
+    def test_a_marked_off_is_judged_on_the_tip_it_replaces(self):
+        # a person's off lands between the lease's read and its push: the retry meets it
+        real, args = self.q.Hosts.push, dict(switch_verb="off", name="skiff", lane=None, why=self.MARK, lease="30m", only_why=None, json=False)
+
+        def raced(hs, commit, base):
+            self.q.Hosts.push = real
+            self.ok("off", "skiff", "--why", "a meeting")
+            return real(hs, commit, base)
+        self.q.Hosts.push = raced
+        try:
+            with self.assertRaises(self.q.Refused) as cm:
+                self.q.cmd_switch(type("A", (), args)(), None)
+        finally:
+            self.q.Hosts.push = real
+        self.assertIn("a meeting", str(cm.exception))
+        self.assertEqual({w["why"] for w in self.row()["lanes"].values()}, {"a meeting"})
 
 
 if __name__ == "__main__":

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- node-autoscale S3 (2026-12-27, docs/node-autoscale-2026-12-26.md): a lane-off that ends by itself. `dispatch host off
+  HOST --for 30m --why MARKER` writes `until` in each lane's own record in `switches.json`; every reader takes an ended
+  off as on, and one whose `until` does not read as off. The lease is refused where a lane is off under other words, or
+  under its own with no end. `off --only-why MARKER` turns it into an off with no end, `on --only-why MARKER` opens only
+  the lanes off under it, each judged on the tip it replaces. A plain off over a lease replaces it and drops its end,
+  and a person's takes a marked off as theirs. A claim whose view of the switches is older than an end it shows as past
+  reads them again, and an advisory reader still counts that lane as off. `dispatch host` says when an off ends or ended. A lease files no
+  `queue-host-off` card for what is pinned there; the off with no end that replaces it does (`tests/test_fleet_switch.py`).
 - ship-priority S1 (2026-12-27): every write of a queue store, the fleet's and a scope's, carries `ships.json`, the file
   that will hold each ship's priority word, byte for byte (a torn one too, read as no rows by `ship_doc`), and the queue
   protocol is 5 (`SHIPS_PROTOCOL`), so a later step can tell a host whose write would drop it. Nothing writes a row yet

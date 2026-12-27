@@ -3401,6 +3401,12 @@ class Hosts(Fleet):
             raise Torn("the lane switch file (%s) does not parse" % SWITCH_FILE)
         return raw
 
+    def copy_at(self, sha):
+        """When the copy here at SHA was last known to be the home's: its commit's own time, since each write of this ref is
+        a new commit holding the whole of it. 0 where that does not read."""
+        ct = self.git("show", "-s", "--format=%ct", sha).stdout.strip()
+        return min(int(ct), now()) if ct.isdigit() else 0
+
     def switch_commit(self, base, raw, said=""):
         """A hosts commit of BASE's tree with SWITCH_FILE at its root holding RAW; every other entry kept, as a put,
         start permission and the retirement register's copy keep it, each since its first release (switch-wiped,
@@ -5326,7 +5332,7 @@ def cmd_fresh(a, ctx):
     e = {"repo": repo_word(os.path.realpath(a.repo)), "needs": eff, "host": (a.pin or "").lower()}
     # the lane switches from the same sha (fleet-switch): a builder switched off is no host a draw may count on
     try:
-        sw = {"rows": {}, "bad": set(), "unreadable": None}
+        sw = {"rows": {}, "bad": set(), "unreadable": None, "at": s.copy_at(sha) if offline and sha else now()}
         sw["rows"], sw["bad"] = switch_rows(s.switches_raw(sha))
     except (Torn, Unreachable) as x:
         sw = {"rows": {}, "bad": set(), "unreadable": str(x)}
@@ -17152,7 +17158,10 @@ def finish_feature_refusal(h, feats):
 # only that row. Off holds new claims only: a run already going finishes. An entry that does not read holds its name's
 # every lane, and a file that does not read holds every host (fail closed, as features() holds finishes on an unreadable
 # file); no writer opens what those hold but by the lane named. The real-time layer only: `wharf-runs/features`'
-# -finish-queue stays the config's word. Judged in claimable() for this host alone, never in eligibility(): an
+# -finish-queue stays the config's word. A lane's record may hold `until` (node-autoscale S3): its off is a lease that
+# ends then, read as on from that second, and one that does not read never ends. It is kept in the lane's own record, so a
+# writer older than it carries it over, and a reader older than it holds the lane until someone's `on`. `marked` says a
+# program wrote the off by its marker, so a person's bare off takes it over. Judged in claimable() for this host alone, never in eligibility(): an
 # enqueue's "no host meets the need" test must not refuse work because its hosts are off for now.
 SWITCH_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
 LANE_OFF = " lane switched off on "   # switch_hold's words for a lane that is off
@@ -17192,18 +17201,19 @@ def switch_rows(raw):
     return rows, bad
 
 
-def switch_view(cached=False, timeout=10):
-    """{"rows", "bad", "unreadable", "offline"} of the lane switches, once per process: fetched from the hosts ref, else
+def switch_view(cached=False, timeout=10, wait=False):
+    """{"rows", "bad", "unreadable", "offline", "at"} of the lane switches, once per process: fetched from the hosts ref, else
     its last fetched copy here when the home does not answer or the queue clone's lock is busy (never a second wait
     behind a lock the queue's own read already waited on: round 1); unreadable (every host held) when neither reads.
-    CACHED: the copy here alone, no fetch (an advisory reader's). No queue home: no switches, as no retirement word
-    exists there."""
+    CACHED: the copy here alone, no fetch (an advisory reader's). WAIT: a busy lock is waited for as any fetch does. `at`:
+    when what it holds was the home's own word, the fetch's start or the copy's own time, which an end is judged by
+    (lanes_held). No queue home: no switches, as no retirement word exists there."""
     key = "c" if cached else "v"
     if "v" in _SWITCH:
         return _SWITCH["v"]
     if key in _SWITCH:
         return _SWITCH[key]
-    v = {"rows": {}, "bad": set(), "unreadable": None, "offline": None}
+    v = {"rows": {}, "bad": set(), "unreadable": None, "offline": None, "at": now()}
     url = home()
     if url:
         hs = Hosts(url)
@@ -17213,7 +17223,8 @@ def switch_view(cached=False, timeout=10):
                     raise Unreachable("a cached read")
                 hs.ensure()
                 try:
-                    hs.locked(wait=1).close()   # busy (a gc, another fetch): the copy here, not a 30 s wait
+                    if not wait:
+                        hs.locked(wait=1).close()   # busy (a gc, another fetch): the copy here, not a 30 s wait
                 except Unreachable:
                     if hs.cached():
                         raise
@@ -17224,10 +17235,28 @@ def switch_view(cached=False, timeout=10):
                 sha = hs.cached()
                 if not sha:
                     raise Torn("the hosts ref did not answer and was never fetched here (%s)" % x)
+                v["at"] = hs.copy_at(sha)
             v["rows"], v["bad"] = switch_rows(hs.switches_raw(sha))
         except (Torn, Unreachable) as x:
             v["unreadable"] = str(x)
     _SWITCH[key] = v
+    return v
+
+
+def switch_view_for(h, lane):
+    """switch_view() for host H's LANE, for a claim: asked anew where the view is older than an end it shows as past, since
+    the lease may have been renewed after it (a sweep claims again up to half an hour after its first read, and a busy
+    clone answers from an old copy: node-autoscale S3's rounds 1 and 2). Where the home does not answer that either, the
+    end in hand stands: a lease holds nothing past it."""
+    v = switch_view()
+    for n in (h, switch_base(h)):
+        row = v["rows"].get(n) if n else None
+        if row and lane in lanes_held(row, v.get("at")) and lane not in lanes_held(row):
+            _SWITCH.pop("v", None)
+            v = switch_view(wait=True)
+            if v["offline"]:
+                v["at"] = now()
+            return v
     return v
 
 
@@ -17248,10 +17277,25 @@ def switch_lane(e):
     return "finishes" if e.get("kind") == FINISH else "builds"
 
 
+def lane_until(row, lane):
+    """When ROW's off of LANE ends (a lease's `until`, node-autoscale S3); None for an off with no end, and for an `until`
+    that is no whole number, which holds as one with no end does."""
+    u = ((row.get("lanes") or {}).get(lane) or {}).get("until")
+    return u if isinstance(u, int) and not isinstance(u, bool) else None
+
+
+def lanes_held(row, at=None):
+    """ROW's lanes that are off now, in LANES' order: those of its `off` bar each whose lease has ended.
+    AT: when ROW was the home's word (switch_view's `at`), None for now. An end past now but later than AT may have been
+    renewed since, so its lane still counts as off."""
+    t = now() if at is None else min(at, now())
+    return [x for x in LANES if x in row["off"] and (lane_until(row, x) is None or t < lane_until(row, x))]
+
+
 def switch_off(h, lane, view=None):
     """(name, entry) of the switch that holds host H's LANE — H's own, or the host its builder row belongs to — or
     (name, None) for an entry that does not read, ("*", None) for a file that does not read; None when nothing holds it."""
-    v = switch_view() if view is None else view
+    v = switch_view_for(h, lane) if view is None else view
     if v["unreadable"]:
         return "*", None
     for n in (h, switch_base(h)):
@@ -17260,7 +17304,7 @@ def switch_off(h, lane, view=None):
         if n in v["bad"]:
             return n, None
         row = v["rows"].get(n)
-        if row and lane in row["off"]:
+        if row and lane in lanes_held(row, v.get("at")):
             return n, row
     return None
 
@@ -17268,7 +17312,7 @@ def switch_off(h, lane, view=None):
 def switch_hold(e, h, view=None):
     """Why host H claims no E for now by its lane switch, or None."""
     lane = switch_lane(e)
-    v = switch_view() if view is None else view
+    v = switch_view_for(h, lane) if view is None else view
     got = switch_off(h, lane, v)
     if not got:
         return None
@@ -17324,7 +17368,34 @@ def switch_said(n, row):
     bits = ["by %s" % row.get("by") if row.get("by") else "", ago(row.get("at"))]
     if row.get("why"):
         bits.append(str(row["why"])[:120])
+    bits.append(switch_ends(row))
     return " · ".join(b for b in bits if b)
+
+
+def switch_ends(row):
+    """When ROW's lanes that are off now come back on by themselves, or "" where none is a lease: one clause when every
+    lane says the same, else one per lane."""
+    lines = {}
+    for x in lanes_held(row):
+        u = lane_until(row, x)
+        lines[x] = ("ends in %d min" % -(-(u - now()) // 60) if u is not None else
+                    "its end does not read, so it holds" if "until" in lane_who(row, x) else "no end")
+    if set(lines.values()) <= {"no end"}:
+        return ""
+    if len(set(lines.values())) == 1:
+        return next(iter(lines.values()))
+    return ", ".join("%s: %s" % (x, t) for x, t in lines.items())
+
+
+def switch_ended(row):
+    """" — LANES' off ended N min ago · by HOST · why" for ROW's lanes whose lease has ended and nobody has switched
+    since, or ""."""
+    lines = {}
+    for x in [x for x in LANES if row and x in row["off"] and x not in lanes_held(row)]:
+        w = lane_who(row, x)
+        bits = ["the off ended %s" % ago(lane_until(row, x)), "by %s" % w["by"] if w.get("by") else "", str(w.get("why") or "")[:120]]
+        lines.setdefault(" · ".join(b for b in bits if b), []).append(x)
+    return " — " + "; ".join("%s: %s" % (", ".join(xs), t) for t, xs in lines.items()) if lines else ""
 
 
 def lane_who(row, lane):
@@ -17378,11 +17449,19 @@ def switch_still(name, lanes, rows, bad):
     return "; still held: " + "; ".join(held) if held else ""
 
 
+def switch_lasting(view):
+    """VIEW without the lanes a lease holds, for the queue-host-off card: what is pinned under a lease waits for its end
+    and is not stranded, and an off with no end written over the lease is the one that strands it (node-autoscale S3)."""
+    return dict(view, rows={n: dict(row, off=[x for x in row["off"] if lane_until(row, x) is None])
+                            for n, row in view["rows"].items()})
+
+
 def switch_before(name, lanes, rows, bad):
     """The switches an off of NAME's LANES found, for what it newly strands: NAME's own torn entry held nothing a card
-    said, and a torn builder row of it held the lanes this off leaves (their own off says those)."""
+    said, and a torn builder row of it held the lanes this off leaves (their own off says those). A lease's lanes are
+    no hold a card said either (switch_lasting)."""
     torn = {n for n in bad if name in (n, switch_base(n))}
-    return {"rows": dict(rows, **{n: {"off": [x for x in LANES if x not in lanes]} for n in torn if n != name}),
+    return {"rows": dict(switch_lasting({"rows": rows})["rows"], **{n: {"off": [x for x in LANES if x not in lanes]} for n in torn if n != name}),
             "bad": bad - torn, "unreadable": None}
 
 
@@ -17446,8 +17525,9 @@ def host_off_card(name, view, before, mark):
     holds), under MARK, its off's own. One the logbook did not take, or nothing found while a queue did not read afresh,
     stays owed on this host: the next off of NAME here, or this host's sweep (host_off_owed), files it, the logbook alone
     asked again (one card line in queue.jsonl a mark). A queue unread
-    beside entries that were found is said on the card, which this host alone then closes. True once none is owed."""
-    new, hidden, unread = switch_pins(name, view, before)
+    beside entries that were found is said on the card, which this host alone then closes. A lane under a lease strands
+    nothing (switch_lasting). True once none is owed."""
+    new, hidden, unread = switch_pins(name, switch_lasting(view), before)
     filed = bool(new or hidden or not unread)
     if new or hidden:
         said = ["%s (%s): %s" % (e.get("branch") or qid, e.get("state"), pin_lift(qid, e)) for qid, e in new]
@@ -17466,12 +17546,14 @@ def host_off_card(name, view, before, mark):
 
 
 def host_off_owed():
-    """The sweep's retry of each queue-host-off card owed here; a host switched on since owes none (nothing is stranded)."""
+    """The sweep's retry of each queue-host-off card owed here; a host switched on since, or under a lease alone, owes none
+    (nothing is stranded)."""
     try:
         for name, mark in sorted(_jread(HOST_OFF_OWED).items()):
             v = switch_look()
             if v["unreadable"] or v["offline"]:
                 continue
+            v = switch_lasting(v)
             if any(switch_off(n, x, v) for n in {name} | {n for n in set(v["rows"]) | v["bad"] if switch_base(n) == name} for x in LANES):
                 host_off_card(name, v, None, str(mark))
             else:   # on again, whatever its queues say: a later off owes its own
@@ -17491,9 +17573,10 @@ def switch_look():
             _SWITCH["v"] = kept
 
 
-def switch_stranded(name, view, before=None, mark=None):
+def switch_stranded(name, view, before=None, mark=None, lease=""):
     """Print what NAME's switch strands and, given MARK (this off's own commit), file one card for all this off newly
-    stranded (BEFORE: the switches it found). An off that changed nothing files only a card still owed. The pins stay
+    stranded (BEFORE: the switches it found). LEASE, its --for: the off ends by itself, said beside what waits; its
+    caller gives no MARK. An off that changed nothing files only a card still owed. The pins stay
     as they are, and nothing here undoes the off: a read or a card that fails says so and no more."""
     try:
         owed = _jread(HOST_OFF_OWED).get(name)
@@ -17503,8 +17586,9 @@ def switch_stranded(name, view, before=None, mark=None):
         rows = ["%s (%s%s, %s): %s" % (qid, e.get("state"), " finish" if e.get("kind") == FINISH else "",
                                        "pinned to %s" % _low(e.get("host")), pin_lift(qid, e)) for qid, e in named]
         if rows or more:
-            print("%d queued or parked entr%s pinned to %s and wait%s for it:" % (
-                len(rows) + more, "y is" if len(rows) + more == 1 else "ies are", name, "s" if len(rows) + more == 1 else ""))
+            print("%d queued or parked entr%s pinned to %s and wait%s for it%s:" % (
+                len(rows) + more, "y is" if len(rows) + more == 1 else "ies are", name, "s" if len(rows) + more == 1 else "",
+                " (this off ends by itself in %s)" % lease if lease else ""))
             for r in rows:
                 print("  " + r)
             if more:
@@ -17518,11 +17602,77 @@ def switch_stranded(name, view, before=None, mark=None):
         event("host-off-unread", name=name, host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:160]))
 
 
+LEASE_FOR = re.compile(r"([1-9]\d{0,4})([mhd])")   # off --for: whole minutes, hours or days
+LEASE_UNIT = {"m": 60, "h": 3600, "d": 86400}
+SWITCH_WHY_MAX = 200
+
+
+def switch_words(a, verb):
+    """(seconds of `off --for`, or None; the marker, or "") of A: the words of a caller that may touch only what it wrote
+    itself (node-autoscale S3). The marker is `off --for`'s --why, or --only-why's text. It must be said and must fit the
+    record whole: an empty one would match a person's off that gave no reason, a cut one another's words."""
+    lease, only = a.lease, a.only_why
+    if verb != "off" and lease is not None:
+        raise Refused("dispatch host %s: --for is off's alone (a lane-off that ends by itself)" % verb)
+    if verb == "list" and only is not None:
+        raise Refused("dispatch host: --only-why goes with on or off")
+    if lease is None and only is None:
+        return None, ""
+    if lease is not None and only is not None:
+        raise Refused("dispatch host off: --for and --only-why do not go together (--only-why writes an off with no end)")
+    if verb == "off" and only is not None and (a.why or "").strip():
+        raise Refused("dispatch host off: --only-why TEXT is the reason it writes; give no --why beside it")
+    flag, marker = ("--for's --why", a.why) if only is None else ("--only-why", only)
+    marker = (marker or "").strip()
+    if not marker or len(marker) > SWITCH_WHY_MAX:
+        raise Refused("dispatch host %s: %s must say something, in at most %d characters: it is the marker this off is "
+                      "matched by" % (verb, flag, SWITCH_WHY_MAX))
+    if lease is None:
+        return None, marker
+    m = LEASE_FOR.fullmatch(lease)
+    if not m:
+        raise Refused("dispatch host off --for %s: a duration is 30m, 6h or 2d" % lease)
+    return int(m.group(1)) * LEASE_UNIT[m.group(2)], marker
+
+
+def switch_foreign(name, lanes, rows, bad, marker, lease, session=None):
+    """What keeps a marked off (`--for`, `--only-why`) from writing NAME's LANES, in words, or "". It never writes over a
+    lane off under words other than MARKER, nor over an entry that does not read.
+    LEASE (`--for`): every lane of NAME counts, not LANES alone, and one off under MARKER itself with no end too: a failed
+    proof's off, or a person's in the same words, never gets an end from a renewal. Where NAME is not under this lease
+    yet, a lane off on its host or on one of its builder rows counts as well; a renewal leaves those be, or a person's
+    off of one row would let the lease of the whole host run out in the middle of a roll.
+    SESSION: an unattended caller's own (it never takes another's lane), None for any other caller."""
+    def held(n, only):
+        if n in bad:
+            return ["%s's entry does not read" % n]
+        said = []
+        for x in [x for x in (lanes_held(rows[n]) if n in rows else []) if x in only]:
+            w = lane_who(rows[n], x)
+            if w.get("why") != marker:
+                said.append("%s's %s: %s" % (n, x, str(w.get("why") or "no reason given")[:120]))
+            elif lease and lane_until(rows[n], x) is None:
+                said.append("%s's %s: these words, with no end" % (n, x))
+            elif session is not None and w.get("session") != session:
+                said.append("%s's %s: these words, by another session" % (n, x))
+        return said
+    out = held(name, LANES if lease else lanes)
+    if lease and not out and not (name in rows and lanes_held(rows[name])):
+        for n in [switch_base(name)] + sorted(n for n in set(rows) | bad if switch_base(n) == name):
+            out += held(n, LANES) if n else []
+    return "; ".join(out)
+
+
 def cmd_switch(a, ctx):
     """`switch [list] [--json]` | `switch on|off [NAME] [--lane builds|finishes] [--why TEXT]`: the lane switches
-    (dispatch host). NAME defaults to this host. Exit 0 written or unchanged, 2 refused, 4 unreadable, 6 not written."""
+    (dispatch host). NAME defaults to this host. Exit 0 written or unchanged, 2 refused, 4 unreadable, 6 not written.
+    For a program that may touch its own off alone (node-autoscale S3), each judged on the tip the write replaces:
+    `off --for 30m --why MARKER` writes an off that ends by itself, or renews its own; `off --only-why MARKER` writes one
+    with no end, over its own alone; `on --only-why MARKER` opens only the lanes off under MARKER. No such caller
+    rewrites a torn file."""
     verb = a.switch_verb or "list"
     url = home()
+    lease, marker = switch_words(a, verb)
     if verb == "list":
         if a.name:
             raise Refused("dispatch host: list takes no HOST (`dispatch host` lists every one)")
@@ -17531,7 +17681,7 @@ def cmd_switch(a, ctx):
     if not SWITCH_NAME.fullmatch(name):
         raise Refused("dispatch host %s: %r is no host name" % (verb, a.name or name))
     lanes = [a.lane] if a.lane else list(LANES)
-    why = (a.why or "").strip()
+    why = marker if verb == "off" and marker else (a.why or "").strip()
     if why:
         cs, cwhy = caller_scopes()
         if cwhy or cs:
@@ -17541,7 +17691,14 @@ def cmd_switch(a, ctx):
         raise Refused("dispatch host %s: no queue home here (wharf-runs/queue-repo), so no fleet to switch" % verb, 4)
     unattended = caller_unattended()
     mine = os.environ.get("CLAUDE_CODE_SESSION_ID", "") if session_unattended() else ""
-    me = {"at": now(), "by": host_name(), "session": mine, "why": why[:200]}
+    me = {"at": now(), "by": host_name(), "session": mine, "why": why[:SWITCH_WHY_MAX]}
+    if verb == "off" and marker:
+        if unattended and not mine:
+            raise Refused("dispatch host off %s: an unattended caller with no session id could not renew or lift this off "
+                          "again; nothing written" % name)
+        me["marked"] = True
+    if lease:
+        me["until"] = me["at"] + lease
     hs = Hosts(url)
     last = ""
     for i in range(TRIES):
@@ -17551,6 +17708,9 @@ def cmd_switch(a, ctx):
             try:
                 raw = hs.switches_raw(base)
             except Torn as x:
+                if marker:
+                    raise Refused("dispatch host %s: the switch file does not read (%s), so whose off stands is unknown; "
+                                  "nothing written" % (verb, x), 4)
                 # the owner's way out of a torn file: every host this host knows switched off, then their word; never
                 # a file that opens what the torn one may have held (round 1). An unattended caller rewrites nothing
                 if unattended:
@@ -17574,25 +17734,42 @@ def cmd_switch(a, ctx):
         if verb == "off":
             cur = rows.get(name)
             # an entry that does not read holds every lane: carried over as off, by nobody's session (round 1)
-            have = list(LANES) if name in bad else (cur["off"] if cur else [])
+            # a lane whose lease has ended is on: it is no lane to carry over
+            have = list(LANES) if name in bad else (lanes_held(cur) if cur else [])
+            if marker:
+                foreign = switch_foreign(name, lanes, rows, bad, marker, bool(lease), mine if unattended else None)
+                if foreign:
+                    raise Refused("dispatch host off %s: not this caller's to write over (%s); nothing written"
+                                  % (name, foreign))
             who = {x: (lane_who(cur, x) if cur else dict(me, session="", why="its entry did not read")) for x in have}
             add = [x for x in lanes if x not in have]
-            if not unattended:
-                # the owner's off takes a lane a run switched off as theirs, and their --why (round 2: the run could
-                # otherwise turn it on again over their word); an unattended caller never takes another's lane
+            # a lease under any off that may write here: a renewal's new end, a marked or a plain off's no end. A plain
+            # off that left it would end with it
+            leased = [x for x in lanes if x in have and cur and "until" in lane_who(cur, x)]
+            add += leased
+            if not unattended and not marker:
+                # the owner's off takes a lane a run or a program's marked off switched off as theirs, and their --why
+                # (round 2: the run could otherwise turn it on again over their word, and so could the program's `on
+                # --only-why`); an unattended caller never takes another's lane
                 for x in lanes:
                     w = lane_who(cur, x) if cur else {}
-                    if x in have and cur and (w.get("session") or (why and w.get("why") != why[:200])):
+                    if x in have and x not in add and cur and (w.get("session") or w.get("marked") or (why and w.get("why") != me["why"])):
                         add.append(x)
             if not add and name not in bad and not note:
                 print("%s: already off (%s)" % (name, ", ".join(x for x in LANES if x in have)))
                 switch_stranded(name, {"rows": rows, "bad": bad, "unreadable": None})
                 return 0
-            who.update({x: dict(me) for x in add})
+            # an unattended run's plain off over another's lease takes away its end, but is recorded as nobody's session's:
+            # with its own there, the run's next `on` would open a lane another holds
+            who.update({x: dict(me, session="") if unattended and x in leased and lane_who(cur, x).get("session") != mine
+                        else dict(me) for x in add})
             new.pop(keyof(name), None)
             new[name] = switch_entry(set(have) | set(add), who, on=switch_on_said(cur, [], {}))
         else:
-            # on: NAME's own and, for a host, each of its builder rows' (the name covers them)
+            # on: NAME's own and, for a host, each of its builder rows' (the name covers them); with a marker only the
+            # lanes a marked off holds under it, never a person's off in the same words. A lane whose lease has ended is
+            # written on too: a reader older than leases holds it
+            opened = set()
             touched = [k for k in raw if (k.lower() if isinstance(k, str) else "") in
                        {n for n in set(rows) | bad if n == name or switch_base(n) == name}]
             # one entry per name: a name a hand edit wrote in two cases reads as bad (every lane off), and its every
@@ -17600,11 +17777,13 @@ def cmd_switch(a, ctx):
             for n in dict.fromkeys(k.lower() for k in touched):
                 row = rows.get(n)
                 have = row["off"] if row else list(LANES)   # an entry that does not read: off on every lane
-                clear = [x for x in have if x in lanes]
+                clear = [x for x in have if x in lanes and (not marker or (row and lane_who(row, x).get("marked")
+                                                                           and lane_who(row, x).get("why") == marker))]
                 if not clear:
                     continue
                 if unattended:
-                    theirs = [x for x in clear if not (row and mine and lane_who(row, x).get("session") == mine)]
+                    theirs = [x for x in clear if (not row or x in lanes_held(row))
+                              and not (row and mine and lane_who(row, x).get("session") == mine)]
                     if theirs and n == name:
                         raise Refused(owners_word("switching %s's %s on" % (n, ", ".join(theirs)), "switch %s on" % n)
                                       + " — an unattended run turns on only a lane its own session turned off")
@@ -17612,6 +17791,7 @@ def cmd_switch(a, ctx):
                     clear = [x for x in clear if x not in theirs]
                     if not clear:
                         continue
+                opened.update(clear)
                 left = [x for x in have if x not in clear]
                 who = {x: (lane_who(row, x) if row else dict(me, session="", why="its entry did not read")) for x in left}
                 # never emptied (switch-wiped, 2026-11-21): the entry stays, its `on` saying who opened each lane, so a
@@ -17620,27 +17800,32 @@ def cmd_switch(a, ctx):
                     new.pop(k, None)
                 new[n] = switch_entry(left, who, on=switch_on_said(row, clear, dict(me, unattended=unattended)))
             if new == raw and not note:
-                print("%s: already on (%s)%s" % (name, ", ".join(lanes), switch_still(name, lanes, rows, bad)))
+                print("%s: %s (%s)%s" % (name, "nothing off under those words" if marker else "already on", ", ".join(lanes),
+                                         switch_still(name, lanes, rows, bad)))
                 return 0
+        # the lanes this write names in its commit, event and line: a marked on may open fewer than it was asked for
+        named = [x for x in lanes if x in opened] if verb == "on" and marker else lanes
         try:
             commit = hs.switch_commit(base, new, said="%s%s %s (%s) by %s%s%s" % (
-                "the torn file rewritten, every host this host knows off, then " if note else "", verb, name, ", ".join(lanes), host_name(), ", session %s" % mine if mine else "",
+                "the torn file rewritten, every host this host knows off, then " if note else "", verb, name, ", ".join(named) + (" for %s" % a.lease if lease else ""), host_name(), ", session %s" % mine if mine else "",
                 ", unattended" if unattended else ""))
         except Unreachable as x:
             raise Refused("dispatch host %s: %s; nothing written" % (verb, x), 6)
         st, text = hs.push(commit, base)
         if st == "ok":
             _SWITCH.clear()
-            event("host-switch", name=name, verb=verb, lanes=lanes, by=host_name(), unattended=unattended)
+            event("host-switch", name=name, verb=verb, lanes=named, by=host_name(), unattended=unattended,
+                  **({"until": me["until"]} if lease else {}))
             if note:
                 print(note)
             nrows, nbad = switch_rows(new)
-            print("%s: %s (%s)%s" % (name, verb, ", ".join(lanes), switch_still(name, lanes, nrows, nbad) if verb == "on"
-                                     else "; a run already going finishes"))
+            print("%s: %s (%s)%s" % (name, verb, ", ".join(named), switch_still(name, lanes, nrows, nbad) if verb == "on"
+                                     else (" for %s" % a.lease if lease else "") + "; a run already going finishes"))
             if verb == "off":
                 # a torn file held every host before this word, and a torn entry NAME or its row: no card said so, so all of NAME's is new
                 switch_stranded(name, {"rows": nrows, "bad": nbad, "unreadable": None},
-                                None if note else switch_before(name, lanes, rows, bad), commit)
+                                None if note else switch_before(name, lanes, rows, bad),
+                                None if lease else commit, a.lease if lease else "")
             return 0
         last = text
         if st in ("down", "refused"):
@@ -17668,7 +17853,7 @@ def switch_list(a, url):
     names |= {b for b in (switch_base(n) for n in list(names)) if b}
     # a switch that holds a retired host still shows (a lane off, or an entry that does not read): it holds that host's
     # claims if it is ever un-retired; an `on` entry (off: [], kept by design) holds nothing and is left out with it
-    gone = {n for n in names if n in retired and not (v["rows"].get(n) or {}).get("off") and n not in v["bad"]}
+    gone = {n for n in names if n in retired and not lanes_held(v["rows"].get(n) or {"off": []}) and n not in v["bad"]}
     names -= gone
     out = {}
     for n in sorted(names):
@@ -17691,7 +17876,7 @@ def switch_list(a, url):
     for n, lanes in out.items():
         offs = [x for x in LANES if lanes[x] != "on"]
         if not offs:
-            print("%-30s on%s" % (n, switch_on_line(v["rows"].get(n))))
+            print("%-30s on%s%s" % (n, switch_on_line(v["rows"].get(n)), switch_ended(v["rows"].get(n))))
             continue
         if any(lanes[x] == "held" for x in offs):
             print("%-30s held: %s" % (n, "its switch entry does not read" if n in v["bad"] or v["unreadable"]
@@ -17699,7 +17884,7 @@ def switch_list(a, url):
             continue
         by = {lanes[x] for x in offs}
         if by == {"off"}:
-            print("%-30s off: %s — %s" % (n, ", ".join(offs), switch_said(n, v["rows"][n])))
+            print("%-30s off: %s — %s%s" % (n, ", ".join(offs), switch_said(n, v["rows"][n]), switch_ended(v["rows"][n])))
         else:
             print("%-30s off: %s — %s" % (n, ", ".join(offs), "; ".join(
                 "%s by %s's switch" % (x, lanes[x][4:]) if lanes[x] != "off" else x for x in offs)))
@@ -20047,11 +20232,12 @@ def berth_preference(e, h, feats=None, entries=None, ctx=None):
         if not url:
             return None, "no queue home"
         hs = Hosts(url)
-        saved = _DOWN.get(url)
+        saved, read_at = _DOWN.get(url), now()
         try:
             sha = hs.fetch()
         except Unreachable:
             sha = hs.cached()
+            read_at = hs.copy_at(sha) if sha else read_at
         finally:
             # the hosts ref's failure is its own: the queue's put still tries the home, as it would have, an expired
             # stamp included (restored as it was, never refreshed by this fetch)
@@ -20063,7 +20249,7 @@ def berth_preference(e, h, feats=None, entries=None, ctx=None):
         try:
             # the lane switches from the same sha, as the vendor draw reads them: a berth switched off would be no
             # preference to prefer_wait, and the put's own claim would take it ahead of the next berth up (round 1)
-            sw = {"rows": {}, "bad": set(), "unreadable": None}
+            sw = {"rows": {}, "bad": set(), "unreadable": None, "at": read_at}
             sw["rows"], sw["bad"] = switch_rows(hs.switches_raw(sha)) if sha else ({}, set())
         except (Torn, Unreachable) as x:
             sw = {"rows": {}, "bad": set(), "unreadable": str(x)}
@@ -35983,6 +36169,8 @@ def main(argv=None):
     sw.add_argument("name", nargs="?")
     sw.add_argument("--lane", choices=LANES)
     sw.add_argument("--why", default="")
+    sw.add_argument("--for", dest="lease", metavar="DURATION")
+    sw.add_argument("--only-why", metavar="TEXT")
     sw.add_argument("--json", action="store_true")
     for verb in ("retire", "unretire"):
         rt = sub.add_parser(verb)

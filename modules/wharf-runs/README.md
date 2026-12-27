@@ -501,6 +501,24 @@ switched off. An `on` keeps the entry, its `on` naming who opened each lane, whe
 lost off reads in `dispatch host` (`<host>  on — switched on by …`) as someone's word, and each switch
 commit's message names the word and its host (switch-wiped, 2026-11-21: two ons erased a host's off
 and nothing said whose; no other writer of the ref has ever dropped the file).
+An off may end by itself, and a program may be held to the off it wrote (node-autoscale S3). Each is judged on the
+tip the write replaces, and a refusal writes nothing (exit 2; 4 where the switch file does not read):
+
+- `dispatch host off HOST --for 30m --why MARKER` (`m`, `h` or `d`) is a lease: from its end on, its lanes read as on
+  with nobody's `on`. The same line again renews it, until its end. It is refused where any lane of HOST is off under other words, or
+  under the same words with no end. A first lease also counts a lane off on HOST's builder rows, or on the host a
+  builder row belongs to; a renewal does not.
+- `dispatch host off HOST --only-why MARKER` turns the lease into an off with no end, and is refused where a lane it
+  names (both, with no `--lane`) is off under other words.
+- `dispatch host on HOST --only-why MARKER` opens only the lanes these two wrote off under MARKER, and leaves the rest
+  as they are, a person's off in the same words among them.
+
+A plain off over a lease always replaces it, with no end; an unattended run's over another's lease is then nobody's
+session's, so the run cannot open it again. A person's plain off takes an `--only-why` off as theirs too. An end that
+does not read never comes. A copy of the switches older than an end it shows as past does not know whether the lease was
+renewed: a claim fetches again, and a reader that fetches nothing still counts the lane as off. A host whose code is older than this holds an ended lane until an `on`, and answers `already
+off` to a bare off typed there over a lease, which then still ends. No `--for` or `--only-why` rewrites a torn file.
+
 The switch is the real-time layer; `wharf-runs/features`' `-finish-queue` stays the config's word.
 It is judged in the claim alone, never in an enqueue's "no host meets the need" test, so work for a
 host switched off still queues for it; a preference for such a host waits for nothing, and a vendor
@@ -510,7 +528,8 @@ An off says what it strands: each queued or parked fleet entry (one whose questi
 to a builder row of it) on a lane now held, with the command that lifts its pin (`dispatch-queue repin … any`, or
 `--cancel` and a new dispatch for a pin only the job's end lifts), and how many more a scope's or this host's own
 queue holds, counted and never named. The off that strands them files one card for the lot (`queue-host-off`); a
-second off prints them again and files none. No pin is changed, and the closer ends the card once nothing waits on
+second off prints them again and files none. A lease (`--for`) prints them and when it ends, and files none: they
+wait for its end alone, and an off with no end written over it is the one that strands them. No pin is changed, and the closer ends the card once nothing waits on
 that switch. A card the logbook did not take, or none filed while a queue did not read, stays owed: the next off
 there, or that host's sweep, files it. One that counts entries of a queue other hosts may not read says so in its
 title, and only the host that filed it closes it.

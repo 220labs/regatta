@@ -15,6 +15,7 @@
 # dispatch --slots
 # dispatch --queue [--all] [--json] | --moves [--key K] [--since EPOCH] [--json]
 # dispatch host [on|off [HOST] [--lane builds|finishes] [--why TEXT]] [--json]
+# dispatch host off [HOST] [--lane L] --for 30m --why MARKER | dispatch host on|off [HOST] [--lane L] --only-why MARKER
 # dispatch --sweep
 # dispatch --load-jobs   (the login loader's job: every run job's plist launchd does not hold, loaded again)
 # dispatch --claim [--event-at EPOCH]
