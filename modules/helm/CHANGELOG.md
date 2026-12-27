@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
+  answers, takes and feedback undrained while that worktree is detached mid-rebase, held or not; one older than
+  `RECEIPT_DAYS` is refused with a word that names the rebase (`tests/test_board.sh`; keel-approve-split S4).
+- The ask poll keeps the time of each whole read of origin in its mirror (`regatta-origin-read`), one that found nothing
+  moved included, for keel's `moved_since` (keel-approve-split S4).
+
 - The tug's alarm regression intercepts the core's current `_gh_urlopen` transport and asserts that it was reached, preserving its check that an API read cannot swallow the pass deadline (gh-call-record, 2026-12-26).
 - held-orphans-steps S5 (2026-12-26): an input of the held-orphans sweep that has not read for 24 h raises one card, on the
   new key kind `orphans` (`[orphans, repo, branch, input]`, source `orphans`). `lander_tick.Streaks` keeps the streak in

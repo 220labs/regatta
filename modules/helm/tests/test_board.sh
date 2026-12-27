@@ -2389,6 +2389,73 @@ try:
     res_ha = h.act_drain(root=root)["receipts"]
     assert res_ha["ev-held-ahead"]["state"] == "pending", res_ha["ev-held-ahead"]
     subprocess.run(G + ["-C", str(wt_held), "reset", "-q", "--hard", "refs/remotes/origin/" + branch], check=True)
+    # keel-approve-split S4 review: a detached mid-rebase worktree (rebase-merge/head-name == refs/heads/<branch>)
+    # leaves board saves undrained, held or not, and refuses only one that waited RECEIPT_DAYS; a stopped `git am`, its
+    # branch still checked out, is a held worktree as any other
+    (h1 / "rebase-conflict.txt").write_text("main\n")
+    subprocess.run(G + ["-C", str(h1), "add", "rebase-conflict.txt"], check=True)
+    subprocess.run(G + ["-C", str(h1), "commit", "-q", "-m", "main conflict"], check=True)
+    (wt_held / "rebase-conflict.txt").write_text("branch\n")
+    subprocess.run(G + ["-C", str(wt_held), "add", "rebase-conflict.txt"], check=True)
+    subprocess.run(G + ["-C", str(wt_held), "commit", "-q", "-m", "branch conflict"], check=True)
+    subprocess.run(G + ["-C", str(wt_held), "rebase", "main"], capture_output=True, text=True)
+    assert k.git_busy(wt_held) == "rebase-merge" and k._branch_wt(h1, branch) == wt_held
+    rb_rows = [
+        ({"v": 1, "id": "ev-rb-ans", "kind": "answer", "key": doc_key + "#D3", "hash": decs["D3"]["hash"],
+          "text": "A — alpha", "road": "board (signed)"}, True, "Sam", "demo", branch, rel, "D3"),
+        ({"v": 1, "id": "ev-rb-fb", "kind": "feedback", "key": doc_key,
+          "text": "during rebase", "road": "board (signed)"}, True, "Sam", "demo", branch, rel, ""),
+    ]
+    real_ask_rb = h._ask_mod
+    am_rb = real_ask_rb()
+    real_going = am_rb.branch_run_going
+    try:
+        # 1. Held mid-rebase (with finishing marker, as /finish leaves it): waits undrained
+        fin.touch()
+        rb_state = {"drained": {}, "receipts": {}}
+        h._drain_doc_saves(doc_key, rb_rows, rb_state, time.time())
+        assert rb_state["drained"] == {} and rb_state["receipts"] == {}, rb_state
+        fin.unlink()
+        # 2. Unheld mid-rebase with truthy branch_run_going: waits undrained
+        k.holder = lambda wt, me=True: None
+        am_rb.branch_run_going = lambda top_, br_: "its run is running on a host"
+        h._ask_mod = lambda: am_rb
+        rb_state2 = {"drained": {}, "receipts": {}}
+        h._drain_doc_saves(doc_key, rb_rows, rb_state2, time.time())
+        assert rb_state2["drained"] == {} and rb_state2["receipts"] == {}, rb_state2
+        # 3. Unheld mid-rebase, no run going: waits undrained too, the branch ref unmoved; an aged row alone is refused
+        am_rb.branch_run_going = lambda top_, br_: None
+        rb_before = subprocess.check_output(G + ["-C", str(h1), "rev-parse", "refs/heads/" + branch], text=True).strip()
+        rb_state3 = {"drained": {}, "receipts": {}}
+        rb_now = time.time()
+        rb_aged = (dict(rb_rows[1][0], id="ev-rb-old", at=int(rb_now) - (h.RECEIPT_DAYS + 1) * 86400),) + rb_rows[1][1:]
+        rb_young = (dict(rb_rows[0][0], at=int(rb_now) - 86400),) + rb_rows[0][1:]
+        h._drain_doc_saves(doc_key, [rb_young, rb_aged], rb_state3, rb_now)
+        assert set(rb_state3["drained"]) == {"ev-rb-old"} and "ev-rb-ans" not in rb_state3["receipts"], rb_state3
+        assert rb_state3["receipts"]["ev-rb-old"]["state"] == "refused" and "unfinished rebase in %s" % wt_held in rb_state3["receipts"]["ev-rb-old"]["why"], rb_state3
+        assert subprocess.check_output(G + ["-C", str(h1), "rev-parse", "refs/heads/" + branch], text=True).strip() == rb_before
+    finally:
+        if fin.exists():
+            fin.unlink()
+        am_rb.branch_run_going = real_going
+        h._ask_mod = real_ask_rb
+        k.holder = lambda wt, me=True: {"session": "sess-held-9999", "age": 30} if Path(wt).resolve() == wt_held.resolve() else None
+        subprocess.run(G + ["-C", str(wt_held), "rebase", "--abort"], check=True)
+        subprocess.run(G + ["-C", str(wt_held), "reset", "-q", "--hard", "refs/remotes/origin/" + branch], check=True)
+        subprocess.run(G + ["-C", str(h1), "reset", "-q", "--hard", "HEAD~1"], check=True)
+    # 4. Held, a `git am` stopped (rebase-apply there, HEAD on the branch): the session is told, as in any held worktree
+    am_dir = k.tree_git_dir(wt_held) / "rebase-apply"
+    am_dir.mkdir()
+    real_held = h._drain_held_worktree
+    am_told = []
+    h._drain_held_worktree = lambda wt_, hinfo_, *a: am_told.append((Path(wt_).resolve(), hinfo_["session"]))
+    try:
+        assert k.git_busy(wt_held) == "rebase-apply"
+        h._drain_doc_saves(doc_key, rb_rows, {"drained": {}, "receipts": {}}, time.time())
+        assert am_told == [(wt_held.resolve(), "sess-held-9999")], am_told
+    finally:
+        h._drain_held_worktree = real_held
+        am_dir.rmdir()
 finally:
     k.holder = real_holder
     os.environ.pop("HELM_HAIL", None)

@@ -7786,7 +7786,17 @@ def _drain_doc_saves(doc_key, items, bstate, now):
                 raise
             loc = k.plumb_where(doc_key)
     except Exception as e:   # noqa: BLE001 — keel's Stop when a worktree is held, diverged, or missing
-        wt = next((w for w, b in k.worktrees(top) if b == branch), None)
+        wt = k._branch_wt(top, branch) if hasattr(k, "_branch_wt") else next((w for w, b in k.worktrees(top) if b == branch), None)
+        if wt and not any(b == branch for _, b in k.worktrees(top)):
+            # found by its rebase record alone, HEAD detached: a commit now would move the ref the rebase is to end on, so
+            # the Saves wait undrained, held or not; one older than RECEIPT_DAYS is refused, so a rebase nobody ends
+            # does not hold the owner's words for good
+            for env, _, _, _, _, _, _ in remaining:
+                if _at(env) and now - _at(env) > RECEIPT_DAYS * 86400:
+                    _refuse(bstate, str(env["id"]), env.get("kind"), env.get("key"), doc_key, now,
+                            "sent over %d days ago, with an unfinished rebase in %s (worktree %s): end it there, then answer again"
+                            % (RECEIPT_DAYS, wt, Path(wt).name))   # its name too: the board's scrub takes the path out
+            return
         hinfo = k.holder(wt, me=False) if wt else None
         if wt and hinfo:
             # a /finish landing the worktree (its `finishing` marker, step 6 on) read the intake at step 6 already, and its
