@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `todo-md stale [<repo>] [--days N]` prints a `TODO.md`'s item count against its cap of 10, each item first dated more than
+  30 days ago (oldest first) and how many carry no date. `todo-md lint --base <ref>` prints one `NOTE` line, and fails
+  nothing, when a branch grows a list over the cap; the core's suite shows it in a PR's check log.
 - checkpoint names `reviewed` (attended-review-split S6): in an attended session a raw `gh pr create` or `gh pr ready` is refused,
   in every repo, with the verb's whole path and `/finish` for our own workflow repos. A draft, `--dry-run`, `--help`, a text
   that names the form and an unattended run pass; anything it cannot judge passes too. `wharf/publish-redirect off` turns it

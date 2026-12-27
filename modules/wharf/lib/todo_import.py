@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from typing import Any
 
 KIND_SITE = "todo.kind"
 CLASS_SITE = "todo.class"
@@ -793,3 +794,30 @@ def move(tm, repo, src, limit=None, dry=False):  # cq: long-function the move's 
         print("STOPPED at the first write the logbook refused — %s (%d not tried or not finished: run move again%s)"
               % (stopped, len(jobs) - len(done), wait))
     return 3 if stopped or held or bad or changed or edited or left else 0
+
+
+def command(tm: Any, verb: str, rest: list) -> int:
+    """manifest's and move's arguments."""
+    flags = {"manifest": ("--out", "--report"), "move": ("--manifest", "--limit")}[verb]
+    got, dry, pos = {}, False, []
+    it = iter(rest)
+    for a in it:
+        if a in flags:
+            got[a] = next(it, None) or tm.die("%s needs a value" % a)
+        elif a == "--dry-run" and verb == "move":
+            dry = True
+        elif a.startswith("-"):
+            tm.die(f"unknown flag {a}")
+        else:
+            pos.append(a)
+    if len(pos) > 1 or flags[0] not in got:
+        tm.die("usage: todo-md manifest [<repo>] --out FILE.json [--report FILE.md] | move [<repo>] --manifest FILE.json "
+               "[--limit N] [--dry-run]")
+    if "--limit" in got and not got["--limit"].isdigit():
+        tm.die("--limit takes a count")
+    repo = tm.top(pos[0] if pos else ".")
+    tm.core()   # after the arguments: a mistyped call says so where the core is missing or its config is broken
+    if verb == "manifest":
+        report = got.get("--report")
+        return manifest(tm, repo, os.path.abspath(got["--out"]), os.path.abspath(report) if report else None)
+    return move(tm, repo, os.path.abspath(got["--manifest"]), int(got["--limit"]) if "--limit" in got else None, dry)

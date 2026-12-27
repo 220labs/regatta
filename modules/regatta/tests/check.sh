@@ -3152,6 +3152,8 @@ if [ -f "$ROOT/modules/wharf/bin/todo-md" ]; then
   out=$(python3 "$ROOT/modules/wharf/bin/todo-md" lint "$ROOT" $b 2>&1); r=$?
   check "$r" 0 "todo-md lint: every item has an id, every citation names one ($(echo "$out" | tail -1))"
   [ "$r" -eq 0 ] || echo "$out" | grep FAIL
+  # a branch that grows a list over its cap: said in the log, never failed (ev26-todo-stale)
+  echo "$out" | grep '^  NOTE ' || :
 else
   echo "  --   wharf absent: TODO.md not judged"
 fi

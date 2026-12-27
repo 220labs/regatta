@@ -2332,6 +2332,71 @@ mkdir -p "$R/.git/info"; printf 'TODO.md merge=union\nCHANGELOG.md merge=union\n
 printf '*.md merge=union\n' > "$R/.gitattributes"
 "$TM" lint "$R" > "$T/ca.out"; check "$(grep -c 'merge=union' "$T/ca.out")" 0 "  a committed *.md merge=union beside it counts"
 
+echo "== stale, and the note on a list over its cap (evolve 2026-12-26, F5)"
+# The day is read by the fixture and by the tool: a zone in which it is now midday, so no midnight falls between them.
+TZ0="${TZ-unset}"; TZ="MIDDAY$(printf '%+d' $((10#$(date -u +%H) - 12)))"; export TZ
+ago() { python3 -c 'import datetime, sys; print(datetime.date.today() - datetime.timedelta(days=int(sys.argv[1])))' "$1"; }
+D90=$(ago 90) D31=$(ago 31) D30=$(ago 30) D2=$(ago 2)
+R="$T/stale"; repo "$R"
+cat > "$R/TODO.md" <<EOF
+# TODO — opened $D90
+
+- [edge] **Edge** — thirty days old to the day ($D30).
+- [older] **Older** — no day on this line, 2026-02-31 being none.
+  Found $D31, and again on $D2.
+- [fresh] **Fresh** ($D2) — it cites docs/plan-$D90.md, which is not its first date.
+- [undated] **Undated** — a version 1-2-3, an order 12345-01-01 and a day that is none, 2026-02-31.
+- [oldest] **Oldest** ($D90) — x
+- [by-doc] **By its doc** — docs/plan-$D90.md, then $D2.
+EOF
+git -C "$R" add -A && git -C "$R" commit -qm dated; was=$(cat "$R/TODO.md")
+out=$("$TM" stale "$R" 2>&1); rc=$?
+check "$rc" 0 "stale: exit 0"
+check "$out" "6 items, cap 10
+oldest	$D90	Oldest
+by-doc	$D90	By its doc
+older	$D31	Older
+1 items with no date" "  the count and the cap, each item first dated more than 30 days ago (oldest first), the undated counted"
+check "$("$TM" stale "$R" --days 29 | cut -f1 | tr '\n' '|')" "6 items, cap 10|oldest|by-doc|older|edge|1 items with no date|" "  --days 29 takes the item of 30 days too"
+check "$(cd "$R/src" && "$TM" stale --days 60 | cut -f1 | tr '\n' '|')" "6 items, cap 10|oldest|by-doc|1 items with no date|" "  the repo defaults to the current one, from a subfolder too"
+check "$(cat "$R/TODO.md")|$(git -C "$R" status --porcelain)" "$was|" "  and nothing is written"
+"$TM" stale "$R" --days soon >/dev/null 2>&1; check "$?" 2 "  --days that is no number: usage"
+"$TM" stale "$R" --days >/dev/null 2>&1; check "$?" 2 "  --days with nothing after it: usage"
+"$TM" stale "$R" "$R" >/dev/null 2>&1; check "$?" 2 "  two repos: usage"
+mkdir -p "$T/nolist"; git init -q "$T/nolist"; "$TM" stale "$T/nolist" >/dev/null 2>&1; check "$?" 1 "  no TODO.md: exit 1, as list"
+if [ "$TZ0" = unset ]; then unset TZ; else TZ="$TZ0"; fi
+
+# items <repo> <from> <to>: append items i<from> to i<to>
+items() { local i; for i in $(seq "$2" "$3"); do printf -- '- [i%s] **Item %s** — x\n' "$i" "$i" >> "$1/TODO.md"; done; }
+R="$T/over"; repo "$R"; items "$R" 4 11; git -C "$R" commit -qam eleven
+git -C "$R" checkout -qb grows; items "$R" 12 13; git -C "$R" commit -qam "two more"
+out=$("$TM" lint "$R" --base main); check "$?" 0 "a branch that grows a list over its cap still passes the lint"
+check "$(echo "$out" | grep -c NOTE)|$(echo "$out" | head -1)" "1|  NOTE TODO.md: 13 items, 11 at the merge base with main: this branch grows a list over its cap of 10 (\`todo-md stale\` lists the old ones)" "  and one line says so, with both counts and the verb"
+check "$(echo "$out" | tail -1)" "todo-md: 13 items, 3 citations, 0 findings" "  the count staying the last line"
+hasnt "$("$TM" lint "$R")" NOTE "  no base, no note"
+printf 'see %s [missing]\n' "$C" > "$R/src/bad.py"
+out=$("$TM" lint "$R" --base main); check "$?|$(echo "$out" | grep -c NOTE)" "1|1" "  a finding beside it fails as before"
+rm "$R/src/bad.py"
+git -C "$R" checkout -q main; items "$R" 20 24; git -C "$R" commit -qam "main grows too"; git -C "$R" checkout -q grows
+has "$("$TM" lint "$R" --base main)" "13 items, 11 at the merge base" "  main's own growth since the fork is not the measure"
+git -C "$R" checkout -qb stays main; "$TM" done i4 "$R" >/dev/null; items "$R" 30 30; git -C "$R" commit -qam swap
+hasnt "$("$TM" lint "$R" --base main)" NOTE "no note where the count stays, over the cap"
+"$TM" done i5 "$R" >/dev/null; git -C "$R" commit -qam less
+hasnt "$("$TM" lint "$R" --base main)" NOTE "  nor where it shrinks"
+R="$T/under"; repo "$R"; git -C "$R" checkout -qb grows; items "$R" 4 10; git -C "$R" commit -qam ten
+hasnt "$("$TM" lint "$R" --base main)" NOTE "no note on a list grown to the cap"
+items "$R" 11 11; git -C "$R" commit -qam eleven
+has "$("$TM" lint "$R" --base main)" "NOTE TODO.md: 11 items, 3 at the merge base" "  and one the branch takes past it"
+out=$("$TM" lint "$R" --base no-such-ref 2>/dev/null); check "$?|$(echo "$out" | grep -c NOTE)" "0|0" "  a ref git cannot read: no note, and no failure"
+R="$T/newlist"; repo "$R"; mv "$R/TODO.md" "$T/list.md"; git -C "$R" add -A; git -C "$R" commit -qm "no list"
+git -C "$R" checkout -qb adds; mv "$T/list.md" "$R/TODO.md"; items "$R" 4 11; git -C "$R" add -A; git -C "$R" commit -qm list
+has "$("$TM" lint "$R" --base main)" "NOTE TODO.md: 11 items, 0 at the merge base" "a list the branch adds whole, over the cap, is grown from none"
+
+mkdir -p "$T/alone/wharf/bin" "$T/alone/wharf/lib"; cp "$TM" "$T/alone/wharf/bin/"; cp "$B/../lib/"*.py "$T/alone/wharf/lib/"
+alone() { env -u REGATTA_HOME HOME="$T/alone" REGATTA_CONFIG="$T/alone/no-config" python3 "$T/alone/wharf/bin/todo-md" "$@" 2>&1; }
+out=$(alone move --bogus); check "$?|$out" "2|todo-md: unknown flag --bogus" "a mistyped move says so where there is no core, before one is asked for"
+out=$(alone manifest --out); check "$?|$out" "2|todo-md: --out needs a value" "  and a mistyped manifest"
+out=$(alone stale "$T/stale" | head -1); check "$out" "6 items, cap 10" "  and stale needs no core"
 "$TM" frob >/dev/null 2>&1; check "$?" 2 "an unknown verb: exit 2"
 
 [ "$fails" -eq 0 ] && echo "todo-md: all passed" || echo "todo-md: $fails failed"

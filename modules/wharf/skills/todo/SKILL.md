@@ -223,7 +223,8 @@ do, `**the owner:**`. Anything else is work.
    deferred first (`todo-md file` adds no line, so the cap of 10 counts `TODO.md` lines; an
    item already on the list moves to the logbook only through the issue loop's S15 manifest,
    never one by one here).
-2. **Staleness.** For each item, is it still true? A TODO to deploy something the
+2. **Staleness.** `todo-md stale <repo>` lists the items first dated over 30 days ago, oldest first: start there.
+   For each item, is it still true? A TODO to deploy something the
    project's drift command (session contract, `live:`) now reports in sync is done — delete
    it. A TODO for a file that no longer exists is stale — say so.
 3. **Actionability.** Would a cold session know where to start? If not, add the pointer

@@ -9,8 +9,12 @@
                                          file, no `TODO.md merge=union` in .gitattributes, or an item a
                                          todo-moved.json in the repo (not ignored) says `move` filed, or
                                          such a record that does not read; with --base, also
-                                         an item done on <ref> that a union merge brought back
+                                         an item done on <ref> that a union merge brought back, and a
+                                         NOTE line, never a failure, when the branch grows a list over its cap
   todo-md list [<repo>]                  one line per item: its id, a tab, its title
+  todo-md stale [<repo>] [--days N]      the item count against the cap (10); each item whose first date is more
+                                         than N days old (30), oldest first: id, date, title; then how many
+                                         items have no date; reads only
   todo-md check-id <id> [<repo>]         exit 0 when <id> may name a new item: the shape, not in the list,
                                          never in it before (a done id is never reused)
   todo-md done <id> [<repo>]             delete the item (git history is the record) and name each live
@@ -110,7 +114,7 @@ numbered citation as written: its number named the item the list held that day, 
 items were done, so today's id for it is often another item (the rollout, 2026-11-02). Any other file is
 live: its citations must name an item TODO.md has, and a numbered one fails, as the numbers are gone.
 
-Stdlib only for lint, list, check-id, done and migrate; route, file, drain and limit load the regatta core (the
+Stdlib only for lint, list, stale, check-id, done and migrate; route, file, drain and limit load the regatta core (the
 registry's one reader) and helm's ask. Reads git's file list when <repo> is a git checkout, else walks it.
 """
 import datetime as dt
@@ -459,16 +463,26 @@ def done_on(repo, ref):
     return ever - {it[2] for it in parse(now)[1] if it[2]}
 
 
+def base_list(repo: str, ref: str) -> "str | None":
+    """TODO.md as HEAD's merge base with <ref> has it: "" where that commit has none, None where git cannot say."""
+    at, enc = ["git", "-C", repo], {"encoding": "utf-8", "errors": "replace"}
+    try:
+        mb = subprocess.run([*at, "merge-base", "HEAD", ref], capture_output=True, timeout=60, **enc).stdout.strip()
+        if not mb:
+            return None
+        shown = subprocess.run([*at, "show", f"{mb}:./TODO.md"], capture_output=True, timeout=60, **enc)
+        if shown.returncode == 0:
+            return shown.stdout
+        there = subprocess.run([*at, "ls-tree", "--name-only", mb, "--", "TODO.md"], capture_output=True, timeout=60, **enc)
+    except subprocess.TimeoutExpired:
+        return None
+    return "" if there.returncode == 0 and not there.stdout else None
+
+
 def done_on_branch(repo, ref):
     """Ids this branch did: in TODO.md at its merge-base with <ref>, gone from it now. A handoff brief may
     still cite one (the build it starts did the item; /finish drops the brief), the landing review."""
-    r = subprocess.run(["git", "-C", repo, "merge-base", "HEAD", ref], capture_output=True, text=True)
-    if r.returncode != 0 or not r.stdout.strip():
-        return set()
-    s = subprocess.run(["git", "-C", repo, "show", f"{r.stdout.strip()}:./TODO.md"], capture_output=True, text=True)
-    if s.returncode != 0:
-        return set()
-    then = {it[2] for it in parse(s.stdout)[1] if it[2]}
+    then = {it[2] for it in parse(base_list(repo, ref) or "")[1] if it[2]}
     tp = todo_path(repo)
     now = {it[2] for it in parse(read_todo(tp))[1] if it[2]} if os.path.isfile(tp) else set()
     return then - now
@@ -711,6 +725,9 @@ def cmd_lint(repo, base=None, online=False):
         fails += online_keys(repo, issue_keys)
     for f in fails:
         print(f"  FAIL {f}")
+    grown = age().growth(sys.modules[__name__], repo, base, n_items) if base else ""
+    if grown:   # before the count, which stays the last line: callers read it there
+        print(f"  NOTE {grown}")
     note = "" if have_todo else " (no TODO.md: citations judged for their form only)"
     print(f"todo-md: {n_items} items, {n_cites} citations, {len(fails)} findings{note}")
     return 1 if fails else 0
@@ -2832,42 +2849,23 @@ def gate_mod() -> object:
     return todo_gate
 
 
+def own_lib() -> None:
+    """This module's lib on the path with no core loaded: lint, stale and a mistyped move are judged without one."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))  # cq: path-load this module's own lib
+
+
+def age() -> object:
+    """lib/todo_age.py (stale, the lint's note)."""
+    own_lib()
+    import todo_age
+    return todo_age
+
+
 def importer():
-    """lib/todo_import.py (manifest, move), after the core: core() puts this module's lib on the path."""
-    core()
+    """lib/todo_import.py (manifest, move), which loads the core itself once its arguments read."""
+    own_lib()
     import todo_import
     return todo_import
-
-
-def cmd_import(verb, rest):
-    """manifest's and move's arguments."""
-    flags = {"manifest": ("--out", "--report"), "move": ("--manifest", "--limit")}[verb]
-    got, dry, pos = {}, False, []
-    it = iter(rest)
-    for a in it:
-        if a in flags:
-            got[a] = next(it, None) or die("%s needs a value" % a)
-        elif a == "--dry-run" and verb == "move":
-            dry = True
-        elif a.startswith("-"):
-            die(f"unknown flag {a}")
-        else:
-            pos.append(a)
-    if len(pos) > 1 or flags[0] not in got:
-        die("usage: todo-md manifest [<repo>] --out FILE.json [--report FILE.md] | move [<repo>] --manifest FILE.json "
-            "[--limit N] [--dry-run]")
-    if "--limit" in got and not got["--limit"].isdigit():
-        die("--limit takes a count")
-
-    def run():
-        repo = top(pos[0] if pos else ".")
-        if verb == "manifest":
-            report = got.get("--report")
-            return importer().manifest(sys.modules[__name__], repo, os.path.abspath(got["--out"]),
-                                       os.path.abspath(report) if report else None)
-        return importer().move(sys.modules[__name__], repo, os.path.abspath(got["--manifest"]),
-                               int(got["--limit"]) if "--limit" in got else None, dry)
-    return guarded_run(run)
 
 
 def top(path):
@@ -2922,6 +2920,8 @@ def main(argv):
         return cmd_check_id(top(rest[1] if len(rest) > 1 else "."), rest[0])
     if verb == "list" and len(rest) <= 1:
         return cmd_list(top(rest[0] if rest else "."))
+    if verb == "stale":
+        return age().command(sys.modules[__name__], rest)
     if verb == "done" and 1 <= len(rest) <= 2:
         return cmd_done(top(rest[1] if len(rest) > 1 else "."), rest[0])
     if verb == "migrate":
@@ -2972,7 +2972,8 @@ def main(argv):
             die("usage: todo-md file [<repo>] --json FILE|- [--loop ID] [--dry-run]")
         return guarded_run(lambda: cmd_file(top(pos[0] if pos else "."), src, loop, dry))
     if verb in ("manifest", "move", "touched"):
-        return run_touched(rest) if verb == "touched" else cmd_import(verb, rest)
+        return run_touched(rest) if verb == "touched" else guarded_run(
+            lambda: importer().command(sys.modules[__name__], verb, rest))
     if verb == "drain" and rest in ([], ["--all"]):
         if rest and session_marks():
             die("drain --all is the ask poll's, which runs in no session: a session drains what its fence allows (drain)")
@@ -2985,7 +2986,7 @@ def main(argv):
         return guarded_run(run)
     if verb == "limit":
         return _cmd_limit(rest)
-    die(f"usage: todo-md lint|list [<repo>] | check-id <id> [<repo>] | done <id> [<repo>] | migrate [<repo>] [--ids FILE] [--dry-run]"
+    die(f"usage: todo-md lint|list [<repo>] | stale [<repo>] [--days N] | check-id <id> [<repo>] | done <id> [<repo>] | migrate [<repo>] [--ids FILE] [--dry-run]"
         " | route [<repo>] [--check] [--to D] | file [<repo>] --json FILE|- [--loop ID] [--dry-run]"
         " | touched [<repo>] [--base REF] | drain [--all] | limit [wharf/bug-file-max|wharf/fix-here]"
         " | manifest [<repo>] --out F [--report F] | move [<repo>] --manifest F [--limit N] [--dry-run]")
