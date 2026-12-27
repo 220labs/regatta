@@ -522,6 +522,18 @@ class VendorRebuildTests(unittest.TestCase):
         self.assertEqual(v.git(self.wt, "show", got["tip"] + ":out/b"), "2")
         self.assertIn("a binary it changes has no size to read: b.png", self.run_it(left(**{"b.png": b"\0" * 99}))["why"])
 
+        # a base file the change stopped tracking and ignores: back as the base has it, or a build's output and no part of it
+        got = self.run_it(left(**{"a.png": b"\0a" * 9}))
+        self.assertEqual((got["why"], got["candidate"]["paths"].get("a.png")), ("", [0, 0]))   # gone, as in the change
+        self.assertNotIn("a.png", v.git(self.wt, "ls-tree", "--name-only", got["tip"]).split("\n"))
+
+        def linked(at):   # the folder moves and a link stands in its place: the base's paths reach files through it
+            self.rebuilt(at)
+            (at / "out").rename(at / "store")
+            (at / "out").symlink_to("store")
+        got = self.run_it(linked)
+        self.assertEqual((got["why"], v.git(self.wt, "ls-tree", "-r", "--name-only", got["tip"], "out", "store").split("\n")), ("", ["out", "store/b"]))
+
         def submodule(at):
             v.git(at / "sub", "init", "-q")
             v.git(at / "sub", "config", "filter.x.clean", "touch %s" % (self.main.parent / "ran"))
@@ -529,6 +541,40 @@ class VendorRebuildTests(unittest.TestCase):
         self.assertIn("a repository inside", self.run_it(submodule)["why"])
         self.assertFalse((self.main.parent / "ran").exists())
         self.nothing_left()
+
+    def test_a_submodule_the_change_dropped_and_a_file_put_back_as_asked(self):
+        self.put(self.main, **{"gen/run": "#!/bin/sh\n"})
+        (self.main / "gen/run").chmod(0o755)
+        self.commit(self.main)
+        v.git(self.main, "update-index", "--add", "--cacheinfo", "160000,%s,sub" % self.head)
+        v.git(self.main, "commit", "-qm", "a submodule")
+        base = v.git(self.main, "rev-parse", "HEAD")
+        v.git(self.wt, "rebase", "-q", "main")
+        v.git(self.wt, "rm", "-q", "--cached", "sub")
+        shutil.rmtree(self.wt / "gen")
+        self.put(self.wt, **{".gitignore": ".claude/\n*.o\ngen/\n"})
+        self.commit(self.wt)
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+
+        def turn(at):   # the ask's own recipe keeps the mode, and with it the file
+            self.rebuilt(at)
+            self.assertIn("git archive <base> -- <path> | tar -x", r.REBUILD_ASK)   # it writes nothing under .git, which Codex keeps closed
+            subprocess.run("git archive %s -- gen/run | tar -x" % base, shell=True, cwd=at, check=True)
+        got = self.run_it(turn)
+        self.assertEqual((got["why"], v.git(self.wt, "ls-tree", got["tip"], "gen/run", "sub").split()[:1]), ("", ["100755"]))
+        self.assertEqual(v.git(self.wt, "ls-tree", "--name-only", got["tip"], "sub"), "")
+
+        got = self.run_it(lambda at: (turn(at), (at / "gen").chmod(0)))   # an ignored folder no command can look into
+        self.assertEqual((got["why"], v.git(self.wt, "ls-tree", "-r", "--name-only", got["tip"], "gen")), ("", "gen/run" if os.geteuid() == 0 else ""))
+        for x in (x for x in self.wt.parent.iterdir() if x.name != "two"):
+            (x / "two/gen").chmod(0o755)
+            shutil.rmtree(x)
+
+        self.put(self.wt, **{"sub/f.c": "int x;\n"})   # its folder holds plain files now, and a build's output beside them
+        self.commit(self.wt)
+        self.head = v.git(self.wt, "rev-parse", "HEAD")
+        got = self.run_it(lambda at: (self.rebuilt(at), self.put(at, **{"sub/f.o": "o\n"})))
+        self.assertEqual((got["why"], v.git(self.wt, "ls-tree", "-r", "--name-only", got["tip"], "sub")), ("", "sub/f.c"))
 
     def test_a_branch_that_moved_takes_no_replacement(self):
         def move(*_):

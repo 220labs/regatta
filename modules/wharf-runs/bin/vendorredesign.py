@@ -142,10 +142,10 @@ each reason three words or more, a criterion the change does not touch included
 
 REBUILD_ASK = """Rebuild this branch's change by the approved note below. You work in %s, a copy made for this turn alone: it has no
 remote, you push nothing, and only the files you leave count, committed or not (one .gitignore matches counts only where
-the base or the reviewed change tracks it). Finish in this one turn, with no command left running.
+the reviewed change tracks it, or where it is as the base has it: remove one your commands wrote). Finish in this one turn, with no command left running.
 
 The reviewed change is `git diff %s %s`: the first is the base, the second what was reviewed. Put each part the note
-throws away back as the base has it (`git show <base>:<path>`; a path the base lacks goes), then build the new approach.
+throws away back as the base has it (`git archive <base> -- <path> | tar -x`; a path the base lacks goes), then build the new approach.
 Carry over what KEEP_FROM_PILOT names.
 
 The result is measured against that base and thrown away where it is larger:
@@ -734,7 +734,8 @@ def _unbound() -> "Iterator[None]":
 
 def _left(wt: "str | Path", base: str, head: str, at: Path) -> str:
     """The tree of the files a turn left in AT, over HEAD's, written by the build's own git: the copy's git dir was the
-    turn's to write, so its commits, index and config are not read. An ignored file is in it where HEAD or BASE has it."""
+    turn's to write, so its commits, index and config are not read. An ignored file is in it where HEAD has it, or as BASE
+    has it: one the change stopped tracking and a build wrote anew is that build's output."""
     if v.codex._fence().leave_paths(str(at)) or any(os.path.lexists(at / x) for x in (".codex", ".gemini")):
         raise v.Refused("it left a path the vendor fence closes")
     # over a submodule's folder `add` runs git by the config inside it, which the turn may have written
@@ -746,9 +747,16 @@ def _left(wt: "str | Path", base: str, head: str, at: Path) -> str:
                    GIT_DIR=v.git(wt, "rev-parse", "--absolute-git-dir"))
         _raw(at, "read-tree", head, env=env)
         _raw(at, "add", "-A", env=env)
-        had = {x for x in _raw(at, "ls-tree", "-r", "--name-only", "-z", base, env=env).split(b"\0") if x}
+        # a submodule's commit is no file: `diff-files` below lists none that is gone
+        had = {x.split(b"\t", 1)[1] for x in _raw(at, "ls-tree", "-r", "-z", base, env=env).split(b"\0")
+               if x and not x.startswith(b"160000 ")}
+        # against an index of the base alone: git finds no file there that it would reach through a link
+        was = dict(env, GIT_INDEX_FILE=os.path.join(tmp, "base"))
+        _raw(at, "read-tree", base, env=was)
+        _raw(at, "update-index", "-q", "--ignore-submodules", "--refresh", env=was, ok=(0, 1))
+        had.difference_update(_raw(at, "diff-files", "--name-only", "-z", "--ignore-submodules=all", env=was).split(b"\0"))
         back = [os.fsdecode(x) for x in sorted(had.difference(_raw(at, "ls-files", "-z", env=env).split(b"\0")))]
-        back = [x for x in back if os.path.islink(at / x) or os.path.isfile(at / x)]
+        back = [x for x in back if os.path.lexists(at / x)]   # one in a folder left closed is not listed as gone
         if back:
             _raw(at, "add", "-f", "--", *back, env=env)
         tree = _raw(at, "write-tree", env=env).decode().strip()

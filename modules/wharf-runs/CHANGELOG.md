@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- early-redesign S25 (2026-12-26, logbook #5058 [rebuild-link-parent], #5060 [rebuild-regenerated-file]):
+  `vendorredesign._left` takes an ignored file back into a replacement only where it is as the base has it, read with git
+  against an index of the base alone. A folder the base tracks that is a link now no longer fails the replacement, and a
+  file the change stopped tracking and a build wrote again with other bytes is no part of it and of no measured line;
+  `REBUILD_ASK` says so, and names `git archive <base> -- <path> | tar -x`, which keeps a file's mode and writes nothing
+  under `.git`, closed to a Codex turn. A submodule the change dropped is no file to take back
+  (`tests/test_vendor_redesign.py`).
 - early-redesign S25 (2026-12-26, logbook #4918 [redesign-steps-aside]): a brief's steps are read by one rule. Where every
   `Steps:` line opens `S1, S2 of <doc>`, as dispatch writes it, that line decides, and a Task line that adds a step beside
   its doc, or holds one keel's reading took from its prose (`Once S1 of <doc> lands`), is refused. With no such line, a
