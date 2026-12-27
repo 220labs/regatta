@@ -44,7 +44,11 @@
                                       pointing elsewhere ("the line above", "the command above", "in Do
                                       this now", "from my last message") instead of naming its step,
                                       or a WAITING FOR YOU line whose ask opens a clause with run,
-                                      paste, type or say in a reply with no fenced or indented block
+                                      paste, type or say in a reply with no fenced or indented block,
+                                      "the manager" or "the manager session(s)" in workflow prose
+                                      (say skipper), or a turn deliverable (SendUserFile, a doc written
+                                      under its Git root's docs/ bar docs/handoff/, or a literal
+                                      existing .md passed to keel line) missing from the final message
                                       — blocks once with the reason
 
 The rule (the overlay's rules, "How to talk"): a relative path in a paste block resolves
@@ -227,7 +231,8 @@ def substitution_end(line: str, i: int, closed=None) -> int:
     return len(line)
 
 
-SUBSTITUTED_HEREDOC = re.compile(r"(?<!<)<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2(?!<)")
+SUBSTITUTED_HEREDOC = re.compile(
+    r"(?<!<)<<(-?)[ \t]*(?:(['\"])([A-Za-z_][\w.-]*)\2|((?:\\?[A-Za-z_])(?:\\?[\w.-])*))(?!<)")
 
 
 def heredoc_marks(command):
@@ -242,7 +247,7 @@ def heredoc_marks(command):
             if word in ("<<", "<<-") and i + 1 < len(command):
                 marks.append((command[i + 1], word == "<<-"))
         elif isinstance(word, RawWord) and "<<" in word and unclosed_substitution(word):
-            marks.extend((m[3], m[1] == "-") for m in SUBSTITUTED_HEREDOC.finditer(word))
+            marks.extend(((m[3] or m[4].replace("\\", "")), m[1] == "-") for m in SUBSTITUTED_HEREDOC.finditer(word))
     return marks
 
 
@@ -3881,6 +3886,20 @@ def handed_findings(reply: str, last=None, command=None, bash=()) -> list[str]:
             f"D-items or none — end on `{common.marked('waiting', common.WAITING_PREFIX)}<what, in one line>` instead"]
 
 
+def _human_prompt(e: dict) -> str | None:
+    """The text of a user record that is the owner's own prompt, or None: a tool result, or a record with
+    `origin.kind` other than human (a background task's notification), is none. isMeta is the caller's."""
+    if (e.get("origin") or {}).get("kind", "human") != "human":
+        return None
+    content = (e.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    parts = [c for c in (content if isinstance(content, list) else ()) if isinstance(c, dict)]
+    if any(c.get("type") == "tool_result" for c in parts):
+        return None
+    return " ".join(str(c.get("text", "")) for c in parts if c.get("type") == "text")
+
+
 def turn_facts(entries: list) -> tuple:
     """(command, bash, last, background) for the turn that just ended: the slash command that
     started it ('finish' — also for one asked at a prompt's end or through the Skill tool; None
@@ -3912,19 +3931,16 @@ def turn_facts(entries: list) -> tuple:
         elif e.get("type") == "user" and not e.get("isMeta"):  # isMeta: a skill's body, hook feedback
             if (e.get("origin") or {}).get("kind", "human") != "human":
                 continue
-            if isinstance(content, str):
-                text = content
-            else:
-                parts = [c for c in content or [] if isinstance(c, dict)]
-                if any(c.get("type") == "tool_result" for c in parts):
-                    for c in parts:
-                        if c.get("type") == "tool_result" and c.get("tool_use_id"):
-                            body = c.get("content")
-                            if isinstance(body, list):
-                                body = "\n".join(str(b.get("text", "")) for b in body if isinstance(b, dict))
-                            results[c["tool_use_id"]] = (str(body or ""), bool(c.get("is_error")))
-                    continue
-                text = " ".join(str(c.get("text", "")) for c in parts if c.get("type") == "text")
+            if isinstance(content, list):
+                for c in content:
+                    if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("tool_use_id"):
+                        body = c.get("content")
+                        if isinstance(body, list):
+                            body = "\n".join(str(b.get("text", "")) for b in body if isinstance(b, dict))
+                        results[c["tool_use_id"]] = (str(body or ""), bool(c.get("is_error")))
+            text = _human_prompt(e)
+            if text is None:
+                continue
             m = COMMAND.search(text)
             command = m.group(1) if m else skill or ("finish" if FINISH_ASKED.search(text.strip()) else None)
             return command, bash, last or "", background
@@ -5324,10 +5340,214 @@ def manager_findings(text: str, cwd: str = "", root: str = "") -> list[tuple[str
              f"only in code names, in a code span) (2026-11-02 D7)")]
 
 
-def gate_findings(reply: str, last: str | None, cwd: str = "", root: str = "") -> list[tuple[str, str, str]]:
+# Carry deliverables into the final reply (2026-11-02 D7; stop-gate-redo S2): across repos, a turn
+# that sent a file (SendUserFile), wrote a doc under its Git root's top-level docs/ (bar docs/handoff/),
+# or ran `keel line` on a literal existing .md owes a link (or filename for sent files) in its final message.
+SENT_KEYS = ("files", "file_path", "path", "filePath", "file")   # Claude Code sends `files`
+KEEL_LINE_HINT = re.compile(r"\bkeel['\"]?(?:\s|\\\r?\n)+['\"]?line\b")
+PYTHON_BIN = re.compile(r"python(?:3(?:\.\d+)?)?")
+REDIRECT_OPS = frozenset((">", ">>", ">|", "&>", "&>>", ">&", "<", "<<", "<<-", "<<<"))
+
+
+def keel_line_docs(command: str) -> list[str]:
+    """Literal .md operands of direct or Python `keel line` invocations in COMMAND."""
+    if not KEEL_LINE_HINT.search(command):
+        return []
+    out = []
+    for words in script_commands(command):
+        args, i = [], 0
+        while i < len(words):
+            if isinstance(words[i], ShellOperator):
+                if words[i] in REDIRECT_OPS and args and args[-1].isdigit():
+                    args.pop()
+                i += 2 if words[i] in REDIRECT_OPS else 1
+                continue
+            args.append(words[i])
+            i += 1
+        while args and not isinstance(args[0], RawWord) and ASSIGNMENT.match(args[0]):
+            args = args[1:]
+        if not args or isinstance(args[0], RawWord):
+            continue
+        if PYTHON_BIN.fullmatch(os.path.basename(args[0])):
+            j = 1
+            while j < len(args) and args[j].startswith("-"):
+                opt = args[j]
+                if isinstance(opt, RawWord) or opt in ("-c", "-m", "-") or (
+                        not opt.startswith("--") and any(c in opt[1:] for c in "cm")):
+                    args = []
+                    break
+                if opt == "--":
+                    j += 1
+                    break
+                j += 2 if opt in ("-W", "-X", "--check-hash-based-pycs") else 1
+            args = args[j:] if args else []
+        if (len(args) >= 3 and not isinstance(args[0], RawWord) and os.path.basename(args[0]) == "keel"
+                and not isinstance(args[1], RawWord) and args[1] == "line"):
+            out += [a for a in args[2:] if not isinstance(a, RawWord) and not a.startswith("-")
+                    and a.endswith(".md") and "$" not in a and "`" not in a][:1]
+    return out
+
+
+def _closing_kind(text: str) -> str | None:
+    """The closing kind of TEXT, including a closing line followed by trailing text ('after')."""
+    kind, _line, problem = _common().ending(text)
+    if problem and problem[0] == "after":
+        kind = _common().closing_kind(problem[1])
+    return kind
+
+
+def _wait_stop(text: str) -> bool:
+    """Does TEXT stop on a background wait: a WAITS tail and no closing line? Any other stop is a completed one."""
+    return _closing_kind(text) is None and bool(WAITS.search((text.strip().splitlines() or [""])[-1]))
+
+
+def _stop_ended(before: list) -> bool:
+    """Did the last assistant turn before this wake complete its stop, no tool call or user record after it?"""
+    for e in reversed(before):
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant" and isinstance(content, list):
+            if any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content):
+                return False
+            t = "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict) and c.get("type") == "text")
+            if t.strip():
+                return not _wait_stop(t)
+        elif e.get("type") == "user" and not e.get("isCompactSummary"):
+            return False
+    return False
+
+
+def turn_tool_uses(entries: list) -> list[tuple[str, dict]]:
+    """(name, input) for non-failed tool calls since the last human prompt or wake after a
+    completed stop, oldest first. Ignores metadata and tool results as boundaries."""
+    out, failed = [], set()
+    for i in range(len(entries) - 1, -1, -1):
+        e = entries[i]
+        content = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant" and isinstance(content, list):
+            for c in reversed(content):
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("id") not in failed:
+                    out.append((str(c.get("name") or ""), c.get("input") or {}))
+        elif e.get("type") == "user":
+            if isinstance(content, list) and any(
+                    isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+                for c in content:
+                    if (isinstance(c, dict) and c.get("type") == "tool_result"
+                            and c.get("is_error") is True and c.get("tool_use_id")):
+                        failed.add(c["tool_use_id"])
+                continue
+            if (e.get("origin") or {}).get("kind", "human") != "human" and _stop_ended(entries[:i]):
+                break   # a wake after a real ending (a peer's message is isMeta too); one after a background wait reads on
+            if e.get("isMeta") or e.get("isCompactSummary"):   # a compaction's summary is no prompt of the owner's
+                continue
+            if _human_prompt(e) is not None:
+                break
+    return [(n, a if isinstance(a, dict) else {}) for n, a in reversed(out)]
+
+
+def _doc_exists(d: str, cwd: str = "", root: str = "", top: str | None = None) -> bool:
+    if not d or "$" in d or "`" in d or "\x00" in d:
+        return False
+    p = os.path.expanduser(d)
+    if os.path.isabs(p):
+        return os.path.isfile(p)
+    if top is None:
+        top = _git(cwd, "rev-parse", "--show-toplevel").strip() if cwd and os.path.isdir(cwd) else ""
+    bases = list(dict.fromkeys(b for b in (top, cwd, root) if b)) or [""]
+    return any(os.path.isfile(os.path.join(b, p)) for b in bases)
+
+
+def _doc_write_candidate(p: str) -> bool:
+    return (p.endswith(".md") and "\x00" not in p
+            and (p.startswith("docs/") or "/docs/" in p)
+            and ((not p.startswith("docs/handoff/") and "/docs/handoff/" not in p) or ".." in p))
+
+
+def turn_deliverables(uses: list, cwd: str = "", root: str = "") -> list[tuple[str, str]]:
+    """(kind, path) of what the turn handed over: `sent`, `doc` or `keel line`, deduplicated in order."""
+    out, cwd_top, dir_tops = [], None, {}
+    for name, args in uses:
+        if not isinstance(args, dict):
+            continue
+        if name == "SendUserFile":
+            for k in SENT_KEYS:
+                v = args.get(k)
+                for p in (v if isinstance(v, list) else [v]):
+                    if isinstance(p, str) and p:
+                        out.append(("sent", p))
+        elif name == "Write":
+            p = str(args.get("file_path") or "")
+            if _doc_write_candidate(p):
+                base = cwd or root
+                full = p if os.path.isabs(p) else (os.path.join(base, p) if base else p)
+                if os.path.isfile(full):
+                    parent = os.path.dirname(full) or "."
+                    if parent not in dir_tops:
+                        dir_tops[parent] = _git(parent, "rev-parse", "--show-toplevel").strip()
+                    top = dir_tops[parent]
+                    if top:
+                        docs = os.path.realpath(top).rstrip("/") + "/docs/"
+                        real = os.path.realpath(full)
+                        if real.startswith(docs) and not real.startswith(docs + "handoff/"):
+                            out.append(("doc", p))
+        elif name == "Bash":
+            docs = keel_line_docs(str(args.get("command") or ""))
+            if docs and cwd_top is None and any(not os.path.isabs(os.path.expanduser(d)) for d in docs):
+                cwd_top = _git(cwd, "rev-parse", "--show-toplevel").strip() if cwd and os.path.isdir(cwd) else ""
+            for d in docs:
+                if _doc_exists(d, cwd, root, top=cwd_top):
+                    out.append(("keel line", d))
+    return list(dict.fromkeys(out))
+
+
+def deliverable_findings(last: str, uses: list, cwd: str = "", root: str = "") -> list[tuple[str, str, str]]:
+    import urllib.parse
+    if not any(isinstance(a, dict) and (
+            n == "SendUserFile"
+            or (n == "Write" and _doc_write_candidate(str(a.get("file_path") or "")))
+            or (n == "Bash" and KEEL_LINE_HINT.search(str(a.get("command") or ""))))
+               for n, a in uses):
+        return []
+    items = bounded_call(lambda: turn_deliverables(uses, cwd=cwd, root=root), 2 * probe_scale())
+    if not isinstance(items, list) or not items:
+        return []
+    prose = prose_only(last or "")
+    # each link's own file name in prose (never code spans or fences), query/fragment and :line(:col) stripped
+    linked = {os.path.basename(
+                  re.sub(r":\d+(?::\d+)?$", "", urllib.parse.unquote(re.sub(r"[#?].*$", "", t))).rstrip("/"))
+              for m in MD_LINK.finditer(prose) for t in m.groups() if t}
+    missing = []
+    for kind, path in items:
+        name = os.path.basename(path.rstrip("/"))
+        if not name or name in linked or (kind == "sent" and re.search(
+                r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)", last or "")):
+            continue
+        missing.append((kind, path))
+    if not missing:
+        return []
+    kind, _path = missing[0]
+    named = "; ".join(f"{k} {p}" for k, p in missing[:4])
+    return [("deliverable", kind,
+             f"the final message does not link what this turn handed over ({named}) — the owner reads only a "
+             f"session's last message: link each there, inside a sentence (a doc by an absolute path with "
+             f"#L1, a sent file by name) (2026-11-02 D7)")]
+
+
+def _gate_deliverables(last: str, entries: list, cwd: str, root: str, background: bool) -> list[tuple[str, str, str]]:
+    uses = turn_tool_uses(entries)
+    # turn_facts' flag stops at a compaction's summary, so the calls collected past it count too
+    if (background or any(n == "Agent" or a.get("run_in_background") for n, a in uses)) and _wait_stop(last):
+        return []
+    return deliverable_findings(last, uses, cwd=cwd, root=root)
+
+
+def gate_findings(reply: str, last: str | None, cwd: str = "", root: str = "",
+                  entries: list | None = None, background: bool = False) -> list[tuple[str, str, str]]:
     """Stop-gate corrections as (kind, what, finding); each check isolated so a raise costs only itself."""
     text = reply if last is None else last
-    return quiet_findings("manager", manager_findings, text, cwd, root)
+    out = quiet_findings("manager", manager_findings, text, cwd, root)
+    if last is not None and entries:
+        out += quiet_findings("deliverables", _gate_deliverables, last, entries, cwd, root, background)
+    return out
 
 
 def gate_record(gate: list[tuple[str, str, str]], session: str = "", cwd: str = "") -> None:
@@ -5458,7 +5678,7 @@ def stop_hook(data: dict | None = None, *, checking: bool = False) -> int:
     except Exception as err:
         print(f"paste-paths: skipper: {err}", file=sys.stderr)
     links = quiet_findings("file links", link_findings, reply, root, cwd)
-    gate = gate_findings(reply, facts[2], cwd, root)
+    gate = gate_findings(reply, facts[2], cwd, root, entries=entries, background=facts[3])
     found += [f for _, _, f in gate]
     return _emit_stop(reply, found, links, gate, str(data.get("session_id") or ""), cwd, checking=checking)
 

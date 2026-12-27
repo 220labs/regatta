@@ -37,6 +37,15 @@
   host by either name (`take_is_ours`). Where the scope registry does not read, no first take is made; a take already on
   origin is renewed and marked acted under the word it has (`host_word_saves.py`). A session is told once of a seed
   whose marks carry two words of one host.
+- `paste-paths --stop-hook` checks across repos that turn deliverables — `SendUserFile` paths, existing `.md`
+  files written under their own Git root's top-level `docs/` (excluding `docs/handoff/`, with real-path
+  containment), and literal existing `.md` operands of direct or Python `keel line` calls — are linked (or, for
+  sent files, named) in the final message. Failed tool calls are excluded by call ID, a background wait with no
+  closing kind and a `WAITS` tail defers the check through its notification, completed stops reset collection,
+  probes run inside one `bounded_call` of `2 * probe_scale()` seconds, and shown findings log through S1's
+  `gate_record` as `deliverable:<sent|doc|keel line>` (stop-gate-redo S2). A heredoc opened in an unclosed
+  substitution now ends on a backslash-escaped delimiter too, for the older paste checks as well.
+
 - `paste-paths --stop-hook` checks the last message's prose in workflow checkouts for `\bthe manager(?: sessions?)?\b`
   and appends a `say skipper` correction after main's findings, preserving order, the six-finding limit, relays and
   resend rules. Live shown corrections in `found[:6]` are logged once per kind through plumb's `attention.record` as

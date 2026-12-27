@@ -113,7 +113,8 @@ atlas's `docs-index` (no record banner stamped), lighthouse's `claude-settings` 
 refuses to write settings), wharf-runs' `hail` and `harness` (the lookout reaches no session and
 records the event as if none were live), `pickup`, `dispatch` and `autofinish` (no run starts: a
 card; `LOOKOUT_HAIL`, `LOOKOUT_HARNESS`, `LOOKOUT_PICKUP`, `LOOKOUT_DISPATCH` and
-`LOOKOUT_AUTOFINISH` stand in for them).
+`LOOKOUT_AUTOFINISH` stand in for them), and plumb's `attention.py` (shown Stop-hook wording and
+deliverable corrections are not logged, while the verdict still blocks).
 The stand sweep also reads autofinish's records rule: outside `dnd` and `yolo`, a due doc beside
 code stays for the lander's stand after a G4 stop. Without autofinish, or with an unread diff or
 workflow config, the sweep skips the due doc with a reason; `stand --list` and `stand --apply` stay available.

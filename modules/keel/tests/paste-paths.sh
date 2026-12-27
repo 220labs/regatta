@@ -1717,5 +1717,234 @@ check "$GS_OUT $(cat "$T/attention"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')" \
   "0 True True 0" "  stalled plumb peer (no probe scale): live verdict still blocks within the deadline"
 rm -rf "$G24/modules/plumb"
 
+echo "stop-gate: carry deliverables into the final reply (stop-gate-redo S2)"
+mkdir -p "$T/gr/docs/handoff"; git -C "$T/gr" init -q
+echo '# x' > "$T/gr/docs/plan-2026-11-10.md"; echo '# b' > "$T/gr/docs/handoff/2026-11-10-b.md"
+WD="[[\"Write\", {\"file_path\": \"$T/gr/docs/plan-2026-11-10.md\", \"content\": \"# x\"}]]"
+END=$'\n\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — the plan is written'
+tg_ "$T/g.jsonl" "Wrote the plan.$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'does not link what this turn handed over (doc .*plan-2026-11-10.md)')" 1 "deliverable: written doc unlinked at the end is refused, named"
+check "$(GCWD="$T" sg_ "$T/g.jsonl" | grep -c 'handed over (doc .*plan-2026-11-10.md)')" 1 "  works across repos outside a workflow checkout"
+tg_ "$T/g.jsonl" "Wrote [plan-2026-11-10.md]($T/gr/docs/plan-2026-11-10.md#L1).$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  linked with #L1: passes"
+check "$(sg_ "$T/g.jsonl")" "" "  the form the finding advises draws no finding at all beside WAITING FOR NOTHING"
+tg_ "$T/g.jsonl" "Wrote [plan-2026-11-10.md]($T/gr/docs/plan-2026-11-10.md:1).$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  linked with :1 suffix: passes"
+tg_ "$T/g.jsonl" "Wrote \`[plan-2026-11-10.md]($T/gr/docs/plan-2026-11-10.md#L1)\`.$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 1 "  link inside a code span is refused"
+tg_ "$T/g.jsonl" $'```\n[plan-2026-11-10.md]('"$T/gr/docs/plan-2026-11-10.md#L1"$')\n```'"$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 1 "  link inside a fenced block is refused"
+tg_ "$T/g.jsonl" "Wrote [x]($T/gr/docs/myplan-2026-11-10.md#L1).$END" "$WD"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 1 "  suffix-only filename match is refused"
+tg_ "$T/g.jsonl" "Probed.$END" '[["Bash", {"command": "python3 /srv/sam/projects/regatta/modules/keel/bin/keel line \"$T/x.md\""}], ["Bash", {"command": "'"python3 /srv/sam/projects/regatta/modules/keel/bin/keel line $T/gr/docs/gone-2026-11-10.md"'"}]]'
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  keel line on a \$VAR or deleted .md owes no link"
+tg_ "$T/g.jsonl" "Searched.$END" '[["Bash", {"command": "grep -n '"'"'keel line docs/a.md'"'"' notes.txt"}]]'
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  keel line mentioned in grep prints nothing"
+tg_ "$T/g.jsonl" "Seeded.$END" "[[\"Write\", {\"file_path\": \"$T/gr/docs/handoff/2026-11-10-b.md\"}], [\"Write\", {\"file_path\": \"$T/gr/notes.md\"}]]"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  handoff brief and .md outside docs/ are no deliverable"
+tg_ "$T/g.jsonl" "Sent the chart.$END" '[["SendUserFile", {"files": ["/srv/sam/out/chart.png"], "display": "render", "status": "normal"}]]'
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over (sent /srv/sam/out/chart.png)')" 1 "  sent file unnamed at the end is refused"
+tg_ "$T/g.jsonl" "Sent chart.png to the panel.$END" '[["SendUserFile", {"files": ["/srv/sam/out/chart.png"], "display": "render", "status": "normal"}]]'
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over')" 0 "  sent file named: passes"
+tg_ "$T/g.jsonl" "Sent a.png.$END" '[["SendUserFile", {"files": ["/srv/sam/out/a.png", "/srv/sam/out/b.png"]}]]'
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over (sent /srv/sam/out/b.png)')" 1 "  two sent files: naming one still refuses the other"
+tg_ "$T/g.jsonl" "The doc is ready.$END" "[[\"Bash\", {\"command\": \"python3 /srv/sam/projects/regatta/modules/keel/bin/keel line $T/gr/docs/plan-2026-11-10.md\"}]]"
+check "$(sg_ "$T/g.jsonl" | grep -c 'handed over (keel line ')" 1 "  keel line printed and unlinked is refused"
+python3 - "$T/gb.jsonl" "$T/gr/docs/plan-2026-11-10.md" <<'PY3'
+import json, sys
+f, doc = sys.argv[1], sys.argv[2]
+rows = [{"type": "user", "message": {"content": "go"}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "1", "name": "Write", "input": {"file_path": doc}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "1"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "2", "name": "Agent", "input": {"run_in_background": True}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "2"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "The reviewer runs in the background; waiting for it."}]}}]
+open(f, "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+rows += [{"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>done</task-notification>"}},
+         {"type": "assistant", "message": {"content": [{"type": "text", "text": "Review clean.\n\n\u2705 SAM, THIS SESSION IS WAITING FOR NOTHING \u2014 the plan is written"}]}}]
+open(f + ".2", "w").write("\n".join(json.dumps(r) for r in rows) + "\n")
+ended = rows[:3] + [
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": "Wrote [plan-2026-11-10.md](" + doc + "#L1).\n\n\u2705 SAM, THIS SESSION IS WAITING FOR NOTHING \u2014 done"}]}},
+    {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>later</task-notification>"}},
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": "Follow-up clean.\n\n\u2705 SAM, THIS SESSION IS WAITING FOR NOTHING \u2014 done"}]}}]
+open(f + ".ended", "w").write("\n".join(json.dumps(r) for r in ended) + "\n")
+PY3
+check "$(sg_ "$T/gb.jsonl" | grep -c 'handed over') $(sg_ "$T/gb.jsonl.2" | grep -c 'handed over') $(sg_ "$T/gb.jsonl.ended" | grep -c 'handed over')" \
+  "0 1 0" "  background wait defers link; wake after wait owes it; wake after completed stop forgets it"
+cat > "$T/deliv.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys
+ld = importlib.machinery.SourceFileLoader("pp", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+gw, gr, t = sys.argv[2], sys.argv[3], sys.argv[4]
+doc = os.path.join(gr, "docs", "plan-2026-11-10.md")
+print(m.keel_line_docs("cd /srv/c\nkeel line docs/a.md"),
+      m.keel_line_docs("(cd /tmp && ls); keel line docs/a.md"),
+      m.keel_line_docs("cd /srv/c; cd -; keel line docs/a.md"),
+      m.keel_line_docs("keel line \\\n docs/a.md"),
+      m.keel_line_docs("cd /srv/c && keel line docs/a-2026-11-20.md"),
+      m.keel_line_docs("cat > /srv/n.md <<EOF\nline 3: the keel of the boat\nEOF"),
+      m.keel_line_docs("git commit -q -F - <<\\EOF\nkeel line docs/plan.md now prints the anchor\nEOF"),
+      m.keel_line_docs("cd /r && git commit -q -m \"$(cat <<'EOF'\nkeel line docs/plan.md now prints the anchor\nEOF\n)\""),
+      m.keel_line_docs("git commit -F - <<-EOF2\n\tkeel line docs/plan.md\n\tEOF2\nkeel line docs/b.md"))
+for d in (os.path.join(t, "scr", "docs"), os.path.join(gw, "docs"), os.path.join(gw, "sub", "docs")):
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "a.md"), "w").write("x\n")
+esc = os.path.join(gw, "docs", "esc.md")
+if not os.path.lexists(esc):
+    os.symlink(os.path.join(t, "scr", "docs", "a.md"), esc)
+gone = os.path.join(gw, "docs", "gone.md")
+open(gone, "w").write("x\n"); os.remove(gone)
+print([bool(m.deliverable_findings("Done.", [("Write", {"file_path": p})], cwd=gw, root=gw))
+       for p in (os.path.join(t, "scr", "docs", "a.md"), os.path.join(gw, "docs", "a.md"),
+                 os.path.join(gw, "sub", "docs", "a.md"), esc, gone)])
+os.remove(os.path.join(gw, "docs", "a.md")); os.remove(esc)
+dup = m.deliverable_findings("Done.", [("Write", {"file_path": doc}), ("Write", {"file_path": doc}),
+                                       ("SendUserFile", {"file_path": "/srv/sam/out/c.png"}),
+                                       ("SendUserFile", {"files": ["/srv/sam/out/c.png"]})], cwd=gw, root=gw)
+fail_rows = [
+    {"type": "user", "message": {"content": "go"}},
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Write", "input": {"file_path": doc}},
+                                                  {"type": "tool_use", "id": "u2", "name": "SendUserFile", "input": {"path": "/srv/sam/out/ok.png"}}]}},
+    {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": True},
+                                             {"type": "tool_result", "tool_use_id": "u2", "is_error": False}]}},
+    {"type": "user", "isMeta": True, "message": {"content": "hook note"}},
+]
+print(dup[0][1], dup[0][2].count("plan-2026-11-10.md"), dup[0][2].count("c.png"),
+      [n for n, _ in m.turn_tool_uses(fail_rows)],
+      m.gate_findings("Done.", None, cwd=gw, root=gw, entries=fail_rows))
+five = m.deliverable_findings("Done.", [("SendUserFile", {"files": [f"/srv/sam/out/f{i}.png" for i in range(5)]})], cwd=gw, root=gw)
+dec = m.deliverable_findings("See [p](/srv/sam/out/my%20chart.png?raw=1#top) and [q](/srv/sam/out/a.png:12:4).",
+                             [("SendUserFile", {"files": ["/srv/sam/out/my chart.png", "/srv/sam/out/a.png"]})], cwd=gw, root=gw)
+print(five[0][1], "f3.png" in five[0][2], "f4.png" in five[0][2], dec)
+print(m.keel_line_docs("msg=$(cat <<\\EOF\nkeel line docs/plan.md\nEOF\n)"),
+      m.keel_line_docs("msg=$(cat <<-\\EOF\n\tkeel line docs/plan.md\n\tEOF\n)"),
+      m.keel_line_docs("git commit -m \"$(cat <<\\EOF\nFix \" quote\nkeel line docs/plan.md\nEOF\n)\""),
+      m.keel_line_docs("msg=$(cat <<-\\EOF\n\tkeel line docs/plan.md\n\tEOF\n)\nkeel line docs/b.md"))
+idle = "\u2705 SAM, THIS SESSION IS WAITING FOR NOTHING \u2014 done"
+w_call = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": doc}}]}},
+          {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w1"}]}}]
+wake = {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>ok</task-notification>"}}
+t1_mid = [{"type": "user", "message": {"content": "go"}}] + w_call + [wake]
+t2_mid = [{"type": "user", "message": {"content": "t1"}},
+          {"type": "assistant", "message": {"content": [{"type": "text", "text": idle}]}},
+          {"type": "user", "message": {"content": "t2"}}] + w_call + [wake]
+w2_mid = [{"type": "user", "message": {"content": "t1"}},
+          {"type": "assistant", "message": {"content": [{"type": "text", "text": idle}]}},
+          wake] + w_call + [wake]
+after_stop = ([{"type": "user", "message": {"content": "go"}}] + w_call
+              + [{"type": "assistant", "message": {"content": [{"type": "text", "text": idle + "\n\nStill waiting for the background check."}]}},
+                 wake])
+mid_prose = [{"type": "user", "message": {"content": "go"}},
+             {"type": "assistant", "message": {"content": [
+                 {"type": "text", "text": "Will close with:\n" + idle + "\nFirst writing the doc."},
+                 {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": doc}}]}},
+             {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w1"}]}},
+             wake]
+mid_sep = ([{"type": "user", "message": {"content": "go"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "Will close with:\n" + idle + "\nFirst writing the doc."}]}}]
+           + w_call + [wake])
+mid_nres = [{"type": "user", "message": {"content": "go"}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "text", "text": idle},
+                {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": doc}}]}},
+            wake]
+stop_fb = {"type": "user", "isMeta": True, "message": {"content": "Stop hook feedback: hands no doc"}}
+stop_blk = ([{"type": "user", "message": {"content": "go"}},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n" + idle}]}},
+             stop_fb] + w_call + [wake])
+stop_blk_only = ([{"type": "user", "message": {"content": "go"}}] + w_call
+                 + [{"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n" + idle}]}},
+                    stop_fb, wake])
+two_wakes = ([{"type": "user", "message": {"content": "go"}}] + w_call
+             + [{"type": "assistant", "message": {"content": [{"type": "text", "text": idle}]}},
+                wake, wake])
+print([bool(m.gate_findings("Done.\n\n" + idle, "Done.\n\n" + idle, cwd=gw, root=gw, entries=r))
+       for r in (t1_mid, t2_mid, w2_mid, after_stop, mid_prose, mid_sep, mid_nres, stop_blk, stop_blk_only, two_wakes)])
+say = lambda t: [{"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}]
+go = [{"type": "user", "message": {"content": "go"}}]
+bg = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "x", "run_in_background": True}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1"}]}}]
+summ = [{"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued."}}]
+def ends(rows, last):
+    return bool(m.gate_findings(last, last, cwd=gw, root=gw, entries=rows + say(last), background=m.turn_facts(rows + say(last))[3]))
+waits = "The checks are still running in the background."
+print(ends(go + bg + w_call + say("Wrote it. It covers both cases.") + [wake], "The server exited."),
+      ends(go + bg + w_call + say(waits) + [wake], "The server exited."),
+      ends(go + w_call + summ, "Done.\n\n" + idle), ends(go + bg + w_call + summ, waits))
+old_cwd = os.getcwd()
+try:
+    rel = [("Write", {"file_path": "docs/plan-2026-11-10.md"})]
+    os.chdir(t)
+    r_cwd = m.turn_deliverables(rel, cwd=gr, root=gr)
+    r_root = m.turn_deliverables(rel, cwd="", root=gr)
+    r_sub = m.turn_deliverables(rel, cwd=os.path.join(gr, "docs"), root=gr)
+    os.chdir(gr)
+    r_other = m.turn_deliverables(rel, cwd=t, root=t)
+finally:
+    os.chdir(old_cwd)
+print(r_cwd, r_root, r_sub, r_other)
+PY
+check "$(python3 "$T/deliv.py" "$B/paste-paths" "$GW" "$T/gr" "$T")" "['docs/a.md'] ['docs/a.md'] ['docs/a.md'] ['docs/a.md'] ['docs/a-2026-11-20.md'] [] [] [] ['docs/b.md']
+[False, True, False, False, False]
+doc 1 1 ['SendUserFile'] []
+sent True False []
+[] [] [] ['docs/b.md']
+[True, True, True, False, True, True, True, True, True, False]
+False True True False
+[('doc', 'docs/plan-2026-11-10.md')] [('doc', 'docs/plan-2026-11-10.md')] [] []" \
+  "  shell/heredoc rows, escaped sub-heredoc, mid-turn/after wakes, rel Write cwd/root, br9, dedup, cap, URL decode, failed call, no fallback, plain stop + wake, compaction"
+python3 - "$T/gm1.jsonl" "$T/gm2.jsonl" "$T/gm2.md" "$T/gr/docs/plan-2026-11-10.md" <<'PY3'
+import json, sys
+f1, f2, draft, doc = sys.argv[1:5]
+idle = "\u2705 SAM, THIS SESSION IS WAITING FOR NOTHING \u2014 done"
+wake = {"type": "user", "origin": {"kind": "task-notification"}, "message": {"content": "<task-notification>ok</task-notification>"}}
+r1 = [{"type": "user", "message": {"content": "go"}},
+      {"type": "assistant", "message": {"content": [
+          {"type": "text", "text": "Will close with:\n" + idle + "\nFirst writing the doc."},
+          {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": doc}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w1"}]}},
+      wake,
+      {"type": "assistant", "message": {"content": [{"type": "text", "text": "All done.\n\n" + idle}]}}]
+r2 = [{"type": "user", "message": {"content": "go"}},
+      {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done.\n\n" + idle}]}},
+      {"type": "user", "isMeta": True, "message": {"content": "Stop hook feedback: hands no doc"}},
+      {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": doc}}]}},
+      {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "w1"}]}},
+      wake]
+open(f1, "w").write("\n".join(json.dumps(r) for r in r1) + "\n")
+open(f2, "w").write("\n".join(json.dumps(r) for r in r2) + "\n")
+open(draft, "w").write("All done.\n\n" + idle + "\n")
+PY3
+GM1=$(sg_ "$T/gm1.jsonl")
+gm2_rc=0
+python3 "$B/paste-paths" --check-reply "$T/gm2.md" --transcript-path "$T/gm2.jsonl" --cwd "$GW" --session-id gate-m2 > "$T/gm2.out" || gm2_rc=$?
+check "$(printf '%s' "$GM1" | grep -c 'handed over') $gm2_rc $(grep -c 'handed over' "$T/gm2.out")" \
+  "1 3 1" "  mid-turn closing prose + Write + wake (--stop-hook) and Stop-hook feedback + Write + wake (--check-reply) retain deliverables"
+tg_ "$T/gstale.jsonl" "Wrote [plan-2026-11-10.md]($T/gr/docs/plan-2026-11-10.md#L1).$END" "$WD"
+ST1=$(printf '{"transcript_path":"%s","last_assistant_message":"All done.\\n\\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — done","stop_hook_active":false,"cwd":"%s","session_id":"gate-st1"}' "$T/gstale.jsonl" "$GW" | python3 "$B/paste-paths" --stop-hook)
+tg_ "$T/gstale2.jsonl" "Wrote the plan.$END" "$WD"
+ST2=$(printf '{"transcript_path":"%s","last_assistant_message":"Linked [plan-2026-11-10.md](%s#L1).\\n\\n✅ SAM, THIS SESSION IS WAITING FOR NOTHING — done","stop_hook_active":false,"cwd":"%s","session_id":"gate-st2"}' "$T/gstale2.jsonl" "$T/gr/docs/plan-2026-11-10.md" "$GW" | python3 "$B/paste-paths" --stop-hook)
+check "$(printf '%s' "$ST1" | grep -c 'handed over') $(printf '%s' "$ST2" | grep -c 'handed over')" \
+  "1 0" "  stale tail: hook last_assistant_message wins over transcript in both directions"
+DSTL=$(env -u KEEL_PASTE_PROBE_SCALE python3 - "$B/paste-paths" "$GW" "$T/gr/docs/plan-2026-11-10.md" <<'PY3'
+import importlib.machinery, importlib.util, sys, time
+ld = importlib.machinery.SourceFileLoader("pp", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+m._git = lambda *a, **k: (time.sleep(8), "")[1]
+t0 = time.monotonic()
+out = m.deliverable_findings("Done.", [("Write", {"file_path": sys.argv[3]})], cwd=sys.argv[2], root=sys.argv[2])
+print(out, time.monotonic() - t0 < 5.0)
+PY3
+)
+check "$DSTL" "[] True" "  probe past its 2s deadline returns no finding within the bound"
+rm -f "$T/attention"/*.jsonl
+tg_ "$T/gboth.jsonl" $'The manager session holds the ask.\n\n🛑 SAM, THIS SESSION IS WAITING FOR YOU — D1, the cadence' "$WD"
+GBOTH=$(printf '{"transcript_path":"%s","stop_hook_active":false,"cwd":"%s","session_id":"gate-both"}' "$T/gboth.jsonl" "$GW" | env CLAUDE_UNATTENDED=dispatch DISPATCH_SKIPPER=m1 KEEL_PASTE_PROBE_SCALE=20 python3 "$B/paste-paths" --stop-hook)
+check "$(printf '%s' "$GBOTH" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read())["reason"]; print(r.index("goes to the skipper instead") < r.index("say skipper") < r.index("handed over"), any(x in r for x in ("hands Sam a", "land this work", "--force", "helm mode", "dispatch host")))')" \
+  "True False" "  both kinds beside a skipper relay: relay first, wording and deliverable appended, no execution advice"
+check "$(cat "$T/attention"/*.jsonl 2>/dev/null | python3 -c 'import json,sys; print(sorted((r["event"], r["type"], r["tool"], r["detail"], r["session"]) for r in map(json.loads, sys.stdin)))')" \
+  "[('StopGate', 'deliverable', 'doc', '', 'gate-bot'), ('StopGate', 'manager', '', '', 'gate-bot')]" \
+  "  R6: live block logs both shown kinds once each with empty detail"
+
 
 [ "$fails" = 0 ] && echo "all pass" || { echo "$fails failed"; exit 1; }
