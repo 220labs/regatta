@@ -1146,7 +1146,7 @@ class Overdue(QueuePass):
         self.cards.clear()
         self.put(self.overdue_job(4, age=48 * 3600))
         self.assertEqual((self.go(), len(self.posts), [c["result"] for c in self.last["cards"]]), (["sent"], 1, ["carded"]))
-        # failed ask on overdue park still cards at once in S24; backoff (next_at > t) and none-is-owed card at once
+        # a failed ask cards at once, and so does none-is-owed; an earlier try's backoff holds the card (S28)
         self.posts.clear()
         self.cards.clear()
         self.reply = b'{"ok": false}'
@@ -1161,8 +1161,9 @@ class Overdue(QueuePass):
         self.put(backoff, delivered, exhausted)
         with patch.object(self.r, "ask_due") as due:
             self.assertEqual((self.go(), [(c["key"], c["result"]) for c in self.last["cards"]]),
-                             ([], [("j0", "carded"), ("j1", "carded"), ("j2", "carded")]))
+                             ([], [("j1", "carded"), ("j2", "carded")]))
         due.assert_not_called()   # settled, spent or not due yet: no proof is asked
+        self.assertEqual((self.last["stay"], self.last["left"]), (1, 0))
         self.posts.clear()
         self.put(stamped)
         self.assertEqual((self.go(), self.posts, [c["result"] for c in self.last["cards"]]), ([], [], ["carded"]))
@@ -1209,6 +1210,15 @@ class Overdue(QueuePass):
         self.switch("on")
         self.assertEqual(self.go(), ["sent"] * 3)
         self.assertEqual((listed, dry), (["j0", "j1", "j2"], [m["key"] for m in self.last["moves"]]))
+        for age, result in ((48, "failed"), (51, "wait"), (51, "unconfirmed")):   # due, and carded unasked (S28)
+            with self.subTest(result):
+                e = self.overdue_job(6, age=age * 3600, redrive={"relays": {TIP + " no-commit": {"n": 1, "waits": 0, "at": 1}}})
+                e["redrive"]["last"] = {"park": self.r.mark(self.ns(), e), "result": result, "at": 1}
+                self.put(e)
+                said = self.stays()
+                self.assertEqual((said["proposal"], said["stays"], said["next"]), ("", "its card is due, and no ask goes before it", 0))
+                (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+                self.assertEqual((self.go(), [c["result"] for c in self.last["cards"]]), ([], ["carded"]))
 
     def test_an_ask_not_reserved_or_a_job_held_twice_is_told_apart(self):
         self.put(self.overdue_job(1, age=48 * 3600, kind="finish", park={"code": "G1", "wake": "lander"}))
@@ -1420,6 +1430,127 @@ class Overdue(QueuePass):
         self.assertEqual((self.go(1), [(c["key"], c["result"]) for c in self.last["cards"]], len(self.posts)),
                          (["sent"], [("j0", "carded")], 2))
         self.assertEqual(self.card_events()[-1]["relay"], "delivered")
+
+    def losing(self):
+        """The queue's home takes the next push, a reservation's, and its answer is lost."""
+        push, lost = self.q.Fleet.push, [1]
+
+        def quiet(store, *a, **kw):
+            got = push(store, *a, **kw)
+            return ("down", "the reply was lost") if lost and lost.pop() else got
+        with patch.object(self.q.Fleet, "push", quiet), patch.object(self.r.time, "sleep"):
+            return self.go()
+
+    def ended(self, k="j0"):
+        return (self.at(k)["redrive"].get("last") or {}).get("result")
+
+    def relays(self):
+        return [ev["relay"] for ev in self.card_events()]
+
+    def landing(self, n=1, age=48 * 3600, **kw):
+        """An overdue park only `card_or_ask` asks about: no row of HANDLERS is its."""
+        return self.overdue_job(n, age=age, kind="finish", **dict({"park": {"code": "G1", "wake": "lander"}}, **kw))
+
+    def test_unconfirmed_sends_back_off_and_the_third_is_the_last(self):
+        self.put(self.landing())
+        for n, wait in ((1, 600), (2, 1200)):
+            self.assertEqual((self.losing(), self.asks(), self.ended(), self.at()["redrive"]["held"]), (["unconfirmed"], n, "unconfirmed", {}))
+            self.assertEqual((self.go(wait - 1), self.last["stay"], self.cards), ([], 1, []), "not due: neither asked nor carded")
+            self.clock += 1
+        self.assertEqual((self.losing(), self.asks(), self.posts), (["unconfirmed"], 3, []))
+        self.assertEqual((self.relays(), len(self.cards)), (["exhausted"], 1), "no try is left to wait for")
+
+    def test_an_ask_whose_end_nobody_knows_is_made_again_before_the_card(self):
+        self.put(self.landing())
+        with patch.object(self.r, "tell_skipper", side_effect=RuntimeError("cut")):
+            self.assertEqual(self.go(), ["its end is not known (RuntimeError)"])
+        crashed = self.at()
+        self.assertTrue(crashed["redrive"]["held"]["send"])
+        self.assertEqual((self.go(599), self.cards, self.ended()), ([], [], None))
+        self.assertEqual((self.go(1), len(self.posts), self.relays()), (["sent"], 1, ["delivered"]))
+        for after, want, relay in ((6599, ["sent"], "delivered"), (1, [], "unasked")):   # a second short of hour 50, and at it
+            self.put(crashed)
+            self.events.clear()
+            (self.q.qdir() / "cards.json").unlink()
+            self.assertEqual((self.go(after), self.relays()), (want, [relay]))
+        self.assertIn("no skipper is known to be told", self.cards[-1][2])
+
+    def test_a_wait_lets_the_yard_or_a_third_host_ask_before_the_card(self):
+        far = {"DISPATCH_SKIPPER": "sk-mine", "DISPATCH_SKIPPER_SCOPE": "lost", "DISPATCH_PLAN_SPACE": "sp-mine", "DISPATCH_SKIPPER_HOST": "buildbox"}
+        third = dict(far, DISPATCH_SKIPPER_SCOPE="dock", DISPATCH_SKIPPER_HOST="third")
+        for n, host, kw in ((1, "nowhere", {"repo": "far", "env": far}), (2, "third", {"env": third}), (3, "", {"repo": "far", "env": far})):
+            with self.subTest(asks=host or "nobody"):
+                self.lib._PEER_SEEN.clear()
+                for home in ("yard", "user"):
+                    for f in (self.t / home).rglob("*.json"):
+                        f.unlink()
+                for seen in (self.posts, self.cards, self.events):
+                    seen.clear()
+                self.put(self.landing(n, **kw))
+                self.assertEqual((self.go(), self.asks(), self.ended()), (["wait"], 0, "wait"))
+                self.assertEqual((self.go(599), self.cards), ([], []), "its try is given back, and the card waits for a peer")
+                if host == "nowhere":
+                    self.skipper("user", "nowhere", "lost", "sk-lost")
+                elif host:
+                    self.session("user", "sk-mine")
+                with patch.dict(os.environ, DISPATCH_HOST=host) if host else contextlib.nullcontext():
+                    self.assertEqual((self.go(1), len(self.cards)), (["sent"] if host else [], 1))
+                self.assertEqual(self.relays(), ["delivered" if host else "unasked"], "a host with no road of its own cards what is due")
+
+    def test_repeated_waits_are_carded_at_hour_50(self):
+        self.put(self.landing())
+        most = self.t / "config/wharf-runs/handback-wait-max"
+        self.addCleanup(most.unlink, missing_ok=True)
+        with patch.object(self.r, "tell_skipper", lambda *a: (None, "nobody here")), patch.object(self.r, "_miss_named", lambda *a: None):
+            self.assertEqual([self.go(after) for after in (0, 600, 1200, 2400)], [["wait"]] * 4)
+            self.assertEqual((self.go(2999), self.cards), ([], []), "a second short of hour 50")
+            self.assertEqual((self.go(1), self.relays(), self.asks()), ([], ["unasked"], 0))
+            most.write_text("3600\n")
+            self.put(self.landing(2))
+            self.assertEqual([self.go(after) for after in (0, 600, 1200)], [["wait"]] * 3)
+            self.assertEqual((self.go(1799), len(self.cards)), ([], 1))
+            self.assertEqual((self.go(1), len(self.cards)), ([], 2), "the bound is the host's own longest wait")
+
+    def test_past_hour_50_only_a_park_nobody_asked_about_is_asked(self):
+        def aged(which, result, mine, at=1, **spend):
+            e = self.landing(which, age=60 * 3600)
+            park = self.r.mark(self.ns(), e)
+            return dict(e, redrive={"relays": {TIP + " G1": dict({"n": 0, "waits": 0, "at": at}, **spend)}, "held": {},
+                                    "last": {"park": park if mine else dict(park, gen=0), "result": result, "at": at}})
+        for e, want, relay in ((aged(1, "unconfirmed", True, n=1), [], "unasked"), (aged(2, "wait", True, waits=3), [], "unasked"),
+                               (aged(3, "wait", False, waits=3), ["sent"], "delivered"), (aged(4, "failed", False, n=2), ["sent"], "delivered"),
+                               (aged(5, "wait", False, at=self.clock - 60, waits=3), [], "unasked")):
+            with self.subTest(e["id"]):
+                self.events.clear()
+                self.put(e)
+                self.assertEqual((self.go(), self.relays()), (want, [relay]))
+        self.put(aged(6, "wait", False, waits=3))
+        with patch.object(self.r, "tell_skipper", lambda *a: (None, "nobody here")), patch.object(self.r, "_miss_named", lambda *a: None):
+            self.assertEqual((self.go(), [c["result"] for c in self.last["cards"]]), (["wait"], ["carded"]), "its hour 50 is past: no hold")
+
+    def test_a_failed_ask_is_carded_at_48h_and_keeps_its_other_tries(self):
+        self.put(self.overdue_job(1, age=48 * 3600 - 300))
+        self.reply = b'{"ok": false}'
+        self.assertEqual((self.go(), self.ended(), self.cards), (["failed"], "failed", []))
+        self.assertEqual((self.go(299), self.cards), ([], []), "47:59")
+        self.assertEqual((self.go(1), self.relays()), ([], ["tried"]), "its next try is not due, and that holds no card")
+        self.assertIn("skipper relay tried, not confirmed", self.cards[0][2])
+        self.reply = b'{"ok": true, "id": "m2"}'
+        self.assertEqual((self.go(300), self.asks(), len(self.cards)), (["sent"], 2, 1), "the card ends no try: a skipper may still take it up")
+
+    def test_the_later_end_goes_on_with_the_job_and_a_torn_one_silences_nothing(self):
+        def end(result, at):
+            return {"last": {"park": {"id": "x"}, "result": result, "at": at}}
+        for mine, theirs, want in ((end("wait", 5), end("failed", 9), "failed"), (end("wait", 9), end("failed", 5), "wait"),
+                                   (end("wait", 5), {"closed": ["r"]}, "wait"), ({"closed": ["r"]}, end("wait", 5), "wait")):
+            new = {"redrive": mine}
+            self.r.carry(new, {"redrive": theirs})
+            self.assertEqual(new["redrive"]["last"]["result"], want)
+        for torn in ("x", {"park": self.r.mark(self.ns(), self.landing())}):
+            self.put(dict(self.landing(), redrive={"last": torn}))
+            self.events.clear()
+            (self.q.qdir() / "cards.json").unlink(missing_ok=True)
+            self.assertEqual((self.go(), self.relays()), ([], ["unread"]))
 
 
 if __name__ == "__main__":

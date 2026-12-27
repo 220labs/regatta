@@ -75,6 +75,14 @@
   `retire` from a fresh fetch under an exact lease. Rows are checked both ways and hold ids, times, an outcome and a hash,
   never a word of the bug. A lost race or an expiry is a clean stop; a refused, unanswered or contended push is an error.
   A library with no caller yet: S43 adds the verbs (`tests/test_judge_store.py`, run by `test_queue.sh`).
+- park-wakes-redo S28 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): in `on` mode, an overdue park's card now waits,
+  to hour 50 at most, for an ask that told nobody. `redrive.py`'s `_close` writes `redrive.last = {park, result, at}` for
+  every ended send and `carry` keeps the later of two copies'; `CLOSES["send"]` gains `unconfirmed`, by which `act` closes
+  a send whose reservation got no answer (its try stays spent, so 600 s, then 1200 s, then exhausted). `card_or_ask` cards
+  a park whose last ask failed at once (relay `tried`), holds one whose next try is not due, or whose ask ended `wait`,
+  `unconfirmed` or with no known end, until its deadline plus `wharf-runs/handback-wait-max`, and still asks about a park
+  nobody asked about at any hour, whatever an earlier park of that tip and code spent. A card filed with nobody told says
+  "no skipper is known to be told". A card ends no try: a later pass still asks, up to the three (`tests/test_redrive_ask.py`).
 - park-wakes-redo S24 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): in `on` mode, an overdue machine park past its
   48-hour deadline now goes through one decider, `redrive.py`'s `card_or_ask(q, s, k, e, read, bound, t)`, asking its
   scope's skipper first where this host can reach them before carding. `ask_due` gains `overdue: bool = False` (so

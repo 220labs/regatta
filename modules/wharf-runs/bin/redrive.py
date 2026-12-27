@@ -9,8 +9,9 @@ writes no queue entry, card, stand or cached judgement and sends nothing; an ask
 pass commits (S4), whose `carry` runs at every put over a ledger job. And the pass (S5, last): the sweep's and
 `lift --cleared`'s one selection, under one switch, brake, time bound and cap. It moves the rows HANDLERS names:
 today the parks no machine can move, whose skipper is asked. It cards every row but the owner's and built work
-once it is past its deadline (S27), asking its skipper first where this host can reach them (S24), with cards outside
-that cap. Each later step adds its own.
+once it is past its deadline (S27), asking its skipper first where this host can reach them (S24) and holding the card
+for `wait_max` more at most while an ask that told nobody may be made again (S28), with cards outside that cap. Each
+later step adds its own.
 Every text an entry carries is scanned (holdcode.park_why) before it is printed; describe's own words are the table's.
 """
 from __future__ import annotations
@@ -454,7 +455,8 @@ def listing(q: Any, as_json: bool = False) -> int:
 # `held`, the one reservation of a start and of a send not yet closed. They ride with the job through a wake, a put over
 # it, its next step and a migration. `redrive_receipt`, a send's proved delivery, is one park's and goes with it.
 # `closed`, the last reservations let go (closed, settled or replaced): a copy of the job that still holds one of them does
-# not bring it back in a merge.
+# not bring it back in a merge. `last`, {park, result, at}: how the last closed send ended, and for which park, as the
+# spend is a tip's and a code's and may be an earlier park's (S28). `card_or_ask` alone judges by it, never `_act`.
 OP, TRIES, NO_TIP, CLOSED_KEEP, CARD_PENDING_TTL = "redrive", 3, "unknown", 16, 600
 BY = ("sweep", "tick")   # the pass's own word (R5), or the tug's; never a person's
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -465,8 +467,9 @@ WAKE_ROWS = ("transient", "no-brief", "review-held")
 START_ROWS = ("G1", "G1r", "G4", "no-landing", "nothing-to-land", "G11", "failed", "died")
 BOOK = {"wake": "tries", "start": "tries", "send": "relays"}   # act: the budget it spends
 KEYS = {"op", "act", "key", "store", "job_id", "code", "at", "by", "actor", "op_id", "host", "why", "was", "rid", "tip", "result", "for_act"}
-# `wait` alone refunds (a stand's, a switch's); `card` closes `redrive_card` without touching `redrive` spend
-CLOSES = {"start": ("started", "failed", "wait"), "send": ("sent", "failed", "wait"), "card": ("carded", "failed", "wait")}
+# `wait` alone refunds (a stand's, a switch's); `unconfirmed`, a send whose reservation got no answer: nothing went out,
+# and the try stays spent; `card` closes `redrive_card` without touching `redrive` spend
+CLOSES = {"start": ("started", "failed", "wait"), "send": ("sent", "failed", "wait", "unconfirmed"), "card": ("carded", "failed", "wait")}
 
 
 def stop_tip(q: Any, e: dict) -> str:
@@ -543,16 +546,31 @@ def _reconcilable_card(q: Any, s: Any, k: str, e: dict) -> "dict | None":
 
 
 def _relay_state(q: Any, e: dict) -> str:
-    """How the skipper relay stands for parked E's card: `delivered`, `exhausted`, `unread` or `unasked`."""
+    """How the skipper relay stands for parked E's card: `delivered`, `exhausted`, `unread`, `tried` (its last ask failed)
+    or `unasked`."""
     on = mark(q, e)
     if on is None:
         return "unasked"
     if receipt(q, e) is not None:
         return "delivered"
     try:
-        return "exhausted" if spent(e, "relays", on["code"], on["tip"])["n"] >= TRIES else "unasked"
+        return "exhausted" if spent(e, "relays", on["code"], on["tip"])["n"] >= TRIES else "tried" if _ask_end(e, on) == "failed" else "unasked"
     except (LookupError, TypeError, ValueError, AttributeError):
         return "unread"
+
+
+def _ask_end(e: dict, on: dict) -> str:
+    """How the last ask about park ON ended, by its close's word: "open" where one is reserved and its end not known, ""
+    where nobody asked about this very park. A failed one stands before a later one still open."""
+    rec = e.get("redrive") or {}
+    last, held = rec.get("last") or {}, (rec.get("held") or {}).get("send") or {}
+    end = str(last["result"]) if last.get("park") == on else ""
+    return "open" if end != "failed" and held.get("park") == on else end
+
+
+def _hold_until(q: Any, e: dict, on: dict) -> int:
+    """Until when the card of overdue E, on park ON, may wait for an ask: its deadline and the longest wait between two."""
+    return on["at"] + q.hold_mod().describe(e, q.park_of(e))["deadline"] + q.handback_bounds()["wait_max"]
 
 
 def spent(e: dict, book: str, code: str, tip: str) -> dict:
@@ -601,7 +619,7 @@ def _record(e: dict) -> Any:
 
 def carry(new: dict, cur: dict) -> None:
     """NEW goes on as CUR's job: it keeps CUR's spend and reservations. Where NEW brings its own (a migrated copy), the
-    higher of each count and the later of each act's reservations, so no copy hands back a try."""
+    higher of each count and the later of each act's reservations and of the last sends' ends, so no copy hands back a try."""
     gens = [e["park_gen"] for e in (new, cur) if isinstance(e.get("park_gen"), int)]
     if gens:
         new["park_gen"] = max(gens)
@@ -628,6 +646,9 @@ def carry(new: dict, cur: dict) -> None:
                 continue
             if act not in held or (h["park"]["lease"], h["at"]) > (held[act]["park"]["lease"], held[act]["at"]):
                 held[act] = copy.deepcopy(h)
+        ends = [x["last"] for x in (was, own) if x.get("last")]
+        if ends:
+            out["last"] = copy.deepcopy(max(ends, key=lambda x: x["at"]))
     except (LookupError, TypeError, ValueError, AttributeError):
         parts = []   # each record once, flat: a copy merged with its source again and again must not grow
         for x in (was, own):
@@ -881,6 +902,8 @@ def _close(q: Any, cur: dict, op: dict) -> str:
         cur["redrive"][book]["%s %s" % (h["tip"], h["park"]["code"])] = dict(r, n=max(0, r["n"] - 1), waits=r["waits"] + 1, at=op["at"])
     if op["result"] == "sent" and h["park"] == mark(q, cur):
         cur["redrive_receipt"] = {"park": h["park"], "rid": op["rid"], "at": op["at"]}
+    if act == "send":
+        cur["redrive"]["last"] = {"park": h["park"], "result": op["result"], "at": op["at"]}
     _let_go(cur["redrive"], act)
     return "closed"
 
@@ -1253,7 +1276,8 @@ def _issue_card(q: Any, s: Any, k: str, e: dict, dry: bool = False, by: str = "s
     relay = (cur.get("redrive_card") or {}).get("relay") or _relay_state(q, cur)
     pby = q.land_park_host(cur)
     notes = {"delivered": "skipper was told", "exhausted": "skipper relay exhausted",
-             "unread": "skipper relay spend unread", "unasked": "no skipper reached"}
+             "unread": "skipper relay spend unread", "tried": "skipper relay tried, not confirmed",
+             "unasked": "no skipper is known to be told"}
     then = " (past its %d h bound; %s)" % (d_cur["deadline"] // 3600, notes.get(relay, "skipper relay " + relay)) if d_cur.get("deadline") else ""
     if not _filed(q, qid, own):
         _uncard_own(q, qid, own)   # a pass cut while it filed left the mark, which would pass this card for said
@@ -1313,7 +1337,8 @@ def act(q: Any, s: Any, k: str, op: dict, h: Handler) -> "tuple[str, bool]":
     if op["act"] == "wake" or got not in ("reserved", "unconfirmed"):
         return got, got in ("queued", "unconfirmed")
     if got == "unconfirmed" or h.effect is None:
-        settle(q, s, k, op["rid"], "failed")   # it may have landed: nothing went out for it
+        # it may have landed: nothing went out for it, and a send's own word for that holds its card (`card_or_ask`)
+        settle(q, s, k, op["rid"], "unconfirmed" if got == "unconfirmed" and op["act"] == "send" else "failed")
         return got if h.effect else "failed: no effect is built", True
     e: dict = {}
     try:
@@ -1386,34 +1411,41 @@ def chosen(q: Any, read: list, unread: list, say: Any, registry: tuple, on: bool
 
 
 def _proposed(q: Any, s: Any, k: str, e: dict, read: list, until: float, t: float) -> "tuple[Optional[dict], str, int]":
-    """(op, why not, the next try's time or 0): what an `on` pass would move or ask for parked E, for the listing."""
+    """(op, why not, the next try's time or 0): what an `on` pass would move or ask for parked E, for the listing. Once E
+    is overdue its ask is `card_or_ask`'s to decide, as in `_walk_row`; `propose`'s own only says why there is none."""
     op, why, due = None, "", 0
     try:
         op, _, why, due = propose(q, s, k, e, read, until)
     except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except one failed proof is said on its own row
         why = "its proof failed (%s)" % type(x).__name__
-    if op or not is_overdue(q, e, t):
+    if not is_overdue(q, e, t) or op and op["act"] != "send":
         return op, why, due
+    why = "its card is due, and no ask goes before it" if op else why
     op = card_or_ask(q, s, k, e, read, until, t)[1]
     return op, why, 0 if op else due
 
 
 def card_or_ask(q: Any, s: Any, k: str, e: dict, read: list, bound: float, t: float) -> "tuple[str, Optional[dict]]":
-    """The one decider once `t - pat >= d["deadline"]`: returns `("card", None)`, `("ask", op)` or `("stay", None)`.
-    Rows 1-2 (`delivered`, `exhausted` or unread spend) and row 4 (`next_at > t`, until S28 adds `last` and hour-50 holds)
-    card at once. Row 6 calls `ask_due(..., overdue=True)` last and only for a due park; any refusal string, raised error
-    or ledger refusal cards at once."""
+    """The one decider once `t - pat >= d["deadline"]`: returns `("card", None)`, `("ask", op)` or `("stay", None)`, by the
+    first row that matches (the plan's table). Carded at once: 1 `delivered`, 2 `exhausted` or unread spend, 3 `tried`, the
+    last ask of this park failed. Held until `_hold_until`, then carded: 4 the next try is not due, whoever spent the last;
+    5 it is due, and this park's last ask told nobody or has no known end, so it is asked again. 6 nobody asked about this
+    park: it is asked, at any hour. `ask_due(..., overdue=True)` comes last and only for a due park; any refusal string,
+    raised error or ledger refusal cards at once."""
     on = mark(q, e)
     if on is None or not is_overdue(q, e, t) or _moves_elsewhere(q, s, k, e, read):
         return "stay", None
-    if receipt(q, e) is not None:
+    if _relay_state(q, e) != "unasked":
         return "card", None
     try:
-        r = spent(e, "relays", on["code"], on["tip"])
-        due = next_at(q, e, "relays", on["code"], on["tip"])
+        due, end, held = next_at(q, e, "relays", on["code"], on["tip"]), _ask_end(e, on), t < _hold_until(q, e, on)
     except (LookupError, TypeError, ValueError, AttributeError):
         return "card", None
-    if r["n"] >= TRIES or due is None or due > t or _apart(q, s, k, e, read):
+    if due is None or not held and (due > t or end in ("wait", "unconfirmed", "open")):
+        return "card", None
+    if due > t:
+        return "stay", None
+    if _apart(q, s, k, e, read):
         return "card", None
     try:
         got = ask_due(q, s, k, e, bound, overdue=True)
@@ -1508,8 +1540,11 @@ def _walk_row(q: Any, s: Any, k: str, e: dict, i: int, rem: int, read: list, at:
             cur = s.entries().get(k)
         except (q.Unreachable, q.Torn, OSError):
             return "next"
-        if not cur or mark(q, cur) != asked or not is_overdue(q, cur, q.now()) or _moves_elsewhere(q, s, k, cur, read):
+        t = q.now()
+        if not cur or mark(q, cur) != asked or not is_overdue(q, cur, t) or _moves_elsewhere(q, s, k, cur, read):
             return "next"
+        if result not in ("sent", "failed") and _relay_state(q, cur) == "unasked" and t < _hold_until(q, cur, asked):
+            return "next"   # it told nobody, or nobody knows: another try may, and the card waits for it no longer than that
         e = cur
     d_now = q.hold_mod().describe(e, q.park_of(e))
     got["cards"].append(dict(where, why=say(d_now["cause"]), result=_issue_card(q, s, k, e)))

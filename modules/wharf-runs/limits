@@ -375,7 +375,8 @@ wharf-runs/arm-cool           plain  1800    bin/dispatch-queue limit wharf-runs
 # key), skips that host handback-wait seconds, doubled per repeat up to handback-wait-max (a most below the first wait
 # reads as the first wait); that host's handback-park-th such hand-back parks it with the code's wake, which the sweep
 # proves, bar a tip held on an entry not pinned to that host, which holds that host off a week instead
-# (docs/park-prevention-2026-12-06.md S4, R13 and R17; bin/dispatch-queue's HANDBACK_LIMITS).
+# (docs/park-prevention-2026-12-06.md S4, R13 and R17; bin/dispatch-queue's HANDBACK_LIMITS). The park pass spaces its
+# tries by both, and holds an overdue park's card for a next ask handback-wait-max at most (bin/redrive.py).
 # bounds: 60-86400
 wharf-runs/handback-wait      plain  600     bin/dispatch-queue limit wharf-runs/handback-wait
 # bounds: 60-86400

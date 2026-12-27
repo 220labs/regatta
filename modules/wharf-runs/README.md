@@ -384,7 +384,9 @@ why, while the studio brake is on or cannot be read (a builder user never can: i
 a retired or writes-only host, in a DarkWake, for an unattended session, and while another pass of the host runs. The switch
 and the brake are asked again before each park, after its proof, and once more, with the park itself, between a start's or an
 ask's reservation and its going out. Never the owner's parks nor built work. `on` also moves the cards of machine parks: none at settlement, one from the pass
-once the park is 48 hours old and nobody has taken it, asking its skipper first where this host can reach them, with cards outside the cap. Switched back, a sweep files at 48 hours the cards
+once the park is 48 hours old and nobody has taken it, asking its skipper first where this host can reach them, with cards outside the cap. The card
+follows at once when that ask arrived or failed, and when the last ask before it failed. Where the ask told nobody, or how it ended is not known, or the next
+try is not due yet, the card waits for another try, `wharf-runs/handback-wait-max` (2 hours, so to hour 50) at most. Switched back, a sweep files at 48 hours the cards
 this host held back; `off` and `dry` card at settlement as before. A row moves only through
 the proof `redrive.py`'s `HANDLERS` names for it. A handler that lands by a lander road names it
 (`stop`, `restart`: `autofinish-run`'s header), and `autofinish-run lander armed --road R` answers 0 only on a host whose own
