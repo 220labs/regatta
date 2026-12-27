@@ -71,7 +71,7 @@ DEFAULTS = {
     # links are https, each URL also in the document's body or its sidecar.
     "commodore": {
         "max_words": 50,            # DocSend's sent decks (the method, section 1); link text counted
-        "max_statements": 6,        # text blocks besides the title: statements, details and links
+        "max_statements": 6,        # text blocks besides the title: statements, details, links, a key, a caption
         "max_lines": 3,
         "min_font_px": 40,          # the caption floor, so no body line reads as furniture
         "max_slides": 12,
@@ -148,7 +148,11 @@ DEFAULTS = {
         # The commodore's sizes: smaller than the admiral's, never under its 40 px floor.
         "commodore": {"head_px": 88, "cover_head_px": 120, "statement_px": 52, "cover_statement_px": 48,
                       "detail_px": 40, "link_px": 40, "head_letter_spacing_px": -4, "head_gap_px": 56,
-                      "row_gap_px": 32},
+                      "row_gap_px": 32,
+                      # A slide with a visual or a key: its statements beside the visual, the key's callout, the
+                      # visual's column and tallest height. "" for the tint means the other slide ground.
+                      "visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560,
+                      "tint": ""},
     },
 }
 
@@ -218,7 +222,7 @@ class Config:
 
     def commodore_view(self):
         """This config as the commodore's rules read it: its own limits and `commodore.*` rule ids,
-        `<a href>` admitted in a statement, everything else (palette, face, contrast, runtime) shared."""
+        `<a href>` in a statement, a callout and an `<img>` admitted, everything else (palette, face, contrast, runtime) shared."""
         view = copy.copy(self)
         c = self.commodore
         view.max_words, view.max_statements, view.max_lines = c["max_words"], c["max_statements"], c["max_lines"]
@@ -661,7 +665,17 @@ MARK_STYLE = dict(LAYOUT_STYLE, **{
     "flex": r"none", "width": LEN, "height": LEN, "background": HEX,
     "border": rf"\d+px solid {HEX}", "border-radius": r"\d+(?:px|%)", "overflow": r"hidden",
 })
-ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}}
+ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}, "img": {"src", "alt", "style"}}
+# The commodore alone widens it by two more shapes, each modelled by the estimate:
+#   a callout, the slide's key point: a <div> holding text may paint a ground, pad itself, rule its left edge and
+#     set its width (the contrast rule reads its ground, the estimate its padding and its edge);
+#   an image: an <img> with an alt and a set width and height, cropped to that box, its source on the configured
+#     asset host (image_problems).
+CALLOUT_STYLE = dict(LAYOUT_STYLE, **{
+    "background": HEX, "padding": rf"{LEN}(?: {LEN}){{0,3}}", "border-left": rf"\d+px solid {HEX}",
+    "border-radius": r"\d+px", "width": LEN,
+})
+IMG_STYLE = {"flex": r"none", "width": LEN, "height": LEN, "border-radius": r"\d+px", "object-fit": r"cover"}
 
 
 def _grammar(node, cfg):
@@ -672,7 +686,9 @@ def _grammar(node, cfg):
     if node.tag in ("h1", "h2", "p"):
         return TEXT_STYLE
     if node.tag == "div":
-        return LAYOUT_STYLE if node.text() else MARK_STYLE
+        return (CALLOUT_STYLE if cfg.links else LAYOUT_STYLE) if node.text() else MARK_STYLE
+    if node.tag == "img" and cfg.links:
+        return IMG_STYLE
     if node.tag == "aside":
         return {}
     return None
@@ -700,6 +716,9 @@ def markup_problems(slide, cfg):
                 out.append((R, f"{where}: {prop} is outside this tag's grammar"))
             elif not re.fullmatch(pattern, value):
                 out.append((R, f"{where}: {prop}:{value} is not a form the estimate reads"))
+        if n.tag == "img" and not ((n.attrs.get("src") or "").strip() and (n.attrs.get("alt") or "").strip()
+                                   and "width" in n.style and "height" in n.style):
+            out.append((R, f"{where} needs a src, an alt and a set width and height"))
         if n.tag == "a":
             if "href" not in n.attrs:
                 out.append((R, f"{where} has no href"))
@@ -766,6 +785,27 @@ def link_problems(slide, cfg):
     return [(f"{cfg.rid}.links", f"{slide.name}: a link to {n.attrs.get('href')!r}, not one starting "
                                  f"{' or '.join(cfg.link_prefixes)}")
             for n in slide.nodes if n.tag == "a" and not (n.attrs.get("href") or "").startswith(cfg.link_prefixes)]
+
+
+def image_src_problem(src, cfg):
+    """Why an image's source cannot stand on a commodore slide, or None: https on `publish.asset_host`, and nothing
+    in the URL that an attribute or a browser could read another way."""
+    host = cfg.publish["asset_host"]
+    if not host:
+        return "publish.asset_host is not set, and an image loads from that host alone"
+    if not src.startswith(f"https://{host}/"):
+        return f"an image loads by https from publish.asset_host ({host}) alone"
+    if re.search(r"[\s\"'`<>\\\x00-\x1f\x7f]", src):
+        return "write a space, a quote, an angle bracket or a backslash in a URL as its % code"
+    return None
+
+
+def image_problems(slide, cfg):
+    if not cfg.links:
+        return []
+    found = [(n.attrs.get("src") or "", image_src_problem(n.attrs.get("src") or "", cfg))
+             for n in slide.nodes if n.tag == "img"]
+    return [(f"{cfg.rid}.image", f"{slide.name}: an image from {src[:80]!r}: {why}") for src, why in found if why]
 
 
 def slide_links(slide):
@@ -1182,8 +1222,8 @@ def contrast_problems(slide, cfg):
             ratio = contrast(fg, bg)
             if ratio < need:
                 out.append((R, f"{slide.name}: {fg} text on {bg} is {ratio:.2f}:1 at {px:g}px (needs {need}:1)"))
-        if n.tag == "div" and not n.text():
-            fill, ground = _paint(n), _ground(n)
+        if n.tag == "div":                  # a mark, or a callout: its ground is only what its text is read on
+            fill, ground = None if n.text() else _paint(n), _ground(n)
             if fill and ground and contrast(fill, ground) < cfg.mark_contrast:
                 out.append((R, f"{slide.name}: a mark in {fill} on {ground} is {contrast(fill, ground):.2f}:1 "
                                f"(needs {cfg.mark_contrast}:1)"))
@@ -1235,8 +1275,8 @@ def colour_problems(slide, cfg):
 # 273 with no over-long word, 248 broke exactly as Chrome did; the other 25 broke a word early
 # somewhere, and 12 of those ran to one line more; none ran to fewer lines than Chrome's.
 #
-# A commodore's link is an <a> inside its statement with no style of its own (the grammar's one
-# widening): Node.text() joins an inline tag's text to its paragraph's with no separator, and the
+# A commodore's link is an <a> inside its statement with no style of its own (the grammar's
+# widening for text): Node.text() joins an inline tag's text to its paragraph's with no separator, and the
 # wrap reads the paragraph's face, size, weight and spacing, which the link inherits. So a link is
 # measured as the run of text it is; its underline takes no width.
 
@@ -1323,6 +1363,8 @@ def _measure(node, avail_w, fit, cfg):
     declared = _px(node.style["width"]) if node.style.get("width") else None
     if declared is not None and declared > avail_w + 0.5:
         fit.problems.append((f"{cfg.rid}.fit.width", f"<{node.tag}> is {declared:.0f}px wide in {avail_w:.0f}px of room"))
+    if node.tag == "img":               # cropped to its set box: nothing in it wraps or grows
+        return _px(node.style.get("height", "0")) or 0
     if node.tag in TEXT_TAGS:
         px = font_px(node)
         pad = _box(node.style, "padding")
@@ -1349,7 +1391,8 @@ def _measure(node, avail_w, fit, cfg):
             and c.style.get("position") != "absolute"]
     pad = _box(node.style, "padding")
     gap = _px(node.style.get("gap", "0")) or 0
-    inner_w = (_px(node.style["width"]) if node.style.get("width") else avail_w) - pad[1] - pad[3]
+    edge = _px(node.style.get("border-left", "0").split()[0]) or 0      # border-box: a callout's edge is inside its width
+    inner_w = (_px(node.style["width"]) if node.style.get("width") else avail_w) - pad[1] - pad[3] - edge
     row = node.style.get("display") == "flex" and node.style.get("flex-direction", "row").startswith("row")
     if row:
         fixed = [(_px(k.style["width"]) if k.style.get("width") and k.tag not in TEXT_TAGS else None)
@@ -1401,7 +1444,7 @@ def problems(slide, key, cfg):
         return markup
     return (density_problems(slide, cfg) + type_problems(slide, cfg) + colour_problems(slide, cfg)
             + contrast_problems(slide, cfg) + geometry_problems(slide, cfg) + title_problems(slide, key, cfg)
-            + link_problems(slide, cfg))
+            + link_problems(slide, cfg) + image_problems(slide, cfg))
 
 
 # ================================================================================================
@@ -1431,6 +1474,8 @@ RULES = (
     "commodore.slide-count", "commodore.invented-number", "commodore.links",
     # pitch-visuals-redo S3: a bars visual refused by name until S2 holds each bar to a table cell
     "commodore.evidence",
+    # pitch-visuals-redo S5: an image comes from the project's own asset host
+    "commodore.image",
     # renders-plan S1: the plan first, its dates and costs, and the captain page's colours
     "plan.block", "plan.dated", "captain.contrast",
     # renders-plan S2: the decks carry the plan
@@ -1714,7 +1759,8 @@ def check_builder(deck_dir, cfg):
     content = deck_dir / cfg.naming["content_file"]
     md = deck_dir.parent / (stem_of(deck_dir, cfg) + ".md")
     if not content.exists() and not (md.exists() and deck_fences(md.read_text(encoding="utf-8"), cfg)):
-        if cfg.builder["require_content_file"]:
+        # A key and a visual are drawn from the fence alone, so their slide owes one whatever the project requires.
+        if cfg.builder["require_content_file"] or _has_drawn_slide(deck_dir, cfg):
             return [("deck.generator-drift", f"{deck_dir.name}: no deck fence in {md.name} and no {content.name}, "
                                              "so nothing generates its slides")]
         return []
@@ -1735,6 +1781,19 @@ def check_builder(deck_dir, cfg):
             out.append(("deck.generator-drift", f"{deck_dir.name} under {py}: "
                                                 f"{(run.stdout + run.stderr).strip()[:600]}"))
     return out
+
+
+def _has_drawn_slide(deck_dir, cfg):
+    """Whether a commodore deck on disk holds a slide with a visual or a key's callout."""
+    if deck_kind(deck_dir, cfg) != "commodore":
+        return False
+    for p in slide_files(deck_dir / "project"):
+        try:
+            if _is_rich_slide(Slide(p.read_text(encoding="utf-8"), p.name)):
+                return True
+        except ValueError:              # no slide at all: deck.index names it
+            continue
+    return False
 
 
 def _drift_here(deck_dir, cfg):
@@ -1823,10 +1882,13 @@ def _commodore_links_cut(text, cfg):
     """A commodore slide's text with each of its own links' targets taken out: `<a href="https://…">`
     in the builder's spelling, starting with a configured prefix. That one shape is how the sent deck
     reaches its page (renders S6); any other URL, an http one or one in another attribute, stays in
-    the text for deck.external to refuse."""
+    the text for deck.external to refuse. An image's source is taken out alike where image_src_problem() passes it,
+    and its alt always: those are words, which load nothing."""
     prefixes = tuple(cfg.commodore["link_prefixes"])
-    return re.sub(r'<a href="(https://[^"<>\s]*)">',
+    text = re.sub(r'<a href="(https://[^"<>\s]*)">',
                   lambda m: "<a>" if html.unescape(m.group(1)).startswith(prefixes) else m.group(0), text)
+    return re.sub(r'<img src="([^"<>\s]*)" alt="[^"]*"', lambda m: (
+        f'<img src="{m.group(1)}"' if image_src_problem(html.unescape(m.group(1)), cfg) else "<img"), text)
 
 
 def read_deck_index(index_path, label, cfg):
@@ -2462,15 +2524,19 @@ def _check_renders(found, cfg):
 #      "graphic": {"kind": "track", "values": [140, 0], "of": 420},      optional
 #      "centred": true}                                                   optional
 #
-# The commodore deck, sent and read alone (renders S6), is built from the same list, with three keys
+# The commodore deck, sent and read alone (renders S6), is built from the same list, with five keys
 # only it reads:
 #
 #      "detail": ["a line the reader alone needs", "..."],                 optional, after the statements
 #      "links": [{"text": "The whole review", "url": "https://..."}],       optional, after the detail
 #      "admiral": false                                                     optional: the commodore's alone
+#      "key": "the slide's point, 14 words at most",                        optional: a callout above the statements
+#      "visual": {"kind": "image", "url": "https://<asset host>/a.png",     optional: beside the text, or under it
+#                 "alt": "what it shows", "caption": "...", "wide": true}   with `wide` (caption and wide optional)
 #
-# The admiral deck skips a slide marked `"admiral": false` and never shows `detail` or `links`; the
-# commodore shows every slide, its statements, its detail and its links, each a block of its own.
+# The admiral deck skips a slide marked `"admiral": false` and never shows `detail`, `links`, `key` or `visual`;
+# the commodore shows every slide, its statements, its detail and its links, each a block of its own. Neither
+# `key` nor `visual` shares a slide with a `graphic`.
 #
 # In each deck the first slide is the cover. `centred` defaults to true for the first and the last
 # slide (they are statements), false for the rest, which hang from the top margin so the title does
@@ -2497,19 +2563,20 @@ class Look:
         self.head_ls, self.stmt_ls = L["head_letter_spacing_px"], L["statement_letter_spacing_px"]
         self.head_gap, self.row_gap, self.transition = L["head_gap_px"], L["row_gap_px"], L["transition"]
 
-    def statement(self, text, px, cover=False):
+    def statement(self, text, px, cover=False, width=None):
+        width = width or self.text_w
         if cover:
-            return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{self.text_w}px">{text}</p>'
+            return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{width}px">{text}</p>'
         return (f'<p style="font-size:{px}px;line-height:{self.leading};font-weight:700;'
-                f'letter-spacing:{self.stmt_ls}px;width:{self.text_w}px">{text}</p>')
+                f'letter-spacing:{self.stmt_ls}px;width:{width}px">{text}</p>')
 
-    def bullet_row(self, text, px):
+    def bullet_row(self, text, px, width=None):
         # The dot sits in a box one line tall, so it centres on the first line, not on a wrapped pair.
         line = round(px * self.leading)
         return ('<div style="display:flex;gap:40px;align-items:start">'
                 f'<div style="flex:none;width:28px;height:{line}px;display:flex;align-items:center">'
                 f'<div style="flex:none;width:28px;height:28px;border-radius:50%;background:{self.accent}"></div></div>'
-                f'{self.statement(text, px)}</div>')
+                f'{self.statement(text, px, width=width)}</div>')
 
     def track(self, value, of):
         border = 3
@@ -2535,46 +2602,115 @@ class Look:
         return (f'<div style="display:flex;flex-direction:column;gap:20px">'
                 f'{self.statement(text, px)}{drawn}</div>')
 
-    def detail(self, text, px):
-        return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{self.text_w}px">{text}</p>'
+    def detail(self, text, px, width=None):
+        return (f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{width or self.text_w}px">'
+                f"{text}</p>")
 
-    def link(self, link, px):
+    def link(self, link, px, width=None):
         # The runtime underlines a link in its paragraph's colour (S5's probe): it needs no style.
-        return (f'<p style="font-size:{px}px;line-height:1.3;width:{self.text_w}px">'
+        return (f'<p style="font-size:{px}px;line-height:1.3;width:{width or self.text_w}px">'
                 f'<a href="{_href(link["url"])}">{link["text"]}</a></p>')
+
+    def callout(self, text, width, ground):
+        """The key point on a tinted ground: the configured tint, or the other slide ground where the tint is unset
+        or is this slide's own."""
+        tint = self.cfg.layout["commodore"]["tint"]
+        if not tint or parse_colour(tint) == parse_colour(ground):
+            tint = self.paper if parse_colour(ground) == parse_colour(self.raised) else self.raised
+        px = self.cfg.layout["commodore"]["key_px"]
+        return (f'<div style="display:flex;flex-direction:column;background:{tint};padding:20px 32px;'
+                f'border-left:12px solid {self.accent};width:{width}px">'
+                f'<p style="font-size:{px}px;line-height:1.25;font-weight:700;width:{width - 76}px">{text}</p></div>')
+
+    def image(self, v, width, height):
+        return (f'<img src="{_href(decode(v["url"]))}" alt="{html.escape(decode(v["alt"]), quote=True)}" '
+                f'style="flex:none;width:{width}px;height:{height}px;border-radius:16px;object-fit:cover">')
+
+    def _column(self, parts, gap, width=None):
+        w = f";width:{width}px" if width else ""
+        return f'<div style="display:flex;flex-direction:column;gap:{gap}px{w}">\n' + "\n".join(parts) + "\n</div>"
+
+    def _sent_title(self, s, index, width):
+        C = self.cfg.layout["commodore"]
+        return (f'<h2 style="font-size:{C["head_px"] if index else C["cover_head_px"]}px;line-height:1.05;'
+                f'letter-spacing:{C["head_letter_spacing_px"]}px;font-weight:800;width:{width}px">{s["headline"]}</h2>')
+
+    def _sent_section(self, s, index, count, body):
+        bg = self.paper if index % 2 else self.raised
+        centred = s.get("centred", index in (0, count - 1))
+        centre = "justify-content:center;" if centred else ""
+        return (
+            f'<section id="{s["id"]}" data-transition="{self.transition}" style="background:{bg};color:{self.ink};'
+            f'font-family:{self.font};padding:{self.cfg.margin}px;display:flex;flex-direction:column;'
+            f'{centre}gap:{self.cfg.layout["commodore"]["head_gap_px"]}px">\n'
+            f"{body}\n"
+            f'<aside>{s.get("note", "")}</aside>\n'
+            "</section>\n"
+        )
 
     def commodore_html(self, s, index, count):
         """A sent slide: the admiral's layout at the commodore's sizes, then its detail and its links."""
+        if s.get("key") or s.get("visual"):
+            return self.rich_html(s, index, count)
         C = self.cfg.layout["commodore"]
-        sid, headline, statements, note = s["id"], s["headline"], s["statements"], s.get("note", "")
-        graphic = s.get("graphic")
-        cover = index == 0
-        bg = self.paper if index % 2 else self.raised
-        if cover:
-            head_px = C["cover_head_px"]
+        statements, graphic = s["statements"], s.get("graphic")
+        if index == 0:
             rows = [self.statement(t, C["cover_statement_px"], cover=True) for t in statements]
         else:
-            head_px, px = C["head_px"], C["statement_px"]
+            px = C["statement_px"]
             if graphic and len(graphic["values"]) != len(statements):
-                sys.exit(f"{sid}: {len(graphic['values'])} graphic rows for {len(statements)} statements")
+                sys.exit(f"{s['id']}: {len(graphic['values'])} graphic rows for {len(statements)} statements")
             rows = [self.evidence_row(t, px, graphic, i) if graphic else self.bullet_row(t, px)
                     for i, t in enumerate(statements)]
         rows += [self.detail(t, C["detail_px"]) for t in s.get("detail", [])]
         rows += [self.link(link, C["link_px"]) for link in s.get("links", [])]
-        body = (f'<div style="display:flex;flex-direction:column;gap:{C["row_gap_px"]}px">\n'
-                + "\n".join(rows) + "\n</div>")
-        centred = s.get("centred", index in (0, count - 1))
-        centre = "justify-content:center;" if centred else ""
-        return (
-            f'<section id="{sid}" data-transition="{self.transition}" style="background:{bg};color:{self.ink};'
-            f'font-family:{self.font};padding:{self.cfg.margin}px;display:flex;flex-direction:column;'
-            f'{centre}gap:{C["head_gap_px"]}px">\n'
-            f'<h2 style="font-size:{head_px}px;line-height:1.05;letter-spacing:{C["head_letter_spacing_px"]}px;'
-            f'font-weight:800;width:{self.head_w}px">{headline}</h2>\n'
-            f"{body}\n"
-            f"<aside>{note}</aside>\n"
-            "</section>\n"
-        )
+        return self._sent_section(s, index, count, self._sent_title(s, index, self.head_w) + "\n"
+                                  + self._column(rows, C["row_gap_px"]))
+
+    def rich_html(self, s, index, count):
+        """A sent slide with a key or a visual: the title, then the callout and the text, and the visual beside them,
+        or full width under them where the fence says `wide` or no text stands beside it. A cover sets its title in
+        the text's column. The visual takes the height the estimate leaves it, so a slide never overflows quietly."""
+        C, v, cover = self.cfg.layout["commodore"], s.get("visual"), index == 0
+        full = self.cfg.canvas_w - 2 * self.cfg.margin
+        texts = s.get("key") or s["statements"] or s.get("detail") or s.get("links")
+        side = bool(v) and (cover or (bool(texts) and not v.get("wide")))
+        col = full - C["visual_gap_px"] - C["side_w"] if side else self.text_w
+        px = C["cover_statement_px"] if cover else C["visual_statement_px"] if v else C["statement_px"]
+        rows = [self.callout(s["key"], col, self.paper if index % 2 else self.raised)] if s.get("key") else []
+        rows += [self.statement(t, px, cover=True, width=col) if cover else self.bullet_row(t, px, col - 68)
+                 for t in s["statements"]]
+        rows += [self.detail(t, C["detail_px"], col) for t in s.get("detail", [])]
+        rows += [self.link(link, C["link_px"], col) for link in s.get("links", [])]
+        title = self._sent_title(s, index, col if side and cover else self.head_w)
+        text = [self._column(rows, C["row_gap_px"])] if rows else []
+        if not v:
+            return self._sent_section(s, index, count, "\n".join([title, *text]))
+        width = C["side_w"] if side else full
+        caption = [self.detail(v["caption"], C["detail_px"], width)] if v.get("caption") else []
+
+        def art(height):
+            drawn = self.image(v, width, height)
+            return self._column([drawn, *caption], 16, width) if caption else drawn
+
+        def body(height):
+            if not side:
+                return f"{title}\n" + self._column([*rows, art(height)], C["row_gap_px"])
+            left = self._column([title, *text], C["head_gap_px"]) if cover else text[0]
+            row = (f'<div style="display:flex;flex-direction:row;gap:{C["visual_gap_px"]}px;'
+                   f'align-items:{"center" if cover else "start"}">\n{left}\n{art(height)}\n</div>')
+            return row if cover else f"{title}\n{row}"
+        # what stands above and below the visual in its own column, laid out with no visual at all
+        around = body(0) if not side else art(0) if cover else f"{title}\n{art(0)}"
+        taken = fit(Slide(self._sent_section(s, index, count, around), f"{s['id']}.html"), self.cfg)[1]
+        room = self.cfg.canvas_h - 2 * self.cfg.margin - taken
+        if C["visual_h"] < MIN_VISUAL_H:
+            sys.exit(f"{s['id']}: layout.commodore.visual_h is {C['visual_h']}px, under the {MIN_VISUAL_H}px a visual needs: "
+                     "raise it")
+        if room < MIN_VISUAL_H:
+            sys.exit(f"{s['id']}: the slide leaves {max(room, 0):.0f}px for its {v['kind']}, under the {MIN_VISUAL_H}px it "
+                     "needs: cut the text, or split the slide")
+        return self._sent_section(s, index, count, body(int(min(room, C["visual_h"]))))
 
     def slide_html(self, s, index, count):
         sid, headline, statements, note = s["id"], s["headline"], s["statements"], s.get("note", "")
@@ -2878,10 +3014,13 @@ def document_body(md, cfg):
     return "\n".join(lines)
 
 
-COMMODORE_KEYS = ("detail", "links", "admiral")
+COMMODORE_KEYS = ("detail", "links", "admiral", "key", "visual")
+KEY_WORDS = 14          # a key point is read at a glance: about three seconds of silent reading (method.md, section 2)
+MIN_VISUAL_H = 120      # a visual shorter than this shows nothing
 NO_CHARTS = "Chart evidence is unavailable. Remove the chart and keep the table in the document."
-VISUAL_KINDS = {}
-PENDING_VISUAL_KINDS = ("stats", "table", "timeline", "options", "screen", "figure", "image", "flow")
+# The visuals a commodore slide may carry, and the keys each takes beside `kind` and `caption`.
+VISUAL_KINDS = {"image": ("url", "alt", "wide")}
+PENDING_VISUAL_KINDS = ("stats", "table", "timeline", "options", "screen", "figure", "flow")
 
 
 def _is_chart(v):
@@ -2898,17 +3037,39 @@ def evidence_problems(md, cfg):
             for i, s in enumerate(slides or [], 1) if isinstance(s, dict) and _is_chart(s.get("visual"))]
 
 
+def _shown_text(x):
+    """Whether a fence value is text with something in it to read, its entities as characters."""
+    return isinstance(x, str) and bool(html.unescape(x).strip())
+
+
 def _visual_shape(v):
-    """What is wrong with one slide's `visual`, or None. No visual kind is admitted yet: `bars` gets NO_CHARTS,
-    pending kinds are refused by name, and non-object or non-string kinds are refused cleanly."""
+    """What is wrong with one slide's `visual`, or None. `bars` gets NO_CHARTS, a kind not built yet is refused by
+    name, and an admitted one is held to its keys."""
     if _is_chart(v):
         return NO_CHARTS                # a content file's; a fence's is evidence_problems()'s, asked first
     if not isinstance(v, dict) or not isinstance(v.get("kind"), str):
-        return "visual is an object whose kind is text; no visual kind is available yet"
+        return f"visual is an object whose kind is text, one of: {', '.join(VISUAL_KINDS)}"
     kind = v["kind"]
     if kind in PENDING_VISUAL_KINDS:
         return f"visual kind {kind!r} is not available yet; remove it and keep the detail in the document"
-    return f"visual is an object whose kind {kind!r} is not supported; no visual kind is available yet"
+    if kind not in VISUAL_KINDS:
+        return f"visual kind {kind!r} is not supported; it is one of: {', '.join(VISUAL_KINDS)}"
+    extra = sorted(set(v) - {"kind", "caption", *VISUAL_KINDS[kind]})
+    if extra:
+        return f"visual {kind!r} takes no {', '.join(extra)} (it takes {', '.join(VISUAL_KINDS[kind])} and caption)"
+    if not isinstance(v.get("wide", False), bool):
+        return f"visual {kind!r}: wide is true or false"
+    if "caption" in v and not _shown_text(v["caption"]):
+        return f"visual {kind!r}: caption is a line of text, its scope or its source"
+    if not (_shown_text(v.get("url")) and _shown_text(v.get("alt"))):
+        return f"visual {kind!r} has a url (https, on publish.asset_host) and an alt saying what it shows"
+    return None
+
+
+def visual_text(v):
+    """The text a visual shows, an entry each, for plan.carried. An image's alt is not on screen, so it states no
+    anchor."""
+    return [v["caption"]] if isinstance(v, dict) and _visual_shape(v) is None and "caption" in v else []
 
 
 def _slide_shape(s):
@@ -2925,8 +3086,16 @@ def _slide_shape(s):
         wrong = _visual_shape(s["visual"])
         if wrong:
             return f"{s['id']}: {wrong}"
+        if s.get("graphic"):
+            return f"{s['id']}: a slide shows a graphic or a visual, not both"
     if "key" in s:
-        return f"{s['id']}: key callouts are not available yet; remove `key` and keep the point in statements or detail"
+        if not _shown_text(s["key"]):
+            return f"{s['id']}: key is the slide's key point, a line of text"
+        if s.get("graphic"):
+            return f"{s['id']}: a key and a graphic do not share a slide: keep one of the two"
+        n = len(words(html.unescape(re.sub(r"</?[A-Za-z][^<>]*>", "", s["key"]))))
+        if n > KEY_WORDS:
+            return f"{s['id']}: its key runs to {n} words; a key point is at most {KEY_WORDS}"
     return None
 
 
@@ -3056,7 +3225,8 @@ def fence_slides(text, cfg):
     shown = slides if isinstance(slides, list) else []
     return (shown if isinstance(slides, list) else None), {
         "admiral": admiral_wanted(shown),
-        "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False)
+        "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False
+                                                  or x.get("key") or x.get("visual"))
                          for x in shown)}
 
 
@@ -4293,13 +4463,15 @@ def plan_anchors(text):
 
 
 def _screen(s, kind):
-    """What a slide shows: its title and statements, and on the commodore its detail and link texts."""
+    """What a slide shows: its title and statements, and on the commodore its detail, link texts, key and what its
+    visual says."""
     def listed(key):                    # a malformed slide is the builder's refusal, never a crash here
         v = s.get(key)
         return v if isinstance(v, list) else []
     shown = [s.get("headline", "")] + listed("statements")
     if kind == "commodore":
         shown += listed("detail") + [x.get("text", "") for x in listed("links") if isinstance(x, dict)]
+        shown += [s.get("key"), *visual_text(s.get("visual"))]
     # a line each: a month-first date that ends a title (`by March 9`) still ends its clause
     return "\n".join(t for t in shown if isinstance(t, str))
 
@@ -4345,7 +4517,9 @@ def plan_carried(text, name, slides, kinds, deck_fence="deck"):
                                             "a deck of a plan carries its total and its three dates"))
         for x in deck:
             note = x.get("note") if isinstance(x.get("note"), str) else ""
-            said = plan_figures(_screen(x, kind) + "\n" + note)
+            v = x.get("visual") if kind == "commodore" else None     # an alt shows no anchor, yet it may state no other date
+            alt = v["alt"] if isinstance(v, dict) and isinstance(v.get("alt"), str) else ""
+            said = plan_figures("\n".join((_screen(x, kind), note, alt)))
             for key in sorted(set(said) - set(body), key=str):
                 out.append(("plan.carried", f"{name}: the {kind} deck's slide `{x['id']}` holds {said[key]}, which "
                                             "the document's body does not state"))

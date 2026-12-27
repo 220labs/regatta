@@ -123,7 +123,7 @@ slide). Neither is part of any check.
 
 | Key | Default | Meaning | Neutral example |
 | --- | --- | --- | --- |
-| `require_content_file` | `true` | an admiral deck with no content file is a finding (nothing generates its slides) | `true` |
+| `require_content_file` | `true` | a deck with neither a fence nor a content file is a finding (nothing generates its slides). `false` lets a hand-kept one pass, never a sent deck holding a `key` or a `visual`, which only a fence draws | `true` |
 | `extra_interpreters` | `[]` | other Pythons the builder's `--check` must also pass under, when people run it by hand with an older one; skipped where absent | `["/usr/bin/python3"]` |
 
 ## 10. `layout`: the builder's look
@@ -143,6 +143,7 @@ generated page of a plan-first captain review, `captain.contrast` holds `ink`, `
 | `head_gap_px`, `row_gap_px` | `72`, `48` | space under the title, and between statements |
 | `transition` | `"fade"` | the slide's `data-transition` |
 | `commodore` | `{"head_px": 88, "cover_head_px": 120, "statement_px": 52, "cover_statement_px": 48, "detail_px": 40, "link_px": 40, "head_letter_spacing_px": -4, "head_gap_px": 56, "row_gap_px": 32}` | the commodore's sizes and gaps; a value under `commodore.min_font_px` makes the builder refuse every slide it touches. Its widths, leading and colours are the admiral's above |
+| `commodore`, on a slide with a `key` or a `visual` | `{"visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560, "tint": ""}` | a statement's size beside or above a visual, and the callout's; the width of a visual beside the text and the gap between them; a visual's tallest height (it takes less where the slide leaves less, and is refused under 120 px); the callout's ground, a palette colour (empty, or the slide's own ground: the other of `paper` and `raised`; set it where those two are one colour) |
 
 ## 11. `publish`: how the renders reach a reader
 
@@ -187,7 +188,7 @@ is optional; none selects another publishing service.
 | `design_system` | `""` | a design-system reference's https URL (an older Artifact may still supply tokens); its tokens win over `brand`, and no render is published there | `"https://example.com/design-system"` |
 | `brand` | `""` | the brand doc, relative to the config: ink, paper, accent, muted, the faces, the wordmark | `"docs/brand-2026-01-05.md"` |
 | `images` | `"none"` | the image route: `none` (the wordmark and drawn figures only), `design` (the Design artifact type), `agy` (an image CLI on the project's own login), `flow` (an image model in a browser, a person present), `imagen` (a paid image API, real money per image) | `"design"` |
-| `asset_host` | `""` | a host name alone, no scheme or path: a memo may also load from `https://<host>/`, for the project's own HTTPS assets. Publish refuses local resource paths; inline SVG needs no host | `"assets.example.com"` |
+| `asset_host` | `""` | a host name alone, no scheme or path: a memo may also load from `https://<host>/`, for the project's own HTTPS assets, and a sent deck's `image` visual must come from it (empty: every image is refused). Publish refuses local resource paths; inline SVG needs no host | `"assets.example.com"` |
 
 ## 12. The sidecar: where each render was published
 
@@ -301,7 +302,7 @@ runtime and title lexicon are the admiral's; its sizes are `layout.commodore`.
 | Key | Default | Meaning | Neutral example |
 | --- | --- | --- | --- |
 | `max_words` | `50` | words on screen per slide, link text counted, notes excluded | `50` |
-| `max_statements` | `6` | text blocks besides the title: statements, `detail` lines and `links` | `6` |
+| `max_statements` | `6` | text blocks besides the title: statements, `detail` lines, `links`, a `key` and a caption | `6` |
 | `max_lines` | `3` | lines a title or block may run to | `3` |
 | `min_font_px` | `40` | the smallest type any block may render at; the caption floor, so no body line is furniture | `40` |
 | `max_slides` | `12` | slides in one commodore deck, the `"admiral": false` ones included | `12` |

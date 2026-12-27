@@ -482,6 +482,14 @@ def c_evidence(r):
     edit(review_doc(r), '{"id": "crew",', '{"id": "crew", "visual": {"kind": "bars"},')
 
 
+def c_image(r):
+    # An image built from the project's asset host, which then moved: the slide still loads from the old one.
+    review_config(r, "publish", {"asset_host": "assets.example.org"})
+    shot = {"kind": "image", "wide": True, "alt": "The benches in the hall", "url": "https://assets.example.org/benches.png"}
+    fence_rebuilt(r, '{"id": "crew",', '{"id": "crew", "visual": ' + json.dumps(shot) + ",")
+    review_config(r, "publish", {"asset_host": "media.example.org"})
+
+
 def m_fence_only_pin(r):
     # The admiral's pinned phrase gone from the body and kept in the fence (and so on the slide).
     edit(review_doc(r), "run by the Thursday crew of 5 fixers", "run by a crew of 5 fixers")
@@ -626,6 +634,8 @@ REVIEW_CASES = [
     ("commodore.link-unnamed", "commodore.links", c_link_unnamed, []),
     ("commodore.line-at-floor", None, c_line_at_floor, []),
     ("commodore.evidence", "commodore.evidence", c_evidence, DRIFT),
+    # deck.external passes an image on the asset host alone; the rebuild is refused, so the deck is drift too.
+    ("commodore.image", "commodore.image", c_image, ["deck.external", *DRIFT]),
     ("fence.commodore-pin", "claims.must-appear", c_only_pin, []),
 ]
 

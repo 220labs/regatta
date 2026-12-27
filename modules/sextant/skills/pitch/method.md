@@ -61,7 +61,7 @@ document corrected while its render is left behind. So the document holds every 
 captain page is generated from it whole (`pitch memo`), and both decks' slides sit in one
 ```` ```deck ```` fence at its end (`pitch build`), in the same file and the same commit as the
 correction they must follow. The commodore is not a second story: it is the admiral's slides with a
-detail layer (`detail`, `links`) and the slides only it carries (`"admiral": false`).
+detail layer (`detail`, `links`, `key`, `visual`) and the slides only it carries (`"admiral": false`).
 
 ### Formats accumulate
 
@@ -123,16 +123,32 @@ id, titles as messages included, with these limits instead (the `commodore` sect
 | Rule | admiral | commodore | Where it comes from |
 | --- | --- | --- | --- |
 | Words on screen per slide | 25 | **50**, link text counted | *Investor-sourced.* DocSend's typical sent deck (section 1); Khosla's dated 2019 deck says fewer than 50. Khosla's line limits are not adopted |
-| Text blocks besides the title | 3 | **6**: statements, detail lines and links | a house rule; no study behind it |
+| Text blocks besides the title | 3 | **6**: statements, detail lines, links, a `key` and a caption | a house rule; no study behind it |
 | Lines per block and per title | 2 | **3** | a house rule |
 | Smallest type | 60 px | **40 px** | the caption floor (section 4): at 40 px no body line reads as furniture, while at 32 px one repeated on three slides is a running caption |
 | Links | none | **https only**, each URL also in the document's body or its sidecar | a link the document never names is a claim it cannot correct; the sidecar is where the page's own URL lives once it is published |
 
 Three rules written for the admiral widen for the commodore alone: `deck.external` passes a
-commodore's own link (`<a href="https://…">`, in the builder's spelling); the pins read the
+commodore's own link (`<a href="https://…">`, in the builder's spelling) and an image on
+`publish.asset_host`; the pins read the
 commodore's own short list (`commodore_must_appear`), between the admiral's and the page's; and the
 markup grammar admits an `<a href>` inside a statement, which the fit estimate reads as its
 paragraph's own text. The palette, contrast, the runtime's limits and the fit estimate are shared.
+
+**A key and a visual.** The first partner who read a sent deck found it dry: text alone, a couple of
+sentences a slide. The owner, reading one with a visual on every slide (2026-12-23), found it too busy. So
+the author decides slide by slide, and no check counts visuals. A visual shows a structure, a path, a
+comparison, a location or the real screen when words alone fall short; one that repeats the slide's lines,
+decorates a list or draws dates and numbers a line already conveys is left out, and two slides that say the
+same thing are merged. Text alone is fine. Available today: the `key` callout and a hosted `image`; every
+other kind is refused by name.
+
+| Rule | commodore | Where it comes from |
+| --- | --- | --- |
+| Words in a `key` | **14** | a house rule: about three seconds at silent-reading speed, so the point is read at a glance |
+| A key's and a caption's words | in the slide's 50 words and 6 blocks | they are read as prose is |
+| An image's source | https on `publish.asset_host` alone | never a binary in git, and no load from a host the project does not name |
+| An image's height | what the slide leaves it, up to `visual_h` (560 px); under 120 px the build refuses | a house rule: the text is never squeezed to fit a picture |
 
 ## 3. The captain render: rules
 
@@ -185,7 +201,8 @@ authoring marker reaching the reader (section 6, trap 2).
 - Nothing reaches outside the deck: no `scheme://`, no protocol-relative `//host`, no `data:` body,
   no network API, no `<script>`. The exceptions are a face (a Google Fonts css2 `href`, or a `src` to
   an uploaded asset, `/_blob/…`, or an installed file, `project/ds/…`) and, in a commodore deck alone,
-  its own links: `<a href="https://…">`, starting with a configured link prefix.
+  its own links: `<a href="https://…">`, starting with a configured link prefix, and an image on
+  `publish.asset_host`.
 
 ## 5. The checks, by rule id
 
@@ -216,7 +233,7 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `deck.generator-drift` | slide files that differ from what the builder writes from the content file (a hand edit the next build would revert), or no content file |
 | `deck.page-number` | a page number on any folder-deck slide |
 | `deck.running-caption` | a caption repeating on three or more slides |
-| `deck.external` | a slide reaching outside the deck; a face loading from anywhere but Google Fonts or an asset; on a commodore, any URL but its own links |
+| `deck.external` | a slide reaching outside the deck; a face loading from anywhere but Google Fonts or an asset; on a commodore, any URL but its own links and an image on `publish.asset_host` |
 | `captain.type-floor` | type under 16 px in a memo or single-file deck |
 | `captain.allowlist` | a memo loading from outside the allowlist, or calling a network API |
 | `single.external` | a single-file deck with any absolute or protocol-relative URL or network API |
@@ -244,10 +261,10 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `plan.block` | a plan-first review with no `## The plan`, one not straight after `## The answer`, one missing a part (`We build`, `It costs`, `We need from you`, `We will know by <date>`, `If it fails`, `Not in this plan`), or a steps table not headed Who does what, Done when, By, Cost, or of more than seven rows |
 | `plan.dated` | a step with no done-when, no calendar date under `By` (`14 March`, ISO, or `March 14` as the whole cell), a date the calendar lacks, a date before the step above, or no cost (money, time in figures or words, `four volunteer Saturdays`, or `nothing`); a Cost cell that names a rate and no amount (`40 hours at $60`, `$60/hour`); steps' money (every figure in a Cost cell but one in parentheses, a rate beside the amount, the parts after a total set apart by `:`, `=`, a dash or `of which`, or the parts before their trailing total, `$1.8K page + $0.6K tablet = $2.4K`) that does not add up to `It costs`, steps that cost no money beside an `It costs` that spends some (a figure it opens with or takes `of` or `from`, unless untouched, lent, worth or in parentheses), steps costed in more than one currency, or an `It costs` in another; a need with no date; a test with no date or no number; a month-first or ordinal date in the need or the `We will know by` label (`March 9`, `the 9th of March`: write the day first, `9 March`, or ISO) |
 | `captain.contrast` | on the page of a plan-first review, ink, muted or accent on paper, or ink on raised, under 4.5:1 in either theme |
-| `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
+| `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes and an image's alt included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
 | `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included |
-| `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines and links |
-| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p` |
+| `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines, links, a `key` and a caption |
+| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width) and an `<img>` with a src, an alt and a set size. SVG is outside it |
 | `commodore.runtime-limits` | a note over 4,000 characters; more than 200 elements |
 | `commodore.type-floor` | a block that renders under its `min_font_px` (40); a size in any unit but px |
 | `commodore.palette` | a hex colour outside the palette; a colour named by word or function |
@@ -261,6 +278,7 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
 | `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
+| `commodore.image` | an `<img>` not loaded by https from `publish.asset_host` (none set: every image), or whose URL holds a space, a quote, an angle bracket or a backslash. Put the file on that host, or set the host in `pitch.json`; write such a character as its % code; then rebuild |
 
 **The markup grammar.** Every check after markup reads the slide through the layout estimate, so a
 slide may use only what the estimate models, per tag. A `<section>` holds one title, body `div`s
@@ -272,7 +290,9 @@ Lengths are px and never negative. Two reviews got about two dozen slides past a
 of allowed properties: a sized `<b>`, a nested `<p>`, a duplicate `style` attribute, an
 `!important`, a negative gap, a gradient, a grid, `font:` shorthand, letter-spacing of −40 px,
 line-height 0. Each is now a control the suite must refuse (the controls group in sextant's
-`tests/pitch_cases.py`). The commodore's grammar adds one shape: a `p` may hold links, each an `<a>`
+`tests/pitch_cases.py`). The commodore's grammar adds three shapes: a `div`
+holding text may be a callout (a ground, padding, a left edge and a width, all of which the estimate counts);
+an `<img>` with a src, an alt and a set width and height; and a `p` may hold links, each an `<a>`
 with an `href` and nothing else, holding text only. Unstyled, a link inherits its paragraph's face,
 size, weight and colour, so the estimate measures it as the run of text it is and the contrast rule
 reads its paragraph's colour, which is the colour the runtime shows it in (section 7).
@@ -336,7 +356,8 @@ a fence nothing has built, or one carrying the commodore's keys with no commodor
 
 **The deck fence.** One ```` ```deck ```` fence at the document's end (in a captain review, above its open-feedback line) holds the slides as a JSON list,
 the content file's form; a slide may add `detail` (lines only the commodore shows), `links` (`{"text",
-"url"}`, the commodore's) and `"admiral": false` (a slide only the commodore carries). Every check that
+"url"}`, the commodore's), `key` and `visual` (section 2) and `"admiral": false` (a slide only the commodore
+carries). A key or a visual by itself asks for the commodore deck. Every check that
 compares a render with its document (the invented-number checks, the pin tables and the commodore's
 link sources) reads the document with that fence cut out: read with the body, the fence
 would vouch for the very slides it holds, and a number corrected in the body and left in the fence

@@ -102,8 +102,8 @@ render` on the deck (method.md, section 5, "The calibrator").
   folder and a `deck.json`; it refuses the whole deck, nothing written, when one slide breaks a rule,
   and says which. Fix the fence, never a slide file. Every number a slide or its note shows must be
   in the document's body: the fence itself does not count.
-- **The commodore** is the same fence with a detail layer, three keys the admiral never shows:
-  `detail` (lines for the reader alone), `links` (`{"text", "url"}`, each https and each URL also in
+- **The commodore** is the same fence with a detail layer, five keys the admiral never shows: `key`
+  and `visual` (next item), `detail` (lines for the reader alone), `links` (`{"text", "url"}`, each https and each URL also in
   the document's body or its sidecar) and `"admiral": false` on a slide only the sent deck carries.
   Its last slide links the captain page by the URL the sidecar records. `pitch build <document.md>
   --deck commodore` writes it the first time; after that a plain `pitch build` rebuilds both decks.
@@ -112,12 +112,26 @@ render` on the deck (method.md, section 5, "The calibrator").
   fit, the detail belongs on the page, and the link takes the reader there. A text-only sent deck
   builds and publishes as it is; no check counts visuals. A `bars` visual is refused by name
   (`commodore.evidence` for one in the fence) in every build, check and publish until a chart can be held to a table in
-  the document: remove the chart and keep the table there. Other visual kinds and `key` callouts are
-  not available yet and are refused on build. When slides are added or dropped, `pitch build` merges
+  the document: remove the chart and keep the table there. When slides are added or dropped, `pitch build` merges
   `deck.json`'s order while keeping your hand order and metadata (delete a dropped slide's file first;
   the build names it); if an existing `deck.json` is torn
   or malformed, `pitch build` refuses before writing anything (`deck.index`) — fix or delete
   `deck.json` and rebuild.
+- **A visual where it helps the reader.** Decide slide by slide. A slide may take a `key`, its point (14 words
+  at most) in a tinted callout, and one `visual`, an image from the project's asset host. A visual earns its
+  place when words alone fall short: a structure or a path, a comparison, where something sits, the product's
+  real screen. Leave it out when it repeats the slide's lines, decorates a short list, or shows two or three
+  dates or numbers a line already gives. Two slides that say the same thing become one. Text alone is fine.
+  - The image: `"visual": {"kind": "image", "url": "https://<publish.asset_host>/…", "alt": "what it shows"}`,
+    with an optional `caption` (its scope, its source, or that it is a sample; a
+    source's URL goes in `links`) and `"wide": true`. It is cropped
+    to its frame, beside the text; `wide`, or a slide with no text, sets it full width; a cover's sits beside
+    its title, which then has 780 px: keep it to a few short words. Refused (`commodore.image`)? Put the file on that host by https and write a space or a quote in
+    the URL as its % code. Refused for room? Cut the text or split the slide.
+  - A number in a key, a caption or an alt must be in the document's body. An alt is not on the screen, so it
+    pins no claim and states no plan date: say it in a line or the caption.
+  - A `graphic` shares a slide with neither. `stats`, `table`, `timeline`, `options`, `screen`, `figure` and
+    `flow` visuals are not available yet and are refused by name: remove the visual and keep the point in text.
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
   spoken deck) and `claims.commodore_must_appear` (the document and the sent deck), keyed by the
@@ -193,6 +207,8 @@ and good structure is a fine deliverable. `publish.images` picks the route:
 | `agy` | an image-generating command-line agent on the project's own login, asked for the file, which comes back to disk |
 | `flow` | an image model in a browser on the project's login, a person present |
 | `imagen` | an image API on the project's billing account: real money, per image |
+
+A sent deck's `image` visual takes its file from the project's asset host, never from git.
 
 Whatever the route: export its file for inline use or the project's HTTPS asset host; its route and prompt are recorded in the
 sidecar's `images`, and a generated image is never presented as a photograph of something real. A

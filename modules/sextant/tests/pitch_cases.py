@@ -2900,16 +2900,11 @@ def group_fence_index(scratch):
         for bad in (None, "bars", ["bars"], 42):
             msg = pl._visual_shape(bad)
             assert msg and "visual is an object" in msg, (bad, msg)
-        for val in ("Ship the gate", "", None, 123):
-            msg = pl._slide_shape({"id": "crew", "key": val})
-            assert msg and "not available yet" in msg, (val, msg)
         for change, want in (
             (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": "stats", "tiles": []}),
              "not available yet"),
             (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": ["bars"]}),
              "visual is an object"),
-            (lambda deck: next(s for s in deck if s["id"] == "crew").update(key="Open Thursdays"),
-             "not available yet"),
         ):
             root, doc = review_copy(work, f"pending-{len(list(work.iterdir()))}")
             fence_with(doc, change)
@@ -2917,7 +2912,7 @@ def group_fence_index(scratch):
             r = run("build", doc)
             assert r.returncode == 1 and want in r.stderr and "Traceback" not in r.stderr, (want, r.stderr)
             assert written(root) == before
-    case("pending visuals, unknown or non-string kinds and key callouts are refused before any write", pending_and_nonstring)
+    case("pending visuals and unknown or non-string kinds are refused before any write", pending_and_nonstring)
 
     def sent_only_first():
         root, doc = review_copy(work, "sentonly")
@@ -3110,6 +3105,255 @@ def group_fence_index(scratch):
     case("existing decks build byte for byte as before", old_decks)
 
 
+ASSET = "https://assets.example.org/"
+SHOT = {"kind": "image", "url": ASSET + "benches.png?w=2&h=1", "alt": 'The "Thursday" benches'}
+
+
+def sent_visual_edits(root, **changes):
+    """The review's fence with CHANGES made to slides by id, its asset host set; nothing built."""
+    set_config(root, "publish", {"asset_host": "assets.example.org"})
+    doc, cfg = root / f"{REVIEW_STEM}.md", pl.find_config(REVIEW)
+    text = doc.read_text(encoding="utf-8")
+    fence = pl.deck_fences(text, cfg)[0][1]
+    deck = json.loads(fence)
+    for s in deck:
+        s.update(changes.get(s["id"], {}))
+    doc.write_text(text.replace(fence, json.dumps(deck)), encoding="utf-8")
+    return doc
+
+
+def group_sent_visuals(scratch):
+    print("sent visuals — the key callout and the hosted image: layout, shape, source, drift")
+    work = scratch / "sent-visuals"
+    work.mkdir()
+    raw = copy_of(pl.find_config(REVIEW).raw)
+    raw["publish"]["asset_host"] = "assets.example.org"
+    com = pl.Config(raw, REVIEW).commodore_view()
+    look = pl.Look(com)
+
+    def drawn(index=1, **kw):
+        s = dict({"id": "x", "headline": "Thursdays see more people", "statements": ["5 fixers ready", "31 turned away"],
+                  "note": "n"}, **kw)
+        assert pl._slide_shape(s) is None, pl._slide_shape(s)
+        slide = pl.Slide(look.commodore_html(s, index, 5), "x.html")
+        assert pl.problems(slide, "t/x", com) == [], pl.problems(slide, "t/x", com)
+        img = next((n for n in slide.nodes if n.tag == "img"), None)
+        return slide, img and (img.style["width"], img.style["height"])
+
+    def layouts():
+        assert drawn(key="Open on Thursdays")[1] is None
+        assert drawn(visual=SHOT)[1] == drawn(visual=SHOT, key="Open on Thursdays")[1] == ("820px", "560px")
+        assert drawn(visual=dict(SHOT, wide=True))[1][0] == drawn(visual=SHOT, statements=[])[1][0] == "1664px"
+        assert drawn(visual=SHOT, statements=[], key="Open on Thursdays")[1][0] == "820px", "a key is text beside it"
+        # a cover keeps its art in its own column, `wide` or not, its title in the text's
+        for v in (SHOT, dict(SHOT, wide=True)):
+            slide, size = drawn(0, headline="Thursdays are open", visual=v, statements=["For the group"])
+            assert size == ("820px", "560px") and slide.headings[0].style["width"] == "780px"
+        for index, kw in ((1, {}), (0, {"headline": "Thursdays are open"}), (1, {"statements": []})):
+            plain, capped = (int(drawn(index, visual=dict(SHOT, **c), **kw)[1][1][:-2]) for c in (
+                {}, {"caption": "A sample evening: benches set out, lamps lit, doors open, nobody pictured"}))
+            assert 120 <= capped <= plain, (index, plain, capped)
+        assert int(drawn(visual=dict(SHOT, caption="A sample evening", wide=True))[1][1][:-2]) < 560
+        slide = drawn(visual=SHOT, detail=["Until June."], links=[{"text": "The guide", "url": "https://example.com/g"}])[0]
+        assert "Until June." in slide.visible and [a for a in slide.nodes if a.tag == "a"] and slide.note == "n"
+        assert next(n for n in slide.nodes if n.tag == "img").attrs["alt"] == SHOT["alt"]
+        assert drawn(visual=dict(SHOT, alt="Q&amp;A at 5 &lt; 6"))[0].nodes and "Q&amp;A at 5 &lt; 6" in drawn(
+            visual=dict(SHOT, alt="Q&amp;A at 5 &lt; 6"))[0].html, "an alt's entity is escaped once"
+        try:
+            look.commodore_html({"id": "x", "headline": "Thursdays see more people", "note": "", "visual": dict(SHOT, wide=True),
+                                 "statements": ["A line that goes on for long enough to need a second row of its own"] * 3,
+                                 "detail": ["More."] * 3}, 1, 5)
+            raise AssertionError("an image with no room was drawn")
+        except SystemExit as e:
+            assert "for its image, under the 120px it needs: cut the text" in str(e), e
+        for tall, fits in ((119, False), (120, True)):
+            own = copy_of(raw)
+            own["layout"]["commodore"]["visual_h"] = tall
+            s = {"id": "x", "headline": "Thursdays see more people", "statements": ["s"], "note": "", "visual": SHOT}
+            try:
+                page = pl.Look(pl.Config(own, REVIEW).commodore_view()).commodore_html(s, 1, 5)
+                assert fits and "height:120px" in page, tall
+            except SystemExit as e:
+                assert not fits and "visual_h is 119px, under the 120px" in str(e), e
+    case("layout: a key alone and beside an image; cover, side, wide and an empty text column; caption room", layouts)
+
+    def tints():
+        for index, ground in ((1, "#F6F7F9"), (2, "#FFFFFF")):      # the slide ground the slide does not have
+            assert f"background:{ground};padding:20px 32px" in drawn(index, key="Open on Thursdays")[0].html
+        own = copy_of(raw)
+        own["layout"]["commodore"]["tint"] = "#ABCDEF"
+        view = pl.Config(own, REVIEW).commodore_view()
+        s = {"id": "x", "headline": "Thursdays see more people", "statements": [], "key": "Open", "note": ""}
+        got = pl.problems(pl.Slide(pl.Look(view).commodore_html(s, 1, 5), "x.html"), "t/x", view)
+        assert rules(got) == {"commodore.palette"}, got
+        faint = drawn(key="Open on Thursdays")[0].html.replace("12px solid #2F6FDB", "12px solid #C9CED8")
+        assert "commodore.contrast" in rules(pl.problems(pl.Slide(faint, "x.html"), "t/x", com)), "a callout's edge"
+        wide = drawn(key="Open on Thursdays")[0].html.replace("width:1424px", "width:1430px")
+        assert "commodore.fit.width" in rules(pl.problems(pl.Slide(wide, "x.html"), "t/x", com)), "padding and edge count"
+    case("callout: its ground differs from the slide's; palette, contrast and fit bind it", tints)
+
+    def shapes():
+        def says(**kw):
+            return pl._slide_shape(dict({"id": "x", "headline": "h", "statements": ["s"]}, **kw)) or ""
+        assert says(key=" ".join(["word"] * 14)) == "" and "15 words" in says(key=" ".join(["word"] * 15))
+        assert says(key="<b>one</b> &amp; " + "w " * 12) == "", "a tag is no word"
+        assert "19 words" in says(key="Stop when n < 5 and we have a lot more words than fourteen in here > 3 ok")
+        for bad in ("", "  ", "&nbsp;", None, 7, ["a"]):
+            assert "key is the slide's key point" in says(key=bad), bad
+        graphic = {"kind": "track", "values": [1], "of": 2}
+        assert "a key and a graphic do not share a slide" in says(key="Open", graphic=graphic)
+        assert "a graphic or a visual, not both" in says(visual=SHOT, graphic=graphic)
+        for change, want in (({"url": ""}, "has a url"), ({"alt": " "}, "has a url"), ({"alt": 3}, "has a url"),
+                             ({"wide": "yes"}, "true or false"), ({"caption": ""}, "caption is a line"),
+                             ({"src": "a.png"}, "takes no src")):
+            assert want in says(visual=dict(SHOT, **change)), change
+        shown = {"headline": "h", "statements": [], "key": "By 9 March", "visual": dict(SHOT, alt="14 March", caption="$3K")}
+        assert pl._screen(shown, "commodore").split("\n")[-2:] == ["By 9 March", "$3K"], "an alt states no anchor"
+        assert "9 March" not in pl._screen(shown, "admiral") and "$3K" not in pl._screen(shown, "admiral")
+    case("fence: 14 key words, never 15; a graphic conflicts; an image's keys; the caption and key are read, not the alt", shapes)
+
+    def prose_limits():
+        # a key's and a caption's words and blocks count as the slide's own do: 50 words, 6 blocks
+        def fired(**kw):
+            s = dict({"id": "x", "headline": "Thursdays see more people", "note": ""}, **kw)
+            return rules(pl.problems(pl.Slide(look.commodore_html(s, 1, 5), "x.html"), "t/x", com))
+        lines = ["one two three four five six seven eight nine ten eleven twelve"] * 3      # 36, and the title's 4
+        ten, eleven = " ".join(["word"] * 10), " ".join(["word"] * 11)
+        for shape in (lambda text: {"key": text}, lambda text: {"visual": dict(SHOT, caption=text)}):
+            assert "commodore.words" not in fired(statements=lines, **shape(ten))
+            assert "commodore.words" in fired(statements=lines, **shape(eleven))
+            assert "commodore.statements" not in fired(statements=["one"] * 3, detail=["two"] * 2, **shape("Open"))
+            assert "commodore.statements" in fired(statements=["one"] * 3, detail=["two"] * 3, **shape("Open"))
+    case("density: a key and a caption count in the slide's 50 words and 6 blocks", prose_limits)
+
+    def sources():
+        bad = ["http://assets.example.org/a.png", "//assets.example.org/a.png", "a.png", "data:image/png;base64,AA",
+               "https://media.example.org/a.png", "https://assets.example.org.evil.example/a.png",
+               ASSET[:-1] + "@" + "evil.example/a.png", "https://assets.example.org:8443/a.png",
+               "HTTPS://assets.example.org/a.png", " " + ASSET + "a.png", ASSET + "a b.png", ASSET + "a\tb.png",
+               ASSET + "a\u00a0b.png", ASSET + "a.png\" onerror=\"x", ASSET + "a'b.png", ASSET + "<a>.png", ASSET + "\\a.png"]
+        good = drawn(visual=SHOT)[0].html
+        src = 'src="' + SHOT["url"].replace("&", "&amp;") + '"'
+        none = pl.Config(dict(raw, publish=dict(raw["publish"], asset_host="")), REVIEW).commodore_view()
+        assert src in good and "asset_host is not set" in pl.problems(pl.Slide(good, "x.html"), "t/x", none)[0][1]
+        for amp in ("&amp;", "&#38;"):            # a URL written as HTML builds the source a plain `&` builds
+            assert src in drawn(visual=dict(SHOT, url=SHOT["url"].replace("&", amp)))[0].html, amp
+        bad.append(ASSET + "a.png&quot; onerror=&quot;x")
+        for url in bad:
+            built = pl.Slide(look.commodore_html({"id": "x", "headline": "Thursdays see more people", "statements": ["s"],
+                                                  "note": "", "visual": dict(SHOT, url=url)}, 1, 5), "x.html")
+            disk = pl.Slide(good.replace(src, 'src="' + url.replace('"', "&quot;") + '"'), "x.html")
+            for slide in (built, disk):
+                assert "commodore.image" in rules(pl.problems(slide, "t/x", com)), url
+        for old, new in ((src, ""), (src, src + ' src="https://evil.example/a.png"'), (src, src + ' srcset="b.png 2x"'),
+                         (' alt="The &quot;Thursday&quot; benches"', ""), ("height:560px;", ""), ("width:820px;", ""),
+                         ("object-fit:cover", "object-fit:cover;opacity:0")):
+            assert old in good
+            assert "commodore.markup" in rules(pl.problems(pl.Slide(good.replace(old, new, 1), "x.html"), "t/x", com)), new
+        # on the admiral neither shape exists, and SVG stays out of both decks
+        spoken = pl.Config(raw, REVIEW)
+        assert "admiral.markup" in rules(pl.problems(pl.Slide(good, "x.html"), "t/x", spoken))
+        svg = good.replace("<aside>", '<svg width="9" height="9" viewBox="0 0 9 9"></svg><aside>')
+        assert "commodore.markup" in rules(pl.problems(pl.Slide(svg, "x.html"), "t/x", com))
+    case("image: https on the asset host alone, at build and on disk; lookalikes, spaces and quotes refused", sources)
+
+    def build_and_drift():
+        root, doc = review_copy(work, "built")
+        admiral = {p.name: p.read_bytes() for p in (root / f"{REVIEW_STEM}-admiral-deck").rglob("*.html")}
+        sent_visual_edits(root, crew={"key": "Thursdays start with 5 fixers"}, money={"visual": SHOT})
+        r = run("build", doc)
+        assert r.returncode == 0, r.stderr
+        assert pl.check_root(root, pl.find_config(root)) == [], pl.check_root(root, pl.find_config(root))
+        assert admiral == {p.name: p.read_bytes() for p in (root / f"{REVIEW_STEM}-admiral-deck").rglob("*.html")}
+        set_config(root, "builder", {"require_content_file": False})
+        slides = root / f"{REVIEW_STEM}-commodore-deck" / "project" / "slides"
+        for sid, old, new in (("crew", "Thursdays start with", "Thursdays began with"), ("money", "benches.png", "hall.png")):
+            before = (slides / f"{sid}.html").read_text(encoding="utf-8")
+            edit_text(slides / f"{sid}.html", old, new)
+            got = pl.check_root(root, pl.find_config(root))
+            assert rules(got) == {"deck.generator-drift"}, (sid, got)
+            (slides / f"{sid}.html").write_text(before, encoding="utf-8")
+        text = doc.read_text(encoding="utf-8")
+        doc.write_text(text.replace("benches.png", "hall.png"), encoding="utf-8")
+        assert "deck.generator-drift" in rules(pl.check_root(root, pl.find_config(root))), "a changed source"
+        # the fence gone: a deck holding either shape owes one, whatever the project requires; a plain deck does not
+        whole = pl.deck_fences(text, pl.find_config(root))[0][1]
+        doc.write_text(text.replace("```deck\n" + whole, "").rstrip("`\n") + "\n", encoding="utf-8")
+        cfg, deck = pl.find_config(root), root / f"{REVIEW_STEM}-commodore-deck"
+        assert not pl.deck_fences(doc.read_text(encoding="utf-8"), cfg)
+        assert "deck.generator-drift" in rules(pl.check_builder(deck, cfg))
+        (slides / "crew.html").unlink()
+        assert "deck.generator-drift" in rules(pl.check_builder(deck, cfg)), "an image alone"
+        (slides / "money.html").write_text("no section", encoding="utf-8")
+        assert pl.check_builder(deck, cfg) == []
+    case("a key and an image build, check clean and leave the admiral alone; edits, a new source, a lost fence are drift",
+         build_and_drift)
+
+    def visual_alone():
+        # one spoken slide whose only sent-deck key is its visual (or its key) asks for the commodore by itself
+        for name, change in (("visual", {"visual": SHOT}), ("key", {"key": "Thursdays start with 5 fixers"})):
+            root, doc = review_copy(work, f"alone-{name}")
+            sent_visual_edits(root, crew=change)
+            text, cfg = doc.read_text(encoding="utf-8"), pl.find_config(root)
+            fence = pl.deck_fences(text, cfg)[0][1]
+            crew = [s for s in json.loads(fence) if s["id"] == "crew"]
+            doc.write_text(text.replace(fence, json.dumps(crew)), encoding="utf-8")
+            shutil.rmtree(root / f"{REVIEW_STEM}-commodore-deck")
+            got = [m for r, m in pl.check_documents(root, cfg) if r == "deck.generator-drift"]
+            assert any("commodore" in m for m in got), (name, got)
+    case("a slide whose only sent-deck key is its visual or its key asks for the commodore", visual_alone)
+
+    def refused_whole():
+        for name, crew, want in (("host", {"visual": dict(SHOT, url="https://media.example.org/a.png")}, "alone"),
+                                 ("key", {"key": "word " * 15}, "15 words"),
+                                 *((f"half-{i}", c, "half of a character's escape") for i, c in enumerate((
+                                     {"key": "Open \ud83d"}, {"visual": dict(SHOT, wide=True, alt="A \ud83d")},
+                                     {"visual": dict(SHOT, wide=True, url=ASSET + "\ud83d.png")})))):
+            root, doc = review_copy(work, f"refused-{name}")
+            sent_visual_edits(root, crew=crew)
+            decks = {p: p.read_bytes() for p in root.rglob("*-deck/**/*") if p.is_file()}
+            r = run("build", doc)
+            assert r.returncode == 1 and want in r.stderr and "Traceback" not in r.stderr, r.stderr
+            assert decks == {p: p.read_bytes() for p in root.rglob("*-deck/**/*") if p.is_file()}
+    case("a refused key or image, or half a character in one, writes neither deck", refused_whole)
+
+    def alt_dates():
+        # an alt shows no anchor, but a whole date or sum in it is held to the plan's body as a caption's is
+        md = next(PLAN.glob("*.md"))
+        text = md.read_text(encoding="utf-8")
+        deck = json.loads(pl.deck_fences(text, pl.find_config(PLAN))[0][1])
+        for words, bad in (("Tagging day, 14 April", True), ("Tagging day, 14 March", False), ("It costs $140", True)):
+            for key in ("alt", "caption"):
+                slides = copy_of(deck)
+                slides[1]["visual"] = dict(SHOT, **{key: words})
+                got = [m for _, m in pl.plan_carried(text, md.name, slides, ["commodore"]) if "does not state" in m]
+                assert bool(got) == bad, (key, words, got)
+                assert pl.plan_carried(text, md.name, slides, ["admiral"]) == [], "the admiral shows no visual"
+        bare = [{"id": "a", "headline": "h", "statements": [], "visual": dict(SHOT, alt=f"{pl.plan_anchors(text)[1][2]}")}]
+        assert sum("never shows" in m for _, m in pl.plan_carried(text, md.name, bare, ["commodore"])) == 4
+    case("plan.carried: a date or a sum in an image's alt must be in the body, and is no anchor", alt_dates)
+
+    def alts():
+        # a claim pinned in the body and carried only by an image's alt is missing from the sent deck; a caption carries it
+        pad = "x" * 130
+        for name, seen in (("alt", False), ("caption", True)):
+            extra = {name: "Rollback in one day"}
+            root, doc = review_copy(work, f"pin-{name}")
+            sent_visual_edits(root, crew={"visual": dict(SHOT, wide=True, url=f"{ASSET}{pad}.png", **extra)})
+            edit_text(doc, "```deck", "Rollback in one day is ready.\n\n```deck")
+            set_config(root, "claims", {"commodore_must_appear": {REVIEW_STEM: ["rollback in one day"]}})
+            assert run("build", doc, "--deck", "commodore").returncode == 0
+            pins = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"]
+            want = [] if seen else [f"'rollback in one day' missing from: {REVIEW_STEM}-commodore-deck"]
+            assert pins == want, (name, pins)
+        root, doc = review_copy(work, "alt-number")
+        sent_visual_edits(root, crew={"visual": dict(SHOT, wide=True, alt="It shows 987 requests"), "key": "Thursdays cost $777"})
+        assert run("build", doc, "--deck", "commodore").returncode == 0
+        got = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "commodore.invented-number"]
+        assert any("987" in m for m in got) and any("777" in m for m in got), got
+    case("claims on built slides: an image's alt pins nothing, its caption does; alt and key numbers must be in the body", alts)
+
+
 def group_sent_claims(scratch):
     print("sent slide claims — rich text, unseen alt/title/notes, legacy entities, split runs, long tags")
     work = scratch / "sent-claims"
@@ -3164,7 +3408,10 @@ def group_sent_claims(scratch):
             inject_body(root, snippet)
             got = pl.check_root(root, pl.find_config(root))
             pins = [m for r, m in got if r == "claims.must-appear"]
-            assert "commodore.markup" in rules(got), (name, got)
+            # SVG is outside the grammar; an image and a callout are inside it, and no asset host is set here
+            want = {"svg": "commodore.markup", "ric": "commodore.markup", "sho": "commodore.image",
+                    "lon": "commodore.image", "cal": "deck.generator-drift"}[name[:3]]
+            assert want in rules(got) and ("commodore.markup" in rules(got)) == (want == "commodore.markup"), (name, got)
             if seen:
                 assert pins == [], (name, pins)
             else:
@@ -3698,6 +3945,42 @@ def publish_cases(scratch):
         assert not side.with_name(side.name + ".lock").exists(), "a dry run creates no sidecar lock"
         assert not (repo / ".git" / "pitch-locks").exists(), "a dry run creates no sidecar lock"
     case("dry run: real fixture, doc checkout cwd, deploy lines, no CLI or sidecar write", dry)
+
+    def sent_visuals():
+        _, doc, side = fixture("visuals", REVIEW)
+        data = json.loads(side.read_text(encoding="utf-8"))
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+        sent_visual_edits(doc.parent, crew={"key": "Thursdays start with 5 fixers"}, money={"visual": SHOT})
+        slides = doc.with_name(f"{REVIEW_STEM}-commodore-deck") / "project" / "slides"
+        before = side.read_bytes()
+
+        def held(why):
+            with deploys(doc) as (calls, _):
+                r = run("publish", doc)
+            assert r.returncode == 1 and not calls and why in r.stdout + r.stderr, (why, r.stdout, r.stderr)
+            assert side.read_bytes() == before
+
+        held("deck.generator-drift")            # the fence edited and nothing rebuilt
+        assert run("build", doc).returncode == 0
+        good = (slides / "money.html").read_text(encoding="utf-8")
+        edit_text(slides / "money.html", ASSET, "https://media.example.org/")
+        held("commodore.image")
+        (slides / "money.html").write_text(good, encoding="utf-8")
+
+        def answer(cmd, res):
+            if Path(cmd[2]).name == "memo":     # its URL is the one the closing slide names
+                res["url"] = data["published"]["memo"]["url"]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(res), "")
+        with deploys(doc, answer) as (calls, _):
+            r = run("publish", doc)
+        assert r.returncode == 0 and len(calls) == 3, (r.stdout, r.stderr)
+        pages = {Path(cmd[2]).name: page for cmd, page in calls}
+        sent, spoken = pages["commodore_deck"], pages["admiral_deck"]
+        assert sent.count("<img") == 1 and ASSET + "benches.png?w=2&amp;h=1" in sent and "border-left:12px" in sent
+        assert "<img" not in spoken and "Thursdays start with" not in spoken
+    case("publish: a hosted image and a key go out in the sent deck alone; a stale deck or a foreign image holds every render",
+         sent_visuals)
 
     def first_and_update():
         _, doc, side = fixture("first")
@@ -4455,7 +4738,8 @@ def main():
                             (group_cli, (failing_dir, Path(scratch))), (group_sidecar, (failing_dir, Path(scratch))),
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
                             (group_commodore, (Path(scratch),)), (group_fence_index, (Path(scratch),)),
-                            (group_sent_claims, (Path(scratch),)), (group_plan, (Path(scratch),)),
+                            (group_sent_claims, (Path(scratch),)), (group_sent_visuals, (Path(scratch),)),
+                            (group_plan, (Path(scratch),)),
                             (group_publish, (Path(scratch),))):
             t = time.monotonic()
             group(*args)

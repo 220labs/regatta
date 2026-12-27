@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- pitch-visuals-redo S5: a slide of the sent deck may take a `key` (its point, 14 words at most, in a tinted callout)
+  and one `visual` of kind `image` (`url`, `alt`, optional `caption` and `wide`), beside the text, full width, or as a
+  cover's art, at the height the slide leaves it. The new rule `commodore.image` holds an image to https on
+  `publish.asset_host`, at build and on disk: put the file on that host and rebuild. A key or an image alone asks
+  for the commodore deck; a `graphic` shares a slide with neither; a deck on disk that holds one and has lost its fence
+  is `deck.generator-drift` whatever `builder.require_content_file` says. The skill tells the author to decide slide by
+  slide, and no check counts visuals. The other kinds and SVG stay refused; the admiral and slides with neither key
+  build byte for byte as before.
 - idea-start S5 (2026-12-27): `sparks acts --key note-ID` prints one fresh note with its body whole, behind the fences `acts`
   has; exit 5 when no fresh note has that id. Its note readers moved to `lib/actslib.py`. `startword.strip_phrases()` takes the start words out of a text to be quoted.
 - pitch-visuals-redo S4: `pitchlib.py` adds `decode` (semicolon-terminated HTML character references only) and
