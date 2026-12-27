@@ -24,12 +24,24 @@ BASE_MOUNT = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
 DROP = ("CLAUDE", "REGATTA", "AUTOFINISH", "HEADROOM", "DISPATCH", "ACCOUNT", "SCRATCH_TIDY", "GIT_", "XDG_")
 # The tool on a clock T_AHEAD seconds on, with a case's own hook run on its module first
 RUN = """
-import importlib.machinery, importlib.util, os, sys, time
+import importlib.machinery, importlib.util, json, os, sys, time
 real, ahead = time.time, float(os.environ["T_AHEAD"])
 time.time = lambda: real() + ahead
 ld = importlib.machinery.SourceFileLoader("scratch_tidy", sys.argv[1])
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("scratch_tidy", ld))
 ld.exec_module(m)
+load = m.common.load_source
+class Queue:
+    @staticmethod
+    def strict_rows(root, expected_registry=None):
+        q = json.loads(os.environ["T_QUEUE"])
+        return [(None, str(n), e) for n, e in enumerate(q["entries"])], q["texts"], q["bad"]
+    @staticmethod
+    def entry_done(e):
+        Queue.real = getattr(Queue, "real", None) or load("dispatch_queue_real", str(m.BIN / "dispatch-queue"))
+        return Queue.real.entry_done(e)
+if not os.environ.get("T_REAL_QUEUE"):
+    m.common.load_source = lambda name, path: Queue if path.endswith("dispatch-queue") else load(name, path)
 exec(os.environ["T_HOOK"], {"m": m, "os": os})
 sys.exit(m.main(sys.argv[2:]))
 """
@@ -79,6 +91,8 @@ class Case(unittest.TestCase):
         self.addCleanup(self.clear)
         self.tmp, self.usr, self.proc = self.t / "tmp", self.t / "usr", self.t / "proc"
         self.cfg, self.projects = self.t / "cfg", self.t / "projects"
+        self.logs = self.usr / "Library" / "Logs" / "claude-weekly"   # path only: fixtures create what they need
+        self.queue = {"entries": [], "texts": [], "bad": []}
         for d in (self.tmp / ("claude-%d" % UID) / "s", self.usr / ".claude" / "projects", self.usr / ".claude" / "sessions",
                   self.proc, self.cfg / "wharf-runs", self.cfg / "regatta", self.cfg / "wharf", self.projects):
             d.mkdir(parents=True)
@@ -164,6 +178,11 @@ class Case(unittest.TestCase):
                            cwd=cwd, capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def record(self, name, **kw):
+        d = self.logs / "run-seed-runs"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (name + ".json")).write_text(json.dumps(kw))
+
     # ---- the run
     def no_temp(self):
         """A hook that fails a run which lists anything of the temp root."""
@@ -175,7 +194,7 @@ class Case(unittest.TestCase):
     def run_tool(self, *args, hook="", ahead=48 * HOUR, **env):
         e = clean_env()
         e.update(HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), SCRATCH_TIDY_TMP=str(self.tmp), SCRATCH_TIDY_OS="Linux",
-                 SCRATCH_TIDY_PROC=str(self.proc), T_HOOK=hook, T_AHEAD=str(ahead))
+                 SCRATCH_TIDY_PROC=str(self.proc), T_HOOK=hook, T_AHEAD=str(ahead), T_QUEUE=json.dumps(self.queue))
         for k, v in env.items():
             if v is None:
                 e.pop(k, None)
@@ -1610,6 +1629,441 @@ class QueueMoves(_RowsCase):
                             "(ents, bad, why), hosts = t.cached_state()\nsys.argv = argv\n"
                             "out['census'] = [sorted(e['qid'] for e in ents), bad]" % str(MOD / "libexec" / "tidy"))
         self.assertEqual(out["census"], [["fleet:shop--a", "local=open:shop--x"], []])
+
+
+class Held(Case):
+    NO_WALK = "m.walk = lambda *a, **k: (_ for _ in ()).throw(AssertionError('walk after unread'))"
+
+    def bad(self, hook="", **env):
+        for args in (("--json",), ()):
+            r = self.run_tool(*args, hook=self.NO_WALK + "\n" + hook, **env)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stderr)
+            for word in ("shop", "vault", "hush", str(self.t), sid(1), sid(2), sid(3), sid(4)):
+                self.assertNotIn(word, r.stdout + r.stderr)
+            if args:
+                out = json.loads(r.stdout)
+                for res in out:
+                    self.assertEqual((res["cleared"], res["trimmed"], res["whole"]), (0, 0, False), res)
+                    self.assertTrue(res["unread"], res)
+                    self.assertEqual(res["kept"].get("held"), res["folders"], res)
+            else:
+                self.assertIn("not whole: every session kept:", r.stdout)
+        return out
+
+    def test_what_the_queue_may_resume(self):
+        for n in range(1, 8):
+            self.session(n, numbered=n in (2, 7))
+        self.queue["entries"] = [{"state": "queued", "branch": "claude/a/x", "park": {"history": [{"session": sid(1)}]}},
+                                 {"state": "parked", "branch": "claude/a/y"},
+                                 {"state": "ended", "branch": "claude/a/z", "session": sid(5)},
+                                 {"state": "done", "job_id": "j1", "branch": "claude/a/z", "session": sid(5)}]
+        self.record("y", session=sid(2), branch="claude/a/y", ended=5)
+        self.record("w", session=sid(3), branch="claude/a/w")
+        self.record("z", session=sid(5), branch="claude/a/z", ended=5)
+        jobs = self.usr / ".local/state/wharf-runs/jobs"
+        units = self.usr / ".config/systemd/user"
+        jobs.mkdir(parents=True)
+        units.mkdir(parents=True)
+        (jobs / "run.plist").write_bytes(b"\xff<string>" + sid(4).encode() + b"</string>")
+        (units / "run.service").write_text("ExecStart=/bin/run --resume %s\n" % sid(7))
+        (units / "ignored.timer").write_text(sid(6))
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (2, {"held": 5}, True), res)
+        self.assertEqual(self.passes(), [(7, 0, 0)])
+
+    def test_a_ledger_job_that_ended_unfinished_is_held(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        for entry, held in (({"state": "ended", "job_id": "j1", "outcome": "stopped", "kind": "build"}, 1),
+                            ({"state": "done", "job_id": "j1"}, 0),
+                            ({"state": "ended", "job_id": "j1", "kind": "finish"}, 0), ({"state": "ended"}, 0)):
+            self.queue["entries"] = [dict(entry, branch="claude/a/x", requeued_sessions={sid(1): {}})]
+            res = self.judged()
+            self.assertEqual((res["cleared"], res["kept"], res["whole"]), (2 - held, {"held": held} if held else {}, True), res)
+
+    def test_pending_text_branches_keep_ended_records(self):
+        self.session(1)
+        self.session(1, numbered=True)
+        self.session(3)
+        self.record("return", branch="claude/a/return", session=sid(1), ended=5)
+        self.record("unrelated", branch="claude/a/completed", session=sid(3), ended=5)
+        for state, extra, count in (("queued", {}, 2), ("parked", {}, 2),
+                                    ("ended", {"job_id": "j1", "kind": "build", "outcome": "stopped"}, 2),
+                                    ("done", {"job_id": "j1"}, 0), ("ended", {"job_id": "j1", "kind": "finish"}, 0),
+                                    ("ended", {}, 0)):
+            entry = dict(extra, state=state, branch="claude/a/return", session="")
+            for source in ("row", "put", "resume", "home"):
+                with self.subTest(state=state, extra=extra, source=source):
+                    self.queue["entries"] = [entry] if source == "row" else []
+                    self.queue["texts"] = [] if source == "row" else [json.dumps(
+                        {"op": "put", "entry": entry} if source == "put" else
+                        {"op": "resume", "key": "shop--x", "repo": "shop", "branch": entry["branch"],
+                         "copy_id": "copy-return", "fallback": entry} if source == "resume" else entry)]
+                    res = self.judged()
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]),
+                                     (3 - count, {"held": count} if count else {}, True), res)
+        for payload in ({}, {"fallback": None}):   # the real validator also accepts a resume without a fallback
+            self.queue["entries"] = []
+            self.queue["texts"] = [json.dumps(dict(payload, op="resume", key="shop--x", repo="shop",
+                                                  branch=entry["branch"], copy_id="copy-return"))]
+            res = self.judged()
+            self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 2}, True), res)
+        self.queue["texts"] = [json.dumps({"op": "put", "entry": dict(entry, state="queued")})]
+        self.bad("Q = m.common.load_source('q', str(m.BIN / 'dispatch-queue'))\n"
+                 "Q.entry_done = lambda e: (_ for _ in ()).throw(ValueError('shop'))")
+
+    def test_paths_and_pending_texts_hold_both_layouts_and_parents(self):
+        self.tmp.rename(self.t / "t\u00e9mps")
+        self.tmp = self.t / "t\u00e9mps"
+        d = self.session(1, slug=self.slug("caf\u00e9"))
+        e = self.session(2, numbered=True)
+        self.session(3)
+        for text in (json.dumps({"op": "put", "entry": {"path": str(d / "notes/a.txt")}}),
+                     json.dumps({"path": str(d / "notes")}), '{"broken": "%s"' % d):
+            self.queue["texts"] = [text, json.dumps({"path": str(e / "notes")})]
+            res = self.judged()
+            # The parent session folder of a named descendant is protected too.
+            self.assertEqual((res["cleared"], res["kept"]), (1, {"held": 2}), res)
+
+    def test_a_numbered_path_holds_the_sessions_other_folder(self):
+        self.session(1)
+        d = self.session(1, numbered=True)
+        self.session(3)
+        self.queue["texts"] = [json.dumps({"note": "see %s/notes" % d})]
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 2}, True), res)
+
+    def test_a_job_that_fires_during_the_reading_is_held(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        jobs = self.usr / ".local/state/wharf-runs/jobs"
+        jobs.mkdir(parents=True)
+        plist = jobs / "run.plist"
+        plist.write_text(sid(1) + " " + sid(2))
+        # The step is queued and its file dropped just after the queue was read, then for good
+        fired = json.dumps({"entries": [{"state": "queued", "branch": "claude/a/x", "sessions": [sid(1), sid(2)]}], "texts": [], "bad": []})
+        for when in ("after", "before"):
+            plist.write_text(sid(1) + " " + sid(2))
+            fire = "    os.path.exists(%r) and os.unlink(%r)\n    os.environ['T_QUEUE'] = %r\n" % (str(plist), str(plist), fired)
+            read = "    got = real(*a)\n"
+            res = self.judged(hook="real = m.queue_entries\ndef fires(*a):\n" + (read + fire if when == "after" else fire + read) +
+                              "    return got\nm.queue_entries = fires")
+            self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, True), (when, res))
+
+    def test_a_finish_spec_is_no_run_record(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        self.record("x.abc", branch="claude/a/x", session=sid(1))
+        for raw in ("", json.dumps({"tip": "0" * 40, "origin_has_tip": True, "finish": {}, "meta": {}})):
+            (self.logs / "run-seed-runs/x.abc.json.spec.json").write_text(raw)
+            res = self.judged()
+            self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 1}, True), res)
+
+    def test_a_queue_that_does_not_read_keeps_every_session(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        self.queue["entries"] = [{"state": "queued", "branch": "claude/a/x", "session": sid(1)}]
+        self.queue["bad"] = [["scope=vault", "unread hush " + str(self.t)]]
+        self.bad()
+        self.queue["bad"] = []
+        for hook in ("m.common.load_source = lambda *a: (_ for _ in ()).throw(RuntimeError('hush'))",
+                     "m.common.load_source = lambda *a: (_ for _ in ()).throw(SystemExit('vault'))",
+                     "Q = m.common.load_source('q', str(m.BIN / 'dispatch-queue'))\n"
+                     "Q.entry_done = lambda e: (_ for _ in ()).throw(ValueError('shop'))"):
+            self.bad(hook)
+        # Even when all candidates are live, the queue gate must run and report unread.
+        self.queue["bad"] = [["fleet", "no"]]
+        self.live(1)
+        self.process(100, cmdline=[sid(2)])
+        res = self.judged(hook=self.NO_WALK)
+        self.assertEqual((res["kept"], res["whole"]), ({"live": 2}, False), res)
+
+    def test_run_record_shapes_and_torn_session_plus_run(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        self.session(3)
+        p = self.logs / "run-seed-runs/x.json"
+        for ended in (None, 0, 5):
+            self.record("x", branch="claude/a/x", ended=ended, session=sid(1))
+            res = self.judged()
+            self.assertEqual(res["cleared"], 3 if ended else 2, res)
+        for raw in ('{"session": "%s"' % sid(1), "[]", "{}", '{"branch": 2}', '{"branch": ""}',
+                    *[json.dumps({"branch": "claude/a/x", "ended": e}) for e in (True, False, -1, 1.5, "5", [], {})]):
+            with self.subTest(raw=raw):
+                p.write_text(raw)
+                self.bad()
+        p.write_text('{"session": "%s"' % sid(2))
+        sess = self.usr / ".claude/sessions/1.json"
+        sess.write_text('{"sessionId": "%s", "pi' % sid(1))
+        self.bad()
+        p.unlink()   # session alone, then run alone
+        self.bad()
+        sess.unlink()
+        p.write_text("{")
+        self.bad()
+
+    def test_a_folder_of_records_that_does_not_list(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        self.record("x", branch="claude/a/x")
+        jobs, units = self.usr / ".local/state/wharf-runs/jobs", self.usr / ".config/systemd/user"
+        for d in (jobs, units):
+            d.mkdir(parents=True)
+        for folder, leaf in ((self.logs / "run-seed-runs", "x.json"), (jobs, "run.plist"), (units, "run.service")):
+            p = folder / leaf
+            p.write_text('{"branch": "claude/a/x"}')
+            for target in (folder, p):
+                for call in ("listdir", "lstat") if target == folder else ("open",):
+                    deny = ("real = m.os.%s\ndef deny(p, *a, **k):\n"
+                            "    if str(p) == %r: raise PermissionError(m.errno.EACCES, 'hush')\n"
+                            "    return real(p, *a, **k)\nm.os.%s = deny" % (call, str(target), call))
+                    self.bad(deny)
+                if UID:
+                    os.chmod(target, 0)
+                    try:
+                        self.bad()
+                    finally:
+                        os.chmod(target, 0o700 if target == folder else 0o600)
+                aside = self.t / "aside"
+                target.rename(aside)
+                os.symlink(aside, target)
+                self.assertTrue(self.judged()["whole"])   # good link before breaking it
+                aside.rename(self.t / "gone")
+                try:
+                    self.bad()
+                finally:
+                    target.unlink()
+                    (self.t / "gone").rename(target)
+
+    def test_refresh_expires_before_walk_and_latches_without_reusing_old_answer(self):
+        for n in range(1, 4):
+            self.session(n, numbered=n == 2)
+        clock = "clock = type('Clock', (), {'now': 0.0})()\nm.time.monotonic = lambda: clock.now\n"
+        slow = (clock + "real = m.held_work\ndef slow(*a):\n    got = real(*a)\n    clock.now += 121\n    return got\nm.held_work = slow")
+        self.bad(slow)   # time spent reading counts, even on the initial snapshot
+        late = (clock + "real = m.walk\ndef walked(*a):\n    got = real(*a)\n    clock.now += 121\n"
+                "    m.held_work = lambda *a: (_ for _ in ()).throw(m.Unread('the held-work reading expired'))\n"
+                "    return got\nm.walk = walked")
+        for refresh in ("", "m.HELD_S = -1\n"):
+            res = self.judged(hook=refresh + late)
+            self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 2}, False), res)
+            r = self.run_tool(hook=refresh + late)
+            self.assertIn("remaining sessions kept:", r.stdout)
+        # A forced miss is separate from replacement expiry, so a negative interval terminates.
+        self.assertEqual(self.judged(hook="m.HELD_S = -1")["cleared"], 3)
+        arriving = (clock + "real = m.walk\ndef walked(*a):\n    got = real(*a)\n    clock.now += 121\n"
+                    "    os.environ['T_QUEUE'] = %r\n    return got\nm.walk = walked" %
+                    json.dumps({"entries": [{"state": "queued", "branch": "claude/a/x", "sessions": [sid(n) for n in range(1, 4)]}],
+                                "texts": [], "bad": []}))
+        res = self.judged(hook=arriving)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"held": 2}, True), res)
+        both = slow + "\nm.PASS_S = 60"
+        r = self.run_tool(hook=self.NO_WALK + "\n" + both)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("held-work reading expired", r.stdout)
+        self.assertIn("its time ran out", r.stdout)
+
+
+class HeldQueue(_RowsCase):
+    """S14's real strict adapter: every failure family keeps both layouts in open and own passes."""
+    bad = Held.bad
+    NO_WALK = Held.NO_WALK
+
+    def setUp(self):
+        super().setUp()
+        self.top = self.vault()
+        for n, slug, numbered in ((1, None, False), (2, None, True), (3, self.slug("hush"), False), (4, self.slug("hush"), True)):
+            self.session(n, slug=slug, numbered=numbered)
+
+    def healthy(self, held=0):
+        r = self.run_tool("--json", T_REAL_QUEUE="1", **self.env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(len(out), 2, out)
+        self.assertTrue(all(p["whole"] for p in out), out)
+        self.assertEqual(sum(p["kept"].get("held", 0) for p in out), held, out)
+        return out
+
+    def broken(self, hook=""):
+        return self.bad(hook=hook, T_REAL_QUEUE="1", **self.env)
+
+    def denied(self, path):
+        """Inject real-reader filesystem refusals too, including when CI runs as root."""
+        hook = ("real_stat = os.lstat\ndef denied(p, *a, **k):\n"
+                "    if str(p) == %r: raise PermissionError(m.errno.EACCES, 'hush')\n"
+                "    return real_stat(p, *a, **k)\nos.lstat = denied" % str(path))
+        self.broken(hook)
+
+    def test_pending_only_branches_keep_ended_records(self):
+        entry = {"state": "queued", "repo": "shop", "branch": "claude/a/return", "session": ""}
+        self.record("return", branch=entry["branch"], sessions=[sid(1), sid(2)], ended=5)
+        self.record("unrelated", branch="claude/a/completed", sessions=[sid(3), sid(4)], ended=5)
+        root = self.run_seed / "queue/outbox"
+        (root / "kept").mkdir(parents=True)
+        put = {"op": "put", "key": "shop--x", "entry": entry}
+        resume = {"op": "resume", "key": "shop--x", "repo": "shop", "branch": entry["branch"],
+                  "copy_id": "copy-return", "fallback": entry}
+        requeue = {"op": "requeue", "key": "shop--x", "host": "node-a", "at": 1, "cond": {}, "hold": {"branch": entry["branch"]}}
+        for source in ("refused", "kept", "home", "refused-resume", "kept-resume",
+                       "requeue", "refused-requeue", "kept-requeue", "kept-requeue-session"):
+            with self.subTest(source=source):
+                self.seed_ref(self.fleet, {"shop--x": dict(entry, branch="claude/a/other")} if source.startswith("refused") else
+                              {"shop--x": entry} if source == "home" else {})
+                p = root / "kept/0001.json" if source.startswith("kept") else root / "0001.json"
+                p.write_text(json.dumps({"op": "remove", "key": "shop--x"} if source == "home" else
+                                       resume if source.endswith("resume") else
+                                       dict(requeue, cond={"session": sid(1)}) if source.endswith("session") else
+                                       requeue if source.endswith("requeue") else put))
+                try:
+                    out = self.healthy(held=2)   # only the ended record contains the UUIDs; unrelated completed work clears
+                    self.assertEqual([p["cleared"] for p in out], [0, 2], out)
+                finally:
+                    p.unlink()
+
+    def test_queue_config_and_git_config_failure_families(self):
+        self.healthy()
+        original = self.key.read_bytes()
+        self.denied(self.key)
+        for raw in (b"\xff", b"", b"off\nother\n", b"off\0"):
+            self.key.write_bytes(raw)
+            self.broken()
+        self.key.unlink()
+        target = self.t / "queue-key"
+        target.write_text("off\n")
+        self.key.symlink_to(target)
+        self.healthy()
+        target.unlink()
+        self.broken()
+        self.key.unlink()
+        self.key.write_bytes(original)
+        live = self.cfg / "live/wharf-runs"
+        live.mkdir(parents=True)
+        (live / "queue-repo").symlink_to(target)
+        self.broken()
+        (live / "queue-repo").unlink()
+        for path in (self.usr / ".gitconfig", self.usr / ".config/git/config"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("[broken\n")
+            for key in (None, "off\n"):
+                self.key.unlink(missing_ok=True)
+                if key:
+                    self.key.write_text(key)
+                self.broken()
+            path.unlink()
+        self.key.write_bytes(original)
+        self.healthy()
+        registry = self.cfg / "wharf/repos.json"
+        orig = registry.read_text()
+        changed = json.loads(orig)
+        changed["repos"]["extra"] = {}
+        hook = ("m.Path(%r).write_text(%r)\nreal_held = m.held_work\ndef tear(*a):\n"
+                "    m.Path(%r).write_text(%r)\n    return real_held(*a)\nm.held_work = tear" %
+                (str(registry), orig, str(registry), json.dumps(changed)))
+        self.broken(hook)   # strict discovery must receive the selection snapshot, never ANY_REGISTRY
+        registry.write_text(orig)
+
+    def test_scope_checkout_failure_families(self):
+        self.healthy()
+        for path in (self.top / ".git/config", self.top / ".git"):
+            aside = self.t / "metadata"
+            path.rename(aside)
+            path.symlink_to(aside)
+            self.healthy()
+            aside.rename(self.t / "gone")
+            try:
+                # Let S1 establish ownership first; break metadata at the held boundary in each process.
+                hook = ("os.rename(%r, %r)\nreal_held = m.held_work\ndef tear(*a):\n"
+                        "    if os.path.lexists(%r): os.rename(%r, %r)\n"
+                        "    return real_held(*a)\nm.held_work = tear" %
+                        (str(self.t / "gone"), str(aside), str(aside), str(aside), str(self.t / "gone")))
+                self.broken(hook)
+            finally:
+                path.unlink()
+                (self.t / "gone").rename(path)
+        # Git refuses a HEAD symlink even when its target is a readable regular file.
+        head = self.top / ".git/HEAD"
+        raw = head.read_bytes()
+        hook = ("m.Path(%r).write_bytes(%r)\nreal_held = m.held_work\ndef tear(*a):\n"
+                "    m.Path(%r).unlink(missing_ok=True)\n    return real_held(*a)\nm.held_work = tear" % (str(head), raw, str(head)))
+        self.broken(hook)
+        head.write_bytes(raw)
+        p = self.top / ".git/config"
+        orig = p.read_bytes()
+        hook = ("m.Path(%r).write_bytes(%r)\nreal_held = m.held_work\ndef tear(*a):\n"
+                "    m.Path(%r).write_text('[broken\\n')\n    return real_held(*a)\nm.held_work = tear" % (str(p), orig, str(p)))
+        self.broken(hook)
+        p.write_bytes(orig)
+        self.git(self.top, "remote", "remove", "origin")
+        self.broken()   # no fallback to a parent repository
+
+    def test_local_and_shared_contents_failure_families(self):
+        self.healthy()
+        p = self.here / "open/shop--x.json"
+        original = p.read_bytes()
+        for path in (p, p.parent, p.parent.parent):
+            self.denied(path)
+        for raw in (b"{", b"[]", b'{"branch":"claude/a/x"}'):
+            p.write_bytes(raw)
+            self.broken()
+        p.write_bytes(original)
+        for path in (p, p.parent, p.parent.parent):
+            aside = self.t / "local-aside"
+            path.rename(aside)
+            path.symlink_to(self.t / "missing")
+            try:
+                self.broken()
+            finally:
+                path.unlink()
+                aside.rename(path)
+        self.seed_ref(self.fleet, raw_queue=[("120000", "blob", self.git_out(self.fleet, "hash-object", "-w", "--stdin", data=b"elsewhere"), "bad.json")])
+        self.broken()   # malformed shared tree beside a readable local store
+        self.seed_ref(self.fleet)
+        self.healthy()
+        self.key.write_text(str(self.t / "unavailable.git") + "\n")
+        self.broken()   # a failed fetch is never an empty queue
+
+    def test_outbox_failure_families_and_refused_put_and_kept_holds(self):
+        roots = (self.run_seed / "queue/outbox", self.run_seed / "queue/scopes" / self.VAULT[6:] / "outbox")
+        for root in roots:
+            root.mkdir(parents=True, exist_ok=True)
+            p = root / "0001.json"
+            p.write_text(json.dumps({"op": "put", "key": "shop--x", "entry": self.job(1, "x")}))
+            self.healthy(held=1)   # deferred put alone on an empty remote
+            for path in (root, p):
+                self.denied(path)
+            target = self.t / "op-target"
+            p.rename(target)
+            p.symlink_to(target)
+            self.healthy(held=1)
+            target.rename(self.t / "gone-op")
+            self.broken()
+            p.unlink()
+            (self.t / "gone-op").rename(p)
+            for raw in ("{", "[]", '{"op":"unknown"}'):
+                p.write_text(raw)
+                self.broken()
+            p.unlink()
+            for path in (root, root / "kept"):
+                if path != root:
+                    path.mkdir()
+                    (path / "old.json").write_text('{"session": "%s"' % sid(2))
+                    self.healthy(held=1)   # torn kept text still protects its references
+                aside = self.t / "outbox-aside"
+                path.rename(aside)
+                for kind in ("link", "file"):
+                    if kind == "link":
+                        path.symlink_to(self.t / "missing")
+                    else:
+                        path.write_text("no folder")
+                    self.broken()
+                    path.unlink()
+                aside.rename(path)
+            shutil.rmtree(root / "kept")
+        # A refused replay still holds its own session and the row it would replace.
+        self.seed_ref(self.fleet, {"shop--x": self.job(2, "y")})
+        p = roots[0] / "0001.json"
+        p.write_text(json.dumps({"op": "put", "key": "shop--x", "entry": self.job(1, "x")}))
+        self.healthy(held=2)
 
 
 class InUse(Case):

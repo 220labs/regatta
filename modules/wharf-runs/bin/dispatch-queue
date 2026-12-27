@@ -6232,7 +6232,7 @@ def _read_outbox(c, ob_dir, what, orphan=False):
             raise Doubt("%s has a torn file" % what)
         _check_op(op, what)
         ops.append(op)
-        if op["op"] in ("put", "resume"):
+        if op["op"] in ("put", "resume", "requeue"):   # a requeue with no row of its branch at the home changes none
             texts.append(text)
     kgot = c.find(os.path.join(top, "kept"), what)
     if kgot is not None:
@@ -6341,7 +6341,7 @@ def _strict_local(c, st):
 
 def strict_rows(temp_root, expected_registry=ANY_REGISTRY, timeout=30):
     """([(store, key, entry)], [text], [(store id, why)]): strict_stores()'s entries across all states with checked
-    outboxes replayed in memory, the texts (every pending put/resume and kept/*.json file, raw, and each home row a
+    outboxes replayed in memory, the texts (every pending put/resume/requeue and kept/*.json file, raw, and each home row a
     replay changed or removed, as the home holds it), and every store or orphan outbox that could not be trusted.
     Never reads _DOWN, _FRESH or cached views, never flushes, and runs no git inside TEMP_ROOT. TIMEOUT is each shared store's budget, the wait for its clone's lock included: it bounds each git call
     and is asked between the steps, so a busy store may fail as timed out, and may take several times it to fail.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scratch-tidy — what a pass would clear of the temp folders a Linux node's ended sessions left (node-scratch-tidy-redo S11, 2026-12-26).
+"""scratch-tidy — what a pass would clear of the temp folders a Linux node's ended sessions left (node-scratch-tidy-redo S14, 2026-12-27).
 
     regatta scratch-tidy                  the open pass, then the own pass of each confidential scope that runs here
     regatta scratch-tidy --scope NAME     that scope's own pass alone, on a host the registry gives it
@@ -7,10 +7,9 @@
     regatta scratch-tidy --limit KEY      the value the pass reads (the limits file's trial read)
 
 Why: a node refused every claim for hours, its disk under headroom's floor, with 50 GB of 117 in the temp folders of
-sessions that had ended. This step adds login and Orca session-registry live checks (docs/node-scratch-tidy-redo-2026-12-25.md):
-it is DRY ONLY. It removes nothing and has no flag that would. Still missing: the queue, run records and job files for
-held work (S12–S14): a parked or queued run with no live process or live session record still counts as one to clear once
-past the age.
+sessions that had ended. Live processes and sessions, strict queue stores (including pending and kept operations), run
+records and job files protect work that may resume (docs/node-scratch-tidy-redo-2026-12-25.md). It is DRY ONLY: it removes
+nothing and has no flag that would.
 
 What it looks at, each login its own files only: Claude Code's session folders under `<tmp>/claude-<uid>/`, in both layouts,
 `<project slug>/<session id>` and `s/<n>`, n being the first 16 hex digits of sha256(session id) mod 10**12, 12 digits
@@ -40,8 +39,9 @@ One line a pass, counts alone, never a folder's or a scope's name:
   kept      folders that would stay as they are, by reason: `live`, its session is in a login's or Orca profile's
             registry with a live pid, or a process has its cwd, root, program, an open or mapped file, a socket, a mount,
             an argument or an environment value in it, or names its session ID or 12-digit number; `held`, a session
-            registry, login inventory or scope registry did not read, or an inventory changed since it chose the folders (every
-            session no process holds is kept and the pass is not whole; read once a pass, before its first walk); `fresh`, something in it changed within the age or went as it was read;
+            or queued work may return to it, or an input did not read (every remaining session not live is kept and the pass
+            is not whole). Live registries read before the first walk; held work refreshes at most every 120 seconds;
+            `fresh`, something in it changed within the age or went as it was read;
             `roots`, nothing but git roots in it; `link`, `foreign` (another user's, or it holds something that is), `mount` (it
             holds another filesystem), `unreadable` (a folder in it does not list), `file` (no folder at all), `time` (the
             run's 45 minutes ran out). A folder above the sessions' that is a link, another user's or does not list counts
@@ -59,7 +59,12 @@ keeps a fresh one). Another user's process commonly shows its command line, moun
 place, since the kernel lists the name as it was given. A thread with a working folder or descriptors of its own is
 read only where its process is this login's and its main thread has ended. A folder that passes from process to process through
 all of a reading's five listings of the table may be missed. In a sandbox with a process table of its own, only the sandbox's processes are seen. GB are blocks on disk,
-a hard-linked file's shared among its names.
+a hard-linked file's shared among its names. Only this host's configured stores and visible records are read; unconfigured
+peers, disabled stores without pending work, names only inside scripts and valid-looking edits that silently drop information
+are invisible. No atomic snapshot spans the sources: work arriving within the two-minute allowance or after the final live
+check can be missed. Kept operations hold their sessions until a person replays or deletes them. Advisory logs and work
+history are not queue input. An unread input can prevent whole passes indefinitely (a masked user unit, a link to /dev/null,
+is one); a hold cannot undo earlier removals.
 
 A slug is a path with its other characters made `-`, so `shop-x` is a folder beside the open repo `shop` or one in it. On a host
 a scope may use, a slug is an open repo's only as its checkout, a path under its `.claude` (its worktrees' home), or a session's
@@ -94,6 +99,7 @@ import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 MOD = Path(__file__).resolve().parent.parent
+BIN = MOD / "bin"
 sys.path.insert(0, str(MOD / "lib"))  # cq: path-load core_path, the finder every tool here starts with
 import core_path  # noqa: E402
 
@@ -103,10 +109,13 @@ import common  # noqa: E402
 AGE_KEY = "wharf-runs/scratch-age"
 AGE_DEFAULT, AGE_MIN, AGE_MAX = 12, 2, 720   # hours
 PASS_S = 45 * 60   # one run's time
+HELD_S = 120   # refresh interval; tests may force a miss independently of the hard age bound
+HELD_MAX_S = 120   # a replacement already this old cannot authorize a walk
 GIT_S = 120   # one git call's
 SLUG_MAX = 200   # Claude Code cuts a longer slug here and ends it in a hash
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 NUMBER = re.compile(r"[0-9]{12}")
+NUM_PATH = re.compile(r"claude-[0-9]+/s/([0-9]{12})")   # a numbered session's folder, under the temp root
 NUM_WORD = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 OPEN = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_NOATIME", 0)
 STEP = 1000   # characters of a path one open takes: four bytes each at most, and Linux stops at 4096
@@ -129,6 +138,10 @@ def temp_root():
 
 def proc_root():
     return os.environ.get("SCRATCH_TIDY_PROC") or "/proc"
+
+
+def logdir():
+    return Path.home() / "Library" / "Logs" / "claude-weekly"   # dispatch-queue's logdir()
 
 
 def within(path, top):
@@ -944,6 +957,11 @@ def words_of(sids):
     return set(sids) | {number_of(s) for s in sids}
 
 
+def named(word, words):
+    """Whether a folder's WORD, its session's id or number, is one of WORDS, the number of an id included."""
+    return bool(word) and (word in words or bool(UUID.fullmatch(word)) and number_of(word) in words)
+
+
 def pid_alive(pid):
     if isinstance(pid, bool) or not (isinstance(pid, int) or isinstance(pid, str) and pid.isascii() and pid.isdigit()):
         return True   # no pid to judge: the safe side
@@ -959,8 +977,8 @@ def pid_alive(pid):
     return True
 
 
-def read_texts(folder, suffix, what, utf8=True, optional=True):
-    """Each file in FOLDER whose name ends SUFFIX, strictly checked. A genuinely absent optional folder is empty; a bad
+def read_texts(folder, suffix, what, utf8=True, optional=True, but=None):
+    """Each file in FOLDER whose name ends SUFFIX, and not BUT, strictly checked. A genuinely absent optional folder is empty; a bad
     ancestor, unreadable folder, non-regular match, dangling link or disappeared entry raises Unread."""
     got = check_chain(folder, "dir", "%s's folder" % what, optional=optional)
     if got is None:
@@ -971,7 +989,7 @@ def read_texts(folder, suffix, what, utf8=True, optional=True):
     except OSError:
         raise Unread("%s's folder does not list" % what)
     for n in names:
-        if not n.endswith(suffix):
+        if not n.endswith(suffix) or but and n.endswith(but):
             continue
         entry = check_chain(os.path.join(real_dir, n), "file", what, optional=False)
         raw = _read_reg_file(entry[0], what)
@@ -1069,6 +1087,72 @@ def live_sessions(scopes=None):
             if pid_alive(rec.get("pid")):
                 out.add(sid_val)
     return out
+
+
+def queue_entries(root, registry):
+    """(unfinished entries, pending texts), or Unread for any failed store, loader or classification. No partial holds."""
+    try:
+        dq = common.load_source("dispatch_queue_for_scratch", str(BIN / "dispatch-queue"))
+        rows, texts, bad = dq.strict_rows(root, expected_registry=registry)
+        if bad:
+            raise Unread("%d of the queue's stores did not read" % len(bad))
+        entries = [e for _, _, e in rows if not dq.entry_done(e)]
+        for text in texts:
+            try:
+                value = json.loads(text)
+            except (ValueError, RecursionError):   # torn kept text still gets the UUID/path scan below
+                continue
+            if not isinstance(value, dict):
+                continue
+            entry = value
+            if value.get("op") == "put":
+                entry = value.get("entry")
+            elif value.get("op") == "resume":
+                entry = value.get("fallback") or value   # a resume without a fallback still names its branch
+            elif value.get("op") == "requeue":   # its branch is in its hold alone, and its session may be named nowhere
+                hold = value.get("hold")
+                entry = {"branch": hold.get("branch")} if isinstance(hold, dict) else None
+            if isinstance(entry, dict) and isinstance(entry.get("branch"), str) and entry["branch"] and not dq.entry_done(entry):
+                entries.append(entry)   # an ended run may hold the only UUID for a pending-only branch
+        return entries, texts
+    except Unread:
+        raise
+    except (Exception, SystemExit) as x:  # noqa: BLE001  # cq: broad-except any loader or classification failure forbids walking
+        raise Unread("the queue does not read (%s)" % type(x).__name__)
+
+
+def held_work(find, scopes):
+    """(words, paths) of resumable work, including nested history, raw outboxes, strict run records and job text."""
+    usr = str(Path.home())
+    # The job files first: a job that fires puts its step on the queue, then drops its file, so work that moves in between
+    # is read twice, never missed. The run records last, since they need the queue's branches.
+    texts = list(read_texts(os.path.join(usr, ".local", "state", "wharf-runs", "jobs"), "", "a run's job file", utf8=False))
+    texts += read_texts(os.path.join(usr, ".config", "systemd", "user"), ".service", "a run's job file", utf8=False)
+    entries, pending = queue_entries(scopes.root, scopes.reg)
+    texts += [json.dumps(e, ensure_ascii=False) for e in entries]
+    branches = {e["branch"] for e in entries}
+    for text in pending:
+        try:
+            text = json.dumps(json.loads(text), ensure_ascii=False)
+        except (ValueError, RecursionError):   # kept files are deliberately allowed to be torn text
+            pass
+        texts.append(text)
+    # dispatch writes a landing's finish spec beside its record, empty while it is judged: no record
+    for text in read_texts(str(logdir() / "run-seed-runs"), ".json", "a run record", but=".json.spec.json"):
+        try:
+            rec = json.loads(text)
+        except (ValueError, RecursionError):
+            raise Unread("a run record is torn")
+        if not isinstance(rec, dict) or not isinstance(rec.get("branch"), str) or not rec["branch"]:
+            raise Unread("a run record has no branch")
+        ended = rec.get("ended")
+        if ended is not None and (type(ended) is not int or ended < 0):
+            raise Unread("a run record has no valid end")
+        if not ended or rec["branch"] in branches:
+            texts.append(json.dumps(rec, ensure_ascii=False))
+    paths = {p for t in texts for p in named_paths(find, t)}
+    nums = {m.group(1) for m in map(NUM_PATH.fullmatch, paths) if m}   # the session's other folder has the same number
+    return words_of({s for t in texts for s in UUID.findall(t)}) | nums, paths
 
 
 # ---- what is in a folder ----------------------------------------------------------------------------------------
@@ -1212,8 +1296,7 @@ def one_pass(scopes, scope, age, deadline, first):
     found = candidates(scopes, scope, kept, first)
 
     def used(rel, word, uses, words):
-        named = bool(word) and (word in words or bool(UUID.fullmatch(word)) and number_of(word) in words)
-        return named or rel in uses.paths or uses.mounted(os.path.join(root, rel))
+        return named(word, words) or rel in uses.paths or uses.mounted(os.path.join(root, rel))
 
     uses = Uses(root)
     proc_words = words_of(uses.sids) | uses.nums
@@ -1223,6 +1306,21 @@ def one_pass(scopes, scope, age, deadline, first):
     except Unread as x:
         unread_why = str(x)
     all_live = proc_words | live_words
+    held, held_at = None, None
+
+    def is_held(rel, word):
+        nonlocal held, held_at, unread_why
+        if unread_why is None and (held_at is None or time.monotonic() - held_at > min(HELD_S, HELD_MAX_S)):
+            held_at = time.monotonic()   # the entire read belongs to the snapshot's age
+            try:
+                held = held_work(uses.find, scopes)
+                if time.monotonic() - held_at > HELD_MAX_S:
+                    raise Unread("the held-work reading expired")
+            except Unread as x:
+                held, unread_why = None, str(x)
+        return unread_why is not None or named(word, held[0]) or rel in held[1]
+
+    is_held("", "")   # both gates must read even when every candidate is live (or there are none)
     for rel, word in found:
         if time.monotonic() > deadline:
             kept["time"] += 1
@@ -1230,8 +1328,11 @@ def one_pass(scopes, scope, age, deadline, first):
         if used(rel, word, uses, all_live):
             kept["live"] += 1
             continue
-        if unread_why is not None:
+        if is_held(rel, word):
             kept["held"] += 1
+            continue
+        if time.monotonic() > deadline:   # a slow refresh may have spent the rest of this pass
+            kept["time"] += 1
             continue
         got = walk(os.path.join(root, rel), now - age * 3600, now, deadline)
         res.update(roots=got.roots, roots_bytes=got.inside)

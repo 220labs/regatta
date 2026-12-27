@@ -11,6 +11,19 @@
   line does; a step on a `Ship:` line alone, or in lower case, is refused as unread and no longer keyed as a brief of no
   step. `step_ended` reads a split's `from=`, and an attended end closes what a vendor's round said its run was started on
   (`tests/approach_cases.py`).
+- node-scratch-tidy-redo S14 (2026-12-27): dry `scratch-tidy` now holds resumable queue entries, including history,
+  pending and refused puts and kept outbox text, unfinished run records and ended records of unfinished branches,
+  and job/service references in both layouts. It uses `strict_rows` with selection's checked registry and the real
+  `entry_done`; any loader, classification, store or record failure keeps every remaining non-live session and
+  marks the pass incomplete without names. Held snapshots age from before their read, refresh within 120 seconds,
+  and never fall back to an older good result. Expiry and pass timeout are reported together. No removal flag is
+  enabled. Unfinished branches found only in parseable pending/kept operations or preserved home rows also retain
+  their ended run records, even when the enqueue contains no session UUID (`tests/test_scratch_tidy.sh`, including
+  real isolated fleet/scope/local stores). Resume texts use the writer's `fallback` payload, or the top-level branch
+  when no fallback was supplied; pending and kept resumes retain ended-record holds in both layouts, and a kept
+  requeue's branch is read from its `hold`, so it holds every session of the branch's record, as does one still pending
+  (`strict_rows` returns its text too). The job files are read before the queue, since a job that fires moves that way; a
+  numbered path holds the session's other folder; a landing's finish spec beside a run record is no record.
 - early-redesign S25 (2026-12-26, logbook #5058 [rebuild-link-parent], #5060 [rebuild-regenerated-file]):
   `vendorredesign._left` takes an ignored file back into a replacement only where it is as the base has it, read with git
   against an index of the base alone. A folder the base tracks that is a link now no longer fails the replacement, and a
