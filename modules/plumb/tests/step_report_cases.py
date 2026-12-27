@@ -1,6 +1,7 @@
 """step-report's fence and captures (queue-root-cause S20, S21): run by step-report.sh, which owns the HOME, config and registry."""
 import collections
 import hashlib
+import io
 import json
 import os
 import re
@@ -459,6 +460,45 @@ class Fortnight(unittest.TestCase):
         said = sv.report(got, step_timeline.build(got, until), T0, until, until, cov)["verdict"]
         self.assertEqual((said["result"], said["numerator"], said["denominator"], said["coverage"], said["unplaced"]),
                          ("pass", 11, 20, True, {"moves": 0.0, "attempts": 0.0}))
+
+    def test_a_fortnight_is_published_by_a_person_s_call_alone(self):
+        """The command whole, its peers stand-ins: what it reads is what it publishes. No skipper lives here, so a miss stays owed."""
+        report = common.load_source("step_report_tool", TOOL)
+        calls, rows, now = [], {}, T0 + 15 * DAY
+        def peer(name, args, seconds, env):
+            calls.append((name, *args))
+            if args[1] == "publish":
+                rows["s1"] = {"state": "verified", "result": args[args.index("--result") + 1], "rollout": T0, "until": T0 + 14 * DAY, "owed": [T0 + 14 * DAY], "sent_until": 0}
+            return 0, json.dumps({"word": "oss", "receipts": rows}) if args[1] == "receipt" else "published", ""
+        def asked(*args):
+            calls.clear()
+            env = {k: v for k, v in os.environ.items() if k not in (*common.UNATTENDED_NAMES, "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "WEEKLY_RUN",
+                                                                    "DISPATCH_WIP_UNATTENDED", "DISPATCH_DEPTH", "CLAUDE_CODE_SESSION_ATTENDED",
+                                                                    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")}
+            argv = ["step-report", *(x for h in ("one", "two") for x in ("--logs", str(self.base / h))), "--scope", "oss", "--since", str(T0), "--json", *args]
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv), mock.patch.object(report, "peer", peer), \
+                    mock.patch.object(report, "time", mock.Mock(time=lambda: now)), mock.patch.object(report, "HERE", self.base / "here"), \
+                    mock.patch("sys.stdout", io.StringIO()) as out, mock.patch("sys.stderr", io.StringIO()) as err:
+                return report.main(), json.loads(out.getvalue() or "null"), err.getvalue(), [c[c.index("--result") + 1] for c in calls if "publish" in c]
+        for people, want in ((11, "pass"), (10, "fail"), (None, "unread")):
+            with self.subTest(want=want):
+                self.setUp()
+                rows.clear()
+                self.ledger = [move("%s%d" % (h, d), T0 + d * DAY + 60, h) for h in ("one", "two") for d in range(21)]
+                for i in range(20 if people else 3):
+                    own = {"id": "e%d" % i, "job_id": "j%d" % i, "branch": "claude/x/t%d" % i, "key": "fleet:alpha--t%d" % i}
+                    self.ledger += [move("p%d" % i, T0 + 2 * DAY + i, move="word", was="running", state="parked", code="cap review", **own),
+                                    move("w%d" % i, T0 + 2 * DAY + i + 60, move="put", op="put", state="queued", repo="alpha", actor="person" if i < (people or 0) else "tick", **own)]
+                for d in (0, 7, 14):
+                    for h in ("one", "two"):
+                        self.take(h, T0 + d * DAY)
+                code, out, err, wrote = asked()
+                self.assertEqual((code, out["verdict"]["result"], wrote, calls), (0, want, [], []), err)   # the report alone
+                code, out, err, wrote = asked("--write-limit", "--rollout", str(T0))
+                self.assertEqual((code, out["verdict"]["result"], wrote), ({"pass": 0, "fail": 5, "unread": 4}[want], want, [] if want == "unread" else [want]), err)
+                self.assertEqual([p.name for p in (self.base / "here").rglob("*.json")], ["tug-s1-oss-%d.json" % (T0 + 14 * DAY)] if want == "fail" else [])
+        now = T0 + 14 * DAY - 1   # it has not closed
+        self.assertEqual(asked("--write-limit", "--rollout", str(T0))[::3], (2, []))
 
     def test_what_stands_is_as_of_the_newest_capture_and_a_named_scope_s_loss_is_its_own(self):
         at = int(time.time()) - 2 * DAY   # captures come twice a week, and the report is asked any day

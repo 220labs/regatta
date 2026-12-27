@@ -28,6 +28,11 @@ next run (G2). Its verdict is `pass` where more than half of the judged stops wa
 move, else `fail`, and `unread` where the window is not all there, lost over 2 % of its lines for want of an owner, holds under 20 such stops, or turns on moves nobody is known to have made or on landings nobody knows the time of.
 What stands is counted as of the newest capture, not of the hour the report is asked.
 `--json` holds every goal's key, null with its reason under `pending` until S26 and S27 measure it.
+`step-report --write-limit --scope NAME --rollout T --since T [--dry-run]` publishes that verdict for one scope (`lib/step_publish.py`,
+S24): a person's own call, for the 14 days from `--since`, closed at most 7 days ago. `pass` or `fail` goes out through wharf-runs' `dispatch-queue tug publish`
+as `wharf-runs/tug-s1`, `unread` not at all. A `fail` is told to the live skipper that holds the scope's ships on this host (`helm skipper --status`,
+`hail`), once, with the counts and dates; until a road takes it the scope's receipt keeps it owed, the scope stays dry and the call exits 5: the same line
+again, on the same host, delivers it. Its counts are kept in `step-verdicts` beside the captures.
 `day-report` is the daily report of sessions (the issue loop's S5): the owner's own beside the ones a launcher started,
 each with its reason, cost (list and effective), outcome and pull request, from usage-report's day CSVs, dispatch's run
 records here and on the ssh peers, the brief in git, `gh` and the logbook (`helm/logbook-repo`); a source that did not read

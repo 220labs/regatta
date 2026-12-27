@@ -248,13 +248,13 @@ def take(fence: Fence, logs: Path, root: Path, host: str, at: int, run: Run, clo
                 kept = [trimmed(fence, r).line for r in got.rows if stamp(r.line) is not None]
                 counts[kind] = {**got.counts, "kept": len(kept), "undated": len(got.rows) - len(kept),
                                 "cohort": sum(told(fence, r) is None for r in got.rows)}   # kept without it
-                digests[kind] = _write(tmp / (kind + ".jsonl"), "".join(json.dumps(x, sort_keys=True) + "\n" for x in kept))
+                digests[kind] = write(tmp / (kind + ".jsonl"), "".join(json.dumps(x, sort_keys=True) + "\n" for x in kept))
         if (counts["moves"] or {}).get("torn"):
             moves = "torn"
         taken = Capture(host, scope, at, start, moves, audit, first, counts,
                         {d: ts for d, ts in listed.items() if d >= since_day}, lacked if audited in (0, 3) else {},   # a first day listed short makes nothing whole
                         "".join(m[1].decode() for m in [HOME.search(days)] if m), counted)
-        _write(tmp / MANIFEST, json.dumps({"v": VERSION, **taken._asdict(), "sha256": digests}, sort_keys=True))
+        write(tmp / MANIFEST, json.dumps({"v": VERSION, **taken._asdict(), "sha256": digests}, sort_keys=True))
         tmp.rename(root / ("%s-%s" % (dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime("%Y-%m-%dT%H%M%SZ"),
                                       re.sub(r"[^a-z0-9._-]", "_", host))))
     except OSError:
@@ -278,7 +278,7 @@ def _since(lines: Iterable[Any], start: int, seen: list[int], dates: tuple[str, 
             yield line
 
 
-def _write(path: Path, text: str) -> str:
+def write(path: Path, text: str) -> str:
     data = text.encode("utf-8")
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
         f.write(data)

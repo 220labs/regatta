@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `step-report --write-limit --scope NAME --rollout T --since T` (queue-root-cause S24, `lib/step_publish.py`) publishes the
+  fortnight's `pass` or `fail` as that scope's `wharf-runs/tug-s1`, through `dispatch-queue tug publish` alone. A person's own
+  call: any mark of a job refuses it, its `--dry-run` too. `unread` publishes nothing, and so does a window that is not 14 days, opened before
+  its rollout, is still open or closed over a week ago. A miss is told to the scope's live skipper on this host by one
+  `hail`, counts and dates alone, then marked sent; where nobody took it the call fails (exit 5), the receipt keeps it owed, the scope
+  stays dry, and the same line again delivers it with the counts as published, once.
 - `day-report` (ship-at S6, 2026-12-27): `_HOST_RXS` now extracts the host from `ship-at-failed` Queue cards (`a scheduled ship failed on <host>` / `scheduled ship fire stopped on <host>`) so prior reports naming an unread host are withheld (`tests/day_report_cases.py`).
 - `bench/stalls/score.py` (jev-gates-split S13): lists each stall helm's tick raised unsure while `plan.stall` runs in
   shadow, once, with the classifier's label, p, provider and model, from the tick's own log (`STALLS_LOG`) or `--stalls`
