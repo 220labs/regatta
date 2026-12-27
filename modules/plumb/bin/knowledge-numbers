@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The weekly loop's numbers, computed — DESIGN.md section 8. Read-only.
 
-    knowledge-numbers            # markdown table for the sextant entry
-    knowledge-numbers --json     # the same, for a script
-    knowledge-numbers --scope S  # the per-project numbers of scope S alone (repos.json's scopes)
+    knowledge-numbers                     # markdown table for the sextant entry
+    knowledge-numbers --json              # the same, for a script
+    knowledge-numbers --scope S           # the per-project numbers of scope S alone (repos.json's scopes)
+    knowledge-numbers --no-interruptions  # leave out bin/interruptions (the slow half)
 
 What each number is a proxy for:
   shipped / open branches   work that landed vs work still in flight (the owner-time per outcome)
@@ -304,6 +305,27 @@ def recent_transcript(folder, now):
         if st.st_size > 0 and now - st.st_mtime < WEEK:
             return True
     return False
+
+
+def transcript_mtimes(root: Path) -> tuple[list[tuple[Path, float]], int]:
+    """([(path, mtime), ...], skipped) for *.jsonl one level under root.
+    A file whose stat raises OSError (moved, removed mid-scan, or dangling symlink) is skipped and counted, and so
+    is a folder that goes before it is listed (Python 3.9's glob raises there; a newer one lists it as empty)."""
+    found, skipped = [], 0
+    for folder in root.glob("*"):
+        try:
+            files = list(folder.glob("*.jsonl"))
+        except OSError:
+            skipped += 1
+            continue
+        for p in files:
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                skipped += 1
+                continue
+            found.append((p, mt))
+    return found, skipped
 
 
 def memory_homes():
@@ -753,6 +775,8 @@ def interruptions_numbers(scope: Optional[str], tool: Optional[Path] = None, tim
 
 def interruptions_text(data: dict) -> str:
     """One table cell, from interruptions' summary; a measured zero is still a reading."""
+    if data.get("skipped") and not data.get("channels"):
+        return data.get("why") or "left out (--no-interruptions)"
     if data.get("error"):
         return "⚠ bin/interruptions " + data["error"]
     ch = data["channels"]
@@ -805,6 +829,7 @@ def main():
     if "--scope" in sys.argv and (not scope or scope.startswith("--")):
         print("knowledge-numbers: --scope needs a scope's name", file=sys.stderr)
         sys.exit(2)
+    skip_interruptions = "--no-interruptions" in sys.argv
     try:
         fence = common.gather_fence(scope)
     except ValueError as e:
@@ -857,10 +882,11 @@ def main():
     me = sum(lines(p) for p in (VAULT / "me").glob("*.md")) if VAULT else 0
     rules = sum(lines(p) for p in (LAYER / "rules").glob("*.md")) if LAYER else 0
 
-    sessions_week = sum(1 for p in (HOME / ".claude" / "projects").glob("*/*.jsonl")
-                        if now - p.stat().st_mtime < WEEK)
-    archived_week = sum(1 for p in (PROJECTS / "transcripts").glob("*/*.jsonl")
-                        if now - p.stat().st_mtime < WEEK)
+    session_files, session_skipped = transcript_mtimes(HOME / ".claude" / "projects")
+    archived_files, archived_skipped = transcript_mtimes(PROJECTS / "transcripts")
+    sessions_week = sum(1 for _, mt in session_files if now - mt < WEEK)
+    archived_week = sum(1 for _, mt in archived_files if now - mt < WEEK)
+    skipped_transcripts = session_skipped + archived_skipped
     bulletin = (VAULT or PROJECTS / ".no-vault") / "bulletin.md"
     today = dt.date.today().isoformat()
     live = 0
@@ -872,23 +898,27 @@ def main():
     # Usage-limit hits (the owner, D13: "I never want to stop work and wait for tokens to refresh").
     # Claude Code writes each as an API-error assistant record: "You've hit your session
     # limit · resets 11pm (…)". Forks copy records, so count distinct record uuids.
-    limit_hits = {}
-    for p in list((HOME / ".claude" / "projects").glob("*/*.jsonl")) + list((PROJECTS / "transcripts").glob("*/*.jsonl")):
-        if now - p.stat().st_mtime > WEEK:
+    limit_hits, unread_transcripts = {}, 0   # unread: counted as a session above, its limit hits unknown
+    for p, mt in session_files + archived_files:
+        if now - mt > WEEK:
             continue
-        with open(p, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if "hit your" not in line or '"isApiErrorMessage":true' not in line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-                if now - ts > WEEK:
-                    continue
-                m = re.search(r"hit your (\w+) limit", line)
-                limit_hits[rec.get("uuid") or line] = m.group(1) if m else "?"
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if "hit your" not in line or '"isApiErrorMessage":true' not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                        ts = dt.datetime.fromisoformat(rec.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+                    except ValueError:
+                        continue
+                    if now - ts > WEEK:
+                        continue
+                    m = re.search(r"hit your (\w+) limit", line)
+                    limit_hits[rec.get("uuid") or line] = m.group(1) if m else "?"
+        except OSError:
+            unread_transcripts += 1
+            continue
     kinds = {}
     for k in limit_hits.values():
         kinds[k] = kinds.get(k, 0) + 1
@@ -905,8 +935,9 @@ def main():
         usage = json.loads(out) if out.strip() else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         usage = {}
+    hits_unread = unread_transcripts   # what the hits below could not see: none when they are the plan's own
     if usage.get("limit_hits") is not None and (usage.get("limits_now") or usage.get("proxy_usd")):
-        kinds = usage["limit_hits"]
+        kinds, hits_unread = usage["limit_hits"], 0
     memory = sum(1 for p in (VAULT / "memory").glob("*/*.md") if p.name != "MEMORY.md") if VAULT else 0
     index_lines = sum(lines(p) for p in (VAULT / "memory").glob("*/MEMORY.md")) if VAULT else 0
     unlinked = memory_unlinked(now, fence=fence)
@@ -932,7 +963,8 @@ def main():
     # Number 6 (the owner, 2026-10-10): every question put to the owner, and how many the owner answered with the
     # pick offered. About 4 min warm on a loaded node, up to 6 cold (2026-12-11): the D-item channel walks every
     # doc's git history, before its moves too; 900 s, as asks gives the same tool.
-    interruptions = interruptions_numbers(scope)
+    interruptions = ({"skipped": True, "why": "left out (--no-interruptions)"}
+                     if skip_interruptions else interruptions_numbers(scope))
 
     asks = asks_numbers(scope)  # evolve S1: the owner's asks as the loop's miss signal
 
@@ -949,6 +981,7 @@ def main():
         "user_always_loaded": user_always,
         "budget_me": f"{me}/100", "budget_rules": f"{rules}/250",
         "sessions_7d": sessions_week, "archived_7d": archived_week,
+        "transcripts_skipped": skipped_transcripts, "transcripts_unread": unread_transcripts,
         "limit_hits_7d": kinds, "usage": usage,
         "bulletin_live": live, "memory_entries": memory, "memory_index_lines": index_lines,
         "memory_unlinked_projects": unlinked,
@@ -970,6 +1003,7 @@ def main():
     print(f"| `**Decide:**` items in TODO.md files | {totals['decide_items']} (plus open D-items in DESIGN.md) |")
     print(f"| docs stood by default, last 7 days (`Stood-By:` commits; one bulletin line each) | {totals['stood_7d']} |")
     hits = ", ".join(f"{n} {k}" for k, n in sorted(kinds.items())) or "0"
+    hits += f" ({hits_unread} transcripts not read)" if hits_unread else ""
     print(f"| usage-limit hits, last 7 days (plan's own samples; episodes at 100%) | {hits} |")
     if usage:
         print(f"| plan now / extra usage | {usage.get('limits_now') or '?'} / {usage.get('extra_usage') or '?'} |")
@@ -995,7 +1029,8 @@ def main():
     else:
         print(f"| the owner's asks (`bin/asks`) | not measured — {asks.get('why')} |")
     print(f"| budget: `me/` · `rules/` | {totals['budget_me']} · {totals['budget_rules']} |")
-    print(f"| sessions this week / transcripts archived this week | {sessions_week} / {archived_week} |")
+    skip_note = f" ({skipped_transcripts} skipped)" if skipped_transcripts else ""
+    print(f"| sessions this week / transcripts archived this week | {sessions_week} / {archived_week}{skip_note} |")
     print(f"| bulletin entries live | {live} |")
     print(f"| auto-memory entries in the vault / index lines | {memory} / {index_lines} |")
     print(f"| projects with a transcript this week and no memory link | {len(unlinked)} ({', '.join(unlinked) or 'none'}) |")

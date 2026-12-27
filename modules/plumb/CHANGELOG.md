@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `knowledge-numbers` (ev26-knowledge-numbers): a transcript that vanishes no longer ends the report. One whose `stat`
+  fails is skipped and counted on the sessions row (`transcripts_skipped` in `--json`); one that cannot be read is
+  counted on the usage-limit row (`transcripts_unread`), so a missing read is no plain 0. `--no-interruptions` leaves out
+  `bin/interruptions`, reporting it as left out rather than zero (`tests/knowledge-numbers.sh`).
 - `step-report` scores G1 over S43's doc-step outcomes (queue-root-cause S26, `lib/step_outcomes.py`, `lib/step_verdict.py`):
   every distinct doc step first put in `[since, until)`, followed 48 h past `until`, classified on what is known first as
   `clean` (merged into main within 48 h with no person move and no person or unknown answer through the merge), `missed`,

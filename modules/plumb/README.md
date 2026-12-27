@@ -296,7 +296,10 @@ put, until joined peer evidence establishes the dispatched cohort and denominato
 ship's plan record, with `steps` taking precedence.
 Its interruptions cell uses the tool's JSON summary, including a measured zero. A missing reading
 says whether the tool timed out, failed, printed no rows or returned unreadable JSON; the JSON report
-keeps that reason under `interruptions_7d.error`.
+keeps that reason under `interruptions_7d.error`. `--no-interruptions` leaves that slow half out: the cell says
+so, and `interruptions_7d` is then `{"skipped": true, "why": …}`, with no `total` or `channels`.
+A transcript whose `stat` fails is in no count but `transcripts_skipped`; one that cannot be read still counts as a
+session, and `transcripts_unread` says how many files' usage-limit hits are unknown.
 
 `interruptions` dates document answers from their introducing commits across historical paths,
 including edited renames. A delete/add that cannot be followed, or a shallow history that cannot
