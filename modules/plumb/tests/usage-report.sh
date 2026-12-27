@@ -4595,7 +4595,8 @@ def lines(session, project, repo, agent):
                 rounds=[{"round": 1, "found": 7, "fixed": 7, "at": end - 60, "early_diverge": {"rules": ["E1"]}}])
     # a reservation's line (S16) names its vendor and its repo itself, so it needs no loop's end to be placed
     ruled = dict(at, kind="early-redesign", agent=agent, repo=loop["repo"], step=project + ":docs/plan.md#S1", outcome="patched")
-    return [early, dict(early, kind="diverge", rules=["B"]), ruled, loop]   # the signal first: a round comes before its loop's end
+    unjudged = dict(at, kind="early-unjudged", agent=agent, repo=loop["repo"], signal="E1", why="the brief has no Done means")   # S22's
+    return [early, dict(early, kind="diverge", rules=["B"]), ruled, unjudged, loop]   # the signal first: a round comes before its loop's end
 rows = lines("v-open", "harbor", "harbor", "codex") + lines("v-hidden", "vault", "lab/vault", "codex")
 def put(name, rs):
     p = t / name / "build-review.jsonl"
@@ -4603,14 +4604,14 @@ def put(name, rs):
     p.write_text("".join(json.dumps(r) + "\n" for r in rs))
     return p
 mixed = put("mixed", rows)
-plain = put("plain", [r for r in rows if r.get("kind") not in ("diverge-early", "early-redesign")])
+plain = put("plain", [r for r in rows if r.get("kind") not in ("diverge-early", "early-redesign", "early-unjudged")])
 assert ur.push_copy(src, t / "out", {"build-review.jsonl": mixed}, parsed=reg) is not None
 sent = [json.loads(x) for x in (t / "out/build-review.jsonl").read_text().splitlines()]
-# the open vendor loop's four lines go; its session is in no day file, so only the loop's own agent lets them
-assert [(r["session"], r.get("kind")) for r in sent] == [("v-open", "diverge-early"), ("v-open", "diverge"), ("v-open", "early-redesign"), ("v-open", None)], sent
-ruled = put("ruled", [r for r in rows if r.get("kind") == "early-redesign"])
+# the open vendor loop's five lines go; its session is in no day file, so only the loop's own agent lets them
+assert [(r["session"], r.get("kind")) for r in sent] == [("v-open", "diverge-early"), ("v-open", "diverge"), ("v-open", "early-redesign"), ("v-open", "early-unjudged"), ("v-open", None)], sent
+ruled = put("ruled", [r for r in rows if r.get("kind") in ("early-redesign", "early-unjudged")])
 assert ur.push_copy(src, t / "out-ruled", {"build-review.jsonl": ruled}, parsed=reg) is not None
-assert [json.loads(x)["session"] for x in (t / "out-ruled/build-review.jsonl").read_text().splitlines()] == ["v-open"], "a reservation's line alone"
+assert [json.loads(x)["session"] for x in (t / "out-ruled/build-review.jsonl").read_text().splitlines()] == ["v-open"] * 2, "a reservation's line, or a refused one's, alone"
 # a signal whose loop has not logged its end (a round comes first, or the build died) stays: nothing places it yet
 alone = put("alone", [r for r in rows if r.get("kind") == "diverge-early"])
 assert ur.push_copy(src, t / "out-alone", {"build-review.jsonl": alone}, parsed=reg) is not None

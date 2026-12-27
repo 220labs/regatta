@@ -22,6 +22,8 @@
   `hail`, counts and dates alone, then marked sent; where nobody took it the call fails (exit 5), the receipt keeps it owed, the scope
   stays dry, and the same line again delivers it with the counts as published, once.
 - `day-report` (ship-at S6, 2026-12-27): `_HOST_RXS` now extracts the host from `ship-at-failed` Queue cards (`a scheduled ship failed on <host>` / `scheduled ship fire stopped on <host>`) so prior reports naming an unread host are withheld (`tests/day_report_cases.py`).
+- `usage-report` and `overhead` read a build loop's `kind: early-unjudged` lines (early-redesign S22) as lines about one
+  round, as they read its `early-redesign` ones: fenced by their own repo and vendor, never a loop of their own.
 - park-wakes-redo S11 (2026-12-27): the step report no longer reads the queue's own end of a park as a wake.
 - `trim collect` keeps the work families' facts (work-sizing S13, `lib/families.py`): `family`, `family-fact` and `family-seal` rows in
   the same weekly files hold every start, review, finish, pull request and day of usage it read, merged by set union, so a run
