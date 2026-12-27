@@ -9,6 +9,18 @@
   newer than the brief. New or changed restores, later-step briefs and unreadable history still count no build, and only
   the host that prepared the build can prove such a restore: elsewhere it still parks (`tests/test_vendor.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
+- node-scratch-tidy-redo S11 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still dry
+  only) now checks every login's and Orca profile's session registries before walking candidates (`path_parts`,
+  `check_chain`, `read_login_state`, `read_scope_registry`, `pid_alive`, `read_texts`, `orca_session_dirs`,
+  `live_session_dirs`, `live_sessions`), deriving login homes from one checked read of `accounts.json` and
+  `account-orca.json` passed to `common.account_rows` and `common.account_home`, checking each path before deduplicating
+  (default `.claude`, caller's `CLAUDE_CONFIG_DIR`, every Claude login including secondaries, and Orca profiles), and
+  rechecking the login and scope inventory snapshots against selection before a pass's first walk, so a tear or change
+  since then cannot widen the fence. Orca's profiles are read in its Linux data folder and the Mac's, and a login home
+  written `~user/…` is expanded as `account` does. Live or dubious-PID records keep both layouts (`<slug>/<sid>` and `s/<n>`) as `live`, releasing only on
+  `ESRCH`; any unreadable/dangling/looping/wrong-type path, torn JSON, missing/invalid `sessionId`, or
+  changed inventory stops walking, keeps process-live folders as `live` and the rest as `held`, and reports `whole=false`
+  and a name-free `unread` reason in JSON and `line_of` alongside timeout reporting (`tests/test_scratch_tidy.py`).
 - run-memory-cap (2026-12-26, logbook #6566): on a systemd machine each dispatched run's unit carries its own
   `MemoryMax` (`wharf-runs/run-memory-cap`, changed live with `regatta limit set`: by default a quarter of the machine's
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its

@@ -21,7 +21,7 @@ TOOL = MOD / "libexec" / "scratch-tidy"
 UID = os.getuid()
 HOUR = 3600
 BASE_MOUNT = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
-DROP = ("CLAUDE", "REGATTA", "AUTOFINISH", "HEADROOM", "DISPATCH", "ACCOUNT", "SCRATCH_TIDY", "GIT_")
+DROP = ("CLAUDE", "REGATTA", "AUTOFINISH", "HEADROOM", "DISPATCH", "ACCOUNT", "SCRATCH_TIDY", "GIT_", "XDG_")
 # The tool on a clock T_AHEAD seconds on, with a case's own hook run on its module first
 RUN = """
 import importlib.machinery, importlib.util, os, sys, time
@@ -79,7 +79,7 @@ class Case(unittest.TestCase):
         self.addCleanup(self.clear)
         self.tmp, self.usr, self.proc = self.t / "tmp", self.t / "usr", self.t / "proc"
         self.cfg, self.projects = self.t / "cfg", self.t / "projects"
-        for d in (self.tmp / ("claude-%d" % UID) / "s", self.usr / ".claude" / "projects",
+        for d in (self.tmp / ("claude-%d" % UID) / "s", self.usr / ".claude" / "projects", self.usr / ".claude" / "sessions",
                   self.proc, self.cfg / "wharf-runs", self.cfg / "regatta", self.cfg / "wharf", self.projects):
             d.mkdir(parents=True)
         (self.cfg / "home").write_text(str(MOD.parent.parent) + "\n")
@@ -154,6 +154,11 @@ class Case(unittest.TestCase):
             os.symlink(str(to), d / name)
         return d
 
+    def live(self, n, pid=None, folder=None):
+        d = folder or (self.usr / ".claude" / "sessions")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ("%d.json" % n)).write_text(json.dumps({"pid": os.getpid() if pid is None else pid, "sessionId": sid(n)}))
+
     def git(self, cwd, *args):
         r = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
                            cwd=cwd, capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
@@ -190,7 +195,7 @@ class Case(unittest.TestCase):
         for line in r.stdout.splitlines():
             got = re.fullmatch(r"\S+ \S+ \S+ (?:open pass: open (\d+), fenced (\d+), unplaced (\d+)|a scope's own pass: own (\d+))"
                                r"; would clear \d+, [\d.]+ GB, and trim \d+, [\d.]+ GB; git roots that stand \d+, [\d.]+ GB; kept \d+"
-                               r"(?: \([a-z0-9, ]+\))?(?:; not whole: its time ran out)? \(dry: nothing is removed\)", line)
+                               r"(?: \([a-z0-9, ]+\))?(?:; not whole: .+?)? \(dry: nothing is removed\)", line)
             self.assertTrue(got, line)
             out.append(tuple(int(g) for g in got.groups() if g is not None))
         return out
@@ -275,6 +280,17 @@ class Judged(Case):
         self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
                                    r"git roots that stand 0, 0\.00 GB; kept 0 \(dry: nothing is removed\)\n$")
         self.assertEqual((d.exists(), sorted(p.name for p in self.usr.iterdir())), (True, [".claude"]))
+
+    def test_the_line_names_no_folder(self):
+        self.session(1)
+        self.live(2)
+        self.session(2)
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 2, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
+                                   r"git roots that stand 0, 0\.00 GB; kept 1 \(live 1\) \(dry: nothing is removed\)\n$")
+        for word in ("shop", sid(1), sid(2), str(self.t)):
+            self.assertNotIn(word, r.stdout)
 
     def test_the_bytes_and_the_folders_that_go(self):
         d = self.session(1)
@@ -1338,6 +1354,483 @@ class InUse(Case):
         self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
 
 
+class LiveSessions(Case):
+    """Session-registry live checks: every login, caller config, Orca profiles, aliases and fail-closed snapshots."""
+
+    NO_WALK = "m.walk = lambda *a, **k: (_ for _ in ()).throw(AssertionError('walk called after unread'))"
+
+    def _no_names(self, text, *extra):
+        for word in ("shop", "vault", "hush", "acct-b", "acct-bad", str(self.t), sid(1), sid(2), sid(3)) + extra:
+            self.assertNotIn(word, text)
+
+    def test_a_live_session_in_either_layout(self):
+        for numbered in (False, True):
+            with self.subTest(numbered=numbered):
+                d = self.session(1, numbered=numbered)
+                self.live(1)
+                self.keeps("live")
+                for dubious in (None, 0, -1, "bad", True, 10 ** 30):
+                    (self.usr / ".claude" / "sessions" / "1.json").write_text(
+                        json.dumps({"pid": dubious, "sessionId": sid(1)}) if dubious is not None else json.dumps({"sessionId": sid(1)}))
+                    self.keeps("live")
+                # EPERM from os.kill still keeps the session: only ESRCH releases it
+                (self.usr / ".claude" / "sessions" / "1.json").write_text(json.dumps({"pid": 999999, "sessionId": sid(1)}))
+                eperm = "m.os.kill = lambda p, s: (_ for _ in ()).throw(PermissionError(m.errno.EPERM, 'no'))"
+                self.keeps("live", hook=eperm)
+                shutil.rmtree(d)
+
+    def test_a_dead_sessions_record_holds_nothing(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        for numbered in (False, True):
+            with self.subTest(numbered=numbered):
+                d = self.session(1, numbered=numbered)
+                self.live(1, pid=dead.pid)
+                self.takes()
+                shutil.rmtree(d)
+
+    def test_caller_config_secondary_aliases_and_common_parity(self):
+        self.session(1)
+        self.session(2)
+        self.session(3)
+        self.session(4)
+        self.session(5)
+        # caller-only CLAUDE_CONFIG_DIR absent -> empty
+        self.assertEqual(self.judged(CLAUDE_CONFIG_DIR=str(self.t / "absent-cfg"))["cleared"], 5)
+        caller = self.t / "caller-cfg"
+        self.live(1, folder=caller / "sessions")
+        acct_real = self.t / "acct-real"
+        self.live(2, folder=acct_real / "sessions")
+        acct_alias = self.t / "acct-alias"
+        os.symlink(acct_real, acct_alias)
+        acct_b = self.t / "acct-b"
+        acct_b.mkdir()
+        os.symlink(self.usr / ".claude" / "sessions", acct_b / "sessions")
+        self.live(3)
+        orca_login = self.t / "orca-login"
+        self.live(4, folder=orca_login / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [
+            {"label": "acct-b", "home": str(acct_b)},
+            {"label": "acct-alias", "home": str(acct_alias)},
+        ]}))
+        orca_file = self.usr / ".claude" / "account-orca.json"
+        orca_file.write_text(json.dumps({"_default": True, "acct-o": {"home": str(orca_login)}}))
+        prof_sess = self.usr / "Library" / "Application Support" / "orca" / "claude-profiles" / "p1" / "home" / "sessions"
+        prof_sess.mkdir(parents=True)
+        (prof_sess / "5.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(5)}))
+        # compare our explicit enumeration against common.session_dirs on this healthy fixture, and ensure no second Orca read
+        check_once = (
+            "want = {os.path.realpath(p) for p in m.common.session_dirs(m.Path.home())}\n"
+            "got = {os.path.realpath(p) for p in m.live_session_dirs()}\n"
+            "assert got == want, (got, want)\n"
+            "orig = open(%r).read()\n"
+            "real_ar = m.common.account_rows\n"
+            "def tear_on_rows(rows, home=None, orca=None):\n"
+            "    open(%r, 'w').write('{')\n"
+            "    try:\n"
+            "        return real_ar(rows, home, orca=orca)\n"
+            "    finally:\n"
+            "        open(%r, 'w').write(orig)\n"
+            "m.common.account_rows = tear_on_rows\n"
+            "real_ah = m.common.account_home\n"
+            "def one_snapshot(a, home=None, orca=None):\n"
+            "    assert orca is not None, 'account_home reads the file again'\n"
+            "    return real_ah(a, home, orca=orca)\n"
+            "m.common.account_home = one_snapshot" % (str(orca_file), str(orca_file), str(orca_file))
+        )
+        res = self.judged(CLAUDE_CONFIG_DIR=str(caller), hook=check_once)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"live": 5}, True), res)
+        # bad secondary alias still fails even when a valid alias was already read
+        acct_bad = self.t / "acct-bad"
+        acct_bad.mkdir()
+        os.symlink(self.t / "nowhere", acct_bad / "sessions")
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [
+            {"label": "acct-b", "home": str(acct_b)},
+            {"label": "acct-bad", "home": str(acct_bad)},
+        ]}))
+        res = self.judged(CLAUDE_CONFIG_DIR=str(caller), hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 5}, False), res)
+        self.assertTrue(res["unread"])
+        # caller-only config behind a dangling ancestor fails closed
+        os.symlink(self.t / "gone-anc", self.t / "dangling-anc")
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": []}))
+        res = self.judged(CLAUDE_CONFIG_DIR=str(self.t / "dangling-anc" / "cfg"), hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 5}, False), res)
+
+    def test_a_folder_of_records_that_does_not_list(self):
+        self.session(1)
+        self.session(2)
+        sess = self.usr / ".claude" / "sessions"
+        # unreadable sessions folder (injected for root + chmod for non-root)
+        deny_ls = "r = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(sess)
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        if UID:
+            os.chmod(sess, 0o300)
+            try:
+                res = self.judged(hook=self.NO_WALK)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+            finally:
+                os.chmod(sess, 0o700)
+        # unreadable .json file, dangling .json link, loop, directory .json, undecodable bytes, vanished after listing
+        rec = sess / "1.json"
+        rec.write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(1)}))
+        deny_open = "r = m._read_reg_file\nm._read_reg_file = lambda p, w: (_ for _ in ()).throw(m.Unread(w + ' does not read')) if p == %r else r(p, w)" % str(rec)
+        self.assertIs(self.judged(hook=self.NO_WALK + "\n" + deny_open)["whole"], False)
+        vanish = "r = m.os.listdir\ndef ls(p):\n    got = r(p)\n    if p == %r and os.path.exists(%r): os.unlink(%r)\n    return got\nm.os.listdir = ls" % (str(sess), str(rec), str(rec))
+        self.assertIs(self.judged(hook=self.NO_WALK + "\n" + vanish)["whole"], False)
+        rec.write_bytes(b"\xff\xfe\n")
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        os.symlink(self.t / "no-rec", rec)
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        os.symlink(rec, rec)
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        rec.mkdir()
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.rmdir()
+        # broken secondary links: dangling secondary sessions link to the absent default sessions folder, and broken secondary home
+        shutil.rmtree(sess)
+        acct_b = self.t / "acct-b"
+        acct_b.mkdir()
+        os.symlink(sess, acct_b / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct_b)}]}))
+        res = self.judged(hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        r_txt = self.run_tool(hook=self.NO_WALK)
+        self._no_names(r_txt.stdout + r_txt.stderr)
+        # broken secondary home link fails closed before selection (exit 4)
+        shutil.rmtree(acct_b)
+        os.symlink(self.t / "missing-home", acct_b)
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self._no_names(r.stderr)
+
+    def test_orca_profile_session_registries_fail_closed(self):
+        self.session(1)
+        self.session(2)
+        proot = self.usr / "Library" / "Application Support" / "orca" / "claude-profiles"
+        p1 = proot / "p1"
+        psess = p1 / "home" / "sessions"
+        psess.mkdir(parents=True)
+        (proot / ".DS_Store").write_text("ordinary non-profile file\n")
+        self.live(1, folder=psess)
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"live": 1}, True), res)
+        # blocked ancestors, profile, home and sessions (injected EACCES + chmod when non-root)
+        for target in (self.usr / "Library", self.usr / "Library" / "Application Support",
+                       self.usr / "Library" / "Application Support" / "orca", proot, p1, p1 / "home"):
+            with self.subTest(blocked=target.name):
+                deny = "r = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(target)
+                res = self.judged(hook=self.NO_WALK + "\n" + deny)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                if UID:
+                    os.chmod(target, 0)
+                    try:
+                        res = self.judged(hook=self.NO_WALK)
+                        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                    finally:
+                        os.chmod(target, 0o700)
+        # dangling sessions, dangling home, dangling profile, symlink-to-file profile
+        aside = self.t / "orca-aside"
+        for target in (psess, p1 / "home", p1):
+            with self.subTest(dangling=target.name):
+                os.rename(target, aside)
+                os.symlink(self.t / "nowhere", target)
+                try:
+                    res = self.judged(hook=self.NO_WALK)
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                finally:
+                    target.unlink()
+                    os.rename(aside, target)
+        plain = self.t / "plain-file"
+        plain.write_text("x")
+        os.symlink(plain, proot / "bad-link")
+        res = self.judged(hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        (proot / "bad-link").unlink()
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._no_names(r.stdout + r.stderr)
+
+    def test_orca_profiles_in_its_linux_data_folder(self):
+        for data, env in ((self.usr / ".config", {}), (self.usr / ".config", {"XDG_CONFIG_HOME": str(self.t / "none")}),
+                          (self.t / "xdg", {"XDG_CONFIG_HOME": str(self.t / "xdg")})):
+            with self.subTest(data=data.name, env=sorted(env)):
+                d = self.session(1)
+                sess = data / "orca" / "claude-profiles" / "p1" / "home" / "sessions"
+                self.live(1, folder=sess)
+                self.keeps("live", **env)
+                (sess / "1.json").write_text("{")
+                res = self.judged(hook=self.NO_WALK, **env)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                shutil.rmtree(d)
+                shutil.rmtree(data)
+
+    def test_a_login_home_written_with_a_users_name(self):
+        """`~user/…` is read as `account` reads it: its sessions count, and one that does not open stops the run."""
+        self.session(1)
+        acct = self.t / "acct-b"
+        self.live(1, folder=acct / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [{"label": "acct-b", "home": "~qxci/acct-b"}]}))
+        user = "r = m.os.path.expanduser\nm.os.path.expanduser = lambda p: p.replace('~qxci', %r) if str(p).startswith('~qxci') else r(p)" % str(self.t)
+        self.keeps("live", hook=user)
+        deny = "\nl = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else l(p)" % str(acct)
+        for hook in (user + deny, "pass"):   # not to be searched, and a user nobody knows
+            with self.subTest(hook=hook[:20]):
+                r = self.run_tool(hook=self.no_temp() + "\n" + hook)
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                self._no_names(r.stderr, "qxci")
+
+    def test_no_scope_registry_and_what_says_an_overlay_is_here(self):
+        self.session(1)
+        (self.cfg / "wharf" / "repos.json").unlink()
+        os.symlink(self.t / "nowhere", self.cfg / "regatta" / "owner")
+        self.takes()   # the owner's name says nothing of the registry
+        os.symlink(self.t / "nowhere", self.cfg / "regatta" / "overlay")
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (5, ""), r.stderr)
+
+    def test_torn_records_hold_their_sessions(self):
+        self.session(1)
+        self.session(2)
+        self.session(3)
+        rec = self.usr / ".claude" / "sessions" / "1.json"
+        shapes = (
+            '{"sessionId": "%s", "pi' % sid(1),   # torn with recoverable UUID
+            "{",                                   # torn without any ID
+            "[]",                                  # non-object JSON
+            json.dumps({"pid": os.getpid()}),      # missing sessionId
+            json.dumps({"pid": os.getpid(), "sessionId": ""}),
+            json.dumps({"pid": os.getpid(), "sessionId": 5}),
+            json.dumps({"pid": os.getpid(), "sessionId": "not-a-uuid"}),
+            "[" * 200000,                          # torn, whichever error the decoder raises
+        )
+        for text in shapes:
+            with self.subTest(text=text[:60]):
+                rec.write_text(text)
+                res = self.judged(hook=self.NO_WALK)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 3}, False), res)
+                self.assertTrue(res["unread"])
+                r = self.run_tool(hook=self.NO_WALK)
+                self._no_names(r.stdout + r.stderr)
+        # deep JSON / RecursionError
+        rec.write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(1)}))
+        deep = "orig = m.json.loads\nm.json = type('J', (), {'loads': lambda *a, **k: (_ for _ in ()).throw(RecursionError()), 'dumps': m.json.dumps})"
+        res = self.judged(hook=self.NO_WALK + "\n" + deep)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 3}, False), res)
+
+    def test_a_torn_login_registry_keeps_every_session(self):
+        self.session(1)
+        (self.cfg / "lighthouse").mkdir()
+        accounts = self.cfg / "lighthouse" / "accounts.json"
+        accounts.write_text("{")
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        accounts.unlink()
+        # ACCOUNTS_FILE and ACCOUNT_ORCA_FILE overrides respected
+        alt_dir = self.t / "alt-login"
+        self.live(1, folder=alt_dir / "sessions")
+        alt_acc = self.t / "alt-accounts.json"
+        alt_acc.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(alt_dir)}]}))
+        self.keeps("live", ACCOUNTS_FILE=str(alt_acc))
+        alt_acc.write_bytes(b"\xff\xfe\n")
+        r = self.run_tool(hook=self.no_temp(), ACCOUNTS_FILE=str(alt_acc))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        alt_acc.unlink()
+        alt_orca = self.t / "alt-orca.json"
+        alt_orca.write_text(json.dumps({"acct-o": {"home": str(alt_dir)}}))
+        self.keeps("live", ACCOUNT_ORCA_FILE=str(alt_orca))
+        os.symlink(self.t / "no-target", self.t / "dangling-orca")
+        r = self.run_tool(hook=self.no_temp(), ACCOUNT_ORCA_FILE=str(self.t / "dangling-orca"))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_login_registry_torn_mid_pass_keeps_every_session(self):
+        self.session(1)
+        self.session(2)
+        acct = self.t / "acct-b"
+        self.live(1, folder=acct / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        accounts, orca = self.cfg / "lighthouse" / "accounts.json", self.usr / ".claude" / "account-orca.json"
+        for target in (accounts, orca):
+            with self.subTest(tear=target.name):
+                accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}]}))
+                if orca.exists():
+                    orca.unlink()
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef tear(root):\n    open(%r, 'w').write('{')\n    return real(root)\nm.Uses = tear" % str(target)
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                self.assertIn("login registry", res["unread"])
+        # mid-pass login inventory change (new valid row added after selection) holds all
+        accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}]}))
+        if orca.exists():
+            orca.unlink()
+        changed = json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}, {"label": "acct-new", "home": "/nowhere"}]})
+        hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(accounts), changed)
+        res = self.judged(hook=hook)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        self.assertIn("changed", res["unread"])
+        # mid-pass scope registry tear and change hold all and emit no scope/repo names
+        reg = self.cfg / "wharf" / "repos.json"
+        self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+        for payload in ("{", json.dumps({"repos": {"shop": {}}, "scopes": {}})):
+            with self.subTest(scope_mid=payload[:10]):
+                self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(reg), payload)
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn("not whole: every session kept:", r.stdout)
+                self._no_names(r.stdout + r.stderr)
+                self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                self._no_names(json.dumps(res))
+
+    def test_inaccessible_registry_with_only_process_live_candidates_and_reporting(self):
+        d1 = self.session(1)
+        self.process(200, cwd=d1 / "notes")
+        sess = self.usr / ".claude" / "sessions"
+        deny_ls = "r = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(sess)
+        # only process-live candidate: still reads the session gate, stays live, whole=False, unread set, no walk
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"live": 1}, False), res)
+        self.assertTrue(res["unread"])
+        # add an idle candidate: process-live stays live, idle counts as held, no walk
+        self.session(2)
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1, "live": 1}, False), res)
+        # both timeout and unread together
+        r = self.run_tool(hook=self.NO_WALK + "\nm.PASS_S = -1\n" + deny_ls)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("kept 2 (time 2); not whole: every session kept:", r.stdout)
+        self.assertIn("; its time ran out", r.stdout)
+        self._no_names(r.stdout + r.stderr)
+        # line_of says "remaining sessions kept" when an earlier folder already walked before a later unread
+        partial_check = (
+            "line = m.line_of({'pass': 'open', 'folders': 2, 'cleared': 1, 'cleared_bytes': 0, 'trimmed': 0, "
+            "'trimmed_bytes': 0, 'roots': 0, 'roots_bytes': 0, 'kept': {'held': 1}, 'whole': False, 'unread': 'a session record is torn'})\n"
+            "assert '; not whole: remaining sessions kept: a session record is torn' in line, line"
+        )
+        r = self.run_tool(hook=partial_check)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_orca_row_matching_metadata_key_does_not_crash(self):
+        self.session(1)
+        (self.cfg / "lighthouse").mkdir()
+        accounts, orca = self.cfg / "lighthouse" / "accounts.json", self.usr / ".claude" / "account-orca.json"
+        for meta in ({"_default": True, "_v": 2}, {"_default": "on", "_v": 2}):
+            with self.subTest(meta=meta):
+                orca.write_text(json.dumps(meta))
+                accounts.write_text(json.dumps({"accounts": [{"label": "_default", "via": "orca"}, {"label": "_v", "via": "orca"}]}))
+                self.takes()
+                # mid-pass edit introducing that row holds remaining sessions instead of crashing with AttributeError
+                accounts.write_text(json.dumps({"accounts": []}))
+                mid = json.dumps({"accounts": [{"label": "_default", "via": "orca"}]})
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(accounts), mid)
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                self.assertIn("changed", res["unread"])
+
+    def test_trailing_slash_or_dot_on_regular_file_fails_closed(self):
+        self.session(1)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        dead_rec = self.t / "dead.json"
+        dead_rec.write_text(json.dumps({"pid": dead.pid, "sessionId": sid(1)}))
+        rec_link = self.usr / ".claude" / "sessions" / "1.json"
+        for suffix in ("/", "/."):
+            with self.subTest(kind="session", suffix=suffix):
+                os.symlink(str(dead_rec) + suffix, rec_link)
+                try:
+                    res = self.judged(hook=self.NO_WALK)
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                finally:
+                    rec_link.unlink()
+        (self.cfg / "lighthouse").mkdir()
+        real_acc = self.t / "real-acc.json"
+        real_acc.write_text(json.dumps({"accounts": []}))
+        acc_link = self.cfg / "lighthouse" / "accounts.json"
+        real_repos = self.t / "real-repos.json"
+        real_repos.write_text(json.dumps({"repos": {"shop": {}}, "scopes": {}}))
+        repos_path = self.cfg / "wharf" / "repos.json"
+        repos_orig = repos_path.read_bytes()
+        for suffix in ("/", "/."):
+            with self.subTest(kind="registries", suffix=suffix):
+                os.symlink(str(real_acc) + suffix, acc_link)
+                try:
+                    r = self.run_tool(hook=self.no_temp())
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                finally:
+                    acc_link.unlink()
+                repos_path.unlink()
+                os.symlink(str(real_repos) + suffix, repos_path)
+                try:
+                    r = self.run_tool(hook=self.no_temp())
+                    self.assertEqual((r.returncode, r.stdout), (5, ""), r.stderr)
+                finally:
+                    repos_path.unlink()
+                    repos_path.write_bytes(repos_orig)
+        real_orca = self.t / "real-orca.json"
+        real_orca.write_text(json.dumps({"_default": True}))
+        for env_key, target, code in (("ACCOUNTS_FILE", real_acc, 4), ("ACCOUNT_ORCA_FILE", real_orca, 4), ("CLAUDE_REPOS_JSON", real_repos, 5)):
+            for suffix in ("/", "/."):
+                r = self.run_tool(hook=self.no_temp(), **{env_key: str(target) + suffix})
+                self.assertEqual((r.returncode, r.stdout), (code, ""), (env_key, suffix, r.stderr))
+        # valid directory symlink with trailing slash still reads
+        real_dir = self.t / "real-login"
+        self.live(1, folder=real_dir / "sessions")
+        dir_link = self.t / "login-link"
+        os.symlink(str(real_dir) + "/", dir_link)
+        acc_link.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(dir_link)}]}))
+        self.keeps("live")
+
+    def test_dotdot_through_unsearchable_directory_fails_closed(self):
+        self.session(1)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        dead_rec = self.t / "dead.json"
+        dead_rec.write_text(json.dumps({"pid": dead.pid, "sessionId": sid(1)}))
+        locked = self.t / "locked"
+        locked.mkdir()
+        real_cfg = self.t / "real-cfg"
+        real_cfg.mkdir()
+        (self.cfg / "lighthouse").mkdir()
+        accounts = self.cfg / "lighthouse" / "accounts.json"
+        # searchable directory allows '..' to absent target
+        accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(locked) + "/../absent"}]}))
+        self.takes()
+        deny_dotdot = "r = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(locked / "..")
+        modes = [("injected", deny_dotdot, False)] + ([("chmod0", "", True)] if UID else [])
+        for mode, hook, use_chmod in modes:
+            if use_chmod:
+                os.chmod(locked, 0)
+            try:
+                with self.subTest(mode=mode, via="accounts"):
+                    accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(locked) + "/../absent"}]}))
+                    r = self.run_tool(hook=self.no_temp() + ("\n" + hook if hook else ""))
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                accounts.write_text(json.dumps({"accounts": []}))
+                with self.subTest(mode=mode, via="CLAUDE_CONFIG_DIR"):
+                    res = self.judged(CLAUDE_CONFIG_DIR=str(locked) + "/../real-cfg", hook=self.NO_WALK + ("\n" + hook if hook else ""))
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                with self.subTest(mode=mode, via="session_link"):
+                    rec_link = self.usr / ".claude" / "sessions" / "1.json"
+                    os.symlink(str(locked) + "/../dead.json", rec_link)
+                    try:
+                        res = self.judged(hook=self.NO_WALK + ("\n" + hook if hook else ""))
+                        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                    finally:
+                        rec_link.unlink()
+            finally:
+                if use_chmod:
+                    os.chmod(locked, 0o700)
+
+
 class _Scoped(Case):
     SECRET = {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}
 
@@ -2053,7 +2546,7 @@ class Hosts(_Scoped):
             self.refused(4)
         orca.write_text('{"_default": false, "_v": 2, "acct-c": {"home": "/nowhere"}}')
         self.assertEqual(self.passes(), [(0, 0, 0)])
-        deep = "\ndef deep(*a, **k):\n    raise RecursionError\nm.logins.__globals__['json'] = type('J', (), {'loads': deep})"
+        deep = "\ndef deep(*a, **k):\n    raise RecursionError\nm.json = type('J', (), {'loads': deep})"
         r = self.run_tool(hook=self.no_temp() + deep)   # how deep is too deep is each Python's own
         self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (4, "", 1), r.stderr)
 
