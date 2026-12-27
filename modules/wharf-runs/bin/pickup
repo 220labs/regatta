@@ -1695,8 +1695,10 @@ def collect(root, fetch=True, only=None, seeds_only=False, exact=None):
 
 # ---- named-by (docs/pickup-named-by-redo-2026-12-22.md) --------------------------------------
 
+NAMED_BY_SECONDS, NAMED_BY_MAX_CANDIDATES, NAMED_BY_MAX_HITS = 10.0, 120, 3
 NAMED_BY_CALL_SECONDS, NAMED_BY_MAX_BYTES, NAMED_BY_PATHSPEC = 0.5, 1024 * 1024, ":(top,glob)docs/**/*.md"
 NAMED_BY_SAFE_BYTES = re.compile(rb"^[A-Za-z0-9/._-]+$")
+NAMED_BY_TAIL = re.compile(r"^\d{4}-\d{2}-\d{2}-.")
 NAMED_BY_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 def named_by_safe_name(value: object) -> bool:
@@ -1707,7 +1709,7 @@ def named_by_safe_name(value: object) -> bool:
 def named_by_needle(tail: str) -> object:
     """Compiled bytes pattern for literal YYYY-MM-DD-topic with ASCII token boundaries."""
     return (re.compile(rb"(?<![A-Za-z0-9_-])" + re.escape(tail.encode("ascii")) + rb"(?![A-Za-z0-9_-])")
-            if isinstance(tail, str) and named_by_safe_name(tail) else None)
+            if isinstance(tail, str) and NAMED_BY_TAIL.match(tail) and named_by_safe_name(tail) else None)
 
 def _named_by_feed(st: list, needle: object, raw: bytes) -> object:
     """Advance [in_header, bad_mode, path, line_no] by one diff line; return (path, line) or None."""
@@ -1738,10 +1740,12 @@ def named_by_in_diff(root: Path, base: str, tip: str, needle: object, deadline: 
             or base[0] == "-" or tip[0] == "-" or needle is None or call_seconds <= 0 or max_bytes <= 0 or deadline - now <= 0):
         return None
     call_end = min(deadline, now + call_seconds)
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_LITERAL_PATHSPECS",
+                        "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS", "GIT_GLOB_PATHSPECS")}
     env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
     argv = ["git", "-C", str(root), "diff", "-U0", "--no-renames", "--inter-hunk-context=0", "--no-color", "--no-ext-diff",
-            "--no-textconv", "--no-relative", "--output-indicator-new=>", "--output-indicator-old=-",
+            "--no-textconv", "--no-relative", "-O/dev/null", "--output-indicator-new=>", "--output-indicator-old=-",
             "--output-indicator-context= ", "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{tip}", "--", NAMED_BY_PATHSPEC]
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1787,6 +1791,80 @@ def named_by_in_diff(root: Path, base: str, tip: str, needle: object, deadline: 
             except OSError:
                 proc.kill()
         proc.wait()
+
+
+def _named_by_base(root: Path, main: str, deadline: float, call_seconds: float = NAMED_BY_CALL_SECONDS) -> object:
+    """Cached origin/<main> commit ref, falling back to local <main>, within DEADLINE."""
+    if not (isinstance(main, str) and named_by_safe_name(main) and main[0] != "-") or call_seconds <= 0:
+        return None
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
+    for ref in (f"refs/remotes/origin/{main}", f"refs/heads/{main}"):
+        wait = min(call_seconds, deadline - time.monotonic())
+        if wait <= 0:
+            return None
+        try:
+            proc = subprocess.Popen(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    env=env, start_new_session=True)
+        except OSError:
+            return None
+        try:
+            if proc.wait(timeout=wait) == 0:
+                return ref
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                proc.wait()
+    return None
+
+def _named_by_tip(c: dict) -> str:
+    name = c["name"]
+    if c.get("incoming", 0) > 0 and c.get("unpushed", 0) == 0 and c.get("remote", True):
+        return f"refs/remotes/origin/{name}"
+    return f"refs/heads/{name}" if c.get("local") else f"refs/remotes/origin/{name}" if c.get("remote") else (c.get("tip") or name)
+
+def named_by_candidates(b: dict, branches: list, max_candidates: int = NAMED_BY_MAX_CANDIDATES) -> list:
+    """Other open branches with safe names, open PR first, then newest commit time, then full name."""
+    if max_candidates <= 0:
+        return []
+    picked = b.get("name")
+    cands = [c for c in branches if c.get("name") != picked and c.get("status") == "open"
+             and isinstance(c.get("name"), str) and named_by_safe_name(c["name"]) and c["name"][0] != "-"]
+    cands.sort(key=lambda c: (0 if (c.get("pr") and c["pr"].get("state") == "open") else 1, -(c.get("time") or 0), c["name"]))
+    return cands[:max_candidates]
+
+def named_by(root: Path, main: str, b: dict, branches: list,
+             budget: float = NAMED_BY_SECONDS, call_seconds: float = NAMED_BY_CALL_SECONDS,
+             max_candidates: int = NAMED_BY_MAX_CANDIDATES, max_hits: int = NAMED_BY_MAX_HITS) -> list:
+    """First matching docs/**/*.md addition per other open branch naming B's dated tail."""
+    if budget <= 0 or max_candidates <= 0 or max_hits <= 0:
+        return []
+    deadline = time.monotonic() + budget
+    tail = f"{b['date']}-{b['topic']}" if b.get("date") and b.get("topic") else (b.get("topic") or "")
+    needle = named_by_needle(tail)
+    cands = named_by_candidates(b, branches, max_candidates) if needle is not None else []
+    base = _named_by_base(root, main, deadline, call_seconds=call_seconds) if cands else None
+    if base is None:
+        return []
+    hits = []
+    for c in cands:
+        if time.monotonic() >= deadline:
+            break
+        hit = named_by_in_diff(root, base, _named_by_tip(c), needle, deadline, call_seconds=call_seconds)
+        if hit:
+            hits.append({"branch": c["name"], "file": hit[0], "line": hit[1]})
+            if len(hits) >= max_hits:
+                break
+    return hits
+
+def named_by_lines(b: dict) -> list:
+    """Warning lines for print_show (and cmd_open in S3); empty on a miss."""
+    return [f"⚠ named by {h['branch']} ({h['file']}:{h['line']})" for h in b.get("named_by") or ()]
 
 
 # ---- choosing -----------------------------------------------------------------------------
@@ -2062,6 +2140,8 @@ def print_show(b, data, me):
           + (" (this machine)" if b["host"] == data["host"] else ""))
     if b["carried"]:
         print(f"  carried   by {', '.join(b['carried'])} — a pointer, not proof: the work may go on there")
+    for line in named_by_lines(b):
+        print(f"  {line}")
     print(f"  where     {where_line(b, root)}" + (" · a /finish was in progress" if b["finishing"] else ""))
     if b["moved"]:
         print(f"  moved     {moved_text(b['moved'])}")
@@ -7160,6 +7240,8 @@ def main(argv):
     b = resolve(args.ref, data["branches"])
     if b["status"] not in LAUNCHED and not b["mine"]:
         b["peer"], b["peers"] = probe_peers(root, b)  # ssh reads, for show and open only: list stays local
+    if cmd == "show":
+        b["named_by"] = named_by(root, data["main"], b, data["branches"])
     if args.json and cmd == "show":
         kind, why = plan(b, me, root)
         adv = advice(context_source(b, kind), fresh_base(root), kind=kind)

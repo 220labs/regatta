@@ -61,6 +61,11 @@ Stop and ask when one of these holds. Each costs a turn; each has cost more when
   back to the old hints: a last commit under two hours old, or a matching `ListAgents` title.
 - **Closed without merging**, or its upstream `gone` — confirm it is the work meant.
 
+`⚠ named by <branch> (<file>:<line>)` is a pointer to check, not a stop of its own: another open
+branch added a line under `docs/` (Markdown) that names this branch's dated tail, which may be a
+rewrite, a dependency, or an incidental mention. Pass the pointer on in your report (with every
+other ✓ and ⚠); it neither blocks handoff by itself nor clears any stop above.
+
 ## 3. Hand it over
 
 **When `$ARGUMENTS` ends in `--fresh`**, the branch is exact: skip sections 1 and 2 and run

@@ -3160,25 +3160,144 @@ cases = [
     ("forged-hdr", commit(main_sha, {"docs/forged.md": f"++ b/docs/fake.md\n+++ b/docs/fake.md\n@@ -0,0 +1 @@\n{TAIL}\n"}), ("docs/forged.md", 4)),
     ("orphan-fail", commit(None, {"docs/orphan.md": f"{TAIL}\n"}), None), ("bad-ref", "no-such-ref", None), ("dash-ref", "-bad", None), ("unsafe-ref", "bad ref\x1b", None),
     ("overflow-late", commit(main_sha, {"docs/big-late.md": pad + f"{TAIL}\n"}), None), ("overflow-early", commit(main_sha, {"docs/big-early.md": f"head\n{TAIL}\n" + pad}), ("docs/big-early.md", 2)),
+    ("order-first", commit(main_sha, {"docs/a.md": f"{TAIL}\n", "docs/z.md": f"{TAIL}\n"}), ("docs/a.md", 1)),
 ]
 assert b"docs/bad\xff.md" in g("ls-tree", "-r", "-z", "--name-only", dict((n, c) for n, c, _ in cases)["unsafe-only"]).split(b"\x00")
+order_file = t_root / "nb-order"; order_file.write_text("docs/z.md\ndocs/a.md\n")
 for k, v in [("diff.renames", "copies"), ("diff.renameLimit", "1"), ("diff.context", "10"), ("diff.interHunkContext", "10"), ("diff.noprefix", "true"),
-             ("diff.mnemonicPrefix", "true"), ("color.diff", "always"), ("diff.external", "/bin/false"), ("diff.md.textconv", "/bin/false"), ("core.quotepath", "false")]: g("config", k, v)
-os.environ["GIT_DIFF_OPTS"] = "-U10 --stat"
+             ("diff.mnemonicPrefix", "true"), ("color.diff", "always"), ("diff.external", "/bin/false"), ("diff.md.textconv", "/bin/false"), ("core.quotepath", "false"),
+             ("diff.orderFile", str(order_file))]: g("config", k, v)
+os.environ["GIT_DIFF_OPTS"] = "-U10 --stat"; os.environ["GIT_LITERAL_PATHSPECS"] = "1"
 eq = lambda n, got, want: bad.append(f"{n}: {got!r} != {want!r}") if got != want else None
+for u in ("fix", "alpha-more", "2026-10-07-", "2026-10-7-a", "x2026-10-07-a"): eq(f"undated-{u}", m.named_by_needle(u), None)
 # only the timeout cases are about time: a loaded runner must not decide the others
 for label, tip, want in cases: eq(label, m.named_by_in_diff(repo, "main", tip, needle, dl(20), call_seconds=20), want)
+g("config", "diff.orderFile", "/nonexistent/orderfile")
+eq("missing-orderfile", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(20), call_seconds=20), cases[0][2])
 eq("expired", m.named_by_in_diff(repo, "main", cases[0][1], needle, time.monotonic() - 1), None)
 stub = t_root / "nb-bin"; stub.mkdir(); (stub / "git").write_text("#!/bin/sh\nif [ -n \"$NB_EARLY\" ]; then printf 'diff --git a/docs/h.md b/docs/h.md\\n+++ b/docs/h.md\\n@@ -0,0 +1 @@\\n>%s\\n' \"$NB_EARLY\"; fi\nsleep 30\n"); (stub / "git").chmod(0o755)
 old_path = os.environ["PATH"]; os.environ["PATH"] = f"{stub}:{old_path}"
 t0 = time.monotonic(); eq("timeout", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(20), call_seconds=0.15), None); eq("timeout-fast", time.monotonic() - t0 < 10, True)
 t0 = time.monotonic(); eq("deadline", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(0.15), call_seconds=20), None); eq("deadline-fast", time.monotonic() - t0 < 10, True)
 os.environ["NB_EARLY"] = TAIL; t0 = time.monotonic(); eq("early-before-hang", m.named_by_in_diff(repo, "main", cases[0][1], needle, dl(20), call_seconds=20), ("docs/h.md", 1)); eq("early-fast", time.monotonic() - t0 < 10, True)
-os.environ["PATH"] = old_path; os.environ.pop("NB_EARLY", None); os.environ.pop("GIT_DIFF_OPTS", None)
+os.environ["PATH"] = old_path; os.environ.pop("NB_EARLY", None); os.environ.pop("GIT_DIFF_OPTS", None); os.environ.pop("GIT_LITERAL_PATHSPECS", None)
 print("OK" if not bad else "FAIL: " + "; ".join(bad))
 PY
 nb_out="$(python3 "$T/named_by.py" "$B/pickup" "$T" 2>&1)"
-check "$nb_out" "OK" "named-by S1: replay, docs/handoff/top, inheritance, deletion, binary, bounds, hunks, move, legacy, unsafe, fail, timeout, overflow"
+check "$nb_out" "OK" "named-by S1: replay, docs/handoff/top, inheritance, deletion, binary, bounds, hunks, move, legacy, unsafe, fail, timeout, overflow, undated, orderfile, literal-pathspecs"
+
+echo "named-by S2 (docs/pickup-named-by-redo-2026-12-22.md): show, JSON, ordering, fallbacks, bounds"
+cat > "$T/named_by_s2.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, subprocess, sys, time
+from pathlib import Path
+pickup_path, t_root = sys.argv[1], Path(sys.argv[2])
+loader = importlib.machinery.SourceFileLoader("pk_nb2", pickup_path)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_nb2", loader)); loader.exec_module(m)
+bad, eq = [], lambda n, got, want: bad.append(f"{n}: {got!r} != {want!r}") if got != want else None
+orig, repo = t_root / "nb2-orig.git", t_root / "nb2-repo"
+orig.mkdir(); repo.mkdir(); (repo / ".claude").mkdir(); (repo / ".claude/workflow.json").write_text('{"checkpoint":true,"main":"main"}\n')
+g = lambda d, *a, inp=None, env=None: subprocess.run(["git", "-C", str(d), *a], input=inp, capture_output=True, env=env, check=True).stdout
+g(orig, "init", "-q", "--bare", "-b", "main"); g(repo, "init", "-q", "-b", "main"); g(repo, "remote", "add", "origin", str(orig))
+def mkcommit(d, parent, files, ts=1790000000):
+    idx = d / ".git" / "nb2-idx"; idx.unlink(missing_ok=True)
+    env = dict(os.environ, GIT_INDEX_FILE=str(idx), GIT_AUTHOR_DATE=f"{ts} +0000", GIT_COMMITTER_DATE=f"{ts} +0000")
+    if parent: g(d, "read-tree", parent, env=env)
+    for rel, data in files.items():
+        blob = g(d, "hash-object", "-w", "--stdin", inp=data.encode()).strip().decode()
+        g(d, "update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}", env=env)
+    tree = g(d, "write-tree", env=env).strip().decode(); idx.unlink(missing_ok=True)
+    return g(d, "commit-tree", tree, "-m", "c", *(["-p", parent] if parent else []), env=env).strip().decode()
+T_A, B_A = "2026-10-07-alpha-more", "claude/laptop/2026-10-07-alpha-more"
+T_B, B_B = "2026-10-13-beta-slots", "claude/laptop/2026-10-13-beta-slots"
+B_REM, B_BEH, B_DIVL, B_DIVR = "claude/buildbox/2026-10-12-rem-only", "claude/laptop/2026-10-11-behind", "claude/laptop/2026-10-10-div-loc", "claude/laptop/2026-10-10-div-rem"
+B_LOC, B_MISS, B_MERGED, B_CLOSED = "claude/laptop/2026-10-09-local-only", "claude/laptop/2026-10-08-unmentioned", "claude/laptop/2026-10-14-merged", "claude/laptop/2026-10-14-closed"
+B_TIE1, B_TIE2, B_INMAIN, B_ORIGBASE, B_UNDATED = "claude/a/2026-10-11-tie", "claude/b/2026-10-11-tie", "claude/laptop/2026-10-11-inmain", "claude/laptop/2026-10-11-origbase", "claude/laptop/undated"
+m0 = mkcommit(repo, None, {".claude/workflow.json": '{"checkpoint":true,"main":"main"}\n', "README.md": "init\n"}, 1790000000)
+m1 = mkcommit(repo, m0, {"docs/already.md": f"landed {T_A}\n"}, 1790000050)
+g(repo, "update-ref", "refs/heads/main", m0); g(repo, "update-ref", "refs/remotes/origin/main", m1)
+beh0 = mkcommit(repo, m1, {"a.txt": "base\n"}, 1790001100)
+for ref, sha in [(f"refs/heads/{B_A}", mkcommit(repo, m1, {"docs/a.md": f"self {T_A}\npeer {T_B}\n"}, 1790001000)),
+                 (f"refs/heads/{B_B}", mkcommit(repo, m1, {"docs/record/beta.md": f"line1\nfrom `{B_A}`\n"}, 1790002000)),
+                 (f"refs/remotes/origin/{B_REM}", mkcommit(repo, m1, {"docs/rem.md": f"ref {T_A}\n"}, 1790001900)),
+                 (f"refs/heads/{B_BEH}", beh0), (f"refs/remotes/origin/{B_BEH}", mkcommit(repo, beh0, {"docs/beh.md": f"see {T_A}\n"}, 1790001800)),
+                 (f"refs/heads/{B_DIVL}", mkcommit(repo, m1, {"docs/divl.md": f"local {T_A}\n"}, 1790001700)), (f"refs/remotes/origin/{B_DIVL}", mkcommit(repo, m1, {"x.txt": "orig\n"}, 1790001750)),
+                 (f"refs/heads/{B_DIVR}", mkcommit(repo, m1, {"y.txt": "loc\n"}, 1790001600)), (f"refs/remotes/origin/{B_DIVR}", mkcommit(repo, m1, {"docs/divr.md": f"orig {T_A}\n"}, 1790001650)),
+                 (f"refs/heads/{B_LOC}", mkcommit(repo, m1, {"docs/loc.md": f"local {T_A}\nand 2026-10-14-merged\n"}, 1790001500)),
+                 (f"refs/heads/{B_MISS}", mkcommit(repo, m1, {"z.txt": "nothing\n"}, 1790001400)), (f"refs/heads/{B_MERGED}", mkcommit(repo, m1, {"docs/m.md": f"{T_A}\n"}, 1790009000)),
+                 (f"refs/heads/{B_CLOSED}", mkcommit(repo, m1, {"docs/c.md": f"{T_A}\n"}, 1790008000)), (f"refs/heads/{B_TIE1}", mkcommit(repo, m1, {"docs/t1.md": f"{T_A}\n"}, 1790001550)),
+                 (f"refs/heads/{B_TIE2}", mkcommit(repo, m1, {"docs/t2.md": f"{T_A}\n"}, 1790001550)), (f"refs/heads/{B_INMAIN}", m0),
+                 (f"refs/heads/{B_ORIGBASE}", mkcommit(repo, m1, {"other.txt": "no doc\n"}, 1790009500)), (f"refs/heads/{B_UNDATED}", mkcommit(repo, m1, {"u.txt": "u\n"}, 1790001300))]:
+    g(repo, "update-ref", ref, sha)
+prs = t_root / "nb2-prs.json"
+prs.write_text(json.dumps([
+    {"number": 10, "state": "open", "draft": False, "title": "rem", "html_url": "https://example.test/pull/10", "updated_at": "2026-10-12T00:00:00Z", "head": {"ref": B_REM}, "body": ""},
+    {"number": 11, "state": "closed", "merged_at": "2026-10-14T00:00:00Z", "title": "m", "html_url": "https://example.test/pull/11", "updated_at": "2026-10-14T00:00:00Z", "head": {"ref": B_MERGED}, "body": ""},
+    {"number": 12, "state": "closed", "title": "c", "html_url": "https://example.test/pull/12", "updated_at": "2026-10-14T00:00:00Z", "head": {"ref": B_CLOSED}, "body": ""},
+]))
+# Only the fake-clock cases are about time: a loaded runner must not decide the others, so the commands run with wide limits.
+wide = t_root / "nb2-wide.py"; wide.write_text("""import functools, importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("pk_wide", sys.argv.pop(1))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_wide", loader)); loader.exec_module(m)
+m.named_by = functools.partial(m.named_by, budget=120, call_seconds=20)
+try:
+    sys.exit(m.main(sys.argv[1:]))
+except m.Stop as e:
+    print(e, file=sys.stderr); sys.exit(e.code or 1)
+""")
+def run_pk(*args, repo_dir=repo, prs_file=prs):
+    env = dict(os.environ, PICKUP_PRS=str(prs_file)) if prs_file else {k: v for k, v in os.environ.items() if k != "PICKUP_PRS"}
+    return subprocess.run(["python3", str(wide), pickup_path, *args, "--repo", str(repo_dir), "--no-fetch"], capture_output=True, text=True, env=env)
+r_show, r_json = run_pk("show", B_A), run_pk("show", B_A, "--json")
+eq("show-json-rc", (r_show.returncode, r_json.returncode), (0, 0))
+j_a = json.loads(r_json.stdout)["branch"]["named_by"]
+eq("json-order-and-cap3", j_a, [{"branch": B_REM, "file": "docs/rem.md", "line": 1}, {"branch": B_B, "file": "docs/record/beta.md", "line": 2}, {"branch": B_BEH, "file": "docs/beh.md", "line": 1}])
+for h in j_a: eq(f"human-hit-{h['branch']}", f"  ⚠ named by {h['branch']} ({h['file']}:{h['line']})" in r_show.stdout, True)
+eq("human-above-where", 0 <= r_show.stdout.find("⚠ named by") < r_show.stdout.find("  where     "), True)
+eq("mutual", json.loads(run_pk("show", B_B, "--json").stdout)["branch"]["named_by"], [{"branch": B_A, "file": "docs/a.md", "line": 2}])
+eq("miss-human", "⚠ named by" in run_pk("show", B_MISS).stdout, False)
+eq("miss-json", json.loads(run_pk("show", B_MISS, "--json").stdout)["branch"]["named_by"], [])
+eq("undated-json", json.loads(run_pk("show", B_UNDATED, "--json").stdout)["branch"]["named_by"], [])
+eq("launched-independent", json.loads(run_pk("show", B_MERGED, "--json").stdout)["branch"]["named_by"], [{"branch": B_LOC, "file": "docs/loc.md", "line": 2}])
+brief = t_root / "nb2-brief.md"; brief.write_text("# Seed\nTask: test silence\n")
+r_rev, r_lst, r_sd = run_pk("review", B_A), run_pk("list"), run_pk("seed", "nb2-quiet", "--file", str(brief), "--dry-run")
+eq("review-list-seed-silent", ([r.returncode for r in (r_rev, r_lst, r_sd)], "would seed " in r_sd.stdout, any("⚠ named by" in r.stdout + r.stderr for r in (r_rev, r_lst, r_sd))), ([0, 0, 0], True, False))
+eq("list-json-silent", all("named_by" not in x for x in json.loads(run_pk("list", "--json").stdout)["repos"][0]["branches"]), True)
+r2 = t_root / "nb2-trunk"; r2.mkdir(); (r2 / ".claude").mkdir(); (r2 / ".claude/workflow.json").write_text('{"main":"trunk"}\n'); g(r2, "init", "-q", "-b", "trunk")
+tm0 = mkcommit(r2, None, {".claude/workflow.json": '{"main":"trunk"}\n'}, 1790000000); g(r2, "update-ref", "refs/heads/trunk", tm0)
+g(r2, "update-ref", f"refs/heads/{B_A}", mkcommit(r2, tm0, {"a.txt": "a\n"}, 1790001000))
+g(r2, "update-ref", f"refs/heads/{B_B}", mkcommit(r2, tm0, {"docs/tr.md": f"trunk {T_A}\n"}, 1790002000))
+eq("trunk-fallback", json.loads(run_pk("show", B_A, "--json", repo_dir=r2, prs_file=None).stdout)["branch"]["named_by"], [{"branch": B_B, "file": "docs/tr.md", "line": 1}])
+old_prs, now, calls, real_mono, real_diff, real_base = os.environ.get("PICKUP_PRS"), [1000.0], [], m.time.monotonic, m.named_by_in_diff, m._named_by_base
+try:
+    os.environ["PICKUP_PRS"] = str(prs); data = m.collect(repo, fetch=False); by = {x["name"]: x for x in data["branches"]}
+    eq("all-refs-and-ties", [(h["branch"], h["file"], h["line"]) for h in m.named_by(repo, "main", by[B_A], data["branches"], budget=120, call_seconds=20, max_hits=20)],
+       [(B_REM, "docs/rem.md", 1), (B_B, "docs/record/beta.md", 2), (B_BEH, "docs/beh.md", 1), (B_DIVL, "docs/divl.md", 1),
+        (B_TIE1, "docs/t1.md", 1), (B_TIE2, "docs/t2.md", 1), (B_LOC, "docs/loc.md", 1)])
+    m.time.monotonic = lambda: now[0]; m._named_by_base = lambda *a, **k: "refs/heads/trunk"  # its wait keeps the real clock
+    b0 = {"name": B_A, "date": "2026-10-07", "topic": "alpha-more", "status": "open"}
+    mk = lambda i, t, pr=None, st="open": {"name": f"claude/laptop/2026-10-10-c{i:03d}", "status": st, "time": t, "pr": pr, "local": True, "remote": False, "incoming": 0, "unpushed": 0}
+    old_pr = {"name": "claude/laptop/2026-10-09-old-pr", "status": "open", "time": 1790000000 - 86400, "pr": {"state": "open"}, "local": True, "remote": False, "incoming": 0, "unpushed": 0}
+    crowd = [mk(i, 1790000000 - i) for i in range(125)] + [old_pr, {"name": "claude/laptop/2026-10-10-bad name", "status": "open", "time": 1799999999, "pr": {"state": "open"}, "local": True, "remote": False, "incoming": 0, "unpushed": 0}]
+    m.named_by_in_diff = lambda root, base, tip, needle, deadline, call_seconds=0.5: (calls.append(tip), ("docs/old.md", 7) if tip.endswith("old-pr") else None)[1]
+    h_crowd = m.named_by(r2, "trunk", b0, crowd)
+    eq("crowd-120-and-24h-pr", (len(calls), calls[:1], h_crowd), (120, [f"refs/heads/{old_pr['name']}"], [{"branch": old_pr["name"], "file": "docs/old.md", "line": 7}]))
+    calls.clear(); m.named_by_in_diff = lambda root, base, tip, needle, deadline, call_seconds=0.5: (calls.append(tip), ("docs/h.md", len(calls)))[1]
+    eq("third-hit-stop", (len(m.named_by(r2, "trunk", b0, [mk(i, 1790000000 - i) for i in range(10)])), len(calls)), (3, 3))
+    calls.clear(); now[0] = 1000.0
+    def slow_reader(root, base, tip, needle, deadline, call_seconds=0.5):
+        calls.append(tip); now[0] += 4.5; return ("docs/s.md", len(calls)) if len(calls) in (1, 3) else None
+    m.named_by_in_diff = slow_reader
+    eq("deadline-keeps-completed", (len(m.named_by(r2, "trunk", b0, [mk(i, 1790000000 - i) for i in range(10)], budget=10.0)), len(calls)), (2, 3))
+    eq("pr-unknown-one-group", [c["name"] for c in m.named_by_candidates(b0, [mk(2, 100), mk(1, 200), mk(0, 200)])],
+       ["claude/laptop/2026-10-10-c000", "claude/laptop/2026-10-10-c001", "claude/laptop/2026-10-10-c002"])
+finally:
+    m.time.monotonic, m.named_by_in_diff, m._named_by_base = real_mono, real_diff, real_base
+    if old_prs is None: os.environ.pop("PICKUP_PRS", None)
+    else: os.environ["PICKUP_PRS"] = old_prs
+print("OK" if not bad else "FAIL: " + "; ".join(bad))
+PY
+nb2_out="$(python3 "$T/named_by_s2.py" "$B/pickup" "$T" 2>&1)"
+check "$nb2_out" "OK" "named-by S2: show/JSON, mutual, origin-only/behind/diverged/local, origin/main vs trunk fallback, exclusions, ties, silent review/list/seed, fake clock/120-cap/3-hit/24h-PR"
 
 echo "open --exact-tip: a branch handed over by its tip (agy-kit S12)"
 XR="$HOME/projects"/exact; XO="$T/exact.git"; git init -q --bare "$XO"

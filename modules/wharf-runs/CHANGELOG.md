@@ -177,6 +177,18 @@
   (`described(..., asked=True)`); `landed` and `pr-closed` offer neither, `tip-held` says what moves that tip, and a park
   its host's breaker may still free keeps that warning. `lift --cleared --dry-run` and `dry` name the overdue asks an
   `on` pass would send.
+- pickup-named-by-redo S2 (2026-12-26, docs/pickup-named-by-redo-2026-12-22.md): `pickup show` and `pickup show --json`
+  now scan other open `claude/*` branches (up to 120 candidates, open-PR branches first, then descending commit time and
+  ascending full name; stopping at 3 hits or 10 s while keeping completed hits) for the first added `docs/**/*.md` line
+  naming the picked branch's dated `YYYY-MM-DD-topic` tail (`named_by`, `named_by_candidates`, `named_by_lines`).
+  Candidates strictly behind origin use `refs/remotes/origin/<branch>` while diverged and local-only refs stay local;
+  diffs anchor on cached `origin/<main>` with fallback to local `<main>` respecting the configured main name. `print_show`
+  renders `⚠ named by <branch> (<file>:<line>)` beside `carried` (silent on a miss) and `show --json` exposes
+  `branch.named_by` (empty on a miss), independent of `probe_peers` eligibility, while `review`, `list` and `seed` stay
+  silent. `skills/pickup/SKILL.md` documents the pointer outside section 2's stop list. Also closes S1's three open edges:
+  `named_by_needle` rejects undated tails (`issue [named-by-undated-tail]`), `named_by_in_diff` passes `-O/dev/null`
+  against hostile `diff.orderFile` (`issue [named-by-orderfile]`) and drops `GIT_LITERAL_PATHSPECS` and sibling pathspec
+  env vars (`issue [named-by-literal-paths]`) (`tests/test_pickup.sh`).
 - bare-waiting-line (2026-12-26, logbook #6401): a clean vendor build whose last turn recorded a typed `done` result now
   hands over to its landing when its last line is a bare `WAITING FOR SOMETHING` / `WAITING FOR NOTHING` line with no
   reason after it (`handover.bare_closing_line`, `handover.judge(..., bare_closing=…)`, `vendorhandover.prepare_handover`,
