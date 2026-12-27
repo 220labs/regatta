@@ -493,7 +493,7 @@ ld.exec_module(m)
 told = lambda sts: [[s.name, getattr(s, "url", None)] for s in sts]
 for line in sys.stdin:
     ask, out = json.loads(line), {}
-    exec(ask["hook"], {"m": m, "os": os, "out": out})
+    exec(ask["hook"], dict(globals(), out=out))
     if ask["plain"]:
         plain = lambda: [told(m.stores()), [[s.name, k, e] for s, k, e in m.rows(all_=True)[0]], m.rows(all_=True)[1]]
         out["before"] = plain()
@@ -504,8 +504,8 @@ for line in sys.stdin:
 """
 
 
-class Stores(Case):
-    """dispatch-queue's strict_stores(): every store there is, or why one may be missing."""
+class _QueueCase(Case):
+    """Shared isolated queue fixture for strict_stores() (Stores) and strict_rows() (QueueRows)."""
     VAULT = "scope=" + hashlib.sha256(b"vault").hexdigest()[:8]
     SECRET = {"confidential": True, "repos": ["hush"], "queue_repo": "hush", "yard": "node-a", "berths": ["node-a"]}
     child = None
@@ -540,6 +540,10 @@ class Stores(Case):
         top = self.clone("hush")
         self.good.insert(1, [self.VAULT, str(self.t / "origins" / "hush.git")])
         return top
+
+
+class Stores(_QueueCase):
+    """dispatch-queue's strict_stores(): every store there is, or why one may be missing."""
 
     def ask(self, hook="", plain=False, expected=()):
         if self.child is None:
@@ -845,7 +849,10 @@ class Stores(Case):
             self.lacks(self.VAULT, why="leads")
             more.unlink()
         os.symlink(inside, self.t / "lnk.git")
-        for url in ("%s/lnk/" % self.t, inside, "file://" + inside.replace("in.git", "%69n.git"), inside[:-4], "../" * 40 + inside[1:]):
+        for url in ("%s/lnk/" % self.t, inside, "file://" + inside.replace("in.git", "%69n.git"),
+                    "file://localhost" + inside, "file://%2F" + inside.lstrip("/"),
+                    "file://localhost%2F" + inside.lstrip("/"), "file://" + inside.replace("/", "%2F"),
+                    "file://localhost" + inside.replace("/", "%2F"), inside[:-4], "../" * 40 + inside[1:]):
             self.git(top, "remote", "set-url", "origin", url)
             self.lacks(self.VAULT, why="temp folder")
         self.git(top, "remote", "set-url", "origin", "ext::sh -c x")
@@ -907,10 +914,702 @@ class Stores(Case):
             self.lacks("fleet", self.VAULT, why="temp folder")
             (clone / name).unlink() if old is None else (clone / name).write_text(old)
         self.whole()
+        for sub in ("objects/pack", "refs/regatta"):
+            p = clone / sub
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.exists():
+                shutil.rmtree(p)
+            os.symlink(there, p)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            p.unlink()
+        # symlink inside refs/ pointing to an ancestor of temp_root must never descend into temp_root
+        anc = clone / "refs" / "regatta"
+        os.symlink(self.tmp.parent, anc)
+        scan_guard = ("m._sd0 = os.scandir\ndef sd(p):\n    s = os.fspath(p)\n"
+                      "    assert not (s == %r or s.startswith(%r)), p\n    return m._sd0(p)\n"
+                      "os.scandir = sd" % (str(self.tmp), str(self.tmp) + "/"))
+        self.lacks("fleet", self.VAULT, why="temp folder", hook=scan_guard)
+        anc.unlink()
+        self.whole(hook="os.scandir = m._sd0")
         calls = [json.loads(l) for l in seen.read_text().splitlines()]
         self.assertTrue(calls)
         for word in [w for c in calls for w in c]:
             self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+
+    def test_s12_realpath_temp_and_doubted_twins(self):
+        """Covers issue [strict-realpath-temp] and issue [strict-doubted-twins]."""
+        top, there = self.vault(), self.tmp / "there"
+        inside = self.bare("in", there)
+        self.git(top, "remote", "set-url", "origin", inside)
+        guard = ("m._rp0 = os.path.realpath\ndef rp(p):\n    s = os.fspath(p)\n"
+                 "    assert not s.startswith(%r), p\n    return m._rp0(p)\n"
+                 "os.path.realpath = rp" % (str(self.tmp) + "/"))
+        self.lacks(self.VAULT, why="temp folder", hook=guard)
+        self.git(top, "remote", "set-url", "origin", "file://" + inside.replace("in.git", "%69n.git"))
+        self.lacks(self.VAULT, why="temp folder")
+        # .git-stripped sibling symlink into temp_root, single-slash file:/ URL, and SCP host:/abs/path
+        sib = Path(self.good[1][1][:-4])
+        os.symlink(there, sib)
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        self.whole(hook="os.path.realpath = m._rp0\n" + guard)   # git reads `hush.git` alone: the sibling is not looked at
+        sib.unlink()
+        self.git(top, "remote", "set-url", "origin", "file:/srv/fleet.git")
+        self.lacks(self.VAULT)
+        scp_abs = "git@" + "box:/srv/fleet.git"
+        self.git(top, "remote", "set-url", "origin", scp_abs)
+        self.good[1][1] = scp_abs
+        self.whole()
+        self.good[1][1] = str(self.t / "origins" / "hush.git")
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        self.whole(hook="os.path.realpath = m._rp0")
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        den_top = self.clone("den")
+        self.good.insert(2, [den, str(self.t / "origins" / "den.git")])
+        # 1) one of the four places() names fails (dangling hush/.git) while hush.git is vault's repo
+        (self.t / "origins" / "hush").mkdir()
+        os.symlink(self.t / "nowhere", self.t / "origins" / "hush" / ".git")
+        self.git(den_top, "remote", "set-url", "origin", str(self.t / "origins" / "hush"))
+        self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(self.t / "origins" / "hush")
+        # 2) doubted scope points at a worktree sharing vault's gitdir while its cache clone is torn
+        wt_main = self.t / "wt-main"
+        wt_main.mkdir()
+        self.git(wt_main, "init", "-q")
+        self.git(wt_main, "commit", "-q", "--allow-empty", "-m", "one")
+        wt_side = self.t / "wt-side"
+        self.git(wt_main, "worktree", "add", "-q", "--detach", str(wt_side))
+        self.git(top, "remote", "set-url", "origin", str(wt_main / ".git"))
+        self.good[1][1] = str(wt_main / ".git")
+        self.git(den_top, "remote", "set-url", "origin", str(wt_side))
+        torn = self.run_seed / "queue" / "scopes" / den[6:] / "clone.git"
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        self.lacks(den, self.VAULT, why="another store's")
+        # 3) doubted scope's URL rewrites through the login's git config to vault's repo (torn clone, and dangling local alias)
+        self.git(top, "remote", "set-url", "origin", str(self.t / "origins" / "hush.git"))
+        self.good[1][1] = str(self.t / "origins" / "hush.git")
+        (self.usr / ".gitconfig").write_text('[url "%s"]\n\tinsteadOf = https://example.invalid/repo\n' % self.good[1][1])
+        self.git(den_top, "remote", "set-url", "origin", "https://example.invalid/repo")
+        self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(torn)
+        alias = self.t / "origins" / "alias"
+        os.symlink(self.t / "nowhere", alias)
+        (self.usr / ".gitconfig").write_text('[url "%s"]\n\tinsteadOf = %s\n' % (self.good[1][1], alias))
+        self.git(den_top, "remote", "set-url", "origin", "../../origins/alias")
+        self.lacks(den, self.VAULT, why="another store's")
+        alias.unlink()
+        (self.usr / ".gitconfig").unlink()
+        # 4) file://localhost and %2F-encoded twin collisions (healthy and doubted) and nonexistent/../symlink in _resolve_path
+        h = self.good[1][1]
+        for url in ("file://localhost" + h, "file://%2F" + h.lstrip("/"), "file://localhost%2F" + h.lstrip("/"),
+                    "file://" + h.replace("/", "%2F"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            self.lacks(self.VAULT, den, why="another store's")
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        for url in ("file://%2F" + h.lstrip("/"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(torn)
+        lnk_tmp, lnk_hush = self.t / "origins" / "lnk-tmp", self.t / "origins" / "lnk-hush"
+        os.symlink(there, lnk_tmp)
+        os.symlink(self.good[1][1], lnk_hush)
+        self.assertTrue(self.ask(hook="try:\n    m.Checked(%r).safe_key(%r, 't')\n    out['d'] = False\nexcept m.Doubt:\n    out['d'] = True"
+                                 % (str(self.tmp), str(self.t / "origins" / "missing" / ".." / "lnk-tmp")))["d"])
+        self.git(den_top, "remote", "set-url", "origin", str(self.t / "origins" / "missing" / ".." / "lnk-hush"))
+        self.lacks(self.VAULT, den, why="another store's")
+        lnk_tmp.unlink()
+        lnk_hush.unlink()
+
+
+ASK_ROWS = """
+import argparse, contextlib, importlib.machinery, importlib.util, io, json, os, sys
+ld = importlib.machinery.SourceFileLoader("dispatch_queue", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dispatch_queue", ld))
+ld.exec_module(m)
+def plain():
+    ctx = argparse.Namespace(cap=2, host="node-a", jobbin=str(m.HERE / "dispatch"), prefix=m.DEFAULT_PREFIX,
+                             prefix_previous="", launchctl=m.LAUNCHCTL, rch="")
+    buf1, buf2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf1):
+        m.cmd_list(argparse.Namespace(all=True, status=False, json=True), ctx)
+    with contextlib.redirect_stdout(buf2):
+        m.cmd_claimable(argparse.Namespace(json=True), ctx)
+    takes = m.takes_here(ctx)
+    return {"list": json.loads(buf1.getvalue()), "takes": list(takes) if takes is not None else None,
+            "claimable": json.loads(buf2.getvalue())}
+for line in sys.stdin:
+    ask, out = json.loads(line), {}
+    exec(ask["hook"], dict(globals(), out=out))
+    if ask["plain"]:
+        out["before"] = plain()
+    rs, texts, bad = m.strict_rows(sys.argv[2], *ask["expected"], timeout=ask.get("timeout", 30))
+    if ask["plain"]:
+        out["after"] = plain()
+    print(json.dumps(dict(out, rows=[[s.name, k, e] for s, k, e in rs], texts=texts, bad=bad)), flush=True)
+"""
+
+
+class _RowsCase(_QueueCase):
+    """strict_rows() asked of one long-lived child, over refs a case writes itself."""
+
+    def setUp(self):
+        super().setUp()
+        (self.cfg / "wharf-runs" / "hosts-sample").write_text("off\n")
+
+    def ask(self, hook="", plain=False, expected=(), timeout=30):
+        if self.child is None:
+            env = dict(clean_env(), HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), DISPATCH_HOST="node-a")
+            env.update(self.env)
+            if "XDG_CONFIG_HOME" not in self.env:
+                env.pop("XDG_CONFIG_HOME", None)
+            self.child = subprocess.Popen([sys.executable, "-B", "-c", ASK_ROWS, str(MOD / "bin" / "dispatch-queue"), str(self.tmp)],
+                                          env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(self.tmp))
+            self.addCleanup(lambda: (self.child.communicate(), None))
+        before = self.tree()
+        self.child.stdin.write(json.dumps({"hook": hook, "plain": plain, "expected": list(expected), "timeout": timeout}) + "\n")
+        self.child.stdin.flush()
+        out = json.loads(self.child.stdout.readline())
+        self.assertEqual(self.tree(), before)
+        for _, why in out["bad"]:
+            self.assertNotRegex(why, "vault|hush|mono|shop|claude|%s|%s" % (self.VAULT[6:], re.escape(str(self.t))))
+        return out
+
+    def job(self, n, topic, repo="shop"):
+        return {"id": "j%d" % n, "key": "%s--%s" % (repo, topic), "state": "queued", "repo": repo,
+                "branch": "claude/a/" + topic, "session": sid(n)}
+
+    def held(self, out, n):
+        return any(e.get("session") == sid(n) for _, _, e in out["rows"]) or any(sid(n) in t for t in out["texts"])
+
+    def git_out(self, repo, *args, data=None):
+        env = dict(clean_env(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        r = subprocess.run(["git", "--git-dir=%s" % repo] + list(args), input=data, capture_output=True, env=env, check=True)
+        return r.stdout.decode().strip()
+
+    def seed_ref(self, bare, queue_entries=None, retired=None, removals=None, raw_queue=None, raw_root=None, ref="refs/regatta/queue"):
+        """Write an exact tree onto REF in BARE (supports arbitrary raw modes/names for damaged-tree tests)."""
+        top = []
+        qrows = list(raw_queue or [])
+        for k, v in (queue_entries or {}).items():
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=(v if isinstance(v, bytes) else json.dumps(v).encode()))
+            qrows.append(("100644", "blob", blob, k + ".json"))
+        if qrows:
+            qtree = self.git_out(bare, "mktree", data=("".join("%s %s %s\t%s\n" % r for r in qrows)).encode())
+            top.append(("040000", "tree", qtree, "queue"))
+        if retired is not None:
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=(retired if isinstance(retired, bytes) else json.dumps(retired).encode()))
+            top.append(("100644", "blob", blob, "retired.json"))
+        if removals is not None:
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=removals.encode())
+            top.append(("100644", "blob", blob, "removals.jsonl"))
+        top.extend(raw_root or [])
+        rtree = self.git_out(bare, "mktree", data=("".join("%s %s %s\t%s\n" % r for r in top)).encode())
+        commit = self.git_out(bare, "commit-tree", rtree, "-m", "seed")
+        self.git_out(bare, "update-ref", ref, commit)
+        return commit
+
+
+class QueueRows(_RowsCase):
+    """dispatch-queue's strict_rows(): strict entries, outboxes, kept/ and orphan outboxes (S13, Q4-Q5)."""
+
+    def test_healthy_entries_and_ordinary_callers_unchanged(self):
+        seen, tools = self.t / "calls", self.t / "tools"
+        tools.mkdir()
+        (tools / "git").write_text("#!%s\nimport json, os, sys\nopen(%r, 'a').write(json.dumps([os.getcwd(), os.environ.get('PWD', '')] + sys.argv[1:] + "
+                                   "[v for k, v in os.environ.items() if k.startswith('GIT_')]) + '\\n')\n"
+                                   "os.execv(%r, ['git'] + sys.argv[1:])\n" % (sys.executable, str(seen), shutil.which("git")))
+        (tools / "git").chmod(0o755)
+        self.env = {"PATH": "%s:%s" % (tools, os.environ["PATH"])}
+        self.vault()
+        self.seed_ref(self.fleet, {
+            "shop--q": {"state": "queued", "repo": "shop", "branch": "claude/a/q", "session": sid(1)},
+            "shop--e": {"state": "ended", "repo": "shop", "branch": "claude/a/e", "session": sid(2)},
+            "shop--d": {"state": "done", "repo": "shop", "branch": "claude/a/d", "job_id": "job-1", "session": sid(3)},
+        }, retired={})
+        self.seed_ref(self.good[1][1], {
+            "hush--p": {"state": "parked", "repo": "hush", "branch": "claude/a/p", "job_id": "job-2", "session": sid(4)},
+        }, retired={})
+        (self.here / "open" / ".lock").write_text("")
+        (self.here / "open" / "shop--x.tmp").write_text("{broken")
+        (self.here / "open" / "shop--done.json").write_text(json.dumps({"state": "ended", "branch": "claude/a/end", "session": sid(5)}))
+        reg = json.loads((self.cfg / "wharf" / "repos.json").read_text())
+        out = self.ask(expected=[reg])
+        self.assertEqual(out["bad"], [])
+        self.assertEqual(out["texts"], [])
+        got = {(s, k): e["state"] for s, k, e in out["rows"]}
+        self.assertEqual(got, {("fleet", "shop--q"): "queued", ("fleet", "shop--e"): "ended", ("fleet", "shop--d"): "done",
+                               (self.VAULT, "hush--p"): "parked", ("local=open", "shop--x"): "queued", ("local=open", "shop--done"): "ended"})
+        # warm read and mismatched expected_registry, checking every git call strict_rows() made stood outside temp_root
+        out2 = self.ask(expected=[None])
+        self.assertEqual([b[0] for b in out2["bad"]], ["scope=*"])
+        self.assertFalse(any(s == self.VAULT for s, _, _ in out2["rows"]))
+        calls = [json.loads(l) for l in seen.read_text().splitlines()]
+        self.assertTrue(calls)
+        for word in [w for c in calls for w in c]:
+            self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+        out_plain = self.ask(plain=True, expected=[reg])
+        self.assertEqual(out_plain["bad"], [])
+        self.assertEqual(out_plain["before"], out_plain["after"])
+
+    def test_local_entries_errors_and_isolation(self):
+        self.seed_ref(self.fleet, {"shop--ok": {"state": "queued", "branch": "claude/a/ok"}}, retired={})
+        f = self.here / "open" / "shop--x.json"
+        aside = self.t / "loc.json"
+        os.rename(f, aside)
+        os.symlink(aside, f)
+        self.assertEqual(self.ask()["bad"], [])   # working symlink passes first
+        f.unlink()
+        for bad_make in (lambda: os.symlink(self.t / "nowhere", f), lambda: os.symlink(f, f),
+                         lambda: f.mkdir(), lambda: os.symlink(self.tmp / "x", f)):
+            bad_make()
+            out = self.ask()
+            self.assertEqual([b[0] for b in out["bad"]], ["local=open"])
+            self.assertEqual([(s, k) for s, k, _ in out["rows"]], [("fleet", "shop--ok")])
+            f.rmdir() if f.is_dir() and not f.is_symlink() else f.unlink()
+        os.rename(aside, f)
+        if UID != 0:
+            f.chmod(0)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["local=open"])
+            f.chmod(0o600)
+        # injected PermissionError (runs even under root) and file lost after listing
+        self.assertEqual([b[0] for b in self.ask(hook="m._d0 = m.Checked.data\ndef pd(c, p, w):\n    if str(p).endswith('shop--x.json'): raise m.Doubt('denied')\n    return m._d0(c, p, w)\nm.Checked.data = pd")["bad"]], ["local=open"])
+        self.assertEqual([b[0] for b in self.ask(hook="def gone(c, p, w):\n    if str(p).endswith('shop--x.json'): return None\n    return m._d0(c, p, w)\nm.Checked.data = gone")["bad"]], ["local=open"])
+        self.ask(hook="m.Checked.data = m._d0")
+        for payload in (b"{broken", b"[]", b"\xff\xfe", json.dumps({"branch": "b"}).encode(),
+                        json.dumps({"state": " ", "branch": "b"}).encode(), json.dumps({"state": "queued"}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": ""}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": None}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": 5}).encode()):
+            f.write_bytes(payload)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["local=open"], payload)
+        f.write_text(json.dumps({"state": "queued", "branch": "claude/a/x"}))
+        self.assertEqual([b[0] for b in self.ask(hook="m._j0 = m.json.loads\ndef deep(s, *a, **k):\n    if 'claude/a/x' in s: raise RecursionError\n    return m._j0(s, *a, **k)\nm.json.loads = deep")["bad"]], ["local=open"])
+        self.assertEqual(self.ask(hook="m.json.loads = m._j0")["bad"], [])
+
+    def test_missing_ref_rev_parse_and_outage_after_cache(self):
+        self.vault()
+        # remote explicitly missing refs/regatta/queue -> empty, no failure; Fleet.fetch returns "" directly
+        out = self.ask(hook="out['empty_sha'] = m.Fleet(m.home()).fetch()")
+        self.assertEqual((out["bad"], out["empty_sha"]), ([], ""))
+        self.assertEqual([(s, k) for s, k, _ in out["rows"]], [("local=open", "shop--x")])
+        # failed rev-parse after successful fetch raises Torn (distinct from missing ref ""); non-SHA also fails strict_rows
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}}, retired={})
+        for fake, expect_torn in (("subprocess.CompletedProcess(a, 1, '', 'err')", True),
+                                  ("subprocess.CompletedProcess(a, 0, '', '')", True),
+                                  ("subprocess.CompletedProcess(a, 0, 'notasha\\n', '')", False)):
+            hook = ("import subprocess\nm._g0 = m.Fleet.git\n"
+                    "def fg(s, *a, **k):\n    if a and a[0] == 'rev-parse': return %s\n    return m._g0(s, *a, **k)\n"
+                    "m.Fleet.git = fg\ntry:\n    m.Fleet(m.home()).fetch()\n    out['torn'] = False\n"
+                    "except m.Torn:\n    out['torn'] = True" % fake)
+            out = self.ask(hook=hook)
+            self.assertEqual(([b[0] for b in out["bad"]], out["torn"]), (["fleet"], expect_torn), fake)
+            self.ask(hook="m.Fleet.git = m._g0")
+        # timeout threads through Fleet.read (ls-tree, cat-file) and register_copy (Hosts.fetch + register_state)
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}})   # no retired.json -> register_copy
+        self.seed_ref(self.fleet, retired={}, ref="refs/regatta/hosts")
+        spy = ("m._cr0 = m._clone_run\nout['ts'] = []\n"
+               "def cr(cmd, **k):\n    out['ts'].append(k.get('timeout'))\n    return m._cr0(cmd, **k)\n"
+               "m._clone_run = cr")
+        out_t = self.ask(hook=spy, timeout=3)
+        self.assertEqual(out_t["bad"], [])
+        self.assertTrue(out_t["ts"] and all(t is not None and t <= 3 for t in out_t["ts"]), out_t["ts"])
+        self.ask(hook="m._clone_run = m._cr0")
+        # uninitialized clone/info and clone/hooks symlinks into temp_root must be refused before Fleet.ensure writes there
+        clone = self.run_seed / "queue" / "clone.git"
+        shutil.rmtree(clone)
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        for sub in ("info", "hooks"):
+            clone.mkdir(parents=True)
+            os.symlink(victim, clone / sub)
+            out_v = self.ask()
+            self.assertEqual([b[0] for b in out_v["bad"]], ["fleet", self.VAULT])
+            self.assertEqual(list(victim.iterdir()), [])
+            shutil.rmtree(clone)
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}}, retired={})
+        # cached success then outage: strict_rows fails even with cached tip and _FRESH; takes_here stays cached
+        self.seed_ref(self.fleet, ref="refs/regatta/hosts")
+        out_fresh = self.ask(hook="m.Hosts(m.home()).fetch(); m.Fleet(m.home()).view()")   # populates _FRESH and clone caches
+        self.assertEqual(out_fresh["bad"], [])
+        aside = self.t / "fleet-aside"
+        os.rename(self.fleet, aside)
+        out_down = self.ask(plain=True, hook="m._FRESH[m.home()] = (m.time.monotonic(), m.json.dumps({'shop--a': {'state': 'queued', 'branch': 'claude/a/a'}}), '{}')")
+        self.assertEqual([b[0] for b in out_down["bad"]], ["fleet"])
+        self.assertEqual(out_down["before"]["takes"], out_down["after"]["takes"])
+        self.assertIsNotNone(out_down["after"]["takes"])
+        self.assertEqual(out_down["before"]["list"], out_down["after"]["list"])
+        self.assertEqual(out_down["before"]["claimable"], out_down["after"]["claimable"])
+        self.assertTrue(any(s == "local=open" for s, _, _ in out_down["rows"]))   # good store beside failed fleet
+        # remote back while _DOWN still holds a down mark: strict_rows bypasses _DOWN and succeeds
+        os.rename(aside, self.fleet)
+        out_back = self.ask(hook="m._DOWN[m.home()] = (m.time.monotonic(), 'stale down')")
+        self.assertEqual(out_back["bad"], [])
+        self.assertTrue(any(s == "fleet" and k == "shop--a" for s, k, _ in out_back["rows"]))
+        # unreadable scope store beside good fleet and local
+        h_aside = self.t / "hush-aside"
+        os.rename(self.good[1][1], h_aside)
+        out_sc = self.ask()
+        self.assertEqual([b[0] for b in out_sc["bad"]], [self.VAULT])
+        self.assertEqual({(s, k) for s, k, _ in out_sc["rows"]}, {("fleet", "shop--a"), ("local=open", "shop--x")})
+        os.rename(h_aside, self.good[1][1])
+        # twin scope via file://localhost and %2F-encoded file:// URLs fails both and fetches neither
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        h = self.good[1][1]
+        den_top = self.clone("den", origin="file://localhost" + h)
+        self.seed_ref(h, {"hush--a": {"state": "queued", "branch": "claude/a/h"}}, retired={})
+        for url in ("file://localhost" + h, "file://%2F" + h.lstrip("/"), "file://localhost%2F" + h.lstrip("/"),
+                    "file://" + h.replace("/", "%2F"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            out_twin = self.ask()
+            self.assertEqual([b[0] for b in out_twin["bad"]], [self.VAULT, den], url)
+            self.assertFalse(any(s in (self.VAULT, den) for s, _, _ in out_twin["rows"]), url)
+        # %2F-encoded file:// URL pointing into temp_root must be refused before any fetch
+        there = self.tmp / "there"
+        inside = self.bare("in", there)
+        self.seed_ref(inside, {"hush--leak": {"state": "queued", "branch": "claude/a/leak"}}, retired={})
+        for url in ("file://%2F" + inside.lstrip("/"), "file://localhost%2F" + inside.lstrip("/"),
+                    "file://" + inside.replace("/", "%2F"), "file://localhost" + inside.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            out_tmp = self.ask()
+            self.assertEqual([b[0] for b in out_tmp["bad"]], [den], url)
+            self.assertIn("temp folder", out_tmp["bad"][0][1], url)
+            self.assertFalse(any(k == "hush--leak" or s == den for s, k, _ in out_tmp["rows"]), url)
+        shutil.rmtree(there)
+        shutil.rmtree(den_top)
+
+    def test_damaged_trees_missing_blobs_and_bad_entries(self):
+        blob = self.git_out(self.fleet, "hash-object", "-w", "--stdin", data=b'{"state":"queued","branch":"claude/a/ok"}')
+        bad_trees = [
+            {"raw_root": [("100644", "blob", blob, "queue")]},
+            {"raw_root": [("120000", "blob", blob, "queue")]},
+            {"raw_queue": [("100644", "blob", blob, "ok.json"), ("100644", "blob", blob, "stray.txt")]},
+            {"raw_queue": [("120000", "blob", blob, "link.json")]},
+            {"raw_queue": [("040000", "tree", self.git_out(self.fleet, "mktree", data=("100644 blob %s\ta.json\n" % blob).encode()), "sub")]},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a"}}, "raw_root": [("120000", "blob", blob, "retired.json")]},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a"}}, "retired": b"{broken"},
+            {"queue_entries": {"a": {"state": "", "branch": "claude/a/a"}}, "retired": {}},
+            {"queue_entries": {"a": {"state": "queued", "branch": ""}}, "retired": {}},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a", "job_id": ""}}, "retired": {}},
+            {"queue_entries": {"a": b"{broken"}, "retired": {}},
+            {"queue_entries": {"a": b"[]"}, "retired": {}},
+        ]
+        for kw in bad_trees:
+            with self.subTest(kw=kw):
+                self.seed_ref(self.fleet, **kw)
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+        # one name held twice, in the queue folder and at the root: mktree writes no such tree
+        def tree(*rows):
+            raw = b"".join(m + b" " + n + b"\0" + bytes.fromhex(o) for m, n, o in rows)
+            return self.git_out(self.fleet, "hash-object", "-w", "-t", "tree", "--literally", "--stdin", data=raw)
+        two = [self.git_out(self.fleet, "hash-object", "-w", "--stdin", data=json.dumps(self.job(n, "a")).encode()) for n in (1, 2)]
+        one = [tree((b"100644", b"shop--a.json", b)) for b in two]
+        for name, root in (("entry", tree((b"40000", b"queue", tree(*[(b"100644", b"shop--a.json", b) for b in two])))),
+                           ("queue", tree(*[(b"40000", b"queue", q) for q in one]))):
+            with self.subTest(twice=name):
+                self.git_out(self.fleet, "update-ref", "refs/regatta/queue", self.git_out(self.fleet, "commit-tree", root, "-m", "seed"))
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+        # missing blob object in clone/read
+        self.seed_ref(self.fleet, {"a": {"state": "queued", "branch": "claude/a/a"}}, retired={})
+        self.assertEqual(self.ask()["bad"], [])
+        self.assertEqual([b[0] for b in self.ask(hook="m._r0 = m._clone_run\ndef miss(cmd, **k):\n    if 'cat-file' in cmd: return m.subprocess.CompletedProcess(cmd, 0, b'x missing\\n', b'')\n    return m._r0(cmd, **k)\nm._clone_run = miss")["bad"]], ["fleet"])
+        self.assertEqual(self.ask(hook="m._clone_run = m._r0")["bad"], [])
+
+    def test_outboxes_deferred_puts_refusals_and_kept(self):
+        self.vault()
+        for store_id, bare, ob in (("fleet", self.fleet, self.run_seed / "queue" / "outbox"),
+                                   (self.VAULT, self.good[1][1], self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox")):
+            with self.subTest(store=store_id):
+                ob.mkdir(parents=True, exist_ok=True)
+                p1 = ob / "001.json"
+                op1 = {"op": "put", "key": "shop--p", "entry": {"state": "queued", "branch": "claude/a/p", "session": sid(11)}}
+                p1.write_text(json.dumps(op1))
+                # deferred put alone on healthy empty remote: appears in rows and texts, never flushed
+                out = self.ask()
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(any(s == store_id and k == "shop--p" for s, k, _ in out["rows"]))
+                self.assertTrue(any(sid(11) in t for t in out["texts"]))
+                self.assertTrue(p1.exists())
+                # refused deferred put (another branch's live entry holds key): no failure, session ID still in texts
+                self.seed_ref(bare, {"shop--p": {"state": "running", "branch": "claude/a/live", "running_on": "node-a", "session": sid(12)}}, retired={})
+                out_clash = self.ask()
+                self.assertEqual(out_clash["bad"], [])
+                self.assertTrue(any(s == store_id and k == "shop--p" and e["branch"] == "claude/a/live" for s, k, e in out_clash["rows"]))
+                self.assertTrue(any(sid(11) in t for t in out_clash["texts"]))
+                # refused by retired host + migration receipt in removals.jsonl
+                p1.write_text(json.dumps({"op": "put", "key": "shop--r", "entry": {"state": "queued", "branch": "claude/a/r", "running_on": "old-box", "session": sid(13)}}))
+                self.seed_ref(bare, {}, retired={"old-box": {"retired": True, "at": 1, "who": "o", "why": "w", "from": "f"}},
+                              removals=json.dumps({"migration": "m1"}) + "\n")
+                out_ret = self.ask()
+                self.assertEqual(out_ret["bad"], [])
+                self.assertTrue(any(sid(13) in t for t in out_ret["texts"]))
+                # kept/: valid put and torn file both returned unparsed with no failure
+                kept = ob / "kept"
+                kept.mkdir()
+                (kept / "01.json").write_text(json.dumps({"op": "put", "key": "shop--k", "entry": {"state": "queued", "branch": "b", "session": sid(14)}}))
+                (kept / "02.json").write_bytes(b'{"op":"put","session":"' + sid(15).encode() + b'"\xff{torn')
+                out_k = self.ask()
+                self.assertEqual(out_k["bad"], [])
+                self.assertTrue(any(sid(14) in t for t in out_k["texts"]))
+                self.assertTrue(any(sid(15) in t for t in out_k["texts"]))
+                # working symlink on outbox dir, outbox file, kept dir and kept file before breaking each
+                for target in (ob, p1, kept, kept / "01.json"):
+                    aside = self.t / "ob-aside"
+                    is_dir = target.is_dir()
+                    os.rename(target, aside)
+                    os.symlink(aside, target)
+                    self.assertEqual(self.ask()["bad"], [])
+                    target.unlink()
+                    for make in (lambda: os.symlink(self.t / "nowhere", target), lambda: os.symlink(target, target),
+                                 lambda: target.write_text("x") if is_dir else target.mkdir(),
+                                 lambda: os.symlink(self.tmp / "x", target)):
+                        make()
+                        self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id])
+                        target.rmdir() if target.is_dir() and not target.is_symlink() else target.unlink()
+                    os.rename(aside, target)
+                    if UID != 0:
+                        mode = target.stat().st_mode & 0o777
+                        target.chmod(0)
+                        self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id])
+                        target.chmod(mode)
+                # file lost after listing (outbox file and kept file)
+                for lost in ("001.json", "01.json"):
+                    self.assertEqual([b[0] for b in self.ask(hook="m._d0 = m.Checked.data\ndef gone(c, p, w):\n    if str(p).endswith(%r): return None\n    return m._d0(c, p, w)\nm.Checked.data = gone" % lost)["bad"]], [store_id])
+                    self.ask(hook="m.Checked.data = m._d0")
+                # valid redrive op (act="send", by="tick") passes; malformed redrive & resume ops fail closed
+                self.seed_ref(bare, {"shop--m": {"state": "queued", "branch": "claude/a/m"}}, retired={})
+                good_rd = {"op": "redrive", "act": "send", "key": "shop--absent", "job_id": "j1", "host": "node-a",
+                           "by": "tick", "actor": "tick", "at": 100, "rid": "a" * 32}
+                p1.write_text(json.dumps(good_rd))
+                self.assertEqual(self.ask()["bad"], [])
+                for bad_op in (b"{broken", b"[]", b"\xff", json.dumps({"key": "k"}).encode(),
+                               json.dumps({"op": "", "key": "k"}).encode(), json.dumps({"op": "bogus", "key": "k"}).encode(),
+                               json.dumps({"op": "put", "entry": {"state": "queued", "branch": "b"}}).encode(),
+                               json.dumps({"op": "put", "key": "a/b", "entry": {"state": "queued", "branch": "b"}}).encode(),
+                               json.dumps({"op": "put", "key": "k", "entry": {"state": "queued"}}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--m"}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": 123}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": "b", "repo": "shop"}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": "b", "copy_id": "c1"}).encode(),
+                               json.dumps({"op": "set", "key": "shop--m", "fields": "bad"}).encode(),
+                               json.dumps({"op": "claim", "key": "shop--m"}).encode(),
+                               json.dumps({"op": "claim", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "refuse", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "requeue", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "redrive", "key": "shop--m"}).encode(),
+                               json.dumps(dict(good_rd, by="watch", actor="watch")).encode(),
+                               json.dumps(dict(good_rd, by="person", actor="person", bogus=1)).encode(),
+                               json.dumps(dict(good_rd, for_act="start")).encode(),
+                               json.dumps({"op": "unretire"}).encode(),
+                               json.dumps({"op": "canary"}).encode(),
+                               json.dumps({"op": "set", "key": "shop--m", "fields": {"branch": ""}}).encode()):
+                    p1.write_bytes(bad_op)
+                    self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id], bad_op)
+                shutil.rmtree(ob)
+
+    def test_orphan_outboxes(self):
+        # fleet off / absent: empty outbox and empty kept/ are fine; any *.json in outbox or kept/ is doubt
+        ob = self.run_seed / "queue" / "outbox"
+        for text in (None, "off\n"):
+            self.key.unlink() if text is None else self.key.write_text(text)
+            self.assertEqual(self.ask()["bad"], [])
+            (ob / "kept").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(self.ask()["bad"], [])
+            (ob / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            (ob / "01.json").unlink()
+            (ob / "kept" / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            shutil.rmtree(ob)
+            os.symlink(self.t / "nowhere", ob)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            ob.unlink()
+        # scope gone and scope local-only (no queue_repo / empty berths): orphan scope outbox is doubt
+        sob = self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox"
+        for reg in ({}, {"vault": {"confidential": True, "repos": ["hush"]}}):
+            self.registry(reg, ["hush"])
+            (sob / "kept").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(self.ask()["bad"], [])
+            (sob / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            (sob / "01.json").unlink()
+            (sob / "kept" / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            shutil.rmtree(sob)
+            os.symlink(self.t / "nowhere", sob)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            sob.unlink()
+        shutil.rmtree(self.run_seed / "queue" / "scopes")
+        (self.run_seed / "queue" / "scopes").write_text("not a dir")
+        self.assertEqual([b[0] for b in self.ask()["bad"]], ["scope=*"])
+
+
+class QueueMoves(_RowsCase):
+    """What moves while strict_rows() reads, and what the ordinary readers keep of a fetch whose tip was not read (S13)."""
+    # the first COUNT tip lookups of REF inside fetch() time out, as on a loaded host
+    TIP = ("import subprocess, inspect\nm._g1, left = m.Fleet.git, [%d]\n"
+           "def slow_tip(s, *a, **k):\n"
+           "    if a[:1] == ('rev-parse',) and s.ref == %s and inspect.stack()[1].function == 'fetch' and left[0]:\n"
+           "        left[0] -= 1\n        return subprocess.CompletedProcess(a, 124, '', 'timed out')\n"
+           "    return m._g1(s, *a, **k)\nm.Fleet.git = slow_tip\n")
+
+    def test_a_put_flushed_during_the_read(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        ob = self.run_seed / "queue" / "outbox"
+        ob.mkdir(parents=True)
+        (ob / "001.json").write_text(json.dumps({"op": "put", "key": "shop--z", "entry": self.job(9, "z"), "queued_op_at": int(time.time())}))
+        # the real flush, by another process's store, right after the strict fetch of the queue ref
+        out = self.ask(hook="m._f1, done = m.Fleet.fetch, []\n"
+                            "def f(s, *a, **k):\n    sha = m._f1(s, *a, **k)\n"
+                            "    if type(s) is m.Fleet and not done:\n        done.append(1)\n        m.flush(m.Fleet(m.home()), replay=True)\n"
+                            "    return sha\nm.Fleet.fetch = f")
+        self.assertEqual(list(ob.glob("*.json")), [])   # it did land in between
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 9), out)
+        self.assertTrue(self.held(self.ask(hook="m.Fleet.fetch = m._f1"), 9))
+
+    def test_a_kept_put_replayed_by_hand_during_the_read(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        ob = self.run_seed / "queue" / "outbox"
+        put = json.dumps({"op": "put", "key": "shop--z", "entry": self.job(9, "z")})
+        back = "m.os.rename(ob + '/kept/001.json', ob + '/001.json')"
+        # moved back right after the outbox's first listing; kept/ removed too; and kept again by a flush once kept/ was listed
+        for name, one, two in (("moved", back, "pass"), ("folder gone", back + "; m.os.rmdir(ob + '/kept')", "pass"),
+                               ("kept again", back, "m.os.rename(ob + '/001.json', ob + '/kept/001.json')")):
+            with self.subTest(name):
+                (ob / "kept").mkdir(parents=True, exist_ok=True)
+                (ob / "001.json").unlink(missing_ok=True)
+                (ob / "kept" / "001.json").write_text(put)
+                out = self.ask(hook="m._n, ob, done = getattr(m, '_n', m.Checked.names), %r, []\n"
+                                    "def n(s, at, what):\n    got = m._n(s, at, what)\n    at = str(at)\n"
+                                    "    if at.endswith('/outbox') and not done:\n        done.append(1)\n        %s\n"
+                                    "    elif at.endswith('/outbox/kept') and len(done) == 1:\n        done.append(2)\n        %s\n"
+                                    "    return got\nm.Checked.names = n" % (str(ob), one, two))
+                self.assertEqual((ob / "001.json").exists(), name != "kept again")   # it did move in between
+                self.assertEqual([b[0] for b in out["bad"]], ["fleet"])
+                out = self.ask(hook="m.Checked.names = m._n")
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(self.held(out, 9), out)
+
+    def test_a_home_that_is_a_linked_worktree(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        side = self.t / "side"
+        self.git_out(self.fleet, "worktree", "add", "-q", "--detach", str(side), "refs/regatta/queue")
+        self.key.write_text(str(side) + "\n")
+        own = Path((side / ".git").read_text().split("gitdir: ")[1].strip())
+        inside = self.tmp / "there"
+        inside.mkdir()
+        (inside / "f").write_text("")
+        self.assertEqual(self.ask()["bad"], [])
+        for link, to in ((Path(self.fleet) / "shallow", inside / "f"), (Path(self.fleet) / "info" / "grafts", inside / "f"),
+                         (own / "refs" / "bisect", inside)):
+            with self.subTest(link=link.name):
+                link.parent.mkdir(exist_ok=True)
+                link.symlink_to(to)
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+                link.unlink()
+        self.assertTrue(self.held(self.ask(), 1))
+
+    def test_a_home_beside_a_dead_link_of_its_name(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.assertTrue(str(self.fleet).endswith(".git"))
+        beside = Path(str(self.fleet)[:-len(".git")])
+        for to in (self.t / "gone", self.tmp):
+            with self.subTest(to=to.name):
+                beside.symlink_to(to)
+                out = self.ask()
+                beside.unlink()
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(self.held(out, 1))
+
+    def test_a_home_row_a_pending_op_would_change(self):
+        ob, row = self.run_seed / "queue" / "outbox", dict(self.job(3, "p"), state="relayed")
+        ob.mkdir(parents=True)
+        aged = int(time.time()) - 3 * 86400
+        for op in ({"op": "put", "key": "shop--p", "entry": dict(self.job(4, "p"), id="j4"), "queued_op_at": aged},
+                   {"op": "remove", "key": "shop--p", "queued_op_at": int(time.time())},
+                   {"op": "set", "key": "shop--p", "fields": {"session": ""}, "queued_op_at": int(time.time())}):
+            with self.subTest(op=op["op"]):
+                self.seed_ref(self.fleet, {"shop--p": row, "shop--a": self.job(1, "a")}, retired={})
+                (ob / "001.json").write_text(json.dumps(op))
+                out = self.ask()
+                self.assertEqual(out["bad"], [])
+                self.assertFalse(any(e.get("session") == sid(3) for _, _, e in out["rows"]))   # the replay did hide it
+                self.assertTrue(self.held(out, 3), out)
+                self.assertFalse(any(sid(1) in t for t in out["texts"]))   # an untouched row is a row alone
+
+    def test_a_cold_clone_takes_no_template(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        (self.tmp / "tpl" / "info").mkdir(parents=True)
+        (self.tmp / "tpl" / "info" / "from-temp").write_text("x")
+        (self.usr / ".gitconfig").write_text("[init]\n\ttemplateDir = %s\n" % (self.tmp / "tpl"))
+        out = self.ask()
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 1))
+        self.assertEqual(list((self.run_seed / "queue").rglob("from-temp")), [])
+
+    def test_a_local_entry_migrated_during_the_read(self):
+        self.vault()
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.seed_ref(self.good[1][1], {"hush--k": self.job(2, "k", "hush")}, retired={})
+        local = self.here / "vault" / "hush--m.json"
+        local.parent.mkdir()
+        local.write_text(json.dumps(self.job(8, "m", "hush")))
+        out = self.ask(hook="m._s1 = m._strict_fleet\n"
+                            "def sf(c, st, t):\n    got = m._s1(c, st, t)\n"
+                            "    if isinstance(st, m.Scope):\n        m.migrate_local()\n    return got\nm._strict_fleet = sf")
+        self.assertFalse(local.exists())   # it did move in between
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 8), out)
+        self.assertTrue(self.held(self.ask(hook="m._strict_fleet = m._s1"), 8))
+
+    def test_one_unread_tip_ends_no_ordinary_caller(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.seed_ref(self.fleet, {}, retired={}, ref="refs/regatta/hosts")
+        self.ask(hook="m.Hosts(m.home()).fetch()")
+        # one slow lookup is asked again: the put is on the ref, not in the outbox
+        out = self.ask(hook=self.TIP % (1, "m.REF") + "out['did'] = m.Fleet(m.home()).do([{'op': 'put', 'key': 'shop--n', 'entry': %r}], 'a case')\n"
+                            "m.Fleet.git = m._g1" % self.job(5, "n"))
+        self.assertEqual(out["did"], ["queued"])
+        self.assertIn("queue/shop--n.json", self.git_out(self.fleet, "ls-tree", "-r", "--name-only", "refs/regatta/queue"))
+        self.assertEqual(list((self.run_seed / "queue" / "outbox").glob("*.json")), [])
+        # every try unread: the put waits in the outbox, as with a home that does not answer
+        out = self.ask(hook=self.TIP % (99, "m.REF") + "m.time.sleep = lambda s: None\n"
+                            "m.Fleet(m.home()).do([{'op': 'put', 'key': 'shop--o', 'entry': %r}], 'a case')\nm.Fleet.git = m._g1" % self.job(6, "o"))
+        self.assertEqual(len(list((self.run_seed / "queue" / "outbox").glob("*.json"))), 1)
+        # `hosts get` keeps its promise of one JSON object, its rows the last fetched ones
+        out = self.ask(hook=self.TIP % (99, "m.HOSTS_REF") + "buf = io.StringIO()\nwith contextlib.redirect_stdout(buf):\n"
+                            "    out['rc'] = m.cmd_hosts(argparse.Namespace(hosts_verb='get', cached=False, host=None), None)\n"
+                            "out['said'] = json.loads(buf.getvalue())\nm.Fleet.git = m._g1")
+        self.assertEqual((out["rc"], out["said"]["unreadable"]), (0, None))
+        self.assertIn("did not verify", out["said"]["offline"])
+        # the work archive's copy: unread, never empty
+        out = self.ask(hook=self.TIP % (99, "m.HOSTS_REF") + "s = m.Fleet(m.home())\ns.work_copy()\nout['unread'] = s.work_unread\nm.Fleet.git = m._g1")
+        self.assertTrue(out["unread"])
+
+    def test_an_ordinary_read_keeps_its_local_bounds(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")})   # no retired.json: the register's copy is read too
+        self.seed_ref(self.fleet, retired={}, ref="refs/regatta/hosts")
+        out = self.ask(hook="m._c1, seen = m._clone_run, []\n"
+                            "def cr(cmd, **k):\n    seen.append((cmd[2:4], k.get('timeout', 60)))\n    return m._c1(cmd, **k)\n"
+                            "m._clone_run = cr\nm._FRESH.clear()\nm.Fleet(m.home()).view(2)\nout['seen'] = seen[:]\nm._clone_run = m._c1")
+        local = [t for cmd, t in out["seen"] if cmd[0] in ("ls-tree", "show") or cmd == ["cat-file", "--batch"]]
+        self.assertTrue(len(local) > 3 and set(local) == {60}, out["seen"])
+
+    def test_tidys_census_of_a_queue_with_no_register(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")})
+        self.seed_ref(self.fleet, {}, retired={}, ref="refs/regatta/hosts")
+        out = self.ask(hook="m.Fleet(m.home()).fetch()\nm.Hosts(m.home()).fetch()\n"
+                            "ld = importlib.machinery.SourceFileLoader('tidy_census', %r)\n"
+                            "t = importlib.util.module_from_spec(importlib.util.spec_from_loader('tidy_census', ld))\n"
+                            "argv, sys.argv = sys.argv, ['tidy']\nld.exec_module(t)\n"
+                            "(ents, bad, why), hosts = t.cached_state()\nsys.argv = argv\n"
+                            "out['census'] = [sorted(e['qid'] for e in ents), bad]" % str(MOD / "libexec" / "tidy"))
+        self.assertEqual(out["census"], [["fleet:shop--a", "local=open:shop--x"], []])
 
 
 class InUse(Case):

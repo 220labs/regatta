@@ -76,6 +76,22 @@
   environment and `ruff`/`shellcheck` versions independently of `kept` vs `fetched` messages (`tests/test_ci_log.py`,
   run by `test_main_red.sh`).
 
+- node-scratch-tidy-redo S13 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `bin/dispatch-queue` adds internal
+  `strict_rows(temp_root, expected_registry=ANY_REGISTRY, timeout=30)` returning `(rows, texts, failures)`. `Fleet.fetch`
+  now raises `TipUnread` (an `Unreachable` and a `Torn`) on a failed `rev-parse` after a successful fetch instead of
+  returning `""` like an absent remote ref: the lookup is asked twice,
+  then a put defers (another write too, where the last-read queue can still be looked up) and a reader falls back as for
+  a home that does not answer,
+  and the work archive reads as unread, not empty. A strict read takes local queues before shared ones and an outbox
+  before its store's fetch, so an entry another process moves meanwhile is read twice, never missed;
+  strict fetches stand in `/` (outside any temp root), bypass `_DOWN` and `_FRESH`, reject invalid git tree entries
+  before `Fleet.read` can skip them, validate local entries via explicit listing without `glob`, replay checked outbox
+  operations in memory with `fleet_changes`, return raw texts of pending puts/resumes and `kept/*.json` files unparsed, with each home row that replay changed or
+  removed, clone with no git template,
+  and flag nonempty or unreadable orphan outboxes when fleet is off or a scope is gone/local-only. Also fixes S12's
+  `issue [strict-realpath-temp]` and `issue [strict-doubted-twins]` and checks symlinks inside `objects`/`refs`. Ordinary
+  `cmd_list`, `takes_here` and `cmd_claimable` stay unchanged; nothing calls `strict_rows` until S14
+  (`tests/test_scratch_tidy.py`, `QueueRows` and `QueueMoves`).
 - A build chained with `--after` no longer waits for good on a predecessor that merged, on a clone that never fetched the
   commit its entry recorded as `seen` (2026-12-26). A landing that rewrote the branch and deleted its ref leaves that
   commit in no ref, so `landed.py` answered `unknown`, "a tip it was seen at (…) is not here", at every pass on such a

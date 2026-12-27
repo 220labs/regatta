@@ -961,6 +961,11 @@ class Torn(Exception):
     """An entry in the queue does not parse: the queue is unreadable, never empty."""
 
 
+class TipUnread(Unreachable, Torn):
+    """The home answered a fetch, but this clone could not say which commit it brought. Never an absent ref. Both
+    kinds, so a caller that falls back or defers on Unreachable does so here too."""
+
+
 class Refused(Exception):
     def __init__(self, msg, code=2):
         super().__init__(msg)
@@ -1243,6 +1248,18 @@ def lift_ranks(entries, t=None):
 
 # ---- stores: the fleet ref and a node-local folder, one shape ------------------------------------------
 
+_CLONE_CWD = [None]   # strict reads stand outside any temp folder (node-scratch-tidy-redo S13, R2)
+
+
+@contextmanager
+def _strict_cwd(path):
+    was, _CLONE_CWD[0] = _CLONE_CWD[0], path
+    try:
+        yield
+    finally:
+        _CLONE_CWD[0] = was
+
+
 def _env():
     # no GIT_DIR, GIT_INDEX_FILE… a hook or a worktree left set; the transport's own settings stay, or a host
     # whose ssh needs them could fetch the home and never push to it
@@ -1251,6 +1268,8 @@ def _env():
     # info"); a translated git read a missing ref as the home down (the third review's item 8)
     env.update(LC_ALL="C", LANG="C", GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="regatta queue", GIT_AUTHOR_EMAIL="queue@regatta.invalid",
                GIT_COMMITTER_NAME="regatta queue", GIT_COMMITTER_EMAIL="queue@regatta.invalid")
+    if _CLONE_CWD[0]:
+        env["PWD"] = _CLONE_CWD[0]
     return env
 
 
@@ -1301,7 +1320,7 @@ def _clone_run(cmd, input=None, text=True, timeout=60):
     The core's common.run_group kills a new session's group instead; this one takes input, bytes and the group.
     Raises TimeoutExpired as subprocess.run does."""
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text,
-                         env=_clone_env())
+                         env=_clone_env(), **({"cwd": _CLONE_CWD[0]} if _CLONE_CWD[0] else {}))
     try:
         out, err = p.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -1611,22 +1630,26 @@ class Fleet:
         except subprocess.TimeoutExpired:
             return subprocess.CompletedProcess(args, 124, "", "timed out after %d s" % timeout)
 
-    def ensure(self):
+    def ensure(self, timeout=60):
         pending = self.clone.parent / "clone.initializing"
         if (self.clone / "HEAD").exists() and not pending.exists():
             return
         # A cold fetch must not see another caller's partial `git init`, or race its config writes. HEAD alone
         # is not readiness: it may already exist before the initializer has configured the clone.
-        with self.locked():
+        with self.locked(wait=min(75, timeout + 15)):
             if (self.clone / "HEAD").exists() and not pending.exists():
                 return
             pending.write_text("initializing\n")
-            r = subprocess.run(["git", "init", "-q", "--bare", str(self.clone)], capture_output=True, text=True, env=_env())
+            try:
+                r = subprocess.run(["git", "init", "-q", "--bare", "--template=", str(self.clone)], capture_output=True, text=True,
+                                   env=_env(), timeout=timeout, **({"cwd": _CLONE_CWD[0]} if _CLONE_CWD[0] else {}))
+            except subprocess.TimeoutExpired:
+                raise Unreachable("the cache clone timed out initializing")
             if r.returncode:
                 raise Unreachable("the cache clone could not initialize (%s)" % (r.stderr.strip()[-200:] or r.returncode))
             # hook-less on purpose (D6-A): no pre-push here, and nothing a template dir would add
             for k, v in (("core.hooksPath", "/dev/null"), ("gc.auto", "0")):
-                r = self.git("config", k, v)
+                r = self.git("config", k, v, timeout=timeout)
                 if r.returncode:
                     raise Unreachable("the cache clone could not configure %s (%s)" % (k, r.stderr.strip()[-200:] or r.returncode))
             pending.unlink()   # kept on failure, so the next caller repairs an incomplete initialization
@@ -1650,8 +1673,9 @@ class Fleet:
                     raise Unreachable("this host's queue clone is busy (another queue call held it %d s)" % wait)
                 time.sleep(0.2)
 
-    def fetch(self, timeout=30, signals=False):
+    def fetch(self, timeout=30, signals=False, local=60):
         # SIGNALS: every host's waiting signal too, into self.waiting (queue-start-first)
+        # LOCAL bounds the steps that ask no network and once had no bound of the caller's; a strict read lowers it.
         self.waiting = {}
         # 30 s, not a minute: a fetch of one small ref answers in a second or two, and a hanging home cost an
         # enqueue its whole timeout (once: _DOWN; the first review's item 10)
@@ -1659,7 +1683,7 @@ class Fleet:
         if down and time.monotonic() - down[0] < DOWN_S:
             self.offline = down[1]
             raise Unreachable(down[1])
-        self.ensure()
+        self.ensure(timeout=local)
         with self.locked(timeout + 15):
             # the signals' local copies live only inside this lock: a broken one left by a killed reader fails every fetch
             shutil.rmtree(self.clone / WAITING_REF, ignore_errors=True)
@@ -1681,10 +1705,19 @@ class Fleet:
                 self.note(self.ref, None)
             self.settle(dropped, answered, timeout)
             if r.returncode == 0:
+                for _ in range(2):   # asked again, within LOCAL: one slow lookup defers no write and drops no read
+                    tip = self.git("rev-parse", "-q", "--verify", self.ref, timeout=local / 2)
+                    sha = tip.stdout.strip()
+                    if tip.returncode == 0 and sha:
+                        break
+                else:
+                    why = (tip.stderr.strip().splitlines() or ["rev-parse exit %d" % tip.returncode])[-1][:200]
+                    self.offline = why
+                    raise TipUnread("the fetched ref %s did not verify (%s)" % (self.ref, why))
                 self.offline = None
-                return self.git("rev-parse", "-q", "--verify", self.ref).stdout.strip()
+                return sha
             if "couldn't find remote ref" in r.stderr.lower():
-                self.git("update-ref", "-d", self.ref)
+                self.git("update-ref", "-d", self.ref, timeout=local)
                 self.offline = None
                 return ""
         self.offline = (r.stderr.strip().splitlines() or ["git fetch exit %d" % r.returncode])[-1][:200]
@@ -2005,9 +2038,11 @@ class Fleet:
             return ""
         return self.git("rev-parse", "-q", "--verify", self.ref).stdout.strip()
 
-    def read(self, sha, cached=False, timeout=30):
+    def read(self, sha, cached=False, timeout=30, work=True, strict=None):
         # CACHED: SHA is this clone's cached tip, read offline (register_copy then reads the hosts ref's cached tip);
         # otherwise SHA was just fetched, and a register copy that cannot be fetched raises, never reads stale
+        # TIMEOUT bounds the work copy's fetch alone; STRICT, a strict read's own seconds, bounds every call
+        io_t, reg = strict or 60, {"timeout": strict} if strict else {}
         self.retirements = {}
         self.removals = []
         self.leases = {}
@@ -2016,10 +2051,11 @@ class Fleet:
         self.log_base = sha or ""
         self.log_lines = []
         if not sha:
-            self.work_copy(cached, timeout)
+            if work:
+                self.work_copy(cached, timeout)
             return {}
         r = self.git("ls-tree", "-r", "--name-only", sha, "--", "queue/", "retired.json", REMOVALS_FILE, LEASES_FILE,
-                     TUG_FILE, WORK_FILE)
+                     TUG_FILE, WORK_FILE, timeout=io_t)
         if r.returncode != 0:
             # a listing that failed is no empty queue: do() would push over every other host's entries
             # (the second review's item 2)
@@ -2028,16 +2064,17 @@ class Fleet:
         register = "retired.json" in names
         out = {}
         if not names:
-            self.retirements = self.register_copy(cached=cached)
-            self.work_copy(cached, timeout)
+            self.retirements = self.register_copy(cached=cached, **reg)
+            if work:
+                self.work_copy(cached, timeout)
             return out
         # every entry through one `cat-file --batch`, not a process each (the fourth review's item 15):
         # each answer is "<sha> blob <size>\n<bytes>\n", in the order asked, or "<name> missing"
         try:
             b = _clone_run(["git", "--git-dir=%s" % self.clone, "cat-file", "--batch"], text=False,
-                           input="".join("%s:%s\n" % (sha, n) for n in names).encode(), timeout=60)
+                           input="".join("%s:%s\n" % (sha, n) for n in names).encode(), timeout=io_t)
         except subprocess.TimeoutExpired:
-            raise Torn("the entries of %s did not read in 60 s" % sha[:10])
+            raise Torn("the entries of %s did not read in %s s" % (sha[:10], io_t))
         buf, i = b.stdout, 0
         for n in names:
             try:
@@ -2073,11 +2110,12 @@ class Fleet:
             else:
                 out[n[len("queue/"):-len(".json")]] = e
         if not register:
-            self.retirements = self.register_copy(cached=cached)
-        work = common.load_source("queue_work", str(HERE / "runwhy.py"))
-        if not self.work_history:
-            self.work_copy(cached, timeout)
-        self.work_history = work.work_history(self.work_history, out)
+            self.retirements = self.register_copy(cached=cached, **reg)
+        if work:
+            work_mod = common.load_source("queue_work", str(HERE / "runwhy.py"))
+            if not self.work_history:
+                self.work_copy(cached, timeout)
+            self.work_history = work_mod.work_history(self.work_history, out)
         return out
 
     def copy_fetch(self, hs, timeout=30):
@@ -2108,10 +2146,10 @@ class Fleet:
             try:
                 self.work_history = hs.work_at(hs.cached() if old else self.copy_fetch(hs, timeout))
                 return
+            except Unreachable:   # before Torn: a tip that could not be read (TipUnread) is no empty archive
+                self.work_unread = True
             except Torn:
                 return
-            except Unreachable:
-                self.work_unread = True
 
     def read_retirements(self, sha, cached=False):
         if not sha:
@@ -2131,7 +2169,7 @@ class Fleet:
         validate_retirements(rows)
         return rows
 
-    def register_copy(self, cached=False):
+    def register_copy(self, cached=False, timeout=None):
         """The register when the queue ref lacks retired.json: every write of this code writes it, {} included, so a
         commit without it is an older writer's, which rebuilds the root with queue/ alone and erases it (the landing
         review: a retired host claimed again after one old put). Retire and unretire write a copy at the root of the
@@ -2142,11 +2180,11 @@ class Fleet:
         if not cached:
             # a fresh read fetches the copy or raises: a stale cached copy written back as the register would undo the
             # owner's newer word for good (the landing review's narrow round)
-            return hs.register_at(hs.fetch())
+            return hs.register_at(hs.fetch(timeout=timeout or 30, local=timeout or 60), timeout=timeout or 60)
         sha = hs.cached()
         if not sha:
             raise Torn("the queue's retirement register is missing and its copy on the hosts ref does not read")
-        return hs.register_at(sha)
+        return hs.register_at(sha, timeout=timeout or 60)
 
     def write(self, entries, why):
         """The commit of ENTRIES, every step checked (_sha): Unreachable, never an empty sha."""
@@ -2805,7 +2843,7 @@ class Scope(Fleet):
         self.clone = qdir() / "scopes" / self.safe / "clone.git"
         self.outbox_d = qdir() / "scopes" / self.safe / "outbox"
 
-    def register_copy(self, cached=False):
+    def register_copy(self, cached=False, timeout=None):
         # a scope's hosts ref holds the work copy alone, never a register: the fleet's register is the one word on a host (_claim, the sweep)
         return {}
 
@@ -3238,17 +3276,17 @@ class Hosts(Fleet):
             raise Torn("the tree of %s does not list (%s)" % (sha[:10], (err.strip().splitlines() or ["exit %d" % r.returncode])[-1][:160]))
         return [e for e in r.stdout.split(b"\0") if e]
 
-    def register_state(self, sha):
+    def register_state(self, sha, timeout=60):
         """(rows, present): the retirement register's copy at the root of SHA ({}, False when absent);
         Torn when it does not list or parse."""
         if not sha:
             return {}, False
-        r = self.git("ls-tree", sha, "--", "retired.json")
+        r = self.git("ls-tree", sha, "--", "retired.json", timeout=timeout)
         if r.returncode != 0:
             raise Torn("the retirement register's copy does not list")
         if not r.stdout.strip():
             return {}, False
-        r = self.gitb("show", "%s:retired.json" % sha)
+        r = self.gitb("show", "%s:retired.json" % sha, timeout=timeout)
         try:
             # bytes, decoded here: a copy that is no UTF-8 is torn, so put rewrites it (round 2)
             rows = json.loads(r.stdout.decode("utf-8"))
@@ -3258,9 +3296,9 @@ class Hosts(Fleet):
         validate_retirements(rows)
         return rows, True
 
-    def register_at(self, sha):
+    def register_at(self, sha, timeout=60):
         """The retirement register's copy at the root of SHA ({} for none); Torn when it does not read."""
-        return self.register_state(sha)[0]
+        return self.register_state(sha, timeout=timeout)[0]
 
     def work_at(self, sha):
         """Validated first observations at this store's hosts ref; absent is empty, unread is never empty: Unreachable
@@ -5607,6 +5645,49 @@ class Checked:
         if self._login:
             raise Doubt(self._login)
 
+    def _in_root(self, path):
+        r = self.root.rstrip("/")
+        return path == r or path.startswith(r + "/")
+
+    def _overlaps_root(self, path):
+        """True if resolved directory PATH equals, lies under, or is an ancestor of self.root."""
+        r, p = self.root.rstrip("/") or "/", path.rstrip("/") or "/"
+        return p == r or p.startswith(r + "/") or r == "/" or r.startswith(p.rstrip("/") + "/")
+
+    def tree_links(self, folder, what):
+        """Walk FOLDER without following unchecked links or entering/spanning ROOT."""
+        got = self.find(folder, what)
+        if got is None:
+            return
+        if not stat.S_ISDIR(got[1].st_mode):
+            raise Doubt("%s is no folder" % what)
+        if self._overlaps_root(got[0]):
+            raise Doubt("%s leads into the temp folder" % what)
+        seen, todo = {(got[1].st_dev, got[1].st_ino)}, [got[0]]
+        while todo:
+            cur = todo.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for e in it:
+                        p = os.path.join(cur, e.name)
+                        if e.is_symlink():
+                            t = self.find(p, what)
+                            if t is None:
+                                raise Doubt("%s is behind a link that leads nowhere" % what)
+                            nxt, st = t if stat.S_ISDIR(t[1].st_mode) else (None, None)
+                        elif e.is_dir(follow_symlinks=False):
+                            nxt, st = p, e.stat(follow_symlinks=False)
+                        else:
+                            continue
+                        if nxt:
+                            if self._overlaps_root(nxt):
+                                raise Doubt("%s leads into the temp folder" % what)
+                            if (st.st_dev, st.st_ino) not in seen:
+                                seen.add((st.st_dev, st.st_ino))
+                                todo.append(nxt)
+            except OSError as x:
+                raise Doubt("%s does not read (%s)" % (what, x.strerror))
+
     def borrows(self, objects, what):
         """Doubt where an object store, or one it borrows from, is not there or is in ROOT."""
         todo, seen = [objects], set()
@@ -5614,6 +5695,7 @@ class Checked:
             at = self.folder(todo.pop(), what)
             if at not in seen:
                 seen.add(at)
+                self.tree_links(at, what)
                 rows = (self.data(os.path.join(at, "info", "alternates"), what) or b"").splitlines()
                 todo += [os.path.join(at, os.fsdecode(l)) for l in rows if l.strip() and not l.startswith(b"#")]
 
@@ -5638,22 +5720,185 @@ class Checked:
         self.config(os.path.join(at, "config.worktree"), what)
         if objects:   # git takes a folder without either for no repository, and reads the next name
             self.folder(os.path.join(top, "refs"), what)
+            self.tree_links(os.path.join(top, "refs"), what)
             self.borrows(os.path.join(top, "objects"), what)
+            for name in ("packed-refs", "shallow", "info/grafts"):
+                self.find(os.path.join(top, name), what)
+            if at != top:   # a linked worktree keeps refs of its own
+                self.tree_links(os.path.join(at, "refs"), what)
         return at, top
 
-    def places(self, url, what):
-        """The paths a repository on this host may be at by URL, in git's own order; none for another host's. None is in ROOT."""
+    def _file_path(self, url, what):
+        """POSIX local path of a file:// URL: percent-decode after file://, then strip any authority before the first /."""
+        rest = urllib.parse.unquote(url[len("file://"):], errors="surrogateescape")
+        slash = rest.find("/")
+        if slash < 0:
+            raise Doubt("%s has an address git does not read by itself" % what)
+        return rest[slash:]
+
+    def candidates(self, url, what):
+        """The local paths git tries for URL in order, or [] for another host's address; Doubt on a remote helper."""
         if re.match(r"[A-Za-z0-9+.-]*::", url):
             raise Doubt("%s has an address git does not read by itself" % what)
+        if url.lower().startswith("file:") and not url.lower().startswith("file://"):
+            raise Doubt("%s has an address git does not read by itself" % what)
         if url.lower().startswith("file://"):
-            url = urllib.parse.unquote(url[len("file://"):], errors="surrogateescape")
-            url = url if url.startswith("/") else "//" + url
+            url = self._file_path(url, what)
         elif re.match(r"[A-Za-z][A-Za-z0-9+.-]*://|[^/]*:", url):
             return []
         url = url.rstrip("/") or "/"   # as git does before it tries each
-        out = [url + "/.git", url, url + ".git/.git", url + ".git"]
+        return [url + "/.git", url, url + ".git/.git", url + ".git"]
+
+    def places(self, url, what):
+        """The paths a repository on this host may be at by URL, in git's own order; none for another host's. None is in ROOT."""
+        out = self.candidates(url, what)
         for path in out:
             self.find(path, what)
+        return out
+
+    def _resolve_path(self, path, what):
+        """Resolve absolute PATH like os.path.realpath without ever entering ROOT."""
+        if "\x00" in path or not os.path.isabs(path):
+            raise Doubt("%s is named by no whole path" % what)
+        try:
+            os.fsencode(path)
+        except UnicodeEncodeError:
+            raise Doubt("%s is named by no whole path" % what)
+        parts = lambda p: [n for n in reversed(p.split("/")) if n not in ("", ".")]
+        at, left, linked, hops, absent = "/", parts(path), None, 0, 0
+        try:
+            while left:
+                name = left.pop()
+                new = os.path.dirname(at) if name == ".." else os.path.join(at, name)
+                if self._in_root(new):
+                    raise Doubt("%s leads into the temp folder" % what)
+                if absent:
+                    absent += -1 if name == ".." else 1
+                    at = new
+                    continue
+                try:
+                    st = os.lstat(new)
+                except FileNotFoundError:
+                    if linked is not None and len(left) >= linked:
+                        raise Doubt("%s is behind a link that leads nowhere" % what)
+                    absent, at = 1, new
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    hops, to = hops + 1, os.readlink(new)
+                    if hops > 40:
+                        raise Doubt("%s is behind links that go round" % what)
+                    linked = len(left) if linked is None else min(linked, len(left))
+                    left += parts(to)
+                    at = "/" if to.startswith("/") else at
+                    continue
+                if left and not stat.S_ISDIR(st.st_mode):
+                    raise Doubt("%s lies below what is no folder" % what)
+                at = new
+        except (OSError, ValueError) as x:
+            raise Doubt("%s does not read (%s)" % (what, getattr(x, "strerror", None) or type(x).__name__))
+        return at
+
+    def safe_key(self, url, what):
+        """url_key(URL) computed without calling os.path.realpath on any unchecked path."""
+        u = whole = str(url or "").strip().rstrip("/")
+        if u.endswith(".git"):
+            u = u[:-4]
+        m = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?(/.*)?$", u, re.I)
+        if m and not u.lower().startswith("file:"):
+            return ("%s%s" % (m.group(1), (m.group(2) or "").rstrip("/"))).lower()
+        m = re.match(r"^(?:[^@/]+@)?([^/:]+):(?!/)(.+)$", u)
+        if m:
+            return ("%s/%s" % (m.group(1), m.group(2).lstrip("/"))).lower()
+        m = re.match(r"^(?:[^@/]+@)?([^/:]+):(/.+)$", u)
+        if m and m.group(1).lower() != "file":
+            return ("%s/%s" % (m.group(1), m.group(2).lstrip("/"))).lower()
+        u = whole   # a local path is resolved as written: a neighbour of the same name without `.git` is not looked at
+        if u.lower().startswith("file://"):
+            u = self._file_path(u, what)
+        if "\x00" in u:
+            raise Doubt("%s is named by no whole path" % what)
+        try:
+            os.fsencode(u)
+        except UnicodeEncodeError:
+            raise Doubt("%s is named by no whole path" % what)
+        p = os.path.expanduser(u)
+        if not os.path.isabs(p):
+            raise Doubt("%s is named by no whole path" % what)
+        real = self._resolve_path(p, what)
+        return (real[:-4].rstrip("/") or "/") if real.endswith(".git") else real
+
+    def _may_name_root(self, url, what):
+        """True if URL spells or resolves through any link into ROOT, loops, or has an indeterminate ancestor."""
+        if self._in_root(url) or self.root.rstrip("/") + "/" in url:
+            return True
+        try:
+            paths = self.candidates(url, what)
+        except Doubt:
+            return True
+        if not paths:
+            return False
+        path = paths[1]
+        if "\x00" in path or not os.path.isabs(path):
+            return True
+        parts = lambda p: [n for n in reversed(p.split("/")) if n not in ("", ".")]
+        at, left, hops = "/", parts(path), 0
+        try:
+            while left:
+                name = left.pop()
+                new = os.path.dirname(at) if name == ".." else os.path.join(at, name)
+                if self._in_root(new):
+                    return True
+                try:
+                    st = os.lstat(new)
+                except FileNotFoundError:
+                    at = new
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    hops, to = hops + 1, os.readlink(new)
+                    if hops > 40:
+                        return True
+                    left += parts(to)
+                    at = "/" if to.startswith("/") else at
+                    continue
+                if left and not stat.S_ISDIR(st.st_mode):
+                    return False
+                at = new
+        except (OSError, ValueError):
+            return True
+        return False
+
+    def may_be(self, url, what):
+        """Every repository spelling URL may stand for when source() doubted it, each candidate checked alone, nothing in ROOT."""
+        out = set()
+        def scan(u):
+            try:
+                paths = self.candidates(u, what)
+            except Doubt:
+                return
+            for p in paths:
+                try:
+                    got = self.find(p, what)
+                    if got is not None:
+                        out.add(got[0])
+                        r = self.repo(p, what)
+                        if r is not None:
+                            out.add(r[1])
+                except Doubt:
+                    pass
+            try:
+                out.add(self.safe_key(u, what))
+            except Doubt:
+                pass
+        scan(url)
+        if not self._may_name_root(url, what):
+            try:
+                self.login()
+                rc, got = self.git("/", what, "ls-remote", "--get-url", "--", url)
+                to = got[:-1]
+                if rc == 0 and to.strip() and "\n" not in to and to != url:
+                    scan(to)
+            except Doubt:
+                pass
         return out
 
     def source(self, url, clone, what):
@@ -5661,11 +5906,12 @@ class Checked:
         are applied, as the fetch applies them. A repository on this host is looked at first."""
         its, at = "a queue's cache clone", []
         self.login()
+        self.tree_links(clone, its)
         if self.find(os.path.join(clone, "HEAD"), its) is not None:
             self.repo(clone, its, objects=True)
             at = ["--git-dir", clone]   # as the fetch spells it: a condition on a repository's path may be written for a link
         else:   # the queue makes it anew, around what is there
-            self.find(os.path.join(clone, "refs"), its)
+            self.find(os.path.join(clone, "packed-refs"), its)
             left = [self.find(os.path.join(clone, n), its) for n in ("config", "commondir", os.path.join("objects", "info", "alternates"))]
             if any(left) or self.login_turns:
                 raise Doubt("%s is not made yet, and may read another address" % its)
@@ -5681,7 +5927,7 @@ class Checked:
             got = self.repo(path, what, objects=True)
             if got is not None:
                 return got[1]
-        return url_key(to)
+        return self.safe_key(to, what)
 
 
 def strict_home(c):
@@ -5754,17 +6000,13 @@ def strict_scope(c, name, reg):
     return st
 
 
-def strict_stores(temp_root, expected_registry=ANY_REGISTRY):
-    """([store], [(store id, why)]): stores()'s own, in its order, and each it may lack. No answer is one to remove by where the
-    second list holds a row; `scope=*` and `local=*` say that not even their names are known. TEMP_ROOT: no git runs on, and
-    nothing is read of, what is in it. EXPECTED_REGISTRY: the read_registry() dict (or None) the caller chose by. A store that is
-    returned was not asked anything yet."""
-    c, good, bad, fleet, known, read, named = Checked(temp_root), [], [], set(), True, [], []
+def _strict_stores(c, expected_registry=ANY_REGISTRY):
+    good, bad, fleet, known, read, named = [], [], set(), True, [], []
     try:
         url = strict_home(c)
         if url:
             st = Fleet(url)
-            fleet = {c.source(url, str(st.clone), "the queue's home"), url_key(url)}
+            fleet = {c.source(url, str(st.clone), "the queue's home"), c.safe_key(url, "the queue's home")}
             good.append(st)
     except Doubt as x:
         known = False
@@ -5783,13 +6025,14 @@ def strict_stores(temp_root, expected_registry=ANY_REGISTRY):
             st, what = strict_scope(c, name, reg), "a scope's queue_repo"
             if st is None:
                 continue
-            at = {url_key(st.url)}   # as scope_stores() compares it
+            at = set()   # populated only once source() or may_be() accepts the address outside ROOT
             named.append((st, at))   # one doubted below may still be another scope's
             try:
                 at.add(c.source(st.url, str(st.clone), what))   # as it is fetched
+                at.add(c.safe_key(st.url, what))   # as scope_stores() compares it
                 read.append((st, at))
             except Doubt:   # which repository it is stays unknown: each it may be counts
-                at.update(got[0] for got in (c.find(p, what) for p in c.places(st.url, what)) if got)
+                at.update(c.may_be(st.url, what))
                 raise
         except (Doubt, OSError, ValueError, RuntimeError) as x:   # the last three: the core's own look at an odd path
             bad.append((key, str(x) if isinstance(x, Doubt) else "a scope's queue_repo does not read"))
@@ -5818,6 +6061,303 @@ def strict_stores(temp_root, expected_registry=ANY_REGISTRY):
         except Doubt as x:
             bad.append(("local=" + name, str(x)))
     return good, bad
+
+
+def strict_stores(temp_root, expected_registry=ANY_REGISTRY):
+    """([store], [(store id, why)]): stores()'s own, in its order, and each it may lack. No answer is one to remove by where the
+    second list holds a row; `scope=*` and `local=*` say that not even their names are known. TEMP_ROOT: no git runs on, and
+    nothing is read of, what is in it. EXPECTED_REGISTRY: the read_registry() dict (or None) the caller chose by. A store that is
+    returned was not asked anything yet."""
+    return _strict_stores(Checked(temp_root), expected_registry)
+
+
+STRICT_OPS = frozenset({
+    "canary", "retire", "unretire", "redrive", "put", "resume", "claim", "start", "expire-reservation", "takeover",
+    "settle", "prove", "cancel", "unpark", "finish-result", "unland", "branch-gone", "expire", "land", "set",
+    "refuse", "requeue", "remove",
+})
+STRICT_META = (b"retired.json", REMOVALS_FILE.encode("ascii"), LEASES_FILE.encode("ascii"), TUG_FILE.encode("ascii"), WORK_FILE.encode("ascii"))
+
+
+def _check_entry(entry, what):
+    """Q4: object with nonempty string state and branch, and nonempty string job_id if present."""
+    if not isinstance(entry, dict) or any(not isinstance(entry.get(f), str) or not entry[f].strip() for f in ("state", "branch")):
+        raise Doubt("%s is invalid" % what)
+    if "job_id" in entry and (not isinstance(entry["job_id"], str) or not entry["job_id"].strip()):
+        raise Doubt("%s has an invalid job id" % what)
+
+
+def _check_op(op, what):
+    """Q5: known operation with valid key and required per-op payload checked before replay."""
+    nstr = lambda v: isinstance(v, str) and bool(v.strip())
+    nnum = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    kind = op.get("op") if isinstance(op, dict) else None
+    if not isinstance(kind, str) or kind not in STRICT_OPS:
+        raise Doubt("%s has an unknown or missing operation" % what)
+    if op.get("cond") is not None and not isinstance(op["cond"], dict):
+        raise Doubt("%s has a malformed condition" % what)
+    if kind not in ("canary", "retire", "unretire"):
+        key = op.get("key")
+        if not nstr(key) or "/" in key or "\0" in key:
+            raise Doubt("%s has an invalid key" % what)
+    if kind == "put":
+        _check_entry(op.get("entry"), "%s put entry" % what)
+    elif kind == "resume":
+        if not (nstr(op.get("branch")) and nstr(op.get("copy_id")) and nstr(op.get("repo"))):
+            raise Doubt("%s has a malformed resume" % what)
+        if op.get("fallback") is not None:
+            _check_entry(op.get("fallback"), "%s resume entry" % what)
+    elif kind == "set" and not isinstance(op.get("fields"), dict):
+        raise Doubt("%s has a set without fields" % what)
+    elif kind == "claim" and not (nstr(op.get("host")) and nnum(op.get("at"))):
+        raise Doubt("%s has a malformed claim" % what)
+    elif kind == "refuse" and not (nstr(op.get("host")) and nnum(op.get("at")) and isinstance(op.get("why"), str)):
+        raise Doubt("%s has a malformed refuse" % what)
+    elif kind == "requeue" and not (nstr(op.get("host")) and nnum(op.get("at"))):
+        raise Doubt("%s has a malformed requeue" % what)
+    elif kind in ("retire", "unretire"):
+        rec = op.get("record")
+        if not (nstr(op.get("host")) and isinstance(rec, dict) and nnum(rec.get("at"))
+                and all(isinstance(rec.get(f), str) for f in ("who", "why", "from"))):
+            raise Doubt("%s has a malformed retirement" % what)
+    elif kind == "redrive":
+        rd = redrive_lib()
+        acts = tuple(rd.BOOK) + ("card", "close")
+        if not (op.get("act") in acts and op.get("by") in rd.BY and op.get("actor") == op.get("by")
+                and set(op) <= rd.KEYS and nnum(op.get("at")) and _whole(op.get("at")) > 0
+                and isinstance(op.get("rid"), str) and re.fullmatch(r"[0-9a-f]{32}", op["rid"])
+                and nstr(op.get("job_id")) and nstr(op.get("host"))
+                and ("for_act" not in op or (op.get("act") == "close" and op["for_act"] == "card"))):
+            raise Doubt("%s has a malformed redrive" % what)
+    elif kind == "canary" and not (nstr(op.get("breaker_host")) and nstr(op.get("breaker_kind")) and isinstance(op.get("ok"), bool)):
+        raise Doubt("%s has a malformed canary" % what)
+    elif kind == "settle" and not nstr(op.get("outcome")):
+        raise Doubt("%s has a malformed settle" % what)
+    elif kind == "finish-result" and not (isinstance(op.get("n"), int) and not isinstance(op.get("n"), bool)):
+        raise Doubt("%s has a malformed finish result" % what)
+    elif kind == "land" and not (isinstance(op.get("proof"), dict) and isinstance(op.get("finish"), dict)):
+        raise Doubt("%s has a malformed land" % what)
+    elif kind == "prove" and op.get("proof") is not None and not isinstance(op["proof"], dict):
+        raise Doubt("%s has a malformed prove" % what)
+
+
+def _ls_tree(st, obj, timeout, what):
+    r = st.gitb("ls-tree", "-z", obj, timeout=timeout)
+    if r.returncode != 0:
+        raise Doubt("%s tree did not list" % what)
+    out = []
+    for rec in r.stdout.split(b"\0"):
+        if not rec:
+            continue
+        meta, sep, name = rec.partition(b"\t")
+        bits = meta.split()
+        if not sep or len(bits) != 3:
+            raise Doubt("%s tree is malformed" % what)
+        out.append((bits[0], bits[1], bits[2], name))
+    return out
+
+
+def _strict_tree(st, sha, timeout, what):
+    """Reject invalid tree entries in SHA before Fleet.read can skip them; returns expected queue keys."""
+    qtree = None
+    for mode, kind, oid, name in _ls_tree(st, sha, timeout, what):
+        if name == b"queue":
+            if (mode, kind) != (b"040000", b"tree") or qtree is not None:
+                raise Doubt("%s tree has an invalid queue entry" % what)
+            qtree = oid.decode("ascii", "replace")
+        elif name in STRICT_META and (mode, kind) != (b"100644", b"blob"):
+            raise Doubt("%s tree has an invalid metadata entry" % what)
+    if qtree is None:
+        return set()
+    keys = set()
+    for mode, kind, _, raw in _ls_tree(st, qtree, timeout, what):
+        try:
+            name = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Doubt("%s tree has an invalid entry" % what)
+        if (mode, kind) != (b"100644", b"blob") or not name.endswith(".json") or name == ".json" \
+                or any(ch in name for ch in ("/", "\n", "\r", "\0")) or name[:-len(".json")] in keys:
+            raise Doubt("%s tree has an invalid entry" % what)   # a name held twice too: Fleet.read keeps the last alone
+        keys.add(name[:-len(".json")])
+    return keys
+
+
+def _read_outbox(c, ob_dir, what, orphan=False):
+    """Read direct *.json ops and kept/*.json texts from OB_DIR once, without glob or flush. ORPHAN: fail if any *.json exists."""
+    got = c.find(str(ob_dir), what)
+    if got is None:
+        return [], []
+    if not stat.S_ISDIR(got[1].st_mode):
+        raise Doubt("%s is no folder" % what)
+    top, ops, texts = got[0], [], []
+    seen = c.names(top, what)
+    for name in list(seen):
+        if not name.endswith(".json"):
+            continue
+        if orphan:
+            raise Doubt("%s has pending work with no store" % what)
+        raw = c.data(os.path.join(top, name), what)
+        if raw is None:
+            raise Doubt("%s lost an entry before it was read" % what)
+        try:
+            text = raw.decode("utf-8")
+            op = json.loads(text)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise Doubt("%s has a torn file" % what)
+        _check_op(op, what)
+        ops.append(op)
+        if op["op"] in ("put", "resume"):
+            texts.append(text)
+    kgot = c.find(os.path.join(top, "kept"), what)
+    if kgot is not None:
+        if not stat.S_ISDIR(kgot[1].st_mode):
+            raise Doubt("%s's kept folder is no folder" % what)
+        kept = c.names(kgot[0], what)
+        seen += kept
+        for name in kept:
+            if not name.endswith(".json"):
+                continue
+            if orphan:
+                raise Doubt("%s has kept work with no store" % what)
+            raw = c.data(os.path.join(kgot[0], name), what)
+            if raw is None:
+                raise Doubt("%s lost a kept file before it was read" % what)
+            texts.append(raw.decode("utf-8", "replace"))
+    # a person's replay moves a kept file back to the top folder, listed before it (and may remove kept/), and a flush may
+    # keep it again: in neither read unless both are listed once more. A file moves under its own name
+    kgot = c.find(os.path.join(top, "kept"), what)
+    if any(n.endswith(".json") and n not in seen for n in c.names(top, what) + (c.names(kgot[0], what) if kgot is not None else [])):
+        raise Doubt("%s changed while it was read" % what)
+    return ops, texts
+
+
+def _strict_fleet(c, st, timeout):
+    """Freshly fetch and read a Fleet or Scope store and replay its checked outbox in memory."""
+    what = "a scope's queue store" if isinstance(st, Scope) else "the queue store"
+    ob_what = "a scope's queue outbox" if isinstance(st, Scope) else "the queue outbox"
+    c.tree_links(str(st.clone), "a queue's cache clone")
+    for p in (st.clone.parent / "clone.lock", st.clone.parent / "clone.initializing",
+              st.clone.parent / "clone.dropped.json", st.clone / "FETCH_HEAD", st.clone / "packed-refs",
+              st.clone / "packed-refs.lock"):
+        got = c.find(str(p), "a queue's cache clone")
+        if got is not None and not stat.S_ISREG(got[1].st_mode):
+            raise Doubt("a queue's cache clone has an invalid file")
+    deadline = time.monotonic() + timeout
+    def left():
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise Doubt("%s timed out" % what)
+        return rem
+    # the outbox before the fetch: another process's flush pushes a put and unlinks its file without a lock, so a put
+    # that lands in between is then in both reads; the other order finds it in neither
+    ops, texts = _read_outbox(c, st.outbox_d if isinstance(st, Scope) else outbox_dir(), ob_what)
+    key, prev_down = st.down_key(), _DOWN.pop(st.down_key(), None)
+    try:
+        with _strict_cwd("/"):
+            rem = left()
+            sha = st.fetch(timeout=rem, local=rem)
+            if sha:
+                if not SHA.fullmatch(sha):
+                    raise Doubt("%s is torn" % what)
+                expected = _strict_tree(st, sha, left(), what)
+                entries = st.read(sha, work=False, strict=left())
+                if set(entries) != expected:
+                    raise Doubt("%s tree did not match what was read" % what)
+            else:
+                st.retirements, st.removals, entries = {}, [], {}
+    except Unreachable:
+        raise Doubt("%s did not answer" % what)
+    except Torn:
+        raise Doubt("%s is torn" % what)
+    except (OSError, ValueError, RecursionError):
+        raise Doubt("%s did not read" % what)
+    finally:
+        if prev_down is None:
+            _DOWN.pop(key, None)
+        else:
+            _DOWN[key] = prev_down
+    for e in entries.values():
+        _check_entry(e, what + " entry")
+    if ops:
+        # the home still holds each row a pending op would change, and flush may never apply that op (a put past
+        # OUTBOX_TTL): what the replay changes or removes is returned as text too, so its session is never lost
+        held = {k: json.dumps(e, sort_keys=True, ensure_ascii=False) for k, e in entries.items()}
+        try:
+            res, _, _ = fleet_changes(entries, ops, st.retirements, st.removals)
+        except (Exception, RecursionError):   # noqa: BLE001  # cq: broad-except any malformed op replay fails closed as Doubt
+            raise Doubt("%s failed to replay" % ob_what)
+        if any(isinstance(r, str) and r.startswith(("unknown op ", "refused: it does not read", "refused: malformed")) for _, r in res):
+            raise Doubt("%s failed to replay" % ob_what)
+        for e in entries.values():
+            _check_entry(e, what + " entry")
+        texts += [t for k, t in held.items() if k not in entries or json.dumps(entries[k], sort_keys=True, ensure_ascii=False) != t]
+    return [(st, k, e) for k, e in entries.items()], texts
+
+
+def _strict_local(c, st):
+    """Read direct *.json entries from a Local store via explicit listing, without glob."""
+    what, top, out = "a local queue", c.folder(str(st.dir), "a local queue"), []
+    for name in c.names(top, what):
+        if not name.endswith(".json"):
+            continue
+        key = name[:-len(".json")]
+        raw = c.data(os.path.join(top, name), what) if key else None
+        if not key or raw is None:
+            raise Doubt("%s lost an entry before it was read" % what if key else "%s has an entry with no key" % what)
+        try:
+            entry = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise Doubt("%s has a torn entry" % what)
+        _check_entry(entry, what + " entry")
+        out.append((st, key, entry))
+    return out
+
+
+def strict_rows(temp_root, expected_registry=ANY_REGISTRY, timeout=30):
+    """([(store, key, entry)], [text], [(store id, why)]): strict_stores()'s entries across all states with checked
+    outboxes replayed in memory, the texts (every pending put/resume and kept/*.json file, raw, and each home row a
+    replay changed or removed, as the home holds it), and every store or orphan outbox that could not be trusted.
+    Never reads _DOWN, _FRESH or cached views, never flushes, and runs no git inside TEMP_ROOT. TIMEOUT is each shared store's budget, the wait for its clone's lock included: it bounds each git call
+    and is asked between the steps, so a busy store may fail as timed out, and may take several times it to fail.
+    Internal for scratch-tidy; no queue CLI or ordinary caller uses it."""
+    c = Checked(temp_root)
+    good, bad = _strict_stores(c, expected_registry)
+    out, texts = [], []
+    # local queues first: migrate_local() puts an entry on a shared store, then drops its local file, so an entry that
+    # moves in between is read twice, never missed
+    for st in sorted(good, key=lambda s: isinstance(s, Fleet)):
+        try:
+            if isinstance(st, Fleet):
+                rs, ts = _strict_fleet(c, st, timeout)
+                out.extend(rs)
+                texts.extend(ts)
+            else:
+                out.extend(_strict_local(c, st))
+        except Doubt as x:
+            bad.append((st.name, str(x)))
+    bad_ids = {sid for sid, _ in bad}
+    if not any(open_fleet(s) for s in good) and "fleet" not in bad_ids:
+        try:
+            _read_outbox(c, outbox_dir(), "the queue outbox", orphan=True)
+        except Doubt as x:
+            bad.append(("fleet", str(x)))
+    if "scope=*" not in bad_ids:
+        try:
+            sgot = c.find(str(qdir() / "scopes"), "the scopes' queue folder")
+            markers = c.names(sgot[0], "the scopes' queue folder") if sgot is not None else []
+        except Doubt as x:
+            markers = []
+            bad.append(("scope=*", str(x)))
+        selected = {st.safe for st in good if isinstance(st, Scope)}
+        for marker in markers:
+            sid = "scope=" + marker
+            if marker not in selected and sid not in bad_ids:
+                try:
+                    _read_outbox(c, os.path.join(c.folder(os.path.join(sgot[0], marker), "a scope's queue folder"), "outbox"),
+                                 "a scope's queue outbox", orphan=True)
+                except Doubt as x:
+                    bad.append((sid, str(x)))
+    return out, texts, bad
 
 
 def store_of(name):
