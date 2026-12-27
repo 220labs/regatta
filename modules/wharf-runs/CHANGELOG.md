@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- ship-priority S1 (2026-12-27): every write of a queue store, the fleet's and a scope's, carries `ships.json`, the file
+  that will hold each ship's priority word, byte for byte (a torn one too, read as no rows by `ship_doc`), and the queue
+  protocol is 5 (`SHIPS_PROTOCOL`), so a later step can tell a host whose write would drop it. Nothing writes a row yet
+  and no rank changes (`tests/test_ships_file.py`).
 - agy-window-spread (2026-12-27, logbook #6765): on a builder without `accounts.json`, a new Antigravity build passes over
   a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
   to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails

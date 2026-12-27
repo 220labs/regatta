@@ -720,15 +720,18 @@ LEASES_FILE = "leases.json"
 WORK_FILE = "work.json"     # work-sizing S2: first planned observations, on the queue ref and beside hosts/
 LEASE_KEEP = 60 * 24 * 3600
 TUG_FILE = "tug.json"   # the receipts of the tug's published verdicts, at the ref's root (tugpublish.py)
+SHIPS_FILE = "ships.json"   # ship-priority: each ship's priority word, at each store's ref's root (ship_doc)
 # the queue's protocol, which lighthouse's `hosts sample` puts in each host's row (`features` prints it): 1 is this
 # moves log; 2 is S2's reducer (the ledger's states, settle, the put rules, the removal gate), which reads and keeps a
 # ledger entry. The ledger's fields are written only once every live host's row reads LEDGER_PROTOCOL (ledger_ready):
 # 3, S3's, whose callers settle. A host on 2 still ends a run by `remove`, which the gate refuses for a ledger entry not
 # done, so a switch at 2 would leave every ledger entry's run held for good once the last host updated (S2's build).
-# 3 (S3): every road that ends a lease or takes an entry off the queue settles a ledger entry first. This code speaks 4
-# (queue-root-cause S29): its writes carry tug.json, the tug's receipts, which older code's root drops; the file is
-# first written once every live host's row reads TUG_PROTOCOL
-QUEUE_PROTOCOL = 4
+# 3 (S3): every road that ends a lease or takes an entry off the queue settles a ledger entry first. 4 (queue-root-cause
+# S29): its writes carry tug.json, the tug's receipts, which older code's root drops; the file is first written once
+# every live host's row reads TUG_PROTOCOL. This code speaks 5 (ship-priority S1): its writes carry ships.json the same
+# way, and nothing writes a row there until every live host's row reads SHIPS_PROTOCOL
+QUEUE_PROTOCOL = 5
+SHIPS_PROTOCOL = 5
 TUG_PROTOCOL = 4
 LEDGER_PROTOCOL = 3
 OUTBOX_TTL = 24 * 3600   # a put still unsent after a day is kept aside with a card, never replayed onto a branch that moved on
@@ -1606,6 +1609,7 @@ class Fleet:
         self.removals = []          # S14: removals.jsonl on the queue ref, the departures any host reads
         self.leases = {}            # S1: leases.json, each key's high-water lease number {key: {n, at}}
         self.tug = ("", b"")        # queue-root-cause S29: tug.json's (blob id, bytes), carried by blob, never judged here
+        self.ships = ("", b"")      # ship-priority S1: ships.json's (blob id, bytes), carried the same way (ship_doc reads it)
         self.work_history = {}      # S2: first work observations survive entry removal and reseeds on other hosts
         self.work_unread = False    # the ref lacks work.json and the hosts copy did not read: write() must not stand in for it
         self.copy_down = None       # (monotonic, why) of the copy's failed fetch (copy_fetch); each do() asks again
@@ -2052,6 +2056,7 @@ class Fleet:
         self.removals = []
         self.leases = {}
         self.tug = ("", b"")
+        self.ships = ("", b"")
         self.work_history, self.work_unread = {}, False
         self.log_base = sha or ""
         self.log_lines = []
@@ -2060,7 +2065,7 @@ class Fleet:
                 self.work_copy(cached, timeout)
             return {}
         r = self.git("ls-tree", "-r", "--name-only", sha, "--", "queue/", "retired.json", REMOVALS_FILE, LEASES_FILE,
-                     TUG_FILE, WORK_FILE, timeout=io_t)
+                     TUG_FILE, SHIPS_FILE, WORK_FILE, timeout=io_t)
         if r.returncode != 0:
             # a listing that failed is no empty queue: do() would push over every other host's entries
             # (the second review's item 2)
@@ -2101,6 +2106,9 @@ class Fleet:
                     continue
                 if n == TUG_FILE:
                     self.tug = (head[0].decode("ascii"), body)
+                    continue
+                if n == SHIPS_FILE:
+                    self.ships = (head[0].decode("ascii"), body)
                     continue
                 if n == WORK_FILE:
                     self.work_history = work_rows(body)   # advisory, as the leases: never Torn; the next write rebuilds it
@@ -2232,6 +2240,8 @@ class Fleet:
             top.append("100644 blob %s\t%s" % (blob, LEASES_FILE))
         if self.tug[0]:
             top.append("100644 blob %s\t%s" % (self.tug[0], TUG_FILE))
+        if self.ships[0]:
+            top.append("100644 blob %s\t%s" % (self.ships[0], SHIPS_FILE))
         if self.work_history and not self.work_unread:
             blob = _sha(self.git("hash-object", "-w", "--no-filters", "--stdin",
                                  input=json.dumps(self.work_history, sort_keys=True) + "\n"), "the work history")
@@ -2755,6 +2765,17 @@ def tug_doc(s: Any) -> dict[str, Any]:
         return tugpublish().parse(s.tug[1])
     except ValueError as x:
         raise Torn("%s in the %s store does not read (%s)" % (TUG_FILE, s.name, x))
+
+
+def ship_doc(s: Any) -> dict[str, Any]:
+    """The ships.json document of S's last read. {} for no file and for one that does not parse, whose bytes every write
+    still carries (Fleet.write): a torn record holds no put and is never erased by one. Read with entries() or
+    read(fetch()) first: a view() answered from _FRESH reads no file, so a new store's pair is still empty."""
+    try:
+        d = json.loads(s.ships[1].decode("utf-8")) if s.ships[1] else {}
+    except (ValueError, RecursionError):
+        return {}
+    return d if isinstance(d, dict) else {}
 
 
 def round_minted(ops, entries):
@@ -6106,7 +6127,8 @@ STRICT_OPS = frozenset({
     "settle", "prove", "cancel", "unpark", "finish-result", "unland", "branch-gone", "expire", "land", "set",
     "refuse", "requeue", "remove",
 })
-STRICT_META = (b"retired.json", REMOVALS_FILE.encode("ascii"), LEASES_FILE.encode("ascii"), TUG_FILE.encode("ascii"), WORK_FILE.encode("ascii"))
+STRICT_META = (b"retired.json", REMOVALS_FILE.encode("ascii"), LEASES_FILE.encode("ascii"), TUG_FILE.encode("ascii"),
+               SHIPS_FILE.encode("ascii"), WORK_FILE.encode("ascii"))
 
 
 def _check_entry(entry, what):
@@ -24802,11 +24824,11 @@ def committed_entry(s, k):
     """Store S's committed entry K ({} when it holds none), or None when its home does not answer. `view()` would also
     apply deferred outbox words. A failed read leaves S and the home's mark as they stood: the caller reads
     `s.offline` next, and its own write landed (ledger_ready's rule). `Fleet.read` clears the store's retirements,
-    removals, leases, tug receipts and log before it can raise Torn, and a caller reads them right after (cmd_retire's scope
+    removals, leases, tug receipts, ships' words and log before it can raise Torn, and a caller reads them right after (cmd_retire's scope
     cleanup reads `s.retirements`), so those come back too (the S10 landing review)."""
     down = s.down_key() if hasattr(s, "down_key") else None
     was, prev = getattr(s, "offline", None), _DOWN.get(down)
-    kept = {a: getattr(s, a) for a in ("retirements", "removals", "leases", "tug", "log_base", "log_lines") if hasattr(s, a)}
+    kept = {a: getattr(s, a) for a in ("retirements", "removals", "leases", "tug", "ships", "log_base", "log_lines") if hasattr(s, a)}
     try:
         return s.entries().get(k) or {}
     except (Unreachable, Torn):

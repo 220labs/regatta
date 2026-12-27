@@ -666,7 +666,10 @@ advisory, so a copy that does not read is rebuilt and never stops a queue read o
 Such a write also drops the moves log (`log/`) and `leases.json` (queue-no-eat S1); each host's next
 updated write restores its own day files and lease numbers from its local copy. It drops `tug.json` too, which
 nothing restores: a tug verdict without its receipt reads dry until it is published again. That is why the file is first
-written once every live host speaks queue protocol 4 (queue-root-cause S29). `dispatch-queue moves`
+written once every live host speaks queue protocol 4 (queue-root-cause S29). `ships.json`, each ship's priority word
+(ship-priority S1), is dropped by such a write and restored by nothing either: every write of code on protocol 5 carries
+its bytes as they are, a file that does not parse included, and no row is written there before every live host speaks 5.
+`dispatch-queue moves`
 (`dispatch --queue --moves`) reads the log, `--audit` each host's copy against the ref, and a torn
 hosts row, which holds the protocol switch S2 waits on, is cleared by retiring its host.
 Each line of an entry that builds a step of a doc's ship says which as `cohort` (queue-root-cause S25): the ship's `kind`

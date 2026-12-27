@@ -1239,7 +1239,7 @@ ok(q.LEDGER_PROTOCOL == 3 and q.ledger_ready()[0] is False,
    "code on protocol 2 writes no ledger field: the ledger is written from protocol 3, S3's (%s)" % (q.ledger_ready(),))
 q.QUEUE_PROTOCOL = _p
 q._LEDGER.clear()
-ok(q.QUEUE_PROTOCOL == 4, "this code speaks protocol 4 (3: every caller settles; 4: a write carries the tug's receipts)")
+ok(q.QUEUE_PROTOCOL == 5, "this code speaks protocol 5 (3: every caller settles; 4: a write carries the tug's receipts; 5: the ships' words)")
 ok(q.wake_word("answer") == "answer", "--wake takes a wake word")
 try:
     q.wake_word("Bad;word")
@@ -4782,19 +4782,19 @@ ok(freed.called and "outbox" not in said_out.getvalue() and not s.offline and s.
 reset()
 s = fleet()
 s.retirements, s.removals, s.leases = {"h1": {"at": 1}}, [{"key": "x"}], {"k": 2}
-s.tug, s.log_base, s.log_lines = ("b1", b"{}"), "abc", ["line"]
+s.tug, s.ships, s.log_base, s.log_lines = ("b1", b"{}"), ("b2", b"{}"), "abc", ["line"]
 
 
 def torn_read(sha, cached=False):
-    s.retirements, s.removals, s.leases, s.tug, s.log_base, s.log_lines = {}, [], {}, ("", b""), "", []
+    s.retirements, s.removals, s.leases, s.tug, s.ships, s.log_base, s.log_lines = {}, [], {}, ("", b""), ("", b""), "", []
     raise q.Torn("an entry does not parse")
 
 
 with patch.object(s, "read", side_effect=torn_read):
     got = q.committed_entry(s, "k")
 ok(got is None and s.retirements == {"h1": {"at": 1}} and s.removals == [{"key": "x"}] and s.leases == {"k": 2}
-   and s.tug == ("b1", b"{}") and s.log_base == "abc" and s.log_lines == ["line"],
-   "a torn committed read leaves the store's retirements, removals, leases, tug receipts and log as they stood (%r)" % (s.retirements,))
+   and s.tug == ("b1", b"{}") and s.ships == ("b2", b"{}") and s.log_base == "abc" and s.log_lines == ["line"],
+   "a torn committed read leaves the store's retirements, removals, leases, tug receipts, ships' words and log as they stood (%r)" % (s.retirements,))
 
 print("  S10 review: an owner's answer starts the job as a person's put does")
 VENDOR_OLD = dict(vendor_end_session="s1", vendor_next="resolve the hold and dispatch again", vendor_retry_why="review round failed",
