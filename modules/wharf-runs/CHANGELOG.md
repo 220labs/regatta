@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- pickup-named-by-redo S3 (2026-12-27, docs/pickup-named-by-redo-2026-12-22.md): `pickup open` scans as `show` does and
+  prints `⚠ named by <branch> (<file>:<line>)` beside the other machine's warnings, before the choice and before anything
+  is prepared. It is a pointer only: exit codes, choices, locks and the handoff stay as they were, a failed scan or a miss
+  prints nothing, and a landed or launched branch is not scanned (`tests/test_pickup.sh`).
 - park-wakes-redo S51 (2026-12-27): `bin/ci_main.py` picks the one run of main that a build's red is compared with, or that
   can end a wait on a red main. The order is main's first-parent line, then the run number, and never a result: the first
   run that owed the Linux list decides, so no pass, cancelled night, failed plan or running rerun is stepped over to reach

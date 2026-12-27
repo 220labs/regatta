@@ -871,6 +871,34 @@ has "$T/out" "handoff   new-tab" "…and the handoff is what it was"
 check "$(PICKUP_SSH="$T/ssh-peer" CLAUDE_CODE_ENTRYPOINT=cli P open beta --transcript --dry-run --no-fetch)" "0" "--transcript, dry, from a terminal"
 has "$T/out" "would copy buildbox:$IT here as a fork" "…names what it would copy"
 check "$(PICKUP_SSH="$T/ssh-peer" PICKUP_NO_START=1 P open beta --no-fetch)" "3" "open a 200k conversation there: the choice first"
+# named-by S3 (docs/pickup-named-by-redo-2026-12-22.md): the pointer beside a live writer's warning, and before a choice.
+# Only S2's fake-clock cases are about time: a loaded runner must not decide the others, so they run with wide limits.
+cat > "$T/nb-wide.py" <<'PY'
+import functools, importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("pk_wide", sys.argv.pop(1))
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_wide", loader)); loader.exec_module(m)
+m.named_by = functools.partial(m.named_by, budget=120, call_seconds=20)
+try:
+    sys.exit(m.main(sys.argv[1:]))
+except m.Stop as e:
+    print(e, file=sys.stderr); sys.exit(e.code or 1)
+PY
+# NBP: P with the wide limits, $NBPATH before PATH; NBQ: what it printed, less the hint and with
+# every age masked (a minute may turn between the two runs a case compares)
+NBP() { PATH="${NBPATH:+$NBPATH:}$PATH" PICKUP_PRS="${NBPRS:-$PICKUP_PRS}" python3 "$T/nb-wide.py" "$B/pickup" "$@" --no-fetch > "$T/out" 2>&1; echo $?; }
+NBQ() { grep -v '⚠ named by ' "$T/out" | sed -E 's/[0-9]+ (s|min|h|d)([^a-z]|$)/N \1\2/g'; }
+nbopen() { PICKUP_SSH="$T/ssh-peer" PICKUP_NO_START=1 NBP open beta "$@"; }
+check "$(nbopen)" "3" "open beta, a writer alive there: the choice's exit"; NBQ > "$T/nb-choice"
+hasnt "$T/out" "named by" "…and no pointer while nothing names it"
+# gamma names beta for this one case, then goes back to its own tip
+nbtip=$(git rev-parse $BC); nbblob=$(echo "redone from 2026-09-23-beta by hand" | git hash-object -w --stdin)
+nbtree=$(export GIT_INDEX_FILE="$T/nb-idx"; git read-tree $BC && git update-index --add --cacheinfo "100644,$nbblob,docs/n.md" && git write-tree)
+git update-ref refs/heads/$BC "$(git commit-tree "$nbtree" -p $BC -m "a note")"
+check "$(nbopen)" "3" "the same, named by an open branch: the choice's exit still"
+has "$T/out" "  ⚠ named by $BC (docs/n.md:1)" "…with the pointer"
+has "$T/out" "⚠ ALIVE on buildbox: session bbbbbbbb \"demo-b2\"" "…beside the live writer's warning"
+check "$(NBQ)" "$(cat "$T/nb-choice")" "…and every other line as it was"
+git update-ref refs/heads/$BC "$nbtip"
 check "$(PICKUP_SSH="$T/ssh-peer" PICKUP_NO_START=1 P open beta --reopen --no-fetch)" "0" "--reopen carries it"
 has "$T/out" "⚠ ALIVE on buildbox" "…warning, never blocking"
 has "$T/out" "✓ buildbox's session bbbbbbbb copied here as" "the transcript comes over as a fork"
@@ -3234,16 +3262,7 @@ prs.write_text(json.dumps([
     {"number": 11, "state": "closed", "merged_at": "2026-10-14T00:00:00Z", "title": "m", "html_url": "https://example.test/pull/11", "updated_at": "2026-10-14T00:00:00Z", "head": {"ref": B_MERGED}, "body": ""},
     {"number": 12, "state": "closed", "title": "c", "html_url": "https://example.test/pull/12", "updated_at": "2026-10-14T00:00:00Z", "head": {"ref": B_CLOSED}, "body": ""},
 ]))
-# Only the fake-clock cases are about time: a loaded runner must not decide the others, so the commands run with wide limits.
-wide = t_root / "nb2-wide.py"; wide.write_text("""import functools, importlib.machinery, importlib.util, sys
-loader = importlib.machinery.SourceFileLoader("pk_wide", sys.argv.pop(1))
-m = importlib.util.module_from_spec(importlib.util.spec_from_loader("pk_wide", loader)); loader.exec_module(m)
-m.named_by = functools.partial(m.named_by, budget=120, call_seconds=20)
-try:
-    sys.exit(m.main(sys.argv[1:]))
-except m.Stop as e:
-    print(e, file=sys.stderr); sys.exit(e.code or 1)
-""")
+wide = t_root / "nb-wide.py"
 def run_pk(*args, repo_dir=repo, prs_file=prs):
     env = dict(os.environ, PICKUP_PRS=str(prs_file)) if prs_file else {k: v for k, v in os.environ.items() if k != "PICKUP_PRS"}
     return subprocess.run(["python3", str(wide), pickup_path, *args, "--repo", str(repo_dir), "--no-fetch"], capture_output=True, text=True, env=env)
@@ -3298,6 +3317,34 @@ print("OK" if not bad else "FAIL: " + "; ".join(bad))
 PY
 nb2_out="$(python3 "$T/named_by_s2.py" "$B/pickup" "$T" 2>&1)"
 check "$nb2_out" "OK" "named-by S2: show/JSON, mutual, origin-only/behind/diverged/local, origin/main vs trunk fallback, exclusions, ties, silent review/list/seed, fake clock/120-cap/3-hit/24h-PR"
+
+echo "named-by S3 (docs/pickup-named-by-redo-2026-12-22.md): open prints the pointer and acts as before"
+NBR="$T/nb2-repo"; NBA=claude/laptop/2026-10-07-alpha-more; NBH="⚠ named by claude/buildbox/2026-10-12-rem-only (docs/rem.md:1)"
+nbstate() { { git -C "$1" for-each-ref; git -C "$1" worktree list --porcelain; } | cksum; }
+# a git whose document diff fails, and says that it ran
+mkdir -p "$T/nb3-git"; NBG="$(command -v git)"
+printf '#!/bin/sh\nfor a in "$@"; do case "$a" in --output-indicator-new=*) echo x >> "%s"; exit 128;; esac; done\nexec "%s" "$@"\n' "$T/nb3-diffs" "$NBG" > "$T/nb3-git/git"
+chmod +x "$T/nb3-git/git"
+nbwas=$(nbstate "$NBR"); export NBPRS="$T/nb2-prs.json"
+check "$(NBP open $NBA --here --dry-run --repo "$NBR")" "0" "open --here --dry-run, no show before it"
+has "$T/out" "  $NBH" "…prints the pointer"
+check "$(grep -c '⚠ named by ' "$T/out")" "3" "…one line a hit, three at most"
+check "$(grep -n -m1 '⚠ named by ' "$T/out" | cut -d: -f1)" "2" "…right under the handoff line, before anything is prepared"
+NBQ > "$T/nb3-hit"; : > "$T/nb3-diffs"
+check "$(NBPATH="$T/nb3-git" NBP open $NBA --here --dry-run --repo "$NBR")" "0" "a scan that fails: open goes on"
+check "$([ -s "$T/nb3-diffs" ] && echo ran)" "ran" "…the failing diff was asked"
+hasnt "$T/out" "named by" "…with no hint"
+check "$(NBQ)" "$(cat "$T/nb3-hit")" "…and prints what the hit's run did, less the hint"
+check "$(NBP open claude/laptop/2026-10-08-unmentioned --here --dry-run --repo "$NBR")" "0" "open a branch nothing names"
+hasnt "$T/out" "named by" "…says nothing of it"
+: > "$T/nb3-diffs"
+check "$(NBPATH="$T/nb3-git" NBP open claude/laptop/2026-10-14-merged --dry-run --repo "$NBR")" "1" "a launched branch is refused as before"
+check "$(cat "$T/nb3-diffs")" "" "…with no scan"
+check "$(nbstate "$NBR")" "$nbwas" "no ref or worktree changed"
+for f in "$B/../skills/pickup/SKILL.md" "$B/../../wharf/skills/finish/other-branch.md"; do
+  has "$f" '`⚠ named by <branch> (<file>:<line>)`' "$(basename "$f") names the line open prints, to pass it on without a stop"
+done
+unset NBPRS
 
 echo "open --exact-tip: a branch handed over by its tip (agy-kit S12)"
 XR="$HOME/projects"/exact; XO="$T/exact.git"; git init -q --bare "$XO"

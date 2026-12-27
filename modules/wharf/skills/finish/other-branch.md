@@ -27,7 +27,11 @@ session is not on:
    released, and the context bundle. It refuses a launched branch. When it prints a ⚠ — the
    branch's session is still running, here or on the other machine; files there are not on
    origin; a divergence — stop, report it with the end-session line it printed, and go no
-   further: finishing under a live writer rewrites its history.
+   further: finishing under a live writer rewrites its history. One kind of line is exempt, up to three
+   of them: `⚠ named by <branch> (<file>:<line>)`, another open branch's document that names this one.
+   Read the line on that branch (`git show 'origin/<branch>:<file>'`, without `origin/` where its newest
+   work is only local), report it, and go on unless a ⚠ of another kind stands beside it: it is a
+   pointer, no proof that the work moved, and it clears none of the stops above.
 2. `EnterWorktree` with the path it printed, and read the bundle: it is the only record of
    what the branch was for.
 3. Phase 1–3 of `SKILL.md`, with two differences. Gate 0 accepts a lock that is free, or expired and

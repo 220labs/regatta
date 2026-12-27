@@ -1863,7 +1863,7 @@ def named_by(root: Path, main: str, b: dict, branches: list,
     return hits
 
 def named_by_lines(b: dict) -> list:
-    """Warning lines for print_show (and cmd_open in S3); empty on a miss."""
+    """Warning lines for print_show and cmd_open; empty on a miss, and where nothing scanned (start_seed)."""
     return [f"⚠ named by {h['branch']} ({h['file']}:{h['line']})" for h in b.get("named_by") or ()]
 
 
@@ -3326,7 +3326,7 @@ def cmd_open(data, b, me, args):
     warn = status_warning(b)
     if warn:
         print(f"  ⚠ {warn} — make sure this is the work meant")
-    for w in peer_warnings(b):
+    for w in peer_warnings(b) + named_by_lines(b):  # a pointer only: nothing below reads it
         print(f"  {w}")
     if b.get("moved"):  # E4's review (d): opening it here makes a second writer of a moved branch
         print(f"  ⚠ {common.moved_reason(b['moved'], b['name'])}")
@@ -7240,7 +7240,7 @@ def main(argv):
     b = resolve(args.ref, data["branches"])
     if b["status"] not in LAUNCHED and not b["mine"]:
         b["peer"], b["peers"] = probe_peers(root, b)  # ssh reads, for show and open only: list stays local
-    if cmd == "show":
+    if cmd == "show" or (cmd == "open" and b["status"] not in LAUNCHED):  # a launched one is not to be handed over
         b["named_by"] = named_by(root, data["main"], b, data["branches"])
     if args.json and cmd == "show":
         kind, why = plan(b, me, root)
