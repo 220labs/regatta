@@ -198,6 +198,15 @@
   give still holds: it is asked for again only after the caller's GitHub recheck (`tips_asked` in `after-landed.json`)
   (`tests/test_landed_tips.py`).
 - `check_ci` records ghpoll's REST replies through the core's GitHub call recorder before handling refusals; 304s and exhausted-limit replies stay visible without changing the CI wait (gh-call-record, 2026-12-26).
+- remedy-wall S3 (2026-12-26, docs/remedy-wall-2026-12-26.md): `remedy.open_editor` pins the walled editor's folder before
+  its turn, and `remedy.import_edits` takes the ended turn's work back once: regular files' bytes alone, read by
+  descriptor with no link followed, under the launcher's own names and modes, into the candidate's index and work files.
+  The turn answers by inventory id (`edited`, `ours`, `theirs` or `delete`); a side is git's own stage. A conflict or a
+  change it leaves out, a new path, a link, a second name, a mode, an edit of a binary, of a conflict git merges no text of
+  (`-merge`, as git's own messages say it), of `.gitattributes` or `.gitmodules`, and a file git would convert hold, and no git
+  runs in the editor's folder. A conflict of which git shows one side's text nowhere, and a file git drops though both
+  sides hold it, hold before the turn, and so does a merge driver that failed and marked no conflict. A private
+  merge needs git 2.38. No remedy uses it yet.
 - remedy-wall S2 (2026-12-26, docs/remedy-wall-2026-12-26.md): `remedy.private_merge` opens a remedy's merge in a private
   candidate repository only the launcher writes, freezes every path's modes, ids and bytes, and copies it for the walled
   editor. It borrows the live checkout's objects one way and takes none of the caller's git settings; it registers no
