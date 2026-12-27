@@ -222,7 +222,7 @@ Steps 6–9 in full: `curate.md`; read it as step 6 starts, past step 4's gate.
        <report>`, then no 11.4).
     4. **On every host** (never-block S2: the other Mac's yes is retired) — the owner's
        `/finish` (typed, or asked for: "An agent may run it" above), or a launch the ladder did not hold, and the
-       gate are the approval; `--hold` (11.3) is the only stop: `bin/pr merge`, then `carried.py <primary checkout>
+       gate are the approval; `--hold` (11.3) is the only stop: `pr merge`, then `carried.py <primary checkout>
        --pull`, remove the `finishing` marker. **Do not delete the branch** — no agent may. Carried branches:
        `carried.md`'s step 11.4 part. Copy the `rollback:` line `pr merge` prints into the report. `pr merge`
        refuses: `merge-refused.md`. Automerge, a `merge: auto` repo or a landing another host put: `other-mac.md`.

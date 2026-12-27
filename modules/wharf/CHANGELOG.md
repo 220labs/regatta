@@ -112,6 +112,7 @@
   key. A path that names no registry key is a note (names-open S14).
 - mirror-push-split S1 (2026-12-25): the new `lib/openplace.py` says whether a folder is an open checkout, for the
   transcript mirror's push to come. Nothing calls it yet and nothing leaves a host.
+- finish (landing-allow-rule, 2026-12-26): step 11 runs `pr ready` and `pr merge` each as its own command by full path, with no variable, `cd`, `;` or `&&` around it, a shape the launcher's allow rule matches.
 - node-identity-redo S11 (2026-12-25): a tip `pr strays --accept-prepared` took stays accepted once `build-review checked`
   takes `intent_ref` off the same preparation.
 - ship-other-project-redo S3 (2026-12-24): a stopped landing's fix-round brief carries the build's `Steps:` and `Ship:` lines,

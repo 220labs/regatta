@@ -509,6 +509,7 @@
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command
   calls it yet (`tests/test_pickup.sh`).
+- landing-allow-rule (2026-12-26): autofinish-run allows a landing's `pr` by its full path, a space and the verb (`ready *`, `merge *` and the bare reads `status`, `route`, `strays`, `strays --local`, `carried`), since auto mode drops the old rule with a star joined to the path and its classifier then refused finished landings; a held landing's `pr merge` stays denied (`tests/test_autofinish_run.sh`).
 - work-sizing S11 (2026-12-25): a landing names the build it was of. A finish freezes the build's `original_id` and the
   commit handed over (`build_tip`) as it starts, and carries them to its review loop, its rotation row, a relaunch and the
   settlement, which adds the pull request (`pr_ref`) and the head that merged (`landed_head`). A stopped landing's fix round is

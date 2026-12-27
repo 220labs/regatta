@@ -68,6 +68,11 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
     3. `pr ready --body-file <report>` (`--hold` in this `/finish`'s arguments: `pr ready --hold --body-file <report>`, then no 11.4) — renames the PR from `WIP: …`
        to the first commit's subject and puts the step-10 report in its body; opens the PR
        when the hook could not. No `gh` needed (a Mac may have none).
+       **`pr ready` here and `pr merge` in 11.4 are each a Bash call of their own**, from the worktree: the full path
+       `<home>/modules/regatta/bin/regatta which pr` prints, a space, the verb; no variable, `cd`, `;`, `&&` or pipe
+       around it. The launcher's allow rule matches the command's text: a call it misses, such as one with a variable
+       for the path, goes to auto mode's classifier, which has refused landings every gate had passed. A refused call
+       is still a stop, never a reason to try another spelling. A sibling repo's calls keep `siblings.md`'s form.
        It releases only a tool-owned hold (holds.md, read at step 11.2 when a hold applies). An owner's unmarked hold,
        or this landing's explicit `--hold`, stays. Since this tip is already green, `pr merge`
        and automerge consume that same run; do not start another local check.
@@ -75,7 +80,7 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        "let's make all machines merge their PRs. I don't recall any significant issues from merges, our CI is
        robust" — the explicit-yes question the other Mac asked from 2026-09-24 is retired) — the owner's `/finish`
        (typed, or asked for: "An agent may run it" above), or a launch the ladder did not hold, and the gate are the
-       approval; `--hold` (step 11.3) is the only stop: `bin/pr merge` (a rebase merge, or a merge commit where the repo allows only that; GitHub deletes
+       approval; `--hold` (step 11.3) is the only stop: `pr merge` (a rebase merge, or a merge commit where the repo allows only that; GitHub deletes
        the branch on merge), then `carried.py <primary checkout> --pull` (about.md says what it does), remove the
        `finishing` marker. **Do not delete the branch** — no agent may (about.md says why); hence `ExitWorktree` with `remove`
        below. `-raw` stays; the hook sweeps it later.

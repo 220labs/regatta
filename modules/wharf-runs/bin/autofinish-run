@@ -5025,7 +5025,7 @@ def landing(t, by, rule):
 # the module tools /finish names ("Where the tools are"), each with the verb where only one is meant
 FINISH_TOOLS = ("wharf-runs/bin/pickup", "wharf-runs/bin/check", "wharf-runs/bin/autofinish-run",
                 "wharf-runs/bin/rc-hosts", "keel/bin/keel", "keel/bin/paste-paths", "keel/bin/owed",
-                "atlas/bin/knowledge-commit", "wharf/libexec/pr", "wharf/libexec/pr rerun-red", "wharf/bin/review-gate",
+                "atlas/bin/knowledge-commit", "wharf/libexec/pr rerun-red", "wharf/bin/review-gate",
                 "regatta/bin/regatta commit-identity",
                 "wharf-runs/bin/build-review covers", "wharf-runs/bin/build-review landing-review",
                 "wharf-runs/bin/main_red.py compare",
@@ -5047,6 +5047,12 @@ FINISH_TOOLS = ("wharf-runs/bin/pickup", "wharf-runs/bin/check", "wharf-runs/bin
                 "helloworld/bin/helloworld check",
                 # G4's pending board feedback in the landing's own worktree, as a dispatched run applies it at its start
                 "helm/bin/ask apply")
+# wharf's `pr`, the whole text after its path, so the path is always followed by a space and the verb. Auto mode drops
+# an allow rule whose star is joined to a program's path (`.../libexec/pr*`: "Ignoring dangerous permission", Claude
+# Code 2.1.358), and the classifier then judged `pr ready` and `pr merge` of landings every gate had passed (logbook
+# [landing-allow-rule], 2026-12-26). A read verb takes no star: `strays --accept-prepared`, `--forget-prepared` and
+# `carried --launched-via` write, and the classifier still judges those.
+FINISH_PR = ("ready *", "merge *", "status", "route", "strays", "strays --local", "carried")
 
 
 def regatta_main():
@@ -5082,7 +5088,7 @@ def handover_of(by, args_by, src, chain_handed=False):
 
 def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent_from=None, priority=None, queue=None, land_by=None,
               caller_session=None):
-    """dispatch --start, with E1's lists. The FINISH_TOOLS rules are the modules' in
+    """dispatch --start, with E1's lists. The FINISH_TOOLS and FINISH_PR rules are the modules' in
     the regatta main checkout (/finish runs its tools there since B14b, 2026-10-23, which deleted the
     overlay's shims; B14a's D1-A), in the two spellings a session types them in: under `~/` and the
     absolute path. The deny list wins over them: a held launch keeps `pr merge` denied. No regatta
@@ -5105,6 +5111,7 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
         # `regatta pr merge` among them, which no deny pattern matched (the B14b landing review)
         for tool in FINISH_TOOLS:
             allow += ["Bash(%s/modules/%s*)" % (root, tool), "Bash(python3 %s/modules/%s*)" % (root, tool)]
+        allow += ["Bash(%s/modules/wharf/libexec/pr %s)" % (root, words) for words in FINISH_PR]
     prompt = finish_prompt(t.branch, by, merge, hold=hold, sent_from=said_from(t, sent_from), land_by=land_by)
     ho, owed = getattr(t, "handover", None) or handover_of(by, by, None)
     if ho:

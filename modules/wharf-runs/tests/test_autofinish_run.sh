@@ -336,7 +336,7 @@ for hold in (None, "ask"):
         if a in ("--allow", "--undeny"):
             print("%s %s %s" % (hold or "-", a, cmd[i + 1]))
 PY
-for r in "~/rg/modules/wharf/libexec/pr*" "~/rg/modules/wharf/libexec/pr rerun-red*" \
+for r in "~/rg/modules/wharf/libexec/pr rerun-red*" \
          "python3 $HOME/rg/modules/wharf/libexec/pr rerun-red*" \
          "~/rg/modules/regatta/bin/regatta pr rerun-red*" \
          "python3 $HOME/rg/modules/regatta/bin/regatta pr rerun-red*" \
@@ -346,6 +346,26 @@ for r in "~/rg/modules/wharf/libexec/pr*" "~/rg/modules/wharf/libexec/pr rerun-r
          "$HOME/rg/modules/helm/bin/ask apply*"; do
   has "$T/rules" "- --allow Bash($r)" "  allowed in the regatta main checkout: $r"
 done
+# pr's own rules (logbook [landing-allow-rule]): auto mode drops a rule whose star is joined to the path, so each
+# names the path, a space and the verb; the reads take no star, since some of their flags write
+for w in "ready *" "merge *" status route strays "strays --local" carried; do
+  check "$(grep -c -x -F -e "- --allow Bash(~/rg/modules/wharf/libexec/pr $w)" -e "- --allow Bash($HOME/rg/modules/wharf/libexec/pr $w)" "$T/rules")" "2" \
+    "  pr $w allowed by full path, in both spellings"
+done
+check "$(grep -F -- '- --allow ' "$T/rules" | grep -F 'libexec/pr' | grep -v -F 'rerun-red' | wc -l | tr -d ' ')" "14" "  and no other pr rule"
+check "$(grep -c -F -- 'libexec/pr*' "$T/rules")" "0" "  no star joined to pr's path (auto mode drops that rule)"
+check "$(python3 - "$B/dispatch" "$T/rules" <<'PY'
+import fnmatch, re, sys
+denied = re.findall(r'"Bash\((.*?)\)"', re.search(r"^denied=\((.*?)\)$", open(sys.argv[1]).read(), re.M).group(1))
+rows = [line.rstrip("\n").split(" ", 2) for line in open(sys.argv[2])]
+for hold in ("-", "ask"):
+    rules = [(k, r[len("Bash("):-1]) for h, k, r in rows if h == hold and r.startswith("Bash(")]
+    kept = [d for d in denied if ("--undeny", d) not in rules]
+    merges = [r for k, r in rules if k == "--allow" and "/pr merge" in r]
+    print(hold, len(merges), sum(any(fnmatch.fnmatchcase(m, d) for d in kept) for m in merges))
+PY
+)" "- 2 0
+ask 2 2" "  a held landing keeps a deny rule over every pr merge spelling it is allowed (a deny wins); any other keeps none"
 has "$T/rules" "ask --allow Bash(~/rg/modules/wharf/libexec/pr rerun-red*)" "  held landings keep pr rerun-red allowed too"
 has "$T/rules" "ask --allow Bash(~/rg/modules/regatta/bin/regatta pr rerun-red*)" "  and regatta pr rerun-red on held landings"
 check "$(grep -c -F -- 'regatta/bin/regatta*' "$T/rules") $(grep -c -F -- 'regatta/bin/regatta pr*' "$T/rules")" "0 0" \
