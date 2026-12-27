@@ -261,7 +261,7 @@ that undoes it.
 
 To actions or self-hosted with --protect to follow, the PR leaves draft before it: check.yml runs on no
 claude/* push and skips a draft PR's head (a skipped `check`, which GitHub counts as passed and
---protect does not), so `gh pr ready` is what makes `check` report on that head. Ready is not
+--protect does not), so readying the PR is what makes `check` report on that head. Ready is not
 landed: main still requires the old CI's check, whose file the head no longer has, so the merge
 waits for --protect (review 2026-10-19, 2). Not workflow_dispatch: GitHub runs it only for a
 workflow file already on the default branch (docs, "Events that trigger workflows", read
@@ -483,6 +483,7 @@ import garm_meter  # noqa: E402
 # named after a machine is a host name in CI logic (the owner, 2026-10-31). The aliases are the
 # overlay's `wharf/ci-runner-kind`, read once, at import, like the rest of the table.
 SELF = "self-hosted"
+REVIEWED = shlex.quote(os.path.join(os.path.dirname(os.path.realpath(__file__)), "reviewed"))   # whole: no module's bin is on PATH on every host
 KIND_ALIASES = tuple(n for n in common.config_lines("wharf/ci-runner-kind") or ()
                      if n not in (SELF, "actions", "circleci"))
 CODE_TEMPLATES = os.path.join(MOD, "templates", "code")
@@ -2977,9 +2978,9 @@ def switch(repo, to, check, dry, context=None, force=False, var=None, twin=False
     else:
         # check.yml skips drafts, and every claude/* PR starts as one: ready it, or `check` never
         # reports on this head and --protect refuses (the docstring's order)
-        print("next: commit and push this branch, then `gh pr ready` its PR (check.yml skips a "
-              "draft); once the `check` workflow reports green%s, `ci-provider %s --protect` "
-              "(until then main requires the old check, so the ready PR waits)" % (where, repo))
+        print("next: commit and push this branch, then ready its PR: /finish in a workflow repo, `%s gh pr ready` "
+              "elsewhere (check.yml skips a draft); once the `check` workflow reports green%s, `ci-provider %s --protect` "
+              "(until then main requires the old check, so the ready PR waits)" % (REVIEWED, where, repo))
     if context:
         print("  main's required check will be %r (ci.json `context`)" % context)
     if to == SELF:
@@ -3097,7 +3098,7 @@ def protect(repo, force, dry):
         raise Refusal("%r has not reported success on this checkout's HEAD %s (saw: %s); push and "
                       "let it run first%s, or --force" % (
                           want, head[:12], seen or "nothing",
-                          " (check.yml skips a draft PR: `gh pr ready` it)"
+                          " (check.yml skips a draft PR: /finish readies it in a workflow repo, `%s gh pr ready` elsewhere)" % REVIEWED
                           if provider in ACTIONS_KINDS else ""))
     # `checks` whenever GitHub answers with it, so each kept check keeps its app_id pin
     pins = pins_of(rsc)

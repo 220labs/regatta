@@ -124,6 +124,7 @@ fi
 if want test_reviewed; then
 echo "== reviewed: a pull request handed over on a reviewed commit alone (attended-review-split S5)"
 python3 -B "$D/test_reviewed.py" || rc=1
+python3 -B "$D/test_publish_redirect.py" || rc=1
 fi
 if want test_gh_owner && [ -f "$D/test_gh_owner.py" ]; then   # held off the twin with it
 echo "== the owner's login for one gh command they are asked about (vendor-github-parity-redo S5)"

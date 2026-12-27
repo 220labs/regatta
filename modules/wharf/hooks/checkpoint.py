@@ -92,7 +92,8 @@ Verb: `checkpoint.py push <worktree> [--session S] [--spaced | --end] [--vendor 
 pushes that checkout's claude/* branch through publish() and prints one line; dispatch runs it with
 --end before it ends a run (its lifetime, `dispatch --end`), which holds an unheld ready PR back.
 Never --force on a branch: a refused push is reported, not retried. The one forced push is the mid-turn
-child's, onto its own side ref (WIP_NS).
+child's, onto its own side ref (WIP_NS). `checkpoint.py limit wharf/publish-redirect` prints that switch as
+publish_redirect() reads it.
 
 Checkpoints: prompts queue in .git/claude/prompts.json (per session id), so a discussion
 turn that changed nothing still goes into the commit its changes eventually produce. A turn
@@ -580,6 +581,204 @@ def ready_undo(command):
         if "api" in words and any("convertPullRequestToDraft" in w for w in words):
             return "gh api … convertPullRequestToDraft"
     return None
+
+
+REDIRECT_KEY = "wharf/publish-redirect"
+
+
+def redirect_switch():
+    """`on` or `off`, the switch of publish_redirect() on this host (`on` where the key is absent or does not read)."""
+    rows, why = common.config_read(REDIRECT_KEY)
+    said = " ".join(r.split("#")[0] for r in rows or []).split()
+    if said and said[0].lower() in ("on", "off"):
+        return said[0].lower()
+    if rows or why:
+        print("checkpoint: %s %s: the default, on, used" % (
+            REDIRECT_KEY, "does not read (%s)" % why if why else "is neither on nor off"), file=sys.stderr)
+    return "on"
+
+
+OUTLINE_DOC_RE = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|<>()'"\\])+)""")
+OUTLINE_VAR_RE = re.compile(r"\$\{[^{}]*\}")
+OUTLINE_ANSI_RE = re.compile(r"\$'(?:\\.|[^'\\])*'", re.S)
+OUTLINE_FD_RE = re.compile(r"\d+(?=[<>])")
+OUTLINE_CASE_RE = re.compile(r"(?:\sin|;;)\s*$")
+OUTLINE_HIDE = str.maketrans("\n;&|<>", "\x01\x02\x03\x04\x05\x06")   # quoted or escaped, they end no command and redirect nothing
+OUTLINE_SHOW = str.maketrans("\x01\x02\x03\x04\x05\x06", "\n;&|<>")
+OUTLINE_LINE_MAX = 1 << 18   # shlex takes the square of a word's length: a second here, half a minute at four times this
+
+
+def shell_outline(text, i=0, close=""):
+    """TEXT from I on (to the unquoted CLOSE) as (its outline, the texts of its unquoted `$(…)`, `<(…)` and `(…)`, the index after it).
+    In the outline each command stands on one line of plain words: a substitution or `${…}` is the word `$X`, a wrapped line is
+    joined, heredoc bodies and comments are out, and a quoted newline or operator is its OUTLINE_HIDE character. A quoted `"$(…)"`
+    and backticks go unreported (the plan's shapes let them pass), and so do brackets that run nothing: an array's, a pattern's.
+    ValueError where a quote or a bracket never closes."""
+    out, inner, docs, quoted, n = [], [], [], False, len(text)
+    while i < n:
+        c, two = text[i], text[i:i + 2]
+        fresh = not out or out[-1][-1] in " \t\n;&|" and out[-1][0] != "\\"   # a word starts here: an escaped blank ends none
+        if c == "\\":
+            out += [] if two[1:] == "\n" else [two.translate(OUTLINE_HIDE)]
+            i += 2
+        elif c == '"':
+            quoted = not quoted
+            out.append(c)
+            i += 1
+        elif c == "`":
+            i = text.index("`", i + 1) + 1
+            out.append("$X")
+        elif two == "${" and OUTLINE_VAR_RE.match(text, i):
+            i = OUTLINE_VAR_RE.match(text, i).end()
+            out.append("$X")
+        elif text.startswith(("$((", "((") if not quoted else "$((", i) and (end := _arith_end(text, i)):
+            i = end
+            out.append("0")
+        elif two == "$(" or not quoted and two in ("<(", ">("):
+            sub, subs, i = shell_outline(text, i + 2, ")")
+            inner += [] if quoted else [sub, *subs]
+            out.append("$X")
+        elif quoted:
+            out.append(c.translate(OUTLINE_HIDE))
+            i += 1
+        elif c == "'":
+            end = text.index("'", i + 1) + 1
+            out.append(text[i:end].translate(OUTLINE_HIDE))
+            i = end
+        elif two == "$'" and OUTLINE_ANSI_RE.match(text, i):
+            i = OUTLINE_ANSI_RE.match(text, i).end()
+            out.append("$X")
+        elif c == "(":
+            before = "".join(out[-8:])
+            case = fresh and OUTLINE_CASE_RE.search(before)
+            runs = fresh and not case and not before.rstrip().endswith("=~")
+            sub, subs, i = shell_outline(text, i + 1, ")")
+            inner += [sub, *subs] if runs else subs
+            out.append(" ; " if case else " $X " if fresh else "$X")
+        elif c == ")":
+            i += 1
+            if close:
+                return "".join(out), inner, i
+            out.append(" ; ")   # a `case` pattern's
+        elif fresh and (fd := OUTLINE_FD_RE.match(text, i)):
+            i = fd.end()
+        elif c == "#" and fresh:
+            i = text.find("\n", i) % (n + 1)   # -1, no further line, is the text's end
+        elif text.startswith("<<<", i):
+            out.append(" < ")
+            i += 3
+        elif two == "<<" and (doc := OUTLINE_DOC_RE.match(text, i)):
+            docs.append((doc[1], "".join(shlex.split(doc[2]))))
+            i = doc.end()
+        elif c == "\n":
+            i += 1
+            out.append(c)
+            for dash, word in docs:
+                while i < n:
+                    end = text.find("\n", i) % (n + 1)
+                    line = text[i:end].lstrip("\t") if dash else text[i:end]
+                    if close and line.startswith(word + ")"):   # bash ends the document there too
+                        i = end - len(line) + len(word)
+                        break
+                    i = min(end + 1, n)
+                    if line == word:
+                        break
+            docs = []
+        else:
+            out.append(c)
+            i += 1
+    if quoted or close:
+        raise ValueError("a quote or a bracket never closes")
+    return "".join(out), inner, n
+
+
+def _arith_end(text, i):
+    """The index after the `((…))` or `$((…))` at I, or 0 where the brackets there are a subshell's."""
+    depth, start = 0, i
+    for i in range(i, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[i], 0)
+        if not depth and text[i] == ")":
+            return i + 1 if text[i - 1] == ")" and i > start + 3 else 0
+    raise ValueError("a bracket never closes")
+
+
+def _shell_payload(words):
+    """The text a shell's WORDS run by `-c`, "" where they run a script or their own input: options after a script are its own."""
+    rest, runs = iter(words[1:]), False
+    for w in rest:
+        if w == "--" or w[:1] not in ("-", "+"):
+            return (next(rest, "") if w == "--" else w) if runs else ""
+        runs = runs or bool(SHELL_C_CLUSTER_RE.match(w))
+        for _ in range(w in ("--rcfile", "--init-file") if w.startswith("--") else w.count("o") + w.count("O")):
+            next(rest, None)   # `-o pipefail`, `-O extglob`: the option's own argument
+    return ""
+
+
+def outline_commands(text):
+    """The words of each simple command TEXT runs, wrappers and redirects off, the payload of a `bash -c` and an `eval` read as text
+    of its own."""
+    outline, inner, _ = shell_outline(text)
+    for line in "\n".join([outline, *inner]).split("\n"):
+        if len(line) > OUTLINE_LINE_MAX:
+            raise ValueError("too long to read in time")
+        words, target = [], False
+        for t in [*tokenize(line, commenters=""), ";"]:
+            if target:   # a redirect's file
+                target = False
+                continue
+            if t and not t.strip("<>&|") and t.strip("&|"):
+                target = True
+                continue
+            if not t or t.strip(";&|"):   # an empty word is an argument
+                words.append(t)
+                continue
+            words = strip_wrappers(words)
+            shell = bool(words) and os.path.basename(words[0]) in SHELLS
+            payload = _shell_payload(words) if shell else " ".join(words[1:]) if words[:1] == ["eval"] else ""
+            if payload:
+                yield from outline_commands(payload.translate(OUTLINE_SHOW))
+            elif words:
+                yield words
+            words = []
+
+
+# A pull request in someone else's repo has a reader the moment it is ready, so an attended session opens or readies one
+# through wharf's `reviewed`, which asks the review loop's record about the commit (attended-review-split S6; its D over E). It
+# reads the command's words and one switch: no git call, no peer. A form it cannot see (a script, a variable, `gh api`) passes,
+# and so does a call it cannot judge: a wrong refusal here would meet every session. It has a reading of its own, since
+# simple_commands() takes a text line by line: a draft flag on the next line, or a commit message naming the form, was refused.
+def publish_redirect(command):
+    """The raw `gh` form COMMAND hands a pull request over by, as text, or None: none runs, the run is marked unattended (its
+    launcher judges it), the switch is off, or something here failed."""
+    try:
+        if "gh" not in command or not re.search("create|new|ready", command):
+            return None
+        for words in outline_commands(command):
+            if os.path.basename(words[0]) != "gh":
+                continue
+            import reviewed  # wharf's lib/, beside the verb: gh's flags and what counts as unattended are the verb's own
+            verb = reviewed.hands_over(words[1:])
+            if verb:
+                return None if reviewed.unattended() or redirect_switch() == "off" else "gh pr " + verb
+    except (Exception, SystemExit):  # cq: broad-except,broad-silent an accident guard: what it cannot judge runs
+        pass
+    return None
+
+
+REVIEWED = shlex.quote(str(Path(__file__).resolve().parent.parent / "bin" / "reviewed"))   # beside this file, wharf's own
+
+
+def redirect_reason(form, session):
+    """What the refusal of FORM says: the verb by its whole path, /finish for our own repos, and what passes as it is."""
+    verb = REVIEWED
+    loop = common.tool("build-review") if VENDOR else None
+    return (f"⛔ `{form}` hands a pull request over, and nothing has asked whether its commit was reviewed. Run the same line "
+            f"with `gh` written as `{verb} gh`: `{verb} {form} …`, the flags after the verb and a body from --body-file or "
+            "--fill. It runs gh on a commit a review loop ended clean on, and else says what is missing. In a workflow repo of "
+            "ours /finish opens the branch's pull request and readies it. A `--draft`, a `--dry-run` and `--help` pass here as "
+            "they are; where the branch can go up to a fork alone, open the draft with gh and ready it with the verb."
+            + (f" The loop's text for this session: `{shlex.quote(str(loop))} prompt <the checkout> --session "
+               f"{shlex.quote(session)}`." if loop else ""))
 
 
 RUNNER_TOKEN_EP_RE = re.compile(r"actions/runners/(?:registration|remove)-token\b", re.I)
@@ -1343,11 +1542,13 @@ def strip_heredocs(command):
     return "\n".join(kept)
 
 
-def tokenize(line):
+def tokenize(line, commenters="#"):
     """Shell words with quotes honoured and operators (`;`, `&&`, `|`, `>`, `2>&1`…) as their
-    own tokens, so a `;` inside a commit message splits nothing."""
+    own tokens, so a `;` inside a commit message splits nothing. A `#` cuts the line even in
+    mid-word, as bash's does not: a caller that took the comments out itself passes COMMENTERS ""."""
     lx = shlex.shlex(line, posix=True, punctuation_chars=True)
     lx.whitespace_split = True
+    lx.commenters = commenters
     try:
         return list(lx)
     except ValueError:
@@ -5220,8 +5421,8 @@ def main():
                     "— in a sibling repo: git -C <its worktree> push -u origin claude/… "
                     "(a `cd … &&` in front is refused: the command must start with git).\n"
                     "(the checkpoint hook already pushes it every turn; this is rarely needed) "
-                    "`main` is the owner's: open a PR with `gh pr create --base main` and stop "
-                    "there. A bare `git push` is denied even on a claude/* branch — what it "
+                    "`main` is the owner's: it moves through a pull request, which /finish opens in a "
+                    "workflow repo of ours and `" + REVIEWED + " gh pr create` elsewhere; stop there. A bare `git push` is denied even on a claude/* branch — what it "
                     "sends depends on push.default and the upstream, which this hook cannot "
                     "see. Don't retry, and don't reach for --no-verify or -c hooksPath: "
                     "those defeat the pre-push hook and are denied on sight."}},
@@ -5299,6 +5500,10 @@ def main():
                 "main has moved past is wharf's `pr restack <N>` (rebases onto main); where main has not moved, "
                 "use `pr rerun <N>` (reruns failed required CI jobs once, sharing `pr restack`'s claim); the armed "
                 "sweep runs `pr restack` each tick. A draft is /finish's to ready."), ensure_ascii=False))
+            return
+        form = publish_redirect((data.get("tool_input") or {}).get("command", ""))
+        if form:
+            print(json.dumps(deny(redirect_reason(form, session)), ensure_ascii=False))
             return
         tok_hit = runner_token_cmd((data.get("tool_input") or {}).get("command", ""))
         if tok_hit:
@@ -5804,6 +6009,12 @@ if __name__ == "__main__":
             print(f"not pushed: {CORE_MISSING} ({core_error})", flush=True)
             sys.exit(3)  # a refusal's code: 1 is a crash's
         sys.exit(push_verb(sys.argv[2:]))
+    if sys.argv[1:] == ["limit", REDIRECT_KEY]:  # `regatta limit`'s trial read (wharf's `limits`)
+        if core_error is not None:
+            print(f"not read: {CORE_MISSING} ({core_error})", file=sys.stderr)
+            sys.exit(3)
+        print(redirect_switch())
+        sys.exit(0)
     # whatever the locale: a path is read by its own bytes, and a refusal that cannot be encoded reads as an allow
     sys.stdin.reconfigure(encoding=sys.getfilesystemencoding(), errors="surrogateescape")
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

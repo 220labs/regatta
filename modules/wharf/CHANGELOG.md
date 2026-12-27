@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- checkpoint names `reviewed` (attended-review-split S6): in an attended session a raw `gh pr create` or `gh pr ready` is refused,
+  in every repo, with the verb's whole path and `/finish` for our own workflow repos. A draft, `--dry-run`, `--help`, a text
+  that names the form and an unattended run pass; anything it cannot judge passes too. `wharf/publish-redirect off` turns it
+  off on a host. The push refusal, `ci-provider` and the pre-push template name the same two roads.
 - `runner-daemon` and `ci-provider --runner check` look for `gh` on a Mac runner's jobs' PATH, and name it when it is missing
   or does not run: a runner without it fails every automerge job that calls it.
 - The launched-worktree lock shows in a second window too (sync-lock-target-move-redo S4): beside a repo's own window file,

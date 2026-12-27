@@ -1239,6 +1239,11 @@ def print_replay(b, plan, parent):
               "not on this ref; it can go")
 
 
+def replay_message(s, title):
+    """What the public commit of the plan's step says, before its trailer: its subject and body, or the title for the folds at the end."""
+    return s["subject"] + ("\n\n" + s["body"] if s["body"] else "") if s["kind"] == "commit" else title
+
+
 def replay_chain(b, plan, parent, title):
     """The plan's public commits, made with commit-tree (objects only, no ref), each a child of the
     last: the publishing identity, the private dates at +0000 — so the same span makes the same
@@ -1248,7 +1253,7 @@ def replay_chain(b, plan, parent, title):
     for s in plan["steps"]:
         if s["kind"] not in ("commit", "tail"):
             continue
-        msg = (s["subject"] + ("\n\n" + s["body"] if s["body"] else "")) if s["kind"] == "commit" else title
+        msg = replay_message(s, title)
         env = {"GIT_AUTHOR_DATE": f"{s['dates']['author']} +0000", "GIT_COMMITTER_DATE": f"{s['dates']['committer']} +0000"}
         tip = s["public"] = git(b["repo"], "commit-tree", s["tree"], "-p", tip, "-m", signed_off(msg, b["idents"]),
                                 env=env).stdout.strip()
@@ -1884,7 +1889,7 @@ def cmd_publish_pr(args, out=None):
     """`out`, a dict when given (the nightly's): what came of the run — state `none` (nothing to
     propose), `open` (this tree's PR already open) or `proposed`, with the PR's url and the head sha
     the scan vouched for."""
-    out = {} if out is None else out
+    nightly, out = out is not None, {} if out is None else out
     for v in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
         if os.environ.get(v):  # it would point every clone call at the private repo
             raise Refused(f"{v} is set — the clone's git calls would act on another repo")
@@ -1937,25 +1942,38 @@ def cmd_publish_pr(args, out=None):
     # Files first, alone, so the body can count the exemptions they used.
     hits, used, bad_ex = scan(b["repo"], b["paths"], b["files"], b["ex"], b["words"])
     hits += history(b, refs)
-    if stat is None or same:
+    # A branch with this tree is enough only while its PR is open. One with none (its `pr create` failed, or its PR was
+    # closed) is proposed again as it stands, with nothing pushed, where its commits say what this run would write, by the same names (with no -m,
+    # its own title stands), else a new branch is; but a night does not undo the no of whoever closed it.
+    same = [] if stat is None else same
+    at, url, why = same[0] if same else "", "", ""
+    for n in same:
+        r = gh("pr", "list", "--repo", slug, "--head", n, "--state", "open", "--json", "url", "--jq", ".[].url")
+        if r.returncode:
+            at, why = n, f"could not be checked for a PR ({(r.stderr or '').strip()[:200]}): run this again"
+        elif r.stdout.strip():
+            at, url, why = n, r.stdout.strip().splitlines()[0], ""
+            break
+    for n in same if nightly and not url and not why else ():
+        r = gh("pr", "list", "--repo", slug, "--head", n, "--state", "closed", "--json", "url,state",
+               "--jq", '.[] | select(.state == "CLOSED") | .url')
+        if r.returncode or r.stdout.strip():
+            at, why = n, (f"could not be checked for a closed PR ({(r.stderr or '').strip()[:200]})" if r.returncode else
+                   f"its PR was closed ({r.stdout.strip().splitlines()[0]}), and a nightly run opens no closed one again") + (
+                       ": `helloworld publish --pr` run by hand opens one")
+            break
+    if stat is None or url or why:
         if not report(b, hits, used, bad_ex):
             return 1
         if stat is None:
             out.update(state="none")
             print("  nothing to propose — the public main already has exactly this tree. Nothing was pushed.")
             return 0
-        # A branch with this tree is enough only while its PR is open: one whose PR was closed, or
-        # whose `gh pr create` failed, would otherwise block this tree for good.
-        for n in same:
-            r = gh("pr", "list", "--repo", slug, "--head", n, "--state", "open", "--json", "url", "--jq", ".[].url")
-            url = r.stdout.strip().splitlines()[0] if not r.returncode and r.stdout.strip() else ""
-            if url:
-                out.update(state="open", url=url, sha=next(c for m, _t, c in branches if m == n), branch=n)
-                print(f"  nothing to propose — branch {n} already has exactly this tree, PR {url}. Nothing was pushed.")
-                return 0
-        why = "has no open PR" if not r.returncode else f"could not be checked for a PR: {(r.stderr or '').strip()[:200]}"
-        print(f"  branch {same[0]} already has exactly this tree but {why}. Nothing was pushed.\n"
-              f"  open it with: gh pr create --repo {slug} --base main --head {same[0]}")
+        if url:
+            out.update(state="open", url=url, sha=next(c for m, _t, c in branches if m == at), branch=at)
+            print(f"  nothing to propose — branch {at} already has exactly this tree, PR {url}. Nothing was pushed.")
+            return 0
+        print(f"  branch {at} already has exactly this tree but {why}. Nothing was pushed.")
         return 2
     # The replay (D1-B), or a squash: on request (--squash), or when no private commit has the
     # public main's tree. A subject the scan refuses is a finding like any other: nothing goes up.
@@ -1967,11 +1985,23 @@ def cmd_publish_pr(args, out=None):
                   "in .helloworld/messages)") for c, cat, txt in plan["refusals"]]
     else:
         shape = "on request"
+    steps, idents, held, up = [s for s in plan["steps"] if s["kind"] in ("commit", "tail")] if plan else [], b["idents"], "", []
+    says = [replay_message(s, "") for s in steps] or [""]   # "": the title's commit, a squash or the folds at the end
+    for n, _t, c in (x for x in branches if x[0] in same):
+        up = git(clone, "rev-list", "--first-parent", "--reverse", f"{parent}..{c}").stdout.split()
+        by = git(clone, "log", "--first-parent", "--format=%an <%ae>%n%cn <%ce>", f"{parent}..{c}").stdout.splitlines()
+        got = [git(clone, "log", "-1", "--format=%B", x).stdout.strip() for x in up]
+        named = title if args.message or says[-1] else got[-1].partition("\n")[0]
+        if by == [who for _k, who in idents] * len(up) and got == [signed_off(m or named, idents).strip() for m in says]:
+            held, title = n, named
+            for s, x in zip(steps, up):
+                s["public"] = x   # the private report's sha map, as replay_chain() leaves it
+            break
     taken = {n for n, _t, _c in branches}
     branch, k = f"{PR_PREFIX}{today}-{topic}", 2
     while branch in taken:
         branch, k = f"{PR_PREFIX}{today}-{topic}-{k}", k + 1
-    idents = b["idents"]
+    branch = held or branch
     # The body's diff-stat leaves out removed files: their names are already public, and a
     # take-back that drops a leaked file must not be refused for naming it (review 2026-10-09).
     # --no-renames: a rename would print `old => new` and name the old path after all.
@@ -2043,39 +2073,44 @@ def cmd_publish_pr(args, out=None):
         print(f"  commits: each a child of the last from {parent[:7]}, its private dates in UTC")
     else:
         print(f"  commit: \"{title}\", a child of {parent[:7]}, dated in UTC (squashed: {shape})")
+    if held:
+        print(f"  branch {held} already holds them and has no open PR: opening one, with nothing pushed")
     for k, who in idents:
         print(f"    {k}: {who}")
     print(f"    trailer: {author_trailer(idents) or 'none — git has no author identity, so the commit will fail'}")
-    if plan:
-        sha = replay_chain(b, plan, parent, title)
+    if held:
+        sha = up[-1]
     else:
-        utc = f"{int(time.time())} +0000"
-        sha = git(b["repo"], "commit-tree", tree, "-p", parent, "-m", signed_off(title, idents),
-                  env={"GIT_AUTHOR_DATE": utc, "GIT_COMMITTER_DATE": utc}).stdout.strip()
-    if git(b["repo"], "rev-parse", f"{sha}^{{tree}}").stdout.strip() != tree:
-        raise Refused(f"the replay ends on another tree than {b['ref']}'s — nothing was pushed")
-    # The clone fetches the commit by a ref of the gate's own, which lives for this fetch only.
-    git(b["repo"], "update-ref", PR_REF, sha)
-    try:
-        git(clone, "fetch", "-q", "--no-tags", str(b["repo"]), f"+{PR_REF}:refs/heads/{branch}")
-    finally:
-        git(b["repo"], "update-ref", "-d", PR_REF, check=False)
-    if git(clone, "rev-parse", f"refs/heads/{branch}").stdout.strip() != sha:
-        raise Refused(f"the clone's {branch} is not {sha[:7]} after the fetch")
-    # GIT_PUSH_OK and VS Code's marker stripped: the guard decides, and it lets claude/* through
-    # and nothing else.
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_PUSH_OK", "VSCODE_GIT_COMMAND")}
-    r = subprocess.run(["git", "-C", str(clone), "push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}"],
-                       capture_output=True, text=True, env=dict(env, GIT_TERMINAL_PROMPT="0"))
-    if r.returncode:
-        raise Refused(f"push of {branch} refused: {(r.stderr or r.stdout).strip()[:300]}")
+        if plan:
+            sha = replay_chain(b, plan, parent, title)
+        else:
+            utc = f"{int(time.time())} +0000"
+            sha = git(b["repo"], "commit-tree", tree, "-p", parent, "-m", signed_off(title, idents),
+                      env={"GIT_AUTHOR_DATE": utc, "GIT_COMMITTER_DATE": utc}).stdout.strip()
+        if git(b["repo"], "rev-parse", f"{sha}^{{tree}}").stdout.strip() != tree:
+            raise Refused(f"the replay ends on another tree than {b['ref']}'s — nothing was pushed")
+        # The clone fetches the commit by a ref of the gate's own, which lives for this fetch only.
+        git(b["repo"], "update-ref", PR_REF, sha)
+        try:
+            git(clone, "fetch", "-q", "--no-tags", str(b["repo"]), f"+{PR_REF}:refs/heads/{branch}")
+        finally:
+            git(b["repo"], "update-ref", "-d", PR_REF, check=False)
+        if git(clone, "rev-parse", f"refs/heads/{branch}").stdout.strip() != sha:
+            raise Refused(f"the clone's {branch} is not {sha[:7]} after the fetch")
+        # GIT_PUSH_OK and VS Code's marker stripped: the guard decides, and it lets claude/* through
+        # and nothing else.
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_PUSH_OK", "VSCODE_GIT_COMMAND")}
+        r = subprocess.run(["git", "-C", str(clone), "push", "-q", "origin", f"refs/heads/{branch}:refs/heads/{branch}"],
+                           capture_output=True, text=True, env=dict(env, GIT_TERMINAL_PROMPT="0"))
+        if r.returncode:
+            raise Refused(f"push of {branch} refused: {(r.stderr or r.stdout).strip()[:300]}")
     seen = git(clone, "ls-remote", "origin", f"refs/heads/{branch}").stdout.split()
     # What went up is public from the push on, PR or not, read back or not: its private report is
     # written either way.
     private = private_report(b, plan, parent, sha, shape, used)
     if not seen or seen[0] != sha:
         log_row(b["repo"], f"- {today} pr {branch} {sha} read-back:{seen[0][:7] if seen else 'none'}", private)
-        print(f"Pushed, but the public {branch} reads {seen[0][:7] if seen else 'nothing'}, not {sha[:7]} — "
+        print(f"{'Not pushed again' if held else 'Pushed'}, but the public {branch} reads {seen[0][:7] if seen else 'nothing'}, not {sha[:7]} — "
               "look before opening a PR.")
         return 2
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as fh:
@@ -2089,8 +2124,8 @@ def cmd_publish_pr(args, out=None):
         os.unlink(fh.name)
     if r.returncode:
         log_row(b["repo"], f"- {today} pr {branch} {sha} no-pr", private)
-        print(f"Pushed {branch} ({sha[:7]}, read back), but no PR: {(r.stderr or r.stdout).strip()[:300]}\n"
-              f"  open it with: gh pr create --repo {slug} --base main --head {branch}")
+        print(f"{'On GitHub already:' if held else 'Pushed'} {branch} ({sha[:7]}, read back), but no PR: "
+              f"{(r.stderr or r.stdout).strip()[:300]}\n  run this again: it opens the PR and pushes nothing")
         return 2
     url = (r.stdout.strip().splitlines() or [""])[-1]
     out.update(state="proposed", url=url, sha=sha, branch=branch)

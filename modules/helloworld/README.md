@@ -128,6 +128,10 @@ public twin repos. driven by config", the merge question answered "merge on gree
 | the host, the config dir's `helm/logbook-repo` | `owner/name` | the private repo a held night files its issue on (the project's logbook) |
 | the host, the config dir's `helm/mention` | `@login` | whom the held-night alarm mentions (below); without it the alarm is filed all the same and the run says it mentioned nobody |
 
+Where a pushed branch already holds the tree, says what this run would write and has no open pull request, `publish --pr` opens
+one for it, pushing nothing; with other commit messages it pushes a new branch. A night does the same unless its pull request was closed: that night is held, and
+`publish --pr` run by hand opens another.
+
 Each night, per repo: nothing new on the private main → one quiet line. Otherwise `publish --pr`
 (topic `nightly`; the gate and its every refusal unchanged), and for `on-green` a wait of up to 90
 minutes (`--wait`) for every check on the twin PR (a name with any red run is red), every `twin-check` and every

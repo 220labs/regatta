@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `publish --pr` run again on a branch that is up with no open pull request opens it itself and pushes nothing;
+  before, it printed a gh line to type. A branch whose commits say other words than this run would write is left, and a new one goes up. A nightly run holds instead where
+  that pull request was closed.
 - The replay and `check-message` drop `Stood-Item:` too, the line `build-review prepare` writes for an item keel's stand
   closed: its hash read as a commit sha, so a build with a stood item could not be prepared (no-skipper-stands).
 - `install.sh` works off a Mac: the nightly's plist is loaded as a systemd user timer by wharf-runs' `systemd-launchctl`.

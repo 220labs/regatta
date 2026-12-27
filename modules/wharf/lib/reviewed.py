@@ -47,6 +47,8 @@ REFUSED = {"body": INLINE, "template": INLINE, "recover": INLINE, "attach": INLI
            "dry-run": NOTHING, "help": NOTHING, "undo": NOTHING}
 MANY = ("assignee", "label", "project", "reviewer")   # may be given again
 FILLS = ("fill", "fill-first", "fill-verbose")
+VERBS = {"create": "create", "new": "create", "ready": "ready"}   # `new` is gh's own alias
+PASSES = ("draft", "dry-run", "help", "undo")   # with one of them on, a call hands nothing over
 # owner/name of an address on GitHub itself, as wharf-runs' review_loop.GITHUB_RE reads it for `ours`: any case, a port, ssh over
 # 443, and no mirror whose path holds the same words
 GITHUB_RE = re.compile(r"(?:(?:https?|git|(?:git\+)?ssh)://(?:[^/@\s]*@)?(?:www\.|ssh\.)?github\.com\.?(?::\d+)?/"
@@ -394,7 +396,7 @@ def digest(title: str, text: bytes) -> str:
 def judge(words: list, folder: str = ".") -> Verdict:
     """The Verdict on `gh WORDS` run in FOLDER."""
     try:
-        verb = {"create": "create", "new": "create", "ready": "ready"}.get(words[1]) if len(words) > 1 and words[0] == "pr" else None
+        verb = VERBS.get(words[1]) if len(words) > 1 and words[0] == "pr" else None
         if not verb:
             raise Refused("it runs `gh pr create` and `gh pr ready`, their flags after the verb, and no other call")
         tool = asking(folder)
@@ -420,13 +422,55 @@ def judge(words: list, folder: str = ".") -> Verdict:
         return Verdict(str(e))
 
 
+def hands_over(words: list) -> "str | None":
+    """`create` or `ready` where `gh WORDS` hands a pull request over, else None: a draft, `--dry-run`, `--help`, `--undo` and every
+    other call. For checkpoint's redirect, which reads a command's text: where read() refuses what it does not know, this takes
+    the words as gh's flag library does (joined short flags, a glued value, `--draft=false`, the last of a flag given twice), a
+    flag before the verb too."""
+    skip, plain = False, []
+    for w in words:
+        if skip or w.startswith("-"):
+            skip = not skip and w in ("-R", "--repo")
+        else:
+            plain.append(w)
+    verb = VERBS.get(plain[1]) if len(plain) > 1 and plain[0] == "pr" else None
+    if not verb:
+        return None
+    flags, on, rest = FLAGS[verb], {}, iter(words)
+    shorts = {s: long for long, (s, _) in flags.items() if s}
+    for w in rest:
+        if w == "--":
+            break
+        if verb == "create" and w.startswith("$"):   # it takes no argument, so this holds flags no text shows
+            return None
+        long, eq, val = w[2:].partition("=") if w.startswith("--") else ("", "", "")
+        cluster = w[1:] if w.startswith("-") and not w.startswith("--") else ""
+        while cluster and not long:
+            name, cluster = shorts.get(cluster[0], ""), cluster[1:]
+            if flags.get(name, ("", False))[1] or cluster.startswith("="):   # the rest is its value
+                long, eq, val = name, cluster[:1], cluster[1:]
+            else:
+                on[name] = True
+        if flags.get(long, ("", False))[1]:
+            if not eq:
+                next(rest, None)
+        else:
+            on[long] = not eq or val.lower() not in ("0", "f", "false")
+    return None if any(on.get(x) for x in PASSES) else verb
+
+
+def unattended() -> "str | None":
+    """What marks this run as one nobody watches, else None. aurora's weekly-run marks its sections by WEEKLY_RUN alone, and a
+    bare `claude -p` carries no marker of ours but Claude Code's own."""
+    env = os.environ
+    return common.unattended_caller() or next((x for x in ("WEEKLY_RUN", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") if env.get(x)), None) or (
+        "CLAUDE_CODE_SESSION_ATTENDED=0" if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" else None)
+
+
 def asking(folder: str) -> "str | None":
     """build-review's path, None with no wharf-runs for FOLDER. Refused in a run marked unattended: its launcher judges it, and its pull
-    request is not its own to hand over. aurora's weekly-run marks its sections by WEEKLY_RUN alone, and a bare `claude -p`
-    carries no marker of ours but Claude Code's own."""
-    env = os.environ
-    who = common.unattended_caller() or next((x for x in ("WEEKLY_RUN", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS") if env.get(x)), None) or (
-        "CLAUDE_CODE_SESSION_ATTENDED=0" if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" else None)
+    request is not its own to hand over."""
+    who = unattended()
     if who:
         raise Refused("this run is unattended (%s): its launcher hands its work over" % who)
     tool = common.tool("build-review")

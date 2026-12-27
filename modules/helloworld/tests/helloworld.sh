@@ -636,6 +636,8 @@ cat > "$T/fakebin/gh" <<EOF
 [ "\$1" = api ] && case "\$2" in repos/*) [ -n "\${FAKE_GH_NOREPO:-}" ] && { echo "gh: HTTP 403" >&2; exit 1; }; printf '%s\n' "\${FAKE_GH_MERGE-false false}"; exit 0;; esac
 [ "\$1 \$2 \$3 \$4" = "api -X GET search/issues" ] && { printf '%s\n' "\$@" > "$T/gh.search"; [ -n "\${FAKE_GH_SEARCH_FAIL:-}" ] && { echo '{"message":"Validation Failed"}'; echo "gh: HTTP 422" >&2; exit 1; }; printf '%s' "\${FAKE_GH_PUBLIC_PR-}"; exit 0; }
 [ "\$1" = api ] && { [ -n "\${FAKE_GH_NOLOGIN:-}" ] && exit 1; printf '%s\n' "\${FAKE_GH_LOGIN-acme-bot}"; exit 0; }
+case "\$*" in *"--state closed"*) printf '%s\n' "\${FAKE_GH_CLOSED-}"; exit 0 ;; esac
+[ "\$2" = list ] && [ -n "\${FAKE_GH_LIST_FAIL:-}" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 [ "\$2" = list ] && { printf '%s\n' "\${FAKE_GH_LIST-https://github.com/acme/film/pull/7}"; exit 0; }
 printf '%s\n' "\$@" > "$T/gh.args"
 while [ \$# -gt 0 ]; do [ "\$1" = --body-file ] && cp "\$2" "$T/gh.body"; shift; done
@@ -826,9 +828,29 @@ rm -f "$T/gh.args"
 check "$(prun)" 0 "the same tree again: exits clean"
 has "$T/out" "branch $BR already has exactly this tree" "  names the open branch"
 check "$([ -e "$T/gh.args" ] && echo opened || echo none)" none "  no second PR"
-check "$(FAKE_GH_LIST= prun)" 2 "the same tree, its PR closed: not silently clean"
-has "$T/out" "has no open PR" "  says the branch has no open PR"
-has "$T/out" "gh pr create --repo acme/film --base main --head $BR" "  and how to open one"
+check "$(FAKE_GH_LIST_FAIL=1 prun)" 2 "the same tree, GitHub not saying whether its PR is open: not silently clean"
+has "$T/out" "could not be checked for a PR (gh: HTTP 502): run this again" "  and said"
+check "$([ -e "$T/gh.args" ] && echo opened || echo none)" none "  no PR opened on an unread answer"
+refs1=$(pubrefs)
+check "$(FAKE_GH_LIST= prun --note 'One new line in the README.')" 0 "the same tree, its branch with no open PR: the PR opened"
+check "$(pubrefs)" "$refs1" "  nothing pushed: the branch as it was"
+check "$(grep -Fxc -e create -e "$BR" "$T/gh.args")" 2 "  on that branch"
+has "$T/gh.body" "One new line in the README." "  with a body of its own"
+has "$T/out" "Proposed $(git -C "$PUB" rev-parse --short=7 "$BR") as $BR" "  and the branch's own commit named"
+rm -f "$T/gh.args"
+check "$(FAKE_GH_LIST= FAKE_GH_FAIL=1 prun)" 2 "  gh fails there: exit 2"
+has "$T/out" "On GitHub already: $BR" "  saying the branch is up, and no push"
+rm -f "$T/gh.args"
+# a branch whose commits say something else than this run would write (a subject reworded since) is no road for this PR
+MSGOLD=$(git -C "$PUB" rev-parse "refs/heads/$BR"); AW=$(git -C "$PUB" log -1 --format=%an "$MSGOLD"); EW=$(git -C "$PUB" log -1 --format=%ae "$MSGOLD")
+MSGNEW=$(GIT_AUTHOR_NAME="$AW" GIT_AUTHOR_EMAIL="$EW" GIT_COMMITTER_NAME="$AW" GIT_COMMITTER_EMAIL="$EW" git -C "$PUB" commit-tree "$MSGOLD^{tree}" -p "$P3" \
+  -m "An older subject" -m "Signed-off-by: $AW <$EW>")
+git -C "$PUB" update-ref "refs/heads/$BR" "$MSGNEW"
+check "$(FAKE_GH_LIST= prun)" 0 "the branch's commits say other words than this run: proposed as a new branch"
+check "$(grep -Fxc "$BR-2" "$T/gh.args")" 1 "  the PR is that one's"
+check "$(git -C "$PUB" log -1 --format=%s "$BR-2")" "a new line" "  whose commit says what the PR lists"
+rm -f "$T/gh.args"; git -C "$PUB" update-ref -d "refs/heads/$BR-2"
+git -C "$PUB" update-ref "refs/heads/$BR" "$MSGOLD"
 # A proposal the gate pushed before it signed: same tree, same parent, no trailer. It fails the
 # public DCO check for good, so a run must push a signed one beside it, not point at it.
 SIGNED=$(git -C "$PUB" rev-parse "refs/heads/$BR")
@@ -847,7 +869,8 @@ git -C "$CLONE" update-ref -d "refs/heads/$BR-2"; git -C "$CLONE" update-ref -d 
 echo "A later line." >> "$R/README.md"; git -C "$R" commit -qam "another"; git -C "$R" push -q origin main
 check "$(FAKE_GH_FAIL=1 prun)" 2 "gh fails: exit 2"
 has "$T/out" "but no PR" "  says the branch went up without a PR"
-has "$T/out" "gh pr create --repo acme/film --base main --head $BR-2" "  a second branch the same day gets -2, and the command to open it"
+has "$T/out" "Pushed $BR-2" "  a second branch the same day gets -2"
+has "$T/out" "run this again: it opens the PR and pushes nothing" "  and the way on"
 check "$(git -C "$PUB" rev-parse main)" "$P3" "  the public main is still untouched"
 
 grep -vxF config/render.yaml "$R/.helloworld/allowlist.txt" > "$T/al" && cp "$T/al" "$R/.helloworld/allowlist.txt"
@@ -1386,6 +1409,7 @@ esac
 case "\$*" in
   "api repos/acme/night-private/commits/"*/status) [ -n "\${FAKE_MAIN_FAIL:-}" ] && { echo "gh: HTTP 502" >&2; exit 1; }; [ -z "\${FAKE_MAIN-x}" ] && { echo '{"statuses": []}'; exit 0; }; printf '{"statuses": [{"context": "ci/circleci: linux", "state": "%s"}]}\n' "\${FAKE_MAIN-success}"; exit 0 ;;
   "api repos/acme/night-private/commits/"*/check-runs) [ -n "\${FAKE_MAIN_FAIL:-}" ] && { echo "gh: HTTP 502" >&2; exit 1; }; echo '{"check_runs": []}'; exit 0 ;;
+  "pr list"*"--state closed"*) [ -n "\${FAKE_CLOSED:-}" ] && echo "\$FAKE_CLOSED"; exit 0 ;;
   "pr list"*) [ -n "\${FAKE_LIST:-}" ] && echo "\$FAKE_LIST"; exit 0 ;;
   "pr create"*) while [ \$# -gt 0 ]; do [ "\$1" = --head ] && echo "\$2" > "$T/ngh.head"; shift; done; echo https://github.com/acme/night/pull/9; exit 0 ;;
   "pr view"*) st=OPEN; [ -f "$T/ngh.merged" ] && st=MERGED; [ -n "\${FAKE_PR_STATE:-}" ] && st=\$FAKE_PR_STATE
@@ -1514,6 +1538,9 @@ check "$(merges)" 0 "  no merge"
 lacks "$T/issue.body" "zq-machine" "  the issue names no account"
 nclean
 check "$(FAKE_CONCLUSION=FAILURE night)" 1 "a night held red"
+check "$(FAKE_CLOSED=https://github.com/acme/night/pull/9 night)" 1 "  the next night, its PR closed by hand: held, never opened again by a night"
+has "$T/out" "its PR was closed (https://github.com/acme/night/pull/9), and a nightly run opens no closed one again" "  saying so"
+check "$(cat "$T/ngh.log" | grep -c '^pr create')" 1 "  no second PR"
 check "$(FAKE_LIST=https://github.com/acme/night/pull/9 night)" 0 "  the next night, its PR still open and now green: merged, not proposed again"
 check "$(cat "$T/ngh.log" | grep -c '^pr create')" 1 "  one PR in all"
 has "$T/out" "nothing to propose — branch claude/publish/" "  the open road"

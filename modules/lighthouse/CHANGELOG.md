@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The sessionpipe refusal names `/finish` or wharf's `reviewed` for a pull request's body, since checkpoint refuses the raw gh form.
 - An employer login gets a skills folder of its own (2026-12-26). Its `skills` used to link the default dir's one folder, so
   a private skill linked there loaded in the employer's sessions too. It now links `skills-work/`, which holds a link per
   shared skill, `synced/` included, bar those inside the vault (`lighthouse/vault`) and those that cannot be read. The new

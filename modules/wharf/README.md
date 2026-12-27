@@ -718,7 +718,13 @@ whose origin it is decides. With no wharf-runs there is no loop to ask about: it
 recorded as installed and not found refuses.
 
 Each call that ran is a line of `reviewed.jsonl` in the core's log dir, with the repo, the commit and a hash of the title and body
-(what `--fill` takes is hashed as the commits' messages, whole; gh reads those itself, a moment later). The hash marks the text handed to gh (a body file's bytes go on its stdin as they were hashed), not that a reviewer read it. It is a guard against an accident, not a lock: plain gh still runs.
+(what `--fill` takes is hashed as the commits' messages, whole; gh reads those itself, a moment later). The hash marks the text handed to gh (a body file's bytes go on its stdin as they were hashed), not that a reviewer read it.
+
+The checkpoint hook names the verb: in an attended session it refuses a Bash command that runs `gh pr create` (or `new`) or
+`gh pr ready`, in any folder, and prints `reviewed`'s whole path. A draft, `--dry-run`, `--help` and a text that only
+mentions the form pass, as does a run marked unattended. It reads the command's words and one switch, so it is a guard
+against an accident, not a lock: a script, a variable, `gh api`, backticks, a `"$(…)"` in quotes or the owner's `gh-owner` it does not see.
+`regatta limit set wharf/publish-redirect HOST:off --why TEXT` lets the raw forms run on that host.
 
 ## From an Antigravity window
 

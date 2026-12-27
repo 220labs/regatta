@@ -32,3 +32,8 @@ wharf/bug-file-max  plain  3  bin/todo-md limit wharf/bug-file-max
 # filing; a value that does not read as on or off is the default, on, said on stderr.
 # bounds: on|off
 wharf/fix-here  plain  on  bin/todo-md limit wharf/fix-here
+# whether checkpoint refuses an attended session's raw `gh pr create` and `gh pr ready` and names `reviewed` instead
+# (docs/attended-review-split-2026-12-22.md S6, R12): off lets both run on this host, with no landing. Read at each such
+# call; a value that does not read as on or off is the default, on, said on stderr.
+# bounds: on|off
+wharf/publish-redirect  plain  on  hooks/checkpoint.py limit wharf/publish-redirect

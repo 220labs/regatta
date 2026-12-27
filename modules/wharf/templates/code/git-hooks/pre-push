@@ -44,7 +44,8 @@
 #   * never a deletion — a deleted branch takes its open PR's review context with it, and
 #     an agent has no reason to remove a branch the owner may still be reading.
 # main, other branches, tags and notes are refused (the owner, 2026-09-19, replacing "never push
-# in any form"). The agent's route to main is: push the branch, `gh pr create`, stop.
+# in any form"). The agent's route to main is: push the branch, open its pull request (/finish in a
+# workflow repo, wharf's `reviewed gh pr create` elsewhere), stop.
 #
 # THE CHECK READS STDIN, NOT THE COMMAND LINE. git feeds one line per ref being updated —
 #   <local ref> <local sha> <remote ref> <remote sha>

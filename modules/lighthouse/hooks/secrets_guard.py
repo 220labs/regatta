@@ -517,7 +517,8 @@ SESSIONPIPE_REASON = ("⛔ `{what}` takes the private-repo gate off sessionpipe'
                       "re-runs install). Read-only verbs pass (`sessionpipe status`, `doctor`, `wait`, `control "
                       "status`); `{sheep} check` says where things stand. Only naming it (a "
                       "commit message, PR body, bulletin line)? Pass the text from a file (`git commit -F <file>`, "
-                      "`gh pr create --body-file <file>`).")
+                      "a pull request's body `--body-file <file>`: /finish in a workflow repo, "
+                      "wharf's `reviewed` elsewhere).")
 
 
 def secrets_dirs():

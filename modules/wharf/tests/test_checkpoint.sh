@@ -880,7 +880,7 @@ for shape in "gh pr ready 434 --undo" "gh pr ready --undo 434" "env GH_TOKEN=x g
 done
 ok "  the reason names pr restack" \
   'toolreason A Bash "{\"command\":\"gh pr ready 434 --undo\"}" "$P" | grep -q "pr restack <N>"'
-for shape in "gh pr ready 434" "gh pr view 434 --json isDraft" "git commit -m 'never gh pr ready --undo'"; do
+for shape in "gh pr ready 434 --help" "gh pr view 434 --json isDraft" "git commit -m 'never gh pr ready --undo'"; do
   ok "allowed: $shape" '[ "$(tool A Bash "{\"command\":\"$shape\"}" "$P")" = allow ]'
 done
 
@@ -1002,7 +1002,7 @@ done
 hd_git=$(printf "git commit -F - <<'EOF'\nguard actions/runners/registration-token\nEOF\n")
 ok "allowed commit heredoc naming token path" \
   'payload=$(jq -nc --arg c "$hd_git" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
-hd_gh_pr=$(printf "gh pr create --title t -F - <<'EOF'\nsee actions/runners/registration-token\nEOF\n")
+hd_gh_pr=$(printf "gh pr create --draft --title t -F - <<'EOF'\nsee actions/runners/registration-token\nEOF\n")
 ok "allowed gh pr heredoc naming token path" \
   'payload=$(jq -nc --arg c "$hd_gh_pr" "{command:\$c}"); [ "$(tool A Bash "$payload" "$P")" = allow ]'
 hd_gh_issue=$(printf "gh issue comment 1 -F - <<'EOF'\nsee actions/runners/remove-token\nEOF\n")
@@ -1012,8 +1012,8 @@ ok "allowed gh issue heredoc naming token path" \
 ml_commit_sub=$(printf "git commit -m \"\$(cat <<'EOF'\nwharf: guard\nrefuses actions/runners/registration-token\nEOF\n)\"")
 ml_commit_sq=$(printf "git commit -m 'subj\n\nrefuses actions/runners/registration-token'")
 ml_commit_dq=$(printf 'git commit -m "first\n\nsecond actions/runners/registration-token"')
-ml_pr_sub=$(printf "gh pr create --body \"\$(cat <<'EOF'\nSummary\n- refuses actions/runners/remove-token\nEOF\n)\"")
-ml_pr_sq=$(printf "gh pr create --body 'Summary\n- refuses actions/runners/registration-token'")
+ml_pr_sub=$(printf "gh pr create --draft --body \"\$(cat <<'EOF'\nSummary\n- refuses actions/runners/remove-token\nEOF\n)\"")
+ml_pr_sq=$(printf "gh pr create --draft --body 'Summary\n- refuses actions/runners/registration-token'")
 for v in ml_commit_sub ml_commit_sq ml_commit_dq ml_pr_sub ml_pr_sq; do
   eval "shape=\$$v"
   ok "allowed multi-line message naming token path: $v" \
