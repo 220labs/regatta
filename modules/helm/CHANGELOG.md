@@ -20,6 +20,16 @@
   failed with time to spare or with the whole pass to themselves, so a lasting overrun leaves no repo
   surely this host's unread for good. The key holds the registry's own key, as two may share a last part. A reopened card's note gives the new reason.
   `tests/lander_tick_cases.py`, `tests/topic_cases.py`, `tests/test_orphans.py`.
+- idea-start S21 (2026-12-26): checked persistent signed append (`board_input.append_action`, wired into `helm_render`'s
+  `append_local_action` and `POST /action`): writes all bytes under an exclusive lock, rolls back short/failed writes,
+  fsyncs `actions.jsonl` and its `actions.initialized` marker/directory before returning HTTP 200, refuses to recreate a
+  missing initialized log, and deduplicates persistent/cache path aliases. New `board_input.py`: bounded `fstat`-capped
+  log snapshots through complete newline boundaries with truncation/prefix-digest proofs (`board_inbox.py` optional
+  `digests`), and one classifier for signed and room envelopes that strips room claims, preserves viewer checks,
+  canonicalizes ids once, checks both `key` and `doc` before filtering, keeps feedback and well-formed non-backlog kinds
+  (`idea` and any later kind) separate as unrelated, preserves valid Save siblings, and persists malformed or conflicting
+  records by source position. Remains off `act_drain` until S25.
+  `tests/test_board_input.py`.
 - idea-start S19 (2026-12-26): a hold given before the owner's last release and read only after it no longer holds the idea
   again. It is recorded as seen when it is more than five minutes older than the release; closer than that it still holds.
   A hold Saved on the page counts from when it is pulled, and a release Saved there covers no late stop, for the pass knows

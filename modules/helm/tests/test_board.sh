@@ -2127,6 +2127,8 @@ Path(os.environ["ASK_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
 # pushes nothing onto origin's tip, which would refuse that run's next push, and leaves the answer undrained for the pass
 # after the run ends (ask's owner intake refuses the same: branch_run_going); a queue with no entry for it drains as before
 os.environ["ASK_DISPATCH_QUEUE"] = queue_stub("queue-busy", [{"branch": branch, "repo": str(h1.resolve()), "state": "running", "running_on": "otherhost", "qid": "fleet:x"}])
+prev_af = os.environ.get("HELM_ACTIONS_FILE")
+os.environ["HELM_ACTIONS_FILE"] = str(work / "wait-actions.jsonl")
 try:
     o_before = subprocess.check_output(G + ["-C", str(orig), "rev-parse", branch], text=True).strip()
     h.append_local_action({"v": 1, "id": "ev-wait", "kind": "answer", "key": doc_key + "#D1", "hash": decs["D1"]["hash"], "text": "A — fast", "road": "board (signed)"}, root)
@@ -2135,9 +2137,13 @@ try:
     assert "ev-wait" not in (h.read_board_state(root).get("drained") or {})
     assert subprocess.check_output(G + ["-C", str(orig), "rev-parse", branch], text=True).strip() == o_before
 finally:
-    for f in {h.state_actions_file(), h.cache_actions_file(root)}:   # the case's answer leaves the log: D1 is the POST's below
-        if f.exists():
-            f.write_text("".join(l for l in f.read_text().splitlines(True) if '"ev-wait"' not in l))
+    if prev_af is None:
+        os.environ.pop("HELM_ACTIONS_FILE", None)
+    else:
+        os.environ["HELM_ACTIONS_FILE"] = prev_af
+    cf = h.cache_actions_file(root)   # the case's answer leaves the cache log: D1 is the POST's below
+    if cf.exists():
+        cf.write_text("".join(l for l in cf.read_text().splitlines(True) if '"ev-wait"' not in l))
     os.environ["ASK_DISPATCH_QUEUE"] = queue_stub("queue-empty", [])
 
 payload = json.dumps({"actions": [

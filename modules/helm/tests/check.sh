@@ -30,7 +30,7 @@ rc=0
 export PLAN_NO_BACKLOG=1
 # the parts: SERIAL one after another, each a file under tests/ named whole (build-review's covers reads a suite as
 # run here by its file's name); SIDE together, each a tests/<part>.sh (vscode: the extension's build, below)
-SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py test_backlog_bugs.py test_board_inbox.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
+SERIAL="peers.sh hooks.sh landing.sh test_feedback.sh test_vendor_records.sh test_main_check.sh test_lander_tick.sh test_stuck.sh test_backlog.py test_backlog_course.py test_backlog_start.py test_backlog_bugs.py test_board_inbox.py test_board_input.py backlog_proof.js test_issues.py test_issues_writer.py test_issues_ships.py test_bug_writer.py test_skipper_token.py test_skipper_wake.py test_comms_cards.py test_doc_pages.py test_doc_watch.py test_tug_score.py test_tug.py test_orphans.py vsce_pin.py"
 SIDE="test_ask test_helm test_board test_engine test_charter test_answer test_digest test_scope_doc test_apply_rows vscode"
 SHARDS="ask-old ask-new ships rest"
 shard_parts() {
@@ -107,6 +107,7 @@ label() {
     test_backlog_start.py) echo "backlog start" ;;
     test_backlog_bugs.py) echo "bug line" ;;
     test_board_inbox.py) echo "board inbox" ;;   # idea-start S3: the inbox, and a drain over a torn board file
+    test_board_input.py) echo "board input" ;;   # idea-start S21: checked signed append, bounded log snapshots and envelope classifier
     backlog_proof.js) echo "backlog proof" ;;
     test_issues.py) echo issues ;;
     test_issues_writer.py) echo "issues writer" ;;

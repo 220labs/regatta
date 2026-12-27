@@ -12,6 +12,7 @@ import copy
 import fcntl
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 
@@ -68,20 +69,34 @@ def _place(v):
     return type(v) is int and v >= 0
 
 
-def _row(row, positions, own):
-    return (set(row) == {"source", "at", "digest"} | own and row["source"] in positions
+def _hex64(v):
+    return isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) is not None
+
+
+def _recv_ok(v):
+    return type(v) in (int, float) and math.isfinite(v) and v > 0
+
+
+def _row(row, positions, own, opt=()):
+    keys = set(row)
+    req = {"source", "at", "digest"} | own
+    return (req <= keys <= req | set(opt) and row["source"] in positions
             and _place(row["at"]) and 0 < row["at"] <= positions[row["source"]]
-            and re.fullmatch(r"[0-9a-f]{64}", row["digest"]) is not None)
+            and _hex64(row["digest"])
+            and ("received_at" not in row or _recv_ok(row["received_at"])))
 
 
 def check(s):
     """The whole inbox, judged alike as it is read and before it is written: one bad row stops every caller."""
     try:
-        ok = (set(s) == {"version", "revision", "positions", "work", "done"} and type(s["version"]) is int
-              and s["version"] == VERSION and _place(s["revision"]) and s["revision"] > 0
+        digests = s.get("digests")
+        digests_ok = (digests is None if "digests" not in s else isinstance(digests, dict)
+                      and all(k in s["positions"] and _hex64(v) for k, v in digests.items()))
+        ok = ({"version", "revision", "positions", "work", "done"} <= set(s) <= {"version", "revision", "positions", "work", "done", "digests"}
+              and type(s["version"]) is int and s["version"] == VERSION and _place(s["revision"]) and s["revision"] > 0
               and all(isinstance(s[k], dict) and all(map(_name, s[k])) for k in ("positions", "work", "done"))
-              and all(map(_place, s["positions"].values())) and not set(s["work"]) & set(s["done"])
-              and all(_row(w, s["positions"], {"data"}) and isinstance(w["data"], dict) and w["digest"] == digest(w["data"])
+              and all(map(_place, s["positions"].values())) and digests_ok and not set(s["work"]) & set(s["done"])
+              and all(_row(w, s["positions"], {"data"}, ("received_at",)) and isinstance(w["data"], dict) and w["digest"] == digest(w["data"])
                       for w in s["work"].values())
               and all(_row(d, s["positions"], {"outcome", "ended"}) and _name(d["outcome"])
                       and type(d["ended"]) in (int, float) and d["ended"] >= 0 for d in s["done"].values()))
@@ -126,7 +141,9 @@ def locked(log):
 def _kept(old, new):
     """Whether NEW holds all OLD must keep: each position at least as far, each id under its digest, each settled row."""
     ids = dict(new["work"], **new["done"])
+    old_d, new_d = old.get("digests") or {}, new.get("digests") or {}
     return (all(new["positions"].get(k, -1) >= v for k, v in old["positions"].items())
+            and all(k in new_d and (new["positions"][k] > old["positions"][k] or new_d[k] == v) for k, v in old_d.items())
             and all(new["done"].get(k) == v for k, v in old["done"].items())
             and all(k in ids and all(ids[k][f] == w[f] for f in ("source", "at", "digest")) for k, w in old["work"].items()))
 
@@ -167,25 +184,52 @@ def replace(log, change):
         return new
 
 
-def take(s, source, start, end, items):
+def take(s, source, start, end, items, prefix_digest=None):
     """In S, SOURCE read on from START through END, with ITEMS ({"id", "at", "data"}) the work found there. All or none:
     START must be where the last read ended, 0 for a source not read before. Returns the ids that are new. An id known
-    under the same data is a replay; under other data it is Refused, and the caller keys that input by its place."""
+    under the same data is a replay; under other data it is Refused, and the caller keys that input by its place.
+    Optional PREFIX_DIGEST binds the bytes read through END against silent truncation or rewrite."""
     if not _name(source) or not _place(start) or not _place(end) or end < start or s["positions"].get(source, 0) != start:
         raise Refused("board inbox: this read does not follow on from the last one; nothing written")
-    new = {}
+    digests = s.get("digests") or {}
+    if prefix_digest is not None:
+        if not _hex64(prefix_digest):
+            raise Refused("board inbox: this prefix digest is invalid; nothing written")
+        if end == start and source in digests and digests[source] != prefix_digest:
+            raise Refused("board inbox: this prefix digest disagrees with the saved one; nothing written")
+    elif source in digests and end > start:
+        raise Refused("board inbox: advancing a digested source requires its new prefix digest; nothing written")
+    new, earlier = {}, {}
     for i in items:
         ident, at, data = (i.get(k) for k in ("id", "at", "data"))
         if not _name(ident) or not isinstance(data, dict) or not _place(at) or not start < at <= end:
             raise Refused("board inbox: an input lies outside this read or lacks an id or data; nothing written")
+        rv = i.get("received_at")
+        if rv is not None and not _recv_ok(rv):
+            raise Refused("board inbox: an input has an invalid arrival time; nothing written")
         row = {"source": source, "at": at, "digest": digest(data), "data": data}
+        if rv is not None:
+            row["received_at"] = rv
         known = new.get(ident) or s["work"].get(ident) or s["done"].get(ident)
         if known is None:
             new[ident] = row
         elif known["digest"] != row["digest"]:
             raise Refused("board inbox: an id stands with other input; nothing written")
+        elif rv is not None and (ident in new or ident in s["work"]):
+            if ident in new:
+                cur_rv = new[ident].get("received_at")
+                if cur_rv is None or rv < cur_rv:
+                    new[ident]["received_at"] = rv
+            else:
+                cur_rv = earlier.get(ident, s["work"][ident].get("received_at"))
+                if cur_rv is None or rv < cur_rv:
+                    earlier[ident] = rv
     s["work"].update(copy.deepcopy(new))
+    for ident, rv in earlier.items():
+        s["work"][ident]["received_at"] = rv
     s["positions"][source] = end
+    if prefix_digest is not None:
+        s.setdefault("digests", {})[source] = prefix_digest
     return list(new)
 
 
@@ -198,5 +242,6 @@ def settle(s, ident, outcome, now):
         raise Refused("board inbox: no such work is outstanding; nothing written")
     row = s["work"].pop(ident)
     row.pop("data")
+    row.pop("received_at", None)
     s["done"][ident] = dict(row, outcome=outcome, ended=now)
     return True

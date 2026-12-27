@@ -47,6 +47,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import board_input  # noqa: E402
 import dayview  # noqa: E402  the day report the board reads (S16)
 import durable  # noqa: E402
 import helmlib  # noqa: E402
@@ -725,10 +726,10 @@ def _v6_taken(port):
 
 
 def _code_stamp(me):
-    """The server's code: this file, and the helmlib and keel the /doc route runs (keel is loaded once per process), so a
-    fix to either reaches a server the board's poll keeps alive (round 2's review)."""
+    """The server's code: this file, and the helmlib and keel the /doc route runs (keel is loaded once per process) and
+    the files that save a press (board_input, board_inbox, durable: do_POST appends in the server), so a fix to any reaches a server the board's poll keeps alive (round 2's review)."""
     h = hashlib.sha256()
-    for p in (me, getattr(helmlib, "__file__", None), helmlib.peer("keel")):
+    for p in (me, getattr(helmlib, "__file__", None), helmlib.peer("keel"), board_input.__file__, board_input.inbox.__file__, durable.__file__):
         try:
             h.update(Path(p).resolve().read_bytes())
         except (OSError, TypeError):
@@ -1041,15 +1042,18 @@ def _serve_handler(root, port, token=None, last=None):
             if not (given and hmac.compare_digest(given.encode("utf-8"), tok.encode("utf-8"))):   # bytes: a non-ASCII str raises TypeError
                 return self._send(403, '{"ok":false,"error":"refused: invalid or missing helm token"}', "application/json")
             envs = body if isinstance(body, list) else (body.get("actions") if isinstance(body, dict) and isinstance(body.get("actions"), list) else [body])
+            # judged whole before the first append: a 200 never covers an entry that was dropped
+            if not envs or not all(isinstance(e, dict) and str(e.get("id") or "").strip() and str(e.get("kind") or "").strip() for e in envs):
+                return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
             valid = []
             for e in envs:
-                if isinstance(e, dict) and e.get("id") and e.get("kind"):
-                    ev = dict(e, road="board (signed)", received_at=time.time())
-                    ev.pop("token", None)
-                    append_local_action(ev, root_p)
-                    valid.append(ev)
-            if not valid:
-                return self._send(400, '{"ok":false,"error":"missing id or kind"}', "application/json")
+                ev = dict(e, id=str(e["id"]).strip(), road="board (signed)", received_at=time.time())
+                ev.pop("token", None)
+                try:
+                    append_local_action(ev, root_p, strict=True)
+                except OSError:
+                    return self._send(500, '{"ok":false,"error":"could not persist action"}', "application/json")
+                valid.append(ev)
             res = act_drain_fresh(root_p, verified=[str(ev["id"]) for ev in valid])
             rcpts = public_receipts(res.get("receipts") or {}) if not res.get("blocked") else blocked_receipts(valid, str(res["blocked"]))
             return self._send(200, json.dumps({"ok": True, "receipts": rcpts}, ensure_ascii=False), "application/json")
@@ -6812,22 +6816,8 @@ def cache_actions_file(root=None):
     return Path(root or cache_root()) / "actions.jsonl"
 
 
-def append_local_action(env, root=None):
-    line = json.dumps(env, ensure_ascii=False, sort_keys=True) + "\n"
-    paths = [state_actions_file()]
-    cp = cache_actions_file(root)
-    if cp not in paths:
-        paths.append(cp)
-    for p in paths:
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            try:
-                os.write(fd, line.encode("utf-8"))
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
+def append_local_action(env, root=None, strict=False):
+    board_input.append_action(env, state_actions_file(), cache_actions_file(root), strict=strict)
 
 
 def read_board_state(root=None):
@@ -7416,19 +7406,21 @@ def _expand_envelopes(raw_list):
     for env, signed, viewer in raw_list:
         if not isinstance(env, dict):
             continue
-        if env.get("kind") == "save" and env.get("doc") and isinstance(env.get("items", {}), dict):
-            base_id = str(env.get("id") or "")
+        if env.get("kind") == "save" and str(env.get("doc") or "").strip() and isinstance(env.get("items", {}), dict):
+            base_id = str(env.get("id") or "").strip()
+            doc_str = str(env["doc"]).strip()
             for it, val in sorted(env.get("items", {}).items()):
                 row = val if isinstance(val, dict) else {"text": str(val)}
                 txt = str(row.get("text") or "")
+                rk = row.get("kind").strip() if isinstance(row.get("kind"), str) else ""
                 sub = {"v": 1, "id": str(row.get("id") or ("%s-%s" % (base_id, it))),
-                       "kind": "take" if txt.strip() == "= recommended" else "answer",
-                       "key": "%s#%s" % (env["doc"], it), "hash": row.get("hash") or env.get("hash"),
+                       "kind": "take" if rk == "take" or txt.strip() == "= recommended" else "answer",
+                       "key": "%s#%s" % (doc_str, it), "hash": row.get("hash") or env.get("hash"),
                        "text": txt, "keys": row.get("keys", env.get("keys")),
                        "took_ms": row.get("took_ms", env.get("took_ms")), "at": env.get("at")}
                 out.append((sub, signed, viewer))
             if isinstance(env.get("feedback"), str) and env["feedback"].strip():
-                out.append(({"v": 1, "id": base_id + "-feedback", "kind": "feedback", "key": env["doc"],
+                out.append(({"v": 1, "id": base_id + "-feedback", "kind": "feedback", "key": doc_str,
                              "text": env["feedback"], "at": env.get("at")}, signed, viewer))
         else:
             out.append((env, signed, viewer))
@@ -8787,7 +8779,7 @@ def act_drain(root=None, deadline=None, verified=None):
             if not af.is_file():
                 continue
             try:
-                lines = af.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = board_input.read_lines(af)
             except OSError:
                 continue
             for l in lines:
