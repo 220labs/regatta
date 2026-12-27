@@ -11,15 +11,23 @@
   the pulled hosts at 0 sessions too. The JSON keys are as they were (mirror-push-split S6).
 - `scope-pass where` and `evolve where` say `ready no` where the scope registry holds an entry that cannot be judged, as no
   records branch could be named then, and a complete `evolve record` refuses there before it writes.
+- `scope-pass check` and `record` hold a path by the scope's own files (names-open S13): a token that a repo of the scope lists, now or in
+  its history, whole, by its last two parts or more, or by its base name in a text that names any repo of the scope. A path of
+  two parts or more is met behind a diff's side, a root or a `$VAR/` too, and behind a glob or a placeholder (`modules/<name>/`, `**/`) where no open repo has it at any depth, in any letter case, and glued to an en or em dash, `--`, `&`, `+`, a line
+  number or a `→`. A path an open repo here has too, like for like, passes, and so does
+  one every anchor has (`.claude/words.txt`, a day's dream). Where a repo of the scope cannot be listed, a text naming any of them has every
+  path-shaped token held, saying why. A name with a space in it is not looked for by its path. `proof` lists nothing, so no recorded day changes its verdict.
+  `check --own-name`, the packet's word scan, does not take the rule.
+- `scope-pass listing` reads the folders below one really named `[!]` that a confidential glob goes through; an open repo reached there was read as open.
 - `scope-pass listing` also counts the names each scope repo's history holds, by its refs, its HEAD and its worktrees' HEADs, and the
   files on each open repo's local main (names-open S18). A ref folder, a ref or a worktree's `HEAD` that does not read, or a clone
   with no trees, makes the scope repo unlistable. An open repo is not read where a folder a confidential scope names, by key, path or glob, has the
-  same git dir; none is where such a folder cannot be placed. The exit stays the scope's own, and no scan reads any of it yet.
+  same git dir; none is where such a folder cannot be placed. The exit stays the scope's own.
 - `scope-pass listing <scope>` counts the files each repo of a confidential scope has here, its linked worktrees' and
   untracked ones included, or says why a repo cannot be listed (names-open S17). Only a plain clone is read: a link, a git dir
   apart, a shallow clone, a worktree as the repo's folder, no index or a worktree's record that does not read makes the repo
-  unlistable, never short. Nothing is fetched and no file is named; `SCOPE_PASS_LIST_SECONDS` (30) bounds its git calls' time. No scan reads
-  it yet, so `check`, `record` and `proof` answer as before. `resolve()` reads the registry once.
+  unlistable, never short. Nothing is fetched and no file is named; `SCOPE_PASS_LIST_SECONDS` (30) bounds its git calls' time. `resolve()` reads the
+  registry once.
 - cr-s4-redo S2: Ring 0 (`lib/reconcilelib.py`) takes in wharf's `lib/scope_wall.py`, the wall around a confidential scope's file writes.
 - launched-by-export: a typed `weekly-run` names the session that typed it in `SESSIONPIPE_LAUNCHED_BY`, never that
   session's own launcher; launchd's runs name none, nor does one typed inside a confidential scope for a folder outside it.

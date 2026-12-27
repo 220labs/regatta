@@ -8,7 +8,7 @@
                                         names a confidential scope's repos, paths or words; --judge: a
                                         clean scan then goes to a judge (the draft: record's `scope.upstream`; another FILE: `scope.brief`), exit 1
                                         on its `leak`; 2 when either cannot tell; --own-name: --judge's
-                                        scan, the scope's own name a hit too, and no judge; --json: one verdict
+                                        scan but for the files' rule, the scope's own name a hit too, and no judge; --json: one verdict
                                         object on stdout, the lines on stderr
     scope-pass listing SCOPE            each repo of a confidential scope: how many files git lists in it here and
                                         how many names its history holds, or why it cannot be listed; each open
@@ -67,7 +67,9 @@ one, probed 2026-10-31); a copy the checkout's main tracks stays.
 of its repos (a registry key, its last segment, case-blind on word edges), a path of the scope's
 (the core's `scope_match`: checkouts, worktrees, transcripts, each login's project folder, `~`
 forms; or one written out from a repo's name, its GitHub one included: `<repo>/<path>`, `<repo>[@ref]:<path>`,
-its file page, a transcript folder's slug from a Mac or a Linux host; form_reader) or a word of the node's own list fails. The list is `<anchor>/.claude/words.txt`, one word
+its file page, a transcript folder's slug from a Mac or a Linux host; form_reader), a file of the scope's repos by their
+own listing (FileRule: whole, its last two parts or more, or its base name in a text naming a repo of the scope; every
+path-shaped token of such a text where one of them cannot be listed) or a word of the node's own list fails. The list is `<anchor>/.claude/words.txt`, one word
 per line, `#` comments (at a line's start or after a space): the node's names (clients, people, products) live in the node, never here.
 A line `re:<pattern>` holds an open-ended family (`re:TKT-[0-9]+`, every ticket id): a Python
 regular expression, case-blind, on the same word edges, `^` and `$` per line; one that does not
@@ -168,6 +170,7 @@ import bisect
 import collections
 import contextlib
 import html
+import itertools
 import re
 import signal
 import warnings
@@ -576,10 +579,16 @@ ENDED = re.compile(r"((?:" + BESIDE.pattern + r")[.:!*_]{0,3}|(?:https?|ssh|git)
 HOME = r"(?:Users|home|root|srv|private|opt|var|mnt|data|tmp|Volumes|workspaces?)"   # where a checkout's path starts, on any host
 
 
-def tokens(line):
-    """[token] of LINE, each once, in every way a reader may take it: a reading only adds tokens. Entities and
+def tokens(line, mark=None):
+    """[token] of LINE, each once, in each of its readings."""
+    return list(dict.fromkeys(t for w in readings(line, mark) for t in TOKEN.findall(w)))
+
+
+def readings(line, mark=None, cut=True):
+    """LINE in every way a reader may take it, each once: a reading only adds tokens. Entities and
     percent-escapes decoded; a backslash before a word a slash, before a mark or a slash nothing, `\\n` a space (quoted
-    JSON), `\\u201c` its letter; a possessive cut; a lead dropped; each tag, then each wrapping mark, gone or a space."""
+    JSON), `\\u201c` its letter; a possessive cut; a lead dropped; each tag, then each wrapping mark, gone or a space. MARK is what the file rule makes of
+    a decoded line, before a tag is dropped; without CUT a possessive stays."""
     def letter(m):
         c = chr(int(m[4], 16) if m[4] else 0x10000 + (int(m[2], 16) - 0xD800) * 0x400 + int(m[3], 16) - 0xDC00)
         # a character of no width parts no word
@@ -588,14 +597,15 @@ def tokens(line):
     # a hit is printed: no control character an escape hid
     ways = dict.fromkeys([plain, re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", urllib.parse.unquote(plain))])
     ways = dict.fromkeys([*ways, *(re.sub(r"(?<!\\)\\+[nrt]", " ", w) for w in ways)])
-    ways = [re.sub(r"(?<!\\)\\+(?=(?:[^\W_]|\.)[\w.-]|[@$][\w.-]+[\\/]\w|[^\W_][\\/])", "/", w) for w in ways]
+    ways = [re.sub(r"(?<!\\)\\+(?=(?:[^\W_]|\.)[\w.-]|[@$][\w.-]+\ue000?[\\/]\w|[^\W_]\ue000?[\\/])", "/", w) for w in ways]   # as_files' LOOSE may stand before the next
     ways = [re.sub(r"(?<!\\)\\+(?=/)|\\(?=[_*`~#\[\]()+!|\"'-])", "", w) for w in ways]
-    ways = [POSSESSIVE.sub(" ", w) for w in ways]
+    ways = [POSSESSIVE.sub(" ", w) for w in ways] if cut else ways
+    ways = [mark(w) for w in ways] if mark else ways
     ways += [LEAD.sub(r"\1", w) for w in ways]
     ways += [TAG.sub(gap, TAG_GLUE.sub(" ", w)) for w in ways if TAG.search(w) for gap in ("", " ")]
     ways += [emphasis(w) for w in ways if "_" in w]
     ways += [MARKS.sub("", QUOTE_GLUE.sub(" ", w)) for w in ways]
-    return list(dict.fromkeys(t for w in dict.fromkeys(ways) for t in TOKEN.findall(w)))
+    return list(dict.fromkeys(ways))
 
 
 def emphasis(line):
@@ -686,11 +696,12 @@ def form_reader(names):
     return read
 
 
-def hits_in(info, text, own_name=False, strict=True, plain=False):
+def hits_in(info, text, own_name=False, strict=True, plain=False, files=None):
     """[(line number, kind, term)] — what a confidential scope's inbox file may not say (and, with
     OWN_NAME, what a brief leaving it may not: the scope's own name too, terms()). A path is one scope_match takes or
     one written out from a repo's name (form_reader). PLAIN (leak_hits): such a form counts only where its name is one
-    terms() makes (never a GitHub name) and stands in the line as written, not encoded. A `re:` pattern
+    terms() makes (never a GitHub name) and stands in the line as written, not encoded. FILES: the run's FileRule, which
+    `check` (never its --own-name) and `record` alone hand in; without it no repo is listed. A `re:` pattern
     that matches an empty string anywhere in TEXT (a bare lookahead) raises WordsError: it holds no
     name, and would hold every draft. A pattern runs on the whole text with `^`/`$` per line; a scan
     past SCOPE_PASS_SCAN_SECONDS (default 60: one that backtracks catastrophically) raises WordsError,
@@ -729,6 +740,8 @@ def hits_in(info, text, own_name=False, strict=True, plain=False):
                 seen.add(p)
         told = {k for k in named if not plain or spelled[k].search(line)}   # once a line, never once a token
         out += [(n, "path", t) for t in (tokens(line) if told else ()) if t not in seen and forms(t) & told]
+    if files:
+        out += files.hits(lines, any(kind in ("repo", "path") for _, kind, _ in out))
     return sorted(out, key=lambda h: h[0])   # stable: per line, the names before the paths
 
 
@@ -841,7 +854,8 @@ def leak_hits(info, text):
     or a pattern past the clock, still reports a leak its other terms find (a second read that skips
     only the patterns that fail, names()), before the WordsError (exit 2) that says the list cannot be
     judged whole. PLAIN: a form counts only by a name terms() holds, plainly written, so a day judged clean
-    before the forms were read never turns LEAKED (names-open R13)."""
+    before the forms were read never turns LEAKED (names-open R13). No FileRule for the same reason: what a checkout holds
+    changes, the bytes do not."""
     try:
         return bool(hits_in(info, text, own_name=True, plain=True))
     except WordsError:
@@ -893,6 +907,14 @@ class Listing:
         # nothing is fetched, a clone's missing objects included; a replace ref or a graft changes nothing read
         self.env = dict(common._git_clean_env(), GIT_ALLOW_PROTOCOL="none", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
                         GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull, GIT_REF_PARANOIA="1", LC_ALL="C")
+
+    def label(self, key):
+        """KEY as our own lines name it. An anchor by a path in another home is asked by each tail of it too, by the guard's
+        own rule for a key (a child, another letter case): it may know the repo by its GitHub name alone."""
+        parts = [p for p in os.path.normpath(key).split("/") if p] if key.startswith("/") else []
+        if self.withhold(key, *("/".join(parts[i:]) for i in range(len(parts)))):
+            return "(a repo not named)" if self.withhold.unreadable else "(a guard-listed repo)"
+        return key
 
     def ask(self, key):
         if key not in self.got:
@@ -1057,7 +1079,7 @@ class Listing:
         the nearest one above it that has one. A link it takes into a repo names each repo behind() finds; one to a
         folder of no repo, or one a taken key could only start with, is Unlisted, as is a walk past END; a folder that
         does not list raises its OSError. Below a key as long as any it can take, nothing is read."""
-        longest = None if "*" in entry else len(re.sub(r"\[!?\]?[^]]*\]", "x", entry))   # each `[…]` one character, as `?` is
+        longest = None if "*" in entry else len(re.sub(r"\[(?:!\]|\]|!(?!\])|(?![!\]]))[^]]*\]", "x", entry))   # each `[…]` one character, as `?` is; `[!]` closes nothing
         fixed = entry[:re.search(r"[*?[]", entry).start()]   # as far as each key it takes is spelt
         top = os.path.join(root, fixed.rpartition("/")[0] or ("/" if entry.startswith("/") else ""))
         off_nas(top)
@@ -1142,6 +1164,220 @@ def here(path):
     return True
 
 
+# What a path looks like where no listing can say (names-open S13): a file's name below a folder or alone, or anything
+# below a folder every repo has
+BARE_FILE = r"(?:[A-Z][a-z]+file|README|LICENSE|CHANGELOG|AGENTS|CLAUDE|TODO|NOTICE|CODEOWNERS)"
+FILE_PATH = re.compile(r"[^/]*/(?:.*/)?(?:[^/]*\.[A-Za-z][A-Za-z0-9]*|" + BARE_FILE + r")"
+                       r"|(?:(?:\.{1,2}/)*|[ab]/|(?:/|\$\w+/)(?:[^/]+/)*?)(?:bin|docs|hooks|lib|libexec|modules|scripts|src|tests|\.[a-z][\w-]*)/.+")
+ROOT_FILE = re.compile(r"(?!(?:node|next|nuxt|vue|react|express|three|d3)\.js$)\.?[^/.][^/]*\.(?:mdx?|txt|rst|py|sh|js|mjs|cjs|jsx|ts|tsx|jsonl?"
+                       r"|ya?ml|toml|csv|tsv|xlsx?|docx?|pptx?|pdf|sql|html?|css|png|jpe?g|svg|ipynb|go|rs|rb|java|swift|cfg|ini|conf"
+                       r"|env|log|plist|excalidraw|tf|tfvars|lock|xml|zip|parquet|sqlite|db|kt|php|cpp|cs)"
+                       r"|\.(?:env|envrc|npmrc|netrc|gitignore)(?:\.\w+)?|(?-i:Makefile|Dockerfile|LICENSE)", re.I)
+# What every anchor has, so it says nothing of the scope: resolve()'s own files, and a day's under dreams/, never one with a topic
+TOOL_FILES = ("words.txt", "scope-pass.md", "workflow.json")
+CONVENTION = re.compile(r"\.claude/(?:" + "|".join(map(re.escape, TOOL_FILES)) + r")|dreams/\d{4}-\d\d-\d\d(?:"
+                        + "|".join(map(re.escape, (".md", "-upstream.md", HELD + ".md", RECEIPT, HELD_RECEIPT))) + ")")
+JOINT = re.compile(r"--+|\.{3,}|[#?=@:&+!*\u00b7\u2013\u2014\u2022\u2026\u2190\u2192\u21d2\u3001\u3002\uff08\uff09\uff0c\uff1a]")   # what a path may be glued to
+PATHY = re.compile(r"/|\.\w|^(?:[A-Z][a-z]+file|[A-Z]{4,})$")   # any other bare word is prose, `Makefile` and `LICENSE` apart
+SCRIPT = re.compile(r"\.|^(?:[A-Z][a-z]+file|[A-Z]{4,})$")   # a listed base name a text may write alone: never `deploy`, a word and a route too
+ENDS = re.compile(TOKEN.pattern.replace("[^", "[", 1)[:-1])   # one character that ends a token, which a file's name may hold: `[id]`, `(auth)`
+OCTAL = re.compile(r"(?<!\\)(?:\\+[23][0-7]{2})+")   # git's own quoting of a name that is not ASCII, in JSON too
+# What stands right before a slash that may be a root or go on from a longer path, which this never tells apart: a star, a wildcard's
+# `?` or `+`, an ellipsis, or a bracket or a quoted word glued to what is before it (`modules/<name>/docs/x.md`, `**Path:**/w/x.md`)
+_IN = r"[^()\[\]{}<>\n]*"
+LOOSE_AT = re.compile(r"(?:[*\u2026+?]|(?<!\.)\.{3,}|(?:(?<=[^\W_])|(?<=[./\\])|(?<=(?:[^\W_]|[)\]}>])[-_@]))(?:[$@!?+*]?\(" + _IN + r"\)|\$?\{\{?" + _IN + r"\}\}?|\[" + _IN
+                      + r"\]|<" + _IN + r">|\"[^\"\s]*\"|'[^'\s]*'|`[^`\s]*`)+)(?=/)")
+INVISIBLE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufe00-\ufe0f\ufeff]")
+LOOSE = "\ue000"   # stands before such a slash while a path is read
+ESCAPE = r"(?:[bBsSdDwWAZzQE]|0[0-7]{0,2}|(?:x[0-9a-fA-F]{2}|[1-9](?![0-9]|\.[0-9]))(?!\\+(?![nrtbBsSdDwWAZzQEx])[^\W\d]))"   # a pattern's or a shell's, after its backslash, or a Windows folder's first letter
+
+
+def fold(name):
+    """NAME as every spelling of it reads: no letter case, no character none sees, and an accent composed (macOS and Linux write `é`
+    two ways)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", INVISIBLE.sub("", name)).casefold())
+
+
+def loosen(line):
+    """LINE with LOOSE before each slash LOOSE_AT finds."""
+    return LOOSE_AT.sub(lambda m: m[0] + LOOSE, line)
+
+
+def as_files(lines):
+    """LINES as the file rule reads them: git's octal bytes decoded, a line's last backslash gone, a shell's `$'…'` a plain quote, and LOOSE
+    before a written `\\n`, a pattern literal's own slash, or a pattern's `\\b` with no path before it, which one reading takes for a folder's slash."""
+    def octal(m):
+        try:
+            return re.sub(r"[\x80-\x9f]", " ", bytes(int(o, 8) for o in re.findall(r"[0-7]{3}", m[0])).decode("utf-8"))
+        except UnicodeDecodeError:
+            return m[0]
+    text = re.sub(r"(?<!\\)\\+(?=\n|\Z)", "", OCTAL.sub(octal, "\n".join(lines)))
+    text = re.sub(r"\$(?=['\"])", "", text)
+    return re.sub(r"(?<!\\)(?=\\+[nrt])|(?<![^\W_])(?=/\^(?!\\*/\w))|(?:(?<![\w:\\/.$%~])|(?<=(?<![\w:\\/.$%~])/)|(?:(?<=[^\W_][a-z]:)|(?<=[A-Z]{3}:))(?<!\\[nrt]\w:))(?=\\+" + ESCAPE + ")", LOOSE, text).split("\n")
+
+
+def spellings(tok):
+    """(ways, shaped): each way the token TOK may spell a file's path, and whether one has a path's shape. The token is
+    taken whole, then as each run of up to six pieces between its JOINTs, so a name that holds a `+` or an `@` is met too;
+    a web address in it is dropped. A way is (exact, side, loose, [path, …]): the path itself; or, EXACT, what stands behind
+    a root or a `$VAR`: what the path may end in, two parts or more, the longest first; or, SIDE, a diff's path, or one that opens with
+    `_`, the first with its letter or its mark, which is no hit and only an open repo's excuse. LOOSE: a slash of it may be no root (LOOSE_AT)."""
+    ways, shaped, texts = {}, False, re.sub("file://", "", INVISIBLE.sub("", tok), flags=re.I).split("://")
+    for i, text in enumerate(texts):   # the scheme's own word is a piece of its own, or part of one that names nothing
+        if i:   # an address runs to a dash or an arrow
+            text = "".join(re.split("[\u2013\u2014\u2192]", text, maxsplit=1)[1:])
+        cuts = list(JOINT.finditer(text))
+        starts, ends = [0, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(text)]
+        spans = dict.fromkeys([text, *(text[a:b] for k, a in enumerate(starts) for b in ends[k:k + 6])])
+        for p, own in dict.fromkeys((q, r * (q != r)) for s in spans for r in (s, s.rstrip(CLOSING + LOOSE + "\\")) for q in (r, r.lstrip("_"))):   # `_docs/x.md is`, its other mark a line on
+            if not PATHY.search(p):
+                continue
+            loose = LOOSE in p
+            p = re.sub(r"^(?:\.\.(?:/|$))+", "", os.path.normpath(p.replace("/" + LOOSE, "/*").replace(LOOSE, "")))
+            shaped = shaped or not (p.startswith("~") or BRANCH.fullmatch(p)) and any(
+                rx.fullmatch(re.sub(r"\.git$", "", p)) for rx in (FILE_PATH, ROOT_FILE))
+            behind = re.match(r"/+|\$\w+/|[ab]/(?=.*/)", p)   # git writes a side small
+            rest, p = fold(p[behind.end():] if behind else ""), fold(p)
+            if not behind or behind[0][0] in "ab$":   # a folder may be called `a`, or `$userId`
+                ways[False, bool(own), loose, p] = [fold(os.path.normpath(own.replace(LOOSE, ""))), p] if own else [p]
+            if behind:
+                parts = rest.split("/")[-64:]   # deeper than any path, and a bound on a long run
+                side = behind[0] in ("a/", "b/")
+                ways[side or len(parts) > 1, side, loose, p if side else rest] = [p, "/".join(parts)] if side else [
+                    "/".join(parts[k:]) for k in range(max(1, len(parts) - 1))]
+    return [(*how, paths) for (*how, _), paths in ways.items()], shaped
+
+
+class Names:
+    """A repo's file names as a text may write one: `whole` (a folder of two parts or more too), `tail` (a file's last two
+    parts or more, short of the whole) and `base`, less a day's file under dreams/. `lone`: the base names a text
+    may write alone. `odd`: those no token can hold whole. `text`: every name, a slash on both sides."""
+
+    def __init__(self, names):
+        self.whole, self.tail, self.base, self.lone = set(), set(), set(), set()
+        named = [(raw, fold(raw)) for raw in names]
+        self.text = "\n".join(f"/{name}/" for _, name in named)
+        for raw, name in named:
+            parts = name.split("/")
+            self.whole.update("/".join(parts[:k]) for k in range(2, len(parts)))
+            self.whole.add(name)
+            self.tail.update("/".join(parts[k:]) for k in range(1, len(parts) - 1))
+            if not CONVENTION.fullmatch("/".join(parts[-2:])):
+                self.base.add(parts[-1])
+                self.lone.update(parts[-1:] if SCRIPT.search(raw.rsplit("/", 1)[-1]) else ())
+        self.odd = {n for n in self.whole | self.tail | self.base if ENDS.search(n) and not re.search(r"\s", n)}
+
+    def how(self, path, exact, named):
+        """Which of the three PATH is, or None. A root file with no dot in its name (`LICENSE`) counts as a base name."""
+        if path in TOOL_FILES or CONVENTION.fullmatch(path):
+            return None
+        if path in self.whole and ("/" in path or "." in path):
+            return "whole"
+        if exact:
+            return None
+        return "tail" if path in self.tail else "base" if named and path in self.lone else None
+
+    def shares(self, how, paths, loose):
+        """An open repo of these names holds one of PATHS like for like; or, LOOSE,
+        the last anywhere in a path of its own."""
+        path = paths[-1]
+        if loose and f"/{path}/" in self.text:
+            return True
+        if how == "whole":
+            return any(p in self.whole for p in paths)
+        return any(p in self.whole or p in self.tail if how == "tail" else p in self.base for p in paths)
+
+
+class FileRule:
+    """The scope's own files as a hit (names-open S13): one Listing a run, made at the first text that holds a path. It
+    reads no sentence: a token is a file of the scope's or it is not. An open repo that has the same path excuses it, each
+    read only once a scope listing matched; one that cannot be read excuses nothing. Where a repo of the scope cannot be
+    listed, a text naming any of them holds every token with a path's shape. Its first open repo may wait on a mount, past
+    git's bound, where a confidential entry leads to one that Listing's own NAS rule does not know."""
+
+    def __init__(self, info):
+        self.info, self.listing, self.known = info, None, {}
+
+    def start(self):
+        """The listing, and what cannot be listed: [(label, why)]."""
+        reg, self.names, self.unlisted = self.info["registry"], list(self.info["repo-names"]), []
+        try:
+            self.listing = Listing(reg, self.info["scope"], seconds("SCOPE_PASS_LIST_SECONDS", 30.0))
+        except (OSError, RuntimeError, ValueError):   # as cmd_listing: which repos the scope has is not told, so none is listed
+            self.listing, self.unlisted = False, [("the scope", "a path in the registry does not resolve")]
+            return
+        self.names += repo_names(self.listing.repos, reg.get("repos") or {})
+        self.unlisted = [(self.listing.label(k), self.listing.ask(k).why) for k in self.listing.repos if not self.of(k)]
+
+    def of(self, key):
+        """KEY's Names, or None where it cannot be listed."""
+        if key not in self.known:
+            names = self.listing.ask(key).names
+            self.known[key] = None if names is None else Names(names)
+        return self.known[key]
+
+    def owner(self, ways, named):
+        """The key of the scope's repo one of WAYS is a file of, and no open repo's; or None."""
+        for key in self.listing.repos if self.listing else ():
+            for exact, side, loose, paths in ways if self.of(key) else ():
+                for k, path in enumerate(paths, 1):
+                    how = not (side and k == 1) and self.of(key).how(path, exact, named)
+                    if how and not any(self.of(o) and self.of(o).shares(how, paths[:k], loose) for o in self.listing.open_repos):
+                        return key
+        return None
+
+    def odd(self, lines):
+        """[(line number, token)] over LINES for each listed name that holds what ends a token (`app/[id]/x.tsx`): the name, with
+        what stands right before it. Looked up from where a name may end, so its cost is the text's, not the listing's."""
+        known = set().union(*(self.of(k).odd for k in self.listing.repos if self.of(k))) if self.listing else ()
+        if not known:
+            return []
+        most, out = max(map(len, known)), []
+        ends = re.compile("(?=(?:" + "|".join(map(re.escape, sorted({n[-2:] for n in known}))) + r")(?![^\W_]|_+[^\W_]|-(?!-)|\.\w|/(?!--|\.{3}|\s|[~_]+(?![\w~]))(?!" + ENDS.pattern + "|" + JOINT.pattern + r").))")
+        for n, line in lines:
+            for text in dict.fromkeys(re.sub(r"(?<![:/])//+", "/", w) for w in (*readings(line, loosen, False), *readings(line, loosen)) if ENDS.search(w)):
+                low = fold(text)
+                same = text.isascii() or "".join(fold(c)[:1] for c in text) == low and all(len(fold(c)) == 1 for c in text)
+                parts = (text if same else low).split(LOOSE)
+                text, low, marked = "".join(parts), low.replace(LOOSE, ""), set(itertools.accumulate(map(len, parts)))
+                for m in ends.finditer(low):
+                    end = m.start() + 2
+                    start = max(end - most, *(low.rfind(c, 0, end) + 1 for c in " \t"))
+                    at = next((k for k in range(start, end) if not low[k - 1:k].isalnum() and low[k:end] in known), None)
+                    if at is not None:
+                        lead = re.split(ENDS, text[max(0, at - 512):at])[-1].split(" ")[-1]
+                        lead = "".join(LOOSE * (k in marked) + text[k] for k in range(at - len(lead), at))
+                        out.append((n, re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", lead) + text[at:end]))
+        return list(dict.fromkeys(out))
+
+    def hits(self, lines, named):
+        """[(line number, "file", the token and whose)] over LINES. NAMED: a term or a form named a repo of the scope already."""
+        gap = re.compile(r"(?<!\\)\\+" + ESCAPE + r"(?:[*+?]|\{[\d,]*\})?(?P<slash>(?=\\*/|\\+\w))?")   # one before a slash is a folder of any name
+        lines = [(n, w) for n, line in enumerate(as_files(lines), 1)   # a pattern's `x\.md` and `\bx`, a shell's `\$x.md`
+                 for w in dict.fromkeys((line, *(re.sub(r"(?<!\\)\\+(?=[^\w\s/\\])", "", x) for x in (line, gap.sub(lambda m: " " + LOOSE * (m["slash"] is not None), line)))))]
+        read = [(n, tokens(line, loosen)) for n, line in lines]
+        spelt = {t: spellings(t) for t in {t for _, toks in read for t in toks}}
+        if not any(ways for ways, _ in spelt.values()):
+            return []
+        if self.listing is None:
+            self.start()
+        if self.names and not named:
+            rx = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, self.names)) + r")(?![A-Za-z0-9])", re.I)
+            named = any(map(rx.search, spelt))
+        odd = self.odd(lines)
+        read = [*read, *((n, [t]) for n, t in odd)]
+        spelt.update((t, spellings(t)) for _, t in odd)
+        said = {}
+        for t, (ways, shaped) in spelt.items():
+            key = self.owner(ways, named)
+            if key:
+                unread = sum(not self.of(o) and self.listing.ask(o).why != ABSENT for o in self.listing.open_repos)
+                said[t] = f"{t} (a file of {self.listing.label(key)}" + (f"; {unread} open repo(s) here not read)" if unread else ")")
+            elif named and shaped and self.unlisted:
+                said[t] = f"{t} (any path: {self.unlisted[0][0]} cannot be listed, {self.unlisted[0][1]})"
+        return list(dict.fromkeys((n, "file", said[t].replace(LOOSE, "")) for n, toks in read for t in toks if t in said))
+
+
 def cmd_listing(info):
     if not info["confidential"]:
         print(f"{info['scope']} is an open scope: nothing to list")
@@ -1150,19 +1386,13 @@ def cmd_listing(info):
         files = Listing(info["registry"], info["scope"], seconds("SCOPE_PASS_LIST_SECONDS", 30.0))
     except (OSError, RuntimeError, ValueError):   # as the core's _guard_repo_key; the words may name a guard-listed repo's path
         die("listing: a path in the registry does not resolve (a symlink loop?), so no repo of the scope is listed", 2)
-    withhold, short = files.withhold, 0
-    unnamed = "(a guard-listed repo)"
-    if withhold.unreadable:
-        unnamed = "(a repo not named)"
+    short = 0
+    if files.withhold.unreadable:
         print("the guard list does not read, so no repo is named, nor read as an open one")
     for key in files.repos:
         got = files.ask(key)
         short += got.names is None
-        # an anchor by a path in another home is asked by each tail of it too, by the guard's own rule for a key (a child,
-        # another letter case): it may know the repo by its GitHub name alone
-        parts = [p for p in os.path.normpath(key).split("/") if p] if key.startswith("/") else []
-        same = ["/".join(parts[i:]) for i in range(len(parts))]
-        print(f"{unnamed if withhold(key, *same) else key}: "
+        print(f"{files.label(key)}: "
               + (f"unlistable, {got.why}" if got.names is None else f"{got.now} file(s), {got.ever} in its history"))
     if files.taken:   # before the first ask
         print(f"open repos: none told, {files.taken}")
@@ -1496,6 +1726,9 @@ def cmd_check(info, path, judged=False, as_json=False, day=None, own_name=False)
          "hits": 0, "judge": None, "reason": None, "site": None, "provider": None, "model": None, "cost_usd": None,
          "time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "error": None}
 
+    # not --own-name's: scope_packet's screen takes a hit for one short stretch, and asks a check for each lot of a text it splits,
+    # where a base name hits by a repo named anywhere
+    files = FileRule(info) if judged or not own_name else None
     fleet = []   # every name the brief judge was told (fleet_context: the home folder too), filled once it is asked
 
     def done(rc):
@@ -1509,7 +1742,7 @@ def cmd_check(info, path, judged=False, as_json=False, day=None, own_name=False)
             # there and said on stderr alone (scope-judge-override)
             if v["reason"] and info["confidential"]:
                 try:
-                    named = bool(hits_in(info, v["reason"], own_name=True))
+                    named = bool(hits_in(info, v["reason"], own_name=True, files=files))
                 except WordsError:
                     named = True
                 # nor a fleet name the judge's context gave and the text never held (the landing review)
@@ -1530,7 +1763,7 @@ def cmd_check(info, path, judged=False, as_json=False, day=None, own_name=False)
               f"file (comments only) says there are none", file=sys.stderr)
         return done(2)
     try:
-        hits = hits_in(info, text, own_name=judged or own_name)
+        hits = hits_in(info, text, own_name=judged or own_name, files=files)
     except WordsError as e:
         v.update(scan="error", error="a re: line of the node's word list cannot hold anything")
         print(f"{PROG} check: {e} — no scan, no pass", file=sys.stderr)
@@ -1920,7 +2153,7 @@ def cmd_record(info, why, day):
     if info["confidential"]:
         if not info["words"]:   # resolve() says not ready first; kept so no road reaches the scan without them
             die("record: confidential, and no .claude/words.txt in its anchor — the scan would miss its names", 2)
-        hits = hits_in(info, text, own_name=True)
+        hits = hits_in(info, text, own_name=True, files=FileRule(info))
         if hits:
             v["scan"] = "hits"
             rrel = write_receipt(info, day, receipt(info, day, raw, "held", v))

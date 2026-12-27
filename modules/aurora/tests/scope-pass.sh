@@ -44,6 +44,7 @@ newrepo() {  # newrepo <dir> <in_place json or ""> [records json] — a git repo
 newrepo "$V" '["inbox/", "dreams/", "log.md"]'
 newrepo "$P/node-knowledge" '["memory/", "dreams/", "evolve/"]' '["dreams/"]'
 newrepo "$P/pub-knowledge" ""
+newrepo "$P/sec" ""   # listed, with no file: the file rule finds nothing in the cases on names
 newrepo "$P/bare-anchor" '["memory/", "dreams/", "evolve/"]'
 newrepo "$P/ne-knowledge" '["memory/", "dreams/"]'
 newrepo "$P/sealq-knowledge" '["memory/", "dreams/"]'
@@ -346,6 +347,7 @@ except subprocess.TimeoutExpired:
     print("hung")
 PY
 check "$(CLAUDE_REPOS_JSON="$forms" python3 "$T/long.py" "$S" "$f")" "1 read" "long runs of slashes, folders, tags, dots, colons and names: read to the end inside 60 s"
+cp "$f" "$T/long.md"
 
 echo "listing — the files each repo of a confidential scope has or had here, and an open one's main (names-open S17, S18)"
 # Repos in the suite's own projects folder, under a registry of theirs, $L: scope `odd` holds one repo a layout. The reasons
@@ -529,6 +531,7 @@ mk "$P/src"; git -C "$P/src" branch -m master; git clone -q "$P/src" "$P/o-maste
 ln -s o-linked "$P/m-link"; ln -s ../../../o-deep "$P/grp/x/.dot/l"; ln -s o-glob "$P/client-a"; ln -s grp "$P/team-g"
 wt "$P/m" "$P/of-m"; wt "$P/other" "$P/of-other"; wt "$P/gl" "$P/of-gl"; wt "$P/o-wt" "$P/m-wt"; wt "$P/o-moved" "$O/mv"; mv "$O/mv" "$P/m-moved"; wt "$P/o-two" "$P/grp/x/w"
 mk "$P/shut-in/m"; mkdir -p "$P/torn/.git"
+mkdir -p "$P/bk/[!]/ab"; ln -s ../../../o-glob "$P/bk/[!]/ab/l"
 mk "$P/pick-a"; ln -s ../grp "$P/pick-a/data"; ln -s grp "$P/pick-g"
 mkdir -p "$(cfg_own lighthouse)"; printf '%s\n' "$O/nas" > "$(cfg_own lighthouse/nas)"; mk "$P/far-in"; ln -s "$O/nas/x" "$P/far-l"; ln -s "$O/nas/x" "$P/far-in/l"   # no $O/nas: looked up, a link to nowhere
 cat > "$T/open.py" <<'PY'
@@ -569,6 +572,7 @@ odd = shut(f)
 for what, entry, *keys in [("a member that is a link to it", "m-link", "o-linked"), ("a member that is its worktree", "m-wt", "o-wt"), ("one moved by hand", "m-moved", "o-moved"),
                            ("a link a glob takes", "client-*", "o-glob"), ("an absolute glob's", P + "/client-*", "o-glob"),
                            ("a link a glob takes, with a repo and a link below its end", "nest-*", "o-linked", "o-glob", "big", "big/in"), ("one to a plain folder of a repo, with a repo in it", "sub-*", "mono", "mono/cl/o"),
+                           ("a link a glob takes below a folder really called `[!]`", "bk/[!]/ab/?", "o-glob"),
                            ("a link under a dot-named folder, and a worktree, both two folders deep", "grp/x*", "o-deep", "o-two"),
                            ("a subfolder of it", "mono/sub", "mono"), ("a subfolder a glob takes", "mon*/sub", "mono"), ("a glob below it", "mono/s*", "mono")]:
     for where in ([entry], []), ([], [entry]):
@@ -601,6 +605,150 @@ except sp.Unlisted as e:
 sys.exit(bool(bad))
 PY
 python3 "$T/open.py" "$S" "$P" "$O"; check $? 0 "each case of S18's own, above"; rm -f "$(cfg_own lighthouse/nas)"
+
+echo "check and record — a path by the scope's own files (names-open S13)"
+# A home of its own: `sec` and the anchor hold the files below, `pub-x` is an open repo with a checkout here. Names are terms
+# still, so a row asks for the hit's kind: `file`, or none.
+FH="$T/fh"; FP="$FH/projects"; own="$T/files.json"
+put() { local r=$1 p; shift; for p in "$@"; do mkdir -p "$(dirname "$FP/$r/$p")"; echo "# x" > "$FP/$r/$p"; done; git -C "$FP/$r" add -A; git -C "$FP/$r" commit -qm put; }
+for r in sec node-knowledge pub-x; do mk "$FP/$r"; done
+put sec docs/plan.md docs/client-plan.md "docs/r&d+ops.md" docs/arch.excalidraw docs/Makefile docs/gone.md deals/term.docx deals/LICENSE modules/m/docs/deep-plan.md client/plan.md 'app/[id]/screen.tsx' \
+  bin/deploy src/pay/ledger.py .mcp.json .env .gitignore .claude/skills/acme/SKILL.md .github/actions/setup/action.yml "web/(auth)/o'brien,x.ts" "app/[slug]/page.tsx" "docs/résumé.md" "документы/план.md" README.md src/app/main.py pkg/@acme/x.ts root-plan.md "docs/acme's_plan.md" components/button.tsx \
+  .claude/rules/traps-own.md notes/2026-11-02.md lib/util/a.py "app/[k]/p's.tsx" 'app/routes/$slug.tsx' 'docs/{acme}.md' config.yml 'app/routes/$userId/edit.tsx' '$types/acme.d.ts'
+git -C "$FP/sec" rm -q docs/gone.md; git -C "$FP/sec" commit -qm gone
+put node-knowledge .claude/words.txt .claude/scope-pass.md .claude/workflow.json AGENTS.md dreams/2026-11-01.md dreams/2026-11-01-upstream.md dreams/2026-11-01-upstream-held.md \
+  dreams/2026-11-01-receipt.json dreams/2026-11-01-receipt-held.json
+put pub-x README.md AGENTS.md .gitignore modules/x/docs/plan.md lib/main.py rules/x.md modules/foo/bar.py templates/.mcp.json modules/x/lib/util/a.py "app/[slug]/page.tsx" modules/x/license "app/(site)/components/button.tsx" a/client/plan.md "web/app/[k]/p's.tsx" _config.yml
+printf '{"repos": {"node-knowledge": {}, "sec": {"github": "acme/sec"}, "pub-x": {}}, "scopes": {"node": {"file": "n", "repos": ["node-knowledge", "sec"], "confidential": true}}}\n' > "$own"
+own_rows() { HOME="$FH" forms="$own" rows file "$@"; }
+check "$(own_rows 'docs/client-plan.md in sec' 'it moved docs/client-plan.md' 'sec-x' 'client-plan.md in sec' 'client-plan.md of node-knowledge' 'rules/x.md in sec')" \
+  "held: ['docs/client-plan.md in sec', 'it moved docs/client-plan.md', 'client-plan.md in sec', 'client-plan.md of node-knowledge']; not: ['sec-x', 'rules/x.md in sec']" \
+  "a file of the scope's by its path anywhere, by its base name in a text naming any repo of the scope: a file hit; an open repo's path: none"
+check "$(own_rows 'client-plan.md moved, docs/gone-too.md')$(grep -c . "$T/rows.out")" none1 "  a base name with no repo named, a path in no listing: none"
+own_rows 'see Docs/Client-Plan.md' > /dev/null
+check "$(sed -n 1p "$T/rows.out" | sed 's/^[^:]*:1: //')" "names file Docs/Client-Plan.md (a file of sec)" "  the hit quotes the text's token and names the repo, never the listing's own path"
+cat > "$T/files.py" <<'PY'
+import importlib.util, json, os, re, sys, urllib.parse
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_loader("scope_pass", SourceFileLoader("scope_pass", sys.argv[1]))
+sp = importlib.util.module_from_spec(spec); spec.loader.exec_module(sp)
+P, sections, bad = sys.argv[2], sys.argv[3], 0
+info, _ = sp.resolve("node", "2026-11-02")
+def files(text, rule):
+    return [t for _, kind, t in sp.hits_in(info, text, files=rule) if kind == "file"]
+def case(what, got, want):
+    global bad
+    bad += got != want
+    print("  ok " if got == want else "  FAIL", "", what, "" if got == want else f"\n       got:  {got}\n       want: {want}")
+def held(what, *texts, rule=None):
+    case(what, [t for t in texts if not files(t, rule or whole)], [])
+def clear(what, *texts, rule=None):
+    case(what, [(t, files(t, rule or whole)) for t in texts if files(t, rule or whole)], [])
+whole = sp.FileRule(info)
+clear("a text with no path", "Seen in sec twice. A retry helps there")
+case("  lists nothing", whole.listing, None)
+clear("  one with a path of none of its files", "sec: see modules/foo/other.py")
+case("  reads no open repo", sorted(whole.listing.got), ["node-knowledge", "sec"])
+held("sixteen ways to stand beside the name (FR1)", "moved from node-knowledge -> sec docs/client-plan.md", "node-knowledge's sec docs/client-plan.md", "`node-knowledge` `sec` docs/client-plan.md",
+     "**sec**: sec docs/client-plan.md", "sec: sec's docs/client-plan.md", "node-knowledge sec docs/client-plan.md", "[sec](https://github.com/acme/sec) docs/client-plan.md",
+     "[sec](https://github.com/acme/sec): docs/client-plan.md", "sec         docs/client-plan.md", "| sec | docs/client-plan.md |", "[sec](<docs/client-plan.md>)", "sec, docs/client-plan.md",
+     "<code>sec</code>/docs/client-plan.md", "sec</b>/docs/client-plan.md", "sec -- docs/plan.md", "docs/plan.md, sec")
+held("a dotted file at the root (FR2-1)", ".mcp.json in sec", "| .mcp.json | sec |", "./.mcp.json in sec", "sec's .env")
+clear("  one an open repo has at its root too, an extension alone", ".gitignore in sec", "sec README.md", "sec: .md files", "any .json in sec")
+held("a fence, a heading, a list, a tag, a bracket, whatever opens it (FR2-2 to FR2-12)", 'In sec:\n```python title="x"\ndocs/plan.md\n```', "In sec:\n```{.sh}\ndocs/plan.md\n```", "In sec:\n1. ```sh\n   docs/plan.md\n   ```",
+     "In sec:\n\n```\ndocs/plan.md\n```", "## 1. sec\n\n- docs/plan.md", "docs/plan.md (https://github.com/acme/sec/pull/12)", "docs/plan.md (sec's repo)", '<a href="docs/plan.md">\nsec\n</a>', "> sec:\n>\n> - docs/plan.md",
+     "sec:\n- [x] docs/plan.md", "docs/plan.md [sec]", "docs/plan.md in git" "@github.com:acme/sec.git", '<a href="docs/plan.md" class="x"><b>sec</b></a>', "sec [the plan](docs/plan.md)", "see \u201cclient/plan.md\u201d in sec")
+clear("  an open repo's path, or one of no repo here, in the same places", '```python title="x"\nprint(1)\n```\n\nIn sec:\n\nA retry, as\nrules/x.md says', "Start here: modules/x/bin/y (sec hit it)",
+      "- A hook; learned\n  in sec\n- modules/foo/bar.py: add a case", "| the hook | sec\n| rules/x.md | open", "- No change in sec\n- modules/foo/bar.py: add a case", "Learned in sec -- .claude/rules/traps-x.md",
+      '"rules/x.md" says the retry moved from open -> sec', "sec: `~" "/.ssh/config`", "sec-web/docs/x.md, my_sec/docs/x.md", "sec read/write split")
+held("a dotted path after a dash that is the scope's (FR2-15), a folder of two parts or more", "Learned in sec -- .claude/rules/traps-own.md", "Learned there \u2014 .claude/rules/traps-own.md", "sec .claude/skills/acme", "sec: .github/actions/setup/")
+held("a bracket in or around the path, which ends a form", "sec/[id]/screen.tsx", "[sec]/docs/plan.md", "[sec](https://x.test)/docs/plan.md")
+held("a diff's sides, a root, a variable in front", "diff --git a/docs/client-plan.md b/docs/client-plan.md", "+++ b/docs/client-plan.md", "/workspace/docs/client-plan.md in sec", "file:///w/docs/client-plan.md", "$REPO/docs/client-plan.md in sec",
+     "${REPO}/docs/client-plan.md", "x=$REPO/docs/client-plan.md", "../docs/client-plan.md", "C:/w/docs/client-plan.md")
+clear("  no other prefix, nor an address of another site or repo", "pub-x/docs/client-plan.md", "backup/docs/client-plan.md", "https://github.com/pub/x/blob/main/docs/client-plan.md in sec", "github.com/pub/x/blob/main/docs/client-plan.md", "/workspace/root-plan.md/x")
+held("a listed name with what ends a token in it, by its whole path, a tail or its base name", "see `app/[id]/screen.tsx`", "see (app/[id]/screen.tsx:12)", "[x](/w/app/[id]/screen.tsx)",
+     "+++ b/App/[id]/screen.tsx", "app/\\[id\\]/screen.tsx", "app/%5Bid%5D/screen.tsx", "$REPO/web/(auth)/o'brien,x.ts", "o'brien,x.ts in sec", "(auth)/o'brien,x.ts",
+     "${REPO}/app/[id]/screen.tsx", "[sec](https://x.test)/app/[id]/screen.tsx", "-app/[id]/screen.tsx", "_app/[id]/screen.tsx_", "~~app/[id]/screen.tsx~~", "app/[id]/screen.tsx--merged",
+     "app/[id]//screen.tsx", "app/&#91;id&#93;/screen.tsx", "Stra\u00dfe: app/[id]/screen.tsx, re\u0301")
+held("  behind a command, a placeholder, with a possessive in it", "$(git rev-parse --show-toplevel)/app/[id]/screen.tsx", "f'{repo}/app/[id]/screen.tsx'", "see docs/acme's_plan.md", "/w/(n)/app/[id]/screen.tsx",
+     "file:///w/app/[id]/screen.tsx", "_see app/[id]/screen.tsx_")
+loose = ["modules/<name>/", "modules/{a,b}/", "app/(x)/[slug]/", "modules/${NAME}/", "modules/\u2026/", "https://github.com/pub/x/blob/<sha>/", "/w/<name>/", "C:/w/{n}/", "../{repo}/", "acme/sec/<branch>/", "x<y>/",
+         "modules/{a}-{b}/", "foo_<n>/", "x@{v}/", "modules/${{ m.x }}/", "modules/&lt;the name&gt;/", "modules/\\<name\\>/", 'modules/"$m"/', "modules/'*'/", "modules/`x`/", "modules/$(basename $d)/", "modules/x?/", "modules/[x](https://x.test)/", ".../", "modules/.../",
+         "modules/@(a|b)/", "modules/!(x)/", "modules/\\u003cname\\u003e/", "modules/%2A/", "%2A%2A/", "modules/&#42;/", "modules/%3Cname%3E/",
+         "modules/*/", "`modules/**/", "**/", "*/", "pub*/", "/w/*/", "~" "/w/*/", "- item `*/", "*really* pub*/", '{"glob":"**/', "-g'**/", '"!**/', ".+/", "modules/\\*/",
+         "**Path:**/w/", "*Path:*/w/", "**sec's**/", "**[the repo](https://x.test)**/", "**`$REPO`**/", '**"w"**/', "_**/w/", "-**/w/", "\u770b**/w/", "***b:***/w/", "**a *b***/w/", "`pub*/w/"]
+clear("a slash behind a star or a glued bracket, a root or none: an open repo's path at any depth, its folder or its file, passes", *(a + p for a in loose for p in ("docs/plan.md", "lib/util/", "app/[k]/p's.tsx")),
+      "Edit app/(site)/components/button.tsx", "Run `**/docs/plan.md` with **care**", "find . -path '*/docs/plan.md' -o -name '*.md'", "`*.py`, `pub*/docs/plan.md`", "docs/*/plan.md", "`**/docs/plan.md`, `lib**`", r"\303\7 \377", '"Files:\\nmodules/x/docs/plan.md"', r"modules\/*\/docs\/plan.md", "$'Touches:\\nmodules/x/docs/plan.md'", "main...HEAD")
+held("  one the scope alone has is held behind each, whatever closes it", *(a + p + z for a in loose for p in ("docs/client-plan.md", "app/[id]/screen.tsx") for z in ("", "**", "** is", "*/", "`", " is\nthe draft**")),
+     "**/root-plan.md", "web/[a]/app/[id]/screen.tsx", "*the plan is in\nthis repo*/docs/client-plan.md", "**see\nthe repo:**/docs/client-plan.md", '"Files:\\ndocs/client-plan.md.\\nnext"', "docs/client-plan.md...")
+held("  an underscore's emphasis that closes a line on", "_docs/client-plan.md is\nthe draft_", "**__docs/client-plan.md is\nit__**", "_app/[id]/screen.tsx is\nit_")
+clear("  a tail behind a prefix, a folder really called `B`", "/w/docs/deep-plan.md", "*/pay/ledger.py", "B/docs/client-plan.md")
+clear("  an open repo's own name with a lead underscore", "see _config.yml here", "sec: `_config.yml`")
+clear("  an open repo's path behind any written line break", *(w + "modules/x/docs/plan.md" for w in ("Files:\\n\\n", "Files:\\r\\n", "Files:\\n\\t", '{"s": "Two moved:\\n\\n', '"\\u201cmove it\\u201d\\n', "the team's\\n", "Option B:\\n")))
+clear("  whatever mark follows it, behind a pattern's escape or in a shell's own quote", '{"b": "Changed:\\n\\n**modules/x/docs/plan.md**"}', '{"d": "@@ -1 +1 @@\\n-modules/x/docs/plan.md"}', '"Changed:\\n\\n@modules/x/docs/plan.md"',
+      *(w + "modules/x/docs/plan.md" for w in ("sed 's#\\b", "rg '\\s", "printf '\\0", "r'\\A", "echo $'", 'echo $"',
+      r"awk '\x27", r"sed 's#\(.*\)#\1", r"rg 'File:\s", r"rg 'modules/\w+/", r"modules/\d{4}/", '"modules/\\\\S+/')),
+      r"p.match(/\bmodules\/x\/docs\/plan\.md/)", r"p.match(/^modules\/x\/docs\/plan\.md/)")
+held("  a drive behind a written break or an underscore, a share by its address, a root's anchor, a dot file in a pattern", '{"t": "Files:\\nC:\\\\dev\\\\docs\\\\plan.md"}', r"Moved _C:\dev\docs\plan.md_ today", r"On \\192.0.2.5\share\docs\plan.md", r"\2024\docs\plan.md",
+     r"p.match(/^\/docs\/plan\.md/)", r"rg '\b\.mcp\.json\b' .")
+clear("  a folder called by a number is no escape", r"Copied v\1\config.yml over", r"releases\12\root-plan.md", r"C:\releases\12\root-plan.md")
+held("  a folder really called by a variable's name", "Fixed $userId/edit.tsx", "$types/acme.d.ts", "$X/$types/acme.d.ts")
+held("  the scope's own behind each", '{"b": "Changed:\\n\\n**docs/client-plan.md**"}', '{"d": "@@ -1 +1 @@\\n-docs/client-plan.md"}', r"grep -rnE '\bdocs/client-plan\.md\b' .", r"printf 'docs/client-plan.md\0docs/x.md\0'", "echo $'docs/client-plan.md'", r"printf 'docs/client-plan.md\x00'", r"awk '{print \x27docs/client-plan.md\x27}'", r"rg 'modules/\w+/docs/client-plan.md'",
+     r"p.match(/\bdocs\/client-plan\.md\b/)", r"C:\2024\docs\plan.md", r"C:\w\docs\plan.md")
+held("  the scope's own behind one, and below a Windows folder a written break looks like", *(w + "docs/client-plan.md" for w in ("Files:\\n\\n", "Files:\\r\\n", "the team's\\n")), *(w + r"docs\client-plan.md" for w in ("C:\\repo\\", "C:\\w\\new\\", "C:\\$x\\tmp\\", r"%22\n\r1" "\\")))
+held("  a root file behind a variable whose name folds longer", "$GR\u00d6\u00dfE/root-plan.md")
+odd = ("docs/client-plan.md", "app/[id]/screen.tsx", "web/(auth)/o'brien,x.ts", "docs/acme's_plan.md", "docs/r&d+ops.md", "app/routes/$slug.tsx", "docs/{acme}.md", "docs/r\u00e9sum\u00e9.md")
+as_written = {"plainly": str, "in a link": urllib.parse.quote, "in a page": lambda p: re.sub(r"[^\w/.-]", lambda m: f"&#{ord(m[0])};", p), "in JSON": lambda p: json.dumps(p.translate({c: f"%u{c:04x}" for c in map(ord, "&'")})).strip('"').replace("%u", "\\u"),
+              "in a shell or a pattern": lambda p: re.sub(r"[^\w/-]", lambda m: "\\" + m[0], p)}
+for how, write in as_written.items():
+    held(f"  any name's characters, written {how}", *(a + write(p) + z for p in odd for a, z in (("", ""), ("a/", ":12"), ("/w/", "\u2014x"), ("modules/<n>/", "*/"), ("**_", " is"), ("\\n", "\\n"))))
+held("  a folder of any name, whatever follows its slash", *(p + z for p in ("src/pay/", "app/[id]/", "web/(auth)/") for z in ("", "*.tsx", "**/*.tsx", "{a,b}.tsx", ": x", "\u2014moved", "\u2026")))
+held("  a bracket or a quote at a word's start is a root, or a tag: an open repo's whole path alone excuses it", "<repo>/docs/plan.md", "$(pwd)/docs/plan.md", "{{ repo }}/docs/plan.md", "_${REPO}/docs/plan.md_", "see:${REPO}/docs/plan.md", "-{repo}/docs/plan.md", '"$REPO"/docs/plan.md',
+     "docs/<b>plan.md</b>", "modules/<b>m</b>/docs/deep-plan.md", "**Path:** /w/docs/plan.md", "*docs/plan.md*")
+held("  a character none sees, a line's last backslash, a pattern's dot", "docs/plan.md\u200b is", "docs/\u00adplan.md", "\ufeffdocs/plan.md", "It moved docs/plan.md\\\nthen", "docs/plan.md\\, then", "grep 'docs/plan\\.md' x")
+clear("  behind another prefix, short of its end, or an open repo's too", "pub-x/app/[id]/screen.tsx", "app/[id]/screen.tsx2", "app/[id]/other.md", "app/[id]/_components/x.tsx", "app/[id]/__tests__/x.tsx", "app/[id]/~x.ts", "o'brien,x.ts", "app/[slug]/page.tsx")
+held("a name git quotes byte by byte", '"docs/r\\303\\251sum\\303\\251.md"', 'diff --git "a/docs/r\\303\\251sum\\303\\251.md" "b/docs/x.md"', '{"p": "a/docs/r\\\\303\\\\251sum\\\\303\\\\251.md"}')
+held("another letter case, a doubled slash, a dot folder, an accent composed or not", "docs/Client-Plan.md", "docs//client-plan.md", "docs/./client-plan.md", "docs/x/../client-plan.md", "docs/r\u00e9sum\u00e9.md", "docs/re\u0301sume\u0301.md", "ДОКУМЕНТЫ/план.md")
+held("a mark glued on, a line, an anchor, a query", *("docs/client-plan.md" + x for x in ("\u2014merged", "\u2013x", "&x", "+x", ":12", ":12-20", "#L4", "?plain=1", "\u2026", ".", "\u2192https://x.test/a", "+https://x.test/a", "--https://x.test/a")), "main:docs/client-plan.md", "path=docs/client-plan.md",
+     "https://x.test/a\u2014docs/client-plan.md", "docs%2Fclient-plan.md", "docs\\client-plan.md", "main:pkg/@acme/x.ts:12")
+held("  a listed name that holds one: whole", "docs/r&d+ops.md", "a/docs/r&d+ops.md:12", "docs/R&amp;D+ops.md")
+held("a tail of two parts or more", "docs/deep-plan.md", "m/docs/deep-plan.md in sec")
+held("like for like: a whole path an open repo has as a tail alone, a deleted file", "docs/plan.md", "see docs/gone.md")
+clear("  a tail or a base name it has too, an absolute path that is one of its own", "util/a.py", "main.py in sec", "/w/modules/x/docs/plan.md", "a/client/plan.md")
+held("a base name with no dot that is a file's by its look", "sec Makefile")
+clear("  a bare word, a route, a word in capitals", "sec deploy", "sec: the docs", "sec: run /deploy next", "sec: GET /deploy", "sec DEPLOY=1")
+clear("  one an open repo has in another letter case", "sec LICENSE")
+held("a base name by any name of a repo of the scope's, one GitHub alone has too", "client-plan.md in other-kit", rule=sp.FileRule(dict(info, **{"repo-names": ["other-kit"]})))
+case("a file of a guard-listed repo: held, the repo not named", files("docs/client-plan.md", sp.FileRule(dict(info, registry=dict(info["registry"], guarded=["sec"])))),
+     ["docs/client-plan.md (a file of (a guard-listed repo))"])
+clear("what every anchor has, whole, as a tail or by base name", *(f"node-knowledge: {p}{n}" for n in ("2026-11-01.md", "2026-11-01-upstream.md", "2026-11-01-upstream-held.md", "2026-11-01-receipt.json", "2026-11-01-receipt-held.json") for p in ("dreams/", "", "/w/dreams/")),
+      *(f"node-knowledge: {p}{n}" for n in ("words.txt", "scope-pass.md", "workflow.json") for p in (".claude/", "", "a/.claude/")))
+held("  a day's file elsewhere is no convention", "notes/2026-11-02.md", "sec 2026-11-02.md")
+clear("  the sections a scope's pass reads", *(open(f"{sections}/{n}.md", encoding="utf-8").read() for n in ("evolve-scope", "dream-scope")))
+open(P + "/node-knowledge/dreams/2026-11-01-acme-merger.md", "w").close()   # untracked
+held("  a day's file with a topic is none", "dreams/2026-11-01-acme-merger.md in sec", "2026-11-01-acme-merger.md in sec", rule=sp.FileRule(info))
+
+os.rename(P + "/sec", P + "/away")
+rule = sp.FileRule(info)
+held("a repo of the scope that cannot be listed: every path-shaped token of a text naming any of them", "rules/any.md in sec", "node-knowledge\n\nmodules/foo/bar.py", "acme/sec: notes.txt", "in -srv-x-projects-sec/1.jsonl, x.csv", *(f"sec: {p}bin/deploy" for p in ("", "a/", "/srv/w/", "$REPO/", "C:/w/")), rule=rule)
+case("  saying which and why", files("sec, notes.txt", rule), ["notes.txt (any path: sec cannot be listed, no checkout here)"])
+clear("  never a text that names none, nor what is no path", "rules/any.md", "sec `~" "/.ssh/config`", "sec https://x.test/a.md", "sec on claude/h1/2026-12-24-topic, claude/h1/2026-12-24-move.documentation", "sec ~" "/.claude/settings.json", "sec read/write, e.g. v1.2", "git" "@github.com:acme/sec.git", rule=rule)
+case("  a listing that cannot be made: the same, no traceback", files("sec, notes.txt", sp.FileRule(dict(info, registry=dict(info["registry"], scopes={"node": {"repos": ["/srv/a\0b"], "confidential": True}})))),
+     ["notes.txt (any path: the scope cannot be listed, a path in the registry does not resolve)"])
+os.rename(P + "/away", P + "/sec"); os.rename(P + "/node-knowledge/.git", P + "/off.git")
+held("  the anchor as any other", "sec: rules/any.md", rule=sp.FileRule(info))
+os.rename(P + "/off.git", P + "/node-knowledge/.git"); os.rename(P + "/pub-x", P + "/away")
+held("an open repo that cannot be read excuses nothing", "sec README.md", rule=sp.FileRule(info))
+os.rename(P + "/away", P + "/pub-x"); os.rename(P + "/pub-x/.git/HEAD", P + "/away")
+case("  one with a checkout here that does not read: the hit says so", files("sec README.md", sp.FileRule(info)), ["README.md (a file of sec; 1 open repo(s) here not read)"])
+os.rename(P + "/away", P + "/pub-x/.git/HEAD")
+case("proof's read lists nothing", [sp.leak_hits(info, "see docs/client-plan.md"), sp.leak_hits(info, "see sec")], [False, True])
+sys.exit(bool(bad))
+PY
+HOME="$FH" CLAUDE_REPOS_JSON="$own" python3 "$T/files.py" "$S" "$FP" "$D/skills/aurora/sections"; check $? 0 "each case of S13's own, above"
+python3 -c 'print("*" * 200000 + " x.md\n\n" + "\\" * 200000 + " x.md")' >> "$T/long.md"
+check "$(HOME="$FH" CLAUDE_REPOS_JSON="$own" python3 "$T/long.py" "$S" "$T/long.md")" "1 read" "S7's long runs again, and one of stars or backslashes, over a listing: read to the end inside 60 s"
 
 echo "check --judge --json — a brief leaving the node (confidential-reach S5)"
 # The judge is the gate's scope.brief row, read from a table of the suite's own; `claude` is a stand-in
@@ -796,6 +944,9 @@ printf 'Task: retry the Quince job\n' > "$f"
 out=$(RJ); check "$? $(echo "$out" | key judge)" "1 leak" "a reason that names the node's word"
 check "$(echo "$out" | grep -ic plumword) $(echo "$out" | key reason | cut -c1-8)" "0 withheld" "  is withheld from the verdict, which goes into an open repo"
 check "$(grep -c PLUMWORD "$T/judge.err")" 1 "  and said on stderr, inside the node"
+printf 'Task: retry the Hazel job\n' > "$f"; out=$(RREASON="it is docs/later.md" RJ); echo x > "$P/sec/docs/later.md"
+check "$(echo "$out" | key reason) $(RREASON="it is docs/later.md" RJ | key reason | cut -c1-8)" "it is docs/later.md withheld" "a reason that names a file of the scope's: withheld, once it is one"
+rm -f "$P/sec/docs/later.md"
 printf 'Why: the Larkspur depot\n' > "$f"
 out=$(J); check "$? $(echo "$out" | key judge reason)" "1 leak None" "a judge that gives a bare label: still read, its reason None"
 grep -q 'leak (it gave no reason)' "$T/judge.err"; check $? 0 "  said so on stderr"
@@ -977,6 +1128,13 @@ out=$(SCOPE_PASS_SCAN_SECONDS=1 "$S" proof node --day "$d6" 2>/dev/null); check 
   "  a pattern's hit before it stalls is kept by the fallback read: LEAKED, never LAUNCHED"
 cp "$T/words.keep4" "$P/node-knowledge/.claude/words.txt"
 git -C "$V" checkout -q "$today_vault" -- inbox/upstream/node.md; git -C "$V" commit -qam "today's file again"
+# names-open R13, the listing's half: bytes recorded clean whose path a repo of the scope gains later
+d9=2026-02-14; dream node "$d9"; inbox node "$d9" "Keep docs/later.md short"
+"$S" record node --day "$d9" > /dev/null 2>&1; rc=$?; was=$("$S" proof node --day "$d9"); echo x > "$P/sec/docs/later.md"
+now=$("$S" proof node --day "$d9"); rc="$rc $?"
+"$S" record node --day "$d9" > /dev/null 2> "$T/err"; rc="$rc $?"; rm -f "$P/sec/docs/later.md"
+check "$rc $([ "$was" = "$now" ] && echo same) $(echo "$now" | cut -d' ' -f1) $(grep -c LEAKED "$T/err") $(git -C "$P/node-knowledge" show "${rb/$day/$d9}:dreams/$d9-upstream-held.md" 2>/dev/null | grep -c 'file docs/later.md (a file of sec)')" "0 5 3 same WAITING 0 1" \
+  "recorded bytes whose path becomes a file of the scope's: proof unchanged; a second record holds them, exit 3, never 4"
 # names-open R13: a day judged clean before the scan read these forms (here: before the scope held their repos) stays
 # what it was, though check and record now hold each
 python3 - "$forms" "$T/before.json" <<'PY'
