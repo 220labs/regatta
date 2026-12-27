@@ -253,13 +253,16 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            alone, LIGHTHOUSE_DESK=1) writes drain.json at refs/regatta/hosts' root; `copy`
                                            (each sweep's, detached) copies it to the log dir's drain-copy.json, which
                                            account reads; exit 0, 2 refused, 4 the ref does not read, 6 not written
-    dispatch-queue ship-schedule put | drop --label L [--of HOST] | get [--repo R --doc D]
-                                           the record of `dispatch --ship DOC --at WHEN` (ship-at S3): `put` (the host
+    dispatch-queue ship-schedule put | drop --label L [--of HOST] | get [--repo R --doc D] | card [--tries N --max-tries M]
+                                           the record of `dispatch --ship DOC --at WHEN` (ship-at S3, S6): `put` (the host
                                            the job stands on) writes the doc's row (host, label, fire time, picks) in
                                            scheduled-ships.json at refs/regatta/hosts' root, none for a confidential
                                            repo, and says whose row it replaced; `drop` takes off this host's rows
-                                           (HOST's: a dead host's, cleared by hand) holding a label; exit 0, 2 refused,
-                                           3 damaged (get), 4 the ref does not read, 6 not written, 7 no home (get). `list --all` prints them
+                                           (HOST's: a dead host's, cleared by hand) holding a label; `card` files one
+                                           redacted host-only `Queue:` stall issue (ship-at-failed) through helm's ask
+                                           when a fire stops without retrying (works with no queue home; exit 0 no-op
+                                           with no logbook, 6 on error); exit 0, 2 refused, 3 damaged (get), 4 the ref
+                                           does not read, 6 not written, 7 no home (get). `list --all` prints them
     Every verb: exit 5 for a crash, never 1, which dispatch reads as "the queue alone refused it"
     (`moves --cached-code`: 4, its 5 being a cached read).
     dispatch-queue requeue TOPIC|--all [--repo R] [--why W] [--dry-run] CTX
@@ -4797,23 +4800,99 @@ def _ship_schedule_write(url: str, change: Any, stands: Any, said: str) -> tuple
     return st, last
 
 
+SHIP_CARD_WAIT = 45   # seconds a card waits for another fire's: its lookup and its write may take 15 s each
+
+
+@contextmanager
+def _ship_card_lock() -> Any:
+    """One card of this host at a time, from issue_note's lookup to its write: two fires failing together would both
+    find no open issue and open one each. Waited for SHIP_CARD_WAIT seconds at most; past it, or with no lock file, the
+    card is filed anyway: a second issue is better than none."""
+    f = None
+    try:
+        logdir().mkdir(parents=True, exist_ok=True)
+        f = open(logdir() / "ship-card.lock", "a")
+        end = time.monotonic() + SHIP_CARD_WAIT
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.2)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if f is not None:
+            f.close()
+
+
+def _ship_schedule_card(tries: int, max_tries: int, said: Any) -> int:
+    """File one redacted host-only logbook card for a failed scheduled ship fire through helm_ask().issue_note.
+    Never names the repo, doc, label or error, works with no queue home, no-ops with exit 0 when no helm/logbook-repo
+    is configured, and exits 6 when the logbook key is unreadable or issue_note fails."""
+    h = _ship_scrub(host_name()) or "?"
+    lines, cfg_err = common.config_read("helm/logbook-repo")
+    if cfg_err:
+        lerr = "helm/logbook-repo did not read (%s)" % cfg_err
+        event("logbook", card="ship-at-failed", key="host:%s" % h, host=h, issue=None, opened=None, why=lerr)
+        return said({"result": "not-carded", "host": h, "issue": None, "opened": False, "why": lerr}, lerr, 6)
+    if not [x for x in (lines or []) if x.strip()]:
+        return said({"result": "no-logbook", "host": h, "issue": None, "opened": False, "why": None}, "", 0)
+    mod, merr = helm_ask()
+    n, opened, lerr = None, False, merr
+    if mod is not None:
+        title = "Queue: a scheduled ship failed on %s (ship-at-failed)" % h
+        body = common.unmark_subject(
+            "A scheduled ship fire stopped on %s (try %d of %d) with no further retry scheduled. "
+            "No repo or doc is named here: see %s's `Library/Logs/claude-weekly/` fire logs "
+            "(`*-dispatch-ship-*.log`) for which ship failed and why. "
+            "Nothing closes this issue by itself: close it once read." % (h, tries, max_tries, h))
+        note = common.unmark_subject(
+            "Another scheduled ship fire stopped on %s (try %d of %d) with no further retry scheduled. "
+            "See %s's `Library/Logs/claude-weekly/` fire logs (`*-dispatch-ship-*.log`)." % (h, tries, max_tries, h))
+        try:
+            with _ship_card_lock():
+                n, opened, lerr = mod.issue_note(title, body, note, labels=("stall",))
+        except Exception as x:   # cq: broad-except a broken or older helm is a reason in queue.jsonl and exit 6, never a crash
+            n, opened, lerr = None, False, "issue_note failed (%s)" % type(x).__name__
+        if not lerr and not n:
+            lerr = "issue_note returned no issue"
+    event("logbook", card="ship-at-failed", key="host:%s" % h, host=h, issue=n, opened=opened or None, why=lerr)
+    out = {"result": "not-carded" if lerr else "carded", "host": h, "issue": n, "opened": bool(opened), "why": lerr}
+    return said(out, lerr if lerr else "#%d" % n, 6 if lerr else 0)
+
+
 def cmd_ship_schedule(a: argparse.Namespace) -> int:
     """`ship-schedule put --repo R [--also R2] --doc D --label L --when EPOCH [--pick=WORD]... [--gone L]... | drop --label L [--label
-    L2]... [--of HOST] | get [--repo R [--also R2] --doc D]`: this host's row of a scheduled ship (dispatch's --ship --at, --cancel and
+    L2]... [--of HOST] | get [--repo R [--also R2] --doc D] | card [--tries N --max-tries M]`: this host's row of a scheduled ship (dispatch's --ship --at, --cancel and
     fire call it). One JSON line, or with --plain dispatch's words, one line for each row the doc has (several
     where hosts made them under several names of the repo): put `HOST LABEL` of those it replaced, bar one that names L or
     a --gone job (this host's jobs L replaced, their rows taken off), `? ?` for one that did not read, get `HOST LABEL
     WHEN` (more words: `damaged` where another row, of the doc if one is named, does not read, `partial` where the projects folder's links did not read, so
     one under another name of the repo may stand, `offline` where the home did not answer, or this host's clone was busy, and
-    the row is this host's last copy), nothing for none, and the reason on a failure. Exit 0; 2 refused; 3 (get) the record or the doc's row is
+    the row is this host's last copy), card `#N` (nothing with no logbook), nothing for none, and the reason on a failure. Exit 0; 2 refused; 3 (get) the record or the doc's row is
     damaged, which no retry mends; 4 (get) unreadable, or no row where that proves none (a last copy, a repo whose links
-    did not read), bar a confidential repo's, which has none; 6 not written; 7 (get) no queue home here."""
+    did not read), bar a confidential repo's, which has none; 6 not written or card error; 7 (get) no queue home here."""
     def said(out: dict[str, Any], plain: str, code: int = 0) -> int:
         if a.plain:
             print(plain, end="\n" if plain else "")
         else:
             print(json.dumps(out, sort_keys=True))
         return code
+    if a.ss_verb == "card":
+        if a.repo or a.doc or a.also or a.label or a.of or a.gone or a.when is not None or a.pick:
+            raise Refused("dispatch-queue ship-schedule card: takes --tries, --max-tries and --plain alone")
+        tries = 1 if a.tries is None else a.tries
+        max_tries = 3 if a.max_tries is None else a.max_tries
+        if tries < 1 or max_tries < 1 or tries > max_tries:
+            raise Refused("dispatch-queue ship-schedule card: --tries must be 1..--max-tries (>= 1)")
+        return _ship_schedule_card(tries, max_tries, said)
+    if a.tries is not None or a.max_tries is not None:
+        raise Refused("dispatch-queue ship-schedule %s: --tries and --max-tries are for card" % a.ss_verb)
     if a.ss_verb != "drop" and bool(a.repo) != bool(a.doc) or a.ss_verb == "put" and not (a.repo and a.when):
         raise Refused("dispatch-queue ship-schedule %s: --repo and --doc go together%s" % (
             a.ss_verb, ", with --label and --when" if a.ss_verb == "put" else ""))
@@ -34839,7 +34918,7 @@ def main(argv=None):
     dr.add_argument("--no-wait", action="store_true")
     ss = sub.add_parser("ship-schedule")
     ctxargs(ss)
-    ss.add_argument("ss_verb", choices=("put", "drop", "get"))
+    ss.add_argument("ss_verb", choices=("put", "drop", "get", "card"))
     ss.add_argument("--repo", default="")
     ss.add_argument("--also", action="append", default=[])   # the repo's other spelling: a link it was named by
     ss.add_argument("--doc", default="")
@@ -34848,6 +34927,8 @@ def main(argv=None):
     ss.add_argument("--gone", action="append", default=[])   # put: a job of this host's that the new one replaced
     ss.add_argument("--when", type=int)
     ss.add_argument("--pick", action="append", default=[])
+    ss.add_argument("--tries", type=int)
+    ss.add_argument("--max-tries", type=int)
     ss.add_argument("--plain", action="store_true")
     sw = sub.add_parser("switch")
     ctxargs(sw)

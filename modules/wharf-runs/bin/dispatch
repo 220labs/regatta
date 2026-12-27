@@ -223,7 +223,9 @@
 #               now; --cancel takes it off, or says it is firing. At its fire the job removes itself, then queues as a typed --ship would: steps
 #               done, queued or live by then are skipped as ever. One that fails runs again 5 minutes on, 3 tries in all
 #               (DISPATCH_SHIP_TRY), each a job of its own that --cancel finds; never after a refusal no wait mends
-#               (ship_refused), nor over a newer schedule of the doc. Typed picks need an attended caller when scheduled, as
+#               (ship_refused), nor over a newer schedule of the doc. When a failing fire stops with no retry (try 3,
+#               refusal, no lock, launcher failure, or a gone repo), it files one redacted host-only logbook card
+#               (dispatch-queue ship-schedule card, ship-at-failed). Typed picks need an attended caller when scheduled, as
 #               they do now; a caller inside a confidential scope the repo is not in is refused as its typed --ship is,
 #               and so is one at the chain's depth bound. The caller's DISPATCH_DEPTH, unattended mark and folder ride in
 #               the plist. An unattended caller never replaces or cancels a schedule a person made.
@@ -1630,6 +1632,16 @@ if [ "${ship_job:-0}" = 1 ]; then
     [ -n "$qkeys" ] || { s_kept=1; return 0; }
     o=$(ship_rec drop "${a[@]}") || { s_kept=1; echo "dispatch: the fleet's record of $* could not be taken off (${o:-no answer}): dispatch --queue --all may list it still, overdue once its time is past" >&2; }
   }
+  # ship-at S6: one redacted host-only logbook card when a fire stops with no retry (try 3, refusal, no lock, launcher
+  # failure, or a repo gone at sloc); never names the doc or repo, works with no queue home, and stops nothing on error
+  ship_card() {
+    local c
+    if c=$(ship_rec card --tries "$stry" --max-tries 3); then
+      [ -z "$c" ] || echo "dispatch: filed logbook card $c for failed scheduled ship $DISPATCH_LABEL"
+    else
+      echo "dispatch: the logbook card for failed scheduled ship $DISPATCH_LABEL could not be filed (${c:-no answer})" >&2
+    fi
+  }
   # srecs: the doc's rows as `get` or `put` printed them, HOST LABEL first; one a name of the repo, so often one alone
   srecs=""
   ship_rows() {   # HOST: the jobs they name on it, one a line
@@ -1641,6 +1653,8 @@ if [ "${ship_job:-0}" = 1 ]; then
   ship_fire=0
   if [ "${DISPATCH_SHIP_AT:-}" = 1 ] && [ -n "${DISPATCH_LABEL:-}" ] && [ -z "$at" ] && [ "$cancel$dry" = 00 ]; then
     ship_fire=1
+    # stry: this try, 1 for a plist with none (or none we write); set before sloc so a gone-repo card carries it too
+    case "${DISPATCH_SHIP_TRY:-}" in 2|3) stry="$DISPATCH_SHIP_TRY";; *) stry=1;; esac
     # its plist gone, only this file says a fire is going: locked (fd 8) before the plist goes, freed by the exit
     # however it comes, and read by ship_firing, whose look holds it a moment: tried for 2 s. A mark that cannot be
     # written never stops the fire
@@ -1689,7 +1703,7 @@ print(top)
 print(rel)
 print(hashlib.sha256(("%s/%s" % (top, rel)).encode()).hexdigest()[:8])
 PY
-) || { [ "$ship_fire" = 0 ] || { ship_unrecord --of "${DISPATCH_SHIP_HOST:-$self_host}" "$DISPATCH_LABEL"; rm -f "$s_firing"; "$LC" bootout "$DOM/$DISPATCH_LABEL" > /dev/null 2>&1; }; exit 2; }
+) || { [ "$ship_fire" = 0 ] || { export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ship_unrecord --of "${DISPATCH_SHIP_HOST:-$self_host}" "$DISPATCH_LABEL"; ship_card; rm -f "$s_firing"; "$LC" bootout "$DOM/$DISPATCH_LABEL" > /dev/null 2>&1; }; exit 2; }
   stop=${sloc%%$'\n'*}; srest=${sloc#*$'\n'}; srel=${srest%%$'\n'*}; shash=${srest#*$'\n'}
   # byte by byte (LC_ALL=C): a name that is not ASCII slugs alike under every caller's locale
   ship_slug() { LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed -e 's/[^a-z0-9-]/-/g'; }
@@ -2038,9 +2052,9 @@ if any(SEEDED.match(w) for _, w in held):
     export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
     # launchd's calendar has no year. Judged by the label's own minute, so a host asleep over New Year still ships late
     swas=$(epochof "$(ship_when "$DISPATCH_LABEL")") || swas=""
-    # stry: this try, 1 for a plist with none (or none we write). sfinal: 1 for a refusal no wait mends.
+    # sfinal: 1 for a refusal no wait mends (stry was set at fire start).
     # Under the name this host had when it scheduled (none in a plist from before the record): it may have changed since
-    sfinal=0; case "${DISPATCH_SHIP_TRY:-}" in 2|3) stry="$DISPATCH_SHIP_TRY";; *) stry=1;; esac
+    sfinal=0
     shost="${DISPATCH_SHIP_HOST:-$self_host}"
     if [ -n "$swas" ] && [ "$(( $(date +%s) - swas ))" -gt 2592000 ]; then
       echo "dispatch: the scheduled ship $DISPATCH_LABEL was for $(ship_when "$DISPATCH_LABEL"), over 30 days ago; not running"; src=0
@@ -2085,6 +2099,7 @@ if any(SEEDED.match(w) for _, w in held):
       fi
       ship_unrecord --of "$shost" "${srows[@]}"
     fi
+    [ "$src" = 0 ] || [ "$sretry" != 1 ] || ship_card
     rm -f "$s_firing"
     "$LC" bootout "$DOM/$DISPATCH_LABEL" > /dev/null 2>&1
     exit "$src"

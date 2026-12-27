@@ -7,6 +7,7 @@ other writer of that ref keeps the file.
 Run by test_queue.sh, inside its scratch HOME, config dir and queue home:
     python3 test_queue_ships.py DISPATCH_QUEUE T
 Every name is synthetic. Deletes stay under T."""
+import atexit
 import contextlib
 import fcntl
 import io
@@ -27,7 +28,8 @@ import common  # noqa: E402
 q = common.load_source("dq_ships", QB)
 QGIT = ["git", "--git-dir=%s" % (T / "queue.git")]
 fails = []
-ENV = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k != "REGATTA_UNATTENDED"}
+ENV = {k: v for k, v in os.environ.items()
+       if not k.startswith(("CLAUDE", "GH_STUB_")) and k not in ("REGATTA_UNATTENDED", "ASK_GH_API", "GH_TOKEN", "GITHUB_TOKEN")}
 ENV["CLAUDE_REPOS_JSON"] = str(T / "ships-repos.json")
 DOC = "docs/ship-2026-01-01.md"
 REPO = q.common.PROJECTS / "shipped"
@@ -350,6 +352,152 @@ put(LABEL + "5", now + 7200, repo=OUT)
 ok(list(on_ref()) == ["ships-out:" + DOC], "one with no link, outside the projects folder: by its name, never its path (%s)" % list(on_ref() or {}))
 ok(put("a b", now + 60)[0] == 2 and cli("ship-schedule", "put", "--repo", str(REPO))[0] == 2, "a label that is none and a put with no doc: refused")
 subprocess.run(QGIT + ["update-ref", "-d", q.HOSTS_REF], capture_output=True)
+
+print("  ship-at S6: redacted logbook card on fire failure")
+GH_STUB = Path(__file__).resolve().with_name("gh_issues_stub.py")
+GH_STATE, GH_CALLS = T / "ship-card-gh.json", T / "ship-card-calls.jsonl"
+LB_CFG, QR_CFG = common.CONFIG / "helm" / "logbook-repo", common.CONFIG / "wharf-runs" / "queue-repo"
+_LB_WAS = LB_CFG.read_text() if LB_CFG.exists() else None
+_QR_WAS = QR_CFG.read_text() if QR_CFG.exists() else None
+
+
+def _restore_card_cfg():
+    if LB_CFG.exists():
+        os.chmod(LB_CFG, 0o644)
+    if _LB_WAS is None:
+        LB_CFG.unlink(missing_ok=True)
+    else:
+        LB_CFG.parent.mkdir(parents=True, exist_ok=True)
+        LB_CFG.write_text(_LB_WAS)
+    if _QR_WAS is None:
+        QR_CFG.unlink(missing_ok=True)
+    else:
+        QR_CFG.parent.mkdir(parents=True, exist_ok=True)
+        QR_CFG.write_text(_QR_WAS)
+
+
+atexit.register(_restore_card_cfg)
+
+
+def card_cli(*args, host="buildbox", gh_repo="owner/logbook"):
+    env = dict(ENV, DISPATCH_HOST=host, ASK_GH_API=str(GH_STUB), GH_STUB_STATE=str(GH_STATE),
+               GH_STUB_CALLS=str(GH_CALLS), GH_STUB_REPO=gh_repo)
+    r = subprocess.run([sys.executable, QB, "ship-schedule", "card"] + list(args), capture_output=True, text=True,
+                       stdin=subprocess.DEVNULL, env=env)
+    return r.returncode, r.stdout, r.stderr
+
+
+try:
+    GH_STATE.write_text("{}")
+    GH_CALLS.write_text("")
+    LB_CFG.unlink(missing_ok=True)
+    rc, out, err = card_cli("--tries", "3", "--max-tries", "3")
+    ok(rc == 0 and json.loads(out) == {"host": "buildbox", "issue": None, "opened": False, "result": "no-logbook", "why": None}
+       and GH_CALLS.read_text() == "", "no logbook key: no-op exit 0, zero API calls (%d %s %s)" % (rc, out, err[-120:]))
+    ok(card_cli("--plain")[:2] == (0, ""), "  plain mode prints nothing")
+    LB_CFG.parent.mkdir(parents=True, exist_ok=True)
+    LB_CFG.write_text("\n  \n")
+    ok(card_cli("--plain")[:2] == (0, "") and GH_CALLS.read_text() == "", "blank logbook key: no-op")
+
+    LB_CFG.write_text("owner/logbook\n")
+    rc, out, err = card_cli("--tries", "3", "--max-tries", "3", "--plain")
+    st = json.loads(GH_STATE.read_text())
+    iss = st.get("issues", {}).get("1") or {}
+    ok((rc, out) == (0, "#1\n") and iss.get("title") == "Queue: a scheduled ship failed on buildbox (ship-at-failed)"
+       and iss.get("labels") == ["stall"], "card filed redacted as #1 with stall label (%d %s %s)" % (rc, out, iss))
+    body = iss.get("body") or ""
+    ok("buildbox" in body and "try 3 of 3" in body and "Library/Logs/claude-weekly/" in body and "close it once read" in body
+       and not any(w in body for w in ("~", "dispatch --queue --all", "shipped", DOC)),
+       "  body names host, tries, fire logs folder and manual close alone (%s)" % body)
+    ev = [json.loads(l) for l in (q.logdir() / "queue.jsonl").read_text().splitlines() if l.strip()]
+    ok(any(e.get("event") == "logbook" and e.get("card") == "ship-at-failed" and e.get("key") == "host:buildbox"
+           and e.get("issue") == 1 and e.get("opened") is True and e.get("why") is None for e in ev),
+       "  queue.jsonl records the logbook event")
+
+    rc, out, _ = card_cli("--tries", "1", "--max-tries", "3")
+    st = json.loads(GH_STATE.read_text())
+    c1 = (st["issues"]["1"].get("comments") or [{}])[-1].get("body") or ""
+    ok(rc == 0 and json.loads(out) == {"host": "buildbox", "issue": 1, "opened": False, "result": "carded", "why": None}
+       and len(st["issues"]) == 1 and len(st["issues"]["1"]["comments"]) == 1
+       and "buildbox" in c1 and "try 1 of 3" in c1 and "Library/Logs/claude-weekly/" in c1,
+       "second failure on same host comments on open #1 (%d %s %s)" % (rc, out, c1))
+
+    QR_CFG.unlink(missing_ok=True)
+    rc, out, _ = card_cli("--tries", "1", "--max-tries", "3", "--plain", host="laptop")
+    st = json.loads(GH_STATE.read_text())
+    ok((rc, out) == (0, "#2\n") and st["issues"]["2"]["title"] == "Queue: a scheduled ship failed on laptop (ship-at-failed)",
+       "works with no queue home (%d %s)" % (rc, out))
+    _restore_card_cfg()
+    LB_CFG.parent.mkdir(parents=True, exist_ok=True)
+    LB_CFG.write_text("owner/logbook\n")
+
+    rc, out, _ = card_cli("--tries", "3", "--max-tries", "3", "--plain", gh_repo="other/repo")
+    ok(rc == 6 and bool(out.strip()), "issue_note HTTP error exits 6 with reason (%d %s)" % (rc, out))
+    rc, out, _ = card_cli("--tries", "3", "--max-tries", "3", gh_repo="other/repo")
+    j = json.loads(out)
+    ok(rc == 6 and j["result"] == "not-carded" and j["issue"] is None and bool(j["why"]),
+       "  JSON carries result=not-carded and why (%d %s)" % (rc, out))
+
+    boom = mock.Mock(issue_note=mock.Mock(side_effect=RuntimeError("boom")))
+    with mock.patch.object(q, "helm_ask", return_value=(boom, None)), \
+            mock.patch.dict(os.environ, dict(ENV, DISPATCH_HOST="buildbox"), clear=True), \
+            contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = q.main(["ship-schedule", "card", "--tries", "2", "--max-tries", "3"])
+    j = json.loads(buf.getvalue())
+    ok(rc == 6 and j["result"] == "not-carded" and "RuntimeError" in (j["why"] or ""),
+       "issue_note raising exits 6 (%d %s)" % (rc, j))
+
+    with mock.patch.object(q, "helm_ask", return_value=(object(), None)), \
+            mock.patch.dict(os.environ, dict(ENV, DISPATCH_HOST="buildbox"), clear=True), \
+            contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = q.main(["ship-schedule", "card"])
+    j = json.loads(buf.getvalue())
+    ev = json.loads((q.logdir() / "queue.jsonl").read_text().splitlines()[-1])
+    ok(rc == 6 and "AttributeError" in (j["why"] or "") and ev.get("card") == "ship-at-failed" and ev.get("why") == j["why"],
+       "a helm with no issue_note exits 6 and records why (%d %s %s)" % (rc, j, ev))
+
+    # two fires of one host: the second waits for the first's lookup and write, and past the bound files anyway
+    with open(q.logdir() / "ship-card.lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        GH_CALLS.write_text("")
+        env = dict(ENV, DISPATCH_HOST="buildbox", ASK_GH_API=str(GH_STUB), GH_STUB_STATE=str(GH_STATE),
+                   GH_STUB_CALLS=str(GH_CALLS), GH_STUB_REPO="owner/logbook")
+        two = subprocess.Popen([sys.executable, QB, "ship-schedule", "card", "--plain"], stdout=subprocess.PIPE, text=True,
+                               stdin=subprocess.DEVNULL, env=env)
+        try:
+            two.wait(timeout=4)
+            waited = False
+        except subprocess.TimeoutExpired:
+            waited = GH_CALLS.read_text() == ""
+        note = mock.Mock(issue_note=mock.Mock(return_value=(7, True, None)))
+        with mock.patch.object(q, "helm_ask", return_value=(note, None)), mock.patch.object(q, "SHIP_CARD_WAIT", 0), \
+                mock.patch.dict(os.environ, dict(ENV, DISPATCH_HOST="buildbox"), clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = q.main(["ship-schedule", "card", "--plain"])
+    ok((rc, buf.getvalue()) == (0, "#7\n"), "a card held past the bound is filed anyway (%d %s)" % (rc, buf.getvalue()))
+    out = two.communicate(timeout=60)[0]
+    ok(waited and (two.returncode, out) == (0, "#1\n"),
+       "a second card waits for the first's lock, then comments on #1 (%s %s %s)" % (waited, two.returncode, out))
+
+    with mock.patch.object(q, "helm_ask", return_value=(None, "no helm")), \
+            mock.patch.dict(os.environ, dict(ENV, DISPATCH_HOST="buildbox"), clear=True), \
+            contextlib.redirect_stdout(io.StringIO()) as buf:
+        rc = q.main(["ship-schedule", "card", "--plain"])
+    ok((rc, buf.getvalue()) == (6, "no helm\n"), "missing helm_ask exits 6 with reason (%d %s)" % (rc, buf.getvalue()))
+
+    if os.geteuid():
+        os.chmod(LB_CFG, 0o000)
+        rc, out, _ = card_cli("--plain")
+        os.chmod(LB_CFG, 0o644)
+        ok(rc == 6 and "did not read" in out, "unreadable helm/logbook-repo exits 6 (%d %s)" % (rc, out))
+
+    for bad in (("--repo", str(REPO)), ("--doc", DOC), ("--label", LABEL + "1"), ("--when", str(now + 60)),
+                ("--pick=--only",), ("--of", "laptop"), ("--gone", LABEL + "1"), ("--also", str(REPO)),
+                ("--tries", "0"), ("--max-tries", "0"), ("--tries", "4", "--max-tries", "3")):
+        ok(card_cli(*bad)[0] == 2, "card refuses %s (exit 2)" % (" ".join(bad),))
+    ok(put(LABEL + "1", now + 60, "--tries", "1")[0] == 2, "put refuses --tries in S6 (exit 2)")
+finally:
+    _restore_card_cfg()
 
 print("  %s" % ("all passed" if not fails else "%d failed" % len(fails)))
 sys.exit(1 if fails else 0)

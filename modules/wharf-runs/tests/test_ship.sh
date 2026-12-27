@@ -7,7 +7,7 @@
 # touched. Every name is synthetic.
 #   bash modules/wharf-runs/tests/test_ship.sh
 set -u
-unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDECODE CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME AUTOFINISH_CALLER_UNATTENDED
+unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDECODE CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME AUTOFINISH_CALLER_UNATTENDED ASK_GH_API GH_TOKEN GITHUB_TOKEN
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
 unset $(compgen -v | grep '^PICKUP_')
 B="$(cd "$(dirname "$0")/../bin" && pwd)"
@@ -4283,6 +4283,86 @@ QB=$("${QGIT[@]}" show "refs/regatta/queue:$QB" | python3 -c 'import json, sys; 
 git -C "$R" branch claude/laptop/2026-12-22-pinned "$QB"
 planned; fire --step S1=claude/laptop/2026-12-22-pinned; refused $? "conflicts with the queue entry of $QB" "a pick a queue entry conflicts with"
 planned; CLAUDE_UNATTENDED=1 fire --only S1; refused $? "typed picks require an attended caller" "picks fired unattended"
+unplan
+
+echo "ship-at S6: redacted logbook card when a failing fire stops without retrying"
+GH_STUB="$(cd "$(dirname "$0")" && pwd)/gh_issues_stub.py"
+GH_STATE="$T/s6-gh.json"; GH_CALLS="$T/s6-gh.calls"
+gh_n() { python3 -c 'import json, sys; d = json.load(open(sys.argv[1])).get("issues", {}); print("%d:%d" % (len(d), sum(len(v.get("comments") or []) for v in d.values())))' "$GH_STATE"; }
+fire_gh() { local r="$1"; shift; ASK_GH_API="$GH_STUB" GH_STUB_STATE="$GH_STATE" GH_STUB_CALLS="$GH_CALLS" GH_STUB_REPO="$r" fire "$@"; }
+echo '{}' > "$GH_STATE"; : > "$GH_CALLS"
+failing 1 "$OUTAGE"
+planned; DISPATCH_SHIP_TRY=3 fire_gh owner/logbook; check "$?$(gh_n)" "10:0" "no logbook configured: try 3 failure files no card"
+hasnt "$T/sa.out" "logbook card" "  with no card line"
+
+mkdir -p "$(cfg_own helm)"; echo owner/logbook > "$(cfg_own helm/logbook-repo)"
+planned; fire_gh owner/logbook; check "$?$(sjobs deep-2026-12-22)$(gh_n)" "110:0" "try 1 outage scheduling retry files no card"
+planned; NEW="${L%.*}.209901010900"; failing 1 "$OUTAGE" "cp '$T/person.plist' '$SJ/$NEW.plist'"
+fire_gh owner/logbook; check "$?$(gh_n)" "10:0" "yielding to a newer schedule files no card"
+rm -f "$SJ/$NEW.plist"
+
+failing 1 "$OUTAGE"
+planned; : > "$T/calls"
+DISPATCH_SHIP_TRY=3 fire_gh owner/logbook; check "$?$(sjobs deep-2026-12-22)$(row)$(gh_n)" "10none1:0" "try 3 exhaustion files one logbook card"
+has "$T/sa.out" "filed logbook card #1 for failed scheduled ship $L" "  naming the filed card"
+check "$(tail -n 1 "$T/calls") $(ls -A "$SJ" | grep -c 'firing$')" "bootout gui/$(id -u)/$L 0" "  bootout last, firing mark gone"
+python3 -c 'import json, sys
+it = json.load(open(sys.argv[1]))["issues"]["1"]
+b = it["body"]
+assert it["title"] == "Queue: a scheduled ship failed on laptop (ship-at-failed)", it["title"]
+assert it["labels"] == ["stall"], it["labels"]
+assert "laptop" in b and "try 3 of 3" in b and "Library/Logs/claude-weekly/" in b and "close it once read" in b, b
+for s in sys.argv[2:]: assert s not in it["title"] and s not in b, (s, it)
+' "$GH_STATE" shiprepo deep-2026-12-22 "$DD" "$L" "timed out" "~" "dispatch --queue --all"
+check "$?" "0" "  card is redacted: host, tries and fire logs alone, no repo, doc, label or error"
+
+rm -f "$FPY"
+planned; DISPATCH_DEPTH=5 fire_gh owner/logbook; check "$?$(sjobs deep-2026-12-22)$(row)$(gh_n)" "20none1:1" "permanent refusal on try 1 files a card (comments on open #1)"
+has "$T/sa.out" "filed logbook card #1" "  naming #1"
+python3 -c 'import json, sys
+c = json.load(open(sys.argv[1]))["issues"]["1"]["comments"][-1]["body"]
+assert "try 1 of 3" in c and "laptop" in c and "Library/Logs/claude-weekly/" in c, c
+for s in sys.argv[2:]: assert s not in c, (s, c)
+' "$GH_STATE" shiprepo deep-2026-12-22 "$DD" "$L"
+check "$?" "0" "  comment carries try 1 of 3 and stays redacted"
+
+planned; mv "$(cfg_own wharf-runs/queue-repo)" "$T/queue-repo.aside"
+fire_gh owner/logbook; x=$?; mv "$T/queue-repo.aside" "$(cfg_own wharf-runs/queue-repo)"
+check "$x$(sjobs deep-2026-12-22)$(gh_n)" "201:2" "no queue home at fire: refused and still files a card"
+
+failing 1 "$OUTAGE"
+planned; LC_FAIL_BOOT=1 fire_gh owner/logbook; check "$?$(sjobs deep-2026-12-22)$(row)$(gh_n)" "10none1:3" "retry bootstrap failure files a card"
+planned; mv "$SJ/.dispatch-ship.lock" "$T/lock.aside"; ln -s "$T/no-such-folder/lock" "$SJ/.dispatch-ship.lock"
+fire_gh owner/logbook; x=$?; rm -f "$SJ/.dispatch-ship.lock"; mv "$T/lock.aside" "$SJ/.dispatch-ship.lock"
+check "$x$(sjobs deep-2026-12-22)$(row)$(gh_n)" "10none1:4" "lock failure at retry files a card"
+
+planned; : > "$T/calls"
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 ASK_GH_API="$GH_STUB" GH_STUB_STATE="$GH_STATE" GH_STUB_CALLS="$GH_CALLS" GH_STUB_REPO=owner/logbook \
+  "$B/dispatch" --ship "$DD" --repo "$T/moved-away" > "$T/sa.out" 2>&1
+check "$?$(row)$(gh_n)" "2none1:5" "fire whose repo is gone (sloc exit) drops row and files a card"
+has "$T/sa.out" "filed logbook card #1" "  naming #1"
+check "$(tail -n 1 "$T/calls") $(ls -A "$SJ" | grep -c 'firing$')" "bootout gui/$(id -u)/$L 0" "  bootout last, firing mark gone"
+planned
+DISPATCH_LABEL="$L" DISPATCH_SHIP_AT=1 DISPATCH_SHIP_TRY=2 ASK_GH_API="$GH_STUB" GH_STUB_STATE="$GH_STATE" GH_STUB_CALLS="$GH_CALLS" GH_STUB_REPO=owner/logbook \
+  "$B/dispatch" --ship "$DD" --repo "$T/moved-away" > "$T/sa.out" 2>&1
+check "$?$(gh_n)" "21:6" "  and on try 2 passes try 2 of 3"
+python3 -c 'import json, sys; c = json.load(open(sys.argv[1]))["issues"]["1"]["comments"][-1]["body"]; assert "try 2 of 3" in c, c' "$GH_STATE"
+check "$?" "0" "  recorded as try 2 of 3"
+ASK_GH_API="$GH_STUB" GH_STUB_STATE="$GH_STATE" GH_STUB_CALLS="$GH_CALLS" GH_STUB_REPO=owner/logbook \
+  "$B/dispatch" --ship "$DD" --repo "$T/moved-away" --at "$AT3C" > /dev/null 2>&1
+check "$?$(gh_n)" "21:6" "typed --ship --at whose repo is gone files no card"
+
+planned; : > "$T/calls"
+DISPATCH_SHIP_TRY=3 fire_gh other/repo; check "$?$(sjobs deep-2026-12-22)$(row)$(gh_n)" "10none1:6" "logbook error during fire preserves ship exit and cleans up"
+has "$T/sa.out" "the logbook card for failed scheduled ship $L could not be filed" "  warning logged"
+check "$(tail -n 1 "$T/calls") $(ls -A "$SJ" | grep -c 'firing$')" "bootout gui/$(id -u)/$L 0" "  bootout still last, firing mark gone"
+
+rm -f "$FPY"
+"$B/dispatch" --ship "$AH" --repo "$R" --at "$AT2C" > /dev/null 2>&1; LAH=$(basename "$(ls "$SJ"/*dispatch-ship.shiprepo.allheld-2026-11-23.*.plist)" .plist)
+DISPATCH_LABEL="$LAH" DISPATCH_SHIP_AT=1 ASK_GH_API="$GH_STUB" GH_STUB_STATE="$GH_STATE" GH_STUB_CALLS="$GH_CALLS" GH_STUB_REPO=owner/logbook \
+  "$B/dispatch" --ship "$AH" --repo "$R" > "$T/sa.out" 2>&1
+check "$?$(gh_n)" "01:6" "successful fire files no card"
+rm -f "$(cfg_own helm/logbook-repo)"
 unplan
 
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; fi

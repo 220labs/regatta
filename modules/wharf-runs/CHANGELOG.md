@@ -22,6 +22,15 @@
   `ESRCH`; any unreadable/dangling/looping/wrong-type path, torn JSON, missing/invalid `sessionId`, or
   changed inventory stops walking, keeps process-live folders as `live` and the rest as `held`, and reports `whole=false`
   and a name-free `unread` reason in JSON and `line_of` alongside timeout reporting (`tests/test_scratch_tidy.py`).
+- ship-at S6 (2026-12-26, docs/ship-at-steps-2026-12-21.md): `dispatch-queue ship-schedule card [--tries N --max-tries M --plain]`
+  files one redacted host-only `Queue: a scheduled ship failed on <host> (ship-at-failed)` stall issue through `helm_ask().issue_note`
+  with no repo, doc, label or error arguments, pointing to that host's `Library/Logs/claude-weekly/` fire logs and saying to
+  close it once read; one card of a host is filed at a time (`ship-card.lock`, waited for 45 s at most), so two ships
+  failing together share an issue; it works with no queue home, no-ops with exit 0 when `helm/logbook-repo` is unset or blank, and exits 6
+  when `helm/logbook-repo` is unreadable or `issue_note` fails. `bin/dispatch` calls `ship_card` when a failing fire stops
+  without retrying (try 3 exhaustion, refusal, retry bootstrap or lock failure, or a repo gone at `sloc`), passing `stry`
+  (parsed at fire start before `sloc`) and preserving the ship's exit code and cleanup (`tests/test_queue_ships.py`,
+  `tests/test_ship.sh`).
 - run-memory-cap (2026-12-26, logbook #6566): on a systemd machine each dispatched run's unit carries its own
   `MemoryMax` (`wharf-runs/run-memory-cap`, changed live with `regatta limit set`: by default a quarter of the machine's
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its
