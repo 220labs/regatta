@@ -8,7 +8,7 @@
 It says how much of each input the scope may read, whether a window is all there, how many doc steps were first put in it
 and what became of them (lib/step_outcomes.py), how many runs and stops it holds (lib/step_timeline.py), who moved each
 stop on and when, how long steps waited between runs, and the verdict on the window: `pass`, `fail` or `unread`
-(lib/step_verdict.py). `--json` holds every goal's key; those of S26 and S27 are null, and `pending` says so. Read-only,
+(lib/step_verdict.py). `--json` holds every goal's key; those of S27 are null, and `pending` says so. Read-only,
 but for `capture`, a dated copy of what this host's logs and the moves log say, on this host, and `--write-limit`.
 
   --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
@@ -138,7 +138,8 @@ def measure(a: argparse.Namespace, since: int, until: int) -> dict:
     folders = a.logs or [HERE, *(r for r in step_capture.roots(fence, HERE) if a.scope in fence.secret and r.is_dir())]
     read = step_capture.load(fence, folders, a.moves)
     logged = a.moves or any(c.counts["moves"] is not None for c in read.captures)   # else no moves log is here, which is not none put
-    coverage, cutoff = step_capture.coverage(read, since, until), min(until, int(time.time()))
+    observed = int(time.time())
+    coverage, cutoff = step_capture.coverage(read, since, until), min(until, observed)
     seen_by = read   # what the measures are read from
     if logged and not a.moves:   # nothing is known past the newest capture; a --moves file is as of now
         held = [c for c in read.captures if c.counts["moves"] is not None]
@@ -146,17 +147,25 @@ def measure(a: argparse.Namespace, since: int, until: int) -> dict:
         if not seen:   # a copy that lacks lines says less: it counts, up to its last line, where there is no other
             seen = [t + 1 for t in (*(step_capture.stamp(r.line) or 0 for r in read.rows["moves"]), *(t for c in held for ts in c.listed.values() for t in ts))]
         if max(seen, default=0) > since:
-            cutoff = min(cutoff, max(seen))
+            observed = min(observed, max(seen))
+            cutoff = min(cutoff, observed)
         else:   # none of the window's moves are here, which is not none made
             logged, seen_by = False, read._replace(captures=[c._replace(counts={**c.counts, "moves": None}) for c in read.captures])
     steps = step_timeline.build(read, cutoff)
     kind = "fleet" if a.scope == step_report.OPEN else "confidential" if a.scope in fence.secret else "open"
+    found = step_outcomes.outcomes(fence, read.rows["moves"]) if logged else None
+    logged_by = until + step_outcomes.FOLLOW + step_outcomes.LAG   # a merge in the last of the 48 h is logged after them
+    g1 = step_outcomes.cohort(
+        found[0], since, until, observed,
+        step_capture.coverage(read, since, logged_by)["complete"],
+        step_verdict.unplaced(read, since, logged_by, kind == "open", cohort=True)["moves"],
+    ) if found is not None else None
     return {"v": 1, "scope_kind": kind, "inputs": read.inputs, "window": {"since": since, "until": until},
             "captures": [{k: v for k, v in c._asdict().items() if k not in ("host", "scope", "home", "listed")} for c in read.captures],
             "rows": {k: sum(since <= (step_capture.stamp(r.line) or 0) < until for r in rows) for k, rows in read.rows.items()},
-            "steps": step_outcomes.counts(fence, read.rows["moves"], since, until) if logged else None,
+            "steps": step_outcomes.counts(*found, since, until) if found is not None else None,
             "timeline": {**counted(steps, since), **({} if logged else dict.fromkeys(("unread", "stops", "unseen", "standing")))}, "coverage": coverage,
-            **step_verdict.report(seen_by, steps, since, until, cutoff, coverage, kind == "open")}
+            **step_verdict.report(seen_by, steps, since, until, cutoff, coverage, kind == "open", cohort=g1)}
 
 
 def peer(tool: str, args: list[str], seconds: int, env: Optional[dict[str, str]]) -> tuple[Optional[int], str, str]:
@@ -217,7 +226,7 @@ def said(got: object) -> str:
 
 def show(out: dict) -> None:
     """The measures and the verdict."""
-    for k in ("stops", "person", "doubles", "starts", "boundary"):
+    for k in ("cohort", "stops", "person", "doubles", "starts", "boundary"):
         print("%s: %s" % (k, "not here" if out[k] is None else said(out[k])))
     for k, got in out["goals"].items():
         print("%s: %s" % (k, "null, %s" % out["pending"][k] if got is None else said(got)))

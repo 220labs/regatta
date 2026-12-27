@@ -1,4 +1,4 @@
-"""step_outcomes — one outcome a doc step (queue-root-cause S43, R16, G1), from the moves log's own lines.
+"""step_outcomes — one outcome a doc step and G1 (queue-root-cause S43, S26, R16, G1), from the moves log's own lines.
 
 `outcomes(fence, rows)` takes the moves rows step_capture.load joined, oldest first, one a line. A step is its `cohort`'s
 (repo, doc, step), the repo as the fence spells it. No git, no GitHub, no branch name, no time window: the queue puts
@@ -17,18 +17,30 @@ the step on each line of its log, and says there when it proved that step's land
   person    the times of a person's moves, less the first put's own
 
 The last two are through the merge. A move that waited in an outbox counts from when it was made (`deferred_at`).
+
+`cohort(steps, since, until, observed, complete, unplaced)` applies G1 to the steps first put in `[since, until)`, followed
+48 h past `until` as of `observed`: clean (merged into main within 48 h, no person move or person/unknown answer through the
+merge), missed (48 h past and not merged, merged later by an exact time, or a known person move or answer through the merge),
+or unknown (in the denominator). Where a merge time is a bound only (`exact` false), a person move or answer may have been
+after the merge, so it is unknown rather than missed. Inconclusive when immature (the queue logs a merge some minutes late, so
+OBSERVED must be LAG past the 48 h), coverage through that LAG is incomplete, captured
+moves unplaced exceeds 2 %, fewer than 20 steps, or a G1 target (70 % or 85 %) lies in `(pct, max_pct]`. Both are rounded down:
+a figure prints as a target only where it meets it.
 """
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple, Optional
 
-from step_capture import stamp
+from step_capture import DAY, stamp
 from step_report import Fence, Row
 
 Step = tuple[str, str, str]
 WHO = ("person", "session", "unknown")
+FOLLOW, FEW, UNPLACED = 2 * DAY, 20, 0.02
+LAG = 3600   # a doc step's landing was logged 22 min after its merge at most (s32-redo-probes)
+G1_TARGETS = (70, 85)   # 70 % the week after S7, 85 % after S8
 # the park codes, as `trimmed` spells them, that wait for an answer: a vendor's cap question and a message sent on do too
 ASKS = ("ask", "vendor-cap-ask", "relayed")
 # the ends a count may say; another word is a line's own text, and reads `other`
@@ -223,12 +235,46 @@ def outcomes(fence: Fence, rows: Iterable[Row]) -> tuple[dict[Step, Outcome], li
     return {k: s.outcome() for k, s in steps.items()}, out
 
 
-def counts(fence: Fence, rows: Iterable[Row], since: int, until: int) -> dict[str, Any]:
+def counts(steps: Mapping[Step, Outcome], out: Iterable[int], since: int, until: int) -> dict[str, Any]:
     """The steps first put in [since, until), each read over every row there is, as counts alone."""
-    steps, out = outcomes(fence, rows)
     got = [s for s in steps.values() if since <= s.first < until]
     ends = Counter(str(s.end) if s.end in ENDS else "other" for s in got if s.merge == "not merged")
     return {"steps": len(got), "merged": {"exact": sum(s.exact for s in got), "bound": sum(s.merge == "merged" and not s.exact for s in got)},
             "not_merged": dict(sorted(ends.items())), "unknown": {k: sum(s.reason == k for s in got) for k in ("base", "handed on", "unseen")},
             "answers": {k: sum(k in s.answers for s in got) for k in WHO}, "person": sum(bool(s.person) for s in got),
             "cohort": sum(since <= t < until for t in out)}
+
+
+def classify(s: Outcome, observed: int) -> str:
+    """One cohort step's G1 outcome: `clean`, `missed` or `unknown`. Decide on what is known first."""
+    person = bool(s.person) or "person" in s.answers
+    if s.merge == "merged":
+        if s.landed is None:
+            return "unknown"
+        late = s.landed - s.first > FOLLOW
+        if s.exact and (late or person):
+            return "missed"
+        if not late and not person and "unknown" not in s.answers:
+            return "clean"
+        return "unknown"
+    if s.merge == "not merged":
+        return "missed" if person or observed - s.first > FOLLOW else "unknown"
+    return "unknown"
+
+
+def cohort(steps: Mapping[Step, Outcome], since: int, until: int, observed: int, complete: bool,
+           unplaced: Optional[float] = None) -> dict[str, Any]:
+    """G1 over the doc steps first put in [since, until), followed 48 h past UNTIL as of OBSERVED."""
+    got = [s for s in steps.values() if since <= s.first < until]
+    seen = Counter(classify(s, observed) for s in got)
+    n, clean, missed, unknown = len(got), seen["clean"], seen["missed"], seen["unknown"]
+    outstanding = sum(s.merge == "not merged" for s in got)
+    follow_until = until + FOLLOW
+    pct = 1000 * clean // n / 10 if n else None
+    max_pct = 1000 * (clean + unknown) // n / 10 if n else None
+    bracketed = bool(n) and any(100 * clean < t * n <= 100 * (clean + unknown) for t in G1_TARGETS)
+    why = [k for k, no in (("immature", observed < follow_until + LAG), ("coverage", not complete),
+                           ("unplaced", (unplaced or 0) > UNPLACED), ("few", n < FEW), ("unknowns", bracketed)) if no]
+    return {"clean": clean, "missed": missed, "unknown": unknown, "denominator": n, "outstanding": outstanding,
+            "pct": pct, "max_pct": max_pct, "inconclusive": bool(why), "why": why,
+            "observed": observed, "follow_until": follow_until}

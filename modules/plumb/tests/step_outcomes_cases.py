@@ -4,6 +4,7 @@ import collections
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -364,6 +365,242 @@ class AbsoluteEntry(unittest.TestCase):
         self.assertEqual([sr.Fence(common, s).slice(run).counts["kept"] for s in ("*", "other")], [1, 0])
         base.write(base.REGISTRY)
         self.assertEqual(sr.Fence(common).slice([{"key": "fleet:alpha--t"}, {"repo": "client-c/app", "store": "fleet"}]).counts["kept"], 2)
+
+
+class G1Cohort(unittest.TestCase):
+    """G1 cohort classification and inconclusiveness rules (queue-root-cause S26); stdlib + step_outcomes alone."""
+
+    def step(self, first=0, merge="merged", reason=None, landed=3600, exact=True, end="landed", answers=(), person=()):
+        return so.Outcome(T0 + first, merge, reason, None if landed is None else T0 + landed, exact, end, list(answers), [T0 + t for t in person])
+
+    def run_cohort(self, items, since=0, until=14 * DAY, observed=16 * DAY + so.LAG, complete=True, unplaced=None):
+        return so.cohort({("alpha", DOC, "S%d" % i): s for i, s in enumerate(items)}, T0 + since, T0 + until, T0 + observed, complete, unplaced)
+
+    def test_classify_all_shapes(self):
+        obs = T0 + 10 * DAY
+        h48 = so.FOLLOW
+        cases = [
+            (self.step(landed=h48), "clean"),                                                      # merge exactly at 48 h (exact)
+            (self.step(landed=h48, exact=False), "clean"),                                         # bound exactly at 48 h
+            (self.step(landed=h48 + 1), "missed"),                                                 # exact past 48 h
+            (self.step(landed=h48 + 1, exact=False), "unknown"),                                   # bound past 48 h
+            (self.step(landed=3600, answers=["session"]), "clean"),                                # session answer
+            (self.step(landed=3600, answers=["person"]), "missed"),                                # person answer (exact)
+            (self.step(landed=3600, person=[1800]), "missed"),                                     # person move (exact)
+            (self.step(landed=3600, answers=["unknown"]), "unknown"),                              # unknown answer within 48 h
+            (self.step(landed=h48 + 1, answers=["unknown"]), "missed"),                            # exact past 48 h decides first
+            (self.step(landed=3600, exact=False, person=[1800]), "unknown"),                       # bound: move may be post-merge
+            (self.step(landed=3600, exact=False, answers=["person"]), "unknown"),                  # bound: answer may be post-merge
+            (self.step(merge="not merged", landed=None, exact=False, end="queued"), "missed"),     # unstarted past 48 h
+            (self.step(merge="not merged", landed=None, exact=False, end="parked"), "missed"),     # parked past 48 h
+            (self.step(merge="not merged", landed=None, exact=False, end="cancelled"), "missed"),  # cancelled past 48 h
+            (self.step(merge="not merged", landed=None, exact=False, end="landed"), "missed"),     # merged to non-main past 48 h
+            (self.step(merge="not merged", landed=None, exact=False, answers=["unknown"]), "missed"),   # unmerged + unknown answer
+            (self.step(merge="unknown", reason="base", landed=None, exact=False, person=[100]), "unknown"),
+            (self.step(merge="unknown", reason="handed on", landed=None, exact=False, person=[100]), "unknown"),
+            (self.step(merge="unknown", reason="unseen", landed=None, exact=False), "unknown"),
+        ]
+        for s, want in cases:
+            self.assertEqual(so.classify(s, obs), want, s)
+        young = self.step(merge="not merged", landed=None, exact=False, end="queued")
+        self.assertEqual([so.classify(young, T0 + h48), so.classify(young, T0 + h48 + 1)], ["unknown", "missed"])
+        moved_young = self.step(merge="not merged", landed=None, exact=False, end="cancelled", person=[60])
+        self.assertEqual(so.classify(moved_young, T0 + 120), "missed")   # person move decides before 48 h
+
+    def test_four_of_thirty_nine_and_inconclusive_rules(self):
+        unmerged = lambda end, **kw: self.step(merge="not merged", landed=None, exact=False, end=end, **kw)
+        items = ([self.step()] * 4 + [self.step(landed=so.FOLLOW + 60)] * 8 + [self.step(person=[600])] * 6
+                 + [unmerged("queued")] * 7 + [unmerged("parked")] * 7 + [unmerged("cancelled", person=[300])] * 7)
+        got = self.run_cohort(items)
+        self.assertEqual(got, {"clean": 4, "missed": 35, "unknown": 0, "denominator": 39, "outstanding": 21,
+                               "pct": 10.2, "max_pct": 10.2, "inconclusive": False, "why": [],
+                               "observed": T0 + 16 * DAY + so.LAG, "follow_until": T0 + 16 * DAY})
+        # fewer than 20 steps, and 0 steps
+        self.assertEqual((self.run_cohort([self.step()] * 19)["inconclusive"], self.run_cohort([self.step()] * 19)["why"]), (True, ["few"]))
+        self.assertEqual((self.run_cohort([self.step()] * 20)["inconclusive"], self.run_cohort([self.step()] * 20)["why"]), (False, []))
+        empty = self.run_cohort([])
+        self.assertEqual((empty["pct"], empty["max_pct"], empty["inconclusive"], empty["why"]), (None, None, True, ["few"]))
+        # unknowns bracketing 70% and 85% targets (exact integer boundary)
+        unk = self.step(landed=so.FOLLOW + 60, exact=False)
+        miss = self.step(landed=so.FOLLOW + 60)
+        for c, u, m, pct, mx, inc in (
+            (13, 1, 6, 65.0, 70.0, True),     # brackets 70%
+            (14, 2, 4, 70.0, 80.0, False),    # meets 70%, misses 85%
+            (14, 3, 3, 70.0, 85.0, True),     # brackets 85%
+            (17, 3, 0, 85.0, 100.0, False),   # meets both 70% and 85%
+            (12, 1, 7, 60.0, 65.0, False),    # misses both
+        ):
+            r = self.run_cohort([self.step()] * c + [unk] * u + [miss] * m)
+            self.assertEqual((r["pct"], r["max_pct"], r["inconclusive"], r["why"]), (pct, mx, inc, ["unknowns"] if inc else []), (c, u, m))
+        # rounded down: 142 of 203 is 69.95 %, a miss, and never prints as the 70 % target
+        r = self.run_cohort([self.step()] * 142 + [miss] * 61)
+        self.assertEqual((r["pct"], r["max_pct"], r["why"]), (69.9, 69.9, []))
+        # immature cohort, incomplete coverage, unplaced > 2%, and window filtering
+        self.assertEqual(self.run_cohort([self.step()] * 20, observed=16 * DAY + so.LAG - 1)["why"], ["immature"])   # a merge inside 48 h may not be logged yet
+        self.assertEqual(self.run_cohort([self.step()] * 20, complete=False)["why"], ["coverage"])
+        self.assertEqual(self.run_cohort([self.step()] * 20, unplaced=0.02)["why"], [])
+        self.assertEqual(self.run_cohort([self.step()] * 20, unplaced=0.0201)["why"], ["unplaced"])
+        self.assertEqual(self.run_cohort([self.step(first=-1), self.step(first=0), self.step(first=14 * DAY - 1), self.step(first=14 * DAY)])["denominator"], 2)
+
+
+@unittest.skipUnless(q, "no wharf-runs in this copy")
+class G1EndToEnd(unittest.TestCase):
+    """End-to-end G1 through dispatch-queue's reducer, captures and step-report CLI (queue-root-cause S26)."""
+
+    def setUp(self):
+        base.write(base.REGISTRY)
+
+    def _named(self, tag, log, step):
+        return [dict(x, uid="%s-%s" % (tag, x["uid"]), id="%s-%s" % (tag, x["id"]), key="fleet:alpha--%s" % tag,
+                     **({"next_id": "%s-%s" % (tag, x["next_id"])} if x.get("next_id") else {}),
+                     cohort=dict(x["cohort"], step=step, id="%s-%s" % (tag, x["cohort"]["id"]))) for x in log.lines]
+
+    def test_reducer_shapes_and_captures_through_cli(self):
+        past = int(time.time()) - 25 * DAY
+        past -= past % DAY
+        shift = past - T0   # place the 14-day window + 48 h follow-up cleanly in the past
+        logs = [
+            ("c1", built().prove(500, at=T0 + 400)),                                                        # clean (exact)
+            ("c2", s1(actor="person").start(110, "r").end(160).prove(500, at=T0 + 400)),                    # first person enqueue -> clean
+            ("c3", built().prove(500, at=T0 + 400).put(550, "b", "S1").cancel(600, "person")),              # person cancel after merge -> clean
+            ("c4", built().prove(100 + so.FOLLOW + 60, at=T0 + 100 + so.FOLLOW)),                           # merge exactly at 48 h -> clean
+            ("c5", ran().ask(200).answer(300, "tick", answered="session").start(310, "r").end(360).prove(500, at=T0 + 450)),   # session answer -> clean
+            ("c6", s1(14 * DAY - 3600).start(14 * DAY - 3500, "r").end(14 * DAY - 3400).prove(14 * DAY + 3600, at=T0 + 14 * DAY + 1800)),   # merged in follow-up -> clean
+            ("m1", s1()),                                                                                   # unstarted -> missed + outstanding
+            ("m2", ran().ask(200)),                                                                         # parked -> missed + outstanding
+            ("m3", s1().cancel(150, "person")),                                                             # cancelled -> missed + outstanding
+            ("m4", built().prove(500, at=T0 + 400, base="dev", **PR)),                                      # non-main -> missed + outstanding
+            ("m5", ran().ask(200).answer(300, "person").start(310, "r").end(360).prove(500, at=T0 + 450)),  # person answer -> missed
+            ("m6", ran().ask(200).put(300, "b", "S1", actor="person").start(310, "r").end(360).prove(500, at=T0 + 450)),   # person retry -> missed
+            ("m7", built().prove(100 + so.FOLLOW + 60, at=T0 + 100 + so.FOLLOW + 1)),                       # exact past 48 h -> missed
+            ("m8", ran().ask(200).answer(300, "tick")),                                                     # unmerged + unknown answer -> missed + outstanding
+            ("u1", built().prove(100 + so.FOLLOW + 60)),                                                    # bound past 48 h -> unknown
+            ("u2", ran().ask(200).answer(300, "tick").start(310, "r").end(360).prove(500, at=T0 + 450)),   # unknown answer merged within 48 h -> unknown
+            ("u3", ran().ask(200).put(300, "b", "S1", actor="person").start(310, "r").end(360).prove(500)),   # bound + person move -> unknown (may be post-merge)
+        ] + [("x%d" % i, built().prove(500, at=T0 + 400)) for i in range(4)]   # 21 total: 10 clean, 8 missed, 3 unknown (47.6% - 61.9%, conclusive!)
+        lines = []
+        for i, (tag, log) in enumerate(logs):
+            for x in self._named(tag, log, "S%d" % i):
+                at = x["at"] + shift
+                row = dict(x, at=at, day=time.strftime("%Y-%m-%d", time.gmtime(at)),
+                           cohort=dict(x["cohort"], at=x["cohort"]["at"] + shift))
+                if isinstance(row.get("landed"), dict) and isinstance(row["landed"].get("at"), int):
+                    row["landed"] = dict(row["landed"], at=row["landed"]["at"] + shift)
+                lines.append(row)
+        root = Path(tempfile.mkdtemp(dir=base.T))
+        raw = root / "logs"
+        raw.mkdir()
+        (raw / "queue.jsonl").write_text(json.dumps({"event": "enqueued", "key": "fleet:alpha--c1", "at": past - DAY}) + "\n")
+        (raw / "attempts.jsonl").write_text("")
+        fence = sr.Fence(common)
+        caps = root / "caps"
+        def take_at(at):
+            part = [x for x in lines if x["at"] <= at]
+            text = "".join(json.dumps(x) + "\n" for x in part).encode()
+            by_day = collections.Counter(time.strftime("%Y-%m-%d", time.gmtime(x["at"])) for x in part)
+            audit = b"home aa11\n" + "".join("%s one: the ref holds this host's %d line(s)\n" % (d, n) for d, n in sorted(by_day.items())).encode()
+            sc.take(fence, raw, caps, "one", at, lambda a: (0, audit if "--audit" in a else text), lambda: at)
+        for at in (past, past + 7 * DAY, past + 14 * DAY + sc.SETTLE):
+            take_at(at)
+        # captures cover [past, past+14d) cleanly, but NOT the 48 h follow-up -> immature + incomplete follow-up!
+        r_short = base.tool("--logs", caps, "--since", past, "--days", "14", "--json")
+        short = json.loads(r_short.stdout)
+        self.assertEqual((short["coverage"]["complete"], short["goals"]["G1_inconclusive"], short["cohort"]["why"]),
+                         (True, True, ["immature", "coverage"]))
+        # add the 48 h follow-up capture -> mature & complete!
+        take_at(past + 16 * DAY + so.LAG + sc.SETTLE)
+        r = base.tool("--logs", caps, "--since", past, "--days", "14", "--json")
+        out = json.loads(r.stdout)
+        self.assertEqual((out["goals"]["G1_clean_48h_pct"], out["goals"]["G1_inconclusive"]), (47.6, False))
+        self.assertEqual({k: out["cohort"][k] for k in ("clean", "missed", "unknown", "denominator", "outstanding", "pct", "max_pct", "inconclusive", "why")},
+                         {"clean": 10, "missed": 8, "unknown": 3, "denominator": 21, "outstanding": 5,
+                          "pct": 47.6, "max_pct": 61.9, "inconclusive": False, "why": []})
+        self.assertNotIn("G1_clean_48h_pct", out["pending"])
+        self.assertNotIn("G1_inconclusive", out["pending"])
+        text = base.tool("--logs", caps, "--since", past, "--days", "14").stdout
+        self.assertIn("cohort: clean 10, missed 8, unknown 3, denominator 21, outstanding 5, pct 47.6, max_pct 61.9, inconclusive False", text)
+        self.assertIn("G1_clean_48h_pct: 47.6\nG1_inconclusive: False\n", text)
+        self.assertFalse([w for w in ("hid", "tide", "alpha", "S1") if w in text + r.stdout])
+
+    def test_captured_unplaced_cohort_repo_makes_g1_inconclusive_without_affecting_cross_scope(self):
+        past = int(time.time()) - 25 * DAY
+        past -= past % DAY
+        shift = past - T0
+        clean_logs = [("c%d" % i, built().prove(500, at=T0 + 400)) for i in range(20)]
+        def build_caps(extra_repo):
+            lines = []
+            for i, (tag, log) in enumerate(clean_logs):
+                for x in self._named(tag, log, "S%d" % i):
+                    at = x["at"] + shift
+                    row = dict(x, at=at, day=time.strftime("%Y-%m-%d", time.gmtime(at)),
+                               cohort=dict(x["cohort"], at=x["cohort"]["at"] + shift))
+                    if isinstance(row.get("landed"), dict) and isinstance(row["landed"].get("at"), int):
+                        row["landed"] = dict(row["landed"], at=row["landed"]["at"] + shift)
+                    lines.append(row)
+            for i in range(10):
+                for x in self._named("e%d" % i, s1(), "E%d" % i):
+                    at = x["at"] + shift
+                    lines.append(dict(x, at=at, day=time.strftime("%Y-%m-%d", time.gmtime(at)),
+                                      cohort=dict(x["cohort"], repo=extra_repo, at=x["cohort"]["at"] + shift)))
+            root = Path(tempfile.mkdtemp(dir=base.T))
+            raw, caps = root / "logs", root / "caps"
+            raw.mkdir()
+            (raw / "queue.jsonl").write_text(json.dumps({"event": "enqueued", "key": "fleet:alpha--c0", "at": past - DAY}) + "\n")
+            (raw / "attempts.jsonl").write_text("")
+            fence = sr.Fence(common)
+            for at in (past, past + 7 * DAY, past + 14 * DAY + sc.SETTLE, past + 16 * DAY + so.LAG + sc.SETTLE):
+                part = [x for x in lines if x["at"] <= at]
+                text = "".join(json.dumps(x) + "\n" for x in part).encode()
+                by_day = collections.Counter(time.strftime("%Y-%m-%d", time.gmtime(x["at"])) for x in part)
+                audit = b"home aa11\n" + "".join("%s one: the ref holds this host's %d line(s)\n" % (d, n) for d, n in sorted(by_day.items())).encode()
+                sc.take(fence, raw, caps, "one", at, lambda a, audit=audit, text=text: (0, audit if "--audit" in a else text), lambda at=at: at)
+            return caps
+        # ambiguous cohort.repo ("twin", told() is None) -> counts["moves"]["cohort"] > 2% -> G1 inconclusive ("unplaced") for * and named open scope
+        caps_bad = build_caps("twin")
+        for scope in ("*", "oss"):
+            out = json.loads(base.tool("--scope", scope, "--logs", caps_bad, "--since", past, "--days", "14", "--json").stdout)
+            self.assertEqual((out["coverage"]["complete"], out["verdict"]["unplaced"]["moves"], out["goals"]["G1_inconclusive"], out["cohort"]["why"]),
+                             (True, 0.0, True, ["unplaced"]), scope)
+        # genuine cross-scope doc ("org/hid", told() is False) -> counts["moves"]["cohort"] == 0 -> G1 stays conclusive
+        caps_cross = build_caps("org/hid")
+        for scope in ("*", "oss"):
+            out = json.loads(base.tool("--scope", scope, "--logs", caps_cross, "--since", past, "--days", "14", "--json").stdout)
+            self.assertEqual((out["coverage"]["complete"], out["goals"]["G1_inconclusive"], out["cohort"]["why"]),
+                             (True, False, []), scope)
+
+    def test_lines_lost_in_the_hour_after_the_48_h_make_g1_inconclusive(self):
+        past = int(time.time()) - 40 * DAY
+        past -= past % DAY
+        late = 14 * DAY - 1000   # put just before the window's end, merged inside 48 h, logged 1300 s after them
+        logs = [("c%d" % i, built().prove(500, at=T0 + 400), 0) for i in range(16)]
+        logs += [("l%d" % i, built().prove(so.FOLLOW + 2300, at=T0 + so.FOLLOW - 600), late) for i in range(4)]
+        lines = []
+        for i, (tag, log, later) in enumerate(logs):
+            shift = past - T0 + later
+            for x in self._named(tag, log, "S%d" % i):
+                at = x["at"] + shift
+                row = dict(x, at=at, day=time.strftime("%Y-%m-%d", time.gmtime(at)), cohort=dict(x["cohort"], at=x["cohort"]["at"] + shift))
+                if isinstance(row.get("landed"), dict) and isinstance(row["landed"].get("at"), int):
+                    row["landed"] = dict(row["landed"], at=row["landed"]["at"] + shift)
+                lines.append(row)
+        follow_until = past + 14 * DAY + so.FOLLOW
+        got = {}
+        for name, last in (("whole", follow_until + so.LAG + sc.SETTLE), ("gap", follow_until + 16 * DAY)):
+            root = Path(tempfile.mkdtemp(dir=base.T))
+            raw, caps = root / "logs", root / "caps"
+            raw.mkdir()
+            (raw / "queue.jsonl").write_text(json.dumps({"event": "enqueued", "key": "fleet:alpha--c0", "at": past - DAY}) + "\n")
+            (raw / "attempts.jsonl").write_text("")
+            for at in (past, past + 7 * DAY, past + 14 * DAY, follow_until + sc.SETTLE + 1, last):
+                part = [x for x in lines if at - sc.KEEP_DAYS * DAY <= x["at"] <= at]
+                text = "".join(json.dumps(x) + "\n" for x in part).encode()
+                by_day = collections.Counter(time.strftime("%Y-%m-%d", time.gmtime(x["at"])) for x in part)
+                audit = b"home aa11\n" + "".join("%s one: the ref holds this host's %d line(s)\n" % (d, n) for d, n in sorted(by_day.items())).encode()
+                sc.take(sr.Fence(common), raw, caps, "one", at, lambda a, audit=audit, text=text: (0, audit if "--audit" in a else text), lambda at=at: at)
+            out = json.loads(base.tool("--logs", caps, "--since", past, "--days", "14", "--json").stdout)
+            got[name] = (out["cohort"]["denominator"], out["cohort"]["clean"], out["cohort"]["why"])
+        self.assertEqual(got["whole"], (20, 20, []))
+        self.assertEqual(got["gap"], (20, 16, ["coverage"]))   # the four read as not merged, which no figure may rest on
 
 
 if __name__ == "__main__":

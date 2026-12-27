@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `step-report` scores G1 over S43's doc-step outcomes (queue-root-cause S26, `lib/step_outcomes.py`, `lib/step_verdict.py`):
+  every distinct doc step first put in `[since, until)`, followed 48 h past `until`, classified on what is known first as
+  `clean` (merged into main within 48 h with no person move and no person or unknown answer through the merge), `missed`,
+  or `unknown` (in the denominator, including inexact bounds past 48 h or carrying a person move/answer that may be
+  post-merge, and unknown merges). JSON adds `cohort` (`clean`, `missed`, `unknown`, `denominator`, `outstanding`, `pct`,
+  `max_pct`, `inconclusive`, `why`, `observed`, `follow_until`) and populates `goals.G1_clean_48h_pct` and
+  `goals.G1_inconclusive`, marking G1 inconclusive on immature follow-up (under 49 h past `until`: a merge is logged some minutes late), incomplete coverage or > 2 % unplaced captured
+  moves (including lines kept without an unplaceable `cohort.repo`) over `[since, until + 49 h)`, fewer than 20 steps, or unknowns bracketing 70 % or 85 %.
 - `step-report --write-limit --scope NAME --rollout T --since T` (queue-root-cause S24, `lib/step_publish.py`) publishes the
   fortnight's `pass` or `fail` as that scope's `wharf-runs/tug-s1`, through `dispatch-queue tug publish` alone. A person's own
   call: any mark of a job refuses it, its `--dry-run` too. `unread` publishes nothing, and so does a window that is not 14 days, opened before

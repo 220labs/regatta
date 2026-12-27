@@ -27,7 +27,7 @@ moves by week, two actors at one job within a minute, runs by who started them, 
 next run (G2). Its verdict is `pass` where more than half of the judged stops waited over an hour or were a person's to
 move, else `fail`, and `unread` where the window is not all there, lost over 2 % of its lines for want of an owner, holds under 20 such stops, or turns on moves nobody is known to have made or on landings nobody knows the time of.
 What stands is counted as of the newest capture, not of the hour the report is asked.
-`--json` holds every goal's key, null with its reason under `pending` until S26 and S27 measure it.
+`--json` holds every goal's key, null with its reason under `pending` until S27 measures it. Over S43's outcomes it scores G1 (`cohort`, `G1_clean_48h_pct`, `G1_inconclusive`): clean (merged into main within 48 h, no person move or person/unknown answer through the merge), missed, unknown (kept in the denominator), outstanding (not merged into main), `pct`, and `max_pct` with every unknown clean, marking G1 inconclusive when immature (under 49 h past the window's end), follow-up coverage over `[since, until + 49 h)` is incomplete, captured moves unplaced exceeds 2 %, fewer than 20 steps, or unknowns bracket 70 % or 85 %.
 `step-report --write-limit --scope NAME --rollout T --since T [--dry-run]` publishes that verdict for one scope (`lib/step_publish.py`,
 S24): a person's own call, for the 14 days from `--since`, closed at most 7 days ago. `pass` or `fail` goes out through wharf-runs' `dispatch-queue tug publish`
 as `wharf-runs/tug-s1`, `unread` not at all. A `fail` is told to the live skipper that holds the scope's ships on this host (`helm skipper --status`,

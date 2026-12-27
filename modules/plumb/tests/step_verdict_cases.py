@@ -40,10 +40,10 @@ def capture(at=T0, host="one", kind="moves", **counts):
     return sc.Capture(host, "*", at, SINCE, "read", "clean", {}, {**dict.fromkeys(sc.KINDS), kind: {**none, **counts}}, {}, {}, "", at)
 
 
-def report(*logs, since=SINCE, until=UNTIL, cutoff=None, whole=True, captures=(), here=("moves", "attempts"), named=False):
+def report(*logs, since=SINCE, until=UNTIL, cutoff=None, whole=True, captures=(), here=("moves", "attempts"), named=False, cohort=None):
     cutoff = until if cutoff is None else cutoff
     read = sc.Read({k: [r for g in logs for r in g.rows[k]] for k in sc.KINDS}, list(captures), {k: [{}] if k in here else [None] for k in sc.KINDS}, [], [])
-    return sv.report(read, steps(*logs, cutoff=cutoff), since, until, cutoff, {"complete": whole}, named)
+    return sv.report(read, steps(*logs, cutoff=cutoff), since, until, cutoff, {"complete": whole}, named, cohort=cohort)
 
 
 class Verdict(unittest.TestCase):
@@ -112,6 +112,14 @@ class Verdict(unittest.TestCase):
         self.assertEqual(got["unplaced"], {"moves": None, "attempts": round(7 / (7 + own["attempts"]), 4)})   # each host's are its own
         got = report(*logs, captures=[capture(kept=99000, outside=500)], named=True)["verdict"]
         self.assertEqual((got["result"], got["unplaced"]["moves"]), ("pass", 0.0))   # nothing lost
+        # cohort=True counts unplaced cohort.repo without double-counting kept lines and leaves S23's verdict share unchanged
+        read = sc.Read({"moves": [], "queue": [], "attempts": []}, [capture(kept=50, unowned=0, cohort=10)], {}, [], [])
+        self.assertEqual((sv.unplaced(read, SINCE, UNTIL, False)["moves"], sv.unplaced(read, SINCE, UNTIL, False, cohort=True)["moves"]), (0.0, 0.2))
+        read_mix = sc.Read({"moves": [], "queue": [], "attempts": []}, [capture(kept=49, unowned=1, cohort=1)], {}, [], [])
+        self.assertEqual((sv.unplaced(read_mix, SINCE, UNTIL, False)["moves"], sv.unplaced(read_mix, SINCE, UNTIL, False, cohort=True)["moves"]), (0.02, 0.04))
+        own_rows = [cases.Row(None, "fleet", "alpha", "alpha--t", {"at": T0, "cohort_out": i < 10}) for i in range(50)]
+        read_named = sc.Read({"moves": own_rows, "queue": [], "attempts": []}, [capture(at=UNTIL, kept=50, unowned=0, cohort=10)], {}, [], [])
+        self.assertEqual((sv.unplaced(read_named, SINCE, UNTIL, True)["moves"], sv.unplaced(read_named, SINCE, UNTIL, True, cohort=True)["moves"]), (0.0, 0.2))
 
     def test_a_named_scope_s_loss_is_the_least_that_its_captures_leave(self):
         logs = self.mix(20, 0)
@@ -517,7 +525,11 @@ class Keys(unittest.TestCase):
             got = report(*logs)
             self.assertEqual(set(got["goals"]), self.GOALS)
             self.assertEqual({k for k, x in got["goals"].items() if x is None}, set(got["pending"]))
-        self.assertEqual(self.GOALS - set(got["pending"]), {k for k in self.GOALS if k.startswith("G2_")})
+        self.assertEqual(self.GOALS - set(got["pending"]), {"G1_inconclusive", *(k for k in self.GOALS if k.startswith("G2_"))})
+        got = report(moved(0, "tick", 60).start(T0 + 70, "tick", A),
+                     cohort={"pct": 10.3, "inconclusive": False, "denominator": 39})
+        self.assertEqual(self.GOALS - set(got["pending"]), {k for k in self.GOALS if k.startswith(("G1_", "G2_"))})
+        self.assertEqual((got["goals"]["G1_clean_48h_pct"], got["goals"]["G1_inconclusive"]), (10.3, False))
 
     def test_a_wait_until_a_run_nobody_is_known_to_have_started_has_its_reason(self):
         log = Log().direct(T0, "confirmed", actor="tick").direct(T0 + 9, "ended", actor="tick").direct(T0 + 7200, "confirmed", attempt="b", actor=None)
@@ -526,10 +538,13 @@ class Keys(unittest.TestCase):
 
     def test_a_log_not_here_is_no_zero(self):
         got = report(one(), here=("attempts",))
-        self.assertEqual((got["stops"], got["person"], got["doubles"], got["boundary"], got["starts"]["session"]), (None, None, None, None, 1))
+        self.assertEqual((got["cohort"], got["stops"], got["person"], got["doubles"], got["boundary"], got["starts"]["session"]), (None, None, None, None, None, 1))
+        self.assertEqual(got["pending"]["G1_clean_48h_pct"], "no moves log is here")
+        self.assertEqual(got["pending"]["G1_inconclusive"], "no moves log is here")
         self.assertEqual(got["pending"]["G2_boundary_p90_h"], "no moves log is here")   # which alone tells a merge or a cancel
         got = report(one(), here=("moves",))
-        self.assertEqual((got["starts"], got["boundary"], got["stops"]["n"]), (None, None, 1))
+        self.assertEqual((got["starts"], got["boundary"], got["stops"]["n"], got["goals"]["G1_inconclusive"]), (None, None, 1, True))
+        self.assertEqual(got["pending"]["G1_clean_48h_pct"], "no doc steps were first put in the window")
         self.assertEqual(got["pending"]["G2_boundary_p90_h"], "no attempt receipts are here")
 
 

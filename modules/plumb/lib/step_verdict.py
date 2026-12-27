@@ -1,8 +1,9 @@
 """step_verdict — who moved each stop and when, and the fortnight's verdict (queue-root-cause S23, R16, G2).
 
-`report(read, steps, since, until, cutoff, coverage, named)` takes step_timeline's steps as they stood at `cutoff`, the earlier
+`report(read, steps, since, until, cutoff, coverage, named, cohort)` takes step_timeline's steps as they stood at `cutoff`, the earlier
 of UNTIL and when the logs were read, and answers counts alone; a code or an actor this file does not list reads `other` or `unknown`.
 
+  cohort    G1 over the doc steps first put in the window, as step_outcomes.cohort gives it in COHORT
   stops     those that began in the window: by gate; `moved`, by whom (an ask, by who answered it) and how long after; `cancelled`, `put_again` those the
             step had a put within a minute of; `ended`, proved landed or superseded with no move; `open`. `tips` is over the
             moved ones: `cleared_no_change` were moved on from the very commit they stopped at, `unknown` lack a tip
@@ -36,19 +37,17 @@ from math import inf
 from typing import Any, NamedTuple, Optional
 
 from step_capture import DAY, LOGS, Read, stamp
-from step_outcomes import landing, when
+from step_outcomes import FEW, FOLLOW, UNPLACED, cohort as g1_cohort, landing, when
 from step_timeline import HOUR, Op, Step, Stop, Try, operations
 
 ACTORS = ("person", "session", "tick", "sweep")
 MOVED = ("wake", "restart")
 LANDED = ("launched", "landed")   # attempts.py's: a run's own word, no proof of a merge
-NEAR, FOLLOW, WEEK = 60, 2 * DAY, 7 * DAY
-FEW = 20
-UNPLACED = 0.02   # the fleet's own moves log had 0.8 % on 2026-12-26: two repos of one name, and lines from before `store`
+NEAR, WEEK = 60, 7 * DAY
 WAKES = ("put", "resume", "unpark", "land")   # one attempt at the same thing, whichever word it goes by
 WORDS = (*WAKES, "cancel", "set", "requeue", "remove")
 OWN = ("claim", "start", "settle")   # a run's own lines, whoever its entry is for
-GOALS = {"G1_clean_48h_pct": "S26", "G1_inconclusive": "S26", "G2_boundary_median_h": "", "G2_boundary_p90_h": "",
+GOALS = {"G1_clean_48h_pct": "", "G1_inconclusive": "", "G2_boundary_median_h": "", "G2_boundary_p90_h": "",
          "G2_boundary_gt_1h_pct": "", "G3_median_runs_per_step": "S27", "G3_mean_runs_per_step": "S27", "G4_parks_no_wake": "S27",
          "G5_median_wall_overhead_pct": "S27", "G5_within_500_pct": "S27", "G6_refused_per_started": "S27"}
 GATES = frozenset("""G0 G1 G1r G2 G3 G4 G5 G6 G7 G8 G9 G10 G11 after apply-retry ask branch-gone budget build-died built built-declined
@@ -287,21 +286,31 @@ def _least(spans: Iterable[tuple[int, int, int]], since: int, until: int) -> int
     return min((n for t, n in cost.items() if t >= until), default=cost[max(cost)])
 
 
-def unplaced(read: Read, since: int, until: int, named: bool) -> dict[str, Optional[float]]:
+def unplaced(read: Read, since: int, until: int, named: bool, cohort: bool = False) -> dict[str, Optional[float]]:
     """The share of the captured moves and receipts whose owner their own host could not name, over the captures that hold any
     of the window; the queue's events are no part of a stop. None where nothing was captured. An open scope asked by name (NAMED)
-    is read from the fleet's captures, which do not say whose their lost lines are: they are weighed against its own lines."""
+    is read from the fleet's captures, which do not say whose their lost lines are: they are weighed against its own lines.
+    With COHORT, moves also count lines kept without their `cohort` because its doc's repo did not resolve on the capturing host."""
     out: dict[str, Optional[float]] = {}
     for kind in ("moves", "attempts"):
         counts = [(c, n) for c in read.captures if c.start < until and c.at > since for n in (c.counts[kind],) if n]
-        gone = [(c, sum(n.get(k, 0) for k in ("unowned", "ambiguous", "conflict", "torn"))) for c, n in counts]
-        lost, every = sum(n for _, n in gone), sum(n.get("kept", 0) for _, n in counts)
+        with_cohort = cohort and kind == "moves"
+        base = [(c, sum(n.get(k, 0) for k in ("unowned", "ambiguous", "conflict", "torn"))) for c, n in counts]
+        drop = [(c, n.get("cohort", 0) if with_cohort else 0) for c, n in counts]
+        lost = sum(a + b for (_, a), (_, b) in zip(base, drop))
+        every = sum(max(n.get("kept", 0), b) + a for (_, n), (_, a), (_, b) in zip(counts, base, drop))
         if named and counts:
+            gone = [(c, a + b) for (c, a), (_, b) in zip(base, drop)]
             if kind == "moves":   # each host copies the one log; a cached copy says less than its time
                 gone = [(c._replace(host=""), n) for c, n in gone if c.moves == "read"] or gone
+                drop = [(c._replace(host=""), n) for c, n in drop if c.moves == "read"] or drop
             lost = sum(_least([(c.start, c.at, n) for c, n in gone if c.host == host], since, until) for host in {c.host for c, _ in gone})
-            every = sum(since <= (stamp(r.line) or 0) < until for r in read.rows[kind])
-        every += lost
+            own = [r for r in read.rows[kind] if since <= (stamp(r.line) or 0) < until]
+            in_own = 0
+            if with_cohort:
+                cohort_lost = sum(_least([(c.start, c.at, n) for c, n in drop if c.host == host], since, until) for host in {c.host for c, _ in drop})
+                in_own = min(sum(bool(r.line.get("cohort_out")) for r in own), cohort_lost)
+            every = len(own) - in_own + lost
         out[kind] = lost / every if every else None
     return out
 
@@ -336,7 +345,8 @@ def verdict(read: Read, steps: list[Step], since: int, until: int, cutoff: int, 
             "unended": sum(unended), "unended_before": len(unended) - sum(unended)}
 
 
-def report(read: Read, steps: list[Step], since: int, until: int, cutoff: int, coverage: dict[str, Any], named: bool = False) -> dict[str, Any]:
+def report(read: Read, steps: list[Step], since: int, until: int, cutoff: int, coverage: dict[str, Any], named: bool = False,
+           cohort: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """The measures; those of the moves log, or of the receipts, are None where no such log is here, which is not none made."""
     here = {k: any(n is not None for n in read.inputs.get(k, [])) or any(c.counts[k] is not None for c in read.captures)
             for k in ("moves", *LOGS)}
@@ -344,6 +354,15 @@ def report(read: Read, steps: list[Step], since: int, until: int, cutoff: int, c
     boundary = _boundary(steps, since, cutoff) if here["moves"] and here["attempts"] else None   # a merge, a cancel and an unread start are moves
     goals: dict[str, Any] = dict.fromkeys(GOALS)
     pending = {k: "not measured yet (queue-root-cause %s)" % step for k, step in GOALS.items() if step}
+    g1 = (cohort if cohort is not None else g1_cohort({}, since, until, cutoff, coverage["complete"])) if here["moves"] else None
+    if g1 is None:
+        pending["G1_clean_48h_pct"] = pending["G1_inconclusive"] = "no moves log is here"
+    else:
+        goals["G1_inconclusive"] = g1["inconclusive"]
+        if g1["pct"] is None:
+            pending["G1_clean_48h_pct"] = "no doc steps were first put in the window"
+        else:
+            goals["G1_clean_48h_pct"] = g1["pct"]
     none = "nobody knows who started the runs that followed" if boundary and boundary["unknown"]["n"] else "no run in the window was followed by another"
     for k in (k for k in GOALS if k.startswith("G2_")):
         got = {w: boundary[w][k.partition("boundary_")[2]] for w in ("machine", "person")} if boundary else {}
@@ -351,7 +370,7 @@ def report(read: Read, steps: list[Step], since: int, until: int, cutoff: int, c
             pending[k] = none if boundary else "no attempt receipts are here" if here["moves"] else "no moves log is here"
         else:
             goals[k] = got
-    return {"stops": _stops(steps, since, cutoff) if here["moves"] else None, "person": _person(steps, since, cutoff) if here["moves"] else None,
+    return {"cohort": g1, "stops": _stops(steps, since, cutoff) if here["moves"] else None, "person": _person(steps, since, cutoff) if here["moves"] else None,
             "doubles": _doubles(steps, since) if here["moves"] else None,
             "starts": {**{k: sum(who(t.actor) == k for t in runs) for k in (*ACTORS, "unknown")}, "lander_at_most": sum(
                 t.actor == "tick" and t.kind in ("finish", "yard") for t in runs)} if here["attempts"] else None,
