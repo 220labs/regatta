@@ -11274,7 +11274,7 @@ LANDER_LOGIN_ENV = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")   # autofini
 
 def land_put_of(e):
     """The lander's mark on parked job E for its current park ({at, n, t, by, rc, why}, plus {waited, wait_why}
-    while a pass waits: n 0 before any try), or {} (another park's, or none)."""
+    while a pass waits: n 0 before any try, and {reply_approval}, land_approve's record), or {} (another park's, or none)."""
     lp = _as_dict(e.get("land_put"))
     return lp if lp and _whole(lp.get("at")) == _whole(park_of(e).get("at")) else {}
 
@@ -11341,7 +11341,13 @@ def land_put_due(e, h, t, bound, again=None):
         return False
     lp = land_put_of(e)
     return not _whole(lp.get("n")) or (_whole(lp.get("n")) < LAND_PUT_TRIES
-                                       and t - _whole(lp.get("t")) >= (bound if again is None else again))
+                                       and t - _whole(lp.get("t")) >= pass_slack(bound if again is None else again))
+
+
+def pass_slack(bound):
+    """BOUND less half a sweep: a mark is stamped at its own step, late in a pass, and read at the start of a later one, so at
+    the bound itself a pass a few seconds early would skip a whole one."""
+    return max(1, bound - SWEEP // 2)
 
 
 def land_owed(k, owed):
@@ -11382,11 +11388,14 @@ def lander_cmd():
     return [str(HERE / "autofinish-run")]
 
 
+LANDINGS_OFF_WAIT = "the landing switch is off here (autofinish arm --landings)"
+
+
 def lander_waits():
     """Why no landing is put from this host now (no try spent), or None: the landing switch (`autofinish arm
     --landings`), which a handed finish's claim reads, and a pass that may start one."""
     if not common.autofinish_landings():
-        return "the landing switch is off here (autofinish arm --landings)"
+        return LANDINGS_OFF_WAIT
     if lander_cmd() is None:
         return "a session's or a DarkWake's pass starts no landing"
     return None
@@ -11420,6 +11429,54 @@ def built_session(e):
     return e.get("land_end_session") or (history_of(e) or [{}])[-1].get("session") or ""
 
 
+def lander_reply_session(e):
+    """The build session whose last reply `lander_reply_hold` judges and source reply approval binds to, or ""."""
+    return str(built_session(e) or "")
+
+
+def _land_records_since(e):
+    """Mtime floor for strict run-record reads on built work E: covers active/recent runs and E's build session,
+    capped at wall clock so synthetic clocks ahead of filesystem mtime never skip a fresh torn file."""
+    pts = [int(time.time())]
+    for v in (e.get("claimed_at"), park_of(e).get("at"), (history_of(e) or [{}])[-1].get("at")):
+        n = _whole(v)
+        if n:
+            pts.append(n)
+    return max(0, min(pts) - 86400)
+
+
+def _lander_reply_check(e, strict=False, since=None):
+    """(status, why) for built work E's last reply at source: ('ok', ''), ('unread', why), or ('veto', why)."""
+    sid = lander_reply_session(e)
+    if not sid:
+        return "unread", "its build's session is unknown: its last reply does not read"
+    m = rc_mod()
+    repo = str(repo_path(e.get("repo") or "/nonexistent")) if e.get("repo") else ""
+    branch = e.get("branch") or ""
+    recs = [r for r in records(strict=strict, since=_land_records_since(e) if strict and since is None else since)
+            if r.get("session") == sid
+            and (not strict or ((not r.get("repo") or not repo or m.same_repo(r["repo"], repo))
+                                and (not r.get("branch") or not branch or r["branch"] == branch)))]
+    if not recs:
+        return "unread", "no run record of session %s here: its last reply does not read" % sid[:8]
+    rec = max(recs, key=lambda r: _num(r.get("started")))
+    reason = str(rec.get("end_reason") or "")
+    if any(w in reason for w in (m.API_ERROR_END,) + LANDER_TURN_ENDS):
+        return "veto", "it ended on an API error, half done: %s" % reason[:120]
+    text = m.last_answer(sid, rec) or ""
+    if not text.strip():
+        return "unread", "its last reply does not read (session %s)" % sid[:8]
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))   # cq: path-load the sibling judge, as fix_round_finish's handover import does
+    import handover
+    # problem=True: judge()'s closing-line read too, a line followed by more text or incomplete (S5's narrow review)
+    stop = handover.reply_stop(text, common.ending, problem=True)
+    if stop:
+        return "veto", stop
+    veto = af_mod().reply_veto(text, live=False)
+    return ("veto", "its last reply stops: %s" % veto) if veto else ("ok", "")
+
+
 def lander_reply_hold(e):
     """Why built work E's last reply holds its landing (a person lands it), or None. A `no-handover` park's build was
     never judged (dispatch's no_handover reads no reply) and the put's `--by handed` reads none either, so this is that
@@ -11428,29 +11485,263 @@ def lander_reply_hold(e):
     (handover.reply_stop: a ⚠ stop, a Do-this-now step, a note for the owner, work moved elsewhere) and as autofinish's
     sweep judged it before S5 (reply_veto, its session gone: a WAITING or RELAYED line, the lander's line, a trailing
     question). A turn that ended on an API error or a limit, and a reply that does not read, hold it too."""
-    sid = built_session(e)
-    if not sid:
-        return "its build's session is unknown: its last reply does not read"
-    recs = [r for r in records() if r.get("session") == sid]
-    if not recs:
-        return "no run record of session %s here: its last reply does not read" % sid[:8]
-    rec = max(recs, key=lambda r: _num(r.get("started")))
-    m = rc_mod()
-    reason = str(rec.get("end_reason") or "")
-    if any(w in reason for w in (m.API_ERROR_END,) + LANDER_TURN_ENDS):
-        return "it ended on an API error, half done: %s" % reason[:120]
-    text = m.last_answer(sid, rec) or ""
-    if not text.strip():
-        return "its last reply does not read (session %s)" % sid[:8]
-    if str(HERE) not in sys.path:
-        sys.path.insert(0, str(HERE))   # cq: path-load the sibling judge, as fix_round_finish's handover import does
-    import handover
-    # problem=True: judge()'s closing-line read too, a line followed by more text or incomplete (S5's narrow review)
-    stop = handover.reply_stop(text, common.ending, problem=True)
-    if stop:
-        return stop
-    veto = af_mod().reply_veto(text, live=False)
-    return "its last reply stops: %s" % veto if veto else None
+    status, why = _lander_reply_check(e)
+    return None if status == "ok" else why
+
+
+LAND_APPROVAL_KEYS = ("session", "job", "id", "park_at", "park_code", "park_gen", "lease", "tip", "host")
+
+
+def land_put_started(e):
+    """True when built work E's current park has a lander put under way or started (carry S16-from-S2)."""
+    lp = land_put_of(e)
+    return bool(_whole(lp.get("n")) and ("rc" not in lp or lp.get("started")))
+
+
+def land_put_lapsed(e, t, bound=None):
+    """Built work E as the source reads it at T: a try's mark with no answer (its last write was lost, or its pass died) is
+    no put under way once `wharf-runs/land-park-bound` has passed, the wait before the next try. It then reads `rc` None, as
+    a put that timed out does. The caller has ruled out a landing still in the outbox (land_owed)."""
+    lp = land_put_of(e)
+    if not _whole(lp.get("n")) or "rc" in lp or lp.get("started"):
+        return e
+    bound = queue_limit("wharf-runs/land-park-bound") if bound is None else bound
+    return dict(e, land_put=dict(lp, rc=None)) if t - _whole(lp.get("t")) >= pass_slack(bound) else e
+
+
+def land_approval_key(e):
+    """Exact identity a source reply approval binds to (S16, R11): session, job, id, park, lease, tip and host."""
+    if not (shown_built(e) and not lander_reach(e)):
+        return None
+    pk, sid, job, eid = park_of(e), lander_reply_session(e), e.get("job_id"), e.get("id")
+    pat, code, tip, ptip, host = _whole(pk.get("at")), pk.get("code"), str(e.get("tip") or ""), str(pk.get("tip") or ""), land_park_host(e)
+    if not (sid and isinstance(job, str) and job and isinstance(eid, str) and eid and pat
+            and code in LAND_PUT_CODES and SHA_RE.fullmatch(tip) and (not ptip or ptip == tip) and host not in ("", "-")):
+        return None
+    return {"session": sid, "job": job, "id": eid, "park_at": pat, "park_code": code,
+            "park_gen": _whole(e.get("park_gen")), "lease": _whole(e.get("lease_n")), "tip": tip, "host": host}
+
+
+def _approval_matches(ra, key):
+    return isinstance(ra, dict) and key is not None and all(ra.get(f) == key[f] for f in LAND_APPROVAL_KEYS)
+
+
+def _land_entry_held(e):
+    """True when entry E marks held or unsaved work (held pin, vendor_unsaved, or unconsumed snapshot/completion). A built
+    park's untyped pin to its own host named the worktree's work before the build, which the built proof put on origin (as
+    ledger_to_finish reads it): land_approve's fresh held_here judges that worktree. A diverged hold still counts. So with a
+    vendor's snapshot that origin has whole (pushed, not `behind`): a build after it leaves the field as it was, and the
+    landing drops it."""
+    why = str(e.get("pinned_why") or "")
+    if why and not e.get("pin_kind") and not why.startswith("diverged work:") and shown_built(e) \
+            and _low(e.get("host")) == land_park_host(e):
+        e = dict(e, host=None, pinned_why="")
+    def untaken(field, *ends):
+        got = e.get(field)
+        return bool(got) and not (isinstance(got, dict) and any(got.get(end) for end in ends))
+    return bool(parked_work_held_on(e, park_of(e)) or vendor_unsaved(e)
+                or (untaken("vendor_snapshot", "consumed") and not shown_built(e))
+                or untaken("vendor_snapshot_completion", "consumed", "superseded"))
+
+
+def _land_entry_live(e):
+    """True when entry E or its park carries a live-run marker."""
+    return bool(e.get("running_on") or e.get("claimed_by") or park_of(e).get("live_on"))
+
+
+def _branch_record_live(e, strict=True, since=None):
+    """True when an unended alive local run record matches E's exact repo and branch."""
+    repo, branch, m = str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or "", rc_mod()
+    recs = records(strict=strict, since=_land_records_since(e) if strict and since is None else since)
+    return any(r.get("session") and not r.get("ended") and r.get("branch") == branch
+               and (same_branch(e, r.get("repo") or "", branch) or (bool(r.get("repo")) and m.same_repo(r["repo"], repo)))
+               and rec_alive(r) for r in recs)
+
+
+def _land_approval_held():
+    """True when this pass may not probe or commit source reply approval (session/DarkWake, unattended, or brake)."""
+    try:
+        if lander_cmd() is None or caller_unattended():
+            return True
+        return bool(redrive_lib().stands(SimpleNamespace(**globals()), whole=False))
+    except (Exception, SystemExit):   # noqa: BLE001  # cq: broad-except an unreadable brake/stand holds approval closed
+        return True
+
+
+def land_approval_valid(e, t=None, max_age=None):
+    """True when E carries a current source reply approval matching its exact identity, switch off and no held/live work.
+    Its age is judged by T and MAX_AGE together; one without the other judges nothing, and is refused."""
+    key, lp = land_approval_key(e), land_put_of(e)
+    ra = _as_dict(lp.get("reply_approval"))
+    at = _whole(ra.get("at"))
+    if (key is None or land_put_started(e) or _land_entry_held(e) or _land_entry_live(e)
+            or lp.get("wait_why") != LANDINGS_OFF_WAIT or not _approval_matches(ra, key)
+            or ra.get("status") != "approved" or not at
+            or ra.get("switch") != "off" or ra.get("held_work") is not False or ra.get("mode") != "default"):
+        return False
+    return max_age is None if t is None else (max_age is not None and 0 <= t - at <= max_age)
+
+
+def land_approval_needed(e, h, t, wait=None, on=None, retry_wait=None, max_wait=None):
+    """Shared predicate for `_sweep` and `land_put_step` (S16): True when source H must judge or refresh reply approval."""
+    wait = lander_waits() if wait is None else wait
+    on = redrive_on() if on is None else on
+    e = land_put_lapsed(e, t, max_wait)
+    if not on or wait != LANDINGS_OFF_WAIT or land_park_host(e) != _low(h) or land_put_started(e):
+        return False
+    # the held check last: it starts processes, and most parks owe nothing
+    return _land_approval_owed(e, t, retry_wait, max_wait) and not _land_approval_held()
+
+
+def _land_approval_owed(e, t, retry_wait=None, max_wait=None):
+    """True when built work E's record at T owes a check: none for this identity, an approval due its refresh, a failed
+    read past its growing wait, or a veto past MAX_WAIT (its session may have answered since)."""
+    ra, key = _as_dict(land_put_of(e).get("reply_approval")), land_approval_key(e)
+    if key is None:
+        return ra.get("status") == "approved"
+    if not _approval_matches(ra, key):
+        return True
+    rw = queue_limit("wharf-runs/land-put-bound") if retry_wait is None else retry_wait
+    mw = queue_limit("wharf-runs/land-park-bound") if max_wait is None else max_wait
+    status, at = ra.get("status"), _whole(ra.get("at"))
+    if status == "vetoed":
+        return not at or t < at or t - at >= pass_slack(mw)
+    if status == "approved":
+        return _land_entry_held(e) or _land_entry_live(e) or not at or t < at or t - at >= pass_slack(rw)
+    if status == "retry":
+        wait_s = min(rw * (2 ** min(max(1, _whole(ra.get("n"))) - 1, 4)), max(rw, mw))
+        return not at or t < at or t - at >= pass_slack(wait_s)
+    return True
+
+
+def land_wait_select(e, h, t, wait, on, put_bound, land_bound):
+    """Whether `_sweep` selects due built work E when `lander_waits()` is WAIT."""
+    lp = land_put_of(e)
+    if not wait or not (lp.get("waited") and lp.get("wait_why") == wait):
+        return True
+    return land_approval_needed(e, h, t, wait=wait, on=on, retry_wait=put_bound, max_wait=land_bound)
+
+
+def _land_cand_order(item, wait=None, store=""):
+    """Fair global order in `_sweep`: oldest park first for local puts; when waiting on landings-off approval,
+    fresh/changed first (tier 0), then every record checked again (tier 1) by oldest check time."""
+    k, e = item
+    pat = _whole(park_of(e).get("at"))
+    if not wait:
+        return (0, 0, pat, store, k)
+    ra, key = _as_dict(land_put_of(e).get("reply_approval")), land_approval_key(e)
+    if _approval_matches(ra, key) and ra.get("status") in ("retry", "approved", "vetoed"):
+        return (1, _whole(ra.get("at")), pat, store, k)
+    return (0, 0, pat, store, k)
+
+
+def _read_json_dict_if_present(path):
+    """Verify PATH parses as a JSON object when present; raise on unreadable files, dangling links, or non-dicts."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    if not isinstance(json.loads(path.read_text()), dict):
+        raise ValueError("%s is not a JSON object" % path.name)
+
+
+def _land_branch_mode(branch, repo):
+    """Strict branch mode read for `land_approve`: fail closed if `branch-modes.json`, `plans_root()`, or any
+    `plans/<pid>/plan.json` exists and cannot be read or parsed as a JSON object."""
+    hl = helm_lib()
+    _read_json_dict_if_present(Path(hl.branch_modes_file()))
+    root = Path(hl.plans_root())
+    try:
+        os.lstat(root)
+    except FileNotFoundError:
+        entries = ()
+    else:
+        with os.scandir(root) as it:
+            entries = list(it)
+    for ent in entries:
+        try:
+            st = os.stat(ent.path)
+        except FileNotFoundError:
+            if os.path.lexists(ent.path):
+                raise
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            _read_json_dict_if_present(Path(ent.path) / "plan.json")
+    return hl.branch_mode(branch, repo)[0]
+
+
+def _land_evidence(tree, tip):
+    """The intent commit on origin that holds the prepared build's evidence (build-review's put_evidence, as
+    autofinish-run's proved_evidence asks it), or None: nothing is proved of a tip the worktree has left."""
+    commit = _build_review().put_evidence(tree)[0]
+    return commit if commit and git_in(tree, "rev-parse", "HEAD") == (0, tip) else None
+
+
+def land_approve(e, h, t):
+    """Source-only check of built work E for transferable landing (S16, R11): (status, why, record)."""
+    if land_park_host(e) != _low(h):
+        return None, "another host owns this park", None
+    prev, key = _as_dict(land_put_of(e).get("reply_approval")), land_approval_key(e)
+    if key is None or land_put_started(e):
+        return "retry", "its build identity is incomplete or a put is under way", None
+
+    def mk_retry(why):
+        n = _whole(prev.get("n")) + 1 if (_approval_matches(prev, key) and prev.get("status") == "retry") else 1
+        return "retry", why, dict(key, status="retry", at=t, n=n, why=hold_mod().park_why(why, "land-approval", limit=200))
+
+    if _land_entry_held(e):
+        return mk_retry("the entry marks held or unsaved work")
+    if _land_entry_live(e):
+        return mk_retry("a run of it may still be live")
+    try:
+        if _branch_record_live(e):
+            return mk_retry("a local run of this branch is still live")
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except unreadable local run records are retryable
+        return mk_retry("live runs could not be judged (%s)" % type(x).__name__)
+    repo, branch = str(repo_path(e.get("repo") or "/nonexistent")), e.get("branch") or ""
+    try:
+        mode = _land_branch_mode(branch, repo)
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except unreadable mode is retryable
+        return mk_retry("its mode does not read (%s)" % type(x).__name__)
+    if mode != "default":
+        return mk_retry("its mode in this repo is %s, not default" % (mode or "unset"))
+    try:
+        rstatus, rwhy = _lander_reply_check(e, strict=True)
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except unreadable reply is retryable
+        return mk_retry("its last reply could not be judged (%s)" % type(x).__name__)
+    if rstatus == "veto":
+        return "vetoed", rwhy, dict(key, status="vetoed", at=t, why=hold_mod().park_why(rwhy, "land-approval", limit=200))
+    if rstatus != "ok":
+        return mk_retry(rwhy)
+    try:
+        os.stat(Path(repo) / ".git")
+        rebasing = rebasing_dir(repo, branch)
+        # exactly one, and searchable: held_here judges the last one listed (two could hide the other's edits), and
+        # _there treats ELOOP/EACCES as present while Path.is_dir() returns False on them (3.14 on EACCES)
+        trees = [] if rebasing else [x["path"] for x in worktrees_of(repo) if x["branch"] == branch]
+        one = len(trees) == 1 and bool(trees[0])
+        if one:
+            try:
+                os.stat(os.path.join(trees[0], "."))
+            except (FileNotFoundError, NotADirectoryError):
+                one = False
+        held, evidence = held_here(repo, branch, quiet=True) if one else None, None
+        if held and "restorable only here" in held:   # prepared_here's: no held work once origin is proved to hold its evidence
+            evidence = _land_evidence(trees[0], key["tip"])
+            held = held_here(repo, branch, quiet=True, evidence=True) if evidence else held
+        up = origin_tip(repo, branch) if one and not held else None
+    except (Exception, SystemExit) as x:   # noqa: BLE001  # cq: broad-except unreadable clone/origin is retryable
+        return mk_retry("held work or origin could not be judged (%s)" % type(x).__name__)
+    if rebasing:
+        return mk_retry("a rebase of %s is in progress here" % branch)
+    if not one:   # detached or gone: held_here would judge the ref alone and miss its edits (lander_declines asks the same)
+        return mk_retry("%d worktrees have %s here" % (len(trees), branch) if len(trees) > 1 else "no worktree of %s here" % branch)
+    if held:
+        return mk_retry("held work or unread origin: %s" % held)
+    if up != key["tip"]:
+        return mk_retry("origin is at %s, not built tip %s" % (up[:10] if up else "unread/none", key["tip"][:10]))
+    return "approved", "approved for transfer", dict(
+        key, status="approved", at=t, switch="off", held_work=False, mode="default", **({"evidence": evidence} if evidence else {}))
 
 
 def lander_declines(e):
@@ -11587,9 +11878,72 @@ def land_write(s, op, h):
     return True, "queued: its landing%s" % (" (outbox: %s)" % s.offline if getattr(s, "offline", None) else "")
 
 
+LAND_NOT_TAKEN = ()   # land_put_step's word for a write its store did not take: falsy, as None is
+
+
+def land_wait_step(s, k, e, h, t, wait):
+    """land_put_step while the switch waits (WAIT, lander_waits' word): the wait's mark, with the reply approval judged anew
+    where land_approval_needed says. No try is spent; None, or LAND_NOT_TAKEN when S did not take the write."""
+    qid = "%s:%s" % (s.name, k)
+    lp = land_put_of(e)
+    same_wait = bool(lp.get("waited") and lp.get("wait_why") == wait)
+    put_bound = queue_limit("wharf-runs/land-put-bound")
+    land_bound = queue_limit("wharf-runs/land-park-bound")
+    read = land_put_lapsed(e, t, land_bound)
+    lp = land_put_of(read)
+    approve = land_approval_needed(e, h, t, wait=wait, retry_wait=put_bound, max_wait=land_bound)
+    if same_wait and not approve:
+        return None   # said once a park for one reason; a try's own words stay in `why`
+    new_lp = dict(lp or {"at": _whole(park_of(e).get("at")), "n": 0}, waited=t, wait_why=wait)
+    write_cond, astatus, awhy = {"id": e.get("id"), "state": PARKED, "park": e.get("park"), "land_put": e.get("land_put")}, None, ""
+
+    def dropped(why):
+        if approve:   # a check that wrote nothing says so: silent, it reads as one never made
+            event("land-approval-dropped", key=qid, host=h, status=astatus or "cleared", why=why)
+    if approve:
+        astatus, awhy, rec = land_approve(read, h, t)
+        if rec is None:
+            astatus = "cleared"   # no identity to bind a record to: what stood is taken off
+        if lander_waits() != LANDINGS_OFF_WAIT or not redrive_on() or _land_approval_held():
+            dropped("the landing switch, recovery or the brake changed while it was judged")
+            return None   # write nothing
+        if rec is None:
+            new_lp.pop("reply_approval", None)
+        else:
+            new_lp["reply_approval"] = rec
+        write_cond = {f: e.get(f) for f in (
+            "id", "job_id", "park", "park_gen", "lease_n", "tip", "land_end_session", "history",
+            "host", "pin_kind", "pinned_why", "ran_on", "running_on", "claimed_by",
+            "vendor_snapshot", "vendor_snapshot_behind", "vendor_snapshot_completion", "land_put")}
+        write_cond["state"] = PARKED
+    elif wait != LANDINGS_OFF_WAIT:
+        new_lp.pop("reply_approval", None)
+    fields = {"land_put": new_lp}
+    pk = park_of(e)
+    if lander_takes(e) and (pk.get("cls"), pk.get("wake")) != land_words(e):
+        fields["park"] = land_park(e)
+    try:
+        res = s.do([{"op": "set", "key": k, "fields": fields, "cond": write_cond}],
+                   "sweep by %s: the lander waits" % h, defer=False)
+    except (Unreachable, Torn, OSError) as x:   # a local store's failed write is a plain OSError
+        dropped("the queue did not take it (%s)" % type(x).__name__)
+        return LAND_NOT_TAKEN
+    if (res or [None])[0] != "set":
+        dropped("the entry changed while it was judged")
+        return None
+    if not same_wait:
+        event("land-put-waits", key=qid, host=h, why=wait)
+    if approve:
+        event("land-reply-approval", key=qid, host=h, status=astatus or "cleared",
+              session=lander_reply_session(e), tip=str(e.get("tip") or ""),
+              why=hold_mod().park_why(awhy, "land-approval", limit=200) if awhy else "")
+    return None
+
+
 def land_put_step(s, k, e, h, t, ctx=None):
-    """The lander's put of built work E (key K of store S) from host H's sweep at T: (rc, its words), or None when nothing
-    was tried. A switch that waits (lander_waits) spends no try, said once a park (a `waited` mark). The try's mark is
+    """The lander's put of built work E (key K of store S) from host H's sweep at T: (rc, its words), None when nothing
+    was tried, or LAND_NOT_TAKEN when S did not take the mark. A switch that waits (lander_waits) spends no try, said once
+    a park (a `waited` mark), its reply approval judged anew as land_approval_needed says. The try's mark is
     written first, fenced on the park and the mark it read, so two passes never both put; then the put, or the decline
     (lander_declines), and what came of it. CTX is the sweep's, for the kick of a peer the landing prefers."""
     qid = "%s:%s" % (s.name, k)
@@ -11597,22 +11951,13 @@ def land_put_step(s, k, e, h, t, ctx=None):
     lp = land_put_of(e)
     wait = lander_waits()
     if wait:
-        if lp.get("waited") and lp.get("wait_why") == wait:
-            return None   # said once a park for one reason; a try's own words stay in `why`
-        try:
-            s.do([{"op": "set", "key": k, "fields": {"land_put": dict(lp or {"at": _whole(park_of(e).get("at")), "n": 0},
-                                                                     waited=t, wait_why=wait)}, "cond": cond}],
-                 "sweep by %s: the lander waits" % h, defer=False)
-        except (Unreachable, Torn):
-            return None
-        event("land-put-waits", key=qid, host=h, why=wait)
-        return None
+        return land_wait_step(s, k, e, h, t, wait)
     mark = {"at": _whole(park_of(e).get("at")), "n": _whole(lp.get("n")) + 1, "t": t, "by": h}
     try:
         res = s.do([{"op": "set", "key": k, "fields": {"land_put": mark}, "cond": cond}],
                    "sweep by %s: the lander's put" % h, defer=False)
-    except (Unreachable, Torn):
-        return None
+    except (Unreachable, Torn, OSError):
+        return LAND_NOT_TAKEN
     if (res or [None])[0] != "set":
         return None
     why, rc, made = lander_declines(e), None, False
@@ -11645,7 +11990,7 @@ def land_put_step(s, k, e, h, t, ctx=None):
         s.do([{"op": "set", "key": k, "fields": {"land_put": said, "park": land_park(dict(e, land_put=said))},
                "cond": dict(cond, land_put=mark)}],
              "sweep by %s: the lander's put, said" % h, defer=False)
-    except (Unreachable, Torn):
+    except (Unreachable, Torn, OSError):
         pass   # the next pass reads the mark alone: a try spent, no words
     return rc, word
 
@@ -15472,9 +15817,26 @@ def branch_tip(repo, branch, here=True, held="", ended=False):
 def rebasing_dir(repo, branch):
     """The git dir of REPO's worktree that a stopped rebase of BRANCH left detached, or None. Raises where it does not read."""
     common_dir = Path(tree_git_dir(repo) or Path(repo) / ".git")
-    if (common_dir / "commondir").exists():
-        common_dir = common_dir / (common_dir / "commondir").read_text().strip()
-    for gd in [common_dir, *sorted((common_dir / "worktrees").glob("*"))]:
+    cd = common_dir / "commondir"
+    try:
+        os.lstat(cd)
+    except FileNotFoundError:
+        rel = ""
+    else:
+        rel = cd.read_text().strip()
+    if rel:
+        common_dir = common_dir / rel
+    gds = [common_dir]
+    wt_root = common_dir / "worktrees"
+    try:
+        os.lstat(wt_root)
+    except FileNotFoundError:
+        wt_entries = ()
+    else:
+        with os.scandir(wt_root) as it:
+            wt_entries = sorted((Path(ent.path) for ent in it), key=lambda p: p.name)
+    gds.extend(wt_entries)
+    for gd in gds:
         for kind in ("rebase-merge", "rebase-apply"):
             try:
                 head = (gd / kind / "head-name").read_text().strip()
@@ -22754,7 +23116,7 @@ def ancestry():
     if _ANC:
         return _ANC[0]
     try:
-        r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["ps", "-axo", "pid=,ppid=,comm="], capture_output=True, text=True, errors="replace", timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         r = None
     if r is None or r.returncode != 0:
@@ -26762,7 +27124,7 @@ def cmd_sweep(a, ctx):
                 if ctx is not None:
                     drop_leaks(ctx)   # a suite's job in the real launchd, booted out before this pass judges anything
                 rescued = vendor_tend()   # only acknowledged publication permits a dead vendor claim to move
-                return _sweep(a, ctx, vendor_rescued=rescued)
+                return _sweep_landing(a, ctx, vendor_rescued=rescued)
     except Exception as x:   # cq: broad-except said and raised again: a pass that dies reaches no canary and no claim
         event("sweep-died", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:300]))
         raise
@@ -27148,7 +27510,59 @@ def kicks_mid_pass(ctx, h):
     return bool(got)
 
 
-def _sweep(a, ctx, vendor_rescued=()):
+def _land_pass(h, ctx, land):
+    """The lander's steps for the due built work LAND holds (`cands`: store, key, entry, its outbox ops; `wait`:
+    lander_waits() as the pass read it), in one fair order over all stores, LAND_PUTS_PER_SWEEP a pass, then the upkeep of
+    the rest. A store that does not take a write gives its slot to the next store's and is left for the next pass; one that
+    lost the ref's lease (`contended`) answers, so that entry alone spends its slot. It
+    empties LAND, so a second call does nothing."""
+    cands, land["cands"] = land["cands"], []
+    wait = land["wait"][0] if land["wait"] else None
+    cands.sort(key=lambda c: _land_cand_order((c[1], c[2]), wait, c[0].name))
+    left, refused, rest = LAND_PUTS_PER_SWEEP, set(), []
+    for s, k, e, owed in cands:
+        if id(s) in refused:
+            continue
+        if left <= 0:
+            rest.append((s, k, e, owed))
+            continue
+        try:
+            got = land_put_step(s, k, e, h, now(), ctx)   # the time of the step: the stores' pass may have taken long
+        except Exception as x:  # noqa: BLE001  # cq: broad-except a lander fault never ends the pass before its claim
+            got = None
+            event("land-put-error", key=k, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
+        if got is LAND_NOT_TAKEN and not getattr(s, "contended", False):
+            refused.add(id(s))
+        else:
+            left -= 1
+    unkept = {}
+    for s, k, e, owed in rest:
+        if id(s) not in refused and (land_park_host(e) == h.lower() or land_orphan(e)):
+            shape = land_record_op(k, e, owed)
+            if shape:
+                unkept.setdefault(id(s), (s, []))[1].append(shape)
+    for s, ops in unkept.values():
+        try:
+            way = {"give_way": True} if isinstance(s, Fleet) else {}
+            if way:   # as the store's own batch: what a replay left held goes first
+                flush(s, give_way=True)
+            s.do(ops, "sweep by %s: built park upkeep" % h, **way)
+        except Exception as x:  # noqa: BLE001  # cq: broad-except upkeep moves nothing and never ends the pass before its claim
+            event("land-upkeep-skipped", store=s.name, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
+
+
+def _sweep_landing(a, ctx, vendor_rescued=()):
+    """One sweep pass (_sweep). A fault in a store's pass still ends it, after the lander's steps for the built work the
+    pass had found by then: one bad store never holds back the landings of the others."""
+    land = {"cands": [], "wait": []}
+    try:
+        return _sweep(a, ctx, vendor_rescued=vendor_rescued, land=land)
+    except Exception:   # noqa: BLE001  # cq: broad-except raised again below, once the found landings had their step
+        _land_pass(host_name(), ctx, land)
+        raise
+
+
+def _sweep(a, ctx, vendor_rescued=(), land=None):
     """The outbox, this host's own entries reconciled against its records (the claimer alone returns its
     own claim), other hosts' silent claims carded (never re-claimed: an unmoved tip proves nothing), then
     a claim — every SWEEP seconds from the queue-sweep job (`jobs` installs it), by hand `dispatch --sweep`."""
@@ -27274,8 +27688,9 @@ def _sweep(a, ctx, vendor_rescued=()):
             del _DOWN[k]
     recs = records()
     base_dead, base_spent = set(), [0.0]   # S11: one sweep's dead origins and proof time, across its stores
-    land_budget = [LAND_PUTS_PER_SWEEP]   # park-prevention S5 (D4-C): the lander's puts a pass, across its stores
-    land_wait = []   # lander_waits(), read once a pass at its first due entry, across its stores
+    land = {"cands": [], "wait": []} if land is None else land
+    land_cands = land["cands"]   # park-prevention S5 (D4-C) & park-wakes-redo S16: due built work across all stores (_land_pass)
+    land_wait = land["wait"]   # lander_waits(), read once a pass at its first due entry, across its stores
     pass_on = redrive_on()   # once a sweep: a flip between a card's mark and the card would lose it (S27)
     for s in stores():
         collected, early = False, None
@@ -27304,7 +27719,6 @@ def _sweep(a, ctx, vendor_rescued=()):
         ops, woken, wake_cards = [], {}, []   # S2: a wake's event and an unproved wake's card, each after its write
         room_cards = []   # a pinned landing's card for a host with no room, after its mark's own write
         no_commit_parks = {}   # no-commit-lands: a parked landing's record, its `launch` rewritten once the park lands
-        land_puts = []   # park-prevention S5 (D4-C): built work whose landing the lander puts, after the pass's write
         base_clean = base_wakes(entries, base_dead, base_spent)   # S11: oldest-asked first, within BASE_WAKE_BUDGET
         silent_by_host = {}
         t = now()
@@ -27425,20 +27839,19 @@ def _sweep(a, ctx, vendor_rescued=()):
                             wop["keep_on"] = live_on   # a run live on another host (park_live_on): that host frees it
                     ops.append(dict(wop, handback_woke=[pk.get("code") or "?", pk.get("wake") or "?"]))
                     continue
-                putting = False
-                if len(land_puts) < land_budget[0] and not land_owed(k, owed) and land_put_due(e, h, t, put_bound, land_bound):
+                cand = False
+                if not land_owed(k, owed) and land_put_due(e, h, t, put_bound, land_bound):
                     # D4-C: shown as built for the bound, then its landing is put by this host's lander (land_put_step).
-                    # One the lander already said waits, for the reason it waits now, spends none of the pass's puts:
-                    # land_put_step would only pass it again, and a later due entry would never get its own word
-                    # (S5's review). The switch is read once a pass, at its first due entry
+                    # S16: with landings off and recovery on, share `land_approval_needed` (via `land_wait_select`) across
+                    # all stores so unchanged switch waits refresh/retry approval without starving builds in later stores
                     if not land_wait:
                         land_wait.append(lander_waits())
-                    if not (land_wait[0] and land_put_of(e).get("wait_why") == land_wait[0]):
-                        land_puts.append((k, e))
-                        putting = True
+                    if land_wait_select(e, h, t, land_wait[0], pass_on, put_bound, land_bound):
+                        land_cands.append((s, k, e, owed))
+                        cand = True
                 # S5: a built park says who acts next; its own host's pass writes it (any host's, where none holds it),
-                # bar the one whose put this pass makes, which is fenced on the park as it reads now
-                if not putting and (land_park_host(e) == h.lower() or land_orphan(e)):
+                # bar due candidates whose selection runs globally after all stores are scanned below
+                if not cand and (land_park_host(e) == h.lower() or land_orphan(e)):
                     shape = land_record_op(k, e, owed)
                     if shape:
                         ops.append(shape)
@@ -27931,12 +28344,6 @@ def _sweep(a, ctx, vendor_rescued=()):
                 park_card(s, ck, ce, chost, ctext, cat, code=ccode, on=pass_on)
         for owed_card in room_cards:
             say_room_card(s, h, *owed_card)
-        land_budget[0] -= len(land_puts)
-        for lk, le in land_puts:
-            try:
-                land_put_step(s, lk, le, h, t, ctx)
-            except Exception as x:  # noqa: BLE001  # cq: broad-except a lander fault never ends the pass before its claim
-                event("land-put-error", key=lk, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
         if silent_by_host:
             if host_rows is None:
                 host_rows = fleet_rows()
@@ -27957,6 +28364,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             # collection's, skips it, never the claim below (S2a review, item 7.3: Unreachable there, or from
             # the flush above, ended the sweep before it claimed anything)
             _sweep_collect(s)
+    _land_pass(h, ctx, land)
     try:
         if memory_alarm(h, now()):
             print("memory on %s refuses every start: said on the logbook" % h)

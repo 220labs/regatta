@@ -49,6 +49,8 @@ echo "a parked job told to its scope's own skipper, over Talk alone, the pass th
 python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
 echo "a build parked with no brief: origin's late one wakes it, 14 days with nothing to restore end it (park-wakes-redo S11): tests/test_redrive_brief.py"
 python3 "$(dirname "$0")/test_redrive_brief.py" || exit 1
+echo "source reply approval for built parks when landings are off and recovery is on (park-wakes-redo S16): tests/test_land_approval.py"
+python3 "$(dirname "$0")/test_land_approval.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
 python3 "$(dirname "$0")/test_queue_cohort.py" || exit 1
 echo "the receipts of each try to start a build or a landing (queue-root-cause S18, S33): tests/test_attempts.py"

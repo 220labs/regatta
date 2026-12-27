@@ -2273,7 +2273,7 @@ ok(not [ev for ev in events("card") if ev.get("card") == "queue-parked" and ev.g
 listed = cli("list", *CTX, host="laptop")[1]
 ok("the lander's put, try 1 of %d: refused: a held slice" % q.LAND_PUT_TRIES in listed,
    "  the listing says the refusal and its try (%s)" % listed[:400])
-lander_sweep(50050 + P5 + B5, LANDER_RC="5")
+lander_sweep(50050 + P5 + B5 - q.SWEEP, LANDER_RC="5")
 ok(len(lander_calls()) == 1, "  a later pass within land-park-bound of a refusal tries nothing more (%s)" % lander_calls())
 for i in (1, 2, 3):
     lander_sweep(50050 + P5 + 10 + i * (B5 + 5), LANDER_RC="5")

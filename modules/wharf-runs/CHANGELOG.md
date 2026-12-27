@@ -176,6 +176,27 @@
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its
   run and no unit is stopped for a lost process; the run's log says when one was (`bin/systemd-launchctl`,
   `tests/test_systemd.sh`). Standing jobs and macOS are as before.
+- park-wakes-redo S16 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): when landings are off (`LANDINGS_OFF_WAIT`) and
+  recovery is on (`redrive_on()`), `dispatch-queue`'s `_sweep` and `land_put_step` share `land_approval_needed` (via
+  `land_wait_select`) to check and refresh transferable source reply approval on built parks even on an unchanged switch
+  wait, without spending a local `land_put["n"]` try. Extracted `lander_reply_session` from `lander_reply_hold`; source-only
+  `land_approve` verifies default mode in this repo (strictly validating `branch-modes.json` and `plan.json` when present),
+  the actual last reply with both `handover.reply_stop` and `autofinish.reply_veto` (reading recent run records strictly),
+  and positive no-held-work (a single searchable worktree of the branch is here and clean of tracked edits; `rebasing_dir` with strict
+  worktree-dir enumeration) plus `origin_tip` matching the
+  built tip, recording `land_put["reply_approval"]` bound to the exact build session, job, entry id, park (time, code,
+  generation), lease, tip and source host under a full CAS fence. Temporary read failures back off and retry, a reply veto
+  is judged again after `wharf-runs/land-park-bound` (its session may have answered since), changes invalidate approval (including unsaved vendor snapshots, active local runs or entry
+  live-run markers, and clock step-backs), approval probes and writes obey the studio brake, DarkWake, session-pass and
+  unattended guards, the wait write migrates pre-S5 built parks to `(landing, lander-put)`, global cross-store fair ordering
+  (`_land_cand_order`) keeps repeated reads and refreshes from starving other due builds across or within stores, a store that takes no write
+  gives its slot to the next, a fault in one store's pass no longer drops the landings found before it, and the
+  existing D4-C local put clears `reply_approval` when landings turn back on (`tests/test_land_approval.py`, `tests/test_queue.sh`).
+  A prepared build whose loop ended is approved once its evidence is proved on origin, and the approval names that commit; a
+  try whose answer was lost stops reading as under way after `wharf-runs/land-park-bound`; a lost lease costs one entry its
+  slot, never its store's pass. The sweep's landings now run after every store's pass, still before its claim.
+  Every bound on a lander's mark is judged half a sweep early (`pass_slack`), so a try is made again at the pass main made it;
+  a vendor snapshot origin has whole holds no later build's approval; an odd process name ends no sweep (`ancestry`).
 - zero-limits-split S1 (2026-12-26): a run cap of 0 pauses a host. `wharf-runs/run-cap <host>:0` and `DISPATCH_MAX_RUNS=0`
   read as 0 (the file's 0 was refused and read as the default 3), and nothing starts or is claimed there: fleet and
   node-local entries, a pin, force (which took one slot over a cap of 0), a direct start and the builder lanes, which an

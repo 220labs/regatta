@@ -767,7 +767,9 @@ takes it or its tries are spent; an older park is rewritten so by its host's nex
 worktree asks dispatch's hand-over, `autofinish-run <worktree> --by handed --rule C --finish-spec`, judged as any
 hand-over (every /finish gate runs), then makes the entry that landing in one fenced write (the moves log's word `land`,
 actor `sweep`), at the tip the build proved and no other, where the landing switch is on (`autofinish arm --landings`, the switch a handed finish's claim
-reads; off, it spends no try and says so once). Only a `default` build is put, as dispatch hands over only a default
+reads; off, it spends no try and says so once, and with `wharf-runs/redrive` `on` this host judges the build's last reply,
+mode, held work and origin tip, and keeps the approval on the entry, `land_put`'s `reply_approval`, two builds checked a pass, the oldest check
+first). Only a `default` build is put, as dispatch hands over only a default
 one: `ask`, `yolo`, `dnd`, no mode or a mode that does not read declines before any put, and a clean vendor end (the
 builder row's park) is left to a person. D4-C lifts the done road's promise for this work (a build started with the
 switch off was told its landing is the owner's /finish); the mode and every /finish gate still hold. A refused put is
