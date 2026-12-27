@@ -45,7 +45,7 @@ echo "the claim asks for login room first (queue-root-cause S4): tests/test_clai
 python3 "$(dirname "$0")/test_claim_admission.py" || exit 1
 echo "the commit a put or a wake found its branch at (queue-root-cause S16): tests/test_queue_tips.py"
 python3 "$(dirname "$0")/test_queue_tips.py" || exit 1
-echo "a parked job told to its scope's own skipper, over Talk alone, the pass that reserves that ask and overdue cards (park-wakes-redo S6, S7, S23, S27): tests/test_redrive_ask.py"
+echo "a parked job told to its scope's own skipper, over Talk alone, the pass that reserves that ask and overdue cards (park-wakes-redo S6, S7, S23, S24, S27): tests/test_redrive_ask.py"
 python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
 python3 "$(dirname "$0")/test_queue_cohort.py" || exit 1

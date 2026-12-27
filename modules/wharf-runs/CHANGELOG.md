@@ -31,6 +31,24 @@
   `retire` from a fresh fetch under an exact lease. Rows are checked both ways and hold ids, times, an outcome and a hash,
   never a word of the bug. A lost race or an expiry is a clean stop; a refused, unanswered or contended push is an error.
   A library with no caller yet: S43 adds the verbs (`tests/test_judge_store.py`, run by `test_queue.sh`).
+- park-wakes-redo S24 (2026-12-26, docs/park-wakes-redo-2026-12-22.md): in `on` mode, an overdue machine park past its
+  48-hour deadline now goes through one decider, `redrive.py`'s `card_or_ask(q, s, k, e, read, bound, t)`, asking its
+  scope's skipper first where this host can reach them before carding. `ask_due` gains `overdue: bool = False` (so
+  non-`SKIPPER` rows like `G1`, `finish-pending` and `ci` are asked at 48 hours while `OWNER`, built work and
+  `none is owed` are never asked) and guards `getattr(ask.asklib, "bound_out_of_reach", None)` beside `no_scope_road`
+  (and in `tell_skipper`). `card_or_ask` calls `ask_due(..., overdue=True)` last and only for a due park (never for
+  `delivered`, `exhausted`, unread spend or `next_at > t` backoff, which card at once until S28 adds `last` and the
+  hour-50 hold); any refusal string, raised error (`redrive-error` logged once) or ledger refusal cards at once.
+  `_walk_row` skips `ASK` in pre-48-hour `propose(..., skip_send=True)` when overdue, runs non-`send` handlers first
+  under `used < cap` (catching and logging a proof error once so the overdue path still runs), enforces `redrive-per-pass`
+  (mutating `used` in place so post-ask errors never drop a spent action) and `ASK_S` past index 0 (`unexamined`) on
+  overdue asks while card outcomes bypass the cap, guards post-ask `s.entries()` against transient store errors and
+  verifies `mark(q, cur) == asked` before carding in the same pass, and excludes an already-acted row from `left` on
+  `held_next` (`tests/test_redrive_ask.py`, `tests/test_queue.sh`). The ask about a machine's row says it is past its
+  48 h bound and offers its landing again or, for a build, its branch read before any redo, not the machine's own move
+  (`described(..., asked=True)`); `landed` and `pr-closed` offer neither, `tip-held` says what moves that tip, and a park
+  its host's breaker may still free keeps that warning. `lift --cleared --dry-run` and `dry` name the overdue asks an
+  `on` pass would send.
 - bare-waiting-line (2026-12-26, logbook #6401): a clean vendor build whose last turn recorded a typed `done` result now
   hands over to its landing when its last line is a bare `WAITING FOR SOMETHING` / `WAITING FOR NOTHING` line with no
   reason after it (`handover.bare_closing_line`, `handover.judge(..., bare_closing=…)`, `vendorhandover.prepare_handover`,

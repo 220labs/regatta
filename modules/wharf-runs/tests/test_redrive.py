@@ -696,7 +696,8 @@ was = state()
 rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
-ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 1 stay" in verb()[1], "  with no line the switch is dry, and a host with no Talk key asks nobody")
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 2 stay, 0 carded" in verb()[1],
+   "  with no line the switch is dry, and a host with no Talk key asks nobody, of the 60 h G4 either")
 for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 1 stay, 1 carded"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
