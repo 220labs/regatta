@@ -1,17 +1,23 @@
-"""Read a GitHub Actions job's checkout and tools from its own steps (park-wakes-redo S43), by
-docs/park-wakes-redo-2026-12-22/ci-comparison.md. Internal, never a command: S44 and S50 build on it.
+"""Read a GitHub Actions job's checkout, tools and suite result from its own steps (park-wakes-redo S43, S44), by
+docs/park-wakes-redo-2026-12-22/ci-comparison.md. Internal, never a command: S50, S52 and S53 build on it.
 
 Evidence is whole or it is `Unknown`. Every line must carry a monotonic Actions timestamp within its job and step
-window; echoed script lines (`ESC[36;1m`) are ignored, and checkout and tool facts are read strictly from their own
-verified steps so suite output has no effect. Only runner and workflow combinations saved in S40 are accepted: hosted
-PR, self-hosted PR and self-hosted nightly. Any other pair (such as a hosted nightly) raises `Unknown`.
+window; echoed script lines (`ESC[36;1m`) are ignored, and checkout, tool and suite facts are read strictly from their
+own verified steps so suite output has no effect on setup. Only runner and workflow combinations saved in S40 are
+accepted: hosted PR, self-hosted PR and self-hosted nightly. Any other pair (such as a hosted nightly) raises `Unknown`.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import contextlib
 from datetime import datetime
 import hashlib
+import importlib.util
+from pathlib import Path
 import re
+import sys
+import threading
+from types import ModuleType
 from typing import NamedTuple
 
 PR_PATH, NIGHTLY_PATH = ".github/workflows/check-linux.yml", ".github/workflows/check.yml"
@@ -55,6 +61,104 @@ ARCH_ANY_RE = re.compile(r"\blinux-(x64|arm64)\b")
 ARM_LABEL_RE = re.compile(r"(?:^|[-_])(arm64|aarch64|arm)(?:$|[-_])")
 X64_LABEL_RE = re.compile(r"(?:^|[-_])(x64|amd64|x86_64)(?:$|[-_])")
 
+SUITE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SUITE_SHELL_RE = re.compile(r"^shell: (?:/usr)?/bin/bash -e \{0\}$")
+_PR_SUITE_PRELUDE = (
+    'if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then',
+    'export HOME="$RUNNER_TEMP/h' 'ome" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/h' 'ome/.gitconfig"',
+    '[ -f "$H' 'OME/.linux-path" ] || { echo "check-linux: this head\'s linux-tools.sh '
+    'predates the self-hosted lane: rebase onto main"; exit 1; }',
+    "fi",
+    'export PATH="$(cat "$H' 'OME/.linux-path")" LINUX_TOOLS=1',
+    'd=.github/ci; [ -f "$d/share.sh" ] || d=.circleci',
+)
+_NIGHTLY_SUITE_PRELUDE = (
+    'if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then',
+    'jh="$RUNNER_TEMP/h' 'ome"   # linux-tools.sh\'s job HOME, its git config inside',
+    'export HOME="$jh" TMPDIR="$RUNNER_TEMP/tmp" GIT_CONFIG_GLOBAL="$jh/.gitconfig"',
+    "fi",
+    'export PATH="$(cat "$H' 'OME/.linux-path")"',
+)
+SHARE_CALL_RE = re.compile(
+    r'^(?P<wrap>rc=0;\s*)?bash\s+(?P<script>"\$d/share\.sh"|\.github/ci/share\.sh)\s+linux\s+'
+    r'(?:"(?P<dq>[^"]+)"|\'(?P<sq>[^\']+)\'|(?P<bare>[^\s|;&]+))(?:\s*(?P<cap>\|\|\s*rc=\$\?))?$'
+)
+EXIT_RC_RE = re.compile(r'^exit\s+(?:"\$rc"|\$rc)$')
+METER_IF_RE = re.compile(
+    r'^if \[ "\$\{RUNNER_ENVIRONMENT:-\}" = self-hosted \] && \[ -f (?P<script>"\$d/fetch-meter\.sh"|\.github/ci/fetch-meter\.sh) \]; then$'
+)
+METER_MARK_RE = re.compile(
+    r'^bash (?P<script>"\$d/fetch-meter\.sh"|\.github/ci/fetch-meter\.sh) mark suite(?:\s*\|\|\s*true)?$'
+)
+METER_REPORT_RE = re.compile(
+    r'^bash\s+(?P<script>"\$d/fetch-meter\.sh"|\.github/ci/fetch-meter\.sh)\s+report\s+'
+    r'(?:"(?P<dq>[^"]+)"|\'(?P<sq>[^\']+)\'|(?P<bare>[^\s|;&]+))(?:\s*\|\|\s*true)?$'
+)
+WHOLE_MEMBER_SKIP_PREFIXES = (
+    "  --   skipped: not in this checkout",
+    "  --   skipped: Linux proof pending",
+    "  --   skipped: run on Linux",
+)
+SHARE_RC_RE = re.compile(r"^=== rc=(-?\d{1,5}) (\d+)s$")
+ACTIONS_EXIT_RE = re.compile(r"^##\[error\]Process completed with exit code (-?\d+)\.$")
+METER_CALL_RE = re.compile(
+    r"^  (?:  )?\S.*: (?:0|\d+\.\d+ MB) \((?:downloaded at job time|nothing downloaded: a cache hit, or no fetch)\)$"
+)
+WHARF_RUNS_CHECK_RE = re.compile(r"^bash modules/wharf-runs/tests/check\.sh(?: --shard [a-z0-9-]+)?$")
+LANE_HDR = "== lanes: 1, printed as it runs"
+LANE_START_RE = re.compile(r"^== lane 1 of 1: (.+) \(printed as it runs\)$")
+LANE_END_RE = re.compile(r"^== lane 1 of 1 — exit (-?\d{1,5}), (\d+) s$")
+LANES_DONE_RE = re.compile(r"^== lanes: all ended in (\d+) s$")
+FAIL_SUMMARY_HDR = "== failure summary (last 24 entries; full logs above)"
+FAIL_SUMMARY_ROW_RE = re.compile(r"^\[([^\]]+)\] ")
+PRE_LANE_OK_PREFIXES = ("== C1:", "== lib/core_path.py", "  ok   ", "  --   skipped: no lib/core_path.py")
+SLICE_RE = re.compile(r"^\[(\d+)\] (.*)$")   # test_vendor prints each parallel slice's lines behind `[k] `
+SLICES_END_RE = re.compile(r"^(?:FAIL \S+: slice\(s\)((?: \d+)+) of \d+ failed \(lines \[k\] above\)"
+                           r"|\S+: part \d+ of \d+, \d+ slices, all passed)$")
+# bash gave up on the script here: the cases after it never ran, and no line of the suite says so
+ABORT_RE = re.compile(r"\bline \d+: .*(?:unbound variable|parameter (?:null or )?not set|bad substitution|syntax error"
+                      r"|unexpected EOF|unexpected end of file)")
+# a child the shell saw die by a signal, and a script Python could not read: the suite may count one with no FAIL line
+KILLED_RE = re.compile(r"\bline \d+: +\d+ (?:Killed|Terminated|Aborted|Hangup|Quit|Alarm clock|Segmentation fault|Bus error"
+                       r"|Illegal instruction|Floating point exception|Trace/breakpoint trap|User defined signal)\b")
+UNREAD_RE = re.compile(r"^(?:SyntaxError|IndentationError|TabError)\b")
+UT_RAN_RE, UT_RESULT_RE = re.compile(r"^Ran \d+ tests? in "), re.compile(r" \.\.\. (?:ok|FAIL|ERROR|skipped\b.*)$")
+BARE_EXC_RE = re.compile(r"^Traceback: [\w.]+:?(?: #\d+)?$")   # an exception with no message does not say which crash
+# a failure in a suite's own form. `FAILED: …` and a line that only mentions an error are noise passing members print too
+OWN_FAIL_RE = re.compile(r"^(?:(?:FAIL|ERROR)(?::\s*|\s+)(?!\()\S|not ok\b|[✗✘✖❌×])")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+_HOSTED_WORK = "/h" "ome/runner/work"   # hosted Actions workspace root
+# a path starts after anything but a character that may be part of a longer path or expansion, or after an escaped
+# newline, tab or return, or a one-letter option (`-I/tmp/…`)
+_LEAD = r"(?:(?<![\w.~%$*?+/\\)}\]…-])|(?<=\\[ntr])|(?<=[\s'\"`]-[A-Za-z]))"
+_PATH_BOUND = r"(?:" + _LEAD + r"|(?<=" + _LEAD + r"file://))"
+_DELIMS = r"\s'\"`()\[\]{}<>=!:,;|&#?\\"
+_END = r"(?:$|[" + _DELIMS + r"])"
+_SEG = r"[^/" + _DELIMS + r"]+"
+_TMP_CH = r"[A-Za-z0-9._@+-]"   # what mktemp and tempfile names hold: text joined to a name by anything else is kept
+_TMP_SEG = _TMP_CH + r"+"
+_FIXED_TEMP = r"(?:h" r"ome|fetch-meter)(?!" + _TMP_CH + r")"   # the job's own folders under _temp, the same every run
+_SELF_WORK = (
+    r"(?!(?:" + re.escape(_HOSTED_WORK) + r"|/var/tmp|/tmp|/__w|/work)(?:/|" + _END + r"))"
+    r"(?:/(?!_work(?:/|" + _END + r"))[A-Za-z0-9._@-]+)*/_work"
+)
+_WORK_ROOTS = r"(?:" + re.escape(_HOSTED_WORK) + r"|" + _SELF_WORK + r"|/__w|/work)"
+_TEMP_VAR_PAT = (
+    r"(?P<tv>" + _PATH_BOUND + r"(?:" + _WORK_ROOTS + r"/_temp(?:/tmp/" + _TMP_SEG
+    + r"|/(?!tmp(?!" + _TMP_CH + r")|" + _FIXED_TEMP + r")" + _TMP_SEG + r")|(?:/var/tmp|/tmp)/" + _TMP_SEG + r"))"
+)
+_TEMP_ROOT_PAT = (r"(?P<tr>" + _PATH_BOUND + _WORK_ROOTS + r"/_temp(?:/tmp)?(?=/(?=" + _END + r"|" + _FIXED_TEMP + r")|"
+                  + _END + r"))")
+_ANY_WS_PAT = (
+    r"(?P<ws>" + _PATH_BOUND + _WORK_ROOTS
+    + r"/(?P<r>(?!_temp(?:/|" + _END + r")|_actions(?:/|" + _END + r")|_tool(?:/|" + _END + r"))"
+    + _SEG + r")/(?P=r)(?=/|" + _END + r"))"
+)
+_CI_NORM_ANY_RE = re.compile(_TEMP_VAR_PAT + "|" + _TEMP_ROOT_PAT + "|" + _ANY_WS_PAT)
+_CHECK_COMPARE = None
+_CHECK_COMPARE_LOCK = threading.Lock()
+
 
 class Unknown(Exception):
     """No verified setup. Its text is a fixed, safe reason: never raw log text."""
@@ -94,6 +198,24 @@ class Setup(NamedTuple):
     context: Context
     suite_step: Step
     sha256: str
+
+
+class MemberResult(NamedTuple):
+    name: str
+    rc: int
+    fails: dict[str, int]     # normalized failing case counts (empty when rc == 0)
+    oks: frozenset[str]       # normalized passing case labels
+
+
+class SuiteResult(NamedTuple):
+    setup: Setup
+    command: str                        # exact command from outer `=== <cmd>`
+    rc: int                             # outer `=== rc=<N> <S>s` exit code (0 <= rc < 126)
+    laned: bool                         # True for one-lane shard runner, False for direct suite
+    members: tuple[MemberResult, ...]   # declared members in run order (or (suite_id,) for direct)
+    fails: dict[tuple[str, str], int]   # {(member, case): count} across failing members
+    oks: frozenset[tuple[str, str]]     # {(member, case)} across all members
+    sha256: str                         # raw log digest (same as setup.sha256)
 
 
 def _need(ok: object, why: str) -> None:
@@ -589,3 +711,338 @@ def read_setup(job: dict, text: str, *, run: dict, expected_sha: str | None = No
     _need(co_num < step_map[tools_name].number < step_map[suite_name].number, "unexpected setup step order")
     digest = sha256 if sha256 is not None else hashlib.sha256(text.encode("utf-8")).hexdigest()
     return Setup(workflow, suite_id, checkout, context, step_map[suite_name], digest)
+
+
+def _check_compare() -> ModuleType:
+    global _CHECK_COMPARE
+    if _CHECK_COMPARE is not None:
+        return _CHECK_COMPARE
+    with _CHECK_COMPARE_LOCK:
+        if _CHECK_COMPARE is None:
+            loaded = sys.modules.get("check_compare")
+            if loaded is not None and hasattr(loaded, "cases"):
+                _CHECK_COMPARE = loaded
+            else:
+                path = Path(__file__).resolve().parent / "check_compare.py"
+                spec = importlib.util.spec_from_file_location("_ci_log_check_compare", str(path))
+                _need(spec is not None and spec.loader is not None, "check_compare helper could not be loaded")
+                try:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)  # type: ignore[union-attr]  # cq: path-load standalone reader loads sibling check_compare without core
+                except (OSError, ImportError, SyntaxError, ValueError):
+                    raise Unknown("check_compare helper could not be loaded") from None
+                _CHECK_COMPARE = mod
+    return _CHECK_COMPARE
+
+
+def ci_normalizer(repo: str | None = None) -> Callable[[str], str]:
+    """Normalize CI log case text: strip ANSI, replace temp variable parts before checkout roots, collapse spaces."""
+    if repo:
+        name = repo.rsplit("/", 1)[-1]
+        ws_pat = (r"(?P<ws>" + _PATH_BOUND + _WORK_ROOTS + r"/" + re.escape(name) + r"/" + re.escape(name)
+                  + r"(?=/|" + _END + r"))")
+        pat = re.compile(_TEMP_VAR_PAT + "|" + _TEMP_ROOT_PAT + "|" + ws_pat)
+    else:
+        pat = _CI_NORM_ANY_RE
+
+    def _sub(m: re.Match[str]) -> str:
+        return "<tmp>/*" if m.group("tv") else "<tmp>" if m.group("tr") else "<checkout>"
+
+    def norm(text: str) -> str:
+        return " ".join(pat.sub(_sub, ANSI_RE.sub("", text)).split())
+    return norm
+
+
+def _suite_arg(m: re.Match[str], env: dict[str, str]) -> str:
+    if m.group("sq") is not None:
+        arg = m.group("sq")
+    else:
+        raw = m.group("dq") if m.group("dq") is not None else m.group("bare")
+        assert raw is not None
+        if raw == "$ID":
+            _need("ID" in env, "suite step lacks ID environment variable")
+            arg = env["ID"]
+        else:
+            arg = raw
+    _need(SUITE_ID_RE.fullmatch(arg), "unexpected share.sh suite id")
+    return arg
+
+
+def _check_wrapped_tail(tail: list[str], setup: Setup, env: dict[str, str]) -> bool:
+    _need(bool(tail) and EXIT_RC_RE.match(tail[-1]), "suite step does not propagate share.sh exit code")
+    mid = tail[:-1]
+    if not mid:
+        return False
+    _need(len(mid) == 4 and mid[3] == "fi", "unexpected command after share.sh in suite step")
+    m_if, m_mk, m_rp = METER_IF_RE.match(mid[0]), METER_MARK_RE.match(mid[1]), METER_REPORT_RE.match(mid[2])
+    _need(m_if and m_mk and m_rp, "unexpected command after share.sh in suite step")
+    assert m_if is not None and m_mk is not None and m_rp is not None
+    want_meter = '"$d/fetch-meter.sh"' if setup.workflow == "pr" else ".github/ci/fetch-meter.sh"
+    _need(m_if.group("script") == want_meter and m_mk.group("script") == want_meter
+          and m_rp.group("script") == want_meter, "unexpected command after share.sh in suite step")
+    _need(_suite_arg(m_rp, env) == setup.suite_id, "fetch-meter report names another suite id")
+    return True
+
+
+def _verify_suite_header(setup: Setup) -> bool:
+    hdr = setup.suite_step.header
+    env = _run_env(setup.suite_step)
+    shells = [i for i, line in enumerate(hdr[1:], 1) if not line.startswith(ECHO) and SHELL_HDR_RE.match(line)]
+    _need(len(shells) == 1, "missing or ambiguous shell header")
+    _need(SUITE_SHELL_RE.fullmatch(hdr[shells[0]]), "unexpected shell in suite step")
+    if setup.workflow == "nightly":
+        _need("ID" in env, "nightly suite step lacks ID environment variable")
+        _need(env["ID"] == setup.suite_id, "suite step ID conflicts with job name")
+        _need(set(env) == {"ID"}, "unexpected env in suite step")
+    else:
+        _need(not env, "unexpected env in suite step")
+    script = []
+    for raw in hdr[1:shells[0]]:
+        _need(raw.startswith(ECHO) and raw.endswith("\x1b[0m"), "unexpected line in suite step header")
+        line = raw[len(ECHO):-4].strip()
+        if line and not line.startswith("#"):
+            script.append(line)
+    calls = [(i, m) for i, ln in enumerate(script) if (m := SHARE_CALL_RE.match(ln))]
+    _need(len(calls) == 1,
+          "ambiguous share.sh command in suite step" if len(calls) > 1 else "unexpected share.sh command in suite step")
+    call_idx, m = calls[0]
+    prelude = _PR_SUITE_PRELUDE if setup.workflow == "pr" else _NIGHTLY_SUITE_PRELUDE
+    want_script = '"$d/share.sh"' if setup.workflow == "pr" else ".github/ci/share.sh"
+    _need(tuple(script[:call_idx]) == prelude, "unexpected prelude before share.sh in suite step")
+    wrapped, capped = m.group("wrap") is not None, m.group("cap") is not None
+    _need(wrapped == capped, "suite step lacks exact share.sh command")
+    _need(m.group("script") == want_script, "unexpected share.sh command in suite step")
+    _need(_suite_arg(m, env) == setup.suite_id, "suite step command names another suite id")
+    if wrapped:
+        return _check_wrapped_tail(script[call_idx + 1:], setup, env)
+    _need(call_idx == len(script) - 1, "unexpected command after share.sh in suite step")
+    return False
+
+
+def _valid_outer_tail(tail: tuple[str, ...], rc: int, suite_id: str, allow_meter: bool) -> bool:
+    if rc == 0:
+        meter = tail
+    else:
+        if not tail or tail[-1] != "##[error]Process completed with exit code %d." % rc:
+            return False
+        meter = tail[:-1]
+    if any(ACTIONS_EXIT_RE.match(ln) or SHARE_RC_RE.match(ln) for ln in meter):
+        return False
+    if not meter:
+        return True
+    if not allow_meter:
+        return False
+    sid = re.escape(suite_id)
+    if len(meter) == 1 and re.fullmatch(r"fetch-meter: %s — no reading \(.*\)" % sid, meter[0]):
+        return True
+    if not re.fullmatch(r"fetch-meter: %s — .*; (?:0|\d+\.\d+ MB) up" % sid, meter[0]):
+        return False
+    j = 1
+    while j < len(meter) and METER_CALL_RE.match(meter[j]):
+        j += 1
+    if j >= len(meter):
+        return False
+    sm = re.fullmatch(r"fetch-meter: id=%s(?: [a-z]+=-?\d+)* up=-?\d+ flags=(\d+)" % sid, meter[j])
+    if not sm:
+        return False
+    warns = meter[j + 1:]
+    return len(warns) == int(sm.group(1)) and all(w.startswith("##[warning]") for w in warns)
+
+
+def _rows_by_slice(lines: tuple[str, ...]) -> tuple[list[list[str]], list[list[str]]]:
+    """A member's rows in parts, each read apart so none runs on into the next: its own, then each parallel slice's
+    without the `[k] ` prefix. Then the failed slices' parts. The closing line is left out: it holds the slice count."""
+    rows = [ANSI_RE.sub("", ln) for ln in "\n".join(lines).splitlines()]
+    ends = [m for ln in rows if (m := SLICES_END_RE.match(ln.strip()))]
+    if not ends:
+        return [rows], []
+    _need(len(ends) == 1, "ambiguous slice framing")
+    plain: list[str] = []
+    slices: dict[str, list[str]] = {}
+    for ln in rows:
+        m = SLICE_RE.match(ln)
+        if m:
+            slices.setdefault(m.group(1), []).append(m.group(2))
+        elif not SLICES_END_RE.match(ln.strip()):
+            plain.append(ln)
+    return [plain, *slices.values()], [slices.get(k, []) for k in (ends[0].group(1) or "").split()]
+
+
+def _explains(rows: list[str]) -> bool:
+    return any(s == _check_compare().TRACEBACK or OWN_FAIL_RE.match(s) for s in (ln.strip() for ln in rows))
+
+
+def _in_traceback(rows: list[str], at: int) -> bool:
+    """Whether row `at` is a traceback's exception line: only indented rows stand between the two."""
+    while at and rows[at - 1][:1].isspace():
+        at -= 1
+        if rows[at].strip() == _check_compare().TRACEBACK:
+            return True
+    return bool(at) and rows[at - 1] == _check_compare().TRACEBACK
+
+
+def _finished(rows: list[str]) -> bool:
+    """Whether a failed slice reached its end: unittest's closing total, or a crash whose exception is its last word."""
+    said = [ln for ln in rows if ln.strip()]
+    for i in range(len(said) - 1, 0, -1):
+        if UT_RESULT_RE.search(said[i]):
+            break
+        if said[i].startswith("FAILED (") and UT_RAN_RE.match(said[i - 1]):
+            return True
+    return bool(said) and not said[-1][:1].isspace() and _in_traceback(said, len(said) - 1)
+
+
+def _eval_member(name: str, rc: int, lines: tuple[str, ...], norm: Callable[[str], str],
+                 *, laned: bool = False) -> MemberResult:
+    if laned:
+        _need(not any(ln.startswith(WHOLE_MEMBER_SKIP_PREFIXES) for ln in lines), "skipped member in lane")
+    _need(0 <= rc < 126, "member exited with non-comparable status")
+    parts, failed = _rows_by_slice(lines)
+    fails: dict[str, int] = {}
+    oks: set[str] = set()
+    whole = True
+    for part in parts:
+        part_fails, part_oks, probs = _check_compare().cases("\n".join(part), norm=norm)
+        for key, count in part_fails.items():
+            fails[key] = fails.get(key, 0) + count
+        oks |= part_oks
+        whole = whole and not probs
+    if rc == 0:
+        _need(bool(oks), "passing member has no passing cases")
+        return MemberResult(name, 0, {}, frozenset(oks))
+    _need(whole, "unaccounted failure or malformed traceback in failing member")
+    _need(bool(fails), "failing member has no parsed failure cases")
+    _need(all(_explains(part) for part in (failed or parts)), "failing member does not explain its exit")
+    _need(all(_finished(part) for part in failed), "failed slice was cut off")
+    for part in parts:
+        _need(not any(ABORT_RE.search(ln) for ln in part), "failing member stopped at a shell error")
+        _need(not any(KILLED_RE.search(ln) or (UNREAD_RE.match(ln) and not _in_traceback(part, i))
+                      for i, ln in enumerate(part)), "failing member has a child that died without a case")
+    _need(not any(BARE_EXC_RE.match(key) for key in fails), "failing member has an exception with no message")
+    return MemberResult(name, rc, fails, frozenset(oks))
+
+
+def _partition_members(lane_lines: tuple[str, ...], declared: tuple[str, ...]) -> list[tuple[str, int, tuple[str, ...]]]:
+    k, n = len(declared), len(lane_lines)
+    _need(n >= 2 * k and lane_lines[0] == "== " + declared[0], "incomplete or missing member output")
+    exit_res = [re.compile(r"^  \(%s: (\d+) s, exit (-?\d{1,5})\)$" % re.escape(m)) for m in declared]
+    last_m = exit_res[-1].match(lane_lines[-1])
+    _need(last_m, "incomplete or missing member output")
+    last_rc = int(last_m.group(2))
+    if k == 1:
+        _need(not any(exit_res[0].match(ln) for ln in lane_lines[1:-1]), "ambiguous member framing")
+        return [(declared[0], last_rc, lane_lines[1:-1])]
+    cands: list[list[tuple[int, int]]] = []
+    for j in range(k - 1):
+        nxt_hdr = "== " + declared[j + 1]
+        cands.append([(i, int(m.group(2))) for i in range(1, n - 1)
+                      if (m := exit_res[j].match(lane_lines[i])) and lane_lines[i + 1] == nxt_hdr])
+        _need(cands[-1], "incomplete or skipped member in lane")
+    counts: dict[int, int] = {i: 1 for i, _ in cands[0] if i + 2 * (k - 1) <= n - 1}
+    paths: dict[int, list[tuple[int, int]]] = {i: [(i, rc)] for i, rc in cands[0] if i in counts}
+    for j in range(1, k - 1):
+        nc: dict[int, int] = {}
+        np: dict[int, list[tuple[int, int]]] = {}
+        max_i = n - 1 - 2 * (k - 1 - j)
+        for idx, rc in cands[j]:
+            if idx > max_i:
+                continue
+            for prev_i, cnt in counts.items():
+                if prev_i + 2 <= idx:
+                    nc[idx] = min(2, nc.get(idx, 0) + cnt)
+                    if idx not in np:
+                        np[idx] = paths[prev_i] + [(idx, rc)]
+        counts, paths = nc, np
+        _need(counts, "incomplete or skipped member in lane")
+    total = min(2, sum(counts.values()))
+    _need(total > 0, "incomplete or skipped member in lane")
+    _need(total == 1, "ambiguous member framing")
+    chosen = next(iter(paths.values()))
+    out: list[tuple[str, int, tuple[str, ...]]] = []
+    start = 0
+    for j, (exit_i, m_rc) in enumerate(chosen):
+        body = lane_lines[start + 1:exit_i]
+        _need(not any(exit_res[j].match(ln) for ln in body), "ambiguous member framing")
+        out.append((declared[j], m_rc, body))
+        start = exit_i + 1
+    tail_body = lane_lines[start + 1:n - 1]
+    _need(not any(exit_res[-1].match(ln) for ln in tail_body), "ambiguous member framing")
+    out.append((declared[-1], last_rc, tail_body))
+    return out
+
+
+def _parse_lane(inner: tuple[str, ...], rc: int, expected_members: Sequence[str] | None,
+                norm: Callable[[str], str]) -> tuple[MemberResult, ...]:
+    hdr_i = next((i for i in range(len(inner) - 1) if inner[i] == LANE_HDR and LANE_START_RE.match(inner[i + 1])), None)
+    _need(hdr_i is not None, "missing one-lane suite header")
+    for line in inner[:hdr_i]:
+        if line and not line.startswith(PRE_LANE_OK_PREFIXES):
+            raise Unknown("unexpected pre-lane output")
+    sm = LANE_START_RE.match(inner[hdr_i + 1])
+    assert sm is not None
+    declared = tuple(sm.group(1).split())
+    _need(declared and len(set(declared)) == len(declared), "invalid lane member list")
+    if expected_members is not None:
+        _need(declared == tuple(expected_members), "lane members conflict with expected shard")
+    if rc == 0:
+        _need(len(inner) >= hdr_i + 4 and LANES_DONE_RE.match(inner[-1]), "missing lane end marker")
+        em = LANE_END_RE.match(inner[-2])
+        _need(em, "missing lane end marker")
+        lane_end, lane_rc = len(inner) - 2, int(em.group(1))
+    else:
+        footers = []
+        for s_i in range(hdr_i + 4, len(inner)):
+            if inner[s_i] != FAIL_SUMMARY_HDR or not LANES_DONE_RE.match(inner[s_i - 1]):
+                continue
+            em = LANE_END_RE.match(inner[s_i - 2])
+            if not em:
+                continue
+            summary = inner[s_i + 1:]
+            if all((rm := FAIL_SUMMARY_ROW_RE.match(ln)) and rm.group(1) in declared for ln in summary):
+                footers.append((s_i - 2, int(em.group(1))))
+        _need(len(footers) == 1, "missing or ambiguous lane failure footer")
+        lane_end, lane_rc = footers[0]
+    _need(lane_rc == rc, "lane exit conflicts with suite exit")
+    parts = _partition_members(inner[hdr_i + 2:lane_end], declared)
+    members = tuple(_eval_member(name, m_rc, m_lines, norm, laned=True) for name, m_rc, m_lines in parts)
+    _need(any(m.rc != 0 for m in members) == (lane_rc != 0), "member exits conflict with lane exit")
+    return members
+
+
+def read_suite_step(setup: Setup, *, expected_cmd: str | None = None,
+                    expected_members: Sequence[str] | None = None, repo: str | None = None) -> SuiteResult:
+    """Parse and verify the suite command, lane/member exits and normalized cases from a verified Setup."""
+    has_meter = _verify_suite_header(setup)
+    body = setup.suite_step.body
+    _need(len(body) >= 2 and body[0].startswith("=== ") and body[0][4:] and body[0][4:] == body[0][4:].strip(),
+          "missing share.sh command header")
+    cmd = body[0][4:]
+    if expected_cmd is not None:
+        _need(cmd == expected_cmd, "suite command conflicts with expected command")
+    allow_meter = has_meter and setup.context.runner_class == "self-hosted"
+    rc_hits = [(i, int(m.group(1))) for i in range(1, len(body))
+               if (m := SHARE_RC_RE.match(body[i]))
+               and _valid_outer_tail(body[i + 1:], int(m.group(1)), setup.suite_id, allow_meter)]
+    _need(len(rc_hits) == 1, "missing or ambiguous outer share.sh exit")
+    end_idx, rc = rc_hits[0]
+    _need(0 <= rc < 126, "suite exited with non-comparable status")
+    _need((rc == 0) == (setup.suite_step.conclusion == "success"), "suite exit conflicts with step conclusion")
+    inner = body[1:end_idx]
+    norm = ci_normalizer(repo)
+    laned = bool(WHARF_RUNS_CHECK_RE.match(cmd)) or expected_members is not None
+    if laned:
+        members = _parse_lane(inner, rc, expected_members, norm)
+    else:
+        members = (_eval_member(setup.suite_id, rc, inner, norm),)
+    fails = {(m.name, k): v for m in members for k, v in m.fails.items()}
+    oks = frozenset((m.name, k) for m in members for k in m.oks)
+    return SuiteResult(setup, cmd, rc, laned, members, fails, oks, setup.sha256)
+
+
+def read_suite(job: dict, text: str, *, run: dict, expected_sha: str | None = None,
+               expected_cmd: str | None = None, expected_members: Sequence[str] | None = None,
+               sha256: str | None = None) -> SuiteResult:
+    """Verify setup and read the suite result from one Linux suite or nightly job log."""
+    setup = read_setup(job, text, run=run, expected_sha=expected_sha, sha256=sha256)
+    return read_suite_step(setup, expected_cmd=expected_cmd, expected_members=expected_members,
+                           repo=run["repository"]["full_name"])

@@ -75,6 +75,17 @@
   are a suite of their own in the shard vendor-1, so a later gated fix's cases can be vouched for (`tests/test_vendor_promote.sh`).
 - queue-start-first (2026-12-26, logbook #6644): a start that loses the queue ref's swap now says so at its host's own `refs/regatta/waiting/<host>` (a time and no job), and every host's sweep writes and outbox replays leave their ops in the outbox while a signal is under 90 s old, at most 5 minutes in a row (where no minute poll runs, a held op waits for the next sweep); a run's or a person's word and a probe's verdict never wait, and `queue.jsonl` says `write-held` and for whom (`tests/test_queue_start_retry.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
+- park-wakes-redo S44 (2026-12-26): `bin/ci_log.py` reads one verified suite result from the actual outer `share.sh`
+  command (`read_suite`, `read_suite_step`, `ci_normalizer`, `SuiteResult`, `MemberResult`). Verifies the suite step's
+  exact `share.sh linux` invocation and `ID` env against the job's suite id, the outer `=== <cmd>` header and unique
+  `=== rc=` exit with agreeing Actions conclusion and valid self-hosted `fetch-meter` tail, and complete one-lane
+  member/lane framing (or direct suite output) with `== failure summary` excluded. Reuses `check_compare.cases` per
+  member keyed by `(member, case)` and occurrence, normalizing hosted `work` and self-hosted `_work` roots in one pass
+  with `_temp` (optional `/tmp`, variable segment only) matched before checkout paths so distinct paths sharing a suffix
+  never collide. Rejects skipped members, empty passes, non-comparable/signal exits (`rc < 0` or `rc >= 126`),
+  malformed tracebacks, unlabeled failures, a red member (or a failed slice of one) with no failure in a
+  suite's own form, a shell abort, a killed child, a cut-off slice, an exception with no message, and unaccounted errors while keeping raw digests intact (`tests/test_ci_log.py`,
+  run by `test_main_red.sh` both in-repo and standalone with `check_compare.py`).
 - node-scratch-tidy-redo S11 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still dry
   only) now checks every login's and Orca profile's session registries before walking candidates (`path_parts`,
   `check_chain`, `read_login_state`, `read_scope_registry`, `pid_alive`, `read_texts`, `orca_session_dirs`,

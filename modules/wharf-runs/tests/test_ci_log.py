@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""park-wakes-redo S43: read checkout and tools strictly from their own Actions steps (bin/ci_log.py).
+"""park-wakes-redo S43, S44: read checkout, tools and the suite result from their own Actions steps (bin/ci_log.py).
 
 Replays every runner and workflow combination saved in S40 through ci_examples.Provider, plus synthetic mutations.
 Offline, no private files required. Run by test_main_red.sh, or alone."""
@@ -9,7 +9,9 @@ import copy
 import hashlib
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
@@ -591,6 +593,835 @@ class ReadSetup(unittest.TestCase):
         frun, fjob, flog = self.pair(500024)
         self.refused("job conclusion conflicts with suite step", cl.read_setup,
                      dict(fjob, conclusion="success"), flog, run=frun)
+
+
+def _replace_suite_body(log: str, new_body: list[str]) -> str:
+    """Replace the suite step's body (from `=== ` up to `Post job cleanup.` / `Cleaning up orphan processes`)."""
+    lines = log.removesuffix("\n").split("\n")
+    start = next(i for i, ln in enumerate(lines) if "Z === " in ln)
+    end = next(i for i in range(start + 1, len(lines))
+               if "Z Post job cleanup." in lines[i] or "Z Cleaning up orphan processes" in lines[i])
+    stamp = lines[start].split(" ", 1)[0]
+    return "\n".join(lines[:start] + ["%s %s" % (stamp, b) for b in new_body] + lines[end:]) + "\n"
+
+
+def _set_conclusion(job: dict, concl: str) -> dict:
+    out = copy.deepcopy(job)
+    out["conclusion"] = concl
+    for s in out["steps"]:
+        if s["name"] == "the suite" or s["name"].startswith("nightly "):
+            s["conclusion"] = concl
+    return out
+
+
+class ReadSuite(unittest.TestCase):
+    """park-wakes-redo S44: read one suite result from the actual outer command."""
+
+    def setUp(self) -> None:
+        self.api = Provider()
+        self.jobs = {j["id"]: (one["run"], j) for one in self.api.attempts.values() for j in one["jobs"]}
+
+    def pair(self, jid: int) -> tuple[dict, dict, str]:
+        run, job = self.jobs[jid]
+        return copy.deepcopy(run), copy.deepcopy(job), self.api.job_log(jid)
+
+    def refused(self, want: str, call, *args, **kwargs) -> None:
+        with self.assertRaises(cl.Unknown) as got:
+            call(*args, **kwargs)
+        self.assertIn(want, str(got.exception))
+
+    def test_every_saved_suite_and_nightly_result_parses(self) -> None:
+        want = {
+            500006: ("bash modules/wharf-runs/tests/check.sh --shard jobs", 0, True,
+                     [("node", 0), ("test_hail", 0), ("test_clock", 0), ("test_berth", 0), ("test_canary_probe", 0)]),
+            500007: ("bash modules/wharf-runs/tests/check.sh --shard queue", 1, True,
+                     [("test_queue", 1), ("test_priority", 0), ("test_after", 0), ("test_rank", 0),
+                      ("test_finish_queue", 0), ("test_finish_capable", 0), ("test_lander", 0)]),
+            500008: ("bash modules/wharf-runs/tests/check.sh --shard landing", 0, True,
+                     [("test_autofinish_run", 0)]),
+            500020: ("bash modules/wharf-runs/tests/check.sh --shard jobs", 0, True,
+                     [("node", 0), ("test_hail", 0), ("test_clock", 0), ("test_berth", 0), ("test_canary_probe", 0)]),
+            500021: ("bash modules/wharf-runs/tests/check.sh --shard landing", 0, True,
+                     [("test_autofinish_run", 0)]),
+            500024: ("bash modules/wharf-runs/tests/check.sh --shard vendor-2", 1, True,
+                     [("test_vendor:2/2", 1)]),
+            500025: ("bash modules/wharf-runs/tests/check.sh --shard jobs", 0, True,
+                     [("node", 0), ("test_hail", 0), ("test_clock", 0), ("test_berth", 0), ("test_canary_probe", 0)]),
+            500026: ("bash modules/wharf-runs/tests/check.sh --shard landing", 0, True,
+                     [("test_autofinish_run", 0)]),
+            500029: ("bash modules/regatta/tests/check.sh", 1, False, [("regatta", 1)]),
+        }
+        for jid, (cmd, rc, laned, m_exits) in want.items():
+            run, job, log = self.pair(jid)
+            exp_members = [m for m, _ in m_exits] if laned else None
+            got = cl.read_suite(job, log, run=run, expected_sha=job["head_sha"],
+                                expected_cmd=cmd, expected_members=exp_members)
+            self.assertEqual((got.command, got.rc, got.laned), (cmd, rc, laned), jid)
+            self.assertEqual([(m.name, m.rc) for m in got.members], m_exits, jid)
+            self.assertEqual(got.sha256, hashlib.sha256(log.encode("utf-8")).hexdigest(), jid)
+            for m in got.members:
+                if m.rc == 0:
+                    # Exit decides on passing members even when bodies contain errorish lines (node, test_finish_queue).
+                    self.assertEqual(m.fails, {}, (jid, m.name))
+                    self.assertTrue(m.oks, (jid, m.name))
+                else:
+                    self.assertTrue(m.fails, (jid, m.name))
+            self.assertEqual(bool(got.fails), rc != 0, jid)
+        # Failure summary lines are excluded from 500007's parsed failures.
+        run7, job7, log7 = self.pair(500007)
+        res7 = cl.read_suite(job7, log7, run=run7)
+        self.assertIn(("test_queue", "queue clone repack cases"), res7.fails)
+        self.assertIn(("test_queue", "and the next claim takes it again, under a new job (claimed) #5"), res7.fails)
+        self.assertFalse(any("[test_queue]" in k for _m, k in res7.fails))
+        mut_sum = _insert_after(log7, "[test_queue]   (test_queue: 524 s, exit 1)",
+                                "[test_queue]   FAIL summary-only line")
+        self.assertEqual(cl.read_suite(job7, mut_sum, run=run7).fails, res7.fails)
+        # Caller-provided raw digest is preserved verbatim.
+        custom = cl.read_suite(job7, log7, run=run7, sha256="a" * 64)
+        self.assertEqual(custom.sha256, "a" * 64)
+        # Expected command / expected members mismatches fail closed.
+        self.refused("expected command", cl.read_suite, job7, log7, run=run7, expected_cmd="bash other.sh")
+        self.refused("expected shard", cl.read_suite, job7, log7, run=run7, expected_members=("test_queue",))
+
+    def test_suite_step_header_exact_share_command_validation(self) -> None:
+        # PR step command naming another suite id, missing d=, masked exit, or missing exit "$rc".
+        run, job, log = self.pair(500025)
+        self.refused("another suite id", cl.read_suite, job,
+                     _replace_once(log, 'linux "wharf-runs-jobs"', 'linux "wharf-runs-landing"'), run=run)
+        self.refused("unexpected prelude before share.sh", cl.read_suite, job,
+                     _replace_once(log, '2026-12-26T03:42:51.7041012Z \x1b[36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci\x1b[0m\n',
+                                   ""), run=run)
+        self.refused("propagate share.sh exit", cl.read_suite, job, _delete_line(log, 'exit "$rc"'), run=run)
+        for bad_tail in ('rc=0', 'exit 0', 'unset rc', 'if [ "$rc" -ne 0 ]; then rc=0; fi', 'true; rc=0', 'echo evil'):
+            self.refused("unexpected command after share.sh", cl.read_suite, job,
+                         _insert_before(log, 'exit "$rc"', '\x1b[36;1m%s\x1b[0m' % bad_tail), run=run)
+        # Non-allowlisted preludes (reassignment, export, array/printf/for/mapfile, shadowing, sourcing, arbitrary cmd).
+        for bad_pre in (
+            'd=/tmp/evil', 'unset d', 'export HOME=/tmp d=/tmp/evil', 'd+=/../evil', 'export "d=/tmp/evil"',
+            "export 'd=/tmp/evil'", 'd[0]=/tmp/evil', 'printf -v d /tmp/evil', 'for d in /tmp/evil; do :; done',
+            'mapfile -t d <<< /tmp/evil', 'bash() { :; }', 'source /tmp/evil.sh', 'echo extra',
+        ):
+            self.refused("unexpected prelude before share.sh", cl.read_suite, job,
+                         _insert_before(log, 'rc=0; bash "$d/share.sh"', '\x1b[36;1m%s\x1b[0m' % bad_pre), run=run)
+        # Conditional d= wrapper (with or without env: d: /tmp/evil), unexpected PR env, and wrong shell are refused.
+        suite_shell = '2026-12-26T03:42:51.7055765Z shell: /usr/bin/bash -e {0}'
+        cond_d = _replace_once(
+            log,
+            '2026-12-26T03:42:51.7041012Z \x1b[36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci\x1b[0m\n',
+            '2026-12-26T03:42:51.7041012Z \x1b[36;1mif false; then\x1b[0m\n'
+            '2026-12-26T03:42:51.7041012Z \x1b[36;1m  d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci\x1b[0m\n'
+            '2026-12-26T03:42:51.7041012Z \x1b[36;1mfi\x1b[0m\n',
+        )
+        self.refused("unexpected prelude before share.sh", cl.read_suite, job, cond_d, run=run)
+        self.refused("unexpected env in suite step", cl.read_suite, job,
+                     _insert_after(cond_d, suite_shell, 'env:', '  d: /tmp/evil'), run=run)
+        self.refused("unexpected env in suite step", cl.read_suite, job,
+                     _insert_after(log, suite_shell, 'env:', '  BASH_ENV: /tmp/evil'), run=run)
+        self.refused("unexpected shell in suite step", cl.read_suite, job,
+                     _replace_once(log, suite_shell,
+                                   '2026-12-26T03:42:51.7055765Z shell: /usr/bin/bash {0}'), run=run)
+        self.refused("unexpected line in suite step header", cl.read_suite, job,
+                     _insert_before(log, 'rc=0; bash "$d/share.sh"', 'non-echoed line'), run=run)
+        self.refused("fetch-meter report names another suite id", cl.read_suite, job,
+                     _replace_once(log, 'report "wharf-runs-jobs"', 'report "wharf-runs-landing"'), run=run)
+        self.refused("ambiguous share.sh command", cl.read_suite, job,
+                     _insert_after(log, 'linux "wharf-runs-jobs" || rc=$?',
+                                   '\x1b[36;1mrc=0; bash "$d/share.sh" linux "wharf-runs-jobs" || rc=$?\x1b[0m'), run=run)
+        # Failing self-hosted PR job refuses non-allowlisted prelude before share.sh as well.
+        r24, j24, l24 = self.pair(500024)
+        self.refused("unexpected prelude before share.sh", cl.read_suite, j24,
+                     _insert_before(l24, 'rc=0; bash "$d/share.sh"', '\x1b[36;1msource /tmp/evil.sh\x1b[0m'), run=r24)
+        # Hosted PR without rc=0 wrapper: non-allowlisted prelude, `|| true`, half-wrapped `rc=0;`, or trailing command.
+        hrun, hjob, hlog = self.pair(500006)
+        self.refused("unexpected prelude before share.sh", cl.read_suite, hjob,
+                     _insert_before(hlog, 'bash "$d/share.sh"', '\x1b[36;1md+=/../evil\x1b[0m'), run=hrun)
+        self.refused("unexpected share.sh command", cl.read_suite, hjob,
+                     _replace_once(hlog, 'linux "wharf-runs-jobs"', 'linux "wharf-runs-jobs" || true'), run=hrun)
+        self.refused("exact share.sh command", cl.read_suite, hjob,
+                     _replace_once(hlog, 'bash "$d/share.sh" linux "wharf-runs-jobs"',
+                                   'rc=0; bash "$d/share.sh" linux "wharf-runs-jobs"'), run=hrun)
+        self.refused("unexpected command after share.sh", cl.read_suite, hjob,
+                     _insert_after(hlog, 'linux "wharf-runs-jobs"', '\x1b[36;1mecho done\x1b[0m'), run=hrun)
+        # Nightly ID env mismatch, missing/extra env, single-quoted '$ID', or non-allowlisted prelude refused.
+        nrun, njob, nlog = self.pair(500020)
+        self.refused("ID conflicts with job name", cl.read_suite, njob,
+                     _replace_once(nlog, "  ID: wharf-runs-jobs", "  ID: wharf-runs-landing"), run=nrun)
+        self.refused("lacks ID environment variable", cl.read_suite, njob,
+                     _delete_line(_delete_line(nlog, "  ID: wharf-runs-jobs"), "env:"), run=nrun)
+        self.refused("unexpected env in suite step", cl.read_suite, njob,
+                     _insert_after(nlog, "  ID: wharf-runs-jobs", "  BASH_ENV: /tmp/evil"), run=nrun)
+        self.refused("unexpected share.sh suite id", cl.read_suite, njob,
+                     _replace_once(nlog, 'linux "$ID"', "linux '$ID'"), run=nrun)
+        self.refused("unexpected share.sh suite id", cl.read_suite, njob,
+                     _replace_once(nlog, 'report "$ID"', "report '$ID'"), run=nrun)
+        for bad_id in (
+            'ID=other', 'unset ID', 'export PATH=/bin ID=other', 'ID+=-other', 'export "ID=other"',
+            'ID[0]=other', 'printf -v ID other', 'for ID in other; do :; done', '(( ID = 1 ))', 'let "ID=1"',
+        ):
+            self.refused("unexpected prelude before share.sh", cl.read_suite, njob,
+                         _insert_before(nlog, 'rc=0; bash .github/ci/share.sh', '\x1b[36;1m%s\x1b[0m' % bad_id), run=nrun)
+        # Missing outer `=== ` command header in body refused.
+        self.refused("missing share.sh command header", cl.read_suite, hjob,
+                     _delete_line(hlog, "=== bash modules/wharf-runs/tests/check.sh --shard jobs"), run=hrun)
+
+    def test_nested_exits_and_trailing_meter_output(self) -> None:
+        # Nested share.sh command/rc, nested lane lines, and nested member exit inside a failing member body.
+        run, job, log = self.pair(500026)
+        fjob = _set_conclusion(job, "failure")
+        nested = _replace_suite_body(log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+            "== C1: every bin/ name is free on a stock PATH",
+            "  ok   regatta which tidy: /runner/actions-runner/_work/widget/widget/modules/wharf-runs/libexec/tidy",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+            "== test_autofinish_run",
+            "  ok   before nested",
+            "=== bash modules/inner/tests/check.sh",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: inner_a (printed as it runs)",
+            "== inner_a",
+            "  ok   inner pass",
+            "  (inner_a: 1 s, exit 0)",
+            "== lane 1 of 1 — exit 0, 1 s",
+            "== lanes: all ended in 1 s",
+            "=== rc=0 1s",
+            "  FAIL real failure after nested exit: expected [0] got [1]",
+            "  (test_autofinish_run: 12 s, exit 1)",
+            "== lane 1 of 1 — exit 1, 12 s",
+            "== lanes: all ended in 13 s",
+            "== failure summary (last 24 entries; full logs above)",
+            "[test_autofinish_run]   FAIL real failure after nested exit: expected [0] got [1]",
+            "=== rc=1 14s",
+            "fetch-meter: wharf-runs-landing — setup 0.7 MB, checkout 1.0 MB, tools 0.0 MB, suite 0.5 MB down; 0.2 MB up",
+            "  npm ci: 0 (nothing downloaded: a cache hit, or no fetch)",
+            "    npm run: 1.2 MB (downloaded at job time)",
+            "fetch-meter: id=wharf-runs-landing setup=700000 checkout=1000000 tools=0 suite=500000 named=1200000 up=200000 flags=1",
+            "##[warning]npm run downloaded 1.2 MB in this job",
+            "##[error]Process completed with exit code 1.",
+        ])
+        res = cl.read_suite(fjob, nested, run=run)
+        self.assertEqual(res.rc, 1)
+        self.assertEqual(res.fails, {("test_autofinish_run", "real failure after nested exit"): 1})
+        self.assertIn(("test_autofinish_run", "before nested"), res.oks)
+
+        # Self-hosted `no reading` meter line also accepted; wrong flags count, wrong id, stray tail or hosted meter refused.
+        no_read = _replace_suite_body(log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+            "== test_autofinish_run",
+            "  ok   case one",
+            "  (test_autofinish_run: 5 s, exit 0)",
+            "== lane 1 of 1 — exit 0, 5 s",
+            "== lanes: all ended in 5 s",
+            "=== rc=0 5s",
+            "fetch-meter: wharf-runs-landing — no reading (this head's linux-tools.sh marks none)",
+        ])
+        self.assertEqual(cl.read_suite(job, no_read, run=run).rc, 0)
+        self.refused("outer share.sh exit", cl.read_suite, fjob,
+                     _replace_once(nested, "flags=1", "flags=0"), run=run)
+        self.refused("outer share.sh exit", cl.read_suite, fjob,
+                     _replace_once(nested, "id=wharf-runs-landing", "id=other"), run=run)
+        self.refused("outer share.sh exit", cl.read_suite, fjob,
+                     _insert_after(nested, "=== rc=1 14s", "stray output"), run=run)
+        self.refused("outer share.sh exit", cl.read_suite, fjob,
+                     _replace_once(nested, "exit code 1.", "exit code 2."), run=run)
+        self.refused("outer share.sh exit", cl.read_suite, fjob,
+                     _delete_line(nested, "Process completed with exit code 1."), run=run)
+        # Hosted job with trailing fetch-meter output is refused.
+        hrun, hjob, hlog = self.pair(500008)
+        self.refused("outer share.sh exit", cl.read_suite, hjob,
+                     _insert_after(hlog, "=== rc=0 414s",
+                                   "fetch-meter: wharf-runs-landing — no reading (fake)"), run=hrun)
+        # Self-hosted jobs whose verified suite step header never invokes fetch-meter.sh refuse trailing meter lines.
+        def drop_meter_block(text: str) -> str:
+            rows = text.removesuffix("\n").split("\n")
+            start = next(i for i, ln in enumerate(rows) if "fetch-meter.sh" in ln and "; then" in ln)
+            end = next(i for i in range(start + 1, len(rows)) if "\x1b[36;1mfi\x1b[0m" in rows[i])
+            return "\n".join(rows[:start] + rows[end + 1:]) + "\n"
+
+        r25, j25, l25 = self.pair(500025)
+        l25_no_meter = drop_meter_block(l25)
+        self.refused("outer share.sh exit", cl.read_suite, j25, l25_no_meter, run=r25)
+        l25_unwrapped = _delete_line(
+            _replace_once(l25_no_meter, 'rc=0; bash "$d/share.sh" linux "wharf-runs-jobs" || rc=$?',
+                          'bash "$d/share.sh" linux "wharf-runs-jobs"'),
+            'exit "$rc"',
+        )
+        self.refused("outer share.sh exit", cl.read_suite, j25, l25_unwrapped, run=r25)
+        # Same unmetered self-hosted headers succeed once the trailing fetch-meter lines are absent.
+        rows = l25_no_meter.removesuffix("\n").split("\n")
+        rc_i = next(i for i, ln in enumerate(rows) if "Z === rc=0 540s" in ln)
+        end_i = next(i for i in range(rc_i + 1, len(rows)) if "Z Cleaning up orphan processes" in rows[i])
+        l25_clean_body = "\n".join(rows[:rc_i + 1] + rows[end_i:]) + "\n"
+        self.assertEqual(cl.read_suite(j25, l25_clean_body, run=r25).rc, 0)
+        r20, j20, l20 = self.pair(500020)
+        self.refused("outer share.sh exit", cl.read_suite, j20, drop_meter_block(l20), run=r20)
+
+    def test_truncation_ambiguous_framing_skipped_member_and_empty_success(self) -> None:
+        run, job, log = self.pair(500006)
+        # Truncation at outer rc, lane end, lanes done, member exit, or red failure summary.
+        self.refused("outer share.sh exit", cl.read_suite, job, _delete_line(log, "=== rc=0 330s"), run=run)
+        self.refused("lane end marker", cl.read_suite, job, _delete_line(log, "== lane 1 of 1 — exit 0"), run=run)
+        self.refused("lane end marker", cl.read_suite, job, _delete_line(log, "== lanes: all ended in"), run=run)
+        self.refused("incomplete or skipped member", cl.read_suite, job,
+                     _delete_line(log, "  (test_hail: 60 s, exit 0)"), run=run)
+        r7, j7, l7 = self.pair(500007)
+        self.refused("lane failure footer", cl.read_suite, j7,
+                     _delete_line(l7, "== failure summary (last 24 entries; full logs above)"), run=r7)
+
+        # Ambiguous member framing: duplicate boundary between adjacent members, duplicate exit in single member,
+        # duplicate declared member, multi-lane, pre-lane failure, post-lane shell/sentinel/[check] errors.
+        dup_boundary = _insert_after(log, "== test_hail", "  ok   fake hail", "  (test_hail: 1 s, exit 0)",
+                                     "== test_clock", "  ok   fake clock")
+        self.refused("ambiguous member framing", cl.read_suite, job, dup_boundary, run=run)
+        r8, j8, l8 = self.pair(500008)
+        self.refused("ambiguous member framing", cl.read_suite, j8,
+                     _insert_after(l8, "  ok   started", "  (test_autofinish_run: 1 s, exit 0)"), run=r8)
+        self.refused("invalid lane member list", cl.read_suite, job,
+                     _replace_once(log, "node test_hail test_clock test_berth test_canary_probe",
+                                   "node node test_clock test_berth test_canary_probe"), run=run)
+        self.refused("one-lane suite header", cl.read_suite, job,
+                     _replace_once(log, "== lanes: 1, printed as it runs",
+                                   "== lanes: 3 at once, each printed whole, in order"), run=run)
+        self.refused("unexpected pre-lane output", cl.read_suite, job,
+                     _insert_after(log, "== C1:", "  FAIL bin/foo is shadowed"), run=run)
+        self.refused("lane failure footer", cl.read_suite, j7,
+                     _insert_after(l7, "== lane 1 of 1 — exit 1, 918 s",
+                                   "  FAIL lane 1's log shows a shell error, so a case may not have run:"), run=r7)
+        self.refused("lane failure footer", cl.read_suite, j7,
+                     _insert_after(l7, "[test_queue]   (test_queue: 524 s, exit 1)",
+                                   "[check] FAIL bin/x is shadowed"), run=r7)
+        self.refused("lane failure footer", cl.read_suite, j7,
+                     _insert_after(l7, "[test_queue]   (test_queue: 524 s, exit 1)",
+                                   "[other_member] FAIL stray"), run=r7)
+
+        # Skipped member: without exit line (real check.sh shape) and with forged exit line.
+        skipped = _replace_suite_body(log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard jobs",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: node test_hail (printed as it runs)",
+            "== node",
+            "  ok   one",
+            "  (node: 1 s, exit 0)",
+            "== test_hail",
+            "  --   skipped: Linux proof pending, not run on this host",
+            "== lane 1 of 1 — exit 0, 1 s",
+            "== lanes: all ended in 1 s",
+            "=== rc=0 1s",
+        ])
+        self.refused("incomplete or missing member output", cl.read_suite, job, skipped, run=run)
+        skipped_with_exit = _insert_after(skipped, "  --   skipped: Linux proof pending",
+                                          "  ok   forged", "  (test_hail: 0 s, exit 0)")
+        self.refused("skipped member", cl.read_suite, job, skipped_with_exit, run=run)
+        for whole_skip in ("  --   skipped: not in this checkout", "  --   skipped: run on Linux (the macOS share)"):
+            self.refused("skipped member", cl.read_suite, job,
+                         _replace_once(skipped_with_exit, "  --   skipped: Linux proof pending, not run on this host",
+                                       whole_skip), run=run)
+        # Normal conditional sub-case `  --   skipped:` lines inside a passing member are accepted.
+        sub_skip = _replace_once(l7, "[fixture: 199 lines omitted]",
+                                 "  --   skipped: no Claude ancestor process on this host")
+        sub_skip = _replace_once(sub_skip, "[fixture: 239 lines omitted]",
+                                 "  --   skipped: shallow checkout has no merge base")
+        self.assertEqual(cl.read_suite(j7, sub_skip, run=r7).rc, 1)
+
+        # Empty success (both laned member and direct suite).
+        empty_member = _replace_suite_body(log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard jobs",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: node (printed as it runs)",
+            "== node",
+            "== N1: header with no ok lines",
+            "  (node: 1 s, exit 0)",
+            "== lane 1 of 1 — exit 0, 1 s",
+            "== lanes: all ended in 1 s",
+            "=== rc=0 1s",
+        ])
+        self.refused("no passing cases", cl.read_suite, job, empty_member, run=run)
+        r29, j29, l29 = self.pair(500029)
+        empty_direct = _replace_suite_body(l29, [
+            "=== bash modules/regatta/tests/check.sh",
+            "nothing ran",
+            "=== rc=0 1s",
+        ])
+        self.refused("no passing cases", cl.read_suite, _set_conclusion(j29, "success"), empty_direct, run=r29)
+
+    def test_malformed_traceback_signals_and_unaccounted_errors(self) -> None:
+        run, job, log = self.pair(500008)
+        fjob = _set_conclusion(job, "failure")
+
+        def make_red(member_lines: list[str], *, m_rc: int = 1, lane_rc: int = 1, outer_rc: int = 1) -> str:
+            return _replace_suite_body(log, [
+                "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+                "== lanes: 1, printed as it runs",
+                "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+                "== test_autofinish_run",
+                *member_lines,
+                "  (test_autofinish_run: 4 s, exit %d)" % m_rc,
+                "== lane 1 of 1 — exit %d, 4 s" % lane_rc,
+                "== lanes: all ended in 4 s",
+                "== failure summary (last 24 entries; full logs above)",
+                "[test_autofinish_run]   (test_autofinish_run: 4 s, exit %d)" % m_rc,
+                "=== rc=%d 4s" % outer_rc,
+                "##[error]Process completed with exit code %d." % outer_rc,
+            ])
+
+        # Malformed traceback (no exception line), both alone and alongside another valid FAIL.
+        bad_tb = ["  ok   first", "Traceback (most recent call last):", '  File "/tmp/tmp.a/x.py", line 1, in <module>',
+                  "    boom()"]
+        self.refused("malformed traceback", cl.read_suite, fjob, make_red(bad_tb), run=run)
+        self.refused("malformed traceback", cl.read_suite, fjob, make_red(["  FAIL real case"] + bad_tb), run=run)
+
+        # Unlabeled FAIL: and failing exit with zero failure cases (unaccounted error).
+        self.refused("unaccounted failure", cl.read_suite, fjob, make_red(["  FAIL:"]), run=run)
+        self.refused("no parsed failure cases", cl.read_suite, fjob, make_red(["  ok   only passing"]), run=run)
+
+        # Signal / unrunnable exits on member (while lane/outer rc=1) and on outer command.
+        for sig_rc in (126, 127, 137, 143, -9):
+            self.refused("non-comparable status", cl.read_suite, fjob,
+                         make_red(["  FAIL killed"], m_rc=sig_rc, lane_rc=1, outer_rc=1), run=run)
+            self.refused("non-comparable status", cl.read_suite, fjob,
+                         make_red(["  FAIL killed"], m_rc=1, lane_rc=sig_rc, outer_rc=sig_rc), run=run)
+
+        # Comparable non-1 member exit (e.g., exit 2) with lane/outer rc=1 succeeds and keeps m.rc == 2.
+        got = cl.read_suite(fjob, make_red(["  FAIL usage check"], m_rc=2, lane_rc=1, outer_rc=1), run=run)
+        self.assertEqual((got.rc, got.members[0].rc), (1, 2))
+        self.assertEqual(got.fails, {("test_autofinish_run", "usage check"): 1})
+
+        # Lane/member/outer exit disagreements fail closed.
+        self.refused("conflicts with suite exit", cl.read_suite, fjob,
+                     make_red(["  FAIL a"], m_rc=1, lane_rc=0, outer_rc=1), run=run)
+        self.refused("conflict with lane exit", cl.read_suite, fjob,
+                     make_red(["  ok   a"], m_rc=0, lane_rc=1, outer_rc=1), run=run)
+
+    def test_red_member_needs_a_failure_of_its_own(self) -> None:
+        # Noise that passing members print too (saved `node`: "failure fences kept", "log append failed") explains nothing.
+        for jid in (500025, 500020):
+            run, job, log = self.pair(jid)
+            rows = [ln.split(" ", 1)[1] for ln in log.removesuffix("\n").split("\n") if " " in ln]
+            body = rows[rows.index("== node") + 1:next(i for i, ln in enumerate(rows) if ln.startswith("  (node: "))]
+            red = _replace_suite_body(log, [
+                "=== bash modules/wharf-runs/tests/check.sh --shard jobs",
+                "== lanes: 1, printed as it runs",
+                "== lane 1 of 1: node (printed as it runs)",
+                "== node", *body,
+                "  (node: 4 s, exit 1)",
+                "== lane 1 of 1 — exit 1, 4 s",
+                "== lanes: all ended in 4 s",
+                "== failure summary (last 24 entries; full logs above)",
+                "=== rc=1 4s",
+                "##[error]Process completed with exit code 1.",
+            ])
+            self.refused("does not explain its exit", cl.read_suite, _set_conclusion(job, "failure"), red, run=run)
+            told = _insert_before(red, "  (node: ", "  FAIL a case of its own")
+            got = cl.read_suite(_set_conclusion(job, "failure"), told, run=run)
+            self.assertIn(("node", "a case of its own"), got.fails)
+
+        run, job, log = self.pair(500008)
+        fjob = _set_conclusion(job, "failure")
+
+        def red_of(*body: str) -> str:
+            return _replace_suite_body(log, [
+                "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+                "== lanes: 1, printed as it runs",
+                "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+                "== test_autofinish_run", *body,
+                "  (test_autofinish_run: 4 s, exit 1)",
+                "== lane 1 of 1 — exit 1, 4 s",
+                "== lanes: all ended in 4 s",
+                "== failure summary (last 24 entries; full logs above)",
+                "=== rc=1 4s",
+                "##[error]Process completed with exit code 1.",
+            ])
+
+        self.refused("does not explain its exit", cl.read_suite, fjob, red_of("FAILED: a tool's own output"), run=run)
+        for own in ("not ok 3 - tap case", "✖ node case", "ERROR: broke"):
+            self.assertEqual(cl.read_suite(fjob, red_of(own), run=run).rc, 1, own)
+
+        # Two aborts at different places, or two message-less asserts, would share every key: both are Unknown.
+        for abort in ("x.sh: line 12: Q: unbound variable", "x.sh: line 9: Z: parameter null or not set"):
+            self.refused("stopped at a shell error", cl.read_suite, fjob, red_of("  FAIL a", abort), run=run)
+        frame = ("Traceback (most recent call last):", '  File "x.py", line 79, in <module>')
+        for bare in ("AssertionError", "json.decoder.JSONDecodeError:"):
+            self.refused("exception with no message", cl.read_suite, fjob, red_of(*frame, bare), run=run)
+            self.refused("exception with no message", cl.read_suite, fjob,
+                         red_of(*frame, "KeyError: 'k'", *frame, bare, *frame, bare), run=run)
+        self.assertEqual(cl.read_suite(fjob, red_of(*frame, "AssertionError: said why"), run=run).fails,
+                         {("test_autofinish_run", "Traceback: AssertionError: said why"): 1})
+        # A child that died with no case of its own is Unknown, however many labelled failures stand beside it.
+        for died in ("node.sh: line 40: 4242 Killed                  python3 \"$D/a.py\"",
+                     "node.sh: line 41: 5151 Segmentation fault      (core dumped) python3 b.py",
+                     "SyntaxError: '(' was never closed", "IndentationError: unexpected indent"):
+            self.refused("died without a case", cl.read_suite, fjob, red_of("  FAIL a", died), run=run)
+        read = cl.read_suite(fjob, red_of(*frame, "    x = (", "        ^", "SyntaxError: '(' was never closed"), run=run)
+        self.assertEqual(read.fails, {("test_autofinish_run", "Traceback: SyntaxError: '(' was never closed"): 1})
+        # A line that only looks like a slice's changes nothing; a carriage return splits a line as the parser splits it.
+        for beside in ("[1] 12345", "[0] b] got [1]"):
+            self.assertEqual(cl.read_suite(fjob, red_of(beside, "  FAIL real: expected [0] got [1]"), run=run).fails,
+                             {("test_autofinish_run", "real"): 1})
+        self.assertEqual(cl.read_suite(fjob, red_of("50%\r  FAIL real"), run=run).fails, {("test_autofinish_run", "real"): 1})
+        # An exit of thousands of digits is no exit line, never a ValueError.
+        self.refused("incomplete or missing member", cl.read_suite, fjob,
+                     red_of("  FAIL a").replace("4 s, exit 1)", "4 s, exit %s)" % ("1" * 5000)), run=run)
+
+    def test_sliced_member_reads_by_slice(self) -> None:
+        run, job, log = self.pair(500008)
+
+        def sliced(rc: int, *body: str) -> cl.SuiteResult:
+            foot = ["== failure summary (last 24 entries; full logs above)", "=== rc=1 4s",
+                    "##[error]Process completed with exit code 1."] if rc else ["=== rc=0 4s"]
+            text = _replace_suite_body(log, [
+                "=== bash modules/wharf-runs/tests/check.sh --shard landing", "== lanes: 1, printed as it runs",
+                "== lane 1 of 1: test_autofinish_run (printed as it runs)", "== test_autofinish_run", *body,
+                "  (test_autofinish_run: 4 s, exit %d)" % rc, "== lane 1 of 1 — exit %d, 4 s" % rc,
+                "== lanes: all ended in 4 s", *foot])
+            return cl.read_suite(_set_conclusion(job, "failure" if rc else "success"), text, run=run)
+
+        def end(which: str) -> str:
+            return "FAIL test_vendor: slice(s) %s failed (lines [k] above)" % which
+
+        def block(k: int, *exc: str) -> list[str]:
+            return ["[%d] %s" % (k, ln) for ln in (
+                "ERROR: test_b (t.B)", "-" * 70, "Traceback (most recent call last):", '  File "x.py", line 1', *exc,
+                "", "-" * 70, "Ran 2 tests in 1.0s", "", "FAILED (errors=1)", "a child's late output")]
+
+        # The same red under another slice count has the same keys, and a later green holds the case that failed.
+        red = block(2, "KeyError: 'k'")
+        one = sliced(1, red[0], "[1] test_a (t.A) ... ok", *red[1:], end("2 of 3"))
+        two = sliced(1, *block(5, "KeyError: 'k'"), "[4] test_a (t.A) ... ok", end("5 of 6"))
+        self.assertEqual((one.fails, one.oks), (two.fails, two.oks))
+        self.assertEqual(one.fails, {("test_autofinish_run", "test_b (t.B)"): 1})
+        green = sliced(0, "[1] test_a (t.A) ... ok", "[2] test_b (t.B) ... ok",
+                       "test_vendor: part 1 of 2, 3 slices, all passed")
+        self.assertLessEqual(set(one.fails), green.oks)
+        # A chained exception outside the block's own traceback is a case of its own.
+        chained = sliced(1, *block(2, "KeyError: 'k'", "", "During handling of the above exception, another exception occurred:",
+                                   "", "Traceback (most recent call last):", '  File "x.py", line 2', "ValueError: v"), end("2 of 3"))
+        self.assertIn(("test_autofinish_run", "Traceback: ValueError: v"), chained.fails)
+        # A crash outside unittest is keyed by its exception, so two different ones differ.
+        crash = [sliced(1, "[1] test_a (t.A) ... ok", "[2] Traceback (most recent call last):", '[2]   File "x.py", line 1',
+                        "[2] " + exc, end("2 of 3")).fails for exc in ("AssertionError: alpha broke", "KeyError: 'beta'")]
+        self.assertNotEqual(crash[0], crash[1])
+        # Each failed slice explains itself: one that died in silence is Unknown, alone or beside an explained one.
+        for silent in ("Killed", "SyntaxError: invalid syntax"):
+            for rows in ([end("2 of 3")], [*block(1, "KeyError: 'k'"), end("1 2 of 3")]):
+                with self.assertRaisesRegex(cl.Unknown, "does not explain its exit|no parsed failure cases"):
+                    sliced(1, "[3] test_a (t.A) ... ok", "[2] " + silent, *rows)
+        with self.assertRaisesRegex(cl.Unknown, "does not explain its exit"):
+            sliced(1, *block(1, "KeyError: 'k'"), end("1 3 of 3"))
+        # A slice cut off while it printed never takes in the next slice's lines, and noise before a kill explains nothing.
+        trace = ["Traceback (most recent call last):", '  File "x.py", line 1']
+        for cut, why in (
+            (["[1] " + ln for ln in trace] + ["[2] test_a (t.A) ... ok", end("1 of 2")], "malformed traceback"),
+            ([*block(1, "KeyError: 'k'")[:2], *("[2] " + ln for ln in [*trace, "KeyError: 'lost'"]), end("1 2 of 2")], "cut off"),
+            (["[2] " + ln for ln in [*trace, "KeyError: 'noise'", "test_b (t.B) ... ok"]] + [end("2 of 2")], "cut off"),
+            ([*block(2, "KeyError: 'k'"), "[2] test_c (t.C) ... ok", end("2 of 2")], "cut off"),
+        ):
+            with self.assertRaisesRegex(cl.Unknown, why):
+                sliced(1, *cut)
+        with self.assertRaisesRegex(cl.Unknown, "ambiguous slice framing"):
+            sliced(1, *block(1, "KeyError: 'k'"), end("1 of 3"), end("1 of 3"))
+
+    def test_missing_case_parser_is_unknown(self) -> None:
+        run, job, log = self.pair(500008)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(cl, "_CHECK_COMPARE", None), patch.object(cl, "__file__", folder + "/ci_log.py"), \
+                patch.dict(sys.modules):
+            sys.modules.pop("check_compare", None)
+            self.refused("could not be loaded", cl.read_suite, job, log, run=run)
+            Path(folder, "check_compare.py").write_text("def broken(:\n", encoding="utf-8")
+            self.refused("could not be loaded", cl.read_suite, job, log, run=run)
+
+    def test_duplicate_labels_and_normalization_preserves_distinct_paths(self) -> None:
+        # Duplicate labels keyed by member and occurrence; order matters.
+        run, job, log = self.pair(500006)
+        fjob = _set_conclusion(job, "failure")
+        dups = _replace_suite_body(log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard jobs",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: node test_hail (printed as it runs)",
+            "== node",
+            "  ok   shared label",
+            "  FAIL shared label: expected [0] got [1]",
+            "  FAIL shared label: expected [0] got [2]",
+            "  (node: 2 s, exit 1)",
+            "== test_hail",
+            "  FAIL shared label: expected [a] got [b]",
+            "  ok   shared label",
+            "  (test_hail: 2 s, exit 1)",
+            "== lane 1 of 1 — exit 1, 4 s",
+            "== lanes: all ended in 4 s",
+            "== failure summary (last 24 entries; full logs above)",
+            "[node]   FAIL shared label",
+            "[test_hail]   FAIL shared label",
+            "=== rc=1 4s",
+            "##[error]Process completed with exit code 1.",
+        ])
+        got = cl.read_suite(fjob, dups, run=run)
+        self.assertEqual(got.fails, {
+            ("node", "shared label #2"): 1,
+            ("node", "shared label #3"): 1,
+            ("test_hail", "shared label"): 1,
+        })
+        self.assertIn(("node", "shared label"), got.oks)
+        self.assertIn(("test_hail", "shared label #2"), got.oks)
+
+        # Path normalization: hosted work vs self-hosted _work, _temp (with/without tmp) before checkout,
+        # variable part only, and distinct paths sharing a suffix stay distinct.
+        hosted = "/h" "ome/runner/work"
+        norm = cl.ci_normalizer("acme/widget")
+        self.assertEqual(norm(hosted + "/widget/widget/modules/a/foo.py"), "<checkout>/modules/a/foo.py")
+        self.assertEqual(norm("/runner/actions-runner/_work/widget/widget/modules/a/foo.py"), "<checkout>/modules/a/foo.py")
+        self.assertEqual(norm(hosted + "/_temp/share.12345/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        self.assertEqual(norm(hosted + "/_temp/tmp/tmp.AbCd12/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/share.99999/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.XyZw99/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        self.assertEqual(norm("/tmp/tmp.J3wnyUynI4/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        self.assertEqual(norm("/var/tmp/run-42/sub/out.txt"), "<tmp>/*/sub/out.txt")
+        # Bare _temp / _temp/tmp (with or without trailing slash or delimiters) stay <tmp> / <tmp>/, never <tmp>/*.
+        self.assertEqual(norm(hosted + "/_temp/tmp"), "<tmp>")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp"), "<tmp>")
+        self.assertEqual(norm(hosted + "/_temp/tmp/"), "<tmp>/")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/"), "<tmp>/")
+        self.assertEqual(norm(hosted + "/_temp/"), "<tmp>/")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/"), "<tmp>/")
+        self.assertEqual(norm("temp root " + hosted + "/_temp/tmp/ missing"), "temp root <tmp>/ missing")
+        self.assertEqual(norm("temp root /runner/actions-runner/_work/_temp/tmp/ missing"), "temp root <tmp>/ missing")
+        self.assertEqual(norm(hosted + "/_temp/tmp;a"), "<tmp>;a")
+        self.assertEqual(norm(hosted + "/_temp/tmp;b"), "<tmp>;b")
+        self.assertNotEqual(norm(hosted + "/_temp/tmp;a"), norm(hosted + "/_temp/tmp;b"))
+        self.assertEqual(norm("`" + hosted + "/_temp/tmp`"), "`<tmp>`")
+        self.assertEqual(norm("`" + hosted + "/_temp/tmp/`"), "`<tmp>/`")
+        # Delimited temp paths (`, ;, }, >) keep trailing text distinct, and delimited bare checkout roots normalize.
+        self.assertEqual(norm("dir=/tmp/tmp.AAA;rc=1"), "dir=<tmp>/*;rc=1")
+        self.assertEqual(norm("dir=/tmp/tmp.BBB;rc=2"), "dir=<tmp>/*;rc=2")
+        self.assertNotEqual(norm("dir=/tmp/tmp.AAA;rc=1"), norm("dir=/tmp/tmp.BBB;rc=2"))
+        self.assertEqual(norm("got `/tmp/tmp.AAA`ok"), "got `<tmp>/*`ok")
+        self.assertEqual(norm("got `/tmp/tmp.BBB`fail"), "got `<tmp>/*`fail")
+        self.assertNotEqual(norm("got `/tmp/tmp.AAA`ok"), norm("got `/tmp/tmp.BBB`fail"))
+        self.assertEqual(norm("{/tmp/tmp.AAA}a"), "{<tmp>/*}a")
+        self.assertNotEqual(norm("{/tmp/tmp.AAA}a"), norm("{/tmp/tmp.BBB}b"))
+        self.assertEqual(norm("</tmp/tmp.AAA>a"), "<<tmp>/*>a")
+        self.assertNotEqual(norm("</tmp/tmp.AAA>a"), norm("</tmp/tmp.BBB>b"))
+        self.assertEqual(norm("worktree `" + hosted + "/widget/widget` dirty"), "worktree `<checkout>` dirty")
+        self.assertEqual(norm("worktree `/runner/actions-runner/_work/widget/widget` dirty"),
+                         "worktree `<checkout>` dirty")
+        self.assertEqual(norm("cwd=" + hosted + "/widget/widget; rc=1"), "cwd=<checkout>; rc=1")
+        self.assertEqual(norm("cwd=/runner/actions-runner/_work/widget/widget; rc=1"), "cwd=<checkout>; rc=1")
+        self.assertEqual(norm("{" + hosted + "/widget/widget}"), "{<checkout>}")
+        self.assertEqual(norm("<" + hosted + "/widget/widget>"), "<<checkout>>")
+        # Distinct paths sharing a suffix MUST NOT collide.
+        self.assertNotEqual(norm(hosted + "/_temp/tmp/tmp.AAA/dir1/same.py"),
+                            norm(hosted + "/_temp/tmp/tmp.BBB/dir2/same.py"))
+        self.assertNotEqual(norm(hosted + "/widget/widget/dir1/same.py"),
+                            norm(hosted + "/widget/widget/dir2/same.py"))
+        self.assertNotEqual(norm(hosted + "/widget/widget/sub/same.py"),
+                            norm(hosted + "/_temp/tmp/tmp.AAA/sub/same.py"))
+        self.assertNotEqual(norm("/opt/app/tmp/alpha/same.py"), norm("/opt/app/tmp/beta/same.py"))
+        self.assertNotEqual(norm(hosted + "/widget/widget/tmp/alpha/same.py"),
+                            norm(hosted + "/widget/widget/tmp/beta/same.py"))
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.AAA/work/widget/widget/same.py"),
+                         "<tmp>/*/work/widget/widget/same.py")
+        self.assertNotEqual(norm("/runner/actions-runner/_work/other/other/same.py"),
+                            norm("/runner/actions-runner/_work/widget/widget/same.py"))
+        # Nested `_work` segments under checkout or temp roots never cross outer roots or collide.
+        self.assertEqual(norm("/runner/actions-runner/_work/widget/widget/dir1/_work/_temp/a/same.py"),
+                         "<checkout>/dir1/_work/_temp/a/same.py")
+        self.assertEqual(norm(hosted + "/widget/widget/dir1/_work/_temp/a/same.py"),
+                         "<checkout>/dir1/_work/_temp/a/same.py")
+        self.assertNotEqual(norm("/runner/actions-runner/_work/widget/widget/dir1/_work/_temp/a/same.py"),
+                            norm("/runner/actions-runner/_work/_temp/tmp/tmp.BBB/same.py"))
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.AAA/dir1/_work/_temp/x/same.py"),
+                         "<tmp>/*/dir1/_work/_temp/x/same.py")
+        self.assertNotEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.AAA/dir1/_work/_temp/x/same.py"),
+                            norm("/runner/actions-runner/_work/_temp/tmp/tmp.BBB/dir2/_work/_temp/y/same.py"))
+        self.assertEqual(norm("/tmp/tmp.AAA/dir1/_work/_temp/x/same.py"), "<tmp>/*/dir1/_work/_temp/x/same.py")
+        self.assertNotEqual(norm("/tmp/tmp.AAA/dir1/_work/_temp/x/same.py"),
+                            norm("/tmp/tmp.BBB/dir2/_work/_temp/y/same.py"))
+        self.assertEqual(norm("/var/tmp/tmp.AAA/dir1/_work/_temp/x/same.py"), "<tmp>/*/dir1/_work/_temp/x/same.py")
+        self.assertEqual(norm("/runner/actions-runner/_work/widget/widget/sub/_work/widget/widget/same.py"),
+                         "<checkout>/sub/_work/widget/widget/same.py")
+        self.assertEqual(norm(hosted + "/widget/widget/sub/_work/widget/widget/same.py"),
+                         "<checkout>/sub/_work/widget/widget/same.py")
+        self.assertNotEqual(norm("/runner/actions-runner/_work/widget/widget/sub/_work/widget/widget/same.py"),
+                            norm("/runner/actions-runner/_work/widget/widget/same.py"))
+        self.assertEqual(norm("/__w/widget/widget/sub/_work/_temp/x/same.py"),
+                         "<checkout>/sub/_work/_temp/x/same.py")
+        self.assertEqual(norm("/work/widget/widget/sub/_work/_temp/x/same.py"),
+                         "<checkout>/sub/_work/_temp/x/same.py")
+        # `file:///` URIs normalize temp and checkout roots while non-`file://` URLs and `foo//tmp` stay untouched.
+        self.assertEqual(norm("clone failed for file:///runner/actions-runner/_work/_temp/tmp/tmp.AAA111/origin.git"),
+                         "clone failed for file://<tmp>/*/origin.git")
+        self.assertEqual(norm("clone failed for file:///runner/actions-runner/_work/_temp/tmp/tmp.BBB222/origin.git"),
+                         "clone failed for file://<tmp>/*/origin.git")
+        self.assertEqual(norm("file:///tmp/tmp.AAA111/bare.git"), "file://<tmp>/*/bare.git")
+        self.assertEqual(norm("file:///tmp/tmp.BBB222/bare.git"), "file://<tmp>/*/bare.git")
+        self.assertEqual(norm("file://" + hosted + "/widget/widget/repo.git"), "file://<checkout>/repo.git")
+        self.assertEqual(norm("file:///runner/actions-runner/_work/widget/widget/repo.git"),
+                         "file://<checkout>/repo.git")
+        self.assertEqual(norm("url='file:///runner/actions-runner/_work/_temp/tmp/tmp.AAA/r.git'"),
+                         "url='file://<tmp>/*/r.git'")
+        self.assertEqual(norm("https://example.invalid/tmp/tmp.AAA/x"), "https://example.invalid/tmp/tmp.AAA/x")
+        self.assertEqual(norm("https:///tmp/tmp.AAA/x"), "https:///tmp/tmp.AAA/x")
+        self.assertEqual(norm("xfile:///tmp/tmp.AAA/x"), "xfile:///tmp/tmp.AAA/x")
+        self.assertEqual(norm("foo//tmp/tmp.AAA/x"), "foo//tmp/tmp.AAA/x")
+        # Non-boundary prefixes (~, }, ), +, ]) before /tmp or /_work keep distinct paths distinct.
+        tilde_tmp, home_var_tmp = "~" "/tmp", "$" "{H" "OME}/tmp"
+        for a, b in (
+            (tilde_tmp + "/alpha/same.py", tilde_tmp + "/beta/same.py"),
+            (home_var_tmp + "/alpha/same.py", home_var_tmp + "/beta/same.py"),
+            ("$(pwd)/tmp/alpha/same.py", "$(pwd)/tmp/beta/same.py"),
+            ("/runner/actions-runner/_work/widget/widget/c++/tmp/alpha/same.py",
+             "/runner/actions-runner/_work/widget/widget/c++/tmp/beta/same.py"),
+            ("/runner/actions-runner/_work/widget/widget/c++/_work/_temp/alpha/same.py",
+             "/runner/actions-runner/_work/widget/widget/c++/_work/_temp/beta/same.py"),
+            ("http://[::1]/tmp/alpha/same.py", "http://[::1]/tmp/beta/same.py"),
+        ):
+            self.assertNotEqual(norm(a), norm(b), (a, b))
+        self.assertEqual(norm("/runner/actions-runner/_work/widget/widget/c++/tmp/alpha/same.py"),
+                         "<checkout>/c++/tmp/alpha/same.py")
+        self.assertEqual(norm("/runner/actions-runner/_work/widget/widget/c++/_work/_temp/alpha/same.py"),
+                         "<checkout>/c++/_work/_temp/alpha/same.py")
+        # Operator and opening-bracket delimiters (==, !=, (, [, |, {, <) terminate temp dirs and bare checkouts.
+        for suffix_a, suffix_b in (
+            ("==expected", "==other"),
+            ("!=expected", "!=other"),
+            ("(1)", "(2)"),
+            ("[0]", "[1]"),
+            ("|foo", "|bar"),
+            ("{a}", "{b}"),
+            ("<a>", "<b>"),
+        ):
+            self.assertEqual(norm("x /tmp/tmp.AAA" + suffix_a), "x <tmp>/*" + suffix_a)
+            self.assertNotEqual(norm("x /tmp/tmp.AAA" + suffix_a), norm("x /tmp/tmp.BBB" + suffix_b))
+            self.assertEqual(norm("x " + hosted + "/widget/widget" + suffix_a), "x <checkout>" + suffix_a)
+            self.assertEqual(norm("x /runner/actions-runner/_work/widget/widget" + suffix_a),
+                             "x <checkout>" + suffix_a)
+        # Comma-delimited temporary paths keep trailing comma-separated text distinct.
+        self.assertEqual(norm("status=/tmp/tmp.AAA,ok"), "status=<tmp>/*,ok")
+        self.assertEqual(norm("status=/tmp/tmp.BBB,fail"), "status=<tmp>/*,fail")
+        self.assertNotEqual(norm("status=/tmp/tmp.AAA,ok"), norm("status=/tmp/tmp.BBB,fail"))
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.AAA,foo"), "<tmp>/*,foo")
+        self.assertEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.BBB,bar"), "<tmp>/*,bar")
+        self.assertNotEqual(norm("/runner/actions-runner/_work/_temp/tmp/tmp.AAA,foo"),
+                            norm("/runner/actions-runner/_work/_temp/tmp/tmp.BBB,bar"))
+        self.assertEqual(norm("(/tmp/tmp.AAA, /tmp/tmp.BBB)"), "(<tmp>/*, <tmp>/*)")
+        # A redirect's `>` starts a path; text joined to a temporary name by \\n, &, #, ? or a non-ASCII character stays.
+        sh_work = "/runner/actions-runner/_work"
+        self.assertEqual(norm("cmd 2>/tmp/tmp.AAA/err"), "cmd 2><tmp>/*/err")
+        self.assertEqual(norm("cmd >" + sh_work + "/widget/widget/out"), "cmd ><checkout>/out")
+        for joined_a, joined_b in (("\\nwanted", "\\ngot"), ("&&foo", "&&bar"), ("#x", "#y"), ("?a", "?b"), ("…a", "…b")):
+            self.assertEqual(norm("x '/tmp/tmp.AAA" + joined_a + "'"), "x '<tmp>/*" + joined_a + "'")
+            self.assertNotEqual(norm("x '/tmp/tmp.AAA" + joined_a + "'"), norm("x '/tmp/tmp.BBB" + joined_b + "'"))
+        self.assertEqual(norm("in " + sh_work + "/widget/widget\\nfoo"), "in <checkout>\\nfoo")
+        # Whatever stands before a path, bar what may belong to a longer one, starts it: an escaped newline, -I, @, a quote.
+        for lead in ("'usage\\n", "a\\t", "cc -I", "@", "“", "!", "&"):
+            self.assertEqual(norm(lead + "/tmp/tmp.AAA/out"), lead + "<tmp>/*/out", lead)
+        for lead in ("$X", "*", "a-I", "…", "é", "%s", "\\"):
+            self.assertEqual(norm(lead + "/tmp/alpha/out"), lead + "/tmp/alpha/out", lead)
+        # The job's fixed folders under _temp keep their names; a longer name that starts alike is still a variable one.
+        fixed = "/h" "ome"
+        self.assertEqual(norm(sh_work + "/_temp" + fixed + "/.gitconfig"), "<tmp>" + fixed + "/.gitconfig")
+        self.assertEqual(norm(sh_work + "/_temp" + fixed), "<tmp>" + fixed)
+        self.assertEqual(norm(hosted + "/_temp/fetch-meter/.gitconfig"), "<tmp>/fetch-meter/.gitconfig")
+        self.assertEqual(norm(sh_work + "/_temp" + fixed + ".Ab12/x"), "<tmp>/*/x")
+        self.assertEqual(norm(sh_work + "/_temp/tmp" + fixed + "/x"), "<tmp>/*/x")
+        # ANSI color and extra spacing collapse while meaningful case differences stay distinct.
+        self.assertEqual(norm("\x1b[31mFAIL\x1b[0m  " + hosted + "/widget/widget/a.py"), "FAIL <checkout>/a.py")
+        self.assertNotEqual(norm("case A"), norm("case B"))
+
+        # End-to-end: hosted PR, self-hosted PR, and self-hosted nightly failures with runner paths and file:/// URIs match.
+        pr_run, pr_job, pr_log = self.pair(500008)
+        sh_run, sh_job, sh_log = self.pair(500026)
+        nt_run, nt_job, nt_log = self.pair(500021)
+        pr_red = _replace_suite_body(pr_log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+            "== test_autofinish_run",
+            "  ok   first",
+            "  FAIL broken in %s/widget/widget/a.py and %s/_temp/tmp/tmp.AAA111/sub/f" % (hosted, hosted),
+            "  FAIL temp root %s/_temp/tmp/ missing and worktree `%s/widget/widget` dirty" % (hosted, hosted),
+            "  FAIL clone failed for file://%s/_temp/tmp/tmp.AAA111/origin.git and file://%s/widget/widget/repo.git"
+            % (hosted, hosted),
+            "  FAIL nested %s/widget/widget/sub/_work/widget/widget/same.py and %s/widget/widget/dir1/_work/_temp/a/same.py"
+            % (hosted, hosted),
+            "  FAIL assert %s/widget/widget==expected and /tmp/tmp.AAA111!=other and %s/widget/widget/c++/tmp/alpha/x"
+            % (hosted, hosted),
+            "  (test_autofinish_run: 5 s, exit 1)",
+            "== lane 1 of 1 — exit 1, 5 s",
+            "== lanes: all ended in 5 s",
+            "== failure summary (last 24 entries; full logs above)",
+            "[test_autofinish_run]   FAIL broken",
+            "=== rc=1 5s",
+            "##[error]Process completed with exit code 1.",
+        ])
+        sh_red = _replace_suite_body(sh_log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+            "== test_autofinish_run",
+            "  ok   first",
+            "  FAIL broken in /runner/actions-runner/_work/widget/widget/a.py and "
+            "/runner/actions-runner/_work/_temp/tmp/tmp.CCC333/sub/f",
+            "  FAIL temp root /runner/actions-runner/_work/_temp/tmp/ missing and "
+            "worktree `/runner/actions-runner/_work/widget/widget` dirty",
+            "  FAIL clone failed for file:///runner/actions-runner/_work/_temp/tmp/tmp.CCC333/origin.git and "
+            "file:///runner/actions-runner/_work/widget/widget/repo.git",
+            "  FAIL nested /runner/actions-runner/_work/widget/widget/sub/_work/widget/widget/same.py and "
+            "/runner/actions-runner/_work/widget/widget/dir1/_work/_temp/a/same.py",
+            "  FAIL assert /runner/actions-runner/_work/widget/widget==expected and /tmp/tmp.CCC333!=other and "
+            "/runner/actions-runner/_work/widget/widget/c++/tmp/alpha/x",
+            "  (test_autofinish_run: 6 s, exit 1)",
+            "== lane 1 of 1 — exit 1, 6 s",
+            "== lanes: all ended in 6 s",
+            "== failure summary (last 24 entries; full logs above)",
+            "[test_autofinish_run]   FAIL broken",
+            "=== rc=1 6s",
+            "fetch-meter: wharf-runs-landing — tools 0.0 MB, suite 0.0 MB down; 0.2 MB up",
+            "fetch-meter: id=wharf-runs-landing tools=100 suite=200 up=300 flags=0",
+            "##[error]Process completed with exit code 1.",
+        ])
+        nt_red = _replace_suite_body(nt_log, [
+            "=== bash modules/wharf-runs/tests/check.sh --shard landing",
+            "== lanes: 1, printed as it runs",
+            "== lane 1 of 1: test_autofinish_run (printed as it runs)",
+            "== test_autofinish_run",
+            "  ok   first",
+            "  FAIL broken in /runner/actions-runner/_work/widget/widget/a.py and "
+            "/runner/actions-runner/_work/_temp/tmp/tmp.BBB222/sub/f",
+            "  FAIL temp root /runner/actions-runner/_work/_temp/tmp/ missing and "
+            "worktree `/runner/actions-runner/_work/widget/widget` dirty",
+            "  FAIL clone failed for file:///runner/actions-runner/_work/_temp/tmp/tmp.BBB222/origin.git and "
+            "file:///runner/actions-runner/_work/widget/widget/repo.git",
+            "  FAIL nested /runner/actions-runner/_work/widget/widget/sub/_work/widget/widget/same.py and "
+            "/runner/actions-runner/_work/widget/widget/dir1/_work/_temp/a/same.py",
+            "  FAIL assert /runner/actions-runner/_work/widget/widget==expected and /tmp/tmp.BBB222!=other and "
+            "/runner/actions-runner/_work/widget/widget/c++/tmp/alpha/x",
+            "  (test_autofinish_run: 7 s, exit 1)",
+            "== lane 1 of 1 — exit 1, 7 s",
+            "== lanes: all ended in 7 s",
+            "== failure summary (last 24 entries; full logs above)",
+            "[test_autofinish_run]   FAIL broken",
+            "=== rc=1 7s",
+            "fetch-meter: wharf-runs-landing — tools 0.0 MB, suite 0.0 MB down; 0.2 MB up",
+            "fetch-meter: id=wharf-runs-landing tools=100 suite=200 up=300 flags=0",
+            "##[error]Process completed with exit code 1.",
+        ])
+        pr_res = cl.read_suite(_set_conclusion(pr_job, "failure"), pr_red, run=pr_run)
+        sh_res = cl.read_suite(_set_conclusion(sh_job, "failure"), sh_red, run=sh_run)
+        nt_res = cl.read_suite(_set_conclusion(nt_job, "failure"), nt_red, run=nt_run)
+        self.assertEqual(pr_res.fails, nt_res.fails)
+        self.assertEqual(sh_res.fails, nt_res.fails)
+        self.assertEqual(pr_res.fails, {
+            ("test_autofinish_run", "broken in <checkout>/a.py and <tmp>/*/sub/f"): 1,
+            ("test_autofinish_run", "temp root <tmp>/ missing and worktree `<checkout>` dirty"): 1,
+            ("test_autofinish_run", "clone failed for file://<tmp>/*/origin.git and file://<checkout>/repo.git"): 1,
+            ("test_autofinish_run",
+             "nested <checkout>/sub/_work/widget/widget/same.py and <checkout>/dir1/_work/_temp/a/same.py"): 1,
+            ("test_autofinish_run",
+             "assert <checkout>==expected and <tmp>/*!=other and <checkout>/c++/tmp/alpha/x"): 1,
+        })
 
 
 if __name__ == "__main__":
