@@ -25,6 +25,15 @@
   drawn from a branch takes its text, figures and version from one commit, and a git read that fails stops it. A page
   update can still hide pending answers until S16 (keel-deploy-saves S12).
 
+- The lookout reads each page drawn with Approve, whether or not its doc asks anything, and gives each Save on it one
+  owner by one fresh read of origin, never by helm's poll. With a D-item open, a Save with words is the usual `save`
+  event, under main's key once main holds the doc, and an Approve waits. Where main holds the doc, or origin let its branch
+  go, the pass refuses the Approve on the page's receipt, or leaves the words on the page, with one card, under main's key
+  so the board keeps it once the pull request ends; with nothing open, an owner's priority no copy took is among those words. An origin or
+  `Routed:` lines that cannot be read end nothing: a Save the usual event has stays with it. Each `save` row in the
+  lookout's log now names the Saves it stands for. A Save still waiting two hours after it was made raises one
+  card. No pass takes a Save in from such a page yet, and no page shows the button (keel-approve-split S5).
+
 - The plan for keeping saved answers visible splits the publication guard into five steps. Under
   that design, a repeated Save needs an ordinary pull unless a commit proves prior intake.
   This revision changes the design only. Page updates can still hide pending answers.

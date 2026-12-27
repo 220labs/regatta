@@ -23,5 +23,9 @@ echo '{"uuid":"sp-1","url":"https://spacesheep.example/sp-1","is_update":true}'
 SH
 chmod +x "$T/bin/spacesheep"
 export MEMO_SHEEP_BIN="$T/bin/spacesheep" SPACESHEEP_KEY=ss_test APPROVE_T="$T"
-python3 "$D/approve.py" || exit 1
-python3 "$D/approve_tip.py" || exit 1
+cp -R "$T/config" "$T/config-events"   # approve.py takes a key away for one of its cases
+( python3 "$D/approve.py" && python3 "$D/approve_tip.py" ) & pull=$!   # one after the other: both read bin/deploys
+REGATTA_CONFIG="$T/config-events" python3 "$D/approve_events.py" > "$T/events.out" 2>&1; events=$?
+wait "$pull"; pull=$?
+cat "$T/events.out"
+[ "$pull" = 0 ] && [ "$events" = 0 ]

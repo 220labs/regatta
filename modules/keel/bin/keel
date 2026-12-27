@@ -18349,27 +18349,51 @@ def approve_text(text, today):
                      + ["", "**%s, %s (page):** approved" % (OWNER, today), ""])
 
 
-def approve_ground(top, branch, rel):
+def approve_ground(top, branch, rel, fetch_first=True, main_fetched=None):
     """What origin says of the doc before an Approve is judged: {"main": its text on main, or None, "dropped": whether
     origin let the branch go}. Stop where that cannot be told: a failed fetch, no origin, a branch it never held; or a
-    branch keel commits nothing on, asked last, since a doc main holds is answered from any checkout (R7)."""
+    branch keel commits nothing on, asked last, since a doc main holds is answered from any checkout (R7). FETCH_FIRST
+    false (a dry pass): read from the refs as last fetched. MAIN_FETCHED, a pass's {repo: why main was not fetched, or
+    None}: main is fetched once a repo, however many pages it has, and once more before a branch is called dropped, since
+    the doc may have landed in between."""
     if git(top, "remote", "get-url", "origin", check=False).returncode:
         raise Stop("the repo has no origin, so nothing says where the doc stands")
-    why = fetch(top, LANDED, timeout=SERVE_NET_TIMEOUT)
-    if why:
-        raise Stop(why)
-    main = "refs/remotes/origin/" + LANDED
-    if git(top, "ls-tree", "--name-only", main, "--", rel).stdout.strip():
-        return {"main": git(top, "show", "%s:%s" % (main, rel)).stdout, "dropped": False}
+    fetched, main = {} if main_fetched is None else main_fetched, "refs/remotes/origin/" + LANDED
+
+    def landed():
+        if fetch_first and str(top) not in fetched:
+            try:
+                fetched[str(top)] = fetch(top, LANDED, timeout=SERVE_NET_TIMEOUT)
+            except Stop as e:
+                fetched[str(top)] = str(e)
+        if fetched.get(str(top)):
+            raise Stop(fetched[str(top)])
+        if git(top, "ls-tree", "--name-only", main, "--", rel).stdout.strip():
+            text = git_bytes_text(top, "show", "%s:%s" % (main, rel))   # one doc that is no UTF-8 stops no pass
+            if text is None:
+                raise Stop("main's copy of the doc did not read")
+            return {"main": lf(text), "dropped": False}
+        return None
+
+    held = landed()
+    if held:
+        return held
     ref = "refs/remotes/origin/" + branch
-    seen = git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip() or git(
-        top, "for-each-ref", "--format=%(upstream) %(upstream:track)", "refs/heads/" + branch).stdout.strip() == ref + " [gone]"
-    why = fetch(top, branch, timeout=SERVE_NET_TIMEOUT)
+    tip = git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip()
+    seen = tip or git(top, "for-each-ref", "--format=%(upstream) %(upstream:track)",
+                      "refs/heads/" + branch).stdout.strip() == ref + " [gone]"
+    if fetch_first:
+        why = fetch(top, branch, timeout=SERVE_NET_TIMEOUT)
+    else:
+        why = None if tip else "branch %s is not on GitHub, as last fetched" % branch
     if why and not seen:
         raise Stop(why)
     if not why and not branch.startswith("claude/"):
         raise Stop("%s is no claude/* branch, the only kind a doc is answered on" % branch)
-    return {"main": None, "dropped": bool(why)}
+    if why and fetch_first:
+        fetched.pop(str(top), None)
+        held = landed()
+    return held or {"main": None, "dropped": bool(why)}
 
 
 def approve_verdict(sv, text, changed, ground, rel, branch):
@@ -23675,7 +23699,9 @@ LIVE_STATES = ("submitted", "working", "input-required", "idle", "auth-required"
 SETTLED = ("hailed", "left alone", "would dispatch", "card", "skipped", "own",     # an event done with
            "dispatching", "dispatched",   # once per answer: a run that failed to start is never retried
            "closed", "stopped", "would offer", "would close", "would stop",   # routed comments S4's page acts
-           "waking", "woke")   # lookout-realtime S6's wake: once per event, as a start
+           "waking", "woke",   # lookout-realtime S6's wake: once per event, as a start
+           "taken", "refused")   # keel-approve-split: a Save on a page drawn with Approve, ended by the pass
+APPROVE_SAVE = "approve-save"   # a Save on such a page that "The pass" of keel-approve-split owns, never main's `save`
 # Wake (lookout-realtime S6; R8, R9, R12; D3-A): on a host the overlay names in WAKE_KEY, an event no live session
 # takes goes to the doc's own session before a fresh run — resumed through `dispatch --start --resume` once its
 # process is gone, while its context is under WAKE_CEILING tokens; otherwise today's seed. A live one is hailed at any
@@ -26152,6 +26178,8 @@ def lookout_gone(ev, kind, row, dry):
     # the standing skipper for the conversation; the page keeps a Save)
     landed = branch == LANDED and kind in ("request", "answer")
     if branch == LANDED and kind == "save":   # never a seed `--beside main`: the page keeps it, as its comment says
+        if not dry:   # held, as above: the board's rung says so
+            page_saves_outcome(ev, "not taken in: a Save on a landed doc's page waits there", {})
         return lookout_card(ev, "a Save on a landed doc's page waits there; no run starts from it")
     if kind in ("answer", "talk", "request") and not branch.startswith("claude/") and not landed:   # a collaborator's: no run's (finish review, 2026-10-22)
         return lookout_card(ev, "not a claude/* branch: a run starts only on a session's own branch%s"
@@ -26351,7 +26379,7 @@ def pending_of(ev, row):
     so a retried event does not read the emptied page as a Save still waiting (S11 item 2)."""
     out = {k: ev.get(k) for k in ("doc", "kind", "id", "key", "keys", "at", "items", "skip", "sessions", "saved_by", "branch", "rel", "threads", "talk", "space",
                                   "label", "why_tier", "act", "cls", "said", "how", "offers", "questions", "starting_at",
-                                  "claim_run")}   # a stop carried by a gate keeps the run its claim names (the S4 fix)
+                                  "claim_run", "save_ats")}   # a stop carried by a gate keeps the run its claim names (the S4 fix)
     if row.get("plumb"):
         out["plumb"] = row["plumb"]
     return out
@@ -27089,8 +27117,12 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     new_read = dict(prev.get("read") or {})   # {doc key: its page's newest words at this host's last read}: said_at
     # an event not settled last pass (a working session, a refused hail) is tried again: the diff
     # that found it has moved on, and nothing else would bring it back
+    waited = []   # last pass's events of Approve pages: raised anew from the pin below, never carried (keel-approve-split S5)
     for ev in prev["pending"]:
         if only is not None and ev.get("doc") not in only:
+            continue
+        if ev.get("kind") == APPROVE_SAVE:
+            waited.append(ev)
             continue
         try:
             name = key_parts(ev["doc"])[0]
@@ -27183,6 +27215,7 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
     # — on a session's branch, seen within LOOKOUT_DAYS, as the pages read for a pin alone: a landing
     # carries `talking` onto main's pin, where no take clears it and no run may answer (re-review)
     talked = scope({k for k, p in pinned.items() if talks_on(k, p)})
+    keyless = set() if sheep_key() else {k.partition("@")[0] for k in routed}   # their pages' owners are not known either
     if routed and not sheep_key() and only is not None:   # the full pass cards it; a one-doc pass reads no page either
         routed = {}
     elif routed and not sheep_key():
@@ -27202,9 +27235,27 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             page_key[(key_parts(k)[0], key_parts(k)[2], v["space"])] = k
         except Stop:
             pass
+    # keel-approve-split R8: the pages drawn with Approve are drained too, and those with a Save that still waits. A landed
+    # doc's page stays its branch's key's until that pin reads `moved_to`: `unadopted`, {main's key: the branch's}, so its
+    # room is drained once, into the pin that holds its cursor
+    approve = approve_pages(pinned) | {ev["doc"] for ev in waited}
+    unadopted = {}
+    for k, v in routed.items():
+        was_key = "%s@%s:%s" % (key_parts(k)[0], v["landed"], key_parts(k)[2]) if v.get("landed") else None
+        was_pin = pinned.get(was_key) or {}
+        if was_key in approve and was_pin.get("space") == v["space"] and not was_pin.get("moved_to"):
+            unadopted[k] = was_key
+    beside = set()
+    if only is not None:   # a pass named for main's key has the page of the branch's, adopted or not: a `save` waiting there keeps its Save
+        beside = {b for m, b in unadopted.items() if m in only} | {
+            (pinned.get(m) or {}).get("adopted_from") for m in only & approve} - {None}
+        events += [dict(ev, top=tops.get(key_parts(ev["doc"])[0]), view=None) for ev in prev["pending"]
+                   if ev.get("kind") == "save" and ev["doc"] in beside - set(only)]
+    main_fetched, raised, passed_on = {}, set(), {}
     # page_key reads every routed doc (a page's owner is a key of the same repo and path, outside `only` by branch,
     # which the keyed scan holds too); the pages read are scoped
-    for key in sorted(scope(set(asks) | talked | set(routed))):
+    # (a one-doc pass named for main's key reads the page it has not adopted under the branch's)
+    for key in sorted(scope(set(asks) | talked | set(routed) | approve) | {b for m, b in unadopted.items() if scope({m})}):
         pin = pinned.get(key)
         if key in routed and not (pin and pin.get("space")) and routed[key].get("landed"):
             # a landed doc this host's deploy on main has not adopted yet (adopt_page): the branch's pin, its
@@ -27227,7 +27278,7 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             if (not pin.get("space") and routed[key]["space"] != pin.get("old_space")
                     and routed[key]["space"] not in (pin.get("let_go") or [])):
                 pin = dict(pin, space=routed[key]["space"], from_line=True)
-        if not (pin and pin.get("space")):
+        if not (pin and pin.get("space")) and not (key in approve and pin and pin.get("saves")):   # (M19: Saves of a lost page)
             continue
         if key not in routed:
             # a talked or asked key too: another checkout's Team pin under a shared folder-name key is never read
@@ -27239,38 +27290,80 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
             except Stop:
                 continue
         try:
-            owner = page_key.get((key_parts(key)[0], key_parts(key)[2], pin["space"]))
+            owner = page_key.get((key_parts(key)[0], key_parts(key)[2], pin.get("space")))
         except Stop:
             owner = None
-        if owner and owner != key:
+        if owner and owner != key and unadopted.get(owner) != key:
             notes.append("%s: its page %s is routed to %s, read under that key" % (key, pin["space"], owner))
+            passed_on[key] = "its page is read under %s" % owner
             continue
         if fails >= 3:
             notes.append("spacesheep: 3 failures in a row — the other pages wait for the next pass")
             break
         name, branch, rel = key_parts(key)
         top = tops.get(name)
-        if key in asks:   # a page read for its talk alone is never written to (re-review)
+        if key in unadopted:   # main's pin may hold Saves of a page of its own, given up for this one
+            pin = dict(pin, saves=(pinned.get(key) or {}).get("saves") or [])
+        if key in asks or key in approve:   # a page read for its talk alone is never written to (re-review)
+            undrained, began = None, time.monotonic()
+            unread = "the Routed: lines of its repo were not read" if name in unrouted | keyless else None   # another key's page, maybe
+            asked = key in asks or any(b == key and m in asks for m, b in unadopted.items())   # main's key leaves its drain to this one
             try:  # a dry run drains too: it moves the room's Saves into the pin, as the 6-hour drain does
-                drain_saves(mcp(), key, pin["space"], row=pin_row(key, pin))
-                mcp_box[1] += 1
-                fails = 0
-                pin = dict(pin, **(pins().get(key) or {}))   # a page read from its line keeps its space
+                if unread and not asked:
+                    raise Stop(unread)
+                # (a page of main's own, which the line's never replaces, is no other key's to drain: line_first)
+                if pin.get("space") and not (key in unadopted and pin["space"] == routed[key]["space"]):
+                    drain_saves(mcp(), key, pin["space"], row=pin_row(key, pin))
+                    mcp_box[1] += 1
+                    fails = 0
+                    pin = dict(pin, **(pins().get(key) or {}))   # a page read from its line keeps its space
             except Exception as e:  # Stop, a refused call: this page waits for the next pass
+                undrained = "its page did not answer (%s)" % str(e)[:120]
                 notes.append("%s: not drained (%s)" % (key, str(e)[:120]))
-                fails += 1
+                # a page read for its Approve alone counts where it was slow: finished docs' deleted pages, refused at once,
+                # would end every pass before the pages after them
+                fails += asked or not unread and (key in talked or key in routed) or time.monotonic() - began > 5
+            read = {}
+            if key in approve and pin.get("saves"):
+                read = {"why": unread} if unread and not asked else \
+                    approve_read(top, branch, rel, undrained, not dry, main_fetched, pin["saves"])
             # the newer of origin's tip and the local branch: every host raises Save events, and a host's
             # local branch may be behind origin's, or absent (the S3 second landing review's item 9); a
             # Save taken in here and not pushed yet leaves it ahead
             gd, tip = newer_tip(top, branch) if top else (None, None)
-            text = git(gd, "show", "%s:%s" % (tip, rel), check=False).stdout if top else ""
+            # one doc that is no UTF-8 ends no pass, and none of its odd bytes reaches the log
+            text = lf(git_bytes_text(gd, "show", "%s:%s" % (tip, rel)) or "").encode("utf-8", "surrogateescape").decode(
+                "utf-8", "replace") if top else ""
             seamed = team_seamed(pin.get("saves") or [], key, pin, top, text=text or None)   # one held raw (S6)
             try:
                 team_keep(key, seamed)
             except OSError as e:   # the pass goes on with what it has: the next one puts it back again
                 notes.append("%s: its Saves' doc form not kept (%s)" % (key, str(e)[:120]))
-            lacking = [sv for sv in seamed if text and save_lacks(sv, text)]
-            if lacking:
+            groups = [(key, branch, text, seamed)]
+            if key in approve:   # each Save to one owner, by one read of origin: the pass's own event, or main's `save`
+                had = [e for e in events if e["doc"] in (key, pin.get("adopted_from")) and e["kind"] == "save" and not save_pushed(e)]
+                mine, theirs, landed_saves, restated = approve_split(key, pin, seamed, top, branch, rel, read, text, had)
+                if unread:   # an answer goes to main's `save` all the same; nothing is ended in the name of a key that may have lost the page
+                    mine = [dict(ev, read={"why": unread}) for ev in mine]
+                # a landed doc's go under main's key, where main's rules card them and start nothing off the branch
+                groups = [(key, branch, read["text"] if read.get("ended") and not read.get("beside") else text, theirs),
+                          ("%s@%s:%s" % (name, LANDED, rel), LANDED, read.get("text"), landed_saves)]
+                moved = [save_mark(sv, pin) for sv in landed_saves if branch != LANDED] + [tuple(ev["save_ats"][0]) for ev in mine]
+                if read.get("why"):   # a failed read moves nothing: the older Save stays its `save`'s
+                    restated = []
+                moved += [mark for mark, by in restated if by in moved]
+                every = moved + [save_mark(sv, pin) for sv in landed_saves + theirs]   # (an adopted page's Saves left its branch's key whole)
+                every += [mark for mark, by in restated if by in every]
+                for ev in [e for e in had if any(save_covered(e, m) for m in (moved if e["doc"] == key else every))]:   # carried from when a D-item was open
+                    events.remove(ev)
+                    approve_unsaid(ev, "the doc changed on origin: its Save is another event's now", dry)
+                events += mine
+                raised |= {(key, ev["id"]) for ev in mine}
+                passed_on[key] = "the Save is a `save` event's now, or the doc or a newer Save holds its words"
+            for doc, on, text, saves in groups:
+                lacking = [sv for sv in saves if text and save_lacks(sv, text)]
+                if not lacking:
+                    continue
                 # every Save is taken in, whoever saved it; who did is recorded with it (the owner on S3's
                 # D1, 2026-10-21: "Every save taken in, just record who made it")
                 by = sorted({viewer_name(save_viewer(sv)) for sv in lacking})
@@ -27278,20 +27371,24 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
                 seq = max(int(sv.get("seq") or 0) for sv in lacking)
                 newest = [sv for sv in lacking if int(sv.get("seq") or 0) == seq]
                 # by space too: a page redeployed to a new space counts seq from 1 again (M19)
-                events.append({"doc": key, "kind": "save", "id": "save:%s:%d" % (pin["space"][:8], seq),
-                               "key": event_key("save", pin["space"], seq),
+                # (main's key, its page not adopted: its pin's own Saves count seq apart from those the branch's key raises)
+                space = (newest[0].get("space") if key in unadopted else None) or pin.get("space") or lacking[0].get("space") or ""
+                events.append({"doc": doc, "kind": "save", "id": "save:%s:%d" % (space[:8], seq),
+                               "key": event_key("save", space, seq),
                                # every Save it stands for, for the pass's outcome lines (page_saves_outcome)
-                               "space": pin["space"], "seqs": sorted({int(sv.get("seq") or 0) for sv in lacking}),
+                               "space": space, "seqs": sorted({int(sv.get("seq") or 0) for sv in lacking}),
                                # keyed: two Saves of one seq (M19), one with no time, never compare None with a time (round 2)
                                # and the space each was drained from (M19 carries one from a lost space)
                                "save_ats": sorted(([int(sv.get("seq") or 0), epoch(str(sv.get("at") or "")),
-                                                    sv.get("space") or pin["space"]] for sv in lacking),
+                                                    sv.get("space") or space] for sv in lacking),
                                                   key=lambda p_: (p_[0], p_[1] or 0)),
                                # the newest of them: a save that survived an older space (M19) may share the seq,
                                # and the pin's order is held-then-new (the build review, 2026-11-22)
                                "at": max([epoch(str(sv.get("at") or "")) or 0 for sv in newest] or [0]) or None,
-                               "items": items, "skip": None, "sessions": [], "top": top, "branch": branch, "rel": rel,
+                               "items": items, "skip": None, "sessions": [], "top": top, "branch": on, "rel": rel,
                                "saved_by": by, "view": None})
+        if not pin.get("space") or (owner and owner != key) or not (key in asks or key in talked or key in routed):
+            continue   # read for its Approve alone: its comments are the other key's, or nobody's to act on
         try:
             threads = comment_threads(sheep_comments(mcp(), mcp().key, pin["space"]), sent=pin.get("sent"),
                                       team=team_read(pin, top, key))
@@ -27366,6 +27463,22 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
                 "top": top, "branch": branch, "rel": rel, "view": None, "threads": ids, "space": pin["space"],
                 "talk": talk_quote([t for t in threads if t["id"] in ids], pin, text), "keys": thread_keys(threads, ids, owner=False)},
                 **said_at(said_key(threads, ids, owner=False), last_read)))
+    still = []
+    try:
+        now_pins = pins_strict() if waited else {}
+    except Stop:   # a map that does not read says of no Save that it is gone
+        now_pins = None
+    for ev in waited:   # not raised again: its Save is gone or another key's or event's now, or its page was not read this pass
+        if (ev["doc"], ev["id"]) in raised:
+            continue
+        if now_pins is None:
+            still.append(ev)
+        elif not approve_save_of(ev, now_pins.get(ev["doc"]) or {}):
+            approve_unsaid(ev, "the Save has left the pin", dry)
+        elif ev["doc"] in passed_on:
+            approve_unsaid(ev, passed_on[ev["doc"]], dry)
+        else:
+            still.append(ev)
     # the prune is the full pass's alone (the skipper on the landing's D1, 2026-11-21: A): a one-doc pass keeps
     # every key of its scope as the file had it unless it read that key. A landed doc's branch key is read by
     # the full pass under main's key, as its baseline, before this prune drops it; a one-doc pass named for the
@@ -27396,7 +27509,8 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None):
                 new_open[key] = rec
         except Stop:
             continue
-    return events, {"open": new_open, "comments": new_comments, "pending": [], "read": new_read}
+    return events, dict({"open": new_open, "comments": new_comments, "pending": still, "read": new_read},
+                        **({"beside": sorted(beside)} if only is not None else {}))   # (lookout_merge's, never in the file)
 
 
 def lookout_merge(prev, new, only):
@@ -27407,7 +27521,8 @@ def lookout_merge(prev, new, only):
     ids = {(q.get("doc"), q.get("id")) for q in new["pending"]}   # a sibling's start carried back (lookout_collect)
     return {"open": dict({k: v for k, v in prev["open"].items() if k not in only}, **new["open"]),
             "comments": dict({k: v for k, v in prev["comments"].items() if not mine(k)}, **new["comments"]),
-            "pending": [q for q in prev["pending"] if q.get("doc") not in only and (q.get("doc"), q.get("id")) not in ids]
+            "pending": [q for q in prev["pending"] if q.get("doc") not in only and (q.get("doc"), q.get("id")) not in ids
+                        and not (q.get("kind") == "save" and q.get("doc") in (new.get("beside") or ()))]
                        + new["pending"],
             "read": dict({k: v for k, v in (prev.get("read") or {}).items() if not mine(k)}, **(new.get("read") or {})),
             "team": sorted({k for k in prev.get("team") or [] if k not in only} | set(new.get("team") or []))}
@@ -27565,7 +27680,7 @@ def log_sig(r):
     `elsewhere_since` set on a GATED-to-GATED change, is a change (the S3 second landing review's item 2:
     the late card never reached the board, and queued → elsewhere → none seeded beside the queue's run)."""
     return (r.get("action"), r.get("target"), bool(r.get("card")), r.get("elsewhere_since"), r.get("gated_since"),
-            r.get("dark_on"))   # a dark host is kept on the rows (last_row): a dark wait after a like gate is logged
+            r.get("dark_on"), r.get("wait"))   # a dark host is kept on the rows (last_row): a dark wait after a like gate is logged
 
 
 def owner_ttl():
@@ -27809,6 +27924,250 @@ def left_origin(top: object, branch: str) -> bool:
         return False
 
 
+# keel-approve-split's pass (docs/keel-approve-split-2026-12-24.md, "The pass"): what the lookout does with a Save on a page
+# drawn with Approve. S5 builds its first two rows, and waits on the rest.
+
+def approve_read(top, branch, rel, undrained, fetch_first, main_fetched, saves):
+    """One read of origin for one page: {"ground": approve_ground's, "ended": main holds the doc or origin let its branch go,
+    "text": the doc there, "open": the D-items open in it}, or {"why", and "wait", a word for its kind} where it
+    cannot be told. A page UNDRAINED for a reason still ends by what origin says: its server may have let it go for good.
+    Never asks.json or helm's mirror, which one poll writes and may both be older. A dropped branch is read at its last
+    tracking ref, and with none nothing is open. "beside": where main holds the doc and its branch went on, the D-items
+    open on the branch's copy, unless main held that copy once. An unread branch origin never had is judged on the
+    copy here, its only one, and one no Approve is taken on (no claude/* branch) on its tracking ref: main's rules have its
+    answers."""
+    if not top or not Path(top).is_dir():
+        return {"why": "no checkout of its repo on this host", "wait": "read:repo"}
+    ref = "refs/remotes/origin/" + branch
+
+    def copy(at):
+        text = git_bytes_text(top, "show", "%s:%s" % (at, rel))
+        if text is None and git(top, "rev-parse", "-q", "--verify", at, check=False).returncode == 0 \
+                and git(top, "ls-tree", "--name-only", at, "--", rel).stdout.strip():
+            raise Stop("the doc at %s did not read" % at)
+        return lf(text or "")
+
+    try:
+        ground = approve_ground(top, branch, rel, fetch_first=fetch_first, main_fetched=main_fetched)
+        beside = set()
+        if ground["main"] is not None and branch != LANDED and not all(is_approve(sv) for sv in saves) \
+                and not (fetch_first and fetch(top, branch, timeout=SERVE_NET_TIMEOUT)):
+            was = git(top, "rev-parse", "-q", "--verify", "%s:%s" % (ref, rel), check=False).stdout.strip()
+            if was and not git(top, "--literal-pathspecs", "log", "-1", "--format=%H", "--find-object=" + was,
+                               "refs/remotes/origin/" + LANDED, "--", rel).stdout.strip():
+                beside = _doc_open_d(copy(ref))
+        text = copy(ref) if ground["main"] is None else ground["main"]
+    except Stop as e:
+        pushed = git(top, "rev-parse", "-q", "--verify", ref, check=False).returncode == 0 or git(
+            top, "for-each-ref", "--format=%(upstream)", "refs/heads/" + branch, check=False).stdout.strip() == ref
+        out = {"why": undrained or str(e), "wait": "read:page" if undrained else "read:origin"}
+        if pushed and branch.startswith("claude/"):
+            return out
+        try:
+            return dict(out, open=_doc_open_d(copy(ref if pushed else "refs/heads/" + branch)))
+        except Stop:
+            return out
+    ended = ground["main"] is not None or ground["dropped"]
+    if undrained and not ended:   # what is open is origin's word all the same: an answer on the pin is main's `save`
+        return {"why": undrained, "wait": "read:page", "open": _doc_open_d(text)}
+    return {"ground": ground, "ended": ended, "text": text, "open": _doc_open_d(text), "beside": beside}
+
+
+def _doc_open_d(text):
+    """The D-items of the doc that are open. One that does not parse asks nothing: no event could answer it."""
+    try:
+        lines, items, _ = parse(text)
+    except Stop:
+        return set()
+    return {it["id"] for it in items if not answered(it, lines)}
+
+
+def save_mark(sv, pin):
+    """(seq, time, space) of a Save, as an event's `save_ats` names it."""
+    return int(sv.get("seq") or 0), epoch(str(sv.get("at") or "")), sv.get("space") or pin.get("space") or ""
+
+
+def save_covered(r, mark):
+    """Whether the `save` event or row R stands for the Save of that save_mark: by its `save_ats`, else (written before
+    rows held them) by its id's space and newest seq, for a Save made before it."""
+    if r.get("save_ats"):
+        return mark in {tuple(a) for a in r["save_ats"]}
+    m = re.fullmatch(r"save:(.*):(\d+)", str(r.get("id") or ""))
+    return bool(m) and m[1] == mark[2][:8] and mark[0] <= int(m[2]) and (mark[1] or 0) <= float(r.get("ts") or now_ts())
+
+
+def approve_split(key, pin, saves, top, branch, rel, read, text, carried):
+    """(events, saves, landed, restated): the APPROVE_SAVE events of the page's untaken SAVES, one each; the Saves left to main's
+    `save` on the branch; those left to it on main; and (mark, mark of the newest that says it again) of each Save a newer
+    one stands for. Main's are the ones with words while a D-item is open; never two
+    owners for one. A Save with nothing the doc lacks, one a newer Save says again, or one a settled `save` covered while an item was open, is
+    over: none.
+    A failed read moves nothing: a Save a CARRIED `save` stands for stays that event's, and the rest are judged on TEXT,
+    the copy here."""
+    last = {}
+    for r in pass_rows():
+        if r.get("event") == "save" and r.get("doc") in (key, pin.get("adopted_from"), "%s@%s:%s" % (key_parts(key)[0], LANDED, rel)):
+            last[(r["doc"], r.get("id"))] = r
+    settled = [r for r in last.values() if r.get("action") in SETTLED]
+    held = text if read.get("why") else read.get("text") or ""
+    mine, theirs, landed, restated = [], [], [], []
+    for n, sv in enumerate(saves):
+        mark, words = save_mark(sv, pin), not is_approve(sv)
+        again = [save_mark(x, pin) for x in saves[n + 1:] if _save_restated(sv, x)] if words else []
+        if again:
+            restated.append((mark, again[-1]))
+            continue
+        if read.get("why") and any(save_covered(ev, mark) for ev in carried):
+            continue
+        if words and read.get("beside") and read["beside"] & set(save_items(sv, text)):
+            theirs.append(sv)
+            continue
+        if read.get("open") and (words or not read.get("ended") and save_lacks(sv, text)):
+            (landed if read.get("ended") and read["ground"]["main"] is not None else theirs).append(sv)
+            continue
+        if words and (any(save_covered(r, mark) for r in settled) or not save_lacks(sv, held)
+                      and not _save_moves_priority(sv, saves, top, branch, rel, held, read.get("ended"))):
+            continue
+        mine.append({"doc": key, "kind": APPROVE_SAVE, "id": approve_save_id(mark[2], sv), "space": mark[2], "at": mark[1],
+                     "save_ats": [list(mark)], "items": [], "skip": None, "sessions": [], "top": top,
+                     "branch": branch, "rel": rel, "saved_by": [viewer_name(save_viewer(sv))], "view": None, "read": read})
+    return mine, theirs, landed, restated
+
+
+def _save_restated(sv, later):
+    """Whether LATER, a newer Save of the same viewer's on the same page, holds each thing SV says, or another word in its
+    place: a page sends all it holds each time, so SV is nobody's last word."""
+    a, b = sv.get("data"), later.get("data")
+    if not (isinstance(a, dict) and isinstance(b, dict)) or is_approve(later) \
+            or (save_viewer(sv), sv.get("space")) != (save_viewer(later), later.get("space")):
+        return False
+
+    def said(d):
+        items = d.get("items") if isinstance(d.get("items"), dict) else {}
+        return ({q for q, v in items.items() if isinstance(v, str) and v.strip()}
+                | {("note", str(c.get("text") or "").strip()) for c in d.get("comments") or [] if isinstance(c, dict)})
+    return said(a) <= said(b) and str(a.get("feedback") or "").strip() in str(b.get("feedback") or "") \
+        and bool(b.get("priority") or not a.get("priority"))
+
+
+def _save_moves_priority(sv, saves, top, branch, rel, text, ended):
+    """Whether the owner asks by this Save, the newest of SAVES that asks for one, for a priority TEXT does not show. Judged
+    as a pull would, on the branch's own ref, whatever main holds. ENDED, no pull comes: a word whose page's commit no ref
+    holds (a landing rewrites the branch, or its refs are gone) counts too, so it is carded, not lost; one main's copy showed
+    since the Save was taken in elsewhere."""
+    asked = [(epoch(str(x.get("at") or "")) or 0, x.get("seq") or 0, w, x is sv) for x in saves
+             if isinstance(x.get("data"), dict) and not is_approve(x) and owner_viewer(save_viewer(x))
+             for w in [priority_word(x["data"].get("priority"))] if w]
+    since, _, word, newest = max(asked, key=lambda a: a[:2], default=(0, 0, None, False))
+    if not newest or not top or word == doc_priority(text.split("\n")):
+        return False
+    try:
+        ref = next((r for r in ("refs/remotes/origin/" + branch, "refs/heads/" + branch)
+                    if git(top, "rev-parse", "-q", "--verify", r, check=False).returncode == 0), None)
+        if ref and page_in_history(top, ref, rel, sv["data"].get("sha")):
+            if not saves_priority([sv], top, ref, rel):
+                return False
+        elif not ended:
+            return False
+        return not ended or word not in {priority_at(top, c, rel) for c in git(
+            top, "--literal-pathspecs", "log", "--format=%H", *(["--since=@%d" % since] if since else []),
+            "refs/remotes/origin/" + LANDED, "--", rel).stdout.split()}
+    except Stop:
+        return False
+
+
+def approve_save_id(space, sv):
+    return "%s:%s" % (APPROVE_SAVE, save_event_id(space, sv)[:16])
+
+
+def approve_save_of(ev, pin):
+    """The Save the event stands for, or None once it has left the pin."""
+    return next((sv for sv in pin.get("saves") or []
+                 if approve_save_id(sv.get("space") or pin.get("space") or "", sv) == ev["id"]), None)
+
+
+def approve_unsaid(ev, why, dry):
+    """Closes the card of an event this pass raises no more, by a row with none. It settles nothing: the Save may be another
+    event's for now, and come back."""
+    if not dry and last_row(ev).get("card"):
+        lookout_log({"doc": ev["doc"], "id": ev["id"], "event": ev["kind"], "items": ev.get("items") or [],
+                     "host": lookout_host()[0], "action": "waiting", "why": why, "ts": now_ts()})
+
+
+def lookout_approve(ev, here, dry):
+    """The row of the pass an APPROVE_SAVE event takes, on the read of origin that raised it: never a wake, a hail or a run.
+    A wait's clock is the Save's own, so one card comes two hours after it was made."""
+    sv, read = approve_save_of(ev, pins().get(ev["doc"]) or {}), ev["read"]
+    if sv is None:
+        return {"action": "waiting", "why": "the Save has left the pin"}   # never settled: pins() answers a map that does not read as an empty one
+    if read.get("why"):
+        return _approve_waits(ev, sv, read.get("wait") or "read:routed", read["why"])
+    if read["ended"]:
+        return _approve_refuse_row1(ev, sv, here, dry)
+    if read["open"]:
+        return _approve_waits(ev, sv, "open", "a D-item is open on the doc again, and it waits for the answer")
+    return _approve_waits(ev, sv, "take", "no pass takes a Save in from this page yet; a session's keel sheep pull --write does")
+
+
+def _approve_waits(ev, sv, wait, why):
+    """lookout_waits for a Save of the pass's, whose card claims nothing of a session, as none was looked for. WAIT names the
+    reason: a changed one is a new row (log_sig), so the card says what holds the Save now."""
+    since = float(ev["at"] or last_row(ev).get("gated_since") or now_ts())
+    late = "card" if now_ts() - since >= owner_ttl() else "why"
+    return {"action": GATED, "gated_since": since, "wait": wait, late: "%s: %s waits — %s%s" % (
+        ev["doc"], "an Approve" if is_approve(sv) else "a Save", why,
+        ", for over %dh (tried again each pass)" % (owner_ttl() // 3600) if late == "card" else "")}
+
+
+def _approve_refuse_row1(ev, sv, here, dry):
+    """Row 1: main holds the doc, or origin let its branch go. An Approve is refused on the page's receipt and leaves the pin;
+    other words stay on the page. Nothing is written, pushed or redrawn, and there is one card (_approve_main_card).
+    The rows come before the pin lets the Save go, and the page last: a pass cut short refuses it again, never silently."""
+    ground = ev["read"]["ground"]
+    if is_approve(sv):
+        verdict, why = approve_verdict(sv, "", False, ground, ev["rel"], ev["branch"])
+        if dry:
+            return {"action": "would refuse", "verdict": verdict, "why": why}
+        said = why if approve_alone(sv) else why + " The words saved with it were not taken in: they are in the pin's `refused_saves`."
+        page = pins().get(ev["doc"]) or {}
+        space, done = page.get("space"), (sv.get("seq"), sv.get("at"))
+        receipt = {"at": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "saves": [], "what": "nothing", "kept": [],
+                   "refused": [{"saved": str(sv["data"].get("savedAt") or ""), "why": said, "approve": True}]}
+        if ev["read"]["text"]:   # else the page keeps the word it shows
+            receipt["priority"] = doc_priority(ev["read"]["text"].split("\n"))
+        words = [] if approve_alone(sv) else [dict(sv, why=why)]
+        approve_log(ev["doc"], ev["space"], [(sv, verdict, why)])
+        row = dict(_approve_main_card(ev, said, here, dry), verdict=verdict)
+        update_pin(ev["doc"], lambda p: dict(
+            p, saves=[s for s in p.get("saves") or [] if (s.get("seq"), s.get("at")) != done], receipt=receipt,
+            refused_saves=((p.get("refused_saves") or []) + words)[-10:]))
+        if space and space != page.get("old_space") and space not in (page.get("let_go") or []):
+            try:
+                print("  receipt: %s" % push_receipt(Mcp(sheep_key()), space, receipt))
+            except Exception as e:   # cq: broad-except Stop, or a truncated answer: the pin holds it, and the page's next deploy shows it
+                print("  receipt: not pushed to the page (%s)" % e)
+        page_saves_outcome(ev, "", {"taken": [], "refused": [{"seq": sv.get("seq"), "at": ev["at"], "space": ev["space"], "why": said}]})
+        return row
+    if not dry:   # held: the board stops reading them answered
+        page_saves_outcome(ev, "not taken in: main holds the doc, or its branch is gone", {})
+    return _approve_main_card(ev, "words saved on the page are left there: %s" % (
+        "main holds the doc" if ground["main"] is not None else "its branch is no longer on GitHub"), here, dry)
+
+
+def _approve_main_card(ev, why, here, dry):
+    """The one card of a Save ended off its branch, and the event's row: the card is a row of its own under main's key, as
+    helm drops a branch's cards once its PR ends, and the branch's row says `refused`. An event of main's own key has one
+    row for both: gated until the caller is done, as a settled one would end the event with the Save still on the pin."""
+    main_key, card = "%s@%s:%s" % (key_parts(ev["doc"])[0], LANDED, ev["rel"]), "%s — %s" % (ev["doc"], why)
+    if not dry:
+        lookout_log({"doc": main_key, "id": ev["id"], "event": ev["kind"], "items": [], "host": here,
+                     "action": GATED if ev["doc"] == main_key else "card",
+                     "card": card, "from_doc": ev["doc"], "saved_by": ev["saved_by"], "ts": now_ts()})
+        if ev["doc"] != main_key:
+            return {"action": "refused", "why": why}
+    return {"action": "card", "card": card, "why": why}
+
+
 def lookout_act(ev, here, runs, dry):
     """One event → its row: the host rule (run_where), the wait lock, the Save taken in, the session, the act."""
     row = {"doc": ev["doc"], "id": ev["id"], "event": ev["kind"], "items": ev["items"], "host": here}
@@ -27823,6 +28182,10 @@ def lookout_act(ev, here, runs, dry):
         return dict(row, action="skipped", why=ev["skip"])
     if ev["kind"] in ("nokey", "gave-up", "watch"):   # this host's own state (its key, its pin's old page, its watch): before the host rule
         return dict(row, action="card", card=ev["card"])
+    if ev["kind"] == APPROVE_SAVE:
+        return dict(row, **lookout_approve(ev, here, dry))
+    if ev["kind"] == "save" and ev.get("save_ats"):   # settled, they are no event of an Approve page's later (approve_split)
+        row["save_ats"] = ev["save_ats"]
     if ev.get("rel") == COURSE_REL and re.fullmatch(COURSE_BRANCH, ev.get("branch") or ""):
         # backlog S3: helm's Course pass reads every word on its page; no session resolved from the branch (whose
         # newest trailer is main's last landing) is hailed or claimed for it, and no Save is pulled here

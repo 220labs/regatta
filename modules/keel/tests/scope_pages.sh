@@ -1628,13 +1628,16 @@ class Room:
         return {"events": out, "next_after": max([after] + [e["seq"] for e in out])}
 
 orig_git, orig_seam, orig_seamed = m.git, m.team_seam, m.team_seamed
+orig_bytes = m.git_bytes_text   # the lookout's own read of the doc (keel-approve-split S5)
 orig_parse, orig_td, orig_odd, orig_ov = m.parse, m._team_doc, m._team_odd, m.origin_view
 counts = {"batch": 0, "show": 0, "seam": 0, "seamed": 0, "parse": 0, "td": 0, "odd": 0, "ov": 0}
 def reset():
     for k in counts: counts[k] = 0
+def saw_show(args):
+    counts["show"] += len(args) > 1 and args[0] == "show" and args[1].endswith(":docs/seam.md")
+def w_bytes(cwd, *args): saw_show(args); return orig_bytes(cwd, *args)
 def w_git(cwd, *args, **kw):
-    if args and args[0] == "show" and len(args) > 1 and args[1].endswith(":docs/seam.md"):
-        counts["show"] += 1
+    saw_show(args)
     counts["batch"] += args[:2] == ("cat-file", "--batch-check")
     return orig_git(cwd, *args, **kw)
 def w_seam(*a, **kw): counts["seam"] += 1; return orig_seam(*a, **kw)
@@ -1643,7 +1646,7 @@ def w_parse(*a, **kw): counts["parse"] += 1; return orig_parse(*a, **kw)
 def w_td(*a, **kw): counts["td"] += 1; return orig_td(*a, **kw)
 def w_odd(*a, **kw): counts["odd"] += 1; return orig_odd(*a, **kw)
 def w_ov(*a, **kw): counts["ov"] += 1; return orig_ov(*a, **kw)
-m.git, m.team_seam, m.team_seamed = w_git, w_seam, w_seamed
+m.git, m.team_seam, m.team_seamed, m.git_bytes_text = w_git, w_seam, w_seamed, w_bytes
 m.parse, m._team_doc, m._team_odd, m.origin_view = w_parse, w_td, w_odd, w_ov
 
 # 1. Rewritten-away hex sha, renamed doc (root commit lacking docs/seam.md), and non-hex sha are each seamed on the
@@ -1809,7 +1812,7 @@ def m_full(*a): raise OSError(28, "No space left on device")
 m.team_keep = m_full; out = look(); m.team_keep = full
 print("disk_full", [e["items"] for e in out[0] if e["kind"] == "save"], any("not kept" in str(x) for x in told))
 m.Mcp, m.sheep_comments, m.sheep_key, m.LazyMcp, m.read_threads = orig_mcp, orig_comments, orig_key, orig_lazy, orig_rt
-m.git, m.team_seam, m.team_seamed = orig_git, orig_seam, orig_seamed
+m.git, m.team_seam, m.team_seamed, m.git_bytes_text = orig_git, orig_seam, orig_seamed, orig_bytes
 m.parse, m._team_doc, m._team_odd, m.origin_view = orig_parse, orig_td, orig_odd, orig_ov
 PY
 check "$(senv env MEMO_SHEEP_STATE="$CX/st8" python3 "$CX/s6_cost.py" "$B/keel" "$L6" "$P" 2>"$CX/s6_cost.err")" \
