@@ -360,6 +360,70 @@ class RecordsTests(unittest.TestCase):
             "group/demo/.claude/worktrees/newer/.claude/records/unlanded.md": "group/demo@newer",
         })
 
+    def test_worktree_walk_skips_checkout_names_before_repo_label(self):
+        unchanged = [f"docs/doc-{i:03d}.md" for i in range(100)]
+        for rel in unchanged:
+            self.write(rel)
+        self.write("docs/record/moved.md")
+        for i in range(20):
+            wt = self.repo / ".claude/worktrees" / f"wt-{i:02d}"
+            for rel in unchanged:
+                self.write(rel, repo=wt)
+            self.write("docs/moved.md", repo=wt)
+        self.write("docs/new.md", repo=self.repo / ".claude/worktrees/wt-07")
+        want = {f"group/demo/{rel}": "group/demo" for rel in unchanged}
+        want["group/demo/docs/record/moved.md"] = "group/demo"
+        want["group/demo/.claude/worktrees/wt-07/docs/new.md"] = "group/demo@wt-07"
+        calls = []
+        orig = k.repo_label
+
+        def spy(root, p, record_base=None):
+            calls.append(p)
+            return orig(root, p, record_base)
+
+        with mock.patch.object(k, "repo_label", side_effect=spy):
+            got = self.rows()
+        self.assertEqual(got, want)
+        wt_calls = [p for p in calls if ".claude" in p.parts]
+        want_wt_calls = {self.repo / ".claude/worktrees" / f"wt-{i:02d}" / "docs/moved.md" for i in range(20)}
+        want_wt_calls.add(self.repo / ".claude/worktrees/wt-07/docs/new.md")
+        self.assertEqual(set(wt_calls), want_wt_calls)
+        self.assertEqual(len(wt_calls), len(want_wt_calls))
+
+    def test_symlinked_checkout_entries_still_use_exists(self):
+        self.write("docs/target.md")
+        (self.repo / "docs/live-link.md").symlink_to("target.md")
+        (self.repo / "docs/dead-link.md").symlink_to("missing.md")
+        wt = self.repo / ".claude/worktrees/wt-links"
+        for name in ("target.md", "live-link.md", "dead-link.md"):
+            self.write(f"docs/{name}", repo=wt)
+        wt_tidy = self.repo / ".claude/worktrees/wt-tidy"
+        self.write("docs/tidy/.tidy-report", text="", repo=wt_tidy)
+        self.write("docs/tidy/tidy-2026-12-26.md", repo=wt_tidy)
+        self.write("docs/stale.md", repo=wt_tidy)
+        for name, stamp in (("wt-old", 1), ("wt-new", 2)):
+            p = self.write("docs/fresh.md", repo=self.repo / ".claude/worktrees" / name)
+            os.utime(p, (stamp, stamp))
+        calls = []
+        orig = k.repo_label
+
+        def spy(root, p, record_base=None):
+            calls.append(p)
+            return orig(root, p, record_base)
+
+        with mock.patch.object(k, "repo_label", side_effect=spy):
+            got = self.rows()
+        self.assertEqual(got, {
+            "group/demo/docs/target.md": "group/demo",
+            "group/demo/docs/live-link.md": "group/demo",
+            "group/demo/docs/dead-link.md": "group/demo",
+            "group/demo/.claude/worktrees/wt-links/docs/dead-link.md": "group/demo@wt-links",
+            "group/demo/.claude/worktrees/wt-tidy/docs/tidy/tidy-2026-12-26.md": "group/demo@wt-tidy",
+            "group/demo/.claude/worktrees/wt-new/docs/fresh.md": "group/demo@wt-new",
+        })
+        wt_links_calls = {p.name for p in calls if "wt-links" in p.parts}
+        self.assertEqual(wt_links_calls, {"live-link.md", "dead-link.md"})
+
 
 if __name__ == "__main__":
     unittest.main(argv=[sys.argv[0]])

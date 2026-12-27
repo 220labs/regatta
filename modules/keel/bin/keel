@@ -12688,10 +12688,8 @@ REPO_SKIP = ("node_modules", "transcripts")  # dot-dirs (.git, .claude, …) are
 # backlog Course doc on its own branch (backlog S3)
 COURSE_REL = "docs/backlog/backlog.md"   # helm's Course doc and the branch it lives on (helm's backlog_course.py)
 COURSE_BRANCH = r"claude/[\w.-]+/\d{4}-\d{2}-\d{2}-backlog"
-REPO_PATS = ("docs/*.md", "docs/record/*.md", "docs/embark/*.md", "docs/tidy/*.md", "docs/backlog/*.md", "*.md",
-             ".claude/worktrees/*/docs/*.md", ".claude/worktrees/*/docs/record/*.md",
-             ".claude/worktrees/*/docs/embark/*.md", ".claude/worktrees/*/docs/tidy/*.md",
-             ".claude/worktrees/*/docs/backlog/*.md", ".claude/worktrees/*/*.md")
+REPO_DIRS = ("docs", "docs/record", "docs/embark", "docs/tidy", "docs/backlog", "")
+REPO_PATS = tuple("%s/*.md" % d if d else "*.md" for d in REPO_DIRS)
 
 
 def record_dirs(repo, config_repo=None):
@@ -12916,6 +12914,46 @@ def memo_files(root):
     return drop_moved_twins(root, list(_memo_rows(root)))
 
 
+def _md_entries(folder, skip=()):
+    try:
+        with os.scandir(folder) as it:
+            return [e for e in it if e.name.endswith(".md") and e.name not in skip]
+    except OSError:
+        return []
+
+
+def _legacy_candidates(base):
+    """Markdown in base's legacy doc folders and its worktrees, skipping worktree names base already holds."""
+    have = {}
+    for rel in REPO_DIRS:
+        folder = base / rel if rel else base
+        names = set()
+        for e in _md_entries(folder):
+            try:
+                if not e.is_symlink():
+                    names.add(e.name)
+            except OSError:
+                pass
+            yield folder / e.name
+        have[rel] = names
+    try:
+        with os.scandir(base / ".claude" / "worktrees") as it:
+            worktrees = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return
+    for wt in worktrees:
+        try:
+            if not wt.is_dir():
+                continue
+        except OSError:
+            continue
+        wt_base = base / ".claude" / "worktrees" / wt.name
+        for rel in REPO_DIRS:
+            folder = wt_base / rel if rel else wt_base
+            for e in _md_entries(folder, have[rel]):
+                yield folder / e.name
+
+
 def _memo_rows(root):
     """Yield (path, repo label) for every candidate doc under root: legacy doc homes and workflow's
     records directories, repos up to four levels under root (repo_roots; two until 2026-10-10, which hid
@@ -12931,7 +12969,7 @@ def _memo_rows(root):
     for base, record_base in [(b, None) for b in bases] + [(b, b) for b in reversed(bases)]:
         if record_base and real is None:  # the legacy pass is over: only a row it lists hides the file behind it
             real = {os.path.realpath(p) for p in shown + [row[1] for row in wt.values()]}
-        for p in record_candidates(base) if record_base else (p for pat in REPO_PATS for p in base.glob(pat)):
+        for p in record_candidates(base) if record_base else _legacy_candidates(base):
             if p in seen or (record_base and os.path.realpath(p) in real):
                 continue
             try:

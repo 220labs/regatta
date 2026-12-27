@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `_memo_rows()` now walks the six legacy doc folders and each worktree with `os.scandir`, listing each checkout
+  folder once and passing worktree entries to `repo_label()` only when the checkout lacks that name (leaving symlinked
+  checkout entries for `exists()` to judge). The rows returned, newest-copy-wins and the `docs/record/` and
+  tidy-report rules are unchanged (`tests/records.py`; ev26-keel-walk).
+
 - `plumb_where(memo, origin_tip=False)` adds origin-tip mode (no local branch required; stops on a held, mid-rebase
   including detached `rebase-merge`/`rebase-apply`, or tracked-dirty worktree, a local branch strictly ahead of origin,
   or a failed fetch; leaves a diverged local branch untouched; always returns `origin_only=True`). `plumb_commit`
