@@ -397,7 +397,10 @@ printf '#!/bin/sh\nexit 3\n' > "$T/sudo"; chmod +x "$T/sudo"; export DISPATCH_SU
 out=$(python3 "$QB" jobs "${QC[@]}"); check "$?" 0 "  jobs: exit 0"
 echo "$out" | grep -q "queue jobs: org.example.claude.queue-sweep loaded, every 10 min"; check "$?" 0 "  the sweep said loaded"
 check "$([ -f "$LA/org.example.claude.queue-sweep.plist" ] && echo y)" y "  its plist, the job's definition, where every reader looks"
+check "$(grep -cx OnStartupSec=60 "$UN/org.example.claude.queue-sweep.timer")" 1 "  first sweep 1 min after the user manager starts (within 2 min)"
 has "$UN/org.example.claude.queue-sweep.timer" "OnUnitActiveSec=600" "  and a user timer every 10 min"
+check "$(grep -cx OnActiveSec=600 "$UN/org.example.claude.queue-sweep.timer")" 1 "    no short OnActiveSec=, which every daemon-reload would arm again"
+hasnt "$UN/org.example.claude.queue-sweep.timer" "OnBootSec=" "    no OnBootSec="
 has "$UN/org.example.claude.queue-sweep.service" "\"--sweep\"" "  running dispatch --sweep"
 : > "$T/sd.calls"
 out=$(python3 "$QB" jobs "${QC[@]}"); check "$out" "" "  again: the plist the same and the timer loaded, nothing reloaded"
@@ -721,5 +724,182 @@ for d in 1 "'yes'" "{}"; do
 done
 : > "$T/sd.calls"; "$SL" bootstrap "gui/$U" "$T/once.plist"; check "$?" 0 "  both commands stubbed: the same plist loads (the guard does not apply)"
 "$SL" bootout "gui/$U/$L1" > /dev/null 2>&1
+
+echo "node boot sweep: unit text, update rewrite, boot with poll unloaded, loaded long after boot"
+cat > "$T/timer_eval.py" <<'PY'
+"""When a .timer file fires, as systemd 255's timer_enter_waiting and timer_coldplug arm it.
+FILE MANAGER_START TIMER_LOADED UNTIL [RELOAD ...], in seconds: prints the fire times up to UNTIL; a run takes 120 s."""
+import sys
+from pathlib import Path
+
+RUN = 120
+ONCE = ("OnStartupSec", "OnActiveSec")
+spec, in_timer = [], False
+for raw in Path(sys.argv[1]).read_text().splitlines():
+    key, _, val = raw.strip().partition("=")
+    if key.startswith("["):
+        in_timer = key == "[Timer]"
+    elif in_timer and key in ONCE + ("OnUnitActiveSec",):
+        spec.append((key, int(val)))
+manager, loaded, until = map(int, sys.argv[2:5])
+reloads = sorted(map(int, sys.argv[5:]))
+now, last, spent, armed, fires = loaded, None, set(), loaded, []
+while True:
+    due = []
+    for key, val in spec:
+        base = {"OnStartupSec": manager, "OnActiveSec": armed, "OnUnitActiveSec": last}[key]
+        if key in spent or base is None:
+            continue
+        if key in ONCE and last is not None and base + val < now:
+            spent.add(key)   # a one-time trigger already past, once the timer has fired
+        else:
+            due.append(base + val)
+    if not due:
+        break
+    at = max(now, min(due))
+    while reloads and reloads[0] < now:
+        reloads.pop(0)   # it met a run: the timer was not waiting, so nothing is armed again
+    if reloads and reloads[0] < at:
+        now = armed = reloads.pop(0)   # a reload keeps no spent mark, and counts OnActiveSec from now
+        spent = set()
+        continue
+    if at > until:
+        break
+    fires.append(at)
+    last, now, armed = at, at + RUN, loaded
+print(*fires)
+PY
+fires() { python3 "$T/timer_eval.py" "$@"; }
+line()  { check "$(grep -cxF -- "$2" "$1")" 1 "$3"; }   # a whole line: OnActiveSec=600 holds the text OnActiveSec=60
+QS="$UN/org.example.claude.queue-sweep.timer"
+printf '[Timer]\nOnActiveSec=60\nOnUnitActiveSec=600\n' > "$T/short.timer"
+check "$(fires "$T/short.timer" 0 0 1600 900)" "60 660 960 1560" "  the model: a reload at 900 s re-arms a short OnActiveSec= (an extra run at 960 s)"
+
+# Unit text: OnStartupSec on a StartInterval plist, clamping, an invalid one left out, and untouched peers.
+LB=org.example.claude.boot-unit
+mkplist "$T/boot-ok.plist" "{'Label': '$LB', 'ProgramArguments': ['/x/dispatch', '--sweep'], 'StartInterval': 600, 'OnStartupSec': 60}"
+"$SL" bootstrap "gui/$U" "$T/boot-ok.plist"; check "$?" 0 "  StartInterval + OnStartupSec: bootstrap exit 0"
+line "$UN/$LB.timer" "OnStartupSec=60" "  renders OnStartupSec=60"
+line "$UN/$LB.timer" "OnActiveSec=600" "  keeps OnActiveSec=600"
+line "$UN/$LB.timer" "OnUnitActiveSec=600" "  keeps OnUnitActiveSec=600"
+hasnt "$UN/$LB.timer" "OnBootSec=" "  no OnBootSec="
+"$SL" bootout "gui/$U/$LB" > /dev/null 2>&1
+
+mkplist "$T/boot-clamp.plist" "{'Label': '$LB', 'ProgramArguments': ['/x/dispatch', '--sweep'], 'StartInterval': 600, 'OnStartupSec': 900}"
+"$SL" bootstrap "gui/$U" "$T/boot-clamp.plist" > /dev/null
+line "$UN/$LB.timer" "OnStartupSec=600" "  OnStartupSec past StartInterval is clamped to StartInterval"
+"$SL" bootout "gui/$U/$LB" > /dev/null 2>&1
+
+for bad in 0 -5 True "'bad'"; do
+  mkplist "$T/boot-bad.plist" "{'Label': '$LB', 'ProgramArguments': ['/x/dispatch', '--sweep'], 'StartInterval': 600, 'OnStartupSec': $bad}"
+  "$SL" bootstrap "gui/$U" "$T/boot-bad.plist" > /dev/null
+  hasnt "$UN/$LB.timer" "OnStartupSec=" "  invalid OnStartupSec ($bad) is left out"
+  line "$UN/$LB.timer" "OnActiveSec=600" "  …the interval alone"
+  "$SL" bootout "gui/$U/$LB" > /dev/null 2>&1
+done
+
+LO=org.example.claude.other-timer
+mkplist "$T/other-timer.plist" "{'Label': '$LO', 'ProgramArguments': ['/x/other'], 'StartInterval': 600}"
+"$SL" bootstrap "gui/$U" "$T/other-timer.plist" > /dev/null
+line "$UN/$LO.timer" "OnActiveSec=600" "  other StartInterval timer keeps OnActiveSec=600"
+line "$UN/$LO.timer" "OnUnitActiveSec=600" "  and OnUnitActiveSec=600"
+hasnt "$UN/$LO.timer" "OnStartupSec=" "  and has no OnStartupSec="
+check "$(fires "$UN/$LO.timer" 0 0 1300) $(fires "$UN/$LO.timer" 0 3600 4300)" "600 1200 4200" \
+  "  other timer fires every 600 s from its load, at boot and at t=3600 s"
+"$SL" bootout "gui/$U/$LO" > /dev/null 2>&1
+
+LCAL=org.example.claude.cal-only
+mkplist "$T/cal-only.plist" "{'Label': '$LCAL', 'ProgramArguments': ['/x/cal'], 'StartCalendarInterval': {'Hour': 4, 'Minute': 0}, 'OnStartupSec': 60}"
+"$SL" bootstrap "gui/$U" "$T/cal-only.plist" > /dev/null
+hasnt "$UN/$LCAL.timer" "OnStartupSec=" "  StartCalendarInterval-only job ignores OnStartupSec"
+"$SL" bootout "gui/$U/$LCAL" > /dev/null 2>&1
+
+# Mac launchctl road: sweep plist omits OnStartupSec (Mac launchd jobs keep their present times).
+printf '#!/bin/sh\n[ "$1" = print ] && exit 113\nexit 0\n' > "$T/mac-lc"; chmod +x "$T/mac-lc"
+rm -f "$LA/org.example.mac.queue-sweep.plist"
+python3 "$QB" jobs --cap 3 --launchctl "$T/mac-lc" --prefix org.example.mac --jobbin "$B/dispatch" --host mac1 > /dev/null
+check "$(python3 -c 'import plistlib, sys; print("OnStartupSec" in plistlib.load(open(sys.argv[1], "rb")))' "$LA/org.example.mac.queue-sweep.plist")" \
+  "False" "  non-systemd (Mac launchctl) sweep plist omits OnStartupSec"
+rm -f "$LA/org.example.mac.queue-sweep.plist"
+
+# Existing node update road: an old sweep plist (identical except missing OnStartupSec) is rewritten by dispatch-queue jobs.
+"$SL" bootout "gui/$U/org.example.claude.queue-sweep" > /dev/null 2>&1
+"$SL" bootout "gui/$U/org.example.claude.queue-poll" > /dev/null 2>&1
+rm -f "$LA/org.example.claude.queue-sweep.plist" "$LA/org.example.claude.queue-poll.plist" \
+  "$SD"/org.example.claude.queue-sweep.* "$SD"/org.example.claude.queue-poll.*
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+python3 "$QB" jobs "${QC[@]}" > /dev/null
+"$SL" bootout "gui/$U/org.example.claude.queue-sweep" > /dev/null 2>&1
+python3 -c 'import plistlib, sys; p = plistlib.load(open(sys.argv[1], "rb")); p.pop("OnStartupSec"); plistlib.dump(p, open(sys.argv[1], "wb"))' "$LA/org.example.claude.queue-sweep.plist"
+"$SL" bootstrap "gui/$U" "$LA/org.example.claude.queue-sweep.plist" > /dev/null
+hasnt "$QS" "OnStartupSec=" "  pre-update node starts with no OnStartupSec="
+: > "$T/sd.calls"
+out=$(python3 "$QB" jobs "${QC[@]}"); check "$?" 0 "  dispatch-queue jobs updates existing sweep unit: exit 0"
+line "$QS" "OnStartupSec=60" "  rewritten .timer has OnStartupSec=60"
+line "$QS" "OnUnitActiveSec=600" "  rewritten .timer keeps OnUnitActiveSec=600"
+check "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("OnStartupSec"))' "$LA/org.example.claude.queue-sweep.plist")" \
+  "60" "  rewritten plist records OnStartupSec=60"
+has "$T/sd.calls" "systemctl --user enable --now org.example.claude.queue-sweep.timer" "  re-bootstrapped through systemd-launchctl"
+: > "$T/sd.calls"
+out=$(python3 "$QB" jobs "${QC[@]}"); check "$out" "" "  second jobs call after update is a no-op"
+hasnt "$T/sd.calls" "enable" "  no second reload"
+
+# Boot with the poll unloaded: timer fires within 2 min of user-manager startup, sweep reloads poll and claims work.
+rm_own "$JD"/*.plist
+rm -f "$SD"/*.active "$SD"/*.loaded "$LA/org.example.claude.queue-poll.plist" "$UN/org.example.claude.queue-poll.timer" "$UN/org.example.claude.queue-poll.service"
+touch "$SD/org.example.claude.queue-sweep.timer.active"
+python3 "$QB" enqueue --repo "$T/repo" --branch claude/laptop/2026-12-26-boot1 "${QC[@]}" > /dev/null
+check "$(fires "$QS" 0 0 1300)" "60 600 1200" "  boot (t=0): the sweep fires at 60 s (within 2 min), then every 10 min"
+check "$(fires "$QS" 0 0 1300 200 900)" "60 660 1260" "  a daemon-reload while the timer waits adds no sweep"
+: > "$T/sd.calls"
+out=$(python3 "$QB" sweep "${QC[@]}" 2>&1); check "$?" 0 "  boot sweep runs: exit 0"
+check "$([ -f "$LA/org.example.claude.queue-poll.plist" ] && echo y):$([ -f "$UN/org.example.claude.queue-poll.timer" ] && echo y)" \
+  "y:y" "  boot sweep reloads the previously unloaded queue-poll plist and timer"
+check "$(python3 -c 'import plistlib, sys; print("OnStartupSec" in plistlib.load(open(sys.argv[1], "rb")))' "$LA/org.example.claude.queue-poll.plist")" \
+  "False" "  queue-poll plist omits OnStartupSec (keeps its 60 s StartInterval)"
+line "$UN/org.example.claude.queue-poll.timer" "OnActiveSec=60" "  queue-poll timer has OnActiveSec=60"
+line "$UN/org.example.claude.queue-poll.timer" "OnUnitActiveSec=60" "  queue-poll timer has OnUnitActiveSec=60"
+has "$T/sd.calls" "systemctl --user enable --now org.example.claude.queue-poll.timer" "  queue-poll timer enabled and started"
+has "$T/sd.calls" "systemd-run --user --unit org.example.claude.dispatch.repo.boot1.q" "  boot sweep claims queued work at once"
+
+# Boot with network/queue unreachable: sweep handles failure cleanly, still reloads poll, next sweep stays on time.
+"$SL" bootout "gui/$U/org.example.claude.queue-poll" > /dev/null 2>&1
+rm_own "$JD"/*.plist
+rm -f "$LA/org.example.claude.queue-poll.plist" "$SD"/*.active "$SD"/*.loaded
+touch "$SD/org.example.claude.queue-sweep.timer.active"
+echo "$T/no-network.git" > "$(cfg_own wharf-runs/queue-repo)"
+: > "$T/sd.calls"
+out=$(python3 "$QB" sweep "${QC[@]}" 2>&1); check "$?" 0 "  boot sweep with unreachable queue: exit 0"
+echo "$out" | grep -q "queue unreachable"; check "$?" 0 "  reports queue unreachable"
+has "$T/sd.calls" "systemctl --user enable --now org.example.claude.queue-poll.timer" "  still reloads queue-poll even when network is down"
+check "$(fires "$QS" 0 0 700)" "60 600" "  the next sweep stays on time: the failed one left its timer as it was"
+echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
+
+# Job loaded long after boot (t=3600 s): one sweep at once, which sweep.lock keeps from overlapping (below), then every 600 s.
+"$SL" bootout "gui/$U/org.example.claude.queue-sweep" > /dev/null 2>&1
+rm -f "$LA/org.example.claude.queue-sweep.plist"
+: > "$T/sd.calls"
+python3 "$QB" jobs "${QC[@]}" > /dev/null; check "$?" 0 "  sweep loaded long after boot: exit 0"
+check "$(fires "$QS" 0 3600 4900)" "3600 4200 4800" "  loaded at t=3600 s: one sweep at once, then every 10 min"
+
+# Overlap guard: a sweep started while another holds sweep.lock skips cleanly and never overlaps.
+cat > "$T/hold_sweep_lock.py" <<'PY'
+import fcntl, subprocess, sys
+from pathlib import Path
+lock = Path(sys.argv[1])
+lock.parent.mkdir(parents=True, exist_ok=True)
+with open(lock, "a") as f:
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    r = subprocess.run(sys.argv[2:], capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    sys.exit(r.returncode)
+PY
+out=$(python3 "$T/hold_sweep_lock.py" "$HL/Caches/run-seed/queue/sweep.lock" python3 "$QB" sweep "${QC[@]}" 2>&1)
+check "$?" 0 "  overlapping sweep while sweep.lock is held: exit 0"
+echo "$out" | grep -q "another sweep is still running; skipped"; check "$?" 0 "  skips cleanly instead of overlapping"
+
+"$SL" bootout "gui/$U/org.example.claude.queue-sweep" > /dev/null 2>&1
+"$SL" bootout "gui/$U/org.example.claude.queue-poll" > /dev/null 2>&1
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

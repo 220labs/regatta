@@ -622,6 +622,7 @@ REF = "refs/regatta/queue"
 LEASE = 15 * 60          # a claim with no record yet is the claimer's for this long (the ref component)
 DEFAULT_PREFIX = "org.regatta.claude"   # --prefix's default: a suite with no config loads under it (drop_leaks)
 SWEEP = 10 * 60          # every host's sweep; an entry silent two sweeps is a card
+SWEEP_BOOT = 60          # a Linux node's first sweep, this long after its user manager starts
 SWEEP_GH_RECHECK = 3000  # the sweep asks GitHub of one branch at most about hourly per clone, through landed.py's
                          # proof file and its own stamp (gh-quota, 2026-12-09: about 116 calls a sweep, on every
                          # host, spent the machine account's 5,000 an hour); 3000, not 3600, so the sixth sweep asks
@@ -32926,9 +32927,18 @@ def job_plist(ctx, label, verb, every):
     # 2026-12-24). The poll stays Background on purpose (the same yes): its ls-remote is slower there too, but a pass that
     # times out only waits for the next poll or the sweep.
     kind = "Standard" if verb == "sweep" else "Background"
-    return {"Label": label, "ProgramArguments": program(ctx, ["--" + verb]),
-            "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % Path.home()},
-            "StartInterval": every, "ProcessType": kind, "StandardOutPath": log, "StandardErrorPath": log}
+    pl = {"Label": label, "ProgramArguments": program(ctx, ["--" + verb]),
+          "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:%s/.local/bin" % Path.home()},
+          "StartInterval": every, "ProcessType": kind, "StandardOutPath": log, "StandardErrorPath": log}
+    if verb == "sweep" and os.path.basename(str(ctx.launchctl)) == JG().SHIM:
+        # On Linux, systemd-launchctl maps StartInterval N to OnActiveSec=N + OnUnitActiveSec=N, which leaves a
+        # restarted node waiting 10 min for its first sweep while a poll unloaded before preemption stays unloaded.
+        # OnStartupSec, on the Linux sweep alone, runs the first one a minute after the user manager starts. Loaded long
+        # after boot it also runs one pass at once, which sweep.lock keeps from overlapping another; a short
+        # OnActiveSec would run one after every daemon-reload instead (systemd-launchctl's header). job_load's plist
+        # compare rewrites an existing node's unit at its next dispatch, boot (yard-clone) or yard-node up.
+        pl["OnStartupSec"] = SWEEP_BOOT
+    return pl
 
 
 def job_loaded(ctx, label):

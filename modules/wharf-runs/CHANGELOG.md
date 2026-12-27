@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- node-boot-sweep (2026-12-26): a restarted Linux node runs its first queue sweep a minute after the user manager
+  starts, not ten, so a `queue-poll` unloaded when the node was full is loaded again by that sweep and dead runs are
+  reconciled. The Linux sweep plists alone (`dispatch-queue`'s `job_plist`, `builder-host`'s `linux_sweep`) set
+  `OnStartupSec=60`, which `systemd-launchctl` renders beside the interval's `OnActiveSec=600` and
+  `OnUnitActiveSec=600`; Macs' jobs and every other timer keep their times. A short `OnActiveSec=` would run an extra
+  sweep after every daemon-reload. Loaded long after a boot, the sweep runs once at once; `sweep.lock` keeps it from
+  overlapping another. An existing node's unit is rewritten at its next `dispatch`, boot (`yard-clone`) or `yard-node
+  up`; a builder's by a `builder-host make` that meets no running pass, and until then `check` reports the old plist as
+  drift, which leaves the builder its feature (`tests/test_systemd.sh`, `tests/test_builder_host.sh`).
 - brief-restore-unbuilt (2026-12-26): `vendorhandover.built_by_branch()` no longer treats a launcher restore commit
   (`Docs: restore ... brief`) whose restored brief matches git's last version before removal (from branch history,
   active `landing-ready.json` pin or `<branch>-raw`) as a new brief, so a restarted build with no new commits goes to

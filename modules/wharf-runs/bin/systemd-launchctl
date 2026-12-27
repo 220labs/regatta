@@ -35,7 +35,13 @@ The mapping, per plist:
   - StartInterval or StartCalendarInterval (the queue's sweep and poll, a one-shot `--at`): a unit file
     pair in the home folder's .config/systemd/user (LABEL.service, LABEL.timer), the timer enabled, so it outlives a
     reboot as a plist in LaunchAgents outlives a login. StartInterval N is `OnActiveSec=N` and
-    `OnUnitActiveSec=N` (launchd's first run is N after load too); a calendar dict is `OnCalendar=`
+    `OnUnitActiveSec=N` (launchd's first run is N after load too); a plist that also sets a positive integer
+    `OnStartupSec` (Linux-only; launchd ignores unknown keys, and Mac plists omit it) adds
+    `OnStartupSec=min(N, OnStartupSec)`, so a job that must run soon after a boot (the queue's sweep) fires that
+    long after the user manager starts. Never a short `OnActiveSec=`: each daemon-reload re-arms that one, and this
+    file reloads at every load and bootout, so the job would run again a minute after each (systemd 255's
+    timer_coldplug). A past `OnStartupSec=` fires once, at the timer's first load long after boot, and is then
+    spent: such a job must stand a run at load. A calendar dict is `OnCalendar=`
     with each missing key a `*` (launchd's calendar has no year, nor has this one), and
     `Persistent=true`: launchd runs a calendar job it missed while asleep at wake, where systemd drops a
     missed OnCalendar unless told (a one-shot `--at` on a node down at its minute would be lost). Its stamp
@@ -390,6 +396,9 @@ def timer_text(label, p):
            "Unit=%s.service" % label, "AccuracySec=1s"]
     if p.get("StartInterval"):
         n = int(p["StartInterval"])
+        boot = p.get("OnStartupSec")
+        if isinstance(boot, int) and not isinstance(boot, bool) and boot > 0:
+            out.append("OnStartupSec=%d" % min(n, boot))
         out += ["OnActiveSec=%d" % n, "OnUnitActiveSec=%d" % n]
     cal = p.get("StartCalendarInterval")
     for c in (cal if isinstance(cal, list) else [cal] if cal else []):
