@@ -865,6 +865,21 @@ obrun
 check "$(log | grep -c '^override notice: cannot file, lacks helm/mention — not posted: no confidential scope here') $(log | grep -c '^- posted:') $(test -f "$T/logs/health.last.notice" && echo kept || echo cleared)" \
   "1 0 cleared" "  no confidential scope and no override met: logged, never posted (a public install's weekly false alarm)"
 rm -f "$LD/override-read.json" "$LD/override-notices.json"
+# health's `printf ... | grep -q` under pipefail can lose a positive match: grep
+# exits at the notice, then printf hits SIGPIPE writing the remaining read report.
+# Force that fault with more output after the notice than a Linux pipe can hold,
+# using real reader failures from the API stand-in, rather than runner timing: few
+# repos with long names, since each one starts the stand-in once.
+python3 - "$OT/repos.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as f:
+    reg = json.load(f)
+for i in range(64):
+    name = "zz-absent-" + "x" * 4000 + str(i)
+    reg["repos"][name] = {"github": "acme/" + name}
+with open(sys.argv[1], "w") as f:
+    json.dump(reg, f)
+PY
 obrun   # the read meets the override again and cannot file it here: posted, scope or none
 check "$(log | grep -c '^override notice 7f3a-91c2: not filed (no helm/mention') $(log | grep -c '^- posted: --post the override notice fails on')" "1 1" \
   "  an override this read could not file: posted though no scope is confidential"

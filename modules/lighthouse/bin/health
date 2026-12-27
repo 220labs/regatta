@@ -743,7 +743,8 @@ else
   # confidential scope (a torn one or a core that will not say counts), or this read met an override it could not file
   oconf=$(core 'reg, torn = common.read_registry(); print("yes" if torn or common.confidential_scopes(reg=reg) else "no")' 2>/dev/null) || oconf=yes
   if [ -z "$ogaps" ]; then rm -f "$state.notice"
-  elif [ "$oconf" != no ] || printf '%s\n' "$oread" | grep -q '^override notice .*: not filed'; then
+  # Drain the report: grep -q can SIGPIPE printf under pipefail after finding a notice.
+  elif [ "$oconf" != no ] || printf '%s\n' "$oread" | grep '^override notice .*: not filed' >/dev/null; then
     echo "override notice: cannot file, lacks $ogaps"; post_once "$state.notice" "the override notice" "$host lacks $ogaps — an owner override started here reaches nobody (health --check)"
   else rm -f "$state.notice"; echo "override notice: cannot file, lacks $ogaps — not posted: no confidential scope here, and no override this read could not file"; fi
 fi
