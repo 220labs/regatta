@@ -8,6 +8,11 @@
   memory and never under 8 GiB; `off` or `0` none) and `OOMPolicy=continue`, so a runaway process is killed inside its
   run and no unit is stopped for a lost process; the run's log says when one was (`bin/systemd-launchctl`,
   `tests/test_systemd.sh`). Standing jobs and macOS are as before.
+- issue-loop S38 (2026-12-26): `lib/judge_store.py`, the store of `refs/regatta/judge` on the fleet queue's repo: one
+  leased question from the desk's `ops judge` to a reading Mac and its answer, moved by `offer`, `take`, `answer` and
+  `retire` from a fresh fetch under an exact lease. Rows are checked both ways and hold ids, times, an outcome and a hash,
+  never a word of the bug. A lost race or an expiry is a clean stop; a refused, unanswered or contended push is an error.
+  A library with no caller yet: S43 adds the verbs (`tests/test_judge_store.py`, run by `test_queue.sh`).
 - bare-waiting-line (2026-12-26, logbook #6401): a clean vendor build whose last turn recorded a typed `done` result now
   hands over to its landing when its last line is a bare `WAITING FOR SOMETHING` / `WAITING FOR NOTHING` line with no
   reason after it (`handover.bare_closing_line`, `handover.judge(..., bare_closing=…)`, `vendorhandover.prepare_handover`,

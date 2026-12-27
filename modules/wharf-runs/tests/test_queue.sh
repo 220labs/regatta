@@ -5580,6 +5580,11 @@ python3 "$(dirname "$0")/test_queue_audit.py" "$QB" "$T" > "$T/audit.out" 2>&1
 check "$?" "0" "S6's cases (tests/test_queue_audit.py)"
 cat "$T/audit.out"
 qreset
+echo "issue-loop S38, the judge ref's store: one leased question and its answer (lib/judge_store.py)"
+python3 "$(dirname "$0")/test_judge_store.py" "$QB" "$T" > "$T/judge.out" 2>&1
+check "$?" "0" "S38's cases (tests/test_judge_store.py)"
+cat "$T/judge.out"
+qreset
 echo "queue-no-eat S7, blame and bounds: sim.py's 19 scenarios + 20th arm-eater, breakers, canary, trial, poison, fleet-code, limits, health"
 echo "$T/queue.git" > "$(cfg_own wharf-runs/queue-repo)"
 python3 "$(dirname "$0")/test_queue_blame.py" "$QB" "$T" > "$T/blame.out" 2>&1
