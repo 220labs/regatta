@@ -134,7 +134,7 @@ class Backlog(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="backlog-case-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()   # a Mac's temp folder is a link, and repo_key below reads one spelling
         self.reg = {"repos": {"demo": {}, "sealed-repo": {}}, "scopes": {
             "umbrella": {"repos": ["*"]}, "sealed-scope": {"repos": ["sealed-repo"], "confidential": True, "yard": "testhost"}}}
         self.c = Common(self.root, self.reg)

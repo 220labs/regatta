@@ -8,6 +8,9 @@
 - `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
   answers, takes and feedback undrained while that worktree is detached mid-rebase, held or not; one older than
   `RECEIPT_DAYS` is refused with a word that names the rebase (`tests/test_board.sh`; keel-approve-split S4).
+- idea-start S5 (2026-12-27): `bin/backlog_idea_brief.py` prepares one idea's private brief and starts nothing. It reads
+  the note again by key, judges its home, checkout, fences and public-repo lists afresh, and quotes the note as data under
+  pickup's caps, without its start word, its `## Your notes` part or a fenced name. No caller yet: S8 seeds it.
 - The ask poll keeps the time of each whole read of origin in its mirror (`regatta-origin-read`), one that found nothing
   moved included, for keel's `moved_since` (keel-approve-split S4).
 

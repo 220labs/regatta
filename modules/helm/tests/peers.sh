@@ -56,6 +56,8 @@ check "$(py 'import backlog, helmlib; p = backlog.priors(helmlib._common()); pri
       "plumb's trim absent; size estimates use the linear prior False" "backlog estimates without plumb's trim name the skip and keep the linear prior"
 check "$(py 'import backlog_sources as s; from types import SimpleNamespace as N; r=N(states={}); s.Sources.ideas(r); print(r.states["ideas"])')" \
       "unread or sparks absent (or another host)" "backlog ideas without sparks remain visibly unread"
+check "$(py 'import backlog as b, backlog_idea_brief as ib, helmlib; b.Fence = lambda c: type("F", (), {"torn": False, "blind": False}); print(ib.prepare({"kind": "idea", "key": "note-abcdef123456"}, "go", helmlib._common())[1])')" \
+      "sparks is absent or older than this starter" "an idea's brief without sparks is refused by name (idea-start S5)"
 mkdir -p "$T/config/wharf-runs"
 echo buildbox:buildbox-ssh > "$T/config/wharf-runs/ssh"
 check "$(py 'import asklib; print(asklib.peer_hosts(), asklib.peer_alias("buildbox"))')" \

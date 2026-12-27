@@ -14,6 +14,7 @@ how-to, launcher.c.in and install.sh beside it the launcher a stranger builds.
     sparks --inboxes                the inbox of this config and of each `also` config, one per line
     sparks related "<words>"        notes and proposals in the ideas pool that mention any word (no model)
     sparks acts [--days N]          the ideas pool's fresh `status: new` notes and the owner's open promises in meeting notes' `## Promises`, as JSON (no model; exit 3 on a Mac that does not read them)
+    sparks acts --key note-ID       that one note alone, its body whole (exit 5 when no such fresh note stands)
     sparks drop --text | --audio [--source ROAD] [--start WHEN] [--dry-run] [--json]   drop an idea into the ideas inbox (dot-file, then rename)
 
 Reads the folder a Shortcut drops recordings into, transcribes each new one on this Mac, asks
@@ -174,6 +175,7 @@ import find_core  # noqa: E402
 import intake_home  # noqa: E402  the role's host rule
 import startword  # noqa: E402  start-word parser and drop helpers
 import proposelib  # noqa: E402  advisory proposals, validated and built by code
+from actslib import note_day, promise_lines, stable_rel  # noqa: E402  what `acts` reads out of a note
 sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  host name, the GitHub client, tool() and the config dir
 def _core_load(name, path):
@@ -1391,7 +1393,7 @@ def topic_notes(title, note, when, head, start_line=""):
 
 # The owner's own section, after the split so a `##` never ends a topic (the ideas README, 2026-10-03;
 # the first 20 notes were backfilled by hand, and the runner never added it until 2026-10-07).
-YOUR_NOTES = "\n## Your notes\n\n<!-- your thoughts, feedback, what to try first -->\n"
+YOUR_NOTES = proposelib.YOUR_NOTES
 
 
 # ---------------------------------------------------------------- one memo
@@ -2612,45 +2614,9 @@ def bad_args(argv):
 
 
 ACT_DAYS = 14   # a note older than this is no fresh ask (routed comments S6: G5's "within a day" needs no backlog)
-DAY_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 ACTS_ELSEWHERE = 3   # `acts` on a Mac the pool's configs do not name: nothing read, nothing to close (keel reads it)
 ACTS_UNREAD = 4      # the registry does not read: nothing read, and keel closes no card on it (never 1: a crash)
-
-
-def note_day(p, fm=None):
-    """A note's day: its name's date prefix (sparks files `<yyyy-mm-dd>-<slug>.md`), else its front matter's
-    `date:`, else "" — never fresh. Never the mtime: a fresh clone or a checkout dates every old note today
-    (S6's landing review)."""
-    m = DAY_PREFIX_RE.match(p.name) or DAY_PREFIX_RE.match(str((fm or {}).get("date") or ""))
-    return m.group(1) if m else ""
-
-
-def promise_lines(text, owner=""):
-    """[(line number, the promise without its owner)]: the open promises of the `## Promises` section that
-    the owner made. navigate writes each as `- <owner>: <what>` (its notes prompt); a `[me]` line counts as
-    the owner's too. Only the line's own owner, its first word, counts: a `[them]` line that mentions
-    `[me]` is theirs. A ticked `- [x]` line is kept, not fresh. A note's `## Asks` is never read: an ask is a
-    question (routed comments judge, section 4)."""
-    who = r"\[me\]|me" + ("|" + re.escape(owner) if owner else "")
-    rx = re.compile(r"^\s*[-*+]\s+(?:\[([ xX])\]\s+)?\**(?:\[me\]\**\s*:?|(?:%s)\**\s*:)\**\s+(\S.*)$" % who, re.I)
-    out, inside = [], False
-    for n, line in enumerate(text.splitlines(), 1):
-        if re.match(r"^##\s", line):
-            inside = bool(re.match(r"^##\s+Promises\s*$", line))
-            continue
-        m = rx.match(line) if inside else None
-        if m and (m.group(1) or " ").strip().lower() != "x":
-            out.append((n, " ".join(m.group(2).split())))
-    return out
-
-
-def stable_rel(p):
-    """The note's path as every Mac reads it alike: `<repo folder>/<path in it>` inside a git checkout,
-    else `<folder>/<file>` — an id hashed from the absolute path differed per host (S6's landing review)."""
-    for d in p.parents:
-        if (d / ".git").exists():
-            return "%s/%s" % (d.name, p.relative_to(d))
-    return "%s/%s" % (p.parent.name, p.name)
+ACTS_MISSING = 5     # `acts --key`: no fresh note read here has that id (its words changed, it is no longer new, or the pool was not read)
 
 
 def acts_hosts():
@@ -2663,7 +2629,7 @@ def acts_hosts():
 
 
 def acts(args):
-    """`sparks acts [--days N]`: the candidate acts a card may come of (routed comments S6, judge section
+    """`sparks acts [--days N] [--key note-ID]`: the candidate acts a card may come of (routed comments S6, judge section
     4), as one JSON list, no model: a `status: new` note of the ideas pool within the window (kind `note`),
     and each open promise the owner made under `## Promises` in a meeting note under a candidate repo's
     `docs/meetings/` (kind `promise`). Each carries its path, `rel` (the path as every Mac reads it), the
@@ -2675,8 +2641,15 @@ def acts(args):
     refusal), because the gate would else see it as `sparks`, which it does not guard. Read on the Mac the
     pool's configs name (acts_hosts); elsewhere nothing, exit ACTS_ELSEWHERE.
     Not read: a meeting note the router left in the vault's inbox. It has no repo for `go` to seed a run
-    in (the vault is no candidate), and the meeting configs deny the vault (S6's landing review, ruled)."""
-    days = ACT_DAYS
+    in (the vault is no candidate), and the meeting configs deny the vault (S6's landing review, ruled).
+    `--key` (idea-start S5) answers one note, behind the same fences, with its body whole: the id hashes that
+    body, so a reader proves the text it got by hashing it again. No promise is read then."""
+    days, only = ACT_DAYS, None
+    if "--key" in args:
+        only = (args[args.index("--key") + 1:] or [""])[0]
+        if not re.fullmatch(r"note-[0-9a-f]{12}", only):
+            print("usage: sparks acts [--days N] [--key note-ID]", file=sys.stderr)
+            return 2
     if "--days" in args:
         i = args.index("--days")
         try:
@@ -2684,7 +2657,7 @@ def acts(args):
             if days < 1:
                 raise ValueError
         except (IndexError, ValueError):
-            print("usage: sparks acts [--days N]", file=sys.stderr)
+            print("usage: sparks acts [--days N] [--key note-ID]", file=sys.stderr)
             return 2
     shut, hosts = intake_home.closed(common), acts_hosts()
     if shut or (hosts and common.host_name().lower() not in hosts):
@@ -2706,8 +2679,11 @@ def acts(args):
         rel = stable_rel(p)
         key = (kind, rel, words)
         seen[key] = seen.get(key, 0) + 1   # the same words twice in one note: two ids, neither tied to a line number
-        out.append({"kind": kind, "id": proposelib.act_id(kind, rel, words, seen[key]), "path": str(p), "rel": rel, "source": source,
-                    "text": words[:1500], "day": day, **({"line": line} if line else {}),
+        ident = proposelib.act_id(kind, rel, words, seen[key])
+        if only and ident != only:
+            return
+        out.append({"kind": kind, "id": ident, "path": str(p), "rel": rel, "source": source,
+                    "text": words if only else words[:1500], "day": day, **({"line": line} if line else {}),
                     **({"start": start} if start else {}), **({"proposal": proposal} if proposal else {})})
 
     if peer_state("sparks")[0] != "off":
@@ -2727,8 +2703,11 @@ def acts(args):
                     start_info = startword.parse_stamp(fm.get("start")) if fm.get("start") else None
                     proposal = proposelib.read_proposal(fm.get("proposal", ""), body, homes)
                     item("note", p, REDACT_SOURCE, body.strip(), day, start=start_info, proposal=proposal)
+    if only and not out:
+        print("sparks acts: no fresh note has that id", file=sys.stderr)
+        return ACTS_MISSING
     owner = common.config_line("regatta/owner") or ""
-    for name, meta in sorted(homes.items()):
+    for name, meta in sorted(homes.items()) if not only else ():
         if name in fenced or meta["knowledge"]:   # the vault's own notes are the ideas pool's business
             continue
         for p in sorted((meta["dir"] / "docs" / "meetings").glob("*.md")):

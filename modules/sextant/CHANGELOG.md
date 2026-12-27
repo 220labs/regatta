@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- idea-start S5 (2026-12-27): `sparks acts --key note-ID` prints one fresh note with its body whole, behind the fences `acts`
+  has; exit 5 when no fresh note has that id. Its note readers moved to `lib/actslib.py`. `startword.strip_phrases()` takes the start words out of a text to be quoted.
 - pitch-visuals-redo S4: `pitchlib.py` adds `decode` (semicolon-terminated HTML character references only) and
   paired literal/browser entity readings for body, page and retired-claim checks, plus parsed HTML runs
   (with no 120-character tag bound and no visible-only filter) for `claims.retired` so retired claims split

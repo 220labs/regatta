@@ -42,6 +42,7 @@ DROP_VALUED = ("--text=", "--audio=", "--source=", "--start=", "--config=")
 
 BREAK = r"[.,!?;:\u2014\u2013\r\n]"
 HARD_BREAK_RE = re.compile(r"[.!?;:\u2014\u2013\r\n]")
+MARKER_RE = re.compile(r"\[redacted: [a-z-]+ [\u00b7\u2022] [a-z0-9]{6}\]")   # what filing leaves for a withheld sentence
 STRIP_CHARS = " \t\r\n.,;:!?\u2014\u2013"
 MIN_UNITS = {"min", "mins", "minute", "minutes"}
 HOUR_UNITS = {"hr", "hrs", "hour", "hours"}
@@ -404,6 +405,51 @@ def parse(
     if fallback:
         return fallback
     return _parse_trailing(text, clauses, templates, now) or miss
+
+
+def strip_phrases(text: str, templates: Sequence[str] = (DEFAULT_TEMPLATE,), now: Optional[datetime.datetime] = None) -> str:
+    """TEXT without its start words, for a reader that quotes a note (idea-start S5): each clause that is one, wherever
+    it stands, and a trailing one at the text's end, as capture cuts it. One whose time does not parse stays, as capture
+    leaves it: a longer tail is the idea itself, not a time. A time is read over a comma, and into the
+    next sentence or line only when the words before the break name none: "Cast off: now", never "now. Morning"."""
+    now = now or datetime.datetime.now().replace(second=0, microsecond=0)
+    heads = [h for h in map(_template_head, templates) if h]
+
+    def is_start(lo: int, hi: int) -> bool:
+        toks = _toks(text[lo:hi])
+        return any(toks[:len(h)] == h and 0 < len(toks) - len(h) <= MAX_WHEN and when(toks[len(h):], now) is not None for h in heads)
+
+    def dotted(lo: int, hi: int) -> bool:   # the dot of "7.30", a clause break to capture, no end of a sentence
+        return text[lo:hi] == "." and text[lo - 1].isdigit() and text[hi].isdigit()
+
+    def joined(i: int, n: int) -> bool:
+        lo, hi = clauses[i][0], clauses[i][1]
+        # a heading is the note's title: "# Cast off" never takes its time from the text below it, "# Cast off: now" has its own
+        below = i + 1 < len(clauses) and re.search(r"[\r\n]", text[hi:clauses[i + 1][0]])
+        title = text[max(text.rfind(c, 0, hi) for c in "\r\n") + 1:hi].lstrip().startswith("#")
+        bare = _toks(text[lo:hi]) in heads and not (below and title)
+        return not any(_has_hard_break(text, clauses, k, k + 1) and not dotted(clauses[k][1], clauses[k + 1][0])
+                       for k in range(i + bare, i + n - 1))
+
+    # a marker filing left (`[redacted: work · r7f3ak]`) parts clauses as a line's end does: its own colon opens none
+    marked = MARKER_RE.sub(lambda m: "\n" * len(m[0]), text)
+    clauses, kept, pos, i = _split_clauses(marked), [], 0, 0
+    while i < len(clauses):
+        lo = clauses[i][0]
+        span = next((n for n in (3, 2, 1) if i + n <= len(clauses) and joined(i, n)
+                     and is_start(lo, clauses[i + n - 1][1])), 0)
+        if span:
+            hi = clauses[i + span - 1][1]
+            while hi < len(text) and text[hi] in STRIP_CHARS and text[hi] not in "\r\n":
+                hi += 1
+            while text[lo].isspace():   # a clause is never blank
+                lo += 1
+            kept.append(text[pos:lo])
+            pos = hi
+        i += span or 1
+    out = "".join(kept) + text[pos:]
+    hit = parse(out, templates, now)
+    return hit["rest"] if hit["strength"] == "trailing" else out.strip()
 
 
 def valid_road(road: Any) -> Optional[str]:

@@ -194,6 +194,30 @@ class TrailingTests(unittest.TestCase):
         self.assertEqual(p("Port the suite cast off tomorrow at 7")["when"], "2026-12-19 07:00")
         self.assertFalse(p("Remind everyone to cast off ballast")["found"])
 
+    def test_strip_phrases_takes_every_start_word_and_no_idea(self):
+        for text, want in (
+                ("Add export. Cast off now. Then a chart.", "Add export. Then a chart."),
+                ("# Export\n\nCast off now.\n- cast off tomorrow, at 7\nAdd export cast off tonight.", "# Export\n\n\n\nAdd export"),
+                ("Add x. Cast off tomorrow. Morning. Reports go out", "Add x. Morning. Reports go out"),
+                ("Cast off tomorrow\n1. Add export", "1. Add export"),
+                ("Add x. Cast off \u2014 now.", "Add x."), ("Add x. Cast off: tomorrow, at 7. Then y.", "Add x. Then y."),
+                ("Cast off tomorrow at 7.30 pm. Add chart", "Add chart"), ("Add x. Cast off tomorrow at 7. 30 rows.", "Add x. 30 rows."),
+                ("Add x. Cast off. Now.", "Add x."), ("Cast off\nnow\nAdd x", "Add x"), ("Cast off. Now. Morning.", "Morning."),
+                ("# Cast off\n\nNow, when I tap it nothing says so. Add a toast.", "# Cast off\n\nNow, when I tap it nothing says so. Add a toast."),
+                ("# Cast off\n\nToday, x is slow.", "# Cast off\n\nToday, x is slow."),   # a title never joins the text below it
+                ("# Cast off\n\n## Tomorrow\n\nShow the tides", "# Cast off\n\n## Tomorrow\n\nShow the tides"),
+                ("# Cast off now\n\nAdd x", "Add x"), ("# Cast off: now\n\nAdd x", "Add x"), ("## Cast off \u2014 today\n\nAdd x", "Add x"),
+                ("# Cast off:\nToday, x is slow.", "# Cast off:\nToday, x is slow."),
+                ("Add x. [redacted: work \u00b7 r7f3ak] Cast off tomorrow at 7. Then y.", "Add x. [redacted: work \u00b7 r7f3ak] Then y."),
+                ("[redacted: work \u00b7 r7f3ak] Keep it.", "[redacted: work \u00b7 r7f3ak] Keep it."),
+                ("Cast off [redacted: work \u00b7 r7f3ak] now. x", "Cast off [redacted: work \u00b7 r7f3ak] now. x"),
+                ("Cast off now", ""), ("Cast off the boat lines.", "Cast off the boat lines."),
+                ("Let guests cast off now, then log it.", "Let guests cast off now, then log it."),
+                ("Add export. Cast off whenever you like.", "Add export. Cast off whenever you like.")):
+            with self.subTest(text=text):
+                self.assertEqual([ln.rstrip() for ln in startword.strip_phrases(text, PUB, NOW).split("\n")], want.split("\n"))
+        self.assertEqual(startword.strip_phrases("Add it. Green light now.", ALT, NOW), "Add it.")
+
     def test_not_after_a_determiner(self):
         self.assertFalse(p("Write a post arguing the green light now.", ALT)["found"])
         self.assertFalse(p("Tell the crew our green light now", ALT)["found"])

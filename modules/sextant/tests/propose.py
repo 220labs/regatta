@@ -438,6 +438,44 @@ class ProposeTests(unittest.TestCase):
             stored = json.dumps(dict(self.answer(), ways=[], pick="build"))
             self.assertIsNone(self.lib.read_proposal(stored, "Add export.", self.repos))
 
+    def test_a_keyed_act_is_whole_and_alone(self):
+        self.reply.write_text(json.dumps(self.answer()))
+        when = datetime.datetime.now()
+        self.sp.file_topics("Two", "## Topics\n### Export\nAdd CSV export. %s\n### Metrics\nAdd a metrics page.\n" % ("word " * 600),
+                            when, "recorded: %s\n" % when.strftime("%Y-%m-%d %H:%M"))
+
+        def acts(*args):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = self.sp.acts(list(args))
+            return rc, json.loads(out.getvalue() or "null"), err.getvalue()
+
+        both = acts()[1]
+        self.assertEqual(len(both), 2)
+        long = next(n for n in both if "CSV" in n["text"])
+        self.assertEqual(len(long["text"]), 1500)
+        rc, (one,), _ = acts("--key", long["id"])
+        self.assertEqual((rc, {k: v for k, v in one.items() if k != "text"}), (0, {k: v for k, v in long.items() if k != "text"}))
+        self.assertEqual(self.lib.act_id("note", one["rel"], one["text"]), long["id"], "the whole body hashes to its key")
+        path = Path(long["path"])
+        path.write_text(path.read_text().replace("Add CSV", "Drop CSV"))
+        rc, none, err = acts("--key", long["id"])
+        self.assertEqual((rc, none), (self.sp.ACTS_MISSING, None))
+        self.assertNotIn("CSV", err)
+        for bad in ("", "note-1", "promise-abcdef123456", "note-abcdef123456\n"):
+            self.assertEqual(acts("--key", bad)[:2], (2, None), bad)
+        self.assertEqual(acts("--key")[0], 2)
+        other = next(n for n in both if n is not long)["id"]   # still filed as it was: only the fence can hide it
+        self.assertEqual(acts("--key", other)[0], 0)
+        with patch.object(self.sp.common, "read_registry", return_value=(None, True)):
+            self.assertEqual(acts("--key", other)[:2], (self.sp.ACTS_UNREAD, None))
+        with patch.object(self.sp, "REDACT_SOURCE_MISSING", True):
+            self.assertEqual(acts("--key", other)[:2], (self.sp.ACTS_MISSING, None))
+        self.assertEqual(self.lib.own_notes(one["text"])[1], "", "a filed note's own-notes part is the template's")
+        self.assertEqual(self.lib.own_notes("Add it.\n\n## Your notes\n\nBlue."), ("Add it.\n\n", "Blue."))
+        with patch.object(self.sp, "acts_hosts", return_value={"another-host"}):
+            self.assertEqual(acts("--key", other)[:2], (self.sp.ACTS_ELSEWHERE, None))
+
     def test_acts_drops_a_home_no_longer_a_candidate(self):
         self.reply.write_text(json.dumps(self.answer()))
         self.sp.file_topics("Export", "## Topics\n### Export\nAdd CSV export.", datetime.datetime.now(),
