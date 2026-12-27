@@ -33,6 +33,16 @@
   second verdict anywhere is a patch, HTTP's `PATCH` aside. `vendorredesign.candidate_check` checks a replacement under a branch
   and a CI run of its own, which stay on origin with the pull request held (early-redesign S21).
 
+- early-redesign S27 (2026-12-26, docs/early-redesign-2026-12-16.md, P8; in place of S17): `vendorredesign.promote` puts a
+  replacement on the build's branch as one forward commit, only once a review of its whole diff, made in its copy, left no S1
+  and fewer findings at the bar than the round it answers; an empty, missing or half-read report is no review. The commit and the
+  `redesign-auto` trailer go to origin in one atomic push, each on the exact tip judged. A refusal (2) leaves HEAD, index,
+  worktree and both refs as they were; 4 is an origin that did not say, and the same call again settles on the commit origin
+  has, finishing a move that was cut off (a killed git's `index.lock` is named, for a person to remove); 3 is promoted with
+  no restart, the loop having ended meanwhile. A submodule, a sparse checkout, a name changed by case alone on a disk that
+  knows none, a `.gitignore` that loses a rule or gains a `!`, and an `index.lock` that stands for some seconds are refused
+  before the push. No verb calls it yet. Its cases
+  are a suite of their own in the shard vendor-1, so a later gated fix's cases can be vouched for (`tests/test_vendor_promote.sh`).
 - queue-start-first (2026-12-26, logbook #6644): a start that loses the queue ref's swap now says so at its host's own `refs/regatta/waiting/<host>` (a time and no job), and every host's sweep writes and outbox replays leave their ops in the outbox while a signal is under 90 s old, at most 5 minutes in a row (where no minute poll runs, a held op waits for the next sweep); a run's or a person's word and a probe's verdict never wait, and `queue.jsonl` says `write-held` and for whom (`tests/test_queue_start_retry.py`).
 - ghpoll records each included reply in a REST redirect chain while polling parses only the terminal reply; transient quota-error classification distinguishes charged permission failures from exhausted-limit refusals (gh-call-record review fixes, 2026-12-26).
 - node-scratch-tidy-redo S11 (2026-12-26, docs/node-scratch-tidy-redo-2026-12-25.md): `libexec/scratch-tidy` (still dry

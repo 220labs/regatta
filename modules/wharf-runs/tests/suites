@@ -17,6 +17,7 @@ test_harness
 test_harness_mac
 test_agy
 test_vendor
+test_vendor_promote
 test_vendor_mac
 test_hail
 test_clock

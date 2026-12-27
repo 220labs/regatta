@@ -1,14 +1,18 @@
-"""Early redesign's two texts (early-redesign S14), the fixer's proposal and the judge's ruling on it, and the
-replacement a ruling may lead to (S15).
+"""Early redesign's two texts (early-redesign S14), the fixer's proposal and the judge's ruling on it, the
+replacement a ruling may lead to (S15), and its promotion onto the branch once its whole diff was reviewed (S27).
 
 `build-review approach` (S21) runs the decision these make; no road starts it yet. The fixer may answer a fix turn with a
 PROPOSE_REDESIGN block in place of a fix, from the clean reviewed head alone, and changes nothing by it. Only a fresh
 `vendor.redesign-judge` turn recommends a verdict, and one that does not read whole is PATCH: the ordinary fix. What
 the judge says is read by shape (each section there, each criterion `kept`), never weighed: the checks and the whole
 review after a replacement judge its truth. rebuild() makes that replacement apart from the build and measures it; it
-promotes nothing (S17).
+promotes nothing. promote() does, and only what a review of the whole of it found better: no commit reaches the branch
+before that review, so no review is ever owed.
 """
+import collections
 import contextlib
+import functools
+import io
 import itertools
 import json
 import os
@@ -17,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Callable, Iterator
@@ -823,3 +828,278 @@ def candidate_check(wt: "str | Path", branch: str) -> "Callable[[Path, str], tup
             raise v.Held("held: the replacement's check gave no answer: %s" % last[:200])
         return rc != 1, "" if rc != 1 else last[:200]
     return check
+
+
+# ---------------------------------------------------------------------------- the reviewed replacement takes the branch (S27)
+
+PROMOTED = "Replace the approach of this build: an early redesign, its whole diff reviewed first"
+PUSH_TIMEOUT = 300        # seconds for the promotion's push: it carries code, as run-vendor's remedy push does
+LOCK_WAITS = (0, 1, 3)    # seconds between looks at an index.lock: another git's is gone by then
+
+
+@functools.lru_cache(maxsize=1)
+def _br() -> ModuleType:
+    """build-review, loaded once: load_source runs the file again at every call."""
+    return common.load_source("vendor_build_review", str(v.HERE / "build-review"))
+
+
+def _above(path: bytes) -> "set[bytes]":
+    return {path[:i] for i, c in enumerate(path) if c == ord("/")}
+
+
+def _folded(wt: "str | Path") -> "Callable[[bytes], bytes]":
+    """A path as WT's disk tells it from another: in any case where git found that it knows none."""
+    anycase = _raw(wt, "config", "--type=bool", "--get", "core.ignorecase", ok=(0, 1)).strip() == b"true"
+    return (lambda path: os.fsencode(os.fsdecode(path).casefold())) if anycase else (lambda path: path)
+
+
+def _locked(wt: "str | Path") -> str:
+    """Why WT's index cannot be written, "" once no index.lock stands. One that outlives the waits is named, never removed."""
+    lock = v.git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+    for wait in LOCK_WAITS:
+        time.sleep(wait)
+        if not os.path.lexists(lock):
+            return ""
+    return "%s stands: a git command runs here, or one was killed and a person must remove that file" % lock
+
+
+def _unhandled(wt: "str | Path", head: str, new: str) -> str:
+    """Why promote() has no road for WT, or for its move from HEAD to NEW, "" when it has. None of these is worth care of its
+    own: the ordinary repair goes on. A .gitignore may only gain rules that ignore: with one gone, or a `!` more, a file
+    ignored here could stand as a change of the build's, and the next checkpoint would commit it."""
+    def tree(at: str) -> "dict[bytes, bytes]":   # {path: `mode type sha`}
+        return {path: how for how, _, path in (x.partition(b"\t") for x in _raw(wt, "ls-tree", "-r", "-z", "--full-tree", at).split(b"\0")) if path}
+
+    def rules(how: "bytes | None") -> "list[bytes]":
+        text = _raw(wt, "cat-file", "blob", how.split()[2].decode()) if how else b""
+        text = text[3:] if text.startswith(b"\xef\xbb\xbf") else text   # git skips a byte order mark there
+        return [x for x in text.split(b"\n") if x.strip() and not x.startswith(b"#")]
+
+    was, now, name = tree(head), tree(new), _folded(wt)
+    if any(how.startswith(b"160000 ") for how in (*was.values(), *now.values())):
+        return "it holds a submodule, whose own files no check here reads"
+    if any(x.startswith(b"S ") for x in _raw(wt, "ls-files", "-t", "-z").split(b"\0")):
+        return "a sparse checkout (or skip-worktree) hides files here from git"
+    have = {x for path in was for x in (path, *_above(path))}
+    known = {name(x) for x in have}
+    for path in sorted(x for x in {*was, *now} if was.get(x) != now.get(x)):
+        if path in now and any(x not in have and name(x) in known for x in (path, *_above(path))):
+            return "it changes a name by case alone, which this disk does not tell apart: %s" % os.fsdecode(path)
+        if os.path.basename(path) == b".gitignore":
+            old, more = rules(was.get(path)), rules(now.get(path))
+            rest = iter(more)
+            if not all(x in rest for x in old) or any(x.startswith(b"!") for x in collections.Counter(more) - collections.Counter(old)):
+                return "it takes a rule out of %s or adds a `!`, which may bare a file ignored here" % os.fsdecode(path)
+    return ""
+
+
+def _strays(wt: "str | Path", head: str, new: str) -> "list[str]":
+    """The paths in WT, or staged in its index, that hold neither HEAD's file nor NEW's, which moving it to NEW would lose:
+    git counts an ignored file as nothing, so one standing where NEW puts a file or a folder is looked for by name. A tree
+    part way from HEAD to NEW, as a cut-off move leaves it, has none; nor has a path either commit changes that is only missing."""
+    def rows(*how: str) -> "dict[bytes, bytes]":
+        out = _raw(wt, how[0], "-r", "-z", "--no-renames", "--ignore-submodules=none", *how[1:]).split(b"\0")
+        return dict(zip(out[1::2], out[::2]))   # {path: `:mode mode sha sha X`}
+
+    name, want, staged = _folded(wt), rows("diff-tree", head, new), rows("diff-index", "--cached", head)
+    placed = {name(path) for path, how in want.items() if not how.endswith(b"D")}
+    folders = {x for path in placed for x in _above(path)}
+    with tempfile.TemporaryDirectory(prefix="redesign-index-") as tmp:   # the worktree as one tree, its own index unread
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        _raw(wt, "read-tree", head, env=env)
+        _raw(wt, "add", "-A", env=env)
+        ignored = [x.rstrip(b"/") for x in _raw(wt, "ls-files", "-o", "-z", env=env).split(b"\0") if x]
+        ours = [os.fsdecode(x) for x in ignored if name(x) in placed or name(x) in folders or _above(name(x)) & placed]
+        if ours:
+            _raw(wt, "add", "-f", "--", *ours, env=env)
+        got = rows("diff-tree", head, _raw(wt, "write-tree", env=env).decode().strip())
+    lost = {path for path, how in got.items() if how != want.get(path) and not (how.endswith(b"D") and path in want)}
+    return sorted(os.fsdecode(path) for path in lost | {path for path, how in staged.items() if how != want.get(path)})
+
+
+def _weighed(wt: "str | Path", ts: "list[dict]", path: "str | Path | None", found: "int | None") -> "tuple[int, bool, str] | None":
+    """(findings at the bar, whether an S1 stands, the text judged) of a verifier's report, read as `round` reads it, or None
+    where it does not read. An S1 the verifier could not settle, or a severity that does not read, stands as one."""
+    br = _br()
+    got = br.round_findings("promotion", path, found, lambda: br.standing_split(ts))
+    if got is None:
+        return None
+    # a review of the copy may name its files by the copy's own folder (_copy), under which the bar knows no path
+    text = re.sub(r"[^\s`*]*/%s-redesign\.[^/\s]+/%s/" % ((re.escape(Path(wt).name),) * 2), "", got[0] or "")
+    worst = got[4] or any(b["sev"] not in ("S2", "S3") for b in br.confirmed_blocks(text))
+    return br.bar_judge(text, str(wt), br.where(wt)[2])["at_bar"], bool(worst), text
+
+
+def _unfit(wt: "str | Path", branch: str, session: str, head: str, ruled: dict, tip: str, reservation: str, ts: "list[dict]",
+           verdicts: "str | Path | None", found: "int | None", items: "int | None") -> str:
+    """Why the replacement TIP may not take BRANCH at the reviewed HEAD, "" when it may; TS is the round ref's, at RESERVATION."""
+    br = _br()
+    record = br.where(wt)[0]
+    d, kept = br.load(record) or {}, br.load(record.with_name("approach.json")) or {}
+    spent, held = next((t for t in ts if t["sha"] == reservation), {}), kept.get("reservation")
+    for bad, why in (
+            (not (ruled.get("valid") and ruled.get("verdict") == "REDESIGN_IN_PLACE"), "no valid REDESIGN_IN_PLACE ruling"),
+            (not tip or br.git(wt, "rev-parse", tip + "^@") != head, "no replacement stands on the reviewed head"),
+            ((spent.get("kind"), spent.get("reviewed"), spent.get("session")) != (br.APPROACH, head, session),
+             "%s reserves no decision of this session's at the reviewed head" % (reservation[:9] or "no commit")),
+            (br.armed_round(ts), "an armed hit stands, and only its own answer lifts it"),
+            (br.open_stops(ts), "a stop or a cap stands on the branch"),
+            (d.get("session") == session and d.get("branch") == branch and (d.get("ended") or d.get("review") == br.LANDING),
+             "this session's build loop ended, or is a landing's"),
+            (not isinstance(held, dict) or held.get("tip") != reservation, "the reviewed round's own findings are not on record here"),
+            (any(br.git(wt, "rev-parse", "-q", "--verify", x) for x in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")),
+             "a git operation is unfinished in the worktree")):
+        if bad:
+            return why
+    why = _off(wt, head, branch) or _unhandled(wt, head, tip)
+    strays = [] if why else _strays(wt, head, tip)
+    if why or strays:
+        return why or "an ignored file stands where the replacement puts another: %s" % strays[0]
+    locked = _locked(wt)
+    if locked:   # seen here, nothing is published over it
+        return locked
+    was, now = _weighed(wt, ts, str(kept.get("report") or ""), None), _weighed(wt, ts, verdicts, found)
+    if was is None or now is None:
+        return "%s does not read: an empty or missing report is no review" % (
+            "the reviewed round's report" if was is None else "the replacement's review")
+    if now[1]:
+        return "the replacement's review left an S1 standing"
+    unread = [] if verdicts is None else ["nobody said how many items its verifier was given"] if items is None else \
+        br.unread_report(now[2], items, br.root_files(wt))
+    if unread:   # as `round --items` asks: an S1 written so reads as nothing found
+        return "the replacement's review does not read whole: %s" % unread[0]
+    return "" if now[0] < was[0] else "the replacement has %d finding(s) at the bar, the reviewed round had %d" % (now[0], was[0])
+
+
+def _round(wt: "str | Path", branch: str) -> "tuple[str, list[dict] | None, str]":
+    """(tip, trailers, why) of the round ref, origin's read afresh; no trailers where it does not read."""
+    br = _br()
+    tip, why = br.read_origin(str(wt), branch)
+    if why is None:
+        tip, why, _ = br.inspect_ref_tip(wt, branch)   # read_origin takes this host's count where origin does not answer
+    ts = br.trailers(wt, tip) if why is None else None
+    return tip or "", ts, "" if ts is not None else "the round ref does not read (%s)" % (why or "git could not read it")
+
+
+def _settle(wt: "str | Path", branch: str, session: str, head: str, tree: "str | None", reservation: str,
+            redo: str) -> "tuple[str, str, int]":
+    """(the promotion's commit, "", 0) once this worktree and the loop's record have what origin holds; (that commit, why, 3)
+    where both moved but the loop is owed no restart any more; else ("", why, 4). REDO is the redesign's trailer. TREE is what
+    this call pushed, None where an earlier call did: the atomic push ties that commit to the trailer. The files move before
+    anything says so, and each step is one a second call finishes, bar a git killed over its index.lock: a person's to clear."""
+    br, ref = _br(), "refs/heads/" + branch
+    at = br.origin_holds(wt, branch, ref)
+    if at and br.git(wt, "cat-file", "-e", at + "^{commit}") is None:
+        br.net(wt, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", ref)
+    new = ((br.git(wt, "rev-list", "--first-parent", "--reverse", "%s..%s" % (head, at)) if at else None) or "").split("\n")[0]
+    if not new or v.git(wt, "rev-parse", new + "^1") != head or tree and v.git(wt, "rev-parse", new + "^{tree}") != tree:
+        return "", "origin's branch was not read to hold the promotion", 4
+    held = "origin holds the promotion at %s, but " % new[:9]
+    here = v.git(wt, "rev-parse", "HEAD")
+    if v.git(wt, "branch", "--show-current") != branch:
+        return "", held + "this worktree is not on the branch it left", 4
+    if here != head and not br.ancestor(wt, new, here):
+        return "", held + "%s was committed here meanwhile and is not on it: a person must take that commit off the branch" % here[:9], 4
+    path, _, repo = br.where(wt)
+    d = br.load(path)
+    mine = bool(d and d.get("branch") == branch and d.get("session") == session)
+    if here != head and mine and redo in d.get("redesigns", []):   # written last: what changed since is the next fix's
+        return new, "", 0
+    if here in (head, new):
+        locked = _locked(wt)
+        if locked:
+            return "", held + locked, 4
+        strays = _strays(wt, head, new)   # after the wait: what the git that held the lock wrote is someone's own
+        if strays:
+            return "", held + "the worktree has changes of its own: %s" % strays[0], 4
+        # the files, then the branch: cut off in between, a checkpoint commits the replacement's files, never the old ones on it
+        _raw(wt, "read-tree", "--reset", "-u", new)
+        # refused where a commit came since: the next call names it
+        _raw(wt, "update-ref", "-m", "early redesign: a reviewed replacement", ref, new, here)
+        off = _off(wt, new, branch)
+        if off:
+            return "", held + "%s after the move" % off, 4
+    if not mine:   # the reviewed round was never recorded here
+        br.replace_record(str(wt), path, d, br.fresh_record(str(wt), branch, repo, session), branch, repo, session)
+    said = io.StringIO()   # the caller's stdout is a verb's JSON
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        code = br.publish_redesign(str(wt), branch, session, head, reservation)
+    print(said.getvalue().rstrip(), file=sys.stderr)
+    if not code:
+        return new, "", 0
+    why = (said.getvalue().strip().splitlines() or ["the redesign was not recorded"])[-1]
+    return (new, why, 3) if code == 2 else ("", why, 4)
+
+
+def promote(wt: "str | Path", branch: str, session: str, base: str, head: str, ruled: dict, rebuilt: dict, reservation: str, *,
+            verdicts: "str | Path | None" = None, items: "int | None" = None, found: "int | None" = None) -> dict:
+    """The replacement REBUILT (rebuild()'s answer) put on BRANCH as one forward commit over the reviewed HEAD, once a
+    review of its whole diff, by the caller's proof this very tip's, found it better: {promoted, code, why, tip}. VERDICTS is
+    that review's verifier's report on the ITEMS it was given, or FOUND 0 where it raised nothing. RESERVATION is the round ref's tip as
+    reserve_approach left it. The reviewed round's own findings are read by approach.json's `report`.
+
+    One push takes the commit and the redesign's trailer together, each on the exact tip judged, and what origin then holds
+    is what this host settles on: publish_redesign finds the trailer as its own and grants the restart. Code 0: promoted, now
+    or by an earlier call. 2: refused, with HEAD, index, worktree and both refs as they were; the ordinary repair goes on
+    from HEAD. After a 4 a 2 is final only where origin's round ref had left RESERVATION when that call began: a push nobody
+    answered may land until then. 3: promoted, and no restart is granted, since the loop or the step ended meanwhile; final.
+    4: origin did not say, or it holds the promotion and this host could not take it yet; the same call again settles it, on
+    the commit origin has, once what WHY names (a file or a commit of someone's own, a killed git's index.lock) is gone."""
+    def no(why: str) -> dict:
+        return {"promoted": False, "code": code, "why": why, "tip": None}
+
+    br, code, reservation = _br(), 4, reservation or ""
+    try:
+        head, tip = v.git(wt, "rev-parse", "--verify", head + "^{commit}"), rebuilt.get("stands") and rebuilt.get("tip") or ""
+        at, ts, why = _round(wt, branch)
+        if ts is None:
+            return no(why)
+        # asked first: what an earlier call sent stands, whatever this one is handed
+        done, tree = br.own_redesign(wt, session, reservation, ts, head), None
+        if not done:
+            if at != reservation:
+                code = 4 if br.may_land(wt, branch, reservation, at) else 2
+                return no("the round ref moved since the decision was reserved")
+            code = 2
+            why = _unfit(wt, branch, session, head, ruled, tip, reservation, ts, verdicts, found, items)
+            theirs = None if why else br.origin_holds(wt, branch, "refs/heads/" + branch)
+            if not why and theirs is None:
+                code = 4
+                return no("origin's branch does not read")
+            if theirs and not br.ancestor(wt, theirs, head):
+                why = "origin's branch moved to %s" % theirs[:9]
+            if why:   # an earlier call's push may have landed since the round ref was read
+                _, ts, unread = _round(wt, branch)
+                if ts is None:
+                    code = 4
+                    return no(unread)
+                done = br.own_redesign(wt, session, reservation, ts, head)
+                if not done:
+                    return no(why)
+        if not done:
+            new = _raw(wt, "commit-tree", "--no-gpg-sign", tip + "^{tree}", "-p", head, "-m", PROMOTED,
+                       env=common.commit_env(wt)).decode().strip()
+            size = br.code_added(wt, base, head)
+            # publish_redesign's own words, by which it knows them
+            redo, why = br.trailer_commit(wt, reservation, "Review loop: early redesign, %s given up" % head[:9],
+                                          "%s session=%s pre=%s pre_added=%s" % (br.REDESIGN, session, head, "-" if size is None else size))
+            if not redo:
+                return no(why)
+            code, refs = 4, (("refs/heads/" + branch, theirs, new), (br.round_ref(branch), reservation, redo))
+            rc, err = br.net(wt, "push", "--quiet", "--atomic", *("--force-with-lease=%s:%s" % x[:2] for x in refs), "origin",
+                             *("%s:%s" % (x[2], x[0]) for x in refs), bound=PUSH_TIMEOUT)
+            said = br.last_line(err) if rc else "the push went through"
+            at, ts, why = _round(wt, branch)
+            if ts is None:
+                return no(why)
+            done, tree = br.own_redesign(wt, session, reservation, ts, head), v.git(wt, "rev-parse", tip + "^{tree}")
+            if not done:
+                # as push_commit tells a refusal from no answer; a lease that does not hold ends an atomic push in words of its own
+                if rc and "[remote failure]" not in err and (
+                        br.PUSH_REFUSED.search(said) or said.startswith("error: atomic push failed") or "not support --atomic" in said):
+                    code = 2
+                return no("origin did not take the promotion (%s)" % said)
+        new, why, code = _settle(wt, branch, session, head, tree, reservation, done)
+        return {"promoted": bool(new), "code": code, "why": why, "tip": new or None}
+    except (v.Refused, common.HostWordError, OSError, ValueError, subprocess.SubprocessError) as ex:
+        return no(str(ex)[:300] or type(ex).__name__)

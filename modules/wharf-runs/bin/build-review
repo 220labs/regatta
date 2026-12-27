@@ -2861,18 +2861,19 @@ def ref_tip(wt, ref):
     return git(wt, "rev-parse", "-q", "--verify", ref + "^{commit}")
 
 
-def net(wt, *args):
-    """A git call that may reach origin: never a prompt, at most NET_TIMEOUT. (returncode, stderr)."""
+def net(wt, *args, bound=None):
+    """A git call that may reach origin: never a prompt, at most BOUND seconds (NET_TIMEOUT). (returncode, stderr)."""
+    bound = bound or NET_TIMEOUT
     try:
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         # an ssh remote never asks for a passphrase or a host key, and a host that does not answer fails in 10 s, not
         # at the whole timeout (S1's landing); a caller's own GIT_SSH_COMMAND stands
         env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10")
-        r = subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=NET_TIMEOUT, env=env,
+        r = subprocess.run(["git", "-C", str(wt), *args], capture_output=True, text=True, timeout=bound, env=env,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         # str() of the exception starts with the whole argv, and last_line's cut then drops the cause
-        return 1, "timed out after %ds" % NET_TIMEOUT
+        return 1, "timed out after %ds" % bound
     except OSError as err:
         return 1, str(err)
     return r.returncode, r.stderr.strip()
