@@ -276,6 +276,10 @@ for name, words, kw in (
         ("an S3 is no part of the signal", "no early signal", {"report": report(*["S2"] * 6, "S3")}),
         ("a step line in no form it reads", "does not read", {"brief": "Steps: docs/plan.md S4\n"}),
         ("a brief read in part", "does not read", {"brief": "Task: Build S1 of docs/plan.md\nSteps: S1 and S2 of docs/plan.md\n"}),
+        ("a step on its Ship line alone", "does not read", {"brief": "Task: the next step.\nShip: docs/plan.md S1\n"}),
+        ("a Task line that adds a step to a clear Steps line", "does not read", {"brief": BRIEF + "Task: Implement S2 of docs/plan.md\n"}),
+        ("a lower-case range", "does not read", {"brief": "Task: Build s1-s3 of docs/plan.md\n"}),
+        ("a lower-case step", "does not read", {"brief": "Task: Complete s1 of docs/plan.md\n"}),
         ("a range", "does not read", {"brief": "Task: Build S1 to S3 of docs/plan.md\n"}),
         ("a step beside its doc", "does not read", {"brief": "Task: finish plan S1 from docs/plan.md: fix the findings\n"}),
         ("two steps joined by a word", "does not read", {"brief": "Steps: S1 and S2 of docs/plan.md\n"}),
@@ -319,9 +323,12 @@ for topic, lines, brief, code in (("fix", [ROUND % 1 + NAMED, "clean session=x" 
                                   ("built", [ROUND % 1 + " steps=S5 doc=docs/plan.md built=docs/plan.md:S1", "clean session=x steps=S5 doc=docs/plan.md"], BRIEF, 2),
                                   ("built-next", [ROUND % 1 + " steps=S5 doc=docs/plan.md built=docs/plan.md:S1", "clean session=x steps=S5 doc=docs/plan.md"], "Steps: S5 of docs/plan.md\n", 0),
                                   ("attended", [(ROUND % 1).replace("source=build", "source=attended"), "clean session=x source=attended"], "Do the thing.\n", 0),
+                                  ("split-free", [ROUND % 1 + NAMED, "split session=x step=S9 doc=docs/plan.md from=S1"], "Do the thing.\n", 0),
+                                  ("attended-end", [ROUND % 1 + " built=docs/plan.md:S5", "clean session=x source=attended", ROUND % 1 + NAMED, "clean session=x" + NAMED], BRIEF, 2),
                                   ("seed-fix", [ROUND % 1, "clean session=x"], "Do the thing.\n", 2), ("unnamed", [ROUND % 1, "clean session=x"], BRIEF, 0)):
     c = Case("e-" + topic, *lines, brief=brief); got = c.ask()
     ck("after a clean end: " + topic, (got["code"], "fix round" in got["why"]), (code, code == 2))
+ck("a split ends the loop of the step it splits, and no other's", [m.step_ended([split], x) for x in ({"docs/plan.md#S1"}, {"docs/plan.md#S5"}, {"@b"})], [True, False, False])
 c = Case("owed", ROUND % 5, "split session=s hit=x step=S9 doc=docs/plan.md from=S5 agent=codex")
 m.save(m.where(c.wt)[0], {"branch": c.b, "session": "s", "rounds": []}); c.refused("a split this run still owes", "split is owed")
 
@@ -331,6 +338,9 @@ for name, brief, want in (
         ("a group, whatever its order", "Steps: S2, S1 of docs/plan.md\n", "approach-repo:docs/plan.md#S1,S2"),
         ("two spellings of one doc", "Steps: S1 of docs/plan.md\nTask: Build S1 of ./docs/plan.md\n", ID),
         ("another step's owed stamp", BRIEF + "First run `keel step docs/plan.md S2 done --stamp`.\n", ID),
+        ("  and one beside a verb work_steps lacks", "Task: Implement S5 of docs/plan.md\nFirst run `keel step docs/plan.md S1 done --stamp`.\n", ID[:-1] + "5"),
+        ("a bare step line beside two calls", "Task: finish the desk\nSteps: S1\n\nFirst run `keel step docs/plan.md S2 done --stamp`.\nThen `keel step docs/plan.md S1 done --stamp`.\n", ID),
+        ("a line that opens with the step it waits on", "Task: After S2 of docs/plan.md lands, build S1 of docs/plan.md\n" + BRIEF, ID),
         ("a doc whose name is quoted", "Steps: S1 of docs/a+b.md\n", "approach-repo:docs/a%2Bb.md#S1"),
         ("a seed of no step", "Do the thing.\n", "approach-repo:@" + c.b)):
     ck("identity: " + name, m.step_identity(c.wt, brief)[0], want)

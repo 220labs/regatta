@@ -11515,12 +11515,16 @@ def step_identity(wt: str, brief: str) -> "tuple[str, set[str]]":
     top = git(wt, "rev-parse", "--show-toplevel") or str(wt)
     own, steps = briefdocs_mod().own_text(brief, k), briefdocs_mod().brief_steps(brief, k)
     import vendorredesign  # noqa: PLC0415  its judge's criteria come from the same brief: one word on what does not read
-    lost = vendorredesign._unread(own, steps)
-    if lost:   # none read is no brief of no step, and some read are not its steps
+    # a `keel step` call beside a step line may stamp what an earlier step still owes: the lines' own steps are the brief's,
+    # and what a bare `Steps: S1` alone names has its doc from the call of its own step
+    uncalled = briefdocs_mod().KEEL_STEP_CMD_RE.sub("", own)
+    lines = briefdocs_mod().brief_steps(uncalled, k)
+    bare = set(re.findall(r"S\d+", " ".join(vendorredesign.BARE_RE.findall(own)))) - {sid for _, sid in lines}
+    named = lines + [x for x in steps if x[1] in bare] or steps
+    lost = vendorredesign._unread(uncalled, named)
+    if lost:   # none read is no brief of no step, and some read are not its steps, nor is one a call alone holds
         raise ValueError("the brief's steps do not read: %s" % ", ".join(lost))
-    lines = {sid for _, sid in briefdocs_mod().work_steps(own, brief)}
-    # a `keel step` call beside a step line may stamp what an earlier step still owes: the line's steps are the brief's
-    for doc, sid in [x for x in steps if x[1] in lines] or steps:
+    for doc, sid in named:
         # each by itself: two spellings of one doc are one target, and one step that does not resolve is an identity unread
         got = briefdocs_mod().step_targets("Steps: %s of %s" % (sid, doc), k, top)
         if not got:
@@ -11548,10 +11552,14 @@ def step_ended(ts: "list[dict]", units: "set[str]") -> bool:
     no build's."""
     ids, told = {x.partition("#")[2] for x in units} - {""}, False
     for t in ts:
-        if t["kind"] not in ("round", *STEP_ENDS) or t.get("source") == ATTENDED:
+        if t["kind"] not in ("round", *STEP_ENDS):
+            continue
+        if t.get("source") == ATTENDED:   # its end is still the step's: what a run was started on ends with it
+            told = told and t["kind"] not in STEP_ENDS
             continue
         told = told or bool(t.get("built"))
-        named = set(re.findall(r"S\d+(?=,|$)", str(t.get("built") or t.get("steps") or "")))
+        # a split names the steps it splits in `from=`, and its remainder in `step=`
+        named = set(re.findall(r"S\d+(?=,|$)", str(t.get("built") or t.get("steps") or (t["kind"] == "split" and t.get("from")) or "")))
         if (t.get("built") or not told) and (ids & named or not (ids or named)):
             return True
         told = told and t["kind"] not in STEP_ENDS

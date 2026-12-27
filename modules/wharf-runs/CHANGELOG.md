@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- early-redesign S25 (2026-12-26, logbook #5855 [approach-step-identity], #5856 [approach-step-ended]): `build-review`'s
+  `step_identity` keys a brief by the steps its lines name whatever the verb, and a `keel step` call names one only where no
+  line does; a step on a `Ship:` line alone, or in lower case, is refused as unread and no longer keyed as a brief of no
+  step. `step_ended` reads a split's `from=`, and an attended end closes what a vendor's round said its run was started on
+  (`tests/approach_cases.py`).
 - early-redesign S25 (2026-12-26, logbook #5058 [rebuild-link-parent], #5060 [rebuild-regenerated-file]):
   `vendorredesign._left` takes an ignored file back into a replacement only where it is as the base has it, read with git
   against an index of the base alone. A folder the base tracks that is a link now no longer fails the replacement, and a

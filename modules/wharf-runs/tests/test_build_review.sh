@@ -8826,6 +8826,60 @@ check "$(br limit diverge-early-ab-share)" "0.5" "half the steps are treated"
 ABS="$(cfg_own wharf-runs/diverge-early-ab-share)"; printf '1.5\n' > "$ABS"
 has "$(br limit diverge-early-ab-share)" "is no number from 0 to 1 — the default, 0.5" "  a share above one is the default, said on stderr"
 printf '0.25\n' > "$ABS"; check "$(br limit diverge-early-ab-share)" "0.25" "  and one below it is read"; rm -f "$ABS"
+cat > "$T/steps.py" <<'PYSTEPS'
+"""How a brief's steps read (early-redesign S25): one no reader holds is refused, never lost in silence."""
+import importlib.machinery, importlib.util, os, subprocess, sys
+sys.dont_write_bytecode = True
+BR, wt = sys.argv[1], os.path.join(sys.argv[2], "steps-repo")
+loader = importlib.machinery.SourceFileLoader("br_steps", BR)
+m = importlib.util.module_from_spec(importlib.util.spec_from_file_location("br_steps", BR, loader=loader)); loader.exec_module(m)
+D, bad = "docs/plan.md", []
+os.makedirs(os.path.join(wt, "docs"))
+with open(os.path.join(wt, D), "w") as f:
+    f.write("# Plan\n\n## Action plan\n\n" + "".join("- **S%d — step %d** · status: not started\n" % (n, n) for n in range(1, 7)))
+for args in (("init", "-q", "-b", "claude/x/2026-01-01-steps"), ("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")):
+    subprocess.run(["git", "-C", wt, *args], check=True)
+STEPS = "Steps: S2 of docs/plan.md\n"
+CALL = "\nFirst `keel step docs/plan.md S4 done --stamp`.\n"
+for brief, want in (   # None: refused as unread
+        *(("Task: Build %s of docs/plan.md\n" % x, None) for x in (
+            "step 1-step 3", "step 1/step 2", "s1-step 3", "S1/step 2", "S1-step 3")),
+        ("Task: After S1, S2 of docs/plan.md\n", None), ("Task: After S1, S2 (docs/plan.md)\n", None),
+        # a clear Steps line decides, whatever a Task line or a section waits on
+        ("Task: After S1, build S2 of docs/plan.md\n" + STEPS, "S2"),
+        ("Task: After S1, S3 and S4 land, build S2 of docs/plan.md\n" + STEPS, "S2"),
+        ("Task: After S1, S3 land: build S2 of docs/plan.md\n" + STEPS, "S2"),
+        ("Task: After S1 of docs/plan.md lands, build S2 of docs/plan.md\n" + STEPS, "S2"),
+        *(("## Task\nAfter: %s\n" % x + STEPS, "S2") for x in (
+            "S1 and S3 of docs/plan.md land", "S1 of docs/plan.md, whose build landed", "S1 of docs/plan.md\nNot this: S3 of docs/plan.md", "S1 of docs/plan.md\n  and S3 of docs/b.md")),
+        # but a step keel's reading takes from the Task line and the Steps line lacks is refused
+        *(("Task: %s\n" % x + STEPS, None) for x in ("Once S1 of docs/plan.md lands, build S2 of docs/plan.md", "Fix what S1 of docs/plan.md left open", "Build the sort before S3 of docs/plan.md starts", "fix the S1 findings for S2 of\n  docs/plan.md")),
+        *(("Task: Once S1 of docs/plan.md lands, build S2 of docs/plan.md\nSteps: S2 of docs/plan.md%s\n" % x, None) for x in (" (after S1)", ", after S1", ", not S1", "; S1 landed")),
+        ("Task: Once S2 of docs/b.md lands, build S2 of docs/plan.md\n" + STEPS, None), ("Task: fix the S1 findings for S2 of\n\ndocs/plan.md\n" + STEPS, None),
+        ("Task: Build S2 of docs/plan.md; not S3 of docs/plan.md\n" + STEPS, "S2"), ("Task: Build S2 of ./docs/plan.md\n" + STEPS, "S2"),
+        ("- **Task:** Build S2 of docs/plan.md\n- **After:** S1 of docs/plan.md\n" + STEPS, "S2"),
+        # with none, any step more than the ones read is refused, a wait and an aside too
+        *(("Task: %s, build S2 of docs/plan.md\n" % x, None) for x in ("After S1, S3 and S4 land", "After S1 of docs/plan.md lands")),
+        *(("Steps: %sS1 %s\n" % x, None) for x in (("after ", "of docs/plan.md"), ("after ", "and S2 of docs/plan.md"), ("After ", "(docs/plan.md)"))),
+        *(("Task: Build S5 of docs/plan.md\nSteps: %s\n" % x + CALL, None) for x in (
+            "S5 (S4's stamp is owed)", "S5 (stamp S4 first)", "S5 - S4 still owes its stamp", "S5. S4 still owes its stamp.", "S5 only; S4 landed", "after S4")),
+        *(("%s\n%s\n" % (x, y), None) for x in ("## Task", "## Steps", "Task: Build S2 of docs/plan.md\n## Steps") for y in (
+            "After: S1 of docs/plan.md, build S3 of docs/plan.md", "After: S1 lands, S3 of docs/plan.md", "Not this: S1 of docs/plan.md")),
+        *(("Task: %s\n" % x, None) for x in ("Build S2:docs/plan.md", "finish S2-docs/plan.md", "Build S1 of docs/plan.md and S2,S3:docs/b.md")),
+        # a step only a call holds, beside a line keel read another from
+        *(("Task: Implement S5 of docs/plan.md%s\n" % x + CALL + "Then `keel step docs/plan.md S5 done --stamp`.\n", None) for x in (" and S4 of docs/plan.md", "\nStep: S4 of docs/plan.md")),
+        # a bare Steps line keeps its own, and its doc comes from the Task line or from the call of its own step
+        ("Task: Build S5 of docs/plan.md\nSteps: S5, S4\n" + CALL, "S4,S5"), ("Task: Build S5 of docs/plan.md\nSteps: S5\n" + CALL, "S5"),
+        ("Task: the desk\nSteps: S4\n" + CALL + "Then `keel step docs/plan.md S5 done --stamp`.\n", "S4")):
+    try:
+        got = m.step_identity(wt, brief)[0].partition("#")[2]
+    except ValueError as ex:
+        got = None if "do not read" in str(ex) else str(ex)
+    if got != want:
+        bad.append("%r: got %r, wanted %r" % (brief, got, want))
+print("\n".join(bad) or "ok")
+PYSTEPS
+check "$(python3 "$T/steps.py" "$B/build-review" "$T" 2>&1)" "ok" "early-redesign S25: a clear Steps line decides, and with none a step in any form not read is refused"
 check "$(python3 "$(dirname "$0")/approach_cases.py" "$B/build-review" "$T" 2>&1)" "ok" "who may ask, one winner, a lost answer, both orders with S7's redesign, the arm and the row"
 check "$(python3 "$(dirname "$0")/decide_cases.py" "$B/build-review" "$T" 2>&1)" "ok" "S21's approach: every mode, what refuses before the reservation, one judge, one row on every way out, the split's armed round (decide_cases.py)"
 # the signal on real rounds: suspect previews it, the round keeps and logs it, nothing else moves
