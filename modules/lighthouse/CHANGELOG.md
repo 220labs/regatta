@@ -40,6 +40,13 @@
   scope checks across aliases, paths and main checkouts, failing closed on resolution errors, symlink
   loops and a checkout around the folder that git cannot read; pure file and prompt guards run without `council()`'s
   macOS seatbelt wall.
+- `ops bound` closes a recurring bug whose key was quiet (`ops-prune` S2): once S13's table, its openings not drained yet
+  and the bug's own comments and reopenings show its key quiet for seven days, none of them before the arming, the bug is
+  labelled `pruned` and closed as not planned, with no model and no clone (the new `lib/ops_prune.py`). S13's intake and
+  recurrence locks are held from the last look through the comment, a busy one leaves the bug to the next pass, and state
+  that does not read, a failed intake of the logbook included, is an `unread` row, never a failed write. An outage GitHub
+  shows since that intake keeps the bug open, and an intake that starts over (`began` in its state) starts the seven days
+  anew. The comment names the class, the key and the dates; the desk's state keeps every date it was judged on. Dry until both `ops arm` and `ops bound --arm` stand.
 - beacon serves a site that is not its makers': the built widget carries no comment, and no default credit, name or
   prefix where the config gives its own (`attribution`, `bot_name`, the new `prefix`, which names the widget's element
   ids and storage keys; the default leaves a live site's as they are). `form_only` is a site with no bot: `/widget.js`

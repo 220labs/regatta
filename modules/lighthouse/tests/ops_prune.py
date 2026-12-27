@@ -1,4 +1,4 @@
-"""`ops bound` shared reversible close, R10 logbook fence and recovery cases (ops-prune S1).
+"""`ops bound` shared reversible close, R10 logbook fence and recovery cases (ops-prune S1), and the recurring prune (S2).
 
 Uses isolated config and a strict GitHub stand-in. Nothing live is read.
 """
@@ -139,8 +139,8 @@ class Prune(unittest.TestCase):
         u = urlsplit(path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "repos/%s/issues" % self.logbook:
-            want = set(q["labels"].split(","))
-            return copy.deepcopy([i for i in self.issues.values() if i["state"] == q["state"]
+            want = {x for x in q.get("labels", "").split(",") if x}
+            return copy.deepcopy([i for i in self.issues.values() if q["state"] in (i["state"], "all")
                                   and i["updated_at"] >= q.get("since", "") and want <= set(B.labels_of(i))])
         if u.path == "repos/%s/issues/comments" % self.logbook:
             rows = sorted((c for cs in self.comments.values() for c in cs if c["updated_at"] >= q["since"]),
@@ -1867,6 +1867,279 @@ class Prune(unittest.TestCase):
                     self.reads, self.writes = [], []
                     code, said = self.undo(18)
                     self.assertEqual((code, self.reads, self.writes, self.state(10)[0]), (3, [], [], "closed"), said)
+
+    # ---- S2: a recurring bug whose S13 key was quiet for seven days
+
+    TITLE, SUBJ = "stall on demo: Night run · S1 run gone", "night run"
+
+    def recurring(self, n=1, age=20, bound=True, **ent):
+        """Recurring bug N of class S1 and its entry in S13's table; the key."""
+        cls, subj, sha = ops.ops_s13.issue_classes.recur_key(self.TITLE)
+        self.recurring_issue(n, age=age, repo=ent.pop("repo", None), labels=ent.pop("labels", ()))
+        i = self.issues[n]
+        i["body"] = i["body"].split("Recurring ")[0] + ops.ops_s13._recur_body(cls["id"], cls["census_class"], subj, [])
+        entry = {"class_id": cls["id"], "openings": [{"ts": T0 - 20 * DAY}]}
+        if bound:
+            entry["bug"] = {"repo": "EX/log", "number": n, "opened_at": T0 - 20 * DAY}
+        self.table(dict(getattr(self, "keys", {}), **{sha: dict(entry, **ent)}))
+        return sha
+
+    def intake(self, **log):
+        self.logs.mkdir(parents=True, exist_ok=True)
+        (self.logs / "intake-state.json").write_text(json.dumps({"repos": {"log": dict({"since": iso(T0)}, **log)}}))
+
+    def table(self, keys):
+        self.keys = keys
+        self.intake()
+        (self.logs / "ops-recur.json").write_text(json.dumps({"keys": keys}))
+
+    def opening(self, ts, title=None, name="ops-recur-pending.jsonl"):
+        self.logs.mkdir(parents=True, exist_ok=True)
+        with (self.logs / name).open("a") as f:
+            f.write(json.dumps({"ts": ts, "issue": {"title": title or self.TITLE, "labels": []}}) + "\n")
+
+    def prunes(self, day, code=0, write=True):
+        """The rows of a pass on DAY that speak of a prune."""
+        rows = self.run_at(day, code=code, write=write)[1]
+        return [(r["number"], r["event"]) for r in rows if B.PRUNED in (r["event"], r.get("what")) or "recurring" in str(r.get("what"))]
+
+    def test_quiet_key_closes_at_seven_days_exactly_with_its_proof_and_no_model(self):
+        sha = self.recurring()
+        with patch.object(ops.subprocess, "run", side_effect=AssertionError("a model or a clone was asked")):
+            self.assertEqual(self.prunes(7 - 1 / DAY), [])
+            self.assertEqual(self.prunes(7, write=False), [(1, "would")])
+            self.assertEqual((self.state(1)[0], self.prunes(7)), ("open", [(1, "pruned")]))
+        self.assertEqual(self.state(1), ("closed", ["bug", "pruned", "recurring"]))
+        said = self.comments[1][-1]["body"]
+        self.assertTrue(said.startswith(B.PRUNE_HEAD + "recurring `S1`, key `%s`" % sha), said)
+        self.assertIn("Its latest activity was %s and its seven days run from %s, no later than the cutoff %s," % (
+            iso(T0 - 20 * DAY), iso(T0), iso(T0)), said)   # the arming starts the clock and is no activity
+        self.assertIn(iso(T0 + 7 * DAY), said)
+        if DAY_FIXED.exists():
+            df = common.load_source("day_fixed_for_recur", str(DAY_FIXED))
+            self.assertTrue(df.proof_of(said, df.AFTER_CLOSE[1:]))
+        self.table({})   # rolled over: the state still says what it was judged on
+        self.assertEqual(self.prunes(8), [])
+        proof = B.load_state(ops.OPS, "ex/log")["proof"]["1"]
+        self.assertEqual((proof["key"], proof["last"], proof["at"]), (sha, T0, T0 + 7 * DAY))
+        self.assertEqual((proof["dates"]["openings"], proof["dates"]["armed"]), ([T0 - 20 * DAY], [T0]))
+
+    def test_either_arm_missing_writes_nothing(self):
+        self.recurring()
+        self.arm = False
+        self.assertEqual(self.prunes(8), [(1, "would")])
+        self.arm, self.armed_at = True, None
+        self.assertEqual((self.prunes(30), self.writes), ([], []))   # no clock has started
+        self.armed_at = T0 + 30 * DAY
+        self.assertEqual((self.prunes(36.9), self.prunes(37)), ([], [(1, "pruned")]))
+
+    def test_every_later_activity_restarts_the_seven_days(self):
+        at = T0 + 2 * DAY
+        said = []   # S13's own words, from its own writer
+        ask = SimpleNamespace(gh_api=lambda *_: (200, {"state": "open"}, None), issue_comment=lambda r, n, note, op: (said.append(note) or 1, None))
+        ops.ops_s13._flush_item(ops.OPS, {"bug": {"repo": "ex/log", "number": 1}}, "k", {"number": 7, "ts": at}, ask, at, [])
+        for name, do in {
+                "filing": lambda: self.recurring(age=-2),
+                "opening": lambda: self.recurring(openings=[{"ts": at}, {"ts": T0}]),
+                "bug opened": lambda: self.recurring(bug={"repo": "ex/log", "number": 1, "opened_at": at}),
+                "queued": lambda: self.recurring(queue=[{"ts": at, "kind": "comment"}]),
+                "pending": lambda: self.opening(at),
+                "take": lambda: self.opening(at, name="ops-recur-pending.jsonl.take-5"),
+                "seen again": lambda: self.seen(1, at),
+                "occurred again": lambda: self.say(1, said[0], at),
+                "a fix run's rider": lambda: B.save_state(ops.OPS, dict(B.load_state(ops.OPS, "ex/log"), rides={"1": at})),
+                "reopened": lambda: self.events.update({1: [{"event": "reopened", "created_at": iso(at)}]})}.items():
+            with self.subTest(name):
+                self.setUp()
+                self.recurring()
+                do()
+                self.assertNotIn((1, "pruned"), self.prunes(9 - 1 / DAY))
+                self.assertEqual((self.state(1)[0], self.prunes(9)), ("open", [(1, "pruned")]))
+        self.setUp()
+        self.recurring()
+        self.opening(at, title="stall on demo: day run · S1 run gone")   # another key's
+        self.assertEqual(self.prunes(7), [(1, "pruned")])
+
+    def outage(self, n, at, title=None, updated=None):
+        """Outage issue N on the logbook, opened AT: GitHub has it, S13 not yet."""
+        self.issues[n] = {"number": n, "id": n, "repository_url": "https://api.github.com/repos/ex/log", "title": title or self.TITLE,
+                          "state": "open", "state_reason": None, "user": {"login": BOT}, "labels": [], "comments": 0, "closed_at": None,
+                          "created_at": iso(at), "updated_at": iso(updated or at), "body": "It stands."}
+
+    def test_outage_opened_after_the_intakes_read_keeps_the_bug_open(self):
+        self.recurring()
+        self.intake(since=iso(T0 + 8 * DAY - 900), edge=["7"])
+        self.outage(7, T0 - 20 * DAY, updated=T0 + 8 * DAY - 900)   # the cursor's own issue, read by that intake
+        self.outage(8, T0 + 8 * DAY - 600, title="stall on demo: day run · S1 run gone")   # another key's
+        self.outage(9, T0 + 8 * DAY - 600)
+        self.assertEqual((self.prunes(8), self.writes, self.state(1)[0]), ([(1, "left")], [], "open"))
+        del self.issues[9]
+        self.refuse = "state=all"
+        self.assertEqual((self.prunes(8, code=3), self.writes), ([(1, "unread")], []))
+        self.refuse = None
+        self.assertEqual(self.prunes(8), [(1, "pruned")])
+
+    def test_intake_that_restarted_starts_the_seven_days_anew(self):
+        self.recurring()
+        self.outage(7, T0 + 7 * DAY - 60)
+        read = [[self.issues[7]], [], BOT]
+        rows, first = ops.repo_rows("log", "ex/log", None, {}, *read, T0 + 7 * DAY)   # its state file was lost
+        self.assertEqual(([r["event"] for r in rows], first["began"]), (["seen"], T0 + 7 * DAY))
+        after = ops.repo_rows("log", "ex/log", None, first, *read, T0 + 8 * DAY)[1]
+        self.assertEqual(after["began"], T0 + 7 * DAY)   # later passes carry it
+        self.assertNotIn("began", ops.repo_rows("log", "ex/log", None, {"since": iso(T0)}, *read, T0 + 8 * DAY)[1])
+        self.intake(**after)
+        self.assertEqual((self.prunes(14 - 1 / DAY), self.prunes(14)), ([], [(1, "pruned")]))
+        self.setUp()
+        self.recurring()
+        self.intake(began="soon")
+        self.assertEqual(self.prunes(8, code=3), [(1, "unread")])
+
+    def test_refused_close_keeps_no_proof_and_an_uncertain_one_does(self):
+        self.recurring()
+        self.refuse_write = "PATCH"
+        self.assertEqual(self.prunes(8, code=3), [(1, "error")])
+        self.assertEqual(B.load_state(ops.OPS, "ex/log")["proof"], {})
+        self.setUp()
+        self.recurring()
+        real = self.write
+
+        def write(method, path, body):   # the close lands, and nothing after it reads
+            real(method, path, body)
+            if method == "PATCH":
+                self.refuse = r"issues/1$"
+        with patch.object(ops, "gh_write", write):
+            self.assertEqual(self.prunes(8, code=3), [(1, "error")])
+        self.assertIn("1", B.load_state(ops.OPS, "ex/log")["proof"])
+
+    def test_unarmed_bound_reads_nothing_of_s13(self):
+        self.recurring()
+        self.armed_at = None
+        self.intake(skip="HTTP 502")
+        self.assertEqual((self.prunes(8), self.prunes(8, write=False)), ([], []))
+
+    def test_activity_that_lands_after_the_selection_keeps_the_bug_open(self):
+        for name, do in (("append", lambda: self.opening(self.now)),
+                         ("comment", lambda: self.say(1, ops.ops_s13.SAID_AGAIN + "opened #7).")),
+                         ("key gone", lambda: self.table({}))):
+            with self.subTest(name):
+                self.setUp()
+                self.recurring()
+                real = B.Pass.alone
+                with patch.object(B.Pass, "alone", lambda p, b, act, do=do, real=real: (do(), real(p, b, act))[1]):
+                    self.assertEqual(self.prunes(8), [(1, "left")])
+                self.assertEqual((self.state(1), self.writes), (("open", ["bug", "recurring"]), []))
+        self.setUp()
+        self.recurring()
+        fresh = B.Pass.fresh
+        with patch.object(B.Pass, "fresh", lambda p, b: (self.issues[b.n].update(updated_at=iso(self.now)), fresh(p, b))[1]):
+            self.assertEqual(self.prunes(8), [(1, "left")])   # edited at the last look, its proof told: kept of no bug left open
+        self.assertEqual(B.load_state(ops.OPS, "ex/log")["proof"], {})
+
+    def test_state_that_does_not_read_prunes_nothing_and_is_asked_again(self):
+        sha = self.recurring()
+        table, pending = self.logs / "ops-recur.json", self.logs / "ops-recur-pending.jsonl"
+        good = table.read_text()
+        for path, text in ((table, "{torn"), (table, "[]"), (table, '{"keys": []}'), (table, json.dumps({"keys": {sha: 3}})),
+                           (table, good.replace(str(T0 - 20 * DAY), '"soon"')), (table, good.replace(str(T0 - 20 * DAY), "NaN")),
+                           (pending, "{torn\n"), (pending, "3\n"), (pending, json.dumps({"issue": {"title": self.TITLE}}) + "\n")):
+            with self.subTest(text):
+                path.write_text(text)
+                self.assertEqual(self.prunes(8, code=3), [(1, "unread")])
+                self.assertEqual((self.state(1)[0], self.writes), ("open", []))
+                table.write_text(good)
+                pending.unlink(missing_ok=True)
+        for log in ({"skip": "HTTP 502"}, {"since": None}):   # an opening may stand that no intake kept
+            self.intake(**log)
+            self.assertEqual((self.prunes(8, code=3), self.writes), ([(1, "unread")], []))
+        self.intake()
+        real = B.Pass.alone
+
+        def torn(p, b, do):   # between the selection and the close: no failed write that would rest a day
+            table.write_text("{torn")
+            return real(p, b, do)
+        with patch.object(B.Pass, "alone", torn):
+            self.assertEqual(self.prunes(8, code=3), [(1, "unread")])
+        table.write_text(good)
+        self.opening(T0, name="ops-recur-pending.jsonl.take-5")
+        read = Path.read_text
+
+        def vanish(path, *a, **kw):   # a drain that ends as the take is opened
+            if ".take-" in path.name:
+                path.unlink()
+            return read(path, *a, **kw)
+        with patch.object(Path, "read_text", vanish):
+            self.assertEqual(self.prunes(8, code=3), [(1, "unread")])
+        self.assertEqual(self.prunes(8), [(1, "pruned")])
+
+    def test_only_the_one_key_that_is_the_bugs_own_counts(self):
+        mine, other = {"repo": "ex/log", "number": 1, "opened_at": T0}, {"repo": "ex/log", "number": 9, "opened_at": T0}
+        sha = self.recurring(bound=False)
+        self.assertEqual(self.prunes(8, write=False), [(1, "would")])   # by its body, no bug bound to it
+        entry, body = self.keys[sha], self.issues[1]["body"]
+        for name, keys, text in (("bound to another", {sha: dict(entry, bug=other)}, body),
+                                 ("another repo's", {sha: dict(entry, bug=dict(mine, repo="ex/x"))}, body),
+                                 ("bound twice", {sha: dict(entry, bug=mine), "b": dict(entry, bug=mine)}, body),
+                                 ("two subjects", {sha: entry}, body + "\n- key: `another`\n"),
+                                 ("two classes", {sha: entry}, body + "\nRecurring S2 outage: `%s` opened" % self.SUBJ),
+                                 ("no key line", {sha: entry}, body.replace("- key:", "- subject:")),
+                                 ("no table", {}, body)):
+            with self.subTest(name):
+                self.table(keys)
+                self.issues[1]["body"] = text
+                self.assertEqual(self.prunes(8), [])
+        self.table({"b": dict(entry, bug=mine)})   # S13's own binding needs no word of the body
+        self.assertEqual(self.prunes(8), [(1, "pruned")])
+
+    def test_s13_locks_are_held_through_the_close_and_a_busy_one_defers(self):
+        self.recurring()
+        locks = (ops.intake_lock, lambda: ops.ops_s13.recur_lock(ops.OPS))
+        for take in locks:
+            busy = take()
+            self.assertEqual((self.prunes(8), self.writes), ([(1, "left")], []))
+            busy.close()
+        real, free = self.write, []
+
+        def write(method, path, body):
+            free.extend(take() for take in locks)
+            real(method, path, body)
+        with patch.object(ops, "gh_write", write):
+            self.assertEqual(self.prunes(8), [(1, "pruned")])
+        self.assertEqual(set(free), {None})
+        for take in locks:   # and let go
+            take().close()
+
+    def test_alarms_guarded_targets_busy_and_expiring_bugs_are_not_pruned(self):
+        for name, kw in (("alarm", {"labels": [sorted(ops.ALARM_KINDS)[0]]}), ("unknown repo", {"repo": "gone"}),
+                         ("fix running", {"labels": [ops.TAKEABLE]}), ("guarded", {"repo": "other"})):
+            with self.subTest(name):
+                self.setUp()
+                self.places["other"] = ops.PLACE_GONE[0]
+                self.recurring(**kw)
+                self.assertEqual((self.prunes(8), self.state(1)[0]), ([], "open"))
+        self.setUp()
+        self.recurring(repo="demo")
+        with patch.object(B.Pass, "judge_fixed", lambda p: {"demo": 1}):   # its repo's fixes are not all counted
+            self.assertEqual((self.prunes(8), self.prunes(8, write=False)), ([], []))
+        self.assertEqual(self.prunes(8), [(1, "pruned")])
+        self.setUp()
+        sha = self.recurring(repo="demo", labels=["latent"])
+        self.issues[1]["body"] = self.issues[1]["body"].replace("Repo: demo\n", "Repo: demo\nClass: B\n", 1)
+        self.assertEqual(self.keys[sha]["bug"]["number"], 1)
+        for write in (False, True):   # the expiry takes it, once
+            rows = self.run_at(20, write=write)[1]
+            self.assertEqual([r.get("what", r["event"]) for r in rows], ["expired"])
+        self.assertEqual(self.state(1)[1], ["bug", "expired", "latent", "recurring"])
+
+    def test_repoless_prune_counts_nowhere_is_undone_and_waits_seven_days_anew(self):
+        self.recurring(labels=["pruned"])
+        self.issue(2, age=1)
+        self.assertEqual(self.prunes(8), [])   # a stale label is taken off first
+        counts, _ = self.run_at(8.1)
+        self.assertEqual((self.state(1)[0], counts["demo"]["pruned"]), ("closed", 0))
+        self.assertEqual(self.run_at(8.2)[0]["demo"]["pruned"], 0)
+        self.assertEqual((self.undo(9)[0], self.state(1)), (0, ("open", ["bug", "recurring"])))
+        self.assertEqual((self.prunes(15.9), self.prunes(16)), ([], [(1, "pruned")]))
 
 
 if __name__ == "__main__":

@@ -1563,14 +1563,14 @@ def repo_rows(key, slug, scope, rs, issues, comments, me, now, still=None, bots=
         # ahead would lose an update made in the gap (S4's landing review). No issue read leaves no cursor: the
         # next pass is a first pass again, the open issues alone
         _, top, edge = advance(list(issues) + list(head or []), None, [])   # `head`: read_repo's fourth
-        # a first pass read the open set whole: it counts as the day's re-read
-        after = {"since": top, "edge": edge, "comments_since": top, "comments_edge": [], "reconciled": int(now)}
+        after = {"since": top, "edge": edge, "comments_since": top, "comments_edge": [], "reconciled": int(now), "began": int(now)}   # the day's re-read too
     else:
         # issues and comments each keep their own cursor: one shared `since` would skip a label change made
         # between the two reads whenever a comment landed after it
         issues, top_i, edge_i = advance(issues, since, rs.get("edge"))
         comments, top_c, edge_c = advance(comments, csince or since, rs.get("comments_edge"))
-        after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c}
+        after = {"since": top_i, "edge": edge_i, "comments_since": top_c, "comments_edge": edge_c,
+                 **{k: rs[k] for k in ("began",) if k in rs}}   # no opening before the first pass was heard: ops_prune reads it
     if default_kind != "contact":   # the sink's issues are contacts whatever a label says
         issues, comments, after["records"], gone = ops_intake.split_records(issues, comments, opened, rs.get("records"))
         rows += [ops_intake.dropped_row(base, o, i.get("state"), epoch(i.get("updated_at"))) for i, o in gone]

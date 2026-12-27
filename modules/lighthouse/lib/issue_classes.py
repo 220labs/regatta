@@ -88,14 +88,17 @@ def recur_subject(title: Any, cls: Any, table: Any = None) -> str:
     return " ".join(s.split()).lower()
 
 
+def key_sha(cls_id: str, subj: str) -> str:
+    """The recurrence table's key of class CLS_ID and normalized subject SUBJ."""
+    return hashlib.sha256(("%s\0%s" % (cls_id, subj)).encode("utf-8")).hexdigest()[:16]
+
+
 def recur_key(title: Any, table: Any = None) -> tuple[Any, str, str]:
     """Return (cls_dict_or_none, normalized_subject, sha16) for TITLE."""
     t = table or load_table()
     cls = classify_title(title, t)
     subj = recur_subject(title, cls, t)
-    cid = cls["id"] if cls else "other"
-    sha = hashlib.sha256(("%s\0%s" % (cid, subj)).encode("utf-8")).hexdigest()[:16]
-    return cls, subj, sha
+    return cls, subj, key_sha(cls["id"] if cls else "other", subj)
 
 
 def recur_eligible(title: Any, labels: Any, table: Any = None) -> bool:

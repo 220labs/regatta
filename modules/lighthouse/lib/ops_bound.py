@@ -25,6 +25,9 @@ One pass, a repo at a time:
            age, its sightings and the commits on its file: the close first, so no open bug says it was closed. One whose
            text changed since its verdict waits for a new one: a latent bug of the live class loses `latent`, so the
            ladder reads it again
+  prune    a `recurring` bug whose key S13's table shows quiet for seven days (lib/ops_prune.py), none of it before the
+           arming, is labelled `pruned` and closed as not planned, by the same close. It needs no `Repo:`. The state keeps
+           the dates it was judged on
   labels   an open bug lacking its state's label gets it; one open again loses `expired`, `pruned` and `fixed`, and one closed again
            other than as completed loses `fixed`
 
@@ -61,6 +64,7 @@ from urllib.parse import quote
 
 import ops_judge
 import ops_land
+import ops_prune
 import ops_sweep
 
 LATENT, HELD, EXPIRED, FIXED, PRUNED = "latent", "held", "expired", "fixed", "pruned"
@@ -91,6 +95,7 @@ SEEN_RE = re.compile(r"^Seen: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)[ \t]*$", re.M)
 MARK = "<!-- ops-bound: %s %s -->"   # `moved`, `expired` or `pruned`, and when
 MARK_RE = ops_land.BOUND_MARK
 BUSY = "a land pass is running"
+S13_BUSY = "an intake or a recurrence pass is running"
 MAPS = ("seen", "posted", "moved", "back", "expired", "pruned", "failed", "recur_seen", "rides")   # {issue number: epoch}
 
 
@@ -233,6 +238,7 @@ def bug(o: Any, issue: dict, verdict: Optional[dict], judged: Any = None) -> Sim
         importance=None if unread else importance(verdict),
         takeable=state_of(head, low - {LATENT}, verdict) == "live", key=key_of(issue, head),
         files=ops_land.where_files(head.get("Where")), where=head.get("Where") or "", found=head.get("Found") or "",
+        recur_key=ops_prune.body_key(issue.get("body")) if RECURRING in low else None,
         recur=RECURRING in low and not (low & set(o.ALARM_KINDS)) and (head.get("Repo") is not None or rrepo is None),
         created=o.epoch(issue.get("created_at")) or 0,
         closed=o.epoch(issue.get("closed_at")) or 0, reason=issue.get("state_reason"), updated=issue.get("updated_at"),
@@ -243,7 +249,7 @@ def bug(o: Any, issue: dict, verdict: Optional[dict], judged: Any = None) -> Sim
 def load_state(o: Any, slug: str) -> dict:
     st = ops_land.read_whole(o, state_file(o))
     st = st if st.get("slug") == slug else {"slug": slug}   # another logbook's numbers are other bugs
-    for k in MAPS + ("fixed", "asked", "tried", "owed", "merges", "prune_checked"):
+    for k in MAPS + ("fixed", "asked", "tried", "owed", "merges", "prune_checked", "proof"):
         st[k] = st[k] if isinstance(st.get(k), dict) else {}
     calls = st.get("prune_calls", [])
     if not isinstance(calls, list) or any(not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t) for t in calls):
@@ -270,6 +276,7 @@ class Pass:
     def __init__(self, o: Any, slug: str, logins: set, now: float, armed_at: Optional[int], write: bool) -> None:
         self.o, self.slug, self.logins, self.now, self.write = o, slug, logins, int(now), write
         self.armed_at = armed_at or self.now   # unarmed: no clock has started
+        self.started = bool(armed_at)
         self.stands = write                    # both switches stand, whether or not this run may write
         self.limits = {name: read_limit(o, name) for name in LIMITS}
         self.st, self.rows, self.wanted, self.acts, self.fails = load_state(o, slug), [], {}, 0, 0
@@ -302,6 +309,8 @@ class Pass:
             seen, made = self.o.epoch(m.group(1)) if m else None, self.o.epoch(c.get("created_at")) or at
             self.later("seen", n, min(seen or made, at))
             self.later("posted", n, min(max(seen or 0, made), at))   # an edit of an old one is no word that landed now
+        elif body.startswith(self.o.ops_s13.SAID_AGAIN):
+            self.later("recur_seen", n, self.o.epoch(c.get("created_at")) or at)
         elif self.mine(c):
             for kind, when in MARK_RE.findall(body):
                 if MARK % (kind, when) in self.st["owed"].get(n, ""):
@@ -416,6 +425,7 @@ class Pass:
         for name in MAPS:
             st[name] = {n: t for n, t in st[name].items() if self.now - t <= KEEP or n in alive}
         st["prune_checked"] = {n: v for n, v in st["prune_checked"].items() if n in alive}
+        st["proof"] = {n: v for n, v in st["proof"].items() if n not in alive and self.now - v["at"] <= KEEP}
         st["prune_calls"] = [t for t in st["prune_calls"] if self.now - t < 86400]
         gone = {str(b.n) for b in self.closed}
         for name in ("fixed", "asked", "tried"):
@@ -599,34 +609,38 @@ class Pass:
     def row(self, b: SimpleNamespace, event: str, **kw: object) -> None:
         self.rows.append(dict({"ts": self.now, "number": b.n, "of": b.repo, "event": event}, **kw))
 
-    def act(self, b: SimpleNamespace, what: str, do: Any) -> None:
+    def act(self, b: SimpleNamespace, what: str, do: Any) -> bool:
         """One write for bug B, named WHAT: unarmed, a `would` row the first time it is wanted; past the pass's room, or
         after a failure of its own within RETRY, left for a later pass. DO returns why it left the bug as it was, or
-        None once written."""
+        None once written. True once written, or wanted unarmed."""
         if not self.write:
             self.wanted["%d:%s" % (b.n, what)] = 1
             if self.report or "%d:%s" % (b.n, what) not in (self.st.get("wanted") or {}):
                 self.row(b, "would", what=what)
-            return
+            return True
         if self.now - (self.st["failed"].get(str(b.n)) or 0) < RETRY:
-            return
+            return False
         if self.acts >= ACTS_MAX or self.fails >= FAILS_MAX or time.monotonic() > self.end:
             self.wanted[what] = self.wanted.get(what, 0) + 1
-            return
+            return False
         self.off = self.off or armed(self.o)[0] != self.armed_at or not self.o.armed()[0]   # armed anew: other clocks
         if self.off:
-            return
-        self.acts += 1
+            return False
+        self.acts, done = self.acts + 1, False
         try:
             why = do()
-            if why == BUSY:
+            done = not why
+            if why in (BUSY, S13_BUSY):
                 self.acts -= 1   # nothing was asked of GitHub: the acts that need no lock keep the room
             self.row(b, "left" if why else what, **({"what": what, "why": why} if why else {}))
+        except ops_prune.Unread as e:   # asked before any write: the next pass asks again
+            self.row(b, "unread", what=what, why=str(e))
         except self.o.Refused as e:
             self.fails += 1
             self.st["failed"][str(b.n)] = self.now
             self.row(b, "error", what=what, why=str(e))
         save_state(self.o, self.st)
+        return done
 
     def fresh(self, b: SimpleNamespace) -> "tuple[Optional[dict], Optional[str]]":
         """(B's issue read now, None), or (None, why): it changed since the pass's list."""
@@ -886,6 +900,71 @@ class Pass:
                         self.o.iso(self.last_seen(b))[:10], self.o.iso(start[0])[:10], self.commits(b), MARK % (EXPIRED, self.o.iso(self.now))))
         return self.close_not_planned(b, EXPIRED, check, text)
 
+    def activity(self, b: SimpleNamespace, keys: dict, late: dict, began: int) -> Optional[dict]:
+        """The dates a recurring bug's quiet is judged on, and the `last` of them; None where S13's table names no key of it."""
+        sha, n = ops_prune.key_of(b, self.slug, keys), str(b.n)
+        if sha is None:
+            return None
+        dates = dict(ops_prune.openings(keys[sha]), undrained=[late.get(sha) or 0], created=[b.created],
+                     **{name: [self.st[name].get(n) or 0] for name in ("seen", "back", "recur_seen", "rides")})
+        moved = max(t for ts in dates.values() for t in ts)   # what happened to the bug, apart from what only starts the clock
+        dates.update(armed=[self.armed_at], intake=[began])
+        return {"key": sha, "class": str(keys[sha].get("class_id") or "?"), "moved": moved,
+                "last": max(moved, self.armed_at, began), "dates": dates, "at": self.now}
+
+    def prune_quiet(self, b: SimpleNamespace) -> Optional[str]:
+        """Closes recurring bug B on S13's state read again under its locks, which stay held until the close is told."""
+        cutoff, proof = self.now - ops_prune.QUIET, {}
+
+        def check(_comments: list) -> Optional[str]:
+            got = self.activity(b, *ops_prune.recur_state(self.o, self.logkey))
+            if got is None:
+                return "S13's table names no key of it any more"
+            proof.update(got)
+            if got["last"] > cutoff:
+                return "its key opened, or it was seen or reopened, within seven days"
+            return "its key moved on GitHub after the last intake" if ops_prune.opened_since(self.o, self.slug, self.logkey, got["key"]) else None
+
+        def text(_comments: list) -> str:
+            self.st["proof"][str(b.n)] = proof   # saved with the close's debt; the table drops its openings after 30 days
+            return prune_comment(self.o, "recurring `%s`, key `%s`, quiet for seven days). Its latest activity was %s and its seven days run "
+                                 "from %s, no later than the cutoff %s, checked %s. That proves no fix: three more openings in a week file a new bug." % (
+                                     proof["class"], proof["key"], *map(self.o.iso, (proof["moved"], proof["last"], cutoff, self.now))), self.now)
+        with ops_prune.s13_still(self.o) as held:
+            try:
+                why = self.close_not_planned(b, PRUNED, check, text) if held else S13_BUSY
+            except self.o.Refused:
+                if str(b.n) not in self.st["pruned"]:   # a close still uncertain keeps its proof
+                    self.st["proof"].pop(str(b.n), None)
+                raise
+        if why:
+            self.st["proof"].pop(str(b.n), None)   # nothing was closed on it
+        return why
+
+    def prune_recurring(self, taken: set) -> set:
+        """Prunes the open recurring bugs whose key is quiet, but those TAKEN by this pass's moves and expiries; the numbers of
+        those closed. A state that does not read is one row, and prunes none. Nothing is read while the bound has no arming."""
+        if not self.started:
+            return set()
+        due = [b for b in self.open if b.recur and b.n not in taken and b.repo not in self.unread
+               and not (b.busy or b.queued or b.edited or b.low & {EXPIRED, FIXED, PRUNED} or self.waits_on_judge(b))]
+        done: set = set()
+        try:
+            state = ops_prune.recur_state(self.o, self.logkey) if due else ({}, {}, 0)
+        except ops_prune.Unread as e:
+            self.row(due[0], "unread", what="every recurring prune", why=str(e))
+            return done
+        for b in sorted(due, key=lambda b: (b.created, b.n)):
+            try:
+                got = self.activity(b, *state)
+            except ops_prune.Unread as e:
+                self.row(b, "unread", what=PRUNED, why=str(e))
+                continue
+            if got and self.now - got["last"] >= ops_prune.QUIET \
+                    and self.act(b, PRUNED, lambda b=b: self.alone(b, lambda: self.prune_quiet(b))):
+                done.add(b.n)
+        return done
+
     def reopen(self, b: SimpleNamespace, seen: bool = True) -> Optional[str]:
         """An expired or pruned bug open again, in its own state; one no sighting brought back (SEEN) keeps the `latent` of its move."""
         issue, why = self.fresh(b)
@@ -964,7 +1043,7 @@ class Pass:
         self.unread = unread
         self.settle()
         self.mend()
-        counts, closed_now = [], set()
+        counts, closed_now, taken = [], set(), set()
         for repo in sorted(self.slugs):
             mine, gone = [b for b in self.open if b.repo == repo], [b for b in self.closed if b.repo == repo]
             live = [b for b in mine if b.state == "live"]
@@ -991,13 +1070,14 @@ class Pass:
                                and self.now - (self.st["failed"].get(str(b.n)) or 0) >= RETRY
                                and not self.waits_on_judge(b)), key=lambda b: (self.last_seen(b), b.n))
                 for b in idle[:row["over"]]:
+                    taken.add(b.n)
                     self.act(b, "moved", lambda b=b: self.alone(b, lambda: self.move(b, len(live), bound)))
                 for b, days in self.expiries(mine):
-                    before = len(self.rows)
-                    self.act(b, "expired", lambda b=b, days=days: self.alone(b, lambda: self.expire(b, days)))
-                    if not self.write or (len(self.rows) > before and self.rows[-1].get("event") == EXPIRED):
+                    taken.add(b.n)
+                    if self.act(b, EXPIRED, lambda b=b, days=days: self.alone(b, lambda: self.expire(b, days))):
                         closed_now.add(b.n)
             counts.append(row)
+        closed_now |= self.prune_recurring(taken)
         for b in self.closed:
             if b.repo in unread:
                 continue
@@ -1569,7 +1649,8 @@ def cmd(o: Any, a: Any) -> int:
         return 0
     if a.arm or a.off or a.check:
         return ops_land.switch(o, a, "ops bound", arm_file(o), lambda: armed(o), " --arm",
-                               "armed: the desk moves bugs over the bound to latent and closes those unseen, every clock from now",
+                               "armed: the desk moves bugs over the bound to latent, closes those unseen and the recurring ones whose key was "
+                               "quiet for seven days, every clock from now",
                                "off: the desk moves, closes and labels no bug for the bound")
     if a.reopen is not None:
         why = ops_land.owner_only(o, "ops bound --reopen %s" % a.reopen, "it reopens what the desk closed")

@@ -19,6 +19,7 @@ OVERDRAW_RE = re.compile(r"^(?:Overdraw: (\S+) past its week bar|Lend lift: (\S+
                          r"the week to (\d{4}-\d{2}-\d{2}|unknown)$")   # account's two titles (a loan: account-drain S4)
 WEEK_S = 7 * 86400
 KEEP_S = 30 * 86400
+SAID_AGAIN = "Reopened/occurred again ("   # opens the comment on a bug whose key opened again; ops_bound reads it
 
 
 def recur_state_file(o: Any) -> Path:
@@ -255,7 +256,7 @@ def _flush_item(o: Any, ent: dict[str, Any], sha: str, item: dict[str, Any], ask
         ep_num = item.get("number")
         ep_tag = ep_num if ep_num is not None else 0
         ts_str = datetime.datetime.fromtimestamp(item["ts"], datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        note = "Reopened/occurred again (%s #%s at %s)." % (item.get("event") or "opened", ep_num, ts_str)
+        note = SAID_AGAIN + "%s #%s at %s)." % (item.get("event") or "opened", ep_num, ts_str)
         op_id = "recur-c-%s-%s-%d" % (sha[:10], ep_tag, int(item["ts"]))
         cid, err = ask.issue_comment(bug["repo"], bug["number"], note, op=op_id)
         if not cid:

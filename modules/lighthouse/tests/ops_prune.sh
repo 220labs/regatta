@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lighthouse's `ops bound` shared close, R10 logbook fence and recovery cases (ops-prune S1):
+# lighthouse's `ops bound` shared close, R10 logbook fence and recovery cases (ops-prune S1), and the recurring prune (S2):
 # the cases are ops_prune.py's, on a strict stand-in for GitHub in its own process. Nothing live is read.
 #   bash modules/lighthouse/tests/ops_prune.sh
 set -eu
