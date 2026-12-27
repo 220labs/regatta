@@ -30,6 +30,7 @@
     account reread                                              every row here cooling down read once more (a Claude or Antigravity lock a newer open reading outdates); hosts sample --refresh runs it hourly
     account add LABEL [--no-login]                              make a Claude row's config dir, its first-start keys, then its /login
     account setup [--host PEER] [--no-record]                   build this Mac (or the peer) from the logins file; every dir's first-start keys; every repo's memory linked (atlas)
+    account work-skills [--check]                               fill `skills-work/`, the skills folder of the employer logins, and point their `skills` at it; --check: say what is owed (exit 1), change nothing ("An employer login's skills")
     account doctor [--local] [--json]                           both Macs against the logins file, a fix per problem
 
 Design: docs/record/multi-account-design-2026-10-02.md (D1–D7, the owner 2026-10-02); orchestration
@@ -160,6 +161,24 @@ their own keychain login: neither is judged here. An agy row's sign-in is checke
 the same way, its copy outside claude-host; an entry or e-mail that does not read refuses the row, as the guard does).
 The agy log speaks only while it is the newest evidence of the home's login: a newer cached probe naming the row's
 login outdates it (_agy_log_outdated, agy-fence-domain 2026-12-14).
+
+An employer login's skills (the owner, 2026-12-26: a private skill linked into the shared `skills/` never reaches the
+employer's login). Every login dir's `skills` links the default dir's one folder, bar an employer row's (employer(), as
+for its CLAUDE.md), which links `skills-work/` beside it: one link per entry of `skills/`, `synced/` included, each to
+`skills/<name>`. Left out: an entry that resolves inside the vault (`lighthouse/vault`), or whose SKILL.md does; one whose
+target cannot be read; a dot name (`.trash/`, `.DS_Store`), which is no skill. Only a link to `skills/<name>` under that
+same name is ours: one is removed once its entry goes or is left out, and anything else there is left and said.
+`account work-skills` fills the folder, then points each employer row's `skills` at it, in one rename and only where it
+links `skills/`, a login dir under Orca's data that no row names included (its login an employer row's, or nobody's);
+`account add`, `account setup` and `orca-sync` do the same for the rows they wire. A row on
+the shared folder stays there while `skills-work/` lacks a shared /finish it could link; a shared one that does not read,
+or is the vault's, holds no row back, and the missing /finish is said. A shared `synced/` not made yet is made first. A second run changes nothing. On a
+yard node every row's `skills` is the shared folder (work_skills_row): wharf-runs' link-logins fills it every 5 minutes, with
+the modules' skills alone, and would never fill `skills-work/`. An installer that links skills (the overlay's bootstrap.sh) runs it after its links, since a new shared skill
+reaches the folder only then; before the first private skill it runs it ahead of them too, or an employer session could
+load that skill in between; and to make a name that is already shared a private one, it takes the old link away and runs
+this before it makes the new link. Such an installer finds `<employer dir>/skills/<name>` linking `skills/<name>`, not that
+entry's own target: it compares where the two resolve, never the link's text.
 
 The login's end (docs/orca-logins-2026-11-19.md R1, R2, S2; the owner, 2026-11-19): a claude.ai login ends 27.6 to 29.6
 days after its sign-in, and only a browser sign-in renews it. `claude auth status` names the date (`loginExpiresAt`,
@@ -696,8 +715,11 @@ LINKS = ("projects", "sessions", "skills", "plugins", "agents", "rules", "themes
 # Orca login no row names is no tenant's) — so the rule follows the refusals, never a list of names.
 # The overlay's bootstrap.sh writes the work file. Orca rewrites a profile's CLAUDE.md from its own one-line stub
 # at each setup but leaves a symlink alone ("user-owned", claude-profile-sharing.ts), so a link is
-# what survives there.
+# what survives there. The same file, read 2026-12-26 (not run), leaves a `skills` link that resolves elsewhere alone,
+# makes a missing or empty `skills` a link to the shared folder, and v1.4.323 (not v1.4.300) links each personal
+# skill, the vault's too, into a real `skills/` that holds something.
 WORK_MEMORY = "CLAUDE-work.md"
+WORK_SKILLS = "skills-work"   # an employer login's skills folder (header, "An employer login's skills")
 ORCA_MEMORY_STUB = "@~/.claude/CLAUDE.md\n"   # what Orca 1.4.2xx writes into a profile's CLAUDE.md
 
 
@@ -818,9 +840,255 @@ def trust_argv(a, *extra):
     return [str(BIN / "trust-projects"), *extra] + (["--no-external-imports"] if employer(a) and not closed_row(a) else [])
 
 
+def work_skills_row(a):
+    """True when row a's `skills` is the employer logins' folder: an employer's, and not on a yard node (a Linux host
+    with a login fence, account-tokens' own rule), where nothing fills that folder."""
+    node = (os.environ.get("ACCOUNT_PLATFORM") or sys.platform).startswith("linux") and (CONFIG / "wharf-runs/node/logins").exists()
+    return employer(a) and not node
+
+
 def link_target(a, n):
-    """What the row's dir links `n` to: DEFAULT_DIR's own, bar CLAUDE.md on an employer row."""
-    return DEFAULT_DIR / (WORK_MEMORY if n == "CLAUDE.md" and employer(a) else n)
+    """What the row's dir links `n` to: DEFAULT_DIR's own, bar CLAUDE.md and skills on an employer row."""
+    if n == "CLAUDE.md" and employer(a):
+        return DEFAULT_DIR / WORK_MEMORY
+    return DEFAULT_DIR / (WORK_SKILLS if n == "skills" and work_skills_row(a) else n)
+
+
+def work_skill_off(p):
+    """Why skills entry p stays out of an employer login's folder ("vault", "unread"), or None."""
+    try:
+        real = p.resolve(strict=True)
+        if not os.access(real, os.R_OK | (os.X_OK if real.is_dir() else 0)):
+            return "unread"
+        # a folder that holds the vault, or skills/ itself (a stray link in it to itself), hands the vault's skills on
+        if any(real == d or real in d.parents for d in ((projects_dir() / VAULT).resolve(), (DEFAULT_DIR / "skills").resolve())):
+            return "vault"
+        body = p / "SKILL.md"   # a plain folder whose SKILL.md links into the vault is the vault's skill too
+        if in_vault(real) or (os.path.lexists(body) and in_vault(body.resolve().parent)):
+            return "vault"
+    except (OSError, RuntimeError):   # pathlib raises RuntimeError on a symlink loop before 3.13
+        return "unread"
+    return None
+
+
+def skill_names(d):
+    """The entries of skills folder d, sorted; a dot name is no skill; none where there is no folder."""
+    try:
+        return sorted(n for n in os.listdir(d) if not n.startswith("."))
+    except FileNotFoundError:
+        return []
+
+
+def work_finish_gone():
+    """True when the shared skills/ has an entry for /finish, one that does not read included, and skills-work/ has no
+    /finish that does: no landing runs on an employer login then."""
+    try:
+        return os.path.lexists(DEFAULT_DIR / "skills/finish") and not (DEFAULT_DIR / WORK_SKILLS / "finish/SKILL.md").is_file()
+    except OSError:   # a folder on the way this user may not search
+        return True
+
+
+def finish_kept_back():
+    """True when the shared /finish reads and may be linked, yet skills-work/ has none: a row moved there now would lose
+    it. One that does not read, or is the vault's, holds no row on the shared folder, where the vault's skills load."""
+    p = DEFAULT_DIR / "skills/finish"
+    try:
+        return work_finish_gone() and not work_skill_off(p) and (p / "SKILL.md").is_file()
+    except OSError:
+        return False
+
+
+def fill_work_skills(fix=True):
+    """Makes skills-work/ hold one link per entry of skills/ an employer login may load (header, "An employer login's
+    skills"); fix=False says what is owed and writes nothing. → (lines, whether something is owed, whether the folder
+    may be linked to, a count line). Only a link to skills/<name> under that name is ever removed."""
+    src, work = DEFAULT_DIR / "skills", DEFAULT_DIR / WORK_SKILLS
+    lines, owed, ready = [], False, True
+    try:
+        if work.is_symlink() or (work.exists() and not work.is_dir()):
+            return [f"  ⚠ fail  {work}: not a folder of its own — move it aside, then run it again"], True, False, ""
+        if fix:
+            work.mkdir(parents=True, exist_ok=True)
+        names, have = skill_names(src), skill_names(work)
+    except OSError as e:
+        return [f"  ⚠ fail  {work}: {e}"], True, False, ""
+    if have and not src.is_dir():   # moved aside, or its link's target away: no word that each skill went
+        return [f"  ⚠ fail  {work}: {src} is not there — nothing removed"], True, False, ""
+    if fix and src.is_dir() and not os.path.lexists(src / "synced"):
+        # linked before the login's first run, which makes a real synced/ where it finds none, cut off from the shared one
+        try:
+            (src / "synced").mkdir(exist_ok=True)
+            names = skill_names(src)
+        except OSError as e:
+            owed = True
+            lines.append(f"  ⚠ fail  {src / 'synced'}: {e}")
+    off = {n: work_skill_off(src / n) for n in names}
+    linked = []
+    for n in have:
+        p = work / n
+        try:
+            at = os.readlink(p)
+        except FileNotFoundError:   # another run removed it meanwhile
+            continue
+        except OSError:   # a file or a folder
+            at = None
+        if at != str(src / n):
+            private = work_skill_off(p) == "vault"
+            owed = owed or private
+            lines.append(f"  ⚠ {'fail' if private else 'left'}  {p}: not a link of ours"
+                         + (", and it is the vault's — move it out by hand" if private else ""))
+            continue
+        if n in off and not off[n]:
+            linked.append(n)
+            continue
+        why = {"vault": "it is the vault's", "unread": "its target cannot be read"}.get(off.get(n), "the shared folder has it no more")
+        if not fix:
+            owed = True
+            lines.append(f"  ⚠ owed  {p}: still linked, though {why}")
+            continue
+        try:
+            p.unlink(missing_ok=True)
+            lines.append(f"  removed {p}: {why}")
+        except OSError as e:
+            owed = True
+            lines.append(f"  ⚠ fail  {p}: {e}")
+    new = []
+    for n in (n for n in names if not off[n] and n not in have):
+        try:
+            if fix:
+                (work / n).symlink_to(src / n)
+                if work_skill_off(work / n):   # the shared entry changed since it was judged: never left for the next run
+                    (work / n).unlink(missing_ok=True)
+                    continue
+            new.append(n)
+        except FileExistsError:   # another run made it meanwhile, or somebody's own: judged at the next run
+            continue
+        except OSError as e:
+            owed, ready = True, False
+            lines.append(f"  ⚠ fail  {work / n}: {e}")
+    if new and fix:
+        lines.append(f"  linked  into {work}: {', '.join(new)}")
+        linked += new
+    elif new:
+        owed = True
+        lines.append(f"  ⚠ owed  {work}: not linked yet: {', '.join(new)}")
+    if "finish" not in new or fix:
+        if work_finish_gone():
+            owed = True
+            lines.append(f"  ⚠ fail  {work}: no /finish in it, so no landing runs on those logins — run this again once "
+                         f"{src / 'finish'} reads and nothing else stands in its place")
+    kept = list(off.values())
+    return lines, owed, ready, (f"{work}: {len(linked)} linked, {kept.count('vault')} of the vault's kept out"
+                                + (f", {kept.count('unread')} unreadable" if "unread" in kept else ""))
+
+
+def point_skills(a, home, fix=True):
+    """Points home/skills where link_target says, replacing only a link of ours, in one rename; the caller has filled
+    an employer row's folder first. → the line to print, or None when it already points there."""
+    p, target = Path(home) / "skills", link_target(a, "skills")
+    at = os.readlink(p) if p.is_symlink() else None
+    if at == str(target):
+        return None
+    if at not in (None, str(DEFAULT_DIR / "skills"), str(DEFAULT_DIR / WORK_SKILLS)) or (at is None and p.exists()):
+        return f"  ⚠ left  {p}: not a link of ours — point it at {target} by hand" + (
+            f" (`account add {a['label']} --no-login` takes a folder holding synced/ alone)" if at is None and not via_orca(a) else "")
+    if not fix:
+        return f"  ⚠ owed  {p}: {f'links {at}' if at else 'missing'}, not {target}"
+    if at is not None and target.name == WORK_SKILLS and finish_kept_back():   # with no link there is no /finish to lose
+        return f"  ⚠ fail  {p}: {target} has no /finish, and {at} does, so it is not linked there"
+    try:
+        if at is None:
+            p.symlink_to(target)
+        else:
+            tmp = p.with_name(f".skills.{os.getpid()}.relink")   # per process: two runs never share it
+            tmp.unlink(missing_ok=True)
+            tmp.symlink_to(target)
+            os.replace(tmp, p)   # one rename: never a moment without the folder
+    except OSError as e:
+        return f"  ⚠ fail  {p}: {e}"
+    return f"  linked  {p} → {target}"
+
+
+def wire_skills(a, home):
+    """link_dir's skills step: an employer row's folder filled, a real skills/ holding only synced/ adopted
+    (adopt_skills, its buckets into the shared synced/ on every row), the link made or re-pointed.
+    → (lines, whether a step is owed: a ⚠ fail)."""
+    p, target = Path(home) / "skills", link_target(a, "skills")
+    work = target.name == WORK_SKILLS
+    lines, owed, ready, _ = fill_work_skills() if work else ([], False, True, "")
+    if not ready:
+        return lines + [f"  ⚠ fail  {p}: left as it is, since {target} could not be filled"], True
+    if p.is_dir() and not p.is_symlink():
+        line = adopt_skills(p, target, DEFAULT_DIR / "skills")
+        if line and work:   # the shared synced/ may be new: its link
+            more, late, _, _ = fill_work_skills()
+            lines, owed = lines + [x for x in more if x not in lines], owed or late
+        line = line or f"  ⚠ left  {p}: a real folder holding more than synced/ — move what it holds into {DEFAULT_DIR / 'skills'}, then link it"
+    else:
+        line = point_skills(a, home)
+    return lines + ([line] if line else []), owed or bool(line and "⚠ fail" in line)
+
+
+def orca_skills(a, home):
+    """wire_skills for an Orca profile, whose links are Orca's to make: only where the row is an employer's or its link
+    still names an employer's folder. A missing link is made (Orca would link the shared folder); a real folder is left
+    and owed, since Orca may link the vault's skills into it. → (lines, whether a step is owed)."""
+    p = Path(home) / "skills"
+    if not p.is_symlink() and work_skills_row(a) and p.exists():
+        return [point_skills(a, home)], True
+    if work_skills_row(a) or (p.is_symlink() and os.readlink(p) == str(DEFAULT_DIR / WORK_SKILLS)):
+        return wire_skills(a, home)
+    return [], False
+
+
+def work_skill_rows(reg):
+    """→ a row per login dir here that is an employer's, or was, its link still on that folder: the registry's, then
+    each dir under Orca's data no row names, read as its login's row, or as no tenant's (`allowed`'s own two kinds)."""
+    def on_work(home):
+        p = Path(home) / "skills"
+        return p.is_symlink() and os.readlink(p) == str(DEFAULT_DIR / WORK_SKILLS)
+    rows = [a for a in reg["accounts"] if a["provider"] == "claude" and a["home"].is_dir()]
+    named = {os.path.realpath(a["home"]) for a in rows}
+    for home, email in orca_dirs():
+        if os.path.realpath(home) not in named:
+            owner = orca_owner(reg, Path(home), email)
+            rows.append(dict(owner or new_orca_row(reg, "unsynced"), home=Path(home), via="orca"))
+    return [a for a in rows if not is_default(a) and (work_skills_row(a) or on_work(a["home"]))]
+
+
+def cmd_work_skills(reg, check=False):
+    """`account work-skills`: the folder filled, then every login dir of work_skill_rows pointed where it belongs; no
+    such dir here, nothing to do. → exit 1 while anything is owed, under --check too."""
+    if not VAULT:
+        try:
+            overlay_key_missing("lighthouse/vault")
+        except ImportError as e:
+            print(f"account work-skills: {e}", file=sys.stderr)
+            return 1
+        print("account work-skills: no vault named (lighthouse/vault), so no login is an employer's: nothing to do")
+        return 0
+    rows = work_skill_rows(reg)
+    if not rows:
+        print("account work-skills: no login here is an employer's: nothing to do")
+        return 0
+    lines, owed, ready, count = fill_work_skills(fix=not check)
+    for a in rows:
+        p = a["home"] / "skills"
+        try:
+            alias = a["home"].resolve() == DEFAULT_DIR.resolve()
+        except (OSError, RuntimeError):
+            alias = True
+        line = (f"  ⚠ left  {a['home']}: it is {DEFAULT_DIR} by another path — never linked to itself" if alias else
+                point_skills(a, a["home"], fix=not check) if ready or link_target(a, "skills").name != WORK_SKILLS else
+                f"  ⚠ fail  {p}: left as it is, since {DEFAULT_DIR / WORK_SKILLS} could not be filled")
+        if line:
+            lines.append(line)
+            owed = owed or "⚠" in line
+    for line in lines:
+        print(line)
+    if count:
+        print(f"  {'⚠ ' if owed else 'ok'}      {count}")
+    return 1 if owed else 0
 
 
 def point_memory(a, home):
@@ -2875,6 +3143,13 @@ def finish_skill_off(a):
     never needs the skill. A home that is not here is pick's own "not set up" reason."""
     if a.get("provider") != "claude" or not a["home"].is_dir() or has_finish(a["home"]):
         return None
+    try:
+        work = work_skills_row(a)
+    except ImportError:   # the vault's key missing beside an overlay: said by the verbs that write
+        work = False
+    if work:   # never the shared folder, which may hold the vault's skills
+        return (f"no /finish skill in {a['home']}/skills, so a landing there reads 'Unknown command: /finish' — "
+                f"{BIN / 'account'} work-skills fills an employer login's skills")
     return (f"no /finish skill in {a['home']}/skills, so a landing there reads 'Unknown command: /finish' — link the "
             "modules' skills into it (a yard node: systemctl --user start yard-link.service; elsewhere its skills/ a link to "
             "the default login dir's, as account add makes it)")
@@ -7292,6 +7567,19 @@ def link_problems(a):
             bad.append(f"{n} → {target}, which does not exist")
         elif n == "themes" and not target.is_dir():   # a file there fails Orca's mkdir -p and add's alike
             bad.append(f"{n} → {target}, which is not a folder")
+        elif target.name == WORK_SKILLS and (target.is_symlink() or not target.is_dir()):
+            bad.append(f"{n} → {target}, which is not a folder of its own")
+        elif target.name == WORK_SKILLS and work_finish_gone():
+            bad.append(f"{WORK_SKILLS} has no /finish")
+    if work_skills_row(a):
+        try:
+            held = [n for n in skill_names(DEFAULT_DIR / WORK_SKILLS) if work_skill_off(DEFAULT_DIR / WORK_SKILLS / n) == "vault"]
+        except OSError as e:
+            bad.append(f"{WORK_SKILLS} cannot be read ({e})")
+        else:
+            if held:
+                bad.append(f"{WORK_SKILLS} holds the vault's {', '.join(held)} (work-skills takes a link of ours out; "
+                           f"move any other out of {DEFAULT_DIR / WORK_SKILLS} by hand)")
     ex = home_memory_excluded(a, a["home"], fix=False)
     if ex:
         bad.append(f"settings.json does not exclude {DEFAULT_DIR / 'CLAUDE.md'} (claudeMdExcludes)")
@@ -7639,12 +7927,12 @@ def open_in_terminal(argv, env):
 SKILLS_KEPT = "skills.pre-link"   # where adopt_skills leaves a login's own skills/ folder: renamed, never deleted
 
 
-def adopt_skills(p, target):
+def adopt_skills(p, target, shared=None):
     """A login dir's real `skills/` folder that holds only `synced/` (or nothing): a Claude login's first run
     makes `skills/synced/` before anything links the dir, and a real folder there cuts the login off the shared
     skills for good, /finish included ("Unknown command: /finish" on three nodes' logins, 2026-11-07..08:
     issue [account-link-real-dirs]). Moves each of its synced/ entries (a bucket's folder and its `.bucket-*`
-    marker) into the shared `<target>/synced/`, keeping a name already there (the login's copy stays behind),
+    marker) into the shared `<shared>/synced/` (`shared` is target, bar on an employer row), keeping a name already there (the login's copy stays behind),
     renames the folder `skills.pre-link-<date>` (never deleted: what was kept is there) and links p → target, as
     the owner's hand fix did. → the line to print, or None when the folder holds anything else (today's
     `⚠ left`, for a person to judge). The nodes' road is wharf-runs' `node/link-logins`, which links into such a
@@ -7654,26 +7942,25 @@ def adopt_skills(p, target):
     except OSError as e:
         return f"  ⚠ fail  {p}: {e}"
     own = p / "synced"
+    shared = shared or target
     if names not in ([], ["synced"]) or (names and (own.is_symlink() or not own.is_dir())):
         return None
     try:
         # a row naming the default dir by another spelling: the link would point at itself and the default
         # dir's skills, every login's, would be gone; and a shared synced/ that is a link into this folder
         # would dangle once it is renamed (the build review's round 2)
-        mine, shared_synced = p.resolve(), (target / "synced").resolve()
-        same = (mine == target.resolve() or mine in target.resolve().parents
-                or shared_synced == mine or mine in shared_synced.parents)
+        mine = p.resolve()
+        same = any(mine == d or mine in d.parents for d in (target.resolve(), shared.resolve(), (shared / "synced").resolve()))
     except (OSError, RuntimeError):   # pathlib raises RuntimeError on a symlink loop before 3.13
         same = True
     if same:
-        return f"  ⚠ left  {p}: it is {target} by another path — never linked to itself"
+        return f"  ⚠ left  {p}: it is {shared} by another path — never linked to itself"
     moved = kept = 0
     try:
         if names:
-            shared = target / "synced"
-            shared.mkdir(parents=True, exist_ok=True)
+            (shared / "synced").mkdir(parents=True, exist_ok=True)
             for e in sorted(own.iterdir()):
-                dest = shared / e.name
+                dest = shared / "synced" / e.name
                 if dest.exists() or dest.is_symlink():
                     kept += 1   # the shared one stands; the login's copy stays in the renamed folder
                     continue
@@ -7696,7 +7983,7 @@ def adopt_skills(p, target):
             old, i = p.with_name(f"{SKILLS_KEPT}-{day}-{i}"), i + 1
         os.rename(p, old)
     except OSError as e:
-        return f"  ⚠ fail  {p}: {e} — {moved} synced entr{'y' if moved == 1 else 'ies'} moved to {target / 'synced'} before it"
+        return f"  ⚠ fail  {p}: {e} — {moved} synced entr{'y' if moved == 1 else 'ies'} moved to {shared / 'synced'} before it"
     try:
         p.symlink_to(target)
     except OSError as e:
@@ -7704,8 +7991,8 @@ def adopt_skills(p, target):
             os.rename(old, p)   # never a dir left with no skills at all
         back = p.is_dir() and not p.is_symlink() and not old.exists()   # read, never assumed (the build review)
         return (f"  ⚠ fail  {p}: {e} — {'the folder put back' if back else f'the folder left at {old.name}'}"
-                f"; {moved} synced entr{'y' if moved == 1 else 'ies'} moved to {target / 'synced'}")
-    return (f"  linked  {p} → {target} (its own folder kept as {old.name}; synced/: {moved} moved to {target / 'synced'}"
+                f"; {moved} synced entr{'y' if moved == 1 else 'ies'} moved to {shared / 'synced'}")
+    return (f"  linked  {p} → {target} (its own folder kept as {old.name}; synced/: {moved} moved to {shared / 'synced'}"
             f"{f', {kept} already there kept' if kept else ''})")
 
 
@@ -7721,7 +8008,7 @@ def link_dir(a, home, quiet=False):
     if alias:   # is_default compares spellings: a row reaching the default dir by another path would link each of the
         # default dir's names to itself and write an employer's exclude into its settings.json (the build review)
         return [f"  ⚠ left  {home}: it is {DEFAULT_DIR} by another path — never linked to itself"], True
-    lines, memory_bad = [], False
+    lines, memory_bad, skills_bad = [], False, False
     for n in LINKS:
         p, target = home / n, link_target(a, n)
         if n == "CLAUDE.md":   # an employer row's points at the work file, an older link re-pointed
@@ -7733,6 +8020,10 @@ def link_dir(a, home, quiet=False):
                 lines.append(ex)
             memory_bad = bool((line and "⚠" in line) or (ex and "⚠" in ex))   # setup did not finish
             continue
+        if n == "skills":   # an employer row's points at a folder of its own, filled first
+            got, skills_bad = wire_skills(a, home)
+            lines += got or ([] if quiet else [f"  ok      {p}"])
+            continue
         if n == "themes":
             try:
                 target.mkdir(parents=True, exist_ok=True)   # never a link to nothing: Orca's mkdir -p fails on one
@@ -7742,10 +8033,6 @@ def link_dir(a, home, quiet=False):
         if p.is_symlink() and os.readlink(p) == str(target):
             if not quiet:
                 lines.append(f"  ok      {p}")
-            continue
-        if n == "skills" and p.is_dir() and not p.is_symlink():
-            line = adopt_skills(p, target)
-            lines.append(line or f"  ⚠ left  {p}: a real folder holding more than synced/ — move what it holds into {target}, then link it")
             continue
         if n == "themes" and p.is_dir() and not p.is_symlink():
             lines.append(adopt_themes(p, target))
@@ -7764,7 +8051,7 @@ def link_dir(a, home, quiet=False):
         lines.append(th)
     # a link that could not be made is owed too, as add raised on it before link_dir (the build review,
     # 2026-11-12); a `⚠ left` is said, never owed, as add's always was: `account check` reports what it left
-    return lines, memory_bad or any(line.startswith("  ⚠ fail") for line in lines)
+    return lines, memory_bad or skills_bad or any(line.startswith("  ⚠ fail") for line in lines)
 
 
 def adopt_themes(p, target):
@@ -7967,6 +8254,11 @@ def cmd_setup(reg, record=True, peer=None):
             # a dir a login's first run made, which no add ever linked: its links, a synced-only skills/
             # folder adopted (issue [account-link-real-dirs]); only what changed or is left is printed
             lines, bad = link_dir(a, a["home"], quiet=True)
+            for line in lines:
+                print(line)
+            owed += bad
+        elif via_orca(a):
+            lines, bad = orca_skills(a, a["home"])
             for line in lines:
                 print(line)
             owed += bad
@@ -8437,6 +8729,38 @@ def signed_in_as(d):
         return None
 
 
+def orca_dirs():
+    """→ (dir, the e-mail its .claude.json is signed in as, in lower case, or "") per login dir under ORCA_DATA."""
+    base = str(ORCA_DATA)
+    for root, dirs, files in os.walk(base):
+        if root[len(base):].count(os.sep) >= 4:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if d not in ("Cache", "Code Cache", "GPUCache", "logs", "Crashpad", "projects", "sessions")]
+        if ".claude.json" in files:
+            yield root, (signed_in_as(root) or "").lower()
+
+
+def orca_owner(reg, here, email):
+    """→ the Claude row whose own login the Orca dir `here`, signed in as `email`, holds, or None: the first the logins
+    file gives this e-mail, else a row signed in as it in its own dir."""
+    if not email:
+        return None
+    try:
+        _, logins = load_logins(local=True)   # a hook's question: the local copy outside claude-host (S4)
+    except SystemExit:  # an unreadable logins file: the rows' own logins still answer
+        logins = {}
+    by_label = {a["label"]: a for a in reg["accounts"]}
+    for lab, e in logins.items():
+        if isinstance(e, dict) and (e.get("email") or "").lower() == email \
+                and lab in by_label and by_label[lab]["provider"] == "claude":
+            return by_label[lab]
+    for a in reg["accounts"]:
+        if not via_orca(a) and a["provider"] == "claude" and a["home"] != here \
+                and a["home"].is_dir() and (login_of(a)[1] or "").lower() == email:
+            return a
+    return None
+
+
 def orca_home_of(x):
     """→ (dir or None, why). Orca's list names no dir in 1.4.225, so the dir is the one under
     ORCA_DATA (four levels at most) whose .claude.json is signed in as the entry's e-mail —
@@ -8444,14 +8768,7 @@ def orca_home_of(x):
     email = (x.get("email") or "").lower()
     if not email:
         return None, f"Orca's entry {x.get('id')} carries no e-mail to find its dir by"
-    found = []
-    base = str(ORCA_DATA)
-    for root, dirs, files in os.walk(base):
-        if root[len(base):].count(os.sep) >= 4:
-            dirs[:] = []
-        dirs[:] = [d for d in dirs if d not in ("Cache", "Code Cache", "GPUCache", "logs", "Crashpad", "projects", "sessions")]
-        if ".claude.json" in files and (signed_in_as(root) or "").lower() == email:
-            found.append(root)
+    found = [root for root, at in orca_dirs() if at == email]
     by_id = [f for f in found if x.get("id") and str(x["id"]) in f]
     pick = by_id if len(by_id) == 1 else found
     if len(pick) == 1:
@@ -8481,7 +8798,8 @@ def cmd_orca_sync(reg, off=False):
     e-mail (orca_home_of), Claude Code must read that login there, and only then is it recorded in
     ORCA_FILE. The wiring is Orca's; ours is the two links Orca leaves out (`projects`, `sessions`: one
     transcript store), trust, and — for a login synced for the first time — its VS Code profile.
-    → exit 1 if a login stays unsynced, or a dir's CLAUDE.md was left or failed (point_memory)."""
+    → exit 1 if a login stays unsynced, a dir's CLAUDE.md was left or failed (point_memory), or an
+    employer login's skills link failed (orca_skills)."""
     sys.path.insert(0, core_hooks())
     from common import orca_row
     accts = orca_claude_accounts()
@@ -8536,9 +8854,10 @@ def cmd_orca_sync(reg, off=False):
             home, _ = orca_home_of(x)
             if row_of is not None and home:
                 line = point_memory(row_of, home)
-                if line:
-                    print(line)
-                    early_bad += "⚠" in line
+                got, owed = orca_skills(row_of, home)
+                for x_line in ([line] if line else []) + got:
+                    print(x_line)
+                early_bad += bool(line and "⚠" in line) + owed
             continue
         label = orca_label(x, taken)
         taken.add(label)
@@ -8574,6 +8893,10 @@ def cmd_orca_sync(reg, off=False):
             if line:
                 print(line)
                 bad += "⚠" in line   # a link left or failed, an exclusion not made: the sync did not do its job
+        got, owed = orca_skills(a, a["home"])
+        for line in got:
+            print(line)
+        bad += owed
         st = auth_status(a) or {}
         if not st.get("loggedIn"):
             bad += 1
@@ -8610,7 +8933,8 @@ def cmd_orca_sync(reg, off=False):
                  "in the walk" if a["enabled"] else f"off — `account orca on {label}` puts it in the walk"))
         # its VS Code profile (orca-accounts D2), once, when first synced, in a GUI session here — never
         # over ssh, and never again after the owner deletes it (`account vscode LABEL` makes it again); a
-        # failure is said, and the login stays synced: exit 1 means a login unsynced or a memory link not made, nothing else
+        # failure is said, and the login stays synced: exit 1 means a login unsynced, or a memory or skills
+        # link not made, nothing else
         if (new and a["enabled"] and not a.get("same_as") and not os.environ.get("SSH_CONNECTION")
                 and vscode_state()[0] is not None and os.path.exists(CODE_CLI)):
             if cmd_vscode(reg, label):
@@ -10635,6 +10959,8 @@ def main(argv):
     p = sub.add_parser("add")
     p.add_argument("label")
     p.add_argument("--no-login", action="store_true")
+    p = sub.add_parser("work-skills", help="fill the employer logins' skills folder and point them at it (header, \"An employer login's skills\")")
+    p.add_argument("--check", action="store_true", help="say what is owed (exit 1) and change nothing")
     p = sub.add_parser("setup")
     p.add_argument("--host", choices=sorted(PEERS))
     p.add_argument("--no-record", action="store_true")
@@ -10869,22 +11195,7 @@ def main(argv):
                 print(holds_line(stray, args.path, h, ""))
                 return 1
             return 0
-        email = (signed_in_as(here) or "").lower()
-        owner = None
-        if email:
-            try:
-                _, logins = load_logins(local=True)   # a hook's question: the local copy outside claude-host (S4)
-            except SystemExit:  # an unreadable logins file: the rows' own logins still answer
-                logins = {}
-            by_label = {a["label"]: a for a in reg["accounts"]}
-            for lab, e in logins.items():   # the first Claude row the logins file gives this e-mail
-                if owner is None and isinstance(e, dict) and (e.get("email") or "").lower() == email \
-                        and lab in by_label and by_label[lab]["provider"] == "claude":
-                    owner = by_label[lab]
-            for a in reg["accounts"]:
-                if owner is None and not via_orca(a) and a["provider"] == "claude" and a["home"] != here \
-                        and a["home"].is_dir() and (login_of(a)[1] or "").lower() == email:
-                    owner = a
+        owner = orca_owner(reg, here, (signed_in_as(here) or "").lower())
         if owner is not None:
             d, h = denied(owner, args.path), holds_denied(owner, args.path)
             if d:   # off_line as it stands: the overlay's contact-book hook reads the label up to the colon
@@ -10910,6 +11221,8 @@ def main(argv):
         return 0
     if args.cmd == "add":
         return cmd_add(reg, args.label, not args.no_login)
+    if args.cmd == "work-skills":
+        return cmd_work_skills(reg, args.check)
     if args.cmd == "vscode":
         return cmd_vscode(reg, args.label)
     if args.cmd == "orca-sync":

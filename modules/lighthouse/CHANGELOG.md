@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An employer login gets a skills folder of its own (2026-12-26). Its `skills` used to link the default dir's one folder, so
+  a private skill linked there loaded in the employer's sessions too. It now links `skills-work/`, which holds a link per
+  shared skill, `synced/` included, bar those inside the vault (`lighthouse/vault`) and those that cannot be read. The new
+  `account work-skills` fills it and re-points those logins (`--check` changes nothing); `account add`, `account setup`
+  and `orca-sync` do so for the rows they wire, and `account check` and `doctor` report an employer login still on the
+  shared folder, a vault skill found in `skills-work/`, and a missing `/finish` there. A login stays on the
+  shared folder while `skills-work/` lacks a `/finish` it could link, never for one that does not read. The overlay's
+  installer leaves that folder's `/text` to the verb.
 - The overlay's installer carries its overlay's edits up to 2026-12-26 (coding-scope S6's carry). A Mac that owes its
   claude-host sitting fails `--check`, and `--schedule` ends with that sitting when run at a terminal there; a new
   Brewfile or host page in the layer fails `--check`; the rule that lets a session run the core's `secrets paste --hand` is in place; a role

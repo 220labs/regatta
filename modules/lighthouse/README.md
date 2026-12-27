@@ -243,7 +243,10 @@ Your own private repos can be a tenant too: name your vault and its siblings, on
 every other seat — an organisation's, one Orca holds that no row names — is refused them. The vault's tenant is the one tenancy also binds where a session starts *above* a repo: your
 default config dir's `CLAUDE.md` imports from the vault, so a folder holding the vault's tenant's repos
 (the projects folder, the home folder) is off every login but the tenant's, and a row refused the vault
-links the work memory. `account doctor` lists each tenant, flags a row still carrying a deny list and a
+links the work memory, and a skills folder of its own: `skills-work/` beside the shared `skills/`, one link per shared
+skill bar those inside the vault. `account work-skills` fills it and points those logins at it, one Orca holds too (`--check` says what is
+owed and changes nothing); run it after adding a shared skill. (On a yard node
+every login keeps the shared folder, which holds the modules' skills alone.) `account doctor` lists each tenant, flags a row still carrying a deny list and a
 `regatta/orca-deny` that names a repo (neither widens anything), and flags a vault no tenant holds.
 
 Each good read is copied beside the key (`.tenants.json.last`), and while the link reads nothing or
@@ -335,7 +338,7 @@ an override is never exported.
 | `lighthouse/week-max-finish` | legacy alias of `lighthouse/week-finish-hard-max`: `<login>:<pct>`, else `*:<pct>` (only for a login that sets no week rule of its own, never a row kept out of the overdraw), above 0 and at most 100; listed as an alias by `regatta limit list`, overridden when `lighthouse/week-finish-hard-max` is set | `account pick`, from wharf-runs' finish launchers | — | the normal week ceiling; unreadable or malformed, that ceiling stands with one stderr warning, never a fallback from a bad own line onto `*:` |
 | `lighthouse/overdraw-max` | legacy alias of `lighthouse/week-hard-max` for lifted rows: `<login>:<pct>`, else `*:<pct>`, above 0 and at most 100; listed as an alias by `regatta limit list`, read by `account` where no `week_hard_max` is set | `account pick --overdraw` | — | `week_hard_max` if set, else 100; a bad own line leaves `*:` to serve it, and an unreadable file is said once on stderr |
 | `lighthouse/logins.json` | the logins file: per label the e-mail, plan, payer, Macs; `share.design` (a link, kept off git) | `account setup`/`doctor`/`allowed`/`refresh`, `design_route`, `pick`'s login guard and its Antigravity e-mail (its local copy `.logins.json.last` too) | `ACCOUNT_LOGINS` | setup and doctor refuse; no share line; `pick` refuses an Antigravity row when it is present and unreadable; with no copy either, `pick` refuses the primary (its login cannot be checked): seed the copy |
-| `lighthouse/vault` | the owner's private vault, a repo key under the projects folder: a row refused it is an employer's; health commits the bulletin there | `account`, `health` | — | no employer rows, but where the overlay is installed `add` and `orca-sync` stop; the bulletin line posted, not committed |
+| `lighthouse/vault` | the owner's private vault, a repo key under the projects folder: a row refused it is an employer's, and a skill inside it stays out of `skills-work/`; health commits the bulletin there | `account`, `health` | — | no employer rows, but where the overlay is installed `add` and `orca-sync` stop; the bulletin line posted, not committed |
 | `lighthouse/user.json` | the declared settings (a link to a file in git) | `claude-settings` | `CLAUDE_SETTINGS_DECLARED` | no declaration: every verb a no-op |
 | `lighthouse/env-keys.json` | the install's own declarable `env` names: `{name: [values]}` | `claude-settings` | — | only CLAUDE_CODE_SUBAGENT_MODEL |
 | `lighthouse/hosts` | the Macs' host names, one per line, for a declaration's `hosts` sections | `claude-settings` | `CLAUDE_SETTINGS_HOST` (this host) | any lowercase name |

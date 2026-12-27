@@ -1611,12 +1611,12 @@ echo new > "$F/skills/synced/b-new/x"; : > "$F/skills/synced/.bucket-b-new"; ech
 fixture
 SAW() { ACCOUNT_NOW=$WED SA "$@"; }
 check "$(SAW)" 0 "setup: an existing dir whose skills/ holds only synced/ → linked, nothing owed"
-check "$(readlink "$F/skills")" "$P1/skills" "…skills/ is a link to the default dir's"
+check "$(readlink "$F/skills") $(readlink "$P1/skills-work/synced")" "$P1/skills-work $SH" "…skills/ is a link to the employer logins' folder (work is one), which links the shared synced/"
 check "$(cat "$SH/b-new/x"; [ -f "$SH/.bucket-b-new" ] && echo marker)" "new
 marker" "…the login's bucket and its marker moved into the shared synced/"
 check "$(cat "$SH/b-shared/x") $(cat "$G/synced/b-shared/x")" "shared own" "…a bucket already shared kept, the login's copy left in the renamed folder"
 check "$(ls -d "$F"/skills.pre-link-* | wc -l | tr -d ' ')" 1 "…the folder renamed with the day, never deleted"
-has "$T/out" "linked  $F/skills → $P1/skills (its own folder kept as skills.pre-link-2026-10-07; synced/: 2 moved to $SH, 1 already there kept)" "…and said"
+has "$T/out" "linked  $F/skills → $P1/skills-work (its own folder kept as skills.pre-link-2026-10-07; synced/: 2 moved to $SH, 1 already there kept)" "…and said"
 check "$(readlink "$F/rules")" "$P1/rules" "a missing rules is linked"
 has "$T/out" "linked  $F/rules → $P1/rules" "…and said"
 has "$T/out" "keys work: 7 first-start keys written to $F/.claude.json" "the first-start keys written in the same run"
@@ -1634,7 +1634,7 @@ check "$(SAW)" 0 "a synced/ that is a link → left"
 has "$T/out" "⚠ left  $F/skills: a real folder holding more than synced/" "…with the warning"
 rm -f "$F/skills/synced"
 check "$(SAW)" 0 "an empty skills/ folder → linked"
-check "$(readlink "$F/skills") $([ -d "$G-1" ] && echo "$(basename "$G-1")")" "$P1/skills skills.pre-link-2026-10-07-1" \
+check "$(readlink "$F/skills") $([ -d "$G-1" ] && echo "$(basename "$G-1")")" "$P1/skills-work skills.pre-link-2026-10-07-1" \
   "…its folder renamed beside the day's first, never onto it"
 # the shared skills/ reached by another path is the login's own folder: never linked to itself (the build review)
 mv "$P1/skills" "$T/p1-skills"; rm -f "$F/skills"; mkdir -p "$F/skills/synced/b-z"; ln -s "$F/skills" "$P1/skills"
@@ -1649,7 +1649,7 @@ if [ "$(id -u)" != 0 ]; then   # root writes past the mode
   has "$T/out" "⚠ fail  $F/skills:" "…said as a fail"
   chmod 755 "$F"
 fi
-rm_own "$F/skills"; ln -s "$P1/skills" "$F/skills"
+rm_own "$F/skills" "$P1/skills-work"; ln -s "$P1/skills" "$F/skills"
 # the build review's round 2: a home reaching the default dir by another path links nothing; a shared synced/
 # that is a link into the login's folder, or a symlink loop at the shared skills/, is left, never followed
 cat > "$T/self-links.py" <<'PY'
@@ -1928,6 +1928,234 @@ PY
 )
 check "$mem" "T T T T T T T T T T T T T T T" \
   "an employer row's CLAUDE.md links the work file (others keep the full one); Orca's stub and an older link are re-pointed, a file someone wrote is left and named, a second run does nothing (2026-10-18)"
+echo "account work-skills — an employer login's own skills folder (the vault's skills never reach it)"
+WK="$P1/skills-work"; SK="$P1/skills"
+sk_ls() { LC_ALL=C ls -A "$WK" 2>/dev/null | tr '\n' ' '; }
+sk_state() { (cd "$WK" && for x in * .[!.]*; do [ -L "$x" ] && printf '%s>%s ' "$x" "$(readlink "$x")"; done); readlink "$F/skills"; readlink "$S1/skills"; }
+mkdir -p "$T/mod/open" "$PR/privy/skills/diary" "$SK/synced/b-1" "$SK/half" "$SK/.trash/old"
+: > "$T/mod/open/SKILL.md"; : > "$PR/privy/skills/diary/SKILL.md"
+ln -s "$T/mod/open" "$SK/open"; ln -s "$PR/privy/skills/diary" "$SK/diary"; ln -s "$T/mod/none" "$SK/dangling"
+ln -s "$PR/privy/skills/diary/SKILL.md" "$SK/half/SKILL.md"   # a plain folder whose body is the vault's
+rm -f "$SK/skills" "$F/skills"; ln -s "$SK" "$F/skills"
+check "$(DA work-skills --check)" 1 "--check: an employer row on the shared folder → owed, exit 1"
+has "$T/out" "⚠ owed  $F/skills: links $SK, not $WK" "…naming the row's link"
+hasnt "$T/out" "diary" "…and never a kept-out skill's name"
+check "$([ -e "$WK" ] && echo made || echo none) $(readlink "$F/skills")" "none $SK" "…and writes nothing"
+DA check > /dev/null
+has "$T/out" "skills → $SK, not $WK" "account check names an employer row still on the shared folder"
+check "$(DA work-skills)" 0 "work-skills: filled, the row re-pointed"
+check "$(sk_ls)" "finish open synced " "…one link per shared skill, synced/ included; the vault's, one whose SKILL.md is the vault's, a dangling one and a dot name left out"
+check "$([ -f "$SK/diary/SKILL.md" ] && echo shared) $([ -f "$SK/finish/SKILL.md" ] && [ -f "$F/skills/finish/SKILL.md" ] && echo finish) $([ -d "$F/skills/synced/b-1" ] && echo synced)" \
+  "shared finish synced" "…the vault's skill stays in skills/, /finish is in both"
+check "$(readlink "$F/skills") $(readlink "$S1/skills")" "$WK $SK" "…the employer row links its own folder, another row the shared one"
+was=$(sk_state)
+check "$(DA work-skills)" 0 "a second run"
+check "$(sk_state)" "$was" "…changes nothing"
+check "$(grep -c . "$T/out")" 1 "…and prints its count alone"
+check "$(DA work-skills --check)" 0 "…and --check finds nothing owed"
+mkdir -p "$T/mod/late" "$WK/mine"; : > "$WK/note.md"; ln -s "$T/mod/open" "$WK/hand"; rm -f "$SK/open"; ln -s "$T/mod/late" "$SK/late"
+check "$(DA work-skills --check)" 1 "a new shared skill and one that went: owed under --check"
+has "$T/out" "$WK/open: still linked, though the shared folder has it no more" "…the one that went named"
+has "$T/out" "not linked yet: late" "…and the new one"
+check "$(sk_ls)" "finish hand mine note.md open synced " "…and removes and makes nothing"
+check "$(DA work-skills)" 0 "…a run settles both"
+check "$(sk_ls)" "finish hand late mine note.md synced " "…the dangling link removed, the new one made; a folder, a file and a link nobody of ours made stay"
+has "$T/out" "⚠ left  $WK/mine: not a link of ours" "…each said"
+has "$T/out" "⚠ left  $WK/hand: not a link of ours" "…the hand-made link too"
+rm -f "$SK/late"; ln -s "$PR/privy/skills/diary" "$SK/late"   # a shared name that became the vault's
+check "$(DA work-skills)" 0 "a shared skill that moved into the vault"
+check "$([ -L "$WK/late" ] && echo there || echo gone)" gone "…leaves the employer's folder at the next run"
+ln -s "$PR/privy/skills/diary" "$WK/own-diary"
+DA check > /dev/null
+has "$T/out" "skills-work holds the vault's own-diary" "account check names a vault skill found in the employer's folder"
+check "$(DA work-skills)" 1 "…which work-skills leaves, said as owed: no link of ours"
+has "$T/out" "⚠ fail  $WK/own-diary: not a link of ours, and it is the vault's" "…with what to do"
+rm -f "$WK/own-diary" "$WK/hand" "$WK/note.md" "$SK/late"; rm_own "$WK/mine"
+# the row's own link: missing → made, another link → left, a real folder of synced/ alone → adopted by add's step
+rm -f "$F/skills"; ln -s "$T/mod" "$F/skills"
+check "$(DA work-skills) $(readlink "$F/skills")" "1 $T/mod" "a link of someone else's on the row → left, exit 1"
+has "$T/out" "⚠ left  $F/skills: not a link of ours" "…and said"
+rm -f "$F/skills"
+check "$(DA work-skills) $(readlink "$F/skills")" "0 $WK" "a missing one → made"
+if [ "$(id -u)" != 0 ]; then   # root reads past the mode
+  mkdir -p "$T/mod/shut"; ln -s "$T/mod/shut" "$SK/shut"; chmod 000 "$T/mod/shut"
+  check "$(DA work-skills) $([ -L "$WK/shut" ] && echo there || echo out)" "0 out" "a shared skill this login cannot read stays out"
+  rm -f "$SK/shut"; mv "$SK/finish" "$T/fin"; ln -s "$T/mod/shut" "$SK/finish"; rm -f "$F/skills"; ln -s "$SK" "$F/skills"
+  check "$(DA work-skills) $(readlink "$F/skills")" "1 $WK" "a /finish this login may not read → owed, the row moved all the same: the vault's skills load in the shared folder"
+  has "$T/out" "no /finish in it" "…and said, no traceback"
+  check "$([ -e "$F/skills/diary" ] && echo loads || echo out)" out "…the vault's skill out of its reach"
+  check "$(DA check > /dev/null; grep -c Traceback "$T/out")" 0 "account check says its rows all the same"
+  rm -f "$SK/finish"; mv "$T/fin" "$SK/finish"; DA work-skills > /dev/null
+  chmod 755 "$T/mod/shut"
+fi
+ln -s "$SK" "$SK/loop"; ln -s "$PR" "$SK/above"   # each would hand the vault's skills on, one level down
+check "$(DA work-skills) $(sk_ls)" "0 finish synced " "a link to the shared folder itself, or to a folder that holds the vault, stays out"
+rm -f "$SK/loop" "$SK/above"
+ln -sfn "$WK" "$S1/skills"
+check "$(DA work-skills) $(readlink "$S1/skills")" "0 $SK" "a row that is no employer's, still on the employer's folder → back on the shared one"
+ln -sfn "$WK" "$S1/skills"; mv "$WK" "$T/wk-away"; echo x > "$WK"
+check "$(DA work-skills) $(readlink "$S1/skills")" "1 $SK" "…even where that folder cannot be filled"
+rm -f "$WK"; mv "$T/wk-away" "$WK"
+# a yard node: link-logins fills the shared folder alone, so an employer row stays there, or goes back
+mkdir -p "$(cfg_own wharf-runs/node)"; echo work > "$(cfg_own wharf-runs/node/logins)"
+check "$(ACCOUNT_PLATFORM=linux DA work-skills) $(readlink "$F/skills")" "0 $SK" "on a yard node the employer row links the shared folder"
+check "$(ACCOUNT_PLATFORM=linux DA work-skills)" 0 "…and nothing is owed there"
+has "$T/out" "nothing to do" "…as it says"
+rm -f "$F/skills"; mkdir "$F/skills"; ACCOUNT_PLATFORM=linux DA pick --for finish --json > /dev/null
+has "$T/out" "yard-link.service" "…and pick's reason names the node's own timer"
+rmdir "$F/skills"; ln -s "$SK" "$F/skills"
+check "$(ACCOUNT_PLATFORM=darwin DA work-skills) $(readlink "$F/skills")" "0 $WK" "a Mac holding its node's copy of that file is no node"
+rm_own "$(cfg_own wharf-runs/node)"
+# /finish away for a moment, or the whole shared folder: said and owed, and never read as every skill gone
+mv "$SK/finish" "$T/fin"; ln -s "$T/mod/none" "$SK/finish"
+check "$(DA work-skills) $([ -L "$WK/finish" ] && echo there || echo gone)" "1 gone" "a /finish that does not read → owed, exit 1"
+has "$T/out" "no /finish in it" "…and said"
+rm -f "$F/skills"; ln -s "$SK" "$F/skills"
+check "$(DA work-skills) $(readlink "$F/skills")" "1 $WK" "…and a row still on the shared folder is moved, since that one's /finish does not read either"
+rm -f "$SK/finish" "$F/skills"; ln -s "$PR/privy/skills/diary" "$SK/finish"; ln -s "$SK" "$F/skills"
+check "$(DA work-skills) $(readlink "$F/skills")" "1 $WK" "a /finish that is the vault's holds no row on the shared folder either"
+rm -f "$SK/finish"; mv "$T/fin" "$SK/finish"
+DA check > /dev/null
+has "$T/out" "skills-work has no /finish" "account check says so once the shared one is back"
+DA pick --for finish --json > /dev/null
+has "$T/out" "work-skills fills an employer login's skills" "…and pick's reason names the verb, never the shared folder"
+DA work-skills > /dev/null; was=$(sk_ls); mv "$SK" "$T/sk-away"
+check "$(DA work-skills) $(sk_ls)" "1 $was" "the shared folder away → owed, nothing removed"
+has "$T/out" "is not there — nothing removed" "…and said"
+mv "$T/sk-away" "$SK"
+# the employer's login held by Orca too, in a dir no row names; and one signed in as nobody the registry knows
+WO="$T/ws-orca"; mkdir -p "$WO/claude-profiles/p1/dir" "$WO/claude-profiles/p2/dir" "$WO/claude-profiles/p3/dir"
+login "$WO/claude-profiles/p1/dir/.claude.json" u-f f@example.com; login "$WO/claude-profiles/p2/dir/.claude.json" u-n nobody@example.com
+login "$WO/claude-profiles/p3/dir/.claude.json" u-primary p@example.com
+for p in p1 p2 p3; do ln -s "$SK" "$WO/claude-profiles/$p/dir/skills"; done
+mkdir -p "$WO/claude-profiles/p4/dir/skills/own" "$WO/claude-profiles/p5/dir"
+login "$WO/claude-profiles/p4/dir/.claude.json" u-n nobody@example.com; login "$WO/claude-profiles/p5/dir/.claude.json" u-n nobody@example.com
+WD() { ACCOUNT_ORCA_DATA="$WO" ACCOUNT_LOGINS="$T/no-logins.json" DA "$@"; }
+check "$(WD work-skills --check)" 1 "--check: an Orca dir holding the employer's login is owed too"
+has "$T/out" "⚠ owed  $WO/claude-profiles/p1/dir/skills" "…named"
+check "$(WD work-skills) $(for p in p1 p2 p3; do basename "$(readlink "$WO/claude-profiles/$p/dir/skills")"; done | tr '\n' ' ')" "1 skills-work skills-work skills " \
+  "work-skills re-points it, and one no row's login is; the primary's own Orca dir keeps the shared folder"
+has "$T/out" "⚠ left  $WO/claude-profiles/p4/dir/skills" "…a real folder there is named and owed (Orca links personal skills into one)"
+check "$(readlink "$WO/claude-profiles/p5/dir/skills")" "$WK" "…and a missing one made, before Orca links the shared folder"
+rm_own "$WO"
+printf '%s\n' '{"accounts": [{"label": "main", "provider": "claude", "home": "~/.claude", "primary": true}]}' > "$T/one.json"
+rm_own "$WK"
+check "$(ACCOUNTS_FILE="$T/one.json" A work-skills --check) $(ACCOUNTS_FILE="$T/one.json" A work-skills) $([ -e "$WK" ] && echo made || echo none)" "0 0 none" "no employer login here → nothing to do, no folder made"
+rm -f "$T/one.json"; DA work-skills > /dev/null
+cp -a "$F" "$T/f-was"; cp -a "$S1" "$T/s1-was"; cp "$HOME/.claude.json" "$T/home-was.json"   # setup writes keys and trust too
+for v in add setup; do   # both wire the row: the folder filled again, an older link re-pointed
+  rm -f "$F/skills" "$WK/finish"; ln -s "$SK" "$F/skills"
+  if [ "$v" = add ]; then DA add work --no-login > /dev/null; else DA setup --no-record > /dev/null; fi
+  check "$(readlink "$F/skills") $([ -f "$WK/finish/SKILL.md" ] && echo filled)" "$WK filled" "account $v: the employer row re-pointed, its folder filled"
+done
+rm_own "$F" "$S1"; mv "$T/f-was" "$F"; mv "$T/s1-was" "$S1"; mv "$T/home-was.json" "$HOME/.claude.json"
+cat > "$T/work-skills.py" <<'PY'
+import os, sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from pathlib import Path
+from unittest.mock import patch
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("acct_ws", sys.argv[1])
+m = module_from_spec(spec_from_loader(loader.name, loader)); loader.exec_module(m)
+t = Path(sys.argv[2]); d = t / "dflt"; m.DEFAULT_DIR = d; out = []
+emp = {"label": "x", "provider": "claude", "routed": {"privy": {"tenant": "owner", "logins": ["y"]}}}
+mine = {"label": "y", "provider": "claude"}
+src, work = d / "skills", d / m.WORK_SKILLS
+(src / "finish").mkdir(parents=True); (src / "finish" / "SKILL.md").write_text("x\n")
+out.append(m.link_target(emp, "skills") == work and m.link_target(mine, "skills") == src)
+def home(n, to=None):
+    h = t / n; h.mkdir()
+    if to:
+        (h / "skills").symlink_to(to)
+    return h
+# no shared synced/ yet: made and linked first, so the login's own first run fills the shared one
+out.append(m.fill_work_skills(fix=False)[1] and not (src / "synced").exists())
+m.fill_work_skills(); (work / "synced" / "b-0").mkdir()
+out.append((src / "synced" / "b-0").is_dir() and m.fill_work_skills()[:3] == ([], False, True))
+# the folder is full before the link moves: at the rename, /finish is already there
+a, seen, real = home("a", src), [], os.replace
+def spy(x, y):
+    seen.append((work / "finish" / "SKILL.md").is_file() and (a / "skills" / "finish" / "SKILL.md").is_file()); real(x, y)
+with patch.object(m.os, "replace", spy):
+    m.wire_skills(emp, a)
+out.append(seen == [True] and os.readlink(a / "skills") == str(work))
+out.append(m.wire_skills(emp, a) == ([], False))
+# another run takes a stale link away between the list and the read: no traceback, and no word of a foreign one
+(work / "went").symlink_to(src / "went"); rl = os.readlink
+def gone_first(p, *k):
+    if str(p) == str(work / "went") and os.path.lexists(p):
+        os.unlink(p)
+    return rl(p, *k)
+with patch.object(m.os, "readlink", gone_first):
+    out.append(m.fill_work_skills()[:3] == ([], False, True))
+# a shared name that becomes the vault's between the judging and the link: never left linked
+(src / "memo").mkdir(); (src / "memo" / "SKILL.md").write_text("x\n"); vault = t / "projects" / m.VAULT
+(vault / "s").mkdir(parents=True); (vault / "s" / "SKILL.md").write_text("x\n"); mk = Path.symlink_to
+def turned(self, to, *k):
+    if self == work / "memo":
+        os.rename(src / "memo", t / "memo-was"); mk(src / "memo", vault / "s")
+    return mk(self, to, *k)
+with patch.object(m, "projects_dir", lambda: t / "projects"):
+    with patch.object(m.Path, "symlink_to", turned):
+        m.fill_work_skills()
+    out.append(not os.path.lexists(work / "memo") and m.fill_work_skills()[1] is False)
+(src / "memo").unlink()
+out.append(m.wire_skills(mine, a)[1] is False and os.readlink(a / "skills") == str(src))   # no employer's any more: back
+# a login's own skills/ of synced/ alone: its buckets join the shared synced/, never a real folder in skills-work/
+b = home("b"); (b / "skills" / "synced" / "b-9").mkdir(parents=True)
+lines, owed = m.wire_skills(emp, b)
+out.append(not owed and os.readlink(b / "skills") == str(work) and (src / "synced" / "b-9").is_dir()
+           and os.readlink(work / "synced") == str(src / "synced") and (b / "skills" / "synced" / "b-9").is_dir())
+# a real folder holding more is left
+c = home("c"); (c / "skills" / "own").mkdir(parents=True)
+lines, owed = m.wire_skills(emp, c)
+out.append(not owed and "⚠ left" in lines[-1] and (c / "skills" / "own").is_dir() and not (c / "skills").is_symlink())
+# the folder cannot be filled: the old link stands
+e = home("e", src); keep = d / "kept"; os.rename(work, keep); work.symlink_to(src)
+lines, owed = m.wire_skills(emp, e)
+out.append(owed and os.readlink(e / "skills") == str(src) and "not a folder of its own" in lines[0] and "left as it is" in lines[-1])
+out.append(any("not a folder of its own" in x for x in m.link_problems(dict(emp, home=a))) is False)
+(a / "skills").unlink(); (a / "skills").symlink_to(work)
+out.append(any("not a folder of its own" in x for x in m.link_problems(dict(emp, home=a))))
+work.unlink(); os.rename(keep, work)
+# somebody's own folder in /finish's place: the row keeps the shared one
+(work / "finish").unlink(); (work / "finish").mkdir()
+lines, owed = m.wire_skills(emp, e)
+out.append(owed and "has no /finish" in lines[-1] and os.readlink(e / "skills") == str(src))
+# …unless the shared one does not read either: nothing to lose there, and the vault's skills load from it
+os.rename(src / "finish" / "SKILL.md", src / "finish" / "was")
+lines, owed = m.wire_skills(emp, e)
+out.append(owed and os.readlink(e / "skills") == str(work)); os.rename(src / "finish" / "was", src / "finish" / "SKILL.md")
+(e / "skills").unlink(); (e / "skills").symlink_to(src)
+# …and a dir with no link has no /finish to lose: linked, or Orca would link the shared folder there
+h, i = home("h"), home("i")
+out.append(m.wire_skills(emp, h)[1] and os.readlink(h / "skills") == str(work)
+           and m.orca_skills(emp, i)[1] and os.readlink(i / "skills") == str(work))
+(work / "finish").rmdir()
+# an Orca profile: a link re-pointed, a missing one made, a real folder left and owed, another row's untouched
+out.append(m.orca_skills(emp, e) [1] is False and os.readlink(e / "skills") == str(work))
+f = home("f"); g = home("g", src)
+out.append(m.orca_skills(emp, f)[1] is False and os.readlink(f / "skills") == str(work)
+           and m.orca_skills(mine, g) == ([], False) and os.readlink(g / "skills") == str(src))
+(f / "skills").unlink(); (f / "skills" / "own").mkdir(parents=True)
+lines, owed = m.orca_skills(emp, f)
+out.append(owed and "⚠ left" in lines[0] and (f / "skills" / "own").is_dir())
+def gone(rel):
+    raise ImportError(rel + " missing")
+with patch.object(m, "VAULT", ""), patch.object(m, "overlay_key_missing", gone):   # an installed overlay without the key
+    out.append(m.cmd_work_skills({"accounts": []}) == 1)
+print(" ".join("T" if x else "F" for x in out))
+PY
+mkdir -p "$T/ws"
+check "$(python3 "$T/work-skills.py" "$B/account" "$T/ws" 2>/dev/null)" "T T T T T T T T T T T T T T T T T T T T" \
+  "an employer row's folder is full before its link moves, once, a shared synced/ made with it; a row no employer's any more goes back; synced/ buckets are adopted into the shared folder; a real folder, an unfilled folder and a /finish only the shared folder has leave the link; Orca's own links are re-pointed only; a missing vault key beside an overlay is refused"
+printf '' > "$(cfg_own lighthouse/vault)"
+check "$(DA work-skills)" 0 "no vault named → no login is an employer's, nothing done"
+has "$T/out" "nothing to do" "…and said"
+echo privy > "$(cfg_own lighthouse/vault)"
+rm_own "$T/ws" "$T/work-skills.py" "$WK" "$T/mod" "$PR/privy/skills" "$SK/synced" "$SK/half" "$SK/.trash"; rm -f "$SK/diary" "$SK/dangling"
+DA work-skills > /dev/null   # the doctor cases below read a row wired as it should be
 rm -f "$F/usage-probe.json"; touch "$F/stub-fable"
 check "$(DA limits work)" 0 "limits work"
 has "$T/out" "fable: yes, its week 37%" "…a weekly window scoped to Fable → fable: yes, with its week"
@@ -2175,6 +2403,23 @@ check "$(cat "$VS/settings.json")" '{"editor.fontSize": 13}' "…the default pro
 check "$(grep -c -- '--new-window' "$T/code.calls")" 1 "…one new window, once"
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.g" python3 "$B/account" env work2)" "CLAUDE_CONFIG_DIR=$G" "env of work2: Orca's dir for it"
 check "$(ACCOUNT_NOW=$WED AG pick --json) $(field "['account']")" "0 work2" "synced, it is first in the walk"
+cp -a "$G" "$T/g-before"; cp "$P1/account-orca.json" "$T/orca-before"; ln -s "$P1/skills" "$G/skills"
+python3 - "$ACCOUNTS_FILE.g" <<'PY2'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["tenants"] = {"owner": {"repos": ["privy"]}}; d["accounts"][-1]["tenant"] = "owner"
+json.dump(d, open(p, "w"))
+PY2
+cp "$HOME/.claude.json" "$T/home-was.json"   # setup writes keys and trust there too
+echo '{"logins": {"work2": {"email": "g@example.com", "plan": "max", "macs": ["laptop"]}}}' > "$T/logins-g.json"
+ln -sfn "$P1/skills" "$G/skills"; ACCOUNT_LOGINS="$T/logins-g.json" ACCOUNT_HOST=laptop AG setup --no-record > /dev/null
+mv "$T/home-was.json" "$HOME/.claude.json"
+check "$(readlink "$G/skills")" "$P1/skills-work" "setup: an employer's Orca profile is re-pointed too"
+ln -sfn "$P1/skills" "$G/skills"; AG orca-sync > /dev/null
+check "$(readlink "$G/skills")" "$P1/skills-work" "orca-sync: an employer's Orca profile is re-pointed at the employer logins' skills folder"
+cp "$T/registry-before" "$ACCOUNTS_FILE.g"; AG orca-sync > /dev/null
+check "$(readlink "$G/skills")" "$P1/skills" "…and back once the row is no employer's"
+rm_own "$G" "$P1/skills-work"; mv "$T/g-before" "$G"; mv "$T/orca-before" "$P1/account-orca.json"
 check "$(AG orca-sync)" 0 "a second sync: idempotent"
 has "$T/out" "ok  work2: $G" "…ok, same dir"
 # Orca's profile setup copies the default dir's top-level files into the profile at each selection (read live,
@@ -7037,6 +7282,8 @@ for lk in projects sessions skills plugins agents rules; do
   ln -sfn "$P1/$lk" "$ORCA_LOC/$lk"
 done
 ln -sfn "$P1/CLAUDE-work.md" "$ORCA_LOC/CLAUDE.md"
+mkdir -p "$P1/skills-work"; ln -sfn "$P1/skills-work" "$ORCA_LOC/skills"   # an employer row's own folder
+ln -sfn "$P1/skills/finish" "$P1/skills-work/finish"
 printf '{"claudeMdExcludes": ["%s"], "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 \\"x/hooks/account_guard.py\\""}]}], "PermissionRequest": [{"matcher": "EnterWorktree|ExitWorktree", "hooks": [{"type": "command", "command": "python3 \\"x/hooks/worktree_allow.py\\""}]}]}}\n' "$P1/CLAUDE.md" > "$ORCA_LOC/settings.json"
 python3 - "$P1/settings.json" <<'PY'
 import json, os, sys
