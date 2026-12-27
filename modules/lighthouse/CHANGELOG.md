@@ -21,6 +21,14 @@
   shared folder, a vault skill found in `skills-work/`, and a missing `/finish` there. A login stays on the
   shared folder while `skills-work/` lacks a `/finish` it could link, never for one that does not read. The overlay's
   installer leaves that folder's `/text` to the verb.
+- `ops bound` shares its reversible `not_planned` close, recovery and `--reopen DATE` path between `expired` and `pruned`
+  closes (`ops-prune` S1, no automatic prune caller yet): extracts `Pass.close_not_planned` from `Pass.expire` (forbidding
+  `fixed`/`expired` on the prune route and verifying `not_planned` on readback), fixes the prune comment opening words
+  (`PRUNE_HEAD`) and extends `ops_land.BOUND_MARK` with `pruned`, adds `logbook_confidential` to fence registered and
+  unregistered confidential logbooks (aliases, basenames, case variants, globs and overlapping scopes) and torn guards in
+  `plan` before any read (including `--reopen`), preserves target distinction for recurring bugs through `Pass.read`, skips
+  bugs with any owed `ops judge` verdict in `Pass.alone`, bars repairs and relabelling on repos with unread fixed counts,
+  and tracks `pruned` counts separately from `fixed`, `bound` and `forgotten`. Cases: `tests/ops_prune.sh`.
 - beacon serves a site that is not its makers': the built widget carries no comment, and no default credit, name or
   prefix where the config gives its own (`attribution`, `bot_name`, the new `prefix`, which names the widget's element
   ids and storage keys; the default leaves a live site's as they are). `form_only` is a site with no bot: `/widget.js`

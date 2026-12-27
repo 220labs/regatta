@@ -292,7 +292,7 @@ class Judge:
     def prompt(self, b: SimpleNamespace) -> "tuple[str, list]":
         """(the read's prompt, the commits a `fixed` may cite: the listed ones whose change it shows whole), or ("", [])
         where its file did not change since the last word on the bug: a commit before a comment or a reopen is not its
-        fix, whoever made it, bar `ops bound`'s of a move or an expiry. A stranger's words go to no vendor."""
+        fix, whoever made it, bar `ops bound`'s of a move, an expiry or a prune. A stranger's words go to no vendor."""
         said = sorted(((self.o.epoch(c.get("updated_at") or c.get("created_at")) or self.now, str(c.get("body") or "").strip(),
                         ops_land.filer_of(c, self.me, self.owner)) for c in self.o.gh_lines(
                             "repos/%s/issues/%d/comments?per_page=100" % (self.log, b.n))

@@ -25,7 +25,7 @@ One pass, a repo at a time:
            age, its sightings and the commits on its file: the close first, so no open bug says it was closed. One whose
            text changed since its verdict waits for a new one: a latent bug of the live class loses `latent`, so the
            ladder reads it again
-  labels   an open bug lacking its state's label gets it; one open again loses `expired` and `fixed`, and one closed again
+  labels   an open bug lacking its state's label gets it; one open again loses `expired`, `pruned` and `fixed`, and one closed again
            other than as completed loses `fixed`
 
 A clock starts at the latest of the filing, the arming, the valve's move, the last `Seen again` comment, a reopening and
@@ -35,16 +35,22 @@ again before it writes. A bug changed since the pass's list is left for the next
 marker that landed as the desk closed its bug reopens it on the next one.
 
 A read that fails changes nothing (R10): the lists, the comments, a limit or a state file unread end the pass, and a repo with a
-completed close nobody has asked about yet moves and expires nothing. A confidential scope's logbook is never read.
+completed close nobody has asked about yet has nothing moved, expired, reopened, told or relabelled. A confidential scope's
+logbook is never read, and a guard list or a required registry that does not read stops the pass before any read. A bug `ops
+judge` still owes a verdict is neither moved nor closed.
 
 The pass runs in the desk's ingest job, once in BOUND_EVERY, and writes to GitHub only while both `ops arm` and `ops bound
 --arm` stand, asked again before each act; until then its rows say `would`. Rows go to ops-bound.jsonl; the counts, a row a repo, to the verdict log,
 where the digest reads them (`line` prints one). `ops bound` prints the counts and the moves on the ops host and writes
-nothing. `--reopen DATE` undoes the desk's expiries since DATE, the owner's word as the arming is.
+nothing. `--reopen DATE` undoes the desk's expiries and prunes since DATE, the owner's word as the arming is.
 """
 
+import errno
 import fcntl
+import fnmatch
+import glob
 import json
+import math
 import os
 import re
 import sys
@@ -57,7 +63,9 @@ import ops_judge
 import ops_land
 import ops_sweep
 
-LATENT, HELD, EXPIRED, FIXED = "latent", "held", "expired", "fixed"
+LATENT, HELD, EXPIRED, FIXED, PRUNED = "latent", "held", "expired", "fixed", "pruned"
+RECURRING = "recurring"
+PRUNE_HEAD = "Closed as not planned: pruned on proof ("   # plumb's day_fixed.AFTER_CLOSE; S2 and S5 keep this prefix
 FAILED = "ops:failed"     # bin/ops' FAILED, the desk's one attempt that failed
 # name: (config key, default, least value, may be `off`)
 LIMITS = {"bound-days": ("lighthouse/bug-bound-days", 14, 1, False),
@@ -80,10 +88,10 @@ CLOSE_NEAR = 900          # s around a close: its closing comment, and the desk'
 KEEP = 90 * 86400         # s a closed bug's clock is kept: one missing from one list keeps its sightings
 SEEN_HEAD = "Seen again: "   # wharf's todo-md, seen_text
 SEEN_RE = re.compile(r"^Seen: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)[ \t]*$", re.M)
-MARK = "<!-- ops-bound: %s %s -->"   # `moved` or `expired`, and when
+MARK = "<!-- ops-bound: %s %s -->"   # `moved`, `expired` or `pruned`, and when
 MARK_RE = ops_land.BOUND_MARK
 BUSY = "a land pass is running"
-MAPS = ("seen", "posted", "moved", "back", "expired", "failed", "rides")   # {issue number: epoch}
+MAPS = ("seen", "posted", "moved", "back", "expired", "pruned", "failed", "recur_seen", "rides")   # {issue number: epoch}
 
 
 def state_file(o: Any) -> Any:
@@ -192,19 +200,41 @@ def key_of(issue: dict, head: dict) -> Optional[str]:
     return head.get("Key") or (m.group(1) if m else None)
 
 
+def raw_repo(body: Any) -> Optional[str]:
+    """The first non-blank block's `Repo:` value (case-insensitive, tolerant of spacing), even when head_fields fails."""
+    seen = False
+    for line in str(body or "").replace("\r\n", "\n").split("\n"):
+        if not line.strip():
+            if seen:
+                return None
+            continue
+        seen = True
+        m = re.match(r"(?i)^\s*Repo\s*:(.*)$", line)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def prune_comment(o: Any, detail: str, at: int) -> str:
+    """Prune close comment with the fixed opening words (PRUNE_HEAD) and desk marker."""
+    return "%s%s\n\n%s" % (PRUNE_HEAD, detail, MARK % (PRUNED, o.iso(at)))
+
+
 def bug(o: Any, issue: dict, verdict: Optional[dict], judged: Any = None) -> SimpleNamespace:
     """What the pass keeps of one issue: no title and no body. JUDGED, classify's own [body_sha, label] of it, says which
     text a verdict of before `body_sha` read; with neither, no edit is known of."""
     head, names = ops_land.head_fields(issue.get("body")) or {}, labels_of(issue)
-    low = {x.lower() for x in names}
+    low, rrepo = {x.lower() for x in names}, head.get("Repo") if head else raw_repo(issue.get("body"))
     # a judging that failed in part names no held class, whatever importance it did read
     sha = (verdict or {}).get("body_sha") or (judged[0] if isinstance(judged, list) and judged else None)
     unread = held_unread(verdict) or (verdict or {}).get("rung") is None or (verdict or {}).get("error")
     return SimpleNamespace(
-        n=issue["number"], repo=head.get("Repo"), low=low, state=state_of(head, low, verdict),
+        n=issue["number"], repo=head.get("Repo"), raw_repo=rrepo, low=low, state=state_of(head, low, verdict),
         importance=None if unread else importance(verdict),
         takeable=state_of(head, low - {LATENT}, verdict) == "live", key=key_of(issue, head),
-        files=ops_land.where_files(head.get("Where")), created=o.epoch(issue.get("created_at")) or 0,
+        files=ops_land.where_files(head.get("Where")), where=head.get("Where") or "", found=head.get("Found") or "",
+        recur=RECURRING in low and not (low & set(o.ALARM_KINDS)) and (head.get("Repo") is not None or rrepo is None),
+        created=o.epoch(issue.get("created_at")) or 0,
         closed=o.epoch(issue.get("closed_at")) or 0, reason=issue.get("state_reason"), updated=issue.get("updated_at"),
         comments=issue.get("comments"), edited=sha not in (None, o.body_sha(issue.get("body"))),
         judged=state_of(head, low, verdict) != state_of(head, low, None), rejudged=False, queued=False, busy=FAILED not in low and bool(low & {o.AUTO, o.TAKEABLE}))
@@ -213,8 +243,12 @@ def bug(o: Any, issue: dict, verdict: Optional[dict], judged: Any = None) -> Sim
 def load_state(o: Any, slug: str) -> dict:
     st = ops_land.read_whole(o, state_file(o))
     st = st if st.get("slug") == slug else {"slug": slug}   # another logbook's numbers are other bugs
-    for k in MAPS + ("fixed", "asked", "tried", "owed", "merges"):
+    for k in MAPS + ("fixed", "asked", "tried", "owed", "merges", "prune_checked"):
         st[k] = st[k] if isinstance(st.get(k), dict) else {}
+    calls = st.get("prune_calls", [])
+    if not isinstance(calls, list) or any(not isinstance(t, (int, float)) or isinstance(t, bool) or not math.isfinite(t) for t in calls):
+        raise o.Refused("%s holds invalid prune_calls" % state_file(o))
+    st["prune_calls"] = list(calls)
     return st
 
 
@@ -248,7 +282,7 @@ class Pass:
         self.searches = 0     # pages of searches read
         self.gh = ops_land.GitHub(o)
         self.open, self.closed, self.slugs, self.logkey = [], [], {}, ""
-        self.reg, self.places = {}, {}
+        self.reg, self.places, self.unsettled = {}, {}, set()
 
     # ---- the reads
 
@@ -341,6 +375,8 @@ class Pass:
             row = self.reg["repos"].get(b.repo) if self.place(b.repo) == "ok" else None
             tslug = row.get("github") if isinstance(row, dict) else None
             if not isinstance(tslug, str) or tslug.count("/") != 1 or b.low & set(self.o.ALARM_KINDS):
+                if b.raw_repo is not None or b.low & set(self.o.ALARM_KINDS):
+                    b.recur = False
                 b.repo, b.state, b.takeable = None, None, False   # no repo the desk may touch, or an alarm: never named or touched
             else:
                 self.slugs[b.repo] = tslug
@@ -350,23 +386,27 @@ class Pass:
     # ---- the clocks
 
     def settle(self) -> None:
-        """What the lists say of the state: a bug open again after an expiry, or whose `latent` a person took off, is
-        seen now; a latent class A bug no move is known of starts its clock now. Entries past KEEP go."""
-        st = self.st
+        """What the lists say of the state: a bug open again after an expiry or prune is seen as of its reopening, one whose
+        `latent` a person took off is seen now; a latent class A bug no move is known of starts its clock now. Entries past KEEP go."""
+        st, self.unsettled = self.st, set()
         for b in self.open:
             n = str(b.n)
             st["fixed"].pop(n, None)
-            if n in st["expired"]:   # opened again, or its close never landed: its events say which
-                try:
-                    again = self.gh.reopened_at(self.slug, b.n)
-                    if again >= st["expired"][n]:
-                        self.later("back", n, again)
-                    if again >= st["expired"][n] or EXPIRED not in b.low:   # else kept: the label says nothing until it is off
-                        del st["expired"][n]
-                except self.o.Refused:
-                    pass   # asked again on the next pass: the bug's move and expiry read the events themselves
-            elif EXPIRED in b.low:
-                self.later("back", n, self.now)
+            for kind in (EXPIRED, PRUNED):
+                if n in st[kind]:   # opened again, or its close never landed: its events say which
+                    try:
+                        again = self.gh.reopened_at(self.slug, b.n)
+                        if again >= st[kind][n]:
+                            self.later("back", n, again)
+                        if kind not in b.low:   # kept until mend drops the stale label
+                            del st[kind][n]
+                    except self.o.Refused:
+                        self.unsettled.add((kind, n))   # asked again on the next pass: the bug's move, expiry and prune read the events themselves
+                elif kind in b.low:   # a person's reopening, or a close that failed past its label: its events say which
+                    try:
+                        self.later("back", n, self.gh.reopened_at(self.slug, b.n))
+                    except self.o.Refused:
+                        pass   # a move and a close read the events themselves
             if b.takeable and b.state == LATENT and n not in st["moved"]:
                 st["moved"][n] = self.now
             elif b.state == "live" and n in st["moved"]:
@@ -375,6 +415,8 @@ class Pass:
         alive = {str(b.n) for b in self.open}   # whatever the limits say, an open bug's clock is kept
         for name in MAPS:
             st[name] = {n: t for n, t in st[name].items() if self.now - t <= KEEP or n in alive}
+        st["prune_checked"] = {n: v for n, v in st["prune_checked"].items() if n in alive}
+        st["prune_calls"] = [t for t in st["prune_calls"] if self.now - t < 86400]
         gone = {str(b.n) for b in self.closed}
         for name in ("fixed", "asked", "tried"):
             st[name] = {n: v for n, v in st[name].items() if n in gone}
@@ -593,9 +635,41 @@ class Pass:
             return None, "it changed since the list was read"
         return now, None
 
+    def judge_owes(self, n: int) -> bool:
+        """Whether `ops judge` still owes any verdict on bug N; Refused on a torn state file."""
+        path = ops_judge.state_file(self.o)
+        st = ops_land.read_whole(self.o, path)
+        if not st:
+            return False
+        log, owed = st.get("log"), st.get("owed")
+        if (log is not None and not isinstance(log, str)) or (owed is not None and not isinstance(owed, dict)):
+            raise self.o.Refused("%s does not read" % path)
+        if not log or log.casefold() != self.slug.casefold() or not owed:
+            return False
+        e = owed.get(str(n))
+        if e is None:
+            return False
+        if not isinstance(e, dict):
+            raise self.o.Refused("%s does not read" % path)
+        if not e.get("verdict"):
+            return False
+        if e.get("tried"):
+            return True
+        at = e.get("at")
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or not math.isfinite(at):
+            raise self.o.Refused("%s does not read" % path)
+        return self.now - at <= ops_judge.WEEK
+
+    def waits_on_judge(self, b: SimpleNamespace) -> bool:
+        """Whether B takes no place among the pass's moves and expiries, dry or armed: `ops judge` owes it a verdict. A state
+        that does not read keeps its place, and `alone` refuses the act."""
+        try:
+            return self.judge_owes(b.n)
+        except self.o.Refused:
+            return False
+
     def alone(self, b: SimpleNamespace, do: Any) -> Optional[str]:
-        """DO under the land lock, unless `ops land` follows a fix of B by now: `ops judge`, a job of its own, may have
-        handed one over since the pass's reading, and the issue does not show it."""
+        """DO under the land lock, unless `ops land` follows a fix of B by now, or `ops judge` still owes a verdict on it."""
         with ops_land.lock_held(self.o) as held:
             if not held:
                 return BUSY
@@ -603,6 +677,8 @@ class Pass:
                 return "a fix has it"
             if ops_judge.owes_fix(self.o, self.slug, b.n, self.now):
                 return "`ops judge` found its fix and has yet to hand it over"
+            if self.judge_owes(b.n):
+                return "`ops judge` still owes a verdict on it"
             return do()
 
     def add_label(self, b: SimpleNamespace, label: str) -> None:
@@ -628,12 +704,15 @@ class Pass:
 
     def holds(self, text: str, now: dict) -> bool:
         """Whether issue NOW still is as the owed comment TEXT says: moved, an open latent bug; expired, closed by the desk's
-        own close, its label aside (a `Seen again` crossing the close may have taken it off)."""
+        own close, its label aside (a `Seen again` crossing the close may have taken it off); pruned, closed as not planned
+        wearing `pruned` near its stamp."""
         kind, when = MARK_RE.findall(text)[-1]
+        low = {x.lower() for x in labels_of(now)}
         if kind == "moved":
-            return now.get("state") == "open" and LATENT in {x.lower() for x in labels_of(now)}
-        return now.get("state") == "closed" and now.get("state_reason") == "not_planned" \
+            return now.get("state") == "open" and LATENT in low
+        closed_near = now.get("state") == "closed" and now.get("state_reason") == "not_planned" \
             and abs((self.o.epoch(now.get("closed_at")) or 0) - (self.o.epoch(when) or 0)) <= CLOSE_NEAR
+        return closed_near and (kind != PRUNED or (PRUNED in low and not (low & {FIXED, EXPIRED})))
 
     def tell(self, b: SimpleNamespace) -> None:
         """The comment B's move or close owes, right after it: one that fails is posted by the next pass, unless that pass
@@ -646,10 +725,24 @@ class Pass:
 
     def owe(self, n: str, late: bool = False) -> Optional[str]:
         """Posts the comment a move or a close owes: that was written first, so the text waits in the state until it lands.
-        LATE, a pass after it: a bug no longer as its comment says is told nothing, and why is returned."""
+        LATE, a pass after it: a bug no longer as its comment says, out of reach or on an unread repo is told nothing."""
         try:
             if late:
                 now = self.o.gh_json(self.path(int(n)))
+                if not isinstance(now, dict):
+                    raise self.o.Refused("the issue did not read")
+                b = bug(self.o, now, None)
+                if b.low & set(self.o.ALARM_KINDS):
+                    self.st["owed"].pop(n, None)
+                    return "its repo is out of reach"
+                if b.raw_repo is not None or not b.recur:
+                    row = self.reg["repos"].get(b.repo) if self.place(b.repo) == "ok" else None
+                    tslug = row.get("github") if isinstance(row, dict) else None
+                    if not isinstance(tslug, str) or tslug.count("/") != 1:
+                        self.st["owed"].pop(n, None)
+                        return "its repo is out of reach"
+                if b.repo in self.unread:
+                    return "its repo has unread fixed counts"
                 if not self.holds(self.st["owed"][n], now):
                     self.st["owed"].pop(n, None)
                     return "it is no longer as its comment says"
@@ -702,72 +795,113 @@ class Pass:
             return "the commits on `%s` did not read" % b.files[0]
         return "%s commits on `%s` since the filing" % ("100 or more" if n >= 100 else n, b.files[0])
 
-    def expire(self, b: SimpleNamespace, days: int) -> Optional[str]:
-        """Closes B, unseen DAYS days, on its own comments and events read now, and then tells it so. The issue is read again
-        before the label and before the close: a label, a sighting or an edit that came in keeps it open."""
+    def close_not_planned(self, b: SimpleNamespace, kind: str, verify: Any, comment_text: Any) -> Optional[str]:
+        """Close B as not_planned labelled KIND (`expired` or `pruned`) on fresh comments, events and VERIFY(comments).
+        COMMENT_TEXT (str or callable(comments) -> str) and the close stamp are persisted before POSTing the label; races
+        and confirmed-open failures restore prior debt and drop the label, while uncertain writes retain recovery."""
         comments, n = self.o.gh_lines(self.path(b.n) + "/comments?per_page=100"), str(b.n)
         for c in comments:
             self.note(dict(c, issue_url="/%d" % b.n))
         self.later("back", b.n, self.gh.reopened_at(self.slug, b.n))
-        start = self.clock(b)
-        if self.now - start < days * 86400:
-            return "seen, moved or reopened since the pass's reading of it"
-        commits = self.commits(b)
+        why = verify(comments)
+        if why:
+            return why
+        text = comment_text(comments) if callable(comment_text) else comment_text   # it may read GitHub: before `fresh`, the last look
         issue, why = self.fresh(b)
         if why:
             return why
         if len(comments) < int(issue.get("comments") or 0):
             raise self.o.Refused("its comments did not all read")
-        seen, moved = sum(1 for c in comments if str(c.get("body") or "").startswith(SEEN_HEAD)), self.st["owed"].get(n)
-        self.st["expired"][n], self.st["owed"][n] = self.now, (   # both before the close: its reply may be lost
-            "Closed as not planned: this %s bug was not seen for %d days. Filed %s, %d days ago; %d `Seen again` comments, last "
-            "seen %s; its clock started %s; %s. It was not fixed: a `Seen again` within 30 days reopens it.\n\n%s" % (
-                b.state, (self.now - start) // 86400, self.o.iso(b.created)[:10], (self.now - b.created) // 86400, seen,
-                self.o.iso(self.last_seen(b))[:10], self.o.iso(start)[:10], commits, MARK % ("expired", self.o.iso(self.now))))
+        issue_low = {x.lower() for x in labels_of(issue)}
+        if issue.get("state") != "open":
+            return "it is no longer open"
+        if kind == PRUNED and issue_low & {FIXED, EXPIRED}:
+            return "it already wears `fixed` or `expired`"
+        prev_owed, prev_at = self.st["owed"].get(n), self.st[kind].get(n)
+        self.st[kind][n], self.st["owed"][n] = self.now, text   # both before the close: its reply may be lost
         save_state(self.o, self.st)
-        refused = back = None
-        try:   # the label first, so no close stands without the one a `Seen again` finds it by, and none is overwritten
-            self.add_label(b, EXPIRED)
+        refused, last, back, patched = None, None, None, False
+        try:   # the label first, so no close stands without the label it is found by, and none is overwritten
+            self.add_label(b, kind)
             last = self.o.gh_json(self.path(b.n))
             if not isinstance(last, dict) or [last.get("state"), last.get("body")] != ["open", issue.get("body")] \
-                    or {x.lower() for x in labels_of(last)} != {x.lower() for x in labels_of(issue)} | {EXPIRED} \
+                    or {x.lower() for x in labels_of(last)} != issue_low | {kind} \
                     or (last.get("comments") or 0) > len(comments):
                 why = "it changed as it was being closed"
             else:
+                patched = True
                 self.o.gh_write("PATCH", self.path(b.n), {"state": "closed", "state_reason": "not_planned"})
         except self.o.Refused as e:
             refused = e
         if not why:
-            back = self.o.gh_json(self.path(b.n))   # unread: the entries stand, as the close may
-        wears = isinstance(back, dict) and EXPIRED in {x.lower() for x in labels_of(back)}
-        if wears and back.get("state") == "closed":
+            try:
+                back = self.o.gh_json(self.path(b.n))   # unread after PATCH: the entries stand, as the close may
+            except self.o.Refused as e:
+                if patched:
+                    raise
+                refused = refused or e
+        back_low = {x.lower() for x in labels_of(back)} if isinstance(back, dict) else set()
+        wears = kind in back_low
+        if patched and wears and back.get("state") == "closed" and back.get("state_reason") == "not_planned" \
+                and (kind != PRUNED or not (back_low & {FIXED, EXPIRED})):
             self.tell(b)
             return None
-        if why or isinstance(back, dict) and back.get("state") == "open":   # never closed: nothing to tell, no reopening to read into it
-            self.st["owed"].pop(n)
-            if moved:
-                self.st["owed"][n] = moved
-            if why or wears:
-                self.drop_label(b, EXPIRED)   # refused too: `mend` takes it off, and the entry tells `settle` it never closed
-            self.st["expired"].pop(n, None)
+        bad_back = isinstance(back, dict) and (
+            back.get("state") != "closed"
+            or back.get("state_reason") != "not_planned"
+            or (kind == PRUNED and bool(back_low & {FIXED, EXPIRED})))
+        if why or not patched or bad_back:   # never closed as our not_planned: nothing to tell
+            self.st["owed"].pop(n, None)
+            if prev_owed is not None:
+                self.st["owed"][n] = prev_owed
+            seen = last if why else back
+            if not isinstance(seen, dict) or seen.get("state") != "open":   # never claim a person's, foreign or unread close
+                if prev_at is not None:
+                    self.st[kind][n] = prev_at
+                else:
+                    self.st[kind].pop(n, None)
+            if why or wears or (not patched and not isinstance(back, dict)):
+                self.drop_label(b, kind)   # refused too: `mend` takes it off, and when open the entry tells `settle` it never closed
+            if prev_at is not None:
+                self.st[kind][n] = prev_at
+            else:
+                self.st[kind].pop(n, None)
         if why:
             return why
         raise refused or self.o.Refused("the close did not read back")
 
+    def expire(self, b: SimpleNamespace, days: int) -> Optional[str]:
+        """Closes B, unseen DAYS days, on its own comments and events read now, and then tells it so."""
+        start = [0]
+
+        def check(_comments: list) -> Optional[str]:
+            start[0] = self.clock(b)
+            return "seen, moved or reopened since the pass's reading of it" if self.now - start[0] < days * 86400 else None
+
+        def text(comments: list) -> str:
+            seen = sum(1 for c in comments if str(c.get("body") or "").startswith(SEEN_HEAD))
+            return ("Closed as not planned: this %s bug was not seen for %d days. Filed %s, %d days ago; %d `Seen again` comments, last "
+                    "seen %s; its clock started %s; %s. It was not fixed: a `Seen again` within 30 days reopens it.\n\n%s" % (
+                        b.state, (self.now - start[0]) // 86400, self.o.iso(b.created)[:10], (self.now - b.created) // 86400, seen,
+                        self.o.iso(self.last_seen(b))[:10], self.o.iso(start[0])[:10], self.commits(b), MARK % (EXPIRED, self.o.iso(self.now))))
+        return self.close_not_planned(b, EXPIRED, check, text)
+
     def reopen(self, b: SimpleNamespace, seen: bool = True) -> Optional[str]:
-        """An expired bug open again, in its own state; one no sighting brought back (SEEN) keeps the `latent` of its move."""
+        """An expired or pruned bug open again, in its own state; one no sighting brought back (SEEN) keeps the `latent` of its move."""
         issue, why = self.fresh(b)
         if why:
             return why
         wears = {x.lower(): x for x in labels_of(issue)}
-        if LATENT in wears and (seen and b.takeable or b.state == HELD):
+        dropped_latent = LATENT in wears and (seen and b.takeable or b.state == HELD)
+        if dropped_latent:
             self.drop_label(b, wears[LATENT])
         self.o.gh_write("PATCH", self.path(b.n), {"state": "open"})
-        if EXPIRED in wears:   # last: a close that stands keeps the label it is found by
-            self.drop_label(b, wears[EXPIRED])
-        for name in ("expired", "owed"):   # open again, it is not told that it was closed
+        for lbl in (EXPIRED, PRUNED):   # last: a close that stands keeps the label it is found by
+            if lbl in wears:
+                self.drop_label(b, wears[lbl])
+        for name in (EXPIRED, PRUNED, "owed") + (("moved",) if dropped_latent else ()):
             self.st[name].pop(str(b.n), None)
-        self.st["back"][str(b.n)] = self.now
+        self.later("back", b.n, self.now)
         return None
 
     # ---- the pass
@@ -776,20 +910,37 @@ class Pass:
         """What earlier passes left: a bug seen or taken by a fix as the desk closed it, a comment owed, a closed bug's label
         on an open one."""
         for b in self.closed:
-            at, posted, rides = (self.st[k].get(str(b.n)) or 0 for k in ("expired", "posted", "rides"))
-            if at and b.repo and EXPIRED in b.low and b.reason == "not_planned" and abs(b.closed - at) <= CLOSE_NEAR \
-                    and max(posted, rides) >= at - 60:   # the pass that closed it read every earlier one (60 s: two clocks)
-                self.act(b, "reopened", lambda b=b, seen=posted >= at - 60: self.reopen(b, seen))
-        away = {str(b.n) for b in self.open + self.closed if not b.repo}   # out of the desk's reach since: told nothing
+            if b.repo in self.unread:
+                continue
+            posted, rides = (self.st[k].get(str(b.n)) or 0 for k in ("posted", "rides"))
+            for kind in (EXPIRED, PRUNED):
+                at = self.st[kind].get(str(b.n))
+                if at and (self.st["back"].get(str(b.n)) or 0) < at and (b.repo or b.recur) and kind in b.low and b.reason == "not_planned" \
+                        and abs(b.closed - at) <= CLOSE_NEAR and max(posted, rides) >= at - 60:   # the pass that closed it read every earlier one (60 s: two clocks)
+                    self.act(b, "reopened", lambda b=b, seen=posted >= at - 60: self.reopen(b, seen))
+                    break
+        by_repo = {str(b.n): b.repo for b in self.open + self.closed}
+        away = {str(b.n) for b in self.open + self.closed if not b.repo and not b.recur}   # out of the desk's reach since: told nothing
         for n in sorted(self.st["owed"], key=int):   # after the reopenings, which owe no word of the close
             if n in away:
                 del self.st["owed"][n]
                 continue
-            self.act(SimpleNamespace(n=int(n), repo=None), "comment", lambda n=n: self.owe(n, late=True))
+            if by_repo.get(n) in self.unread:
+                continue
+            self.act(SimpleNamespace(n=int(n), repo=by_repo.get(n)), "comment", lambda n=n: self.owe(n, late=True))
         for b in self.open:
-            stale = [label for label in (EXPIRED, FIXED) if b.repo and label in b.low]
+            if b.repo in self.unread:
+                continue
+            stale = [label for label in (EXPIRED, FIXED, PRUNED) if (b.repo or b.recur) and label in b.low]
             if stale:
-                self.act(b, "drop %s" % ", ".join(stale), lambda b=b, stale=stale: self.relabel(b, drop=stale))
+                def drop_stale(b: SimpleNamespace = b, stale: list = stale) -> Optional[str]:
+                    why = self.relabel(b, drop=stale)
+                    if why is None:
+                        for lbl in stale:
+                            if lbl in (EXPIRED, PRUNED) and (lbl, str(b.n)) not in self.unsettled:
+                                self.st[lbl].pop(str(b.n), None)
+                    return why
+                self.act(b, "drop %s" % ", ".join(stale), drop_stale)
 
     def expiries(self, bugs: list) -> list:
         """[(bug, days)] of the open BUGS whose clock ran out, the longest unseen first. One a fix has is left, and one
@@ -802,17 +953,18 @@ class Pass:
                 days = None   # moved by a person, never judged: it may be a 4 or a 5
             if b.state == HELD and (b.edited or b.queued) or b.state == LATENT and b.takeable and b.edited:
                 days = None   # its text waits for its verdict, as in the valve
-            if days and not b.busy and b.state in b.low and self.now - self.clock(b) >= days * 86400:
+            if days and not b.busy and b.state in b.low and self.now - self.clock(b) >= days * 86400 \
+                    and not self.waits_on_judge(b):
                 out.append((b, days))
         return sorted(out, key=lambda x: (self.clock(x[0]), x[0].n))
 
     def run(self) -> list:
         """Every write the pass has room for, and the counts, a row a repo: as the pass found it, before its own moves."""
-        self.settle()
         unread, cut = self.judge_fixed(), self.now - self.limits["bound-days"] * 86400
         self.unread = unread
+        self.settle()
         self.mend()
-        counts = []
+        counts, closed_now = [], set()
         for repo in sorted(self.slugs):
             mine, gone = [b for b in self.open if b.repo == repo], [b for b in self.closed if b.repo == repo]
             live = [b for b in mine if b.state == "live"]
@@ -828,24 +980,34 @@ class Pass:
                    "filed_week": sum(1 for b in mine + gone if b.takeable and b.created >= self.now - 7 * 86400)
                    if self.limits["bound-days"] >= 7 else None,
                    "forgotten": sum(1 for b in gone if b.takeable and EXPIRED in b.low and b.reason == "not_planned"
-                                    and b.closed >= cut)}
+                                    and b.closed >= cut),
+                   "pruned": sum(1 for b in gone if PRUNED in b.low and b.reason == "not_planned"
+                                 and b.closed >= cut)}
             if repo in unread:   # its fixes are not all counted: nothing leaves this repo's pile on a guess (R10)
                 row.update(fixed=None, bound=None, over=None, unread="%d closes not asked about yet" % unread[repo])
             else:
                 # a bug edited or queued waits for its new verdict, and one whose write failed rests a day (`act`): the next one moves
                 idle = sorted((b for b in live if not b.busy and b.importance and not b.edited and not b.rejudged
-                               and self.now - (self.st["failed"].get(str(b.n)) or 0) >= RETRY), key=lambda b: (self.last_seen(b), b.n))
+                               and self.now - (self.st["failed"].get(str(b.n)) or 0) >= RETRY
+                               and not self.waits_on_judge(b)), key=lambda b: (self.last_seen(b), b.n))
                 for b in idle[:row["over"]]:
                     self.act(b, "moved", lambda b=b: self.alone(b, lambda: self.move(b, len(live), bound)))
                 for b, days in self.expiries(mine):
+                    before = len(self.rows)
                     self.act(b, "expired", lambda b=b, days=days: self.alone(b, lambda: self.expire(b, days)))
+                    if not self.write or (len(self.rows) > before and self.rows[-1].get("event") == EXPIRED):
+                        closed_now.add(b.n)
             counts.append(row)
         for b in self.closed:
+            if b.repo in unread:
+                continue
             if b.repo and str(b.n) in self.st["fixed"] and FIXED not in b.low:
                 self.act(b, FIXED, lambda b=b: self.relabel(b, FIXED))
             elif b.repo and FIXED in b.low and b.reason != "completed":   # reopened, and closed again as something else
                 self.act(b, "drop fixed", lambda b=b: self.relabel(b, drop=(FIXED,)))
         for b in self.open:
+            if b.n in closed_now or b.repo in unread:
+                continue
             stale = b.state == HELD and b.judged and (b.rejudged or b.edited)   # its last verdict is not its last word
             if b.edited and LATENT in b.low and (stale or b.state == LATENT and b.takeable) and not b.busy:
                 self.act(b, "drop latent", lambda b=b: self.relabel(b, drop=(LATENT,)))   # live again: classify reads the new text
@@ -858,20 +1020,398 @@ class Pass:
         return counts
 
 
+def _check_path(o: Any, path: str) -> None:
+    if "\x00" in path:
+        raise o.Refused("invalid path")
+    try:
+        os.fsencode(path)
+    except ValueError:
+        raise o.Refused("invalid path")
+    if path.startswith("/"):
+        try:
+            os.stat(path)
+        except ValueError:
+            raise o.Refused("invalid path")
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                raise o.Refused("symlink loop: %s" % path)
+
+
+def _safe_real(o: Any, path: str) -> str:
+    try:
+        _check_path(o, path)
+        return os.path.realpath(path)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise o.Refused(str(e))
+
+
+def _safe_key(o: Any, path: str) -> Optional[str]:
+    try:
+        _check_path(o, path)
+        return o.common.repo_key(path)
+    except (OSError, RuntimeError, ValueError) as e:
+        raise o.Refused(str(e))
+
+
+def _strip_bases(path: str, bases: list) -> list:
+    p = os.path.normpath(path)
+    if not p.startswith("/"):
+        return []
+    parts = [x for x in p.split("/") if x]
+    for i in range(len(parts) - 1):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees":
+            parts = parts[:i]
+            break
+    parts_low = [x.casefold() for x in parts]
+    out = []
+    for b in bases:
+        b_norm = os.path.normpath(b)
+        if not b_norm.startswith("/"):
+            continue
+        b_parts = [x.casefold() for x in b_norm.split("/") if x]
+        if len(parts) > len(b_parts) and parts_low[:len(b_parts)] == b_parts:
+            out.append("/".join(parts[len(b_parts):]))
+    return list(dict.fromkeys(out))
+
+
+def _glob_split(o: Any, path: str, base: Optional[str] = None) -> "tuple[list, str]":
+    segs = [x for x in path.split("/") if x]
+    for i, seg in enumerate(segs):
+        if o.common.is_glob(seg):
+            if base is not None:
+                cand = os.path.join(base, *segs[:i + 1])
+                _check_path(o, cand)
+                if os.path.lexists(cand):
+                    continue
+            return segs[:i], "/".join(segs[i:])
+    return segs, ""
+
+
+def _fold_glob_tail(o: Any, base: Optional[str], lit_segs: list, tail: str) -> "tuple[list, str]":
+    """Fold '..' segments after a glob in TAIL without crossing a symlink in LIT_SEGS,
+    then advance LIT_SEGS past any leading literal or existing on-disk segments."""
+    folded = []
+    for seg in (x for x in tail.split("/") if x and x != "."):
+        if seg == ".." and folded and folded[-1] != ".." and any(o.common.is_glob(x) for x in folded):
+            folded.pop()
+        else:
+            folded.append(seg)
+    new_lit = list(lit_segs)
+    i = 0
+    while i < len(folded):
+        seg = folded[i]
+        if o.common.is_glob(seg):
+            if base is not None:
+                cand = os.path.join(base, *new_lit, seg) if new_lit else os.path.join(base, seg)
+                _check_path(o, cand)
+                if os.path.lexists(cand):
+                    new_lit.append(seg)
+                    i += 1
+                    continue
+            break
+        new_lit.append(seg)
+        i += 1
+    return new_lit, "/".join(folded[i:])
+
+
+def _strip_glob_prefix(prefix: str, tail: str, bases: list) -> list:
+    p = os.path.normpath(prefix)
+    if not p.startswith("/"):
+        return []
+    parts = [x for x in p.split("/") if x]
+    wt = False
+    for i in range(len(parts) - 1):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees":
+            parts, wt = parts[:i], True
+            break
+    parts_low = [x.casefold() for x in parts]
+    out = []
+    for b in bases:
+        b_norm = os.path.normpath(b)
+        if not b_norm.startswith("/"):
+            continue
+        b_parts = [x.casefold() for x in b_norm.split("/") if x]
+        if len(parts) >= len(b_parts) and parts_low[:len(b_parts)] == b_parts:
+            rel = "/".join(parts[len(b_parts):])
+            if wt:
+                if rel:
+                    out.append(glob.escape(rel))
+            elif rel:
+                out.append(glob.escape(rel) + "/" + tail)
+            elif tail:
+                out.append(tail)
+    return list(dict.fromkeys(out))
+
+
+def _path_forms(o: Any, path: str) -> list:
+    real = _safe_real(o, path)
+    if ".." in path.split("/"):
+        return [real]
+    return list(dict.fromkeys((os.path.normpath(path), real)))
+
+
+def _same_path(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _match_base_prefix(o: Any, path: str, bases: list) -> Optional["tuple[str, str, list]"]:
+    """If absolute PATH addresses any base in BASES by case-folded segments (lexically or via _safe_real,
+    allowing exact base matches), return (matched_base, raw_prefix, remaining_segments); else None."""
+    if not path.startswith("/"):
+        return None
+    segs = [x for x in path.split("/") if x and x != "."]
+    segs_low = [x.casefold() for x in segs]
+    base_specs = []
+    for b in bases:
+        b_norm = os.path.normpath(b)
+        if not b_norm.startswith("/"):
+            continue
+        b_segs = [x for x in b_norm.split("/") if x]
+        if b_segs:
+            base_specs.append((b_norm, b_segs, [x.casefold() for x in b_segs]))
+    if not base_specs:
+        return None
+    best = None
+    for b_norm, b_segs, b_low in base_specs:
+        n = len(b_segs)
+        if len(segs) >= n and ".." not in segs[:n] and segs_low[:n] == b_low:
+            if best is None or n > best[0]:
+                raw_pre = "/" + "/".join(segs[:n])
+                best = (n, b_norm, raw_pre, segs[n:])
+    if best is not None:
+        return best[1], best[2], best[3]
+    b_seg_pool = {s for _, _, b_low in base_specs for s in b_low}
+    for i in range(1, len(segs) + 1):
+        seg = segs[i - 1]
+        raw_pre = "/" + "/".join(segs[:i])
+        if o.common.is_glob(seg) and seg.casefold() not in b_seg_pool and not os.path.lexists(raw_pre):
+            break
+        real_pre = _safe_real(o, raw_pre)
+        real_low = [x.casefold() for x in real_pre.split("/") if x]
+        for b_norm, _, b_low in base_specs:
+            if real_low == b_low:
+                return b_norm, raw_pre, segs[i:]
+    return None
+
+
+def _rel_glob_forms(o: Any, rel: str, bases: list) -> list:
+    out = []
+    for b in bases:
+        lit_segs, tail = _glob_split(o, rel, b)
+        if tail and ".." in tail.split("/"):
+            lit_segs, tail = _fold_glob_tail(o, b, lit_segs, tail)
+        lit = os.path.join(b, *lit_segs) if lit_segs else b
+        for p in _path_forms(o, lit):
+            out.append(((glob.escape(p).rstrip("/") + "/" + tail) if tail else glob.escape(p)).casefold())
+    return out
+
+
+def _scope_entry(o: Any, m: str, bases: list) -> "tuple[list, list, bool, tuple]":
+    """For scope entry M, return (cross_entries, cross_low, is_glob, m_forms) with literal glob prefixes escaped."""
+    _check_path(o, m)
+    if not m.startswith("/"):
+        is_g = o.common.is_glob(m)
+        if is_g:
+            forms = tuple(dict.fromkeys(_rel_glob_forms(o, m, bases)))
+        else:
+            forms = tuple(dict.fromkeys(
+                p.casefold() for b in bases for j in (os.path.join(b, m),) for p in _path_forms(o, j)))
+        return [m], [m.casefold()], is_g, forms
+    matched = _match_base_prefix(o, m, bases)
+    if matched is not None:
+        base, raw_pre, rem = matched
+        if not os.path.lexists(raw_pre) or _safe_real(o, raw_pre) == _safe_real(o, base) or _same_path(raw_pre, base):
+            bp = base
+        else:
+            bp = _safe_real(o, raw_pre) if ".." in raw_pre.split("/") else raw_pre
+        if not rem:
+            p_forms = _path_forms(o, bp)
+            return [], [], False, tuple(dict.fromkeys(p.casefold() for p in p_forms))
+        rem_str = "/".join(rem)
+        lit_segs, tail = _glob_split(o, rem_str, bp)
+        if tail and ".." in tail.split("/"):
+            lit_segs, tail = _fold_glob_tail(o, bp, lit_segs, tail)
+        if tail:
+            lit = os.path.join(bp, *lit_segs) if lit_segs else bp
+            lit_forms = _path_forms(o, lit)
+            ce = list(dict.fromkeys(x for p in lit_forms for x in _strip_glob_prefix(p, tail, bases)))
+            forms = tuple(dict.fromkeys((glob.escape(p).rstrip("/") + "/" + tail).casefold() for p in lit_forms))
+            return ce, [x.casefold() for x in ce], True, forms
+        joined = os.path.join(bp, *lit_segs) if lit_segs else bp
+        has_dd = ".." in lit_segs
+        p_forms = _path_forms(o, joined)
+        real = _safe_real(o, joined)
+        ce = [] if has_dd else _strip_bases(joined, bases)
+        ce = list(dict.fromkeys(ce + [glob.escape(x) for x in _strip_bases(real, bases)]))
+        return ce, [x.casefold() for x in ce], False, tuple(dict.fromkeys(p.casefold() for p in p_forms))
+    if o.common.is_glob(m):
+        lit_segs, tail = _glob_split(o, m, "/")
+        if tail and ".." in tail.split("/"):
+            lit_segs, tail = _fold_glob_tail(o, "/", lit_segs, tail)
+        lit = "/" + "/".join(lit_segs)
+        lit_forms = _path_forms(o, lit)
+        if tail:
+            stripped = list(dict.fromkeys(x for p in lit_forms for x in _strip_glob_prefix(p, tail, bases)))
+            if stripped:
+                ce = stripped
+            elif ".." in lit_segs:
+                nl = os.path.normpath(lit)
+                ce = [glob.escape(nl).rstrip("/") + "/" + tail] if _safe_real(o, lit) == _safe_real(o, nl) else []
+            else:
+                ce = [m]
+            forms = tuple(dict.fromkeys((glob.escape(p).rstrip("/") + "/" + tail).casefold() for p in lit_forms))
+            return ce, [x.casefold() for x in ce], True, forms
+        has_dd = ".." in lit_segs
+        rm = _safe_real(o, lit)
+        p_forms = [rm] if has_dd else list(dict.fromkeys((os.path.normpath(lit), rm)))
+        stripped = list(dict.fromkeys(glob.escape(x) for x in _strip_bases(rm, bases)))
+        if stripped:
+            ce = stripped
+        elif has_dd:
+            nl = os.path.normpath(lit)
+            ce = ([nl] if not o.common.is_glob(nl) else [glob.escape(nl)]) if rm == _safe_real(o, nl) else []
+        else:
+            ce = [m]
+        return ce, [x.casefold() for x in ce], False, tuple(dict.fromkeys(p.casefold() for p in p_forms))
+    has_dd = ".." in m.split("/")
+    rm = _safe_real(o, m)
+    p_forms = [rm] if has_dd else list(dict.fromkeys((os.path.normpath(m), rm)))
+    stripped = list(dict.fromkeys(glob.escape(x) for x in _strip_bases(rm, bases)))
+    if stripped:
+        ce = stripped
+    elif has_dd:
+        nm = os.path.normpath(m)
+        ce = ([nm] if not o.common.is_glob(nm) else [glob.escape(nm)]) if rm == _safe_real(o, nm) else []
+    else:
+        ce = [m]
+    return ce, [x.casefold() for x in ce], False, tuple(dict.fromkeys(p.casefold() for p in p_forms))
+
+
+def logbook_confidential(o: Any, slug: str, logkey: str, reg: dict) -> bool:
+    """True when logbook SLUG/LOGKEY belongs to any confidential scope in REG (registered, unregistered, alias, basename,
+    case variant, symlink, cross-host path or glob); each confidential scope is checked separately. Refused on torn scopes."""
+    repos, scopes = reg.get("repos") or {}, reg.get("scopes")
+    if scopes is not None and not isinstance(scopes, dict):
+        raise o.Refused("the registry's scopes do not read")
+    conf_scopes = []
+    for sn, sc in sorted((scopes or {}).items()):
+        if not isinstance(sc, dict) or (sc.get("confidential") is not None and type(sc.get("confidential")) is not bool):
+            raise o.Refused("scope %r does not read" % sn)
+        if sc.get("confidential") is not True:
+            continue
+        ms = sc.get("repos")
+        if ms is not None and not (isinstance(ms, list) and all(isinstance(m, str) for m in ms)):
+            raise o.Refused("scope %r: `repos` does not read" % sn)
+        conf_scopes.append((sn, sc, ms))
+    if not conf_scopes:
+        return False
+    proj = str(o.common.PROJECTS)
+    bases = list(dict.fromkeys((os.path.normpath(proj), _safe_real(o, proj))))
+    aliases = [k for k, e in sorted(repos.items()) if isinstance(e, dict) and str(e.get("github") or "").casefold() == slug.casefold()]
+    full_lows, expanded = set(), []
+    for n in aliases + [logkey, slug]:
+        if not n:
+            continue
+        if n.startswith("/"):
+            full_lows.update(p.casefold() for p in _path_forms(o, n))
+            rn = _safe_real(o, n)
+            rels = [x for x in (_safe_key(o, n), _safe_key(o, rn), *_strip_bases(n, bases), *_strip_bases(rn, bases))
+                    if x and not x.startswith("/")]
+            if rels:
+                expanded.extend(rels)
+            else:
+                expanded.append(n)
+        else:
+            expanded.append(n)
+    seed_names = list(dict.fromkeys(f for n in expanded for f in (n, n.rsplit("/", 1)[-1]) if f))
+    extra = []
+    for name in seed_names:
+        if name.startswith("/"):
+            continue
+        for base in bases:
+            joined = os.path.join(base, name)
+            nj, rj = os.path.normpath(joined), _safe_real(o, joined)
+            full_lows.update(p.casefold() for p in _path_forms(o, joined))
+            if rj != nj:
+                extra.extend(x for x in (_safe_key(o, rj), *_strip_bases(rj, bases)) if x and not x.startswith("/"))
+    names = list(dict.fromkeys(seed_names + [f for n in extra for f in (n, n.rsplit("/", 1)[-1]) if f]))
+    conf_takes = getattr(o.common, "confidential_takes", None)
+    for sn, sc, ms in conf_scopes:
+        cross_entries, cross_low, m_checks = [], [], []
+        for m in ms or ():
+            if not m:
+                continue
+            ce, cl, is_g, m_forms = _scope_entry(o, m, bases)
+            cross_entries.extend(ce)
+            cross_low.extend(cl)
+            m_checks.append((is_g, m_forms))
+        sc_cross = dict(sc, repos=list(dict.fromkeys(cross_entries))) if isinstance(ms, list) else sc
+        sc_low = dict(sc, repos=list(dict.fromkeys(cross_low))) if isinstance(ms, list) else sc
+        for name in names:
+            try:
+                if o.common.scope_of_repo(name, reg={"scopes": {sn: sc_cross}, "repos": repos})[0] \
+                        or o.common.scope_of_repo(name.casefold(), reg={"scopes": {sn: sc_low}, "repos": repos})[0] \
+                        or (conf_takes is not None and (
+                            conf_takes({"scopes": {sn: sc_cross}, "repos": repos}, name, o.common.PROJECTS)
+                            or conf_takes({"scopes": {sn: sc_low}, "repos": repos}, name.casefold(), o.common.PROJECTS))):
+                    return True
+            except (TypeError, OSError, RuntimeError, ValueError) as e:
+                raise o.Refused(str(e))
+        for is_g, m_forms in m_checks:
+            if any((fnmatch.fnmatchcase(p, mf) if is_g else p == mf) for p in full_lows for mf in m_forms):
+                return True
+    return False
+
+
 def plan(o: Any, now: float, write: bool, read: bool = True) -> "tuple[Optional[Pass], str, str]":
     """(the pass, its lists read unless READ is False; the logbook's registry key; why it writes nothing), or o.Refused."""
     reg, torn = o.common.read_registry()
-    if torn:
+    if torn or (reg is not None and not isinstance(reg, dict)):
         raise o.Refused("the registry does not read")
+    if reg is None:
+        try:
+            missing = o.common.repos_json() is not None or o.common.overlay_installed(dangling_too=True)
+        except OSError:
+            missing = True
+        if missing:
+            raise o.Refused("the registry does not read")
     reg = dict(reg or {})
-    reg["repos"] = reg["repos"] if isinstance(reg.get("repos"), dict) else {}
-    slug, _ = ops_sweep.logbook(o, reg)
+    guarded = reg.get("guarded")
+    if reg.get("repos") is not None and not isinstance(reg.get("repos"), dict) \
+            or reg.get("scopes") is not None and not isinstance(reg.get("scopes"), dict) \
+            or guarded is not None and not (isinstance(guarded, list) and all(isinstance(x, str) for x in guarded)):
+        raise o.Refused("the registry does not read")
+    reg["repos"] = reg.get("repos") if isinstance(reg.get("repos"), dict) else {}
+    try:
+        slug, _ = ops_sweep.logbook(o, reg)
+    except (TypeError, OSError, RuntimeError, ValueError) as e:
+        raise o.Refused(str(e))
     if slug is None:
         return None, "", "off: no logbook configured"
     keys = [k for k, e in sorted(reg["repos"].items()) if isinstance(e, dict)
             and str(e.get("github") or "").casefold() == slug.casefold()] or [slug]
     logkey = keys[0]
-    if any(o.place_of(k, reg) == "in a confidential scope" for k in keys):
+    glines, gwhy = o.common.config_read("regatta/guarded")
+    if gwhy:
+        raise o.Refused("the guarded list does not read (%s)" % gwhy)
+    if glines is None:
+        try:
+            gexists = os.path.lexists(o.common.CONFIG / "regatta" / "guarded")
+            ov = o.common.overlay_installed(dangling_too=True)
+        except OSError as e:
+            raise o.Refused("the guarded list does not read (%s)" % e)
+        if gexists or ov:
+            raise o.Refused("the guarded list does not read")
+    if logbook_confidential(o, slug, logkey, reg):
+        return None, "", "off: a confidential scope's logbook is never aged"
+    places = [o.place_of(k, reg) for k in keys]
+    for place in places:
+        if place != "ok" and place not in o.PLACE_GONE:
+            raise o.Refused(place)
+    if "in a confidential scope" in places:
         return None, "", "off: a confidential scope's logbook is never aged"
     logins, why = o.common.note_logins()
     if why:
@@ -911,7 +1451,7 @@ def bound(o: Any, now: Optional[float] = None, write: bool = True) -> "tuple[lis
         counts, stopped = [], "stopped: %s; " % ops_sweep.failed(o, e)
     if write:
         if not stopped:
-            quiet = {str(b.n) for b in p.open if b.repo in p.unread}   # not judged this time: what was told of them stands
+            quiet = {str(b.n) for b in p.open + p.closed if b.repo in p.unread}   # not judged this time: what was told of them stands
             told = {k: 1 for k in p.st.get("wanted") or {} if k.split(":", 1)[0] in quiet}
             p.st["wanted"] = {} if p.write else dict(told, **p.wanted)
         save_state(o, p.st)
@@ -956,7 +1496,7 @@ def run(o: Any, now: Optional[float] = None) -> int:
 
 
 def undo(o: Any, day: str) -> int:
-    """`--reopen DAY`: each bug the desk closed as expired on or after DAY, by its own marker or, where
+    """`--reopen DAY`: each bug the desk closed as expired or pruned on or after DAY, by its own marker or, where
     that comment never landed, the state's entry, open again. A close at another time than theirs, or one a person reopened
     since, is a person's."""
     since = o.epoch(day + "T00:00:00Z")
@@ -981,25 +1521,30 @@ def undo_since(o: Any, since: int) -> int:
         if p is None:
             print("ops bound: %s" % why)
             return 0
-        seen = verdicts(o, logkey)
-        for issue in o.gh_lines("repos/%s/issues?labels=bug,%s&per_page=100&state=closed&since=%s" % (
-                p.slug, EXPIRED, quote(o.iso(since), safe=""))):
-            b = bug(o, issue, seen.get(issue["number"]))
-            if b.closed < since or b.reason != "not_planned":
-                continue
-            if p.place(b.repo) != "ok":   # out of the desk's reach since: never touched
-                out += 1
-                continue
-            marks = [o.epoch(at) or 0 for c in o.gh_lines(p.path(b.n) + "/comments?per_page=100") if p.mine(c)
-                     for kind, at in MARK_RE.findall(str(c.get("body") or "")) if kind == "expired"]
-            marks.append(p.st["expired"].get(str(b.n)) or 0)
-            at = max((at for at in marks if abs(at - b.closed) <= CLOSE_NEAR), default=0)
-            if at and p.gh.reopened_at(p.slug, b.n) <= at:
-                if p.reopen(b):
-                    left += 1
-                else:
-                    done += 1
-                    save_state(o, p.st)   # the next pass knows it was reopened, and when
+        seen, handled = verdicts(o, logkey), set()
+        for label in (EXPIRED, PRUNED):
+            for issue in o.gh_lines("repos/%s/issues?labels=bug,%s&per_page=100&state=closed&since=%s" % (
+                    p.slug, label, quote(o.iso(since), safe=""))):
+                if "pull_request" in issue or issue["number"] in handled:
+                    continue
+                b = bug(o, issue, seen.get(issue["number"]))
+                if b.closed < since or b.reason != "not_planned":
+                    continue
+                if b.low & set(o.ALARM_KINDS) or (b.raw_repo is not None or not b.recur) and p.place(b.repo) != "ok":
+                    out += 1   # out of the desk's reach since: never touched
+                    handled.add(b.n)
+                    continue
+                marks = [o.epoch(at) or 0 for c in o.gh_lines(p.path(b.n) + "/comments?per_page=100") if p.mine(c)
+                         for kind, at in MARK_RE.findall(str(c.get("body") or "")) if kind == label]
+                marks.append(p.st[label].get(str(b.n)) or 0)
+                at = max((at for at in marks if abs(at - b.closed) <= CLOSE_NEAR), default=0)
+                if at and p.gh.reopened_at(p.slug, b.n) <= at:
+                    handled.add(b.n)
+                    if p.reopen(b):
+                        left += 1
+                    else:
+                        done += 1
+                        save_state(o, p.st)   # the next pass knows it was reopened, and when
     except o.Refused as e:
         print("ops bound: %d reopened, then stopped (%s); run it again for the rest" % (done, e), file=sys.stderr)
         return 3
@@ -1061,4 +1606,4 @@ def add_parser(sub: Any) -> None:
     g.add_argument("--arm", action="store_true", help="the owner's word, on the ops host: moves and closes are made")
     g.add_argument("--off", action="store_true", help="take the arming back")
     g.add_argument("--check", action="store_true", help="exit 0 armed, 3 not")
-    g.add_argument("--reopen", metavar="DATE", help="reopen what the desk closed as expired since DATE, the owner's word")
+    g.add_argument("--reopen", metavar="DATE", help="reopen what the desk closed as expired or pruned since DATE, the owner's word")

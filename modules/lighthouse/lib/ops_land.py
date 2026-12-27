@@ -75,8 +75,8 @@ import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-# the last line of a comment of `ops bound`'s: `moved` or `expired`, and when (lib/ops_bound.py, MARK)
-BOUND_MARK = re.compile(r"<!-- ops-bound: (moved|expired) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->")
+# the last line of a comment of `ops bound`'s: `moved`, `expired` or `pruned`, and when (lib/ops_bound.py, MARK)
+BOUND_MARK = re.compile(r"<!-- ops-bound: (moved|expired|pruned) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) -->")
 # days after a bug was taken (ops:auto) with no pull request: the attempt failed. Counted from the desk's first sight of
 # ops:auto, which S10's starter puts on before its seed, so the run's wait in the fleet queue is inside it, and a fix at
 # normal priority waits behind everything a person started: two weeks, not days (the build review, round 1)
@@ -1442,7 +1442,7 @@ def read_json(path):
 
 
 def bound_said(c: dict) -> bool:
-    """Whether comment C is `ops bound`'s own of a move or an expiry: it says nothing of whether the bug still stands."""
+    """Whether comment C is `ops bound`'s own of a move, an expiry or a prune: it says nothing of whether the bug still stands."""
     return bool(re.search(BOUND_MARK.pattern + r"\s*\Z", str(c.get("body") or "")))
 
 
