@@ -125,33 +125,64 @@ class _Closed:
         for s in sorted(spelled):   # a folder may hold a wildcard in its own name: the entry's own text closes too
             self.globs += [os.path.join(glob.escape(s), *tail), glob.escape(os.path.join(s, *tail))]
         if look is not None:
-            self.listed([real], tail)
+            self.listed({real: spelled}, tail)
+            self.listed({real: spelled}, tail, literal=True)
         path = os.path.join(base, entry)
-        look, _ = nolookup.walk(path)
-        if look is not None and self.read(os.lstat, look):
-            self.read(os.stat, look)
+        plook, _ = nolookup.walk(path)
+        if plook is not None and self.read(os.lstat, plook):
+            self.read(os.stat, plook)
             self.places.add(_norm(nolookup.land(path)[0]))
 
-    def listed(self, folders: list[str], tail: list[str]) -> None:
-        """What the glob TAIL takes below FOLDERS on this disk, by real path: a link's target closes too. As glob.glob
-        lists it, but for case, and stopping at the network, where the parts left stay a pattern."""
+    def _add_nas_hit(self, names: set[str], text: str, rest: list[str], literal: bool = False) -> None:
+        if rest:
+            if literal:
+                self.places |= {_norm(os.path.join(p, *rest)) for p in names | {_norm(text)}}
+                return
+            self.globs.append(os.path.join(glob.escape(text), *rest))
+            for s in sorted(names):
+                self.globs.append(os.path.join(glob.escape(s), *rest))
+            if not any(common.is_glob(r) for r in rest):
+                self.places |= {_norm(os.path.join(p, *rest)) for p in names | {_norm(text)}}
+        else:
+            self.places |= names | {_norm(text)}
+
+    def listed(self, folders: dict[str, set[str]], tail: list[str], literal: bool = False) -> None:
+        """What the glob TAIL (or literal-wildcard TAIL when LITERAL is True) takes below FOLDERS ({real: {spelled}})
+        on this disk, by real path and by each link spelling: a link's target closes too. As glob.glob lists it, but
+        for case, and stopping at the network, where the parts left stay a pattern."""
         for i, part in enumerate(tail):
-            rest, found = tail[i + 1:], []
-            for folder in folders:
+            rest = tail[i + 1:]
+            found: dict[str, set[str]] = {}
+            for folder, prefixes in folders.items():
+                nas_name: Optional[str] = None
+                if literal or not common.is_glob(part):
+                    cur = os.path.join(folder, part)
+                    clook, ctext = nolookup.walk(cur)
+                    if clook is None and nolookup.land(cur)[1] and _norm(cur) == _norm(ctext):
+                        st = self.read(os.stat, folder)
+                        if st is not None and stat.S_ISDIR(st.st_mode):
+                            self._add_nas_hit({_norm(os.path.join(pre, part)) for pre in prefixes}, ctext, rest, literal=literal)
+                        nas_name = part
                 for name in self.read(os.listdir, folder) or ():
-                    if not _match(name, part) or (name[0] == "." and part[0] != "."):
+                    if name == nas_name:
+                        continue
+                    if literal:
+                        if name != part and common._fold(name) != common._fold(part):
+                            continue
+                    elif not _match(name, part) or (name[0] == "." and part[0] != "."):
                         continue
                     path = os.path.join(folder, name)
+                    names = {_norm(os.path.join(pre, name)) for pre in prefixes}
                     look, text = nolookup.walk(path)
                     if look is not None:
                         self.read(os.stat, look)   # a link that cannot be followed: where it leads is not known
-                        found.append(nolookup.land(path)[0])
-                    elif rest:
-                        self.globs.append(os.path.join(glob.escape(text), *rest))
+                        landed = _norm(nolookup.land(path)[0])
+                        found.setdefault(landed, set()).update(names | {landed})
                     else:
-                        self.places.add(text)
+                        self._add_nas_hit(names, text, rest, literal=literal)
             folders = found
-        self.places.update(folders)
+        for folder, prefixes in folders.items():
+            self.places |= prefixes | {_norm(folder)}
 
     def takes(self, path: str) -> bool:
         return _inside(path, self.places | self.roots, self.globs)

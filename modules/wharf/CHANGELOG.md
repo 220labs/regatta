@@ -14,6 +14,12 @@
   in every repo, with the verb's whole path and `/finish` for our own workflow repos. A draft, `--dry-run`, `--help`, a text
   that names the form and an unattended run pass; anything it cannot judge passes too. `wharf/publish-redirect off` turns it
   off on a host. The push refusal, `ci-provider` and the pre-push template name the same two roads.
+- mirror-push-split S3 (2026-12-26): the new `lib/mirror_send.py` moves `tend`'s `_text_fence` into the shared library
+  (`text_fence`, returning `places` too), compiles Candidate 3's folded path and longest-slug fence (`build_fence`, no
+  regex globs), and adds the single-read `judge()` (`O_NOFOLLOW`, trailing partial lines skipped, only non-empty-`cwd`
+  and `forked-from` lines staged byte for byte with U+2028 intact, `0700`/`0600` modes and source `mtime` preserved on
+  `send` only, `withdraw > hold > send`, no word check or `guarded` cuts under D2-C). Nothing leaves a host yet; `tend`
+  calls `mirror_send.text_fence` and S4 wires `judge()`.
 - `runner-daemon` and `ci-provider --runner check` look for `gh` on a Mac runner's jobs' PATH, and name it when it is missing
   or does not run: a runner without it fails every automerge job that calls it.
 - The launched-worktree lock shows in a second window too (sync-lock-target-move-redo S4): beside a repo's own window file,

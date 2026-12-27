@@ -485,6 +485,39 @@ class Network(Case):
             snap = self.snap(["open", "sec"], ["sec", "cli-*"])
             self.says(snap, [(NAS / "projects/open", NO_GIT), (NAS / "projects/cli-1", CONF), (self.main, OTHER)])
 
+    def test_literal_wildcard_tail_entering_the_network_root(self):
+        link(REAL / "a[p]", T)
+        snap = self.snap(["open"], ["a[p]/net/sub"])
+        self.assertIn(str(NAS / "sub"), snap.closed)
+        self.says(snap, [(P / "a[p]/net/sub", CONF), (NAS / "sub", CONF), (self.main, OPEN)])
+
+    def test_literal_wildcard_folded_and_intermediate_symlink_spellings(self):
+        (REAL / "B[1]").mkdir()
+        (OUT / "d1").mkdir()
+        (OUT / "d2/c").mkdir(parents=True)
+        link(REAL / "a[1]", OUT / "d1")
+        link(OUT / "d1/b", OUT / "d2")
+        link(OUT / "d2/n", NAS / "leaf")
+        snap = self.snap(["open"], ["b[1]", "a[1]/b/c", "a[1]/b/n"])
+        self.assertIn(str(REAL / "B[1]"), snap.closed)
+        self.assertIn(str(OUT / "d1/b/c"), snap.closed)
+        self.assertIn(str(OUT / "d1/b/n"), snap.closed)
+        self.assertIn(str(NAS / "leaf"), snap.closed)
+        self.says(snap, [(OUT / "d1/b/c", CONF), (OUT / "d1/b/n", CONF), (self.main, OPEN)])
+
+    def test_literal_wildcard_nas_brackets_and_symlink_before_dotdot(self):
+        link(REAL / "a[1]", NAS / "x")
+        snap_br = self.snap(["open"], ["a[1]/b[2]"])
+        self.assertIn(str(NAS / "x/b[2]"), snap_br.closed)
+        self.says(snap_br, [(P / "a[1]/b[2]", CONF), (NAS / "x/b[2]", CONF), (NAS / "x/b2", NO_GIT), (self.main, OPEN)])
+
+        (self.main / "deep/sub").mkdir(parents=True)
+        (self.main / "deep/sec").mkdir(parents=True)
+        (REAL / "a[d]").mkdir()
+        link(REAL / "a[d]/b", self.main / "deep/sub")
+        snap_dd = self.snap(["open"], ["a[d]/b/../sec"])
+        self.says(snap_dd, [(self.main / "deep/sec", CONF), (self.main, OPEN)])
+
 
 class Guarded(Case):
     def names(self, **more):

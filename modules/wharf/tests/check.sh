@@ -18,13 +18,13 @@ D="$(cd "$(dirname "$0")" && pwd)"
 M="$(cd "$D/.." && pwd)"
 rc=0
 SHELLS="peers test_pr test_pr_local_pass test_forge test_restack test_pr_rerun test_stuck test_review_gate test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_finish_stuck_rebase test_todo_md test_todo_import test_quality test_list_merge test_agents test_council test_council_arm_user test_tend test_carried test_checkpoint"
-ALL_PARTS="plugin names $SHELLS test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees"
+ALL_PARTS="plugin names $SHELLS test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_mirror_send test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees"
 SHARDS="checkpoint review tools"
 shard_parts() {
   case "$1" in
     checkpoint) echo "test_checkpoint" ;;
     review) echo "test_pr test_pr_local_pass test_forge test_restack test_pr_rerun test_stuck test_review_gate test_finish_stuck_rebase test_agents test_council test_council_arm_user" ;;
-    tools) echo "plugin names peers test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_todo_md test_todo_import test_quality test_list_merge test_tend test_carried test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees" ;;
+    tools) echo "plugin names peers test_repos test_pre_commit_knowledge test_ci_provider test_overflow test_runner_user test_runner_daemon test_ci_circleci test_scopes test_todo_md test_todo_import test_quality test_list_merge test_tend test_carried test_linux_routing test_round test_runner_add test_garm test_finish test_clone_drivers test_scope_wall test_openplace test_mirror_send test_gh_policy test_gh_gate test_gh_owner test_reviewed test_agy_handoff test_sync_worktrees" ;;
     *) return 2 ;;
   esac
 }
@@ -112,6 +112,10 @@ fi
 if want test_openplace; then
 echo "== the place rule: which folder is an open checkout (mirror-push-split S1)"
 python3 -B "$D/test_openplace.py" || rc=1
+fi
+if want test_mirror_send; then
+echo "== the text fence and single-read session judge (mirror-push-split S3)"
+python3 -B "$D/test_mirror_send.py" || rc=1
 fi
 if want test_gh_policy && [ -f "$D/test_gh_policy.py" ]; then   # held off the twin: docs/allowlist-holds.md
 echo "== the gh gate's verb and flag table (vendor-github-parity-redo S1)"
