@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- agy-window-spread (2026-12-27, logbook #6765): on a builder without `accounts.json`, a new Antigravity build passes over
+  a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
+  to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails
+  a later check; a running build keeps its login, and the log names a login by its opaque label (`tests/test_vendor.py`).
 - early-redesign S25 (2026-12-26, logbook #5855 [approach-step-identity], #5856 [approach-step-ended]): `build-review`'s
   `step_identity` keys a brief by the steps its lines name whatever the verb, and a `keel step` call names one only where no
   line does; a step on a `Ship:` line alone, or in lower case, is refused as unread and no longer keyed as a brief of no

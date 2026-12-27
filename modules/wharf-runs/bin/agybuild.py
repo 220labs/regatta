@@ -14,6 +14,7 @@ import re
 import queue
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -389,6 +390,26 @@ class _OtherLogin(ValueError):
     """A builder home signed in to a login the owner did not authorize for this repo: no home of the walk's."""
 
 
+def _ahead_of_window_pace(acct, a, lim, at):
+    """The words for a login whose 5-hour window would lock before it resets, judged at the reading's own time; ""
+    for one that would not; None where the figures cannot tell. A preference only, never a refusal."""
+    import math
+    try:
+        if acct.no_five_hour(a, lim):
+            return ""
+        used = lim.get("five_hour")
+        if type(used) not in (int, float) or not 0 <= used <= 100:
+            return None
+        if used < 30:
+            return ""   # whatever the reset: an idle window names none
+        pace = acct.pace(lim, at)
+        if type(pace) not in (int, float) or not math.isfinite(pace):
+            return None
+        return "5h %g%% ahead of pace %.1f%%; would lock before reset" % (used, pace) if used > pace else ""
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def _builder_own_limits_gate(home=None, refs=None, stale=None, cached=False):
     """Probe a builder home, bind its email to the authorized row and judge its own limits.
 
@@ -461,14 +482,15 @@ def _builder_own_limits_gate(home=None, refs=None, stale=None, cached=False):
         refused.login = selected["id"] if selected else ""
         raise refused
     if selected:
-        return {"account": selected["id"], "email": a["email"], "home": str(a["home"]), "builder": True}
+        return {"account": selected["id"], "email": a["email"], "home": str(a["home"]), "builder": True,
+                "ahead": _ahead_of_window_pace(acct, a, lim, at)}
 
 
 def _homes_in_walk(homes: list, refs: list) -> list:
     """The builder's homes in the owner's walk order. The owner publishes its authorized logins in its registry's walk
-    (dispatch-rc's _antigravity_fences), and the first with room is the one a build should use: the walk's first login
-    ahead of its second (the owner, 2026-12-14). Folder order would put agy's own home first whichever login it holds,
-    and on the Macs that home holds the walk's second. Each home is placed by its sign-in's address, never by folder
+    (dispatch-rc's _antigravity_fences), the preference among homes with room (a start may defer one ahead of its window's
+    pace): the walk's first login ahead of its second (the owner, 2026-12-14). Folder order would put agy's own home first
+    whichever login it holds, and on the Macs that home holds the walk's second. Each home is placed by its sign-in's address, never by folder
     name, and never by reading the sign-in file (agy alone reads it): agy's log, unless a cached reading is newer than
     the log, the rule _builder_own_limits_gate judges the home by (a probe logs to a file of its own and a delivered
     sign-in writes no log, so a home's log can name a login it no longer holds). A home whose address reads neither
@@ -517,6 +539,7 @@ def _builder_limits_gate(wt):
     else:
         homes = _walk_homes(refs)
     last = unsure = None
+    deferred = []
     for home in homes:
         try:
             # a running build's home is judged by its own login alone: an expired sibling it now holds is no unknown
@@ -527,6 +550,24 @@ def _builder_limits_gate(wt):
             elif last is None or isinstance(ex, LimitsSpent):
                 last = ex
             continue
+        if active:
+            break
+        if any(d["account"] == picked["account"] for d in deferred):
+            continue   # another home of a login already passed over, whatever its older reading says
+        if picked["ahead"]:
+            deferred.append(picked)
+            continue
+        if picked["ahead"] is None and deferred:
+            continue   # a login whose window cannot be told displaces none
+        break
+    else:
+        picked = deferred[0] if deferred else None
+    if picked is not None:
+        if deferred and picked is not deferred[0]:
+            picked["spare"] = deferred[0]   # preflight's, should this login fail a later check
+            for passed in deferred:
+                # builder_room's opaque login label: the shared publication carries no labels or addresses.
+                print("agy: passed over agy-%s: %s" % (passed["account"][:8], passed["ahead"]), file=sys.stderr)
         PICKED_LOGINS[str(wt)] = picked
         return picked
     # a spent fresh login waits as a limit; else a home on an expired carried login is the owner unable to say
@@ -1177,14 +1218,9 @@ def tree_state(wt):
                            text=True).stdout for a in (["rev-parse", "HEAD"], ["status", "--porcelain"])]
 
 
-def preflight(wt, model):
-    if not model.startswith("gemini-"):
-        return "agy builder requires a Gemini model"
+def _login_checks(wt, model, domain, email):
+    """Why the login PICKED_LOGINS holds for WT cannot run MODEL (its sandbox, catalog and sign-in), or None."""
     try:
-        why = builder_wall() or agy.sandbox_flag()
-        if why:
-            return why
-        _, domain, email = identity(wt)
         with home(wt) as env, tempfile.TemporaryDirectory(prefix="agy-models.") as tmp:
             why = agy.sandbox_probe(child_env(env), cwd=wt)
             if why:
@@ -1213,13 +1249,34 @@ def preflight(wt, model):
                 return ("agy native sign-in does not match wharf-runs/agy-domain"
                         if who.strip().rstrip(".").rpartition("@")[2].lower() != domain
                         else "agy native sign-in (%s) does not match picked login %s" % (who.strip().rstrip("."), email))
+    except (Error, OSError, ValueError, subprocess.TimeoutExpired) as ex:
+        return "agy pre-flight: %s" % ex
+    return None
+
+
+def preflight(wt, model):
+    if not model.startswith("gemini-"):
+        return "agy builder requires a Gemini model"
+    try:
+        why = builder_wall() or agy.sandbox_flag()
+        if why:
+            return why
+        _, domain, email = identity(wt)
+        why = _login_checks(wt, model, domain, email)
+        spare = PICKED_LOGINS.get(str(wt), {}).get("spare")
+        if why and spare:
+            # passing a login over is a preference: the walk's own choice still decides whether the build starts
+            print("agy: back to agy-%s, the login passed over: %s"
+                  % (spare["account"][:8], re.sub(r"\S+@[^\s)]+", "an address", why)), file=sys.stderr)
+            PICKED_LOGINS[str(wt)] = spare
+            why = _login_checks(wt, model, domain, spare["email"])
+        return why
     except LimitsSpent as ex:
         # the login's own reading says spent (account-drain S5): dispatch reads these words and skips this host the
         # hour, as a pick past its limits, or the only host it is pinned to re-claims it at every sweep until the reset
         return "agy pre-flight: %s%s" % (PREFLIGHT_LIMIT, ex)
     except (Error, OSError, ValueError, subprocess.TimeoutExpired) as ex:
         return "agy pre-flight: %s" % ex
-    return None
 
 
 def message_of(prompt):

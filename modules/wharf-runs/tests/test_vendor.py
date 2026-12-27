@@ -2082,12 +2082,15 @@ class BuilderHookTests(unittest.TestCase):
         logged = dict(signed)   # what agy's log says; a home it never ran from says nothing
         logged_at = {}          # when agy last wrote that log; unset reads as unknown (the log wins)
         week = {native: 10, own_t: 10}
+        window, sample_t = {}, time.time()
+        pace = v.common.load_source("walk_account_pace", v.common.tool("account")).pace
         def judge(a, lim, t, at=None):
             return lim["seven_day"] < 90, "week %d%% (week ceiling)" % lim["seven_day"]
-        acct = SimpleNamespace(read_cache=lambda a: {"at": time.time(), "limits": {"email": signed.get(Path(a["home"])),
-                                                                                   "seven_day": week.get(Path(a["home"]), 0)}},
+        acct = SimpleNamespace(read_cache=lambda a: {"at": sample_t, "limits": {"email": signed.get(Path(a["home"])),
+                                                          "seven_day": week.get(Path(a["home"]), 0), **window.get(Path(a["home"]), {})}},
                                agy_email_at=lambda h: (logged.get(Path(h)), logged_at.get(Path(h))), now=time.time, CACHE_S=600,
-                               rolled=lambda lim: lim, agy_read=lambda a: (None, None), judge=judge,
+                               rolled=lambda lim: lim, agy_read=lambda a: (None, None), judge=judge, pace=pace,
+                               no_five_hour=lambda a, lim: lim.get("plan_has_no_window", False),
                                login_refusal=lambda a: None, login_end_refusal=lambda *a: None,
                                overage_on=lambda lim: False)
         with patch.object(v.common, "CONFIG", cfg), patch.object(v.common, "read_registry", return_value=({}, None)), \
@@ -2103,6 +2106,80 @@ class BuilderHookTests(unittest.TestCase):
             publish(refs)
             self.assertEqual(v.agybuild.identity(self.root), (refs[0]["id"], "example.invalid", emails["acct-t"]))
             self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(own_t))
+            running = dict(v.agybuild.PICKED_LOGINS[str(self.root)])
+            # Window spreading changes only the choice among passing homes, never a bar or the owner's walk.
+            sample_t = time.time() - 1100   # a failed probe's usable cache: judge pace then, never 18 minutes later
+            for used, reset_s, second_used, second_week, authorized, want in (
+                    (60, 14400, 5, 10, refs, 1),     # ahead, a free second
+                    (60, 14400, 60, 10, refs, 0),    # both ahead: the walk wins
+                    (60, 14400, 5, 95, refs, 0),     # second over its bar
+                    (60, 14400, 5, 10, refs[:1], 0), # second not authorized
+                    (29, 14400, 5, 10, refs, 0),     # under 30% is never ahead
+                    (30, 14400, 5, 10, refs, 1),
+                    (40, 10800, 5, 10, refs, 0),     # exactly on pace
+                    (60, 8100, 5, 10, refs, 1),      # ahead at sample time, behind pace on today's clock
+                    (None, 14400, 5, 10, refs, 0),   # no window
+                    (60, None, 5, 10, refs, 0),      # no reset
+                    (60, "unreadable", 5, 10, refs, 0),
+                    (60, 19000, 5, 10, refs, 0),     # reset outside this window
+                    ("unreadable", 14400, 5, 10, refs, 0)):
+                with self.subTest(used=used, reset_s=reset_s, second=second_used, week=second_week, homes=len(authorized)):
+                    window[own_t] = {"five_hour": used, "five_hour_resets":
+                                     sample_t + reset_s if isinstance(reset_s, int) else reset_s}
+                    window[native] = {"five_hour": second_used, "five_hour_resets": sample_t + 14400}
+                    week[native] = second_week
+                    publish(authorized)
+                    with contextlib.redirect_stderr(io.StringIO()) as log:
+                        self.assertEqual(v.agybuild.identity(self.root)[0], refs[want]["id"])
+                    self.assertEqual(bool(log.getvalue()), want == 1)
+                    if want == 1:
+                        self.assertIn("passed over agy-%s:" % refs[0]["id"][:8], log.getvalue())
+                        self.assertIn("ahead of pace", log.getvalue())
+                    for email in emails.values():
+                        self.assertNotIn(email, log.getvalue())
+            window[own_t] = {"five_hour": 60, "five_hour_resets": sample_t + 14400}
+            with patch.dict(v.agybuild.ACTIVE_LOGINS, {str(self.root): running}, clear=True), \
+                    contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(v.agybuild.identity(self.root)[0], refs[0]["id"])
+                self.assertEqual(log.getvalue(), "")   # an already-running login never moves
+            # a second login that cannot be told displaces none; one with no 5-hour window, or an idle one, does
+            for second, want in (({"five_hour": 60, "five_hour_resets": None}, 0), ({}, 0),
+                                 ({"plan_has_no_window": True}, 1), ({"five_hour": 0, "five_hour_resets": None}, 1)):
+                with self.subTest(second=second):
+                    window[native] = second
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        self.assertEqual(v.agybuild.identity(self.root)[0], refs[want]["id"])
+            # one login in two homes whose readings differ: passed over once, whichever home is read
+            again = self.root / ".regatta-logins/acct-t2/.gemini"
+            again.mkdir(parents=True)
+            signed[again] = logged[again] = emails["acct-t"]
+            window[again] = {"five_hour": 28, "five_hour_resets": sample_t + 14400}
+            for second_used, want in ((5, native), (60, own_t)):
+                with self.subTest(two_homes=second_used):
+                    window[native] = {"five_hour": second_used, "five_hour_resets": sample_t + 14400}
+                    with contextlib.redirect_stderr(io.StringIO()) as log:
+                        v.agybuild.identity(self.root)
+                    self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["home"], str(want))
+                    self.assertEqual(log.getvalue().count("passed over"), int(want == native))
+            for d in (signed, logged, window):
+                d.pop(again)
+            shutil.rmtree(again.parent)
+            # the login that took the build fails a later check: the one passed over is checked before a refusal
+            window[native] = {"five_hour": 5, "five_hour_resets": sample_t + 14400}
+            for bad, want, why in (({refs[1]["id"]}, 0, None), ({refs[0]["id"], refs[1]["id"]}, 0, "no catalog"), (set(), 1, None)):
+                def checks(wt, model, domain, email):
+                    row = v.agybuild.PICKED_LOGINS[str(wt)]
+                    self.assertEqual(row["email"], email)
+                    return "no catalog" if row["account"] in bad else None
+                with self.subTest(bad=len(bad)), patch.object(v.agybuild, "_login_checks", checks), \
+                        patch.object(v.agybuild, "builder_wall", return_value=None), \
+                        patch.object(v.agybuild.agy, "sandbox_flag", return_value=None), \
+                        contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(v.agybuild.preflight(self.root, v.agybuild.MODEL), why)
+                    self.assertEqual(v.agybuild.PICKED_LOGINS[str(self.root)]["account"], refs[want]["id"])
+                    self.assertEqual("back to agy-" in log.getvalue(), bool(bad))
+            window.clear()
+            sample_t = time.time()
             # the walk's first spent: the next, from agy's own home
             week[own_t] = 95
             self.assertEqual(v.agybuild.identity(self.root)[0], refs[1]["id"])

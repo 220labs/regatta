@@ -1463,8 +1463,11 @@ week and window maxima, old aliases as written; never budgets.json or a live wee
 and the owner's limits verdict for the repo (`room`, with the sanitized reason when
 false; absent where the owner cannot say). A home whose login is past its own bar (a
 70% week at 71%) or refused by the owner's reading is skipped as spent, so the next home
-runs and a build with none requeues; a bar that does not read, a shared login or paid
-overage holds (agy-two-logins S2). builder-host make and check report each labelled
+runs and a build with none requeues. A home that passes with 30% or more of its 5-hour
+window used, ahead of that window's pace when it was read, is passed over for another
+authorized login known not to be ahead; the owner's walk decides when there is none, and
+pre-flight goes back to it when the other login fails a later check. A bar that does not
+read, a shared login or paid overage holds (agy-two-logins S2). builder-host make and check report each labelled
 login in the builder's own `.regatta-logins/<label>/.gemini`: `ok`, `owed`
 (`account-tokens --label <label>` delivers it from the vault; a bad file is owed too, as a
 build only skips that home) or `--` (another tenant's login, one no repo the builder takes may run, or, on a
