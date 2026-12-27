@@ -1048,14 +1048,26 @@ def _sense_carried(scope, fenced_by, now, fresh_days=None):
     return {"state": "source_missing", "why": "no findings in evolve/ and no records branch to read"}
 
 
-def _trim_tuned():
+NO_MAIN = "git does not name the main checkout this worktree belongs to: which repo the night tunes is unknown"
+
+
+def _trim_tuned(members):
     """(real paths of the repos the night tunes, why): weekly-run's own rule for `aurora/trim-repos` (absent: the
-    core's checkout; empty: none), WHY where the key does not read (the night then tunes none)."""
+    core's checkout; empty: none), WHY where the key does not read (the night then tunes none). A pass may run from a
+    linked worktree, which a scope seldom lists: the default is then the checkout it belongs to, the one the night tunes,
+    unless MEMBERS (a scope's) hold the worktree's own path and not that one; NO_MAIN where git names no checkout."""
     lines, why = common.config_read("aurora/trim-repos")
     if why:
         return set(), why
     if lines is None:
-        lines = [str(Path(find_core.hooks()).parents[2])]
+        root = str(Path(find_core.hooks()).parents[2])
+        if os.path.isfile(os.path.join(root, ".git")):   # a linked worktree's, or a submodule's, for which git names none
+            main, listed = common.git_checkout(root), {os.path.realpath(str(m)) for m in members}
+            if os.path.realpath(root) not in listed or (main and os.path.realpath(main) in listed):
+                if not main:
+                    return set(), NO_MAIN
+                root = main
+        lines = [root]
     if any("\0" in r for r in lines):   # Apple's 3.9.6 realpath swallows a NUL
         return set(), "a line is no path"
     try:
@@ -1118,9 +1130,10 @@ def _sense_trim(scope, fenced_by, now):
     if scope.confidential or _USAGE.get("stalled"):
         return None
     members = [m for m in scope.members if not fenced_by(m)]
-    tuned, unread = _trim_tuned()
+    tuned, unread = _trim_tuned(members)
     if unread:
-        return {"state": "inaccessible", "why": "aurora/trim-repos cannot be read: the night tunes no repo"} \
+        return {"state": "inaccessible", "why": unread if unread == NO_MAIN else
+                "aurora/trim-repos cannot be read: the night tunes no repo"} \
             if any(_trim_ledgers(members)) else None
     ledgers, torn = _trim_ledgers([m for m in members if os.path.realpath(str(m)) in tuned])
     if torn:

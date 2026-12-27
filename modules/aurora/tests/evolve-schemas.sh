@@ -409,7 +409,7 @@ ev.dt.datetime.now().astimezone()
 print(ev.parse_time("0001-01-01T00:00:00"))
 os.path.realpath = lambda p, **k: str(p)   # Apple's 3.9.6: a NUL is no ValueError
 common.config_read = lambda k: (["a\0b"], None)
-print(ev._trim_tuned())
+print(ev._trim_tuned([]))
 def slow(*a, **k):
     raise subprocess.TimeoutExpired("git", 30)
 subprocess.run, unread = slow, []
@@ -445,6 +445,31 @@ check "$(st trim)" "('inaccessible', 'a trim vertical does not read: soft-app/tr
 printf '{"repo": "soft/app"}\n' > "$P/soft-app/trim/coding.json"; printf 'a\0b\n' > "$(cfg_own aurora/trim-repos)"
 check "$(st trim)" "('inaccessible', 'aurora/trim-repos cannot be read: the night tunes no repo')" "  a trim-repos line that is no path (a NUL): that cell, never the run's end"
 rm -rf "$P/soft-app/trim" "$L/testhost"; rm -f "$(cfg_own aurora/trim-repos)"
+# the default (no aurora/trim-repos) is the core's own checkout: a pass run from its worktree judges that repo, as one run
+# from the main checkout does (ev26: every pass of a day read `observed` with no age)
+cp "$C/repos.json" "$T/repos.before"; CO="$P/core-repo"; mkrepo core-repo; mkdir -p "$CO/modules" "$CO/trim"
+cp -R "$D/../regatta" "$D/../aurora" "$D/../plumb" "$CO/modules/"   # plumb: trim is its verb
+printf '{"repo": "core"}\n' > "$CO/trim/coding.json"
+git -C "$CO" config maintenance.auto false; git -C "$CO" config gc.auto 0; git -C "$CO" add -A; git -C "$CO" commit -qm core; git -C "$CO" worktree add -q "$T/core-wt" -b side
+python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["repos"]["core-repo"] = {}; d["scopes"]["soft"]["repos"].append("core-repo"); json.dump(d, open(sys.argv[1], "w"))' "$C/repos.json"
+mkdir -p "$L/testhost/trim/core/coding"
+co() { "$1/modules/aurora/bin/evolve" coverage --json --scope soft --no-record | j 'cell("soft", "trim")["state"], cell("soft", "trim")["why"], cell("soft", "trim")["age_days"]'; }
+none="('source_missing', 'trim has filed no night verdict', None)"
+check "$(co "$CO")" "$none" "trim by its default, from the core's main checkout: no night verdict"
+check "$(co "$T/core-wt")" "$none" "  from a worktree of it: the same, never observed with no age"
+printf '{"at": "%s"}\n' "$(now -12)" > "$L/testhost/trim/core/coding/verdict.json"
+check "$(co "$T/core-wt" | grep -c "^('stale', \"trim's last verdict 12 days old, fresh within 7\", 12")" 1 "  a verdict 12 days old, from the worktree: stale, with its age"
+mkdir -p "$T/nogit"; printf '#!/bin/sh\ncase " $* " in (*" --git-common-dir "*) exit 128;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/nogit/git"; chmod +x "$T/nogit/git"
+check "$(PATH="$T/nogit:$PATH" co "$T/core-wt" | cut -c1-54)" "('inaccessible', 'git does not name the main checkout " "  git does not answer in the worktree: inaccessible, never observed"
+# a worktree of a bare repository has no main checkout: listed by its own path, it is judged
+git clone -q --bare "$CO" "$T/core.git"; mv "$CO" "$T/core-aside"; git -C "$T/core.git" worktree add -q "$CO" -b bare-side
+check "$(co "$CO" | cut -c1-8)" "('stale'" "  a bare repository's worktree the scope lists: judged by its verdict"
+rm -rf "$CO"; git -C "$T/core-aside" worktree prune; git -C "$T/core-aside" worktree add -q "$CO" -b listed
+check "$(co "$CO" | cut -c1-8)" "('stale'" "  a listed worktree whose main checkout no scope lists: judged by its own path"
+rm -rf "$CO"; mv "$T/core-aside" "$CO"
+printf '%s\n' "$T/core-wt" > "$(cfg_own aurora/trim-repos)"
+check "$(co "$T/core-wt")" "('observed', None, None)" "  a configured aurora/trim-repos is taken as written: a worktree named there is no member"
+rm -f "$(cfg_own aurora/trim-repos)"; rm -rf "$CO" "$T/core-wt" "$T/core.git" "$L/testhost"; cp "$T/repos.before" "$C/repos.json"
 # beacon: a verb that needs its config, on a host without one
 check "$(st beacon)" "('source_missing', 'beacon has no config here (beacon/config.json in the config dir)')" "a verb whose config this host lacks: source_missing"
 printf '{}\n' > "$T/beacon-elsewhere.json"

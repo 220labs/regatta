@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `evolve coverage` run from a git worktree judges trim by the same repo as a run from the main checkout. With no
+  `aurora/trim-repos` it took the worktree itself, which no scope lists, and read the cell `observed` with no age.
 - `week-digest` reads a transcript folder once where several logins' `projects/` link to it, and passes over a transcript
   deleted while it reads. Seven linked logins read each file seven times, which took a scope's `evolve open` past its 180 s
   limit, and a file Claude Code's 30-day sweep removed in the meantime ended the read. One that is there and does not read
