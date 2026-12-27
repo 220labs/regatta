@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -214,12 +215,19 @@ class VendorRedesignTests(unittest.TestCase):
         for said in ("it is in the current code", "the code here is as is"):
             self.assertTrue(r.ruling(reply(DONE_MEANS_CHECK="C1: kept — %s\nC2: kept — %s" % (said, said)), HELD)["valid"], said)
         self.assertTrue(r.ruling(reply(DONE_MEANS_CHECK=NOTE["DONE_MEANS_CHECK"].replace("C1:", "**C1:**")), HELD)["valid"])
-        self.assertTrue(r.ruling(reply("REDESIGN_IN_PLACE — rather than PATCH, which leaks"), HELD)["valid"])
-        for said in ("REDESIGN_IN_PLACE — a PATCH leaves the same defect", "SPLIT_AND_REDO — not REDESIGN_IN_PLACE, the export stands",
-                     "REDESIGN_IN_PLACE — no smaller PATCH removes the cause", "REDESIGN_IN_PLACE — simpler than PATCH"):
+        for said in ("REDESIGN_IN_PLACE — a patch leaves the same defect", "REDESIGN_IN_PLACE — PATCHING leaks", "SPLIT_AND_REDO — the export stands"):
             self.assertEqual(r.ruling(reply(said), HELD)["verdict"], said.split()[0])
+        # a second verdict named anywhere, whatever it is named for
+        for text in [reply("REDESIGN_IN_PLACE — " + x) for x in ("I would take PATCH here", "rather than PATCH, which leaks", "simpler than PATCH")] + [
+                reply("SPLIT_AND_REDO — not REDESIGN_IN_PLACE"), reply(NEW_APPROACH="one sorted list, though I would take PATCH here"),
+                reply() + "\nOn reflection I would take PATCH here."]:
+            got = r.ruling(text, HELD)
+            self.assertEqual((got["verdict"], got["valid"]), ("PATCH", False), text)
         wrapped = reply(NEW_APPROACH="one sorted list; the old check is\nincomplete, so it goes")
         self.assertEqual(r.ruling(wrapped, HELD)["verdict"], "REDESIGN_IN_PLACE")
+        for said, want in (("each caller of PATCH /orders sorts", True), ("the `PATCH` handler sorts", True), ("every HTTP PATCH sorts twice", True),
+                           ("PATCH requests sort twice; still, PATCH is enough", False), ("it sorts. PATCH, then", False), ("PATCH / REDESIGN", False)):
+            self.assertEqual(r.ruling(reply(ROOT_CAUSE=said + " (F1, F3)"), HELD)["verdict"] != "PATCH", want, said)
         split = reply("SPLIT_AND_REDO", DONE_MEANS_CHECK="C1: kept — the maker sorts it\nC2: kept — left to the new step: it is apart")
         self.assertEqual(r.ruling(split, HELD)["verdict"], "SPLIT_AND_REDO")
         check = NOTE["DONE_MEANS_CHECK"]
@@ -276,7 +284,8 @@ class VendorRedesignTests(unittest.TestCase):
                 self.assertEqual((got["verdict"], got["role"]["site"], got["cost"]), ("REDESIGN_IN_PLACE", r.ROLE, {"openai": {"input_tokens": 1}}))
                 cli, prompt, kw = sent.pop()
                 self.assertEqual((cli, kw["review"], kw["conversation"]), ("codex", True, None))
-                for part in (words, REPORT.strip(), BRIEF.strip(), "- C2: the check is green", "git diff main...%s" % self.head,
+                self.assertNotIn("claim 5", prompt, "what the verifier refuted is no evidence")
+                for part in (words, block(1).strip(), block(4, "").strip(), BRIEF.strip(), "- C2: the check is green", "git diff main...%s" % self.head,
                              "Do not perform\nthe redesign", "judge it as a stranger would"):
                     self.assertIn(part, prompt)
             resolve.assert_called_with(r.ROLE, "codex", self.wt)
@@ -450,6 +459,7 @@ class VendorRebuildTests(unittest.TestCase):
                 self.assertIs(raised.exception, stop)
                 said = json.loads(log.getvalue().partition("vendorredesign: ")[2])
                 self.assertEqual((said["stands"], said["why"], bool(said["candidate"])), (False, str(stop), where == "check"))
+                self.assertEqual((bool(stop.tip), said["tip"]), (where == "check", stop.tip), "a check with no answer is asked again for it")
                 self.nothing_left()
         for ready, kind in (("agy pre-flight: " + v.agybuild.PREFLIGHT_LIMIT + "x", v.LimitStop), ("held: a wall", v.Held), ("not signed in", v.HostNotReady)):
             with self.assertRaises(kind):
@@ -512,3 +522,52 @@ class VendorRebuildTests(unittest.TestCase):
         self.put(self.wt, **{"new.py": "x = 1\n"})
         self.assertEqual(self.run_it()["why"], "the worktree holds changes")
         self.assertEqual(len(self.turns), 1)
+
+    def test_a_replacement_is_checked_under_a_branch_of_its_own(self):
+        origin, own = self.main.parent / "origin.git", "%s--redesign-%s" % (MINE, self.head[:12])
+        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+        v.git(self.main, "remote", "add", "origin", str(origin))
+        # another build's branch, named as this one's replacement would be, and the repo's real guard on every push
+        v.git(self.main, "push", "-q", "origin", "main", MINE, "main:refs/heads/%s-redesign" % MINE)
+        guard = Path(v.git(self.main, "rev-parse", "--path-format=absolute", "--git-path", "hooks")) / "pre-push"
+        shutil.copy(Path(r.__file__).resolve().parents[2] / "wharf/templates/code/git-hooks/pre-push", guard)
+        guard.chmod(0o755)
+        there = lambda: v.git(origin, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)").split("\n")   # noqa: E731
+        before = there()
+        stub = self.main.parent / "check"
+        stub.write_text("#!%s\n" % sys.executable + """import json, os, subprocess, sys
+def git(*a, ok=True):
+    p = subprocess.run(["git", "-C", sys.argv[1], *a], capture_output=True, text=True, check=ok)
+    return p.stdout.strip() if ok else "an agent may push only its own" in p.stderr
+git("push", "-q", "origin", "HEAD")
+json.dump({"args": sys.argv[2:6], "branch": git("branch", "--show-current"), "head": git("rev-parse", "HEAD"), "url": git("remote", "get-url", "origin"),
+           "guarded": [git("push", "origin", x, ok=False) for x in ("HEAD:main", ":" + git("branch", "--show-current"))],
+           "bound": "BUILD_RESULT" in os.environ}, open(os.environ["TOLD"], "w"))
+out = sys.argv[sys.argv.index("--out") + 1]
+os.makedirs(out)
+if os.environ["SAYS"]:
+    open(out + "/summary", "w").write("rc=1 a suite\\n" + os.environ["SAYS"] + "\\n")
+sys.exit(int(os.environ["ENDS"]))
+""")
+        stub.chmod(0o755)
+        told, tip, check = self.main.parent / "told", self.head, r.candidate_check(self.wt, MINE)
+        copy = lambda: r._copy(self.wt, tip, v.git(self.main, "rev-parse", "main"), MINE)   # noqa: E731
+        for ends, says, want in ((0, "DONE 2/2", (True, "")), (3, "DONE 2/2, 1 UNRUN", (True, "")), (1, "DONE 1/2", (False, "DONE 1/2")),
+                                 (75, "PENDING CI \u2014 slow", v.Held), (143, "", v.Held), (2, "REFUSED no check line", v.Refused),
+                                 (1, "FAILED main moved; PR #9 reads DIRTY", v.Refused), (1, "FAILED CI head moved to abc", v.Refused)):
+            env = {"VENDOR_CHECK": str(stub), "TOLD": str(told), "SAYS": says, "ENDS": str(ends), "BUILD_RESULT": "x"}
+            with patch.dict(os.environ, env), copy() as at:
+                os.environ.pop("GIT_PUSH_OK", None)
+                if isinstance(want, tuple):
+                    self.assertEqual(check(at, tip), want)
+                else:
+                    with self.assertRaisesRegex(v.Refused, says or "it left no summary") as got:
+                        check(at, tip)
+                    self.assertIs(type(got.exception), want, "a caller drops a Refused one and asks a Held one again")
+            self.assertEqual(json.loads(told.read_text()), {"args": ["--builder", "--ci-no-merge", "--ci-wait", "25"], "branch": own, "head": tip,
+                                                            "url": str(origin), "guarded": [True, True], "bound": False})
+            self.assertEqual(sorted(there()), sorted([*before, "%s %s" % (own, tip)]), "one branch more, no other moved or gone")
+        for fault in (v.Refused("git config failed: x"), subprocess.TimeoutExpired(["git"], 1)):
+            with copy() as at, patch.object(r, "_raw", side_effect=fault), self.assertRaisesRegex(v.Held, "did not start"):
+                check(at, tip)
+        self.assertEqual(v.git(self.wt, "branch", "--show-current"), MINE)

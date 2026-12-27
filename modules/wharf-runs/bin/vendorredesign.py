@@ -1,7 +1,7 @@
 """Early redesign's two texts (early-redesign S14), the fixer's proposal and the judge's ruling on it, and the
 replacement a ruling may lead to (S15).
 
-No road calls this yet; S2 of docs/early-redesign-2026-12-16.md wires it in. The fixer may answer a fix turn with a
+`build-review approach` (S21) runs the decision these make; no road starts it yet. The fixer may answer a fix turn with a
 PROPOSE_REDESIGN block in place of a fix, from the clean reviewed head alone, and changes nothing by it. Only a fresh
 `vendor.redesign-judge` turn recommends a verdict, and one that does not read whole is PATCH: the ordinary fix. What
 the judge says is read by shape (each section there, each criterion `kept`), never weighed: the checks and the whole
@@ -46,11 +46,10 @@ EXCUSE = frozenset("a an and approach are as be build change code complex compli
                    "to too very way work would".split())
 HARD_RE = re.compile(r"\b(?:complex|complicated|costly|difficult|expensive|hard|messy|(?:more|much)\b.*\bwork)\b")
 NAMING = ("THROW_AWAY", "KEEP_FROM_PILOT")   # what goes and what stays: they name a thing and give no reason
-# after a verdict's dash: another verdict in its place. A reason may mention one, but opening with it is refused too: the
-# ask is for the word alone, and `PATCH …` there may be the answer. So is ending with one, but `than PATCH` or `a PATCH`
-OTHER_RE = re.compile(r"\W*(?:(?i:or\b|no\s*[,:;.!—–]|no\s+-)|(?:(?i:actually|but|rather|instead|on reflection)\b\W*"
-                      r"|[\w' ]{1,20},\s*)?(?:%s)\b"
-                      r"|.*(?<!\bthan )(?<!\ba )(?<!\bany )(?<!\bthe )\b(?:%s)\W*$)" % (("|".join(VERDICTS),) * 2), re.S)
+# PATCH as HTTP's method: before it `HTTP`, or after it a path or what a server has of one. No verdict is meant
+HTTP_RE = re.compile(r"(?i:\bHTTP)[ \t]+[`'\"*]*PATCH\b|\bPATCH[`'\"*]*[ \t]+[`'\"*]*(?:/[\w{:]|(?:route|request|method|handler|endpoint)s?\b)")
+# after a verdict's dash: a word that takes it back before any other verdict is named
+OTHER_RE = re.compile(r"\W*(?i:or\b|no\s*[,:;.!—–]|no\s+-)")
 DONE_RE = re.compile(r"^ {0,3}(?:[-*]\s+)?[*_]*Done means[*_]*:[*_]*\s*(.*)$")
 DONE_HEAD_RE = re.compile(r"^#+\s+[*_]*Done means\b[*_:]*\s*$")
 # what ends a `Done means:` line's block: a heading or a line a brief is known to hold, in any shape its own may take,
@@ -75,6 +74,7 @@ PAIR_RE = re.compile(r"\b(S\d+)\s+(?:of|in)\s+" + briefdocs._DOC)
 RANGE_RE = re.compile(r"\bS(\d+)(?:\s*(?:to|through|[-–—]|\.\.+)\s*S|[-–])(\d+)\b(?!-)")   # `S1 to S3`, `S1–3`
 ITEM_RE = re.compile(r"^(\s*)(?:[-*]|\d+[.)])\s+(.*)$")
 REBUILD = "vendor.rebuild"
+CHECK_WAIT = "25"   # minutes a replacement's check waits for CI: a run's Bash call is cut at 30
 SUPPORT_PART, SUPPORT_LINES = 4, 100   # support may grow by a quarter of the pilot's production additions, 100 lines at most
 REGRESSION_RE = re.compile(r"^\s*(?:[-*]\s+)?[*_`]*REGRESSION[*_`]*\s*:[*_`]*\s*(\S+)\s+[—–-]+\s+(\S.*)$", re.M)
 
@@ -106,12 +106,13 @@ a cause the approach cannot shed, and that a smaller approach removes it with ev
 REDESIGN_IN_PLACE replaces the approach on this branch. SPLIT_AND_REDO lands the part that stands and leaves the rest to
 a new step.
 
-The confirmed findings, by id (the verifier's report follows them):
+The confirmed findings, by id, with how many of the round's readers raised each where that is known (two who met on one
+defect are evidence a single one is not):
 %s
 
-The verifier's report:
+The same as the verifier wrote them; one with no severity tag of its own has no id:
 %s
-
+%s
 %s
 
 The criteria, each of them kept or the answer is PATCH (one of several parts is kept only where every part is; for
@@ -123,7 +124,7 @@ section in three words or more, from ROOT_CAUSE on at most %d lines in all, with
 to throw away or keep:
 
 %s
-VERDICT: one of %s, the word alone: its reason goes under ROOT_CAUSE
+VERDICT: one of %s, the word alone: its reason goes under ROOT_CAUSE, and no other of the three is named anywhere in the answer
 WIDENS: the word none alone, or what the new approach widens: the brief's contract, a public interface, dependencies, permissions, storage or deployment
 ROOT_CAUSE: the assumption that fails, with the finding ids that show it
 THROW_AWAY: what goes
@@ -461,11 +462,13 @@ def ruling(text: "str | None", held: "dict[str, str]") -> dict:
     except (v.Held, Malformed) as ex:
         return _patch(str(ex))
     said = got.get("VERDICT", "")
-    # the word, with a reason after its dash or none; another verdict offered there leaves none, PATCH aside
+    # the word, with a reason after its dash or none. A redesign whose reply names another verdict anywhere, to take its own
+    # back or in passing, is none: no reading tells the two apart, and the ask forbids it
     verdict, *more = (x.strip(" *_`.") for x in re.split(r"\s*[—–]+\s*|\s+-+\s+", said, maxsplit=1))
     if verdict == "PATCH":
         return _patch(got.get("ROOT_CAUSE") or "no reason given", valid=True)
-    if verdict not in VERDICTS or more and OTHER_RE.match(more[0]):
+    if verdict not in VERDICTS or more and OTHER_RE.match(more[0]) or any(
+            re.search(r"\b%s\b" % x, HTTP_RE.sub("", text)) for x in VERDICTS if x != verdict):
         return _patch("no verdict of the three: %s" % said[:80])
     if not held:
         return _patch("no criteria to hold it to")
@@ -483,30 +486,74 @@ def ruling(text: "str | None", held: "dict[str, str]") -> dict:
     return {"verdict": verdict, "valid": True, "reason": got["ROOT_CAUSE"], "note": note}
 
 
+def seat(wt: "str | Path", builder: str, brief: str, origin: str = "") -> dict:
+    """The role row of the CLI that judges a change BUILDER made, fenced for BRIEF and ready to start; raises as the turn's
+    own start would. A Claude build with no vendor free may get its own row back, which no turn here runs."""
+    row = v.resolve_role(ROLE, builder, wt)
+    cli = row["provider"]
+    if cli in v.CLIS:
+        # the brief whole, once: the prompt may carry a cut one, with how to read the rest
+        v.fence(wt, cli, origin, brief, paths=True, text_limit=max(v.MESSAGE_CAP, len(brief.encode("utf-8"))))
+        why = vendorreview.ready(cli, row["model"], row["effort"], wt, builder)
+        if why:
+            raise vendorreview.refuse(cli, why)
+    return row
+
+
+def _confirmed(report: str) -> str:
+    """REPORT's confirmed findings bar S3, verbatim: what it refutes is no evidence, and no judge reads it."""
+    return common.load_source("vendor_build_review", str(v.HERE / "build-review")).fixed_findings({"findings": report})
+
+
+def _asked(wt: "str | Path", base: str, head: str, report: str, held: "dict[str, str]", proposed: "dict[str, str] | None",
+           raised: "list[int | None]", earlier: str, no_split: str = "") -> str:
+    """The judge's question. RAISED: how many readers raised F1, F2, … (None unknown), never which; EARLIER: the confirmed
+    findings of the count's rounds before this one; NO_SPLIT: why a split could not be carried out, so none is asked for."""
+    counts = itertools.chain(raised, itertools.repeat(None))
+    found = _listed({k: x + (" (raised by %d reader%s)" % (n, "" if n == 1 else "s") if n else "")
+                     for (k, x), n in zip(findings(report).items(), counts)})
+    said = ("The proposal, by the fixer whose work this is:\n" + "\n".join("%s: %s" % (k, proposed[k]) for k in PROPOSAL)
+            if proposed else "No proposal: the count of findings alone asks for this ruling.")
+    if no_split:
+        said += "\n\nSPLIT_AND_REDO is not open here (%s): rule one of the other two." % no_split
+    before = "\nWhat earlier rounds confirmed, each round's counts of fixed and left with it:\n%s\n" % earlier if earlier else ""
+    return vendorreview.turn_name(vendorreview.turn_topic(wt), "judge") + ASK % (
+        wt, base, head, found, _confirmed(report), before, said, _listed(held), NOTE_LINES, RULING,
+        ", ".join(x for x in VERDICTS if not (no_split and x == "SPLIT_AND_REDO")), RULED)
+
+
+def claude_ask(wt: "str | Path", base: str, head: str, report: str, held: "dict[str, str]", brief: str,
+               proposed: "dict[str, str] | None" = None, *, raised: "list[int | None]" = (), earlier: str = "", no_split: str = "") -> str:
+    """The judge's whole prompt for a fresh Claude reader, where no vendor takes the turn. Its answer is ruling()'s to read."""
+    return v.role_prompt({"site": ROLE, "fallback": "same"},
+                         _asked(wt, base, head, report, held, proposed, raised, earlier, no_split)) + vendorreview.INTENT_HEAD + brief
+
+
+def judge_prompt(row: dict, wt: "str | Path", base: str, head: str, report: str, held: "dict[str, str]", brief: str,
+                 proposed: "dict[str, str] | None" = None, *, raised: "list[int | None]" = (), earlier: str = "", no_split: str = "",
+                 intent_at: "dict | None" = None) -> str:
+    """What judge() sends to the vendor of ROW. Raises vendorreview.PromptTooLarge where it passes the CLI's cap with the
+    brief left out: asked before the caller reserves the step's one decision too."""
+    return vendorreview.with_intent(_asked(wt, base, head, report, held, proposed, raised, earlier, no_split), brief, row["provider"],
+                                    wrap=lambda p: v.role_prompt(row, p), at=intent_at, wt=wt, who="redesign judge",
+                                    parts=[("findings", _confirmed(report)), ("earlier findings", earlier), ("criteria", _listed(held))])
+
+
 def judge(wt: "str | Path", builder: str, base: str, head: str, report: str, held: "dict[str, str]", brief: str,
-          proposed: "dict[str, str] | None" = None, *, origin: str = "", intent_at: "dict | None" = None, **turn: object) -> dict:
+          proposed: "dict[str, str] | None" = None, *, row: "dict | None" = None, raised: "list[int | None]" = (), earlier: str = "",
+          no_split: str = "", origin: str = "", intent_at: "dict | None" = None, **turn: object) -> dict:
     """The ruling() of one fresh, read-only `vendor.redesign-judge` turn, with its `role` and `cost`. BUILDER is the CLI
     that built; HELD is criteria()'s, and with none no turn is spent; PROPOSED is proposal()'s fields, None where the
-    early signal alone asks. The caller has reserved the step's one decision: a turn that does not answer raises as a
-    review's does, and is the caller's to count as spent."""
+    early signal alone asks; ROW is seat()'s, asked before the caller reserved the step's one decision; RAISED, EARLIER
+    and NO_SPLIT are _asked()'s. A turn that does not answer raises as a review's does, and is the caller's to count as spent."""
     if not held:
         return dict(_patch("no criteria to hold it to"), role=None, cost={})
-    row = v.resolve_role(ROLE, builder, wt)
+    row = row or seat(wt, builder, brief, origin)
     cli = row["provider"]
     if cli not in v.CLIS:   # a Claude builder with no vendor free: no turn here runs one
         raise v.Held("held: %s: no vendor may take it here, and %s has no road" % (ROLE, cli))
-    # the brief whole, once: the prompt may carry a cut one, with how to read the rest
-    v.fence(wt, cli, origin, brief, paths=True, text_limit=max(v.MESSAGE_CAP, len(brief.encode("utf-8"))))
-    why = vendorreview.ready(cli, row["model"], row["effort"], wt, builder)
-    if why:
-        raise vendorreview.refuse(cli, why)
-    found = _listed(findings(report))
-    said = ("The proposal, by the fixer whose work this is:\n" + "\n".join("%s: %s" % (k, proposed[k]) for k in PROPOSAL)
-            if proposed else "No proposal: the count of findings alone asks for this ruling.")
-    ask = vendorreview.turn_name(vendorreview.turn_topic(wt), "judge") + ASK % (
-        wt, base, head, found, report, said, _listed(held), NOTE_LINES, RULING, ", ".join(VERDICTS), RULED)
-    prompt = vendorreview.with_intent(ask, brief, cli, wrap=lambda p: v.role_prompt(row, p), at=intent_at, wt=wt,
-                                      parts=[("findings", report), ("criteria", _listed(held))], who="redesign judge")
+    prompt = judge_prompt(row, wt, base, head, report, held, brief, proposed, raised=raised, earlier=earlier, no_split=no_split,
+                          intent_at=intent_at)
     with v.vendor_home(cli, wt) as home:
         got = v.role_turn(row, wt, prompt, review=True, origin=origin, home=home, **turn)
     v.fence(wt, cli, origin, got["last_answer"])
@@ -663,7 +710,8 @@ def rebuild(wt: "str | Path", builder: str, base: str, head: str, branch: str, r
     ref, where it `stands`: the turn ended whole, it is inside the budget, it adds the regression case, its check passed
     and the branch never moved. Any other is thrown away with its `why`, and the ordinary repair goes on from HEAD, which
     nothing here changes. A hold, a spent limit and the launcher's stop raise as in any turn; the chance is spent either
-    way, and the caller's to count."""
+    way, and the caller's to count. What raises once the replacement is made carries its commit as `tip`, on no ref: a
+    check that gave no answer can be asked again for it."""
     got = {"stands": False, "why": "it did not end", "tip": None, "pilot": None, "candidate": None, "role": None, "cost": {}}
     try:
         head = v.git(wt, "rev-parse", "--verify", head + "^{commit}")
@@ -673,13 +721,14 @@ def rebuild(wt: "str | Path", builder: str, base: str, head: str, branch: str, r
         # a time-out's own words are the CLI's whole command line, the fence's paths in it
         got["why"] = "it ran out of time" if isinstance(ex, subprocess.TimeoutExpired) else str(ex)[:300] or type(ex).__name__
         if isinstance(ex, v.Held) or v._stopped(ex):
+            ex.tip = got["tip"]
             raise
     finally:
+        print("vendorredesign: " + json.dumps(dict({k: got[k] for k in ("why", "tip", "pilot", "candidate")}, stands=not got["why"], head=head)),
+              file=sys.stderr)
         got["stands"] = not got["why"]
         if got["why"]:
             got["tip"] = None
-        print("vendorredesign: " + json.dumps(dict({k: got[k] for k in ("stands", "why", "pilot", "candidate")}, head=head)),
-              file=sys.stderr)
     return got
 
 
@@ -732,3 +781,45 @@ def _replace(got: dict, wt: "str | Path", builder: str, base: str, head: str, br
     with _copy(wt, tip, base, branch) as at:
         passed, why = check(at, tip)
     return _off(wt, head, branch) if passed else "its check did not pass: %s" % why
+
+
+# a summary's last line where `check` exits 1 and says nothing of the code, as run-vendor reads them
+MAIN_MOVED = ("FAILED main moved;", "FAILED merge of origin/main", "FAILED CI head moved")
+
+
+def candidate_check(wt: "str | Path", branch: str) -> "Callable[[Path, str], tuple[bool, str]]":
+    """rebuild()'s CHECK(folder, tip) for the replacement of BRANCH, the build in WT: `check` of the clean copy FOLDER under a
+    branch of its own that names TIP, so its CI run and pull request are never the build's, or another candidate's. The
+    branch stays on origin, its pull request under the `hold` that `check` puts on it: the repo's pre-push guard, which the
+    copy takes over from WT, lets no agent delete one. (False, why) for a red one. One with no answer in CHECK_WAIT raises
+    Held, and may be asked again with the `tip` rebuild() leaves on what it raises: the same TIP is the same branch, and joins
+    its run. One `check` REFUSED can never answer, nor can one of a replacement whose main moved under it, which is no red
+    either: plain Refused, which drops the replacement."""
+    def check(folder: Path, tip: str) -> "tuple[bool, str]":
+        name = "%s--redesign-%s" % (branch, tip[:12])   # with its commit in it: no build's own name
+        try:
+            url = v.git(wt, "config", "--get", "remote.origin.url")   # as configured: a login's rewrite of it may hold a token
+            for key, value in (("remote.origin.url", url), ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+                               ("core.hooksPath", v.git(wt, "rev-parse", "--path-format=absolute", "--git-path", "hooks"))):
+                _raw(folder, "config", key, value)
+            _raw(folder, "checkout", "-q", "-B", name, tip, "--")
+        except (v.Refused, subprocess.SubprocessError) as ex:   # nothing said of the code: the replacement stands to be checked
+            raise v.Held("held: the replacement's check did not start: %s" % str(ex)[:200]) from ex
+        env = {k: x for k, x in os.environ.items() if k not in common.LOGIN_TOKEN_VARS and not k.startswith("BUILD_RESULT")}
+        with tempfile.TemporaryDirectory() as out:
+            call = [os.environ.get("VENDOR_CHECK") or str(v.HERE / "check"), str(folder), "--builder", "--ci-no-merge",
+                    "--ci-wait", CHECK_WAIT, "--out", os.path.join(out, "check")]
+            rc = subprocess.run(call, env=env, cwd=str(folder),  # cq: no-timeout check ends its own wait for CI, exit 75
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            try:
+                last = (Path(out) / "check" / "summary").read_text(encoding="utf-8", errors="replace").splitlines()[-1]
+            except (OSError, IndexError):
+                last = "it left no summary (exit %d)" % rc
+        if rc == 2:   # no check line, a line run by hand: the same at every call
+            raise v.Refused("the replacement cannot be checked: %s" % last[:200])
+        if rc == 1 and last.startswith(MAIN_MOVED):   # no CI ran on the code, and none will on this tip
+            raise v.Refused("main moved under the replacement: %s" % last[:200])
+        if rc not in (0, 1, 3):   # pending, refused, or stopped: no word on the code
+            raise v.Held("held: the replacement's check gave no answer: %s" % last[:200])
+        return rc != 1, "" if rc != 1 else last[:200]
+    return check
