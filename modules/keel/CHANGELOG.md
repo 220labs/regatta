@@ -21,6 +21,16 @@
   `origin_view` adds `moved_since`, so a rebased checkout ref fetched or pushed after helm's last read of origin wins
   over an older `ask_mirror` commit; a Team page's Save still looks for its commit in the mirror (keel-approve-split S4).
 
+- In a doc's head, a `Reader copy:` line that the owner's words take (a saved note's paragraph, an answer, dated
+  feedback) is theirs, whatever hide tags stand round it, so a plain doc with `<!-- toc -->` straight above its
+  feedback stays plain. Put the head line above every decision and feedback title, with a blank line above it; a Save
+  leaves one under each note it writes. Two limits. A head line straight under a saved note, with a whole comment or
+  hide between them or not, or under a decision's `➤ Answer:` or dated feedback that a broken hide was meant to cover
+  (a blank line does not help there), makes no reader copy, and `keel lint` and `keel build` say nothing. While a doc
+  is no reader copy, a Save puts a note on a hide's close tag, or on the hidden paragraph straight above it, under the
+  tag and not in the hide; and a note that lost its line keeps its quote's comment or fence marks, so lint refuses the
+  repaired doc until that line is reworded (reader-page S9).
+
 - A room or a pin map that does not read whole no longer costs a Save. A drain refuses a `live_events` answer with no
   event list or cursor, an event with no number, a Save with no answers or a page that repeats, and moves no cursor: once
   the room answers whole, the next drain takes what the bad one showed. A bad Save the room keeps stops that page's

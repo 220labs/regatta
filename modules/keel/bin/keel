@@ -8348,9 +8348,6 @@ READER_LABEL_RE = re.compile(r"^\s*reader\s*copy\s*:", re.I)   # the label at a 
 READER_HALF_RE = re.compile("<!|<[\u2013\u2014]|-->")   # half a comment's marks, or marks a dash correction broke
 READER_FENCE_RE = re.compile(r"`{3}|~{3}")   # looked for on a line the core reads as no fence: `- ```, `> ```, a span
 READER_NAMES_RE = re.compile(r"reader|hide", re.I)   # a comment with one of a hide tag's words, and no exact tag, is refused
-READER_SHUT_RE = re.compile(r"(?:/|\bend)\s*[^\s/]*(?:reader|hide)", re.I)   # a refused tag that was meant as a close
-# text whose first comment is of three words or more, with no hide tag or misspelling of one in it
-READER_PROSE_RE = re.compile(r"(?!.*(?:reader[\s_-]*hide|<!--\s*/?hide))(?:(?!<!--).)*<!--[\s-]*[^\s>-][^\s>]*\s+(?:-+\s+)*[^\s>-][^\s>]*\s+(?:(?!-->)\W)*\w.*?-->", re.I | re.S)
 READER_TAG_RE = re.compile(r"<!--\s*/?reader-hide\s*-->")   # an exact hide tag, as reader_lines reads one (typed_apart)
 MARKS_RE = re.compile("`{3,}|~{3,}|<!-*|<[\u2013\u2014]|-->")   # each such mark whole (markless)
 
@@ -8383,16 +8380,15 @@ def takes_head(hidden, at, soft):
 
 
 def reader_lines(lines):
-    """(the lines a reader's copy keeps, each one's index in LINES, [(index, why)], [(first line, last line, in the
-    owner's words)] of each place a hide broke: a hide that is kept, down to its close or the doc's end, a close with none
-    open, and any other refused comment that names `reader` or `hide`). One forward pass over whole lines that pairs no
-    backtick. Outside a fence a comment starts its line and its first `-->` ends one; its lines are dropped, a fence in it
-    too, but a blank line under text stays one. The comments `<!-- reader-hide -->` and `<!-- /reader-hide -->` drop what
-    stands between them the same way; any other comment that names `reader` or `hide` is an error, never a guess, but for
-    a commented-out head line. So is any other comment mark, or a fence that is not whole. A broken comment is one error
-    and its lines are text, read as the core's `fenced` reads them. A hide that never closes, or holds an error (a `soft`
-    one: takes_head), keeps its lines, so it never takes the head line from the lint. No tag stands in an owner_block."""
-    core, left, raw_idx, errors, soft, broken = _common(), [], [], [], [], []   # soft: errors that leave a hide whole
+    """(the lines a reader's copy keeps, each one's index in LINES, [(index, why)]). One forward pass over whole
+    lines that pairs no backtick. Outside a fence a comment starts its line and its first `-->` ends one; its lines are
+    dropped, a fence in it too, but a blank line under text stays one. The comments `<!-- reader-hide -->` and
+    `<!-- /reader-hide -->` drop what stands between them the same way; any other comment that names `reader` or `hide`
+    is an error, never a guess, but for a commented-out head line. So is any other comment mark, or a fence that is not
+    whole. A broken comment is one error and its lines are text, read as the core's `fenced` reads them. A hide that never
+    closes, or holds an error (a `soft` one: takes_head), keeps its lines, the head line among them; one the owner's words
+    then take is theirs (reader_copy). No tag stands in an owner_block."""
+    core, left, raw_idx, errors, soft = _common(), [], [], [], []   # soft: errors that leave a hide whole
     fence, told, i, n = None, 0, 0, len(lines)   # told: the lines above it stand in a broken comment, named already
     hide = None   # the open hide: its tag's index, how many lines were left and errors found above it, and `typed`
     block = note = None   # what of the owner's the line stands in (owner_block)
@@ -8439,13 +8435,10 @@ def reader_lines(lines):
                     if hide and not hide[3] and len(errors) == hide[2] and not takes_head(lines[hide[0]:i], hide[0], soft):
                         top = hide[0]
                         del left[hide[1]:], raw_idx[hide[1]:]
-                    else:
-                        broken.append((hide[0], end, hide[3]) if hide else (i, end, bool(block or note)))
                     hide = None
                 elif any(READER_NAMES_RE.search(w) and not READER_COPY_RE.match(w.strip()) for w in word.split("\n")):
                     errors.append((i, "a comment names `reader` or `hide` and is no hide tag: write `<!-- reader-hide -->` or "
                                    "`<!-- /reader-hide -->`, or reword it"))
-                    broken.append((i, end, bool(block or note)))
                 block, note = comment_block(lines, i, end, block, note)
                 blank = next((k for k in range(top, end) if not lines[k].strip()), None)
                 if blank is not None and left and left[-1].strip():
@@ -8454,8 +8447,6 @@ def reader_lines(lines):
                 i = end + 1
                 continue
             told = end + 1
-            if READER_NAMES_RE.search(body[body.index("<!--") + 4:].lstrip().split("\n")[0]):   # a tag, were it whole
-                broken.append((i, end, bool(block or note)))
         elif "<!--" in l:
             why = "a comment starts inside a line: put it on lines of its own, or quote it in a code fence"
         elif READER_HALF_RE.search(l):
@@ -8471,8 +8462,6 @@ def reader_lines(lines):
                 soft.append((i, "a feedback title stands in a hide, and a Save goes to the doc's end: leave it out of the hide"))
         if why and i >= told:
             errors.append((i, why))
-            if not fence and READER_HALF_RE.search(l) and READER_NAMES_RE.search(l):
-                broken.append((i, i, bool(block or note)))
         left.append(l)
         raw_idx.append(i)
         i += 1
@@ -8480,8 +8469,7 @@ def reader_lines(lines):
         errors.append((fence[2], "the code fence opened here never closes"))
     if hide:
         errors.append((hide[0], "the `reader-hide` opened here never closes: end it with `<!-- /reader-hide -->`"))
-        broken.append((hide[0], n, hide[3]))
-    return left, raw_idx, errors + soft, broken
+    return left, raw_idx, errors + soft
 
 
 def markless(s):
@@ -8571,23 +8559,6 @@ def owner_lines(raw, lines, raw_idx, fence, items):
     return own
 
 
-def tag_above(raw, top):
-    """Whether the line above line TOP may be an open hide tag: it has half a comment's marks and ends no comment of
-    three words or more, on however many lines, and no `-->` that closes none."""
-    l = raw[top - 1] if top else ""
-    if not READER_HALF_RE.search(l):
-        return False
-    if not re.search("<[!\u2013\u2014]", l):   # an arrow alone: the end of a comment opened above, or text
-        mark = re.compile("<[!\u2013\u2014]|^\\s*<--|-->")
-        at = next((j for j in range(top - 2, -1, -1) if mark.search(raw[j])), None)
-        last = [*mark.finditer(raw[at])][-1] if at is not None else None
-        if last is None or last.group() == "-->" \
-                or not raw[at].startswith("<!--", last.start()) and not all(l.strip() for l in raw[at:top]):   # broken marks far off are text
-            return False
-        l = "\n".join([raw[at][last.start():], *raw[at + 1:top]])
-    return not READER_PROSE_RE.match(l)
-
-
 def reader_drawn(lines, head=None):
     """Errors for a reader's copy whose LINES draw no top-level `# ` title or no text outside headings and head rows,
     judged on render_md's own HTML (with no local-link resolution). HEAD, if given, is the head line's index in LINES,
@@ -8645,14 +8616,14 @@ def reader_copy(text):
     first such line's index in the doc, "errors": [str], "lines": the lines left without comments and hides, "raw_idx": each
     one's index in the doc}. The line is read outside comments, fences and the owner's own words (owner_lines): in the
     doc's first KEEL_HEAD lines every line that starts with the label, past them an exact one alone, so prose there may
-    start with the words. Where none is left, the first that the owner's words take counts where a broken hide took them in: it
-    starts above their block and ends in or under it, or a refused close tag stands in
-    the block and what may be its open tag above (READER_PROSE_RE's is none). A tag the owner typed in another block counts for nothing, nor does a
-    misspelt pair whose close has no `/` or `end`. Only a doc that has such a line meets the comment rules (reader_lines)."""
+    start with the words. A line the owner's words take (a saved note's paragraph, an answer, dated feedback) is theirs,
+    whatever tags stand round it: with no other line left the doc is no reader copy, and lint says nothing. The way out is
+    a head line above every decision and feedback title, a blank line above it, as merge leaves one under each note. Only
+    a doc that has such a line meets the comment rules (reader_lines)."""
     raw = text.split("\n")
     if not any((READER_LABEL_RE if k < KEEL_HEAD else READER_COPY_RE).match(l) for k, l in enumerate(raw)):
         return None   # few docs have such a line: the rest is read for those alone
-    lines, raw_idx, found, broken = reader_lines(raw)
+    lines, raw_idx, found = reader_lines(raw)
     fence, twice, items, told = fenced(lines), None, [], list(lines)
     for _ in range(50):   # a bound: past 50 repeats the items are not read
         try:
@@ -8666,15 +8637,6 @@ def reader_copy(text):
     heads = [k for k, at in enumerate(raw_idx) if not fence[k]
              and (READER_LABEL_RE if at < KEEL_HEAD else READER_COPY_RE).match(lines[k])]
     hits = [raw_idx[k] for k in heads if k not in own]
-    for k in heads if broken and not hits else ():   # the owner's words a broken hide put back may have taken the line
-        top, at = raw_idx[own[k]], raw_idx[k]
-        above = [(a, b) for a, b, typed in broken if a < top and not (typed and any(not l.strip() for l in raw[a:top]))]
-        tagged = any(not READER_PROSE_RE.match("\n".join(raw[a:b + 1])) for a, b in above)
-        if any(b >= at or top < b for _, b in above) \
-                or (tagged or tag_above(raw, top)) \
-                and any(top < a < at and READER_SHUT_RE.search("".join(raw[a:min(b + 1, at)])) for a, b, _ in broken):
-            hits = [raw_idx[k]]
-            break
     if twice and not found:   # under a broken comment that error comes first: the item may be one quoted in it
         a, b = (raw_idx[int(n) - 1] for n in twice.groups()[1:])
         found.append((b, "%s appears twice, first on line %d: renumber or reword one" % (twice.group(1), a + 1)))

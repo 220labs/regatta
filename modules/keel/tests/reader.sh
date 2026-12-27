@@ -121,7 +121,7 @@ print("comments on lines of their own:")
 
 def left(src, want, idx, what):
     """SRC passes, and leaves WANT, whose lines are SRC's lines IDX."""
-    lines, raw_idx, errors, _ = k.reader_lines(src.split("\n"))
+    lines, raw_idx, errors = k.reader_lines(src.split("\n"))
     ck(("\n".join(lines), raw_idx, errors), (want, idx, []), what)
 
 
@@ -333,36 +333,40 @@ ck(copy(doc(HIDE % "Reader copy: on\nx" + "\nReader copy: private")), ("private"
 for src, want in (("%s\nReader copy: on" % OPEN, [(3, NEVER)]), ("%s\nReader copy: on\n<!-- /hide -->\n%s" % (OPEN, SHUT), [(5, NEAR)])):
     ck(copy(doc(src)), (None, 4, want), "a broken hide does not take the head line, `%s`" % want[0][1])
 ck(copy(doc("%s\n<!--\n```\n-->\nReader copy: on" % OPEN)), (None, 7, [(3, NEVER)]), "nor does half a fence in a whole comment of one")
+ck(copy(doc("%s\na\n%s\nReader copy: on\n%s" % (OPEN, OPEN, SHUT))), (None, 6, [(5, NESTED)]), "nor does one opened inside another")
 NOTE = OWNER + " old note"
-for told, shut, want in ((NOTE, "<!-- /reader hide -->\n", [(3, NEVER), (5, NEAR)]), (NOTE, "", [(3, NEVER)]),
-                         ("## Open feedback\n" + NOTE, "<!-- /reader hide -->\n\n", [(3, NEVER), (4, TITLE), (6, NEAR)]),
-                         (NOTE + "\n<!-- not for the reader -->", SHUT + "\n", [(5, NEAR)]),
-                         (NOTE + "\nx <!-- y -->", SHUT + "\n", [(5, INLINE)])):
-    got = copy(doc("%s\n%s\n%sReader copy: on" % (OPEN, told, shut)))
-    ck(got and (got[0], got[2]), (None, want), "nor do the owner's words in one, `%s`" % (told + " / " + shut).replace("\n", " / "))
+
+
+def glued(src, what, noted=True, line="Reader copy: on"):
+    """SRC, a broken hide, ends in the owner's words: straight under them LINE is theirs, and the doc no reader copy. Under
+    a blank line it is the doc's and lint names the hide, but not under a feedback title (NOTED False): that goes on."""
+    ck(copy(doc(src + "\n" + line)), None, "straight under the owner's words the line is theirs, " + what)
+    got = copy(doc(src + "\n\n" + line))
+    if not noted:
+        return ck(got, None, "  under a blank line too")
+    ck((got and got[0], [w for n, w in got[2] if n == got[1]] if got else None, bool(got and got[2] and got[2][0][0] < got[1])),
+       (None, ["not read"] if line.endswith("yes") else [], True), "  under a blank line lint names the hide")
+
+
+for told, shut in ((NOTE, "\n<!-- /reader hide -->"), (NOTE, ""), ("## Open feedback\n" + NOTE, "\n<!-- /reader hide -->"),
+                   (NOTE + "\n<!-- not for the reader -->", "\n" + SHUT), (NOTE + "\nx <!-- y -->", "\n" + SHUT)):
+    glued(OPEN + "\n" + told + shut, "`%s`" % (told + shut).replace("\n", " / "), told[0] != "#")
 for one, two in (("reader hide", "/reader hide"), ("hide", "/hide"), ("raeder hdie", "/reader-hide")):
-    got = copy(doc("<!-- %s -->\n%s\n<!-- %s -->\nReader copy: on" % (one, NOTE, two)))
-    ck(got and (got[0], got[1], got[2][-1]), (None, 6, (5, STRAY if two in SHUT else NEAR)), "nor between `%s` and `%s`" % (one, two))
-got = copy(doc("%s\n%s\n<!-- /hide -->\nReader copy: yes" % (OPEN, NOTE)))
-ck(got and got[2], [(3, NEVER), (5, NEAR), (6, "not read")], "and an inexact line under one is named")
+    glued("<!-- %s -->\n%s\n<!-- %s -->" % (one, NOTE, two), "between `%s` and `%s`" % (one, two))
+glued("%s\n%s\n<!-- /hide -->" % (OPEN, NOTE), "an inexact one too", line="Reader copy: yes")
 for one, two in (("<!-- reader-hide", SHUT), (OPEN + " x", SHUT + " x"), ("<!-- reader hide -->", "<!-- /reader-hide"), ("- " + OPEN, "- " + SHUT),
                  ("<!-- reader hide -->", "<!-- /reader hide --> x"), ("> " + OPEN, "> " + SHUT)):
-    got = copy(doc("%s\n%s\n%s\nReader copy: on" % (one, NOTE, two)))
-    ck(got and (got[0], got[1], got[2][0][0]), (None, 6, 3), "nor do two tags that are no whole comments, `%s` and `%s`" % (one, two))
+    glued("%s\n%s\n%s" % (one, NOTE, two), "two tags that are no whole comments, `%s` and `%s`" % (one, two))
 for shut in (OPEN, "a", SHUT + ".", "<!-- /reader-hide", "> " + SHUT, "<!- /reader-hide -->"):
-    got = copy(doc("%s\n%s\n%s\nReader copy: on" % (OPEN, NOTE, shut)) + "\n" + HIDE % "zq")
-    ck(got and (got[0], got[1]), (None, 6), "nor one closed by `%s`, a whole hide under it" % shut)
+    glued("%s\n%s\n%s" % (OPEN, NOTE, shut), "closed by `%s`" % shut)
 for one in (OPEN + "\na <!-- one two three -->", OPEN + "\n<!-- one two three -->", "<!-- reader hide -->\n<!-- one two three -->", "<!-- reader hide --> <!-- one two three -->",
             "<!-- hide the next part -->", "<!-- start reader hide here -->", "<!-- one two three --> <!-- hide -->"):
-    got = copy(doc("%s\n%s\n<!-- /reader hide -->\nReader copy: on" % (one, NOTE)))
-    ck((got is None, got and got[0]), (False, None), "nor does an ordinary comment beside the open tag excuse it, `%s`" % one.replace("\n", " / "))
+    glued("%s\n%s\n<!-- /reader hide -->" % (one, NOTE), "a comment beside the open tag, `%s`" % one.replace("\n", " / "))
 for one in ("<!-- raeder hide --->", "<!-- raeder hide - -->", "<!--- raeder hide --->", "<!-- raeder - hide -->", "<!\u2013\nreader-hide\n-->", "<--\nreader-hide\n-->", "<!-- toc --> <!-- raeder\nhdie -->", "A --> B <!-- raeder\nhdie -->"):
     for title in ("", "## Open feedback\n\n"):
-        got = copy(doc("%s\n%s%s\n<!-- /reader hide -->\nReader copy: on" % (one, title, NOTE)))
-        ck((got is None, got and got[0]), (False, None), "nor does a torn or misspelt open tag go unsaid, `%s`" % (one + " / " + title).replace("\n", " / "))
-for title, more in (("", []), ("## Open feedback\n\n", [(5, TITLE)])):
-    got = copy(doc("%s\n%s\n%s%s\nReader copy: on" % (NOTE, OPEN, title, NOTE)))
-    ck(got and (got[0], got[2]), (None, [(4, INSIDE), (4, NEVER)] + more), "nor one opened straight under a note, `%s`" % title.strip())
+        glued("%s\n%s%s\n<!-- /reader hide -->" % (one, title, NOTE), "a torn or misspelt open tag, `%s`" % (one + " / " + title).replace("\n", " / "), not title)
+for title in ("", "## Open feedback\n\n"):
+    glued("%s\n%s\n%s%s" % (NOTE, OPEN, title, NOTE), "one opened straight under a note, `%s`" % title.strip(), not title)
 for head, tail, words in (("Status: x", "```\n%s\n```\nA <!-- todo --> b." % (HIDE % "x"), "Make it one:"), ("Status: x", "", "With reader-hide tags:"),
                           ("Status: x", "", "Make it one:\n<!-- for the reader -->"), ("<!-- c -->", "", "Make it one:\n<!-- for the reader -->"), ("<!-- c -->", "", "Like <!-- a/b for the reader --> so"),
                           ("<!-- c -->", "", "Close it with\n" + SHUT), ("```\nA --> B\n```", "", "Close it with\n" + SHUT),
@@ -373,6 +377,8 @@ for head, tail, words in (("Status: x", "```\n%s\n```\nA <!-- todo --> b." % (HI
                           ("Status: x", "\n<!-- for the reader -->\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
                           ("<!-- for readers - see docs/plan.md -->", "", "Close it with\n<!-- /reader hide -->"), ("<!-- reader page -- what it is -->", "", "Close it with\n<!-- /reader hide -->"),
                           ("Status: x", "\n<!-- keep this list short,\nthe owner reads it on a phone -->\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
+                          *(("Status: x", "\n%s\n## Open feedback\n" % c, "Close it with\n<!-- /reader hide -->")
+                            for c in ("<!-- toc -->", "<!-- reader note -->", "<!-- run --ci before landing -->")),
                           ("<!-- toc -->", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
                           ("Status: x\n\n```html\n<!DOCTYPE html>\n```", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
                           ("<-- Back to the index", "\nFlow: A --> B\n## Open feedback\n", "Close it with\n<!-- /reader hide -->"),
@@ -381,7 +387,7 @@ for head, tail, words in (("Status: x", "```\n%s\n```\nA <!-- todo --> b." % (HI
                 {"comments": [{"at": 1 + doc(head).split("\n").index("Text."), "quote": "Text.", "text": words + "\nReader copy: on"}]}):
         for by_hand in (False, True):
             saved = saved_as(doc(head) + tail, ask, by_hand)
-            ck(("\nReader copy: on" in saved, copy(saved)), (True, None), "a plain doc with `%s` stays one when the owner asks `%s`" % ((tail or head).split("\n")[0], words))
+            ck(("\nReader copy: on" in saved, copy(saved)), (True, None), "a plain doc with `%s` stays one when the owner asks `%s`" % ((tail.strip() or head).split("\n")[0], words))
 ck(copy(doc("%s\n%s\n%s\nReader copy: on" % (OPEN, NOTE, SHUT))), ("on", 6, []), "whole, it takes them with it")
 ASK = "**D1 — Pick**\n- A — one\n- B — two\n"
 for top, end in ((OPEN + "\n" + ASK, SHUT), (OPEN + "\n" + ASK + "\n➤ Recommended: A\n", "  " + SHUT + "\u00a0"),
@@ -558,13 +564,13 @@ for block in (FEED, TAKEN):
     for one in ("<!-- reader-hide", "<!-- reader-hide -- >", "<!-- reader-hide --"):
         for lead in ("", "Written by X\n"):
             got = copy("# T\n%s\n%s\n%s\n%sReader copy: on\n" % (one, block, SHUT, lead))
-            ck(bool(got and got[0] is None and got[2]), True, "a broken `%s` over `%s` does not take the head line" % (one, block.split("\n")[0]))
+            ck(got, None, "under a broken `%s` over `%s` the line is the owner's" % (one, block.split("\n")[0]))
     for more in ("x <!-- y -->", "<!-- reader note -->"):
         for inner in (more + "\n" + block, block + "\n" + more):
             got = copy("# T\n%s\n\nReader copy: on\n" % (HIDE % inner))
-            ck(bool(got and got[0] is None and len(got[2]) > 1), True, "nor does a hide with a second error, `%s`" % inner.replace("\n", " / "))
+            ck(got, None, "so it is under a hide with a second error, `%s`" % inner.replace("\n", " / "))
     got = copy("# T\n%s\n" % (HIDE % ("Reader copy: on\n" + block)))
-    ck(bool(got and got[0] is None and got[2]), True, "nor a hide that holds it and `%s`" % block.split("\n")[0])
+    ck(bool(got and got[0] is None and got[2]), True, "a hide that holds it and `%s` does not take it" % block.split("\n")[0])
 for by_hand in (False, True):
     got = copy(saved_as("# T\n\n%s\nReader copy: on\n\nText.\n" % OPEN, {"feedback": "Close it with\n" + SHUT}, by_hand))
     ck((got[0], (3, NEVER) in got[2] or by_hand and INSIDE in [w for _, w in got[2]]), (None, True), "nor does the owner's close tag end one over it")
@@ -629,7 +635,7 @@ def heads(html):
 rnd, passed, drew, lost = random.Random(7), 0, [], []
 for _ in range(2000):
     src = fuzz_doc(rnd)
-    lines, kept, errors, _ = k.reader_lines(src.split("\n"))
+    lines, kept, errors = k.reader_lines(src.split("\n"))
     if errors:
         continue
     drawn, form = outside(lines), [l if i in kept else re.sub("```|~~~", "x", l) for i, l in enumerate(src.split("\n"))]
