@@ -822,12 +822,19 @@ o.issues[32] = dict(O.issue(32, head(30), ["bug"]), created_at=iso(T0 - 86400))
 o.listed = (30, 31, 32)
 look(o, bugs, cur)
 check(sorted(bugs), ["log#31"], "a key two open bugs carry names neither")
-o, bugs, cur = covers_o("Covers: ex/log#" + "9" * 5000), {}, {}
+# the crash is a stand-in's: a number of 5,000 digits raises in newer Pythons alone, and the Macs' own 3.9.6 reads it
+def crashing(*a, **k):
+    raise ValueError("a body no parser takes")
+
+
+real_claims, ops_land.claims = ops_land.claims, crashing
+o, bugs, cur = covers_o(), {}, {}
 p = look(o, bugs, cur)
 check((bugs, [e["event"] for e in p.events], sorted(cur["demo"]["wait"])), ({}, ["unread"], ["9"]), "a body that crashes the look is its own row and wait")
 clocked([1, 1], lambda: look(o, bugs, cur, T0 + 4200, deadline=5))   # put off: what its row named is kept
 p = look(o, bugs, cur, T0 + 4800)
 check(([e["event"] for e in p.events], cur["demo"]["wait"]["9"]), ([], [T0 + 3600, 2, T0, "ValueError"]), "  said once, not on every pass")
+ops_land.claims = real_claims
 o, bugs, cur = covers_o(), {}, {}
 twins = {"aaa": {"github": TARGET, "issues": "logbook"}, **REPOS}
 o.place_of = lambda key, reg: "ok"
