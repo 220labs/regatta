@@ -11,6 +11,12 @@
   shared folder, a vault skill found in `skills-work/`, and a missing `/finish` there. A login stays on the
   shared folder while `skills-work/` lacks a `/finish` it could link, never for one that does not read. The overlay's
   installer leaves that folder's `/text` to the verb.
+- beacon serves a site that is not its makers': the built widget carries no comment, and no default credit, name or
+  prefix where the config gives its own (`attribution`, `bot_name`, the new `prefix`, which names the widget's element
+  ids and storage keys; the default leaves a live site's as they are). `form_only` is a site with no bot: `/widget.js`
+  and every `/chat` route answer 404, no sitemap or model key is needed, and the form and the mail door work as before.
+  `wrangler.toml` says `preview_urls = false`. The widget's stylesheet is built in script, so a site's style policy
+  needs no `'unsafe-inline'` in a current browser.
 - The overlay's installer carries its overlay's edits up to 2026-12-26 (coding-scope S6's carry). A Mac that owes its
   claude-host sitting fails `--check`, and `--schedule` ends with that sitting when run at a terminal there; a new
   Brewfile or host page in the layer fails `--check`; the rule that lets a session run the core's `secrets paste --hand` is in place; a role
