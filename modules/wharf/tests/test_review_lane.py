@@ -183,6 +183,19 @@ class LaneTests(unittest.TestCase):
             self.commit()
             self.assertEqual(self.road()["name"], "small")   # another repo's bootstrap.sh is no gate
 
+    def test_a_copy_reviewed_as_its_build_keeps_the_builds_gates_and_tiers(self):
+        """`--as`: a standalone copy has another folder's name, so neither the launcher's gates nor a project's own tiers read there."""
+        self.base({}, [("bootstrap.sh", "x\n")])
+        self.write("bootstrap.sh", "y\n")
+        self.commit()
+        copy = self.scratch / "repo-reviewed"
+        subprocess.run(["git", "clone", "-q", "-b", "claude/test/small", str(self.repo), str(copy)], check=True)
+        said = lambda: (planner.lane(str(copy), "origin/main")["name"], planner.gated_path(str(copy), "origin/main"), planner.project_of(str(copy)))
+        with patch.dict(os.environ, {"AUTOFINISH_LAUNCHER": self.repo.name}):
+            self.assertEqual(said(), ("small", None, "repo-reviewed"))
+            with patch.dict(planner.AS_REPO, {str(copy): str(self.repo)}):
+                self.assertEqual(said(), ("full", "bootstrap.sh", "repo"))
+
     def test_older_core_keeps_launcher_gates_and_both_top_tier_reviews(self):
         self.base({}, [("bin/autofinish", "old\n")])
         self.write("bin/autofinish", "new\n")

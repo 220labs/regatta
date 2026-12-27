@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """review-gate — the two halves of /finish step 1 that are code, not judgement. Stdlib, Python 3.9.
 
-    review-gate plan  [--base main] [--principal] [--json]
+    review-gate plan  [--base main] [--repo DIR [--as DIR]] [--principal] [--json]
         Which reviews this branch gets: counts inserted code and test lines in `git diff base...HEAD` and
-        reads the week's plan usage, then names the agents and the `/code-review` level.
-    review-gate merge --reviewer FILE --code-review FILE [--repo DIR] [--base main] [--phase build|finish|attended] [--readers JSON] [--principal] [--no-model] [--no-shadow]
+        reads the week's plan usage, then names the agents and the `/code-review` level. `--as` (merge too): --repo is a
+        copy of that worktree's build (build-review rebuild), whose brief, project and primary checkout set the tier.
+    review-gate merge --reviewer FILE --code-review FILE [--repo DIR [--as DIR]] [--base main] [--phase build|finish|attended] [--readers JSON] [--principal] [--no-model] [--no-shadow]
         One de-duplicated, severity-sorted list from the two reports. Prints Markdown. --phase marks the
         log line as a build round's (dispatch's build prompt), the landing's (/finish) or an attended loop's
         (build-review start: a person's session before /finish, routed as a build's), so a reader of
@@ -253,9 +254,18 @@ DOC_RE = re.compile(r"(\.(md|markdown|txt|rst)$|(^|/)docs/)")
 TRANSCRIPTS = ("USAGE_CC", "~/.claude/projects"), ("USAGE_ARCHIVE", "~/projects/transcripts")  # usage-report's
 
 
+AS_REPO = {}   # `--as`: {a checkout given as --repo: the build's own worktree, which says whose change it is}
+
+
+def owner_of(repo):
+    """The checkout that says whose change REPO's is: REPO, or `--as`'s for a copy with no brief, project or primary of its own."""
+    return AS_REPO.get(repo, repo)
+
+
 def project_of(repo):
     """The project a repo's live values are read for: its primary checkout's folder name, lower-cased (a worktree's
-    own folder never; build-review's `project` and trim's ledger name it so). None where git does not answer."""
+    own folder never; build-review's `project` and trim's ledger name it so), `--as`'s for a copy. None where git does not answer."""
+    repo = owner_of(repo)
     gd = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip().rstrip("/") if repo else ""
     if not gd:
         return None
@@ -461,7 +471,7 @@ def gated_path(repo, base, keys=GATED_KEYS, head="HEAD"):
         cfg = reg if isinstance(reg, dict) else {}
     prefixes = gated_entries(cfg, keys)
     try:
-        gd = subprocess.run(["git", "-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=30,
+        gd = subprocess.run(["git", "-C", owner_of(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], timeout=30,
                             capture_output=True, text=True).stdout.strip().rstrip("/")
     except subprocess.TimeoutExpired:
         gd = ""
@@ -600,8 +610,8 @@ def lane(repo, base, head="HEAD", full=False):
         result["band"] = result["split_band"] = None
         return result
     try:
-        def run(*args):
-            r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+        def run(*args, at=repo):
+            r = subprocess.run(["git", "-C", str(at), *args], capture_output=True, text=True)
             if r.returncode:
                 raise ValueError("git %s failed" % args[0])
             return r.stdout
@@ -623,7 +633,7 @@ def lane(repo, base, head="HEAD", full=False):
             return run("show", "%s:%s" % (rev, path))
 
         cfg = json.loads(read(base, ".claude/workflow.json")) if ".claude/workflow.json" in trees[base] else {}
-        gd = run("rev-parse", "--path-format=absolute", "--git-common-dir").strip().rstrip("/")
+        gd = run("rev-parse", "--path-format=absolute", "--git-common-dir", at=owner_of(repo)).strip().rstrip("/")
         primary = os.path.dirname(gd) if os.path.basename(gd) == ".git" else gd
         local_path = os.path.join(primary, ".claude", "workflow.json")
         try:
@@ -1397,6 +1407,7 @@ def principal_brief(repo, base="main", quiet=False):
     branch's last part, as dispatch finds it — or, once /finish step 5 removed it, as it stood before
     (a re-run of /finish must not drop back to the size rule). wharf-runs is a peer: without it no brief
     is read, and --principal still is."""
+    repo = owner_of(repo)
     br = git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip()
     topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", br.rsplit("/", 1)[-1])
     rx = re.compile(r"^docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md$" % re.escape(topic))
@@ -2678,12 +2689,16 @@ def skipped(repo, why, base="origin/main"):
     return 0
 
 
+AS_HELP = "the build's worktree where --repo is a copy of it: its brief, project and primary checkout decide the tier"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--base", default="main")
     p.add_argument("--repo", default=os.getcwd())
+    p.add_argument("--as", dest="owner", metavar="DIR", help=AS_HELP)
     p.add_argument("--json", action="store_true")
     p.add_argument("--principal", action="store_true", help="a principal build: the top tier at any size, held through a tight week")
     p.add_argument("--phase", choices=PHASES, default="finish", help="who asks: a build round's route reads no finish ceiling")
@@ -2691,6 +2706,7 @@ def main():
     m.add_argument("--reviewer", required=True)
     m.add_argument("--code-review", required=True)
     m.add_argument("--repo", default=os.getcwd())
+    m.add_argument("--as", dest="owner", metavar="DIR", help=AS_HELP)
     m.add_argument("--no-model", action="store_true")
     m.add_argument("--no-shadow", action="store_true")
     m.add_argument("--base", default="main")
@@ -2720,6 +2736,11 @@ def main():
             print(",".join("%s=%d" % (k, v) for k, v in (("one", one), ("xhigh", xhigh)) if k in named or not named))
         return 0
     repo = git(a.repo, "rev-parse", "--show-toplevel").strip() or a.repo
+    if getattr(a, "owner", None):
+        if project_of(a.owner) is None:   # never the copy's own size rule in its place
+            print("review-gate: --as %s is no git checkout" % a.owner, file=sys.stderr)
+            return 1
+        AS_REPO[repo] = git(a.owner, "rev-parse", "--show-toplevel").strip() or a.owner
     if a.cmd == "plan":
         try:
             r = plan(repo, a.base, a.principal, a.phase)

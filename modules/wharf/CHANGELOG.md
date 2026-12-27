@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `review-gate plan` and `merge` take `--as DIR` (early-redesign S22): where `--repo` is a copy of the build in DIR, DIR's brief,
+  project and primary checkout decide the principal rule, the launcher's gates and the project's tiers. The log line keeps the copy's name.
 - `review-gate`: listing a brand-new file in `.helloworld/allowlist.txt` no longer forces the top review tier
   (ev26-allowlist-floor). Where a diff only adds lines to that list and each names a file new in the same diff (no rename or
   copy git detects of a file the base has), the list leaves the floor set: it stays gated, with both readers and the same one-round cap,
