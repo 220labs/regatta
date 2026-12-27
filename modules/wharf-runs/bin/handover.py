@@ -633,6 +633,30 @@ def recorded_next(state, repo, branch, session, queue):
                and isinstance(e.get("next"), dict) and e["next"] for e in holds._of(repo, branch))
 
 
+_FENCE_RE = re.compile(
+    r"^(?:(?P<o>`{3,})[^`\n]*\n(?:(?:[^\n]*\n)*?(?P<c> {0,3}(?P=o)`*[ \t]*(?=\n|\Z))|.*\Z)"
+    r"|(?P<s>[ \t>*+\-.0-9)]*(?:`{3,}|~{3,}|<))[^\n]*)", re.M | re.S)
+_SPAN_RE = re.compile(r"\\[^\n]|(?P<bad>^[ \t>*+\-.0-9)]*(?: {4}|\t)|[<\[])|(?P<bt>`+)(?!`)(?P<body>[^\n|]+?(?<!`)(?P=bt)(?!`))?", re.M)
+
+def _has_stop_mark(text: str) -> bool:
+    """True when TEXT holds ⚠ outside closed column-0 backtick fences and clean single-line code spans."""
+    norm, out, pos = (text or "").replace("\r\n", "\n").replace("\r", "\n"), [], 0
+    for m in _FENCE_RE.finditer(norm):
+        if m.group("s") or (not m.group("c") and "⚠" in m.group(0)):
+            return True
+        out.append(norm[pos:m.start()])
+        pos = m.end()
+    for p in (p for p in re.split(r"\n(?:[ \t]*\n)+", "\n\n".join(out + [norm[pos:]])) if "⚠" in p):
+        i = 0
+        for t in _SPAN_RE.finditer(p):
+            if t.group("bad") or (t.group("bt") and not t.group("body")) or p.find("⚠", i, t.start() if t.group("body") else t.end()) != -1:
+                return True
+            i = t.end()
+        if p.find("⚠", i) != -1:
+            return True
+    return False
+
+
 def reply_stop(text, ending, problem=False):
     """The reply's own holds, read from TEXT alone (no build facts), or empty: a ⚠ stop, a Do-this-now step, a note
     for the owner, work moved elsewhere. judge() asks them first; dispatch-queue's lander asks them of a build no
@@ -641,7 +665,7 @@ def reply_stop(text, ending, problem=False):
     asks it in its own place, so its first reason stays as it was."""
     kind, line, issue = ending(text)
     common = sys.modules.get(getattr(ending, "__module__", "")) or _common()
-    if "⚠" in text:
+    if text and "⚠" in text and _has_stop_mark(text):
         return "its last reply contains a ⚠ stop"
     if common.do_this_now_block(text):
         return "its last reply hands the owner a Do-this-now step"

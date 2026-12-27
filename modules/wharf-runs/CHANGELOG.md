@@ -55,6 +55,7 @@
   overlapping another. An existing node's unit is rewritten at its next `dispatch`, boot (`yard-clone`) or `yard-node
   up`; a builder's by a `builder-host make` that meets no running pass, and until then `check` reports the old plist as
   drift, which leaves the builder its feature (`tests/test_systemd.sh`, `tests/test_builder_host.sh`).
+- quoted-stop-mark (2026-12-27, logbook #6665): `handover.reply_stop()` ignores `⚠` inside closed column-0 backtick fenced blocks and clean single-line code spans while failing closed on plain text, quotation marks, indented/nested/tilde/HTML/link blocks and unclosed fences or spans (`tests/test_handover.sh`).
 - park-wakes-redo S11 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass moves a build parked with no brief.
   It wakes it once origin's branch holds the dated brief a dispatch would read there, and at 14 days, its one card out,
   ends it as `superseded` where the branch holds none and nothing could restore one: the entry carries a notice of the

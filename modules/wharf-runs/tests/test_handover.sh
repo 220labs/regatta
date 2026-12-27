@@ -794,6 +794,66 @@ git("checkout", "-q", branch)
 _after = "Built.\n\n" + common.IDLE_PREFIX + "built\n\nOne more thing: I'll also update the docs."
 check(h.reply_stop(_after, common.ending, problem=True) == "its closing line is incomplete or followed by more work"
       and h.reply_stop(_after, common.ending) == "", "reply_stop reads a line run past its close only with problem=True")
+# quoted-stop-mark (logbook #6665): ⚠ inside a closed col-0 backtick fence or clean single-line code span does not hold;
+# plain text, quotes, unclosed fences/spans, and suspect/indented/nested/HTML/link Markdown fail closed and still hold
+_clean = {"open": [], "landing": [], "stamps": [], "owed": [], "wip": set(), "titles": {},
+          "top": str(top), "relays": [], "asked": []}
+for label, body in (
+        ("a code span quoting a feature string", "Built: the tool prints `⚠ not pushed` when its push fails."),
+        ("a double-backtick code span", "Built: the log writes `` `⚠` `` on a dry run."),
+        ("a code span after an escaped backslash", r"Escaped \\`⚠ ok` done."),
+        ("a code span after an escaped backtick", r"Literal \``⚠ ok` done."),
+        ("a tight bullet list with code spans", "- Fixed `foo` in `a.py`\n- Fixed `⚠ not pushed` in `handover.py`"),
+        ("a GFM table cell code span", "| Check | Status |\n| --- | --- |\n| push fail | `⚠ not pushed` |"),
+        ("a fenced block", "Output:\n```sh\n⚠ build incomplete\n```\nAll checks passed."),
+        ("a CRLF fenced block", "Output:\r\n```sh\r\n⚠ build incomplete\r\n```\r\nAll checks passed."),
+        ("a four-backtick fence holding three backticks", "Example:\n````md\n```\n⚠ inside\n```\n````\nDone.")):
+    reply = body + "\n\n" + common.HANDOVER_LINE
+    check(h.reply_stop(reply, common.ending) == "" and h.judge(reply, _clean, common.ending) == "",
+          "quoted-stop-mark ignores ⚠ in " + label)
+for label, body in (
+        ("plain text beside a code span", "Quoted `⚠ ok`, but ⚠ build incomplete."),
+        ("plain text between two fences", "```\n```\n⚠ real stop\n```\nother\n```"),
+        ("plain text after a list-item fence closed at col 0", "- ```sh\n  echo ok\n```\ngit status\n```\n\n⚠ build incomplete\n\n```sh\necho done\n```"),
+        ("plain text after an ordered list-item fence closed at col 0", "1. ```sh\n   echo ok\n```\ngit status\n```\n\n⚠ build incomplete\n\n```sh\necho done\n```"),
+        ("plain text after an indented list-item fence closed at col 0", "- Item:\n  ```sh\n  echo ok\n```\ngit status\n```\n\n⚠ build incomplete\n\n```sh\necho done\n```"),
+        ("unclosed 2-space fence with 4-space literal fence", "Output:\n  ```sh\n  echo ok\n    ```\n  echo `⚠ not pushed`"),
+        ("unclosed 4-space list fence holding a code span", "- item\n    ```sh\n    echo `⚠ stop`"),
+        ("closed 4-space list fence before col-0 fences", "- item\n    ```sh\n    echo ok\n  ```\n```\necho 1\n```\n\n⚠ build incomplete\n\n```sh\ngit status\n```"),
+        ("plain text after 2-space fence with 4-space literal fence", "  ```md\n  Example:\n    ```\n```\n\n⚠ build incomplete\n\n```sh\ngit status\n```"),
+        ("plain text after tilde fence holding backticks", "  ~~~md\n    ~~~\n```sh\n~~~\n\n⚠ build incomplete\n\n```sh\ngit status\n```"),
+        ("plain text after mid-paragraph ordered list fence", "See the list:\n2. ```sh\n   echo ok\n   ```\necho 1\n```\n\n⚠ build incomplete\n\n```sh\ngit status\n```"),
+        ("unclosed backtick before Setext underline", "Note `unclosed\n--\nSee `foo` — ⚠ build incomplete, see `bar`."),
+        ("multi-line code span across non-interrupting list item", "Checked `version\n2. 0` — ⚠ build incomplete, see `bar`."),
+        ("multi-line code span across blockquote equals", "> Checked `foo\n===\nbar` — ⚠ build incomplete, see `baz`."),
+        ("indented code with space+tab before code spans", " \techo `unclosed\n`foo` — ⚠ build incomplete — `bar`"),
+        ("4-space list continuation holding multi-line span", "- item\n\n    Check `first\n  second` — ⚠ build incomplete — `bar`"),
+        ("HTML comment hiding a fence before live ⚠", "<!--\n```\n-->\n⚠ build incomplete\n```sh\necho ok\n```"),
+        ("HTML comment/autolink/tag/link-ref before code spans", 'See <https://example.com/`>\n`foo` — ⚠ build incomplete — `bar`'),
+        ("inline HTML attribute backtick before code spans", 'See <a title="`">x</a>\n`foo` — ⚠ build incomplete — `bar`'),
+        ("link ref def backtick before code spans", '[ref]: /url "`"\n`foo` — ⚠ build incomplete — `bar`'),
+        ("inline link titles bracketing live ⚠", '[link](/url "`") — ⚠ build incomplete — [link2](/url "`")'),
+        ("indented code block in blockquote", ">     echo `⚠ not pushed`"),
+        ("plain text after escaped backslash and span", r"Escaped \\`foo` — ⚠ build incomplete, see `bar`."),
+        ("plain text after escaped backtick and span", r"Literal \``foo` — ⚠ build incomplete, see `bar`."),
+        ("escaped stop mark", r"Escaped \⚠ build incomplete."),
+        ("GFM table cell bracketed by unpaired backticks", "| Before | Status | After |\n| --- | --- | --- |\n| echo `foo | ⚠ build incomplete | echo `bar |"),
+        ("GFM table header bracketed by unpaired backticks", "| `foo | ⚠ build incomplete | bar` |\n| --- | --- | --- |\n| 1 | 2 | 3 |"),
+        ("an unclosed fence", "Output:\n```\n⚠ unclosed fence"),
+        ("an unclosed fence holding a code span", "Output:\n```sh\necho `⚠ not pushed`"),
+        ("an unclosed four-backtick fence with three backticks", "Output:\n````\n⚠ unclosed\n```"),
+        ("an unclosed code span", "Unclosed `⚠ code span"),
+        ("quotation marks", 'It printed "⚠ stop" in quotes.'),
+        ("a multi-line code span", "Spans `line 1\n⚠ line 2` still hold.")):
+    reply = body + "\n\n" + common.HANDOVER_LINE
+    check(h.reply_stop(reply, common.ending) == "its last reply contains a ⚠ stop"
+          and h.judge(reply, _clean, common.ending) == "its last reply contains a ⚠ stop",
+          "quoted-stop-mark still holds on ⚠ in " + label)
+import time as _time
+_t0 = _time.monotonic()
+check(h.reply_stop(("-   " * 40) + "\n\n" + common.HANDOVER_LINE, common.ending) == "" and h.reply_stop(("\\a" * 40000) + " `⚠`\n\n" + common.HANDOVER_LINE, common.ending) == ""
+      and h.reply_stop(("-   " * 40) + "-\n\n⚠ build incomplete\n\n" + common.HANDOVER_LINE, common.ending) == "its last reply contains a ⚠ stop"
+      and (_time.monotonic() - _t0) < 0.5, "quoted-stop-mark stays linear on spaced markers and backslash runs")
 # bare-waiting-line (logbook #6401): a clean vendor build whose last turn recorded `done` hands over when its last line
 # is a bare closing line with no reason after it; every other hold and every non-vendor / non-done build holds as before
 bare_wait = common.ADDRESS + "THIS SESSION IS WAITING FOR SOMETHING"
