@@ -233,7 +233,9 @@ ECHOED_RE = re.compile(r"^##\[group\]Run .*?^##\[endgroup\]", re.M | re.S)
 CASE_RE = re.compile(r"(?:ok|not ok|FAIL|PASS|skip)\b.*\w|test\w* \(")
 PASSED_RE = re.compile(r"ok\b|test\w* \(.*\.\.\. ok$")   # a passing case's words are no failure's
 FAILED_RE = re.compile(r"(?:FAIL|not ok)\b|ERROR: |##\[error\]")   # a failure's own line, before loose words
-EXCERPT_PASSED_RE = re.compile(r"PASS\b|--- PASS:(?:\s|$)")   # excerpt-only pass leaders; keep PASSED_RE for job_words
+# excerpt-only passes, pytest -v's `<id> PASSED [ 9%]` and xdist's `[gw0] [ 9%] PASSED <id>` too; keep PASSED_RE for job_words
+EXCERPT_PASSED_RE = re.compile(r"PASS\b|--- PASS:(?:\s|$)|(?:\[gw\d+\] (?:\[ *\d+%\] )?)?PASSED\s"
+                               r"|\S+\.py::.* PASSED(?:\s+\[ *\d+%\])?$")
 EXPLICIT_RE = re.compile(r"--- FAIL:(?:\s|$)|FAILED ")   # extra explicit failure leaders alongside FAILED_RE
 CI_RECORD_RE = re.compile(r"^([^\t\r\n\u2028\u2029]*)\t[^\t\r\n\u2028\u2029]*\t" + STAMP)
 # share.sh's lines, which last_case reads: a pooled command says `started`, and its log comes whole once it ended
@@ -267,7 +269,7 @@ def failure_line(line: str) -> bool:
 
 
 def excerpt_failure(line: str) -> tuple:
-    """Return (matched, explicit) for CI indices and local logs, rejecting PASS and Go --- PASS: leaders."""
+    """Return (matched, explicit) for CI indices and local logs, rejecting PASS, Go --- PASS: and pytest PASSED."""
     s = ESCAPES_RE.sub("", line).strip()
     if not failure_line(s) or EXCERPT_PASSED_RE.match(s):
         return False, False
@@ -1898,8 +1900,8 @@ class CI:
         self.reds = [[row, "its log was not read; " + (row.get("link") or "no link")] for row in rows]
 
     def red_rows(self, failures: list) -> None:
-        """The red rows in the summary, the failed ones last: run-vendor hands a fix turn the end of these rows and their
-        logs, so what its cut drops is a cancelled job's. They are read first, as the cancelled take more calls and the
+        """The red rows in the summary, the failed ones last: run-vendor's fix turn gives spare room to the last logs
+        first, so a cancelled job's context and tail are cut before a failed one's. They are read first, as the cancelled take more calls and the
         wait may end meanwhile; what was read is said however this ends, stop() included. The n-th line's log is
         ci-<n>.log."""
         self.hold_reds(failures)

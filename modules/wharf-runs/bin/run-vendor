@@ -14,6 +14,7 @@ place"): the queue's one vendor retry is its own road.
 # cq: new-giant one launcher whose run, merge run and park-prevention S3 remedy share its record, lock and ledger;
 # a split of the merge and remedy roads into lib/ is a change of its own
 import argparse
+import bisect
 import contextlib
 import fcntl
 import hashlib
@@ -34,6 +35,7 @@ from urllib.parse import quote
 
 import attempts
 import buildend
+import check_ci
 import vendorlib as v
 from mergeprompt import FILE_BOUND_S, FILE_MARK, ONE_TEST, merge_prompt as _merge_prompt, named, targeted
 import holdcode
@@ -63,6 +65,213 @@ class CheckPending(v.Held):
     def __init__(self, why, code="ci"):
         super().__init__(why)
         self.code = code
+
+
+CHECK_FAILURE_LIMIT = 12000
+CHECK_LOG_GAP = "…"
+
+
+def _part_delta(part: dict, pos: int, text: "str | None" = None) -> tuple:
+    """Return (insert_index, section_length_delta) for adding line `pos` to `part`."""
+    kept = part["kept_sorted"]
+    idx = bisect.bisect_left(kept, pos)
+    prev = kept[idx - 1] if idx > 0 else None
+    nxt = kept[idx] if idx < len(kept) else None
+    had_gap = prev is not None and nxt is not None and nxt > prev + 1
+    delta_gaps = int(prev is not None and pos > prev + 1) + int(nxt is not None and nxt > pos + 1) - int(had_gap)
+    line = part["lines"][pos] if text is None else text
+    return idx, (1 + len(line)) + delta_gaps * (1 + len(CHECK_LOG_GAP))
+
+
+def _add_part_line(part: dict, pos: int, text: "str | None" = None) -> int:
+    idx, delta = _part_delta(part, pos, text)
+    part["kept"].add(pos)
+    part["kept_sorted"].insert(idx, pos)
+    if text is not None:
+        part["clipped"][pos] = text
+    part["section_len"] += delta
+    return delta
+
+
+def _try_part_line(part: dict, pos: int, used: int, limit: int) -> int:
+    delta = _part_delta(part, pos)[1]
+    return used + _add_part_line(part, pos) if used + delta <= limit else used
+
+
+def _render_part(part: dict) -> str:
+    heading = part["heading"] if part["full_heading"] else part["compact"]
+    out, previous = [heading], None
+    for pos in part["kept_sorted"]:
+        if previous is not None and pos > previous + 1:
+            out.append(CHECK_LOG_GAP)
+        out.append(part["clipped"].get(pos, part["lines"][pos]))
+        previous = pos
+    return "\n".join(out)
+
+
+def _reset_part(part: dict, *, full_heading: bool, show: bool = False) -> None:
+    part["kept"], part["kept_sorted"], part["clipped"] = set(), [], {}
+    part["full_heading"], part["show"] = full_heading, show
+    part["section_len"] = len(part["heading"] if full_heading else part["compact"])
+
+
+def _admit_overflow_failures(logs: list, matching: list, body_limit: int) -> list:
+    """Admit matching failures within `body_limit`, reserving one omission notice if not all fit."""
+    for p in logs:
+        _reset_part(p, full_heading=False, show=bool(p["matches"]))
+        for pos, _ in p["matches"]:
+            _add_part_line(p, pos)
+    if len("\n".join(_render_part(p) for p in matching)) <= body_limit:
+        return matching
+    for p in logs:
+        _reset_part(p, full_heading=False, show=False)
+    avail = max(0, body_limit - len("[%d failure lines omitted]" % sum(len(p["matches"]) for p in matching)))
+
+    def min_cost(p: dict) -> int:
+        first = p["lines"][p["explicit"][0] if p["explicit"] else p["loose"][0]]
+        return len(p["compact"]) + 1 + min(len(first), 2) + 1
+
+    if sum(min_cost(p) for p in matching) <= avail:
+        admitted = list(matching)
+        base = avail // len(admitted)
+        if any(base < min_cost(p) for p in admitted):
+            extra = avail - sum(min_cost(p) for p in admitted)
+            shares = {id(p): min_cost(p) + extra // len(admitted) for p in admitted}
+        else:
+            shares = {id(p): base for p in admitted}
+    else:
+        admitted, reserved = [], 0
+        for p in matching:
+            need = min_cost(p)
+            if reserved + need > avail:
+                break
+            admitted.append(p)
+            reserved += need
+        shares = {id(p): min_cost(p) for p in admitted}
+
+    for p in admitted:
+        p["show"], share = True, shares[id(p)]
+        max_line = share - len(p["compact"]) - 2
+        picked = next((pos for pos in p["explicit"] if len(p["lines"][pos]) <= max_line), None)
+        if picked is None:
+            picked = next((pos for pos in p["loose"] if len(p["lines"][pos]) <= max_line), None)
+        if picked is not None:
+            _add_part_line(p, picked)
+        else:
+            pos = p["explicit"][0] if p["explicit"] else p["loose"][0]
+            _add_part_line(p, pos, p["lines"][pos][:max_line - 1] + CHECK_LOG_GAP)
+        for group in (p["explicit"], p["loose"]):
+            for pos in group:
+                if pos not in p["kept"]:
+                    _try_part_line(p, pos, p["section_len"] + 1, share)
+
+    used = sum(p["section_len"] + 1 for p in admitted)
+    for key in ("explicit", "loose"):
+        for p in admitted:
+            for pos in p[key]:
+                if pos not in p["kept"]:
+                    used = _try_part_line(p, pos, used, avail)
+    return admitted
+
+
+def _fill_failure_room(logs: list, admitted: list, body_limit: int, notice: str) -> None:
+    """Spend remaining room on nearby nonmatches, tails from the end, unmatched logs, summary rows and headings.
+    The logs take turns at context, one match each, explicit before loose from a log's last match back. Each turn and
+    the tails start at the last log: check_ci's red_rows puts a cancelled job's before the failed ones."""
+    shown = sum(1 for p in logs if p["show"])
+    sections = shown + int(bool(notice))
+    used = sum(p["section_len"] for p in logs if p["show"]) + len(notice) + (sections - 1 if sections else 0)
+    turns = [[(p, pos) for key in ("explicit", "loose") for pos in reversed(p[key])] for p in reversed(admitted)]
+    for p, pos in (row[i] for i in range(max(map(len, turns), default=0)) for row in turns if i < len(row)):
+        for j in range(max(0, pos - 2), min(len(p["lines"]), pos + 3)) if pos in p["kept"] else ():
+            if j not in p["kept"] and j not in p["match_set"]:
+                used = _try_part_line(p, j, used, body_limit)
+    for p in reversed(admitted):
+        for j in range(len(p["lines"]) - 1, max(0, len(p["lines"]) - p["tail"]) - 1, -1) if p["tail"] > 0 else ():
+            if j not in p["kept"] and j not in p["match_set"]:
+                used = _try_part_line(p, j, used, body_limit)
+    for p in logs:
+        if p["show"] or p["matches"] or p["tail"] <= 0:
+            continue
+        sep = int(shown > 0 or bool(notice))
+        if used + sep + len(p["heading"]) <= body_limit:
+            _reset_part(p, full_heading=True, show=True)
+        elif p["compact"] != p["heading"] and used + sep + len(p["compact"]) <= body_limit:
+            _reset_part(p, full_heading=False, show=True)
+        else:
+            continue
+        used += sep + p["section_len"]
+        shown += 1
+        for j in range(len(p["lines"]) - 1, max(0, len(p["lines"]) - p["tail"]) - 1, -1):
+            used = _try_part_line(p, j, used, body_limit)
+    for p in logs:
+        if p["show"] or p["matches"] or p["tail"] > 0:
+            continue
+        sep = int(shown > 0 or bool(notice))
+        if used + sep + len(p["heading"]) <= body_limit:
+            _reset_part(p, full_heading=True, show=True)
+            used += sep + p["section_len"]
+            shown += 1
+    for p in logs:
+        if p["show"] and not p["full_heading"]:
+            extra = len(p["heading"]) - len(p["compact"])
+            if used + extra <= body_limit:
+                p["full_heading"], p["section_len"], used = True, p["section_len"] + extra, used + extra
+
+
+def check_failure_text(parts: object, limit: int = CHECK_FAILURE_LIMIT) -> str:
+    """Format failing check commands and log excerpts within `limit` characters, wrapper and final newline included."""
+    prefix, suffix = "\nThe check failed:\n", "\n"
+    body_limit = max(0, limit - len(prefix) - len(suffix))
+    if not parts:
+        return prefix + "(it left no summary)" + suffix
+    logs, ci_n, local_n = [], 0, 0
+    for part in parts:
+        heading, text, tail, matches = part[:4]
+        label = part[4] if len(part) > 4 else None
+        lines = text.splitlines()
+        pairs = (check_ci.failure_line_indices(text) if text else []) if matches is None else (
+            check_ci._valid_failure_index(matches, len(lines)) or [])
+        if label is None and (tail > 0 or pairs):
+            if tail >= 60:
+                ci_n += 1
+                label = "[ci-%02d]" % ci_n
+            else:
+                local_n += 1
+                label = "[local-%02d]" % local_n
+        compact = label if label and len(label) < len(heading) else heading
+        logs.append(dict(heading=heading, compact=compact, lines=lines, tail=tail, matches=pairs,
+                         explicit=[i for i, exp in pairs if exp], loose=[i for i, exp in pairs if not exp],
+                         match_set={i for i, _ in pairs}))
+    matching = [p for p in logs if p["matches"]]
+    if not matching:
+        plain = [line for p in logs for line in ([p["heading"]] + (p["lines"][-p["tail"]:] if p["tail"] > 0 and p["lines"] else []))]
+        joined = "\n".join(plain)
+        body = (joined[-body_limit:] if body_limit else "") if joined else "(it left no summary)"
+        return prefix + body + suffix
+    for p in logs:
+        _reset_part(p, full_heading=True, show=True)
+        want = {j for pos, _ in p["matches"] for j in range(max(0, pos - 2), min(len(p["lines"]), pos + 3))}
+        if p["tail"] > 0 and p["lines"]:
+            want.update(range(max(0, len(p["lines"]) - p["tail"]), len(p["lines"])))
+        for pos in sorted(want):
+            _add_part_line(p, pos)
+    full = "\n".join(_render_part(p) for p in logs)
+    if len(full) <= body_limit:
+        return prefix + full + suffix
+    admitted = _admit_overflow_failures(logs, matching, body_limit)
+    omitted = sum(len(p["matches"]) - len(p["match_set"] & p["kept"]) for p in logs)
+    notice = "[%d failure lines omitted]" % omitted if omitted else ""
+    _fill_failure_room(logs, admitted, body_limit, notice)
+    out = [_render_part(p) for p in logs if p["show"]] + ([notice] if notice else [])
+    return prefix + ("\n".join(out) or "(it left no summary)") + suffix
+
+
+def _read_log_text(path: Path) -> "str | None":
+    try:
+        return path.read_text(errors="replace")
+    except OSError:
+        return None
 
 
 def check_cap_pending(out=None):
@@ -4297,31 +4506,38 @@ def run(a):
             return []
 
         def check_failures():
-            """The failing commands and their logs' tails, for the fix turn: the logs sit where the builder's profile
+            """The failing commands and their logs' failures, for the fix turn: the logs sit where the builder's profile
             refuses it, and a check-only failure has no verdict text to carry."""
-            lines, k, ci = [], 0, 0
+            parts, k, ci = [], 0, 0
             for line in summary():
-                m = re.match(r"\S+ rc=(\d+) \d+s ", line)
+                m = re.match(r"\S+ rc=(-?\d+) \d+s ", line)
                 if line.startswith(("INTERRUPTED", "FAILED")):
-                    lines.append(line)
+                    parts.append((line, "", 0, None, None))
                 if not m:
                     continue
                 if line[m.end():].startswith("CI "):
                     # check's CI road (a build's check takes the PR's CI since check-ci-every-repo): the n-th
-                    # failing context's log is ci-<n>.log, the failed jobs' text check_ci.py fetched
+                    # failing context's log is ci-<n>.log, with S1's validated position index ci-<n>.failures beside it.
                     if m.group(1) != "0":
                         ci += 1
-                        lines.append(line)
+                        rows = []
                         for log in sorted(checks[-1].glob("ci-%02d.log" % ci)):
-                            lines += log.read_text(errors="replace").splitlines()[-60:]
+                            text = _read_log_text(log)
+                            if text is not None:
+                                idx = check_ci.read_failure_index(log.with_suffix(".failures"), len(text.splitlines()))
+                                rows.append((line, text, 60, idx or [], "[ci-%02d]" % ci))
+                        parts += rows or [(line, "", 0, None, None)]
                     continue
                 ran = " — this Mac has no " not in line   # bin/check gives that line no log
                 k += ran
                 if m.group(1) != "0":
-                    lines.append(line)
-                    for log in sorted(checks[-1].glob("%02d-*.log" % k)) if ran else []:
-                        lines += log.read_text(errors="replace").splitlines()[-30:]
-            return "\nThe check failed:\n" + ("\n".join(lines)[-12000:] or "(it left no summary)") + "\n"
+                    # CI's local inputs use local-NN logs; both roads count passing commands too.
+                    paths = sorted(log for pattern in ("%02d-*.log", "local-%02d-*.log")
+                                   for log in checks[-1].glob(pattern % k)) if ran else []
+                    rows = [(line, text, 30, None, "[local-%02d]" % k)
+                            for log in paths for text in (_read_log_text(log),) if text is not None]
+                    parts += rows or [(line, "", 0, None, None)]
+            return check_failure_text(parts)
 
         principal_prompt = blueprintlib.principal_prompt(brief_tier, a.model, a.effort)
         # ship-queue: a step `dispatch --ship` queued gets dispatch's note for it (carry notes in and out, no next

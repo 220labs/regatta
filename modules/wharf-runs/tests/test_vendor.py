@@ -6062,6 +6062,7 @@ class VendorTests(SplitResumeCases, unittest.TestCase):
                          '  mkdir -p "$4"; printf "%s\\n" "FAILED main moved; use /finish to rebase before CI" > "$4/summary"; exit 1\n'
                          'fi\n'
                          'if [ -n "$CHECK_SUMMARY" ]; then mkdir -p "$4"; printf "$CHECK_SUMMARY" > "$4/summary"; printf "the log tail\\n" > "$4/01-suite.log"; printf "job\\tstep\\tFAIL the first CI log\\n" > "$4/ci-01.log"; printf "job\\tstep\\tFAIL the second CI log\\n" > "$4/ci-02.log"; fi\n'
+                         'if [ -n "$CHECK_FIX_LOGS" ]; then mkdir -p "$4"; for f in "$CHECK_FIX_LOGS"/*.log "$CHECK_FIX_LOGS"/*.failures "$CHECK_FIX_LOGS"/summary; do [ -f "$f" ] && cp "$f" "$4/"; done; fi\n'
                          'if [ -n "$CHECK_RC" ]; then exit "$CHECK_RC"; fi\n'
                          'if [ -n "$CHECK_DROP_VERDICTS" ]; then rm -f "$CHECK_DROP_VERDICTS"/*.review-*/verdict*; fi\n'
                          'if [ -n "$CHECK_FAIL_ONCE" ] && [ ! -f "$CHECK_FAIL_ONCE" ]; then touch "$CHECK_FAIL_ONCE"; exit 1; fi\n'
@@ -15661,6 +15662,508 @@ if sys.argv and sys.argv[0].endswith('run-vendor') and os.environ.get('LIMIT_AT'
         build2 = [json.loads(l) for l in self.audit.read_text().splitlines()][0]
         self.assertEqual((build2["relay"], build2["render_dir"]), ("", ""))
 
+
+
+class CheckFailureTextTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.launcher = v.common.load_source("failure_text_launcher", B / "run-vendor")
+
+    def text(self, *parts):
+        text = self.launcher.check_failure_text(parts)
+        self.assertLessEqual(len(text), 12000)
+        return text
+
+    def test_incident_layout_windows_tails_gaps_and_in_tail_match(self):
+        # Acceptance 1: 2,599-line Dec 25 layout with failures at 1231, 1234, 1235 in both CI (60) and local (30).
+        for tail, ci in ((60, True), (30, False)):
+            with self.subTest(ci=ci):
+                lines = ["ok case %04d" % i for i in range(2599)]
+                for idx, tag in ((1231, "FAIL one"), (1234, "FAIL two"), (1235, "FAIL three")):
+                    lines[idx] = tag
+                matches = [[1231, True], [1234, True], [1235, True]] if ci else None
+                text = self.text(("10:00 rc=1 0s suite", "\n".join(lines), tail, matches))
+                self.assertIn("\n".join(lines[1229:1238]), text)
+                self.assertNotIn("ok case 1228\n", text)
+                self.assertNotIn("ok case 1238\n", text)
+                self.assertIn("\n".join(lines[2599 - tail:]), text)
+                self.assertNotIn("ok case %04d\n" % (2599 - tail - 1), text)
+                self.assertEqual(text.splitlines().count("…"), 1)
+                self.assertLess(text.index("FAIL one"), text.index("FAIL three"))
+                self.assertLess(text.index("FAIL three"), text.index("ok case 2598"))
+                # Match inside the tail produces no duplicate line and no extra gap.
+                lines[2590] = "FAIL in tail"
+                matches2 = [[1231, True], [1234, True], [1235, True], [2590, True]] if ci else None
+                text2 = self.text(("10:00 rc=1 0s suite", "\n".join(lines), tail, matches2))
+                self.assertEqual(text2.count("FAIL in tail"), 1)
+                self.assertEqual(text2.splitlines().count("…"), 1)
+
+    def test_shared_matcher_passes_ansi_tabs_and_explicit_over_loose_flood(self):
+        # Acceptance 2: shell/unittest/300 ordinary PASS/500 Go PASS, ANSI, loose flood before explicit rows.
+        from check_ci import failure_line_indices
+        passes = (["ok error expected FAIL", "test_err (m.C) ... ok"]
+                  + ["PASS error case %03d" % i for i in range(300)]
+                  + ["    --- PASS: Test_error_%03d (0.00s)" % i for i in range(500)])
+        flood = ["error loose %03d " % i + "x" * 100 for i in range(180)]
+        explicit = ["\x1b[31mFAIL\tpkg/case\t2026-12-25T10:00:00Z shell explicit\x1b[0m",
+                    "--- FAIL: TestGoExplicit (0.01s)",
+                    "FAILED tests/test_a.py::test_explicit - AssertionError"]
+        log = "\n".join(passes + flood + explicit)
+        pairs = failure_line_indices(log)
+        self.assertEqual(len(pairs), 183)
+        self.assertTrue(all(not exp for _, exp in pairs[:180]))
+        self.assertTrue(all(exp for _, exp in pairs[180:]))
+        text = self.text(("10:00 rc=1 0s suite", log, 30, None))
+        for row in explicit:
+            self.assertIn(row, text)
+        self.assertNotIn("PASS error case", text)
+        self.assertNotIn("--- PASS: Test_error_497", text)
+        omitted = [int(n) for n in re.findall(r"\[(\d+) failure lines omitted\]", text)]
+        self.assertEqual(len(omitted), 1)
+        kept_loose = len(re.findall(r"^error loose \d+", text, re.M))
+        self.assertEqual(kept_loose + 3 + omitted[0], 183)
+        # Rendered in source order: kept loose lines appear before explicit lines at the end.
+        self.assertLess(text.index("error loose 000"), text.index("shell explicit"))
+
+    def test_overflow_sharing_compact_labels_giant_lines_unicode_and_many_logs(self):
+        # Acceptance 3: two 200-match logs with huge headings/tails share space and count omissions exactly.
+        logs = [["FAIL %s-%03d %s" % (name, i, "x" * 150) for i in range(200)] for name in ("a", "b")]
+        text = self.text(*[("10:00 rc=1 0s " + name + " — " + "h" * 5000, "\n".join(log + ["tail " + "y" * 12000]),
+                            30, None, "[local-%02d]" % idx) for idx, (name, log) in enumerate(zip(("a", "b"), logs), 1)])
+        for idx, name in enumerate(("a", "b"), 1):
+            self.assertIn("[local-%02d]" % idx, text)
+            kept = re.findall(r"^FAIL %s-(\d+) " % name, text, re.M)
+            self.assertGreater(len(kept), 1)
+            self.assertEqual(kept, sorted(kept))
+        omitted = [int(n) for n in re.findall(r"\[(\d+) failure lines omitted\]", text)]
+        self.assertEqual(len(omitted), 1)
+        self.assertEqual(omitted[0] + len(re.findall(r"^FAIL ", text, re.M)), 400)
+        self.assertNotIn("tail ", text)
+        # Huge context and tails cannot evict failures; non-oversized context and headings still fit.
+        ctx_log = "\n".join(["context " + "x" * 12000, "FAIL first", "context " + "x" * 12000,
+                             "ok middle", "ERROR: second", "tail " + "x" * 12000])
+        ctx_text = self.text(("rc=1 suite", ctx_log, 30, None))
+        self.assertIn("FAIL first", ctx_text)
+        self.assertIn("ERROR: second", ctx_text)
+        self.assertNotIn("failure lines omitted", ctx_text)
+        self.assertNotIn("context ", ctx_text)
+        # Giant first line shortened with "…" (present, not omitted) beside short second log; 7000-char line fits whole.
+        giant = self.text(("rc=1 first", "FAIL giant " + "é" * 24000, 30, None), ("rc=1 second", "FAIL short", 30, None))
+        self.assertIn("FAIL giant ", giant)
+        self.assertIn("…", giant)
+        self.assertIn("FAIL short", giant)
+        self.assertNotIn("failure lines omitted", giant)
+        whole = "FAIL large " + "λ" * 7000
+        whole_text = self.text(("rc=1 first", whole, 30, None), ("rc=1 second", "FAIL short", 30, None))
+        self.assertIn(whole, whole_text)
+        self.assertNotIn("failure lines omitted", whole_text)
+        # Many tiny logs: 256 fit whole with compact labels; 2000 admit in summary order and count skipped logs.
+        for count in (256, 2000):
+            with self.subTest(count=count):
+                many = [("10:00 rc=1 0s CI suite-%04d" % i, "FAIL short %04d" % i, 60, [[0, True]], "[ci-%02d]" % (i + 1))
+                        for i in range(count)]
+                m_text = self.text(*many)
+                if count == 256:
+                    self.assertEqual(len(re.findall(r"^FAIL short \d+$", m_text, re.M)), 256)
+                    self.assertNotIn("failure lines omitted", m_text)
+                else:
+                    admitted = len(re.findall(r"^\[ci-\d+\]$", m_text, re.M))
+                    omitted_n = sum(map(int, re.findall(r"\[(\d+) failure lines omitted\]", m_text)))
+                    self.assertGreater(admitted, 0)
+                    self.assertLess(admitted, count)
+                    self.assertEqual(admitted + omitted_n, count)
+
+    def test_no_match_unmatched_beside_match_and_excluded_omitted_matches(self):
+        # Acceptance 4: unmatched logs keep exact old heading + tail alone, bounded by 12,000, and beside a match.
+        self.assertEqual(self.text(), "\nThe check failed:\n(it left no summary)\n")
+        plain_log = "\n".join("ok passing error %d" % i for i in range(100))
+        local_only = self.text(("10:00 rc=1 3s suite", plain_log, 30, None), ("FAILED 0/1", "", 0, None))
+        self.assertEqual(local_only, "\nThe check failed:\n10:00 rc=1 3s suite\n"
+                         + "\n".join(plain_log.splitlines()[-30:]) + "\nFAILED 0/1\n")
+        ci_only = self.text(("10:00 rc=1 0s CI check", plain_log, 60, []), ("INTERRUPTED", "", 0, None))
+        self.assertEqual(ci_only, "\nThe check failed:\n10:00 rc=1 0s CI check\n"
+                         + "\n".join(plain_log.splitlines()[-60:]) + "\nINTERRUPTED\n")
+        # Huge unmatched log keeps the exact suffix fitting between wrapper and final newline.
+        huge = "\n".join("ok huge %03d " % i + "z" * 500 for i in range(60))
+        huge_text = self.text(("10:00 rc=1 0s CI check", huge, 60, []))
+        self.assertEqual(len(huge_text), 12000)
+        self.assertTrue(huge_text.endswith("ok huge 059 " + "z" * 500 + "\n"))
+        # Unmatched log beside a matched log with room keeps its exact usual form; empty/missing logs keep headings.
+        beside = self.text(("10:00 rc=1 0s CI matched", "FAIL broke\nok end", 60, [[0, True]]),
+                           ("10:00 rc=1 0s CI unmatched", plain_log, 60, []),
+                           ("10:00 rc=1 0s empty", "", 30, None),
+                           ("10:00 rc=1 0s missing", "", 0, None))
+        self.assertIn("10:00 rc=1 0s CI unmatched\n" + "\n".join(plain_log.splitlines()[-60:]), beside)
+        self.assertIn("10:00 rc=1 0s empty\n10:00 rc=1 0s missing\n", beside)
+        # Omitted matches are never restored as context or tail lines.
+        omitted_near = "\n".join(["FAIL first", "FAIL skipped-giant " + "x" * 13000, "ok neighbor", "FAIL later"])
+        near_text = self.text(("rc=1 suite", omitted_near, 30, None))
+        self.assertIn("FAIL first", near_text)
+        self.assertIn("FAIL later", near_text)
+        self.assertIn("ok neighbor", near_text)
+        self.assertNotIn("skipped-giant", near_text)
+        self.assertIn("[1 failure lines omitted]", near_text)
+
+    def test_overflowing_log_beside_unmatched_log_restores_heading_compact_and_tail(self):
+        # Acceptance 5: overflowing matched log beside an unmatched non-empty log exercises full-heading restoration,
+        # compact-label fallback with reverse-tail restoration from the end, and tight skip without overflowing.
+        unmatched = ["ok unmatched %02d " % i + "t" * 20 for i in range(40)]
+        # Room remains for full heading and full 30-line tail in usual form.
+        roomy = self.text(
+            ("10:00 rc=1 0s CI overflow", "FAIL first\nFAIL giant " + "x" * 13000, 60, [[0, True], [1, True]], "[ci-01]"),
+            ("10:00 rc=1 0s unmatched", "\n".join(unmatched), 30, [], "[local-01]"))
+        self.assertIn("FAIL first", roomy)
+        self.assertNotIn("FAIL giant", roomy)
+        self.assertIn("10:00 rc=1 0s unmatched\n" + "\n".join(unmatched[-30:]), roomy)
+        self.assertNotIn("ok unmatched 09 ", roomy)
+        self.assertIn("[1 failure lines omitted]", roomy)
+        # Tight room: long unmatched heading does not fit, so compact label and tail lines from the end are restored.
+        long_head = "10:00 rc=1 0s CI unmatched — " + "h" * 400
+        bulk = "FAIL bulk " + "b" * 11750
+        tight = self.text(
+            ("10:00 rc=1 0s CI overflow", bulk + "\nFAIL giant " + "x" * 13000, 60, [[0, True], [1, True]], "[ci-01]"),
+            (long_head, "\n".join(unmatched), 60, [], "[ci-02]"))
+        self.assertIn(bulk, tight)
+        self.assertIn("[ci-02]\n", tight)
+        self.assertNotIn(long_head, tight)
+        self.assertIn(unmatched[-1], tight)
+        self.assertNotIn(unmatched[0], tight)
+        self.assertIn("[1 failure lines omitted]", tight)
+        # No room even for compact label: unmatched log is skipped cleanly while omission count stays exact.
+        packed = "FAIL packed " + "p" * 11930
+        full = self.text(
+            ("10:00 rc=1 0s CI overflow", packed + "\nFAIL giant " + "x" * 13000, 60, [[0, True], [1, True]], "[ci-01]"),
+            (long_head, "\n".join(unmatched), 60, [], "[ci-02]"))
+        self.assertIn(packed, full)
+        self.assertNotIn("[ci-02]", full)
+        self.assertNotIn(unmatched[-1], full)
+        self.assertIn("[1 failure lines omitted]", full)
+
+    def test_failed_jobs_tail_gets_spare_room_before_a_cancelled_jobs(self):
+        # check_ci's red_rows lists cancelled jobs before failed ones; both tails together overflow the block.
+        def pad(tag):
+            return ["ok %s %02d " % (tag, i) + "x" * 170 for i in range(60)]
+        cancelled = ["##[error]The operation was canceled."] + pad("cancelled")
+        failed = ["FAIL real"] + pad("failed")
+        text = self.text(("10:00 rc=1 0s CI cut", "\n".join(cancelled), 60, [[0, True]], "[ci-01]"),
+                         ("10:00 rc=1 0s CI red", "\n".join(failed), 60, [[0, True]], "[ci-02]"))
+        self.assertGreater(len(re.findall(r"^ok failed ", text, re.M)), len(re.findall(r"^ok cancelled ", text, re.M)))
+        self.assertIn("ok failed 59", text)
+        self.assertIn("ok failed 10", text)
+        self.assertLess(text.index("operation was canceled"), text.index("FAIL real"))
+
+    def test_an_explicit_failures_context_goes_before_loose_noises(self):
+        noise = [row for i in range(60) for row in ("ok pad a%02d " % i + "x" * 40, "ok pad b%02d " % i + "x" * 40,
+                                                    "INFO retry after error %02d" % i, "ok pad c%02d " % i + "x" * 40,
+                                                    "ok pad d%02d " % i + "x" * 40)]
+        failure = ["FAIL: test_sum (t.Sums)", "-" * 40, "Traceback (most recent call last):", '  File "t.py", line 9',
+                   "    self.assertEqual(add(1, 1), 3)", "AssertionError: 2 != 3", "", "Ran 90 tests in 0.1s"]
+        # One log: every match fits, and only their context competes for the room.
+        one = self.text(("rc=1 noisy", "\n".join(noise + failure), 60, None))
+        self.assertIn("\n".join(failure), one)
+        self.assertNotIn("omitted", one)
+        # Two logs: the noisy last log's loose context never displaces the first one's explicit failure's.
+        clean = ["near one", "near two", "FAIL clean", "want 3", "got 2"] + ["ok %02d" % i for i in range(60)]
+        two = self.text(("rc=1 clean", "\n".join(clean), 30, None), ("rc=1 noisy", "\n".join(noise + failure), 30, None))
+        self.assertIn("\n".join(clean[:5]), two)
+
+    def test_logs_take_turns_at_context_room(self):
+        # A last log with loose matches alone keeps its crash's lines beside a first log full of explicit failures.
+        many = [row for i in range(120) for row in ("ok a%03d" % i, "ok b%03d" % i, "FAIL case %03d" % i,
+                                                    "want %03d " % i + "x" * 20, "got %03d " % i + "x" * 20)]
+        crash = ["Traceback (most recent call last):", '  File "tests/run.py", line 12, in <module>',
+                 "    import fixture_store", "ModuleNotFoundError: No module named 'fixture_store'"]
+        text = self.text(("rc=1 many", "\n".join(many), 30, None), ("rc=1 crash", "\n".join(crash), 30, None))
+        self.assertIn("\n".join(crash), text)
+        self.assertNotIn("omitted", text)
+        # A plain unittest failure in the first log keeps its lines beside a last log of loose noise.
+        failure = ["FAIL: test_sum (t.Sums)", "-" * 40, "Traceback (most recent call last):", '  File "t.py", line 9',
+                   "    self.assertEqual(add(1, 1), 3)", "AssertionError: 2 != 3"]
+        noise = [row for i in range(80) for row in ("ok a%02d " % i + "x" * 40, "ok b%02d " % i + "x" * 40,
+                                                    "INFO retry after error %02d" % i, "ok c%02d " % i + "x" * 40,
+                                                    "ok d%02d " % i + "x" * 40)]
+        text = self.text(("rc=1 unit", "\n".join(failure), 30, None), ("rc=1 noisy", "\n".join(noise), 30, None))
+        self.assertIn("\n".join(failure), text)
+
+    def test_verbose_pytest_passes_do_not_crowd_out_the_failure(self):
+        lines = ["tests/test_api.py::test_error_code_%03d PASSED [ 50%%]" % i for i in range(300)]
+        detail = ["    assert r == 3", "E       assert 2 == 3", "tests/test_api.py:9: AssertionError"]
+        text = self.text(("rc=1 pytest -v", "\n".join(lines + detail + ["FAILED tests/test_api.py::test_sum"]), 30, None))
+        self.assertIn("\n".join(detail), text)
+        self.assertNotIn("test_error_code_100", text)
+        self.assertNotIn("omitted", text)
+
+    def test_round1_oversized_middle_failure_keeps_first_later_omission_and_last_pass(self):
+        # Round 1 regression: 13,000- and 24,000-char middle failure with 3 passes either side and 100 trailing passes.
+        for size in (13000, 24000):
+            for tail, ci in ((30, False), (60, True)):
+                with self.subTest(size=size, ci=ci):
+                    lines = ["FAIL first", *["ok before %d" % i for i in range(3)],
+                             "FAIL oversized " + "x" * size, *["ok after %d" % i for i in range(3)],
+                             "FAIL later", *["ok trailing %d" % i for i in range(100)]]
+                    matches = [[0, True], [4, True], [8, True]] if ci else None
+                    text = self.text(("10:00 rc=1 0s suite", "\n".join(lines), tail, matches))
+                    self.assertIn("FAIL first", text)
+                    self.assertIn("FAIL later", text)
+                    self.assertLess(text.index("FAIL first"), text.index("FAIL later"))
+                    self.assertNotIn("FAIL oversized", text)
+                    self.assertIn("[1 failure lines omitted]", text)
+                    self.assertIn("ok trailing 99", text)
+
+
+class CheckFailureLogTests(unittest.TestCase):
+    """Offline end-to-end tests of run-vendor's check_failures() with real S1 gh byte capture and isolated fixtures."""
+    setUpClass = classmethod(VendorTests.setUpClass.__func__)
+    setUp = VendorTests.setUp
+    launch = VendorTests.launch
+    calls = VendorTests.calls
+    state = VendorTests.state
+
+    def ci_capture(self, raw_bytes=None, *, index=1, link="https://github.com/example/checks/actions/runs/10/job/20",
+                   api_jobs=None, api_logs=None):
+        """Run real check_ci.CI.failure_lines through a real gh script on PATH writing raw bytes."""
+        import check_ci
+        bin_dir = self.root / ("gh-bin-%d-%d" % (index, len(list(self.root.glob("gh-bin-*")))))
+        bin_dir.mkdir()
+        raw_path = bin_dir / "raw.bin"
+        if raw_bytes is not None:
+            raw_path.write_bytes(raw_bytes if isinstance(raw_bytes, bytes) else raw_bytes.encode("utf-8"))
+        api_path = bin_dir / "api.json"
+        api_path.write_text(json.dumps({"jobs": api_jobs or {}, "logs": api_logs or {}}))
+        gh = bin_dir / "gh"
+        gh.write_text(
+            "#!" + sys.executable + "\n"
+            "import json, pathlib, sys\n"
+            "a = sys.argv[1:]\n"
+            "raw = pathlib.Path(%r)\n"
+            "api = json.loads(pathlib.Path(%r).read_text())\n"
+            "if a[:2] == ['run', 'view'] and '--log-failed' in a:\n"
+            "    if raw.exists():\n"
+            "        sys.stdout.buffer.write(raw.read_bytes()); sys.exit(0)\n"
+            "    sys.stderr.write('failed to get run log\\n'); sys.exit(1)\n"
+            "if a[:1] == ['api']:\n"
+            "    ep = next(x for x in a[1:] if not x.startswith('-'))\n"
+            "    for jid, body in api['logs'].items():\n"
+            "        if ep.endswith('/actions/jobs/' + jid + '/logs'):\n"
+            "            sys.stdout.write(body); sys.exit(0)\n"
+            "    for jid, job in api['jobs'].items():\n"
+            "        if ep.endswith('/actions/jobs/' + jid):\n"
+            "            sys.stdout.write(json.dumps(job)); sys.exit(0)\n"
+            "sys.stderr.write('unexpected gh ' + repr(a) + '\\n'); sys.exit(2)\n" % (str(raw_path), str(api_path)))
+        gh.chmod(0o755)
+        out = self.root / ("ci-out-%d-%d" % (index, len(list(self.root.glob("ci-out-*")))))
+        out.mkdir()
+        env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ.get("PATH", ""))
+        with patch.dict(os.environ, env, clear=True):
+            ci = check_ci.CI(self.wt, out, 1, False)
+            ci.slug = "example/checks"
+            summary = ci.failure_lines({"name": "ci-check", "link": link}, index)
+        return summary, out / ("ci-%02d.log" % index), out / ("ci-%02d.failures" % index)
+
+    def fix_log(self, files, summary_text, **extra_env):
+        folder = self.root / ("check-logs-%d" % len(list(self.root.glob("check-logs-*"))))
+        folder.mkdir()
+        (folder / "summary").write_text(summary_text, encoding="utf-8")
+        for name, val in files.items():
+            dst = folder / name
+            if isinstance(val, Path):
+                shutil.copyfile(val, dst)
+            elif isinstance(val, list):
+                dst.write_text("\n".join(val) + "\n", encoding="utf-8")
+            else:
+                dst.write_text(val, encoding="utf-8")
+        r = self.launch(CLEAN_REVIEWS="1", CHECK_RC="1", CHECK_FIX_LOGS=str(folder), **extra_env)
+        self.assertEqual(self.state()["outcome"], "cap", r.stdout + r.stderr)
+        fix = [c["prompt"] for c in self.calls() if c["mode"] == "resume"][0]
+        body = fix.split("The check failed:\n", 1)[1]
+        self.assertLessEqual(len("\nThe check failed:\n" + body), 12000)
+        return body
+
+    def _incident_lines(self):
+        lines = ["ok leading %04d" % i for i in range(2599)]
+        for idx, tag in ((1231, "FAIL buried-alpha"), (1234, "FAIL buried-beta"), (1235, "FAIL buried-gamma")):
+            lines[idx] = tag
+        return lines
+
+    def test_g2_incident_layout_ci_buried_failures_reach_resumed_prompt(self):
+        # G2: 2,599-line CI log with 3 failures at 1231, 1234, 1235 absent from heading.
+        stamp = "job\tstep\t2026-12-25T10:00:00Z "
+        raw_lines = self._incident_lines()
+        _, log_p, idx_p = self.ci_capture("\n".join(stamp + s for s in raw_lines) + "\n")
+        self.assertEqual(json.loads(idx_p.read_text()), [[1231, True], [1234, True], [1235, True]])
+        heading = "10:00 rc=1 0s CI check — 3 failures in suite"
+        body = self.fix_log({"ci-01.log": log_p, "ci-01.failures": idx_p}, heading + "\nFAILED 0/1 CI checks passed\n")
+        after_heading = body.split(heading + "\n", 1)[1]
+        plain = re.sub(r"job\tstep\t2026-12-25T10:00:00Z ", "", after_heading)
+        self.assertIn("\n".join(raw_lines[1229:1238]), plain)
+        self.assertIn("\n".join(raw_lines[2539:]), plain)
+        self.assertNotIn("ok leading 2538\n", plain)
+        self.assertEqual(plain.splitlines().count("…"), 1)
+
+    def test_g2_incident_layout_local_buried_failures_reach_resumed_prompt(self):
+        raw_lines = self._incident_lines()
+        l_head = "10:00 rc=1 3s bash suite.sh"
+        l_body = self.fix_log({"01-suite.log": raw_lines}, l_head + "\nDONE 0/1\n")
+        l_after = l_body.split(l_head + "\n", 1)[1]
+        self.assertIn("\n".join(raw_lines[1229:1238]), l_after)
+        self.assertIn("\n".join(raw_lines[2569:]), l_after)
+        self.assertNotIn("ok leading 2568\n", l_after)
+        self.assertEqual(l_after.splitlines().count("…"), 1)
+
+    def test_round2_second_tab_field_cr_continuation_reaches_resumed_prompt(self):
+        stamp = "job\tstep\t2026-12-25T10:00:00Z "
+        r2_diag = "case.py:14\tAssertionError\twrong value"
+        r2_lines = ([stamp + "FAIL earlier case"]
+                    + [stamp + "ok error expected %d" % i for i in range(200)]
+                    + [stamp + "before diag", stamp + "10%\r" + r2_diag, stamp + "after diag"]
+                    + [stamp + "ok trailing %d" % i for i in range(100)])
+        summary2, log2, idx2 = self.ci_capture("\n".join(r2_lines) + "\n")
+        self.assertEqual(json.loads(idx2.read_text()), [[0, True], [203, False]])
+        head2 = "10:00 rc=1 0s CI check — " + summary2.replace("\n", " ")
+        body2 = self.fix_log({"ci-01.log": log2, "ci-01.failures": idx2}, head2 + "\nFAILED 0/1 CI checks passed\n")
+        after2 = body2.split("\n", 1)[1]
+        for expected in ("FAIL earlier case", "before diag", r2_diag, "after diag", "ok trailing 99"):
+            self.assertIn(expected, after2)
+        self.assertLess(after2.index("FAIL earlier case"), after2.index(r2_diag))
+        self.assertNotIn("failure lines omitted", body2)
+
+    def test_g1_round3_two_cr_continuations_reach_resumed_prompt(self):
+        # Round 3 / G1: two consecutive CR continuations with identical first field and timestamp third field.
+        stamp = "job\tstep\t2026-12-25T10:00:00Z "
+        d1 = "case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 1"
+        d2 = "case.py:14\tAssertionError\t2026-12-25T11:00:00Z observed 2"
+        r3_lines = ([stamp + "FAIL earlier case"]
+                    + [stamp + "ok error expected %d" % i for i in range(200)]
+                    + [stamp + "before pair", stamp + "10%\r" + d1 + "\r" + d2, stamp + "after pair"]
+                    + [stamp + "ok trailing %d" % i for i in range(100)])
+        _, log3, idx3 = self.ci_capture("\n".join(r3_lines) + "\n")
+        self.assertEqual(json.loads(idx3.read_text()), [[0, True], [203, False], [204, False]])
+        head3 = "10:00 rc=1 0s CI check — 3 matches"
+        body3 = self.fix_log({"ci-01.log": log3, "ci-01.failures": idx3}, head3 + "\nFAILED 0/1 CI checks passed\n")
+        after3 = body3.split(head3 + "\n", 1)[1]
+        for expected in ("FAIL earlier case", "before pair", d1, d2, "after pair", "ok trailing 99"):
+            self.assertIn(expected, after3)
+        self.assertLess(after3.index(d1), after3.index(d2))
+        self.assertNotIn("failure lines omitted", body3)
+
+    def test_u2028_crlf_later_job_and_api_fallback_reach_resumed_prompt(self):
+        # U+2028 in payload before failure, CRLF endings, job named "FAIL suite" without groups, and tabbed API fallback.
+        raw = ("FAIL suite\tstep\t2026-12-25T10:00:00Z ok line\u2028second half\r\n"
+               + "FAIL suite\tstep\t2026-12-25T10:00:00Z before u2028 fail\r\n"
+               + "FAIL suite\tstep\t2026-12-25T10:00:00Z FAIL after u2028\r\n"
+               + "FAIL suite\tstep\t2026-12-25T10:00:00Z after u2028 fail\r\n"
+               + "".join("FAIL suite\tstep\t2026-12-25T10:00:00Z ok tail %d\r\n" % i for i in range(100)))
+        _, log1, idx1 = self.ci_capture(raw.encode("utf-8"), index=1)
+        self.assertEqual(json.loads(idx1.read_text()), [[3, True]])
+        api_fail = "FAIL tabbed\tfield\t2026-12-25T10:00:00Z api body"
+        api_body = "\n".join(["before api", api_fail, "after api"] + ["ok api %d" % i for i in range(100)]) + "\n"
+        _, log2, idx2 = self.ci_capture(
+            None, index=2, api_jobs={"20": {"id": 20, "name": "api-suite", "conclusion": "failure"}},
+            api_logs={"20": api_body})
+        self.assertEqual(json.loads(idx2.read_text()), [[2, True]])
+        # Two failed CI rows around a passing CI row map to ci-01 and ci-02.
+        summary = ("10:00 rc=1 0s CI first\n10:00 rc=0 0s CI green\n"
+                   "10:00 rc=1 0s CI second\nFAILED 1/3 CI checks passed\n")
+        body = self.fix_log({"ci-01.log": log1, "ci-01.failures": idx1, "ci-02.log": log2, "ci-02.failures": idx2}, summary)
+        self.assertIn("FAIL after u2028", body)
+        self.assertIn(api_fail, body)
+        self.assertNotIn("CI green", body)
+        self.assertLess(body.index("FAIL after u2028"), body.index(api_fail))
+
+    def test_missing_or_invalid_ci_index_falls_back_to_heading_and_tail(self):
+        # Missing, corrupt JSON, and out-of-range ci-NN.failures each fall back to heading + 60-line tail.
+        def mk(tag):
+            return ["FAIL buried-%s" % tag] + ["ok %s %02d" % (tag, i) for i in range(80)]
+        body = self.fix_log(
+            {"ci-01.log": mk("missing"),
+             "ci-02.log": mk("corrupt"), "ci-02.failures": "{bad json",
+             "ci-03.log": mk("range"), "ci-03.failures": "[[999, true]]"},
+            "10:00 rc=1 0s CI one\n10:00 rc=1 0s CI two\n10:00 rc=1 0s CI three\nFAILED 0/3 CI checks passed\n")
+        for tag in ("missing", "corrupt", "range"):
+            self.assertNotIn("FAIL buried-" + tag, body)
+            self.assertIn("ok %s 20" % tag, body)
+            self.assertNotIn("ok %s 19" % tag, body)
+
+    def test_local_input_failure_beside_green_ci_reaches_resumed_prompt(self):
+        # Acceptance 5: green CI + passing local-01 + failing local-02 buried failure.
+        buried = (["ok lead %d" % i for i in range(100)] + ["near before", "FAIL local input", "near after"]
+                  + ["ok tail %d" % i for i in range(100)])
+        body = self.fix_log(
+            {"local-01-first.log": ["ok passing error"], "local-02-second.log": buried},
+            "10:00 rc=0 0s CI check\n10:00 rc=0 1s python3 first.py\n"
+            "10:00 rc=1 3s python3 second.py\nFAILED 2/3 checks passed\n")
+        self.assertIn("near before\nFAIL local input\nnear after", body)
+        self.assertNotIn("ok passing error", body)
+
+    def test_red_ci_overflow_with_local_inputs_missing_tool_and_missing_log(self):
+        # Acceptance 5: overflowing red CI + missing-tool row skipped + passing local-01 + failing local-02 + missing log.
+        big_ci = ["job\tstep\t2026-12-25T10:00:00Z FAIL ci-%03d %s" % (i, "x" * 100) for i in range(160)]
+        _, ci_log, ci_idx = self.ci_capture("\n".join(big_ci) + "\n")
+        body = self.fix_log(
+            {"ci-01.log": ci_log, "ci-01.failures": ci_idx,
+             "local-01-pass.log": ["ok pass"], "local-02-second.log": ["before local", "FAIL second local", "after local"]},
+            "10:00 rc=1 0s CI red\n10:00 rc=127 0s foo — this Mac has no foo\n"
+            "10:00 rc=0 1s python3 first.py\n10:00 rc=1 2s python3 second.py\n"
+            "10:00 rc=1 1s python3 missing.py\nFAILED 1/5 checks passed\n")
+        self.assertIn("FAIL ci-000", body)
+        self.assertIn("FAIL second local", body)
+        self.assertIn("failure lines omitted", body)
+
+    def test_review_verdicts_stay_outside_the_check_block_bound(self):
+        # Third check_failures() call site (after review verdicts): review text stays outside the 12,000-char bound.
+        folder = self.root / "verdict-logs"
+        folder.mkdir()
+        (folder / "summary").write_text("10:00 rc=1 0s bash suite.sh\nFAILED 0/1\n")
+        (folder / "01-suite.log").write_text("\n".join("FAIL v-%03d %s" % (i, "x" * 100) for i in range(160)) + "\n")
+        r = self.launch(CHECK_RC="1", CHECK_FIX_LOGS=str(folder))
+        self.assertEqual(self.state()["outcome"], "cap", r.stdout + r.stderr)
+        fix = [c["prompt"] for c in self.calls() if c["mode"] == "resume"][0]
+        before_check, check_body = fix.split("\nThe check failed:\n", 1)
+        self.assertIn("bad result", before_check)
+        self.assertLessEqual(len("\nThe check failed:\n" + check_body), 12000)
+        self.assertIn("FAIL v-000", check_body)
+        self.assertIn("failure lines omitted", check_body)
+
+    def test_negative_rc_ci_local_input_alone_reaches_resumed_prompt(self):
+        # Signal-killed CI local input (negative rc from subprocess.Popen) keeps its command row and local-01-*.log.
+        body = self.fix_log(
+            {"local-01-first.log": ["ok lead", "FAIL killed by signal"]},
+            "10:00 rc=0 0s CI check\n10:00 rc=-9 2s python3 first.py\n"
+            "FAILED 1/2 checks passed (local inputs included)\n")
+        self.assertIn("10:00 rc=-9 2s python3 first.py", body)
+        self.assertIn("FAIL killed by signal", body)
+        self.assertLess(body.index("10:00 rc=-9 2s python3 first.py"), body.index("FAIL killed by signal"))
+
+    def test_negative_rc_ci_local_input_keeps_subsequent_local_logs_aligned(self):
+        # Timed-out/killed CI local input (rc=-15) increments k so local-02-*.log stays aligned under the second input.
+        body = self.fix_log(
+            {"local-01-first.log": ["first log line", "FAIL in first"],
+             "local-02-second.log": ["second log line", "FAIL in second"]},
+            "10:00 rc=0 0s CI check\n10:00 rc=-15 1800s python3 first.py\n"
+            "10:00 rc=1 2s python3 second.py\nFAILED 1/3 checks passed (local inputs included)\n")
+        expected = ("10:00 rc=-15 1800s python3 first.py", "FAIL in first",
+                    "10:00 rc=1 2s python3 second.py", "FAIL in second")
+        for token in expected:
+            self.assertIn(token, body)
+        order = [body.index(token) for token in expected]
+        self.assertEqual(order, sorted(order), body)
+
+    def test_overflowing_ci_beside_unmatched_log_reaches_resumed_prompt(self):
+        # Acceptance 5 end-to-end: overflowing red CI log beside an unmatched non-empty CI log in run-vendor.
+        stamp = "job\tstep\t2026-12-25T10:00:00Z "
+        ci_lines = [stamp + "FAIL ci-first", stamp + "FAIL ci-giant " + "x" * 13000, stamp + "FAIL ci-later"]
+        _, ci_log, ci_idx = self.ci_capture("\n".join(ci_lines) + "\n", index=1)
+        unmatched = ["ok passing %02d" % i for i in range(80)]
+        body = self.fix_log(
+            {"ci-01.log": ci_log, "ci-01.failures": ci_idx,
+             "ci-02.log": unmatched, "ci-02.failures": "[]"},
+            "10:00 rc=1 0s CI red\n10:00 rc=1 0s CI unmatched\nFAILED 0/2 CI checks passed\n")
+        self.assertIn("FAIL ci-first", body)
+        self.assertIn("FAIL ci-later", body)
+        self.assertNotIn("FAIL ci-giant", body)
+        self.assertIn("10:00 rc=1 0s CI unmatched\n" + "\n".join(unmatched[-60:]), body)
+        self.assertNotIn("ok passing 19\n", body)
+        self.assertIn("[1 failure lines omitted]", body)
 
 
 class _TwoEnds:

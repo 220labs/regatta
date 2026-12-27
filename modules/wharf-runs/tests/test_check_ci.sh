@@ -1377,6 +1377,12 @@ sys.exit(int(os.environ.get('GATE_RC', '0')))
         self.assertTrue(m.failure_line('--- PASS: TestError (0.00s)'))
         self.assertEqual(m.excerpt_failure('  --- PASS: TestError (0.00s)'), (False, False))
         self.assertEqual(m.excerpt_failure('ok error expected FAIL'), (False, False))
+        for line in ('tests/test_a.py::test_error PASSED', 'tests/test_a.py::test_error[a b] PASSED   [  9%]',
+                     'PASSED tests/test_a.py::test_error', '[gw0] [ 10%] PASSED tests/test_a.py::test_error'):
+            self.assertEqual(m.excerpt_failure(line), (False, False), line)
+            self.assertTrue(m.failure_line(line), line)
+        self.assertEqual(m.excerpt_failure('FAILED tests/test_a.py::test_x - expected PASSED'), (True, True))
+        self.assertEqual(m.excerpt_failure('tests/test_a.py::test_error FAILED [  9%]'), (True, False))
         self.assertEqual(m.excerpt_failure('test_error (m.C.test_error) ... ok'), (False, False))
         self.assertEqual(m.excerpt_failure('\x1b[32m  PASS error ok\x1b[0m'), (False, False))
         for line in ('  FAIL a shell case', 'not ok 2 bad', 'ERROR: test_bad (m.C)',

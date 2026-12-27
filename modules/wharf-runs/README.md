@@ -1867,7 +1867,13 @@ after their parent exits. A repo with no CI road for the checkout
 (a confidential scope, no CI line) runs its line, with no headroom gate
 for a builder, and on that road the omitted commands are reported as skipped and
 never remembered as passed.
-A red CI's fix turn gets each failing context's line and its `ci-<n>.log` tail; a
+A red check's fix turn gets each failing command's line, its log's matched failure lines with two lines of context on
+either side (from `ci-<n>.failures` for CI logs, falling back to the tail when absent or invalid, and `check_ci.py`'s
+matcher for `NN-*.log` and `local-NN-*.log`), and its tail (60 lines for CI, 30 for local logs), with `…` marking gaps.
+The 12,000-character check-block limit shares space across failing logs, prioritizes explicit failures over loose matches
+ahead of context and tails (explicit failures' context first, and the last logs' first, as a cancelled job's row comes
+before a failed one's), and counts omitted failure lines. On overflow a log may carry only a short label such as
+`[ci-01]`, and an unmatched log or a command with no log shows only where room is left. A
 conflict merging main, or a head moved under the wait, holds the run instead. A launcher
 records its own PID across review gaps, a separate turn PID, the thread,
 provider tokens and the final outcome. Pre-flight failure returns a claimed
