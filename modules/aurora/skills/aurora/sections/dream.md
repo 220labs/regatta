@@ -92,9 +92,10 @@ Then read:
 
 ## 3. Write the proposal — one file, nothing else (bar scratch copies outside the vault)
 
-For **every memory file a proposed diff deletes**, run
+For **every memory file a proposed diff deletes**, account for all its material before writing the deletion.
+When a destination replaces it, run
 `<module>/bin/memory-diff <memory file> <file with proposed text> --destination <destination rule path>`
-before writing the deletion.
+and follow the exit rules below; with no destination, follow **No rule replaces it** below.
 Compare the original memory against the rule text after the proposed promotion: materialise that
 text in a file inside a new folder from `mktemp -d` (memory text is personal, and that folder is its owner's alone; remove it
 after the comparison where the run may) if it is not on disk yet (never under `<vault>` or a checkout:
@@ -107,12 +108,16 @@ meaning; a pointer-only memory may retire too. Exit 1 prints each sentence, bull
 words the destination lacks: propose a **trim** keeping all those parts and their needed context,
 with the project's `MEMORY.md` index line kept. Retain unmatched headings as context in the trim.
 If the trim needs the owner's choice, propose keeping
-the whole memory and list every unmatched part for that choice. Exit 2 or a missing tool:
+the whole memory and list every unmatched part for that choice. The owner may approve retiring
+those listed parts instead of keeping them; an approval given before they were listed does not cover them.
+Exit 2 or a missing tool:
 propose keeping the file and its index line, with the comparison failure listed.
 **No rule replaces it** (stale, contradicted, or about work that is over): there is no destination to
-compare with, so the whole memory is unmatched. List every sentence, bullet and heading of it, with the reason to
-retire it, and ask; the owner's approval (A, or B with a note) of an item that lists those parts deletes the file and its index
-line. Until then the file stays.
+compare with, so the whole memory is unmatched. List every part of it, as
+`<module>/bin/memory-diff <memory file> /dev/null` prints them (the frontmatter `description` is one), but those an earlier
+`<vault>/dreams/*-embark.md` records as settled, unless something new speaks against them; give the reason to retire it, and ask; the owner's approval of retiring them, given to an item that lists those parts, deletes the file and its
+index line, once `/embark` confirms that every currently unmatched part was listed and approved. With or without a
+destination, an approval of only some parts trims those: every other part stays in the file, with its index line.
 Do not silently delete any unmatched material. Dates, numbers and exemptions count as content;
 word presence alone does not prove the rule means the same thing. `/embark` repeats this check
 against the approved text, since it may differ from this proposal.
@@ -178,8 +183,9 @@ the classifier archived this week>
 <one block per correction: quotes, sessions, the mechanism, where it would live, effort>
 
 ## Memory clean-up
-<per project: merge / retire / trim / move-to-rules; each deleted memory's comparison, destination,
-exit code and every unmatched part, kept in the file with its index line or listed for the owner>
+<per project: merge / retire / trim / move-to-rules; each deletion's destination comparison and exit
+code, or its no-destination retirement reason and whole memory as unmatched; each unmatched
+part kept in the file, with its index line, until the owner approves retiring it in an item that lists it>
 
 ## Inbox
 <item → destination>

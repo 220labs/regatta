@@ -6,6 +6,13 @@
   deleted while it reads. Seven linked logins read each file seven times, which took a scope's `evolve open` past its 180 s
   limit, and a file Claude Code's 30-day sweep removed in the meantime ended the read. One that is there and does not read
   still fails it.
+- Dream and embark clarify memory retirement (embark-memory-diff D1-B): compare every deletion
+  that has a destination; with none, list the whole memory and its retirement reason as unmatched.
+  Delete the file and index line only when the owner's answer covers the currently unmatched parts;
+  approval given before those parts were listed does not cover them. With or without a
+  destination, an approval of only some of the parts trims those and keeps the rest. An answer is read by
+  its item's own options, a note that names only what to keep retires the others, and what would be a guess
+  deletes nothing. `memory-diff <memory> /dev/null` lists the parts of a memory no rule replaces.
 - `evolve coverage` judges a host that pushes its transcripts here (no `wharf/transcript-mirror` line names it) by its last
   whole push while its mirror folder holds a copy of the last 8 days, stale past 24 h; `week-digest` says `pushed` for it, and names it beside
   the pulled hosts at 0 sessions too. The JSON keys are as they were (mirror-push-split S6).

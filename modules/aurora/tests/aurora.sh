@@ -1004,6 +1004,22 @@ check $? 0 "    /embark reads a left-out dream item's answer where its pointer l
 # A memory no rule replaces retires on the owner's answer to its listed parts, in both texts (embark-memory-diff D1-B).
 grep -q '^\*\*No rule replaces it\*\*' "$D/skills/aurora/sections/dream.md" && grep -q 'No rule replaces the memory (no destination)' "$D/skills/embark/SKILL.md"
 check $? 0 "    a memory no rule replaces is listed whole and retires on that item's answer (dream and embark)"
+grep -q 'every currently unmatched part was listed and approved, and the note keeps nothing in the file: delete' "$D/skills/embark/SKILL.md" && grep -q 'every currently unmatched part was listed and approved' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    a retirement needs every currently unmatched part listed and approved (dream and embark)"
+grep -q 'only some were: trim' "$D/skills/embark/SKILL.md" && grep -q 'an approval of only some parts trims those' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    an approval of only some parts trims those and keeps the rest (dream and embark)"
+grep -q 'it approves every listed part its note does not keep, change or question' "$D/skills/embark/SKILL.md"
+check $? 0 "    a note that names only an exception approves retiring the other listed parts (embark)"
+grep -q '("B — just the first two") approves only that' "$D/skills/embark/SKILL.md"
+check $? 0 "    a note that names the parts to retire approves only those (embark)"
+grep -q "Read the answer by what that item's own options say, never by" "$D/skills/embark/SKILL.md" && grep -q 'What you would have to guess at is not approved' "$D/skills/embark/SKILL.md"
+check $? 0 "    an answer is read by its item's options, and a guess never deletes (embark)"
+grep -q 'compare it with `/dev/null`' "$D/skills/embark/SKILL.md" && grep -q 'memory-diff <memory file> /dev/null' "$D/skills/aurora/sections/dream.md"
+check $? 0 "    a memory no rule replaces has its parts listed by the tool (dream and embark)"
+grep -q 'Take out of the `description` only what the owner approved retiring' "$D/skills/embark/SKILL.md"
+check $? 0 "    a trim never drops what the description says without approval (embark)"
+grep -q "record each part the owner's note keeps or changes as settled, never as a question again" "$D/skills/embark/SKILL.md"
+check $? 0 "    a part the owner's note keeps is not asked about again (embark)"
 cat > "$T/subsec.py" <<'PYS'
 import sys
 import importlib.util

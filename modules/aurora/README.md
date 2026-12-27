@@ -109,8 +109,8 @@ Two relative destination paths must match exactly; a relative pointer may match 
 absolute destination path.
 This catches omitted detail, not changes of meaning using the same words: `on` for `off` (`on` and `in` are never compared), a
 comparison before a word or split from its number by Markdown, and symbols or emoji alone are left to the reading. A spelled-out date and a number's separate unit are compared
-word by word, so their pieces may stand apart in the rule; a wrapped number Markdown reads as a list marker is not compared. A trim keeps unmatched
-parts, their context and the project's `MEMORY.md` index line; the memo lists the comparison. A memory no
+word by word, so their pieces may stand apart in the rule; a wrapped number Markdown reads as a list marker is not compared. A trim keeps the unmatched
+parts the owner did not approve retiring, their context and the project's `MEMORY.md` index line; the memo lists the comparison. A memory no
 rule replaces has nothing to compare with: it is listed whole, and retires only on the owner's approval of that list.
 
 `bash tests/check.sh` — tonight's plan, the refusals, the peers missing, the skills' commands

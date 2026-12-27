@@ -78,7 +78,7 @@ section.
 
 ## 4. Apply
 
-- Approved dream items (the answer A, or B with the owner's note): apply the diffs exactly. A diff in the layer, or in the vault outside its
+- Approved dream items (the chosen option applies the change: A on a P-item, or its B with the owner's note): apply the diffs exactly. A diff in the layer, or in the vault outside its
   records (`me/`, `routines/`, `AGENTS.md`, `sparks.json`… — everything not in `in_place` of its
   `.claude/workflow.json`), goes into a worktree: `<regatta> knowledge-commit
   <layer-name|vault-name> --open embark-<date>` prints its path, and every such file is edited
@@ -87,27 +87,45 @@ section.
   and, for the vault's `me/`, the same check with the vault's override pointed at `<the vault
   worktree's path>` (the variable atlas's `vault` key names). A diff to a vault record
   (`memory/`, `bulletin.md`, `inbox/`…) is applied in place.
-- Before applying **every memory-file deletion**, repeat the dream's comparison against the actual
-  approved destination text, before changing the memory or its project's `MEMORY.md` index:
+- Before applying **every memory-file deletion**, account for all its material before changing the
+  memory or its project's `MEMORY.md` index. When a destination replaces it, repeat the dream's
+  comparison against the actual approved destination text:
   `<base directory>/../../bin/memory-diff <memory file> <file with approved text> --destination <destination rule path>`.
   Use the approved rule in its worktree, including the owner's edits; for a merge use the surviving
   memory as the destination. If a rule is still only a proposed diff, materialise its resulting text
   in a file inside a new folder from `mktemp -d` first (memory text is personal, and that folder is its owner's alone; remove it after the comparison), never under the vault or a checkout. `--destination` names the rule's original logical path (the primary-checkout
   absolute path for an absolute pointer, or its knowledge-root relative path), even when the text
   comes from scratch or a worktree. Never compare against the diff itself or an older live rule.
-  Exit 0: read both texts to confirm they mean the same thing, then retire the file and remove its
-  index line (a pointer-only memory may retire too). Exit 1: each printed sentence, bullet or heading contains
-  content words the destination lacks. Replace the deletion with a **trim** retaining those parts
+  Exit 0: read both texts to confirm they mean the same thing, then, unless the owner's note keeps a part in
+  the file (below), retire the file and remove its index line (a pointer-only memory may retire too). Exit 1: each printed sentence, bullet or heading contains
+  content words the destination lacks. Unless the owner approved retiring them (below), replace the deletion with a **trim** retaining those parts
   and their needed context (including unmatched headings), keep the index line, and list the memory, destination and every unmatched
   part (each opening with its `<path>:<line>:`, never its own text, which could read as a D-item) under "Memory clean-up" in the vault's copy of the memo (`dreams/<date>-embark.md`), never
   regatta's view, with the applied outcome. If a trim needs a decision, leave
   the whole file and its index line in place and list the parts in that vault copy for the owner. Exit 2 or a missing
   tool: keep the file and index line and list why the comparison could not
-  run. No rule replaces the memory (no destination): the whole memory is unmatched. Where the owner's approval
-  (A, or B with a note) was given to an item that lists those parts, and the file still holds only them, delete the file and its index line; otherwise
-  keep both and list every part in that vault copy for the owner's answer. The same approval settles a listed
-  unmatched part of a memory that has a destination. An approval given before the parts were listed
-  never discards unmatched material. This word-presence
+  run. No rule replaces the memory (no destination): compare it with `/dev/null`, which prints every part it has;
+  the whole memory is unmatched.
+
+  **What the owner approved.** With or without a destination, only the owner's approval of retiring the unmatched
+  parts settles them, given to an item that lists those parts. Read the answer by what that item's own options say, never by
+  its letter: B applies an edit on one item and keeps the file on another. Where the chosen option retires the parts, as written or edited,
+  it approves every listed part its note does not keep, change or question ("B — keep the third"), in the memories that option retires; a note that names what to retire
+  ("B — just the first two") approves only that. **What you would have to guess at is not approved**: an edit asked for but not
+  given (a B alone), a position that may count memories or parts, a doubt, a condition not yet met. A part the note keeps stays in the file (a trim, as below) even where the destination
+  has its words, after an exit 0 too. Judge part by part, on what is unmatched now (with a destination, after the repeated
+  comparison and a reading for meaning):
+  - every currently unmatched part was listed and approved, and the note keeps nothing in the file: delete it and its index line;
+  - only some were: trim. Drop the listed and approved parts, and keep the others with their needed context, the frontmatter
+    and the index line, that line reworded to what is kept. Take out of the `description` only what the owner approved retiring;
+    where nothing is left of it, it names what is kept;
+  - none was: with a destination, follow exit 1 above; with none, keep the file and its index line.
+
+  Rewrite a part the note changes as it says, and correct the `description` and index line where they state the old fact.
+  In that vault copy, record each part the owner's note keeps or changes as settled, never as a question again. List for the
+  owner's answer, with the reason for retirement, only the parts left.
+
+  An approval given before the parts were listed never discards unmatched material. This word-presence
   check retains dates, numbers and exemptions; it does not prove semantic equivalence.
 - Approved mechanisms: small ones (a check, a rule turned into a hook) are built now if they
   fit in the sitting's remaining budget; the rest go through `<todo-md> route <that project's checkout>`
