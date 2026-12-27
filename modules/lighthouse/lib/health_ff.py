@@ -303,13 +303,40 @@ def _drop_merge_leftovers(porcelain_z: str) -> str:
     return "\0".join(kept)
 
 
+def _drop_session_worktrees(repo, porcelain_z):
+    """Drop the untracked session worktree folder from `status --porcelain -z`, where a repo's own ignore rules do
+    not name it; None when git cannot list what else `.claude` holds. The answer is filtered and no ignore rule is
+    written: git overwrites or deletes an ignored file in a fast-forward but refuses over an untracked one, so
+    session work survives a tip that adds something there, and an Antigravity turn in a sibling worktree reads any
+    change under .git/info as tampering (the landing review, 2026-12-27)."""
+    kept, skip = [], False
+    for item in porcelain_z.split("\0"):
+        if skip:
+            kept.append(item)
+            skip = False
+            continue
+        if item.startswith("?? .claude/worktrees/"):
+            continue
+        if item == "?? .claude/":   # nothing in it is tracked, so status names the parent alone: list the rest
+            rest = git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--directory",
+                       "--no-empty-directory", "--exclude=/.claude/worktrees/", "--", ".claude")
+            if rest.returncode:
+                return None
+            kept += ["?? " + name for name in rest.stdout.split("\0") if name]
+            continue
+        kept.append(item)
+        if len(item) > 3 and (item[0] in "RC" or item[1] in "RC"):
+            skip = True
+    return "\0".join(kept)
+
+
 def gated_dirt(repo):
     """Dirt that keeps main from a fast-forward: sync.py's gated_dirt, so dirt under a repo's
     in_place records does not stop it (the owner's D3, 2026-09-29: git refuses a fast-forward
     that would overwrite a dirty file by itself), as health's bash `ff` did. Untracked root-level
     `.merge_file_XXXXXX` git merge leftovers are dropped with sync.py loaded and without it (and
-    never deleted). Without wharf's sync.py any other dirt stops it; None when the status cannot
-    be read."""
+    never deleted), and so is the untracked session worktree folder. Without wharf's sync.py any
+    other dirt stops it; None when the status cannot be read."""
     # sync.py lends its rule only: the status runs through this file's git(), with optional
     # locks off, so a ten-minute pass never takes a primary's index.lock (the landing review,
     # round 2: sync's own git() rewrote .git/index each pass), and a failed status reads None.
@@ -331,7 +358,9 @@ def gated_dirt(repo):
     st = git(repo, "status", "--porcelain", "-z", "--untracked-files=normal")
     if st.returncode:
         return None
-    filtered = _drop_merge_leftovers(st.stdout)
+    filtered = _drop_session_worktrees(repo, _drop_merge_leftovers(st.stdout))
+    if filtered is None:
+        return None
     if dirty_paths is None:
         return [r for r in filtered.split("\0") if r.strip()]
     return [r for r in dirty_paths(filtered)

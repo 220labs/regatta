@@ -308,6 +308,11 @@ sweep command. The pass runs without a Claude session and independently
 of a queue claim's success. Its output is `primary-ff.log` beside the queue logs; the daily job
 keeps its output in `health.log`. No session-start sync rules change.
 
+An untracked session worktree folder does not count as dirt, in repos on the workflow or off it,
+with wharf or without. The pass writes no ignore rule for it: git overwrites ignored files in a
+fast-forward but refuses over untracked ones, so session work stays if origin adds something there.
+Other untracked or modified files still hold the checkout back.
+
 Only regular, singly linked git locks older than one hour are removed. A fresh lock, a live git
 process started before the lock (conservatively, any on the host), or a failed process census keeps a lock. Each
 removal is logged. A checkout blocked for over two hours while behind, or unable to fetch its

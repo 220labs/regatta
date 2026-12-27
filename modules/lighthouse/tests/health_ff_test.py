@@ -80,6 +80,129 @@ class Checkout(unittest.TestCase):
                 else:
                     p.unlink()
 
+    def worktree_checkout(self, name, tracked=False):
+        """A clone one commit behind whose session worktree folder holds an uncommitted draft; tracked: the repo
+        tracks another file in `.claude`, so status names the folder itself and not its parent."""
+        if tracked and not (self.up / ".claude").exists():
+            (self.up / ".claude").mkdir()
+            (self.up / ".claude" / "settings.json").write_text("{}\n")
+            cmd("-C", self.up, "add", "-A")
+            cmd("-C", self.up, "commit", "-qm", "settings")
+            cmd("-C", self.up, "push", "-q", "origin", "main")
+        repo = self.root / name
+        cmd("clone", "-q", "--branch", "main", self.remote, repo)
+        leaf = repo / ".claude" / "worktrees" / "x" / "draft"
+        leaf.parent.mkdir(parents=True)
+        leaf.write_text("work in progress\n")
+        (repo / ".git" / "info" / "exclude").write_bytes(b"# caf\xe9\n/local-only")
+        return repo, leaf
+
+    def advance(self, text):
+        (self.up / "file").write_text(text)
+        cmd("-C", self.up, "commit", "-qam", text.strip())
+        cmd("-C", self.up, "push", "-q", "origin", "main")
+
+    def on(self, repo, sync):
+        """The pass over this clone, with wharf's sync.py loaded or without it."""
+        ff._SYNC.clear()
+        lent = contextlib.nullcontext() if sync else patch.object(ff.common, "tool", return_value=None)
+        with patch.object(self, "repo", repo), lent:
+            return self.inspect()
+
+    def test_worktree_folder_allows_fast_forward_and_writes_no_rule(self):
+        for tracked in (False, True):
+            for sync in (False, True):
+                with self.subTest(tracked=tracked, sync=sync):
+                    repo, leaf = self.worktree_checkout("moves-%s-%s" % (tracked, sync), tracked)
+                    rules = (repo / ".git" / "info" / "exclude").read_bytes()
+                    self.advance("moves %s %s\n" % (tracked, sync))
+                    self.assertIn("?? .claude/", cmd("-C", repo, "status", "--porcelain"))
+                    self.assertEqual(self.on(repo, sync)[:2], (None, 0))
+                    self.assertEqual(cmd("-C", repo, "rev-parse", "HEAD"), cmd("-C", self.up, "rev-parse", "HEAD"))
+                    self.assertEqual(leaf.read_text(), "work in progress\n")
+                    self.assertEqual((repo / ".git" / "info" / "exclude").read_bytes(), rules)
+                    self.assertFalse((repo / ".gitignore").exists())
+
+    def test_worktree_folder_keeps_other_dirt_blocking(self):
+        for tracked in (False, True):
+            repo, leaf = self.worktree_checkout("dirt-%s" % tracked, tracked)
+            self.advance("dirt %s\n" % tracked)
+            head = cmd("-C", repo, "rev-parse", "HEAD")
+            for sync in (False, True):
+                for name in ("untracked", ".claude/notes", ".claude/worktrees2/a", "file", ".gitignore"):
+                    with self.subTest(tracked=tracked, sync=sync, name=name):
+                        other = repo / name
+                        before = other.read_text() if other.exists() else None
+                        other.parent.mkdir(exist_ok=True)
+                        other.write_text("dirt\n")
+                        self.assertEqual(self.on(repo, sync)[:2], ("uncommitted changes", 1))
+                        self.assertEqual(cmd("-C", repo, "rev-parse", "HEAD"), head)
+                        self.assertEqual(other.read_text(), "dirt\n")
+                        if before is None:
+                            other.unlink()
+                        else:
+                            other.write_text(before)
+            # A change git tracks inside the folder is dirt like any other.
+            cmd("-C", repo, "add", "-f", str(leaf))
+            for sync in (False, True):
+                with self.subTest(tracked=tracked, sync=sync, name="staged in the folder"):
+                    self.assertEqual(self.on(repo, sync)[:2], ("uncommitted changes", 1))
+
+    def test_worktree_folder_that_is_a_file_or_a_link_still_blocks(self):
+        for tracked in (False, True):
+            for kind in ("file", "link"):
+                with self.subTest(tracked=tracked, kind=kind):
+                    repo, leaf = self.worktree_checkout("kind-%s-%s" % (tracked, kind), tracked)
+                    self.advance("kind %s %s\n" % (tracked, kind))
+                    folder = leaf.parent.parent
+                    folder.rename(self.root / ("aside-%s-%s" % (tracked, kind)))
+                    folder.write_text("x\n") if kind == "file" else folder.symlink_to(self.root)
+                    self.assertEqual(self.on(repo, True)[:2], ("uncommitted changes", 1))
+
+    def test_worktree_folder_survives_a_tip_that_adds_something_there(self):
+        """git refuses to merge over untracked files, and an ignore rule would take that refusal away."""
+        clones = [(sync, linked) + self.worktree_checkout("tip-%s-%s" % (sync, linked))
+                  for sync in (False, True) for linked in (False, True)]
+        for sync, linked, repo, leaf in clones:
+            if linked:   # a real session worktree, not a plain folder
+                leaf.unlink()
+                leaf.parent.rmdir()
+                cmd("-C", repo, "worktree", "add", "-q", "--detach", leaf.parent)
+                leaf.write_text("work in progress\n")
+        base = cmd("-C", self.up, "rev-parse", "HEAD").strip()
+
+        def link(at):
+            at.parent.mkdir(exist_ok=True)
+            at.symlink_to("elsewhere")
+
+        def text(at):
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text("origin's\n")
+
+        folder = Path(".claude") / "worktrees"
+        for label, put, at in (("parent link", link, folder.parent), ("folder link", link, folder),
+                               ("folder file", text, folder), ("same file", text, folder / "x" / "draft")):
+            cmd("-C", self.up, "reset", "-q", "--hard", base)
+            put(self.up / at)
+            cmd("-C", self.up, "add", "-A", "-f")
+            cmd("-C", self.up, "commit", "-qm", label)
+            cmd("-C", self.up, "push", "-q", "-f", "origin", "main")
+            for sync, linked, repo, leaf in clones:
+                with self.subTest(tip=label, sync=sync, linked=linked):
+                    head = cmd("-C", repo, "rev-parse", "HEAD")
+                    self.assertEqual(self.on(repo, sync)[:2], ("fast-forward failed", 1))
+                    self.assertEqual(cmd("-C", repo, "rev-parse", "HEAD"), head)
+                    self.assertFalse((repo / ".claude").is_symlink())
+                    self.assertEqual(leaf.read_text(), "work in progress\n")
+
+    def test_unreadable_worktree_listing_reads_as_a_failed_status(self):
+        repo, _ = self.worktree_checkout("unread")
+        self.advance("unread\n")
+        real = ff.git
+        failed = subprocess.CompletedProcess([], 128, "", "fatal")
+        with patch.object(ff, "git", side_effect=lambda r, *a, **k: failed if a[0] == "ls-files" else real(r, *a, **k)):
+            self.assertEqual(self.on(repo, True)[:2], ("status failed", 1))
+
     def test_merge_leftover_allows_fast_forward_and_stays_on_disk(self):
         # git's dead-merge temp files at the checkout root never hold main, with or without sync.py,
         # and the pass never deletes them.

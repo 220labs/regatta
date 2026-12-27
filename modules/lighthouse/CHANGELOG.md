@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The primary fast-forward pass no longer counts an untracked session worktree folder as uncommitted work, in repos
+  on the workflow or off it, with wharf or without. No ignore rule is written, so git still refuses a fast-forward that
+  would overwrite session work; other untracked files and tracked changes still block the pass.
 - `health` says once when a model-gate site failed every call for a day: 20 or more `error` rows in this host's
   `gate.jsonl` in 24 hours and none `ok`, the gate's own refusals not counted. The bulletin line names the sites, the
   day's counts stay in `health.log`. A posted site has recovered only once it answers. `HEALTH_GATE_ERRORS=off` skips it.
