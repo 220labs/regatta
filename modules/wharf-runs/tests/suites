@@ -48,3 +48,4 @@ test_wharf
 test_shards
 test_tidy
 test_scratch_tidy
+test_answerapply

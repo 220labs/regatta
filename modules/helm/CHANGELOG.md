@@ -91,6 +91,19 @@
   labels only those of the bugs it follows, and a bug that never wore `ops:takeable` is none.
 - park-wakes-redo S13 (2026-12-25): `lander_tick.py` reads the lander's roads `stop` and `restart`, which the queue's sweep
   alone puts. The tick picks neither, and starts neither if a stall names one.
+- answer-road-redo S2 (2026-12-25, docs/answer-road-redo-2026-12-22.md): `ask apply --branch <branch>` passes
+  `--branch` through to `board_event_on_origin` so board-event deduplication works in detached disposable worktrees,
+  and adds `--defer-store-drop` / `--drop-key` so `answerapply.py` drops refused store rows only after syncing the
+  worktree's pending intake. A refused row sends one notice however often it comes back (`answers-told.json` holds the
+  marks, no words), and an empty `--drop-key` exits 2 and applies nothing. Under `--defer-store-drop` an older stored row
+  that lost to an answer written in the same run is deferred too, so it never goes in over the owner's newer no-pick (a
+  newer stored row outranked only by a reserved `first` row stays in the store to apply next); a full
+  disk (`ENOSPC`, `EDQUOT`, git's own words for either too) keeps a row as `may_pass_next_time`. `ask stored --write --outranked` also hands apply the
+  kept rows a newer one beats on its item, the row that is the Answer in the worktree among them, so their keys leave
+  the store instead of going in over the newer answer at a later fire. A store row is pended beside a copy of its line
+  that has no key, so its key leaves the store with it. An `ask answer` that starts a fresh run takes
+  the answer's time once, before its fetch and its other waits: the store's row, every new resume-outbox row, the drop of older
+  outbox rows and a pending row written where the doc is carry it, and `ask pend` takes a row's own time, so neither a late retry nor a slow step raises an answer over one given since.
 - backlog-flow S6 (2026-12-18): the board's Reports Day report (`helm_render.py`'s `DAY_ALLOW` and `board.js`'s
   `dayBacklog`) passes through and displays `day-report`'s per-repo backlog bound line and filer counts (`not_here` by
   reason, own-diff class B, comment-left, unfixed refusals), showing `unread` as unread and dropping unlisted fields.

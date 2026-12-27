@@ -64,6 +64,7 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         recorded under falls back to $DISPATCH_SHIP and this session's id, and a ship of the
         answerer's own is no reason to refuse an answer for another (S4 finish review).
     ask apply [--no-commit] [--json] [--answer REL DN LINE] [--plan ID [--gen N]] [--repo R --branch B]
+              [--defer-store-drop | --drop-key K[@T] …]
         the run's side: write and commit this worktree's pending answers (dispatch's prompt runs it
         at the start; a run's listener keeps an ANSWER it hears there too). --answer adds one first: the
         relayed line a resumed run's note carries (`answer`'s resume road), refused unless it is one. With --plan, fenced by
@@ -71,8 +72,9 @@ the RELAYED line (docs/session-asks-2026-10-09.md R2–R6, B3).
         `unattended` (the store's, pend's) releases no no-pick hold, and one whose line is the Answer already is dropped.
         --json: one object per row on stdout (cmd_apply), exit 5 while another apply runs here. A row refused for good
         leaves the answer store too (--repo and --branch name it where HEAD is detached). ASK_NO_ADOPT=1 leaves sibling
-        worktrees' feedback where it is.
-    ask stored --repo R --branch B --worktree WT [--write | --end] [--entry ID]
+        worktrees' feedback where it is. --defer-store-drop (answerapply's) keeps such a row in the store for the caller to
+        drop later with --drop-key K[@T], which drops the named keys (with T, only a row no newer) and applies nothing.
+    ask stored --repo R --branch B --worktree WT [--write [--outranked] | --end] [--entry ID]
         dispatch's fire path (ask-resume-road S7): the answer store's rows of B (dispatch-queue answers get), those
         origin's branch answers dropped; prints first how many rows would apply in WT. --write writes them as WT's
         pending rows (--entry marks them taken); --end, at the run's end, files one notice per taken row nothing
@@ -162,6 +164,7 @@ import difflib
 import errno
 import fcntl
 import glob
+import hashlib
 import json
 import math
 import os
@@ -1362,7 +1365,7 @@ def add_pending(top, rel, item, line, frm, t=None, event=None, unattended=False,
                 it, m, text = item_of(Path(top) / rel, item)
                 if not item_open(m, top, rel, text, it):
                     raise PendingAnswered("ask: %s is answered already in %s: the first answer stands" % (item, rel))
-        last, last_stamped = None, False
+        last, last_stamped, last_k = None, False, None
         try:
             for x in p.read_text().splitlines():
                 r = json.loads(x)
@@ -1373,10 +1376,11 @@ def add_pending(top, rel, item, line, frm, t=None, event=None, unattended=False,
                     return p   # its replay: one row (a retry's copy in a batch still requeues here, as before)
                 # a `lost` row stands for no new answer: it goes once its notice is out, and would take the resent one along
                 if isinstance(r, dict) and (r.get("rel"), r.get("item")) == (rel, item) and (lost or not r.get("lost")):
-                    last, last_stamped = r.get("line"), bool(r.get("unattended"))
+                    last, last_stamped, last_k = r.get("line"), bool(r.get("unattended")), r.get("k")
         except (OSError, ValueError):
             pass
-        if kind != "feedback" and last == line and (unattended or not last_stamped):
+        # a store row is no repeat of a copy without its key: skipped, its key would never reach apply, nor leave the store
+        if kind != "feedback" and last == line and (unattended or not last_stamped) and (not k or last_k == str(k)):
             # an unstamped row after a stamped copy of its line is a new row: apply drops the stamped one on a held
             # item, and would lose the owner's release with it (the landing's review, round 3)
             return p
@@ -2061,6 +2065,7 @@ def cmd_answer(a):
     if getattr(a, "job", None) or getattr(a, "park_at", None) is not None or getattr(a, "lease_n", None) is not None:
         raise SystemExit("ask answer: --job, --park-at and --lease-n go with queue:QID")
     line = RELAYED_ANSWER % (a.frm, a.source, dt.date.today().isoformat(), relayed_body(a))
+    given = time.time()   # before any wait: a skipper's answer fetches origin before resume() is called
     # --pick writes the closed shape keel reads as its letter (relay-letter); only free text is judged for a no pick
     no = ask_mode_refusal(a, a.doc) or (None if getattr(a, "pick", None) else nopick_line_refusal(a, line))
     if no:
@@ -2116,7 +2121,7 @@ def cmd_answer(a):
         # the Mac); --force overwrites an answer, which the fresh run's apply would drop (round 3).
         if not a.force and not keep_pending and (ltop or not guarded) and not (busy and road):
             rc = resume(a, line, why if not road else "%s, but the run is on its closing line: it is ended within a minute" % road, ltop,
-                        guarded=guarded, until=until)
+                        guarded=guarded, until=until, given=given)
             if rc is not None:
                 return rc
             # the fresh run was refused, and the doc is here: the roads below keep the answer (a pending row
@@ -2191,7 +2196,8 @@ def cmd_answer(a):
                              "at the run's next start (bin/ask apply), then answer again with --force"
                              % (a.item, prior.get("from") or "?", rel))
         try:
-            p = add_pending(top, rel, a.item, line, a.frm, first=asklib.owner_source(a.source) and not a.force)
+            p = add_pending(top, rel, a.item, line, a.frm, t=int(given),
+                            first=asklib.owner_source(a.source) and not a.force)
         except PendingAnswered as e:
             raise SystemExit(str(e)) from None
         print("%s is held by session %s: the answer waits in %s — the run writes and commits it with "
@@ -2747,12 +2753,14 @@ def actor_env(a, env=None):
     return env
 
 
-def record_resume_outbox(a, top, rel, line, guarded=False, local_top=None, needs=None, answered=None, intake=None):
+def record_resume_outbox(a, top, rel, line, guarded=False, local_top=None, needs=None, answered=None, intake=None,
+                         given=None):
     """Append (or update in place) one row in cache_dir()/resume-outbox.jsonl for a resume put that exited 4 or
     any code other than 0 and 7, or timed out (ask-resume-road S3). LOCAL_TOP (the doc's checkout here) lets a
     later 7 or expiry keep the answer as a pending row there; NEEDS is the reply line's `--needs`, passed again on
     retry for the absent case's fallback; INTAKE, an attended owner's source, marks a row whose no-pick hold could not
-    be judged (IntakeUnknown): poll's retry judges the hold from origin first (outbox_intake), never committing. The
+    be judged (IntakeUnknown): poll's retry judges the hold from origin first (outbox_intake), never committing; GIVEN is
+    the answer's own time (resume's), never this row's: a later one would raise it over an answer given meanwhile. The
     row's `actor` is `person` only where this try's move was a person's (actor_env), which the retry's then is too."""
     now = int(time.time())
     origin = os.environ.get("DISPATCH_ORIGIN") or os.getcwd()
@@ -2778,7 +2786,7 @@ def record_resume_outbox(a, top, rel, line, guarded=False, local_top=None, needs
                           "last": max(now, int(outbox_num(r.get("last"))) + 1)}, **extra)
                 write_resume_outbox(rows)
                 return resume_outbox_file()
-        rows.append(dict({"t": now, "branch": a.branch, "repo": str(top), "rel": rel, "item": a.item, "line": line,
+        rows.append(dict({"t": given or now, "branch": a.branch, "repo": str(top), "rel": rel, "item": a.item, "line": line,
                           "from": a.frm, "origin": origin, "session": session, "guarded": bool(guarded),
                           "unattended": unattended, "tries": 1, "last": now}, **extra))
         write_resume_outbox(rows)
@@ -2792,9 +2800,9 @@ def outbox_rank(r):
 
 
 def drop_superseded_outbox(branch, repo, rel, item, handed):
-    """A resume of ITEM just handed on, HANDED its pick key (rank, the time its dispatch started): drop the outbox's
-    rows for the same item that rank below it, older answers whose late retry would win at apply; a row written while
-    its dispatch ran, or an owner's word under a skipper's, is kept (the landing review, rounds 1 and 2)."""
+    """A resume of ITEM just handed on, HANDED its pick key (rank, the time it was given): drop the outbox's rows
+    for the same item that rank below it, older answers whose late retry would win at apply; an answer given since,
+    or an owner's word under a skipper's, is kept (the landing review, rounds 1 and 2)."""
     with outbox_lock():
         rows = read_resume_outbox()
         kept = [r for r in rows if outbox_key(r)[:4] != (branch, repo, rel, item) or outbox_rank(r) >= handed]
@@ -3112,7 +3120,7 @@ def _resume_refused(a, top, rel, local_top, guarded, intake, handed, argv, env, 
     return 1
 
 
-def resume(a, line, why, local_top=None, guarded=False, until=None):
+def resume(a, line, why, local_top=None, guarded=False, until=None, given=None):
     """The answer for a run nothing listens at any more: a fresh run of the branch (`dispatch BRANCH --repo T
     --resume-entry --answer <json>`, the answer stored in `refs/regatta/answers` first and applied at fire).
     Held no-pick questions are the exception: validated owner intake is committed before the fire-path hold, onto
@@ -3122,6 +3130,10 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
     answer leaves the doc's host). Exit 0 handed on (or kept in resume-outbox.jsonl for `ask poll` to retry on any
     exit code other than 0 and 7, or a timeout); on 7 (refused for good), rings a banner, and with the doc here
     returns None so cmd_answer keeps the answer where the doc is, or with the doc elsewhere exits 1."""
+    # GIVEN is the answer's one time, taken before any wait (a fetch, the intake, `stands`): the store's row, each outbox
+    # row and the drop of older ones carry it, so two answers rank by when they were given, never by whose steps were slow.
+    # A float, so an outbox row from the same second still ranks below this one; the store and pending rows take whole ones
+    given = given or time.time()
     if until is None:
         _ORIGIN_FETCHED.clear()
         _GIT_TIMED_OUT.clear()
@@ -3159,7 +3171,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
                                            branch_item_title(top, rel, a.item, a.branch, a.doc if local_top else None)):
         if timed_out and not a.dry_run:
             needs0 = getattr(a, "needs", None)
-            ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top,
+            ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top, given=given,
                                       needs=needs0 if needs0 and re.fullmatch(NEEDS_RE, needs0) else None,
                                       answered=answered_event(a, rel))
             print("answered %s: %s" % (a.item, line))
@@ -3182,7 +3194,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
             return 0
     if getattr(a, "mode", None):
         print("ask: --mode %s ignored: the queue re-judges the branch's mode on resume" % a.mode)
-    ans_json = json.dumps([{"rel": rel, "item": a.item, "line": line, "from": a.frm}], ensure_ascii=False)
+    ans_json = json.dumps([{"rel": rel, "item": a.item, "line": line, "from": a.frm, "t": int(given)}], ensure_ascii=False)
     tail = ["--on", "here"] if guarded else ["--answer", ans_json]
     argv = cmd + [a.branch, "--repo", str(top), "--resume-entry"] + tail
     needs = getattr(a, "needs", None)
@@ -3210,7 +3222,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
     except IntakeUnknown as e:
         # origin's branch could not be fetched to judge a no-pick hold: kept, as main kept a failed put, and poll's
         # retry judges the hold before it dispatches (outbox_intake; the landing review's pick B)
-        ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top,
+        ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top, given=given,
                                   needs=needs if needs and re.fullmatch(NEEDS_RE, needs) else None,
                                   answered=answered_event(a, rel), intake=a.source)   # the poll judges, never commits
         print("answered %s: %s" % (a.item, line))
@@ -3219,7 +3231,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
         log_answer(a, rel, cwd=str(top) if top else None)   # the doc's checkout: a skipper's cwd is its scope's anchor
         return 0
     if guarded:
-        add_pending(local_top, rel, a.item, line, "skipper (resumed)", unattended=unattended_caller())
+        add_pending(local_top, rel, a.item, line, "skipper (resumed)", t=int(given), unattended=unattended_caller())
     handed = hand_over_own_lock(local_top, a.branch) if local_top else None
     env = None
     if getattr(a, "plan", None):
@@ -3229,7 +3241,6 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
     if claude_why:
         env = dict(env or os.environ, DISPATCH_ARM="-")
     left = until - time.time()
-    started = time.time()
     if left < DISPATCH_FLOOR:
         rc, out = -1, "no time left for dispatch"
     else:
@@ -3245,7 +3256,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
               % (a.to or "the run", why, a.branch, "committed owner intake" if intake else
                  "a pending row here, pinned here" if guarded else "the answer store"))
         drop_superseded_outbox(a.branch, str(top), rel, a.item,
-                               (pick_rank({"line": line, "unattended": unattended_caller()}), started))
+                               (pick_rank({"line": line, "unattended": unattended_caller()}), given))
         try:
             plan_answered(a, rel)
         finally:   # last: judging the log's row runs git, which can stall
@@ -3254,7 +3265,7 @@ def resume(a, line, why, local_top=None, guarded=False, until=None):
     if rc == 7 or intake:
         return _resume_refused(a, top, rel, local_top, guarded, intake, handed, argv, env, rc, out)
     why2 = "dispatch exit %d" % rc if rc >= 0 else out
-    ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top,
+    ob = record_resume_outbox(a, top, rel, line, guarded=guarded, local_top=local_top, given=given,
                               needs=needs if needs and re.fullmatch(NEEDS_RE, needs) else None,
                               answered=answered_event(a, rel))
     print("answered %s: %s" % (a.item, line))
@@ -3436,11 +3447,28 @@ def send_answer(a, rel, line, road, guarded=False, pending=False, note=False):
 def cmd_apply(a):
     """`ask apply`. With --json stdout holds one JSON object per pending row, printed as it settles, and every other line
     goes to stderr: {rel, item, status, why, commit, store, k, event, t, kind}, never the answer's words. `status` is
-    `applied` (`commit` its sha), `dropped` (never tried again, unless `store` is `kept`: the next fire may write it once
-    more), `may_pass_next_time` (kept: a lock, an unread history, a doc or item this branch lacks yet, a line the doc does
+    `applied` (`commit` its sha), `dropped` (never tried again, unless `store` is `kept` or `deferred`: the next fire
+    may write it once more, or the caller drops it after syncing intake), `may_pass_next_time` (kept: a lock, an unread
+    history, a doc or item this branch lacks yet, a line the doc does
     not take while nobody could be told and no store holds it) or `will_recur`
     (kept: this tree refuses the commit). `store` says, for a row with the answer store's key, whether the store's row was
-    `dropped` or is `kept`. Exit 5 with --json where another apply holds the lock (0 without it, as before)."""
+    `dropped`, is `kept`, or is `deferred` (`--defer-store-drop`). Exit 5 with --json where another apply holds the lock
+    (0 without it, as before). With `--drop-key`, drops the named refused store keys directly and exits."""
+    drop_keys = list(dict.fromkeys(k for k in (getattr(a, "drop_key", None) or []) if isinstance(k, str) and k))
+    if getattr(a, "drop_key", None) and not drop_keys:
+        print("ask apply --drop-key: an empty key names no row — nothing dropped, nothing applied", file=sys.stderr)
+        return 2
+    if drop_keys:
+        branch = getattr(a, "branch", None)
+        repo = getattr(a, "repo", None)
+        if not (branch and repo):
+            print("ask apply --drop-key: --repo and --branch are required", file=sys.stderr)
+            return 2
+        rc, _, err = queue_verb("drop", "--repo", repo, "--branch", branch, *key_args(drop_keys))
+        print("the answer store: %s" % ("the drop did not land (exit %d: %s)" % (
+            rc, (err.strip().splitlines() or ["no word"])[-1][:200]) if rc else "dropped %d refused row(s)" % len(drop_keys)),
+            file=sys.stderr)
+        return rc
     if not getattr(a, "json", False):
         return apply_run(a, lambda row: None)
     out = sys.stdout
@@ -3628,13 +3656,16 @@ def row_outcome(r, rel, status, why, commit=None, store=None):
 # git's words for a commit another process or an unfinished merge holds up, and write_answer's for a rebase or a conflict;
 # any other refusal is this tree's own. Git's own lines only: a hook's output comes in the same stderr. And outbound's,
 # for a scope registry that does not read now
-PASSING_GIT_RE = re.compile(r"(?m)^(?:fatal|error): .*(?:File exists|cannot lock ref|[Aa]nother git process|partial commit during a)|"
+PASSING_GIT_RE = re.compile(r"(?m)^(?:fatal|error): .*(?:File exists|cannot lock ref|[Aa]nother git process|partial commit during a|"
+                            r"No space left on device|Dis[ck] quota exceeded)|"
                             + re.escape(UNSETTLED) + r"|^ask: nothing committed: ")
 
 
 def kept_status(e):
     """A row whose write or commit failed: whether the next try may pass, or this tree refuses it each time."""
     if isinstance(e, subprocess.TimeoutExpired):   # its stderr is bytes, whatever `text` asked for
+        return "may_pass_next_time"
+    if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):   # a full disk is the host's, and passes
         return "may_pass_next_time"
     return "may_pass_next_time" if PASSING_GIT_RE.search(getattr(e, "stderr", None) or str(e)) else "will_recur"
 
@@ -3661,6 +3692,33 @@ def forget_lost(top, r):
             p.unlink()
 
 
+ANSWERS_TOLD = "answers-told.json"   # answerapply.py carries it between a worktree and its disposable one, by this name
+TOLD_MAX = 200
+
+
+def told_mark(r, rel):
+    """One refused row's mark in ANSWERS_TOLD: a digest, so the file holds no answer's words."""
+    return hashlib.sha256(json.dumps([r.get("k"), rel, r["item"], int(pick_t(r)), r["line"]]).encode()).hexdigest()
+
+
+def told_marks(top):
+    try:
+        got = json.loads(pending_file(top).with_name(ANSWERS_TOLD).read_text())
+    except (OSError, ValueError):
+        return []
+    return [x for x in got if isinstance(x, str)] if isinstance(got, list) else []
+
+
+def write_told_marks(top, marks):
+    p = pending_file(top).with_name(ANSWERS_TOLD)
+    tmp = p.with_name("%s.%d.tmp" % (ANSWERS_TOLD, os.getpid()))
+    try:
+        tmp.write_text(json.dumps(marks[-TOLD_MAX:]))
+        os.replace(tmp, p)
+    except OSError as e:
+        print("the sent notice was not recorded (%s): the next try may send it again" % e)
+
+
 def drop_refused(a, top, refused, emit, alone=True):
     """The rows apply refused for good, [(row, rel, why, answers-dropped.jsonl where the doc would not take the line,
     else None)], after the good rows are committed and apply.lock let go, since the store is a network call. A keyed
@@ -3675,13 +3733,23 @@ def drop_refused(a, top, refused, emit, alone=True):
     keyed = [isinstance(r.get("k"), str) for r, _, _, _ in refused]
     untold = set()   # by key: one store row can be pending twice (a replayed batch beside a later fire's write)
     again = set()    # the rows with no key that wait in the intake, by place
+    # with the drop deferred the row comes back until its caller has pushed: one notice goes out, not one a try
+    told = told_marks(top)
     for i, (r, rel, _, kept) in enumerate(refused):
         if kept and (branch or not keyed[i]):
+            if told_mark(r, rel) in told:
+                print("%s %s: its notice went out at an earlier try; the row is kept in %s" % (rel, r["item"], kept))
+                if not keyed[i]:
+                    forget_lost(top, r)
+                continue
             try:
                 n, _, nwhy = not_taken_notice(top, branch, r, rel) if alone else (None, False, "another apply is sending its own")
             except Exception as e:   # noqa: BLE001  # cq: broad-except the row is settled whatever the notice does
                 n, nwhy = None, type(e).__name__
             print("%s %s: %s; the row is kept in %s" % (rel, r["item"], "notice #%d" % n if n else "no notice: %s" % nwhy, kept))
+            if n and getattr(a, "defer_store_drop", False):
+                told.append(told_mark(r, rel))
+                write_told_marks(top, told)
             # with no logbook or guard list here, or in a guarded repo, there is nobody a kept row would ever reach
             if n or nwhy in (GUARDED_WHY, NO_GUARD_LIST_WHY) or not logbook()[0]:
                 if not keyed[i]:
@@ -3698,6 +3766,9 @@ def drop_refused(a, top, refused, emit, alone=True):
     store = "kept"
     if keys and not branch:
         print("the answer store keeps %d refused row(s): no branch here (--branch names it)" % len(keys))
+    elif keys and getattr(a, "defer_store_drop", False):
+        store = "deferred"
+        print("the answer store: deferred drop of %d refused row(s)" % len(keys))
     elif keys:
         rc, _, err = queue_verb("drop", "--repo", getattr(a, "repo", None) or str(main_checkout(top)), "--branch", branch,
                                 *key_args(keys))
@@ -3779,9 +3850,9 @@ def apply_pending(a, top, emit=lambda row: None, refused=None):
                 print("a pending row that names no doc, item and answer line — dropped")
                 emit(row_outcome(r, r.get("rel"), "dropped", "no answer row"))
 
-    def drop(r, rel, why):
+    def drop(r, rel, why, store=None):
         print("%s %s: %s — dropped" % (rel, r["item"], why))
-        emit(row_outcome(r, rel, "dropped", why))
+        emit(row_outcome(r, rel, "dropped", why, store=store))
 
     def keep_row(r, rel, status, why):
         print("%s %s: %s — kept for the next bin/ask apply" % (rel, r["item"], why))
@@ -3801,7 +3872,7 @@ def apply_pending(a, top, emit=lambda row: None, refused=None):
     m = memo()
     busy = any(r.get("kind") != "feedback" for r in rows) and unsettled(top)
     ok, taken, same = [], set(), set()
-    on_origin = board_event_on_origin(top) if any(r.get("event") for r in rows) else (lambda e: False)
+    on_origin = board_event_on_origin(top, getattr(a, "branch", None)) if any(r.get("event") for r in rows) else (lambda e: False)
     for r in rows:
         if r.get("kind") == "feedback":
             try:
@@ -3902,7 +3973,7 @@ def apply_pending(a, top, emit=lambda row: None, refused=None):
         k_, key_ = (rel, r["item"]), pick_key(r, i)
         if k_ not in pick or key_ > pick[k_]:
             pick[k_] = key_
-    untaken = set()
+    untaken, written = set(), set()
     for i, (doc, rel, r) in enumerate(ok):
         if pick[(rel, r["item"])][-1] != i:
             continue
@@ -3920,6 +3991,16 @@ def apply_pending(a, top, emit=lambda row: None, refused=None):
         try:
             sha = write_answer(doc, r["item"], r["line"], m, top, rel, r.get("from") or "skipper", commit=not a.no_commit)
             print("applied %s %s: %s" % (rel, r["item"], r["line"]))
+            written.add((rel, r["item"]))
+            for j, (_, lrel, lr) in enumerate(ok):
+                if j != i and (lrel, lr["item"]) == (rel, r["item"]):
+                    # a no-pick leaves its item open, so an older stored row it beat would go in over it at the next
+                    # fire (even when HEAD held that older line before write_answer replaced it): emit before `applied`
+                    # so a mid-batch cut still hands its key to the caller. A newer stored row outranked only by a
+                    # reserved (`first`) row stays in the store to apply next
+                    late = (getattr(a, "defer_store_drop", False)
+                            and unreserved_key(lr, j) < unreserved_key(r, i))
+                    drop(lr, lrel, "superseded by %s answer" % said(r), store="deferred" if late else None)
             emit(row_outcome(r, rel, "applied", None, commit=sha))
         except (m.Stop, NotTaken) as e:
             # the doc will not take the answer (its block runs past its item, or neither shape of the line reads back):
@@ -3939,16 +4020,21 @@ def apply_pending(a, top, emit=lambda row: None, refused=None):
             keep_row(r, rel, kept_status(e), "not applied (%s)" % e)
     for i, (doc, rel, r) in enumerate(ok):
         chosen = pick[(rel, r["item"])][-1]
+        if chosen == i or (rel, r["item"]) in written:
+            continue
         win = ok[chosen][2]
-        if chosen != i and (rel, r["item"]) in untaken and unreserved_key(r, i) > unreserved_key(win, chosen):
+        if (rel, r["item"]) in untaken and unreserved_key(r, i) > unreserved_key(win, chosen):
             # a reserved row wins by intake order, so what it outranked may be the newer word: that one is still good
             keep_row(r, rel, "may_pass_next_time", "the reserved answer before it was not taken")
-        elif chosen != i:
+        else:
             # with a winner the doc would not take, the rows it outranked leave the store too: written at the next fire,
             # an older answer would go in against the newer word
             # (never one whose line is the Answer here already: the store keeps it until origin holds that commit)
             lost = (rel, r["item"]) in untaken and id(r) not in same
-            (refuse if lost else drop)(r, rel, "superseded by %s answer" % said(win))
+            if lost:
+                refuse(r, rel, "superseded by %s answer" % said(win))
+                continue
+            drop(r, rel, "superseded by %s answer" % said(win))
     for r in keep:
         add_pending(top, r["rel"], r["item"], r["line"], r.get("from"), t=int(row_t(r)) or None, event=r.get("event"),
                     unattended=bool(r.get("unattended")), k=r.get("k") if isinstance(r.get("k"), str) else None,
@@ -4015,6 +4101,12 @@ def row_time(r):
     return v if v > 0 else None
 
 
+def pend_time(r):
+    """`ask pend`'s time for a row, as `answers add` takes one: the caller's own, never later than now; None (now) for none."""
+    t, now = row_time(r), int(time.time())
+    return min(t, now) if t else None
+
+
 def answer_row_problem(r):
     """Why R is no answer row, or None — the checks dispatch-queue's `answers add` makes (answer_rows): a doc's path
     relative to the repo with no `..`, an item D<n>, a line that is an answer line of ANSWER_LINE_MAX at most, a short
@@ -4075,7 +4167,7 @@ def cmd_pend(a):
             print("%s %s: reopened on a no-pick answer — an unattended caller's answer releases nothing (only %s's Answer "
                   "does) — dropped" % (r["rel"], r["item"], asklib.owner()))
             continue
-        add_pending(top, r["rel"], r["item"], r["line"], r.get("from") or "skipper", unattended=unattended)
+        add_pending(top, r["rel"], r["item"], r["line"], r.get("from") or "skipper", t=pend_time(r), unattended=unattended)
         print("pending %s %s" % (r["rel"], r["item"]))
     return 0
 
@@ -4334,7 +4426,10 @@ def cmd_stored(a):
     one whose doc or item origin lacks is kept), and prints first the count of rows that would apply in WT (call 1's
     test, the store's rows and WT's own pending rows alike), then a `wait D<n> <rel>` line per item they answer. --write: each store row that would apply written as WT's
     pending row (add_pending, its stamp kept), bar a stamped row on an item a no-pick holds in WT, dropped from the store
-    with a line, and one whose history does not read, neither written nor dropped (kept in the store for the next fire); with --entry, the written rows marked taken by that entry; one `wrote D<n> <rel>` line each. --end: origin's
+    with a line, and one whose history does not read, neither written nor dropped (kept in the store for the next fire); with --entry, the written rows marked taken by that entry; one `wrote D<n> <rel>` line each. --outranked (answerapply's,
+    with --write): on an item another row goes in for, a kept row that is the Answer here, or lost to it, is written too,
+    unsaid, so apply drops it as superseded and its key leaves the store: left there, it would go in over the newer row
+    at a later fire. --end: origin's
     branch fetched first when a row waits, the drops, then with --entry one notice per row that entry took and neither origin nor WT
     answers (never applied). Exit 0, or 4 when the store did not read: the count is then WT's own pending rows'."""
     try:
@@ -4394,10 +4489,16 @@ def cmd_stored(a):
         stored_verb_said("drop", a, key_args(drop + held), "the drop did not land", "the next read drops them")
     stored_print(write + own)
     if a.write:
-        for r in write:
+        going = {(r["rel"], r["item"]) for r in write + own}
+        writes = {id(r) for r in write}
+        for r in kept:   # in the store's order, which breaks a tie on `t` in apply as it did in superseded()
+            beaten = getattr(a, "outranked", False) and (r["rel"], r["item"]) in going and (id(r) in lost or is_answer_here(r))
+            if id(r) not in writes and not beaten:
+                continue
             add_pending(top, r["rel"], r["item"], r["line"], r.get("from") or "skipper", t=row_time(r),
                         unattended=bool(r.get("unattended")), k=r["k"])
-            print("wrote %s %s" % (r["item"], r["rel"]))
+            if id(r) in writes:
+                print("wrote %s %s" % (r["item"], r["rel"]))
         if write and a.entry:
             stored_verb_said("took", a, ["--entry", a.entry] + key_args([r["k"] for r in write]), "took did not land",
                              "a spare run may follow")
@@ -4557,16 +4658,18 @@ def stored_notices(top, a, kept, cache, git_cache):
             file=sys.stderr)
 
 
-def board_event_on_origin(top):
-    """A test of whether origin's copy of this worktree's branch holds a `Board-Event: <id>` commit: fetched once,
-    best effort (a fetch that fails reads the ref as it stands; no origin or no branch reads False)."""
+def board_event_on_origin(top, branch=None):
+    """A test of whether origin's copy of this worktree's branch (or BRANCH, where HEAD is detached) holds a
+    `Board-Event: <id>` commit: fetched once, best effort (a fetch that fails reads the ref as it stands; no origin
+    or no branch reads False)."""
     def run(*args, timeout=30):
         try:
             return subprocess.run(["git", "-C", str(top)] + list(args), capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             return None
-    r = run("symbolic-ref", "-q", "--short", "HEAD")
-    branch = (r.stdout.strip() if r and r.returncode == 0 else "")
+    if not branch:
+        r = run("symbolic-ref", "-q", "--short", "HEAD")
+        branch = (r.stdout.strip() if r and r.returncode == 0 else "")
     if not branch or not (run("remote", "get-url", "origin") or subprocess.CompletedProcess([], 1)).returncode == 0:
         return lambda e: False
     run("fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (branch, branch), timeout=60)
@@ -7293,8 +7396,8 @@ def _retry_outbox_row(r, cmd, limit, origin):
     if r.get("guarded"):
         argv = cmd + [r["branch"], "--repo", r["repo"], "--resume-entry", "--on", "here"]
     else:
-        # the row's own t: the store keeps a caller's t no later than now, so a late retry never reads newer than an
-        # answer stored meanwhile (the landing review's round 2)
+        # the row's own t, the first put's: the store keeps a caller's t no later than now, so a late retry never reads
+        # newer than an answer stored meanwhile (the landing review's round 2)
         ans = json.dumps([{"rel": r["rel"], "item": r["item"], "line": r["line"], "from": r.get("from") or "skipper",
                            "t": int(outbox_num(r.get("t")))}], ensure_ascii=False)
         argv = cmd + [r["branch"], "--repo", r["repo"], "--resume-entry", "--answer", ans]
@@ -8498,12 +8601,15 @@ def main(argv=None):
     s = sp.add_parser("apply"); s.add_argument("--no-commit", action="store_true")
     s.add_argument("--json", action="store_true", help="one JSON object per row on stdout, every other line on stderr")
     s.add_argument("--repo", help="the answer store's repo, for a refused row's drop"); s.add_argument("--branch", help="its branch, where HEAD is detached")
+    s.add_argument("--defer-store-drop", action="store_true", help="keep refused store keys for the caller to drop after syncing intake")
+    s.add_argument("--drop-key", action="append", default=[], help="drop deferred refused store key(s), K or K@T, and exit")
     s.add_argument("--answer", nargs=3, metavar=("REL", "DN", "LINE"))
     s.add_argument("--plan"); s.add_argument("--gen", type=int)
     s = sp.add_parser("pend"); s.add_argument("--worktree", required=True); s.add_argument("--answer", required=True)
     s = sp.add_parser("stored"); s.add_argument("--repo", required=True); s.add_argument("--branch", required=True)
     s.add_argument("--worktree", required=True); s.add_argument("--entry")
     g = s.add_mutually_exclusive_group(); g.add_argument("--write", action="store_true"); g.add_argument("--end", action="store_true")
+    s.add_argument("--outranked", action="store_true", help="with --write: hand apply the rows a newer one beats, so their keys drop")
     s = sp.add_parser("queue"); s.add_argument("--session"); s.add_argument("--clear", action="store_true")
     s = sp.add_parser("backends"); s.add_argument("--set")
     a, extra = ap.parse_known_args(argv)

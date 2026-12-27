@@ -3745,6 +3745,18 @@ def row_key(rel, item, line):
     return hashlib.sha256("\0".join((rel, item, line)).encode("utf-8")).hexdigest()[:16]
 
 
+def answer_keys(words):
+    """{key: the newest whole second a row of it may have to go} of --key's words: `K` takes it whatever its time, `K@T`
+    (answerapply's) only the row its caller judged, since the same words given again later stand under the same key."""
+    out = {}
+    for w in words:
+        k, at, t = w.partition("@")
+        if at and not re.fullmatch(r"[0-9]{1,15}", t):
+            raise Refused("dispatch-queue answers: --key K@T takes T in whole seconds, not %s" % w, 2)
+        out[k] = max(out.get(k, 0), int(t) if at else math.inf)
+    return out
+
+
 def stored_row_ok(r):
     return (isinstance(r, dict) and all(isinstance(r.get(f), str) and r.get(f) for f in ("rel", "item", "line", "k"))
             and (r.get("taken") is None or isinstance(r.get("taken"), dict)))
@@ -3868,7 +3880,13 @@ class Answers(Fleet):
 
 def answers_store():
     """The answer store on this host's queue home, or a refusal for now: no home, no store."""
-    url = home()
+    lines, why = common.config_read("wharf-runs/queue-repo")
+    if lines is None and not why and os.path.lexists(common.CONFIG / "wharf-runs/queue-repo"):
+        why = "dangling link"
+    if why:
+        raise Refused("dispatch-queue answers: the queue home's key does not read (%s) — refused for now: end with the "
+                      "WAITING line — the next step waits for a run to end and for the queue home to read" % why, FOR_NOW)
+    url = home_of(lines)
     if not url:
         raise Refused("dispatch-queue answers: no queue home here (wharf-runs/queue-repo) — refused for now: end with the "
                       "WAITING line — the next step waits for a run to end and for a queue home here", FOR_NOW)
@@ -3994,7 +4012,14 @@ def cmd_answers(a, ctx):
                 said["full"] = waiting
                 return KEEP
             said.update(added=[r["k"] for r in new], kept=[r["k"] for r in rows if r["k"] in have])
-            if not new:
+            # the same words given again later are the newest answer, so their row takes the later time: with the old one it
+            # would lose to an answer given in between. Never an unattended caller's resend of a row that is not stamped so
+            again = False
+            for x in body["rows"]:
+                for r in rows:
+                    if r["k"] == x.get("k") and r["t"] > _num(x.get("t")) and (x.get("unattended") or not r.get("unattended")):
+                        x["t"], again = r["t"], True
+            if not new and not again:
                 return KEEP
             body["rows"].extend(new)
             return body
@@ -4028,7 +4053,7 @@ def cmd_answers(a, ctx):
             for r in rows:
                 print("%s %s %s%s" % (r["k"], r["item"], r["rel"], " taken by %s" % r["taken"].get("entry") if r.get("taken") else ""))
         return 0
-    keys = set(a.key or [])
+    keys = answer_keys(a.key or [])
     if not keys:
         raise Refused("dispatch-queue answers %s: --key K… names the rows" % verb, 2)
     if verb == "took" and not a.entry:
@@ -4038,7 +4063,7 @@ def cmd_answers(a, ctx):
         if body is None or body is TORN_FILE or (body.get("repo"), body.get("branch")) != (word, a.branch):
             return KEEP   # best effort: a row not dropped goes at the next read, a torn file at the sweep
         if verb == "drop":
-            body["rows"] = [x for x in body["rows"] if x.get("k") not in keys]
+            body["rows"] = [x for x in body["rows"] if x.get("k") not in keys or int(_num(x.get("t"))) > keys[x["k"]]]
             return body if body["rows"] else None   # the last row's drop takes the file with it
         for x in body["rows"]:
             if x.get("k") in keys:

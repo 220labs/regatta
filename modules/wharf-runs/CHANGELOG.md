@@ -384,6 +384,30 @@
   a proved prepared fix round whose queue entry only this host may take, unless this host claims no finish. This ends docs/finish-evidence-redo-2026-12-23.md:
   a prepared build is pinned to its build host only where origin is not proved to hold its evidence.
 - `pickup` lists a branch's oldest commit where it has no body: it was dropped from the bundle and the counts.
+- answer-road-redo S2 (2026-12-25, docs/answer-road-redo-2026-12-22.md): add `bin/answerapply.py`, applying waiting
+  store rows (`ask stored --write`) and a worktree's own non-feedback pending rows together in a clean disposable
+  detached worktree at `pre` via `ask apply --json` with `ASK_NO_ADOPT=1`, pushing non-force `<sha>:refs/heads/<branch>`
+  first (`origin_holds` gets its own fixed 3 s outside `--budget` on push failure/timeout), and fast-forwarding the
+  worktree (`git merge --ff-only`) only when clean, unlocked, and still at `pre` (zero `git reset --keep`). Maps
+  outcomes onto exits 0 (`applied`), 1 (`will_recur`), 3 (`none_waiting`), 4 (`may_pass_next_time`), and 5 (`busy`),
+  copying `answers-dropped.jsonl` back to the worktree before discarding the temp worktree. A store that does not read
+  applies nothing, a row origin holds leaves the worktree's pending file whoever holds the worktree, the fast-forward is
+  never killed (`stalecopy.tree_move`; one past 60 s exits 5), and an applied ask is marked answered in the worktree's
+  `ask.json` (on a slow local fast-forward too). A host with no queue home judges the worktree's own rows alone, while an
+  unreadable `wharf-runs/queue-repo` key refuses for now (`dispatch-queue`'s `answers_store` reads with `common.config_read`);
+  a row no doc here can take (including deeply nested JSON raising `RecursionError`) is said and moved to
+  `answers-dropped.jsonl`. A refused push prints only a fixed phrase on stdout and sends git's and hooks' output to stderr.
+  Superseded store drops after a confirmed push run with their own fixed bound outside `--budget`, and owed keys persist in
+  `answers-store-drops.json` until dropped before `ask stored` on the next run, whatever sha a rebase gives the answer's
+  commit, and after a push that timed out and may still land. A drop `ask stored` could not make applies nothing (exit
+  4). On a host with no queue home a keyed row `ask apply` kept stays pending, one whose doc is not on the branch yet
+  among them, and owed keys hold nothing up; a branch the store refuses for good (no `claude/*` one) is judged the same way.
+  An owed key names its branch, and only a run on that branch drops it. A drop names each row as `K@T`, so `answers drop` leaves the same words
+  given again later, and `answers add` gives a repeated answer's row the later time (never for an unattended resend of a
+  row not stamped so); a copy of the first one already in the worktree keeps its own time. A damaged
+  `answers-store-drops.json` exits 1, an `ask apply` cut after a commit is said beside the `applied` lines, and a caller that has
+  stopped reading stdout or stderr still gets the answer applied and the run's own exit code. Added to
+  `autofinish_exclude`, `docs/contract/autofinish.md`, `.helloworld/allowlist.txt`, and `tests/test_answerapply.{sh,py}`.
 - pickup-named-by-redo S1 (2026-12-25, docs/pickup-named-by-redo-2026-12-22.md): `pickup` gains its single-tip document
   diff reader (`named_by_in_diff`, `named_by_needle`, `named_by_safe_name`), streaming `git diff` over `docs/**/*.md`
   with `--no-renames`, `>` additions, 500 ms per-call and monotonic deadline bounds, and a 1 MiB stdout cap. No command
