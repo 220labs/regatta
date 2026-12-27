@@ -4,6 +4,12 @@
 
 - `evolve coverage` run from a git worktree judges trim by the same repo as a run from the main checkout. With no
   `aurora/trim-repos` it took the worktree itself, which no scope lists, and read the cell `observed` with no age.
+- `evolve probes --board` gains the stage `board_fresh`: it fails when helm's board on this host was last rendered over 3 hours
+  ago, and passes where there is none or one over 7 days old. The nightly run now takes `--board --limit 10`, so it probes the
+  docs with decisions open too; under `WEEKLY_ANY_HOST` it stays on evolve's own fixture.
+- `evolve probes --board` takes its docs from `keel open`: every doc with decisions open, a post-mortem's too, the archive left out, in seconds. It
+  passes over a draft whose blanks were never all filled, by git, which it names, and a doc removed meanwhile, and fails when
+  there is no list. A FAIL line names its doc.
 - `week-digest` reads a transcript folder once where several logins' `projects/` link to it, and passes over a transcript
   deleted while it reads. Seven linked logins read each file seven times, which took a scope's `evolve open` past its 180 s
   limit, and a file Claude Code's 30-day sweep removed in the meantime ended the read. One that is there and does not read

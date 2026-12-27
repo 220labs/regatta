@@ -703,7 +703,7 @@ plan() {
   for step in tend classify charts review dream asks trim; do
     n=$((n + 1)); s=$step; [ "$step" = classify ] && s=branches; [ "$step" = tend ] && s=""
     case "$step" in
-      tend)     what="bin/tend — sync.py's tend in every repo of repos.json cloned here ($(t=$(tool tend) || { echo "wharf not installed"; exit; }; "$t" --list 2>/dev/null | grep -c .; true)); then bin/evolve probes, on its own fixture" ;;  # --list reads only
+      tend)     what="bin/tend — sync.py's tend in every repo of repos.json cloned here ($(t=$(tool tend) || { echo "wharf not installed"; exit; }; "$t" --list 2>/dev/null | grep -c .; true)); then bin/evolve probes, on its own fixture$([ -n "${WEEKLY_ANY_HOST:-}" ] || echo ", the docs with decisions open and this host's board")" ;;  # --list reads only
       classify) what="bin/repos --branches --fetch --classify --reap > $classified, then claude -p \"/aurora branches\" from $cwd (a quiet week: its log.md line only)" ;;
       trim)     if [ -z "${WEEKLY_TRIM:-}$TRIM" ]; then what="plumb's trim is not installed (regatta which trim)"
                 else what="plumb's trim collect, report --write and verdict --write --night in $(trim_repos | grep -c .) repo(s), no session; on a Sunday night it waits until 00:30 for every host's day files"; fi ;;
@@ -1215,16 +1215,25 @@ tend_step() {
 
 # Step 1b, with the tend: the answer surface's probes (Evolve S2) — the journey a decision takes
 # (board, link, render, saved, ingested, resumed) through keel's own verbs, at zero tokens, on evolve's
-# own fixture in a scratch repo: the answer-write stage never touches a real decision. Never fatal; a
+# own fixture in a scratch repo: the answer-write stage never touches a real decision. Then, read-only,
+# the ten newest docs with decisions open and the age of this host's board (--board; where the night runs on another
+# host than the laptop, whose poll renders it, that stage passes); a test or a by-hand
+# rehearsal (WEEKLY_ANY_HOST) stays on the fixture. Never fatal; a
 # broken stage is `FAILED probes …`, which the embark memo carries as an item. WEEKLY_PROBES replaces
 # the command for the suite.
 probes_step() {
-  local out rc
+  local out rc fails n real=(--board --limit 10)
+  [ -z "${WEEKLY_ANY_HOST:-}" ] || real=()
   echo "== probes at $(date)"
   if [ -n "${WEEKLY_PROBES:-}" ]; then out=$($WEEKLY_PROBES 2>&1); rc=$?
-  else out=$("$MOD/bin/evolve" probes 2>&1); rc=$?; fi
+  else out=$("$MOD/bin/evolve" probes ${real[@]+"${real[@]}"} 2>&1); rc=$?; fi
   printf '%s\n' "$out"
-  [ $rc = 0 ] || step_failed probes "bin/evolve probes exit $rc — $(printf '%s\n' "$out" | sed -n 's/^  FAIL *//p' | head -3 | tr '\n' ';' | sed 's/;$//')"
+  [ $rc = 0 ] && return 0
+  fails=$(printf '%s\n' "$out" | sed -n 's/^  FAIL *//p')
+  [ -n "$fails" ] || fails=$(printf '%s\n' "$out" | tail -1)   # it did not finish: its last line says why
+  n=$(printf '%s\n' "$fails" | grep -c .)
+  if [ "$n" -gt 3 ]; then n="; and $((n - 3)) more"; else n=""; fi
+  step_failed probes "bin/evolve probes exit $rc — $(printf '%s\n' "$fails" | head -3 | tr '\n' ';' | sed 's/;$//')$n"
 }
 
 # Step 2: classify — the week's archive of superseded branches, before charts reads the

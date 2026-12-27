@@ -55,9 +55,13 @@ owner meets it:
             its decisions open: the step that waited on them may run
 
 The journey runs on a synthetic doc in a scratch repo (a GitHub-shaped origin, its refs set locally: no
-network, nothing live is written). `--doc FILE` (repeatable) and `--board` (the docs `keel list` finds
-with decisions open, newest first, `--limit` of them, default 10) add the read-only stages, link and
-render, on real docs: the render goes to a scratch file. A doc of a confidential scope (the core's
+network, nothing live is written). `--doc FILE` (repeatable) and `--board` (the docs `keel open` finds
+with decisions open, the archive left out, newest first, `--limit` of them, default 10; a draft whose
+blanks were never all filled, by git, is named and passed over) add the read-only stages, link and
+render, on real docs: the render goes to a scratch file. `--board` also adds the stage board_fresh (and a
+failed one, docs, where `keel open` gives no list): the
+page helm last rendered on this host (its cache's overview/index.html, which the laptop's ask poll rewrites)
+is at most 3 hours old; none, or one over 7 days old, passes as a host that does not render the board. A doc of a confidential scope (the core's
 gather_fence: an unreadable registry fences every doc) is neither read nor named: the run counts it
 (`fenced`), since its record is global. The link stage reads links with keel's own rule (its
 LOCAL_LINK_RE over the text as inline() escapes it, and its local_candidates), so the probe judges what
@@ -164,6 +168,9 @@ CODE_SPAN = re.compile(r"`[^`\n]*`")
 # the same link as a rendered page would show it, escaped: what keel left as text before local_href
 RAW_ON_PAGE = re.compile(r"\[[^\]<>\n]+\]\((?:/|~/|&lt;)")
 
+BOARD_STALE_MIN = 180   # the laptop's ask poll rewrites the page every few minutes
+BOARD_GONE_DAYS = 7     # past it the host no longer renders the board: its role moved, no fault here
+
 
 def keel_bin():
     """keel in this checkout's modules (a branch probes its own keel), else the core's peer lookup.
@@ -227,7 +234,7 @@ def opens_here(target):
     under this Mac's projects root)?"""
     path = target.partition("#")[0]
     cands = getattr(keel_mod(), "local_candidates", None)
-    return any(c.exists() for c in (cands(path) if cands else [Path(path).expanduser()]))
+    return any(os.path.exists(str(c)) for c in (cands(path) if cands else [Path(path).expanduser()]))
 
 
 def stage(name, ok, detail):
@@ -372,14 +379,58 @@ def journey(scratch):
     return out
 
 
-def board_docs(limit):
-    r = keel("list", "--root", common.PROJECTS, "--json", "--limit", "200", timeout=300)
+def board_docs():
+    """([path], why): the docs `keel open` finds with decisions open, a post-mortem's too, newest first, docs/record/
+    left out; WHY where it gave no list. Never `keel list`, whose git reads for each row take minutes over a whole
+    projects folder."""
+    r = keel("open", "--root", common.PROJECTS, "--json", timeout=300)
     try:
-        rows = json.loads(r.stdout)
+        rows = json.loads(r.stdout) if r.returncode == 0 else None
     except ValueError:
-        return []
-    # a branch_only row (helm's backlog Course doc) names a pin key, not a file: its page is probed by helm
-    return [Path(row["path"]) for row in rows if (row.get("open") or 0) > 0 and not row.get("branch_only")][:limit]
+        rows = None
+    if not isinstance(rows, list):
+        # the type alone, as main() says it: an error's text may name a confidential repo's path, before any fence
+        last = ((r.stderr or "").strip().splitlines() or [""])[-1]
+        kind = re.match(r"([A-Za-z_][\w.]*(?:Error|Exception))(?::|$)", last)
+        said = ": " + kind.group(1) if kind else ": timed out" if r.returncode == 124 else ""
+        return [], "keel open gave no list of docs (exit %d%s): none probed" % (r.returncode, said)
+    # keel files a post-mortem under its own kind, and says there how many of its decisions wait or that none parse
+    asks = [row for row in rows if row.get("kind") == "decisions" or
+            (row.get("kind") == "post-mortem" and re.search(r" · (\d+ of \d+ decisions unanswered|unparseable)", row.get("what") or ""))]
+    asks.sort(key=lambda row: row.get("modified") or "", reverse=True)
+    return [Path(row["path"]) for row in asks], None
+
+
+def never_filled(p, blanks):
+    """Whether git says doc P, which holds a scaffold blank, never had a version without one: a draft nobody was handed,
+    since keel hands over no doc with a blank left. False for one that gained its blank, and where git does not answer,
+    so the render stage judges it. No Status line is asked: `keel choice` dates a hand-over as it makes the file, and
+    many a doc has none. Its last 50 commits are read."""
+    unread = []
+    log = _git_read(p.parent, ["log", "-50", "--format=%H", "--", ":(literal)" + p.name], p.name)
+    if log is None:
+        return False
+    for sha in log.decode("ascii", "replace").split():
+        raw = _git_read(p.parent, ["show", "%s:./%s" % (sha, p.name)], p.name, unread)
+        if unread or (raw is not None and not blanks(raw.decode("utf-8", "replace"))):
+            return False
+    return True
+
+
+def board_fresh():
+    """The board_fresh stage: how old the board's page on this host is (helm_render's cache_root(), overview/)."""
+    root = Path(os.environ.get("PLAN_CACHE_DIR") or Path(os.environ.get("HOME") or Path.home()) / "Library/Caches/plan")
+    try:
+        age = max(0.0, time.time() - (root / "overview" / "index.html").stat().st_mtime) / 60
+    except (FileNotFoundError, NotADirectoryError):
+        age = None
+    except OSError as e:
+        return stage("board_fresh", False, "the board's page cannot be read: %s" % (e.strerror or type(e).__name__))
+    if age is None or age > BOARD_GONE_DAYS * 1440:
+        return stage("board_fresh", True, "the board is not rendered here")
+    if age > BOARD_STALE_MIN:
+        return stage("board_fresh", False, "the board was last rendered %.1f h ago, over %d min" % (age / 60, BOARD_STALE_MIN))
+    return stage("board_fresh", True, "the board was rendered %d min ago" % age)
 
 
 def record(result):
@@ -394,22 +445,46 @@ def cmd_probes(a):
               "not_probed": NOT_PROBED}
     with tempfile.TemporaryDirectory(prefix="evolve-probes-") as scratch:
         result["journey"] = journey(scratch)
-        docs = [Path(p).expanduser() for p in a.doc] + (board_docs(a.limit) if a.board else [])
+        listed, drafts = [], []
+        if a.board:
+            listed, why = board_docs()
+            result["board"] = [board_fresh()] + ([stage("docs", False, why)] if why else [])
+        docs = [(Path(p).expanduser(), False) for p in a.doc] + [(p, True) for p in listed]
         # a confidential scope's doc is neither read nor named here: the record is global (finding 10)
         try:
             fence = common.gather_fence()
         except ValueError:
             fence = lambda *paths: "fenced"   # noqa: E731  a registry no reader can trust fences everything
-        kept = [p for p in docs if fence(str(p), str(p.resolve()) if p.exists() else str(p)) == "quote"]
+        kept = [(p, found) for p, found in docs if fence(str(p), str(p.resolve()) if os.path.exists(str(p)) else str(p)) == "quote"]
         result["fenced"] = len(docs) - len(kept)
-        for p in kept:
-            if not p.is_file():
-                result["docs"].append({"doc": p.name, "stages": [stage("link", False, "no such file")]})
+        blanks, left = getattr(keel_mod(), "blanks", lambda text: []), a.limit
+        for p, found in kept:   # FOUND: keel open's, up to the limit; one gone since the listing is no fault
+            if found and left < 1:
+                break
+            try:
+                if not p.is_file():   # a pipe or a folder too: a read of one may never end
+                    raise FileNotFoundError
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError as e:
+                gone = isinstance(e, (FileNotFoundError, NotADirectoryError))
+                if not (found and gone):
+                    why = "no such file" if gone else "the doc cannot be read: %s" % (e.strerror or type(e).__name__)
+                    result["docs"].append({"doc": p.name, "stages": [stage("link", False, why)]})
+                    left -= found
                 continue
-            text = p.read_text(encoding="utf-8", errors="replace")
+            # keel draws no field until the blanks are filled: a draft's own state, a fault in a doc that had none
+            if found and blanks(text) and never_filled(p, blanks):
+                drafts.append(p.name)
+                continue
             s, links = probe_link(p, text)
-            result["docs"].append({"doc": p.name, "stages": [s, probe_render(p, text, links, scratch)]})
-    fails = [s for s in result["journey"] if not s["ok"]] + [s for d in result["docs"] for s in d["stages"] if not s["ok"]]
+            stages = [s, probe_render(p, text, links, scratch)]
+            if found and not os.path.exists(str(p)):
+                continue
+            left -= found
+            result["docs"].append({"doc": p.name, "stages": stages})
+    if a.board:
+        result["drafts"] = drafts
+    fails = [s for s in result["journey"] + result.get("board", []) if not s["ok"]] + [s for d in result["docs"] for s in d["stages"] if not s["ok"]]
     result["ok"] = not fails
     if not a.no_record:
         record({**result, "docs": [{"doc": d["doc"], "stages": [{"stage": s["stage"], "ok": s["ok"]} for s in d["stages"]]}
@@ -420,10 +495,17 @@ def cmd_probes(a):
         print("journey (a synthetic doc in a scratch repo):")
         for s in result["journey"]:
             print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
+        if a.board:
+            print("the board on this host:")
+            for s in result["board"]:
+                print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
         for d in result["docs"]:
             print("%s:" % d["doc"])
-            for s in d["stages"]:
-                print("  %s %-8s %s" % ("ok  " if s["ok"] else "FAIL", s["stage"], s["detail"]))
+            for s in d["stages"]:   # a FAIL line names its doc: the nightly step quotes the line alone
+                print("  %s %-8s %s" % (("ok  ", s["stage"], s["detail"]) if s["ok"] else
+                                        ("FAIL", s["stage"], "%s: %s" % (d["doc"], s["detail"]))))
+        if result.get("drafts"):
+            print("not probed, a draft with a blank left to fill: %s" % ", ".join(result["drafts"]))
         if result["fenced"]:
             print("%d doc%s of a confidential scope: fenced, not probed or named here" % (
                 result["fenced"], "" if result["fenced"] == 1 else "s"))
@@ -3756,7 +3838,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("probes", help="the owner's answer surface, end to end, zero tokens")
     p.add_argument("--doc", action="append", default=[], help="also probe this real doc's links and render (read-only)")
-    p.add_argument("--board", action="store_true", help="also probe the docs keel list finds with decisions open")
+    p.add_argument("--board", action="store_true", help="also probe the docs keel open finds with decisions open, and the board's age on this host")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-record", action="store_true")

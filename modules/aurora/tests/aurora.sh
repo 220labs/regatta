@@ -30,7 +30,7 @@ export WEEKLY_EMBARK_REPO="$T/no-embark-repo" WEEKLY_KEEL_EMBARK="$T/no-keel-emb
 export WEEKLY_PROBES=true
 unset REGATTA_HOME REGATTA_LEGACY ATLAS_LAYER ATLAS_VAULT ATLAS_RECORDS CLAUDE_CONFIG_DIR WEEKLY_ANY_HOST AURORA_SECTIONS \
       WEEKLY_TEND WEEKLY_CLASSIFY WEEKLY_COMMIT WEEKLY_PR WEEKLY_CLAUDE AURORA_TODAY AURORA_HOUR CLAUDE_BULLETIN \
-      WEEKLY_TRIM WEEKLY_ASKS TRIM_NOW CLAUDE_REPOS_JSON WEEKLY_CLOCK WEEKLY_SLEEP STUB_TRIM_COLLECT STUB_TRIM_VERDICT STUB_TRIM_ADVISE STUB_TRIM_QUIET STUB_TRIM_SLEEP STUB_TRIM_TORN LANDS WEEKLY_CAP WEEKLY_CAP_GRACE
+      WEEKLY_TRIM WEEKLY_ASKS TRIM_NOW CLAUDE_REPOS_JSON WEEKLY_CLOCK WEEKLY_SLEEP STUB_TRIM_COLLECT STUB_TRIM_VERDICT STUB_TRIM_ADVISE STUB_TRIM_QUIET STUB_TRIM_SLEEP STUB_TRIM_TORN LANDS WEEKLY_CAP WEEKLY_CAP_GRACE PLAN_CACHE_DIR
 fails=0
 # local check(): prints two-space ok and multi-line got/want (kept as variant of suite.sh)
 check() {
@@ -229,6 +229,19 @@ grep -q "^FAILED probes $day: bin/evolve probes exit 1 — render   1 shown as t
 grep -q '^LAUNCHED' "$lg"; check $? 0 "    and the night goes on"
 rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES= "$W" aurora "$V" >/dev/null 2>&1
 grep -q '^probes: every stage holds$' "$lg"; check $? 0 "  the real probes, on evolve's fixture: every stage holds"
+grep -q '^  ok   board_fresh the board is not rendered here$' "$lg"; check $? 0 "    and on this host's board (none here)"
+printf '#!/bin/sh\nfor i in 1 2 3 4 5; do echo "  FAIL link     $i.md: dead"; done\nexit 1\n' > "$T/probes-many"; chmod +x "$T/probes-many"
+rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES="$T/probes-many" "$W" aurora "$V" >/dev/null 2>&1
+grep -q "^FAILED probes $day: bin/evolve probes exit 1 — link     1.md: dead;link     2.md: dead;link     3.md: dead; and 2 more$" "$lg"; check $? 0 "  more than three broken stages: the rest counted"
+printf '#!/bin/sh\necho "evolve probes: could not finish (Boom)"\nexit 2\n' > "$T/probes-many"
+rm -f "$lg"; AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES="$T/probes-many" "$W" aurora "$V" >/dev/null 2>&1
+grep -q "^FAILED probes $day: bin/evolve probes exit 2 — evolve probes: could not finish (Boom)$" "$lg"; check $? 0 "  a run that did not finish: its last line says why"
+mkdir -p "$T/argnight/bin"; cp "$W" "$T/argnight/bin/weekly-run"
+printf '#!/bin/sh\nprintf "evolve got: %%s\\n" "$*"\n' > "$T/argnight/bin/evolve"; chmod +x "$T/argnight/bin/evolve"
+pargs() { rm -f "$lg"; REGATTA_HOME="$R" AURORA_SECTIONS=dream WEEKLY_CLAUDE=true WEEKLY_PROBES= "$T/argnight/bin/weekly-run" aurora "$V" >/dev/null 2>&1; sed -n 's/^evolve got: \(probes.*\)/\1/p' "$lg"; }
+check "$(pargs)" "probes --board --limit 10" "  the night probes the real docs and the board, ten at most"
+check "$(WEEKLY_ANY_HOST=1 pargs)" "probes" "  under WEEKLY_ANY_HOST (a test, a by-hand rehearsal): evolve's fixture alone"
+check "$("$W" aurora "$V" --dry-run | grep -c "this host's board$") $(WEEKLY_ANY_HOST=1 "$W" aurora "$V" --dry-run | grep -c 'probes, on its own fixture$')" "1 1" "  and the dry run says which"
 rm -f "$lg"
 AURORA_SECTIONS=dream WEEKLY_CLAUDE=true "$W" aurora "$V"
 check "$(grep -c '^LAUNCHED' "$lg")" 1 "  a second run that day finds the first one's dream on main"
