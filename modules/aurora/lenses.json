@@ -62,7 +62,7 @@
   {"id": "people", "n": 7, "name": "people and collaborators", "levels": ["PE"], "outcome": "collaborators unblocked", "stakeholder": "collaborators", "activity": "waiting on people",
    "question": "Who waits on whom, and for how long? Only what the owner wrote or committed.",
    "sources": [
-    {"id": "people", "kind": "path", "at": "{config}/helm/people", "fresh_days": 90, "reader": null, "wakes": false}]},
+    {"id": "people", "kind": "path", "at": "{config}/helm/people", "reader": "evolve", "wakes": false}]},
   {"id": "meetings", "n": 8, "name": "meetings", "levels": ["PE"], "outcome": "commitments kept", "stakeholder": "the owner", "activity": "meeting",
    "question": "Which meeting had no pre-brief, and which commitment has no date? Committed notes only, never a recording.",
    "sources": [

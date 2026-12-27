@@ -44,7 +44,7 @@ class Packet(base.Plan):
         self.scopes = {"open": {"repos": [self.anchor.name, self.other.name]},
                        self.shut: {"repos": [self.node.name], "confidential": True}}
         self.registry(self.scopes)
-        (T / "reader").write_text('#!/bin/sh\ncase "$*" in *--json*) printf \'{"rows": [{"question": "%s"}]}\' "$*";; "--scope "*) echo "Numbers — $*";; *) echo "$@";; esac\n')
+        (T / "reader").write_text('#!/bin/sh\ncase "$*" in people*) printf \'{"scope": "%s", "state": "observed", "repos_read": 1, "not_read": [], "dated": [], "undated": 0, "closed": 0, "helm_people": {"state": "absent", "names": [], "waited_on": []}}\' "$*";; *--json*) printf \'{"rows": [{"question": "%s"}]}\' "$*";; "--scope "*) echo "Numbers — $*";; *) echo "$@";; esac\n')
         (T / "reader").chmod(0o755)
         self.patch(EV, "peer", lambda name: T / "reader")
         self.common.read_registry = common.read_registry
@@ -372,6 +372,26 @@ class Packet(base.Plan):
         git(self.other, "symbolic-ref", "HEAD", "refs/heads/none-yet")
         self.prepare()
         self.assertEqual((self.why("1-"), self.index["repos"][1]["commit"]), ("unread: git gives no whole history of it over the window", None))
+
+    def test_a_wait_is_judged_by_its_whole_item(self):
+        """The line that leaves is cut to a width, so half a name may stand at its edge."""
+        import fence  # noqa: PLC0415
+        row = {"who": "Sam", "listed": True, "owner": False, "since": "2026-12-01", "days": 26, "line": 3, "text": "\u2026waits on Sam, for Quetz\u2026",
+               "whole": "It waits on Sam, for Quetzal Harbour", "repo": "r", "path": "TODO.md"}
+        got = {"scope": "s", "state": "observed", "repos_read": 1, "not_read": [], "dated": [row], "undated": 2, "closed": 0,
+               "helm_people": {"state": "absent", "names": [], "waited_on": []}}
+        lines, lost = sp.own_lines(fence, "people", json.dumps(got))
+        self.assertEqual((lines[0], lost), ("1 dated, 2 with no date", []))
+        self.assertIn("Quetzal Harbour", lines[1][0])
+        self.assertTrue("since 2026-12-01  Sam" in lines[1][1] and "Harbour" not in lines[1][1])
+        self.assertIn("  helm/people: absent", lines)
+        for change in ({"not_read": ["gone: not on this host"]}, {"state": "inaccessible"}, {"helm_people": {"state": "unread", "names": [], "waited_on": []}}):
+            with self.subTest(change=change):
+                self.assertRegex(sp.own_lines(fence, "people", json.dumps(dict(got, **change)))[0][0], sp.PARTIAL)
+        text = str(sp.own_lines(fence, "people", json.dumps(dict(got, state="inaccessible", dated=[])))[0])
+        self.assertTrue("nothing is known of its waits" in text and "0 dated" not in text)
+        with self.assertRaises(ValueError):
+            sp.own_lines(fence, "people", "no json")
 
     def test_only_a_readers_own_line_says_partial(self):
         for line, told in (("_12 sessions from qz's mirror (pulled 3 min ago), 2 sessions from qy's mirror (no whole pull recorded)._", False),   # evolve's to judge

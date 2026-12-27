@@ -24,6 +24,10 @@
         model could not run (no claude, a failed call: `critic: skipped`, never clean); the pass's record gate.
     evolve meetings [PATH | --scope S] [--json] · evolve replay --cutoff D [...] · evolve shadow --scope S [...]
         Repo-committed meeting pre-briefs and if-then commitments; hidden-future replay; shadow scope pass.
+    evolve people --scope S [--limit N] [--json]
+        Who the scope waits on (lens 7): the open items of its repos' committed TODO.md and docs that name a person,
+        aged from their date, oldest first, the undated counted; and what `helm/people` holds (lib/evolve_people.py says
+        the rules). Read-only, nothing recorded. Exit 1 when a repo or a file was not read, 2 when the scope cannot be.
     evolve reconcile [--cycle W] [--day D] [--cutoff ISO] [--deadline ISO] [--out F] [--plan F] [--barrier F] [--force] [--json]
         The Monday cycle barrier: verifies scope receipts (confidential via scope-pass receipt, quiet via
         collector manifest), reconciles action_id against active ships/PRs/starts/cooldowns, runs sextant
@@ -159,6 +163,7 @@ sys.path.insert(0, find_core.hooks())
 import common  # noqa: E402  tool, LOG_DIR, PROJECTS
 import evolve_wakes as wakes  # noqa: E402  scope-owned wake sensors
 import evolve_meta as meta  # noqa: E402  the weekly review of the loop's own slices (S13)
+import evolve_people as people  # noqa: E402  who the scope's committed text waits on (lens 7)
 import evolve_schema as schema  # noqa: E402  the finding, coverage, receipt and ledger schemas (S3)
 
 PROG = "evolve"
@@ -3339,6 +3344,37 @@ def cmd_meetings(a):
     return 0 if ok else 1
 
 
+def folder_fence(reg, own):
+    """(repo, folder in it, "" for the repo) -> True when another confidential scope than OWN lists it, or what it is in, as
+    a member of its own. The core's matcher has no path for a member with no `repos` entry, so the entry itself is asked."""
+    entries = [e for n, sc in common.confidential_scopes(reg=reg).items() if n != own for e in sc.get("repos") or []]
+
+    def fenced(repo, folder):
+        parts = (common.repo_key(repo) or "").split("/") + [p for p in folder.split("/") if p]
+        return any(common.entry_takes(e, "/".join(parts[:n + 1])) for n in range(len(parts)) for e in entries)
+    return fenced
+
+
+def cmd_people(a):
+    reg, sc, own_fence, _, _, _ = resolve_scope_one(a.scope)
+    if a.limit < 0:
+        raise Refused("--limit is a number of lines")
+    import fence  # noqa: PLC0415  the core's
+    fenced = folder_fence(reg, a.scope)
+    kept = [m for m in sc.members if not own_fence(m) and not fenced(m, "")]   # another confidential scope's repo: never opened
+
+    def here(m):
+        try:
+            return m not in sc.off_yard and m.is_dir()
+        except OSError:       # a folder this login may not look into: not read, and said
+            return False
+    res = people.report([(common.repo_key(m), m if here(m) else None) for m in kept],
+                        common.config_read("helm/people"), common.OWNER_NAME, dt.date.today(), fence.leave_names,
+                        fenced)
+    print(json.dumps(dict(res, scope=sc.label), indent=1) if a.json else "\n".join(people.lines(res, sc.label, a.limit)))
+    return 1 if people.partial(res) else 0
+
+
 def _words_of(s):
     return {w for w in re.findall(r"[a-z0-9]{3,}", (s or "").lower()) if w not in {"the", "and", "for", "with", "that", "this", "from", "into", "when", "none", "pass"}}
 
@@ -3895,6 +3931,10 @@ def main(argv=None):
     p.add_argument("path", nargs="?")
     p.add_argument("--scope")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("people", help="who the scope's committed TODO.md and docs wait on, by age")
+    p.add_argument("--scope", required=True)
+    p.add_argument("--limit", type=int, default=40, help="lines of the text form (default 40)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("replay", help="hidden-future replay at a cutoff with canary leak detection")
     p.add_argument("--cutoff", required=True)
     p.add_argument("--asks")
@@ -3932,7 +3972,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cmds = {"probes": cmd_probes, "coverage": cmd_coverage, "conformance": cmd_conformance, "validate": cmd_validate,
             "schema": cmd_schema, "action-id": cmd_action_id, "where": cmd_where, "open": cmd_open,
-            "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "replay": cmd_replay,
+            "critic": cmd_critic, "record": cmd_record, "meetings": cmd_meetings, "people": cmd_people, "replay": cmd_replay,
             "shadow": cmd_shadow, "reconcile": cmd_reconcile, "meta": cmd_meta}
     if a.cmd in cmds:
         try:

@@ -4,6 +4,10 @@
 
 - `evolve coverage` run from a git worktree judges trim by the same repo as a run from the main checkout. With no
   `aurora/trim-repos` it took the worktree itself, which no scope lists, and read the cell `observed` with no age.
+- `evolve people --scope <scope>` gives lens 7 its reader: the open items of the scope's committed `TODO.md` and docs that
+  wait on a named person, with their age, oldest first, the undated counted, and the names `helm/people` holds (absent is
+  said so). The lens had one source and nothing read it, so a wait of weeks on a collaborator never reached a pass. The
+  scope pass runs it beside `evolve meetings`; `evolve coverage` no longer calls the source `unread`.
 - `evolve probes --board` gains the stage `board_fresh`: it fails when helm's board on this host was last rendered over 3 hours
   ago, and passes where there is none or one over 7 days old. The nightly run now takes `--board --limit 10`, so it probes the
   docs with decisions open too; under `WEEKLY_ANY_HOST` it stays on evolve's own fixture.

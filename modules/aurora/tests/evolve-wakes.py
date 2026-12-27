@@ -85,7 +85,7 @@ try:
     m = opened("touching people leaves changed_sources empty")
     assert m["source_hashes"]["people"] == prior
     people.write_text("changed collaborators\n")
-    m = opened("people without a reader cannot wake on content either")
+    m = opened("a changed people list wakes no scope: it holds names, not waits")
     assert m["source_hashes"]["people"] != prior
     rows = [
         {"type": "user", "origin": {"kind": "human"}, "message": {"content":

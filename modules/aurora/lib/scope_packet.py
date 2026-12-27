@@ -33,6 +33,7 @@ import unicodedata
 import urllib.parse
 
 import evolve_meta
+import evolve_people
 import scope_council
 from scope_council import Refused
 
@@ -51,6 +52,7 @@ READERS = (   # (name, tool, arguments before --scope, the exits that are answer
     ("interruptions", "interruptions", ["--days", "{days}", "--json", "--list", "all"], (0,)),
     ("branches", "repos", ["--branches"], (0,)),
     ("meetings", "evolve", ["meetings"], (0, 1)),   # 1: read, and something in it is owed
+    ("people", "evolve", ["people", "--json"], (0, 1)),   # 1: a repo, a file or the list of names was not read
     ("conformance", "evolve", ["conformance", "--days", "{days}", "--no-record"], (0, 1)))
 SHUT = "withheld: a path the secrets guard closes"
 TAG = re.compile(r"^(.*?\.md)(:\d+:)(.*)$")   # a line of week-digest --promote-tags
@@ -476,7 +478,8 @@ def beside(path, n, text):
 
 def own_lines(fence, name, out):
     """(the lines of reader NAME's answer OUT, as screen takes them, that may be judged, [why, for each one left out]), or
-    ValueError where it does not read. An interruption is a JSON line, unclipped; a promote line has its neighbours beside it."""
+    ValueError where it does not read. An interruption is a JSON line, unclipped; a wait has its
+    item beside it, a promote line its neighbours beside it."""
     lines, lost = out.rstrip("\n").split("\n"), []
     if name == "interruptions":
         try:
@@ -489,6 +492,16 @@ def own_lines(fence, name, out):
             raise ValueError(name) from e
         lines = ["Partial result: not every channel was read"] * bool(got.get("partial")) + lines
         lost = [SHUT] * (len(asked) - len(kept))
+    elif name == "people":   # each line is cut to its width, so its item is judged whole beside it
+        try:
+            got = json.loads(out)
+            rows = [("%s/%s\n%s" % (d["repo"], d["path"], d["whole"]), evolve_people.line(d)) for d in got["dated"]]
+            rest = evolve_people.lines(dict(got, dated=[]), str(got["scope"]), 0)
+            count = "%d dated, %d with no date" % (len(rows), got["undated"])
+            lines = [count if got["state"] == "observed" else rest[0]] + rows + rest[1:]   # nothing read is never none waiting
+            lines = ["Partial result: not every source was read"] * evolve_people.partial(got) + lines
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+            raise ValueError(name) from e
     elif name == "promote-tags":
         found = [(ln, TAG.match(ln)) for ln in lines]
         kept = [f for f in found if not (f[1] and fence.leave_names([f[1][1]]))]
@@ -781,6 +794,8 @@ def where(declared, places, files, opening, gaps):
         elif at in places:
             there = [p for p in places[at] if p == "the copy" or p in files]
             out[s["id"]] = ", ".join(there) or "unread: see gaps"
+        elif at == "{config}/helm/people":
+            out[s["id"]] = "reader-people.txt" if "reader-people.txt" in files else "unread: see gaps"
         elif s.get("kind") == "verb" and s.get("name") in [r[0] for r in READERS if r[0] == r[1]]:   # a tool's plain answer
             out[s["id"]] = reader if reader in files else "unread: see gaps"
         else:

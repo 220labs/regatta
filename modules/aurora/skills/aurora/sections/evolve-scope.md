@@ -59,6 +59,7 @@ Gather the scoped readers not already in `open`'s packet:
 <regatta> interruptions --days 7 --list all --scope <scope>
 <regatta> repos --branches --scope <scope>
 <module>/bin/evolve meetings --scope <scope>
+<module>/bin/evolve people --scope <scope>
 <module>/bin/evolve conformance --scope <scope> --days 7
 ```
 
@@ -69,7 +70,8 @@ declared sources and `<profile>`'s `sources`, `bars` and `observation_windows`:
   (`TODO.md`), `board` (`keel`), `review-gate` (`review-gate.jsonl`), `build-review`
   (`build-review.jsonl`), `trim`, `helm`, `dispatch`, `account`, `week-digest`, `interruptions`, and
   `repo-git`.
-- **7–8** (`people`, `meetings`): only what the owner wrote and committed — `meeting-notes` in
+- **7–8** (`people`, `meetings`): only what the owner wrote and committed — `evolve people`'s dated waits,
+  oldest first (a name marked `not in helm/people` is a guess: open the line before citing it) — and `meeting-notes` in
   `<anchor>/meetings/` (`templates/meeting.md`: pre-brief `Read before`, after-action, dated if-then
   commitments `Confirmed: yes|pending`). Never read mail, calendar, contact books, recordings or an
   employer tool's transcripts; absent notes stay `source_missing`.

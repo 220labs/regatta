@@ -90,6 +90,7 @@ cat > "$C/aurora/scopes/house.json" <<'J'
 {"sources": [
   {"id": "deploy-log", "lens": "reliability", "kind": "path", "at": "{log}/house/deploy.jsonl", "fresh_days": 7, "reader": "pass", "collector": "health"},
   {"id": "misfires", "lens": "reliability", "kind": "path", "at": "{log}/house/misfires.jsonl", "fresh_days": 7, "reader": "pass"},
+  {"id": "meter-log", "lens": "reliability", "kind": "path", "at": "{log}/house/deploy.jsonl"},
   {"id": "scheduler", "lens": "process", "kind": "verb", "name": "no-such-verb", "reader": "pass"}],
  "exclude": {"principles": {"reason": "household, no principles yet", "review": "2020-01-01"}},
  "conformance": [{"id": "h-deploy", "when": "deploy-house"}]}
@@ -126,8 +127,9 @@ check "$rc $(echo "$out" | j '[s["scope"] for s in d["scopes"]], d["skipped_conf
 outv=$("$E" coverage --json --scope vault)
 echo "$outv" > "$T/covv.json"
 check "$(echo "$outv" | j '[s["scope"] for s in d["scopes"]], d["skipped_confidential"]')" "(['$MARK'], 0)" "  its own run judges it, by its marker"
-check "$(echo "$out" | j 'cell("soft", "probes")["state"], cell("soft", "principles")["state"], cell("soft", "people")["state"], cell("soft", "people")["why"]')" \
+check "$(echo "$out" | j 'cell("soft", "probes")["state"], cell("soft", "principles")["state"], cell("house", "meter-log")["state"], cell("house", "meter-log")["why"]')" \
   "('source_missing', 'source_missing', 'unread', 'nothing reads it yet')" "source_missing (nothing at the path) apart from unread (nothing reads it)"
+check "$(echo "$out" | j '[(cell(s, "people")["state"], cell(s, "people")["reader"]) for s in ("soft", "house")]')" "[('observed', 'evolve'), ('observed', 'evolve')]" "the people lens is read: evolve people is its reader"
 check "$(echo "$out" | j 'cell("film", "pipeline-check")["state"], cell("film", "pipeline-check")["age_days"] >= 29')" "('stale', True)" "stale: the newest record's own time, not the file's mtime"
 check "$(echo "$outv" | j 'cell("'"$MARK"'", "todo")["state"], cell("'"$MARK"'", "todo")["why"]')" \
   "('inaccessible', 'declared, and its repo is not on this host')" "inaccessible: declared and not readable on this yard, apart from stale"
