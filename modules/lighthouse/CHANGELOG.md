@@ -46,6 +46,13 @@
 - `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
   this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
+- `secrets_out` now guards `gh` and wharf's `pr` from inside a confidential scope (cr-s2-redo S3). What only reads passes
+  anywhere: `gh`'s reading verbs, a plain `gh api` GET, a GraphQL query typed out, `pr`'s other verbs. A write passes only
+  on repositories every enclosing scope owns; `gist`, `repo create|fork`, `repo edit --visibility` and their REST forms,
+  `--org`, `--user` and a GraphQL mutation never do. A write that names no repository goes by the checkout's `origin`, and only where the call
+  leaves no doubt of it: from its own folder or behind one literal `cd ABS &&`, with no other folder change, no option of
+  `env`, and no mention of `GH_HOST`, of a `GIT_` override, of another `HOME=` or of `GH_REPO` but as an assignment in front of that `gh`.
+  Anything else is refused with the form that passes, never followed through the shell.
 - `account-tokens` tells the `link-logins` it runs on a node to test no held builder (`NODE_UP_NO_RETEST`): that test takes
   minutes, and the call is given 60 s, so a delivered token could be reported as failed (agy-node-ready).
 - `ops bound`'s row a repo gains `filed_week`, the takeable bugs filed in the last seven days (null where

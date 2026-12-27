@@ -531,8 +531,8 @@ list of commands that send text out and name no file path: atlas's `bulletin.py 
 `pbcopy`, and wharf-runs' `hail` with `--text` or `--file`; each by its file name, after a `cd`, a pipe, `bash -c` or
 `regatta` too. Reading forms pass, and so does a tool that runs one of them itself (`scope-pass record`). The refusal
 names the way to hand work out, `pickup seed --from <scope>`. Its `fence.log` line has the kind `out`, the cwd `-` and
-the tool's name; the fence's own lines say `in`, and `out?` marks text that names a listed tool or a `git push` and could not be
-read whole, whose command stands in a variable it cannot tell, or that hands a listed tool a list (`"$@"`) or a
+the tool's name; the fence's own lines say `in`, and `out?` marks text that names a listed tool, a `git push`, `gh` or a writing
+`pr` and could not be read whole, whose command stands in a variable it cannot tell, or that hands a listed tool a list (`"$@"`) or a
 variable set to its sending flag, which passes. It holds past the budget (without a log line), and stops accidents: a script that posts by
 itself is not seen.
 
@@ -545,6 +545,25 @@ rules rewrite apart, is refused. A second selector, a variable, a wrapper or any
 hint to push by itself, a foreign address with the hand-out road. Past the budget no Git runs: only a push with no
 selector and no target, or to `origin`, passes there, from a folder inside every enclosing scope. A Git query that stalls
 within the budget refuses. Wharf's checkpoint judges a push on its own and still denies some of these forms.
+
+`gh` and wharf's `pr` from inside follow the same border. What only reads passes anywhere: `gh`'s reading verbs (`view`,
+`list`, `status`, `diff`, `checks`, `watch`, `download`, `repo clone`, `search`, `auth status`), a plain `gh api` GET (its fields in the URL, not by `-f`), a
+GraphQL query typed out, and `pr`'s verbs that write nothing. A write passes only on repositories every enclosing scope
+owns. It may name them by `-R`, a GitHub URL, `repos/<owner>/<name>` in `gh api`, or `GH_REPO=` right in front of `gh`;
+both ends of an `issue transfer` count. `gh` verbs that act on no repository (`gist`, `project`, `codespace`, `ssh-key`, `copilot`,
+`repo create|fork`), `--org`, `--user`, `gh repo edit --visibility` and a GraphQL mutation (use the REST form) are always
+refused, as are the REST calls that fork, transfer or open a repository (`forks`, `transfer`, `generate`, `keys`,
+`visibility`). A write that names no repository, wharf's `pr ready`, `merge`, `hold` and the like among them, goes by the
+checkout's `origin`: the call's own folder, or that of one literal `cd <absolute-path> &&` in front. The guard follows no
+shell there. Another folder change, an option of `env`, a list (`"${args[@]}"`), an `export` or any other mention of
+`GH_REPO`, of a `GIT_` override or of another `HOME=` in the call refuses it, even in a comment's text, and the refusal says to name the
+repository with `-R`. `GH_HOST`, a verb held in a variable and a variable the call sets to `-R …` (by a plain `NAME=` or `NAME[0]=`) refuse a named one too; a text
+that only mentions `GH_HOST` goes in a file (`--body-file`). A link held in a variable is not seen: type it out.
+A checkout where `gh` may pick another remote than `origin` (`gh repo set-default`, a remote named `upstream` or
+`github`) needs all its GitHub remotes owned; `gh secret` and `gh variable` do not read `set-default`. `pr restack` and `pr merge`
+may push, so `origin`'s push address must be owned too; where there is no remote, `pr` passes, as it then stays local. A member with no `github` name in the registry passes only
+unnamed, from its own checkout. Past the budget no Git runs: a named repository is judged by the registry,
+and the folder passes only without a `cd`, inside every enclosing scope.
 
 **Every CLI, one rule set** (since 2026-10-29, the owner's D2-A in docs/codex-agy-gaps-2026-10-29.md): a Codex
 or Antigravity session, hand-started or Orca's, meets `secrets_guard` and wharf's checkpoint through its own
