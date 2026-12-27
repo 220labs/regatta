@@ -42,16 +42,18 @@
 # its own records cannot fast-forward to the merge, gap review item 3), then commits what is
 # dirty in the worktree, folds a branch of checkpoint commits under the given message (refusing one
 # that mixes them with commits of its own, G21), rebases on origin/main, runs the check (the layer: bootstrap.sh
-# --check and layer-check, plus hooks/test_hooks.sh where present when non-prose, which main's .github/ci/line makes the
-# pull request's CI's: wharf-runs' `check` reads that verdict, never a run here, and with none yet the exit is 75,
-# PENDING, the commit and its review kept for the same line run again; the vault:
+# --check and layer-check; a non-prose change of a repo with an origin also waits for the pull request's CI where main's
+# .github/ci/line lists any command, whatever its name: wharf-runs' `check` reads that verdict, no run here stands in for
+# it, and with none yet, or offline, the exit is 75, PENDING, the commit and its review kept for the same line run again;
+# hooks/test_hooks.sh runs here only where it exists and no CI has it; the vault:
 # <the vault's variable>=<worktree> bootstrap.sh --check of the live layer and layer-check --vault, so the vault's
 # budgets are the branch's; a change of records alone passes that bootstrap.sh --own-repo, which fails only on rows
 # about the layer checkout it runs from and the vault tree it reads: any other row — this host's config, another
 # repo's files — is shown and refuses nothing), pushes the branch,
 # readies and merges its PR with wharf's `pr`, and fast-forwards the primary checkout — live from then on. No token, no origin, CLAUDE_HOOK_NO_GITHUB, or no
 # wharf module (G20: `pr` and `carried.py` are its, found through the core): it fast-forwards
-# the primary locally instead and says main is ahead of origin. A failing check launches nothing;
+# the primary locally instead and says main is ahead of origin, bar a change that waits for CI (above): PENDING, or
+# refused where wharf is what is missing. A failing check launches nothing;
 # the branch keeps the fold and the rebase this run made (the same files; the old commits in the reflog). A diff touching an in_place path is refused: main appends
 # that file all week, and a PR carrying it conflicts (gap review item 4).
 #
@@ -489,15 +491,16 @@ if [ "${1:-}" = "--in" ]; then
   online=1
   { [ -n "${CLAUDE_HOOK_NO_GITHUB:-}" ] || ! git -C "$wt" remote get-url origin >/dev/null 2>&1; } && online=0
   # G20: the PR is wharf's (`pr ready`, `pr merge`, `carried.py`). Without it the branch launches on
-  # main locally, as offline: the review gate above still holds, only GitHub's part is skipped.
-  pr=$(peer pr); carried=$(peer carried.py)
+  # main locally, as offline: the review gate above still holds, only GitHub's part is skipped. A change main's CI list
+  # holds is refused below instead, so what to say of the launch waits until that is known (no_pr).
+  pr=$(peer pr); carried=$(peer carried.py); no_pr=0
   if [ $online = 1 ] && [ -z "$pr" ]; then
     # Where the overlay is installed a core that does not load is a broken config, not a missing
     # wharf: refuse rather than launch past a protected main (the core's fail-closed rule; review).
     if [ "$(atlas 'print(int(atlaslib.overlay() and atlaslib.core() is None))')" = 1 ]; then
       echo "$(basename "$repo"): NOT launched — the regatta core does not load; run: regatta check" >&2; exit 1
     fi
-    echo "$(basename "$repo"): wharf is not installed (no pr) — launching on main locally, no pull request" >&2; online=0
+    no_pr=1; online=0
   fi
   base=main
   if [ $online = 1 ] && git -C "$wt" fetch -q origin main 2>/dev/null; then base=origin/main; else online=0; fi
@@ -588,7 +591,7 @@ if [ "${1:-}" = "--in" ]; then
   inplace=(); while IFS= read -r e; do inplace+=("$e"); done < <(wf_list "$base" in_place)
   exempt=(${inplace[@]+"${inplace[@]}"}); while IFS= read -r e; do exempt+=("$e"); done < <(wf_list "$base" records)
   # D1: prose launches on bootstrap's check alone; anything that runs (hooks, bin, templates,
-  # bootstrap, repos.json, .claude) waits for the hooks suite as well. And anything but a record
+  # bootstrap, repos.json, .claude) waits for the commands main's CI list names as well. And anything but a record
   # waits for a review (the header).
   # --no-renames: a skill moved into docs/ must list the skill it removes; quotePath off: a
   # non-ASCII record name must still match docs/*.
@@ -679,9 +682,9 @@ PY
     echo "$(basename "$repo"): PENDING — $1. Nothing is merged; $b keeps its commit and its review: run the same line again" >&2
     exit 75
   }
-  # The checks are atlas's layer-check beside the layer's bootstrap.sh and (where present) hooks/test_hooks.sh
-  # (coding-scope S1: S6 deletes hooks/test_hooks.sh, so it runs only where the file exists).
-  lc="$here/bin/layer-check"; suite="bash hooks/test_hooks.sh"; ci=0
+  # The checks here are atlas's layer-check beside the layer's bootstrap.sh, and hooks/test_hooks.sh where the file exists
+  # and no CI has it (coding-scope S6 deletes it from the layer); main's CI list holds the launch for the rest.
+  lc="$here/bin/layer-check"; suite="bash hooks/test_hooks.sh"; ci=0; ci_cmds=""; ci_said=""
   # Records only: bootstrap.sh --check --own-repo fails on the rows that judge this checkout and the vault alone, since
   # a records branch can clear no other (six weekly runs' launches were refused on such rows). bootstrap.sh decides
   # which rows those are. Its usage, the header comment, says whether it takes the flag: one that does not may ignore
@@ -700,20 +703,32 @@ PY
     lc_args=(--vault .)
   else
     checks=()
-    if [ $prose = 0 ] && [ -f "$wt/hooks/test_hooks.sh" ]; then
+    if [ $prose = 0 ]; then
       # A command the repo's CI runs (.github/ci/line, the list wharf-runs' `check` reads; main's copy, so a launch
-      # cannot declare its own) is CI's alone, never run here (the owner, 2026-12-22: "all sessions should run any
+      # cannot declare its own) is CI's, never added to the checks here (the owner, 2026-12-22: "all sessions should run any
       # massive checks via CI by default"; the hooks suite takes 8 min and several ran at once that day).
-      if git -C "$wt" show "$base:.github/ci/line" 2>/dev/null | grep -Fx "$suite" >/dev/null; then ci=1
-      else checks+=("$suite"); fi
+      # Any command there holds the launch, never one suite's name: held on hooks/test_hooks.sh alone, an offline
+      # launch stopped waiting once coding-scope S6 deleted that file, though the PR's CI still runs the installer's suite.
+      # With no origin there is no pull request and no CI to wait for: the list is not read, and the suite runs here.
+      # LC_ALL=C: in a UTF-8 locale macOS's sed stops at a byte that is no character, and a list cut short holds nothing.
+      if git -C "$wt" remote get-url origin >/dev/null 2>&1 && git -C "$wt" cat-file -e "$base:.github/ci/line" 2>/dev/null; then
+        ci_cmds=$(git -C "$wt" show "$base:.github/ci/line" \
+          | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d') \
+          || { echo "$(basename "$repo"): NOT launched — main's .github/ci/line does not read, so what CI runs is not known" >&2; exit 1; }
+      fi
+      if [ -n "$ci_cmds" ]; then
+        ci=1; ci_said=$(printf '%s\n' "$ci_cmds" | LC_ALL=C sed -e 's/.*/`&`/' | paste -sd, - | LC_ALL=C sed -e 's/`,`/`, `/g')
+      fi
+      if [ -f "$wt/hooks/test_hooks.sh" ] && ! printf '%s\n' "$ci_cmds" | LC_ALL=C grep -Fx -- "$suite" >/dev/null; then checks+=("$suite"); fi
     fi
     checks+=("SHEEP_DAEMON_DEAD_WARNS=1 ./bootstrap.sh --check$(own_repo "$wt/bootstrap.sh")")
     lc_args=(--base "$base" .)
   fi
   if [ $ci = 1 ] && [ $online = 0 ]; then
-    [ -n "$pr" ] || { echo "$(basename "$repo"): NOT launched — CI runs \`$suite\` here and wharf's pr, which opens the pull request CI judges, is not installed" >&2; exit 1; }
-    pending "CI runs \`$suite\` and this host does not reach the pull request's CI (offline)"
+    [ -n "$pr" ] || { echo "$(basename "$repo"): NOT launched — CI runs $ci_said here and wharf's pr, which opens the pull request CI judges, is not installed" >&2; exit 1; }
+    pending "CI runs $ci_said and this host does not reach the pull request's CI (offline)"
   fi
+  [ $no_pr = 0 ] || echo "$(basename "$repo"): wharf is not installed (no pr) — launching on main locally, no pull request" >&2
   log=$(mktemp)
   # bootstrap.sh --check runs with SHEEP_DAEMON_DEAD_WARNS=1 (set on that check alone, never the hooks suite): keel's
   # `sheep check`, which it runs, then prints a dead sessionpipe control daemon as a `note: control daemon DOWN` line,
@@ -746,17 +761,25 @@ PY
   rm -f "$log"
   # ci_verdict: wharf-runs' `check` asks the PR's CI about the pushed tip and waits KNOWLEDGE_CI_WAIT minutes (8: a
   # session's shell call ends at 10). It returns on a green alone. Its exit 3 is a green with commands of the
-  # contract's line CI does not run, none of them this road's, unless the suite itself is among them.
+  # contract's line CI does not run, none of them this road's, unless one main's .github/ci/line lists is among them.
   ci_verdict() {
-    local out rc=0 chk said tip; tip=$(git -C "$wt" rev-parse HEAD)
+    local out rc=0 chk said tip c left; tip=$(git -C "$wt" rev-parse HEAD)
     chk=$(peer check)
-    [ -n "$chk" ] || { echo "$(basename "$repo"): NOT launched — CI runs \`$suite\` here and wharf-runs' check, which reads its verdict, is not installed" >&2; exit 1; }
-    echo "$(basename "$repo"): \`$suite\` is CI's here; waiting up to ${KNOWLEDGE_CI_WAIT:-8} min for the pull request's verdict" >&2
+    [ -n "$chk" ] || { echo "$(basename "$repo"): NOT launched — CI runs $ci_said here and wharf-runs' check, which reads its verdict, is not installed" >&2; exit 1; }
+    echo "$(basename "$repo"): CI runs $ci_said here; waiting up to ${KNOWLEDGE_CI_WAIT:-8} min for the pull request's verdict" >&2
     mkdir -p "$(dirname "$asked")"; echo "$tip" > "$asked"
     out=$(mktemp)
     "$chk" "$wt" --ci-no-merge --ci-full --ci-wait "${KNOWLEDGE_CI_WAIT:-8}" >"$out" 2>&1 </dev/null || rc=$?
     said=$(grep -E '^(PENDING CI|REFUSED|FAILED|INTERRUPTED)' "$out" | tail -1 || true)
-    if [ $rc = 3 ] && grep -F "UNRUN" "$out" | grep -F "$suite" >/dev/null; then rc=1; said="CI gave no verdict on \`$suite\`"; fi
+    if [ $rc = 3 ]; then
+      # Cut by expansion, never `read <<<`: bash 3.2 makes a here-string a temp file, and a loop that cannot open one is
+      # skipped, its rc left the green it had (.claude/rules/traps-portable.md).
+      left="$ci_cmds"$'\n'
+      while [ -n "$left" ]; do
+        c="${left%%$'\n'*}"; left="${left#*$'\n'}"
+        if LC_ALL=C grep -Fxq -- "UNRUN $c" "$out"; then rc=1; said="CI gave no verdict on \`$c\`"; break; fi
+      done
+    fi
     [ -n "$said" ] || said=$(tail -1 "$out")
     case $rc in
       0|3) rm -f "$out" "$asked"; return 0 ;;

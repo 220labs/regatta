@@ -109,12 +109,13 @@ Found through the core's one lookup, `common.tool()`; each is a fallback when ab
 | --- | --- | --- |
 | G19 — `keel` for the bulletin's Open line | `📂 Open: …` once per session | no Open line |
 | G19 — `keel` for `docs-index`'s nested sets | a set is one record row | every record needs its own row |
-| G20 — wharf's `pr` and `carried.py` for `knowledge-commit --in` | pushed, PR readied and merged, the primary fast-forwarded | landed on the primary's main locally, said so |
+| G20 — wharf's `pr` and `carried.py` for `knowledge-commit --in` | pushed, PR readied and merged, the primary fast-forwarded | landed on the primary's main locally, said so; a non-prose change main's `.github/ci/line` holds for CI is refused |
 
 ## Without GitHub
 
 `knowledge-commit` launches through wharf's `pr`, whose `pr merge` without GitHub asks for the whole
 check line passed through wharf-runs' `check` on the tip (wharf's "Without GitHub"), a pass
 `knowledge-commit`'s own checks do not record: run `check <worktree> --full` first. With no origin
-or no token it fast-forwards the primary locally, as before. The
+or no token it fast-forwards the primary locally, as before; with an origin it cannot reach, a non-prose change stays
+PENDING (exit 75) where main's `.github/ci/line` lists a command, since only the pull request's CI runs those. The
 vault's SessionEnd commit pushes its main to any git origin, and does nothing without one.

@@ -1313,6 +1313,7 @@ prf=$(find "$S/modules/wharf" -name pr -type f | head -1); mv "$prf" "$T/pr3"; :
 out=$(KC3 --in "$wt_ci" --review "$T/ci.rev" -m "Edit the suite" 2>&1); rc=$?
 check "$rc|$(wc -c < "$RAN" | tr -d ' ')|$(git -C "$L3" log -1 --format=%s main)" "1|0|base" "no wharf: refused, as no wait brings it"
 echo "$out" | grep -q "wharf's pr, which opens the pull request CI judges, is not installed"; check $? 0 "  and says what is missing"
+echo "$out" | grep -q "launching on main locally"; check $? 1 "  with no word of a launch it refuses"
 mv "$T/pr3" "$prf"
 echo 'echo "DONE 2/2"; echo "UNRUN bash tests/other.sh"; exit 3' > "$CK"; : > "$RAN"
 out=$(KC3 --in "$wt_ci" --review "$T/ci.rev" -m "Edit the suite" 2>&1); rc=$?
@@ -1334,6 +1335,47 @@ git -C "$T/am3" cherry-pick "origin/$b_am" >/dev/null 2>&1; git -C "$T/am3" push
 check "$(git -C "$T/origin3.git" log -1 --format=%s main)" "Merged meanwhile" "  its pull request merged under a new sha"
 : > "$RAN"; KC3 --in "$wt_am" --review "$T/am.rev" -m "Merged meanwhile" >/dev/null 2>&1
 check "$(git -C "$T/origin3.git" rev-parse -q --verify "refs/heads/$b_am")|$(grep -c '^check ' "$RAN")" "|0" "  run again: the branch is not pushed anew, CI not asked"
+
+echo "knowledge-commit: any command on main's CI list holds a launch, hooks/test_hooks.sh gone (coding-scope S6's D3)"
+L4="$T/layer-ci-nohooks"; mkdir -p "$L4/.claude" "$L4/rules" "$L4/.github/ci"
+cp "$L2/bootstrap.sh" "$L4/bootstrap.sh"; cp "$L2/.gitignore" "$L4/.gitignore"; cp "$L2/.claude/workflow.json" "$L4/.claude/workflow.json"
+printf '# rule\n' > "$L4/rules/engineering.md"; printf 'a\n' > "$L4/values"
+printf '# what CI runs\n\n  bash .github/ci/test_shim.sh  \nbash .github/ci/test_map.sh\n' > "$L4/.github/ci/line"
+git -C "$L4" init -q -b main && git -C "$L4" add -A && git -C "$L4" commit -qm base
+git clone -q --bare "$L4" "$T/origin4.git"; git -C "$L4" remote add origin "$T/origin4.git"; git -C "$L4" fetch -q origin
+KC4() { ATLAS_LAYER="$L4" "$KC" mylayer "$@"; }
+sed "s|$T/origin3.git|$T/origin4.git|" "$S/modules/wharf-runs/bin/check" > "$T/check4"; cp "$T/check4" "$S/modules/wharf-runs/bin/check"
+wt_l4=$(KC4 --open vals 2>/dev/null); printf 'b\n' >> "$wt_l4/values"
+KC4 --in "$wt_l4" -m "Edit values" >/dev/null 2>&1; echo "NO_FINDINGS" > "$T/l4.rev"; : > "$RAN"
+out=$(CLAUDE_HOOK_NO_GITHUB=1 KC4 --in "$wt_l4" --review "$T/l4.rev" -m "Edit values" 2>&1); rc=$?
+check "$rc|$(wc -c < "$RAN" | tr -d ' ')|$(git -C "$L4" log -1 --format=%s main)" "75|0|base" "offline: PENDING, no local launch"
+echo "$out" | grep -qF 'CI runs `bash .github/ci/test_shim.sh`, `bash .github/ci/test_map.sh` and this host'; check $? 0 "  and names the list's commands"
+echo 'echo "DONE 2/3"; echo "UNRUN bash .github/ci/test_map.sh"; exit 3' > "$CK"; : > "$RAN"
+out=$(KC4 --in "$wt_l4" --review "$T/l4.rev" -m "Edit values" 2>&1); rc=$?
+check "$rc|$(grep -c '^check ' "$RAN")|$(grep -c '^pr ' "$RAN")" "1|1|0" "a listed command CI did not run: no green, nothing merged"
+echo "$out" | grep -qF 'CI gave no verdict on `bash .github/ci/test_map.sh`'; check $? 0 "  and names it"
+echo 'echo "DONE 2/2"; echo "UNRUN ./bootstrap.sh --check"; exit 3' > "$CK"; : > "$RAN"
+out=$(KC4 --in "$wt_l4" --review "$T/l4.rev" -m "Edit values" 2>&1); rc=$?
+check "$rc|$(grep -o '^check\|^pr [a-z]*' "$RAN" | tr '\n' ' ')" "0|check pr ready pr merge " "CI green: the verdict first, then ready and merge"
+wt_pr=$(KC4 --open words 2>/dev/null); printf '# more\n' >> "$wt_pr/rules/engineering.md"
+CLAUDE_HOOK_NO_GITHUB=1 KC4 --in "$wt_pr" -m "Edit a rule" >/dev/null 2>&1; echo "NO_FINDINGS" > "$T/l4p.rev"; : > "$RAN"
+out=$(CLAUDE_HOOK_NO_GITHUB=1 KC4 --in "$wt_pr" --review "$T/l4p.rev" -m "Edit a rule" 2>&1); rc=$?
+check "$rc|$(git -C "$L4" log -1 --format=%s main)" "0|Edit a rule" "prose alone waits for no CI: offline it launches locally, as before"
+# off4 <slug> <main's list, printf form>: main takes that list, then a reviewed edit of values launches offline
+off4() {
+  printf "$2" > "$L4/.github/ci/line"; git -C "$L4" add -A; git -C "$L4" commit -qm "List $1"
+  local w; w=$(KC4 --open "$1" 2>/dev/null); printf '%s\n' "$1" >> "$w/values"
+  CLAUDE_HOOK_NO_GITHUB=1 KC4 --in "$w" -m "Values $1" >/dev/null 2>&1; echo "NO_FINDINGS" > "$T/$1.rev"; : > "$RAN"
+  out=$(CLAUDE_HOOK_NO_GITHUB=1 LC_ALL=en_US.UTF-8 KC4 --in "$w" --review "$T/$1.rev" -m "Values $1" 2>&1); rc=$?; }
+off4 latin '# caf\351\nbash .github/ci/test_shim.sh\n'
+check "$rc|$(git -C "$L4" log -1 --format=%s main)" "75|List latin" "a list with a byte that is no UTF-8 still holds the launch"
+off4 comments '# nothing runs in CI yet\n\n'
+check "$rc|$(git -C "$L4" log -1 --format=%s main)" "0|Values comments" "a list of comments alone holds nothing"
+mkdir -p "$L4/hooks"; printf '#!/usr/bin/env bash\necho hooks/test_hooks.sh >> %s\n' "$RAN" > "$L4/hooks/test_hooks.sh"
+off4 both 'bash .github/ci/test_shim.sh\n'
+check "$rc|$(wc -c < "$RAN" | tr -d ' ')" "75|0" "hooks/test_hooks.sh there, other commands listed: offline still PENDING"
+git -C "$L4" remote remove origin; off4 alone 'bash hooks/test_hooks.sh\n'
+check "$rc|$(grep -c 'test_hooks' "$RAN")|$(git -C "$L4" log -1 --format=%s main)" "0|1|Values alone" "no origin, so no CI: the suite runs here and it launches locally"
 
 # Vault --in launch runs layer-check --vault on the worktree's own me/ budget
 VL="$T/vault-budget"; mkdir -p "$VL/.claude" "$VL/me"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `knowledge-commit --in` holds a non-prose change for the pull request's CI where main's `.github/ci/line` lists any
+  command (coding-scope S6's D3, 2026-12-26). The hold was keyed on `hooks/test_hooks.sh`, so once a layer drops that
+  file a launch, online or offline, no longer waited for CI: only `bootstrap.sh --check` and `layer-check` stood before
+  it. A repo with no origin has no CI to wait for and launches locally, that suite run here where it exists.
+  `tests/atlas.sh` has the cases.
 - `bin/linked-notes`: under `agy-kit`'s launcher (`AGY_KIT_COMMAND`) the commands it prints name that launcher, which clears an inherited
   `LINKED_NOTES`; before, a pasted one could write to another notes folder (agy-kit S6).
 - The session start's Open line counts the approved plans on main with no step begun, where keel lists them
