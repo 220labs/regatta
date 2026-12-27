@@ -1,0 +1,7 @@
+# The commands of AGENTS.md's check line that this repo's PR CI runs (check.yml's `check` job, the
+# required context). wharf-runs' `check` reads this file and takes the PR's CI for these instead of
+# running them on a Mac; without it a landing's check falls back to the local line and waits on a busy
+# host's room. One command per line, exactly as AGENTS.md writes it: a `&&` chain is several lines.
+# Drop a command CI does not run (it then stays UNRUN for `/finish`, which runs it by hand); a line
+# that is no command of the check line is said once and ignored.
+{{CI_COMMAND}}

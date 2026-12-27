@@ -8,7 +8,9 @@
 # is read-only, and the head-repo test says so first), not a draft, no `hold` label.
 # Drafts are the agents' work in progress (the session hook opens every PR as a draft and
 # `/finish` takes it out once the branch is curated), so "ready for review" is the signal.
-# Labelling `hold` takes auto-merge off again; removing it puts it back.
+# Labelling `hold` takes auto-merge off again; removing it puts it back. `lander-hold` is read
+# where `hold` is: the lander's own brake while a road's session pushes onto a ready PR (wharf-runs'
+# autofinish-run, stuck-ships S5); the lander never touches `hold`, the owner's.
 #
 # What a merge sets in motion is this repo's `live:` line in AGENTS.md; where main is served or
 # deployed by itself, say so here. The check is the gate, and `hold` is the brake.
@@ -26,7 +28,8 @@ permissions:
   actions: read
 concurrency:
   # Keyed on draft as check.yml's is: a skipped draft run must not cancel the ready_for_review run (2026-10-25).
-  group: automerge-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}
+  # `ci-asked` label events get their own group (ci-linux-scope S5 / ci-solid S13) so a skipped run never cancels an arming run.
+  group: automerge-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft && 'draft' || 'live' }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name == 'ci-asked' && '-asked' || '' }}
   cancel-in-progress: true
 jobs:
   automerge:
@@ -34,7 +37,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.event.pull_request.head.ref, 'claude/') &&
       github.event.pull_request.base.ref == github.event.repository.default_branch &&
-      !github.event.pull_request.draft
+      !github.event.pull_request.draft &&
+      ((github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name != 'ci-asked')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -42,10 +46,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.html_url }}
-          HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') }}
+          HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') || contains(github.event.pull_request.labels.*.name, 'lander-hold') }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          REPO_ID: ${{ github.event.repository.node_id }}
         run: |
+          graphql() { gh api graphql --input -; }
+          # The head branch goes with the merge this job made: GitHub's delete-on-merge setting passes over a merge
+          # by this workflow's token (39 of 39 kept their branch, 2026-12-22), so branches and the worktrees on them
+          # piled up. Only a claude/* branch still at the merged head: updateRefs checks beforeOid and deletes in one
+          # step. One that another open PR comes from or is based on stays, as its deletion would close that PR. A
+          # delete that fails says so and is no failure of the merge. A PR only armed here merges after this job
+          # ends and keeps its branch; wharf's hooks/sync.py removes such a branch's worktree all the same.
+          delete_head() {
+            case "$BRANCH" in claude/*) ;; *) return 0 ;; esac
+            left=$(jq -n --arg b "$BRANCH" --arg o "${REPO%%/*}" --arg r "${REPO#*/}" '{variables: {b: $b, o: $o, r: $r}, query:
+                     "query($b: String!, $o: String!, $r: String!) { repository(owner: $o, name: $r) { base: pullRequests(states: OPEN, baseRefName: $b, first: 1) { nodes { number } } head: pullRequests(states: OPEN, headRefName: $b, first: 2) { nodes { number } } } }"}' \
+                   | graphql | jq -rs --argjson n "$NUMBER" '(.[0] // {}) as $r | if ($r.errors | length) > 0 or $r.data.repository == null then "unread"
+                       else [$r.data.repository | (.base, .head).nodes[].number | select(. != $n) | "#\(.)"] | join(" ") end') || left=unread
+            if [ -n "$left" ]; then echo "branch kept: open pull requests on $BRANCH: $left"; return 0; fi
+            err=$(jq -n --arg id "$REPO_ID" --arg ref "refs/heads/$BRANCH" --arg sha "$SHA" '{variables: {id: $id, ref: $ref, sha: $sha}, query:
+                    "mutation($id: ID!, $ref: GitRefname!, $sha: GitObjectID!) { updateRefs(input: {repositoryId: $id, refUpdates: [{name: $ref, beforeOid: $sha, afterOid: \"0000000000000000000000000000000000000000\"}]}) { clientMutationId } }"}' \
+                  | graphql | jq -rs '(.[0] // {}) as $r | if ($r.errors | length) > 0 then [$r.errors[].message] | join("; ")
+                      elif ($r.data.updateRefs | type) == "object" then "" else "no answer" end') || err="no answer"
+            if [ -n "$err" ]; then echo "branch kept: $BRANCH not deleted ($err)"; else echo "branch deleted: $BRANCH at $SHA"; fi
+          }
           if [ "$HOLD" = true ]; then
             gh pr merge --disable-auto "$PR" || true
             echo "hold: auto-merge off for $PR"
@@ -75,10 +102,22 @@ jobs:
             fi
             # `hold` read live, not from this run's payload: a `labeled` run whose payload still says draft
             # lands in the draft group and skips, so it no longer cancels this run (2026-10-27)
-            if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qx hold; then
-              echo "not armed: $PR carries hold (read live)"; exit 0
+            if gh pr view "$PR" --json labels -q '.labels[].name' | grep -qxE 'hold|lander-hold'; then
+              echo "not armed: $PR carries hold or lander-hold (read live)"; exit 0
             fi
             # a /finish that merged first leaves nothing to arm: that is a launch, not a failure
-            gh pr merge --auto --rebase "$PR" || gh pr view "$PR" --json state -q .state | grep -qx MERGED
+            # armed at this run's head only: --match-head-commit is gh's expectedHeadOid, so a push since is refused
+            # here and its own run arms the newer head (regatta's queue-no-eat R11)
+            # a head moved since is no failure either: the newer push's own run arms it, as regatta's automerge says
+            if ! gh pr merge --auto --rebase --match-head-commit "$SHA" "$PR" \
+                 && ! gh pr view "$PR" --json state -q .state | grep -qx MERGED; then
+              # a head that will not read is no moved head: red, as a failed arming always was
+              h=$(gh pr view "$PR" --json headRefOid -q .headRefOid) && [ -n "$h" ] && [ "$h" != "$SHA" ] || exit 1
+              echo "not armed: the head moved past $SHA; the newer push's run arms it"; exit 0
+            fi
+            # gh merges at once where the check has already passed; armed only, the PR is still open here
+            if [ "$(gh pr view "$PR" --json state -q .state)" = MERGED ]; then
+              echo "merged: $PR at $SHA"; delete_head || true; exit 0
+            fi
             echo "armed: $PR merges when the required check passes"
           fi

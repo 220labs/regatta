@@ -9,10 +9,13 @@ Zero tokens, stdlib. Writes its report, its cache, and, through keel's drain, ke
 `CREW_REPORT_NO_DRAIN=1 crew-report week` (no --write) is the pass that changes nothing but the
 cache. Sources, each optional:
   prompts     what the person typed into Claude Code: every login dir's projects/**/*.jsonl plus
-              the transcript archive, deduped by event uuid (the archive copies live files)
+              the transcript archive, then the transcripts other hosts' mirror holds (wharf's `tend
+              --mirror`, read through the core's mirror_transcripts: a confidential scope's never), deduped
+              by event uuid (the archive copies live files). `--this-host` reads no mirror
   cost        the week's model cost per project from usage-report's CSVs, when that tool is found
-  recordings  voice notes (`notes`: front matter `recorded:`, `audio:`, `size:`) whose title or body
-              matches a project's `terms`; one recording per audio file, the interval ending at
+  recordings  voice notes (`notes`: front matter `recorded:`, `audio:`, `size:`, `by:`) whose title or
+              body matches a project's `terms`; written notes are none, and with `notes_by` set neither is
+              a note whose `by:` names someone else; one recording per audio file, the interval ending at
               `recorded:`, as long as afinfo (else ffprobe, else size at 64 kbit/s) says. They join the
               prompts as one union per project, so talk during a session counts once.
   est. reading  the *.md/*.html/*.htm docs the project's repos' refs added in the week (author date),
@@ -27,8 +30,8 @@ cache. Sources, each optional:
               (`keel sheep drain`; CREW_REPORT_NO_DRAIN=1 skips it), and says if that failed.
 --write --publish (the weekly job's flags) also hands the written files to lighthouse's publish tool
 when `publish` is "vault" or "data" (found through common.tool(); absent, the report says "local
-only"; a failure is one logged line, never fatal); a hand --write never publishes, since a published
-file has one publisher. Peer tools can be pinned with $CREW_REPORT_KEEL, $CREW_REPORT_PUBLISH and
+only"; a failure is one logged line, never fatal), to Drive alone (`--dest drive`); a hand --write
+never publishes, since a published file has one publisher. Peer tools can be pinned with $CREW_REPORT_KEEL, $CREW_REPORT_PUBLISH and
 $CREW_REPORT_USAGE_REPORT (a path, or "none"). A cache under `cache` (default ~/.cache/regatta/plumb) keeps what a pass would
 otherwise recompute: the word count of each rendered HTML doc, by hash of its text, and the prompt
 candidates of each transcript file, by size and mtime, with a digest where the text would be. Neither
@@ -38,9 +41,15 @@ prompt's time and working folder); `"cache": ""` turns them off.
 The fence (confidential-reach S3, 2026-10-26; usage-report's since the stopgap): a project whose
 checkout, or a repo its config lists, is a confidential scope's (the core's gather_fence), and one in
 a folder holding a confidential checkout, is counted in every total and named nowhere — its row,
-recordings and reading lines read `(confidential #n)`, numbered so each keeps its own row, and a
-session that opened in it is `(confidential)` among the first prompts. An unreadable registry fences
-every project. `?` (outside projects_root) names nothing and stays.
+recordings, reading lines and first-prompt count read `(confidential #n)`, numbered per scope: one
+confidential scope's projects are one row (scope-rows, 2026-11-07), each figure the sum of theirs as
+counted alone, so every total stays what a row per project gave, and an attribution row onto one of
+them lands there. A project of two confidential scopes, or fenced with no scope that can be told (an
+unreadable registry fences every project), is a row of its own. `confidential_rows: "repo"` keeps a
+row per project, their openings one `(confidential)`. `?` (outside projects_root) names nothing and stays.
+The reports rule (usage-report's): `week --write` also writes each confidential scope's own report,
+its projects by name and its rows alone, to <anchor>/reports/crew/ in its node (node_reports), never
+published; its log lines name nothing.
 
 The typed-prompt rule (probed on real transcripts, 2026-10-18): a `user` event, not isMeta, not
 isSidechain, content not all tool_result, and either origin.kind == "human", or no origin on a
@@ -50,6 +59,13 @@ interrupts, task notifications and peer hand-backs (their own origin kinds), Ask
 answers (inside a tool_result). origin "human" is not proof a person typed: a launcher's prompt
 carries it too, so a prompt matching `machine_prompts` is dropped, a session opening on an
 `unattended_prompts` match drops every prompt in it, and an `sdk-cli` session counts nothing.
+
+Hosts: the cost covers every host usage-report collects, the minutes this Mac and each mirrored host.
+A host with interactive calls in the week (an entry that is no `sdk-*` or `cowork` one; a dispatched
+build's is `cli`, so it is in) that `wharf/transcript-mirror` does not pull is named on the
+`unmirrored_interactive:` line with the calls and cost of its sessions no transcript read here holds (a host that
+pushes sends some and keeps the rest home), so a short row is not read as an idle week; a
+confidential scope's calls, or its node, are counted there as `(confidential)`.
 
 Time: one timeline per project; consecutive prompts no more than `gap_minutes` apart are time,
 longer gaps are not, no allowance per burst; `sensitivity` gaps printed beside. ISO weeks in the
@@ -71,7 +87,10 @@ account_rows/account_home, else the default login dir alone. Names, terms and pa
 person live in that private file, never here.
 """
 import argparse
+import contextlib
 import datetime as dt
+import fnmatch
+import functools
 import glob
 import hashlib
 import importlib.machinery
@@ -80,6 +99,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -107,7 +127,8 @@ DEFAULTS = {
     "tz": "",
     "gap_minutes": 20,
     "sensitivity": [10, 30],
-    "notes": "",                # a folder of idea notes (front matter: recorded, audio, size)
+    "notes": "",                # a folder of idea notes (front matter: recorded, audio, size, by)
+    "notes_by": [],             # the notes' `by:` values that count; [] = everyone's. No `by:` counts
     "audio_roots": {},          # prefix of an `audio:` path → the folder it lives in here
     "chrome": "",               # Chrome for rendering HTML docs; "" = the standard app, else static
     "cache": "~/.cache/regatta/plumb",   # rendered docs' word counts by text hash; "" = none
@@ -116,9 +137,10 @@ DEFAULTS = {
     "reads": ["~/.local/state/memo/reads.jsonl"],   # keel's heartbeat files (measured reading)
     "viewer": "",               # the `who` to charge; "" = every viewer, the distinct count printed
     "read_gap_minutes": 5,      # heartbeats this close are one run; reading only (prompts: gap_minutes)
-    "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**"],
+    "exclude": ["TODO.md", "AGENTS.md", "CLAUDE.md", "README.md", "CHANGELOG.md", "**/sources/**", "docs/handoff/**", ".claude/rules/**"],
     "machine_prompts": [],      # added to MACHINE
     "unattended_prompts": [],   # added to UNATTENDED
+    "confidential_rows": "scope",   # a confidential scope's projects as one row; "repo": a row each (the fence)
     "projects": {},
 }
 EM = "—"
@@ -143,6 +165,12 @@ def load_config():
         c["read_gap_minutes"] = DEFAULTS["read_gap_minutes"] if g is None else float(g)
     except (TypeError, ValueError):
         sys.exit(f"crew-report: read_gap_minutes is not a number: {g!r}")
+    by = c.get("notes_by") or []
+    if not isinstance(by, list):   # a bare string would match by its substrings
+        sys.exit(f"crew-report: notes_by is not a list: {by!r}")
+    c["notes_by"] = [str(v).strip().lower() for v in by]
+    if c.get("confidential_rows") not in ROWS:
+        sys.exit(f"crew-report: confidential_rows is {c.get('confidential_rows')!r}, not one of {', '.join(ROWS)}")
     c["_machine"] = [re.compile(r) for r in MACHINE + list(c.get("machine_prompts") or [])]
     c["_unattended"] = [re.compile(r) for r in UNATTENDED + list(c.get("unattended_prompts") or [])]
     return c
@@ -203,6 +231,46 @@ def login_dirs():
             seen.add(os.path.realpath(p))
             out.append(p)
     return out
+
+
+def mirrored_files(since, snap):
+    """(files, hosts, why) of the core's mirror_transcripts, for transcripts written since SINCE, judged by SNAP, the
+    week's one registry read. HOSTS: those the mirror covers now, each named by `wharf/transcript-mirror` or with a file
+    among FILES (one that pushes, or its folder's last copies); a folder with neither is no host's. WHY: why the mirror was not opened, a torn registry (or none beside an overlay) or a core older than the reader
+    (a plugin install); None when it was."""
+    read = getattr(common, "mirror_transcripts", None)
+    reg, torn = snap
+    torn = torn or (reg is None and common.overlay_installed())
+    if torn or read is None:
+        return [], [], "the registry cannot be read" if torn else "the core here is older than its reader"
+    files, _fenced, hosts = read(since.timestamp(), reg=reg or {})
+    live = mirror_named() | {host for _f, host, _repo in files}
+    return files, [h for h in hosts if h in live], None
+
+
+def mirror_named():
+    """The folder names of the hosts `wharf/transcript-mirror` lists, by tend's rule (its mirror_hosts): one ssh
+    destination per line, the list ending at a note's first line (a token opening with `#` or `(`)."""
+    out = set()
+    for line in common.config_read("wharf/transcript-mirror")[0] or []:
+        if line.startswith(("#", "(")):
+            break
+        out.add(host_label(line.split("#", 1)[0].strip()))
+    return out - {""}
+
+
+def local_cwd(c, cwd, repo):
+    """A mirrored prompt's folder as this host spells it, so its minutes land on the row its cost has: another
+    home's projects folder is this one's (under_projects reads /Users/<anyone>; /home/<anyone> and /root are read here,
+    no home kept elsewhere), and a prompt with no folder is its transcript's repo's. Anywhere else, a login dir's own projects/ (its folders are
+    named after repos) included: as it is, so no project."""
+    root = str(Path(c["projects_root"]).expanduser()).rstrip("/")
+    if not cwd:
+        return f"{root}/{repo}" if repo else cwd
+    if common.under_projects(cwd, root):
+        return cwd
+    m = re.match(r"/(?:(?:Users|home)/[^/]+|root)/projects/(.+)", cwd)
+    return f"{root}/{m.group(1)}" if m else cwd
 
 
 def transcript_files(c, since):
@@ -303,7 +371,7 @@ def extract_file(f, c):
         for line in fh:
             try:
                 d = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):   # a line nested past the parser's depth is one line lost, never the report
                 continue
             if not isinstance(d, dict):
                 continue
@@ -354,7 +422,7 @@ class TranscriptCache:
     old. Best effort like the render cache: unreadable or unwritable means no cache. `cache` in
     the config names the folder; "" turns it off."""
 
-    VERSION = "2"   # 2: a fork's inherited rows belong to its source session; the lead digest
+    VERSION = "3"   # 2: a fork's inherited rows belong to its source session; the lead digest. 3: a line too deep to parse is skipped
 
     def __init__(self, c):
         d = c.get("cache")
@@ -399,15 +467,20 @@ class TranscriptCache:
             pass
 
 
-def collect(c, start, end, lead=dt.timedelta(0), stats=None):
+def collect(c, start, end, lead=dt.timedelta(0), stats=None, mirrored=(), shut=None, shown=str):
     """Typed prompts by project (every one in the files read: a gap may reach back `lead` across
     Monday 00:00, and a session's first row decides it), deduped by uuid, machine starts dropped;
     plus the counts of what was not counted, over [start, end) alone so no line is in two weeks'
     reports. Each prompt goes to the project the core's attribution names (`stats` collects the
     rows that moved one in [start, end)), and the prompts that stayed are returned by the project
-    their folder names, so the report can say what moved; the last value is each session's folders
-    in prompt order, which a cost row's path rule is matched against."""
+    their folder names, so the report can say what moved; then each session's folders in prompt
+    order, which a cost row's path rule is matched against, and the day of its last prompt read. MIRRORED: mirror_transcripts'
+    files, read after this host's own, so a prompt both hold is this host's; one typed in a folder SHUT (the core's
+    mirror_cwd_fence) takes, as its host spells it, is no project's, its command unnamed: the row this host would give it may name the repo.
+    One typed in no `projects` folder has no row to name, and its command is unnamed where SHOWN (host_fence) hides the path."""
     roots, files = transcript_files(c, start - lead - dt.timedelta(days=1))
+    repo_of = {str(f): repo for f, _host, repo in mirrored}
+    files = files + list(repo_of)
     cache = TranscriptCache(c)
     seen, sessions = set(), {}
     skipped = {"machine starts": 0, "relays": 0, "asks": 0, "interrupts": 0, "no origin": 0}
@@ -418,6 +491,11 @@ def collect(c, start, end, lead=dt.timedelta(0), stats=None):
             continue
         ask_ids.update(got[0])
         for u, ts, ids, kind, sid, entry, cwd, key, cmd, mach, unatt, lead in got[1]:
+            if f in repo_of:
+                hidden = bool(shut and cwd and shut(cwd))   # a line with no cwd is its transcript's, which the core judged
+                if hidden or (cwd and "/projects/" not in cwd and shown(cwd) != cwd):
+                    cmd = CONFIDENTIAL
+                cwd = "/" if hidden else local_cwd(c, cwd, repo_of[f])
             if u:
                 if u in seen:
                     continue
@@ -467,7 +545,8 @@ def collect(c, start, end, lead=dt.timedelta(0), stats=None):
             by_project.setdefault(to, []).append(t)
     folders = {k: list(dict.fromkeys([s["cwd"]] + [r[3] for r in sorted(s["rows"], key=lambda r: r[0])]))
                for k, s in sessions.items()}
-    return roots, files, by_project, skipped, firsts, (by_folder, stayed), folders
+    last = {k: max(r[0] for r in s["rows"]).astimezone(zone(c)).date().isoformat() for k, s in sessions.items()}
+    return roots, files, by_project, skipped, firsts, (by_folder, stayed), folders, last
 
 
 _REPO = {}
@@ -555,15 +634,9 @@ def new_stats():
 
 # ---- cost (usage-report, optional) -------------------------------------------------------------
 
-def cost_by_project(c, start, end, this_host=False, cwds=None, stats=None):
-    """List $ per project from usage-report's CSVs, or None when the tool is not found or fails.
-    usage-report keys a row by its cwd under ~/projects, subfolder kept, or by the path itself;
-    each key is mapped through this tool's project_of so a subfolder's cost joins its repo's row
-    and a path outside the root joins "?". An attributed session's rows go to the project the core
-    names (`stats` collects the rows that moved one and their list cost); a path rule is matched
-    against each folder `cwds` has for the row's session, in prompt order (a session that starts in
-    the primary checkout and enters a worktree is matched on the worktree too), else the row's own
-    key, whose worktree part usage-report strips."""
+@functools.lru_cache(maxsize=None)
+def usage_module():
+    """usage-report as a module, or None when the tool is not found or does not load."""
     p = tool("usage-report")
     if not p:
         return None
@@ -571,9 +644,120 @@ def cost_by_project(c, start, end, this_host=False, cwds=None, stats=None):
         spec = importlib.util.spec_from_loader("usage_report", importlib.machinery.SourceFileLoader("usage_report", str(p)))
         ur = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ur)
+        return ur
+    except Exception:   # cq: broad-except another tool's import may raise anything; the report goes on without its cost
+        return None
+
+
+def usage_rows(start, end):
+    """usage-report's CSV rows for the week, or None when the tool is not found or fails."""
+    ur = usage_module()
+    if ur is None:
+        return None
+    try:
         last = (end - dt.timedelta(days=1)).date().isoformat()
-        rows = ur.load_rows({"data": ur.data_dir()}, start.date().isoformat(), last)
+        return ur.load_rows({"data": ur.data_dir()}, start.date().isoformat(), last)
     except Exception:
+        return None
+
+
+def row_project(c, key):
+    """The project of usage-report's project key KEY, through project_of."""
+    if key == "?":
+        return key
+    root = str(Path(c["projects_root"]).expanduser()).rstrip("/")
+    return project_of(c, os.path.expanduser(key) if key.startswith(("~", "/")) else root + "/" + key)
+
+
+def host_label(name):
+    """A host's name, or an ssh destination, as tend spells its mirror folder: the host after a `user@`, lower-cased,
+    cut at its first dot unless it is an address."""
+    host = str(name).rsplit("@", 1)[-1].lower()
+    host = host if re.fullmatch(r"[0-9.]+", host) else host.split(".")[0]
+    return re.sub(r"[^a-z0-9-]", "-", host).strip("-")
+
+
+def unmirrored(c, rows, hosts, files, read, shut, shown):
+    """{(host, project): [calls, cost]}: the week's interactive calls (no `sdk-*` entry, and no `cowork` one, whose
+    transcripts no mirror carries; a dispatched build's is `cli`, so it is in) on a host that is not this one, under
+    either name it goes by, and is not pulled here whole. Only a pulled host (mirror_named) is: one that pushes sends
+    its open sessions alone, and each is judged by its own copy. A host is pulled by a folder of its own name among HOSTS or,
+    where the mirror's ssh name is not the host's own, by a pulled folder no host of the week has for its own name that holds
+    more sessions with rows on it alone than on any other host: one folder is one host's (on a tie nobody's; where none
+    of its own host's sessions is held the rows cannot tell, and the host a session moved from takes it). A session
+    among the mirrored FILES is not counted, nor one in READ ({its digest: the day of its last prompt this report read},
+    a fork's source among them, so one picked up here once) up to that day: those minutes are in a row. A row keyed by a
+    path SHUT (the core's mirror_cwd_fence) takes, or by any key SHOWN (host_fence) hides, as usage-report's own rows
+    are fenced, is CONFIDENTIAL's, not its host's: the project it folds to may tell no scope."""
+    pulled = mirror_named() & set(hosts)
+    here = pulled | {host_label(common.host_name())}
+    own = getattr(usage_module(), "this_host", None)   # the name its rows carry, which may be the kernel's
+    here |= {host_label(own())} if own else set()
+    held = {}   # {session, or its first 8 characters (all an archived transcript's name holds): the folders with it}
+    for f, folder, _repo in files:
+        held.setdefault(re.sub(r"^\d{4}-\d\d-\d\d-", "", Path(f).stem), set()).add(folder)
+    folders = lambda sid: held.get(sid, set()) | held.get(sid[:8], set())
+    ran = {}   # {session: the hosts with a row of it}
+    for r in rows:
+        if r.get("host"):
+            ran.setdefault(r.get("session") or "", set()).add(host_label(r["host"]))
+    named = set().union(*ran.values())
+    claims = {}   # {folder: {host: how many sessions of that host alone it holds}}
+    for sid, on in ran.items():
+        for folder in (folders(sid) & pulled) - named if len(on) == 1 else ():
+            by = claims.setdefault(folder, {})
+            by[min(on)] = by.get(min(on), 0) + 1
+    for by in claims.values():
+        most = [h for h, n in by.items() if n == max(by.values())]
+        here |= set(most) if len(most) == 1 else set()
+    rows = [r for r in rows if r.get("host") and r.get("entry") != "cowork" and not (r.get("entry") or "").startswith("sdk-")]
+    out = {}
+    for r in rows:
+        sid = r.get("session") or ""
+        if host_label(r["host"]) in here or folders(sid) or (sid and (r.get("day") or "") <= read.get(digest(sid), "")):
+            continue
+        key = r.get("project") or "?"
+        fenced = shown(key) != key or (key.startswith(("/", "~")) and shut(os.path.expanduser(key)))
+        host = CONFIDENTIAL if fenced else r["host"]
+        cell = out.setdefault((host, row_project(c, key)), [0, 0.0])
+        cell[0] += int(float(r.get("calls") or 0))
+        cell[1] += float(r.get("cost") or 0)
+    return out
+
+
+def host_fence(snap):
+    """A host's name, or a path one of its calls was made in, as the shared report may show it: itself, or CONFIDENTIAL by usage-report's own rule for an open
+    surface (host_fencer: a scope's node, its yard, a name holding a fence word, every host under a torn registry).
+    With no usage-report to judge by, no host is named."""
+    try:
+        hide = usage_module().host_fencer(snap)
+    except Exception:   # cq: broad-except a host's name could be a scope's: untold is unnamed, never the report's end
+        return lambda h: CONFIDENTIAL
+    return lambda h: h if hide(h) == h else CONFIDENTIAL
+
+
+def unmirrored_hosts(cells, scopes, shown):
+    """{host or CONFIDENTIAL: [calls, cost]} from unmirrored()'s cells: a fenced project's calls (SCOPES) are counted
+    under CONFIDENTIAL, their host never named, and any other host as SHOWN (host_fence) names it."""
+    out = {}
+    for (host, project), (calls, cost) in cells.items():
+        cell = out.setdefault(shown(host) if scopes.get(project) is None else CONFIDENTIAL, [0, 0.0])
+        cell[0] += calls
+        cell[1] += cost
+    return out
+
+
+def cost_by_project(c, start, end, this_host=False, cwds=None, stats=None, rows=None):
+    """List $ per project from usage-report's CSVs, or None when the tool is not found or fails.
+    usage-report keys a row by its cwd under ~/projects, subfolder kept, or by the path itself;
+    each key is mapped through this tool's project_of so a subfolder's cost joins its repo's row
+    and a path outside the root joins "?". An attributed session's rows go to the project the core
+    names (`stats` collects the rows that moved one and their list cost); a path rule is matched
+    against each folder `cwds` has for the row's session, in prompt order (a session that starts in
+    the primary checkout and enters a worktree is matched on the worktree too), else the row's own
+    key, whose worktree part usage-report strips. ROWS: usage_rows()' answer, read already."""
+    rows = usage_rows(start, end) if rows is None else rows
+    if rows is None:
         return None
     out, root = {}, str(Path(c["projects_root"]).expanduser()).rstrip("/")
     if this_host:   # the minutes are this Mac's: --this-host makes the cost match them
@@ -581,8 +765,7 @@ def cost_by_project(c, start, end, this_host=False, cwds=None, stats=None):
     for r in rows:
         k = r.get("project") or "?"
         key, cost = k, float(r.get("cost") or 0)
-        if k != "?":
-            k = project_of(c, os.path.expanduser(k) if k.startswith(("~", "/")) else root + "/" + k)
+        k = row_project(c, k)
         if common.attribution_rows()["rows"]:
             sid = r.get("session") or None
             wheres = [w for w in (cwds or {}).get(digest(sid) if sid else None) or []
@@ -607,14 +790,19 @@ def cost_by_project(c, start, end, this_host=False, cwds=None, stats=None):
 
 AFINFO_RE = re.compile(r"estimated duration:\s*([0-9.]+)\s*sec")
 BITRATE = 64000   # bit/s: the size fallback's guess for a voice recording
+# The audio files sextant's sparks takes (its AUDIO); any other `audio:` names a written note's text.
+AUDIO_EXT = {".m4a", ".mp3", ".wav", ".aiff", ".aifc", ".caf", ".mp4"}
 
 
-def front_matter(path):
+def front_matter(path, errs=None):
     """({key: value}, body) of a note: a leading `---` block of `key: value` lines (YAML-ish; the
-    notes carry nothing deeper), else ({}, whole text)."""
+    notes carry nothing deeper), else ({}, whole text). A file that cannot be read is ({}, ""), its
+    error appended to `errs`."""
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError as e:
+        if errs is not None:
+            errs.append(e)
         return {}, ""
     m = re.match(r"---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", text, re.S)
     if not m:
@@ -673,10 +861,23 @@ def which_tool(name):
     return None
 
 
+def is_recording(fm: dict) -> bool:
+    """Whether a note with `audio:` is a voice recording. sparks files a written note with its text
+    file under `audio:`, `source: written note` and no `size:`. It gives the same source to a voice
+    file in a `"written": true` inbox that names no source of its own, so that label counts against a
+    note only where there is no size either."""
+    if Path(fm["audio"]).suffix.lower() not in AUDIO_EXT:
+        return False
+    return fm.get("source", "").lower() != "written note" or bool(fm.get("size"))
+
+
 def audio_seconds(path):
     """Seconds of an audio file from afinfo (or its test stub), else ffprobe; None when neither
-    answers or the file is not there."""
-    if not path.is_file():
+    answers or the file is not there or may not be looked at (launchd's python3 lacks some grants)."""
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
         return None
     afinfo = os.environ.get("CREW_REPORT_AFINFO") or which_tool("afinfo")
     if afinfo:
@@ -699,8 +900,11 @@ def audio_seconds(path):
     return None
 
 
-def recordings(c, start, stop, tz):
-    """({project: {'iv': [(a, b)], 'files', 'est', 'unresolved'}}, why nothing was read or ''). A note
+def recordings(c, start, stop, tz, left=None):
+    """({project: {'iv': [(a, b)], 'files', 'est', 'unresolved'}}, why nothing was read or ''). Only a
+    voice recording's note counts (is_recording), and with `notes_by` set not one whose `by:` names
+    someone else; sparks writes `by:` only in a split inbox that names a `speaker` or `people`. Each
+    matching note of the week that `by:` leaves out is appended to `left` as (recorded, {projects}). A note
     belongs to a project when its `terms` match the title, file name or body (case-blind); the notes
     of one `audio:` file are one recording of that project, ending at the earliest `recorded:` of
     them. Counts only: nothing that names a note, a term or a file leaves this function."""
@@ -708,21 +912,24 @@ def recordings(c, start, stop, tz):
     if not notes:
         return {}, "no `notes` folder in the config: recordings skipped"
     root = Path(notes).expanduser()
-    if not root.is_dir():
-        return {}, "the `notes` folder is not found: recordings skipped"
+    try:
+        if not root.is_dir():
+            return {}, "the `notes` folder is not found: recordings skipped"
+    except OSError:
+        return {}, "the `notes` folder is unreadable: recordings skipped"
     pats = {n: term_regex(n, (p or {}).get("terms")) for n, p in c["projects"].items()}
     pats = {n: p for n, p in pats.items() if p}
     if not pats:
         return {}, "no project has `terms`: recordings skipped"
     horizon = stop + dt.timedelta(days=1)   # a recording ends where it is saved: later ones cannot reach the week
     files = {n: {} for n in pats}   # project → audio: value → [recorded, size]
-    errs = []   # a folder launchd may not read (no grant) is counted, never silent
+    errs, unread = [], []   # a folder or note launchd may not read (no grant) is counted, never silent
     for dirpath, _dirs, names in os.walk(root, onerror=errs.append):
         for fn in names:
             if not fn.lower().endswith(".md"):
                 continue
-            fm, body = front_matter(os.path.join(dirpath, fn))
-            if not fm.get("audio") or not fm.get("recorded"):
+            fm, body = front_matter(os.path.join(dirpath, fn), unread)
+            if not fm.get("audio") or not fm.get("recorded") or not is_recording(fm):
                 continue
             try:
                 rec = dt.datetime.strptime(fm["recorded"][:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
@@ -731,11 +938,16 @@ def recordings(c, start, stop, tz):
             if not (start < rec < horizon):
                 continue
             hay = f"{fm.get('title', '')}\n{Path(fn).stem}\n{body}"
-            for n, pat in pats.items():
-                if pat.search(hay):
-                    cur = files[n].setdefault(fm["audio"], [rec, 0])
-                    cur[0] = min(cur[0], rec)
-                    cur[1] = max(cur[1], size_bytes(fm.get("size")))
+            matched = [n for n, pat in pats.items() if pat.search(hay)]
+            by = fm.get("by", "").lower()
+            if by and c["notes_by"] and by not in c["notes_by"]:
+                if matched and rec < stop and left is not None:
+                    left.append((rec, set(matched)))
+                continue
+            for n in matched:
+                cur = files[n].setdefault(fm["audio"], [rec, 0])
+                cur[0] = min(cur[0], rec)
+                cur[1] = max(cur[1], size_bytes(fm.get("size")))
     secs, out = {}, {}
     for n, fs in files.items():
         items = []
@@ -761,7 +973,8 @@ def recordings(c, start, stop, tz):
         kept = [x for x in iv if (x[0] < stop and x[1] > start) or (x[0] == x[1] and start <= x[0] < stop)]
         if kept:
             out[n] = rec_entry(kept)
-    return out, (f"{plural(len(errs), 'folder')} under `notes` unreadable" if errs else "")
+    lost = " and ".join(plural(len(e), w) for e, w in ((errs, "folder"), (unread, "note")) if e)
+    return out, (f"{lost} under `notes` unreadable" if lost else "")
 
 
 def rec_entry(kept):
@@ -962,15 +1175,29 @@ def added_docs(repo, start, stop):
     """{path: author date} of the *.md/*.html/*.htm files any ref added with an author date in
     [start, stop), or None when `repo` is no repo. `git log --since/--until` filters on the committer
     date, so the window is widened by a week and the author date decides; a path added more than
-    once keeps its earliest date."""
-    out = git(repo, "log", "--all", "--diff-filter=A", "--name-only", "--format=@@%ad", "--date=iso-strict",
-              f"--since={(start - dt.timedelta(days=7)).isoformat()}", f"--until={(stop + dt.timedelta(days=7)).isoformat()}")
+    once keeps its earliest date. A file a commit moved in from another repo (its `Records-moved-from:` trailer,
+    coding-scope S7, within the trailer's path scope: the core's `moved_scope`) is none: it was written before,
+    elsewhere. The same commit's own new docs outside that scope are added that week."""
+    window = (f"--since={(start - dt.timedelta(days=7)).isoformat()}", f"--until={(stop + dt.timedelta(days=7)).isoformat()}")
+    out = git(repo, "log", "--all", "--diff-filter=A", "--name-only", "--format=@@%H %ad", "--date=iso-strict", *window)
     if out is None:
         return None
-    found, when = {}, None
+    # the commits that may carry the trailer, with their messages: a second, narrow log, so the first stays plain lines
+    msgs = git(repo, "log", "--all", common.MOVED_GREP, "--format=%H%x00%B%x00", *window)
+    if msgs is None:
+        return None  # never count an import as new because its message went unread
+    parts, moved = msgs.split("\0"), {}
+    for sha, body in zip(parts[0::2], parts[1::2]):
+        test = common.moved_scope(body)
+        if test:
+            moved[sha.strip()] = test
+    found, when, test = {}, None, None
     for line in out.splitlines():
         if line.startswith("@@"):
-            when = stamp(line[2:].strip())
+            sha, _, at = line[2:].strip().partition(" ")
+            when, test = stamp(at), moved.get(sha)
+        elif test and test(line.strip()):
+            continue
         elif line.strip() and when and line.lower().endswith(DOC_EXT):
             if line not in found or when < found[line]:
                 found[line] = when
@@ -1132,7 +1359,7 @@ def render_html(chrome, text):
     try:
         f = Path(d) / "doc.html"
         f.write_text(text, encoding="utf-8")
-        r = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={d}/profile",
+        r = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain", f"--user-data-dir={d}/profile",
                             "--virtual-time-budget=5000", "--dump-dom", f.as_uri()],
                            capture_output=True, text=True, errors="replace", timeout=90)
     except (OSError, subprocess.SubprocessError):
@@ -1149,44 +1376,470 @@ def project_repos(c, name):
 
 
 CONFIDENTIAL = "(confidential)"
+ROWS = ("scope", "repo")   # `confidential_rows`: one row per confidential scope (the default), or per project
+FENCED = "\0"              # a fenced row's key starts with it: no folder name can, so no open project is taken for one
 
 
-def fence_labels(c, projects, fence=None):
-    """{project: the name the report prints}, numbered in the order given (the module's docstring, the
-    fence). `fence` is the core's gather_fence(), which fences every path while the registry cannot be
-    read; a project is judged by its folder under projects_root and under the core's projects folder, and
-    by each repo its config lists, and fenced too when it holds a confidential checkout (a group folder)."""
-    fence = fence or common.gather_fence()
-    roots = [str(r) for r in common.confidential_roots()]
-    reg, _ = common.read_registry()
-    conf = {k for k, sc in ((reg or {}).get("scopes") or {}).items() if isinstance(sc, dict) and sc.get("confidential") is True}
+def scope_keys(sc, repos):
+    """The scope's registry keys, in its order: each entry's, by the core's entry_takes (the rule
+    confidential_roots reads a scope by): a key as listed, an absolute path as its key (or any key
+    entry_takes matches, such as a symlinked spelling), a glob, relative or absolute, as the registry's
+    keys it takes (sorted, as scope_members sorts). scope_members alone drops an absolute entry
+    (regatta's Traps: helm send's held_by), so a group folder holding such a checkout read as another
+    scope's alone and the scope's node got no report."""
+    out = []
+    ms = sc.get("repos") if isinstance(sc, dict) else None
+    for e in ms if isinstance(ms, list) else []:
+        if not isinstance(e, str):
+            continue
+        if common.is_glob(e):
+            hits = sorted(k for k in repos if common.entry_takes(e, k))
+        else:
+            k = common.repo_key(e) if e.startswith("/") else e
+            hits = [k] if k in repos else sorted(r for r in repos if common.entry_takes(e, r))
+        out += [k for k in hits if k in repos and k not in out]
+    return out
+
+
+def path_forms(paths):
+    """Both lexical and resolved paths: a linked group must expose the checkouts it contains."""
+    return {s for p in paths for s in (os.path.normpath(str(p)), os.path.realpath(p))}
+
+
+def is_abs(form):
+    return form.startswith(("/", "~"))
+
+
+def climbs(form):
+    """A relpath that climbs out of the projects folder (a lexical spelling against the resolved folder reads
+    `../../…/projects/x`) is no key under it, and its absolute spelling is judged already."""
+    return form == ".." or form.startswith("../")
+
+
+def takes(entry, form):
+    """entry_takes with the forms paired: a relative entry names a key under the projects folder, so it
+    is matched against relative forms alone (fnmatch's `*` spans slashes: `*s` would take the projects
+    folder itself as an absolute path, and every open project under it); an absolute entry against
+    either, as the core maps a relative key under the projects folder (the landing review, 2026-12-13). A
+    climbing form never: the core would join it under the projects folder, where an absolute glob's `*`
+    spans `../../…/projects`."""
+    return not climbs(form) and (is_abs(entry) or not is_abs(form)) and common.entry_takes(entry, form)
+
+
+def names_folder(e):
+    """A scope entry that names a folder: the core's confidential_entries drops an empty one, and
+    entry_takes(".", …) matches nothing, so neither may read as the projects folder here (landing
+    review 3: `PROJECTS / ""` is every path's parent)."""
+    return isinstance(e, str) and bool(e) and os.path.normpath(e) != "."
+
+
+def at_or_above_ceiling(real):
+    """Is this resolved folder the projects folder, HOME, or a folder above either? A glob that takes
+    it (`*.*` matches the start folder's relpath ".") would make every project the scope's."""
+    return any(c == real or c.startswith(real.rstrip(os.sep) + os.sep)
+               for b in (common.PROJECTS, Path.home()) for c in {str(b), os.path.realpath(b)})
+
+
+def scope_roots(name, sc, reg, suspects):
+    """Expand scope entries before core discovery, with absolute literal roots so unregistered
+    relative checkouts and aliases also expose their worktrees. Share this rule between row
+    membership and destination authorization, using the same registry snapshot. The roots are the
+    checkouts and their worktrees alone: the core's archive and login folders (`transcripts/<repo>`,
+    `<login>/projects/<slug>`) would make the open project holding them overlap every scope. SUSPECTS, a
+    list, gets each link the scope's glob could take (scope_glob_checkouts)."""
+    entries = scope_keys(sc, reg.get("repos") or {})
+    entries += [e for e in sc.get("repos") or [] if names_folder(e) and not common.is_glob(e)]
+    entries += scope_glob_checkouts(sc, suspects)
+    tops = list(dict.fromkeys(str(common.PROJECTS / e) for e in entries))
+    # A discovered literal directory may itself hold glob characters. Give the core
+    # escaped patterns over explicit absolute keys so it discovers that exact checkout.
+    expanded = dict(reg, repos={**(reg.get("repos") or {}), **{p: {} for p in tops}},
+                    scopes={name: dict(sc, repos=[glob.escape(p) for p in tops])})
+    trees = []
+
+    def reader(top):
+        found = bounded_worktrees(top)
+        trees.extend(found)
+        return found
+    common.scope_paths(name, reg=expanded, worktrees=reader)
+    return path_forms(tops + trees)
+
+
+def bounded_worktrees(top):
+    """[top] and the checkout's `git worktree list`, as the core reads it, but never from a repo at or
+    above the projects folder or HOME: a matched folder with no `.git` of its own would otherwise hand
+    an enclosing open repo (a dotfiles repo at HOME) to the scope as its root. A checkout git cannot
+    list (a timeout, a refused repo: anything but "not a git repository") raises: its worktrees unread
+    would read a project holding one as another scope's alone. A registered checkout not on this host (no
+    folder there) is [top] alone: git answers it "cannot change to", and no worktree of it could be read
+    here anyway, so one scope's repo checked out elsewhere never fails every scope's census (the landing
+    review, 2026-12-15); any other error reading it still raises."""
+    try:
+        st = os.stat(top)
+    except (FileNotFoundError, NotADirectoryError):
+        return [top]
+    if not stat.S_ISDIR(st.st_mode):
+        return [top]
+    rc, out, err = worktree_list(top)
+    if rc == 0:
+        return [top] + out
+    if b"not a git repository" not in err:
+        # with or without a .git of its own: under the ceilings a plain folder answers "not a git
+        # repository", so any other refusal (dubious ownership) is a checkout left unread (landing review 3)
+        raise OSError("worktree list unread")
+    return [top]
+
+
+def worktree_list(top):
+    """(rc, [worktree Path], stderr bytes) of `git worktree list` in TOP under ceilings at the projects folder
+    and HOME (a folder with no .git of its own never reads an enclosing repo's). `--porcelain -z` (git 2.36):
+    a NUL ends each field, so a path holding a newline or ending in a carriage return is read whole (regatta's
+    Traps: text=True capture). git runs in a child abandoned past 10 s, never waited for: a stat a hung mount
+    never answers stays in that child (regatta's Traps: an inherited alarm does not bound a call stuck in the
+    kernel). Raises OSError when git cannot be run or times out."""
+    ceilings = list(dict.fromkeys(str(p) for b in (common.PROJECTS, Path.home())
+                                  for p in (b, os.path.realpath(b))))
+    env = dict(common._git_clean_env(), LC_ALL="C", GIT_CEILING_DIRECTORIES=os.pathsep.join(ceilings))
+    try:
+        proc = subprocess.Popen(["git", "-C", str(top), "worktree", "list", "--porcelain", "-z"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    except (OSError, subprocess.SubprocessError) as ex:
+        raise OSError("worktree list unread") from ex
+    try:
+        out, err = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired as ex:
+        proc.kill()   # and left: a wait could block on the very stat the timeout gave up on
+        raise OSError("worktree list unread") from ex
+    trees = [Path(os.fsdecode(f[len(b"worktree "):])) for f in out.split(b"\0") if f.startswith(b"worktree ")]
+    return proc.returncode, trees, err
+
+
+NO_FOLDER = (b"No such file or directory", b"Not a directory", b"Too many levels of symbolic links")
+
+
+def suspect_trees(target):
+    """A suspect link's target (readlink-joined, never resolved here) and, when it is a checkout, its
+    worktrees, read by git in a bounded child (worktree_list): a target that is no folder (a `.env` link's
+    file, a dangling link, a loop) is itself alone. Any other refusal raises, as bounded_worktrees does."""
+    rc, out, err = worktree_list(target)
+    if rc == 0:
+        return [target] + [str(t) for t in out]
+    if b"not a git repository" in err or (b"cannot change to" in err and any(m in err for m in NO_FOLDER)):
+        return [target]
+    raise OSError("worktree list unread")
+
+
+def scope_glob_checkouts(sc, suspects):
+    """Unregistered folders a scope glob takes, for the core's worktree discovery. Read directory
+    metadata only, pruning paths the glob cannot take; fnmatch wildcards span slashes, unlike
+    filesystem glob expansion. A matched checkout ends the descent: `git worktree list` names its
+    worktrees, and everything below it lies under it (a nested checkout's own outside worktrees are
+    not walked for, as for a literal entry). A matched folder with no `.git` (`b-work/sub*`,
+    `b-*/src`) enters too, the topmost on its branch of the walk below each checkout, so `git worktree
+    list` run inside it names that checkout's worktrees, as for a literal subfolder entry. Only folders count toward the bound.
+    A child is pruned by its name before anything about it is read, so a link elsewhere under the walk (into
+    a hung network share) is never stat'ed; a link the glob could take is never followed (regatta's Traps,
+    glob.glob) but goes into SUSPECTS, a list, as a pair: its own path and its target joined from readlink (the link
+    read, never its target): fence_scopes keeps a project near an uncovered one out of every node. Never
+    following one, the walk meets no cycle. The glob's literal prefix is read as written, through a link too:
+    the scope names that folder itself. An unreadable directory or an exhausted bound raises rather than
+    proving ownership."""
+    out, remaining = [], 10000
+    for entry in sc.get("repos") or []:
+        if not common.is_glob(entry):
+            continue
+        prefix = re.split(r"[*?\[]", entry, maxsplit=1)[0]
+        start = common.PROJECTS / os.path.dirname(prefix)
+        try:
+            if not stat.S_ISDIR(start.stat().st_mode):
+                continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue   # no directory below this literal prefix can match
+        # covered: a match above this folder already stands for its checkout
+        pending = [(str(start), False)]
+        while pending:
+            folder, covered = pending.pop()
+            real = os.path.realpath(folder)
+            checkout = os.path.lexists(os.path.join(folder, ".git"))
+            if (not at_or_above_ceiling(real)
+                    and any(takes(entry, p) for p in (folder, os.path.relpath(folder, common.PROJECTS)))):
+                if checkout:
+                    out.append(folder)
+                    continue
+                if not covered:
+                    out.append(folder)
+                covered = True
+            elif checkout:
+                covered = False
+            with os.scandir(folder) as children:
+                for child in children:
+                    # by name first: nothing about a child the glob cannot take is read
+                    if child.name == ".git" or not glob_may_reach(entry, child.path):
+                        continue
+                    try:   # no follow: the entry's own type (d_type, else an lstat)
+                        link = child.is_symlink()
+                        is_folder = not link and child.is_dir(follow_symlinks=False)
+                        target = os.path.normpath(os.path.join(folder, os.readlink(child.path))) if link else None
+                    except FileNotFoundError:
+                        continue   # gone since the listing: no folder
+                    if link:
+                        # the landing review's fix round (2026-12-15): a link that failed the whole census left
+                        # every census-only project named; one link now costs only what it could reach
+                        suspects.append((os.path.normpath(child.path), target))
+                        continue
+                    if not is_folder:
+                        continue
+                    remaining -= 1
+                    if remaining < 0:
+                        raise OSError("scope directory limit")
+                    pending.append((child.path, covered))
+    return out
+
+
+def glob_may_reach(entry, path):
+    """Could glob ENTRY take PATH, or a folder below it, by PATH's text alone? takes()'s pairing (a relative
+    entry against relative forms, never a climbing one), and a descendant when a complete prefix of the glob
+    matches PATH + "/" (fnmatch's `*` spans slashes). No lookup: entry_takes and repo_key resolve a path,
+    which would stat the very link the census prunes by this."""
+    forms = {f for f in (os.path.normpath(path), os.path.relpath(path, common.PROJECTS)) if not climbs(f)}
+    for pattern in {entry, os.path.normpath(str(common.PROJECTS / entry))}:
+        mine = [f for f in forms if is_abs(pattern) or not is_abs(f)]
+        # entry_takes' own equality (a folder named `client-[x]` is that entry, though fnmatch reads a class),
+        # and a folder a literal entry names below it (`team[1]/anchor`)
+        if any(f == pattern or pattern.startswith(f + "/") or fnmatch.fnmatchcase(f, pattern) for f in mine):
+            return True
+        # Never split a bracket class: an unfinished class would be read as literal text.
+        for token in re.finditer(r"\[!?\]?[^\]]*\]|.", pattern, re.S):
+            if ((token.end() < len(pattern) or token.group() == "*")
+                    and any(fnmatch.fnmatchcase(f + "/", pattern[:token.end()]) for f in mine)):
+                return True
+    return False
+
+
+def scope_entries_take(sc, paths):
+    """Does any scope entry own a path or its parent key, even if that parent is unregistered?
+    Resolve entries too, including a glob's literal prefix: an unregistered alias can own the
+    resolved anchor or reports folder even when entry_takes cannot find its registry key."""
+    keys = set()
+    for p in path_forms(paths):
+        # repo_key folds a worktree under the checkout's own worktrees folder to that checkout; file claims
+        # beneath that anchor still need the full path and its uncollapsed relative forms.
+        forms = {p, common.repo_key(p)} | {os.path.relpath(p, base) for base in path_forms([common.PROJECTS])}
+        for form in forms:
+            key = Path(form)
+            keys.update(str(k) for k in [key] + list(key.parents) if str(k) != ".")
+    entries = {p for e in sc.get("repos") or [] if names_folder(e)
+               for p in path_forms([common.PROJECTS / e]) | {e}}
+    return any(takes(e, k) for e in entries for k in keys)
+
+
+def paths_overlap(paths, roots):
+    """Literal roots and group paths overlap in either direction, including resolved equality."""
+    return any(p == r or p.startswith(r.rstrip("/") + "/") or r.startswith(p.rstrip("/") + "/")
+               for p in paths for r in roots)
+
+
+def rebased(forms):
+    """Each path, and its spelling under the other form (lexical, resolved) of the projects folder and HOME:
+    a suspect is never resolved, so it meets git's resolved paths and the projects' resolved forms this way."""
+    bases = [{str(b), os.path.realpath(b)} for b in (common.PROJECTS, Path.home())]
+    out = set(forms)
+    for f in forms:
+        for bs in bases:
+            for b in bs:
+                if f == b or f.startswith(b.rstrip(os.sep) + os.sep):
+                    out.update(os.path.normpath(os.path.join(o, os.path.relpath(f, b))) for o in bs)
+    return out
+
+
+def scope_census(conf, reg, met):
+    """({scope: its roots (scope_roots)}, {scope: the paths its suspects leave unread}): each link a scope's
+    glob could take (MET, a dict of lists, gets them as they are met, a failed census included) whose path or
+    target no root of the scope covers, the target with its worktrees (suspect_trees). A project near one is
+    the scope's or not, unread: fence_scopes keeps it in no node, and a node report is never written into one.
+    Raises OSError as the census does."""
+    roots, sus = {}, {}
+    for n, sc in conf.items():
+        roots[n] = scope_roots(n, sc, reg, met.setdefault(n, []))
+        sus[n] = set()
+        for lex, target in met[n]:
+            for form, grow in ((lex, lambda f: [f]), (target, suspect_trees)):
+                # covered: under a root the census read, so the link adds nothing it could not see
+                if not any(f == r or f.startswith(r.rstrip(os.sep) + os.sep) for f in rebased({form}) for r in roots[n]):
+                    sus[n] |= rebased(grow(form))
+    return roots, sus
+
+
+def bounded_scope_match(name, reg):
+    """The core's scope_match, its paths discovered by bounded_worktrees: the core's own discovery
+    runs `git worktree list` with no ceiling, so a registered plain folder under a HOME that is a
+    repo made HOME a scope path, every project the scope's (landing review 3). The core's unbounded
+    reading still fences (gather_fence); this one decides membership alone. Raises OSError as the
+    census does."""
+    ps = common.scope_paths(name, reg=reg, worktrees=bounded_worktrees)
+    roots = {os.path.normpath(str(p)) for p in ps} | {os.path.realpath(p) for p in ps}
+    slugs = {common.project_slug(r) for r in roots}
+
+    def match(p):
+        try:
+            s = os.path.normpath(os.path.expanduser(str(p)))
+            if any(x == r or x.startswith(r + os.sep) for x in {s, os.path.realpath(s)} for r in roots):
+                return True
+            return any(x == g or x.startswith(g + "-") for x in Path(s).parts for g in slugs)
+        except (OSError, ValueError, TypeError):
+            return False
+    return match
+
+
+def fence_scopes(c, projects, fence=None, snap=None, census=None):
+    """{project: None when it is quoted, else the frozenset of confidential scopes it is one of} (the
+    module's docstring, the fence). `fence` is the core's gather_fence(), which fences every path while
+    the registry cannot be read; a project is judged by its folder under projects_root and under the
+    core's projects folder, and by each repo its config lists, and fenced too when it holds a
+    confidential checkout (a group folder). Which scopes is asked only of a fenced project, and of every
+    confidential scope (a fence walks every scope, regatta's Traps): its paths by bounded_scope_match (the
+    core's scope_paths under the ceilings; the core's own climbing scope_match decides the fence alone),
+    a group folder by the checkouts it holds, an unlisted checkout by each scope's entries (entry_takes).
+    An empty set is a project fenced with no scope that can be told (an unreadable registry). CENSUS, a
+    dict, keeps each confidential scope's roots ("roots") and suspects ("suspects", scope_census), or
+    "failed" when they cannot be read, for node_reports: a second census could read whole what this one
+    could not. A project near a suspect (a link a scope's glob could take, never followed) is its own
+    unattributed row (an empty set), in no node; the rest of the census stands. A failed census withholds
+    the scopes and fences by text, reading nothing more: each project the fence calls confidential, each a
+    confidential glob could reach (glob_may_reach) and each near a link met before the failure is its own
+    unattributed row; any other project stays named."""
+    reg, torn = common.read_registry() if snap is None else snap   # SNAP: week_data's one read, which node_reports judges by too
+    reg_dict = {} if torn or reg is None else reg
+    fence = fence or ((lambda *paths: "fenced") if torn else common.gather_fence(reg=reg_dict))
+    conf = common.confidential_scopes(reg=reg_dict)
+    allroots = path_forms(common.confidential_roots(reg=reg_dict))
+    globs = [e for sc in conf.values() for e in (sc.get("repos") if isinstance(sc.get("repos"), list) else [])
+             if isinstance(e, str) and common.is_glob(e)]
+    met = {}
+    try:
+        roots, sus = scope_census(conf, reg_dict, met)
+        match = {n: bounded_scope_match(n, reg_dict) for n in conf}
+    except OSError:
+        # the scopes cannot be told: every fenced project its own row, and no node report
+        print("crew-report: scope ownership cannot be read — confidential projects kept apart, unattributed",
+              file=sys.stderr)   # stderr: without --write the report itself goes to stdout
+        roots = None
+        near = rebased({f for pairs in met.values() for pair in pairs for f in pair})
+        if census is not None:
+            census["failed"] = True
+    else:
+        if census is not None:
+            census["roots"], census["suspects"] = roots, sus
+        allroots.update(r for rs in roots.values() for r in rs)
+        near = {f for fs in sus.values() for f in fs}
+
+    def keys(path):
+        """A checkout's registry key and each folder above it under the projects folder."""
+        key = common.repo_key(path)
+        while key and not key.startswith(("/", "~")):
+            yield key
+            key = key.rsplit("/", 1)[0] if "/" in key else ""
 
     def in_glob(path):
         """A checkout the registry does not list but a confidential scope's glob matches (the core's
-        gather_fence quotes it): its key, or the nearest folder above it, lands in that scope."""
-        key = common.repo_key(path)
-        while key and not key.startswith(("/", "~")):
-            if common.scope_of_repo(key, reg=reg)[0] in conf:
-                return True
-            key = key.rsplit("/", 1)[0] if "/" in key else ""
-        return False
+        gather_fence quotes it): its key, or the nearest folder above it, lands in that scope. Each
+        confidential scope is asked alone, as rotation_fence asks: the registry's first scope listing a key
+        would let an open umbrella (`"*"`) listed earlier hide it (regatta's Traps, a fence walks every scope)."""
+        return any(common.scope_of_repo(k, reg={"scopes": {n: sc}})[0] == n
+                   for n, sc in conf.items() for k in keys(path))
+
+    def scopes_of(paths):
+        out = set()
+        for n, sc in conf.items():
+            if (any(match[n](x) for x in paths)
+                    or paths_overlap(paths, roots[n])
+                    or scope_entries_take(sc, paths)):
+                out.add(n)
+        return frozenset(out)
 
     root = Path(c["projects_root"]).expanduser()
-    out, n = {}, 0
+    out = {}
     for p in projects:
         if p in out:
             continue
         if p == "?":
-            out[p] = p
+            out[p] = None
             continue
-        paths = [str(root / p), str(common.PROJECTS / p)] + [str(r) for r in project_repos(c, p)]
-        if (fence(*paths) != "quote" or any(r.startswith(x.rstrip("/") + "/") for x in paths for r in roots)
+        paths = path_forms([root / p, common.PROJECTS / p] + project_repos(c, p))
+        # unread: near a link no census followed, or, the census failed, where a glob could reach (by text)
+        unread = (bool(near) and paths_overlap(paths, near)) or (
+            roots is None and any(glob_may_reach(e, x) for e in globs for x in paths))
+        if (unread or fence(*paths) != "quote" or paths_overlap(paths, allroots)
                 or (conf and any(in_glob(x) for x in paths))):
-            n += 1
-            out[p] = "(confidential #%d)" % n
+            out[p] = frozenset() if roots is None or unread else scopes_of(paths)
         else:
-            out[p] = p
+            out[p] = None
     return out
+
+
+def fence_groups(c, scopes):
+    """{project: its row's key}: an open project, and `?`, its own name; a fenced one a key no folder name
+    can be (FENCED first) — shared by every project of the same confidential scope or scopes, so they add
+    up to one row, or its own when it is of two scopes, when no scope can be told, or when
+    `confidential_rows` is "repo"."""
+    by_scope = c.get("confidential_rows", "scope") == "scope"
+    return {p: p if s is None else FENCED + ("scope:" + next(iter(s)) if by_scope and len(s) == 1 else "repo:" + p)
+            for p, s in scopes.items()}
+
+
+def fence_labels(keys):
+    """{key: the name the report prints}: a fenced key `(confidential #n)`, numbered in the order given
+    (the rows' order, then what only a line names); any other its own name."""
+    out, n = {}, 0
+    for k in keys:
+        if k in out:
+            continue
+        if k.startswith(FENCED):
+            n += 1
+            out[k] = "(confidential #%d)" % n
+        else:
+            out[k] = k
+    return out
+
+
+def fold(d, group, merge):
+    """A {project: value} map re-keyed by row (fence_groups), the values of one row merged; a project the
+    groups do not know keeps its own key."""
+    out = {}
+    for p, v in d.items():
+        k = group.get(p, p)
+        out[k] = merge(out[k], v) if k in out else v
+    return out
+
+
+def fold_sum(d, group):
+    """A {project: number} map re-keyed by row (fence_groups), one row's values added with sum() in the
+    map's order: the same sum() the **all** row and a node's report make of them (Python 3.12's sum() of
+    floats is compensated, so a pairwise `+` could round a figure the other way; seen on CI, 2026-11-07)."""
+    out = {}
+    for p, v in d.items():
+        out.setdefault(group.get(p, p), []).append(v)
+    return {k: sum(vs) for k, vs in out.items()}
+
+
+def merge_rows(key, rs):
+    """The rows of one confidential scope as one, `rs` in the order the **all** row sums them: every figure
+    their sum(), so the row reads what its node's **all** reads, and each total stays the sum of the rows it
+    had before (the union is per project, as it always was)."""
+    opt = lambda i: None if all(r[i] is None for r in rs) else sum(r[i] or 0 for r in rs)   # noqa: E731
+    return (key, sum(r[1] for r in rs), sum(r[2] for r in rs), sum(r[3] for r in rs),
+            {g: sum(r[4][g] for r in rs) for g in rs[0][4]}, opt(5), opt(6), sum(r[7] for r in rs))
+
+
+def merge_rec(a, b):
+    return {"iv": a["iv"] + b["iv"], "marks": a["marks"] + b["marks"], "files": a["files"] + b["files"],
+            "est": a["est"] + b["est"], "unresolved": a["unresolved"] + b["unresolved"]}
+
+
+def merge_docs(a, b):
+    # paths are (repo, path) pairs, so two repos' docs/plan.md stay two docs
+    return {"docs": a["docs"] + b["docs"], "rendered": a["rendered"] + b["rendered"], "static": a["static"] + b["static"],
+            "paths": a["paths"] | b["paths"], "minutes": a["minutes"] + b["minutes"]}
 
 
 # ---- the render cache (G5) -----------------------------------------------------------------------
@@ -1348,15 +2001,28 @@ def reading_lines(c, mr, rows, drain, now, tz, label=None):
     return L
 
 
-def report(c, week, until=None, drain=("", None), this_host=False):
+def week_data(c, week, until=None, this_host=False):
+    """Everything one week's report counts, a row per project, before the fence groups or names any:
+    render() prints it, once for the shared report and once per confidential scope for its node."""
     tz = zone(c)
     start, end = week_bounds(week, tz)
     stop = min(end, until) if until else end
     stats = new_stats()
-    roots, files, by_project, skipped, firsts, (by_folder, stayed), cwds = collect(
-        c, start, stop, dt.timedelta(minutes=max([c["gap_minutes"]] + list(c["sensitivity"]))), stats)
-    cost = cost_by_project(c, start, end, this_host, cwds, stats)
-    rec, rec_note = recordings(c, start, stop, tz)
+    snap = common.read_registry()   # one read: the scopes the mirror and the rows are fenced by are those the nodes are written by
+    lead = dt.timedelta(minutes=max([c["gap_minutes"]] + list(c["sensitivity"])))
+    # --this-host: the cost is this Mac's alone, so the minutes are too
+    mirrored, hosts, unread = ([], [], None) if this_host else mirrored_files(start - lead - dt.timedelta(days=1), snap)
+    # a core older than the fence (a plugin install) reads no mirror either, and tells no path's scope: none is named
+    shut = common.mirror_cwd_fence(snap[0]) if hasattr(common, "mirror_cwd_fence") else lambda cwd: True
+    shown = str if this_host else host_fence(snap)   # --this-host names no other host and reads no other's prompt
+    roots, files, by_project, skipped, firsts, (by_folder, stayed), cwds, last = collect(
+        c, start, stop, lead, stats, mirrored, shut, shown)
+    usage = usage_rows(start, end)
+    cost = cost_by_project(c, start, end, this_host, cwds, stats, usage) if usage is not None else None
+    cells = unmirrored(c, usage, hosts, mirrored, last, shut, shown) if usage and not this_host else {}
+    left = []
+    rec, rec_note = recordings(c, start, stop, tz, left)
+    left = [projects for at, projects in left if not until or at < until]
     if until:   # a replay's cut: a recording saved after it did not exist yet
         rec = {k: rec_entry([(a, b, h) for (a, b), h in zip(v["iv"], v["marks"]) if b < until]) for k, v in rec.items()}
         rec = {k: v for k, v in rec.items() if v["iv"]}
@@ -1381,49 +2047,132 @@ def report(c, week, until=None, drain=("", None), this_host=False):
             continue
         rows.append((proj, n, pmin, rmin, mins, est, mr["min"].get(proj),
                      minutes(runs(times, c["gap_minutes"]) + riv, start, stop)))
-    rows.sort(key=lambda r: (-r[4][c["gap_minutes"]], r[0]))
-    # Every name below goes through the fence: the rows' order numbers them, then what only a line names.
-    label = fence_labels(c, [r[0] for r in rows] + sorted(set(rec) | set(docs) | set(mr["unread"]) | {p for _, p in firsts}))
-    opened = {}
-    for (k, p), v in firsts.items():
-        k = k if label[p] == p else CONFIDENTIAL
-        opened[k] = opened.get(k, 0) + v
-    now = dt.datetime.now(tz)
-    home = os.path.realpath(Path.home())
-    L = [f"# crew-report — {week}",
-         "",
-         f"{start.date()} to {(end - dt.timedelta(days=1)).date()}, zone {start.tzname()}"
-         + (f", cut at {stop.strftime('%Y-%m-%d %H:%M')}" if stop < end else "") + ".",
-         f"Minutes cover this Mac ({common.host_name()}); login dirs read: "
-         + ", ".join(os.path.realpath(r).replace(home, "~") for r in roots) + f"; {len(files)} transcript files.",
-         ("Cost covers this Mac only (--this-host)." if this_host else "Cost covers every host usage-report collects.")
-         if cost is not None else "Cost: usage-report not found.",
-         "",
-         f"| project | prompts | recordings | reading | total (gap ≤ {c['gap_minutes']}, reading ≤ {c['read_gap_minutes']:g}) | "
-         + " / ".join(str(g) for g in c["sensitivity"]) + " min | est. reading | cost |",
-         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-    tot = {g: sum(r[4][g] for r in rows) for g in gaps}
-    for proj, n, pmin, rmin, mins, est, mread, _pr in rows:
-        cc = common.cost_text(cost[proj]) if cost and proj in cost else EM
-        r = rec.get(proj)
-        L.append(f"| {label[proj]} | {n} · {hm(pmin)} | " + (f"{r['files']} · {hm(rmin)}" if r else EM) + f" | {hm(mread) if mread else EM} | {hm(mins[c['gap_minutes']])} | "
-                 + " / ".join(hm(mins[g]) for g in c["sensitivity"]) + " | " + (hm(est) if est is not None else EM) + f" | {cc} |")
-    L.append(f"| **all** | {sum(r[1] for r in rows)} | "
-             + (f"{sum(rec[r[0]]['files'] for r in rows if r[0] in rec)} · {hm(sum(r[3] for r in rows))}" if rec else EM) + f" | {hm(sum(r[6] for r in rows if r[6])) if mr['min'] else EM} | **{hm(tot[c['gap_minutes']])}** | "
-             + " / ".join(hm(tot[g]) for g in c["sensitivity"]) + " | "
-             + (hm(sum(r[5] for r in rows if r[5] is not None)) if docs else EM) + " | "
-             + (common.cost_text(sum(cost.values())) if cost else EM) + " |")
     # gross, per source project: its folder's minutes less those of the prompts that stayed, so a
     # swap of sessions between two projects counts both halves
     moved = sum(minutes(runs([t for t in ts if not until or t < until], c["gap_minutes"]), start, stop)
                 - minutes(runs([t for t in stayed.get(p, []) if not until or t < until], c["gap_minutes"]), start, stop)
                 for p, ts in by_folder.items())
+    names = {r[0] for r in rows} | set(rec) | set(docs) | set(mr["unread"]) | {p for _, p in firsts} | {p for _, p in cells}
+    census = {}   # and one census: the roots the rows were folded by judge each node's destination
+    scopes = fence_scopes(c, sorted(names), snap=snap, census=census)
+    return {"tz": tz, "start": start, "end": end, "stop": stop, "stats": stats, "roots": roots, "files": files,
+            "skipped": skipped, "firsts": firsts, "moved": moved, "cost": cost, "rec": rec, "rec_note": rec_note, "rec_left": left,
+            "docs": docs, "mr": mr, "gaps": gaps, "rows": rows, "this_host": this_host,
+            "scopes": scopes, "registry": snap, "census": census, "mirror_hosts": [shown(h) for h in hosts], "mirrored": len(mirrored),
+            "mirror_unread": unread, "unmirrored_interactive": unmirrored_hosts(cells, scopes, shown)}
+
+
+def scope_projects(d, name):
+    """The projects of confidential scope `name` alone (a project of two scopes is in neither's node)."""
+    return {p for p, s in d["scopes"].items() if s == frozenset([name])}
+
+
+def report(c, week, until=None, drain=("", None), this_host=False):
+    return render(c, week, week_data(c, week, until, this_host), drain)
+
+
+def render(c, week, d, drain=("", None), scope=None):
+    """The report's text from week_data(). The shared report (no `scope`): every name through the fence,
+    a confidential scope's projects one row (fence_groups). `scope`: that confidential scope's own report
+    for its node, its projects alone, each by name, and none of the week's other lines."""
+    tz, start, end, stop, gaps = d["tz"], d["start"], d["end"], d["stop"], d["gaps"]
+    rows, rec, docs, mr, cost, firsts = d["rows"], d["rec"], d["docs"], d["mr"], d["cost"], d["firsts"]
+    if scope is not None:
+        mine = scope_projects(d, scope)
+        rows = [r for r in rows if r[0] in mine]
+        withrow = {r[0] for r in rows}
+        rec = {p: v for p, v in rec.items() if p in mine}
+        # docs and cost of a project with no row are in no row (the node's **all** matches the scope's shared row)
+        docs = {p: v for p, v in docs.items() if p in withrow}
+        cost = {p: v for p, v in cost.items() if p in withrow} if cost is not None else None
+        mr = dict(mr, unread={p: v for p, v in mr["unread"].items() if p in mine}, min={p: v for p, v in mr["min"].items() if p in mine})
+    # The **all** row and the reading line are summed over the rows per project, in the order they had
+    # before any grouping: a float sum in another order can round a minute the other way.
+    flat = sorted(rows, key=lambda r: (-r[4][c["gap_minutes"]], r[0]))
+    frec, fdocs, fcost = rec, docs, cost
+    if scope is None:
+        group = fence_groups(c, d["scopes"])
+        # merged in flat's order, so a scope's row is the sum its node's **all** prints, whatever the hash seed
+        members = {}
+        for r in flat:
+            members.setdefault(group.get(r[0], r[0]), []).append(r)
+        rows = [merge_rows(k, rs) for k, rs in members.items()]
+        # only a project with a row brings its docs and cost to the row: an idle configured repo (0 docs,
+        # no row) or one named only by a first prompt keeps off its sibling's row, as before grouping
+        withrow = {r[0] for r in flat}
+        rec = fold(rec, group, merge_rec)
+        docs = fold({p: v for p, v in docs.items() if p in withrow}, group, merge_docs)
+        cost = fold_sum(cost, {p: k for p, k in group.items() if p in withrow}) if cost is not None else None
+        mr = dict(mr, unread=fold_sum(mr["unread"], group), docs=fold(mr["docs"], group, lambda a, b: a | b))
+    else:
+        group = {p: p for p in mine}
+    opened_by = {}
+    for (k, p), v in firsts.items():
+        if p in group or scope is None:
+            opened_by[(k, group.get(p, p))] = opened_by.get((k, group.get(p, p)), 0) + v
+    rows.sort(key=lambda r: (-r[4][c["gap_minutes"]], r[0]))
+    # Every name below goes through the fence: the rows' order numbers them, then what only a line names.
+    keys = [r[0] for r in rows] + sorted(set(rec) | set(docs) | set(mr["unread"]) | {p for _, p in opened_by})
+    label = fence_labels(keys) if scope is None else {k: k for k in keys}
+    opened = {}
+    for (k, p), v in opened_by.items():
+        if label[p] != p:   # a fenced row: its opening named nowhere, counted under its row's name or as one
+            k = label[p] if c.get("confidential_rows", "scope") == "scope" else CONFIDENTIAL
+        opened[k] = opened.get(k, 0) + v
+    now = dt.datetime.now(tz)
+    home = os.path.realpath(Path.home())
+    L = [f"# crew-report — {week}" + (f" — {scope}" if scope else ""),
+         "",
+         f"{start.date()} to {(end - dt.timedelta(days=1)).date()}, zone {start.tzname()}"
+         + (f", cut at {stop.strftime('%Y-%m-%d %H:%M')}" if stop < end else "") + "."]
+    if scope:
+        L.append("This confidential scope's own report: its projects by name and its rows alone. The shared report "
+                 "counts them in every total, " + ("as one row" if c.get("confidential_rows", "scope") == "scope" else "a numbered row each")
+                 + ", and names none of them; the week's other lines are there.")
+    # a scope's own folders are never read from the mirror, but a session in a folder that holds its checkout can be, on
+    # its row: where the mirror gave a file, its own report says that much and no count
+    mirrors = sorted(set(d.get("mirror_hosts") or [])) if scope is None else []
+    L += [f"Minutes cover this Mac ({common.host_name()})" + (f" and the transcript mirror of {', '.join(mirrors)}" if mirrors else "")
+          + "; login dirs read: "
+          + ", ".join(os.path.realpath(r).replace(home, "~") for r in d["roots"])
+          + ("; no other host's session in one of its own checkouts is read." if scope is not None and d.get("mirrored")
+             else f"; {len(d['files'])} transcript files."),
+          ("Cost covers this Mac only (--this-host)." if d["this_host"] else "Cost covers every host usage-report collects.")
+          if cost is not None else "Cost: usage-report not found.",
+          "",
+          f"| project | prompts | recordings | reading | total (gap ≤ {c['gap_minutes']}, reading ≤ {c['read_gap_minutes']:g}) | "
+          + " / ".join(str(g) for g in c["sensitivity"]) + " min | est. reading | cost |",
+          "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    tot = {g: sum(r[4][g] for r in flat) for g in gaps}
+    for proj, n, pmin, rmin, mins, est, mread, _pr in rows:
+        cc = common.cost_text(cost[proj]) if cost and proj in cost else EM
+        r = rec.get(proj)
+        L.append(f"| {label[proj]} | {n} · {hm(pmin)} | " + (f"{r['files']} · {hm(rmin)}" if r else EM) + f" | {hm(mread) if mread else EM} | {hm(mins[c['gap_minutes']])} | "
+                 + " / ".join(hm(mins[g]) for g in c["sensitivity"]) + " | " + (hm(est) if est is not None else EM) + f" | {cc} |")
+    L.append(f"| **all** | {sum(r[1] for r in flat)} | "
+             + (f"{sum(frec[r[0]]['files'] for r in flat if r[0] in frec)} · {hm(sum(r[3] for r in flat))}" if rec else EM) + f" | {hm(sum(r[6] for r in flat if r[6])) if mr['min'] else EM} | **{hm(tot[c['gap_minutes']])}** | "
+             + " / ".join(hm(tot[g]) for g in c["sensitivity"]) + " | "
+             + (hm(sum(r[5] for r in flat if r[5] is not None)) if fdocs else EM) + " | "
+             + (common.cost_text(sum(fcost.values())) if cost else EM) + " |")
     L.append("")
-    if stats["session"] or stats["path"]:
-        L.append(f"attributed: {plural(len(stats['session']), 'session')}, {plural(len(stats['path']), 'path rule')} — {moved:.0f} min"
+    stats, skipped = d["stats"], d["skipped"]
+    if scope is None and (stats["session"] or stats["path"]):
+        L.append(f"attributed: {plural(len(stats['session']), 'session')}, {plural(len(stats['path']), 'path rule')} — {d['moved']:.0f} min"
                  + (f", {common.cost_text(stats['cost'])}" if cost is not None else "") + " moved")
-    L += ["Not counted: " + ", ".join(f"{k} {v}" for k, v in skipped.items()) + ".",
-          "Sessions by first prompt: " + (", ".join(f"{k} {v}" for k, v in sorted(opened.items(), key=lambda x: -x[1])[:5]) or "none") + "."]
+    if scope is None and d.get("unmirrored_interactive"):
+        L.append("unmirrored_interactive: " + "; ".join(
+            f"{h} {plural(n, 'call')}" + (f", {common.cost_text(v)}" if cost is not None else "")
+            for h, (n, v) in sorted(d["unmirrored_interactive"].items()))
+            + " — interactive calls (dispatched builds' too) in the cost, their minutes in no row: "
+            + (f"the transcript mirror was not opened, {d['mirror_unread']}." if d.get("mirror_unread") else "no transcript mirror here is known to hold them."))
+    if scope is None:
+        L.append("Not counted: " + ", ".join(f"{k} {v}" for k, v in skipped.items()) + ".")
+    L.append("Sessions by first prompt: " + (", ".join(f"{k} {v}" for k, v in sorted(opened.items(), key=lambda x: -x[1])[:5]) or "none") + ".")
+    rec_note = d["rec_note"]
+    n_left = sum(1 for projects in d["rec_left"] if scope is None or projects & mine)   # a node: its own only
+    if n_left:
+        rec_note = "; ".join(x for x in (rec_note or ("" if rec else "none in the week"),
+                                         f"{plural(n_left, 'note')} left out by `notes_by`") if x)
     if rec_note and not rec:
         L.append(f"Recordings: {rec_note}.")
     elif not rec:
@@ -1442,18 +2191,192 @@ def report(c, week, until=None, drain=("", None), this_host=False):
     shown = sorted(((label[r[0]], r[0]), docs[r[0]]) for r in rows if r[0] in docs)
     if shown:
         L.append("Estimated reading is for reference, by the docs the branches added (author date), never in the total:")
-        for (name, p), d in shown:
-            html = d["rendered"] + d["static"]
-            L.append(f"- {name} — docs added: {d['docs']}" + (f"; html: {d['rendered']} rendered, {d['static']} static" if html else "")
-                     + f"; with a course: {len(d['paths'] & mr['docs'].get(p, set()))}")
-    L += reading_lines(c, mr, rows, drain, now, tz, label)
-    # Prompts, not rows: recordings, reading and docs make rows of their own and would hide it.
-    if not sum(r[1] for r in rows) and any(skipped.values()):
-        L.append("Warning: no typed prompt found while others were — check the typed-prompt rule against this Claude Code version.")
-    if "_file" not in c:
-        L.append(f"No config at {os.path.realpath(config_path()).replace(home, '~')}: defaults, prompts only.")
+        for (name, p), dd in shown:
+            html = dd["rendered"] + dd["static"]
+            L.append(f"- {name} — docs added: {dd['docs']}" + (f"; html: {dd['rendered']} rendered, {dd['static']} static" if html else "")
+                     + f"; with a course: {len(dd['paths'] & mr['docs'].get(p, set()))}")
+    if scope is None:
+        L += reading_lines(c, mr, flat, drain, now, tz, label)
+        # Prompts, not rows: recordings, reading and docs make rows of their own and would hide it.
+        if not sum(r[1] for r in rows) and any(skipped.values()):
+            L.append("Warning: no typed prompt found while others were — check the typed-prompt rule against this Claude Code version.")
+        if "_file" not in c:
+            L.append(f"No config at {os.path.realpath(config_path()).replace(home, '~')}: defaults, prompts only.")
     L.append("")
     return "\n".join(L)
+
+
+# ---- each confidential scope's own report, in its node (the reports rule) -----------------------
+
+NODE_REPORTS = ("reports", "crew")   # under the scope's anchor; usage-report's daily ones are in reports/usage
+
+
+def node_reports(c, week, d, latest=False):
+    """Write each confidential scope's own report (render's `scope`) into its node, as usage-report writes
+    its daily one (the module's docstring, the reports rule); [the files written]. Its lines name no scope,
+    path or repo: they go to the job's log. The registry is week_data's read, the one the rows were folded
+    by: a second read could find whole what the first found torn, and a node's week with rows would then be
+    written as an idle one (regatta's Traps: a gate that judges several scopes reads the registry once)."""
+    reg, torn = d["registry"] if "registry" in d else common.read_registry()
+    if torn:
+        print("crew-report: the registry cannot be read — no confidential scope's report written")
+        return []
+    if (d.get("census") or {}).get("failed"):
+        print("crew-report: scope ownership cannot be read — no confidential scope's report written")
+        return []
+    reg_dict = {} if reg is None else reg
+    repos = reg_dict.get("repos") or {}
+    conf = common.confidential_scopes(reg=reg_dict)
+    if not conf:
+        return []
+    fence, out = common.gather_fence(reg=reg_dict), []
+    registered = registered_folders(repos)
+    for i, (name, sc) in enumerate(conf.items(), 1):
+        try:   # one scope's failure never costs the later scopes their report; the type alone, never a path
+            out += _node_report(c, week, d, latest, i, name, sc, repos, fence, reg_dict, conf, registered)
+        except Exception as ex:   # cq: broad-except one scope failure never stops later scopes
+            print(f"crew-report: confidential scope {i}: its report FAILED ({type(ex).__name__})")
+    return out
+
+
+def registered_folders(repos):
+    """Each registry key's folder, never resolved: a key that is a link (one lstat, never its target) as its
+    target joined from readlink, any other as written, both in rebased spellings. A realpath of every key, open
+    repos included, would stat a link into a hung mount (the fix-round review, 2026-12-15)."""
+    out = set()
+    for k in repos:
+        p = os.path.normpath(str(common.PROJECTS / os.path.expanduser(k)))   # an absolute key joins as itself
+        try:
+            target = os.readlink(p) if stat.S_ISLNK(os.lstat(p).st_mode) else None
+        except OSError:
+            target = None   # a key not on this host: its folder as written
+        out.add(p if target is None else os.path.normpath(os.path.join(os.path.dirname(p), target)))
+    return rebased(out)
+
+
+def _node_report(c, week, d, latest, i, name, sc, repos, fence, reg, conf, registered):
+    """One confidential scope's report into its node; [the files written]."""
+    keys = scope_keys(sc, repos)
+    mine = scope_projects(d, name)
+    if not keys:
+        if any(r[0] in mine for r in d["rows"]):
+            print(f"crew-report: confidential scope {i}: no repo of it in the registry here — its report not written")
+        return []
+    anchor = common.PROJECTS / keys[0]
+    folder = anchor.joinpath(*NODE_REPORTS)
+    # a week with no row here writes nothing, bar a node that keeps its reports already: its week's file
+    # (and latest.md) is written with no rows, so latest.md never stays an older week's, as the shared one
+    if not any(r[0] in mine for r in d["rows"]) and not folder.is_dir():
+        return []
+    if not anchor.is_dir():
+        print(f"crew-report: confidential scope {i}: its node is not on this Mac — its report not written")
+        return []
+    real, top = os.path.realpath(folder), os.path.realpath(anchor)
+    files = [folder / f"{week}.md"] + ([folder / "latest.md"] if latest else [])
+    destinations = path_forms([anchor, folder] + files)
+    own = common.gather_fence(scope=name, reg=reg)
+    # The same expanded roots and discovered worktrees that authorize row membership must
+    # authorize destinations too, before touching Git's exclude file or writing any report.
+    census = (d.get("census") or {}) if "registry" in d else {}
+    roots, sus = census.get("roots"), census.get("suspects")
+    if roots is None or sus is None:
+        roots, sus = scope_census(conf, reg, {})
+    # another scope's roots, and what its suspect links leave unread (a link it never followed may lead here)
+    other_tops = {p for n, ps in roots.items() if n != name for p in ps} | {
+        p for n, ps in sus.items() if n != name for p in ps}
+    # never a non-confidential path: inside the anchor as resolved, a path the fence calls a scope's, and
+    # this scope's alone ("quote" under its own fence): an anchor two confidential scopes share is neither's
+    if (not real.startswith(top + os.sep) or fence(real) != "fenced" or fence(str(folder)) != "fenced"
+            or own(real) != "quote" or own(str(folder)) != "quote"
+            or any(own(p) == "fenced" for p in destinations)
+            or any(scope_entries_take(osc, destinations) for oname, osc in conf.items() if oname != name)
+            or any(p == ot or p.startswith(ot + os.sep) for p in destinations for ot in other_tops)):
+        print(f"crew-report: confidential scope {i}: its reports folder resolves outside its node — refused")
+        return []
+    # the checkout git finds above the anchor must be the anchor, a checkout this scope lists, or none the
+    # registry lists (a nested anchor's unlisted outer checkout): an anchor with no .git inside a registered
+    # repo of no such scope (an open one) would put the exclude line, and the named report, in that repo.
+    # Neither the fence (it calls a repo holding a confidential folder fenced) nor the roots (worktree
+    # discovery from a subfolder entry takes in its containing checkout) can judge this.
+    # Registered is judged by folder (registered_folders: an absolute key joins as itself): repo_key makes a
+    # path under the projects folder relative, so an open repo registered by its absolute path read as
+    # unlisted by key alone (the landing review, 2026-12-15); the key still covers a worktree it folds.
+    own_tops = path_forms([common.PROJECTS / k for k in keys])
+    if not keep_untracked(anchor, "/".join(NODE_REPORTS), files,
+                          top_ok=lambda t, owner: (t == top or t in own_tops
+                                                   or (t not in registered and common.repo_key(t) not in repos))
+                          # an outside worktree of a registered open repo: git's top is the worktree, which no
+                          # key names, while the exclude written is the open repo's (issue [crew-report-wt-top])
+                          and (owner == t or owner in own_tops or owner not in registered)):
+        print(f"crew-report: confidential scope {i}: ignore protection could not be verified — its report not written")
+        return []
+    text = render(c, week, d, scope=name)
+    folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for f in files:
+        # through a fresh temp file (mkstemp: exclusive, never a link) and os.replace: a file that is a
+        # link, the target or its temp name, is replaced, never written through
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix="." + f.name + ".")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, f)
+        except BaseException:   # cq: broad-except remove temp file before re-raising
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        out.append(f)
+    print(f"crew-report: confidential scope {i}: its report written in its node")
+    return out
+
+
+def keep_untracked(anchor, sub, files, top_ok=None):
+    """Ignore the reports folder `sub` under the anchor in its own checkout (info/exclude, never tracked):
+    untracked files there make sync.py read the checkout as dirty and stop fast-forwarding its main. The
+    pattern is from the checkout's top, so an anchor that is a folder inside a larger repo is covered.
+    True only when Git confirms every destination file is ignored, before any named report is written,
+    and TOP_OK (when given) accepts the resolved top of the checkout git found and the folder holding its common
+    git dir (the main checkout, for a worktree: whose info/exclude is written), before that exclude is touched."""
+    try:
+        # Stop git from walking above PROJECTS (or above an anchor outside PROJECTS) into an enclosing
+        # open repo when the anchor has no .git of its own, which would write a confidential path there.
+        ceilings = list(dict.fromkeys([str(common.PROJECTS), os.path.realpath(common.PROJECTS)]))
+        anc_real, proj_real = os.path.realpath(anchor), os.path.realpath(common.PROJECTS)
+        if not (anc_real == proj_real or anc_real.startswith(proj_real + os.sep)):
+            for p in (str(Path(anchor).parent), os.path.realpath(Path(anchor).parent), str(Path(anc_real).parent)):
+                if p not in ceilings:
+                    ceilings.append(p)
+        env = dict(common._git_clean_env(), GIT_CEILING_DIRECTORIES=os.pathsep.join(ceilings))
+        r = subprocess.run(["git", "-C", str(anchor), "rev-parse", "--git-common-dir", "--show-toplevel"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+                           env=env)   # a hook's GIT_DIR would name another repo's exclude
+        # bytes, the one terminator removed: text=True and strip() would eat a carriage return or a space
+        # ending the top's folder name and judge a sibling (regatta's Traps: text=True capture)
+        raw = r.stdout[:-1] if r.stdout.endswith(b"\n") else r.stdout
+        lines = [os.fsdecode(ln) for ln in raw.split(b"\n")]
+        if r.returncode or len(lines) != 2:
+            return False
+        gd = Path(lines[0])
+        gd = gd if gd.is_absolute() else Path(anchor) / gd
+        if top_ok is not None and not top_ok(os.path.realpath(lines[1]), os.path.dirname(os.path.realpath(gd))):
+            return False
+        rel = os.path.relpath(os.path.realpath(anchor), os.path.realpath(lines[1]))
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return False
+        literal = "/" + ("" if rel == "." else rel + "/") + sub + "/"
+        pattern = "".join("\\" + ch if ch in "\\*?[]#! " else ch for ch in literal)
+        ex = gd / "info" / "exclude"
+        # surrogateescape: a byte that is no UTF-8 in someone's exclude file is kept as it was, never a failed report
+        have = ex.read_text(encoding="utf-8", errors="surrogateescape") if ex.exists() else ""
+        if pattern not in (ln.strip() for ln in have.splitlines()):
+            ex.parent.mkdir(parents=True, exist_ok=True)
+            ex.write_text(have + ("" if have.endswith("\n") or not have else "\n") + pattern + "\n",
+                          encoding="utf-8", errors="surrogateescape")
+        return all(subprocess.run(["git", "-C", str(anchor), "check-ignore", "-q", "--", str(f)],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=30, env=env).returncode == 0
+                   for f in files)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 # ---- publish (lighthouse's tool, optional) -------------------------------------------------------
@@ -1476,10 +2399,12 @@ def publish_target(c):
 
 def publish(scope, tool, files):
     """Hand the written files to the publish tool (the way usage-report does: its scope flag, the
-    paths, one line per file in this job's log). Never fatal: a failure is one line, the local files
+    paths, one line per file in this job's log). Drive only (`--dest drive`): under launchd the
+    network-volume copy never lands (python3 lacks Network Volumes access), so it would queue every
+    week, and the report is read on Drive. Never fatal: a failure is one line, the local files
     stand. Returns the tool's exit code, or None when it could not run."""
     try:
-        r = subprocess.run([sys.executable, str(tool), "--" + scope] + [str(f) for f in files],
+        r = subprocess.run([sys.executable, str(tool), "--" + scope, "--dest", "drive"] + [str(f) for f in files],
                            capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"crew-report: publish FAILED ({type(e).__name__}) — local only")
@@ -1498,7 +2423,7 @@ def main(argv=None):
     w.add_argument("--week", help="YYYY-Www; default the last complete week")
     w.add_argument("--until", help="ISO time: count nothing after it (a replay's cut)")
     w.add_argument("--write", action="store_true", help="write <reports>/<week>.md, and latest.md for the last complete week")
-    w.add_argument("--this-host", action="store_true", help="the cost column for this Mac's calls only, as the minutes are")
+    w.add_argument("--this-host", action="store_true", help="this Mac alone: its calls' cost, no mirrored host's minutes")
     w.add_argument("--publish", action="store_true",
                    help="with --write: hand the files to the publish tool; the weekly job's flag, since a "
                         "published file has one publisher, never a hand run")
@@ -1516,7 +2441,9 @@ def main(argv=None):
     if a.until:
         until = dt.datetime.fromisoformat(a.until)
         until = until if until.tzinfo else until.replace(tzinfo=tz)
-    text = report(c, week, until, drain_reads(), a.this_host)
+    drain = drain_reads()   # before the week is read: keel files the rooms' heartbeats first
+    d = week_data(c, week, until, a.this_host)
+    text = render(c, week, d, drain)
     if not a.write:
         sys.stdout.write(text)
         return 0
@@ -1536,6 +2463,10 @@ def main(argv=None):
     print(f"crew-report: wrote {', '.join(str(f) for f in written)}")
     if scope and pub:
         publish(scope, pub, written)
+    try:   # never published: a node's report stays in its node
+        node_reports(c, week, d, latest=week == last_complete_week(tz))
+    except Exception as ex:   # cq: broad-except shared report stands; log type only
+        print(f"crew-report: a confidential scope's report FAILED ({type(ex).__name__})")
     return 0
 
 

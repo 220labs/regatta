@@ -24,14 +24,18 @@ export this came from (the rules, the checker, the builder, the calibrator); the
 comments are kept, so a change there reads as a change here. The fifth, the document (its deck
 fence, its generated page, the captain review's shape), is this module's own.
 """
+import base64
 import copy
 import datetime
+import hashlib
 import html
+import html.entities
 import json
 import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -67,7 +71,7 @@ DEFAULTS = {
     # links are https, each URL also in the document's body or its sidecar.
     "commodore": {
         "max_words": 50,            # DocSend's sent decks (the method, section 1); link text counted
-        "max_statements": 6,        # text blocks besides the title: statements, details and links
+        "max_statements": 6,        # text blocks besides the title: statements, details, links, a key, a caption
         "max_lines": 3,
         "min_font_px": 40,          # the caption floor, so no body line reads as furniture
         "max_slides": 12,
@@ -118,11 +122,18 @@ DEFAULTS = {
         "require_retired": False,   # opt-in (the owner, 2026-11-02): true makes an empty `retired` a finding
     },
     "builder": {"require_content_file": True, "extra_interpreters": []},
-    "publish": {                    # how the skill publishes; no check reads these bar asset_host
+    "publish": {                    # spacesheep publishing; asset_host also changes the page check
         "design_system": "",        # a Design System artifact's https URL; it wins over `brand`
         "brand": "",                # the brand doc, relative to the config
         "images": "none",           # the image route: one of IMAGE_ROUTES
-        "asset_host": "",           # a host a memo may also load from, when uploads come back absolute
+        "asset_host": "",           # optional HTTPS asset host; no Artifact upload is needed
+    },
+    "review": {                     # the captain review (renders-plan S1)
+        # The cutover to the plan-first template: a review dated on or after it, or holding `## The plan`
+        # at any date, is held to the five plan-first sections and the plan rules; an older one, or one
+        # with no readable date, checks as before. By default a date after S1's landing (late November
+        # 2026), so no review an adopter wrote in the older template before it lands turns red.
+        "plan_from": "2026-12-01",
     },
     "memo": {                       # `pitch memo`'s page: light colours from `layout`, these for dark
         "dark": {"ink": "#F2F2F2", "muted": "#B4B4B4", "accent": "#8AB4F8", "paper": "#151515",
@@ -137,7 +148,11 @@ DEFAULTS = {
         # The commodore's sizes: smaller than the admiral's, never under its 40 px floor.
         "commodore": {"head_px": 88, "cover_head_px": 120, "statement_px": 52, "cover_statement_px": 48,
                       "detail_px": 40, "link_px": 40, "head_letter_spacing_px": -4, "head_gap_px": 56,
-                      "row_gap_px": 32},
+                      "row_gap_px": 32,
+                      # A slide with a visual or a key: its statements beside the visual, the key's callout, the
+                      # visual's column and tallest height. "" for the tint means the other slide ground.
+                      "visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560,
+                      "tint": ""},
     },
 }
 
@@ -193,16 +208,21 @@ class Config:
         self.captain, self.furniture, self.naming = d["captain"], d["furniture"], d["naming"]
         self.claims, self.builder, self.layout = _claims(d["claims"]), d["builder"], d["layout"]
         self.memo = d["memo"]
+        self.plan_from = _plan_from(d["review"])
         self.publish = _publish(d["publish"])
         suffix = self.naming.get("sidecar_suffix")
         if not (isinstance(suffix, str) and suffix.endswith(".json") and len(suffix) > len(".json")):
             raise ConfigError(f"naming.sidecar_suffix is {suffix!r}: text ending .json, longer than .json")
-        self.verbs = VERBS | {w.lower() for w in a["extra_verbs"]}
-        self.finite = AUXILIARIES | _inflected(self.verbs)
+        extra = {w.lower() for w in a["extra_verbs"]}
+        # the plan verbs count in their base form only (renders-plan S2); a verb named in extra_verbs
+        # gets its -s and past forms, as it always has
+        self.extra_verbs = extra
+        self.verbs = VERBS | PLAN_VERBS | extra
+        self.finite = AUXILIARIES | _inflected(VERBS | extra)
 
     def commodore_view(self):
         """This config as the commodore's rules read it: its own limits and `commodore.*` rule ids,
-        `<a href>` admitted in a statement, everything else (palette, face, contrast, runtime) shared."""
+        `<a href>` in a statement, a callout and an `<img>` admitted, everything else (palette, face, contrast, runtime) shared."""
         view = copy.copy(self)
         c = self.commodore
         view.max_words, view.max_statements, view.max_lines = c["max_words"], c["max_statements"], c["max_lines"]
@@ -284,6 +304,20 @@ def _publish(p):
     if p["asset_host"] and not re.fullmatch(r"[A-Za-z0-9.-]+(?::\d+)?", p["asset_host"]):
         raise ConfigError(f"publish.asset_host is {p['asset_host']!r}: a host name alone, no scheme or path")
     return p
+
+
+def _plan_from(r):
+    """`review.plan_from` as a date: an ISO date, refused otherwise, since a cutover that does not read
+    would leave every review on one side of it without a word."""
+    if not isinstance(r, dict):
+        raise ConfigError(f"review is {r!r}, not an object")
+    v = r.get("plan_from")
+    try:
+        if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            return datetime.date.fromisoformat(v)
+    except ValueError:
+        pass
+    raise ConfigError(f"review.plan_from is {v!r}, not a date written yyyy-mm-dd")
 
 
 def _commodore(c):
@@ -397,25 +431,39 @@ class Node:
         self.style = parse_style(self.attrs.get("style") or "", self.faults)
         self.children = []      # Node or str
 
+    # Both walks keep their own stack: a page may leave a thousand <td> or <li> unclosed (valid HTML),
+    # and this tree nests each in the one before, past Python's recursion limit.
     def iter(self):
-        yield self
-        for c in self.children:
-            if isinstance(c, Node):
-                yield from c.iter()
+        stack = [self]
+        while stack:
+            n = stack.pop()
+            yield n
+            stack.extend(c for c in reversed(n.children) if isinstance(c, Node))
 
-    def text(self):
+    def text(self, skip=("aside",), inline=INLINE):
         """The text a viewer reads, block elements separated by a space and inline ones not."""
-        parts = []
-        for c in self.children:
-            if isinstance(c, str):
-                parts.append(c)
-            elif c.tag != "aside":
-                # A <br> breaks the line, so it separates words too; other inline tags do not.
-                sep = "" if c.tag in INLINE and c.tag != "br" else " "
-                parts.append(sep + c.text() + sep)
         # ASCII whitespace only: a no-break space is a decision about where a line may break, and
         # Python's \s would quietly turn it back into a break.
-        return re.sub(r"[ \t\r\n\f]+", " ", "".join(parts)).strip(" \t\r\n\f")
+        return re.sub(r"[ \t\r\n\f]+", " ", self._joined(skip, inline)).strip(" \t\r\n\f")
+
+    def _joined(self, skip, inline):
+        parts, stack = [], self.children[::-1]
+        while stack:
+            c = stack.pop()
+            if isinstance(c, str):
+                parts.append(c)
+                continue
+            if c.tag in skip:
+                continue
+            if c.tag == "tspan":
+                sep = " " if ({"x", "y", "dx", "dy"} & set(c.attrs)) else ""
+            else:
+                # A <br> breaks the line, so it separates words too; other inline tags do not.
+                sep = "" if c.tag in inline and c.tag != "br" else " "
+            parts.append(sep)
+            stack.append(sep)
+            stack.extend(reversed(c.children))
+        return "".join(parts)
 
     def inherited(self, prop):
         n = self
@@ -450,6 +498,14 @@ class _Tree(HTMLParser):
 
     def handle_data(self, data):
         self.cur.children.append(data)
+
+    def parse_html_declaration(self, i):
+        # Python 3.9 (macOS's own) raises on `<![` before anything but a known keyword; a newer one
+        # reads it as a comment, as a browser does.
+        try:
+            return super().parse_html_declaration(i)
+        except (NotImplementedError, AssertionError):
+            return self.parse_bogus_comment(i)
 
 
 class Slide:
@@ -493,8 +549,9 @@ class Slide:
     @property
     def figures(self):
         """Every number a viewer sees or the speaker is handed: the slide's text and its note,
-        each with its magnitude, so `$250M` is not taken for the document's `$250K`."""
-        return numbers(self.visible + " " + self.note)
+        each with its magnitude, so `$250M` is not taken for the document's `$250K`; and each image's alt, read out."""
+        alts = [numbers(n.attrs.get("alt") or "") for n in self.nodes if n.tag == "img"]
+        return numbers(self.visible + " " + self.note).union(*alts)
 
 
 def _in_aside(node):
@@ -608,7 +665,17 @@ MARK_STYLE = dict(LAYOUT_STYLE, **{
     "flex": r"none", "width": LEN, "height": LEN, "background": HEX,
     "border": rf"\d+px solid {HEX}", "border-radius": r"\d+(?:px|%)", "overflow": r"hidden",
 })
-ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}}
+ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}, "img": {"src", "alt", "style"}}
+# The commodore alone widens it by two more shapes, each modelled by the estimate:
+#   a callout, the slide's key point: a <div> holding text may paint a ground, pad itself, rule its left edge and
+#     set its width (the contrast rule reads its ground, the estimate its padding and its edge);
+#   an image: an <img> with an alt and a set width and height, cropped to that box, its source on the configured
+#     asset host (image_problems).
+CALLOUT_STYLE = dict(LAYOUT_STYLE, **{
+    "background": HEX, "padding": rf"{LEN}(?: {LEN}){{0,3}}", "border-left": rf"\d+px solid {HEX}",
+    "border-radius": r"\d+px", "width": LEN,
+})
+IMG_STYLE = {"flex": r"none", "width": LEN, "height": LEN, "border-radius": r"\d+px", "object-fit": r"cover"}
 
 
 def _grammar(node, cfg):
@@ -619,7 +686,9 @@ def _grammar(node, cfg):
     if node.tag in ("h1", "h2", "p"):
         return TEXT_STYLE
     if node.tag == "div":
-        return LAYOUT_STYLE if node.text() else MARK_STYLE
+        return (CALLOUT_STYLE if cfg.links else LAYOUT_STYLE) if node.text() else MARK_STYLE
+    if node.tag == "img" and cfg.links:
+        return IMG_STYLE
     if node.tag == "aside":
         return {}
     return None
@@ -647,6 +716,9 @@ def markup_problems(slide, cfg):
                 out.append((R, f"{where}: {prop} is outside this tag's grammar"))
             elif not re.fullmatch(pattern, value):
                 out.append((R, f"{where}: {prop}:{value} is not a form the estimate reads"))
+        if n.tag == "img" and not ((n.attrs.get("src") or "").strip() and (n.attrs.get("alt") or "").strip()
+                                   and "width" in n.style and "height" in n.style):
+            out.append((R, f"{where} needs a src, an alt and a set width and height"))
         if n.tag == "a":
             if "href" not in n.attrs:
                 out.append((R, f"{where} has no href"))
@@ -715,6 +787,27 @@ def link_problems(slide, cfg):
             for n in slide.nodes if n.tag == "a" and not (n.attrs.get("href") or "").startswith(cfg.link_prefixes)]
 
 
+def image_src_problem(src, cfg):
+    """Why an image's source cannot stand on a commodore slide, or None: https on `publish.asset_host`, and nothing
+    in the URL that an attribute or a browser could read another way."""
+    host = cfg.publish["asset_host"]
+    if not host:
+        return "publish.asset_host is not set, and an image loads from that host alone"
+    if not src.startswith(f"https://{host}/"):
+        return f"an image loads by https from publish.asset_host ({host}) alone"
+    if re.search(r"[\s\"'`<>\\\x00-\x1f\x7f]", src):
+        return "write a space, a quote, an angle bracket or a backslash in a URL as its % code"
+    return None
+
+
+def image_problems(slide, cfg):
+    if not cfg.links:
+        return []
+    found = [(n.attrs.get("src") or "", image_src_problem(n.attrs.get("src") or "", cfg))
+             for n in slide.nodes if n.tag == "img"]
+    return [(f"{cfg.rid}.image", f"{slide.name}: an image from {src[:80]!r}: {why}") for src, why in found if why]
+
+
 def slide_links(slide):
     """(text, href) of every link on a slide, in order."""
     return [(n.text(), n.attrs.get("href") or "") for n in slide.nodes if n.tag == "a"]
@@ -741,6 +834,8 @@ def slide_links(slide):
 
 WH = {"what", "where", "when", "why", "how", "who", "which", "whose"}
 SUBJECTS = {"i", "we", "you", "they", "nobody", "everyone", "everybody", "nothing", "everything", "people"}
+# a subject that is also a noun: `People review cycle` is a label, `People review the cycle` a message
+NOUN_SUBJECTS = {"nobody", "everyone", "everybody", "nothing", "everything", "people"}
 OBJECTS = {"it", "us", "them", "me", "him", "everything", "nothing", "what"}
 DETERMINERS = {"the", "a", "an", "this", "that", "these", "those", "our", "your", "their", "its", "my",
                "his", "her", "one", "no", "each", "every", "any", "some"}
@@ -798,34 +893,183 @@ def _inflected(verbs):
     return out - verbs
 
 
+# The plan verbs (renders-plan S2): a plan's steps open with them ("Book the hall", "Approve the cap").
+# They count in their base form only. Their -s forms are as often plural nouns ("Budget totals by
+# region", "Release notes"), and a label read as a message is the one mistake this rule may not make;
+# a sentence that needs one ("The board approves $6,400") adds it through extra_verbs. Many are nouns
+# too ("Sales review by region", "Q4 sales plan"), so after a plural word one counts only when an object
+# follows it (`_object_of`): "Two steps close the gap" passes, "Next steps plan", "Ops plan for Q3" and
+# "Sales review this week" stay labels.
+PLAN_VERBS = {
+    "align", "approve", "automate", "backfill", "book", "cap", "close", "complete", "confirm", "count",
+    "cut", "deploy", "double", "eliminate", "enable", "enforce", "expand", "extract", "fix", "fund",
+    "gate", "halve", "hire", "host", "implement", "install", "launch", "limit", "link", "lock", "lower",
+    "merge", "migrate", "monitor", "open", "pair", "patch", "pause", "pin", "plan", "publish", "raise",
+    "reduce", "release", "remove", "render", "rent", "replace", "replay", "restore", "retire", "retry",
+    "review", "roll", "route", "schedule", "scope", "serve", "set", "settle", "shrink", "sign",
+    "simplify", "slice", "split", "staff", "stage", "store", "switch", "target", "total", "track",
+    "train", "trim", "unblock", "update", "upgrade", "validate", "verify", "wire",
+} - VERBS
+NUMBER_WORDS = {"two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+                "twenty", "thirty", "forty", "fifty", "hundred"}
+# What may follow a verb read on a plan's shape, its object: a determiner or a pronoun ("close the gap");
+# where a noun is as likely (a plan verb after a plural word: "Sales review by region"), nothing else.
+# Otherwise also a number, a date or money, a short adverb, or a preposition that a determiner, a number
+# or money follows ("ship by 14 March", never "cost by region"). A determiner before a time word opens a
+# time phrase, not an object ("Sales review this week").
+PREPOSITIONS = {"by", "on", "in", "at", "to", "for", "from", "under", "within", "before", "after", "across",
+                "over", "with", "into"}
+ADVERBS = {"first", "next", "together", "less", "more", "late", "early"}
+TIME_DETERMINERS = {"this", "next", "last", "each", "every", "that"}
+TIME_WORDS = {"week", "weeks", "month", "months", "quarter", "quarters", "year", "years", "day", "days", "weekend",
+              "morning", "evening", "night", "sprint", "season", "spring", "summer", "autumn", "fall", "winter",
+              "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+# a number ends on a digit: `May 12.` and `May 12, 2027` give `12`, never `12.` or `12,`
+TITLE_TOKEN = re.compile(r"\d{4}-\d{2}(?:-\d{2})?\b|\$?\d(?:[\d,.]*\d)?[KMBkmb%]?|[A-Za-z][A-Za-z’'-]*")
+MONEY_TOKEN = re.compile(r"\$.*|\d.*[KMBkmb]")
+MONEY_WORD = "#money"                   # money stands as a word in a title, as main read `$3.6K`'s K
+DAY = re.compile(r"(?:[1-9]|[12]\d|3[01])")
+YEAR = re.compile(r"(?:19|20)\d\d")
+KICKER_SEP = re.compile(r"\s*(?::|[—–]|(?<=\s)-(?=\s))\s*")   # what sets a kicker apart
+
+
+def _is_number(raw):
+    return raw[0] in "$0123456789" or raw.lower() in NUMBER_WORDS
+
+
+# the words a date follows (`on 12 May`, `by 12 May`): a number after one is a day, never a label's number
+DATE_WORDS = {"on", "by", "from", "until", "till", "before", "after", "since", "to", "through", "in", "for", "and", "or"}
+
+
+def _month_may(raws, k, verbs=()):
+    """Whether raws[k], a `May`, is the month: capitalised, after a day (`12 May`) or before one in a
+    title's body (`from May 12`). `Step 3 may slip a week` keeps its auxiliary, and so does a Title Case
+    `Step 3 May Slip a Week`: after a label's number (no date word before it), a `May` a verb or a
+    capitalised word follows is the auxiliary; `Launch on 12 May Ahead of the Fair` keeps its month."""
+    if raws[k] != "May":
+        return False
+    before = raws[k - 1] if k else ""
+    after = raws[k + 1] if k + 1 < len(raws) else ""
+    if DAY.fullmatch(before):
+        label = k >= 2 and raws[k - 2].lower() not in DATE_WORDS
+        return not (label and after and (after.lower() in verbs or after[:1].isupper()))
+    return bool(k and DAY.fullmatch(after))
+
+
+def _object_of(raws, k, strict=False):
+    """Whether what follows raws[k] is the object a verb takes, not a noun after a noun (above)."""
+    if k + 1 >= len(raws):
+        return False
+    nxt, after = raws[k + 1], (raws[k + 2] if k + 2 < len(raws) else "")
+    low = nxt.lower()
+    if low in DETERMINERS:
+        return not (low in TIME_DETERMINERS and after.lower() in TIME_WORDS)
+    if low in OBJECTS | SUBJECTS:
+        return True
+    if strict:
+        return False
+    rest = raws[k + 2:]
+    # a closing year, a month with no day, and a time phrase are no object: `Phases 1 and 2 cost 2026`,
+    # `Weeks 1 and 2 plan March 2027` and `Sprints 3 and 4 plan next week` are labels, as `… this week` is
+    if re.fullmatch(r"(?:19|20)\d\d(?:-\d{2})?", nxt) and all(re.fullmatch(r"(?:19|20)\d\d(?:-\d{2})?", r) for r in rest):
+        return False
+    if nxt in MONTHS:
+        return bool(DAY.fullmatch(after))
+    if low in ADVERBS:
+        return not (low in TIME_DETERMINERS and (not after or after.lower() in TIME_WORDS))
+    if _is_number(nxt):
+        return True
+    if low in PREPOSITIONS and after:
+        return (after[0] in "$0123456789"
+                or (after in MONTHS and k + 3 < len(raws) and bool(DAY.fullmatch(raws[k + 3])))
+                or (after.lower() in DETERMINERS and _object_of(raws, k + 1)))
+    return False
+
+
+def _numbered(raws, k, verbs):
+    """Whether raws[k], a base verb, follows a plural head and its numbers (`Steps 1 and 2 ship`) and
+    is followed by what a verb takes, not by a noun (`Phases 1 and 2 cost summary` is a label)."""
+    if raws[k].lower() not in verbs or k < 2 or k + 1 >= len(raws):
+        return False
+    j, numbers = k - 1, 0
+    while j >= 0 and (_is_number(raws[j]) or raws[j].lower() in CONJUNCTIONS):
+        numbers += _is_number(raws[j])
+        j -= 1
+    head = raws[j].lower() if j >= 0 else ""
+    if not (numbers and len(head) > 1 and head.endswith("s") and not head.endswith(NOT_PLURAL)
+            and head not in DETERMINERS | AUXILIARIES):
+        return False
+    return _object_of(raws, k)
+
+
 _DEFAULT_LEXICON = None
+_PLAN_FORMS = None                      # the plan verbs' -s and past forms, for a kicker's head
 
 
-def headline_problem(headline, cfg=None):
+def headline_problem(headline, cfg=None, _head=0):
     """None when the headline reads as a message; else why it reads as a topic."""
     global _DEFAULT_LEXICON
     if cfg is None:
-        _DEFAULT_LEXICON = _DEFAULT_LEXICON or (VERBS, AUXILIARIES | _inflected(VERBS))
+        _DEFAULT_LEXICON = _DEFAULT_LEXICON or (VERBS | PLAN_VERBS, AUXILIARIES | _inflected(VERBS))
         verbs, finite = _DEFAULT_LEXICON
+        nouny = PLAN_VERBS
     else:
         verbs, finite = cfg.verbs, cfg.finite
-    # A hyphenated compound is one word: "to-do" and "must-have" are not "do" and "have".
-    tokens = [t.lower().strip("-") for t in re.findall(r"[A-Za-z][A-Za-z’'-]*", headline)]
-    tokens = [t.replace("’", "'") for t in tokens]
-    if not tokens:
+        nouny = PLAN_VERBS - getattr(cfg, "extra_verbs", set())   # a verb the config names is a verb
+    # A hyphenated compound is one word: "to-do" and "must-have" are not "do" and "have". Numbers and
+    # money are tokens of their own for the numbered subject and the month; the rules below read words.
+    raws = [r.strip("-").replace("’", "'") for r in TITLE_TOKEN.findall(headline) if r.strip("-")]
+    at = [k for k, r in enumerate(raws) if r[0].isalpha() or MONEY_TOKEN.fullmatch(r)]
+    tokens = [raws[k].lower() if raws[k][0].isalpha() else MONEY_WORD for k in at]
+    if not [t for t in tokens if t != MONEY_WORD]:
         return "no headline"
+    # A short head before a colon is a kicker, not the sentence ("Plan: the next three months", "Plan A:
+    # the booking page"): the title is judged by what follows it, which must state the message itself.
+    # A colon or a dash, spaced or not ("Plan—the next three months"; a hyphen only between spaces, as
+    # "to-do" is one word), sets it apart, unless a digit stands on both sides ("8:30" is a time, "Release
+    # 1 - 2" a range). Only a head that names a plan word the config does not call a verb, and is no clause
+    # of its own, a verb form after its subject: "Members left: 12 of 40", "Plan held: 3 of 4" and "Revenue
+    # grew: $3.6K" are sentences, as on main, while "Costs review:" ends on its plan word and is a kicker.
+    global _PLAN_FORMS
+    _PLAN_FORMS = _PLAN_FORMS or _inflected(PLAN_VERBS)
+    kicker = next((m for m in KICKER_SEP.finditer(headline) if headline[m.end():]
+                   and not (headline[:m.start()][-1:].isdigit() and headline[m.end()].isdigit())), None)
+    head, rest = (headline[:kicker.start()], headline[kicker.end():]) if kicker else (headline, "")
+    head_list = [w.lower().replace("’", "'") for w in re.findall(r"[A-Za-z][A-Za-z’'-]*", head)]
+    head_words = set(head_list)
+    clause = len(head_list) == 2 and head_list[-1] in (finite | _PLAN_FORMS | AUXILIARIES) and head_list[-1] not in nouny
+    clause = clause or bool(head_words & AUXILIARIES)       # `Can't launch: no hall until April`
+    # a pronoun and its verb are a clause, a plan verb's base form included: `We launch — on 12 May`
+    clause = clause or (len(head_list) == 2 and head_list[0] in SUBJECTS - NOUN_SUBJECTS)
+    if kicker and len(head_words) <= 2 and head_words & nouny and not clause:
+        why = headline_problem(rest.strip(), cfg, len(head_list))
+        if why == "no headline":
+            why = f"“{rest.strip()}” has no verb, so it names a topic: state the message"
+        return why and why.replace(f"“{rest.strip()}”", f"“{headline}”", 1)
     question = headline.rstrip().endswith("?")
     # Two words with no auxiliary are a label however they parse: "Rent costs", "Test runs",
     # "Money left". A message title is a sentence, and a sentence that short needs its "is".
-    short = len(tokens) < 3
+    short = len(tokens) + _head < 3
+    known = None                        # the first verb the lexicon knows, for the refusal's message
     for i, t in enumerate(tokens):
         prev = tokens[i - 1] if i else None
+        if prev == "may" and _month_may(raws, at[i - 1], verbs):
+            prev = MONEY_WORD           # `12 May review`: the month is no modal before the noun
         nxt = tokens[i + 1] if i + 1 < len(tokens) else None
-        last = nxt is None
+        # a closing figure is no end ("Late returns reached 26"), but a closing year is: "Venue costs 2026"
+        # is a chart's label
+        after = raws[at[i] + 1:]
+        last = not after or all(re.fullmatch(r"(?:19|20)\d\d(?:-\d{2}){0,2}", r) for r in after)
         if t in WH and not question:
             return f"“{headline}” is a wh-label, a topic: say what is true about it"
+        if t == "may" and _month_may(raws, at[i], verbs):
+            continue                    # `12 May` is a date, not the auxiliary
         if t in AUXILIARIES:
             return None
+        if (t in verbs or (t in finite and i)) and t not in AUXILIARIES and prev not in DETERMINERS:
+            # after `the` it is a noun ("The plan slipped"), not a misplaced verb; an -s or -ed form
+            # first is a noun too ("Costs rose $3,600"), so the refusal names no verb there
+            known = known or (t, i)
         if short:
             continue
         # An -s or -ed form after a word, not after a determiner or "and", and not closing the
@@ -833,12 +1077,51 @@ def headline_problem(headline, cfg=None):
         if t in finite and i and not last and prev not in DETERMINERS | CONJUNCTIONS:
             return None
         if t in verbs and (
-            (i == 0 and (nxt in DETERMINERS or nxt in OBJECTS))
-            or (i and (prev in SUBJECTS or prev in MODALS
+            (i == 0 and (nxt in DETERMINERS or nxt in OBJECTS)
+             and (t not in nouny or _object_of(raws, at[i], strict=True)))
+            or (i and ((prev in SUBJECTS and (prev not in NOUN_SUBJECTS or t not in nouny
+                                              or _object_of(raws, at[i], strict=True)))
+                       or prev in MODALS
                        or (prev.endswith("s") and not prev.endswith(NOT_PLURAL)
-                           and prev not in DETERMINERS | AUXILIARIES)))
+                           and prev not in DETERMINERS | AUXILIARIES
+                           and (t not in nouny or (len(prev) > 1 and _object_of(raws, at[i], strict=True))))))
+            or _numbered(raws, at[i], verbs)
         ):
             return None
+    if short:
+        return (f"“{headline}” is a label: a title that short needs its verb and an “is” or a subject and "
+                "an object; state the message as a sentence")
+    if known:
+        # renders S7 (a): the verb is known, so extra_verbs changes nothing; say where it must sit
+        known, at_i = known
+        if known in verbs and at_i == 0:
+            return (f"“{headline}” names a topic: it opens with “{known}”, which reads as a label unless "
+                    f"“the”, “a”, “our” or a pronoun follows it; say who does it (“We {known} …”), "
+                    f"or write “{known.capitalize()} the …”"
+                    + ("; or, if another word is the verb, add it to admiral.extra_verbs"
+                       if known in nouny else ""))   # `Store sales rose 12%`: the noun reading stands
+        example = f"“We {known} …”, " if known in verbs else ""
+        before = raws[at[at_i] - 1].lower() if at[at_i] else ""
+        j = at[at_i] - 1
+        while j >= 0 and (_is_number(raws[j]) or raws[j].lower() in CONJUNCTIONS):
+            j -= 1
+        if j >= 0 and j < at[at_i] - 1 and len(raws[j]) == 1:
+            return (f"“{headline}” names a topic: “{raws[j]}{raws[j + 1]}” names a step, not who does it; say who "
+                    f"does it (“Step {raws[j + 1]} …”, “We {known} …”)")
+        if (before and _is_number(before)) or (before.endswith("s") and not before.endswith(NOT_PLURAL)
+                                  and before not in DETERMINERS | AUXILIARIES | CONJUNCTIONS):
+            # a subject stands before it (`Steps 1 and 2 ship in March`): what follows is no object
+            extra = (f"; or, if “{known}” is the verb here, add it to admiral.extra_verbs"
+                     if known in nouny else "")
+            what = "a pronoun, a number or a day and month" if _is_number(before) else "“our” or a pronoun"
+            return (f"“{headline}” names a topic: what follows “{known}” does not read as what it acts on; "
+                    f"follow it with “the”, “a”, {what} (“… {known} the …”){extra}")
+        if at[at_i] == len(raws) - 1 and before and before not in DETERMINERS and known in finite:
+            return (f"“{headline}” names a topic: “{known}” ends the title, where it reads as a plural noun or a "
+                    f"participle; give it what follows (“{headline} at …”, “{headline} until …”)")
+        return (f"“{headline}” names a topic: “{known}” is a verb this rule knows, with no subject before it; "
+                f"say who does it ({example}“The board …”, “Steps 1 and 2 …”), or, if another word is the verb, "
+                "add it to admiral.extra_verbs")
     return (f"“{headline}” has no verb, so it names a topic: state the message "
             "(if it does, add its verb to admiral.extra_verbs in the config)")
 
@@ -939,8 +1222,8 @@ def contrast_problems(slide, cfg):
             ratio = contrast(fg, bg)
             if ratio < need:
                 out.append((R, f"{slide.name}: {fg} text on {bg} is {ratio:.2f}:1 at {px:g}px (needs {need}:1)"))
-        if n.tag == "div" and not n.text():
-            fill, ground = _paint(n), _ground(n)
+        if n.tag == "div":                  # a mark, or a callout: its ground is only what its text is read on
+            fill, ground = None if n.text() else _paint(n), _ground(n)
             if fill and ground and contrast(fill, ground) < cfg.mark_contrast:
                 out.append((R, f"{slide.name}: a mark in {fill} on {ground} is {contrast(fill, ground):.2f}:1 "
                                f"(needs {cfg.mark_contrast}:1)"))
@@ -992,8 +1275,8 @@ def colour_problems(slide, cfg):
 # 273 with no over-long word, 248 broke exactly as Chrome did; the other 25 broke a word early
 # somewhere, and 12 of those ran to one line more; none ran to fewer lines than Chrome's.
 #
-# A commodore's link is an <a> inside its statement with no style of its own (the grammar's one
-# widening): Node.text() joins an inline tag's text to its paragraph's with no separator, and the
+# A commodore's link is an <a> inside its statement with no style of its own (the grammar's
+# widening for text): Node.text() joins an inline tag's text to its paragraph's with no separator, and the
 # wrap reads the paragraph's face, size, weight and spacing, which the link inherits. So a link is
 # measured as the run of text it is; its underline takes no width.
 
@@ -1080,6 +1363,8 @@ def _measure(node, avail_w, fit, cfg):
     declared = _px(node.style["width"]) if node.style.get("width") else None
     if declared is not None and declared > avail_w + 0.5:
         fit.problems.append((f"{cfg.rid}.fit.width", f"<{node.tag}> is {declared:.0f}px wide in {avail_w:.0f}px of room"))
+    if node.tag == "img":               # cropped to its set box: nothing in it wraps or grows
+        return _px(node.style.get("height", "0")) or 0
     if node.tag in TEXT_TAGS:
         px = font_px(node)
         pad = _box(node.style, "padding")
@@ -1106,7 +1391,8 @@ def _measure(node, avail_w, fit, cfg):
             and c.style.get("position") != "absolute"]
     pad = _box(node.style, "padding")
     gap = _px(node.style.get("gap", "0")) or 0
-    inner_w = (_px(node.style["width"]) if node.style.get("width") else avail_w) - pad[1] - pad[3]
+    edge = _px(node.style.get("border-left", "0").split()[0]) or 0      # border-box: a callout's edge is inside its width
+    inner_w = (_px(node.style["width"]) if node.style.get("width") else avail_w) - pad[1] - pad[3] - edge
     row = node.style.get("display") == "flex" and node.style.get("flex-direction", "row").startswith("row")
     if row:
         fixed = [(_px(k.style["width"]) if k.style.get("width") and k.tag not in TEXT_TAGS else None)
@@ -1158,7 +1444,7 @@ def problems(slide, key, cfg):
         return markup
     return (density_problems(slide, cfg) + type_problems(slide, cfg) + colour_problems(slide, cfg)
             + contrast_problems(slide, cfg) + geometry_problems(slide, cfg) + title_problems(slide, key, cfg)
-            + link_problems(slide, cfg))
+            + link_problems(slide, cfg) + image_problems(slide, cfg))
 
 
 # ================================================================================================
@@ -1186,6 +1472,14 @@ RULES = (
     "commodore.type-floor", "commodore.palette", "commodore.contrast", "commodore.fit.overfull",
     "commodore.fit.lines", "commodore.fit.dangling", "commodore.fit.width", "commodore.title",
     "commodore.slide-count", "commodore.invented-number", "commodore.links",
+    # pitch-visuals-redo S3: a bars visual refused by name until S2 holds each bar to a table cell
+    "commodore.evidence",
+    # pitch-visuals-redo S5: an image comes from the project's own asset host
+    "commodore.image",
+    # renders-plan S1: the plan first, its dates and costs, and the captain page's colours
+    "plan.block", "plan.dated", "captain.contrast",
+    # renders-plan S2: the decks carry the plan
+    "plan.carried",
 )
 
 # ------------------------------------------------------------------------------------------------
@@ -1204,7 +1498,7 @@ def folder_decks(root, cfg, only=None):
     for md in documents(root, cfg, only):
         for suffix in cfg.deck_suffixes:
             project = md.with_name(md.stem + suffix) / "project"
-            if (project / "deck.json").exists() or (project / "slides").is_dir():
+            if (project / "deck.json").exists() or (project / "deck.json").is_symlink() or (project / "slides").is_dir():
                 out.append((md, suffix, project))
     return out
 
@@ -1239,22 +1533,119 @@ def slide_files(project):
 # Normalised text, for the claim checks
 # ------------------------------------------------------------------------------------------------
 
-def normalise(text):
+CLAIM_TAG = re.compile(r"</?[a-zA-Z][^<>]{0,120}>|<!--[^<>]{0,120}-->")
+TERMINATED_ENTITY = re.compile(r"&(?:#(?:[0-9]+|[xX][0-9a-fA-F]+)|[A-Za-z][A-Za-z0-9]*);")
+CLAIM_INLINE = INLINE | {"strong", "em", "code", "small", "sub", "sup", "mark"}
+RICH_SKIP = ("aside", "title", "desc", "script", "style")
+_CALLOUT_PROPS = frozenset({"background", "padding", "border-left", "border-radius", "width"})
+
+
+def decode(text):
+    """Decode only semicolon-terminated HTML character references, leaving unterminated legacy
+    prefixes (`id=9&region=eu`) and unknown terminated names (`&region;`) intact."""
+    def sub(m):
+        tok = m.group(0)
+        if tok[1] == "#":
+            return html.unescape(tok)
+        return html.entities.html5.get(tok[1:], tok)
+    return TERMINATED_ENTITY.sub(sub, text)
+
+
+def _fold(text, *, js_escapes=True):
+    """Ordinary case, whitespace and punctuation rules without stripping tags or decoding entities."""
+    text = text.replace("`", "").replace("**", "").replace("*", "")
+    if js_escapes:
+        text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+    text = text.replace("’", "'").replace(NBSP, " ")
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def normalise(text, *, literal=False):
     """Compare meaning, not markup: drop tags and backticks, collapse space, lower-case.
 
     The tag pattern is deliberately bounded. A greedy `<[^>]+>` eats whole sentences in Markdown
     that contains bare comparison operators (`x > 0.5`, `n < 50`); that once hid two phrases from
     this check. A single-file deck writes punctuation as JavaScript escapes (\\u2014), the document
     as the characters: both are decoded, or a phrase containing one never matches - a silent pass.
+    With `literal=True`, only semicolon-terminated entities are decoded (`decode`).
     """
-    text = re.sub(r"</?[a-zA-Z][^<>]{0,120}>|<!--[^<>]{0,120}-->", " ", text)
+    text = CLAIM_TAG.sub(" ", text)
     # A page escapes `<`, `>` and `&` as entities, the document writes the characters: decode, or a
     # pin holding `n < 50` never matches the page `pitch memo` wrote from it.
-    text = html.unescape(text)
-    text = text.replace("`", "").replace("**", "").replace("*", "")
-    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
-    text = text.replace("’", "'").replace(" ", " ")
-    return re.sub(r"\s+", " ", text).lower()
+    text = decode(text) if literal else html.unescape(text)
+    return _fold(text)
+
+
+def _is_rich_slide(slide):
+    """Whether a sent slide holds an SVG visual, an image, or a callout box."""
+    return any(
+        n.tag in ("svg", "img")
+        or (n.tag == "div" and ("border-left" in n.style
+                                or (bool(n.text()) and bool(_CALLOUT_PROPS & set(n.style)))))
+        for n in slide.nodes
+    )
+
+
+def _rich_slide_text(slide):
+    """Visible text of a rich sent slide, parsed once: no markup, attributes, notes, SVG titles
+    or descriptions, preserving words across inline runs and phrases across labels or lines."""
+    return slide.section.text(skip=RICH_SKIP, inline=CLAIM_INLINE)
+
+
+def _html_runs(raw):
+    """Parsed HTML runs for retired-claim matching: no tag-length bound, both unfiltered and
+    rendered (`skip=RICH_SKIP`) runs plus any `alt` attribute text, parsed once so entities
+    are never decoded twice."""
+    tree = _Tree()
+    tree.feed(raw)
+    tree.close()
+    parts = [
+        tree.root.text(skip=(), inline=CLAIM_INLINE),
+        tree.root.text(skip=RICH_SKIP, inline=CLAIM_INLINE),
+    ]
+    parts += [n.attrs["alt"] for n in tree.root.iter() if n.attrs.get("alt")]
+    runs = []
+    for p in parts:
+        if not p:
+            continue
+        run = f" {_fold(p, js_escapes=False)} "
+        if run not in runs:
+            runs.append(run)
+    return runs
+
+
+def _retired_html_needles(claim):
+    """Needles for matching a retired phrase against `_html_runs(raw)`: deduplicated non-empty
+    folded literal, terminated-only decoded, and browser-decoded readings, without HTML parsing
+    or stripping boundary spaces."""
+    needles = []
+    for variant in (claim, decode(claim), html.unescape(claim)):
+        folded = _fold(variant, js_escapes=False)
+        if folded and folded not in needles:
+            needles.append(folded)
+    return needles
+
+
+def _commodore_claim_slides(project, named):
+    """Split a commodore deck's slides into (plain_raws, rich_texts, broken_findings)."""
+    plain, rich, bad = [], [], []
+    for p in slide_files(project):
+        raw = p.read_text(encoding="utf-8")
+        try:
+            slide = Slide(raw, p.name)
+        except ValueError as e:
+            bad.append(("deck.index", f"{named}/slides/{p.name}: {e}"))
+            continue
+        if _is_rich_slide(slide):
+            rich.append(_rich_slide_text(slide))
+        else:
+            plain.append(raw)
+    return plain, rich, bad
+
+
+def _paired_match(phrase, browser_text, literal_text):
+    """Match a phrase under paired browser and literal (terminated-only) readings."""
+    return normalise(phrase) in browser_text or normalise(phrase, literal=True) in literal_text
 
 
 def render_text(path):
@@ -1277,9 +1668,21 @@ def check_admiral(md, project, cfg):
     under its own deck's limits and rule ids."""
     R = cfg.rid
     out = []
-    slides = admiral_slides(project, cfg)
-    if len(slides) > cfg.max_slides:
-        out.append((f"{R}.slide-count", f"{project.parent.name}: {len(slides)} slides (limit {cfg.max_slides})"))
+    if R == "commodore":
+        slides = []
+        stem = stem_of(project.parent, cfg)
+        files = slide_files(project)
+        for p in files:
+            try:
+                slides.append((f"{stem}/{p.stem}", Slide(p.read_text(encoding="utf-8"), p.name)))
+            except ValueError as e:
+                out.append(("deck.index", f"{project.parent.name}/slides/{p.name}: {e}"))
+        slide_count = len(files)
+    else:
+        slides = admiral_slides(project, cfg)
+        slide_count = len(slides)
+    if slide_count > cfg.max_slides:
+        out.append((f"{R}.slide-count", f"{project.parent.name}: {slide_count} slides (limit {cfg.max_slides})"))
     for key, s in slides:
         out += problems(s, key, cfg)
     # Every figure on a slide, and in its presenter note, appears in the document. A twenty-word
@@ -1339,8 +1742,8 @@ def link_sources(md, slides, body, cfg):
 def check_exemptions(root, cfg, only=None):
     """An exemption outliving its slide would wave through whatever later takes the id. Both decks
     read the same keys, so a slide only the commodore carries keeps its exemption alive."""
-    slides = {key for kind in ("admiral", "commodore") for _, project in admiral_decks(root, cfg, only, kind)
-              for key, _ in admiral_slides(project, cfg)}
+    slides = {f"{stem_of(project.parent, cfg)}/{p.stem}" for kind in ("admiral", "commodore")
+              for _, project in admiral_decks(root, cfg, only, kind) for p in slide_files(project)}
     exempt = {k: why for k, why in cfg.headline_exempt.items() if only is None or k.startswith(only + "/")}
     out = [("admiral.exemption-stale", f"headline_exempt names a slide that does not exist: {k}")
            for k in sorted(set(exempt) - slides)]
@@ -1356,7 +1759,8 @@ def check_builder(deck_dir, cfg):
     content = deck_dir / cfg.naming["content_file"]
     md = deck_dir.parent / (stem_of(deck_dir, cfg) + ".md")
     if not content.exists() and not (md.exists() and deck_fences(md.read_text(encoding="utf-8"), cfg)):
-        if cfg.builder["require_content_file"]:
+        # A key and a visual are drawn from the fence alone, so their slide owes one whatever the project requires.
+        if cfg.builder["require_content_file"] or _has_drawn_slide(deck_dir, cfg):
             return [("deck.generator-drift", f"{deck_dir.name}: no deck fence in {md.name} and no {content.name}, "
                                              "so nothing generates its slides")]
         return []
@@ -1377,6 +1781,19 @@ def check_builder(deck_dir, cfg):
             out.append(("deck.generator-drift", f"{deck_dir.name} under {py}: "
                                                 f"{(run.stdout + run.stderr).strip()[:600]}"))
     return out
+
+
+def _has_drawn_slide(deck_dir, cfg):
+    """Whether a commodore deck on disk holds a slide with a visual or a key's callout."""
+    if deck_kind(deck_dir, cfg) != "commodore":
+        return False
+    for p in slide_files(deck_dir / "project"):
+        try:
+            if _is_rich_slide(Slide(p.read_text(encoding="utf-8"), p.name)):
+                return True
+        except ValueError:              # no slide at all: deck.index names it
+            continue
+    return False
 
 
 def _drift_here(deck_dir, cfg):
@@ -1465,35 +1882,74 @@ def _commodore_links_cut(text, cfg):
     """A commodore slide's text with each of its own links' targets taken out: `<a href="https://…">`
     in the builder's spelling, starting with a configured prefix. That one shape is how the sent deck
     reaches its page (renders S6); any other URL, an http one or one in another attribute, stays in
-    the text for deck.external to refuse."""
+    the text for deck.external to refuse. An image's source is taken out alike where image_src_problem() passes it,
+    and its alt always: those are words, which load nothing."""
     prefixes = tuple(cfg.commodore["link_prefixes"])
-    return re.sub(r'<a href="(https://[^"<>\s]*)">',
+    text = re.sub(r'<a href="(https://[^"<>\s]*)">',
                   lambda m: "<a>" if html.unescape(m.group(1)).startswith(prefixes) else m.group(0), text)
+    return re.sub(r'<img src="([^"<>\s]*)" alt="[^"]*"', lambda m: (
+        f'<img src="{m.group(1)}"' if image_src_problem(html.unescape(m.group(1)), cfg) else "<img"), text)
+
+
+def read_deck_index(index_path, label, cfg):
+    """(data, problem): read and structurally validate an existing deck.json. Returns (dict, None) when
+    its shape holds, or (None, message) naming the fault."""
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
+        return None, f"{label}: deck.json does not read: {e}"
+    if not isinstance(index, dict):
+        return None, f"{label}: deck.json is an object whose order is a list of slide ids"
+    raw_order = index.get("order")
+    if not (isinstance(raw_order, list) and all(isinstance(x, str) for x in raw_order)):
+        return None, f"{label}: deck.json is an object whose order is a list of slide ids"
+    for key in ("sections", "faces"):
+        named = index.get(key)
+        if named is None:
+            continue
+        if key == "sections":
+            ok = isinstance(named, dict) and all(isinstance(x, dict) and isinstance(x.get("start"), str)
+                                                 for x in named.values())
+        else:
+            ok = isinstance(named, dict) and all(
+                isinstance(x, dict) and all(x.get(k) is None or isinstance(x.get(k), str) for k in ("href", "src"))
+                for x in named.values())
+        if not ok:
+            return None, (f"{label}: deck.json's {key} is an object of objects, each value in it as the Slides "
+                          "type writes it")
+    return index, None
 
 
 def check_folder_deck(project, cfg):
     out, label = [], project.parent.name
     commodore = deck_kind(project.parent, cfg) == "commodore"
     index_path = project / "deck.json"
-    if not index_path.exists():
+    if not index_path.exists() and not index_path.is_symlink():
         return [("deck.index", f"{label}: slides/ without a deck.json, so no check reads it as a deck")]
-    index = json.loads(index_path.read_text(encoding="utf-8"))
+    index, why = read_deck_index(index_path, label, cfg)
+    if why:
+        return [("deck.index", why)]
     files = {p.stem for p in slide_files(project)}
-    if index.get("v") != cfg.naming["deck_index_version"] or not index.get("order"):
+    v = index.get("v")
+    if isinstance(v, bool) or v != cfg.naming["deck_index_version"] or not index["order"]:
         out.append(("deck.index", f"{label}: deck.json needs v {cfg.naming['deck_index_version']} and a non-empty order"))
-    order = set(index.get("order") or [])
+    order = set(index["order"])
     if order != files:
         out.append(("deck.index", f"{label}: order and slide files differ: order-only {sorted(order - files)}, "
                                   f"file-only {sorted(files - order)}"))
+    twice = sorted({x for x in order if index["order"].count(x) > 1})
+    if twice:
+        out.append(("deck.index", f"{label}: order lists {twice} more than once"))
     # A section pointing at a slide that no longer exists starts the outline nowhere, and comparing
     # only `order` with the file names cannot see it.
     starts = {s.get("start") for s in (index.get("sections") or {}).values()}
     if not starts <= order:
-        out.append(("deck.index", f"{label}: sections start at slides the deck does not have: {sorted(starts - order)}"))
+        out.append(("deck.index", f"{label}: sections start at slides the deck does not have: {sorted(starts - order, key=str)}"))
     # A face is the one place a deck may name a host: Google Fonts by `href`, or an uploaded or
     # installed file by `src`.
     for key, face in (index.get("faces") or {}).items():
-        href, src = face.get("href", ""), face.get("src", "")
+        href = "" if face.get("href") is None else face.get("href")
+        src = "" if face.get("src") is None else face.get("src")
         if href and not href.startswith("https://fonts.googleapis.com/css2?"):
             out.append(("deck.external", f"{label}: face {key!r} loads from {href!r}; only a Google Fonts css2 link"))
         if src and not src.startswith(("/_blob/", "project/ds/")):
@@ -1534,7 +1990,7 @@ def check_folder_deck(project, cfg):
 
 # Read rather than spoken, so a captain render keeps its tables and its density, but not type
 # nobody can read. While the rule was only a note, an 11 px declaration passed everything.
-MEMO_LOAD = re.compile(r'<(?:script|link|img|iframe|video|audio|source)\b[^>]*?\b(?:src|href)="([^"]+)"', re.I)
+MEMO_LOAD = re.compile(r'<(script|link|img|iframe|video|audio|source)\b[^>]*?\b(?:src|href)="([^"]+)"', re.I)
 
 
 def captain_floor(path, cfg):
@@ -1561,7 +2017,7 @@ def _load_hosts(cfg):
     """The prefixes a page may load from: the allowlist, the asset store when it returns absolute
     URLs, and each https host's protocol-relative `//host` spelling."""
     hosts = tuple(cfg.captain["allowed_load_hosts"])
-    if cfg.publish["asset_host"]:       # the artifact store's uploads, when it returns them absolute
+    if cfg.publish["asset_host"]:       # an adopter's optional HTTPS asset store
         hosts += (f"https://{cfg.publish['asset_host']}/",)
     return hosts + tuple(h[len("https:"):] for h in hosts if h.startswith("https://"))
 
@@ -1569,17 +2025,49 @@ def _load_hosts(cfg):
 def _code_of(text):
     """A page's scripts, styles and tags, without its prose: a memo about `fetch(` calls none."""
     parts = re.findall(r"<(script|style)\b[^>]*>(.*?)</\1\s*>", text, re.S | re.I)
-    return "\n".join([body for _, body in parts] + re.findall(r"<[^>]+>", text))
+    # A figure's alt is the document's prose (a caption may name WebSocket or fetch()) and its src
+    # an inert SVG data URI: neither can call anything, so neither is read as code.
+    tags = [FIGURE_ATTR.sub("", t) for t in re.findall(r"<[^>]+>", text)]
+    return "\n".join([body for _, body in parts] + tags)
+
+
+FIGURE_ATTR = re.compile(r'\s(?:alt="[^"]*"|src="data:image/svg\+xml;base64,[A-Za-z0-9+/=]*")(?=[\s/>])', re.I)
+
+
+def captain_contrast(path, md, cfg):
+    """`captain.contrast` (renders-plan S1): on the page of a review the cutover holds,
+    the text pairs the generated page paints, ink, muted and accent on paper and ink on a code block's
+    raised ground, at 4.5:1 (WCAG 2.1 SC 1.4.3) in both themes. An older review's page keeps today's
+    verdict (R4)."""
+    if MEMO_MARK not in path.read_text(encoding="utf-8"):
+        return []                       # a page written by hand paints its own colours, not the config's
+    text = md.read_text(encoding="utf-8")
+    if not (is_review(text) and plan_first(text, cfg.plan_from)):
+        return []
+    out = []
+    for theme, c in (("light", cfg.layout), ("dark", cfg.memo["dark"])):
+        for fg, bg in (("ink", "paper"), ("muted", "paper"), ("accent", "paper"), ("ink", "raised")):
+            a, b = (parse_colour(v) if isinstance(v, str) else None for v in (c.get(fg), c.get(bg)))
+            if not (a and b):
+                out.append(("captain.contrast", f"{path.name}: {fg} on {bg} in the {theme} theme, {c.get(fg)!r} on "
+                                                f"{c.get(bg)!r}: a colour this check cannot read (#rgb, #rrggbb, rgb())"))
+                continue
+            ratio = contrast(a, b)
+            if ratio < 4.5:
+                out.append(("captain.contrast", f"{path.name}: {fg} on {bg} in the {theme} theme, {c.get(fg)} on "
+                                                f"{c.get(bg)}, is {ratio:.2f}:1; text needs 4.5:1"))
+    return out
 
 
 def check_memo(path, cfg, md=None):
     out = captain_floor(path, cfg) + contract_problems(path, cfg)
     if md is not None:
-        out += memo_drift(md, path, cfg)
+        out += memo_drift(md, path, cfg) + captain_contrast(path, md, cfg)
     text = path.read_text(encoding="utf-8")
     hosts = _load_hosts(cfg)
-    bad = [u for u in MEMO_LOAD.findall(text)
-           if u.startswith(("http://", "https://", "//", "data:")) and not u.startswith(hosts)]
+    bad = [u for tag, u in MEMO_LOAD.findall(text)
+           if u.startswith(("http://", "https://", "//", "data:")) and not u.startswith(hosts)
+           and not (tag.lower() == "img" and u.startswith("data:image/svg+xml;base64,"))]
     apis = [m.group(0) for m in NETWORK_APIS.finditer(_code_of(text))]
     if bad or apis:
         out.append(("captain.allowlist", f"{path.name} loads from outside the allowlist: {bad}, APIs {apis}"))
@@ -1695,7 +2183,39 @@ def first_part(p, root):
         return None
 
 
-def check_claims(root, cfg, only=None):
+def _check_pin_render(md, path, kind, phrases, cfg, report_broken):
+    """Compare pinned phrases against a document body (deck fence cut) and one render."""
+    out = []
+    doc_raw = document_body(md, cfg)
+    doc_browser, doc_literal = normalise(doc_raw), normalise(doc_raw, literal=True)
+    named = path.parent.name if path.is_dir() else path.name        # a deck's folder, not its `project`
+    if kind == "commodore":
+        plain, rich, bad = _commodore_claim_slides(path, named)
+        if report_broken:
+            out += bad
+        plain_raw = "\n".join(plain)
+        plain_text = normalise(plain_raw)       # main's one reading: a plain slide keeps its matching
+        rich_texts = [f" {_fold(t, js_escapes=False)} " for t in rich]
+    else:
+        ren_raw = render_text(path)
+        ren_pair = (normalise(ren_raw), normalise(ren_raw, literal=True) if kind == "memo" else "")
+    for phrase in phrases:
+        in_doc = _paired_match(phrase, doc_browser, doc_literal)
+        if kind == "commodore":
+            in_plain = bool(plain) and normalise(phrase) in plain_text
+            in_rich = any(_fold(phrase, js_escapes=False) in t for t in rich_texts)
+            in_ren = in_plain or in_rich
+        elif kind == "memo":
+            in_ren = _paired_match(phrase, *ren_pair)
+        else:
+            in_ren = normalise(phrase) in ren_pair[0]
+        missing = [w for w, ok in (("document", in_doc), (named, in_ren)) if not ok]
+        if missing:
+            out.append(("claims.must-appear", f"{phrase!r} missing from: {', '.join(missing)}"))
+    return out
+
+
+def check_claims(root, cfg, only=None, *, _report_broken=True):
     out = []
     # Each deck its own short list: a sent deck carries more than a spoken one, never the page's all.
     tables = {"admiral": "admiral_must_appear", "commodore": "commodore_must_appear"}
@@ -1709,16 +2229,20 @@ def check_claims(root, cfg, only=None):
         name = tables.get(kind, "must_appear")
         phrases = pins[name].get(md.stem)
         if not phrases:
+            # a plan's deck carries its four anchors, which plan.carried compares from the fence: they stand
+            # as its pins, where the fence builds this deck (a deck from slides.json is read by nothing else)
+            text = md.read_text(encoding="utf-8")
+            fence, want = fence_slides(text, cfg)
+            # a review's missing anchor is plan.dated's finding; any other document's plan excuses only whole
+            anchors = plan_anchors(text)
+            if kind in tables and fence is not None and want.get(kind) and anchors \
+                    and (is_review(text) or len(anchors) == 4):
+                continue
             if cfg.claims["require_pins"]:
                 out.append(("claims.table", f"{path.name}: no {name} entry for {md.stem}, so nothing is compared"))
             continue
         # The deck fence is cut from the document's side: a pin it alone carries is no pin.
-        doc_text, ren_text = normalise(document_body(md, cfg)), normalise(render_text(path))
-        for phrase in phrases:
-            needle = normalise(phrase)
-            missing = [w for w, t in (("document", doc_text), (path.name, ren_text)) if needle not in t]
-            if missing:
-                out.append(("claims.must-appear", f"{phrase!r} missing from: {', '.join(missing)}"))
+        out += _check_pin_render(md, path, kind, phrases, cfg, _report_broken)
     # A table entry whose renders are gone is a guard nothing reads.
     full = {s for s, kinds in by_stem.items() if any(k not in tables for k in kinds)}
     out += [("claims.table", f"must_appear names {s}, which has no render but a deck with its own list")
@@ -1771,10 +2295,17 @@ def check_claims(root, cfg, only=None):
         what = f"none of {only}'s files" if only is not None else "no file"
         out.append(("claims.retired", f"retired_scan {scan!r} reads {what}, so {len(retired)} retired "
                                       f"claim(s) are compared with nothing"))
+    retired_needles = {claim: _retired_html_needles(claim) for claim, _ in retired}
     for path, src in entries:
-        text = normalise(render_text(src) if src.is_dir() else src.read_text(encoding="utf-8"))
+        raw = render_text(src) if src.is_dir() else src.read_text(encoding="utf-8")
+        browser_text, literal_text = normalise(raw), normalise(raw, literal=True)
+        is_html = src.is_dir() or src.suffix.lower() in (".html", ".htm")
+        html_runs = _html_runs(raw) if retired and is_html else ()
         for claim, why in retired:
-            if normalise(claim) in text:
+            hit = _paired_match(claim, browser_text, literal_text)
+            if not hit and html_runs:
+                hit = any(needle in run for needle in retired_needles[claim] for run in html_runs)
+            if hit:
                 # the file read: through a linked folder its normalised name is another file
                 name = (os.path.relpath(path, root_n) if os.path.realpath(path) == os.path.realpath(src)
                         else str(src.relative_to(root_n)))
@@ -1786,20 +2317,9 @@ def check_claims(root, cfg, only=None):
 # The sidecar: where each render was published
 # ------------------------------------------------------------------------------------------------
 #
-# An artifact is keyed by the file path it was published from, so the same render published from
-# another working copy becomes a second artifact with a second URL (the method, trap 5). The sidecar
-# `<stem>.pitch.json` beside the document carries each render's URL, so the next publish updates the
-# same artifact. Only its shape is checked here; whether a render it names still exists is
-# `sidecar.stale`'s question, not this one's. The shape (the config reference, "The sidecar"):
-#
-#     {"document": "<stem>.md",                                   optional
-#      "published": {"memo": {"url", "first_published"},           one entry or more
-#                    "admiral_deck": {"url", "first_published", "type_url"},
-#                    "commodore_deck": {"url", "first_published", "type_url"}},
-#      "assets": {"<file>": "<url>"},                             optional
-#      "images": [{"file", "route", "prompt"}]}                   optional
-#
-# Any other key, at the top or inside a render's entry, is a free-form note and passes.
+# Each render has its own spacesheep space, carried across checkouts by its sidecar. Old Artifact
+# entries still validate and retain their URLs; a note asks for an explicit republish, never a
+# migration during a check. Other keys remain free-form notes (config.md, section 12).
 
 # The keys each render's entry must carry, by its key under `published`.
 SIDECAR_RENDERS = {
@@ -1809,6 +2329,25 @@ SIDECAR_RENDERS = {
 }
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 BLOB = re.compile(r"/_blob/[A-Za-z0-9_-]+")
+SPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+SOURCE_SHA = re.compile(r"[0-9a-fA-F]{12,64}")
+
+
+def source_sha(value):
+    return isinstance(value, str) and bool(SOURCE_SHA.fullmatch(value))
+
+
+def spacesheep_entry(entry):
+    return isinstance(entry, dict) and (entry.get("provider") == "spacesheep" or "space" in entry)
+
+
+def legacy_publish_notes(data):
+    pub = data.get("published", {}) if isinstance(data, dict) else {}
+    if not isinstance(pub, dict):
+        return []
+    return [f"published.{key}: legacy Artifact URL kept; republish this render to spacesheep"
+            for key, entry in pub.items() if key in SIDECAR_RENDERS and isinstance(entry, dict)
+            and not spacesheep_entry(entry)]
 
 
 def _https(value):
@@ -1836,6 +2375,7 @@ def sidecar_problems(data, md_name):
     if not isinstance(pub, dict) or not pub:
         out.append("has no published entry: a sidecar exists to carry each render's URL")
         pub = {}
+    spaces = {}
     for key, entry in pub.items():
         if key not in SIDECAR_RENDERS:
             out.append(f"published.{key} is no render the sidecar records ({', '.join(SIDECAR_RENDERS)})")
@@ -1843,11 +2383,24 @@ def sidecar_problems(data, md_name):
         if not isinstance(entry, dict):
             out.append(f"published.{key} is not an object")
             continue
-        missing = [k for k in SIDECAR_RENDERS[key] if k not in entry]
+        required = ("url", "first_published", "space") if spacesheep_entry(entry) else SIDECAR_RENDERS[key]
+        missing = [k for k in required if k not in entry]
         if missing:
             out.append(f"published.{key} lacks {', '.join(missing)}")
         out += [f"published.{key}.{k} is {entry[k]!r}, not an https URL"
                 for k in ("url", "type_url") if k in entry and not _https(entry[k])]
+        if "provider" in entry and entry["provider"] != "spacesheep":
+            out.append(f"published.{key}.provider must be spacesheep")
+        if "base_sha" in entry and not source_sha(entry["base_sha"]):
+            out.append(f"published.{key}.base_sha is not a source version (12 to 64 hex characters)")
+        if "space" in entry:
+            space = entry["space"]
+            if not isinstance(space, str) or not SPACE.fullmatch(space):
+                out.append(f"published.{key}.space is not a space id")
+            elif space in spaces:
+                out.append(f"published.{key}.space also belongs to {spaces[space]}: a space per render")
+            else:
+                spaces[space] = key
         if "first_published" in entry and not _date(entry["first_published"]):
             out.append(f"published.{key}.first_published is {entry['first_published']!r}, not a YYYY-MM-DD date")
     assets = data.get("assets", {})
@@ -1882,6 +2435,8 @@ def check_sidecars(root, cfg, only=None):
             out.append(("sidecar.shape", f"{path.name}: not JSON ({e})"))
             continue
         out += [("sidecar.shape", f"{path.name}: {m}") for m in sidecar_problems(data, md.name)]
+        for note in legacy_publish_notes(data):
+            print(f"pitch: {path.name}: {note}", file=sys.stderr)
         out += [("sidecar.stale", f"{path.name}: {m}") for m in sidecar_stale(data, md, cfg)]
     if only is None:
         # A sidecar beside no document holds URLs nothing will update: the document was renamed
@@ -1917,7 +2472,8 @@ def check_root(root, cfg, only=None):
         out += [("root.orphan", f"{d.name}: a deck folder no check sees (no project/)")
                 for d in (root / (only + s) for s in cfg.deck_suffixes)
                 if d.is_dir() and d not in seen_dirs]
-        return (out + _check_renders(found, cfg) + check_exemptions(root, cfg, only) + check_claims(root, cfg, only)
+        return (out + _check_renders(found, cfg) + check_exemptions(root, cfg, only)
+                + check_claims(root, cfg, only, _report_broken=False)
                 + check_sidecars(root, cfg, only) + check_documents(root, cfg, only))
     seen_files = {p for _, p, k in found if k in ("memo", "single")}
     orphans = [h.name for h in root.glob("*.html") if h not in seen_files]
@@ -1928,7 +2484,7 @@ def check_root(root, cfg, only=None):
             for d in sorted(root.iterdir()) if d.is_dir() and d.name.endswith(suffixes) and d not in seen_dirs]
     out += _check_renders(found, cfg)
     out += check_exemptions(root, cfg)
-    out += check_claims(root, cfg)
+    out += check_claims(root, cfg, _report_broken=False)
     out += check_sidecars(root, cfg)
     out += check_documents(root, cfg)
     return out
@@ -1968,15 +2524,19 @@ def _check_renders(found, cfg):
 #      "graphic": {"kind": "track", "values": [140, 0], "of": 420},      optional
 #      "centred": true}                                                   optional
 #
-# The commodore deck, sent and read alone (renders S6), is built from the same list, with three keys
+# The commodore deck, sent and read alone (renders S6), is built from the same list, with five keys
 # only it reads:
 #
 #      "detail": ["a line the reader alone needs", "..."],                 optional, after the statements
 #      "links": [{"text": "The whole review", "url": "https://..."}],       optional, after the detail
 #      "admiral": false                                                     optional: the commodore's alone
+#      "key": "the slide's point, 14 words at most",                        optional: a callout above the statements
+#      "visual": {"kind": "image", "url": "https://<asset host>/a.png",     optional: beside the text, or under it
+#                 "alt": "what it shows", "caption": "...", "wide": true}   with `wide` (caption and wide optional)
 #
-# The admiral deck skips a slide marked `"admiral": false` and never shows `detail` or `links`; the
-# commodore shows every slide, its statements, its detail and its links, each a block of its own.
+# The admiral deck skips a slide marked `"admiral": false` and never shows `detail`, `links`, `key` or `visual`;
+# the commodore shows every slide, its statements, its detail and its links, each a block of its own. Neither
+# `key` nor `visual` shares a slide with a `graphic`.
 #
 # In each deck the first slide is the cover. `centred` defaults to true for the first and the last
 # slide (they are statements), false for the rest, which hang from the top margin so the title does
@@ -2003,19 +2563,20 @@ class Look:
         self.head_ls, self.stmt_ls = L["head_letter_spacing_px"], L["statement_letter_spacing_px"]
         self.head_gap, self.row_gap, self.transition = L["head_gap_px"], L["row_gap_px"], L["transition"]
 
-    def statement(self, text, px, cover=False):
+    def statement(self, text, px, cover=False, width=None):
+        width = width or self.text_w
         if cover:
-            return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{self.text_w}px">{text}</p>'
+            return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{width}px">{text}</p>'
         return (f'<p style="font-size:{px}px;line-height:{self.leading};font-weight:700;'
-                f'letter-spacing:{self.stmt_ls}px;width:{self.text_w}px">{text}</p>')
+                f'letter-spacing:{self.stmt_ls}px;width:{width}px">{text}</p>')
 
-    def bullet_row(self, text, px):
+    def bullet_row(self, text, px, width=None):
         # The dot sits in a box one line tall, so it centres on the first line, not on a wrapped pair.
         line = round(px * self.leading)
         return ('<div style="display:flex;gap:40px;align-items:start">'
                 f'<div style="flex:none;width:28px;height:{line}px;display:flex;align-items:center">'
                 f'<div style="flex:none;width:28px;height:28px;border-radius:50%;background:{self.accent}"></div></div>'
-                f'{self.statement(text, px)}</div>')
+                f'{self.statement(text, px, width=width)}</div>')
 
     def track(self, value, of):
         border = 3
@@ -2041,46 +2602,115 @@ class Look:
         return (f'<div style="display:flex;flex-direction:column;gap:20px">'
                 f'{self.statement(text, px)}{drawn}</div>')
 
-    def detail(self, text, px):
-        return f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{self.text_w}px">{text}</p>'
+    def detail(self, text, px, width=None):
+        return (f'<p style="font-size:{px}px;line-height:1.3;color:{self.muted};width:{width or self.text_w}px">'
+                f"{text}</p>")
 
-    def link(self, link, px):
+    def link(self, link, px, width=None):
         # The runtime underlines a link in its paragraph's colour (S5's probe): it needs no style.
-        return (f'<p style="font-size:{px}px;line-height:1.3;width:{self.text_w}px">'
+        return (f'<p style="font-size:{px}px;line-height:1.3;width:{width or self.text_w}px">'
                 f'<a href="{_href(link["url"])}">{link["text"]}</a></p>')
+
+    def callout(self, text, width, ground):
+        """The key point on a tinted ground: the configured tint, or the other slide ground where the tint is unset
+        or is this slide's own."""
+        tint = self.cfg.layout["commodore"]["tint"]
+        if not tint or parse_colour(tint) == parse_colour(ground):
+            tint = self.paper if parse_colour(ground) == parse_colour(self.raised) else self.raised
+        px = self.cfg.layout["commodore"]["key_px"]
+        return (f'<div style="display:flex;flex-direction:column;background:{tint};padding:20px 32px;'
+                f'border-left:12px solid {self.accent};width:{width}px">'
+                f'<p style="font-size:{px}px;line-height:1.25;font-weight:700;width:{width - 76}px">{text}</p></div>')
+
+    def image(self, v, width, height):
+        return (f'<img src="{_href(decode(v["url"]))}" alt="{html.escape(decode(v["alt"]), quote=True)}" '
+                f'style="flex:none;width:{width}px;height:{height}px;border-radius:16px;object-fit:cover">')
+
+    def _column(self, parts, gap, width=None):
+        w = f";width:{width}px" if width else ""
+        return f'<div style="display:flex;flex-direction:column;gap:{gap}px{w}">\n' + "\n".join(parts) + "\n</div>"
+
+    def _sent_title(self, s, index, width):
+        C = self.cfg.layout["commodore"]
+        return (f'<h2 style="font-size:{C["head_px"] if index else C["cover_head_px"]}px;line-height:1.05;'
+                f'letter-spacing:{C["head_letter_spacing_px"]}px;font-weight:800;width:{width}px">{s["headline"]}</h2>')
+
+    def _sent_section(self, s, index, count, body):
+        bg = self.paper if index % 2 else self.raised
+        centred = s.get("centred", index in (0, count - 1))
+        centre = "justify-content:center;" if centred else ""
+        return (
+            f'<section id="{s["id"]}" data-transition="{self.transition}" style="background:{bg};color:{self.ink};'
+            f'font-family:{self.font};padding:{self.cfg.margin}px;display:flex;flex-direction:column;'
+            f'{centre}gap:{self.cfg.layout["commodore"]["head_gap_px"]}px">\n'
+            f"{body}\n"
+            f'<aside>{s.get("note", "")}</aside>\n'
+            "</section>\n"
+        )
 
     def commodore_html(self, s, index, count):
         """A sent slide: the admiral's layout at the commodore's sizes, then its detail and its links."""
+        if s.get("key") or s.get("visual"):
+            return self.rich_html(s, index, count)
         C = self.cfg.layout["commodore"]
-        sid, headline, statements, note = s["id"], s["headline"], s["statements"], s.get("note", "")
-        graphic = s.get("graphic")
-        cover = index == 0
-        bg = self.paper if index % 2 else self.raised
-        if cover:
-            head_px = C["cover_head_px"]
+        statements, graphic = s["statements"], s.get("graphic")
+        if index == 0:
             rows = [self.statement(t, C["cover_statement_px"], cover=True) for t in statements]
         else:
-            head_px, px = C["head_px"], C["statement_px"]
+            px = C["statement_px"]
             if graphic and len(graphic["values"]) != len(statements):
-                sys.exit(f"{sid}: {len(graphic['values'])} graphic rows for {len(statements)} statements")
+                sys.exit(f"{s['id']}: {len(graphic['values'])} graphic rows for {len(statements)} statements")
             rows = [self.evidence_row(t, px, graphic, i) if graphic else self.bullet_row(t, px)
                     for i, t in enumerate(statements)]
         rows += [self.detail(t, C["detail_px"]) for t in s.get("detail", [])]
         rows += [self.link(link, C["link_px"]) for link in s.get("links", [])]
-        body = (f'<div style="display:flex;flex-direction:column;gap:{C["row_gap_px"]}px">\n'
-                + "\n".join(rows) + "\n</div>")
-        centred = s.get("centred", index in (0, count - 1))
-        centre = "justify-content:center;" if centred else ""
-        return (
-            f'<section id="{sid}" data-transition="{self.transition}" style="background:{bg};color:{self.ink};'
-            f'font-family:{self.font};padding:{self.cfg.margin}px;display:flex;flex-direction:column;'
-            f'{centre}gap:{C["head_gap_px"]}px">\n'
-            f'<h2 style="font-size:{head_px}px;line-height:1.05;letter-spacing:{C["head_letter_spacing_px"]}px;'
-            f'font-weight:800;width:{self.head_w}px">{headline}</h2>\n'
-            f"{body}\n"
-            f"<aside>{note}</aside>\n"
-            "</section>\n"
-        )
+        return self._sent_section(s, index, count, self._sent_title(s, index, self.head_w) + "\n"
+                                  + self._column(rows, C["row_gap_px"]))
+
+    def rich_html(self, s, index, count):
+        """A sent slide with a key or a visual: the title, then the callout and the text, and the visual beside them,
+        or full width under them where the fence says `wide` or no text stands beside it. A cover sets its title in
+        the text's column. The visual takes the height the estimate leaves it, so a slide never overflows quietly."""
+        C, v, cover = self.cfg.layout["commodore"], s.get("visual"), index == 0
+        full = self.cfg.canvas_w - 2 * self.cfg.margin
+        texts = s.get("key") or s["statements"] or s.get("detail") or s.get("links")
+        side = bool(v) and (cover or (bool(texts) and not v.get("wide")))
+        col = full - C["visual_gap_px"] - C["side_w"] if side else self.text_w
+        px = C["cover_statement_px"] if cover else C["visual_statement_px"] if v else C["statement_px"]
+        rows = [self.callout(s["key"], col, self.paper if index % 2 else self.raised)] if s.get("key") else []
+        rows += [self.statement(t, px, cover=True, width=col) if cover else self.bullet_row(t, px, col - 68)
+                 for t in s["statements"]]
+        rows += [self.detail(t, C["detail_px"], col) for t in s.get("detail", [])]
+        rows += [self.link(link, C["link_px"], col) for link in s.get("links", [])]
+        title = self._sent_title(s, index, col if side and cover else self.head_w)
+        text = [self._column(rows, C["row_gap_px"])] if rows else []
+        if not v:
+            return self._sent_section(s, index, count, "\n".join([title, *text]))
+        width = C["side_w"] if side else full
+        caption = [self.detail(v["caption"], C["detail_px"], width)] if v.get("caption") else []
+
+        def art(height):
+            drawn = self.image(v, width, height)
+            return self._column([drawn, *caption], 16, width) if caption else drawn
+
+        def body(height):
+            if not side:
+                return f"{title}\n" + self._column([*rows, art(height)], C["row_gap_px"])
+            left = self._column([title, *text], C["head_gap_px"]) if cover else text[0]
+            row = (f'<div style="display:flex;flex-direction:row;gap:{C["visual_gap_px"]}px;'
+                   f'align-items:{"center" if cover else "start"}">\n{left}\n{art(height)}\n</div>')
+            return row if cover else f"{title}\n{row}"
+        # what stands above and below the visual in its own column, laid out with no visual at all
+        around = body(0) if not side else art(0) if cover else f"{title}\n{art(0)}"
+        taken = fit(Slide(self._sent_section(s, index, count, around), f"{s['id']}.html"), self.cfg)[1]
+        room = self.cfg.canvas_h - 2 * self.cfg.margin - taken
+        if C["visual_h"] < MIN_VISUAL_H:
+            sys.exit(f"{s['id']}: layout.commodore.visual_h is {C['visual_h']}px, under the {MIN_VISUAL_H}px a visual needs: "
+                     "raise it")
+        if room < MIN_VISUAL_H:
+            sys.exit(f"{s['id']}: the slide leaves {max(room, 0):.0f}px for its {v['kind']}, under the {MIN_VISUAL_H}px it "
+                     "needs: cut the text, or split the slide")
+        return self._sent_section(s, index, count, body(int(min(room, C["visual_h"]))))
 
     def slide_html(self, s, index, count):
         sid, headline, statements, note = s["id"], s["headline"], s["statements"], s.get("note", "")
@@ -2123,6 +2753,10 @@ def build_all(deck_dir, cfg):
     the mixture.
     """
     kind = deck_kind(deck_dir, cfg) or "admiral"
+    doc = deck_dir.parent / (stem_of(deck_dir, cfg) + ".md")
+    unproved = evidence_problems(doc, cfg)
+    if unproved:
+        sys.exit("refused, nothing written:\n  " + "\n  ".join(f"commodore.evidence · {sid} · {m}" for sid, m in unproved))
     source, slides = deck_source(deck_dir, cfg)
     cfg = cfg.view(kind)
     if not slides:
@@ -2133,10 +2767,15 @@ def build_all(deck_dir, cfg):
     write = look.commodore_html if kind == "commodore" else look.slide_html
     built, refused = [], []
     for i, s in enumerate(slides):
-        html = write(s, i, len(slides))
-        slide = Slide(html, f"{s['id']}.html")
-        refused += [msg for _, msg in problems(slide, f"{stem}/{s['id']}", cfg)]
-        _, column, room, _ = fit(slide, cfg)
+        try:
+            html = write(s, i, len(slides))
+            slide = Slide(html, f"{s['id']}.html")
+            refused += [msg for _, msg in problems(slide, f"{stem}/{s['id']}", cfg)]
+            _, column, room, _ = fit(slide, cfg)
+            html.encode("utf-8")
+        except UnicodeEncodeError:
+            sys.exit(f"{s['id']}: holds half of a character's escape (a lone \\ud83d, say), which no file can keep: write "
+                     "the character itself")
         built.append((s["id"], html, f"{s['id']} ({len(slide.words)} words, column {column:.0f} of {room:.0f}px)"))
     if refused:
         sys.exit("refused, nothing written:\n  " + "\n  ".join(refused))
@@ -2190,7 +2829,7 @@ def chrome(page_html, cfg, budget_ms=15000, shot=None):
     with tempfile.TemporaryDirectory() as tmp:
         page = Path(tmp) / "page.html"
         page.write_text(page_html, encoding="utf-8")
-        args = [binary, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+        args = [binary, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--use-mock-keychain",
                 f"--virtual-time-budget={budget_ms}", f"--window-size={cfg.canvas_w},{cfg.canvas_h}"]
         args += [f"--screenshot={shot}"] if shot else ["--dump-dom"]
         # Headless Chrome occasionally hangs on exit; a hung run is retried once, never in a loop.
@@ -2375,7 +3014,62 @@ def document_body(md, cfg):
     return "\n".join(lines)
 
 
-COMMODORE_KEYS = ("detail", "links", "admiral")
+COMMODORE_KEYS = ("detail", "links", "admiral", "key", "visual")
+KEY_WORDS = 14          # a key point is read at a glance: about three seconds of silent reading (method.md, section 2)
+MIN_VISUAL_H = 120      # a visual shorter than this shows nothing
+NO_CHARTS = "Chart evidence is unavailable. Remove the chart and keep the table in the document."
+# The visuals a commodore slide may carry, and the keys each takes beside `kind` and `caption`.
+VISUAL_KINDS = {"image": ("url", "alt", "wide")}
+PENDING_VISUAL_KINDS = ("stats", "table", "timeline", "options", "screen", "figure", "flow")
+
+
+def _is_chart(v):
+    return isinstance(v, dict) and v.get("kind") == "bars"
+
+
+def evidence_problems(md, cfg):
+    """[(slide id, message)] for each `bars` visual in a document's deck fence, a sent-only slide's included. A bar
+    may be drawn only once each one can be held to a cell of the document
+    (docs/pitch-visuals-redo-2026-12-22.md); until then the kind alone is refused, whatever else it holds. The
+    builder and the check both ask here, so neither can draw what the other refuses."""
+    slides, _ = fence_slides(Path(md).read_text(encoding="utf-8"), cfg) if Path(md).exists() else (None, {})
+    return [(s["id"] if isinstance(s.get("id"), str) and s["id"] else f"slide {i}", NO_CHARTS)
+            for i, s in enumerate(slides or [], 1) if isinstance(s, dict) and _is_chart(s.get("visual"))]
+
+
+def _shown_text(x):
+    """Whether a fence value is text with something in it to read, its entities as characters."""
+    return isinstance(x, str) and bool(html.unescape(x).strip())
+
+
+def _visual_shape(v):
+    """What is wrong with one slide's `visual`, or None. `bars` gets NO_CHARTS, a kind not built yet is refused by
+    name, and an admitted one is held to its keys."""
+    if _is_chart(v):
+        return NO_CHARTS                # a content file's; a fence's is evidence_problems()'s, asked first
+    if not isinstance(v, dict) or not isinstance(v.get("kind"), str):
+        return f"visual is an object whose kind is text, one of: {', '.join(VISUAL_KINDS)}"
+    kind = v["kind"]
+    if kind in PENDING_VISUAL_KINDS:
+        return f"visual kind {kind!r} is not available yet; remove it and keep the detail in the document"
+    if kind not in VISUAL_KINDS:
+        return f"visual kind {kind!r} is not supported; it is one of: {', '.join(VISUAL_KINDS)}"
+    extra = sorted(set(v) - {"kind", "caption", *VISUAL_KINDS[kind]})
+    if extra:
+        return f"visual {kind!r} takes no {', '.join(extra)} (it takes {', '.join(VISUAL_KINDS[kind])} and caption)"
+    if not isinstance(v.get("wide", False), bool):
+        return f"visual {kind!r}: wide is true or false"
+    if "caption" in v and not _shown_text(v["caption"]):
+        return f"visual {kind!r}: caption is a line of text, its scope or its source"
+    if not (_shown_text(v.get("url")) and _shown_text(v.get("alt"))):
+        return f"visual {kind!r} has a url (https, on publish.asset_host) and an alt saying what it shows"
+    return None
+
+
+def visual_text(v):
+    """The text a visual shows, an entry each, for plan.carried. An image's alt is not on screen, so it states no
+    anchor."""
+    return [v["caption"]] if isinstance(v, dict) and _visual_shape(v) is None and "caption" in v else []
 
 
 def _slide_shape(s):
@@ -2388,6 +3082,20 @@ def _slide_shape(s):
         return f"{s['id']}: links is a list of {{\"text\", \"url\"}}, each with its text"
     if "admiral" in s and not isinstance(s["admiral"], bool):
         return f"{s['id']}: admiral is true or false"
+    if "visual" in s:
+        wrong = _visual_shape(s["visual"])
+        if wrong:
+            return f"{s['id']}: {wrong}"
+        if s.get("graphic"):
+            return f"{s['id']}: a slide shows a graphic or a visual, not both"
+    if "key" in s:
+        if not _shown_text(s["key"]):
+            return f"{s['id']}: key is the slide's key point, a line of text"
+        if s.get("graphic"):
+            return f"{s['id']}: a key and a graphic do not share a slide: keep one of the two"
+        n = len(words(html.unescape(re.sub(r"</?[A-Za-z][^<>]*>", "", s["key"]))))
+        if n > KEY_WORDS:
+            return f"{s['id']}: its key runs to {n} words; a key point is at most {KEY_WORDS}"
     return None
 
 
@@ -2417,7 +3125,7 @@ def deck_source(deck_dir, cfg):
         sys.exit(f"no deck fence in {md.name} and no {content.name} in {deck_dir}")
     try:
         slides = json.loads(raw)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         sys.exit(f"{where} is not JSON: {e}")
     if not (isinstance(slides, list) and slides and all(
             isinstance(s, dict) and isinstance(s.get("id"), str) and isinstance(s.get("headline"), str)
@@ -2435,6 +3143,53 @@ def deck_source(deck_dir, cfg):
     return where, slides
 
 
+def merged_order(order, ids):
+    """A deck index's order after the fence changed its slides: the slides still there in the person's order, each
+    new one placed after the slide the fence puts before it (or first), each dropped one gone."""
+    keep = []
+    for i in order:
+        if i in ids and i not in keep:
+            keep.append(i)
+    for k, sid in enumerate(ids):
+        if sid in keep:
+            continue
+        prev = next((ids[j] for j in range(k - 1, -1, -1) if ids[j] in keep), None)
+        keep.insert(keep.index(prev) + 1 if prev else 0, sid)
+    return keep
+
+
+def _encode_index(data):
+    """JSON bytes for deck.json, encoded before opening the file so a lone surrogate stays an ASCII escape."""
+    try:
+        return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    except UnicodeEncodeError:
+        return (json.dumps(data, indent=2) + "\n").encode("ascii")
+
+
+def prepare_deck_index(deck_dir, doc, ids, cfg):
+    """Validate an existing deck.json or prepare a first one ahead of any write. Returns (path, bytes_or_None,
+    message_or_None); exits 1 naming `deck.index` and how to repair it when an existing index is torn or malformed."""
+    index = deck_dir / "project" / "deck.json"
+    rel = index.relative_to(deck_dir.parent)
+    if not index.exists() and not index.is_symlink():
+        if not doc.exists():
+            return index, None, None
+        return index, _encode_index(deck_index(doc, ids, cfg)), (
+            f"a first {rel}: its order is the deck's, and from now on it is yours")
+    data, why = read_deck_index(index, deck_dir.name, cfg)
+    if why is None:
+        v = data.get("v")
+        if isinstance(v, bool) or v != cfg.naming["deck_index_version"] or not data["order"]:
+            why = f"{deck_dir.name}: deck.json needs v {cfg.naming['deck_index_version']} and a non-empty order"
+    if why:
+        sys.exit(f"refused, nothing written:\n  deck.index · {why} — fix {rel} or delete it and rebuild")
+    order = data["order"]
+    if set(order) != set(ids) or len(order) != len(set(order)):
+        data["order"] = merged_order(order, ids)
+        return index, _encode_index(data), f"{rel}: its order follows the fence's slides: {data['order']}"
+    return index, None, None
+
+
 def document_title(text):
     """The first `# ` line outside fences and comments, its Markdown dropped; "" when there is none."""
     for _, line in body_lines(text):
@@ -2445,13 +3200,34 @@ def document_title(text):
 
 def deck_index(md, ids, cfg):
     """A first `deck.json` for a deck the fence builds: the Slides type's index, version, title,
-    order and the configured face. The builder writes it once; after that it is the person's, and
-    `deck.index` holds it to the slide files."""
+    order and the configured face. After that it is the person's: the builder changes only its `order`,
+    when slides are added or dropped, and `deck.index` holds it to the slide files."""
     index = {"v": cfg.naming["deck_index_version"], "title": document_title(md.read_text(encoding="utf-8")) or md.stem,
              "order": ids}
     if cfg.face_family and cfg.face_href:
         index["faces"] = {cfg.face_family.lower().replace(" ", "-"): {"family": cfg.face_family, "href": cfg.face_href}}
     return index
+
+
+def fence_slides(text, cfg):
+    """(slides, {kind: wanted}) of a document's deck fence; (None, {}) with no fence, and slides None
+    with the kinds an empty fence wants when its JSON does not parse (the builder names that). A fence builds
+    the admiral unless every slide is the commodore's alone, and the commodore once any slide carries
+    what only it shows: words in the fence that no deck shows are the stale-render trap waiting for its
+    first correction."""
+    found = deck_fences(text, cfg)
+    if not found:
+        return None, {}
+    try:
+        slides = json.loads(found[0][1])
+    except (ValueError, RecursionError):
+        slides = None                   # the builder's own refusal names it, at `pitch build`
+    shown = slides if isinstance(slides, list) else []
+    return (shown if isinstance(slides, list) else None), {
+        "admiral": admiral_wanted(shown),
+        "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False
+                                                  or x.get("key") or x.get("visual"))
+                         for x in shown)}
 
 
 def check_documents(root, cfg, only=None):
@@ -2460,21 +3236,14 @@ def check_documents(root, cfg, only=None):
     for md in documents(root, cfg, only):
         text = md.read_text(encoding="utf-8")
         if is_review(text):
-            out += review_problems(text, md.name)
-        found = deck_fences(text, cfg)
-        if not found:
+            out += review_problems(text, md.name, cfg.plan_from)
+        slides, want = fence_slides(text, cfg)
+        if not want:
             continue
-        try:
-            slides = json.loads(found[0][1])
-        except ValueError:
-            slides = None                   # the builder's own refusal names it, at `pitch build`
-        slides = slides if isinstance(slides, list) else []
-        # A fence builds the admiral unless every slide is the commodore's alone, and the commodore
-        # once any slide carries what only it shows: words in the fence that no deck shows are the
-        # stale-render trap waiting for its first correction.
-        want = {"admiral": admiral_wanted(slides),
-                "commodore": any(isinstance(x, dict) and (x.get("detail") or x.get("links") or x.get("admiral") is False)
-                                 for x in slides)}
+        out += [("commodore.evidence", f"{md.name}: {sid}: {why}") for sid, why in evidence_problems(md, cfg)]
+        if slides is not None:          # a fence that does not parse is the builder's refusal, not a plan's
+            out += plan_carried(text, md.name, slides, [k for k, wanted in want.items() if wanted],
+                                cfg.naming["deck_fence"])
         for kind, wanted in want.items():
             deck = md.with_name(md.stem + cfg.naming[f"{kind}_suffix"])
             if wanted and not (deck / "project" / "deck.json").exists():
@@ -2492,19 +3261,20 @@ def sidecar_stale(data, md, cfg):
              "admiral_deck": md.with_name(md.stem + cfg.naming["admiral_suffix"]) / "project" / "deck.json",
              "commodore_deck": md.with_name(md.stem + cfg.naming["commodore_suffix"]) / "project" / "deck.json"}
     return [f"published.{key} names {where[key].relative_to(md.parent).parts[0]}, which is gone: "
-            "rebuild it, or drop the entry with the artifact"
+            "rebuild it; keep the published page and its record until its owner decides otherwise"
             for key in data["published"] if key in where and not where[key].exists()]
 
 
 # ------------------------------------------------------------------------------------------------
-# The page contract: what an artifact page must carry (the artifact runtime's own contract)
+# The page contract: portable page quality rules, also useful on spacesheep
 # ------------------------------------------------------------------------------------------------
 #
-# A memo published as an artifact is a page with its own theme: colour tokens on :root, the dark set
+# A memo is a page with its own theme: colour tokens on :root, the dark set
 # twice (the viewer's scheme, guarded by the light override, and the explicit dark override), a body
 # background, a title. A page missing one renders, then reads wrongly in one theme: nothing errors.
-# Scripts come from the runtime's CDNs at an exact version (an unpinned one changes under a published
-# page). The captain allowlist reads elements; a CSS url() loads too, and is read here.
+# The explicit theme selector remains for adopters' theme controls. Optional external scripts stay
+# pinned for reproducibility; no script is required. The load allowlist is the project's resource
+# policy now, not an Artifact sandbox. CSS url() loads too, and is read here.
 
 PINNED_VERSION = re.compile(r"[@/]v?\d+\.\d+\.\d+")
 
@@ -2559,7 +3329,7 @@ def contract_problems(path, cfg):
     css = re.sub(r"/\*.*?\*/", "", "\n".join(scan.css), flags=re.S)
     name, out = path.name, []
     if not scan.title.strip():
-        out.append(("captain.contract.title", f"{name}: no <title>, so the artifact has no name"))
+        out.append(("captain.contract.title", f"{name}: no <title>, so the browser tab has no name"))
     if not any("--" in b for b in _rule_bodies(css, r"(?<![\w-]):root")):
         out.append(("captain.contract.tokens", f"{name}: no colour tokens on :root"))
     if not any(re.search(r':root:not\(\[data-theme=["\']?light["\']?\]\)\s*\{[^}]*--', b)
@@ -2589,21 +3359,161 @@ def contract_problems(path, cfg):
 # The shapes it places (the review fixture under tests/fixtures/pitch/review holds every one):
 # headings, paragraphs, bulleted and numbered lists nested to any depth with continuation blocks in
 # an item, pipe tables, block quotes, fenced code, rules, and inline bold, italic, code spans and
-# links. An HTML comment is dropped, a block or inside a line (a template's guidance is never the reader's); the deck fence is
+# links. A paragraph holding one local SVG image line becomes a figure with its alt as caption:
+# keel's own folder/size reader and safe_svg sanitize it, and an img data URI isolates its markup.
+# Mermaid fences use keel's build-time drawing when available, both themes, with no page script.
+# An HTML comment is dropped, a block or inside a line (a template's guidance is never the reader's); the deck fence is
 # cut (it is the decks' words). What it will not place is reported by line and nothing is written:
-# a raw HTML block, an image (in a paragraph, a heading or a table), a diagram fence (mermaid and the
-# like: a page draws nothing from text), indented code, a heading underlined with = or -, a table
+# a raw HTML block, a remote or non-SVG image, an image mixed with prose, in a heading or a table,
+# a diagram fence keel cannot draw (or a kind other than mermaid), indented code, a heading underlined with = or -, a table
 # whose rows lack their leading |, a reference-style link, text after a comment's -->. A link the reader can follow from a
 # published page (https, mailto) stays a link; any other target, a path in the repo or on a disk,
 # keeps only its text, since an artifact has no repo around it and a disk path would leak.
 
 MEMO_MARK = '<meta name="generator" content="pitch memo">'
+# A drawn Mermaid figure exactly as keel's mermaid_html writes it (MERMAID_THEMES' lt then dk), keyed by its
+# fence's source, and what the checks compare in its place: the key keeps an edited fence a drift, and any
+# other shape (a hand edit inside the figure) stays unmasked and drifts too.
+MMD_IMG = r'<img class="%s" src="data:image/svg\+xml;base64,[A-Za-z0-9+/=]*" alt="Diagram">'
+MMD_FIGURE = re.compile(r'<figure class="fig mmd" data-src="([0-9a-f]{16})">' + MMD_IMG % "lt" + MMD_IMG % "dk"
+                        + "</figure>")
+
+
+def mmd_key(source):
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+def mmd_mask(key):
+    return f'<figure class="fig mmd" data-src="{key}"></figure>'
+
+
+def memo_masked(page):
+    """A page with each drawn figure masked to its key: what a check compares, since drawing is the host's."""
+    return MMD_FIGURE.sub(lambda m: mmd_mask(m.group(1)), page)
 DIAGRAM_FENCES = {"mermaid", "dot", "graphviz", "plantuml", "d2", "svgbob"}
 LIST_ITEM = re.compile(r"^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$")
 TABLE_SEP = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 RULE_LINE = re.compile(r"^ {0,3}([-*_])(?:\s*\1){2,}\s*$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def _figure_keel():
+    """The optional keel peer, through the core; absent, figure blocks stay unplaced."""
+    lib = str(HERE.parent / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)  # cq: path-load the core bootstrap locator itself
+    import find_core
+    if not find_core.add():
+        return None
+    import common
+    peer = common.tool("keel")
+    return common.load_source("pitch_keel", peer) if peer else None
+
+
+class _MemoFigures:
+    """One memo's optional figure reader, loaded only for figures, and one batch of diagrams."""
+
+    def __init__(self, md, drawing=True):
+        self.md, self.diagrams, self.drawing = md, [], drawing
+        self.keel, self.loaded = None, False
+
+    def peer(self):
+        if not self.loaded:
+            self.loaded = True
+            self.keel = _figure_keel()
+        return self.keel
+
+    def image(self, text):
+        k = self.peer()
+        if k is None:
+            return None, "keel is not installed"
+        m = k.IMAGE_LINE_RE.fullmatch(text)
+        if not m or "://" in m.group(2):
+            return None, "use one local SVG image line in the doc's figure folder"
+        try:
+            svg, why = k.figure_check(k.figs_on_disk(self.md), m.group(2))
+        except (OSError, RuntimeError, ValueError) as e:   # ValueError: a NUL in the target
+            return None, str(e)
+        if svg is None:
+            return None, why
+        src = "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        alt = m.group(1)
+        return (f'<figure class="fig"><img src="{src}" alt="{_href(alt)}">'
+                f'<figcaption>{_esc(alt)}</figcaption></figure>'), None
+
+    def diagram(self, n, source):
+        mark = f"\x00pitch-diagram-{len(self.diagrams)}\x00"
+        self.diagrams.append((n, source, mark))
+        return mark
+
+    def draw(self, body, unplaced):
+        if not self.diagrams:
+            return body
+        if not self.drawing:
+            # The drift check's road: drawing is the host's (Chrome, cache, fonts), so a check never
+            # draws; each fence stands as its keyed mask, and the saved page's figures are masked alike.
+            for _, source, mark in self.diagrams:
+                body = body.replace(mark, mmd_mask(mmd_key(source)))
+            return body
+        k = self.peer()
+        drawn = k.mermaid_svgs([s for _, s, _ in self.diagrams])[0] if k else {}
+        for n, source, mark in self.diagrams:
+            pair = drawn.get(k.mermaid_text(source)) if k else None
+            if pair:
+                body = body.replace(mark, k.mermaid_html(pair, f' data-src="{mmd_key(source)}"'))
+            else:
+                unplaced.append((n, "a mermaid fence: keel could not draw it; place a local SVG image line instead"))
+        return body
+
+
+class _FigureLinks:
+    """_blocks' figure reader that only notes each image line a page would inline; it reads and places nothing."""
+
+    def __init__(self):
+        self.lines = []
+
+    def image(self, text):
+        self.lines.append(text)
+        return None, "noted only"
+
+    def diagram(self, n, source):
+        return ""
+
+
+def svg_names(line):
+    """Every .svg path LINE may name, whatever the spelling: each word up to a .svg in it, with the tail after each mark
+    that may open a target, an attribute, a definition or emphasis (a path may hold any of them, so the word whole counts
+    too), and one with spaces in `<…>`, quotes or a link's `(…)`; from the line as written and with its escapes undone
+    (backslash, entity, percent). A word's next path starts after the last one a closing mark ends, so a minified line
+    naming hundreds is read once, never each path with all before it; a name holding `.svg,` or the like is not found."""
+    names = set()
+    for text in (line, urllib.parse.unquote(html.unescape(re.sub(r"\\(.)", r"\1", line)))):
+        runs = [m.group(1) for shape in (r"<([^<>]*?\.svg)", r'"([^"]*?\.svg)', r"'([^']*?\.svg)", r"\]\(([^()]*?\.svg)")
+                for m in re.finditer(shape, text, re.I)]
+        for word in text.split():
+            at = 0
+            for m in re.finditer(r"\.svg", word, re.I):
+                runs.append(word[at:m.end()])
+                if word[m.end():m.end() + 1] in tuple(")>\"'`]|,?#&\\"):
+                    at = m.end()
+        names |= {run[k:] for run in runs for k in [0] + [m.end() for m in re.finditer(r"[(=:;,<>{}\"'`“‘*_~\[\]|]", run)]}
+    names |= {urllib.parse.unquote(html.unescape(re.sub(r"\\(.)", r"\1", x))) for x in names}
+    return {x for x in names if "://" not in x and not x.startswith("//") and "\0" not in x}
+
+
+def figure_links(md, cfg, placed=None):
+    """The local .svg files the document MD links, sorted: publish_policy judges each. PLACED, for a captain page
+    `pitch memo` wrote, is keel's IMAGE_LINE_RE: the target of each image line its own block reader inlines (in a quote or
+    a list too), read as the page reads it, and no others. Else, for a hand-written page or a deck, which may show what
+    the generator would not place: every .svg path the document names, in any spelling, a fence or a comment included,
+    since a scan that skipped one would let its figure go up."""
+    lines = Path(md).read_text(encoding="utf-8").split("\n")
+    if placed is None:
+        return sorted(set().union(*map(svg_names, lines)))
+    seen = _FigureLinks()
+    _blocks(list(enumerate(lines, 1)), cfg, [], seen)
+    return sorted({m.group(2) for x in seen.lines if (m := placed.fullmatch(x)) and "://" not in m.group(2)})
 
 
 def _indent(line):
@@ -2689,9 +3599,10 @@ def _starts_block(line):
                 or (m and m.group(4).strip() and (not m.group(2)[0].isdigit() or int(m.group(2)[:-1]) == 1)))
 
 
-def _blocks(rows, cfg, unplaced):
+def _blocks(rows, cfg, unplaced, figures=None):
     """HTML for a list of (line number, text) rows, recursively for quotes and list items."""
     out, i = [], 0
+    section, planned = None, False      # the `## ` heading above, and whether the plan's table is placed
     while i < len(rows):
         n, line = rows[i]
         s = line.strip()
@@ -2711,7 +3622,9 @@ def _blocks(rows, cfg, unplaced):
             while j < len(rows) and not _closes(rows[j][1], f.group(1)):
                 j += 1
             info = f.group(2).lower()
-            if info in DIAGRAM_FENCES:
+            if info == "mermaid" and figures is not None:
+                out.append(figures.diagram(n, "\n".join(r[1] for r in rows[i + 1:j])))
+            elif info in DIAGRAM_FENCES:
                 unplaced.append((n, f"a {info} fence: a page draws no diagram from text; draw it as an image, or cut it"))
             elif info != cfg.naming["deck_fence"]:
                 body = "\n".join(r[1] for r in rows[i + 1:j])
@@ -2723,6 +3636,7 @@ def _blocks(rows, cfg, unplaced):
             if IMAGE.search(line):
                 unplaced.append((n, "an image in a heading: upload it and place it by hand"))
             level = len(h.group(1))
+            section = h.group(2).strip() if level == 2 else section
             out.append(f"<h{level}>{_inline(h.group(2))}</h{level}>")
             i += 1
             continue
@@ -2740,7 +3654,12 @@ def _blocks(rows, cfg, unplaced):
                     unplaced.append((rows[j][0], "an image in a table: upload it and place it by hand"))
                 body.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in _cells(rows[j][1])) + "</tr>")
                 j += 1
-            out.append(f"<table>\n<thead><tr>{head}</tr></thead>\n<tbody>\n" + "\n".join(body) + "\n</tbody>\n</table>")
+            # The steps table under `## The plan` takes the class PLAN_CSS styles, its labels the steps' own
+            # (Done when, By); no other table does, a table of another header under that heading included.
+            steps = [c.replace(NBSP, " ").lower() for c in _cells(line)] == PLAN_HEADER
+            mark = ' class="plan"' if section == "The plan" and steps and not planned else ""
+            planned = planned or bool(mark)
+            out.append(f"<table{mark}>\n<thead><tr>{head}</tr></thead>\n<tbody>\n" + "\n".join(body) + "\n</tbody>\n</table>")
             i = j
             continue
         if s.startswith(">"):
@@ -2749,11 +3668,11 @@ def _blocks(rows, cfg, unplaced):
                 q = rows[j][1].strip()[1:]
                 quoted.append((rows[j][0], q[1:] if q.startswith(" ") else q))
                 j += 1
-            out.append("<blockquote>\n" + _blocks(quoted, cfg, unplaced) + "\n</blockquote>")
+            out.append("<blockquote>\n" + _blocks(quoted, cfg, unplaced, figures) + "\n</blockquote>")
             i = j
             continue
         if LIST_ITEM.match(line) and LIST_ITEM.match(line).group(4).strip():
-            html, i = _list(rows, i, cfg, unplaced)
+            html, i = _list(rows, i, cfg, unplaced, figures)
             out.append(html)
             continue
         if re.match(r"^ {0,3}<(?!https://)[A-Za-z/!?]", line):
@@ -2782,7 +3701,12 @@ def _blocks(rows, cfg, unplaced):
             j += 1
         text = "\n".join(para)
         if IMAGE.search(text):
-            unplaced.append((n, "an image: upload it as an asset and place it by hand"))
+            placed, why = figures.image(text) if figures and len(para) == 1 else (None, "use one local SVG image line")
+            if placed is not None:
+                out.append(placed)
+                i = j
+                continue
+            unplaced.append((n, f"an image: {why}"))
         if re.search(r"^ {0,3}\[[^\]]+\]:\s", text, re.M) or re.search(r"\[[^\]]+\]\[[^\]]*\]", text):
             # printed as it stands, a definition's target (a disk path, say) would reach the page
             unplaced.append((n, "a reference-style link: write it inline, [text](target)"))
@@ -2791,7 +3715,7 @@ def _blocks(rows, cfg, unplaced):
     return "\n".join(out)
 
 
-def _list(rows, i, cfg, unplaced):
+def _list(rows, i, cfg, unplaced, figures=None):
     """One list from rows[i]: each item's rows dedented to its content and read as blocks. An item
     of another marker (`*` after `-`, `1)` after `1.`) starts another list, as CommonMark has it; a
     blank line between or inside items makes the list loose, and its items keep their paragraphs."""
@@ -2828,7 +3752,7 @@ def _list(rows, i, cfg, unplaced):
             else:
                 break
             i += 1
-        items.append(_blocks(item, cfg, unplaced))
+        items.append(_blocks(item, cfg, unplaced, figures))
         k = i
         while k < len(rows) and not rows[k][1].strip():
             k += 1
@@ -2842,13 +3766,47 @@ def _list(rows, i, cfg, unplaced):
     return f"<{tag}{attr}>\n" + "\n".join(f"<li>{h}</li>" for h in items) + f"\n</{tag}>", i
 
 
-def memo_page(md, cfg):
+# The plan's steps table (renders-plan S1, R7): its date and cost columns never break, and under 560 px
+# each step stacks as a block, so a phone reads a step whole: there a long cost wraps, the date never. Written only into a page whose document
+# holds `## The plan`, so every other page stays byte for byte what it was.
+PLAN_CSS = """table.plan th:nth-child(n+3), table.plan td:nth-child(n+3) { white-space: nowrap; }
+@media (max-width: 560px) {
+  table.plan, table.plan tbody { display: block; }
+  table.plan thead { display: none; }
+  table.plan tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--muted); }
+  table.plan td { display: inline; border: 0; padding: 0; }
+  table.plan td:nth-child(1) { display: block; font-weight: 600; }
+  table.plan td:nth-child(2) { display: block; color: var(--muted); }
+  table.plan td:nth-child(2)::before { content: "Done when "; }
+  table.plan td:nth-child(3)::before { content: "By "; }
+  table.plan td:nth-child(4)::before { content: " \\00b7  "; }
+  table.plan td:nth-child(4) { white-space: normal; }
+}
+"""
+
+
+FIGURE_CSS = """figure.fig { margin: 24px 0; }
+.fig img { max-width: 100%; height: auto; }
+figcaption { color: var(--muted); margin-top: 8px; }
+.fig.mmd .dk { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .fig.mmd .lt { display: none; }
+  :root:not([data-theme="light"]) .fig.mmd .dk { display: inline; }
+}
+:root[data-theme="dark"] .fig.mmd .lt { display: none; }
+:root[data-theme="dark"] .fig.mmd .dk { display: inline; }
+"""
+
+
+def memo_page(md, cfg, drawing=True):
     """(html, unplaced): the captain page for a document, or the blocks it could not place, as
-    [(line, what)]; the page is None when any block could not be placed."""
+    [(line, what)]; the page is None when any block could not be placed. With drawing off, each
+    Mermaid fence is its keyed mask in place of its drawn figure (the checks' comparison, memo_masked)."""
     text = Path(md).read_text(encoding="utf-8")
     rows = list(enumerate(text.split("\n"), 1))
     unplaced = []
-    body = _blocks(rows, cfg, unplaced)
+    figures = _MemoFigures(Path(md), drawing)
+    body = figures.draw(_blocks(rows, cfg, unplaced, figures), unplaced)
     title = document_title(text)
     if not title:
         unplaced.append((1, "no `# ` title: a page needs one, and its <title> is that line"))
@@ -2864,6 +3822,8 @@ def memo_page(md, cfg):
     def px(n):                          # a raised floor raises every size under it, or the page fails its own check
         return f"{max(n, floor)}px"
     face = f'<link rel="stylesheet" href="{cfg.face_href}">\n' if cfg.face_href else ""
+    plan_css = PLAN_CSS if '<table class="plan">' in body else ""
+    figure_css = FIGURE_CSS if '<figure class="fig' in body else ""
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -2890,7 +3850,7 @@ th, td {{ text-align: left; vertical-align: top; padding: 8px; border-bottom: 1p
 pre {{ background: var(--raised); padding: 12px 16px; overflow-x: auto; }}
 code {{ font-family: ui-monospace, Menlo, monospace; font-size: {px(16)}; }}
 hr {{ border: 0; border-top: 1px solid var(--muted); margin: 32px 0; }}
-</style>
+{plan_css}{figure_css}</style>
 </head>
 <body>
 <main>
@@ -2906,12 +3866,16 @@ def memo_drift(md, path, cfg):
     """A page `pitch memo` wrote must still be what it writes: the document corrected and the page
     left behind is the root trap, and a hand edit would be lost at the next run. A hand-written page
     (no generator mark) is the person's until a correction replaces it."""
-    if MEMO_MARK not in path.read_text(encoding="utf-8"):
+    saved = path.read_text(encoding="utf-8")
+    if MEMO_MARK not in saved:
         return []
-    page, unplaced = memo_page(md, cfg)
+    # Drawn figures are compared as masks: another host may lack Chrome or draw other bytes, and a
+    # check never draws (it would start Chrome and may fetch mermaid.js). Each fence's source key, count
+    # and place still have to match; its pictures are the writer's.
+    page, unplaced = memo_page(md, cfg, drawing=False)
     if unplaced:
         return [("captain.unplaced", f"{md.name}:{n}: {what}") for n, what in unplaced]
-    if page != path.read_text(encoding="utf-8"):
+    if page != memo_masked(saved):
         return [("captain.generator-drift", f"{path.name} differs from what `pitch memo` writes from {md.name}: "
                                             "the document changed without its page, or the page was edited by hand")]
     return []
@@ -2924,11 +3888,19 @@ def memo_drift(md, path, cfg):
 # The template is skills/captain/TEMPLATE.md; its headings are the names below, word for word, so
 # this check and the reader find the same parts. Checked, and why: the title names the kind and the
 # date (the deck's cover reads it); a `For:` line names the reader, whom the plain-words test needs;
-# the five sections in order, the answer first; each option's four lines, of which the one most
-# often dropped asks something of the captain; the best three, ranked; a D-list in the repo's
-# shape. Whether the words are plain is the reader's test, never a lint.
+# the five sections in order, the answer first; a D-list in the repo's shape. Whether the words are
+# plain is the reader's test, never a lint.
+#
+# Two templates, by the cutover (renders-plan S1, D1-A): a review dated on or after `review.plan_from`,
+# or holding `## The plan` at any date, is plan first (PLAN_SECTIONS): its plan held by `plan.block` and
+# `plan.dated`, each other way a bullet under `Why not another way`. An older review, or one whose title
+# date does not read (`review.title` says so), checks as it always did (REVIEW_SECTIONS): each option's
+# four lines, of which the one most often dropped asks something of the captain, and the best three,
+# ranked. A landing must not turn an adopter's older review red; a date that does not read is never
+# today's, so a check gives the same verdict on any day.
 
 REVIEW_SECTIONS = ("The answer", "Where things stand", "The options", "The best three", "Decisions")
+PLAN_SECTIONS = ("The answer", "The plan", "Where things stand", "Why not another way", "Decisions")
 OPTION_LINES = ("You get at the end", "It costs", "It needs from you", "The one risk")
 REVIEW_KIND = re.compile(r"\((?:captain|executive) review\b", re.I)
 REVIEW_TITLE = re.compile(r"^# .*\((?:captain|executive) review,\s*(\d{4}-\d{2}-\d{2})\)\s*$", re.I)
@@ -2960,7 +3932,38 @@ def is_review(text):
     return bool(REVIEW_KIND.search(title))
 
 
-def review_problems(text, name):
+def _sections(lines):
+    """({heading: [(line number, line)]}, [headings in order]) of a document's `## ` sections."""
+    sections, order, cur = {}, [], None
+    for n, raw in lines:
+        h = HEADING.match(raw)
+        if h and len(h.group(1)) == 2:  # as the memo's renderer reads it: `## The plan ##` is the plan
+            cur = h.group(2).strip()
+            order.append(cur)
+            sections[cur] = []
+        elif cur is not None:
+            sections[cur].append((n, raw))
+    return sections, order
+
+
+def review_date(text):
+    """The date a review's title names, or None when it names none the calendar has."""
+    title = next((raw for _, raw in body_lines(text) if raw.startswith("# ")), "")
+    m = REVIEW_TITLE.match(title)
+    return datetime.date.fromisoformat(m.group(1)) if m and _date(m.group(1)) else None
+
+
+def plan_first(text, plan_from=None):
+    """Whether a review is held to the plan-first template: it holds `## The plan`, or its title's date
+    is on or after the cutover. A date that does not read is before it."""
+    _, order = _sections(body_lines(text))
+    if "The plan" in order:
+        return True
+    at = review_date(text)
+    return bool(at and at >= (plan_from or datetime.date.fromisoformat(DEFAULTS["review"]["plan_from"])))
+
+
+def review_problems(text, name, plan_from=None):
     lines = body_lines(text)
     out = []
     title = next((raw for _, raw in lines if raw.startswith("# ")), "")
@@ -2970,21 +3973,28 @@ def review_problems(text, name):
                                     "`(executive review, <yyyy-mm-dd>)`"))
     if not any(re.match(r"^For:\s*\S", raw) for _, raw in lines):
         out.append(("review.title", f"{name}: no `For:` line naming the reader"))
-    sections, order, cur = {}, [], None
-    for n, raw in lines:
-        if raw.startswith("## "):
-            cur = raw[3:].strip()
-            order.append(cur)
-            sections[cur] = []
-        elif cur is not None:
-            sections[cur].append((n, raw))
-    for s in REVIEW_SECTIONS:
-        if s not in sections:
+    sections, order = _sections(lines)
+    plan = plan_first(text, plan_from)
+    want = PLAN_SECTIONS if plan else REVIEW_SECTIONS
+    for s in want:
+        if s not in sections and s != "The plan":   # a missing plan is plan.block's, with its reason
             out.append(("review.sections", f"{name}: no `## {s}`"))
-    present = [h for h in order if h in REVIEW_SECTIONS]
-    if present != [s for s in REVIEW_SECTIONS if s in present]:
+    present = [h for h in order if h in want]
+    if present != [s for s in want if s in present]:
         out.append(("review.sections", f"{name}: sections out of order: {', '.join(present)}"))
-    options = []
+    if plan:
+        out += [("review.options", f"{name}{msg}") for msg in _other_ways(sections.get("Why not another way"))]
+        out += plan_problems(text, name, plan_from)
+    else:
+        out += _options(sections, name)
+    if "Decisions" in sections:
+        out += [("review.decisions", f"{name}: {msg}") for msg in _d_list(sections["Decisions"])]
+    return out
+
+
+def _options(sections, name):
+    """The older template's options: each with its four lines, and the best three ranked."""
+    out, options = [], []
     for n, raw in sections.get("The options", []):
         if raw.startswith("### "):
             options.append((raw[4:].strip(), n, []))
@@ -3002,10 +4012,518 @@ def review_problems(text, name):
         want = min(3, len(options)) if options else 3
         if len(ranked) != want:
             out.append(("review.options", f"{name}: The best three holds {len(ranked)} numbered items, want {want}"))
-    if "Decisions" in sections:
-        out += [("review.decisions", f"{name}: {msg}") for msg in _d_list(sections["Decisions"])]
     return out
 
+
+OTHER_WAY = re.compile(r"^[-*+]\s+\*\*[^*]+:\*\*\s*\S")
+
+
+def _other_ways(rows):
+    """`Why not another way` (R5): each other way a top-level bullet, `- **<the way>:** <what it costs>`;
+    a real choice among them is a D-item, not a ranking. Messages start after the document's name."""
+    if rows is None:
+        return []                       # the missing section is review.sections'
+    bullets = [(n, raw) for n, raw in rows if re.match(r"^[-*+]\s", raw) and not RULE_LINE.match(raw)]
+    if not bullets:
+        return [": Why not another way holds no other way (`- **Change nothing:** <what it costs>`)"]
+    return [f":{n}: an other way is a bullet `- **<the way>:** <what it costs>`, not {raw.strip()[:40]!r}"
+            for n, raw in bullets if not OTHER_WAY.match(raw)]
+
+
+# ------------------------------------------------------------------------------------------------
+# The plan (renders-plan S1): its seven parts, and its dates and costs
+# ------------------------------------------------------------------------------------------------
+#
+# Ported from the renders-plan design's scripts/plan_check.py, less its fallback to today's date: a
+# review whose title date does not read gets `review.title`, and the plan rules that need a date to
+# count from (a day and month as a date, the steps in order) wait for it. Standard library only (R14).
+
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December")
+PLAN_DATE = re.compile(r"\b(\d{1,2}) (%s)\b|\b(\d{4})-(\d{2})-(\d{2})\b" % "|".join(MONTHS))
+# a step's `By` cell may also be `March 14` (groups 6-7), whole: in running prose a month then a number is as
+# often a count ("26 in February, 14 since") as a date
+# a month-first or ordinal date, which the plan's anchors do not read: `March 9`, `9th March`, `the 9th of March`;
+# a month then a count is no date (`the April 12-hour shift`, `May 3 of you`)
+PLAN_DATE_ODD = re.compile(r"\b(?:%s) \d{1,2}(?:st|nd|rd|th)?\b(?![-\w]|\s+of\b)|\b\d{1,2}(?:st|nd|rd|th)(?: of)? (?:%s)\b"
+                           % ("|".join(MONTHS), "|".join(MONTHS)))
+PLAN_BY_DATE = re.compile(PLAN_DATE.pattern + r"|^\s*(%s) (\d{1,2})\s*$" % "|".join(MONTHS))
+# `$1.2M` and `$1.2 million` are one figure, as numbers() reads them
+PLAN_MONEY = re.compile(r"([$€£])\s?(\d[\d,]*(?:\.\d+)?)(\s?(?:thousand|million|billion|bn)\b|[KMBkmb]?\b)", re.I)
+PLAN_SCALE = {"": 1, "k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9, "bn": 1e9}
+# a range of days or money, whose first end the plain patterns miss: `6–20 June`, `$1.3–1.7K`, `$1,300-$1,700`
+PLAN_DATE_RANGE = re.compile(r"\b(\d{1,2})\s?[–-]\s?(\d{1,2}) (%s)\b" % "|".join(MONTHS))
+PLAN_MONEY_RANGE = re.compile(r"([$€£])\s?(\d[\d,]*(?:\.\d+)?)\s?[–-]\s?[$€£]?\s?(\d[\d,]*(?:\.\d+)?)"
+                              r"(\s?(?:thousand|million|billion|bn)\b|[KMBkmb]?\b)", re.I)
+PLAN_NUMBER = re.compile(r"\b\d[\d,.]*\b")
+PLAN_LABEL = re.compile(r"^\*\*(We build|It costs|We need from you|We will know[^:*]*|If it fails|Not in this plan):\*\*\s*(.*)$")
+PLAN_PARTS = ("We build", "It costs", "We need from you", "We will know", "If it fails", "Not in this plan")
+PLAN_HEADER = ["who does what", "done when", "by", "cost"]
+PLAN_FREE = {"nothing", "none", "0", "$0", "free"}
+PLAN_VAGUE = re.compile(r"\b(tbd|tbc|unknown)\b|\?", re.I)
+# time written in words is a cost too: `four Saturdays`, `two evenings`, `a weekend`
+# the words between a count and its time word describe it (`four volunteer Saturdays`); a preposition or
+# a determiner there starts another phrase (`two quotes by Friday`, `an answer next month`), never time spent
+PLAN_TIME_GAP = r"(?:(?!(?:by|next|this|per|until|before|after|in|on|at|of|for|from|to|a|an|the|every|each)\s)[a-z'-]+\s+)"
+PLAN_TIME_WORDS = re.compile((r"\b(?:a|an|one|%s)\s+" + PLAN_TIME_GAP + r"{0,2}?"
+                              r"(?:hours?|evenings?|weekends?|afternoons?|fortnights?|shifts?|%s)\b")
+                             % ("|".join(sorted(NUMBER_WORDS)), "|".join(sorted(TIME_WORDS | {w + "s" for w in TIME_WORDS}))),
+                             re.I)
+
+
+def _amount(m):
+    return float(m.group(2).replace(",", "")) * PLAN_SCALE[m.group(3).strip().lower()]
+
+
+def _money_text(v):
+    """An amount as a reader writes it: 1200000 is `1,200,000`, 2.5 is `2.5`."""
+    return f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
+def _when(m, ref):
+    """A matched date as a date: a day and month with no year is its first occurrence from a month before
+    the review on (a plan runs forward from its review), so `20 May` in a review of 2 November is next May.
+    Raises ValueError on a date the calendar lacks (`31 April`)."""
+    if m.group(3):
+        return datetime.date(int(m.group(3)), int(m.group(4)), int(m.group(5)))
+    month, day = (m.group(6), m.group(7)) if m.re is PLAN_BY_DATE and m.group(6) else (m.group(2), m.group(1))
+    year = re.match(r",?\s+(\d{4})\b", m.string[m.end():])   # `10 March 2027` says its year
+    if year and ref.year - 1 <= int(year.group(1)) <= ref.year + 5:   # `20 December, 2000 visitors` does not
+        return datetime.date(int(year.group(1)), MONTHS.index(month) + 1, int(day))
+    floor = ref - datetime.timedelta(days=31)
+    for year in (floor.year, floor.year + 1, floor.year + 2):   # two years on: 29 February
+        try:
+            d = datetime.date(year, MONTHS.index(month) + 1, int(day))
+        except ValueError:
+            if not (month == "February" and day == "29"):
+                raise
+            continue
+        if d >= floor:
+            return d
+    raise ValueError(f"{m.group(0)} is no date")
+
+
+def plan_parts(rows):
+    """({part: (label as written, text)}, [step rows as cell lists], header cells) of a plan section's
+    (line number, line) rows."""
+    parts, tables, cur, table, sep = {}, [], None, None, False
+    for _, raw in rows:
+        raw = raw.replace(NBSP, " ")    # a no-break space in a cell or a label reads as a space
+        m = PLAN_LABEL.match(raw.strip())
+        if m:
+            cur = next(p for p in PLAN_PARTS if m.group(1).startswith(p))
+            parts[cur] = (m.group(1), m.group(2))
+            continue
+        if raw.lstrip().startswith("|"):
+            cur = None
+            cells = _cells(raw)         # an escaped pipe or one in a code span is no cell edge
+            if table is None:
+                table, sep = (cells, []), True
+                tables.append(table)
+            elif sep and TABLE_SEP.match(raw.strip()):
+                sep = False             # the separator is the whole row after the header: a step
+            else:                       # whose first cell is `-` (no owner yet) is still a step
+                sep = False
+                table[1].append(cells)
+            continue
+        table = None
+        if not raw.strip():
+            cur = None
+        elif cur:
+            parts[cur] = (parts[cur][0], parts[cur][1] + " " + raw.strip())
+    # the steps are the table headed as the template heads it, as the memo's page reads them (another
+    # table may stand before it); with none so headed, the first table, for plan.block to name
+    header, steps = next((t for t in tables if [h.lower() for h in t[0]] == PLAN_HEADER),
+                         tables[0] if tables else (None, []))
+    return parts, steps, header
+
+
+# what names a figure in `It costs` as money the plan leaves alone: `none of the $9K grant`
+PLAN_UNTOUCHED = re.compile(r"\b(?:none|nothing|no part|no money|not)\s+(?:of|from|out of)(?:\s+(?:the|our|its))?\s*$", re.I)
+PLAN_RATE_AFTER = re.compile(r"\s*(?:/|an? (?:hour|day|night|week|month|year)\b|per\b|each\b|a head)")
+# a count right before `at`: `40 hours at $60`, `12 at $5`, `ten nights at £80`
+PLAN_RATE_COUNT = re.compile(r"\b(?:\d[\d,.]*|%s)(?:\s+(?:hours?|days?|nights?|weeks?|months?|years?|evenings?|shifts?|sessions?))?\s+at\s*$"
+                             % "|".join(sorted(NUMBER_WORDS)), re.I)
+
+
+# a count times a figure (`2 × $1.2K`, `2x $600`, `$1.2K x 2`, `$1.2 million × 2`): the figure is one unit's
+PLAN_TIMES = re.compile(r"(?:\d|\b(?:%s))\s*(?:×|\*|(?<![a-z])x(?![a-z]))\s*[$€£]"
+                        r"|[$€£]\s?\d[\d,.]*(?:\s?(?:thousand|million|billion|bn)\b|[KMBkmb])?\s*(?:×|\*|(?<![a-z])x(?![a-z]))\s*\d"
+                        % "|".join(sorted(NUMBER_WORDS)), re.I)
+
+
+def _close(a, b):
+    return abs(a - b) <= 0.005 * max(a, b, 1)
+
+
+def _step_money(steps, rates=None):
+    """{currency: the steps' money}: every figure in each Cost cell (`$0.8K tags + $0.4K printer`) but one that
+    explains another (below). A cell that names only a rate (`40 hours at $60`, `$60/hour`) names no amount:
+    its step goes to RATES, when a list is given, and adds nothing."""
+    sums = {}
+    for r in steps:
+        # what explains the cost is not more of it: a figure in parentheses, a rate (`at $60`, `$60/hour`,
+        # `$60 an hour`, `$60 each`) beside the amount, and the parts after a first figure set apart as their
+        # total (`$2.4K: $1.8K …, $0.6K …`, `$1.2K, of which $0.8K …`); figures joined by `+` all count
+        cell = re.sub(r"\([^)]*\)", " ", (r + [""] * 4)[3])
+        every = list(PLAN_MONEY.finditer(cell))
+        found = [m for m in every
+                 if not re.search(r"\bat\s*$", cell[:m.start()]) and not PLAN_RATE_AFTER.match(cell[m.end():])]
+        if every and PLAN_TIMES.search(cell):
+            after_eq = [m for m in every if re.search(r"=\s*$", cell[:m.start()])]
+            # the amount first, set apart before its product: `$1.2K: 2 × $0.6K`, `$1.2K = 2 × $0.6K`
+            first = [m for m in every[:1] if re.match(r"\s*[:=—–]", cell[m.end():]) and PLAN_TIMES.search(cell[m.end():])]
+            after_eq = after_eq or first
+            if not after_eq:
+                if rates is not None:
+                    rates.append(r)
+                continue
+            found = after_eq[-1:]
+        if every and not found:
+            # `Developer at $2.4K` and `Phase 2 developer at $2.4K for 30 hours` are their amount; a rate is a
+            # figure with its unit (`$60/hour`) or after a count (`40 hours at $60`), and never joined by `+`
+            if "+" not in cell and any(PLAN_RATE_AFTER.match(cell[m.end():])
+                                       or PLAN_RATE_COUNT.search(cell[:m.start()]) for m in every):
+                if rates is not None:
+                    rates.append(r)
+                continue
+            found = every
+        # the parts, then their total set apart (`$1.8K page + $0.6K tablet = $2.4K`): the total alone
+        if len(found) > 2 and all(x.group(1) == found[0].group(1) for x in found) \
+                and re.search(r"[:=]\s*$", cell[found[-2].end():found[-1].start()]) \
+                and _close(_amount(found[-1]), sum(_amount(x) for x in found[:-1])):
+            found = found[-1:]
+        if len(found) > 1 and "+" not in cell and all(x.group(1) == found[0].group(1) for x in found):
+            apart = cell[found[0].end():]
+            if re.match(r"\s*,?\s*of which\b", apart) or (
+                    re.match(r"\s*(?:[:=—–]|-\s)", apart)
+                    and _close(_amount(found[0]), sum(_amount(x) for x in found[1:]))):
+                found = found[:1]
+        for m in found:
+            sums[m.group(1)] = sums.get(m.group(1), 0.0) + _amount(m)
+    return sums
+
+
+def _plan_total(costs_text, total, currency=None):
+    """The money figure in `It costs` that is the total: of the figures spent (never what the money is
+    drawn on), the one equal to the steps' sum (in their currency, when one is given), else the first
+    (`$3.6K of the $9K grant` reads $3.6K); behind a label colon, the rules below. With steps that
+    cost no money, the first figure not named as untouched: `14 volunteer hours, and none of the $9K grant`
+    names no total, and `$3.6K of the $9K grant` names $3.6K, which the steps do not add up to."""
+    found = list(PLAN_MONEY.finditer(costs_text))
+    if not total:
+        # with no step money, a figure is spent only where it opens `It costs` or is taken of or from
+        # (`$3,600 of the grant`); not in parentheses, nor what time is worth or what someone lends
+        bare = re.sub(r"\([^)]*\)", lambda x: " " * len(x.group(0)), costs_text)
+        return next((m for m in found if not _amount(m) or (
+            bare[m.start()] != " " and not PLAN_UNTOUCHED.search(costs_text[:m.start()])
+            and not re.search(r"\b(?:worth|lends?|lent)\b(?:\s+(?:the|a|an|our|its|their))?\s*$", costs_text[:m.start()], re.I)
+            and (not costs_text[:m.start()].strip() or re.match(r"\s+(?:of|from)\b", costs_text[m.end():], re.I)))), None)
+    def equal(ms):
+        return next((m for m in ms if (currency is None or m.group(1) == currency)
+                     and abs(_amount(m) - total) <= 0.005 * max(_amount(m), 1)), None)
+    # what the money is drawn on is no total: `Within the $9K grant: $3.6K`, `$3.6K of the $9K grant`; a bare
+    # `of`, `from` or `in` is the spend's own (`A spend of $3.6K:`, `We put in $3.6K:`), so those need a
+    # determiner before the pool, while `within` and `out of` need none; nor is a rate (`at $60`, `$60 an hour`)
+    spent = [m for m in found if not re.search(
+        r"\b(?:(?:within|out of)(?:\s+(?:the|our|its|a|an|their))?|(?:of|from|in)\s+(?:the|our|its|a|an|their))\s*$",
+        costs_text[:m.start()], re.I)
+        and not re.search(r"\bat\s*$", costs_text[:m.start()]) and not PLAN_RATE_AFTER.match(costs_text[m.end():])]
+    # the parts, then their total (`$1.2K for tags, $2.4K for the page. Total: $3.6K`, `$1.2K + $2.4K = $3.6K`):
+    # the total, wherever a colon stands
+    if len(spent) > 2 and _close(_amount(spent[-1]), sum(_amount(x) for x in spent[:-1])):
+        return spent[-1]
+    head = re.search(r":\s", costs_text)
+    after = [m for m in spent if head and m.start() > head.start()]
+    # a figure labelled the total after the colon (`… for the page. Total: $3.6K`, `…: $3.6K in all`) is the
+    # total; a pool's "total" behind a label (`Grant total: $9K. We spend $3.6K.`) reads as one, and is refused
+    named = [m for m in after if re.search(r"\btotal\b\s*[:=,-]?\s*(?:of\s+)?$", costs_text[:m.start()], re.I)
+             or re.match(r"\s+in all\b", costs_text[m.end():], re.I)]
+    if named:
+        return equal(named) or named[0]
+    # the total stands before its breakdown (`$3.6K of the grant, once: $1.2K for tags, $2.4K for the page`):
+    # a part after the first colon that happens to equal the steps' sum is no total
+    before = [m for m in spent if head and m.start() < head.start()]
+    if before:
+        return equal(before) or before[0]
+    if after:
+        # a label first (`The grant: $9K, of which we spend $3.6K`): the figure a spend word names, else the
+        # first, so parts behind a label with no total (`Tags and page: $1.2K and $2.4K`) are refused
+        used = [m for m in after if re.search(r"\b(?:spend|spends|spending|use|uses|using|of which)\s*$",
+                                              costs_text[:m.start()], re.I)
+                or re.match(r"\s+(?:spent|used)\b", costs_text[m.end():], re.I)]
+        return (used or after)[0]
+    # never a pool the steps happen to equal: `$3.6K of the $9K grant` with steps at $9K says $3.6K
+    return equal(spent) or (spent or found or [None])[0]
+
+
+def plan_problems(text, name, plan_from=None):
+    """plan.block and plan.dated for a captain review held to the plan-first template (`plan_first`)."""
+    if not plan_first(text, plan_from):
+        return []
+    sections, order = _sections(body_lines(text))
+    if "The plan" not in sections:
+        return [("plan.block", f"{name}: no `## The plan`: the review says what to decide and never what is built, "
+                               "in what order, by when, or how we will know")]
+    out = []
+    if "The answer" not in order or order.index("The plan") != order.index("The answer") + 1:
+        out.append(("plan.block", f"{name}: `## The plan` does not sit straight after `## The answer`"))
+    parts, steps, header = plan_parts(sections["The plan"])
+    for p in PLAN_PARTS:
+        if p not in parts or not parts[p][1].strip():
+            label = "We will know by <date>" if p == "We will know" else p   # the template's label
+            out.append(("plan.block", f"{name}: the plan has no `**{label}:**` line"))
+    if [h.lower() for h in header or []] != PLAN_HEADER:
+        out.append(("plan.block", f"{name}: the plan's steps are a table headed Who does what, Done when, By, Cost"))
+        return out
+    if not 1 <= len(steps) <= 7:
+        out.append(("plan.block", f"{name}: {len(steps)} steps; a plan a reader can hold has one to seven"))
+    ref = review_date(text)             # None: review.title's finding; no date to count a day and month from
+    last = None
+    for r in steps:
+        r = (r + [""] * 4)[:4]
+        if not r[1]:
+            out.append(("plan.dated", f"{name}: step {r[0]!r} has no `Done when`"))
+        d = PLAN_BY_DATE.search(r[2])
+        if not d:
+            out.append(("plan.dated", f"{name}: step {r[0]!r} has no date under `By` ({r[2]!r})"))
+        elif ref:
+            try:
+                at = _when(d, ref)
+            except ValueError:
+                out.append(("plan.dated", f"{name}: step {r[0]!r} is done by {d.group(0)}, which is no date"))
+                at = None
+            if at and last and at < last:
+                out.append(("plan.dated", f"{name}: step {r[0]!r} is done by {d.group(0)}, before the step above it"))
+            last = at or last
+        if not PLAN_MONEY.search(r[3]) and r[3].strip().rstrip(".").lower() not in PLAN_FREE and (
+                PLAN_VAGUE.search(r[3]) or not (PLAN_NUMBER.search(r[3]) or PLAN_TIME_WORDS.search(r[3]))):
+            out.append(("plan.dated", f"{name}: step {r[0]!r} names no cost ({r[3]!r}); write money, time, or `nothing`"))
+    rates = []
+    sums = _step_money(steps, rates)
+    for r in rates:
+        out.append(("plan.dated", f"{name}: step {r[0]!r}'s cost names a rate and no amount ({r[3]!r}); "
+                                  "write what the step comes to"))
+    if len(sums) > 1:
+        out.append(("plan.dated", f"{name}: the steps cost in {len(sums)} currencies ({', '.join(sorted(sums))}); "
+                                  "one plan adds up in one"))
+    currency, total = next(iter(sums.items())) if len(sums) == 1 else (None, sum(sums.values()))
+    costs_text = parts.get("It costs", ("", ""))[1]
+    costs = _plan_total(costs_text, total, currency)
+    # `It costs: nothing.`, `nothing from the grant, and …`, `six Saturdays and a weekend`: no money, stated
+    words = costs_text.strip().rstrip(".").lower()
+    # a leading free word stands alone, before `of`/`from`/`at all`, or before its reason after a comma, colon,
+    # dash, full stop or parenthesis (`nothing; the shelf is donated`, `nothing. The shelf is donated`); `nothing known yet` says the cost is unknown
+    lead = bool(re.match(r"(?:nothing|none|free|\$?0)(?:\s*[,;:—–(]|\.\s|\s+-\s|\s+(?:of|from)\b|\s+at all\b|$)", words))
+    free = not total and not PLAN_VAGUE.search(costs_text) and (
+        words in PLAN_FREE or lead or bool(PLAN_TIME_WORDS.search(costs_text)))
+    if "It costs" in parts and not costs and not free and (total or not PLAN_NUMBER.search(costs_text)):
+        out.append(("plan.dated", f"{name}: `It costs` names no figure"))
+    elif costs and currency and costs.group(1) != currency:
+        out.append(("plan.dated", f"{name}: `It costs` says {costs.group(0)}, and the steps cost in {currency}"))
+    elif costs and len(sums) < 2 and abs(_amount(costs) - total) > 0.005 * max(_amount(costs), 1):
+        out.append(("plan.dated", f"{name}: the steps' money adds up to {_money_text(total)}, and `It costs` says {costs.group(0)}"))
+    need = parts.get("We need from you", ("", ""))[1]
+    know_label, know_text = parts.get("We will know", ("", ""))
+    # the anchors read day-first or ISO only: a month-first or ordinal date there would leave another
+    # date as the anchor (`a yes by March 9` answered by the 14 March it also names), so it is refused
+    for key, part, said in (("We need from you", "We need from you", need),
+                            ("We will know", "We will know by <date>", know_label)):
+        odd = PLAN_DATE_ODD.search(said) if key in parts else None
+        if odd:
+            out.append(("plan.dated", f"{name}: `{part}` writes {odd.group(0).strip()}; write the day first "
+                                      "(`9 March`) or an ISO date, as the steps' dates are read"))
+    if "We need from you" in parts and not PLAN_DATE.search(need) and not PLAN_DATE_ODD.search(need):
+        out.append(("plan.dated", f"{name}: `We need from you` names no date to answer by"))
+    if "We will know" in parts and not PLAN_DATE.search(know_label) and not PLAN_DATE_ODD.search(know_label):
+        out.append(("plan.dated", f"{name}: `We will know by <date>` names no date"))
+    if "We will know" in parts and not PLAN_NUMBER.search(PLAN_DATE_ODD.sub(" ", PLAN_DATE.sub(" ", know_text))):   # a day is no measure
+        out.append(("plan.dated", f"{name}: `We will know` names no number to read on that date"))
+    return out
+
+
+
+# ------------------------------------------------------------------------------------------------
+# The plan on the decks (renders-plan S2): its four anchors on screen, and no figure the body lacks
+# ------------------------------------------------------------------------------------------------
+#
+# The number rules compare bare numbers, so `28 March` on a slide passes while the body says `4 April`
+# and still holds a 28 somewhere. plan.carried compares whole figures: a date (`14 March`, ISO, or
+# `March 14` where it ends its clause) and a money figure (`$3.6K`, read as its amount, so `$3,600` is
+# the same figure). A deck of a document with `## The plan` shows the plan's four anchors on screen
+# (the total, the first step's date, the date to answer by, the date we will know by), and no slide,
+# its notes included, holds a whole date or money figure the document's body does not state. The
+# anchors stand as the deck's pins: a plan's deck owes no `*_must_appear` entry (`claims.table`).
+
+# a month-first date only where it ends its clause (`by March 14.`): `February 26 late returns` is a count
+PLAN_MONTH_FIRST = re.compile(r"\b(%s) (\d{1,2})(?=\s*(?:[.,;:)!?|]|$|\s+\d{4}\b))" % "|".join(MONTHS), re.M)
+
+
+def _figure_key(m):
+    """A matched date or money figure as what it means: (day, month), an ISO date, or (currency, amount)."""
+    if m.re is PLAN_MONEY:
+        return (m.group(1), round(_amount(m), 2))
+    if m.re is PLAN_MONTH_FIRST or m.re is PLAN_MONTH_FIRST_ANYWHERE:
+        return (int(m.group(2)), m.group(1))
+    if m.re is PLAN_BY_DATE and m.group(6):
+        return (int(m.group(7)), m.group(6))
+    if m.group(3):                      # ISO: the same day as `14 March`, which a slide may spell
+        month = int(m.group(4))
+        return (int(m.group(5)), MONTHS[month - 1]) if 1 <= month <= 12 else m.group(0)
+    return (int(m.group(1)), m.group(2))
+
+
+PLAN_ORDINAL = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)(?: of)? (%s)\b" % "|".join(MONTHS))
+# a month written in capitals or lower case, read as written in the calendar's case; `May`/`may` stays as
+# written, since in lower case or capitals it is as often the auxiliary (`STEP 4 MAY SLIP`)
+MONTH_CASE = re.compile(r"\b(?!May\b)(?:%s)\b" % "|".join(m for m in MONTHS if m != "May"), re.I)
+PLAN_MONTH_FIRST_ANYWHERE = re.compile(r"\b(%s) (\d{1,2})\b" % "|".join(MONTHS))
+
+
+# the owner's feedback marker as keel reads it (keel's FEEDBACK_LEAD_RE and FEEDBACK_HEAD_RE, copied: a module
+# loads no peer): the template's line, `Open feedback:`, a bare `Open feedback`, `**Open feedback.**`, a heading
+_FB = r"open feedback(?: goes below this line)?"
+FEEDBACK_LEAD = re.compile(r"^(?:(\*\*|__|\*|_)%s[.:]?\1[.:]?(?:\s|$)|%s(?:[.:]?\s*$|:\s))" % (_FB, _FB), re.I)
+FEEDBACK_HEAD = re.compile(r"^ {0,3}#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*open feedback\b", re.I)
+
+
+def plan_figures(text, loose=False):
+    """{meaning: as written} of every whole date and money figure in a text: `$40` is not found in
+    `$400`, nor `2 April` in `12 April`. LOOSE reads the body, the side that states: a line break is a
+    space (Markdown wraps), and a month-first date counts anywhere (`by March 12 at the hall`)."""
+    # a tag is dropped, not spaced (`<b>21</b> March`), and a run of spaces is one: a date split by
+    # either is still that date
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.I)
+    text = re.sub(r"[ \t\n]+" if loose else r"[ \t]+", " ", html.unescape(TAG.sub("", text)).replace(NBSP, " "))
+    text = MONTH_CASE.sub(lambda m: m.group(0).capitalize(), text)
+    found = {}
+    for pattern in (PLAN_DATE, PLAN_MONTH_FIRST_ANYWHERE if loose else PLAN_MONTH_FIRST, PLAN_MONEY):
+        for m in pattern.finditer(text):
+            found.setdefault(_figure_key(m), m.group(0).strip())
+    # the body may say `the 4th of April`, and the slide's `4 April` is stated; a slide's `29th March` is a date too
+    for m in PLAN_ORDINAL.finditer(text):
+        found.setdefault((int(m.group(1)), m.group(2)), m.group(0).strip())
+    # a range states both its ends: `6–20 June` states 6 June, `$1.3–1.7K` $1.3K (the first end takes the
+    # second's scale) and $1.7K
+    for m in PLAN_DATE_RANGE.finditer(text):
+        found.setdefault((int(m.group(1)), m.group(3)), f"{m.group(1)} {m.group(3)}")
+    for m in PLAN_MONEY_RANGE.finditer(text):
+        scale = PLAN_SCALE.get(m.group(4).strip().lower(), 1)
+        for end in (m.group(2), m.group(3)):
+            amount = float(end.replace(",", "")) * scale
+            found.setdefault((m.group(1), round(amount, 2)), f"{m.group(1)}{end}{m.group(4)}")
+    return found
+
+
+def _answer_by(need, ref):
+    """The date to answer by: the earliest date the need names (the yes comes before the work it asks
+    for: `two of you on 14 March, and a yes by 9 March` answers by 9 March). With no review date to count a
+    day and month from (a document that is no review), they count from an ISO date the need names, else
+    from its first date. A date before the review is what the need refers to, never when to answer (`a yes
+    by 9 March on the grant awarded 2 February` answers by 9 March), unless the need names no other."""
+    found = list(PLAN_DATE.finditer(need))
+    if len(found) < 2:
+        return found[0] if found else None
+    review = ref
+    if not ref:
+        iso = [m for m in found if m.group(3)]
+        try:
+            ref = (_when(iso[0], None) if iso
+                   else datetime.date(2000, MONTHS.index(found[0].group(2)) + 1, int(found[0].group(1))))
+        except ValueError:
+            return found[0]
+    dated = []
+    for m in found:
+        try:
+            dated.append((_when(m, ref), m))
+        except ValueError:
+            pass
+    dated = [d for d in dated if review and d[0] >= review] or dated
+    return min(dated, key=lambda d: d[0])[1] if dated else found[0]
+
+
+def plan_anchors(text):
+    """[(what, meaning, as written)] of a document's plan: the total, the first step's date, the date
+    to answer by, the date we will know by; [] when it holds no `## The plan`. An anchor the plan does
+    not state is left out: plan.dated names it."""
+    sections, _ = _sections(body_lines(text))
+    if "The plan" not in sections:
+        return []
+    parts, steps, header = plan_parts(sections["The plan"])
+    if [h.lower() for h in header or []] != PLAN_HEADER:
+        steps = []                      # another table is no steps: a phase or budget table states no step
+    sums = _step_money(steps)
+    currency, total = next(iter(sums.items())) if len(sums) == 1 else (None, sum(sums.values()))
+    # the total only where the steps carry money: with none, `It costs` has no sum to name (plan.dated says so)
+    found = [("the total", _plan_total(parts.get("It costs", ("", ""))[1], total, currency) if sums else None),
+             ("the first step's date", PLAN_BY_DATE.search((steps[0] + [""] * 3)[2]) if steps else None),
+             ("the date to answer by", _answer_by(parts.get("We need from you", ("", ""))[1], review_date(text))),
+             ("the date we will know by", PLAN_DATE.search(parts.get("We will know", ("", ""))[0]))]
+    return [(what, _figure_key(m), m.group(0).strip()) for what, m in found if m]
+
+
+def _screen(s, kind):
+    """What a slide shows: its title and statements, and on the commodore its detail, link texts, key and what its
+    visual says."""
+    def listed(key):                    # a malformed slide is the builder's refusal, never a crash here
+        v = s.get(key)
+        return v if isinstance(v, list) else []
+    shown = [s.get("headline", "")] + listed("statements")
+    if kind == "commodore":
+        shown += listed("detail") + [x.get("text", "") for x in listed("links") if isinstance(x, dict)]
+        shown += [s.get("key"), *visual_text(s.get("visual"))]
+    # a line each: a month-first date that ends a title (`by March 9`) still ends its clause
+    return "\n".join(t for t in shown if isinstance(t, str))
+
+
+def plan_carried(text, name, slides, kinds, deck_fence="deck"):
+    """plan.carried for a document's deck fence: SLIDES as parsed, KINDS the decks it builds. The body
+    is read as the number rule reads it (document_body): only the deck fence is blanked, so a figure
+    stated in another fence (a quoted budget line) is stated; an HTML comment, which no reader sees,
+    states nothing."""
+    anchors = plan_anchors(text)
+    if not anchors:
+        return []
+    slides = [x for x in slides if isinstance(x, dict) and isinstance(x.get("id"), str)]
+    lines = text.split("\n")
+    for a, b, info in fences(lines):
+        if info == deck_fence:
+            lines[a:b + 1] = [""] * (b + 1 - a)
+    # the cut and the comments as body_lines reads them: an `Open feedback` line inside another fence is
+    # no cut, and a comment, which no reader sees, states nothing; other fences' text stays stated
+    shown = {n for n, _ in body_lines(text)}
+    fenced = {i + 1 for a, b, _ in fences(text.split("\n")) for i in range(a, b + 1)}
+    stated = []
+    # the marker after the last D-item, as keel's feedback_section reads it: a marker-shaped prose line above
+    # the decisions is no cut. A paraphrased lead (`Open feedback (…) goes below.`) after the last D-item is pitch's
+    # own addition, which keel reads as no marker; with no D-item it is prose
+    last_d = max((n for n, raw in body_lines(text) if D_ITEM.match(raw)), default=0)
+    for n, raw in enumerate(lines, 1):
+        if n not in shown and n not in fenced:
+            continue                    # an HTML comment's line
+        if n in shown and n >= last_d and (FEEDBACK_LEAD.match(raw) or FEEDBACK_HEAD.match(raw)
+                                           or (last_d and re.match(r"Open feedback\b.*\bbelow\b", raw))):
+            break                       # the owner's feedback below it states nothing of the plan; a wrapped
+                                        # line that merely opens with the words (`Open feedback folder …`) is prose
+        stated.append(raw)
+    body = plan_figures("\n".join(stated), loose=True)
+    out = []
+    for kind in kinds:
+        deck = slides if kind == "commodore" else [x for x in slides if x.get("admiral") is not False]
+        shown = plan_figures("\n".join(_screen(x, kind) for x in deck))
+        for what, key, written in anchors:
+            if key not in shown:
+                out.append(("plan.carried", f"{name}: the {kind} deck never shows {what}, {written}, on screen; "
+                                            "a deck of a plan carries its total and its three dates"))
+        for x in deck:
+            note = x.get("note") if isinstance(x.get("note"), str) else ""
+            v = x.get("visual") if kind == "commodore" else None     # an alt shows no anchor, yet it may state no other date
+            alt = v["alt"] if isinstance(v, dict) and isinstance(v.get("alt"), str) else ""
+            said = plan_figures("\n".join((_screen(x, kind), note, alt)))
+            for key in sorted(set(said) - set(body), key=str):
+                out.append(("plan.carried", f"{name}: the {kind} deck's slide `{x['id']}` holds {said[key]}, which "
+                                            "the document's body does not state"))
+    return out
 
 def _d_list(lines):
     """Each D-item's block runs to the next item or the open-feedback line."""

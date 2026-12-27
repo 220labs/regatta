@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""regatta gh-calls [--hour RESET]: read this user's local GitHub counts, largest first. No network."""
+import argparse
+import datetime as dt
+import sqlite3
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))  # cq: path-load a tool loading its own hooks
+import common  # noqa: E402
+import gh_calls  # noqa: E402
+
+
+def totals(rows):
+    return sum(r[4] for r in rows), sum(r[5] for r in rows), max(rows, key=lambda r: r[7])[6]
+
+
+def when(reset):
+    return dt.datetime.fromtimestamp(reset, dt.timezone.utc).isoformat()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--hour", type=int, metavar="RESET", help="the X-RateLimit-Reset epoch printed for a window")
+    a = p.parse_args()
+    groups = defaultdict(list)
+    try:
+        kept = gh_calls.read(common.gh_calls_dir(), a.hour)
+    except (OSError, sqlite3.Error) as e:
+        print("gh-calls: the record is there and could not be read (%s); try again, or wait for the next"
+              " recorded reply, which repairs a torn one" % e, file=sys.stderr)
+        return 1
+    for r in kept:
+        groups[r[:2]].append(r)
+    now = time.time()
+    past = {} if a.hour is not None else {k: groups.pop(k) for k in sorted(groups) if k[0] <= now}
+    if not groups:
+        print("gh-calls: no observations for this window")
+    for (reset, resource), rows in sorted(groups.items()):
+        counted, free, used = totals(rows)
+        gap = "Used is points" if resource == "graphql" else "unseen %d" % max(0, used - counted)
+        print("reset %d (%s) %s: total %d counted, %d free; GitHub Used %d; %s" % (
+            reset, when(reset), resource,
+            counted, free, used, gap))
+        print(" counted     free  program  path")
+        for r in sorted(rows, key=lambda r: (-r[4], -r[5], r[2], r[3])):
+            print("%8d %8d  %s  %s" % (r[4], r[5], r[2], r[3]))
+    if past:
+        print("earlier windows, newest first (`regatta gh-calls --hour RESET` prints one in full):")
+    for (reset, resource), rows in sorted(past.items(), reverse=True):
+        print("reset %d (%s) %s: total %d counted, %d free; GitHub Used %d" % (
+            (reset, when(reset), resource) + totals(rows)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

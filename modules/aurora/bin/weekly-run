@@ -41,10 +41,10 @@
 # opens (E1). 2 classify — `bin/repos --branches --fetch --classify --reap`, the week's one
 # archive of superseded branches, its report kept for the branches section. 3 branches — the
 # section's judgement of what classify left — skipped on a quiet week, when the report has no
-# C3–C6 and no probably-launched line: this script writes the section's log.md line itself, and
-# no Fable session starts. 4 charts. 5 review (planned). 6 dream — each a `claude -p` of its own, so
+# C3–C6, no probably-launched line and no set-aside rows to carry: this script writes the section's
+# log.md line itself, and no Fable session starts. 4 charts. 5 review (planned). 6 dream — each a `claude -p` of its own, so
 # one that exits costs only itself. 7 asks — plumb's `asks run` (evolve S1), the week's owner prompts through the gate
-# into plumb's ledger, no session, about $1 list. 8 trim — plumb's `trim` collect, report and verdict over each tuned
+# into plumb's ledger, no session, about $1 list. 8 trim — plumb's `trim` collect, report, verdict and advise over each tuned
 # repo, zero tokens and no session, last because on a Sunday night it waits until 00:30 for the other
 # hosts' day files (trim_step below). A session that hangs, or trim's calls together, are killed at WEEKLY_CAP
 # seconds (aurora 3600 per section, 3× the longest dream; sextant 10800, its 68 min ×2.6) —
@@ -56,6 +56,7 @@
 # and WEEKLY_CLASSIFY replace steps 1–2 for the suite: the real ones push and archive real
 # repos; WEEKLY_COMMIT replaces knowledge-commit (the quiet week's log.md line would push the vault).
 set -uo pipefail
+FROM=$PWD   # the folder it was typed from: whose session id may be named (LAUNCH_ENV)
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 # Where things are (regatta B10: this file is the aurora module's bin/weekly-run; launchd and the
@@ -91,6 +92,17 @@ atlas_repo() {
   printf '%s\n' "${p/#\~/$HOME}"
 }
 C=$(atlas_repo layer); P=$(atlas_repo vault)
+# The records' checkout, where the charts section runs (coding-scope S7): `ATLAS_RECORDS`, else the first line of
+# atlas's `atlas/records` key (a path; regatta's checkout once the overlay names it), else the layer, whose docs/
+# held the records before they moved (the layer's suite still runs its charts cases there).
+DOCS_REPO=${ATLAS_RECORDS:-$(grep -v '^[[:space:]]*$' "$RCFG/atlas/records" 2>/dev/null | head -1 | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')}
+[[ "$DOCS_REPO" == /* || "$DOCS_REPO" == "~"* ]] || DOCS_REPO=""
+DOCS_REPO=${DOCS_REPO/#\~/$HOME}; DOCS_REPO=${DOCS_REPO:-$C}
+# The layer road or the records road, decided once by real path: another spelling of the layer (a trailing slash, a
+# linked projects folder) is still the layer (the landing review; keel's records_home compares real paths too).
+real_dir() { [ -n "$1" ] || return 0; (cd "$1" 2>/dev/null && pwd -P) || printf '%s\n' "${1%/}"; }
+ON_LAYER=""; [ "$(real_dir "$DOCS_REPO")" = "$(real_dir "$C")" ] && ON_LAYER=1
+[ -z "$ON_LAYER" ] || DOCS_REPO=$C   # one spelling for `where`, the plan and the charts section
 LAYER_NAME=$(atlas_line layer 1); LAYER_NAME=${LAYER_NAME:-layer}   # knowledge-commit's word for it
 VAULT_NAME=$(atlas_line vault 1); VAULT_NAME=${VAULT_NAME:-vault}
 LOGS="${WEEKLY_LOG_DIR:-$HOME/Library/Logs/claude-weekly}"
@@ -102,8 +114,8 @@ LOGS="${WEEKLY_LOG_DIR:-$HOME/Library/Logs/claude-weekly}"
 if [ "${1:-}" = where ]; then
   pj=$(head -1 "$RCFG/regatta/projects" 2>/dev/null); pj=${pj:-$HOME/projects}
   ow=$(head -1 "$RCFG/regatta/owner" 2>/dev/null); ow=${ow:-the owner}
-  printf 'module %s\nregatta %s\nlayer %s\nlayer-name %s\nvault %s\nvault-name %s\nlogs %s\nprojects %s\nowner %s\n' \
-    "$MOD" "${REG:-MISSING}" "${C:-MISSING}" "$LAYER_NAME" "${P:-MISSING}" "$VAULT_NAME" "$LOGS" "${pj/#\~/$HOME}" "$ow"
+  printf 'module %s\nregatta %s\nlayer %s\nlayer-name %s\nrecords %s\nvault %s\nvault-name %s\nlogs %s\nprojects %s\nowner %s\n' \
+    "$MOD" "${REG:-MISSING}" "${C:-MISSING}" "$LAYER_NAME" "${DOCS_REPO:-MISSING}" "${P:-MISSING}" "$VAULT_NAME" "$LOGS" "${pj/#\~/$HOME}" "$ow"
   [ -n "$REG" ] && [ -n "$P" ]; exit
 fi
 
@@ -114,6 +126,15 @@ job="${1:?aurora|sextant}"
 # scope-pass record as a backstop and scope-pass proof as the night's LAUNCHED, WAITING (the dream's
 # pull request not merged yet: no failure) or FAILED line. Its
 # own log, $day-aurora-<scope>.log; what schedules it is the clock's (S7), not `due`.
+# The pass runs on any supported vendor, picked by config (2026-12-18; the owner: "we should be using any supported
+# vendor, and make sure we don't create any new sandboxes for that - reuse an existing road. don't handicap the
+# vendors, they should be free to do whatever they need to do their job well"): `aurora/scope-pass-harness` is
+# claude (absent: the `claude -p` above, unchanged), agy or codex; for a vendor, `aurora/scope-pass-model`, `-effort`
+# and `-account` (each optional, one word) name its model, effort and login. A vendor pass is wharf-runs' existing
+# road, `harness run --harness <h> --mode pass` from the anchor (no sandbox, its guards as its hooks: the core's
+# fence.AGY_USE / CODEX_USE `pass` column), handed the aurora skill's text with every value resolved (pass_prompt),
+# and waited for to its own end under WEEKLY_CAP; the backstop record and the proof then run as after a Claude pass.
+# A key that does not read, or names no harness of these three, refuses the pass in one line.
 scope=""
 if [ "${2:-}" = --scope ]; then
   scope="${3:-}"; cwd=""; dry=""; [ "${4:-}" = --dry-run ] && dry=1
@@ -149,13 +170,28 @@ fi
 # The same python asks the core's host rule (common.weekly_host, whose comment says why the rule is
 # what it is): one start for both, so the rule reads the keys as the core reads them (a BOM, CR, edge
 # spaces, blank lines dropped). It prints `load` and the import's last line when the core does not
-# load; else any `note` lines, then the verdict — run, skip, refuse (posted), closed (the log only) —
+# load; else any `note` lines, then the verdict — run, skip, refuse (posted), closed (posted for the whole night, bar on a standby) —
 # after a tab its line. WEEKLY_ANY_HOST skips the rule, never the import. No verdict (the python
 # crashed) is a refusal, with the last line it wrote on stderr: a rule that could not tell never runs
 # the night. The installers ask the same function (`regatta weekly-host`), and --schedule refuses
 # where this skips; this covers a job loaded before. Single-quoted below, so the python holds no
 # apostrophe.
 HOOKS="$(dirname "$REG")/../hooks"
+# core_host <repo>: this host as its own branch of the repo may name it (the core's own_word); nothing where it cannot be
+# told. Exit 2 is a core from before the command, here and in commit_in: the host's own name, git's own identity
+core_host() {
+  local w r=0
+  w=$("$REG" host-word --own "$1" 2>/dev/null) || r=$?
+  [ "$r" != 2 ] || w=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$HOOKS" 2>/dev/null) || true
+  printf '%s\n' "$w"
+}
+# commit_in <checkout> <git's words>: a commit under the identity the repo may have (the core's commit_identity)
+commit_in() {
+  local top=$1 id l who=(); shift
+  id=$("$REG" commit-identity "$top" 2>/dev/null) || [ $? = 2 ] || return 1
+  while IFS= read -r l; do [ -z "$l" ] || who+=("$l"); done <<< "$id"   # a name may hold spaces
+  env ${who[@]+"${who[@]}"} git -C "$top" "$@"
+}
 HOST_RULE='
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -171,6 +207,8 @@ if sys.argv[4]:
 verdict, line, notes = common.weekly_host(sys.argv[2], sys.argv[3] or None)
 for n in notes:
     print("note\t" + n)
+if verdict == "closed" and not sys.argv[3] and common.closed_elsewhere(sys.argv[2]):
+    print("elsewhere\t")
 print(verdict + "\t" + line)
 '
 # embark runs on any Mac: its branch is claude/<host>/<day>-embark, one per host, and /embark writes
@@ -180,11 +218,12 @@ print(verdict + "\t" + line)
 # So it skips the rule as WEEKLY_ANY_HOST does, never the import
 any_host=${WEEKLY_ANY_HOST:-}; [ "$job" = embark ] && any_host=1
 rule=$(python3 -c "$HOST_RULE" "$HOOKS" "$job" "$scope" "$any_host" 2>&1)
-verdict=""; rule_err=""; load_err=""; load_seen=""
+verdict=""; elsewhere=""; rule_err=""; load_err=""; load_seen=""
 while IFS=$'\t' read -r v line; do
   case "$v" in
     load) load_seen=1; load_err=$line ;;
     note) say "$(date '+%H:%M') $line" ;;
+    elsewhere) elsewhere=1 ;;
     run|skip|refuse|closed) verdict=$v; vline=$line ;;
     *) [ -n "$v$line" ] && rule_err="$v${line:+ $line}" ;;   # stderr: the last line kept
   esac
@@ -209,7 +248,11 @@ case "$verdict" in
     say "$(date '+%H:%M') $vline"
     [ -n "${due_gate:-}" ] && exit 3
     exit 0 ;;
-  closed) say "$(date '+%H:%M') $vline"; refuse ;;
+  closed)   # the whole night lost is posted, bar on a standby (the home says it); a scope's stays in the log, its name
+    # not being the bulletin's
+    say "$(date '+%H:%M') $vline"
+    [ -z "$dry$scope$elsewhere" ] && post "the unattended $job refused to run" "weekly-run $job $day: ${vline#refused: }. Log: $log"
+    refuse ;;
   *)
     [ -z "$verdict" ] && vline="refused: the host rule could not be read (the core gave no verdict${rule_err:+: $rule_err})"
     say "$(date '+%H:%M') $vline"
@@ -256,12 +299,15 @@ embark_failed() {
   post "the week's embark memo was not written" "weekly-run embark $day: $1. Log: $log"
 }
 embark_step() {
-  local root host br wt rel doc meta tmp ln
+  local root host br wt rel doc meta tmp ln on
   echo "== embark at $(date)"
   root=${WEEKLY_EMBARK_REPO:-$(cd "$(dirname "$REG")/../../.." && pwd -P)}
-  host=$(python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import common; print(common.host_name())" "$HOOKS" 2>/dev/null)
-  [ -n "$host" ] || { embark_failed "the core names no host (common.host_name)"; return; }
+  host=$(core_host "$root")
+  [ -n "$host" ] || { embark_failed "the core names no host word (common.host_word: no core, or the scope registry does not read)"; return; }
   br="claude/$host/$day-embark"; wt="$root/.claude/worktrees/embark-$day"; rel="docs/embark/embark-$day.md"; doc="$wt/$rel"
+  # the day's worktree is there already: its own branch, which an earlier run may have named by another host word
+  on=$([ "$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)" -ef "$wt" ] && git -C "$wt" symbolic-ref -q --short HEAD)
+  case "$on" in claude/*) br=$on ;; esac
   meta="$(dirname "$log")/embark-$day.json"; tmp="$(dirname "$log")/embark-$day.md.new"
   written=""
   if [ -f "$doc" ]; then
@@ -290,7 +336,7 @@ embark_step() {
   if [ -z "$written" ]; then
     git -C "$wt" add -- "$rel" || { embark_failed "git add $rel failed in $wt"; return; }
     if ! git -C "$wt" diff --cached --quiet; then
-      git -C "$wt" commit -qm "Embark: $day — the sitting's memo, written by weekly-run" || { embark_failed "the commit in $wt failed"; return; }
+      commit_in "$wt" commit -qm "Embark: $day — the sitting's memo, written by weekly-run" || { embark_failed "the commit in $wt failed"; return; }
     fi
   fi
   if [ -z "$written" ] || ! git -C "$wt" ls-remote --exit-code -q origin "refs/heads/$br" >/dev/null 2>&1; then
@@ -337,6 +383,31 @@ if [ -n "$scope" ]; then
     esac
   fi
   cwd=$(sp anchor); sp_login=$(sp login); sp_conf=$(sp confidential)
+  # Which harness runs the pass (the header's 2026-12-18 paragraph): lib/scope_council.py's pass_keys reads the four keys,
+  # for this pass and the weekly council alike, each value one word. The \x1f-joined line keeps an empty field, which a
+  # tab would not. Single-quoted python: no apostrophe in it.
+  PASS_PY='
+import sys
+sys.path[:0] = sys.argv[1:]  # cq: path-load the core config reader, as HOST_RULE loads it, and this module lib
+import common, scope_council
+print("\x1f".join(scope_council.pass_keys(common.config_read)))
+'
+  pass_line=$(python3 -c "$PASS_PY" "$HOOKS" "$MOD/lib" 2>&1 | tail -1)
+  IFS=$'\x1f' read -r pass_v pass_h pass_model pass_effort pass_account <<<"$pass_line"
+  if [ "$pass_v" != ok ]; then
+    [ "$pass_v" = refuse ] || pass_h="the pass's harness keys could not be read (${pass_line:-no answer})"
+    say "$(date '+%H:%M') refused: scope $scope's pass: $pass_h"
+    [ -z "$dry" ] && post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: its harness keys refused it (the log says which). Log: $log"
+    refuse
+  fi
+  # A weekly-run a weekly-run section started (WEEKLY_RUN inherited: this job exports it below) is a session's tool
+  # call, whose session words this job drops before harness reads them: no vendor pass for it (the landing review,
+  # 2026-12-19). The clock's fire and the owner's hand run carry no WEEKLY_RUN.
+  if [ "$pass_h" != claude ] && [ -n "${WEEKLY_RUN:-}" ]; then
+    say "$(date '+%H:%M') refused: scope $scope's pass on $pass_h: started inside weekly-run $WEEKLY_RUN (a nested run starts no vendor pass)"
+    [ -z "$dry" ] && post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: started inside weekly-run $WEEKLY_RUN, and a nested run starts no vendor pass. Log: $log"
+    refuse
+  fi
 fi
 # Each script twice: an overlay skill (/sextant) calls them as ~/<the layer's path>/…, and a
 # permission pattern is matched against the command text as written — the absolute form alone
@@ -349,9 +420,11 @@ tools=(Read Write Edit Glob Grep Agent)  # Agent: /sextant's reviewer before a g
 # Pinned to those base directories (the module's, the config dir's links), never `*/…`: a planted
 # weekly-run under any x/y/../../bin would match a wildcard and run unclassified (B10 review).
 tools+=("Bash($MOD/bin/weekly-run where)" "Bash($MOD/bin/week-digest:*)" "Bash($MOD/bin/scope-pass:*)" "Bash($MOD/bin/evolve:*)")
+tools+=("Bash($MOD/bin/memory-diff:*)" "Bash(mktemp -d)")  # the private folder of its scratch rule text
 for sk in aurora embark; do
   for sb in "$MOD/skills/$sk" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/$sk"; do
     tools+=("Bash($sb/../../bin/weekly-run where)")
+    tools+=("Bash($sb/../../bin/memory-diff:*)")
   done
 done
 for t in knowledge-numbers interruptions knowledge-commit bulletin.py repos docs-index "keel step" "keel parse" "pickup show"; do
@@ -372,7 +445,7 @@ done
 tools+=("Bash(ls:*)" "Bash(grep:*)" "Bash(date:*)" "Bash(wc:*)"
         "Bash(git log:*)" "Bash(git diff:*)" "Bash(git -C:*)" "Bash(git rev-list:*)" "Bash(git branch:*)")
 [ "$job" = sextant ] && tools+=(WebSearch WebFetch EnterWorktree)
-[ "$job" = aurora ] && tools+=(EnterWorktree)  # the charts section works in its own layer worktree
+[ "$job" = aurora ] && tools+=(EnterWorktree)  # the charts section works in its own layer worktree (the records road: weekly-run opens it)
 # Sextant's step 2c, the sounding queue (the Sounding design's S7, section 5): the queue's reading and
 # bookkeeping verbs, `keel lint`, and two writers pinned to the one shape each the step runs, their tails
 # literal (no trailing `*`): `pickup seed … --no-start` (without it, seed starts the run at once through
@@ -395,17 +468,21 @@ if [ "$job" = sextant ]; then
     tools+=("Bash($sb/../../libexec/sextant-run where)")
   done
   tools+=("Bash($REG usage-report numbers:*)" "Bash($REG which:*)")
-  q=$(tool soundings); regs=("$REG"); [[ "$REG" == "$HOME"/* ]] && regs+=("~${REG#"$HOME"}")
+  q=$(tool soundings); sxbin=$(tool sextant); regs=("$REG"); [[ "$REG" == "$HOME"/* ]] && regs+=("~${REG#"$HOME"}")
   for r in "${regs[@]}"; do
-    for v in next list brief mark refresh; do tools+=("Bash($r soundings $v:*)"); done
-    tools+=("Bash($r pickup seed * --no-start)" "Bash($r keel lint:*)")
+    for v in next list brief mark refresh admit; do tools+=("Bash($r soundings $v:*)"); done
+    tools+=("Bash($r sextant portfolio:*)" "Bash($r pickup seed * --no-start)" "Bash($r keel lint:*)")
+    tools+=("Bash($r redactions list:*)")  # step 2b's pending count: the one verb that writes nothing and calls no model
     tools+=("Bash($r dispatch * --at reset --if-room)" "Bash($r dispatch * --at reset+30 --if-room)"
             "Bash($r dispatch * --at reset+60 --if-room)")  # soundings' SLOTS, each written out (the greps)
   done
-  for v in next list brief mark refresh; do [ -n "$q" ] && tools+=("Bash($q $v:*)"); done
+  for v in next list brief mark refresh admit; do [ -n "$q" ] && tools+=("Bash($q $v:*)"); done
+  [ -n "$sxbin" ] && tools+=("Bash($sxbin portfolio:*)")
+  rd=$(tool redactions); [ -n "$rd" ] && tools+=("Bash($rd list:*)")
   for base in ${bases[@]+"${bases[@]}"}; do
     tools+=("Bash($base/bin/soundings next:*)" "Bash($base/bin/soundings list:*)" "Bash($base/bin/soundings brief:*)"
-            "Bash($base/bin/soundings mark:*)" "Bash($base/bin/soundings refresh:*)"
+            "Bash($base/bin/soundings mark:*)" "Bash($base/bin/soundings refresh:*)" "Bash($base/bin/soundings admit:*)"
+            "Bash($base/bin/sextant portfolio:*)"
             "Bash($base/bin/pickup seed * --no-start)" "Bash($base/bin/keel lint:*)")
     tools+=("Bash($base/bin/dispatch * --at reset --if-room)" "Bash($base/bin/dispatch * --at reset+30 --if-room)"
             "Bash($base/bin/dispatch * --at reset+60 --if-room)")
@@ -425,7 +502,9 @@ denied=("Bash(git push:*)" "Bash(gh:*)" "Bash(ssh:*)" "Bash(*bin/pr ready*)" "Ba
 [ "$job" = sextant ] && denied+=("Bash(*soundings add*)" "Bash(*dispatch*--yolo*)" "Bash(*dispatch*--start*)"
   "Bash(*dispatch*--launch*)" "Bash(*dispatch*--allow*)" "Bash(*dispatch*--undeny*)" "Bash(*dispatch*--force*)"
   "Bash(*dispatch*--account*)" "Bash(*dispatch*--note*)" "Bash(*dispatch*--background*)" "Bash(*dispatch*--end*)"
-  "Bash(*pickup*--start*)" "Bash(*pickup*--launch*)" "Bash(*pickup*--force*)")
+  "Bash(*pickup*--start*)" "Bash(*pickup*--launch*)" "Bash(*pickup*--force*)"
+  "Bash(*redactions show*)" "Bash(*redactions release*)" "Bash(*redactions done*)" "Bash(*redactions audit*)"
+  "Bash(*redactions trial*)")  # step 2b may count, never review: each of these is the owner's (idea-redaction D2)
 cd "$cwd" || exit 1
 
 # The repos the trim section tunes: the aurora/trim-repos key, one path a line, read as the core reads every
@@ -449,17 +528,32 @@ except BaseException:
 verb = sys.argv[2]
 def verticals(r):
     return sorted(f for f in Path(r).glob("trim/*.json") if not f.name.startswith("."))
-if verb == "repos":
+if verb in ("repos", "note"):
     mark = sys.argv[4:5] == ["--mark"]
     lines, why = common.config_read("aurora/trim-repos")
     if why:
+        if verb == "note":
+            print("NOTE aurora/trim-repos cannot be read (%s): no repo is tuned; framework overhead will not refresh" % why)
+            sys.exit(0)
         sys.stderr.write("aurora/trim-repos cannot be read (%s): no repo is tuned\n" % why)
         if mark:
             print("unreadable")
         sys.exit(0)
-    if lines is None:
+    absent = lines is None
+    if absent:
         lines = [sys.argv[3]] if sys.argv[3] else []
     lines = [os.path.expanduser(r) for r in lines if r]
+    if verb == "note":
+        if absent:
+            if any(verticals(r) for r in lines):
+                print("NOTE aurora/trim-repos is absent: using the core checkout default; set one absolute repo path per line to choose what the night tunes")
+            else:
+                print("NOTE aurora/trim-repos is absent and the core checkout has no trim/<vertical>.json: no repo is tuned; framework overhead will not refresh")
+        elif not lines:
+            print("NOTE aurora/trim-repos is empty: no repo is tuned; framework overhead will not refresh")
+        elif not any(verticals(r) for r in lines):
+            print("NOTE aurora/trim-repos names no repo with trim/<vertical>.json: no repo is tuned; framework overhead will not refresh")
+        sys.exit(0)
     if mark:
         print("ok" if all(os.path.isdir(r) for r in lines) else "partial")
     for r in lines:
@@ -564,12 +658,12 @@ due() {
   fi
   newest=$(ls "$P/dreams" 2>/dev/null | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$' | tail -1)
   tried=$(cat "$tried_file" 2>/dev/null)
-  # charts: the same week, tried once, and only where the layer's docs/README.md holds the map
+  # charts: the same week, tried once, and only where the records' docs/README.md holds the map
   # (docs/record/aurora-docs-current-2026-10-03.md E6). Before dream, so dream's Branches
   # section sees its PR. Its proof is the PR (or, live, the launch), so "tried" is the whole gate.
   # branches: the same week, tried once (docs/record/branch-reaping-2026-10-04.md E10). A week
   # with nothing to judge writes no file, so its proof is the log.md line (branches_check).
-  # trim: the same week, tried once, where some repo has a vertical file (trim_repos) and plumb's trim is
+  # trim: the same week, once successful (a failed night retries), where some repo has a vertical file (trim_repos) and plumb's trim is
   # installed (absent, the night would only fail the step each week); zero tokens.
   # asks: the same week, tried once, where plumb's asks is installed (evolve S1: the owner's asks as the loop's miss
   # signal, ids and counts in plumb's state dir; about $1 list of gate calls and no session); after the dream, so a
@@ -581,7 +675,7 @@ due() {
     if [[ "$btried" < "$sunday" ]]; then echo branches; fi
     if [[ "$atried" < "$sunday" ]] && [ -n "${WEEKLY_ASKS:-}$ASKS" ]; then echo asks; fi
     if [[ "$ttried" < "$sunday" ]] && [ -n "${WEEKLY_TRIM:-}$TRIM" ] && [ -n "$(trim_repos)" ]; then echo trim; fi
-    if [[ "$ctried" < "$sunday" ]] && [ -n "$C" ] && [ -n "$DOCS_INDEX" ] && [ "$(python3 "$DOCS_INDEX" mode --repo "$C" 2>/dev/null)" != none ]; then echo charts; fi
+    if [[ "$ctried" < "$sunday" ]] && [ -n "$DOCS_REPO" ] && [ -n "$DOCS_INDEX" ] && [ "$(python3 "$DOCS_INDEX" mode --repo "$DOCS_REPO" 2>/dev/null)" != none ]; then echo charts; fi
     if [[ "${newest%.md}" < "$sunday" ]] && [[ "$tried" < "$sunday" ]]; then echo dream; fi
   fi
   true
@@ -604,6 +698,7 @@ in_order() {
 plan() {
   local n=0 s step what
   echo "aurora ${AURORA_TODAY:-$day} ${AURORA_HOUR:-$(date +%H)}h — the night's order (dry run: nothing runs, nothing is recorded)"
+  [ -n "${WEEKLY_TRIM:-}$TRIM" ] && python3 -c "$TRIM_PY" "$HOOKS" note "${REG%/modules/regatta/bin/regatta}"
   [ -z "$sections" ] && echo "  nothing due tonight: no step runs, the tend neither"
   for step in tend classify charts review dream asks trim; do
     n=$((n + 1)); s=$step; [ "$step" = classify ] && s=branches; [ "$step" = tend ] && s=""
@@ -614,7 +709,8 @@ plan() {
                 else what="plumb's trim collect, report --write and verdict --write --night in $(trim_repos | grep -c .) repo(s), no session; on a Sunday night it waits until 00:30 for every host's day files"; fi ;;
       asks)     if [ -z "${WEEKLY_ASKS:-}$ASKS" ]; then what="plumb's asks is not installed (regatta which asks)"
                 else what="plumb's asks run — the owner's week of prompts through the gate (one batched call per dimension per 50 prompts, about 15 a week, and a theme call per 50 asks; once a month one evolve.theme merge call over the slugs), ids and counts into plumb's state dir; no session"; fi ;;
-      charts)   what="claude -p \"/aurora charts\" from $C, then its PR" ;;
+      charts)   if [ -n "$ON_LAYER" ]; then what="claude -p \"/aurora charts\" from $DOCS_REPO, then its PR"
+                else what="claude -p \"/aurora charts\" from $DOCS_REPO/.claude/worktrees/charts-<day> (made here from its main), then its PR, held for /embark"; fi ;;
       review)   what="not built (skills/aurora/SKILL.md: planned)" ;;
       dream)    what="claude -p \"/aurora dream\" from $cwd, then dreams/<day>.md must be on $VAULT_NAME main" ;;
     esac
@@ -627,6 +723,19 @@ plan() {
 words_stop() {   # words_stop <rc> <out>: scope-pass's exit 2 for the word list, not a torn read
   [ "$1" = 2 ] && case "$2" in *words.txt*) true ;; *) false ;; esac
 }
+# ev_refusal: true, with $ev_why, when `evolve where` refuses the scope. The pass runs `evolve where` in its
+# first minute and stops on its `ready no` (sections/evolve-scope.md, step 0), and evolve asks more of the
+# anchor than scope-pass does (evolve/ in its in_place, or the vault's for a scope that keeps evolve records
+# there): a scope scope-pass called ready started a session that recorded nothing (2026-12-19). Asked here,
+# by its own verb, never imported into scope-pass: scope-pass is a leak gate, and evolve is off
+# autofinish_leaks. Asked after scope_run's proof loop, so a LEAKED or a landed day still stands over it.
+ev_refusal() {
+  local o
+  o=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" where "$scope" --day "$day" 2>&1) && return 1
+  ev_why=$(sed -n 's/^ready no — //p' <<<"$o" | head -1)
+  [ -n "$ev_why" ] || ev_why="evolve where $scope could not say: $(printf '%s\n' "$o" | tail -1)"
+  return 0
+}
 # --scope --dry-run: the pass's steps; runs and records nothing.
 scope_plan() {
   echo "aurora --scope $scope $day — one scope's pass (dry run: nothing runs, nothing is recorded)"
@@ -638,11 +747,19 @@ scope_plan() {
     4) echo "  LEAKED on the vault's main: a real run stops at its proof, no session" ;;
     *) if words_stop "$prc" "$pout" || [ -n "$sp_words" ]; then
          echo "  its word list cannot judge (scope-pass proof $scope says why): a real run stops at its proof, no session"
+       elif ev_refusal; then
+         echo "  evolve refuses it: not ready — $ev_why; a real run stops there, no session"
        fi ;;
   esac
   if [ "$sp_login" = none ] || [ -z "$sp_login" ]; then echo "  1 login   the one this run starts on (the scope names none)"
   else echo "  1 login   $sp_login, by account pick --repo $cwd"; fi
-  echo "  2 dream   claude -p \"/aurora dream --scope $scope\" from $cwd (confidential: $sp_conf)"
+  if [ "$pass_h" = claude ]; then
+    echo "  2 dream   claude -p \"/aurora dream --scope $scope\" from $cwd (confidential: $sp_conf)"
+  else
+    local who="the pick of account"; [ -n "$pass_account" ] && who=$pass_account   # no apostrophe inside ${…:-}
+    echo "  2 dream   $pass_h, model ${pass_model:-(its default)}, effort ${pass_effort:-(its default)}, login $who:" \
+         "harness run --harness $pass_h --mode pass from $cwd (confidential: $sp_conf)"
+  fi
   echo "  3 record  scope-pass record $scope if the session wrote its files and stopped, then scope-pass proof $scope"
 }
 if [ -n "$scope" ]; then
@@ -659,7 +776,6 @@ elif [ "$job" = aurora ]; then
   case " $sections " in *" dream "*) echo "$day" > "$tried_file" ;; esac
   case " $sections " in *" charts "*) echo "$day" > "$charts_tried" ;; esac
   case " $sections " in *" branches "*) echo "$day" > "$branches_tried" ;; esac
-  case " $sections " in *" trim "*) echo "$day" > "$trim_tried" ;; esac
   case " $sections " in *" asks "*) echo "$day" > "$asks_tried" ;; esac
 elif [ -n "$dry" ]; then
   echo "$job: no steps but its one session (--dry-run plans Aurora's night)"; exit 0
@@ -769,14 +885,38 @@ cap_note() { [[ " $killed " == *" $1 "* ]] && echo " — its session was killed 
 # guard, as the sextant backstop does; the repo's pre-push allows claude/*. Live: the section
 # launches itself reviewed, and this checks for the "Charts: <day>" commit on main. Either way a
 # miss is `FAILED charts …` plus a bulletin line. WEEKLY_PR replaces bin/pr for the suite.
+# Outside the layer (the records' own checkout, coding-scope S7) this script opens the worktree
+# (charts_open) and both modes take the PR road, labelled `hold` so the repo's own landing waits for
+# /embark; a live map drops "dry run" from the title, logs `HELD <url>` for `DRY <url>` and posts "charts PR".
+# A folder that is not its own worktree on a claude/* branch is never taken: git -C there would act
+# on the checkout that holds it, its main included (knowledge-commit --open's two guards; the landing review).
+charts_wt_ok() {  # $1: a charts-<day> folder
+  local top real br
+  top=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) && real=$(cd "$1" && pwd -P) || return 1
+  [ "$(cd "$top" 2>/dev/null && pwd -P)" = "$real" ] || return 1
+  br=$(git -C "$1" symbolic-ref -q --short HEAD) || return 1
+  case "$br" in claude/*) return 0 ;; esac
+  return 1
+}
+charts_open() {  # prints the worktree charts-<day> of the records' checkout, made from its main
+  local wt="$DOCS_REPO/.claude/worktrees/charts-$day" h
+  if [ -d "$wt" ]; then charts_wt_ok "$wt" || return 1; printf '%s\n' "$wt"; return; fi
+  git -C "$DOCS_REPO" check-ignore -q .claude/worktrees/x 2>/dev/null || return 1
+  h=$(core_host "$DOCS_REPO"); [ -n "$h" ] || return 1
+  git -C "$DOCS_REPO" worktree add -q "$wt" -b "claude/$h/$day-charts-$day" main >&2 \
+    || git -C "$DOCS_REPO" worktree add -q "$wt" "claude/$h/$day-charts-$day" >&2 || return 1
+  printf '%s\n' "$wt"
+}
 charts_launch() {
-  local cwt="$C/.claude/worktrees/charts-$day" mode br body url why="" d cday="$day" sha
-  mode=$([ -n "$DOCS_INDEX" ] && python3 "$DOCS_INDEX" mode --repo "$C" 2>/dev/null)
+  local cwt="$DOCS_REPO/.claude/worktrees/charts-$day" mode br body url why="" d cday="$day" sha hold="" title
+  mode=$([ -n "$DOCS_INDEX" ] && python3 "$DOCS_INDEX" mode --repo "$DOCS_REPO" 2>/dev/null)
   # Past midnight the section names its worktree, commit and PR body by its own day (review 2026-10-05).
   for d in $(run_days); do
-    [ -d "$C/.claude/worktrees/charts-$d" ] && { cwt="$C/.claude/worktrees/charts-$d"; cday=$d; break; }
+    [ -d "$DOCS_REPO/.claude/worktrees/charts-$d" ] && { cwt="$DOCS_REPO/.claude/worktrees/charts-$d"; cday=$d; break; }
   done
-  if [ "$mode" = live ]; then
+  [ -n "$ON_LAYER" ] || hold=--hold
+  title="Aurora charts $day"; [ "$mode" = live ] || title="$title — dry run"
+  if [ "$mode" = live ] && [ -z "$hold" ]; then
     for d in $(run_days); do
       sha=$(git -C "$C" log -1 --format=%h --grep="^Charts: $d" main)
       [ -n "$sha" ] && { echo "LAUNCHED $sha charts $d"; return; }
@@ -784,8 +924,11 @@ charts_launch() {
     why="no \"Charts: $day\" commit on $LAYER_NAME main$(cap_note charts)"
   elif [ ! -d "$cwt" ]; then
     why="the run left no worktree $cwt$(cap_note charts)"
+  elif ! charts_wt_ok "$cwt"; then
+    why="$cwt is no worktree on a claude/* branch, so nothing there was committed$(cap_note charts)"
+  elif ! { git -C "$cwt" add -A && { git -C "$cwt" diff --cached --quiet || commit_in "$cwt" commit -qm "Charts: $cday${title#Aurora charts $day}"; }; }; then
+    why="the commit in $cwt failed (a scope registry that does not read refuses it); the charts are staged there$(cap_note charts)"
   else
-    git -C "$cwt" add -A && { git -C "$cwt" diff --cached --quiet || git -C "$cwt" commit -qm "Charts: $cday — dry run"; }
     br=$(git -C "$cwt" symbolic-ref -q --short HEAD)
     if [ -z "$(git -C "$cwt" rev-list "main..HEAD" 2>/dev/null)" ]; then
       if [ -z "$(cap_note charts)" ]; then echo "DRY none — charts $day changed nothing"; return; fi
@@ -805,11 +948,12 @@ charts_launch() {
       why="wharf's pr is not installed: $br stays unpushed in $cwt$cut"  # a pushed branch with no PR is worse
     elif ! git -C "$cwt" push -q -u origin "$br" 2>&1; then
       why="the push of $br failed$cut"
-    elif url=$(cd "$cwt" && ${WEEKLY_PR:-"${PR:-pr-missing}"} ready --title "Aurora charts $day — dry run${cut:+ (unfinished: killed at the cap)}" --body-file "$body" 2>&1 | tail -1) \
+    elif url=$(cd "$cwt" && ${WEEKLY_PR:-"${PR:-pr-missing}"} ready $hold --title "$title${cut:+ (unfinished: killed at the cap)}" --body-file "$body" 2>&1 | tail -1) \
          && [[ "$url" == http* ]]; then
-      echo "DRY $url$cut"
-      post "Aurora's charts dry run waits for /embark" \
-        "Aurora charts $day — dry run${cut:+ (unfinished, killed at the cap)}: $url (merge or close it at /embark)"
+      local tag=DRY kind="charts dry run"; [ "$mode" = live ] && { tag=HELD; kind="charts PR"; }
+      echo "$tag $url$cut"
+      post "Aurora's $kind waits for /embark" \
+        "$title${cut:+ (unfinished, killed at the cap)}: $url (merge or close it at /embark)"
       return
     else
       why="bin/pr ready did not open the PR ($url)"
@@ -820,19 +964,214 @@ charts_launch() {
     "weekly-run aurora charts $day: $why. Log: $log"
 }
 
+# The words after `env` that start a session of its own: the caller's session ids and its own launcher out, the caller
+# in as SESSIONPIPE_LAUNCHED_BY (none under launchd, nor out of a confidential scope). An older core has no such function: that variable is only cleared.
+LAUNCH_ENV='
+import os, sys
+sys.path.insert(0, sys.argv[1])  # cq: path-load the core, whose place only the shell above knows
+import common
+new = common.session_launch_env_into(os.getcwd(), os.environ, sys.argv[2])
+for k in os.environ:
+    if k not in new:
+        print("-u\n" + k)
+if new.get("SESSIONPIPE_LAUNCHED_BY"):
+    print("SESSIONPIPE_LAUNCHED_BY=" + new["SESSIONPIPE_LAUNCHED_BY"])
+'
+
 run_claude() {  # $1: the sections for this session (WEEKLY_CLAUDE sees them as $sections)
-  local sections="$1"
+  local sections="$1" fresh=(env -u SESSIONPIPE_LAUNCHED_BY) w
+  while IFS= read -r w; do fresh+=("$w"); done < <(python3 -I -B -c "$LAUNCH_ENV" "$HOOKS" "$FROM" 2>/dev/null)
   if [ -n "${WEEKLY_CLAUDE:-}" ]; then
     # the two lists as claude would get them, one per line, for the suites' rehearsals (S7's case)
     WEEKLY_ALLOWED=$(printf '%s\n' "${tools[@]}") WEEKLY_DENIED=$(printf '%s\n' "${denied[@]}")
-    ( export sections WEEKLY_ALLOWED WEEKLY_DENIED; capped bash -c "$WEEKLY_CLAUDE" )
+    ( export sections WEEKLY_ALLOWED WEEKLY_DENIED; capped "${fresh[@]}" bash -c "$WEEKLY_CLAUDE" )
   else
-    # through claude-host once this Mac's sitting is done (docs/tcc-one-identity-2026-10-18.md):
+    # through claude-host once this Mac's sitting is done (docs/record/tcc-one-identity-2026-10-18.md):
     # under a bash job, claude is charged to its own versioned path, which every update replaces
     local cl=(claude) hl
     hl=$(rc=$(tool rc-hosts) && python3 "$rc" --launcher claude 2>/dev/null) && cl=("$hl" claude)
-    capped caffeinate -i "${cl[@]}" -p "/$job${sections:+ $sections}" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text
+    command -v caffeinate >/dev/null && cl=(caffeinate -i "${cl[@]}")   # macOS's; a node never idles to sleep
+    capped "${fresh[@]}" "${cl[@]}" -p "/$job${sections:+ $sections}" --permission-mode auto --allowedTools "${tools[@]}" --disallowedTools "${denied[@]}" --output-format text
   fi
+}
+
+# A scope's pass on a vendor (the header's 2026-12-18 paragraph): the prompt is the aurora skill's own text, its
+# "Where things are" and sections/evolve-scope.md, every <value> resolved from `weekly-run where`, the scope and the
+# day, under a short header saying where it runs and what is not its to do (the Claude pass's deny list, as words).
+# Written beside the log; harness reads it whole (a prompt past agy's cap goes by path). PROMPT_PY is bash
+# single-quoted: no apostrophe in it.
+PROMPT_PY='
+import os, re, sys
+skill, scope, day, anchor, harness, out = sys.argv[1:7]
+where = dict(l.split(" ", 1) for l in sys.stdin.read().splitlines() if " " in l)
+def fill(t):
+    t = t.replace("<base directory>/../../bin/weekly-run where", where.get("module", "<module>") + "/bin/weekly-run where")
+    for k in ("layer-name", "vault-name", "module", "regatta", "layer", "vault", "logs", "projects", "owner"):
+        if where.get(k) and where[k] != "MISSING":
+            t = t.replace("<%s>" % k, where[k])
+    return t.replace("<scope>", scope).replace("<date>", day)
+skill_md = open(os.path.join(skill, "SKILL.md"), encoding="utf-8").read()
+m = re.search(r"^## Where things are\n(.*?)(?=^## )", skill_md, re.S | re.M)
+section = open(os.path.join(skill, "sections", "evolve-scope.md"), encoding="utf-8").read()
+head = """# Evolve pass: scope %(scope)s, %(day)s
+
+You run the Evolve pass of Aurora for one scope, unattended, on %(harness)s, as `/aurora evolve --scope %(scope)s`
+runs it in a Claude session. Nobody will answer a question: decide, and say what you decided in your last message.
+Your working directory is %(anchor)s, the anchor of the scope (its primary checkout, on its primary branch); the
+session guards deny an Edit or Write there outside its in_place records, which is all the section writes, and you
+change nothing else in it by any tool, the shell included. The values `weekly-run where` prints are resolved below;
+the Step 0 tools of the section print the rest (<anchor>, <staging>, ...): run each command as written, by its full
+path. The tools of the section commit and push what leaves
+(evolve record, scope-pass record); never push, open or ready a pull request, merge, or post to the bulletin
+yourself, and run no ssh or gh: the guards refuse them too. weekly-run checks the result after you end.
+
+The vault (%(vault)s) is walled for you: the session guards deny every call that names it, as the owner set for
+every session that is not Claude. Read nothing there and name it in no command. Where the section reads
+`<vault>/me/*.md`, or a `memory` path that lies in the vault, skip that read and record it as not read; the check
+that upstream lines never duplicate what exists then rests on `<layer>/rules/*.md` alone. The tools of the section
+write the vault for you.
+
+## Where things are (the aurora skill)
+
+%(values)s
+""" % {"scope": scope, "day": day, "harness": harness, "anchor": anchor, "vault": where.get("vault", "<vault>"),
+       "values": "\n".join("- `<%s>`: %s" % (k, v) for k, v in where.items())}
+body = head + "\n" + fill(m.group(1) if m else "") + "\n## The section, followed to its end (sections/evolve-scope.md)\n\n" + fill(section)
+fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(body)
+'
+pass_why=""
+pass_sid=""; pass_hb=""; pass_starting=""; pass_nap_pid=""; pass_start_pid=""; outf=""
+pass_stop() {  # end the vendor run this job started; 0 once its record reads ended (harness stop waits for it), never
+  # on stop's exit alone: agy's stop returns its record when its wait runs out. $1: stop's wait for the end, in s
+  [ -n "$pass_sid" ] || return 0
+  HARNESS_START_WAIT=${1:-${HARNESS_START_WAIT:-30}} "$pass_hb" stop "$pass_sid" --harness "$pass_h" --json > /dev/null 2>&1
+  case "$(pass_state)" in completed|failed|canceled) return 0 ;; esac
+  return 1
+}
+pass_sid_of() {  # the session id in a start's JSON on stdin, or nothing
+  python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("session_id") or "")
+except ValueError:
+    print("")' 2>/dev/null
+}
+pass_abort() {  # the traps' road, all of it inside launchd's 20 s ExitTimeOut: a signal can land while `harness run`
+  # still starts the pass. Its start gets 5 s to print its id; past them it is TERMed and the run stopped by its name
+  # (harness's pick takes the one live run answering to it; a pass with no pid recorded yet takes the stop's marker,
+  # which its wrapper reads before any prompt goes in); and the nap's child ends
+  local i=0
+  [ -n "$pass_nap_pid" ] && kill "$pass_nap_pid" 2>/dev/null
+  if [ -z "$pass_sid" ] && [ -n "$pass_starting" ]; then
+    while [ -n "$pass_start_pid" ] && kill -0 "$pass_start_pid" 2>/dev/null && [ "$i" -lt 25 ]; do
+      sleep 0.2; i=$((i + 1))
+    done
+    [ -n "$pass_start_pid" ] && kill "$pass_start_pid" 2>/dev/null
+    out=$(cat "$outf" 2>/dev/null); [ -n "$outf" ] && rm -f "$outf"
+    pass_sid=$(printf '%s' "${out:-}" | pass_sid_of)
+    if [ -z "$pass_sid" ]; then
+      HARNESS_START_WAIT=10 "$pass_hb" stop "evolve-$scope" --harness "$pass_h" --json > /dev/null 2>&1
+      return 0
+    fi
+  fi
+  pass_stop 10
+}
+pass_state() {  # the run's state from its record, or nothing
+  "$pass_hb" status "$pass_sid" --harness "$pass_h" --json 2>/dev/null | python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("state") or "")
+except ValueError:
+    print("")' 2>/dev/null
+}
+pass_nap() {  # a poll wait the traps below can cut: bash runs a trap only once its foreground child returns
+  if command -v caffeinate > /dev/null; then caffeinate -i sleep "$1" & else sleep "$1" & fi
+  pass_nap_pid=$!; wait "$pass_nap_pid"; pass_nap_pid=""
+}
+run_vendor_pass() {  # the pass on $pass_h through wharf-runs' harness, waited for to its own end; 3: it never started,
+  # 4: it started and no read or stop showed it ended
+  local pf err out="" rc st n=0 t0 poll pw args prompt left by
+  by=$(python3 -I -B -c "$LAUNCH_ENV" "$HOOKS" "$FROM" 2>/dev/null | sed -n 's/^SESSIONPIPE_LAUNCHED_BY=//p')
+  pass_hb=${WEEKLY_HARNESS:-$(tool harness)}; pass_sid=""
+  [ -n "$pass_hb" ] || { pass_why="wharf-runs' harness is not installed here (regatta which harness)"; return 3; }
+  pf="$(dirname "$log")/$day-aurora-$scope.pass-prompt.md"; err="$(dirname "$log")/.pass-err-$$"
+  outf="$(dirname "$log")/.pass-out-$$"
+  "$MOD/bin/weekly-run" where | python3 -c "$PROMPT_PY" "$MOD/skills/aurora" "$scope" "$day" "$cwd" "$pass_h" "$pf" \
+    || { pass_why="the prompt could not be built from the aurora skill"; return 3; }
+  # agy cuts a prompt near 187 KB (its adapter refuses past 160): a larger one goes by path
+  if [ "$(wc -c < "$pf" | tr -d ' ')" -gt 150000 ]; then prompt=(--prompt "Read $pf in full and follow it to its end.")
+  else prompt=(--prompt-file "$pf"); fi
+  # A job stopped mid-pass (a bootout, the clock's kill) ends the pass with it, as `capped` ends a Claude pass's group;
+  # the wrappers' own --timeout is the bound if this job dies past any trap (the landing review, 2026-12-18)
+  trap 'pass_abort; trap - TERM INT HUP; exit 143' TERM INT HUP
+  t0=$SECONDS; poll=${WEEKLY_PASS_POLL:-30}
+  pw=${poll%%.*}; pw=$(( ${pw:-0} + 1 ))   # the poll in whole seconds, rounded up, for bash arithmetic (a suite polls 0.2)
+  while :; do
+    left=$((CAP - (SECONDS - t0))); [ "$left" -gt 0 ] || left=1
+    args=(run --harness "$pass_h" --mode pass --cwd "$cwd" "${prompt[@]}" --name "evolve-$scope" --json --timeout "$left")
+    [ -n "$pass_model" ] && args+=(--model "$pass_model")
+    [ -n "$pass_effort" ] && args+=(--effort "$pass_effort")
+    [ -n "$pass_account" ] && args+=(--account "$pass_account" --account-why "aurora/scope-pass-account")
+    echo "== pass on $pass_h: harness ${args[*]:0:5} from $cwd (model ${pass_model:-default}, effort ${pass_effort:-default}, login ${pass_account:-the pick})"
+    # a token login's token stays out of the vendor's environment: CLAUDE_CONFIG_DIR alone (scope_account's) lets a
+    # judge the pass runs find it (the core's token_login_env); no session id of this run's caller is the pass's, nor
+    # its CLAUDECODE: harness refuses a pass to a Claude session's tool call, which a hand run from one would read as.
+    # The owner's hand run from a Claude session starts the pass; a session's unattended marker still refuses it at
+    # harness, and a weekly-run section's WEEKLY_RUN refuses it here
+    # The start runs as a child this shell waits on, never in the foreground: bash runs a trap only once its foreground
+    # command returns, and agy's start can take 70 s, past launchd's 20 s ExitTimeOut (traps-portable)
+    pass_starting=1; out=""
+    # its launcher goes by name, empty where there is none: harness would else read what ids are left
+    env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u SESSIONPIPE_LAUNCHED_BY DISPATCH_LAUNCHED_BY="$by" "$pass_hb" "${args[@]}" > "$outf" 2>"$err" &
+    pass_start_pid=$!; wait "$pass_start_pid"; rc=$?; pass_start_pid=""
+    out=$(cat "$outf" 2>/dev/null); rm -f "$outf"
+    sed 's/^/== harness: /' "$err"
+    pass_sid=$(printf '%s' "$out" | pass_sid_of)
+    pass_starting=""
+    [ "$rc" = 0 ] && [ -n "$pass_sid" ] && break
+    # a waiting refusal (the run cap full, a spawn gate's "refused for now": traps-dispatch's waiting words) clears
+    # with a wait inside the cap; every other refusal is final
+    if [ "$rc" = 2 ] && grep -qE 'the next step waits for a run to end|refused for now' "$err" \
+       && [ $((SECONDS - t0 + pw)) -lt "$CAP" ]; then
+      echo "== pass on $pass_h: refused for now, again in ${poll}s"; pass_nap "$poll"; continue
+    fi
+    if [ "$rc" = 2 ] && grep -qE 'the next step waits for a run to end|refused for now' "$err"; then
+      pass_why="the $pass_h pass did not start within the cap (harness run exit 2, refused for now)"
+    else
+      pass_why="the $pass_h pass did not start (harness run exit $rc$([ "$rc" = 2 ] && echo ', refused by rule'))"
+    fi
+    rm -f "$err"; trap - TERM INT HUP; return 3
+  done
+  # Wait on the run itself: its record (the wrapper writes its end) through `harness status`, a read every
+  # WEEKLY_PASS_POLL seconds (30), never a tight loop; past WEEKLY_CAP `harness stop` ends it, read as the cap's kill.
+  # A run whose state cannot be read, or that a stop did not end, is stopped and waited for before anything records
+  # (scope-pass record would commit a half-written dream the pass then rewrites).
+  while :; do
+    st=$(pass_state)
+    case "$st" in completed|failed|canceled) break ;; esac
+    if [ -z "$st" ]; then n=$((n + 1)); else n=0; fi
+    if [ "$n" -ge 3 ] || [ $((SECONDS - t0)) -ge "$CAP" ]; then
+      if [ "$n" -ge 3 ]; then st="unread (harness status found no record three times)"; else st="stopped at the cap"; fi
+      if ! pass_stop; then
+        # still running, or not known to have ended: nothing may record over it
+        pass_why="the $pass_h pass $pass_sid $st, and harness stop did not end it: nothing recorded"
+        trap - TERM INT HUP; rm -f "$err"; return 4
+      fi
+      [ "$n" -ge 3 ] || : > "$capmark"
+      break
+    fi
+    pass_nap "$poll"
+  done
+  # the wrapper's own --timeout is the cap left, so it usually ends a capped run inside this loop's last poll gap,
+  # before the cap branch above: an end that close to the cap, not a completed one, is the cap's kill all the same (its
+  # KILLED line)
+  [ "$n" -ge 3 ] || [ "$st" = completed ] || [ $((SECONDS - t0)) -lt $((CAP - pw)) ] || : > "$capmark"
+  trap - TERM INT HUP
+  echo "== pass on $pass_h: run $pass_sid ended $st"
+  "$pass_hb" status "$pass_sid" --harness "$pass_h" --json 2>/dev/null | sed 's/^/== record: /'
+  rm -f "$err"
+  [ -e "$capmark" ] && return 124
+  [ "$st" = completed ]
 }
 
 # A network miss gets one retry inside the same run (rules/engineering: verify, then retry once —
@@ -923,7 +1262,7 @@ classify_step() {
 # vertical the night no longer tunes is retired (TRIM_PY's `retire`). WEEKLY_TRIM replaces the command and
 # WEEKLY_SLEEP the wait's sleep, for the suite.
 trim_step() {
-  local r f vt name out rc c cmd=() pairs=() w target wait short t0 left n list
+  local r f vt name out rc c line cmd=() pairs=() w target wait short t0 left n list failed=
   echo "== trim at $(date)"
   if [ -z "${WEEKLY_TRIM:-}${TRIM}" ]; then step_failed trim "plumb's trim is not installed (regatta which trim)"; return; fi
   if [ -n "${WEEKLY_TRIM:-}" ]; then read -ra cmd <<<"$WEEKLY_TRIM"; else cmd=("$TRIM"); fi
@@ -964,7 +1303,9 @@ trim_step() {
       if [ "$c" != 4 ]; then
         echo "REFUSED trim $vt $day: trim's fence, asked by the night (a confidential scope's repo)"; continue
       fi
-      tcall collect --repo "$r" --vertical "$vt" --night
+      # trim's own 600 s default would cut the night short of its cap: give the collect what is left of it
+      left=$((CAP - (SECONDS - t0) - 30)); [ "$left" -gt 1 ] || left=1
+      tcall collect --repo "$r" --vertical "$vt" --night --timeout "$left"
       if [ $rc = 3 ]; then  # neither trim's words nor the repo's name: embark-memo quotes this log into a pushed memo
         if printf '%s\n' "$out" | grep -q "registry cannot be read" || python3 -c "$TRIM_PY" "$HOOKS" torn; then
           step_failed trim "the repo registry cannot be read (a torn write?): trim refused, the step stopped here (regatta check)"; return
@@ -973,25 +1314,46 @@ trim_step() {
       fi
       [ $rc = 124 ] && { step_failed trim "trim collect in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
-      [ $rc = 0 ] || { step_failed trim "trim collect in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
+      [ $rc = 0 ] || { failed=1; step_failed trim "trim collect in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
       tcall report --repo "$r" --vertical "$vt" --night --write
       [ $rc = 124 ] && { step_failed trim "trim report in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
-      [ $rc = 0 ] || { step_failed trim "trim report in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
+      [ $rc = 0 ] || { failed=1; step_failed trim "trim report in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"; continue; }
       tcall verdict --repo "$r" --vertical "$vt" --night --write
       [ $rc = 124 ] && { step_failed trim "trim verdict in $name ($vt) $out"; return; }
       printf '%s\n' "$out"
       case $rc in
         0|3) echo "TRIM $name $vt $day: $(printf '%s\n' "$out" | sed -n 's/^trim verdict: wrote .*verdict\.json — //p' | tail -1)" ;;
-        *)   step_failed trim "trim verdict in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)" ;;
+        *)   failed=1; step_failed trim "trim verdict in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)" ;;
       esac
+      # the advice (overhead-roi S9): at most `max` lines, set by nobody; its one owner line goes into this log as
+      # ADVISE, which embark-memo quotes into the memo, and its run into the advice ledger the board's card reads
+      left=$((CAP - (SECONDS - t0) - 30)); [ "$left" -gt 1 ] || left=1
+      tcall advise --repo "$r" --vertical "$vt" --night --write --timeout "$left"
+      [ $rc = 124 ] && { step_failed trim "trim advise in $name ($vt) $out"; return; }
+      if [ $rc = 3 ]; then  # the fence, as collect's: never trim's words (they name the scope) in a log the memo quotes
+        if printf '%s\n' "$out" | grep -q "registry cannot be read" || python3 -c "$TRIM_PY" "$HOOKS" torn; then
+          step_failed trim "the repo registry cannot be read (a torn write?): trim refused, the step stopped here (regatta check)"; return
+        fi
+        echo "REFUSED trim $vt $day: trim's fence (a confidential scope's repo)"
+      elif [ $rc = 0 ]; then
+        printf '%s\n' "$out" | sed -n '/^## Advice/,$p'
+        line=$(printf '%s\n' "$out" | sed -n 's/^> trim: /trim: /p' | tail -1)
+        case "$line" in "trim: no dial to move"*|"trim: the overhead group's values were not read"*|"") ;;
+          *) echo "ADVISE $name $vt $day: $line" ;; esac
+      else
+        failed=1
+        step_failed trim "trim advise in $name ($vt) exit $rc: $(printf '%s\n' "$out" | tail -1)"
+      fi
     done
   done <<<"$(printf '%s\n' "$list" | sed 1d)"
   # never on a list that did not read whole: an unreadable key tunes no repo, and an unmounted one is
   # missing only tonight; either would retire verdicts still wanted
   [ "${list%%$'\n'*}" = ok ] || return 0
-  n=$(python3 -c "$TRIM_PY" "$HOOKS" retire ${pairs[@]+"${pairs[@]}"})
+  n=$(python3 -c "$TRIM_PY" "$HOOKS" retire ${pairs[@]+"${pairs[@]}"}) || { step_failed trim "could not retire the night's old verdicts"; return; }
   [ "${n:-0}" -gt 0 ] && echo "RETIRED trim $day: $n verdict(s) of a repo or vertical the night no longer tunes (verdict.retired.json beside each)"
+  # A fence refusal or an explicitly empty list is a deliberate no-op; any failure leaves the week due.
+  [ -n "$failed" ] || echo "$day" > "$trim_tried"
   true
 }
 
@@ -1014,15 +1376,18 @@ asks_step() {
 
 # A quiet week (open feedback 2026-10-05): classify's report has no C3–C6 line and no
 # probably-launched group — nothing to judge, no "B would have archived" line, so the section would
-# write no file — and this script appends the section's log.md line and commits it instead of
-# starting a Fable session. A missing or failed report is never quiet: the section gathers for itself.
+# write no file — and no earlier set-aside list needs carrying forward. This script appends the
+# section's log.md line and commits it instead of starting a Fable session. A missing or failed
+# report is never quiet: the section gathers for itself.
 quiet_week() {
-  local a
+  local a aside
   [ -s "$classified" ] || return 1
   grep -qE '^    C[3-6] |^  probably launched \(' "$classified" && return 1   # the new word only: S3 switched the writer (M22)
+  aside=$(python3 "$MOD/bin/embark-memo" --vault "$P" --date "$day" --set-aside-count) || return 1
+  [ "$aside" = 0 ] || return 1
   a=$(grep -c ' — archived: ' "$classified")
   echo "== branches: a quiet week (no C3–C6, nothing probably launched) — its log.md line, no session"
-  printf -- '- %s branches: %s archived by code, 0 judged (0 drop, 0 pick up, 0 wait), 0 would be archived under B — a quiet week, written by weekly-run\n' "$day" "$a" >> "$P/log.md"
+  printf -- '- %s branches: %s archived by code, 0 judged (0 drop, 0 pick up, 0 wait, 0 set aside), 0 would be archived under B — a quiet week, written by weekly-run\n' "$day" "$a" >> "$P/log.md"
   if ${WEEKLY_COMMIT:-"${KC:-knowledge-commit-missing}"} "$VAULT_NAME" -m "Branches: $day (a quiet week, no session)" log.md 2>&1; then
     branches_check
   else  # the line is in log.md, not on main: say that, not "no line" (review 2026-10-05)
@@ -1059,22 +1424,27 @@ branches_check() {
   fi
 }
 
-# A scope's pass (knowledge-layers S5). The login first: a scope whose registry entry names one runs
+# A scope's pass (knowledge-layers S5). First a day already recorded or LEAKED (scope-pass proof), then
+# evolve where's refusal, then the login: a scope whose registry entry names one runs
 # there alone, through lighthouse's `account pick --repo <anchor>` (it picks that row or none, exit 3);
 # a confidential scope that cannot prove its seat — no account tool, no registry, no answer — does
 # not run, never on another seat. Then one session, the backstop record, and the proof. A bulletin
 # line names the scope and the log, never a repo of it: the bulletin is read by every session, and
-# account's reasons can name the anchor's key, so they go to the log alone.
+# account's and evolve's reasons can name the anchor (its key, its workflow.json path), so they go to the log alone.
 # WEEKLY_ACCOUNT replaces the account command for the suite.
-scope_refused() {  # $1: why the pass did not start, $2: account's detail, for the log alone
+scope_refused() {  # $1: why the pass did not start, $2: account's or evolve's detail, for the log alone
   echo "FAILED scope $scope $day: $1${2:+ ($2)}"
   post "Aurora's scope pass did not run" "weekly-run aurora --scope $scope $day: $1. Log: $log"
 }
 scope_account() {
-  local acct out rc line
+  local acct out rc line err detail
   [ -n "$sp_login" ] && [ "$sp_login" != none ] || { echo "== account: the one this run started on (scope $scope names none)"; return 0; }
   acct=${WEEKLY_ACCOUNT:-$(tool account)}
-  if [ -n "$acct" ]; then out=$("$acct" pick --repo "$cwd" --json 2>&1); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
+  err=$(mktemp)
+  if [ -n "$acct" ]; then out=$("$acct" pick --repo "$cwd" --json 2>"$err"); rc=$?; else out="lighthouse's account is not installed"; rc=127; fi
+  # Warnings (including a Drive timeout recovered from a local copy) are log detail, never JSON.
+  detail=$(cat "$err"); rm -f "$err"
+  [ -z "$detail" ] || printf '== account stderr: %s\n' "$detail"
   line=$(printf '%s' "$out" | python3 -c '
 import json, sys
 rc = int(sys.argv[1]); text = sys.stdin.read()
@@ -1083,14 +1453,14 @@ try:
 except ValueError:
     d = None
 if rc == 0 and isinstance(d, dict) and d.get("account"):
-    print("ok\x1f%s\x1f%s" % (d["account"], (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", "")))
+    print("ok\x1f%s\x1f%s\x1f%s" % (d["account"], (d.get("env") or {}).get("CLAUDE_CONFIG_DIR", ""), d.get("token_file") or ""))
 elif rc == 3 and isinstance(d, dict):
     print("no\x1f\x1f" + "; ".join("%s: %s" % (l, w) for l, w in d.get("skipped") or []))
 else:
     print("unknown\x1f\x1f" + (text.strip().splitlines() or ["no answer"])[-1][:160])
 ' "$rc")
-  local verdict label dir
-  IFS=$'\x1f' read -r verdict label dir <<<"$line"
+  local verdict label dir tokf
+  IFS=$'\x1f' read -r verdict label dir tokf <<<"$line"
   # pick finds the scope by the anchor itself and walks every row when it cannot (another scope
   # listing the anchor first, its core import failing): an answer that is not the scope's login is
   # no proof (S5 landing review).
@@ -1102,6 +1472,12 @@ else:
       export CLAUDE_CONFIG_DIR="$dir"
       tools+=("Bash($dir/skills/aurora/../../bin/weekly-run where)")  # the skill's form in the picked login
     else unset CLAUDE_CONFIG_DIR; fi
+    # a token login (lighthouse's account names its file, never the token): read here, into this run's env only
+    if [ -n "$tokf" ]; then
+      CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '\r\n' < "$tokf") || { scope_refused "its login $sp_login's token does not read" "$dir"; return 1; }
+      export CLAUDE_CODE_OAUTH_TOKEN
+    else unset CLAUDE_CODE_OAUTH_TOKEN   # an OAuth row: a caller's inherited token would outrank its dir
+    fi
     echo "== account $label${dir:+ ($dir)}: scope $scope runs on $sp_login"; return 0
   fi
   if [ "$verdict" = no ]; then
@@ -1130,18 +1506,25 @@ scope_run() {
   # a leak on the vault's main needs the owner before any more text goes out; the node's word list
   # cannot judge the vault's current inbox file (a re: line refused, or one past the scan's clock on it:
   # scope-pass exit 2 naming words.txt): proof cannot tell whether that file leaks, and a new pass would
-  # write over it, so none runs; any other exit 2 (a torn registry) still runs the pass
+  # write over it, so none runs; any other exit 2 (a torn read) goes on to evolve where, which refuses a
+  # registry it cannot read. Evolve's reason can name the anchor (its workflow.json path, a confidential
+  # scope's repo): the bulletin gets a pointer, the FAILED line in the log the reason.
   [ "${rc:-}" = 4 ] || words_stop "${rc:-}" "${out:-}" || {
+  ev_refusal && { scope_refused "not ready (evolve where $scope says why)" "$ev_why"; return 1; }
   scope_account || return 1
   # Evolve S5: a quiet week is earned at zero tokens before any session starts (the scope-pass component's quiet
-  # receipt); exit 3 wrote the quiet receipt, which proof cannot see, so it is the pass landed. Exit 0 (not
+  # receipt); exit 3 wrote the quiet receipt, or kept the day's complete one (its output says which); proof cannot
+  # see a quiet one, so it is the pass landed. Exit 0 (not
   # quiet) leaves the night to the session; any other (a collector held, a profile or the registry unreadable)
   # ends it here, as the section would at once. The caller's session id is never the pass's (empty variable).
   if out=$(CLAUDE_CODE_SESSION_ID= "$MOD/bin/evolve" open "$scope" --quiet-exit --day "$day" 2>&1); then :; else
     rc=$?
     echo "$out"
     if [ "$rc" = 3 ]; then
-      echo "RECEIPT quiet: evolve open $scope --day $day earned it at zero cost, no session"
+      case "$out" in
+        (*"complete receipt of $day is kept"*) echo "RECEIPT complete: the one of $day is kept, nothing new, no session" ;;
+        (*) echo "RECEIPT quiet: evolve open $scope --day $day earned it at zero cost, no session" ;;
+      esac
       return 0
     fi
     why="evolve open held it before any session (exit $rc): $(printf '%s\n' "$out" | tail -1)"
@@ -1150,9 +1533,21 @@ scope_run() {
     return 1
   fi
   snapshot
-  echo "== dream --scope $scope in $cwd"
-  run_claude "dream --scope $scope"; rc=$?
-  if api_retry "$rc"; then ran dream "$rc"; run_claude "dream --scope $scope"; rc=$?; fi
+  if [ "${pass_h:-claude}" = claude ]; then
+    echo "== dream --scope $scope in $cwd"
+    run_claude "dream --scope $scope"; rc=$?
+    if api_retry "$rc"; then ran dream "$rc"; run_claude "dream --scope $scope"; rc=$?; fi
+  else
+    echo "== dream --scope $scope in $cwd on $pass_h"
+    run_vendor_pass; rc=$?
+    if [ "$rc" = 3 ] || [ "$rc" = 4 ]; then
+      echo "FAILED scope $scope $day: $pass_why"
+      # 4: it ran and may be running still, so never "did not run" (a re-run would write where it may write)
+      post "Aurora's scope pass $([ "$rc" = 4 ] && echo 'did not end' || echo 'did not run')" \
+        "weekly-run aurora --scope $scope $day: $pass_why. Log: $log"
+      return 1
+    fi
+  fi
   ran dream "$rc"
   for d in $(run_days); do
     out=$("$MOD/bin/scope-pass" proof "$scope" --day "$d" 2>&1); rc=$?
@@ -1210,9 +1605,10 @@ scope_run() {
     probes_step
     [[ " $sections " == *" branches "* ]] && classify_step
     # Each section is a session of its own, in the night's order: one that dies costs only
-    # itself, and dream starts with a clean context. charts runs from the layer: EnterWorktree
-    # allows only a worktree under the cwd's own repo (2.1.289: anything else is a safety-check
-    # ask no classifier can approve, and launchd's cwd is the vault; review 2026-10-04).
+    # itself, and dream starts with a clean context. charts runs from the records' checkout: in the
+    # layer it opens its own worktree and EnterWorktree allows only one under the cwd's own repo
+    # (2.1.289: anything else is a safety-check ask no classifier can approve, and launchd's cwd is
+    # the vault; review 2026-10-04); elsewhere this script opens it and starts the session in it.
     set -f  # a `*` in AURORA_SECTIONS must not become one session per file in the cwd
     for s in $sections; do
       if [ "$s" = branches ] && quiet_week; then continue; fi
@@ -1221,8 +1617,16 @@ scope_run() {
       if [ "$s" = asks ]; then asks_step; continue; fi
       snapshot
       if [ "$s" = charts ]; then
-        echo "== charts in $C"
-        ( cd "$C" && run_claude charts ); rc=$?
+        if [ -n "$ON_LAYER" ]; then
+          echo "== charts in $C"
+          ( cd "$C" && run_claude charts ); rc=$?
+        elif cwt=$(charts_open); then
+          echo "== charts in $cwt"
+          ( cd "$cwt" && run_claude charts ); rc=$?
+        else  # no session ran, so charts_launch has nothing to judge: this is the night's one line for it
+          step_failed charts "weekly-run could not open a charts worktree in $DOCS_REPO (no host from the core, .claude/worktrees/ not ignored, a charts-$day folder that is no claude/* worktree, or git refused)"
+          continue
+        fi
       else
         echo "== $s in $cwd"
         run_claude "$s"; rc=$?

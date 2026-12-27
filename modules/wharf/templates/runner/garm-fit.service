@@ -1,0 +1,16 @@
+[Unit]
+Description=Weekly GARM pool fit advice
+After=network-online.target
+StartLimitIntervalSec=1d
+StartLimitBurst=24
+
+[Service]
+Type=oneshot
+# After downtime the desk catches its samples up first: a stale store (exit 3) is asked again, a refusal (2) is not.
+Restart=on-failure
+RestartPreventExitStatus=2
+RestartSec=30min
+EnvironmentFile=/etc/garm-ci.env
+ExecStart=/usr/bin/python3 ${CI_CHECKOUT}/modules/wharf/bin/ci-provider ${CI_CHECKOUT} --garm fit --pools ${CI_POOLS} --fit-seed ${CI_FIT_SEED}
+TimeoutStartSec=3600
+UMask=0077

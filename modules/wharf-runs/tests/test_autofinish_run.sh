@@ -4,11 +4,14 @@
 # the crash cases) dispatch itself. No session, screen, window or GitHub call is real, bar one case's
 # name lookups and one GET of api.github.com/zen (the waiter-fork-crash case: errors swallowed, so offline passes).
 #   bash modules/wharf-runs/tests/test_autofinish_run.sh
+# TEST_AUTOFINISH_START_ONLY=1 runs the startup and same-tip refusal cases alone.
 set -u
+_SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # a dispatch session runs this suite inside its own run: its markers would change what is tested
 unset CLAUDE_UNATTENDED REGATTA_UNATTENDED RUN_SEED_DEPTH RUN_SEED_BRIEF RUN_SEED_LABEL RUN_SEED_LOG RUN_SEED_YEAR \
       DISPATCH_DEPTH DISPATCH_BRIEF DISPATCH_LABEL DISPATCH_LOG DISPATCH_YEAR \
-      DISPATCH_MAX_DEPTH DISPATCH_MAX_RUNS DISPATCH_MAX_H AUTOFINISH_DISPATCH AUTOFINISH_ACCOUNT \
+      DISPATCH_MAX_DEPTH DISPATCH_MAX_RUNS DISPATCH_MAX_H DISPATCH_FINISH_MAX_H DISPATCH_CHECK_STOP_S DISPATCH_SCRATCH_ROOT \
+      AUTOFINISH_DISPATCH AUTOFINISH_ACCOUNT \
       ACCOUNTS_FILE ACCOUNT_NOW ACCOUNT_CLAUDE CLAUDE_CODE_OAUTH_TOKEN
 unset SKIPPER_GEN SKIPPER_SCOPE SKIPPER_ACCOUNT HELM_HOLD_EVERY HELM_HOLD_PARENT   # the lease's inputs (S4)
 unset DISPATCH_SHIP DISPATCH_PLAN   # a ship's block running this suite: --by ship would read it as one (S6)
@@ -16,7 +19,7 @@ unset DISPATCH_SHIP DISPATCH_PLAN   # a ship's block running this suite: --by sh
 # RUN_SEED_*, SKIPPER_*, HELM_* and AUTOFINISH_* a run carries, its background switch, its session, and the
 # registry a caller points at (the rotation's fence reads it)
 for v in $(env | sed -nE 's/^((DISPATCH|RUN_SEED|SKIPPER|HELM|AUTOFINISH)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$v"; done
-unset CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_REPOS_JSON
+unset CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_REPOS_JSON REGATTA_BUILD_AGENT CODEX_THREAD_ID CODEX_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_SESSION_ID
 # One day for every day-named log, the script's and the suite's alike (autofinish-run's AUTOFINISH_DAY):
 # a case that crossed local midnight read the new day's empty file (a CI run at 00:00 PDT, 2026-10-26, the
 # night-landings digest's finding 7). Set after the reset above, which unsets AUTOFINISH_*.
@@ -25,18 +28,28 @@ export AUTOFINISH_DAY="$(date +%Y-%m-%d)"
 export AUTOFINISH_VERDICT_S=20
 B="$(cd "$(dirname "$0")/../bin" && pwd)"   # the module's bin/ (B7: the suites moved to tests/)
 # the regatta core's hooks/ (common.py), found as the tools find it (lib/core_path.py); wharf's peers by its tool()
-CORE="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; print(core_path.hooks() or "")' "$B/../lib")"
+CORE="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; print(core_path.find_hooks() or "")' "$B/../lib")"
 [ -n "$CORE" ] || { echo "FAIL: the regatta core is missing"; exit 1; }
-T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+# Resolved: a runner Mac's TMPDIR sits under a link (/var -> /private/var), and dispatch's trust read
+# (rc-hosts' trusted) matches the repo's resolved path to .claude.json's keys as strings, so an unresolved $T read
+# the origin gate's `land` repo as untrusted there alone (13 cases, main's nightly on 2026-11-08 and -09; AGENTS.md's
+# runner-TMPDIR trap). A sandboxed session's /private/tmp and Linux have no link, so only the nightly showed it.
+# Two steps, stopped on failure: `cd ""` succeeds, so a failed mktemp would make $T the current folder and the
+# EXIT trap would delete it.
+T=$(mktemp -d /tmp/wr-af.XXXXXX 2>/dev/null || mktemp -d) && [ -n "$T" ] && T=$(cd "$T" && pwd -P) || { echo "FAIL: no scratch dir"; exit 1; }
+cfg_own() { local c="${REGATTA_CONFIG:-}" t="${T:-}" r="${1-}" u h=; u=$(id -un 2>/dev/null); case "$u" in (""|*[!A-Za-z0-9._@-]*) ;; (*) eval "h=~$u";; esac; case "$h" in ("~"*) h=;; esac; if [ -n "$t" ] && [ "$t" != / ] && [ -d "$t" ] && case "$c" in ("$t"/?*) true;; (*) false;; esac && case "$c${r:+/$r}/" in (*/../*|*/./*|*//*) false;; (*) true;; esac && case "${h:+$h/.config/regatta/}" in ("$t"/*) false;; (*) true;; esac; then printf '%s\n' "$c${r:+/$r}"; return 0; fi; echo "cfg_own: refused ${r:-.}: REGATTA_CONFIG ${c:-(unset)} is not a dir of its own under the suite's T ${t:-(unset)}" >&2; echo /dev/null/refused; return 1; }
+trap 'rm -rf "$T"' EXIT
 fails=0
-check() { if [ "$1" = "$2" ]; then echo "  ok   $3"; else echo "  FAIL $3: expected [$2] got [$1]"; fails=$((fails+1)); fi; }
-has()   { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | tail -20; fails=$((fails+1)); fi; }
-hasnt() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
+has()   { broke has "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  ok   $3"; else echo "  FAIL $3: missing [$2]"; sed 's/^/         | /' "$1" 2>/dev/null | tail -20; fails=$((fails+1)); fi; }
+hasnt() { broke hasnt "$@" && { fails=$((fails+1)); return; }; if grep -qF -- "$2" "$1" 2>/dev/null; then echo "  FAIL $3: found [$2]"; fails=$((fails+1)); else echo "  ok   $3"; fi; }
 . "$(cd "$(dirname "$0")" && pwd)/config_fixture.sh"; fixture_config "$T/config"   # the suite's own config dir, never the login's (config_fixture.sh)
 require_process_probe test_autofinish_run || exit $?
 # a pinned blueprint is read by PyYAML, installed per user on these Macs: keep its site when HOME moves (--by ship, S6)
 export PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base)}"
 export HOME="$T/home"; mkdir -p "$HOME"
+# build-review's log_path reads these before HOME: a caller's value would send a case's writes (lr-vbuild's
+# vendor-builds.jsonl, written then unlinked) into its real log folder
+unset BUILD_REVIEW_LOG REVIEW_GATE_LOG USAGE_DATA
 export ACCOUNTS_FILE="$T/no-accounts.json"   # no registry unless a case names one: the default is the config dir's lighthouse/accounts.json, the real one (B9)
 export CLAUDE_CONFIG_DIR="$HOME/.claude"   # kept for the session: it names the account
 
@@ -45,7 +58,7 @@ export CLAUDE_CONFIG_DIR="$HOME/.claude"   # kept for the session: it names the 
 git init -q --bare "$T/origin.git"
 git init -q -b main "$T/repo"; R="$T/repo"
 git -C "$R" config user.email t@t; git -C "$R" config user.name t
-printf -- '- check: `true` — prose after the command, as a repo may have it\n- physical: none\n' > "$R/AGENTS.md"
+printf -- '- check: `true` — prose after the command, as a repo may have it\n' > "$R/AGENTS.md"
 git -C "$R" add AGENTS.md; git -C "$R" commit -qm init
 git -C "$R" remote add origin https://github.com/test/repo.git
 git -C "$R" config url."$T/origin.git".insteadOf https://github.com/test/repo.git
@@ -58,6 +71,17 @@ git -C "$R" send-pack "$T/origin.git" "$BR:refs/heads/$BR" "main:refs/heads/main
 git -C "$R" update-ref refs/remotes/origin/main main  # as a fetched primary has it
 GD="$(git -C "$W" rev-parse --absolute-git-dir)"; CD="$R/.git"
 STATE="$GD/claude/autofinish.json"; LOCK="$GD/claude/owner.json"
+echo "finish-two-phase S2: hand-over command contract"
+"$B/autofinish-run" lander handover --worktree "$W" > "$T/handover.out" 2>&1
+check "$?" "2" "handover requires the check output and report"
+has "$T/handover.out" "--summary CHECK_OUT --body-file REPORT" "  naming both evidence paths"
+"$B/autofinish-run" lander handover --worktree "$W" --summary "$T/check" --body-file "$T/report" --dry > "$T/handover.out" 2>&1
+check "$?" "3" "handover refuses an attended caller, even dry"
+has "$T/handover.out" "own unattended finish" "  naming the caller fact"
+"$B/autofinish-run" lander armed --road verdict --worktree "$W" > "$T/handover.out" 2>&1
+check "$?" "3" "handover's verdict road is unarmed before S4"
+"$B/autofinish-run" lander show --summary "$T/check" > "$T/handover.out" 2>&1
+check "$?" "2" "handover evidence flags are refused on other verbs"
 next_tip() { git -C "$W" commit -q --allow-empty -m "$1"; }
 
 # claude: snapshots what it finds at its start, then plays STUB_RUN — reply with STUB_REPLY's text and
@@ -66,6 +90,7 @@ next_tip() { git -C "$W" commit -q --allow-empty -m "$1"; }
 # made every reply run wait out DISPATCH_START_WAIT and end "never started" (3 s a run, 27 runs)
 cat > "$T/claude" <<EOF
 #!/bin/bash
+[ -z "\${STUB_START_DELAY:-}" ] || sleep "\$STUB_START_DELAY"
 echo "claude \$*" >> "$T/claude.calls"; env > "$T/claude.env"
 sid=; prev=; for a in "\$@"; do [ "\$prev" = --session-id ] && sid=\$a; prev=\$a; done
 gd=\$(git rev-parse --absolute-git-dir)
@@ -85,8 +110,12 @@ case "\${STUB_RUN:-reply}" in
   busy)  printf '{"sessionId":"%s","status":"busy","statusUpdatedAt":%s}' "\$sid" \$old > "\$rec"
          echo '{"type":"user","message":{"content":"/finish"},"timestamp":"2026-10-15T00:00:00Z"}' > "\$HOME/.claude/projects/x/\$sid.jsonl"
          trap 'printf "{\\"session\\": \\"%s\\"}" "\$sid" > "\$gd/claude/owner.json"; rm -f "\$rec"; exit 0' TERM;;
+  working) printf '{"sessionId":"%s","status":"busy","statusUpdatedAt":%s}' "\$sid" \$old > "\$rec"   # at work, never idle: a progress line, then a tool call
+         { echo '{"type":"user","message":{"content":"/finish"},"timestamp":"2026-10-15T00:00:00Z"}'
+           python3 -c 'import json, sys; print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": open(sys.argv[1]).read()}]}}, separators=(",", ":")))' "\$STUB_REPLY"
+         } > "\$HOME/.claude/projects/x/\$sid.jsonl";;
 esac
-echo \$\$ > "$T/at-ready.\$sid.pid"
+printf '%s\n' \$\$ > "$T/at-ready.\$sid.pid"
 while [ -d "$T" ] && [ \$SECONDS -lt 900 ]; do sleep 0.2; done   # ends with its suite's \$T, or at 15 min: an endless loop outlived every killed suite run (99 on one Mac, 2026-11-05)
 EOF
 cat > "$T/screen" <<EOF
@@ -94,7 +123,7 @@ cat > "$T/screen" <<EOF
 case "\$1" in
   -U) [ "\$2" = -dmS ] || exit 1; shift 3; "\$@" >/dev/null 2>&1 & exit 0;;
   -ls) exit 1;;
-  -S) case "\$*" in *quit*) pkill -TERM -f "run-seed/\${2#*.}.sh" 2>/dev/null;; esac;;
+  -S) case "\$*" in *quit*) pkill -TERM -f "run-seed/\${2#*.}.sh" 2>/dev/null;; esac;;  # cq: pkill-f a stub ends its own run script by name
 esac
 exit 0
 EOF
@@ -114,50 +143,111 @@ def api(method, path, body=None, tok=None, timeout=15):
 EOF
 echo '[]' > "$T/prs.json"
 chmod +x "$T/claude" "$T/screen"
-export DISPATCH_CLAUDE="$T/claude" DISPATCH_SCREEN="$T/screen" DISPATCH_HOST=buildbox DISPATCH_POLL=0.2 DISPATCH_START_WAIT=2 \
+# The stub runs git, cp and Python before it writes its transcript, and the rotation's case exercises a 3 s
+# stand-in startup: two seconds under the CI lanes' load can expire before that setup, losing the model-call
+# and outcome assertions. Allow 20 s; a missing reply is tested by the crash case.
+export DISPATCH_CLAUDE="$T/claude" DISPATCH_SCREEN="$T/screen" DISPATCH_HOST=buildbox DISPATCH_POLL=0.2 DISPATCH_START_WAIT=20 \
        AUTOFINISH_API_STUB="$T/api_stub.py" STUB_API_LOG="$T/api.log" PICKUP_PRS="$T/prs.json"
 LOGS="$HOME/Library/Logs/claude-weekly"; AFLOG="$LOGS/autofinish-$AUTOFINISH_DAY.log"
 field() { python3 -c 'import json, sys; v = json.load(open(sys.argv[1])).get(sys.argv[2]); print("null" if v is None else v)' "$STATE" "$1"; }
-# the runner returns at once; its child records the end: wait for it (up to ~30 s)
-ended() { for _ in $(seq 1 150); do [ "$(field ended 2>/dev/null)" != null ] && [ -n "$(field ended 2>/dev/null)" ] && return 0; sleep 0.2; done; echo "  (no end recorded in 30 s)"; return 1; }
-af() { CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_SESSION_ID=caller "$B/autofinish-run" "$W" "$@"; }
-busy_pid() {   # this session's stub, after its marker, registry and prompt are written
+# The state is written before the final log line: wait for both before asserting either.
+ended() {
+  local sid outcome end
+  sid=$(field session)
+  for _ in $(seq 1 150); do
+    end=$(field ended 2>/dev/null); outcome=$(field outcome 2>/dev/null)
+    if [ -n "$end" ] && [ "$end" != null ] &&
+       grep -F " run repo $BR $outcome " "$AFLOG" 2>/dev/null | grep -qF "session=${sid:0:8} "; then return 0; fi
+    sleep 0.2
+  done
+  echo "  (no complete end recorded for $sid in 30 s)"
+  tail -10 "$AFLOG" 2>/dev/null
+  return 1
+}
+# A process found by pgrep may still be setting up, or belong to the preceding run. The stub
+# names its pid only after its transcript, registry row and signal trap exist. Dispatch's own
+# record must exist too, so its watcher can see an end even if the test signals immediately.
+stub_pid() {
   local sid pid
   sid=$(field session) || return 1
   for _ in $(seq 1 150); do
-    if [ -s "$T/at-ready.$sid.pid" ]; then
+    if [ -s "$T/at-ready.$sid.pid" ] && grep -qs '"title"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json; then
       read -r pid < "$T/at-ready.$sid.pid"
-      if kill -0 "$pid" 2>/dev/null; then echo "$pid"; return 0; fi
+      if [ "$(field session)" = "$sid" ] && [ "$(field ended)" = null ] && kill -0 "$pid" 2>/dev/null; then
+        printf '%s\n' "$pid"; return 0
+      fi
+      break
     fi
     [ "$(field ended 2>/dev/null)" = null ] || break
     sleep 0.2
   done
   echo "  FAIL busy session $sid did not become ready" >&2
-  cat "$T/out" >&2
-  tail -30 "$HOME/Library/Logs/claude-weekly/$AUTOFINISH_DAY-dispatch-finish-demo.log" >&2
+  cat "$T/stub-start.out" >&2 2>/dev/null
+  tail -30 "$HOME/Library/Logs/claude-weekly/$AUTOFINISH_DAY-dispatch-finish-demo.log" >&2 2>/dev/null
   return 1
+}
+af() { CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_SESSION_ID=caller "$B/autofinish-run" "$W" "$@"; }
+start_stub() {
+  local rc=0
+  af "$@" > "$T/stub-start.out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then cat "$T/stub-start.out" >&2; return "$rc"; fi
+  stub_pid
 }
 
 echo "a stop: the lock before the start, the state at each stage, the ⚠ on the PR"
 printf 'Ran the check: all pass.\n\n⚠ step 4 — 2 open items before this branch can be finished:\n1. the README row — not recorded anywhere\n2. a test for --x — TODO.md\n\nSAM, THIS SESSION IS WAITING FOR YOU — two open items, above\n' > "$T/stop.txt"
 TIP=$(git -C "$W" rev-parse HEAD)
 start=$(date +%s)
-STUB_REPLY="$T/stop.txt" af --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "started"
-check "$(( $(date +%s) - start <= 15 ))" "1" "  the caller returned once dispatch had spoken, inside the bound (the run's end is the child's)"
-has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window and Remote Control "finish-demo"' "  and said where to watch"
+echo force > "$(cfg_own wharf-runs/start-floor)"
+STUB_REPLY="$T/stop.txt" af --rule A --by sweep --session owner-launch > "$T/out" 2>&1; check "$?" "0" "started"
+rm -f "$(cfg_own wharf-runs/start-floor)"
+has "$T/out" 'started: /finish' "a direct finish starts under a force floor (its one-use finish-pick receipt)"
+# The elapsed call includes preflight, then the configured verdict wait. The positive started assertion
+# above still refuses a not-confirmed result; a valid verdict near 20 s must not fail an earlier 15 s bound.
+check "$(( $(date +%s) - start <= AUTOFINISH_VERDICT_S + 10 ))" "1" "  the caller returned after dispatch spoke, within its verdict window and setup allowance"
+has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window "finish-demo"' "  and said where to watch"
 SID=$(field session)
 ended
+check "$(python3 - "$LOGS/run-seed-runs" "$SID" <<'PY'
+import json, pathlib, sys
+rows = [json.loads(p.read_text()) for p in pathlib.Path(sys.argv[1]).glob("*.json")]
+print(next(r["why"]["session"] for r in rows if r.get("session") == sys.argv[2]))
+PY
+)" "owner-launch" "the launching session reaches the real dispatch run record as why.session"
 S0="$T/at-start.$SID"
 has "$S0.lock" "\"session\": \"$SID\"" "the lock named the session before claude started (P8)"
 has "$S0.bundle" "── context ──" "  the bundle (pickup's context_bundle) was written before the start"
 has "$S0.bundle" "the work" "    with the branch's commits"
+# landing-start-one-branch: the bundle judged every claude/* branch of the repo to print one, 20 to 54 minutes on about
+# 2,000 branches, so the claim went back to the queue before dispatch started (2026-12-20 to 23)
+git init -q -b main "$T/two"
+git -C "$T/two" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$T/two" branch claude/laptop/2026-10-05-other
+git -C "$T/two" worktree add -q -b "$BR" "$T/two-demo" main
+echo work > "$T/two-demo/f"; git -C "$T/two-demo" add f
+git -C "$T/two-demo" -c user.email=t@t -c user.name=t commit -q -m "the work" -m "Prompt: build it"
+cat > "$T/bundle_probe.py" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+l = SourceFileLoader("afr_bundle", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("afr_bundle", l)); l.exec_module(m)
+pk, seen = m.load_bin("pickup"), []
+real, m.load_bin = pk.branch_info, lambda name: pk
+pk.branch_info = lambda root, main, name, *a, **k: (seen.append(name), real(root, main, name, *a, **k))[1]
+text = m.pickup_bundle(m.Tree(sys.argv[2]))
+print(seen == [sys.argv[3]], "── context ──" in text, "the work" in text)
+PY
+check "$(python3 "$T/bundle_probe.py" "$B/autofinish-run" "$T/two-demo" "$BR" 2>&1)" "True True True" \
+  "  and the bundle judges its own branch alone, beside another claude/* branch"
 python3 - "$S0.state" "$SID" "$TIP" > "$T/out" <<'PY'
 import json, sys
 st = json.load(open(sys.argv[1]))
-keys = ["started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate"]
-ok = (list(st) == keys and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
+keys = ["started", "session", "tip", "by", "rule", "window", "account", "ended", "outcome", "pr", "gate", "launched_by"]
+# pre_size: the start's merge base, tip and stamps, kept on disk for a bury or a record after a fast-forward (work-sizing S4);
+# build_source: the commit handed over, and no original_id where nothing names the build (S11)
+ok = (list(st) == keys + ["pre_size", "build_source", "attempt"] and st["build_source"] == {"build_tip": sys.argv[3]} and isinstance(st["pre_size"], dict) and st["session"] == sys.argv[2] and st["tip"] == sys.argv[3] and st["by"] == "sweep"
       and st["rule"] == "A" and st["window"] == "finish-demo" and st["ended"] is None and st["outcome"] is None
-      and st["pr"] is None and st["gate"] is None and st["started"])
+      and st["pr"] is None and st["gate"] is None and st["started"] and st["launched_by"] == "claude-code:owner-launch")
 print("ok" if ok else st)
 PY
 check "$(cat "$T/out")" "ok" "  the state at the start: the contract's keys exactly, ended/outcome/pr/gate null"
@@ -165,17 +255,68 @@ check "$(field outcome)" "stopped" "the state after the end: stopped"
 check "$(field gate)" "G4" "  at G4 (step 4 named in the ⚠ line)"
 check "$(field pr)" "7" "  on the branch's PR"
 check "$(python3 -c 'import json, sys; print(list(json.load(open(sys.argv[1]))))' "$STATE")" \
-      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'base', 'base_tip']" \
-      "  still the contract's keys, and the base and its tip once ended (task-shape S1; no push read: no pushed)"
+      "['started', 'session', 'tip', 'by', 'rule', 'window', 'account', 'ended', 'outcome', 'pr', 'gate', 'launched_by', 'base', 'base_tip', 'hold_cause', 'size_pair', 'band', 'split_band', 'band_version', 'landing_road', 'split_landing_road', 'pre_size', 'build_source', 'attempt']" \
+      "  still the contract's keys, base/tip and work-sizing S4 stamps and the start's pre_size and source once ended (no push read: no pushed)"
+# rcpt [N]: the last N receipts (attempts.py, queue-root-cause S33), a word each, how many tries they are, then the last's fields
+rcpt() { python3 -c '
+import json, sys
+rows = [json.loads(x) for x in open(sys.argv[1])][-int(sys.argv[2]):]
+print(" ".join(":".join([r["event"]] + [r[k] for k in ("outcome", "gate") if r.get(k)]) for r in rows), len({r["attempt"] for r in rows}),
+      *(str(rows[-1].get(k)) for k in sys.argv[3:]))' "$LOGS/attempts.jsonl" "$@" 2>&1; }
+check "$(rcpt 3 kind store by session tip)" "attempt confirmed ended:stopped:G4 1 finish direct sweep $SID $TIP" \
+  "its receipts: one try, confirmed by the session's own watcher, ended at its gate (queue-root-cause S33)"
 has "$T/api.log" '"method": "POST", "path": "/repos/test/repo/issues/7/comments"' "the stop posted as a PR comment through the api"
 has "$T/api.log" '⚠ step 4 — 2 open items' "  carrying the ⚠ block"
 hasnt "$T/api.log" "WAITING FOR YOU" "  without the closing line"
 has "$CD/claude/autofinished" "stopped $BR G4 ⚠ step 4 — 2 open items before this branch can be finished:" "the autofinished line (design section 7)"
 has "$AFLOG" " run repo $BR started session=${SID:0:8}" "the log: the start"
+check "$(grep " run repo $BR started session=${SID:0:8}" "$AFLOG" | grep -c ' by=sweep .* window="finish-demo" actor=sweep — ')" "1" \
+  "  naming who started it, after by= and window= (queue-root-cause S15)"
+cat > "$T/actors.py" <<'PY'
+import importlib.machinery, importlib.util, os, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in af.PRIO_UNATTENDED + (af.ACTOR_ENV, af.SWEEP_ENV):
+    os.environ.pop(n, None)
+def row(**env):
+    os.environ.update(env)
+    try:
+        return {w: af.landing_actor(w) for w in af.BY_WORDS + (af.YARD,)}
+    finally:
+        for n in env:
+            os.environ.pop(n)
+def want(override, typed):
+    return dict(typed=typed, override=override, handed="session", brief="session", yolo="session", dnd="session", yard="session",
+                ship="tick", chain="tick", lander="tick", sweep="sweep", tidy="sweep")
+assert row() == want("person", "person"), row()
+for n in af.PRIO_UNATTENDED:
+    assert row(**{n: "1"}) == want("session", "session"), (n, row(**{n: "1"}))
+assert row(AUTOFINISH_SWEEP="1") == want("sweep", "person"), row(AUTOFINISH_SWEEP="1")
+assert row(AUTOFINISH_SWEEP="1", REGATTA_UNATTENDED="1") == want("sweep", "session")
+assert row(REGATTA_QUEUE_ACTOR="tick") == want("person", "person"), "a caller's ambient word is not the landing's"
+A = types.SimpleNamespace
+assert af.initiator(A(asked=("chain", False, None)), A(by="handed")) == "tick", "a chain relaunch of a hand-over is the tick's"
+assert [af.initiator(A(), A(by="typed", entry_actor=w)) for w in af.ACTORS] == list(af.ACTORS), "a claimed or resumed landing: its entry's"
+assert af.initiator(A(), A(by="typed", entry_actor=None)) == "person", "an entry from before S14: its word's"
+os.environ.update(REGATTA_QUEUE_ACTOR="tick", AUTOFINISH_SWEEP="1")
+two = {"REGATTA_QUEUE_ACTOR", "AUTOFINISH_SWEEP"}
+assert not two & set(af.start_env(A(runlog="/x"))) and two <= set(af.DROP_JOB)
+seen = {}
+af.subprocess = A(run=lambda cmd, **kw: seen.update(kw, cmd=cmd) or A(returncode=0, stdout="queue x: set", stderr=""),
+                  TimeoutExpired=af.subprocess.TimeoutExpired)
+st = {"queue": "fleet:x", "session": "s"}
+assert af.finished_word(st, "stopped", "G3", None) and seen["cmd"][seen["cmd"].index("--actor") + 1] == "session", seen
+assert not two & set(seen["env"]), "a run's own word carries no other's"
+assert "--end-tip" not in seen["cmd"] and af.finished_word(st, "stopped", "G3", None, end_tip="a" * 40) and seen["cmd"][seen["cmd"].index("--end-tip") + 1] == "a" * 40, seen
+assert af.finished_word(st, "died", None, None, actor="sweep") and seen["cmd"][seen["cmd"].index("--actor") + 1] == "sweep", seen
+print("ok")
+PY
+check "$(python3 "$T/actors.py" "$B/autofinish-run" 2>&1 | tail -1)" "ok" "  every --by word's actor, attended or not, the sweep's own override, a claimed landing's, and neither word passed on"
 has "$AFLOG" " run repo $BR stopped gate=G4 pr=#7 session=${SID:0:8}" "  and the end, in <iso> run <repo> <branch> <outcome> form"
 check "$([ -f "$LOCK" ] && echo kept || echo gone)" "gone" "the lock released after the end"
-has "$T/claude.calls" "claude /finish $BR --unattended --session-id $SID --remote-control finish-demo · buildbox --model opus" \
-    "claude: the prompt, the chosen id, Remote Control \"finish-<topic> · <machine>\" (the session name), opus"
+has "$T/claude.calls" "claude /finish $BR --unattended --session-id $SID --model opus" \
+    "claude: the prompt, the chosen id, opus, and no Remote Control (the owner, 2026-12-05)"
+has "$T/claude.calls" "-n finish-demo " "  the session named finish-<topic>"
 has "$T/claude.calls" "--permission-mode auto" "  auto mode"
 for a in "EnterWorktree" "Bash(git:*)" "Agent Bash(./bootstrap.sh --check)"; do
   has "$T/claude.calls" "$a" "  allowed: $a"
@@ -195,14 +336,24 @@ for hold in (None, "ask"):
         if a in ("--allow", "--undeny"):
             print("%s %s %s" % (hold or "-", a, cmd[i + 1]))
 PY
-for r in "~/rg/modules/wharf/libexec/pr*" "python3 ~/rg/modules/keel/bin/keel*" "$HOME/rg/modules/wharf-runs/bin/check*" \
+for r in "~/rg/modules/wharf/libexec/pr*" "~/rg/modules/wharf/libexec/pr rerun-red*" \
+         "python3 $HOME/rg/modules/wharf/libexec/pr rerun-red*" \
+         "~/rg/modules/regatta/bin/regatta pr rerun-red*" \
+         "python3 $HOME/rg/modules/regatta/bin/regatta pr rerun-red*" \
+         "python3 ~/rg/modules/keel/bin/keel*" "$HOME/rg/modules/wharf-runs/bin/check*" \
          "python3 $HOME/rg/modules/wharf/hooks/carried.py*" "~/rg/modules/regatta/bin/regatta which*" \
-         "~/rg/modules/wharf-runs/bin/build-review covers*"; do
+         "~/rg/modules/wharf-runs/bin/build-review covers*" "~/rg/modules/wharf-runs/bin/build-review landing-review*" \
+         "$HOME/rg/modules/helm/bin/ask apply*"; do
   has "$T/rules" "- --allow Bash($r)" "  allowed in the regatta main checkout: $r"
 done
+has "$T/rules" "ask --allow Bash(~/rg/modules/wharf/libexec/pr rerun-red*)" "  held landings keep pr rerun-red allowed too"
+has "$T/rules" "ask --allow Bash(~/rg/modules/regatta/bin/regatta pr rerun-red*)" "  and regatta pr rerun-red on held landings"
+check "$(grep -c -F -- 'regatta/bin/regatta*' "$T/rules") $(grep -c -F -- 'regatta/bin/regatta pr*' "$T/rules")" "0 0" \
+  "  regatta pr is pre-approved for rerun-red alone, never whole (no merge, close or stuck)"
 check "$(grep -c -F -- 'build-review*' "$T/rules") $(grep -c -E -- 'build-review (round|end)\*' "$T/rules")" "0 0" "  build-review by its covers verb, never a build's round or end (TODO.md [second-review] D1-B)"
 for r in "~/rg/modules/wharf-runs/bin/build-review round * --phase finish*" "$HOME/rg/modules/wharf-runs/bin/build-review end * --phase finish*" \
-         "~/rg/modules/wharf-runs/bin/build-review picks*"; do
+         "~/rg/modules/wharf-runs/bin/build-review picks*" "~/rg/modules/wharf-runs/bin/build-review narrow*" \
+         "~/rg/modules/wharf-runs/bin/build-review cap-action * --phase finish*"; do
   has "$T/rules" "- --allow Bash($r)" "  the landing's own loop by its finish phase alone (landing-fixes-in-run): $r"
 done
 check "$(grep -c -- '--allow Bash(.*modules/\*' "$T/rules")" "0" "  no wholesale modules/*/bin/* rule (it pre-approved clock, scope-pass, regatta pr merge)"
@@ -216,14 +367,229 @@ cmd = af.start_cmd(types.SimpleNamespace(branch="b", path="/w", window="finish �
 print(sum(1 for i, a in enumerate(cmd) if a == "--allow" and "modules/" in cmd[i + 1]))
 PY
 )" "0" "  no regatta checkout (a plugin install): no such rule"
+# D3-B of docs/finish-stops-2026-11-30.md: a landing's run is dispatch's finish class, ended at 16 h, not a build's 8;
+# the word, never the hours: those are dispatch's (its header, Limits)
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import importlib.machinery, importlib.util, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+af.common.regatta_root = lambda: None
+cmd = af.start_cmd(types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p"), "sid", hold="ask",
+                   caller_session="owner-launch")
+print(" ".join(cmd[i] + " " + cmd[i + 1] for i, a in enumerate(cmd) if a in ("--life", "--why-session")))
+PY
+)" "--life finish --why-session owner-launch" "a held landing keeps its lifetime class and launching session"
+# built-park-landing (2026-12-10): the build's forced pin (AUTOFINISH_FORCED_LOGIN, dispatch's hand-over) goes to dispatch
+# --start as that login, forced, with its reason; with none the start names no login and picks as before
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import importlib.machinery, importlib.util, os, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+af.common.regatta_root = lambda: None
+t = types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p")
+out = []
+for v in ("claude-a", "", "auto", "a b"):
+    os.environ["AUTOFINISH_FORCED_LOGIN"] = v
+    cmd = af.start_cmd(t, "sid")
+    i = cmd.index("--account") if "--account" in cmd else -1
+    out.append(" ".join(cmd[i:i + 3]) if i >= 0 else "none")
+    out.append(str("--account-why" in cmd and "AUTOFINISH_FORCED_LOGIN" in af.DROP_JOB))
+print("; ".join(out))
+PY
+)" "--account claude-a --force; True; none; False; none; False; none; False" "a forced build's landing starts on its login, forced (--account L --force); anything else names none"
+# the fix round (items F, G, I): the queue's login shape alone (finish_bad's: no `+`, at most 60); an unattended
+# caller's bare AUTOFINISH_FORCED_LOGIN is no owner's word; a person's `--account L --force` sets the pin, refused to an
+# unattended caller, half of the pair, a non-label, or a claimed finish
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+out = []
+for v in ("acct+x", "a" * 61, "a" * 60):
+    os.environ["AUTOFINISH_FORCED_LOGIN"] = v
+    out.append("pin" if af.forced_login() else "none")
+os.environ["AUTOFINISH_FORCED_LOGIN"] = "claude-a"
+os.environ["CLAUDE_UNATTENDED"] = "1"
+out.append("unattended:" + ("pin" if af.forced_login() else "none"))
+os.environ.pop("CLAUDE_UNATTENDED")
+os.environ["SKIPPER_SCOPE"] = "s"   # the skipper scope is unattended too, as forced_flag_refusal reads it (second review)
+out.append("skipper:" + ("pin" if af.forced_login() else "none"))
+os.environ.pop("SKIPPER_SCOPE")
+os.environ.pop("AUTOFINISH_FORCED_LOGIN")
+def flag(acct, force, env=None, queue=None):
+    os.environ.pop("AUTOFINISH_FORCED_LOGIN", None)
+    for k, v in (env or {}).items():
+        os.environ[k] = v
+    try:
+        why = af.forced_flag_refusal(argparse.Namespace(account=acct, force=force, queue=queue))
+    finally:
+        for k in (env or {}):
+            os.environ.pop(k)
+    return "refused" if why else "set " + str(af.forced_login())
+out += [flag("claude-a", True), flag(None, False), flag("claude-a", False), flag(None, True), flag("auto", True),
+        flag("a b", True), flag("claude-a", True, {"REGATTA_UNATTENDED": "1"}), flag("claude-a", True, {"SKIPPER_SCOPE": "s"}),
+        flag("claude-a", True, queue="fleet:k")]
+print("; ".join(out))
+PY
+)" "none; none; pin; unattended:none; skipper:none; set claude-a; set None; refused; refused; refused; refused; refused; refused; refused" "a forced pin: the queue's login shape, never an unattended caller's env; --account L --force a person's only"
+# relaunch-forced-pin (2026-12-15, D1-A of docs/queue-robust-2026-12-15.md: a relaunch is the same landing): each road
+# reads the force from the stop it continues (its record's `forced`, which start_here writes), whoever calls; the limit
+# road and a chain whose pick skips that very login move off it; a claim or a typed start reads none of it here
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+stop = {"session": "s-stop", "outcome": "stopped", "gate": "no-landing", "forced": "claude-a"}
+def road(by, src=stop, **kw):
+    a = argparse.Namespace(by=by, queue=kw.pop("queue", None), road=kw.pop("road", None), skip_login=kw.pop("skip", []),
+                           skip_until=None, skip_always=[])
+    return str(af.relaunch_forced(None, a, src))
+out = ["chain:" + road("chain"), "lander:" + road("lander", road="refinish"), "login-road:" + road("lander", road="login"),
+       "limit-road:" + road("lander", road="limit"), "chain-skips-it:" + road("chain", skip=["claude-a"]),
+       "chain-skips-another:" + road("chain", skip=["claude-b"]), "typed:" + road("typed"), "sweep:" + road("sweep"),
+       "claimed:" + road("chain", queue="fleet:k"), "unforced:" + road("chain", src={"outcome": "stopped"}),
+       "auto:" + road("chain", src=dict(stop, forced="auto")), "bad:" + road("chain", src=dict(stop, forced="a b"))]
+print("; ".join(out))
+PY
+)" "chain:claude-a; lander:claude-a; login-road:claude-a; limit-road:None; chain-skips-it:None; chain-skips-another:claude-a; typed:None; sweep:None; claimed:None; unforced:None; auto:None; bad:None" \
+  "a chain or lander relaunch reads its stop's forced login; the limit road and a chain skipping that login move off it"
+# relaunch-forced-pin's landing review and its fix round (D1-A, 2026-12-15): a run that moved off the force (the limit
+# road, a chain's skip) keeps it as `forced_off` with when that lapses (`forced_off_until`: the limit road's reset as
+# reput_skip reads it, the chain skip's deadline); no relaunch goes back to it before then, and once it has passed the
+# relaunch asks the put to resume it (D2-A), never on this host's record alone; a tombstone's stop (no account) alike
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, importlib.machinery, importlib.util, os, sys, time
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+af.cached_limit_rows = lambda: []   # no registry rows: reput_skip reads the 5-hour span from now
+now = time.time()
+fut, past = int(now) + 3600, int(now) - 60
+off = {"session": "s-off", "outcome": "stopped", "gate": "G1", "account": "claude-b", "forced_off": "claude-a"}
+ran = {"session": "s-ran", "outcome": "stopped", "gate": "no-landing", "account": "claude-a", "forced": "claude-a"}
+def sus(by, src, **kw):
+    a = argparse.Namespace(by=by, queue=kw.pop("queue", None), road=kw.pop("road", None), skip_login=kw.pop("skip", []),
+                           skip_until=kw.pop("until", None), skip_always=[])
+    if af.relaunch_forced(None, a, src):
+        return "carried"
+    login, until, resume = af.suspended_force(None, a, src)
+    u = "none" if until is None else ("future" if until > now else "past")
+    return "%s/%s/%s" % (login, u, "resume" if resume else "held")
+out = ["no-until:" + sus("chain", off), "future:" + sus("chain", dict(off, forced_off_until=fut)),
+       "past:" + sus("lander", dict(off, forced_off_until=past), road="refinish"),
+       "tomb:" + sus("lander", dict(off, account=None, forced_off_until=fut), road="login"),
+       "limit-road:" + sus("lander", dict(off, forced_off_until=past), road="limit"),
+       "chain-skips-it:" + sus("chain", dict(off, forced_off_until=past), skip=["claude-a"], until=fut),
+       "chain-skips-another:" + sus("chain", dict(off, forced_off_until=fut), skip=["claude-b"], until=fut + 10),
+       "ran-limit:" + sus("lander", ran, road="limit"), "ran-skip:" + sus("chain", ran, skip=["claude-a"], until=fut),
+       "ran-on:" + sus("chain", ran), "claimed:" + sus("chain", off, queue="fleet:k"),
+       "unforced:" + sus("chain", {"outcome": "stopped"}), "bad-until:" + sus("chain", dict(off, forced_off_until=True)),
+       "keys:" + str(all(k in af.OPTIONAL_KEYS and k in af.STOP_KEYS for k in ("forced_off", "forced_off_until"))),
+       "contract:" + str(af.contract({"forced_off": "claude-a", "forced_off_until": fut}).get("forced_off_until") == fut)]
+af.cached_limit_rows = lambda: [{"label": "claude-a", "home": "/nowhere/a"}]
+out.append("here:%s/%s" % (af.resume_here("claude-a"), af.resume_here("claude-z")))
+# a row alone is no usable login: each mark dispatch refuses even under --force keeps the force suspended (review item 7)
+for mark in ("logged_out", "login_off", "denied", "login_end_off", "same_as"):
+    af.cached_limit_rows = lambda m=mark: [{"label": "claude-a", "home": "/nowhere/a", m: True}]
+    out.append("%s:%s" % (mark, af.resume_here("claude-a")))
+af.cached_limit_rows = lambda: [{"label": "claude-a", "home": "/nowhere/a", "here": False}]
+out.append("not-here:%s" % af.resume_here("claude-a"))
+# resume_locally settles the ask on a start no put judges (no queue home, or a put the queue did not take: item 3)
+for rows in ([{"label": "claude-a", "home": "/nowhere/a"}], [{"label": "claude-a", "home": "/nowhere/a", "denied": True}]):
+    af.cached_limit_rows = lambda r=rows: r
+    af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_RESUME[0] = None, "claude-a", True
+    af.resume_locally()
+    out.append("local:%s/%s/%s" % (af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_RESUME[0]))
+print("; ".join(out))
+PY
+)" "no-until:claude-a/none/resume; future:claude-a/future/held; past:claude-a/none/resume; tomb:claude-a/future/held; limit-road:claude-a/none/held; chain-skips-it:claude-a/future/held; chain-skips-another:claude-a/future/held; ran-limit:claude-a/future/held; ran-skip:claude-a/future/held; ran-on:carried; claimed:None/none/held; unforced:None/none/held; bad-until:claude-a/none/resume; keys:True; contract:True; here:True/False; logged_out:False; login_off:False; denied:False; login_end_off:False; same_as:False; not-here:False; local:claude-a/None/False; local:None/claude-a/False" \
+  "  a run off the force keeps it with its lapse (forced_off_until): held before it, the put asked once it has passed"
+# the record start_here writes (read from a dry start, contract(st)) on each road that moves off the force: the limit
+# road (start() suspends it with the reset), a claimed limit road (its carried force suspended there, with the reset), a
+# chain skipping it (with the skip deadline); and a carried force recorded as `forced`, nothing suspended beside it
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import argparse, contextlib, importlib.machinery, importlib.util, io, os, sys, time, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "SKIPPER_SCOPE", "AUTOFINISH_FORCED_LOGIN"):
+    os.environ.pop(n, None)
+now = time.time()
+fut = int(now) + 3600
+class Seen(BaseException):
+    pass
+def cap(st):
+    raise Seen(st)
+af.cached_limit_rows = lambda: []
+af.contract = cap
+af.use_account = lambda cfg: None
+af.draw_arm = lambda t: (None, "rotation off: a test")
+af.open_sessions = lambda *a: []
+af.start_cmd = lambda *a, **k: ["dispatch"]
+af.stop_line = lambda t, prev: "no-landing hit your limit"
+af.account_pick = lambda t, cached=False, skip=None: ("claude-b", None, "picked")
+ran = {"session": "s-ran", "outcome": "stopped", "gate": "no-landing", "account": "claude-a", "forced": "claude-a"}
+def record(by, carried=None, **kw):
+    t = types.SimpleNamespace(ladder=(None, None, False, None), path="/w", tip="a" * 40, session="finish · w",
+                              state_dir="/w/claude", branch="b", runlog="/w/log", stop=ran, warm_ended=True,
+                              limit_pick=("claude-b", None, "picked") if kw.get("road") == "limit" else None)
+    a = argparse.Namespace(by=by, road=kw.get("road"), dry=True, queue=kw.get("queue"), merge=False, sent_from=None,
+                           rule="C", session=None, job=None, priority=None, skip_login=kw.get("skip", []),
+                           skip_until=kw.get("until"), skip_always=[])
+    af.FORCE_CARRIED[0] = carried
+    af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = (
+        (None, None, False) if carried or a.queue else af.suspended_force(t, a, ran))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            af.start_here(t, a, None, by, "")
+    except Seen as s:
+        st = s.args[0]
+        u = st.get("forced_off_until")
+        return "%s/%s/%s/%s" % (st.get("account"), st.get("forced"), st.get("forced_off"),
+                                "none" if u is None else ("future" if u > now else "past"))
+    return "no record"
+print("; ".join(["limit:" + record("lander", road="limit"),
+                 "claimed-limit:" + record("lander", carried="claude-a", road="limit", queue="fleet:k"),
+                 "chain-skip:" + record("chain", skip=["claude-a"], until=fut),
+                 "carried:" + record("chain", carried="claude-a")]))
+PY
+)" "limit:claude-b/None/claude-a/future; claimed-limit:claude-b/None/claude-a/future; chain-skip:claude-b/None/claude-a/future; carried:claude-a/claude-a/None/none" \
+  "  start_here records the suspended force with its lapse on the limit road, a claimed limit road and a chain skip"
+check "$(python3 - "$B/autofinish-run" <<'PY'
+import importlib.machinery, importlib.util, os, sys, types
+sp = importlib.util.spec_from_loader("afr", importlib.machinery.SourceFileLoader("afr", sys.argv[1]))
+af = importlib.util.module_from_spec(sp); sp.loader.exec_module(af)
+af.common.regatta_root = lambda: None
+os.environ.pop("AUTOFINISH_FORCED_LOGIN", None)
+os.environ["CLAUDE_UNATTENDED"] = "1"   # the tick or a skipper's session relaunching: the carried force is no env's
+af.FORCE_CARRIED[0] = "claude-a"
+t = types.SimpleNamespace(branch="b", path="/w", window="finish · w", primary="/p")
+cmd = af.start_cmd(t, "sid")
+i = cmd.index("--account") if "--account" in cmd else -1
+out = [" ".join(cmd[i:i + 3]) if i >= 0 else "none", str("forced" in af.OPTIONAL_KEYS and "forced" in af.STOP_KEYS),
+       str(af.contract({"forced": "claude-a"}).get("forced"))]
+af.FORCE_CARRIED[0] = None
+out.append(str(af.forced_login()))
+print("; ".join(out))
+PY
+)" "--account claude-a --force; True; claude-a; None" \
+  "  the carried force reaches dispatch --start under an unattended caller, and the record keeps it (forced) for the next relaunch"
 hasnt "$T/claude.calls" "Bash(true" "  no allow rule for the contract's check: a branch may change it unwatched since D1-A (2026-10-13)"
 sed 's/.*--disallowedTools//' "$T/claude.calls" > "$T/denied"
-has "$T/denied" "Bash(gh:*) Bash(ssh:*) Bash(python3 scripts/deploy.py:*)" "  denied: dispatch's list…"
+has "$T/denied" "Bash(ssh:*) Bash(python3 scripts/deploy.py:*)" "  denied: dispatch's list…"
+has "$T/denied" "Bash(gh pr merge:*)" "  …gh's writes among it (wharf's hooks/run_gh.py; runs-gh-reads, 2026-11-25)…"
+check "$(grep -c -F 'Bash(gh:*)' "$T/denied")" "0" "  …never every gh call"
 hasnt "$T/denied" "git push" "  …minus git push"
 hasnt "$T/denied" "bin/pr" "  …and bin/pr (the ref guards judge them)"
 grep -q '^CLAUDE_CODE_CHILD_SESSION=' "$T/claude.env"; check "$?" "1" "the caller's CLAUDE_CODE_* never reaches the session"
 grep -q '^CLAUDE_CODE_SESSION_ID=caller' "$T/claude.env"; check "$?" "1" "  nor its session id"
 grep -q '^CLAUDE_CONFIG_DIR=' "$T/claude.env"; check "$?" "1" "  CLAUDE_CONFIG_DIR=~/.claude is the default login: unset, or it runs logged out (bin/account's header)"
+has "$AFLOG" "the caller's CLAUDE_CONFIG_DIR, kept: it has no /finish skill, and no account registry here" \
+  "  a dir without the /finish skill is kept, as before, where no pick can answer (no registry here), and the log says so"
 grep -q '^CLAUDE_UNATTENDED=dispatch$' "$T/claude.env"; check "$?" "0" "  CLAUDE_UNATTENDED is dispatch's"
 grep -q '^CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1$' "$T/claude.env"; check "$?" "0" "  background tasks off: dispatch's foreground default reaches the /finish runner"
 
@@ -234,6 +600,12 @@ has "$T/out" "no retry on the same tip" "  saying why"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  and no session starts"
 check "$(field session)" "$SID" "  the state still the stopped run's"
 has "$AFLOG" " run repo $BR refused tip=${TIP:0:7}" "  logged"
+
+if [ "${TEST_AUTOFINISH_START_ONLY:-}" = 1 ]; then
+  [ "$fails" = 0 ] || { echo "$fails FAILED"; exit 1; }
+  echo "startup cases: all ok"
+  exit 0
+fi
 
 echo "a launch read back"
 next_tip "fix the open items"; : > "$T/api.log"
@@ -303,11 +675,41 @@ for p in ("force", "high", None, "low"):
     print(m.fix_round_line(t, {"priority": p}).split("--priority ")[-1].split("`")[0])
 EOF
 check "$(tr '\n' ' ' < "$T/out")" "force high high high " "  fix_round_line: the landing's own force or high, else high"
+python3 - "$B/autofinish-run" <<'EOF' > "$T/out"
+import sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("afr", sys.argv[1]).load_module()
+for t in ("merged #42: Pull Request successfully merged",
+          "merged [regatta#700 (WIP: pr link lint)](https://github.com/o/regatta/pull/700): ok"):
+    print(m.MERGED_RE.search(t).group(1))
+EOF
+check "$(tr '\n' ' ' < "$T/out")" "42 700 " "MERGED_RE reads pr merge's line in both forms: #N, and [repo#N (title)](url) since 2026-11-12"
 next_tip "review stop, worded as the check"; : > "$T/api.log"
 printf '⚠ step 1 — 2 real findings left at the round cap (3 rounds); the check is green\n\nSAM, THIS SESSION IS WAITING FOR YOU — the findings, above\n' > "$T/g1.txt"
 STUB_FINISH=cap STUB_REPLY="$T/g1.txt" af > /dev/null 2>&1; ended
 check "$(field gate)" "G1" "a capped loop whose stop names the check first reads G1"
 has "$T/api.log" "**Do this now** — the fix round" "  and still hands its fix round on: its own loop ended cap (round 2's verifier)"
+
+next_tip "review stop, fixed at the cap"; : > "$T/api.log"
+STUB_FINISH=fixed-at-cap STUB_REPLY="$T/g1r.txt" af > /dev/null 2>&1; ended
+check "$(field outcome)/$(field gate)" "stopped/G1r" "a G1r stop after a loop that ended fixed-at-cap (review-economy S2, D4-B)"
+hasnt "$T/api.log" "**Do this now** — the fix round" "  carries no fix-round line: its narrow round's findings were fixed in the run"
+cat > "$T/findings_left.py" <<'EOF'
+import json, os, sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("afr", sys.argv[1]).load_module()
+t = m.Tree(sys.argv[2])
+f = os.path.join(t.state_dir, m.FINISH_LOOP)
+out = []
+for o in ("held", "cap", "fixed-at-cap", "clean"):
+    with open(f, "w") as h:
+        json.dump({"session": "s9", "phase": "finish", "outcome": o, "ended": 1}, h)
+    out.append("%s=%s" % (o, m.findings_left(t, {"session": "s9"})))
+os.remove(f)   # the cases after this one read the record the stub writes, or none
+print(" ".join(out))
+EOF
+check "$(python3 "$T/findings_left.py" "$B/autofinish-run" "$W")" "held=True cap=True fixed-at-cap=False clean=False" \
+  "  findings_left: held and cap alone, so G1r's fix round and lander round run for the held case"
 
 echo "a launch whose number nobody read: no #None"
 next_tip "launch, no number"; : > "$T/api.log"
@@ -371,9 +773,9 @@ af --dry > "$T/out" 2>&1; check "$?" "0" "  an old record's gate not-launched re
 
 echo "a fake SIGTERM end: the session ended by SIGTERM, leaving its lock behind (R29)"
 next_tip "term"; : > "$T/claude.calls"
-STUB_RUN=busy DISPATCH_START_WAIT=20 af > "$T/out" 2>&1; r=$?
-check "$r" "0" "the busy run starts"; [ "$r" = 0 ] || cat "$T/out"
-CP=$(busy_pid) || exit 1
+CP=$(STUB_RUN=busy DISPATCH_START_WAIT=20 start_stub); r=$?
+check "$r" "0" "the busy stub and dispatch record are ready for this session"
+[ -n "$CP" ] || exit 1
 kill -TERM "$CP"
 ended
 check "$([ -f "$LOCK" ] && echo kept || echo gone)" "gone" "the lock the dead session left is gone after the end"
@@ -398,9 +800,9 @@ next_tip "waiter, live"; : > "$T/claude.calls"
 # Readiness, not a flat sleep or a process-name match: on a loaded runner the stub can still be
 # starting then, and the suite's usual two-second start deadline can end it before this SIGTERM.
 # Exercise that ordering with a startup longer than both old waits; hang cases keep their short deadline.
-STUB_RUN=busy STUB_MARK=1 STUB_READY_DELAY=3 DISPATCH_START_WAIT=20 af > "$T/out" 2>&1; r=$?
-check "$r" "0" "the delayed busy run starts"; [ "$r" = 0 ] || cat "$T/out"
-CP=$(busy_pid) || exit 1
+CP=$(STUB_RUN=busy STUB_MARK=1 STUB_READY_DELAY=3 DISPATCH_START_WAIT=20 start_stub); r=$?
+check "$r" "0" "the delayed busy stub and dispatch record are ready for this session"
+[ -n "$CP" ] || exit 1
 # the waiter: its pid in autofinish-waiter.json (an exec'd `autofinish-run waiter` since waiter-fork-crash,
 # 2026-11-03: no process keeps the runner's own command line)
 # this run's file, never the last case's: its session is the one the run's state names
@@ -427,10 +829,94 @@ for path in pathlib.Path(sys.argv[1]).glob("*.json"):
         print(rec.get("end_reason"))
 PY
 check "$(cat "$T/end.reason")" "ended with its autofinish waiter" "  this session's dispatch record says why it ended"
+# waiter-end-lock (2026-12-24): the watcher's locked write reads the record, works, then saves its copy. The waiter's
+# mark waits for it; written in between, it was lost and the end read "claude exited by itself" (two landings red in one evening)
+check "$(python3 - "$B/autofinish-run" "$T/lock.json" <<'PY' 2>&1
+import importlib.machinery, importlib.util, json, sys, threading, time
+def load_file(name, path):
+    ld = importlib.machinery.SourceFileLoader(name, path)
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, ld))
+    ld.exec_module(m)
+    return m
+afr, path = load_file("afr_lock", sys.argv[1]), sys.argv[2]
+rc = afr.load_bin("dispatch-rc")
+json.dump({"session": "s-lock"}, open(path, "w"))
+rc.same, rc.end_session, rc.finish = (lambda st: True), (lambda st, **k: True), (lambda *a, **k: None)
+afr.load_bin, afr.run_record = (lambda name: rc), (lambda sid: (path, None))
+held = threading.Event()
+def watcher():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur["attempt"] = "confirmed"
+        rc.save(path, cur)
+t = threading.Thread(target=watcher)
+t.start()
+held.wait(10)
+live = afr.end_live_run("s-lock")
+t.join()
+cur = rc.load(path)
+print(live, cur.get("ending"), cur.get("attempt"))
+# the run ends its own way while the waiter waits on the lock: the waiter neither marks it nor ends it
+json.dump({"session": "s-lock"}, open(path, "w"))
+held.clear()
+def own_end():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur.update(ended=1, end_reason="claude exited by itself")
+        rc.save(path, cur)
+t = threading.Thread(target=own_end)
+t.start()
+held.wait(10)
+live = afr.end_live_run("s-lock")
+t.join()
+cur = rc.load(path)
+print(live, cur.get("ending"), cur.get("end_reason"))
+PY
+)" "True ended with its autofinish waiter confirmed
+False None claude exited by itself" "  a write the watcher has under way keeps the waiter's reason, and its own; a run that ended meanwhile gets no mark"
+# the other way round: the watcher's first save (its pid) waits for a write under way, and neither drops the other's
+check "$(python3 - "$B/dispatch-rc" "$T/lock-watch.json" <<'PY' 2>&1
+import importlib.machinery, importlib.util, json, os, sys, threading, time
+ld = importlib.machinery.SourceFileLoader("rc_lock", sys.argv[1])
+rc = importlib.util.module_from_spec(importlib.util.spec_from_loader("rc_lock", ld))
+ld.exec_module(rc)
+path = sys.argv[2]
+json.dump({"session": "s-lock"}, open(path, "w"))
+class Saved(Exception):
+    pass
+def stop_here(**k):
+    raise Saved   # the first step after the save: the watch itself never starts
+rc.proc_start_settled, rc.publish_slots = (lambda pid: "start"), stop_here
+held = threading.Event()
+def ender():
+    with rc.record_lock(path):
+        cur = rc.load(path)
+        held.set()
+        time.sleep(1)
+        cur["ending"] = "ended by hand"
+        rc.save(path, cur)
+t = threading.Thread(target=ender)
+t.start()
+held.wait(10)
+try:
+    rc.watch(path)
+except Saved:
+    pass
+t.join()
+cur = rc.load(path)
+print(cur.get("ending"), cur.get("watcher") == os.getpid())
+PY
+)" "ended by hand True" "  the watcher's first save and a write under way both keep their marks"
 
 echo "a lock held by a session at work is never taken (review, 2026-10-05)"
 next_tip "locks"
-sleep 300 & HOLDER=$!; trap 'kill $HOLDER 2>/dev/null; rm -rf "$T"' EXIT
+# Slow runs can spend more than five minutes on these dry starts. Keep the holder
+# alive for the group, with an hour bound and cleanup both here and on early exit.
+sleep 3600 & HOLDER=$!; trap 'kill $HOLDER 2>/dev/null; rm -rf "$T"' EXIT
 H=4f1e0000-0000-4000-8000-000000000000
 mkdir -p "$HOME/.claude/sessions"
 holder() { # holder <status> <seen-ago-s> [handover]: session H live in the registry with that status, and owning the lock
@@ -447,6 +933,177 @@ af --dry > "$T/out" 2>&1; check "$?" "3" "  handed over but busy (its last turn 
 holder busy 60
 af --dry > "$T/out" 2>&1; check "$?" "3" "the lock's session is live and busy: refused, whoever calls (the sweep here)"
 has "$T/out" "held by session ${H:0:8}, live and busy" "  saying whose and why"
+htr() { # htr <cwd> [path]: H's transcript, its newest entry at that cwd; with a path, a tool call naming it just now
+  mkdir -p "$CLAUDE_CONFIG_DIR/projects/fixture"
+  printf '{"type": "user", "cwd": "%s", "message": {"role": "user", "content": "go on"}}\n' "$1" > "$CLAUDE_CONFIG_DIR/projects/fixture/$H.jsonl"
+  [ -z "${2:-}" ] || printf '{"type": "assistant", "cwd": "%s", "timestamp": "%s", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "check %s"}}]}}\n' \
+    "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" >> "$CLAUDE_CONFIG_DIR/projects/fixture/$H.jsonl"; }
+htr "$T/elsewhere"; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "busy, but gone to other work (its transcript outside, no write here for 45 min): taken (overhead-roi S1's 4 h, 2026-11-19)"
+holder busy 600
+af --dry > "$T/out" 2>&1; check "$?" "3" "  gone, but it wrote here 10 min ago (a background subagent under its id): refused"
+holder shell 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  gone, but shell (a background command, maybe in this worktree, writes no clock): refused"
+htr "$T/elsewhere" "$W"; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  its cwd outside, but a tool call just named the worktree (work on it by path): refused"
+htr "$T/elsewhere" "~acct-a/elsewhere/${W#"$R"/}/docs"; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  …named home-relative (~acct-a/…, its last three parts match any spelling): refused"
+htr "$T/elsewhere" "$W-2"; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  …a sibling worktree named alike (demo-2) is not this one: taken"
+# htc <min> <kind>: H's transcript, its cwd outside at the end, one call naming $W <min> minutes old — kind: yes (its
+# result then), no (none yet), bg (run_in_background, no end), bg-ended (its end 45 min ago, as the CLI queues it: an
+# attachment), moved (a foreground call the CLI moved to the background, no end), late (its result 1 min ago), inside
+# (a relative background call made from inside $W, no end), prompt (no call: a user prompt naming $W just now), blob (yes,
+# then the CLI's stampless api-request-blob copies of the call and its result), stopped (inside, then a TaskStop of its
+# task 45 min ago), queued (no call: a prompt naming $W typed mid-turn, queued as an attachment, just now), quoted (yes,
+# its output quoting the CLI's background words), monitor (a Monitor naming $W, no end), async (an Agent briefed with $W
+# that the CLI launched async, no end), stall (inside, then a status-less notice naming its task), unconfirmed (inside,
+# then a TaskStop the CLI could not confirm), sibling (no result yet: a `cd ../<topic>` from a sibling worktree),
+# period (no call: a queued prompt naming $W at a sentence's end), interim (async, then an interim `completed` for an agent
+# that "is waiting on" its own work), async-ended (async, then its final notice), quoted-note (monitor, then a finished
+# `git log` whose output quotes a final notice for its task), two-blocks (inside, then one queued row holding its
+# status-less notice beside another task's final one), sync-agent (an Agent briefed with $W that ran in the foreground
+# and finished: its result carries an agentId)
+htc() {
+  python3 "$T/htc.py" "$CLAUDE_CONFIG_DIR/projects/fixture/$H.jsonl" "$T/elsewhere" "$W" "$1" "$2"; }
+cat > "$T/htc.py" <<'PY'
+import datetime, json, sys, time
+p, cwd, w, mins, kind = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
+st = lambda m: datetime.datetime.fromtimestamp(time.time() - 60 * m, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+at = w if kind == "inside" else cwd
+inp = {"command": "bash tests/check.sh" if kind == "inside" else "bash " + w + "/tests/check.sh"}
+if kind in ("stopped", "stall", "unconfirmed"):
+    at, inp = w, {"command": "bash tests/check.sh"}
+if kind == "sibling":
+    at, inp = w + "-2", {"command": "cd ../" + w.rsplit("/", 1)[1] + " && bash tests/check.sh"}
+if kind in ("interim", "async-ended", "sync-agent"):
+    kind, sub = ("sync" if kind == "sync-agent" else "async"), kind
+elif kind in ("quoted-note", "two-blocks"):
+    kind, sub = ("monitor" if kind == "quoted-note" else "inside"), kind
+else:
+    sub = kind
+if kind == "inside":
+    at, inp = w, {"command": "bash tests/check.sh"}
+name = {"monitor": "Monitor", "async": "Agent", "sync": "Agent"}.get(kind, "Bash")
+if kind == "monitor":
+    inp = {"command": "tail -f " + w + "/log", "persistent": True}
+if kind in ("async", "sync"):
+    inp = {"prompt": "Review the worktree " + w + ", base main"}
+if kind in ("bg", "bg-ended", "inside", "stopped", "stall", "unconfirmed"):
+    inp["run_in_background"] = True
+rows = []
+if kind not in ("prompt", "queued", "period"):
+    rows.append({"type": "assistant", "cwd": at, "timestamp": st(mins), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "tu1", "name": name, "input": inp}]}})
+if kind not in ("no", "prompt", "queued", "sibling", "period"):
+    text = {"monitor": "Monitor started (task bm4q8r2xz, persistent — runs until TaskStop or session end)",
+            "async": "Async agent launched successfully.", "sync": "Review done: no findings.",
+            "moved": "Command did not complete within its 120s timeout and was moved to the background (ID: bk7f3a9zq)",
+            "quoted": "1036:BG words: moved to the background, running in background"}.get(
+        kind, "Command running in background with ID: bk7f3a9zq" if "run_in_background" in inp else "ok")
+    r = {"type": "user", "cwd": at, "timestamp": st(1 if kind == "late" else mins),
+         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1", "content": text}]}}
+    if text.startswith("Command"):
+        r["toolUseResult"] = {"backgroundTaskId": "bk7f3a9zq"}
+    if kind == "monitor":
+        r["toolUseResult"] = {"taskId": "bm4q8r2xz", "persistent": True, "timeoutMs": 0}
+    if kind == "async":
+        r["toolUseResult"] = {"status": "async_launched", "agentId": "a9f8e7d6c5"}
+    if kind == "sync":
+        r["toolUseResult"] = {"status": "completed", "agentId": "a9f8e7d6c5"}
+    rows.append(r)
+note = lambda tid, rest: "<task-notification><task-id>" + tid + "</task-id>" + rest + "</task-notification>"
+if sub in ("interim", "async-ended"):
+    rows.append({"type": "attachment", "timestamp": st(45), "attachment": {"type": "queued_command", "prompt": note(
+        "a9f8e7d6c5", "<status>completed</status><summary>Agent \"Review\" " + (
+            "is waiting on its own background work" if sub == "interim" else "completed") + "</summary>")}})
+if sub == "quoted-note":
+    rows.append({"type": "assistant", "cwd": cwd, "timestamp": st(45), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "tu3", "name": "Bash", "input": {"command": "git log -3"}}]}})
+    rows.append({"type": "user", "cwd": cwd, "timestamp": st(45), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "tu3", "content": "Prompts (oldest first):\n> " + note(
+            "bm4q8r2xz", "<status>completed</status>")}]}})
+if sub == "two-blocks":
+    rows.append({"type": "attachment", "timestamp": st(45), "attachment": {"type": "queued_command", "prompt":
+        note("bk7f3a9zq", "<summary>new output</summary>") + "\n" + note("bq0ther99", "<status>completed</status>")}})
+if kind == "blob":
+    rows += [{"type": "api-request-blob", "message": dict(x["message"])} for x in list(rows)]
+if kind == "stopped":
+    rows.append({"type": "assistant", "cwd": at, "timestamp": st(45), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "tu2", "name": "TaskStop", "input": {"task_id": "bk7f3a9zq"}}]}})
+    rows.append({"type": "user", "cwd": at, "timestamp": st(45), "toolUseResult": {"task_id": "bk7f3a9zq", "task_type": "local_bash"},
+                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu2",
+                 "content": "Successfully stopped task: bk7f3a9zq (bash tests/check.sh)"}]}})
+if kind == "stall":
+    rows.append({"type": "attachment", "timestamp": st(45), "attachment": {"type": "queued_command", "prompt":
+        "<task-notification><task-id>bk7f3a9zq</task-id><tool-use-id>tu1</tool-use-id><summary>appears to be waiting for interactive input</summary></task-notification>"}})
+if kind == "unconfirmed":
+    rows.append({"type": "assistant", "cwd": at, "timestamp": st(45), "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "tu2", "name": "TaskStop", "input": {"task_id": "bk7f3a9zq"}}]}})
+    rows.append({"type": "user", "cwd": at, "timestamp": st(45), "toolUseResult": {"task_id": "bk7f3a9zq", "task_type": "local_bash"},
+                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu2",
+                 "content": "Task bk7f3a9zq may still be running: the machine that runs it did not confirm the stop"}]}})
+if kind == "period":
+    rows.append({"type": "attachment", "timestamp": st(1), "attachment": {"type": "queued_command", "prompt": "now finish " + w + "."}})
+if kind == "queued":
+    rows.append({"type": "attachment", "timestamp": st(1), "attachment": {"type": "queued_command", "prompt": "now finish " + w}})
+if kind == "bg-ended":
+    rows.append({"type": "attachment", "timestamp": st(45), "attachment": {"type": "queued_command", "prompt":
+        "<task-notification><task-id>bk7f3a9zq</task-id><tool-use-id>tu1</tool-use-id><status>completed</status></task-notification>"}})
+rows.append({"type": "user", "cwd": cwd, "timestamp": st(1 if kind == "prompt" else 2), "message": {"role": "user",
+             "content": "land " + w if kind == "prompt" else "go on"}})
+open(p, "w").write("".join(json.dumps(r) + "\n" for r in rows))
+PY
+htc 50 yes; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  a call naming it 50 min ago, finished: taken"
+htc 50 no; holder waiting 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a call naming it 50 min ago with no result yet (a permission prompt still open): refused"
+htc 50 bg; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a background call naming it 50 min ago whose task never reported its end: refused"
+htc 60 bg-ended; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  …and once its task-notification came, queued as an attachment 45 min ago: taken"
+htc 50 moved; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a foreground call the CLI moved to the background, no end yet: refused (the round-3 review, 2026-11-21)"
+htc 50 late; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a call naming it 50 min ago whose result came 1 min ago: refused (recent by its result)"
+htc 60 inside; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a relative background call made from inside it, no end yet, then a cd out: refused"
+htc 0 prompt; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a prompt naming it a minute ago, no call yet: refused"
+htc 50 blob; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  …a finished call 50 min old beside the CLI's stampless api-request-blob copies: taken (the landing review, 2026-11-21)"
+htc 60 stopped; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  a background call made from inside it whose task was stopped (TaskStop) 45 min ago: taken"
+htc 0 queued; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a prompt naming it typed mid-turn (a queued_command attachment) a minute ago: refused"
+htc 50 quoted; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  a finished call 50 min old whose output quotes the CLI's background words: taken"
+htc 60 monitor; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a Monitor naming it 60 min ago, never stopped: refused (round 2 of the landing review, 2026-11-21)"
+htc 60 async; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  an Agent briefed with it that the CLI launched async 60 min ago, no end: refused"
+htc 60 stall; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a background call from inside it whose only notice is a status-less stall: refused"
+htc 300 unconfirmed; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  …and one whose TaskStop the CLI could not confirm: refused"
+htc 50 sibling; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a call from a sibling worktree naming it as ../<topic>, no result yet: refused"
+htc 0 period; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a queued prompt naming it at a sentence's end (a closing period): refused"
+htc 60 interim; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  an async Agent whose only notice is an interim completed (is waiting on its own work): refused (the landing review, 2026-11-22)"
+htc 60 async-ended; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  …and once its final notice came, 45 min ago: taken"
+htc 60 quoted-note; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a Monitor whose final notice only a tool's output quotes (a git log): refused"
+htc 60 two-blocks; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  a background task whose status-less notice shares a row with another task's final one: refused"
+htc 50 sync-agent; holder busy 2700
+af --dry > /dev/null 2>&1; check "$?" "0" "  an Agent briefed with it that ran in the foreground and finished 50 min ago (its agentId no background): taken"
+htr "$W/sub"; holder busy 2700
+af --dry > "$T/out" 2>&1; check "$?" "3" "  its transcript inside the worktree: refused, however old the write"
+rm -f "$CLAUDE_CONFIG_DIR/projects/fixture/$H.jsonl"
+af --dry > "$T/out" 2>&1; check "$?" "3" "  no transcript to read: refused (an unknown cwd is never gone)"
 holder waiting 60
 af --dry > "$T/out" 2>&1; check "$?" "3" "  live and waiting on a dialog: refused too"
 has "$T/out" "live and waiting" "    (the live-session rule, not the typed one)"
@@ -460,6 +1117,9 @@ af --dry --by typed --session caller-0000-4000-8000-000000000000 > /dev/null 2>&
 holder idle 7300; rm "$HOME/.claude/sessions/holder.json"
 af --dry --by typed --session caller-0000-4000-8000-000000000000 > /dev/null 2>&1; check "$?" "0" "  an expired one does not"
 rm -f "$LOCK"
+kill "$HOLDER" 2>/dev/null
+wait "$HOLDER" 2>/dev/null
+trap 'rm -rf "$T"' EXIT
 
 echo "one start at a time: autofinish.json.lock (O_EXCL), around the refusals and the writes"
 SL="$GD/claude/autofinish.json.lock"
@@ -490,6 +1150,7 @@ has "$T/out" "rc=1" "the detach failed: exit 1"
 check "$(cmp -s "$LOCK" "$T/lock.before" && echo restored || echo changed)" "restored" "  the previous lock restored, byte for byte"
 check "$(field outcome)/$(field gate)" "never-started/refused" "  the state ended never-started at refused: nothing ran"
 check "$([ -f "$SL" ] && echo kept || echo gone)" "gone" "  the start lock freed"
+check "$(rcpt 2 end_tip)" "attempt failed:detach:waiter 1 $(git -C "$W" rev-parse HEAD)" "  its receipts: a try that never ran, once"
 af --dry > /dev/null 2>&1; check "$?" "0" "  and that tip may start again"
 rm -f "$LOCK"
 python3 - "$B/autofinish-run" "$W" <<'EOF' > /dev/null 2>&1
@@ -589,11 +1250,13 @@ has "$T/gone.log" "TypeError" "  and its traceback is in the run's log"
 echo "the login: picked at start from the account pool (work-account E5, 2026-10-08)"
 ln -s "$T" "$HOME/projects"   # bin/account names a repo by its path under ~/projects: $T/repo is "repo"
 mkdir -p "$HOME/.acct-c"
+# each login dir holds the /finish skill: a landing's pick skips one without it, and a kept dir without it is picked off
+for d in "$HOME/.acct-c" "$HOME/.claude"; do mkdir -p "$d/skills/finish"; : > "$d/skills/finish/SKILL.md"; done
 # pool <repos acct-a's tenant holds, off acct-c> <acct-c 5h> <acct-a 5h>: both rows read just now, so no probe runs
 # (a deny list on acct-c until deny-drift, 2026-11-03: tenancy routes, nothing bans)
 pool() {
   python3 - "$T/accounts.json" "$HOME" "$@" <<'EOF'
-import json, sys, time
+import json, os, sys, time
 f, home, held, i5, d5 = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
 reg = {"accounts": [
     {"label": "acct-c", "home": home + "/.acct-c", "rules": {"window_max": 50}},
@@ -603,12 +1266,35 @@ if held:
     reg["tenants"] = {"own": {"repos": held}}
 json.dump(reg, open(f, "w"))
 now = time.time()
+# each home signed in (lighthouse's login guard: account never picks a home with no login), by uuid alone: the
+# logins file describes no row, so no e-mail is compared and the primary is judged as before
+for d in (home + "/.acct-c", home + "/.claude"):
+    cj = home + "/.claude.json" if d == home + "/.claude" else d + "/.claude.json"
+    try:   # merged in: the file keeps what trust-projects wrote there
+        cur = json.load(open(cj))
+    except (OSError, ValueError):
+        cur = {}
+    cur = cur if isinstance(cur, dict) else {}
+    cur["oauthAccount"] = {"accountUuid": "u-" + d.rsplit("/", 1)[1].strip(".")}
+    # and the suite's repo trusted there, its external-imports dialog answered: with no .claude.json, dispatch-rc's
+    # `trusted` read "can't tell" as trusted
+    repo = os.path.join(os.path.dirname(home), "repo")
+    for r in {repo, os.path.realpath(repo)}:
+        cur.setdefault("projects", {}).setdefault(r, {}).update(
+            {"hasTrustDialogAccepted": True, "hasClaudeMdExternalIncludesWarningShown": True})
+    json.dump(cur, open(cj, "w"))
+    json.dump({"claudeAiOauth": {"accessToken": "t"}}, open(d + "/.credentials.json", "w"))
 for d, fh in ((home + "/.acct-c", i5), (home + "/.claude", d5)):
+    try:
+        os.unlink(d + "/exhaustion.jsonl")
+    except OSError:
+        pass
     json.dump({"at": now, "limits": {"five_hour": fh, "seven_day": 6, "five_hour_resets": now + 3600,
                                      "seven_day_resets": now + 86400, "locked": []}}, open(d + "/usage-probe.json", "w"))
 EOF
 }
-export ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_CLAUDE=false
+echo '{"logins": {}}' > "$T/logins.json"
+export ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_CLAUDE=false ACCOUNT_LOGINS="$T/logins.json"
 # the sweep's launchd job: no login of its own in the env
 afp() { env -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_SESSION_ID=caller "$B/autofinish-run" "$W" "$@"; }
 # afl <dir> <token> …: a caller with these login variables ("" leaves one out)
@@ -646,11 +1332,40 @@ check "$rc" "0" "a caller on the default login, cooling down, behind an eligible
 ended
 check "$(field account)" "acct-c" "  is not kept either: its row is read by its home, not from pick's skipped"
 has "$AFLOG" "acct-a is cooling down, so picked" "  the log line names the default row"
+next_tip "pool: explicit, not signed in"; pool '[]' 10 10
+python3 -c 'import json,sys; f=sys.argv[1] + "/.claude.json"; d=json.load(open(f)); d.pop("oauthAccount"); json.dump(d, open(f, "w"))' "$HOME/.acct-c"
+STUB_REPLY="$T/stop.txt" afl "$HOME/.acct-c" "" --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a caller whose own login the login guard refuses (not signed in)"
+ended
+check "$(field account)" "acct-a" "  is not kept: the pick moves it, as off a lock (the build review, 2026-11-08)"
+grep -q '^CLAUDE_CONFIG_DIR=' "$T/claude.env"; check "$?" "1" "  the default dir: CLAUDE_CONFIG_DIR unset"
+next_tip "pool: explicit, login ends"; pool '[]' 10 10
+# lighthouse's login end (orca-logins S2): the home's record says its sign-in ends in 3 h, under login_min_left's 6 h
+le_rec() { python3 -c 'import json,os,sys,time; f=os.path.join(os.environ["HOME"], ".acct-c", "login-ends.json")
+if sys.argv[1] == "rm":
+    os.path.exists(f) and os.unlink(f)
+else:
+    json.dump({"at": int(time.time()), "ends": int(time.time()) + 10800, "answered": True, "why": None, "seat": ["u-acct-c", None]}, open(f, "w"))' "$1"; }
+le_rec put
+STUB_REPLY="$T/stop.txt" afl "$HOME/.acct-c" "" --rule A --by sweep > "$T/out" 2>&1; rc=$?; le_rec rm; unset -f le_rec
+check "$rc" "0" "a caller whose own login ends within login_min_left"
+ended
+check "$(field account)" "acct-a" "  is not kept: a landing would outlive it, so the pick moves it (round 2's review)"
 next_tip "pool: explicit, parked"; pool '[]' 10 10
 python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d["accounts"][0]["enabled"]=False; json.dump(d, open(f, "w"))' "$T/accounts.json"
 STUB_REPLY="$T/stop.txt" afl "$HOME/.acct-c" "" --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a caller on a parked row (enabled: false)"
 ended
 check "$(field account)" "acct-a" "  is not kept: the pick moves it"
+next_tip "pool: explicit, no finish skill"; pool '[]' 10 10
+(cd "$HOME/.acct-c" && mv skills skills.away)
+STUB_REPLY="$T/stop.txt" afl "$HOME/.acct-c" "" --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a caller whose own login dir has no /finish skill (a node's login made after boot)"
+ended
+check "$(field account)" "acct-a" "  is not kept: 'Unknown command: /finish' there, so the pick moves it"
+has "$AFLOG" "acct-c has no /finish skill, so picked" "  and the start's log line says why"
+next_tip "pool: no finish skill, no caller's dir"; pool '[]' 10 10
+STUB_REPLY="$T/stop.txt" afp --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "the sweep's pick, acct-c first in the walk without the skill"
+ended
+check "$(field account)" "acct-a" "  passes it over for the next row (account pick --for finish)"
+(cd "$HOME/.acct-c" && mv skills.away skills)
 next_tip "pool: explicit default"; pool '[]' 10 10
 STUB_REPLY="$T/stop.txt" afl "$HOME/.claude" "" --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a caller with CLAUDE_CONFIG_DIR=~/.claude"
 ended
@@ -699,8 +1414,8 @@ cp "$STATE" "$T/state.before"
 af --dry > "$T/out" 2>&1; check "$?" "0" "--dry exits 0"
 has "$T/out" "would write $STATE" "  names the state it would write"
 has "$T/out" "would write $LOCK: session" "  and the lock"
-has "$T/out" "exec env REGATTA_UNATTENDED=dispatch CLAUDE_UNATTENDED=dispatch" "  dispatch's dry run: the runner's exec line, the marker under both names (vendor-fence)"
-has "$T/out" "--remote-control finish-demo\\ ·\\ buildbox" "  with the whole claude command line"
+has "$T/out" "env REGATTA_UNATTENDED=dispatch CLAUDE_UNATTENDED=dispatch" "  dispatch's dry run: the runner command carries the marker under both names (vendor-fence)"
+has "$T/out" "-n finish-demo " "  with the whole claude command line"
 check "$(wc -c < "$T/claude.calls" | tr -d ' ')" "0" "  starts nothing"
 check "$(cmp -s "$STATE" "$T/state.before" && echo same || echo changed)" "same" "  writes no state"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "free" "  takes no lock"
@@ -892,7 +1607,7 @@ has "$T/out" "ended stopped at G4, not stopped by the network — no chain relau
 printf 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)\n' > "$T/net.txt"
 next_tip "chain: a network stop"; NTIP=$(git -C "$W" rev-parse HEAD)
 # Establish the stop before testing the chain policy. An initial never-started/refused caused
-# nine downstream failures (TODO.md [dispatch-fetch-race]). Retry only dispatch's confirmed pre-start
+# nine downstream failures (issue [dispatch-fetch-race]). Retry only dispatch's confirmed pre-start
 # refusal (5) on this tip, at most twice. A start or an unconfirmed start returns 0: wait for it
 # without starting another. Every refusal keeps its original words in the suite's output.
 net_rc=5
@@ -930,9 +1645,11 @@ af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "a no-landing stop that is a
 has "$T/out" "no network, sleep or usage-limit stop" "  saying so"
 echo "  a login's usage limit is relaunched as a network stop is (queue-followthrough, 2026-11-01)"
 printf "You've hit your 5-hour limit · resets 9:20pm (America/Los_Angeles)\n" > "$T/limit.txt"
-next_tip "chain: a usage-limit stop"; LTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"
+next_tip "chain: a usage-limit stop"; LTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"; : > "$T/api.log"
 STUB_REPLY="$T/limit.txt" af --rule D --by sweep > /dev/null 2>&1; ended
 check "$(field outcome)/$(field gate)" "stopped/no-landing" "a usage-limit stop: stopped at no-landing"
+has "$T/api.log" "A login's usage limit stopped it, not the branch" "  its PR comment says a login stopped it (P4)"
+hasnt "$T/api.log" "Nothing retries on this tip" "    never the plain stop's words"
 af --dry > "$T/out" 2>&1; check "$?" "3" "  every other caller: no retry on the same tip, as before"
 # no login has room: the pick refuses before any session (count_chain runs after it), and no relaunch is spent
 afa() { ACCOUNTS_FILE="$T/accounts.json" ACCOUNT_CLAUDE=false afp "$@"; }   # the pool's registry (the accounts' cases above)
@@ -947,6 +1664,1356 @@ check "$(field tip)/$(field by)/$(field account)" "$LTIP/chain/acct-c" "    on t
 STUB_REPLY="$T/limit.txt" afa --rule D --by chain > /dev/null 2>&1; ended
 afa --dry --by chain > "$T/out" 2>&1; check "$?" "3" "  a third relaunch on the tip is refused: the cap counts a limit's relaunches too"
 has "$T/out" "2 chain relaunches on this tip already" "    saying how many"
+echo "  a limit stop's own login is left out of the relaunch's pick (overhead S12)"
+next_tip "chain: skip the stopped login"; STIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"
+pool '[]' 10 10
+STUB_REPLY="$T/limit.txt" afa --rule D --by sweep > /dev/null 2>&1; ended
+check "$(field account)" "acct-c" "  the stopped run was on acct-c, first in the walk"
+afa --dry --by sweep --skip-login acct-c > "$T/out" 2>&1; check "$?" "2" "  --skip-login with any other --by: refused"
+has "$T/out" "--skip-login and --skip-until go with --by chain" "    saying why"
+afa --dry --by chain > "$T/out" 2>&1; check "$?" "0" "  a plain relaunch: acct-c has room, so it takes it again"
+has "$T/out" "account acct-c" "    the pick's own order"
+afa --dry --by chain --skip-login acct-c > "$T/out" 2>&1; check "$?" "0" "  --skip-login acct-c: the dry run starts"
+has "$T/out" "account acct-a" "    on acct-a, the next row, though acct-c has room"
+STUB_REPLY="$T/limit.txt" afa --rule D --by chain --skip-login acct-c > /dev/null 2>&1; ended
+check "$(field tip)/$(field by)/$(field account)" "$STIP/chain/acct-a" "  the relaunch runs on acct-a, recorded by chain"
+pool '[]' 10 95; rm -f "$CHAINF"
+afa --dry --by chain --skip-login acct-c > "$T/out" 2>&1; check "$?" "3" "  acct-c skipped and acct-a full: no login may run it"
+has "$T/out" "no account may run this now" "    by the pick, which the tick or the next claim tries again"
+pool '[]' 10 10
+echo "  a landing cut at dispatch's lifetime cap while still at work is S4, relaunched once (finish-turn-end)"
+printf 'The check is at script 9 of 16 (wharf-runs, the largest) with no failures yet. Still polling.\n' > "$T/progress.txt"
+next_tip "chain: a lifetime-cap cut"; CTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"; : > "$T/api.log"
+STUB_RUN=working DISPATCH_FINISH_MAX_H=0.002 STUB_REPLY="$T/progress.txt" af --rule D --by sweep > "$T/out" 2>&1
+check "$?" "0" "a landing whose session never goes idle starts"
+ended
+check "$(field tip)/$(field outcome)/$(field gate)" "$CTIP/stopped/no-landing" "  dispatch's cap ends it: stopped at no-landing"
+check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f2-)" \
+  "stopped $BR no-landing Cut at its lifetime cap while still at work (max lifetime 0.0 h)" \
+  "  its autofinished line leads with the cut, from the run record's end reason, not the progress line"
+has "$T/api.log" "Still polling." "  the PR comment still quotes its last words"
+has "$T/api.log" "The lifetime cap cut a run still at work" "  and says the cut"
+has "$T/api.log" "the relaunch gate is off" "    and, with no relaunch gate on here, that nothing retries it by itself"
+hasnt "$T/api.log" "Nothing retries on this tip" "    (not the plain stop's words)"
+af --dry > "$T/out" 2>&1; check "$?" "3" "  every other caller: no retry on the same tip, as before"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "0" "  --by chain may relaunch it"
+STUB_RUN=working DISPATCH_FINISH_MAX_H=0.002 STUB_REPLY="$T/progress.txt" af --rule D --by chain > "$T/out" 2>&1
+check "$?" "0" "  the relaunch starts on the same tip"
+ended
+check "$(field tip)/$(field by)/$(field gate)" "$CTIP/chain/no-landing" "    and is cut again"
+has "$T/api.log" "this tip was relaunched before: nothing retries it" "    its comment says no relaunch follows"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "  a second relaunch of a cut is refused: once per tip, never a loop"
+has "$T/out" "a cut is relaunched only on a tip not relaunched before" "    saying why"
+echo "  a session quitting mid-work gets the same one relaunch, with its own words"
+next_tip "chain: an unexpected busy quit"; QTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"; : > "$T/api.log"
+for by in sweep chain; do
+  STUB_RUN=working STUB_REPLY="$T/progress.txt" af --rule D --by "$by" > "$T/out" 2>&1
+  check "$?" "0" "  the $by run starts"
+  CP=$(stub_pid)
+  sid=$(field session)
+  for _ in $(seq 1 150); do
+    grep -qs '"last_status": "busy"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json && break
+    sleep 0.2
+  done
+  [ -n "$CP" ] && kill -KILL "$CP" 2>/dev/null   # a crash: the stub's own TERM trap exits 0, a person's quit (below)
+  ended
+  check "$(field tip)/$(field gate)" "$QTIP/no-landing" "    its unexpected quit stops on the same tip"
+  check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f4-)" \
+    "no-landing Session quit by itself while still at work (claude exited by itself)" "    the record says quit, without a lifetime cap"
+done
+has "$T/api.log" "The session quit by itself while still at work" "  the PR comment says how it stopped"
+hasnt "$T/api.log" "lifetime cap" "    no lifetime-cap claim in either comment"
+has "$T/api.log" "this tip was relaunched before: nothing retries it" "  the second quit parks"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "  a second quit cannot buy another relaunch"
+has "$T/out" "session quit by itself while still at work with 1 chain relaunch" "    the refusal names the quit and the shared count"
+next_tip "chain: a person's own quit"; PTIP=$(git -C "$W" rev-parse HEAD); rm -f "$CHAINF"
+STUB_RUN=working STUB_REPLY="$T/progress.txt" af --rule D --by sweep > "$T/out" 2>&1
+check "$?" "0" "  a run a person will quit starts"
+CP=$(stub_pid); sid=$(field session)
+for _ in $(seq 1 150); do
+  grep -qs '"last_status": "busy"' "$LOGS"/run-seed-runs/*."${sid:0:8}".json && break
+  sleep 0.2
+done
+[ -n "$CP" ] && kill -TERM "$CP" 2>/dev/null   # the stub exits 0, as claude does on /exit
+ended
+check "$(field tip)/$(field gate)" "$PTIP/no-landing" "    its quit, exit 0 while busy, stops on its tip"
+check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f4- | cut -c1-10)" "no-landing" "    its line is a plain stop's"
+check "$(tail -1 "$CD/claude/autofinished" | grep -c "quit by itself")" "0" "    and is recorded as no unexpected quit"
+af --dry --by chain > "$T/out" 2>&1; check "$?" "3" "    so the chain never relaunches it"
+has "$T/out" "no chain relaunch" "    the refusal says it is no such stop"
+printf "You've hit your 5-hour limit · resets 9:20pm (America/Los_Angeles)\n" > "$T/cut-limit.txt"
+next_tip "chain: a cut on a limit's turn"; rm -f "$CHAINF"
+STUB_RUN=working DISPATCH_FINISH_MAX_H=0.002 STUB_REPLY="$T/cut-limit.txt" af --rule D --by sweep > /dev/null 2>&1; ended
+check "$(tail -1 "$CD/claude/autofinished" | cut -d' ' -f4-5)" "no-landing You've" \
+  "  a cut whose last turn hit a usage limit stays the limit's stop (its own road picks another login)"
+echo "  a limit stop at the run's own end goes back at once (overhead S12): the fleet, or the limit road where origin lacks the tip"
+cat > "$T/reput.py" <<'PY'
+import importlib.machinery, os, subprocess, sys, time, json
+from unittest.mock import patch
+b, wt = sys.argv[1:3]
+sys.path.insert(0, b)
+af = importlib.machinery.SourceFileLoader("af_reput", os.path.join(b, "autofinish-run")).load_module()
+t = af.Tree(wt)
+sid = "11111111-2222-3333-4444-555555555555"
+st = {"session": sid, "by": "sweep", "rule": "D", "account": "acct-c", "tip": t.tip}
+done = dict(st, outcome="stopped", gate="no-landing", ended="2026-11-14T00:00:00Z")
+LIMIT = "no-landing You've hit your 5-hour limit · resets 9pm"
+calls = []
+ROWS = []
+real_run = subprocess.run
+def run(cmd, **kw):
+    if cmd and os.path.basename(str(cmd[0])) == "git":
+        return real_run(cmd, **kw)
+    calls.append(cmd)
+    return subprocess.CompletedProcess(cmd, 0, "queued: fleet:repo--x (a finish of abc1234), any host", "")
+def go(origin, stop=LIMIT, armed=None, state=done, stt=st, **env):
+    calls.clear()
+    with patch.object(af, "read_state", return_value=state), patch.object(af, "last_stop", return_value=stop), \
+            patch.object(af, "relaunch_gate_off", return_value=armed), patch.object(af, "read_origin", return_value=origin), \
+            patch.object(af, "log"), patch.object(af.subprocess, "run", side_effect=run), \
+            patch.object(af, "cached_limit_rows", return_value=ROWS), \
+            patch.dict(os.environ, env):
+        return af.limit_reput(t, stt)
+def tail(c):
+    return c[3:]
+r = go(t.tip)
+assert r and len(calls) == 1 and tail(calls[0])[:6] == ["--by", "chain", "--rule", "D", "--skip-login", "acct-c"], calls
+assert tail(calls[0])[6] == "--skip-until" and 0 < int(tail(calls[0])[7]) - time.time() <= 5 * 3600 + 5, calls
+assert calls[0][1].endswith("autofinish-run") and calls[0][0] == sys.executable, calls
+print("chain-put")
+r = go("0" * 40)
+assert r and tail(calls[0]) == ["--by", "lander", "--road", "limit", "--rule", "D"], calls
+print("limit-road")
+# the waiter's Tree carries the start's spent budget: the origin read must not depend on it (a real read_origin here)
+t.deadline, t.reserve = time.time() - 1800, 25
+calls.clear()
+with patch.object(af, "read_state", return_value=done), patch.object(af, "last_stop", return_value=LIMIT), \
+        patch.object(af, "relaunch_gate_off", return_value=None), patch.object(af, "cached_limit_rows", return_value=ROWS), \
+        patch.object(af, "quiet_git", return_value=(0, t.tip + "\trefs/heads/x", "")), patch.object(af, "log"), \
+        patch.object(af.subprocess, "run", side_effect=run):
+    assert af.limit_reput(t, st) and calls and "chain" in calls[0], calls
+del t.deadline, t.reserve
+print("spent-budget")
+# a config dir as the account is mapped to its row's label; a path no row names is dropped; the reset rides along
+home = os.path.join(os.path.dirname(wt), "acct-home"); os.makedirs(home, exist_ok=True)
+reset = int(time.time()) + 3000
+open(os.path.join(home, "exhaustion.jsonl"), "w").write(json.dumps({"window": "five_hour", "at": time.time(), "resets_at": reset}) + "\n")
+ROWS[:] = [{"label": "acct-c", "home": home}]
+go(t.tip, state=dict(done, account=home), stt=dict(st, account=home))
+assert tail(calls[0]) == ["--by", "chain", "--rule", "D", "--skip-login", "acct-c", "--skip-until", str(reset)], calls
+go(t.tip, state=dict(done, account="/nowhere/.claude-x"), stt=dict(st, account="/nowhere/.claude-x"))
+assert tail(calls[0]) == ["--by", "chain", "--rule", "D"], calls
+# no own exhaustion row, a copied one (another seat's) aside: the registry row's own reading of the window
+os.remove(os.path.join(home, "exhaustion.jsonl"))
+reg = int(time.time()) + 1200
+ROWS[:] = [{"label": "acct-c", "home": home, "limits": {"five_hour_resets": reg, "seven_day_resets": reg + 86400}}]
+go(t.tip, state=dict(done, account=home), stt=dict(st, account=home))
+assert tail(calls[0])[-2:] == ["--skip-until", str(reg)], calls
+go(t.tip, stop="no-landing You've hit your weekly limit · resets Mon", state=dict(done, account=home), stt=dict(st, account=home))
+assert tail(calls[0])[-2:] == ["--skip-until", str(reg + 86400)], calls
+ROWS[:] = []
+print("label-mapped")
+# the gate is the relaunch switches alone: a tick with no lander roads (helm's LANDER_ROADS) does not stop the re-put
+with patch.object(af.common, "autofinish_armed", return_value={"by": "t"}):
+    assert af.relaunch_gate_off() is None
+with patch.object(af.common, "autofinish_armed", return_value=None), patch.object(af.common, "autofinish_landings", return_value=None, create=True):
+    assert af.relaunch_gate_off()
+print("gate")
+# the skip lapses with the window: live_skip
+ns = lambda **k: type("A", (), dict({"by": "chain", "skip_login": ["acct-c"], "skip_until": None}, **k))()
+assert af.live_skip(ns(skip_until=time.time() + 60)) == ["acct-c"] and af.live_skip(ns(skip_until=time.time() - 1)) == [] \
+    and af.live_skip(ns()) == ["acct-c"] and af.live_skip(type("A", (), dict(by="sweep", skip_login=["x"]))()) == []
+print("lapses")
+r = go(t.tip, state=dict(done, account="oauth-token"), stt=dict(st, account="oauth-token"))
+assert tail(calls[0]) == ["--by", "chain", "--rule", "D"], calls
+print("token-no-skip")
+# a lifetime-cap cut (finish-turn-end): the fleet with no login left out; never the limit road; never mid-rebase
+CUT = "no-landing Cut at its lifetime cap while still at work (max lifetime 8.0 h)"
+r = go(t.tip, stop=CUT)
+assert r and " cut-reput " in r and tail(calls[0]) == ["--by", "chain", "--rule", "D"], (r, calls)
+assert go("0" * 40, stop=CUT) is None and not calls, calls
+busy = os.path.join(t.gitdir, "rebase-merge")
+os.makedirs(busy)
+try:
+    assert go(t.tip, stop=CUT) is None and not calls, calls
+    assert go(t.tip) is None and not calls, calls   # a limit stop mid-rebase too
+finally:
+    os.rmdir(busy)
+with patch.object(af, "last_stop", return_value=CUT):
+    assert af.chain_refusal(t, dict(done, tip=t.tip), claimed=False) is None
+# a check the cap cut, still running, holds the re-put (the tick's); one that ended does not
+# (a pid counts while dispatch-rc's checks_on still reads it as this worktree's check: a reused number does not)
+real_rc = af.load_bin("dispatch-rc")
+def rc_with(live):
+    return type("RC", (), {"checks_on": staticmethod(lambda wt, strict=False: live), "JOB_ENV": real_rc.JOB_ENV})
+with patch.object(af, "run_record", return_value=("p", {"cut": {"checks": [{"pid": 4242}]}})), \
+        patch.object(af, "load_bin", return_value=rc_with([{"pid": 4242, "out": None}])):
+    assert go(t.tip, stop=CUT) is None and not calls, calls
+# ps unread (checks_on strict raises): a check may still run, so the re-put holds
+def rc_unread(wt, strict=False):
+    if strict:
+        raise OSError("ps refused")
+    return []
+with patch.object(af, "run_record", return_value=("p", {"cut": {"checks": [{"pid": 4242}]}})), \
+        patch.object(af, "load_bin", return_value=type("RC", (), {"checks_on": staticmethod(rc_unread),
+                                                                    "JOB_ENV": real_rc.JOB_ENV})):
+    assert go(t.tip, stop=CUT) is None and not calls, calls
+with patch.object(af, "run_record", return_value=("p", {"cut": {"checks": [{"pid": 4242}]}})), \
+        patch.object(af, "load_bin", return_value=rc_with([{"pid": 9999, "out": None}])):
+    assert go(t.tip, stop=CUT) and calls, calls
+# what is a cut: a reply that never closed, from the cap's own end reason
+R = {"end_reason": "max lifetime 8.0 h"}
+assert af.cut_reason(R, "The check is at script 9 of 16. Still polling.") == "max lifetime 8.0 h"
+assert af.cut_reason(R, "Lighthouse next: the OAuth token cases.\nStill polling.")   # a login named mid-progress
+for txt in ("Two open items.\n\nSAM, THIS SESSION IS WAITING FOR YOU — two open items, above",
+            "PR readied.\n\n⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — automerge lands it",
+            "You've hit your Opus limit · resets 3pm", "You\u2019ve hit your limit · resets 3pm",
+            "You've hit your 5-hour limit · resets 9pm", "Not logged in · Please run /login", "API Error: 500"):
+    assert af.cut_reason(R, txt) is None, txt
+assert af.cut_reason({"end_reason": "idle 61 min"}, "Still polling.") is None
+assert af.cut_reason(dict(R, cut={"limit": "You've hit your 5-hour limit"}), "Still polling.") is None
+assert af.S4_RE.match(af.CUT_WORDS) and af.CUT_RE.match(af.CUT_WORDS)
+# A spontaneous quit needs an observed busy status, no requested ending, and the cap's same exclusions.
+Q = {"end_reason": "claude exited by itself", "last_status": "busy"}
+assert af.cut_reason(Q, "Still polling.") == Q["end_reason"]
+assert af.cut_reason(Q, "The OAuth token cases.\nStill polling.")
+for status in (None, "idle", "waiting", "no record"):
+    assert af.cut_reason(dict(Q, last_status=status), "Still polling.") is None, status
+assert af.cut_reason(dict(Q, ending="ended by dispatch --end"), "Still polling.") is None
+# a person's own quit exits 0 (/exit, Ctrl-D twice) and parks; a crash, a signal or an unrecorded status is unexpected
+assert af.cut_reason(dict(Q, process_exit={"status": 0, "source": "runner"}), "Still polling.") is None
+for status in (1, 129, 137, 143):
+    assert af.cut_reason(dict(Q, process_exit={"status": status, "source": "runner"}), "Still polling.") == Q["end_reason"], status
+assert af.cut_reason(dict(Q, end_reason="ended by dispatch --end (was busy)"), "Still polling.") is None
+for txt in ("API Error: 500", "Your computer went to sleep", "ECONNREFUSED at the API",
+            "You've hit your weekly limit", "You've hit your Opus limit", "You've hit your limit",
+            "Progress.\nYou've hit your session limit", "Not logged in · Please run /login",
+            "SAM, THIS SESSION IS WAITING FOR YOU — answer needed",
+            "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — CI"):
+    assert af.cut_reason(Q, txt) is None, txt
+QUIT = "no-landing " + af.QUIT_WORDS + " (claude exited by itself)"
+assert go(t.tip, stop=QUIT) and tail(calls[0]) == ["--by", "chain", "--rule", "D"], calls
+assert go("0" * 40, stop=QUIT) is None and not calls
+with patch.object(af, "last_stop", return_value=QUIT), patch.object(af, "chain_spent", return_value=[]):
+    assert af.chain_refusal(t, dict(done, tip=t.tip)) is None
+with patch.object(af, "last_stop", return_value=QUIT), patch.object(af, "chain_spent", return_value=["prior-network"]):
+    assert "1 chain relaunch" in af.chain_refusal(t, dict(done, tip=t.tip))
+# Both kinds spend the same budget, including the claim already counted at enqueue.
+with patch.object(af, "last_stop", return_value=CUT), patch.object(af, "chain_spent", return_value=["prior-quit"]):
+    assert af.chain_refusal(t, dict(done, tip=t.tip))
+    assert af.chain_refusal(t, dict(done, tip=t.tip), claimed=True) is None
+with patch.object(af, "run_record", return_value=("p", Q)), patch.object(af, "last_reply", return_value="Still polling."):
+    outcome, pr, gate, lines = af.read_outcome(t, sid, 0)
+    assert (outcome, gate) == ("stopped", "no-landing") and lines[0].startswith(af.QUIT_WORDS), lines
+# Ctrl-C, then out: the transcript's last user row says a person stopped it; one they answered since is no quit's
+import json, os, tempfile
+def user_row(content, **kw):
+    return json.dumps(dict({"type": "user", "message": {"role": "user", "content": content}}, **kw)) + "\n"
+STOPPED = user_row([{"type": "text", "text": "[Request interrupted by user for tool use]"}])
+RESULT = user_row([{"type": "tool_result", "tool_use_id": "t1", "content": "[Request interrupted by user] quoted"}])
+fd, rows = tempfile.mkstemp()
+os.close(fd)
+try:
+    for text, asked in ((STOPPED, True), (user_row("[Request interrupted by user]"), True), (RESULT, False),
+                        (STOPPED + user_row("go on"), False), (user_row("go on") + STOPPED + user_row("x", isMeta=True), True),
+                        (user_row("go on") + user_row("[Request interrupted by user]", isSidechain=True), False), ("{torn\n", False)):
+        with open(rows, "w") as f:
+            f.write(text)
+        with patch.object(af, "transcript", return_value=rows), patch.object(af, "run_record", return_value=("p", Q)), \
+                patch.object(af, "last_reply", return_value="Still polling."):
+            assert af.interrupted(sid) is asked, text
+            assert af.read_outcome(t, sid, 0)[3][0].startswith(af.QUIT_WORDS) is not asked, text
+finally:
+    os.unlink(rows)
+with patch.object(af, "transcript", return_value=None):
+    assert af.interrupted(sid) is False
+with patch.object(af, "chain_spent", return_value=[]), patch.object(af, "relaunch_gate_off", return_value=None), \
+        patch.object(af, "git", return_value=t.tip):
+    line = af.cut_retry_line(t, st, af.QUIT_WORDS)
+    assert "quit by itself" in line and "relaunched once" in line and "lifetime" not in line, line
+# the comment says what comes next
+head = t.tip
+with patch.object(af, "chain_spent", return_value=["s1"]):
+    assert "relaunched before" in af.cut_retry_line(t, st)
+with patch.object(af, "chain_spent", return_value=[]), patch.object(af, "relaunch_gate_off", return_value="off"):
+    assert "the relaunch gate is off" in af.cut_retry_line(t, st)
+with patch.object(af, "chain_spent", return_value=[]), patch.object(af, "relaunch_gate_off", return_value=None), \
+        patch.object(af, "git", return_value=head):
+    assert "it is relaunched once on this tip" in af.cut_retry_line(t, st)
+with patch.object(af, "chain_spent", return_value=[]), patch.object(af, "relaunch_gate_off", return_value=None), \
+        patch.object(af, "git", side_effect=lambda *a: head if "HEAD" in a else "0" * 40):
+    assert "origin lacks its HEAD" in af.cut_retry_line(t, st)
+print("lifetime-cut")
+for label, kw in (("a login stop", dict(stop="no-landing Not logged in · Please run /login")),
+                  ("a weekly-model limit", dict(stop="no-landing You've hit your Opus limit · resets 9pm")),
+                  ("a WAITING line quoting it", dict(stop="no-landing ⏳ SAM, THIS SESSION IS WAITING — You've hit your 5-hour limit")),
+                  ("a G4 stop", dict(stop="G4 ⚠ step 4")),
+                  ("a lander start", dict(stt=dict(st, by="lander"))),
+                  ("the gate off", dict(armed="the relaunch gate is off")),
+                  ("origin unread", dict(origin=None)),
+                  ("a run that went on", dict(state=dict(done, outcome="launched"))),
+                  ("another session's end", dict(state=dict(done, session="x"))),
+                  ("the opt-out", dict(AUTOFINISH_NO_REPUT="1"))):
+    kw.setdefault("origin", t.tip)
+    assert go(**kw) is None and not calls, (label, calls)
+    print("none:", label)
+# curated locally before the limit stop (HEAD == end_tip != start tip, origin still at start tip): limit road here, never chain
+orig_tip, cur_tip, post_tip = "a" * 40, t.tip, "b" * 40
+r = go(orig_tip, state=dict(done, tip=orig_tip, end_tip=cur_tip), stt=dict(st, tip=orig_tip))
+assert r and tail(calls[0]) == ["--by", "lander", "--road", "limit", "--rule", "D"], calls
+# curated and pushed before the limit stop (HEAD == origin == pushed != start tip): chain relaunch into the fleet
+r = go(cur_tip, state=dict(done, tip=orig_tip, pushed=cur_tip, end_tip=cur_tip), stt=dict(st, tip=orig_tip))
+assert r and tail(calls[0])[:6] == ["--by", "chain", "--rule", "D", "--skip-login", "acct-c"], calls
+with patch.object(af, "last_stop", return_value=LIMIT):
+    assert af.chain_refusal(t, dict(done, tip=orig_tip, pushed=cur_tip), claimed=False) is None
+# commits added past end_tip, or a dirty tree: limit_reput leaves it alone
+assert go(cur_tip, state=dict(done, tip=orig_tip, end_tip=post_tip), stt=dict(st, tip=orig_tip)) is None and not calls
+dirty_f = os.path.join(wt, "untracked-dirty.tmp")
+open(dirty_f, "w").write("x\n")
+try:
+    assert go(t.tip) is None and not calls
+finally:
+    os.remove(dirty_f)
+print("curated-reput")
+# P4 (docs/queue-stability-2026-12-15.md): a limit stop's re-put that leaves it alone says why in the day's log, and the
+# stop's PR comment says what the re-put will do, never "Nothing retries on this tip"
+logged = []
+def declined(stop=LIMIT, gate=None, dirty=False, origin=t.tip):
+    logged.clear()
+    if dirty:
+        open(dirty_f, "w").write("x\n")
+    try:
+        with patch.object(af, "read_state", return_value=done), patch.object(af, "last_stop", return_value=stop), \
+                patch.object(af, "relaunch_gate_off", return_value=gate), \
+                patch.object(af, "read_origin", return_value=origin), patch.object(af, "log", side_effect=logged.append):
+            assert af.limit_reput(t, st) is None
+    finally:
+        if dirty:
+            os.remove(dirty_f)
+    return list(logged)
+for kw, why in ((dict(gate="the relaunch gate is off"), "the relaunch gate is off"),
+                (dict(dirty=True), "uncommitted work in the worktree"),
+                (dict(origin=None), "origin did not answer")):
+    said = declined(**kw)
+    assert len(said) == 1 and " limit-reput " in said[0] and "not requeued: " + why in said[0], (kw, said)
+assert not declined(stop="G4 ⚠ step 4", gate="off"), logged   # no limit stop: nothing to say
+def retry(stt=st, gate=None, spent=(), origin=None, raise_=False, dead=None):
+    def g(*a):
+        if "status" in a:
+            return ""
+        return t.tip if "HEAD" in a else (origin or t.tip)
+    with patch.object(af, "relaunch_gate_off", return_value=gate), \
+            patch.object(af, "chain_spent", side_effect=OSError("x") if raise_ else None, return_value=list(spent)), \
+            patch.object(af, "automerge_refusal", return_value=dead), patch.object(af, "git", side_effect=g):
+        return af.limit_retry_line(t, stt, LIMIT.partition(" ")[2])
+line = retry()
+assert "goes back to the queue on this tip at once" in line and "leaving the stopped login out" in line, line
+assert "acct-c" not in line, line   # a comment never names the login: its label may be an address
+assert "this host's limit road starts it again" in retry(origin="0" * 40)
+line = retry(origin="0" * 40, dead=af.Refusal("no automerge.yml", af.DEAD_ROAD_RC))
+assert "no lander road may push here" in line and "starts it again" not in line, line
+line = retry(spent=("s1", "s2"))
+assert "2 chain relaunches already" in line and "nothing retries it by itself" in line, line
+line = retry(gate="the relaunch gate is off")
+assert "the relaunch gate is off: nothing retries it by itself" in line, line
+# what the re-put leaves alone, the tick's relaunch may still take: never "nothing retries it"
+def buried(on):
+    t.buried = on
+with patch.dict(os.environ, AUTOFINISH_NO_REPUT="1"):
+    left = [(retry(), "AUTOFINISH_NO_REPUT is set")]
+left.append((retry(stt=dict(st, by="lander")), "a lander road's run"))
+buried(True)
+try:
+    left.append((retry(), "it was recorded after its waiter died"))
+    said = declined()
+    assert len(said) == 1 and "not requeued: it was recorded after its waiter died" in said[0], said
+finally:
+    buried(False)
+for line, why in left:
+    assert "not put back at once (" in line and why in line and "tick's relaunch may take it" in line \
+        and "nothing retries" not in line, line
+assert "did not read here" in retry(raise_=True)
+line = retry(stt=dict(st, account="oauth-token"))
+assert "goes back to the queue" in line and "leaving" not in line, line
+# bury() of a run whose waiter alone died: its record and the re-put's log line are written as a buried end's
+seen = []
+held_f = os.path.join(os.path.dirname(t.path), "start-lock.tmp")
+open(held_f, "w").close()
+with patch.object(af, "take_start_lock", return_value=held_f), \
+        patch.object(af, "read_state", return_value={"session": st["session"], "by": "chain"}), \
+        patch.object(af, "release", return_value=[]), \
+        patch.object(af, "run_record", return_value=(None, {"ended": "2026-12-15T00:00:00+00:00"})), \
+        patch.object(af, "record", side_effect=lambda t_, *a, **k: seen.append(("record", t_.buried))), \
+        patch.object(af, "limit_reput", side_effect=lambda t_, st_: seen.append(("reput", t_.buried))):
+    assert "recorded after its waiter died" in af.bury(t, "gone")
+assert seen == [("record", True), ("reput", True)] and t.buried is False, seen
+print("limit-said")
+# enqueue unpins a handed (or mode default/ask) usage-limit chain relaunch to the fleet, carrying chain_by="handed" and hold
+enq_lines = []
+real_popen = subprocess.Popen
+def fake_popen(cmd, stdout=None, **kw):
+    if "--queue-finish" not in cmd:
+        return real_popen(cmd, stdout=stdout, **kw)
+    enq_lines.append(cmd)
+    if stdout is not None:
+        stdout.write(json.dumps({"qid": "fleet:repo--x", "result": "queued", "rank": 1, "claimed": []}) + "\n")
+    class P:
+        args = cmd
+        returncode = 0
+        def wait(self, timeout=None): return 0
+    return P()
+for mode_val, hold_val, by_val, want_hold, want_cby in (
+    (None, None, "handed", False, "handed"),
+    ("default", None, "chain", False, None),
+    ("ask", "mode is ask", "handed", True, "handed"),
+):
+    enq_lines.clear()
+    t2 = af.Tree(wt)
+    t2.warm_ended = True
+    t2.ladder = (hold_val, mode_val, False, None)
+    t2.asked = ("chain", False, None)
+    t2.handover = (by_val == "handed", ["docs/x.md S1"] if by_val == "handed" else [])
+    t2.chain_holds = False
+    a2 = type("A", (), dict(on=None, rule="C", by="chain", merge=False, hold=False, digest=None,
+                            skip_login=["acct-c"], skip_until=1900000000, priority=None, session=None, dry=False))()
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t2.tip), \
+            patch.object(af, "fleet_held", return_value=None), \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t2, a2, by_val, " via=chain") == 0
+    cmd = enq_lines[0]
+    assert "--pin" not in cmd and "--prefer" not in cmd, cmd
+    fin = json.loads(cmd[cmd.index("--finish") + 1])
+    assert fin["by"] == "chain" and fin["skip"] == ["acct-c"] and fin["hold"] is want_hold, fin
+    assert fin.get("chain_by") == want_cby, fin
+    if by_val == "handed":
+        assert fin.get("owed") == ["docs/x.md S1"], fin
+# even when no login label could be skipped (oauth-token) or skip_until was omitted (tick's --skip-login), enqueue unpins and fills skip_until
+enq_lines.clear()
+t3 = af.Tree(wt); t3.warm_ended = True; t3.ladder = (None, None, False, None); t3.asked = ("chain", False, None)
+t3.handover = (True, ["docs/x.md S1"]); t3.chain_holds = False
+a3 = type("A", (), dict(on=None, rule="C", by="chain", merge=False, hold=False, digest=None,
+                        skip_login=["acct-c"], skip_until=None, priority=None, session=None, dry=False))()
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+        patch.object(af, "fleet_held", return_value=None), \
+        patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+        patch.object(af, "reput_skip", return_value=(["acct-c"], 1900000123)), \
+        patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+        patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+    assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    a3.skip_login = []
+    assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+assert json.loads(enq_lines[0][enq_lines[0].index("--finish") + 1])["skip_until"] == 1900000123
+assert "--pin" not in enq_lines[1] and "--prefer" not in enq_lines[1]
+assert json.loads(enq_lines[1][enq_lines[1].index("--finish") + 1])["chain_by"] == "handed"
+# held here (pending answers, uncommitted work, origin unproved): the limit put keeps this host first (S12's landing review)
+enq_lines.clear()
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+        patch.object(af, "fleet_held", return_value="answers wait in its pending-answers file"), \
+        patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+        patch.object(af, "reput_skip", return_value=(["acct-c"], 1900000123)), \
+        patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+        patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+    a3.skip_login = ["acct-c"]
+    assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+assert "--prefer" in enq_lines[0] and "--pin" not in enq_lines[0], enq_lines
+# lander-limit-pin: a chain relaunch onto a ready PR (chain_holds) after a usage-limit stop stays pinned here only while
+# a login here has room; with none it goes to the fleet, where another host's login clears the wait
+for room, want_pin in ((False, False), (True, True), ("unsure", True)):
+    enq_lines.clear()
+    t4 = af.Tree(wt); t4.warm_ended = True; t4.ladder = (None, None, False, None); t4.asked = ("chain", False, None)
+    t4.handover = (False, []); t4.chain_holds = True
+    a4 = type("A", (), dict(on=None, rule="C", by="chain", merge=False, hold=False, digest=None,
+                            skip_login=["acct-c"], skip_until=1900000000, priority=None, session=None, dry=False))()
+    pick = dict(side_effect=af.NoAccount("acct-d: cooling down")) if room is False else \
+        dict(side_effect=RuntimeError("pick crashed")) if room == "unsure" else dict(return_value=("acct-d", None, "room"))
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+            patch.object(af, "fleet_held", return_value=None), \
+            patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+            patch.object(af, "live_skip", return_value=["acct-c"]), patch.object(af, "account_pick", **pick) as picked, \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+    assert picked.call_args[1].get("skip") == ["acct-c"] and picked.call_args[1].get("cached") is True, picked.call_args
+    cmd = enq_lines[0]
+    assert ("--pin" in cmd) is want_pin, (room, cmd)
+    if want_pin:
+        assert "--why=" + af.CHAIN_HOLD_WHY in cmd, cmd
+    else:
+        assert "--prefer" not in cmd, cmd
+# a pick that cannot answer under the skip (no account tool, a failed pick, no registry) is no verdict: the real
+# account_pick raises PickUnanswered there, and the pin stays (the landing review)
+for acct, reply in ((None, None), ("account", subprocess.CompletedProcess(["account"], 1, "", "picker failed")),
+                    ("account", subprocess.CompletedProcess(["account"], 4, "", "no registry"))):
+    enq_lines.clear()
+    with patch.dict(os.environ):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+                patch.object(af, "fleet_held", return_value=None), \
+                patch.object(af, "last_stop", return_value=LIMIT), patch.object(af, "read_state", return_value=done), \
+                patch.object(af, "live_skip", return_value=["acct-c"]), patch.object(af, "ACCOUNT", acct), \
+                patch.object(af.common, "run_group", return_value=reply), \
+                patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+                patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+            assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+    assert "--pin" in enq_lines[0] and "--why=" + af.CHAIN_HOLD_WHY in enq_lines[0], (acct, reply, enq_lines)
+# a chain relaunch onto a ready PR with no limit stop keeps its pin, and asks no pick
+enq_lines.clear()
+a4.skip_login = []
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t4.tip), \
+        patch.object(af, "fleet_held", return_value=None), \
+        patch.object(af, "last_stop", return_value="no-landing API Error: 500 Internal server error"), \
+        patch.object(af, "read_state", return_value=done), \
+        patch.object(af, "account_pick", side_effect=AssertionError("a pick for a relaunch no limit stopped")), \
+        patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+        patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+    assert af.enqueue(t4, a4, "chain", " via=chain") == 0
+assert "--pin" in enq_lines[0], enq_lines
+print("limit-chain-unpinned")
+# fleet_held: a held_here that raises is no verdict, and holds
+class DQ:
+    def __init__(self, r): self.r = r
+    def held_here(self, repo, branch, evidence=False):
+        if isinstance(self.r, Exception): raise self.r
+        return self.r
+for r, want in ((None, None), ("answers wait", "answers wait"), (RuntimeError("git timed out"), "could not judge (git timed out)")):
+    with patch.object(af, "load_bin", return_value=DQ(r)):
+        assert af.fleet_held(t3) == want, (r, af.fleet_held(t3))
+print("fleet-held")
+# the chain cap counts a stop's lineage: a relaunch on the stop's curated end_tip keeps the count of the tip it stopped from
+lin = af.Tree(wt)
+A, A2 = "a" * 40, lin.tip
+cf = os.path.join(lin.state_dir, af.CHAIN)
+saved = open(cf).read() if os.path.exists(cf) else None
+try:
+    with open(cf, "w") as f:
+        json.dump({"tip": A, "sessions": ["s1", "s2"]}, f)
+    stop_curated = dict(done, tip=A, end_tip=A2)
+    assert af.chain_runs(lin, stop_curated) == ["s1", "s2"], af.chain_runs(lin, stop_curated)
+    assert af.chain_runs(lin) == [] and af.chain_runs(lin, dict(done, tip="c" * 40)) == []
+    with patch.object(af, "last_stop", return_value=LIMIT):
+        assert "2 chain relaunches" in (af.chain_refusal(lin, stop_curated) or ""), af.chain_refusal(lin, stop_curated)
+    af.count_chain(lin, stop_curated, "s3")
+    assert json.load(open(cf)) == {"tip": A2, "sessions": ["s1", "s2", "s3"]}
+finally:
+    if saved is None:
+        os.remove(cf)
+    else:
+        open(cf, "w").write(saved)
+print("chain-lineage")
+# review round 2 regressions:
+# (a) record() omits end_tip when HEAD == tip (contract keys unchanged), writes end_tip when HEAD moved, and keeps prev_stop on REFUSED_GATES
+rec_written = []
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "read_outcome", return_value=("stopped", None, "G4", ["held"])), \
+        patch.object(af, "comment", return_value=(None, "")), \
+        patch.object(af, "landing_fields", return_value={"base": "main", "base_tip": "c" * 40}), \
+        patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "finished_word"), patch.object(af, "rotation_row", return_value=None), \
+        patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))), \
+        patch.object(af, "log"):
+    af.record(t, {"started": "2026-11-14T00:00:00Z", "session": sid, "tip": t.tip, "by": "typed", "rule": "C",
+                  "window": "w", "account": "acct-c", "_prev_stop": {"session": "old"}}, 0, 0, None, [], end_tip=t.tip)
+    af.record(t, {"started": "2026-11-14T00:00:00Z", "session": sid, "tip": "a" * 40, "by": "typed", "rule": "C",
+                  "window": "w", "account": "acct-c"}, 0, 0, None, [], end_tip=t.tip)
+    af.record(t, {"started": "2026-11-14T00:00:00Z", "session": sid, "tip": "a" * 40, "by": "typed", "rule": "C",
+                  "window": "w", "account": "acct-c"}, 0, 0, None, [])
+try:
+    os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
+except OSError:
+    pass
+assert list(rec_written[0].keys()) == ["started", "session", "tip", "by", "rule", "window", "account",
+                                       "ended", "outcome", "pr", "gate", "base", "base_tip",
+                                       "hold_cause", "size_pair", "band", "split_band", "band_version",
+                                       "landing_road", "split_landing_road"], rec_written[0]
+assert rec_written[1].get("end_tip") == t.tip, rec_written[1]
+assert "end_tip" not in rec_written[2], rec_written[2]   # no trusted snapshot: never infer one from a later HEAD
+# S8: neither a later writer nor a later commit in this session supplies the readied head.
+ready_path = os.path.join(t.state_dir, af.STATE)
+ready_before = open(ready_path).read() if os.path.isfile(ready_path) else None
+with open(ready_path, "w") as f:
+    json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
+assert af.readied_head(t, "another-session", 7) is None
+assert af.readied_head(t, sid, 8) is None
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "read_outcome", return_value=("launched", 7, None, ["Shipped: #7"])), \
+        patch.object(af, "landing_fields", return_value={"pushed": "b" * 40}) as lf, \
+        patch.object(af, "push_sent", return_value="b" * 7) as ps, \
+        patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
+        patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))), \
+        patch.object(af, "queue_word", return_value=(0, "landing", "")) as word:
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    saved = rec_written[0]
+    assert saved["ready_head"] == "a" * 40, saved
+    args = word.call_args.args
+    assert args[args.index("--actor") + 1] == "session", args   # its own end, whoever started it (queue-root-cause S15)
+    assert args[args.index("--head") + 1] == "a" * 40, args
+    assert args[args.index("--pr") + 1] == "7", args
+    assert args[args.index("--job-id") + 1] == "job-demo" and args[args.index("--lease-n") + 1] == "3", args
+    assert args[args.index("--heads") + 1] == "b" * 40, args   # the head its session ended on (head-moved-own-push)
+    assert saved["ready_heads"] == ["b" * 40], saved
+    # head-moved-own-push: every head this session readied rides beside the last, and the head it ended on
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ready_heads=["d" * 40, "x", "a" * 40]), f)
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, ready_heads=["e" * 40]),
+              0, 0, None, [], end_tip="b" * 40)
+    args = word.call_args.args
+    assert args[args.index("--head") + 1] == "a" * 40, args
+    assert args[args.index("--heads") + 1] == "d" * 40 + "," + "b" * 40, args
+    assert rec_written[0]["ready_heads"] == ["d" * 40, "b" * 40], rec_written[0]
+    # no receipt of this session: no heads, an earlier record's list included
+    with open(ready_path, "w") as f:
+        json.dump(dict(session="another-session", ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ready_heads=["d" * 40]), f)
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, ready_heads=["e" * 40]),
+              0, 0, None, [], end_tip="b" * 40)
+    args = word.call_args.args
+    assert "--heads" not in args and args[args.index("--head") + 1] == "", args
+    assert "ready_heads" not in rec_written[0], rec_written[0]
+    # the head it ended on, but not one its own push sent (the checkpoint hook's push, a stranger's): never owned
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
+    for sent, pushed in ((None, "b" * 40), ("c" * 7, "c" * 40), ("c" * 7, None)):
+        ps.return_value, lf.return_value = sent, {"pushed": pushed}
+        rec_written.clear()
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+                  0, 0, None, [], end_tip="b" * 40)
+        args = word.call_args.args
+        assert "--heads" not in args and args[args.index("--head") + 1] == "a" * 40, (sent, pushed, args)
+        assert "ready_heads" not in rec_written[0], rec_written[0]
+    # its own last push sent the head it ended on, and its merge deleted the branch before the session ended (origin
+    # reads no head: `pushed` unknown), or a later push moved origin on: still its own head (regatta#1542, 2026-12-15:
+    # readied 6f7ed6c, rebased and pushed f115246 itself, merged there, parked "head moved" before this)
+    ps.return_value = "b" * 9
+    for pushed in (None, "c" * 40):
+        lf.return_value = {"pushed": pushed}
+        rec_written.clear()
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+                  0, 0, None, [], end_tip="b" * 40)
+        args = word.call_args.args
+        assert args[args.index("--head") + 1] == "a" * 40 and args[args.index("--heads") + 1] == "b" * 40, (pushed, args)
+        assert rec_written[0]["ready_heads"] == ["b" * 40], rec_written[0]
+    # an up-to-date last push sent nothing: origin's head equals the end, but the hook may have pushed it
+    lf.return_value = {"pushed": "b" * 40}
+    ps.return_value = af.UP_TO_DATE
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip="b" * 40)
+    assert "--heads" not in word.call_args.args, word.call_args.args
+    # ci-push-head-owned (logbook #2762): check --ci's pushed heads ride in ready_heads and prove done: landed,
+    # while a foreign head still parks person-class head moved (R5); wrong branch or no ready receipt owns nothing
+    ci_head = "6" * 40
+    foreign_head = "7" * 40
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ci_pushed_branch=t.branch, ci_pushed_heads=[ci_head]), f)
+    ps.return_value = None
+    lf.return_value = {"pushed": None}
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip=ci_head)
+    args = word.call_args.args
+    assert args[args.index("--head") + 1] == "a" * 40, args
+    assert args[args.index("--heads") + 1] == ci_head, args
+    assert rec_written[0]["ready_heads"] == [ci_head], rec_written[0]
+    # End-to-end through dispatch-queue's ledger: check-pushed head proves done: landed; foreign head parks head moved
+    _prev_dwb, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        dq = af.common.load_source("dq_ci_push", os.path.join(os.path.dirname(af.__file__), "dispatch-queue"))
+    finally:
+        sys.dont_write_bytecode = _prev_dwb
+    def _ledger_entry():
+        e = {"id": "p1", "key": "repo--demo", "repo": t.primary, "branch": t.branch, "topic": "demo",
+             "state": "queued", "priority": "normal", "queued_at": 100, "put_at": 100, "by": "s", "from": "host-a",
+             "attempts": 0, "session": "", "args": [], "env": {}, "needs": ["finish-queue"], "kind": "finish",
+             "tip": "a" * 40, "job_id": "job-demo", "step": 1, "step_since": 0, "history": [], "lease_n": 0}
+        E = {"repo--demo": e}
+        assert dq.apply_op(E, {"op": "claim", "key": "repo--demo", "host": "host-a", "at": 200, "job": "j", "hw": 0})[0]
+        assert dq.apply_op(E, {"op": "set", "key": "repo--demo", "fields": {"state": "running", "session": sid, "started": 210}})[0]
+        res = dq.apply_op(E, {"op": "finish-result", "key": "repo--demo", "job_id": "job-demo", "n": 1,
+                              "session": sid, "outcome": "launched", "gate": "", "pr": 7,
+                              "head": args[args.index("--head") + 1], "heads": args[args.index("--heads") + 1], "at": 300})
+        assert res == (True, "landing"), res
+        return E
+    E_ok = _ledger_entry()
+    r_ok = dq.apply_op(E_ok, {"op": "prove", "key": "repo--demo", "job_id": "job-demo", "at": 400,
+                              "proof": {"head": ci_head, "pr": 7}})
+    assert r_ok == (True, "done") and E_ok["repo--demo"]["proof"]["road"] == "landed", (r_ok, E_ok)
+    E_bad = _ledger_entry()
+    r_bad = dq.apply_op(E_bad, {"op": "prove", "key": "repo--demo", "job_id": "job-demo", "at": 400,
+                                "proof": {"head": foreign_head, "pr": 7}})
+    assert r_bad == (True, "parked") and E_bad["repo--demo"]["park"]["cls"] == "person" \
+        and E_bad["repo--demo"]["park"]["code"] == "head moved", (r_bad, E_bad)
+    # Wrong ci_pushed_branch is ignored
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40,
+                       ci_pushed_branch="claude/other/branch", ci_pushed_heads=[ci_head]), f)
+    rec_written.clear()
+    af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+              0, 0, None, [], end_tip=ci_head)
+    assert "--heads" not in word.call_args.args and "ready_heads" not in rec_written[0], (word.call_args.args, rec_written[0])
+    # record() waits on autofinish.json.rw.lock so a concurrent check push finishes before record reads the receipt
+    lock_path = os.path.join(t.state_dir, af.STATE_RW_LOCK)
+    held_f = os.path.join(t.state_dir, "rec-rw.held")
+    go_f = os.path.join(t.state_dir, "rec-rw.go")
+    for fp in (held_f, go_f):
+        if os.path.exists(fp):
+            os.remove(fp)
+    with open(ready_path, "w") as f:
+        json.dump(dict(session=sid, ready_branch=t.branch, ready_pr=7, ready_head="a" * 40), f)
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import fcntl, json, sys, time; from pathlib import Path\n"
+         "lk = open(sys.argv[1], 'a'); fcntl.flock(lk.fileno(), fcntl.LOCK_EX)\n"
+         "Path(sys.argv[2]).write_text('1')\n"
+         "d = time.monotonic() + 10\n"
+         "while not Path(sys.argv[3]).exists() and time.monotonic() < d: time.sleep(0.02)\n"
+         "p = Path(sys.argv[4]); row = json.loads(p.read_text())\n"
+         "row.update(ci_pushed_branch=sys.argv[5], ci_pushed_heads=[sys.argv[6]])\n"
+         "p.write_text(json.dumps(row) + '\\n'); lk.close()\n",
+         lock_path, held_f, go_f, ready_path, t.branch, ci_head])
+    try:
+        dl = time.monotonic() + 10
+        while not os.path.exists(held_f) and time.monotonic() < dl:
+            time.sleep(0.02)
+        assert os.path.exists(held_f)
+        def _release():
+            time.sleep(0.15)
+            open(go_f, "w").write("1")
+        import threading as _thr
+        rt = _thr.Thread(target=_release)
+        rt.start()
+        rec_written.clear()
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3),
+                  0, 0, None, [], end_tip=ci_head)
+        rt.join(timeout=10)
+        assert holder.wait(timeout=10) == 0
+    finally:
+        open(go_f, "w").write("1")
+        holder.wait(timeout=10)
+        for fp in (held_f, go_f):
+            if os.path.exists(fp):
+                os.remove(fp)
+    assert word.call_args.args[word.call_args.args.index("--heads") + 1] == ci_head, word.call_args.args
+# landing-workflow-scope: a G11 stop GitHub refused for the token's want of the workflow scope is the host's fault,
+# said to the queue as `finished --fault workflow-scope` (it queues the entry again elsewhere); any other stop is not
+REFUSED = ("remote: refusing to allow an OAuth App to create or update workflow `.github/workflows/check.yml` "
+           "without `workflow` scope")
+wf_tx = os.path.join(t.common, "claude", "wf-transcript.jsonl")
+
+
+def wf_transcript(rows):
+    with open(wf_tx, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def wf_turn(tid, cmd, body, side=False):
+    use = {"isSidechain": side, "message": {"content": [{"type": "tool_use", "name": "Bash", "id": tid,
+                                                         "input": {"command": cmd}}]}}
+    res = {"isSidechain": side, "message": {"content": [{"type": "tool_result", "tool_use_id": tid,
+                                                         "content": [{"type": "text", "text": body}]}]}}
+    return [use, res]
+
+
+with patch.object(af, "transcript", return_value=wf_tx), patch.object(af, "tree_changes_workflow", return_value=True):
+    wf_transcript(wf_turn("p1", "git push --force-with-lease=refs/heads/b:%s -u origin b" % ("a" * 40),
+                          "To github.com:o/r.git\n ! [remote rejected] b -> b (" + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is True
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — the push was refused"]) == "workflow-scope"
+    assert af.host_fault(t, "s", "stopped", "G1", ["⚠ step 1"]) is None          # only a push or merge stop (G11)
+    assert af.host_fault(t, "s", "launched", None, []) is None
+    # the words in a diff or a log the session printed are no push's answer; a subagent's push is not the session's
+    wf_transcript(wf_turn("d1", "git diff origin/main", "+# " + REFUSED)
+                  + wf_turn("p2", "git push -u origin b", REFUSED, side=True))
+    assert af.push_refused_workflow("s") is False
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — rebase conflict"]) is None
+    # a command that only names the words (a grep of a diff) is no push, though its output carries the refusal's lines
+    wf_transcript(wf_turn("g1", "git -C /wt diff origin/main...HEAD | grep -n -e push -e scope",
+                          " ! [remote rejected] b -> b (" + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is False
+    # a push whose answer only quotes the words in prose, not in git's shape, is no refusal either
+    wf_transcript(wf_turn("p3", "git -C /wt push -u origin b", "Everything up-to-date\n+# " + REFUSED))
+    assert af.push_refused_workflow("s") is False
+    wf_transcript(wf_turn("p4", "git -C /wt push -u origin b", "To github.com:o/r.git\n ! [remote rejected] b -> b ("
+                          + REFUSED + ")"))
+    assert af.push_refused_workflow("s") is True
+    # the stop's own lines quoting GitHub's reply say it too (the incident's stop said it in prose)
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — the push was refused. GitHub's exact reply: "
+                                                 "`refusing to allow an OAuth App to create or update workflow "
+                                                 "check.yml without workflow scope`"]) == "workflow-scope"
+    assert af.host_fault(t, "s", "stopped", "G11", ["refusing to allow a Personal Access Token to create or update "
+                                                 "workflow x"]) == "workflow-scope"
+with patch.object(af, "transcript", return_value=wf_tx), patch.object(af, "tree_changes_workflow", return_value=False):
+    # a tree that changes no workflow file met no such refusal, whatever its stop quotes (G11 covers rebase and merge)
+    assert af.host_fault(t, "s", "stopped", "G11", ["⚠ step 11 — " + REFUSED]) is None
+with patch.object(af, "transcript", return_value=os.path.join(t.common, "claude", "no-such-transcript.jsonl")):
+    assert af.push_refused_workflow("s") is False
+os.remove(wf_tx)
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "comment", return_value=(None, "")), \
+        patch.object(af, "landing_fields", return_value={}), patch.object(af, "push_refused_workflow", return_value=False), \
+        patch.object(af, "tree_changes_workflow", return_value=True), \
+        patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
+        patch.object(af, "write_state"), \
+        patch.object(af, "queue_word", return_value=(0, "queued", "")) as word:
+    for said, want in ((["⚠ step 11 — push refused: " + REFUSED], ["--fault", "workflow-scope"]),
+                       (["⚠ step 11 — rebase conflict"], [])):
+        with patch.object(af, "read_outcome", return_value=("stopped", None, "G11", said)):
+            af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3), 0, 0, None, [],
+                      end_tip=t.tip)
+            args = list(word.call_args.args)
+            t.buried = True   # a dead waiter's end, recorded by bury(): the sweep's move (queue-root-cause S15)
+            af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3), 0, 0, None, [],
+                      end_tip=t.tip)
+            t.buried = False
+        dead = word.call_args.args
+        assert (args[args.index("--actor") + 1], dead[dead.index("--actor") + 1]) == ("session", "sweep"), (args, dead)
+        got = args[args.index("--fault"):args.index("--fault") + 2] if "--fault" in args else []
+        assert got == want and args[args.index("--gate") + 1] == "G11", (said, args)
+    # a held landing's G11 is "held" by then: the owner's tap, never a host's fault
+    with patch.object(af, "read_outcome", return_value=("stopped", None, "G11", ["⚠ step 11 — " + REFUSED])):
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3, hold="ladder"),
+                  0, 0, None, [], end_tip=t.tip)
+    assert "--fault" not in word.call_args.args, word.call_args.args
+    # unmocked gate_of -> host_fault when the step-11 line omits "push"/"remote:" around workflow check.yml
+    wf_bare = "⚠ step 11 — " + REFUSED.replace("remote: ", "")
+    assert af.gate_of(wf_bare) == "G11"
+    assert af.host_fault(t, "s1", "stopped", af.gate_of(wf_bare), [wf_bare]) == "workflow-scope"
+    wf_label = "⚠ step 11.2 — check: failed, the push was refused: " + REFUSED.replace("remote: ", "")
+    assert af.host_fault(t, "s1", "stopped", af.gate_of(wf_label), [wf_label]) == "workflow-scope"
+    with patch.object(af, "run_record", return_value=("fixture", {"ended": 1})), \
+            patch.object(af, "last_reply", return_value=wf_bare):
+        af.record(t, dict(st, queue="fleet:repo--demo", queue_job_id="job-demo", queue_lease_n=3), 0, 0, None, [],
+                  end_tip=t.tip)
+    wf_args = list(word.call_args.args)
+    assert wf_args[wf_args.index("--gate") + 1] == "G11" and wf_args[wf_args.index("--fault") + 1] == "workflow-scope", wf_args
+print("workflow-scope host fault")
+os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
+if ready_before is None:
+    os.remove(ready_path)
+else:
+    with open(ready_path, "w") as f:
+        f.write(ready_before)
+# An up-to-date push has no named SHA: a later writer's HEAD on origin is not the stopped session's push.
+with patch.object(af, "RECORD", "reput-record.tmp"), \
+        patch.object(af, "read_outcome", return_value=("stopped", None, "no-landing", ["You've hit your 5-hour limit"])), \
+        patch.object(af, "comment", return_value=(None, "")), patch.object(af, "main_of", return_value="main"), \
+        patch.object(af, "remote_heads", return_value={t.branch: "c" * 40, "main": "a" * 40}), \
+        patch.object(af, "push_sent", return_value=af.UP_TO_DATE), patch.object(af, "automerge_at_end", return_value=None), \
+        patch.object(af, "finished_word"), patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"), \
+        patch.object(af, "git", side_effect=lambda path, *args: "" if args[0] == "status" else "c" * 40), \
+        patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))):
+    for captured in ("b" * 40, None, "c" * 40):
+        rec_written.clear()
+        af.record(t, dict(st, tip="a" * 40), 0, 0, None, [], end_tip=captured)
+        saved = rec_written[0]
+        assert saved.get("pushed") == ("c" * 40 if captured == "c" * 40 else None), saved
+        if captured != "c" * 40:
+            later = af.Tree.__new__(af.Tree)
+            later.__dict__.update(vars(t), tip="c" * 40)
+            assert af.chain_refusal(later, saved), saved
+            with patch.object(af, "read_state", return_value=saved), patch.object(af, "last_stop", return_value=LIMIT), \
+                    patch.object(af, "relaunch_gate_off", return_value=None), patch.object(af, "read_origin", return_value="c" * 40), \
+                    patch.object(af.subprocess, "run") as retried:
+                assert af.limit_reput(later, saved) is None
+                retried.assert_not_called()
+os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
+print("pushed-snapshot")
+rec_written.clear()
+with patch.object(af, "read_outcome", return_value=("never-started", None, "refused", ["busy"])), \
+        patch.object(af, "finished_word"), patch.object(af, "rotation_row", return_value=None), \
+        patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))), \
+        patch.object(af, "log"):
+    af.record(t, {"started": "2026-11-14T00:00:00Z", "session": sid, "tip": t.tip, "by": "chain", "rule": "C",
+                  "window": "w", "account": "acct-d", "_prev_stop": dict(done)}, 0, 3, "refused", [])
+assert rec_written[0].get("prev_stop", {}).get("account") == "acct-c", rec_written[0]
+# (b) REFUSED_GATES unwrap (Finding 1) & reset-window clearing (Finding 2) across reput_skip, enqueue, and live_skip
+open(os.path.join(home, "exhaustion.jsonl"), "w").write(
+    json.dumps({"window": "five_hour", "at": time.time() - 18000, "resets_at": int(time.time()) - 600}) + "\n")
+ROWS[:] = [{"label": "acct-c", "home": home}]
+with patch.object(af, "cached_limit_rows", return_value=ROWS), patch.object(af, "last_stop", return_value=LIMIT), \
+        patch.object(af, "read_state", return_value=dict(done, started="2026-11-14T00:00:00+00:00")):
+    assert af.reput_skip(dict(done, started="2026-11-14T00:00:00+00:00"), LIMIT) == ([], None)
+    a_reset = ns(skip_login=["acct-c"], skip_until=None)
+    assert af.live_skip(a_reset, t) == []
+    enq_lines.clear()
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+        patch.object(af, "fleet_held", return_value=None), \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        a3.skip_login, a3.skip_until = ["acct-c"], None
+        assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    fin_reset = json.loads(enq_lines[0][enq_lines[0].index("--finish") + 1])
+    assert "skip" not in fin_reset and "skip_until" not in fin_reset, fin_reset
+fut_reset = int(time.time()) + 2400
+open(os.path.join(home, "exhaustion.jsonl"), "w").write(
+    json.dumps({"window": "five_hour", "at": time.time(), "resets_at": fut_reset}) + "\n")
+refused_with_prev = {"session": "s-ref", "tip": t.tip, "by": "handed", "rule": "D", "account": "acct-d",
+                     "ended": "2026-11-14T00:05:00Z", "outcome": "never-started", "gate": "refused", "prev_stop": dict(done)}
+refused_no_prev = {k: v for k, v in refused_with_prev.items() if k != "prev_stop"}
+with patch.object(af, "cached_limit_rows", return_value=ROWS), patch.object(af, "last_stop", return_value=LIMIT):
+    assert af.reput_skip(refused_with_prev, LIMIT) == (["acct-c"], fut_reset)
+    assert af.reput_skip(refused_no_prev, LIMIT) == ([], None)
+    with patch.object(af, "read_state", return_value=refused_with_prev):
+        assert af.resolve_chain_skip(t, ns(skip_login=["acct-d"], skip_until=None)) == (["acct-c"], fut_reset)
+    with patch.object(af, "read_state", return_value=refused_no_prev):
+        assert af.resolve_chain_skip(t, ns(skip_login=["acct-d"], skip_until=None)) == ([], None)
+# Inferring the stopped login's aliases and reset keeps unrelated explicit exclusions, through a claim too.
+ROWS.append({"label": "acct-c-alias", "home": home})
+with patch.object(af, "cached_limit_rows", return_value=ROWS), patch.object(af, "last_stop", return_value=LIMIT), \
+        patch.object(af, "read_state", return_value=done):
+    requested = ns(skip_login=["acct-c", "acct-b"], skip_until=None)
+    assert af.resolve_chain_skip(t, requested) == (["acct-c", "acct-b", "acct-c-alias"], fut_reset)
+    with patch.object(af, "own_reset_state", return_value=(True, "reset")):
+        assert af.resolve_chain_skip(t, requested) == (["acct-b"], None)
+    with patch.object(af, "read_state", return_value=refused_with_prev):
+        corrected = af.resolve_chain_skip(t, ns(skip_login=["acct-d", "acct-b"], skip_until=None))
+        assert corrected == (["acct-b", "acct-c", "acct-c-alias"], fut_reset), corrected
+        explicit_refused = ns(skip_login=["acct-c", "acct-d", "acct-b"], skip_until=None)
+        assert af.resolve_chain_skip(t, explicit_refused) == (["acct-c", "acct-d", "acct-b", "acct-c-alias"], fut_reset)
+        with patch.object(af, "own_reset_state", return_value=(True, "reset")):
+            assert af.resolve_chain_skip(t, explicit_refused) == (["acct-d", "acct-b"], None)
+    with patch.object(af, "read_state", return_value=refused_no_prev):
+        assert af.resolve_chain_skip(t, ns(skip_login=["acct-d", "acct-b"], skip_until=None)) == (["acct-b"], None)
+    explicit = ns(skip_login=["acct-c", "acct-b"], skip_until=fut_reset)
+    assert af.resolve_chain_skip(t, explicit) == (["acct-c", "acct-b"], fut_reset)
+    with patch.object(af.time, "time", return_value=fut_reset + 1):
+        assert af.resolve_chain_skip(t, explicit) == ([], None)
+    enq_lines.clear()
+    a3.skip_login, a3.skip_until = ["acct-c", "acct-b"], None
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+        patch.object(af, "fleet_held", return_value=None), \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    mixed = json.loads(enq_lines[0][enq_lines[0].index("--finish") + 1])
+    assert mixed["skip"] == ["acct-c", "acct-b", "acct-c-alias"] and mixed["skip_always"] == ["acct-b"], mixed
+    claimed = []
+    entry = {"branch": t.branch, "tip": t.tip, "repo": t.primary, "put_at": 0, "finish": mixed}
+    with patch.object(af, "queue_word", side_effect=lambda *a: (0, json.dumps(entry), "") if a[0] == "mine" else (0, "", "")), \
+            patch.object(af, "queued_worktree", return_value=(wt, 0, "")), patch.object(af, "read_state", return_value=None), \
+            patch.object(af.common, "autofinish_landings", return_value={"by": "test"}), \
+            patch.object(af, "run_main", side_effect=lambda args: claimed.append(args) or 0), \
+            patch.dict(os.environ, DISPATCH_LABEL="job-mixed"):
+        assert af.queued_main(["fleet:repo--mixed", "--branch", t.branch, "--repo", t.primary]) == 0
+    assert af.live_skip(claimed[0], t) == mixed["skip"]
+    with patch.object(af.time, "time", return_value=fut_reset + 1):
+        assert af.live_skip(claimed[0], t) == ["acct-b"]
+print("skip-unrelated-kept")
+os.remove(os.path.join(home, "exhaustion.jsonl"))
+ROWS[:] = []
+# (c) end_tip on origin without pushed set (Finding 6): limit_reput queues --by chain and chain_refusal / stopped_on accept it
+end_no_push = dict(done, tip=orig_tip, end_tip=cur_tip)
+r = go(cur_tip, state=end_no_push, stt=dict(st, tip=orig_tip))
+assert r and tail(calls[0])[:6] == ["--by", "chain", "--rule", "D", "--skip-login", "acct-c"], calls
+with patch.object(af, "last_stop", return_value=LIMIT):
+    assert af.chain_refusal(t, end_no_push, claimed=False) is None
+    assert af.stopped_on(t, end_no_push) is True
+# (d) enqueue keeps --prefer <self_host> when origin is unreadable or push fails so dispatch-queue's held_here pins it (Finding 8)
+for rem_val, push_rc in ((None, 0), ("0" * 40, 1)):
+    enq_lines.clear()
+    a3.skip_login, a3.skip_until = ["acct-c"], 1900000000
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=rem_val), \
+            patch.object(af, "is_ancestor", return_value=True), \
+            patch.object(af, "quiet_git", return_value=(push_rc, "", "push denied")), \
+            patch.object(af, "count_chain"), patch.object(af, "lander_after_start"), patch.object(af, "log"), \
+            patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    assert "--prefer" in enq_lines[0], (rem_val, push_rc, enq_lines[0])
+# the fix round of 2026-12-15 (D1-A, D2-A): a suspended force rides on the put with its lapse; one whose lapse has
+# passed asks the put to resume it (forced_resume), which judges it there; a carried force is a login, nothing beside it
+for carried, susp, until, resume, want in ((None, "acct-a", 1900000000, False, {"forced_off": "acct-a", "forced_off_until": 1900000000}),
+                                           (None, "acct-a", None, True, {"forced_off": "acct-a", "forced_resume": True}),
+                                           (None, "acct-a", None, False, {"forced_off": "acct-a"}),
+                                           ("acct-a", None, None, False, {"login": "acct-a"})):
+    enq_lines.clear()
+    af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = carried, susp, until, resume
+    with patch.object(af, "finish_runs_here", return_value=True), patch.object(af, "read_origin", return_value=t3.tip), \
+            patch.object(af, "fleet_held", return_value=None), patch.object(af, "count_chain"), \
+            patch.object(af, "lander_after_start"), patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+        assert af.enqueue(t3, a3, "handed", " via=chain") == 0
+    put = json.loads(enq_lines[0][enq_lines[0].index("--finish") + 1])
+    got = {k: put[k] for k in ("login", "forced_off", "forced_off_until", "forced_resume") if k in put}
+    assert got == want, (carried, susp, until, resume, got)
+af.FORCE_CARRIED[0], af.FORCE_SUSPENDED[0], af.FORCE_SUSPENDED_UNTIL[0], af.FORCE_RESUME[0] = None, None, None, False
+print("handed-unpinned")
+# logbook #3427: on a finish-capable host whose landing switch is off, a handed build with a ladder hold unpins with
+# hold=True and omits --prefer / meta["prefer"] so armed peers claim without PREFER_GRACE; a failed queue put prints
+# run again: and refuses rather than calling start_here(); and start() with no queue home refuses local start_here().
+import contextlib as _cl, io as _io
+enq_lines.clear()
+t_h = af.Tree(wt); t_h.warm_ended = True; t_h.ladder = ("a binary (blob.bin)", "default", False, None)
+t_h.asked = ("handed", False, None); t_h.handover = (True, []); t_h.chain_holds = False
+a_h = type("A", (), dict(on=None, rule="C", by="handed", merge=False, hold=False, digest=None,
+                         priority=None, session=None, dry=False, finish_spec=False))()
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "read_origin", return_value=t_h.tip), patch.object(af, "log"), \
+        patch.object(af, "fleet_held", return_value=None), \
+        patch.object(af.subprocess, "Popen", side_effect=fake_popen):
+    assert af.enqueue(t_h, a_h, "handed", "") == 0
+cmd_h = enq_lines[0]
+assert "--pin" not in cmd_h and "--prefer" not in cmd_h, cmd_h
+fin_h = json.loads(cmd_h[cmd_h.index("--finish") + 1])
+assert fin_h["by"] == "handed" and fin_h["hold"] is True and fin_h["merge"] is False, fin_h
+# finish-spec mode on the same disarmed host also unpins with hold=True and empty prefer
+a_hs = type("A", (), dict(on=None, rule="C", by="handed", merge=False, hold=False, digest=None,
+                          priority=None, session=None, dry=False, finish_spec=True))()
+spec_buf = _io.StringIO()
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "read_origin", return_value=t_h.tip), patch.object(af, "fleet_held", return_value=None), \
+        _cl.redirect_stdout(spec_buf):
+    assert af.enqueue(t_h, a_hs, "handed", "") == 0
+spec_d = json.loads(spec_buf.getvalue().strip().splitlines()[-1])
+assert spec_d["meta"]["host"] == "" and spec_d["meta"]["prefer"] == "", spec_d
+assert spec_d["finish"]["hold"] is True and spec_d["finish"]["merge"] is False, spec_d
+# queue put failure (exit 6, empty JSON) on a disarmed finish-capable host refuses with run again:, never start_here()
+def fail_popen(cmd, stdout=None, **kw):
+    if "--queue-finish" not in cmd:
+        return real_popen(cmd, stdout=stdout, **kw)
+    if stdout is not None:
+        stdout.write("home unreachable\n")
+    class P:
+        args = cmd
+        returncode = 6
+        def wait(self, timeout=None): return 6
+    return P()
+fail_buf = _io.StringIO()
+with patch.object(af, "finish_runs_here", return_value=True), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "read_origin", return_value=t_h.tip), patch.object(af, "refuse", return_value=3) as ref_q, \
+        patch.object(af, "start_here", side_effect=AssertionError("disarmed host must never fall back to start_here")), \
+        patch.object(af.subprocess, "Popen", side_effect=fail_popen), _cl.redirect_stdout(fail_buf):
+    assert af.enqueue(t_h, a_h, "handed", "") == 3
+assert "run again:" in fail_buf.getvalue(), fail_buf.getvalue()
+assert "landing switch is off" in ref_q.call_args.args[2], ref_q.call_args.args[2]
+# start() with no queue_home() on a disarmed host refuses --by handed instead of calling start_here()
+a_loc = type("A", (), dict(on=None, rule="C", by="handed", merge=False, hold=False, digest=None,
+                           priority=None, session=None, dry=False, queue=None, road=None, finish_spec=False))()
+t_loc = af.Tree(wt); t_loc.deadline = time.time() + 60
+with patch.object(af, "queue_home", return_value=None), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "read_state", return_value=None), patch.object(af, "refusal", return_value=None), \
+        patch.object(af, "tip_gate", return_value=None), patch.object(af, "landing", return_value=(None, "default", None)), \
+        patch.object(af, "refuse", return_value=3) as ref_loc, \
+        patch.object(af, "start_here", side_effect=AssertionError("disarmed host must never start_here")):
+    assert af.start(t_loc, a_loc) == 3
+assert "landing switch is off" in ref_loc.call_args.args[2], ref_loc.call_args.args[2]
+# ...and its --dry preview says the same refusal, never a start the real call would refuse (#3427's build review)
+a_dry = type("A", (), dict(on=None, rule="C", by="handed", merge=False, hold=False, digest=None,
+                           priority=None, session=None, dry=True, queue=None, road=None, finish_spec=False))()
+with patch.object(af, "queue_home", return_value=None), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "read_state", return_value=None), patch.object(af, "refusal", return_value=None), \
+        patch.object(af, "tip_gate", return_value=None), patch.object(af, "landing", return_value=(None, "default", None)), \
+        patch.object(af, "refuse", return_value=3) as ref_dry, \
+        patch.object(af, "start_here", side_effect=AssertionError("a dry preview must not report a start here")):
+    assert af.start(t_loc, a_dry) == 3
+assert "landing switch is off" in ref_dry.call_args.args[2], ref_dry.call_args.args[2]
+# a chain relaunch of a handed landing keeps its old road on a disarmed standalone host: the relaunch gate and the
+# claim's chain_by rule judge it, never the fresh hand-over's refusal (the round-1 review of #3427)
+t_ch = af.Tree(wt); t_ch.deadline = time.time() + 60; t_ch.asked = ("chain", False, None)
+a_ch = type("A", (), dict(on=None, rule="C", by="chain", merge=False, hold=False, digest=None,
+                          priority=None, session=None, dry=False, queue=None, road=None, finish_spec=False))()
+assert not af.landings_off("chain", af.HANDED, False) and not af.landings_off(af.HANDED, af.HANDED, True)
+with patch.object(af.common, "autofinish_landings", return_value=None):
+    assert af.landings_off(af.HANDED, af.HANDED, False)
+with patch.object(af, "queue_home", return_value=None), patch.object(af.common, "autofinish_landings", return_value=None), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "read_state", return_value=None), patch.object(af, "refusal", return_value=None), \
+        patch.object(af, "tip_gate", return_value=None), patch.object(af, "landing", return_value=(None, "default", None)), \
+        patch.object(af, "refuse", side_effect=AssertionError("a chain relaunch is not the fresh hand-over's refusal")), \
+        patch.object(af, "resume_locally"), patch.object(af, "start_here", return_value=0) as sh_ch:
+    assert af.start(t_ch, a_ch) == 0
+assert sh_ch.called
+print("disarmed-handed-safe")
+# With a skip active, failed picks refuse before ending a warm run; ordinary picks keep their fallback.
+pick_tree = af.Tree(wt)
+pick_tree.ladder = (None, None, False, None)
+pick_tree.deadline = time.time() + 60
+pick_args = af.argparse.Namespace(by="chain", dry=False, queue="fleet:repo--skip", skip_login=["acct-c"],
+                                 skip_until=time.time() + 60)
+for error in (subprocess.TimeoutExpired("account", 15), OSError("picker unavailable"),
+              subprocess.CompletedProcess(["account"], 1, "", "picker failed"),
+              subprocess.CompletedProcess(["account"], 0, "not json", ""),
+              subprocess.CompletedProcess(["account"], 0, "{}", ""),
+              subprocess.CompletedProcess(["account"], 4, "", "no registry")):
+    failure = dict(side_effect=error if isinstance(error, Exception) else None, return_value=error)
+    with patch.dict(os.environ):
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        with patch.object(af, "ACCOUNT", "account"), \
+                patch.object(af.common, "run_group", **failure), \
+                patch.object(af, "end_warm", side_effect=AssertionError("a failed pick ended the warm run")), \
+                patch.object(af, "refuse", return_value=3) as refused:
+            assert af.start_here(pick_tree, pick_args, None, "chain", "") == 3
+            assert "no account may run this now" in str(refused.call_args[0][2]), refused.call_args
+        with patch.object(af, "ACCOUNT", "account"), patch.object(af.common, "run_group", **failure):
+            assert af.account_pick(pick_tree)[:2] == (None, None)
+with patch.dict(os.environ):
+    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+    os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+    with patch.object(af, "ACCOUNT", None):
+        try:
+            af.account_pick(pick_tree, skip=["acct-c"])
+        except af.NoAccount:
+            pass
+        else:
+            raise AssertionError("an active skip needs an account tool")
+print("skip-pick-refused")
+# An inherited default directory has no `which` label; any active skip must still use the picker.
+default_dir = os.path.join(os.path.expanduser("~"), ".claude")
+for inherited in (default_dir, os.path.join(os.path.dirname(wt), "acct-inherited")):
+    picked = os.path.join(os.path.dirname(wt), "acct-next")
+    reply = subprocess.CompletedProcess(["account"], 0, json.dumps({"account": "acct-next", "env": {"CLAUDE_CONFIG_DIR": picked}}), "")
+    with patch.dict(os.environ, CLAUDE_CONFIG_DIR=inherited):
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        with patch.object(af, "ACCOUNT", "account"), patch.object(af, "cooling_down", return_value=None), \
+                patch.object(af, "has_finish", return_value=True), \
+                patch.object(af.subprocess, "run", return_value=subprocess.CompletedProcess(["account", "which"], 0, "", "")) as which, \
+                patch.object(af.common, "run_group", return_value=reply) as pick:
+            assert af.account_pick(pick_tree, skip=["acct-default"])[:2] == ("acct-next", picked)
+            which.assert_not_called()
+            # run_group also serves the registry's cached metadata read (`limits --all --parked --json
+            # --cached`, the inherited home's row); only a `pick` call is the picker
+            picks = [c[0][0] for c in pick.call_args_list if c[0][0][1] == "pick"]
+            assert len(picks) == 1 and picks[0][picks[0].index("--skip") + 1] == "acct-default", pick.call_args_list
+            pick.reset_mock()
+            assert af.account_pick(pick_tree)[1] == ("" if inherited == default_dir else None)
+            which.assert_called_once()
+            assert not [c for c in pick.call_args_list if c[0][0][1] == "pick"], pick.call_args_list
+print("inherited-skip-picked")
+# node-up's tenancy hold: `limits --all` lists no row then, enabled or parked, so the caller's own login must not be kept.
+for parked in (False, True):
+    rows = subprocess.CompletedProcess(["account"], 0, "[]", "")
+    with patch.dict(os.environ, CLAUDE_CONFIG_DIR=os.path.join(os.path.dirname(wt), "acct-inherited")), \
+            patch.object(af, "ACCOUNT", "account"), patch.object(af, "has_finish", return_value=True), \
+            patch.object(af.common, "run_group", return_value=rows), patch.object(af, "cooling_down", return_value=parked or None), \
+            patch.object(af.common, "node_tenancy_pending", return_value=True):
+        try:
+            got = af.account_pick(pick_tree)
+        except af.NoAccount as e:
+            assert "node-up tenancy is pending," in str(e), e
+        else:
+            raise AssertionError("a held node kept the caller's login: %s" % (got,))
+print("held-node-no-login")
+# SessionEnd can release ownership and a new writer can commit before dispatch returns to the waiter.
+# Both the waiter and recovery must use the owned snapshot, never a later HEAD or the absence of an owner.
+from contextlib import ExitStack, nullcontext
+from types import SimpleNamespace
+import io, signal
+sys.path.insert(0, os.path.join(os.path.dirname(b), "..", "wharf", "hooks"))
+import checkpoint as cp
+real_release = af.release
+def release_then_commit(tree, session):
+    notes = real_release(tree, session)
+    assert af.common.read_owner(tree.state_dir) is None
+    subprocess.run(["git", "-C", wt, "commit", "-q", "--allow-empty", "-m", "another writer after release"], check=True)
+    return notes
+saved_signals = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+try:
+    for path in ("waiter", "bury", "waiter-ended", "bury-ended", "waiter-unknown", "bury-unknown"):
+        af.common.write_owner(t.state_dir, sid, t.branch)
+        snapshot = os.path.join(t.state_dir, af.common.OWNER_HEAD_FILE)
+        if os.path.exists(snapshot):
+            os.remove(snapshot)
+        race_state = dict(st, tip="a" * 40)
+        rec_written.clear()
+        def dispatch_end():
+            if path.endswith("-ended"):
+                payload = {"hook_event_name": "SessionEnd", "cwd": wt, "session_id": sid}
+                with patch.object(cp.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                        patch.object(cp, "load_workflow", return_value={"checkpoint": True}), \
+                        patch.object(cp, "already_handled", return_value=False), patch.object(cp, "push_held", return_value=True):
+                    cp.main()
+                assert af.common.read_owner(t.state_dir) is None
+            elif path.endswith("-unknown"):
+                os.remove(os.path.join(t.state_dir, af.common.OWNER_FILE))
+            else:
+                return 0
+            subprocess.run(["git", "-C", wt, "commit", "-q", "--allow-empty", "-m", "new writer before waiter returns"], check=True)
+            return 0
+        with ExitStack() as patches:
+            for p in (
+                patch.object(af, "RECORD", "reput-record.tmp"), patch.object(af, "release", side_effect=release_then_commit),
+                patch.object(af, "read_outcome", return_value=("stopped", None, "no-landing", ["You've hit your 5-hour limit"])),
+                patch.object(af, "comment", return_value=(None, "")), patch.object(af, "landing_fields", return_value={}),
+                patch.object(af, "automerge_at_end", return_value=None), patch.object(af, "finished_word"),
+                patch.object(af, "rotation_row", return_value=None), patch.object(af, "log"),
+                patch.object(af, "write_state", side_effect=lambda _t, s: rec_written.append(af.contract(dict(s)))),
+                patch.object(af, "limit_reput"), patch.object(af, "write_bundle", return_value="fixture"),
+                patch.object(af, "start_env", return_value={}),
+                patch.object(af.common, "finish_pick_env", return_value=nullcontext(({}, ()))),
+                patch.object(af, "load_bin", return_value=SimpleNamespace(proc_start=lambda pid: "fixture")),
+                patch.object(af.subprocess, "Popen", side_effect=lambda *a, **k: SimpleNamespace(wait=dispatch_end) if a[0] == ["fixture-dispatch"] else real_popen(*a, **k)),
+                patch.object(af, "read_state", return_value=race_state),
+                patch.object(af, "take_start_lock", return_value=os.path.join(t.state_dir, "fixture-start.lock")),
+                patch.object(af, "run_record", return_value=("fixture", {"ended": 1})),
+            ):
+                patches.enter_context(p)
+            if path.startswith("waiter"):
+                af.wait_for_end(t, race_state, ["fixture-dispatch"])
+            else:
+                dispatch_end()
+                assert af.bury(t, "fixture waiter died")
+        assert rec_written[0].get("end_tip") == (None if path.endswith("-unknown") else t.tip), (path, rec_written)
+        assert af.moved_since_stop(af.Tree(wt), rec_written[0], "limit"), (path, rec_written)
+        assert af.Tree(wt).tip not in af.stop_tips(rec_written[0]), (path, rec_written)
+        subprocess.run(["git", "-C", wt, "reset", "-q", "--hard", t.tip], check=True)
+finally:
+    for signum, handler in saved_signals.items():
+        signal.signal(signum, handler)
+    subprocess.run(["git", "-C", wt, "reset", "-q", "--hard", t.tip], check=True)
+    try:
+        os.remove(os.path.join(t.common, "claude", "reput-record.tmp"))
+    except OSError:
+        pass
+print("end-tip-before-release")
+# limit-finish-pending: a finish stopped by a usage limit after its entry already reads ended or finish-pending
+# records its outcome and is re-put by --by chain --skip-login; a later put is not held busy parked
+dq = af.load_bin("dispatch-queue")
+for kind_case in ("ended", "finish-pending", "finish-pending-empty-session"):
+    q_key = "repo--fp-" + kind_case
+    q_id = "fleet:" + q_key
+    cur_tip_fp = t.tip
+    orig_tip_fp = "b" * 40 if kind_case != "ended" else cur_tip_fp
+    ent = {
+        "id": "id-" + kind_case, "kind": dq.FINISH, "state": "running", "job_id": "job-" + kind_case, "lease_n": 1,
+        "session": "" if kind_case == "finish-pending-empty-session" else sid,
+        "running_on": "buildbox", "claimed_by": "buildbox", "claimed_at": 900, "started": 905,
+        "tip": orig_tip_fp, "needs": ["finish-queue", "keep"], "branch": t.branch, "repo": t.primary,
+        "finish": {"by": "handed", "rule": "D", "merge": False, "hold": False, "from": "laptop"},
+        "history": [], "step": 1, "step_since": 0,
+    }
+    store_e = {q_key: dict(ent)}
+    dq.apply_op(store_e, dq.end_op(q_key, store_e[q_key], {"session": ent["session"]}, at=1000))
+    if kind_case.startswith("finish-pending"):
+        dq.apply_op(store_e, dq.legacy_finish_op(q_key, store_e[q_key], 1400, "buildbox"))
+        assert store_e[q_key]["park"]["code"] == "finish-pending", store_e[q_key]
+    fp_st = dict(st, tip=orig_tip_fp, queue=q_id, queue_job_id=ent["job_id"], queue_lease_n=1)
+    fp_done = dict(fp_st, outcome="stopped", gate="no-landing", ended="2026-12-18T16:24:00Z",
+                   end_tip=cur_tip_fp, pushed=cur_tip_fp)
+    reput_cmds = []
+    fin_calls = []
+
+    def fp_run(cmd, **kw):
+        if cmd and os.path.basename(str(cmd[0])) == "git":
+            return real_run(cmd, **kw)
+        reput_cmds.append(cmd)
+        skip_i = cmd.index("--skip-login")
+        put_entry = {
+            "id": "put-%s-%d" % (kind_case, len(reput_cmds)), "kind": dq.FINISH, "state": "queued",
+            "job_id": "job-put-" + kind_case, "lease_n": 0, "tip": cur_tip_fp,
+            "needs": ["finish-queue", "keep"], "branch": t.branch, "repo": t.primary,
+            "from": "buildbox", "unattended": False,
+            "finish": {"by": "chain", "rule": "D", "from": "buildbox", "skip": [cmd[skip_i + 1]]},
+            "history": [], "step": 1, "step_since": 0,
+        }
+        changed, res = dq.apply_op(store_e, {"op": "put", "key": q_key, "entry": put_entry})
+        if changed:
+            return subprocess.CompletedProcess(cmd, 0, "queued: %s (a finish of %s), any host" % (q_id, cur_tip_fp[:7]), "")
+        return subprocess.CompletedProcess(cmd, 0, "held: %s — not started here; wait for it" % res, "")
+
+    def fp_queue_word(*argv):
+        fin_calls.append(argv)
+        assert argv[0] == "finished" and argv[1] == q_id, argv
+        a_sid = argv[argv.index("--session") + 1]
+        a_out = argv[argv.index("--outcome") + 1]
+        a_gate = argv[argv.index("--gate") + 1]
+        a_jid = argv[argv.index("--job-id") + 1] if "--job-id" in argv else None
+        a_ln = int(argv[argv.index("--lease-n") + 1]) if "--lease-n" in argv else None
+        cur_e = store_e[q_key]
+        if not dq._finish_result_match(cur_e, a_sid, a_jid, a_ln):
+            return 0, "queue %s: not this run's finish (moved)" % q_id, ""
+        op_fr = {"op": "finish-result", "key": q_key, "job_id": a_jid or cur_e.get("job_id"),
+                 "n": a_ln if a_ln is not None else cur_e.get("lease_n"),
+                 "session": a_sid, "outcome": a_out, "gate": a_gate, "pr": "", "head": "", "heads": [],
+                 "line": argv[argv.index("--line") + 1] if "--line" in argv else "", "at": 2000,
+                 "cond": {"id": cur_e["id"]}}
+        _, r_fr = dq.apply_op(store_e, op_fr)
+        return 0, "queue %s: %s" % (q_id, r_fr), ""
+
+    with patch.object(af, "read_state", return_value=fp_done), patch.object(af, "last_stop", return_value=LIMIT), \
+            patch.object(af, "relaunch_gate_off", return_value=None), patch.object(af, "read_origin", return_value=cur_tip_fp), \
+            patch.object(af, "log"), patch.object(af.subprocess, "run", side_effect=fp_run), \
+            patch.object(af, "queue_word", side_effect=fp_queue_word), \
+            patch.object(af, "cached_limit_rows", return_value=[]):
+        out_line = af.limit_reput(t, fp_st)
+    assert out_line and "queued: " in out_line, (kind_case, out_line)
+    assert len(reput_cmds) == 2 and len(fin_calls) == 1, (kind_case, reput_cmds, fin_calls)
+    assert tail(reput_cmds[1])[:6] == ["--by", "chain", "--rule", "D", "--skip-login", "acct-c"], reput_cmds[1]
+    assert store_e[q_key]["state"] == "queued" and store_e[q_key]["tip"] == cur_tip_fp, store_e[q_key]
+    assert store_e[q_key]["finish"]["by"] == "chain" and store_e[q_key]["finish"]["skip"] == ["acct-c"], store_e[q_key]
+# recording the stop's outcome alone on a finish-pending park lifts busy parked for a later put,
+# and finished_word omits --lease-n when queue_lease_n is None and returns False on rejection
+q_key2 = "repo--fp-later"
+ent2 = {
+    "id": "id-later", "kind": dq.FINISH, "state": "running", "job_id": "job-later", "lease_n": 1,
+    "session": sid, "running_on": "buildbox", "claimed_by": "buildbox", "claimed_at": 900, "started": 905,
+    "tip": "b" * 40, "needs": ["finish-queue", "keep"], "branch": t.branch, "repo": t.primary,
+    "finish": {"by": "handed", "rule": "D", "from": "laptop"}, "history": [], "step": 1, "step_since": 0,
+}
+store2 = {q_key2: dict(ent2)}
+dq.apply_op(store2, dq.end_op(q_key2, store2[q_key2], {"session": sid}, at=1000))
+dq.apply_op(store2, dq.legacy_finish_op(q_key2, store2[q_key2], 1400, "buildbox"))
+later_put = {
+    "id": "put-later", "kind": dq.FINISH, "state": "queued", "job_id": "job-put-later", "lease_n": 0,
+    "tip": t.tip, "needs": ["finish-queue", "keep"], "branch": t.branch, "repo": t.primary,
+    "from": "buildbox", "unattended": False, "finish": {"by": "sweep", "rule": "D", "from": "buildbox"},
+    "history": [], "step": 1, "step_since": 0,
+}
+assert dq.apply_op(store2, {"op": "put", "key": q_key2, "entry": later_put}) == (False, "busy parked: its finish outcome has not arrived")
+seen_qw = []
+with patch.object(af, "queue_word", side_effect=lambda *a: (seen_qw.append(a), (0, "queue fleet:x: parked", ""))[1]):
+    assert af.finished_word({"queue": "fleet:x", "session": sid, "queue_job_id": "j1", "queue_lease_n": None},
+                            "stopped", "no-landing", None) is True
+assert "--lease-n" not in seen_qw[0] and "--job-id" in seen_qw[0], seen_qw
+with patch.object(af, "queue_word", return_value=(0, "queue fleet:x: not this run's finish (moved)", "")):
+    assert af.finished_word({"queue": "fleet:x", "session": sid}, "stopped", "no-landing", None) is False
+with patch.object(af, "queue_word", return_value=(5, "", "timeout")):
+    assert af.finished_word({"queue": "fleet:x", "session": sid}, "stopped", "no-landing", None) is False
+r_fr2 = dq.apply_op(store2, {"op": "finish-result", "key": q_key2, "job_id": "job-later", "n": 1, "session": sid,
+                             "outcome": "stopped", "gate": "no-landing", "pr": "", "head": "", "heads": [], "at": 2000,
+                             "cond": {"id": "id-later"}})
+assert r_fr2 == (True, "parked") and store2[q_key2]["park"]["wake"] == "lander", (r_fr2, store2[q_key2])
+assert dq.apply_op(store2, {"op": "put", "key": q_key2, "entry": later_put}) == (True, "replaced")
+print("limit-finish-pending")
+PY
+python3 "$T/reput.py" "$B" "$W" > "$T/out" 2>&1; rc=$?
+check "$rc" "0" "the end's re-put: judged on the stop, started once"
+has "$T/out" "chain-put" "  where origin holds the tip: --by chain --skip-login <the stopped login>, the fleet queue"
+has "$T/out" "limit-road" "  where origin lacks it: --by lander --road limit, here"
+has "$T/out" "token-no-skip" "  a token's run: no login to leave out"
+has "$T/out" "lifetime-cut" "  a lifetime-cap cut: the fleet, no login left out; origin lacking the tip or a rebase mid-way: left alone"
+has "$T/out" "spent-budget" "  the waiter Tree's spent start budget does not stop the origin read"
+has "$T/out" "label-mapped" "  a config dir as the account: its row's label, with the window's reset; a path no row names, dropped"
+has "$T/out" "lapses" "  the skip lapses once the window has reset"
+has "$T/out" "gate" "  the gate is the relaunch switches alone, not a tick's lander roads"
+has "$T/out" "curated-reput" "  curated locally: limit road; curated and pushed: fleet chain; post-stop commit or dirty tree: untouched"
+has "$T/out" "limit-said" "  a declined re-put logs why, and the stop's comment says what the re-put does (P4)"
+has "$T/out" "handed-unpinned" "  handed and mode default/ask usage-limit relaunches unpin to the fleet with chain_by=handed and hold"
+has "$T/out" "disarmed-handed-safe" "  disarmed finish-capable host unpins held handed finishes with empty prefer and never falls back to start_here()"
+has "$T/out" "skip-pick-refused" "  failed picks with an active skip refuse before ending the warm run"
+has "$T/out" "inherited-skip-picked" "  inherited directories use the picker under a login skip, including the default directory"
+has "$T/out" "held-node-no-login" "  a node whose tenancy is pending starts on no login, the caller's own included"
+has "$T/out" "end-tip-before-release" "  waiter and recovery keep the owned HEAD; a commit after release stays outside the limit road"
+has "$T/out" "pushed-snapshot" "  an up-to-date push uses the owned HEAD snapshot; a later writer's HEAD cannot trigger a retry"
+has "$T/out" "fleet-held" "  held here (pending answers, uncommitted work, no verdict): the limit put keeps this host first"
+has "$T/out" "limit-chain-unpinned" "  a ready-PR chain relaunch after a limit stop: pinned here only while a login here has room"
+has "$T/out" "chain-lineage" "  the chain cap counts a stop's lineage: a relaunch on its curated tip keeps the earlier count"
+has "$T/out" "workflow-scope host fault" "  a G11 stop GitHub refused for the token's workflow scope says --fault workflow-scope, read from the stop or the push's answer; no other stop does"
+has "$T/out" "skip-unrelated-kept" "  inferred resets expire only the stopped login's exclusions, keeping unrelated exclusions through a claim"
+has "$T/out" "limit-finish-pending" "  an entry already ended or finish-pending before a limit stop records its outcome, re-puts via chain, and lifts busy parked"
+for w in "a login stop" "a weekly-model limit" "a WAITING line quoting it" "a G4 stop" "a lander start" "the gate off" "origin unread" "a run that went on" "another session's end" "the opt-out"; do
+  has "$T/out" "none: $w" "  nothing started for $w"
+done
 printf "⏳ SAM, THIS SESSION IS WAITING FOR SOMETHING — You've hit your 5-hour limit, CI first\n" > "$T/limitq.txt"
 next_tip "chain: a WAITING line quoting the limit"
 STUB_REPLY="$T/limitq.txt" af --rule D --by sweep > /dev/null 2>&1; ended
@@ -987,7 +3054,10 @@ has "$T/out" "held at a ready PR — held for the test" "  a run held at its sta
 rm -f "$CHAINF"
 echo "  a handed launch stays one on a chain relaunch (task-shape S2)"
 next_tip "chain: handed"
+mkdir -p "$HOME/.local/state/autofinish"
+printf '{"by": "t", "ts": 1}\n' > "$HOME/.local/state/autofinish/landings"
 STUB_REPLY="$T/net.txt" af --rule C --by handed > /dev/null 2>&1; ended
+rm -f "$HOME/.local/state/autofinish/landings"
 check "$(field by)/$(field gate)" "handed/no-landing" "the handed landing stopped at no-landing"
 af --dry --by chain > "$T/out" 2>&1; check "$?" "0" "--by chain --dry"
 has "$T/out" ", by handed via=chain" "  runs it as handed: no person's yes is minted by the tick"
@@ -1012,7 +3082,7 @@ modefix dnd
 af --dry --by dnd > "$T/out" 2>&1; check "$?" "0" "mode dnd, --by dnd --dry"
 has "$T/out" '"eff_mode": "dnd"' "  autofinish.json records the mode landing() judged it by (follow-ups item 4)"
 has "$T/out" '"land_mode": "dnd"' "  …and the branch's mode it read, which bin/pr names beside the mode now (follow-ups' landing review, item 8)"
-has "$T/out" "mode dnd: may merge" "  plain work in a physical: none repo lands under dnd"
+has "$T/out" "mode dnd: may merge" "  plain work lands under dnd without a contract field"
 has "$T/out" "/finish\ $BR\ --unattended\ --dnd --session-id" "  /finish is told --dnd"
 af --dry --by yolo > "$T/out" 2>&1
 has "$T/out" "mode dnd: may merge" "  a yolo launch of a ship lowered to dnd is judged by dnd's slice"
@@ -1035,6 +3105,23 @@ STUB_REPLY="$T/held.txt" af --rule A --by sweep > /dev/null 2>&1; ended
 check "$(field gate)/$(field hold)" "held/mode ask — nothing lands by itself" "a held run that stops at step 11: gate held, the class in the state"
 has "$CD/claude/autofinished" "stopped $BR held held (mode ask — nothing lands by itself): ⚠ step 11 — held: PR #7 waits for the owner's tap" \
   "  the autofinished line names the class (the board's held card reads it)"
+printf "PR #8 is ready.\n\n⚠ step 11 — held: [repo#8 (check: scoped suites)](https://github.com/o/r/pull/8) waits for the owner's tap\n" > "$T/held.txt"
+next_tip "held: a summary naming the check"
+STUB_REPLY="$T/held.txt" af --rule A --by sweep > /dev/null 2>&1; ended
+check "$(field gate)" "held" "  a held stop whose PR summary names the check stays held (step 11's check split reads the head, 'held')"
+printf "PR #9 is ready.\n\n⚠ step 11 — [repo#9 (check line runs the shard)](https://github.com/o/r/pull/9) waits for the owner's tap\n" > "$T/held.txt"
+next_tip "held: link-led summary naming the check"
+STUB_REPLY="$T/held.txt" af --rule A --by sweep > /dev/null 2>&1; ended
+check "$(field gate)" "held" "  a held stop opening with a PR link whose summary names the check (without held:) still stays held"
+# the real line of 2026-12-19 (a landing parked two days at G11): check.md's hour of no verdict is the check's stop
+printf "Curated and pushed.\n\n⚠ step 11 — check: no check verdict after an hour of waiting. CI has no line for this repo. The branch is curated and pushed, but it is not readied or merged, and no PR is open.\n" > "$T/held.txt"
+next_tip "step 11 check: no verdict"
+STUB_REPLY="$T/held.txt" af --rule A --by sweep > /dev/null 2>&1; ended
+check "$(field gate)" "G1" "a step-11 stop for no check verdict is the check's G1, never G11 (nor held: no PR waits for a tap)"
+printf "Check failed.\n\n⚠ step 11.2 — FAILED 0/2 CI checks passed\n" > "$T/held.txt"
+next_tip "step 11.2 partial check summary"
+STUB_REPLY="$T/held.txt" af --rule A --by sweep > /dev/null 2>&1; ended
+check "$(field gate)" "G1" "  a step-11.2 partial/zero check failure summary under a hold stays G1, never G11 or held"
 rm -f "$MRUNS/zz-mode.json"
 echo "  E12's merge:auto standing yes: only for a yolo launch with no mode, from a caller who is no run (landing review 3, 4c)"
 mauto() { python3 - "$B/autofinish-run" "$W" "$R" "$BR" "$@" <<'PYMA'
@@ -1100,7 +3187,7 @@ check "$(briefland absent -)" "the lander's judge did not load (bin/autofinish)"
 check "$(shipland af !)" "the mode is unreadable now (the mode is unreadable (RuntimeError))" \
   "  a mode the start cannot read: held, never judged yolo as no mode (the second landing review)"
 echo "  a handed launch (task-shape S2, D1-C): judged as a typed /finish, never a person's yes"
-handland() { python3 - "$B/autofinish-run" "$W" "$R" "$BR" "$1" "$2" "${3:-C}" <<'PYHL'
+handland() { python3 - "$B/autofinish-run" "$W" "$R" "$BR" "$1" "$2" "${3:-C}" "${4:-handed}" "${5:-}" <<'PYHL'
 import sys
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish_run_hl", sys.argv[1]).load_module()
@@ -1110,14 +3197,15 @@ class Af:
     effective_mode = staticmethod(real.effective_mode)
     def landing_mode(self, branch, repo): return (None if sys.argv[6] in "-!" else sys.argv[6], "the mode")
     def mode_unreadable(self, why): return sys.argv[6] == "!"
-    def handed_held(self, repo, wt, main):
+    def fix_branch(self, branch): return sys.argv[9] == "fix"
+    def handed_held(self, repo, wt, main, **kw):
         if sys.argv[5] == "raises":
             raise OSError("git")
         return None if sys.argv[5] == "lands" else "a held path (hooks/h.py; the handed slice, task-shape D1)"
     def held_slice(self, repo, wt, main, mode): return "held_slice under %s" % mode
 m._lander = (lambda: None) if sys.argv[5] == "absent" else (lambda: Af())
 t = type("T", (), {"path": sys.argv[2], "primary": sys.argv[3], "branch": sys.argv[4]})()
-print(m.landing(t, "handed", sys.argv[7])[0])
+print(m.landing(t, sys.argv[8], sys.argv[7])[0])
 PYHL
 }
 check "$(handland lands default)" "None" "a --by handed launch in mode default: may merge, judged by handed_held"
@@ -1128,18 +3216,38 @@ check "$(handland absent default)" "the lander's judge did not load (bin/autofin
 check "$(handland lands ask)" "mode ask — nothing lands by itself" "  mode ask holds it: handed is never in PERSON_BY"
 check "$(handland lands !)" "the mode is unreadable now (the mode)" "  a mode that cannot be read: held, as a mode launch is (mode ask is its one wall)"
 check "$(handland lands default M)" "held_slice under default" "  with rule M it is a mode launch, judged by held_slice under the mode (so S3 never sends that pair)"
+echo "  a fix branch (the issue loop's S6): judged as a hand-over whatever label its start carries"
+check "$(handland held default E sweep fix)|$(handland held default L sweep fix)|$(handland held default C chain fix)|$(handland held default C tidy fix)" \
+  "a held path (hooks/h.py; the handed slice, task-shape D1)|a held path (hooks/h.py; the handed slice, task-shape D1)|a held path (hooks/h.py; the handed slice, task-shape D1)|a held path (hooks/h.py; the handed slice, task-shape D1)" \
+  "  the sweep's rules, a chain relaunch and the tidy pass hold a fix branch by handed_held"
+check "$(handland held default E sweep)" "None" "  a plain branch on the sweep's road keeps today's rules"
+check "$(handland raises default E sweep fix)" "the fix branch's slice could not be read (OSError)" "  a judge that raises: held"
+check "$(handland held default C typed fix)" "None" "  a person's own typed launch keeps its own rules"
+check "$(handland lands ! E sweep fix)" "the mode is unreadable now (the mode)" "  a mode that cannot be read holds a fix's start, as pr's re-judge does"
 python3 - "$B/autofinish-run" > "$T/out" 2>&1 <<'PYHC'
 import sys
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("autofinish_run_hc", sys.argv[1]).load_module()
 print(m.HANDED in m.CHAIN_KEEPS, m.HANDED in m.PERSON_BY, m.HANDED in m.MERGE_BY)
 print(m.ladder_stay(type("T", (), {})(), type("A", (), {"rule": "C"})(), "handed"))
+T = lambda mode, hold=None, chain=False: type("T", (), {"ladder": (hold, mode, False, None), "chain_holds": chain})()
+C, M = type("A", (), {"rule": "C"})(), type("A", (), {"rule": "M"})()
+print(" ".join(str(m.ladder_travels(*a)) for a in (
+    (T(None), C, "handed"), (T("default"), C, "handed"), (T("default", "a binary"), C, "typed"),
+    (T("ask", "mode ask"), C, "handed"), (T("yolo"), C, "yolo"), (T("dnd"), C, "dnd"), (T(None), M, "handed"),
+    (T(None), C, "ship"), (T(None), C, "brief"), (T(None), C, "lander"), (T(None, chain=True), C, "handed"),
+    (T(None, "the mode is unreadable now (helm absent)"), C, "handed"))))
 PYHC
 check "$(sed -n 1p "$T/out")" "True False False" "  handed in CHAIN_KEEPS, never in PERSON_BY or MERGE_BY"
 check "$(sed -n 2p "$T/out")" "a --by handed launch is judged by this host's plans (mode ask holds it)" \
   "  ladder_stay pins its finish to this host"
+check "$(sed -n 3p "$T/out")" "True True False False False False False False False False False False" \
+  "  ladder_travels (#1153): a holdless hand-over or mode default goes to the fleet; a ladder hold (a binary, an unreadable mode), a merge by mode, ship, brief, lander, chain or mode ask stays"
 next_tip "handed: the dry runs"
 modefix default
+# with this host's landing switch on: a disarmed host with no queue home refuses a handed start, --dry too (#3427)
+mkdir -p "$HOME/.local/state/autofinish"
+printf '{"by": "t", "ts": 1}\n' > "$HOME/.local/state/autofinish/landings"
 af --dry --by handed > "$T/out" 2>&1; check "$?" "0" "mode default, --by handed --dry"
 has "$T/out" "mode default: may merge, past the check and the review gate" "  a done default build's hand-over carries no hold (D1-C)"
 has "$T/out" "/finish $BR --unattended" "  a plain /finish --unattended before the hand-over note"
@@ -1149,7 +3257,7 @@ af --dry --by handed --rule M > "$T/out" 2>&1
 has "$T/out" "held at a ready PR — mode default — a taken answer never lands there (yolo-veto D1)" "  --by handed --rule M: held"
 af --dry --by handed --merge > "$T/out" 2>&1; check "$?" "2" "--merge with --by handed: refused, exit 2"
 has "$T/out" "--merge needs a person's yes" "  saying why"
-rm -f "$MRUNS/zz-mode.json"
+rm -f "$MRUNS/zz-mode.json" "$HOME/.local/state/autofinish/landings"
 
 echo "--hold: the keel's no (skipper-resilience S6), whatever the mode"
 next_tip "s6: hold"
@@ -1231,7 +3339,7 @@ PYS
   afs --dry --merge --by ship --digest "$DK" > "$T/out" 2>&1; check "$?" "2" "the keel said no (--no-merge): refused"
   has "$T/out" "keel said no" "  saying so"
   afs --dry --merge --by ship --digest "$DB" > "$T/out" 2>&1; check "$?" "2" "a ship whose blocks do not own this branch: refused"
-  has "$T/out" "is no block branch of ship ship-other" "  saying so"
+  has "$T/out" "is no step branch of ship ship-other" "  saying so"
   afs --dry --merge --by ship --digest "$(printf '%064d' 7)" > "$T/out" 2>&1; check "$?" "2" "a digest no ship here is pinned at: refused"
   echo tampered >> "$T/shipplans/sy/blueprint-ship-yes.md"
   afs --dry --merge --by ship --digest "$DY" > "$T/out" 2>&1; check "$?" "2" "a pinned copy no longer at its digest: refused"
@@ -1267,12 +3375,9 @@ printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"idle","name":"demo-mute"
   $MUTE_PID $MUTE "$W" > "$HOME/.claude/sessions/$MUTE_PID.json"
 af --dry > "$T/out" 2>&1
 has "$T/out" "autofinish-notify.json: tell 11111111, 22222222" "--dry says whom it would tell"
-STUB_RUN=busy af --rule A --by sweep > /dev/null 2>&1
-for _ in $(seq 1 50); do CP=$(pgrep -f "$T/claude /finish" | head -1); [ -n "$CP" ] && break; sleep 0.2; done
+CP=$(STUB_RUN=busy start_stub --rule A --by sweep); check "$?" "0" "the notification run's stub is ready"
 SID=$(field session)
-# dispatch writes its record, rc_name and all, only after claude's pid is read: notify reads that
-# name, so wait for the record too — on a loaded build Mac pgrep won the race (suites-host, 2026-10-20)
-for _ in $(seq 1 50); do grep -qs '"rc_name"' "$LOGS"/run-seed-runs/*."${SID:0:8}".json && break; sleep 0.2; done
+# stub_pid waited for dispatch's record too: notify reads it.
 has "$GD/claude/autofinish-notify.json" "\"$PANEL\"" "the panels open on the worktree are recorded at the start"
 hasnt "$T/claude.calls" "SendMessage" "  no allow rule for SendMessage: the classifier judges each send"
 # a session elsewhere with the panel's name: ListAgents needs its row, not the bare name
@@ -1286,13 +3391,13 @@ CLAUDE_CODE_SESSION_ID=$SID "$B/autofinish-run" notify "$W" > "$T/out" 2>&1; che
 has "$T/out" "SendMessage to demo-panel  — 1 other live session(s) share the name: send to the ListAgents row whose cwd is $W" "  names the panel, and its cwd where the name is shared"
 has "$T/out" "skip demo-mute — binds no inbox" "  skips a session with no inbox, naming the backstop"
 has "$T/out" "autofinish picked up this session's branch $BR" "  says the branch is taken"
-has "$T/out" "The run: session $SID (ListAgents lists it by its cwd, $(git -C "$W" rev-parse --show-toplevel)), window and Remote Control \"finish-demo · buildbox\"" "  the run's id, how to find it, and the Remote Control name dispatch recorded"
+has "$T/out" "The run: session $SID (ListAgents lists it by its cwd, $(git -C "$W" rev-parse --show-toplevel)), window \"finish-demo\"" "  the run's id, how to find it, and its window"
 has "$T/out" "rule A (by sweep)" "  its rule"
 has "$T/out" "/autofinish off stops only the next start" "  and how to stop it, honestly"
 has "$AFLOG" "notify session=${SID:0:8} asked=11111111 skipped=1" "  the day's log says who was asked"
 CLAUDE_CODE_SESSION_ID=$SID "$B/autofinish-run" notify "$W" > "$T/out" 2>&1
 has "$T/out" "nothing to send: the lines were printed at" "a second call prints nothing again"
-sleep 1; kill -TERM "$CP"; ended
+[ -z "$CP" ] || kill -TERM "$CP"; ended
 CLAUDE_CODE_SESSION_ID=$SID "$B/autofinish-run" notify "$W" > "$T/out" 2>&1
 has "$T/out" "nothing to send: no autofinish run is under way" "an ended run sends nothing"
 kill $PANEL_PID $MUTE_PID $TWIN_PID 2>/dev/null
@@ -1316,12 +3421,12 @@ af --dry > "$T/out" 2>&1
 has "$T/out" "rotation off: wharf-runs/finisher-rotation says 'soon', not \`until YYYY-MM-DD\`" "a line that does not parse: off, and says why"
 echo "until 2099-12-31" > "$ROT"
 AUTOFINISH_COIN=1 af --dry > "$T/out" 2>&1
-has "$T/out" "finisher sonnet-medium (claude-sonnet-5-5, medium): rotation on until 2099-12-31; coin 1: sonnet-medium" "in the window, coin 1: Sonnet 5.5 at medium"
-has "$T/out" "--model claude-sonnet-5-5 --effort medium" "  passed to dispatch by full id"
+has "$T/out" "finisher sonnet-medium (sonnet, medium): rotation on until 2099-12-31; coin 1: sonnet-medium" "in the window, coin 1: Sonnet at medium"
+has "$T/out" "--model sonnet --effort medium" "  passed to dispatch by its alias"
 echo "2099-12-31" > "$ROT"
 AUTOFINISH_COIN=0 af --dry > "$T/out" 2>&1
-has "$T/out" "finisher opus-medium (claude-opus-5-5, medium)" "coin 0: today's finisher spelled out, Opus 5.5 at medium (a bare date reads too)"
-has "$T/out" "--model claude-opus-5-5 --effort medium" "  with the same flags as the other arm"
+has "$T/out" "finisher opus-medium (opus, medium)" "coin 0: today's finisher spelled out, Opus at medium (a bare date reads too)"
+has "$T/out" "--model opus --effort medium" "  with the same flags as the other arm"
 printf 'until\n2099-12-31\n' > "$ROT"   # bootstrap.sh's config_values: one word per line
 AUTOFINISH_COIN=1 af --dry > "$T/out" 2>&1
 has "$T/out" "rotation on until 2099-12-31; coin 1: sonnet-medium" "the key as bootstrap.sh writes it, a word per line: on"
@@ -1333,7 +3438,7 @@ af --dry > "$T/out" 2>&1
 has "$T/out" "rotation fenced: scope work's rotation is 'no', not true or false" "a rotation that is no bool: fenced (a narrowing key that does not read)"
 printf '{"repos": {}, "scopes": {"home": {"repos": ["*/repo"]}, "work": {"repos": ["*/repo"], "confidential": true}}}\n' > "$T/repos.json"
 AUTOFINISH_COIN=1 af --dry > "$T/out" 2>&1
-has "$T/out" "finisher sonnet-medium (claude-sonnet-5-5, medium): rotation on until 2099-12-31; coin 1: sonnet-medium" "a confidential scope with no rotation key draws (the drawing shape)"
+has "$T/out" "finisher sonnet-medium (sonnet, medium): rotation on until 2099-12-31; coin 1: sonnet-medium" "a confidential scope with no rotation key draws (the drawing shape)"
 printf '{"repos": {}, "scopes": {"work": {"repos": 5}}}\n' > "$T/repos.json"
 af --dry > "$T/out" 2>&1
 has "$T/out" "rotation fenced: the scope registry does not walk (TypeError)" "a scope whose repos is no list: fenced, never a crashed start"
@@ -1348,9 +3453,9 @@ PY
 )" "opus-medium sonnet-medium" "an unforced coin draws both arms (64 draws, each at least 10)"
 
 next_tip "rotation: sonnet"; : > "$T/claude.calls"; N0=$(rows)
-AUTOFINISH_COIN=1 STUB_REPLY="$T/stop.txt" af --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a start in the window"
+AUTOFINISH_COIN=1 STUB_START_DELAY=3 STUB_REPLY="$T/stop.txt" af --rule A --by sweep > "$T/out" 2>&1; check "$?" "0" "a start in the window, even when the stand-in needs 3 s to reply"
 ended; SID=$(field session)
-has "$T/claude.calls" "--model claude-sonnet-5-5 --effort medium" "  claude ran the drawn arm"
+has "$T/claude.calls" "--model sonnet --effort medium" "  claude ran the drawn arm"
 check "$(armof)" "sonnet-medium 1 True" "  the state's arm: name, coin, forced"
 has "$AFLOG" "by=sweep arm=sonnet-medium account=" "  the start's log line names it"
 check "$(rows)" "$((N0 + 1))" "  one row at the end"
@@ -1358,12 +3463,12 @@ check "$(tail -1 "$ROWS" | python3 -c '
 import json, sys
 r = json.load(sys.stdin)
 print(r["arm"], r["coin"], r["forced"], r["model"], r["effort"], r["outcome"], r["gate"], r["pr"], r["host"], r["repo"], r["session"] == sys.argv[1], r["voided"], r["fix_48h"])' "$SID")" \
-  "sonnet-medium 1 True claude-sonnet-5-5 medium stopped G4 7 buildbox repo True no-reply None" "  the row: coin, arm, model, outcome, gate, PR, host; the stub returns no model (no-reply); the fix read later"
+  "sonnet-medium 1 True sonnet medium stopped G4 7 buildbox repo True no-reply None" "  the row: coin, arm, model, outcome, gate, PR, host; the stub returns no model (no-reply); the fix read later"
 
 reg ', "confidential": true'
 next_tip "rotation: confidential, drawing"; : > "$T/claude.calls"; N0=$(rows)
 AUTOFINISH_COIN=1 STUB_REPLY="$T/stop.txt" af --rule A --by sweep > /dev/null 2>&1; ended
-has "$T/claude.calls" "--model claude-sonnet-5-5 --effort medium" "a confidential scope with no rotation key: claude ran the drawn arm"
+has "$T/claude.calls" "--model sonnet --effort medium" "a confidential scope with no rotation key: claude ran the drawn arm"
 check "$(rows)" "$((N0 + 1))" "  one row at the end"
 check "$(tail -1 "$ROWS" | python3 -c 'import json, sys; r = json.load(sys.stdin); print(r["arm"], r["scope"], r["confidential"])')" "sonnet-medium work True" \
   "  the row carries its scope and confidential: true, so trim can tell"
@@ -1387,11 +3492,10 @@ has "$T/out" "rotation fenced: the scope registry does not read" "a torn registr
 
 reg ""
 next_tip "rotation: fenced mid-run"; N0=$(rows)
-AUTOFINISH_COIN=0 STUB_RUN=busy af --rule A --by sweep > /dev/null 2>&1
-for _ in $(seq 1 50); do CP=$(pgrep -f "$T/claude /finish" | head -1); [ -n "$CP" ] && break; sleep 0.2; done
+CP=$(AUTOFINISH_COIN=0 STUB_RUN=busy start_stub --rule A --by sweep); check "$?" "0" "the rotation run's stub is ready"
 check "$(armof)" "opus-medium 0 True" "a run that drew its arm in an open scope…"
 reg ', "confidential": true, "rotation": false'
-sleep 1; kill -TERM "$CP"; ended
+[ -z "$CP" ] || kill -TERM "$CP"; ended
 check "$(rows)" "$N0" "  …writes no row once the scope opted out of the coins"
 has "$AFLOG" "no rotation row: scope work does not rotate (rotation: false)" "  and its end line says so"
 
@@ -1411,12 +3515,12 @@ with open(os.path.join(d, "s1", "subagents", "agent-x.jsonl"), "w") as f:
     f.write(a("claude-opus-5-5", "r9", 1000000, 0) + "\n")
 print(json.dumps(af.transcript_cost("s1"), sort_keys=True))
 t = types.SimpleNamespace(primary=sys.argv[2], repo="repo", branch="b", tip="0" * 40, path=sys.argv[2])
-for name, model in (("sonnet-medium", "claude-sonnet-5-5"), ("opus-medium", "claude-opus-5-5")):
+for name, model in (("sonnet-medium", "sonnet"), ("opus-medium", "opus"), ("full-id", "claude-sonnet-5-5")):
     af.rotation_row(t, {"session": "s1", "arm": {"name": name, "model": model, "effort": "medium", "coin": 0}}, "launched", None, 9)
     with open(os.path.join(af.LOGS, af.ROTATION_LOG)) as f:
         r = json.loads(f.readlines()[-1])
     print(name, r["voided"], r["models_unrequested"], r["cost_usd"], r["agents_cost_usd"])
-af.rotation_row(t, {"session": "no-such", "arm": {"name": "sonnet-medium", "model": "claude-sonnet-5-5", "coin": 1}}, "never-started", "never-started", None)
+af.rotation_row(t, {"session": "no-such", "arm": {"name": "sonnet-medium", "model": "sonnet", "coin": 1}}, "never-started", "never-started", None)
 with open(os.path.join(af.LOGS, af.ROTATION_LOG)) as f:
     r = json.loads(f.readlines()[-1])
 print("silent", r["voided"])
@@ -1424,6 +3528,7 @@ PY
 python3 "$T/cost.py" "$B/autofinish-run" "$R" > "$T/out" 2>&1
 has "$T/out" '{"agents_cost_usd": 4.0, "cost_usd": 0.0031, "models": {"claude-haiku-5-5": 505, "claude-sonnet-5-5": 1100}}' "the cost from the transcript, at usage-report's prices, the agents apart"
 has "$T/out" "sonnet-medium None ['claude-haiku-5-5'] 0.0031 4.0" "  a row in the arm's model: scored, the unrequested model named"
+has "$T/out" "full-id None ['claude-haiku-5-5'] 0.0031 4.0" "  an arm recorded by a full id before the aliases reads as it did"
 has "$T/out" "opus-medium fallback ['claude-haiku-5-5', 'claude-sonnet-5-5'] 0.0031 4.0" "  a session that never answered in its arm's model: voided, fallback"
 has "$T/out" "silent no-reply" "  a session that returned no model at all: voided, no-reply"
 cat > "$T/drop.py" <<'PY'
@@ -1433,6 +3538,30 @@ with open(sys.argv[1]) as f:
 with open(sys.argv[1], "w") as f:
     f.writelines(keep)
 PY
+python3 "$T/drop.py" "$ROWS"
+# the main-red compare's copy beside the state (finish-red-main): the row keeps this run's verdict and counts, never
+# another session's
+mkdir -p "$T/mrstate"
+cat > "$T/mainred.py" <<'PY'
+import importlib.machinery, json, os, sys, types
+af = importlib.machinery.SourceFileLoader("afr", sys.argv[1]).load_module()
+sd = sys.argv[3]
+with open(os.path.join(sd, af.MAIN_RED), "w") as f:
+    json.dump({"verdict": "land", "both": 3, "branch_only": [], "no_verdict": [], "touched": [], "ci_red": [],
+               "session": "s-mr", "tip": "abc"}, f)
+t = types.SimpleNamespace(primary=sys.argv[2], repo="repo", branch="b", tip="0" * 40, path=sys.argv[2], state_dir=sd)
+for sid in ("s-mr", "s-other"):
+    af.rotation_row(t, {"session": sid}, "launched", None, 9)
+    with open(os.path.join(af.LOGS, af.ROTATION_LOG)) as f:
+        print(sid, json.dumps(json.loads(f.readlines()[-1])["main_red"], sort_keys=True))
+t2 = types.SimpleNamespace(primary=sys.argv[2], repo="repo", branch="b", tip="0" * 40, path=sys.argv[2])
+print("no state dir", af.main_red_of(t2, {"session": "s-mr"}))
+PY
+python3 "$T/mainred.py" "$B/autofinish-run" "$R" "$T/mrstate" > "$T/out" 2>&1
+has "$T/out" 's-mr {"both": 3, "branch_only": 0, "ci_red": 0, "no_verdict": 0, "tip": "abc", "touched": 0, "verdict": "land"}' \
+  "a landing past main's red: its row keeps the compare's verdict and counts"
+has "$T/out" "s-other null" "  a record another session wrote: no read of this run"
+has "$T/out" "no state dir None" "  a run with no state folder: none"
 python3 "$T/drop.py" "$ROWS"
 
 R2="$T/repo2"; git init -q -b main "$R2"; git -C "$R2" config user.email t@t; git -C "$R2" config user.name t
@@ -1486,17 +3615,20 @@ echo "the ledger reads a landing: the pushed head, a row for every run, --settle
 export CLAUDE_REPOS_JSON="$T/repos.json"; reg ""
 cat > "$T/push.py" <<'PY'
 import importlib.machinery, json, os, subprocess, sys, types
+from unittest.mock import patch
 af = importlib.machinery.SourceFileLoader("afr", sys.argv[1]).load_module()
 t = af.Tree(sys.argv[2]); br = t.branch
 head = af.remote_heads(t, br, "main"); sha = head[br]
 d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "push"); os.makedirs(d, exist_ok=True)
-def tr(sid, calls):
+def tr(sid, calls, extra=()):
     with open(os.path.join(d, sid + ".jsonl"), "w") as f:
         for i, (cmd, out) in enumerate(calls):
             f.write(json.dumps({"type": "assistant", "message": {"content": [
                 {"type": "tool_use", "id": "u%d" % i, "name": "Bash", "input": {"command": cmd}}]}}) + "\n")
             f.write(json.dumps({"type": "user", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "u%d" % i, "content": out}]}}) + "\n")
+        for row in extra:
+            f.write(json.dumps(row) + "\n")
 send = "git push --force-with-lease -u origin "
 upd = lambda new, ref, old="1111111", sep="...": " + %s%s%s %s -> %s (forced update)" % (old, sep, new, ref, ref)
 tr("p-ok", [(send + br, "To github.com:test/repo.git\n" + upd(sha[:7], br) + "\nbranch set up to track")])
@@ -1505,20 +3637,32 @@ tr("p-later", [(send + br, upd(sha[:7], br)), (send + br, upd("2222222", br, old
 tr("p-cat", [("cat push.log", upd(sha[:7], br))])
 tr("p-other", [(send + "claude/x/other", upd(sha[:7], "claude/x/other"))])
 tr("p-gone", [(send + "claude/x/gone", upd(sha[:7], "claude/x/gone"))])
+tr("p-blob", [(send + br, upd(sha[:7], br))], extra=[
+    {"type": "api-request-blob", "message": {"content": [
+        {"type": "tool_use", "id": "u0", "name": "Bash", "input": {"command": send + br}},
+        {"type": "tool_result", "tool_use_id": "u0", "content": upd("3333333", br)}]}}])
 utd = "Everything up-to-date"
 tr("p-utd", [(send + br, utd)])
 tr("p-utd-other", [(send + "claude/x/other", utd)])
-for sid in ("p-ok", "p-list", "p-later", "p-cat", "p-other", "p-none"):
+tr("p-utd-gone", [(send + "claude/x/gone", utd)])
+for sid in ("p-ok", "p-list", "p-later", "p-cat", "p-other", "p-none", "p-blob"):
     f = af.landing_fields(t, sid)
     print(sid, f["pushed"] == sha if f["pushed"] else None, f["pushed"] != t.tip, f["base"], f["base_tip"] == head["main"])
 gone = types.SimpleNamespace(primary=t.primary, branch="claude/x/gone")
 print("p-gone", af.landing_fields(gone, "p-gone")["pushed"])
-print("p-utd-moved", af.landing_fields(t, "p-utd")["pushed"])
+print("p-gone-end", af.landing_fields(gone, "p-gone", end_tip=sha)["pushed"] == sha)
+print("p-gone-moved", af.landing_fields(gone, "p-gone", end_tip="0" * 40)["pushed"])
+print("p-utd-gone", af.landing_fields(gone, "p-utd-gone", end_tip=sha)["pushed"])
+print("p-later-end", af.landing_fields(t, "p-later", end_tip="2" * 40)["pushed"])
+with patch.object(af, "remote_heads", return_value=None):
+    print("p-gone-offline", af.landing_fields(gone, "p-gone", end_tip=sha)["pushed"])
+print("p-utd-moved", af.landing_fields(t, "p-utd", end_tip=t.tip)["pushed"])
 wt = os.path.join(d, "wt-utd")
 subprocess.run(["git", "-C", t.primary, "fetch", "-q", "origin", br], check=True)
 subprocess.run(["git", "-C", t.primary, "worktree", "add", "-q", "--detach", wt, "FETCH_HEAD"], check=True)
 at = types.SimpleNamespace(primary=t.primary, branch=br, path=wt)
-print("p-utd", af.landing_fields(at, "p-utd")["pushed"] == sha, "p-utd-other", af.landing_fields(at, "p-utd-other")["pushed"])
+print("p-utd", af.landing_fields(at, "p-utd", end_tip=sha)["pushed"] == sha, "p-utd-other", af.landing_fields(at, "p-utd-other", end_tip=sha)["pushed"])
+print("p-utd-unknown", af.landing_fields(at, "p-utd")["pushed"])
 PY
 python3 "$T/push.py" "$B/autofinish-run" "$W" > "$T/out" 2>&1
 has "$T/out" "p-ok True True main True" "pushed: the sha the run's own push sent, origin's branch holding it at the end; never the local HEAD; the base and its tip"
@@ -1527,9 +3671,16 @@ has "$T/out" "p-later None" "  a later push that origin does not hold: unknown, 
 has "$T/out" "p-cat None" "  a push report the session only printed: no push"
 has "$T/out" "p-other None" "  a push of another branch: no push of this one"
 has "$T/out" "p-none None" "  no transcript: unknown"
-has "$T/out" "p-gone None" "  a branch origin no longer has (merged and deleted): unknown"
+has "$T/out" "p-blob True True" "  api-request-blob transcript rows are ignored by push_sent"
+has "$T/out" "p-gone None" "  a branch origin no longer has (merged and deleted), without an owned HEAD: unknown"
+has "$T/out" "p-gone-end True" "  …and with an owned HEAD matching the session's push report: resolved to that full sha (settle-pushed-unknown)"
+has "$T/out" "p-gone-moved None" "  …and unknown when the owned HEAD does not match the push report"
+has "$T/out" "p-utd-gone None" "  …and unknown when the last push was up-to-date (names no sha)"
+has "$T/out" "p-later-end None" "  …and unknown when origin still has the branch at a different head even if end_tip matches"
+has "$T/out" "p-gone-offline None" "  …and unknown when ls-remote fails (origin did not answer)"
 has "$T/out" "p-utd True p-utd-other None" "  a push that found origin up to date: origin's head, the worktree at it (the hook pushed first); never another branch's"
 has "$T/out" "p-utd-moved None" "  …and unknown while the worktree's HEAD is not origin's head"
+has "$T/out" "p-utd-unknown None" "  …and unknown without an owned HEAD snapshot even when today's HEAD matches origin"
 
 next_tip "ledger: a run with no arm"; N0=$(rows)
 STUB_REPLY="$T/stop.txt" af --rule A --by sweep > /dev/null 2>&1; ended; SID=$(field session)
@@ -1558,16 +3709,53 @@ printf '%s\n' "2026-10-10T11:30:00-07:00 stopped l-peer no-landing a peer's run"
 mkdir -p "$T/link" && ln -s "$R2" "$T/link/repo2"   # another spelling of repo2 (its scope's glob still matches)
 mkdir -p "$(git -C "$LIVE" rev-parse --absolute-git-dir)/claude"
 printf '{"started": "2026-10-10T11:00:00-07:00", "session": "l-live-2"}\n' > "$(git -C "$LIVE" rev-parse --absolute-git-dir)/claude/autofinish.json"
-python3 - "$ROWS" "$R2" "$T/link/repo2" <<'PY'
-import json, sys
-rows, primary, link = sys.argv[1], sys.argv[2], sys.argv[3]
-def row(b, pr, sid=None, started="2026-10-10T10:00:00-07:00", **k):
+python3 - "$ROWS" "$R2" "$T/link/repo2" "$CLAUDE_CONFIG_DIR" "$T/alt-acct" "$LOGS/run-seed-runs" <<'PY'
+import json, os, sys
+rows, primary, link, cdir, alt_cdir, runs_dir = sys.argv[1:7]
+def row(b, pr, sid=None, started="2026-10-10T10:00:00-07:00", nopr=False, **k):
     r = {"ts": "2026-10-10T13:00:00-07:00", "host": "laptop", "repo": "repo2", "primary": primary, "slug": "test/repo2",
          "main": "main", "branch": b, "session": sid or b, "started": started, "arm": "opus-medium", "coin": 0,
          "outcome": "stopped", "gate": "no-landing", "pr": pr, "pushed": "%040x" % pr, "base": "main", "base_tip": "b" * 40,
          "settled": None, "landing": None}
+    if nopr:   # merged before the run ended: no open PR to record
+        r["pr"] = None
     r.update(k)
     return r
+def write_tr(root, sid, cmd, out, at="2026-10-10T18:30:00Z", mode="w"):   # 11:30 PDT: before the rows' ts, 13:00
+    p = os.path.join(root, "projects", "settle")
+    os.makedirs(p, exist_ok=True)
+    stamp = {"timestamp": at} if at else {}
+    with open(os.path.join(p, sid + ".jsonl"), mode) as f:
+        f.write(json.dumps({"type": "assistant", **stamp, "message": {"content": [
+            {"type": "tool_use", "id": "u0", "name": "Bash", "input": {"command": cmd}}]}}) + "\n")
+        f.write(json.dumps({"type": "user", **stamp, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "u0", "content": out}]}}) + "\n")
+send = "git push --force-with-lease -u origin "
+upd = lambda new, ref: " + 1111111...%s %s -> %s (forced update)" % (new, ref, ref)
+# settle-pushed-unknown: rows whose merge deleted the branch before ls-remote ran (`pushed: None`)
+write_tr(cdir, "l-gone-ok", send + "l-gone-ok", upd("f115246", "l-gone-ok"))
+write_tr(cdir, "l-gone-moved", send + "l-gone-moved", upd("f226357", "l-gone-moved"))
+write_tr(cdir, "l-gone-reset", send + "l-gone-reset", upd("b" * 7, "l-gone-reset"))
+write_tr(cdir, "l-gone-mcs", send + "l-gone-mcs", upd("f337468", "l-gone-mcs"))
+write_tr(cdir, "l-gone-utd", send + "l-gone-utd", "Everything up-to-date")
+write_tr(cdir, "l-gone-short", send + "l-gone-short", upd("f448579", "l-gone-short"))
+write_tr(cdir, "l-gone-exact", send + "l-gone-exact", upd("f66a79b", "l-gone-exact"))
+write_tr(cdir, "l-gone-empty", send + "l-gone-empty", upd("f77b8ac", "l-gone-empty"))
+write_tr(cdir, "l-gone-later", send + "l-gone-later", upd("f88c9bd", "l-gone-later"))
+# a session resumed after its row was written: that push is a later run's (settle-fallback-until)
+AFTER = "2026-10-10T20:30:00Z"   # 13:30 PDT
+write_tr(cdir, "l-gone-resumed", send + "l-gone-resumed", upd("f99dace", "l-gone-resumed"), at=AFTER)
+write_tr(cdir, "l-gone-both", send + "l-gone-both", upd("faaebdf", "l-gone-both"))
+write_tr(cdir, "l-gone-both", send + "l-gone-both", upd("2222222", "l-gone-both"), at=AFTER, mode="a")
+write_tr(cdir, "l-gone-unstamped", send + "l-gone-unstamped", upd("fbbfce0", "l-gone-unstamped"), at=None)
+# the PR merged before the run ended: comment() found no open PR, so the row has no `pr` either
+write_tr(cdir, "l-nopr-sent", send + "l-nopr-sent", upd("fccad01", "l-nopr-sent"))
+write_tr(cdir, "l-nopr-other", send + "l-nopr-other", upd("fddbe12", "l-nopr-other"))
+# alternate login config_dir recorded in run-seed-runs, not CLAUDE_CONFIG_DIR or the default config dir
+write_tr(alt_cdir, "l-gone-acct", send + "l-gone-acct", upd("f55968a", "l-gone-acct"))
+os.makedirs(runs_dir, exist_ok=True)
+with open(os.path.join(runs_dir, "2026-10-10.l-gone-a.json"), "w") as f:
+    json.dump({"session": "l-gone-acct", "config_dir": alt_cdir}, f)
 out = [row("l-ok", 60), row("l-reset", 61, pushed="b" * 40), row("l-net0", 62), row("l-older", 63),
        row("l-missing", 64, base_tip=None), row("l-moved", 65),
        row("l-later", 66, sid="l9a"), row("l-later", 66, sid="l9b", started="2026-10-10T11:00:00-07:00"),
@@ -1576,7 +3764,18 @@ out = [row("l-ok", 60), row("l-reset", 61, pushed="b" * 40), row("l-net0", 62), 
        row("l-peer", 76, ts="2026-10-10T10:30:00-07:00"), row("l-peerown", 77, ts="2026-10-10T10:30:00-07:00"),
        row("l-spell", 78, sid="ls-a"), row("l-spell", 78, sid="ls-b", started="2026-10-10T11:00:00-07:00", primary=link),
        row("l-ns", 79, sid="ln-a"), row("l-ns", 79, sid="ln-b", started="2026-10-10T11:00:00-07:00",
-                                         outcome="never-started", gate="never-started")]
+                                         outcome="never-started", gate="never-started"),
+       row("l-gone-ok", 80, pushed=None), row("l-gone-moved", 81, pushed=None),
+       row("l-gone-reset", 82, pushed=None), row("l-gone-mcs", 83, pushed=None),
+       row("l-gone-utd", 84, pushed=None), row("l-gone-nopush", 85, pushed=None),
+       row("l-gone-acct", 86, pushed=None), row("l-gone-short", 87, pushed=None),
+       row("l-gone-exact", 88), row("l-gone-empty", 89, pushed=None),
+       row("l-gone-later", 90, pushed=None),
+       row("l-gone-later", 90, sid="l-gone-later-2", started="2026-10-10T11:00:00-07:00", gate="G1r"),
+       row("l-gone-resumed", 91, pushed=None), row("l-gone-both", 92, pushed=None),
+       row("l-gone-unstamped", 93, pushed=None),
+       row("l-nopr-sent", 94, nopr=True, pushed=None), row("l-nopr-full", 95, nopr=True),
+       row("l-nopr-other", 96, nopr=True, pushed=None)]
 old = row("l-old", 73)
 for k in ("pushed", "base", "base_tip", "landing"):
     old.pop(k)
@@ -1590,6 +3789,14 @@ MERGED = "2026-10-10T19:00:00Z"   # 12:00 PDT: after every row's start but l-bef
 def api(method, path, body=None, tok=None, timeout=15):
     with open(os.environ["STUB_LAND_LOG"], "a") as f:
         f.write(path + "\n")
+    if path.startswith("/repos/test/repo2/pulls?state=closed&"):   # the listing: no merged_by, additions or deletions
+        b = path.split("head=test:", 1)[1]
+        heads = {"l-nopr-sent": [(97, "e" * 40, b, "main"), (98, "fccad01" + "a" * 33, "another", "main"),
+                                 (94, "fccad01" + "a" * 33, b, "main")],
+                 "l-nopr-full": [(99, "%040x" % 95, b, "release"), (95, "%040x" % 95, b, "main")],
+                 "l-nopr-other": [(96, "e" * 40, b, "main")]}.get(b, [])
+        return 200, [{"number": n, "state": "closed", "merged_at": MERGED, "head": {"sha": s, "ref": r}, "base": {"ref": t}}
+                     for n, s, r, t in heads]
     if not path.startswith("/repos/test/repo2/pulls/") or "/" in path[len("/repos/test/repo2/pulls/"):]:
         return 404, None
     n = int(path.rsplit("/", 1)[1]); pushed = "%040x" % n
@@ -1604,12 +3811,25 @@ def api(method, path, body=None, tok=None, timeout=15):
               69: {"merge_commit_sha": pushed},            # (6) no merge commit apart from the head
               70: {"merged_by": None},                     # (7) nobody merged it
               71: {"state": "open", "merged_at": None},    # open: read again later
-              72: {"merged_at": None}}.get(n, {}))         # closed unmerged
+              72: {"merged_at": None},                     # closed unmerged
+              80: {"head": {"sha": "f115246" + "a" * 33}}, # settle-pushed-unknown: merged at session's own push
+              81: {"head": {"sha": "e" * 40}},             # merged at a head the push report does not name: left open
+              82: {"head": {"sha": "b" * 40}},             # (5) push_sent matches head, which equals base_tip
+              83: {"head": {"sha": "f337468" + "a" * 33}, "merge_commit_sha": "f337468" + "a" * 33},  # (6)
+              86: {"head": {"sha": "f55968a" + "a" * 33}}, # alternate login config_dir via run_record
+              87: {"head": {"sha": "f448579"}},             # malformed truncated API head: left open
+              88: {"head": {"sha": "f66a79b" + "a" * 33}}, # (4) transcript cannot override recorded pushed
+              89: {"head": {"sha": "f77b8ac" + "a" * 33}, "additions": 0, "deletions": 0},  # (8)
+              90: {"head": {"sha": "f88c9bd" + "a" * 33}},  # (9) a later finish ran
+              91: {"head": {"sha": "f99dace" + "a" * 33}},  # merged at the resumed session's own later push
+              92: {"head": {"sha": "faaebdf" + "a" * 33}},  # merged at the push before the row, not the later one
+              93: {"head": {"sha": "fbbfce0" + "a" * 33}},
+              94: {"head": {"sha": "fccad01" + "a" * 33}}}.get(n, {}))
     return 200, p
 PY
 : > "$T/api_land.log"
 STUB_LAND_LOG="$T/api_land.log" AUTOFINISH_API_STUB="$T/api_land.py" "$B/autofinish-run" rotation --settle > "$T/out" 2>&1; check "$?" "0" "rotation --settle over no-landing rows"
-has "$T/out" "5 landing(s) settled now" "  five runs proved landed"
+has "$T/out" "10 landing(s) settled now" "  ten runs proved landed (four via push_sent, two whose row had no PR)"
 land() { python3 - "$ROWS" "$1" <<'PY'
 import json, sys
 for l in open(sys.argv[1]):
@@ -1640,15 +3860,51 @@ check "$(land ln-a)" "settled - 2026-10-10T19:00:00Z" "  a later row that never 
 check "$(land l-live-1)" "unknown (9) 2026-10-10T19:00:00Z" "  a later run still going (its worktree's record, no row yet): unknown (9)"
 check "$(land l-stopped)" "None - None" "  a stop at another gate is never settled"
 check "$(land l-old)" "None - None" "  a row from before S1, its branch's PR merged: never settled on its branch name"
-check "$(grep -cE '/pulls/(64|73|75)$' "$T/api_land.log")" "0" "  and neither it, the row missing a field nor another gate's stop asked GitHub"
+check "$(land l-gone-ok)" "settled - 2026-10-10T19:00:00Z" "  pushed unknown (branch deleted by merge), transcript push_sent matches merged head: settled (settle-pushed-unknown)"
+check "$(land l-gone-moved)" "None - None" "  pushed unknown, merged head is not the transcript's: left open (check --ci pushes heads no report names)"
+check "$(land l-gone-reset)" "unknown (5) 2026-10-10T19:00:00Z" "  pushed unknown, transcript push_sent matches base_tip: unknown (5)"
+check "$(land l-gone-mcs)" "unknown (6) 2026-10-10T19:00:00Z" "  pushed unknown, merge_commit_sha equals merged head: unknown (6)"
+check "$(land l-gone-utd)" "None - None" "  pushed unknown, transcript only had up-to-date push: never read (1)"
+check "$(land l-gone-nopush)" "None - None" "  pushed unknown, no transcript push report: never read (1)"
+check "$(land l-gone-acct)" "settled - 2026-10-10T19:00:00Z" "  pushed unknown, transcript in alternate login config_dir via run_record: settled"
+check "$(land l-gone-short)" "None - None" "  pushed unknown, malformed short API head: left open"
+check "$(land l-gone-exact)" "unknown (4) 2026-10-10T19:00:00Z" "  recorded pushed disagrees with merged head: transcript cannot override it"
+check "$(land l-gone-empty)" "unknown (8) 2026-10-10T19:00:00Z" "  pushed unknown, matching transcript but an empty diff: unknown (8)"
+check "$(land l-gone-later)" "unknown (9) 2026-10-10T19:00:00Z" "  pushed unknown, matching transcript but a later finish ran: unknown (9)"
+check "$(land l-gone-resumed)" "None - None" "  the only push came after the row was written (a resumed session): never read (settle-fallback-until)"
+check "$(land l-gone-both)" "settled - 2026-10-10T19:00:00Z" "  …and with a push before the row too, that one is the run's: settled"
+check "$(land l-gone-unstamped)" "None - None" "  …and an unstamped transcript row is no push of this run"
+check "$(land l-nopr-sent)" "settled - 2026-10-10T19:00:00Z" "  no PR recorded (it merged before the run ended): found by the transcript's head, never by the branch alone"
+check "$(land l-nopr-full)" "settled - 2026-10-10T19:00:00Z" "  …and by the recorded pushed head, a newer PR of it into another base passed over"
+check "$(land l-nopr-other)" "None - None" "  …and a branch whose merged PR has another head is never read"
+check "$(python3 -c 'import json, sys
+for l in open(sys.argv[1]):
+    r = json.loads(l)
+    if r.get("session") in ("l-nopr-sent", "l-nopr-full", "l-nopr-other"): print(r["pr"], end=" ")' "$ROWS")" "94 95 None " "  the PR found is written into the row, for its 48 h read"
+check "$(grep -cE '/pulls/(64|73|75|84|85|91|93|96|97|98|99)$' "$T/api_land.log")" "0" "  and neither it, a row with no push proof, the row missing a field nor another gate's stop asked GitHub"
 "$B/autofinish-run" rotation --json > "$T/out" 2>&1
 check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["arms"]["opus-medium"]["landed_settled"])' "$T/out")" \
-  "5" "  rotation: launched (settled) counted on its own"
+  "10" "  rotation: launched (settled) counted on its own"
 : > "$T/api_land.log"
 STUB_LAND_LOG="$T/api_land.log" AUTOFINISH_API_STUB="$T/api_land.py" "$B/autofinish-run" rotation --settle > "$T/out" 2>&1
 has "$T/out" "0 landing(s) settled now" "  a second settle changes no row it read"
-check "$(sed -nE 's|^/repos/test/repo2/pulls/([6-9][0-9])$|\1|p' "$T/api_land.log" | sort -u | tr '\n' ' ')" "60 66 71 77 78 79 " \
-  "  and asks GitHub again only for the open PR and the settled rows' 48 h (of these cases' PRs)"
+check "$(sed -nE 's|^/repos/test/repo2/pulls/([6-9][0-9])$|\1|p' "$T/api_land.log" | sort -u | tr '\n' ' ')" "60 66 71 77 78 79 80 81 86 87 92 94 95 " \
+  "  and asks GitHub again only for the rows left open and the settled rows' 48 h (of these cases' PRs)"
+python3 - "$B/autofinish-run" "$R2" > "$T/out" 2>&1 <<'PY'
+import importlib.machinery, os, sys, types
+af = importlib.machinery.SourceFileLoader("afr", sys.argv[1]).load_module()
+t = types.SimpleNamespace(primary=sys.argv[2], repo="repo2", branch="l-gone-moved")
+print("found", af._verdict_settle_rotation(t, {"session": "l-gone-moved", "pr": 81, "head": "e" * 40}, "2026-10-10T19:00:00Z"))
+bad = os.path.join(af.RUNS, "2026-10-10.l-nodict.json")
+with open(bad, "w") as f:
+    f.write("[]")
+print("nodict", af.push_sent("l-nodict", "l-nodict"))
+os.remove(bad)
+PY
+has "$T/out" "found True" "  the lander's verdict after a settle finds the row"
+check "$(land l-gone-moved)" "settled - 2026-10-10T19:00:00Z" "  …and settles it: the settle before it left the row open"
+has "$T/out" "nodict None" "  a run record that is no object is passed over, never a crash"
+rm -f "$LOGS/run-seed-runs/2026-10-10.l-gone-a.json"
 
 python3 - "$B/autofinish-run" > "$T/out" 2>&1 <<'PY'
 import importlib.machinery, sys
@@ -1657,11 +3913,61 @@ for w in ("⚠ step 1 — not merged: the check failed twice", "⚠ step 1 — t
           "⚠ the checkpoint hook refused the commit", "⚠ the panel session is still alive",
           "⚠ step 11 — the merge was refused", "⚠ the review gate refused", "⚠ 2 open items", "⚠ the live system differs",
           "⚠ step 1 — the check failed; the review never ran", "⚠ the deployment differs", "⚠ the branch is still unmerged",
-          "⚠ automerge refused: the base is protected", "⚠ the redeploy differs", "⚠ the worktree deadlocked"):
+          "⚠ automerge refused: the base is protected", "⚠ the redeploy differs", "⚠ the worktree deadlocked",
+          "⚠ step 1 — review: D2 asked of the skipper",
+          "⚠ step 11 — no check verdict after an hour of waiting. This repo has no CI line, and the laptop had no room "
+          "for the local check. Everything else passed. The branch is curated and pushed, but it is not readied or merged, "
+          "and no PR is open.",
+          "⚠ step 11 — check: no check verdict after an hour of waiting. CI has no line for this repo (no "
+          "`.github/ci/share.sh` or `.github/ci/line`). Each try's last summary line:",
+          "⚠ step 11.2 — check: no verdict",
+          "⚠ step 11 — push refused: the lease on origin's branch moved (the check had passed)",
+          "⚠ step 11 — the check passed, but the merge was refused",
+          "⚠ step 11 — rebase conflict after origin/main moved (merged #57 touched hooks/x.py)",
+          "⚠ step 11: no check verdict after an hour of waiting.",
+          "⚠ step 11 — the check passed; the merge was refused",
+          "⚠ step 11 — check green. pr merge refused: the PR is DIRTY",
+          "⚠ step 11.3 — the check passed and the review is clean; held: a binary",
+          "⚠ step 11 — [repo#9 (the check line's shares)](https://github.com/o/r/pull/9) is ready but not merged",
+          "⚠ step 11 — [repo#9 (check line runs the shard)](https://github.com/o/r/pull/9) waits for the owner's tap",
+          "⚠ step 11 — [repo#9 ([S3] check line)](https://github.com/o/r/pull/9) waits for the owner's tap",
+          "⚠ step 11 — [repo#54 (summary)](https://github.com/o/r/pull/54) check failed",
+          "⚠ step 11 — [repo#54 (merge prep)](https://github.com/o/r/pull/54): check failed",
+          "⚠ step 11 — [repo#9 (check)](https://github.com/o/r/pull/9): the check passed; merge refused",
+          "⚠ step 11 — CI's required `check` failed on [repo#93 (summary)](https://github.com/o/r/pull/93), so the PR didn't merge",
+          "⚠ step 11.2 — FAILED 0/2 CI checks passed",
+          "⚠ step 11.2 — FAILED 1/2 CI checks passed",
+          "⚠ step 11 — check failed (1/2 checks passed)",
+          "⚠ step 11 — check failed — 2/3 checks passed (local inputs included)",
+          "⚠ step 11 — 2/2 CI checks passed; merge refused",
+          "⚠ step 11 — 2/2 checks passed; held: a binary",
+          "⚠ step 11 — refusing to allow an OAuth App to create or update workflow `.github/workflows/check.yml` without `workflow` scope",
+          "⚠ step 11.1 — conflict in `.github/workflows/check.yml`",
+          "⚠ step 11 — conflict in `modules/wharf-runs/tests/check.sh`",
+          "⚠ step 11 — `.github/workflows/check.yml` rejected",
+          "⚠ step 11.2 — modules/wharf-runs/tests/check.sh failed",
+          "⚠ step 11.2 — CI red after its one rerun: wharf-runs-core's `test_builder_coin` fails on the PR's required `check-linux`",
+          "⚠ step 11 — CI: the required macOS `check` is red because the runner can't open a TLS connection to GitHub. Nothing was merged.",
+          "⚠ step 11.2 — check: FAILED 11/13, 2 red before the linger stopped the line",
+          "⚠ step 11 — check.yml failed on the PR",
+          "⚠ step 11 — the checks are green; the merge was refused",
+          "⚠ step 11 — all checks are green; held: a binary",
+          "⚠ step 11 — the required `check` passed; the merge was refused",
+          "⚠ step 11 — check: green; `pr merge` refused: main moved",
+          "⚠ step 11 — PR #7 waits for the owner's tap, its checks are green",
+          "⚠ step 11 — the check passed, but the launch failed",
+          "⚠ step 11.2 — check: push refused, the lease on origin's branch moved",
+          "⚠ step 11 — the required check never ran: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope",
+          "⚠ step 11.4 — GitHub refused, a required check is still pending",
+          "⚠ step 11.3 — `pr ready` refused, the failed check's receipt names another tip",
+          "⚠ step 11 — shard 3/8 check passed; merge refused",
+          "⚠ step 11 — `claude/laptop/2026-12-19-g11-check-stop` is ready and waits for the owner's tap",
+          "⚠ step 11 — PR #9 (the failed check line) waits for the owner's tap",
+          "⚠ step 11 — main is already checked out at /x, so the pull was refused"):
     print(af.gate_of(w))
 PY
-check "$(tr '\n' ' ' < "$T/out")" "G1 G1r stop stop G11 G1r G4 G1 G1 G1 G11 G11 G1 G0 " \
-  "gate_of: step first (step 1 never the merge's G11), step 1 split into G1r and G1 (G1r only when the review is the stop it names); words as words (checkpoint no check, alive no live; deployment, unmerged, automerge, redeploy and deadlocked still read)"
+check "$(tr '\n' ' ' < "$T/out")" "G1 G1r stop stop G11 G1r G4 G1 G1 G1 G11 G11 G1 G0 G1r G1 G1 G1 G11 G11 G11 G1 G11 G11 G11 G11 G11 G11 G1 G1 G11 G11 G1 G1 G1 G1 G11 G11 G11 G11 G11 G11 G1 G1 G1 G1 G1 G11 G11 G11 G11 G11 G11 G11 G11 G11 G11 G11 G11 G11 G11 " \
+  "gate_of: step first (step 1 never the merge's G11), step 1 split into G1r and G1 (G1r only when the review is the stop it names); words as words (checkpoint no check, alive no live; deployment, unmerged, automerge, redeploy and deadlocked still read); the finish skill's ask road's line is G1r, the gate stalls' asked exemption reads (framework overhead S13); step 11's check stop (the real lines of 2026-12-18/19, a sub-step's, the colon form, partial check counts, check.sh failures) is G1, a push, merge, conflict or rebase refusal, workflow-scope refusal, .yml workflow path or a held stop G11 even where it names the check it passed, past the head's ';' or '. ' too; links, branch names and PR summaries stripped before the cut; G1 needs a red word"
 rm -f "$ROT"; unset CLAUDE_REPOS_JSON
 
 echo "the verdict: what the caller prints is what dispatch reached, never predicted (night-landings finding 1)"
@@ -1670,13 +3976,13 @@ echo "the verdict: what the caller prints is what dispatch reached, never predic
 cat > "$T/dispatch-header" <<EOF
 #!/bin/bash
 echo \$PPID > "$T/hdr.waiter"
-echo "== claude 4242, session \$6, screen s, Remote Control \"finish · demo\"; state /x"
+echo "== claude 4242, session \$6, screen s, name \"finish-demo\"; state /x"
 exec sleep 60
 EOF
 cat > "$T/dispatch-sibling" <<EOF
 #!/bin/bash
 echo \$PPID > "$T/sib.waiter"
-echo "== claude 999, session aaaaaaaa-0000-4000-8000-000000000000, screen s, Remote Control \"finish · demo\"; state /x"
+echo "== claude 999, session aaaaaaaa-0000-4000-8000-000000000000, screen s, name \"finish-demo\"; state /x"
 echo "FAILED: buildbox: no room: 86 % free, under 101 % (wharf-runs/headroom buildbox:); not starting another"
 exec sleep 60
 EOF
@@ -1688,7 +3994,7 @@ chmod +x "$T/dispatch-header" "$T/dispatch-sibling" "$T/dispatch-noroom"
 
 next_tip "verdict: header"; : > "$T/api.log"
 AUTOFINISH_DISPATCH="$T/dispatch-header" af > "$T/out" 2> "$T/err"; check "$?" "0" "a run's header in the log: started, exit 0"
-has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window and Remote Control "finish-demo"' "  the line is the started one"
+has "$T/out" 'started: /finish claude/laptop/2026-10-05-demo --unattended — window "finish-demo"' "  the line is the started one"
 check "$(field ended)" "null" "  the run goes on: not ended"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "held" "  and holds the lock"
 kill -TERM "$(cat "$T/hdr.waiter")"; ended
@@ -1717,7 +4023,7 @@ AUTOFINISH_DISPATCH="$T/dispatch-noroom" af > /dev/null 2>&1; check "$?" "5" "  
 next_tip "verdict: silent"; : > "$T/api.log"; rm -f "$T/hang.waiter"
 AUTOFINISH_VERDICT_S=2 AUTOFINISH_DISPATCH="$T/dispatch-hang" af > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch silent past the bound: exit 0, as callers read a start that may begin"
 has "$T/out" "not confirmed after 2 s: dispatch has not said whether the run began" "  not confirmed, on stdout"
-has "$T/out" 'Remote Control "finish-demo"; read '"$LOGS/$AUTOFINISH_DAY-dispatch-finish-demo.log" "  naming the window and the log"
+has "$T/out" 'window "finish-demo"; read '"$LOGS/$AUTOFINISH_DAY-dispatch-finish-demo.log" "  naming the window and the log"
 hasnt "$T/out" "started:" "  no \"started\" line"
 check "$(field ended)" "null" "  the run is not ended: the waiter settles it"
 check "$([ -f "$LOCK" ] && echo held || echo free)" "held" "  the lock stays"
@@ -1729,7 +4035,7 @@ echo "a second repo, its own origin: the origin gate's fixture (the peer road's 
 git init -q --bare "$T/land.git"
 L="$HOME/projects/land"; git init -q -b main "$L"
 git -C "$L" config user.email t@t; git -C "$L" config user.name t
-printf -- '- check: `true`\n- physical: none\n' > "$L/AGENTS.md"; git -C "$L" add AGENTS.md; git -C "$L" commit -qm init
+printf -- '- check: `true`\n' > "$L/AGENTS.md"; git -C "$L" add AGENTS.md; git -C "$L" commit -qm init
 git -C "$L" remote add origin https://github.com/test/land.git
 git -C "$L" config url."$T/land.git".insteadOf https://github.com/test/land.git
 LB=claude/laptop/2026-10-22-land; LW="$L/.claude/worktrees/land"
@@ -1832,15 +4138,35 @@ lended
 GOLD=$(lhead); GNEW=$(origin_on "beside a busy run"); N=$(calls)
 printf '#!/bin/bash\necho "a run of it is busy (session s): not ending it, not launching"\nexit 3\n' > "$T/warm-busy"; chmod +x "$T/warm-busy"
 AUTOFINISH_END_WARM="$T/warm-busy" STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "6" "behind, a dispatch run busy on it: refused"
-has "$T/out" "its dispatch run could not be ended first" "  for that"
+has "$T/out" "origin's $LB is at ${GNEW:0:7}, ahead of this worktree's tip ${GOLD:0:7}, not fast-forwarded yet: its dispatch run could not be ended first" "  naming origin's ahead tip, then the busy run (finish-stale-tip (b))"
 check "$(lhead)/$(calls)" "$GOLD/$N" "  its tree not moved under it"
 catch_up
 
-GNEW=$(origin_on "apart, on origin"); lnext "apart, here"; GOLD=$(lhead); N=$(calls)
+GNEW=$(origin_on "apart, on origin"); echo here > "$LW/apart.txt"; git -C "$LW" add apart.txt; git -C "$LW" commit -qm "apart, here"; GOLD=$(lhead); N=$(calls)
 STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "6" "here, diverged: refused"
 has "$T/out" "origin's $LB is at ${GNEW:0:7}, apart from this worktree's tip ${GOLD:0:7}: neither holds the other" "  saying so"
+has "$T/out" "origin never held commit(s) ${GOLD:0:7}: made here after its last push or fetch" "  naming what origin never held"
 check "$(lhead)/$(calls)" "$GOLD/$N" "  the tree unmoved, no session"
-git -C "$LW" fetch -q origin; git -C "$LW" reset -q --hard "$GNEW"
+# a peer's /finish curated the branch and force-pushed it (finish-stale-tip (a)): origin's tip holds every change here
+# this copy also holds a seed brief, which the peer's /finish drops (its step 5): the curated tip lacks it
+mkdir -p "$LW/docs/handoff"; echo "# seed" > "$LW/docs/handoff/2026-11-09-land.md"; git -C "$LW" add docs; git -C "$LW" commit -qm "Seed: land"
+GOLD=$(lhead)
+git -C "$L" send-pack "$T/land.git" "+$GOLD:refs/heads/$LB" > /dev/null 2>&1; git -C "$LW" fetch -q origin   # pushed and seen, then curated
+GIT_INDEX_FILE="$T/cur.idx" git -C "$T/land.git" read-tree "$GOLD^{tree}"; GIT_INDEX_FILE="$T/cur.idx" git -C "$T/land.git" update-index --force-remove docs/handoff/2026-11-09-land.md
+GCUR=$(git -C "$T/land.git" -c user.name=t -c user.email=t@t commit-tree "$(GIT_INDEX_FILE="$T/cur.idx" git -C "$T/land.git" write-tree)" -p "$GNEW" -m "curated by a peer"); rm -f "$T/cur.idx"
+git -C "$T/land.git" update-ref "refs/heads/$LB" "$GCUR"
+# a warm run that will not end keeps the reset's verdict in its words: cold_prompt then names the reset, never --here
+AUTOFINISH_END_WARM="$T/warm-busy" STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "6" "here, a stale copy beside a busy dispatch run: refused"
+has "$T/out" "apart from this worktree's tip ${GOLD:0:7} but holding every change of it, not reset yet: its dispatch run could not be ended first" "  naming the reset, then the run"
+check "$(lhead)/$(calls)" "$GOLD/$N" "  its tree not moved under it"
+STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "0" "here, a stale copy origin's curated tip holds: reset, and started"
+has "$T/out" "$LB reset from ${GOLD:0:7} to ${GCUR:0:7}, origin's tip, a peer's curated rewrite of what it held (origin's branch held ${GOLD:0:7})" "  saying so in one line"
+check "$(lhead)/$(lfield tip)" "$GCUR/$GCUR" "  the worktree at origin's tip, and the run's state names it"
+check "$(git -C "$L" rev-parse "refs/heads/$LB-local-pre-reset")" "$GOLD" "  the old tip on the local backup branch, its seed brief with it"
+# the session starts detached: count its call once its end is recorded, never before (a loaded runner, 2026-12-13)
+lended
+check "$(calls)" "$((N + 1))" "  a session began"
+has "$T/at-start.$(lfield session).bundle" "reset this worktree from ${GOLD:0:7} (kept on the local branch $LB-local-pre-reset" "  its bundle names the reset and the backup"
 
 lnext "gate: equal"; lsync; GOLD=$(lhead)
 laf --on here --dry > "$T/out" 2>&1
@@ -1853,6 +4179,12 @@ hasnt "$T/out" "origin's" "  no word from the gate"
 lsync
 
 GOLD=$(lhead); GNEW=$(origin_on "a dry look"); before=$(cksum < "$LSTATE")
+echo scratch > "$LW/dry-dirty.txt"
+laf --on here --dry > "$T/out" 2>&1; check "$?" "6" "--dry, origin's commit not here, dirty worktree: refused (finish-stale-tip (d))"
+has "$T/out" "1 uncommitted file(s) keep it from moving" "  naming the dirty tree"
+rm -f "$LW/dry-dirty.txt"
+AUTOFINISH_END_WARM="$T/warm-busy" laf --on here --dry > "$T/out" 2>&1; check "$?" "6" "--dry, origin's commit not here, warm run busy: refused"
+has "$T/out" "not moved yet: its dispatch run could not be ended first" "  naming the busy run"
 laf --on here --dry > "$T/out" 2>&1; check "$?" "0" "--dry, origin's commit not here: exit 0"
 has "$T/out" "origin's $LB is at ${GNEW:0:7}, not here: a start fetches it and judges it" "  says what a start does, and fetches nothing"
 check "$(git -C "$LW" rev-parse --verify --quiet "$GNEW^{commit}" >/dev/null && echo fetched || echo absent)/$(lhead)" "absent/$GOLD" "  nothing written"
@@ -1903,7 +4235,8 @@ check "$(calls)" "$N" "  no session"
 catch_up; GOLD=$(lhead); N=$(calls)
 # a warm run's end on the gate's own road: its last commit is the tip judged, and origin is read past any failure
 GOLD=$(lhead); GNEW=$(origin_on "a warm run commits too"); N=$(calls)
-printf '#!/bin/bash\necho "ending the warm run of it"\ngit -C "%s" commit -q --allow-empty -m "its last checkpoint"\n' "$LW" > "$T/warm-commits"; chmod +x "$T/warm-commits"
+# a checkpoint holding a line origin lacks: an empty one holds no change, and origin's tip would hold it (finish-stale-tip (a))
+printf '#!/bin/bash\necho "ending the warm run of it"\necho checkpoint > "%s/warm.txt"\ngit -C "%s" add warm.txt\ngit -C "%s" commit -q -m "its last checkpoint"\n' "$LW" "$LW" "$LW" > "$T/warm-commits"; chmod +x "$T/warm-commits"
 AUTOFINISH_END_WARM="$T/warm-commits" STUB_REPLY="$T/stop.txt" laf --on here > "$T/out" 2>&1; check "$?" "6" "behind, its warm run's last commit sets the tip apart: refused"
 has "$T/out" "apart from this worktree's tip $(git -C "$LW" rev-parse --short=7 HEAD)" "  judged on the tip that commit made"
 check "$(calls)" "$N" "  no session"
@@ -1940,7 +4273,7 @@ has "$T/out" "origin's $LB is at ${GNEW:0:7}, which this worktree lacks, and fet
 check "$(lhead)/$(calls)" "$GOLD/$N" "  the tree unmoved, no session"
 catch_up
 
-rm -rf "$REGATTA_CONFIG/wharf-runs"
+rm -rf "$(cfg_own wharf-runs)"
 
 echo "force-any: autofinish-run --priority, judged here, carried to dispatch --start (a queued finish's raise: test_finish_queue.sh)"
 RS="${LOGS%/Logs/claude-weekly}/Caches/run-seed"   # under the suite's HOME, as LOGS is
@@ -1958,12 +4291,12 @@ has "$T/out" "--session-id" "  (the start command shown)"
 check "$(grep -c -- "--priority force" "$T/out")" "1" "  --priority force on the dispatch --start line it would run"
 check "$([ -f "$FM/caller" ] && echo kept || echo spent)" "kept" "  a dry run spends nothing"
 af --dry --priority high > "$T/out" 2>&1; check "$?" "0" "--priority high from a session: no mark asked"
-check "$(REGATTA_UNATTENDED=x CLAUDE_UNATTENDED=x python3 -c 'import sys, types
+check "$(AUTOFINISH_SEND_BUDGET=30 REGATTA_UNATTENDED=x CLAUDE_UNATTENDED=x python3 -c 'import sys, types
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("afr", sys.argv[1]).load_module()
 e = m.start_env(types.SimpleNamespace(runlog="/dev/null"))
-print(" ".join(n for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED") if n in e) or "none")' "$B/autofinish-run" 2>&1 | tail -1)" "none" \
-  "start_env drops the unattended marker under both names (the detached --start judges no caller)"
+print(" ".join(n for n in ("REGATTA_UNATTENDED", "CLAUDE_UNATTENDED", "AUTOFINISH_SEND_BUDGET") if n in e) or "none")' "$B/autofinish-run" 2>&1 | tail -1)" "none" \
+  "start_env drops the unattended marker under both names and cold_prompt's send budget (the detached --start judges no caller)"
 check "$(env -u CLAUDE_UNATTENDED -u AUTOFINISH_CALLER_UNATTENDED REGATTA_UNATTENDED=x python3 -c 'import sys
 from importlib.machinery import SourceFileLoader
 m = SourceFileLoader("afr", sys.argv[1]).load_module()
@@ -1999,5 +4332,682 @@ print(shlex.split(command) == [m.HERE + "/dispatch", t.branch, "--repo", t.prima
 PY
 check "$(python3 "$T/fix-command.py" "$B/autofinish-run")" "True" \
   "the PR comment quotes the tool and repo paths with spaces and apostrophes, and a branch with shell syntax"
+
+echo "vendor landing review round: round_cmd and fix_round_line carry --harness without --on here or the host pin"
+git init -q -b main "$T/lr-cmd"
+printf 'x = 1\n' > "$T/lr-cmd/x.py"; git -C "$T/lr-cmd" add x.py && git -C "$T/lr-cmd" commit -q -m init
+for spec in "codex:codex" "antigravity:agy" "plain:"; do
+  cli="${spec%%:*}"; br="claude/laptop/2026-12-18-lr-$cli"
+  git -C "$T/lr-cmd" checkout -q -b "$br" main
+  mkdir -p "$T/lr-cmd/docs/handoff"
+  if [ "$cli" = plain ]; then
+    printf '# lr-%s\n\n## Fix round 2026-12-18\n\nFix findings.\n' "$cli" > "$T/lr-cmd/docs/handoff/2026-12-18-lr-$cli.md"
+  else
+    printf '# lr-%s\n\n## Fix round 2026-12-18\n\nReview: landing %s 1234567890ab\n\nReview whole diff.\n' "$cli" "$cli" > "$T/lr-cmd/docs/handoff/2026-12-18-lr-$cli.md"
+  fi
+  git -C "$T/lr-cmd" add docs && git -C "$T/lr-cmd" commit -q -m "brief $cli"
+done
+git -C "$T/lr-cmd" checkout -q main
+cat > "$T/lr-cmd.py" <<'PYLR'
+import importlib.machinery, importlib.util, sys
+from types import SimpleNamespace
+_loader = importlib.machinery.SourceFileLoader("afr_lr", sys.argv[1])
+_spec = importlib.util.spec_from_file_location("afr_lr", sys.argv[1], loader=_loader)
+m = importlib.util.module_from_spec(_spec); _loader.exec_module(m)
+repo = sys.argv[2]
+for cli, want in (("codex", "codex"), ("antigravity", "agy"), ("plain", None)):
+    t = SimpleNamespace(primary=repo, path=repo, branch="claude/laptop/2026-12-18-lr-" + cli)
+    argv, env = m.round_cmd(t, {})
+    line = m.fix_round_line(t, {"priority": "high"})
+    if want:
+        assert "--harness" in argv and argv[argv.index("--harness") + 1] == want, (cli, argv)
+        assert "--on" not in argv and "here" not in argv, (cli, argv)
+        assert "DISPATCH_HOST_PIN" not in env and "DISPATCH_HOST_PIN_WHY" not in env, (cli, env)
+        assert ("--priority high --harness " + want + "`") in line, (cli, line)
+    else:
+        assert "--harness" not in argv, (cli, argv)
+        assert "--on" in argv and "here" in argv, (cli, argv)
+        assert env.get("DISPATCH_HOST_PIN") == "1" and "DISPATCH_HOST_PIN_WHY" in env, (cli, env)
+        assert "--harness" not in line, (cli, line)
+print("ok")
+PYLR
+check "$(python3 "$T/lr-cmd.py" "$B/autofinish-run" "$T/lr-cmd")" "ok" \
+  "  round_cmd and fix_round_line add --harness (codex/agy) and drop --on here and the host pin; ordinary fix rounds keep them"
+
+cat > "$T/lr-vbuild.py" <<'PYVB'
+import importlib.machinery, importlib.util, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+_loader = importlib.machinery.SourceFileLoader("afr_vb", sys.argv[1])
+_spec = importlib.util.spec_from_file_location("afr_vb", sys.argv[1], loader=_loader)
+m = importlib.util.module_from_spec(_spec); _loader.exec_module(m)
+repo = sys.argv[2]
+branch = "claude/laptop/2026-12-18-lr-codex"
+t = SimpleNamespace(primary=repo, path=repo, branch=branch)
+br = m.load_bin("build-review")
+vpath = Path(br.log_path()).parent / "vendor-builds.jsonl"
+assert str(vpath.resolve()).startswith(str(Path(sys.argv[3]).resolve()) + "/"), vpath   # never a real log folder
+vpath.parent.mkdir(parents=True, exist_ok=True)
+old_rec = {"branch": branch, "repo": "/builder/projects/" + os.path.basename(repo), "mode": "vendor",
+           "brief": "docs/handoff/2026-12-18-lr-codex.md", "started": 1000,
+           "manager": "sk-old", "manager_host": "host-a"}
+new_rec = {"branch": branch, "repo": "/linux-row/work/" + os.path.basename(repo), "mode": "vendor",
+           "brief": "docs/handoff/2026-12-18-lr-codex.md", "started": 2000,
+           "manager": "sk-new", "manager_host": "host-b", "plan": "docs/ship.md"}
+other_rec = {"branch": branch, "repo": "/builder/projects/other-repo", "mode": "vendor",
+             "brief": "docs/handoff/2026-12-18-lr-codex.md", "started": 9000, "manager": "sk-wrong"}
+held_rec = dict(new_rec, started=9500, manager="sk-held", outcome="held", why="held: x")   # vendorhandover's held_row
+vpath.write_text("\n".join(json.dumps(r) for r in (old_rec, new_rec, other_rec, held_rec)) + "\n")
+rec = m.round_record(t)
+assert rec is not None and rec["manager"] == "sk-new" and rec["started"] == 2000, rec
+# the imported row's skipper rides on the lander's round (round_cmd carries it as helm's tick re-dispatch does)
+cmd = m.round_cmd(t, rec)
+assert isinstance(cmd, tuple) and cmd[1] is not None, cmd
+assert "sk-new" in cmd[1].values() and "host-b" in cmd[1].values() and "docs/ship.md" in cmd[1].values(), cmd[1]
+# RUNS/*.json newer than vendor-builds.jsonl wins; older loses
+os.makedirs(m.RUNS, exist_ok=True)
+local_older = os.path.join(m.RUNS, "lr-codex-old.json")
+with open(local_older, "w") as f:
+    json.dump({"branch": branch, "repo": repo, "brief": "docs/handoff/2026-12-18-lr-codex.md",
+               "started": 1500, "manager": "sk-local-old"}, f)
+rec2 = m.round_record(t)
+assert rec2["manager"] == "sk-new", rec2
+with open(local_older, "w") as f:
+    json.dump({"branch": branch, "repo": repo, "brief": "docs/handoff/2026-12-18-lr-codex.md",
+               "started": 3000, "manager": "sk-local-new"}, f)
+rec3 = m.round_record(t)
+assert rec3["manager"] == "sk-local-new", rec3
+os.unlink(local_older)
+vpath.unlink()
+print("ok")
+PYVB
+check "$(BUILD_REVIEW_LOG="$T/log-lrvb/build-review.jsonl" python3 "$T/lr-vbuild.py" "$B/autofinish-run" "$T/lr-cmd" "$T")" "ok" \
+  "  round_record scans vendor-builds.jsonl by branch and repo basename and picks newest started across both sources"
+
+echo "the yard (framework-overhead S8, D3-C): --by yard lands a covered tip with no session, else today's /finish road"
+mkdir -p "$(cfg_own wharf-runs)"; printf 'yardhost:yard\nfinishhost:finish\n' > "$(cfg_own wharf-runs/landing-road)"
+check "$(AUTOFINISH_HOST=yardhost "$B/autofinish-run" landing-road 2>/dev/null)" "yard" "landing-road: a host whose line says yard reads yard"
+check "$(AUTOFINISH_HOST=finishhost "$B/autofinish-run" landing-road 2>/dev/null)" "finish" "  one whose line says finish reads finish"
+check "$(AUTOFINISH_HOST=otherhost "$B/autofinish-run" landing-road 2>/dev/null)" "finish" "  one with no line reads finish, the default"
+printf 'bandhost:lt100=yard,ge1000=finish\nbadhost:lt100=yard,ge1000=maybe\n' >> "$(cfg_own wharf-runs/landing-road)"
+check "$(AUTOFINISH_HOST=bandhost "$B/autofinish-run" landing-road 2>/dev/null)" "docs=yard,lt100=yard,lt300=finish,lt1000=finish,ge1000=finish" \
+  "  banded (overhead-roi S8): the value as read, each band's word, a band left out reading the next larger band's"
+check "$(AUTOFINISH_HOST=bandhost "$B/autofinish-run" landing-road --band any 2>/dev/null)" "yard" "  --band any, dispatch's read: yard where any band reads yard"
+check "$(AUTOFINISH_HOST=bandhost "$B/autofinish-run" landing-road --band lt100 2>/dev/null) $(AUTOFINISH_HOST=bandhost "$B/autofinish-run" landing-road --band lt300 2>/dev/null)" "yard finish" \
+  "  --band B: that band's road"
+check "$(AUTOFINISH_HOST=badhost "$B/autofinish-run" landing-road --band any 2>/dev/null)" "finish" "  a band whose word is neither road: every band finish"
+check "$(AUTOFINISH_HOST=yardhost "$B/autofinish-run" landing-road --band ge1000 2>/dev/null)" "yard" "  one word serves every band"
+printf 'docsyard:docs=yard,ge1000=finish\n' >> "$(cfg_own wharf-runs/landing-road)"
+check "$(AUTOFINISH_HOST=docsyard "$B/autofinish-run" landing-road --band any 2>/dev/null) $(AUTOFINISH_HOST=docsyard "$B/autofinish-run" landing-road --band docs 2>/dev/null)" "finish yard" \
+  "  finding 14: docs=yard alone leaves --band any at finish (docs never land on the yard), while --band docs reads yard"
+printf 'yardhost:yard\nfinishhost:finish\n' > "$(cfg_own wharf-runs/landing-road)"
+"$B/autofinish-run" "$W" --by yard --merge > "$T/out" 2>&1; check "$?" "2" "--by yard --merge: refused, the yard is no person's yes"
+has "$T/out" "--merge needs a person's yes" "  in --merge's words"
+cat > "$T/yard-words.py" <<'PYYW'
+import sys
+from importlib.machinery import SourceFileLoader
+m = SourceFileLoader("afr_yw", sys.argv[1]).load_module()
+print(m.YARD in m.BY_WORDS, m.YARD in m.PERSON_BY, m.YARD in m.MERGE_BY, m.ROAD_BANDS is m.limit_values.BANDS)
+PYYW
+check "$(python3 "$T/yard-words.py" "$B/autofinish-run")" "False False False True" \
+  "  never in BY_WORDS (the queue never sees it), PERSON_BY or MERGE_BY; ROAD_BANDS is imported from limit_values.BANDS (finding 17)"
+cat > "$T/yard-br" <<'PYBR'
+#!/usr/bin/env python3
+"""build-review's stand-in for the yard: covers --road yard from YARD_COV, code_patch from code.py's text (YARD_PROSE:
+none), the preparation readers from YARD_UNPREPARED."""
+import json, os, subprocess, sys
+def code_patch(wt, base, tip):
+    if os.environ.get("YARD_PROSE"):
+        return ""
+    r = subprocess.run(["git", "-C", wt, "show", "%s:code.py" % tip], capture_output=True, text=True)
+    return None if r.returncode else "h-" + r.stdout.strip()
+import re
+PROSE_RE = re.compile(r"(^docs/|^TODO\.md$|(^|/)CHANGELOG\.md$)")
+def prepared_evidence(top):
+    """The receipt's curated tip: YARD_PREP_REV (default HEAD) as the worktree reads it."""
+    if os.environ.get("YARD_UNPREPARED"):
+        return None
+    rev = os.environ.get("YARD_PREP_REV", "HEAD")
+    tip = subprocess.run(["git", "-C", top, "rev-parse", rev], capture_output=True, text=True).stdout.strip()
+    return {"tip": tip, "brief_path": "docs/handoff/2026-11-21-yard.md", "intent": "the intent",
+            "phase": os.environ.get("YARD_PREP_PHASE", "published")}
+def stale_preparation(top):
+    return None
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    with open(os.environ["YARD_LOG"], "a") as f:
+        f.write("covers %s\n" % " ".join(a[2:]))
+    tip = subprocess.run(["git", "-C", a[1], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    cov = os.environ.get("YARD_COV", "covered")
+    d = {"version": 1, "covered": cov == "covered", "why": "the stand-in says %s" % cov, "tip": tip,
+         "code_hash": code_patch(a[1], "x", tip), "band": os.environ.get("YARD_BAND", "lt100") or None,
+         "audit": {"share": 20, "draw": 50, "audited": False}}
+    print(json.dumps(d))
+    sys.exit(0 if d["covered"] else 1)
+PYBR
+cat > "$T/yard-pr" <<'PYPR'
+#!/usr/bin/env python3
+"""wharf's pr, stood in: ready names #7; restack does what YARD_RESTACK says; every call logged with the record it met."""
+import json, os, subprocess, sys
+gd = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True).stdout.strip()
+try:
+    st = json.load(open(os.path.join(gd, "claude", "autofinish.json")))
+except (OSError, ValueError):
+    st = {}
+with open(os.environ["YARD_LOG"], "a") as f:
+    f.write("pr %s by=%s own=%s\n" % (" ".join(sys.argv[1:]), st.get("by"),
+                                      st.get("session") == os.environ.get("CLAUDE_CODE_SESSION_ID")))
+verb, how = sys.argv[1], os.environ.get("YARD_RESTACK", "none")
+# the argv the real pr takes from the yard: ready and hold alone, restack <N>; anything else its usage error, exit 2
+if not ((verb in ("ready", "hold") and len(sys.argv) == 2) or (verb == "restack" and len(sys.argv) == 3
+                                                                  and sys.argv[2].isdigit())):
+    print("pr: usage")
+    sys.exit(2)
+if verb == "hold" and os.environ.get("YARD_HOLD") == "fail":
+    print("pr: #7 could not be labelled hold (HTTP 502)")
+    sys.exit(1)
+if verb == "ready":
+    if os.environ.get("YARD_READY") == "hang":   # killed at its clock, with the child it left (a git push's stand-in)
+        subprocess.Popen(["sh", "-c", 'sleep 4; echo orphan > "$YARD_ORPHAN"'])
+        import time
+        time.sleep(60)
+    if os.environ.get("YARD_READY") == "refuse":
+        print("pr: NOT readied — the stand-in refuses")
+        sys.exit(1)
+    print("https://github.com/test/repo/pull/7")
+elif verb == "restack" and how == "refuse":
+    print("pr restack #7: refused — a conflict outside the list files")
+    sys.exit(1)
+elif verb == "restack" and how == "held":   # restack_one's words for a PR the owner labelled hold
+    print("#7 claude/x: labelled `hold`, it waits for the owner's tap: left alone")
+    sys.exit(1)
+elif verb == "restack" and how in ("list", "code"):
+    o, br, c = os.environ["YARD_ORIGIN"], os.environ["YARD_BRANCH"], os.environ["YARD_SCRATCH"]
+    subprocess.run(["git", "clone", "-q", "-b", br, o, c], check=True)
+    for k, v in (("user.email", "t@t"), ("user.name", "t")):
+        subprocess.run(["git", "-C", c, "config", k, v], check=True)
+    with open(os.path.join(c, "CHANGELOG.md" if how == "list" else "code.py"), "a") as f:
+        f.write("restacked\n")
+    # a rebase's new head: the tip rewritten, apart from it
+    subprocess.run(["git", "-C", c, "commit", "-q", "-a", "--amend", "-m", "restacked"], check=True)
+    subprocess.run(["git", "-C", c, "send-pack", "--force", o, "%s:refs/heads/%s" % (br, br)], check=True,
+                   capture_output=True)
+    print("pr restack #7: restacked")
+elif verb == "restack":
+    print("pr restack #7: nothing to do")
+PYPR
+cat > "$T/yard-hw" <<'PYHW'
+#!/usr/bin/env python3
+"""helloworld's check-message, stood in: --range A..B --repo R alone; YARD_MSG=refuse refuses as a finding does."""
+import os, sys
+a = sys.argv[1:]
+if not (len(a) == 5 and a[0] == "check-message" and a[1] == "--range" and ".." in a[2] and a[3] == "--repo"):
+    print("helloworld: usage")
+    sys.exit(2)
+with open(os.environ["YARD_LOG"], "a") as f:
+    f.write("hw %s\n" % a[0])
+if os.environ.get("YARD_MSG") == "refuse":
+    print("REFUSED — 1 finding(s): a private word in a subject")
+    sys.exit(1)
+print("clean")
+PYHW
+chmod +x "$T/yard-br" "$T/yard-pr" "$T/yard-hw"
+cat > "$T/yard.py" <<'PYYARD'
+import json, os, subprocess, sys, time
+from importlib.machinery import SourceFileLoader
+from types import SimpleNamespace
+B, T, ROAD = sys.argv[1], sys.argv[2], sys.argv[3]
+Y = os.path.join(T, "yard")
+os.makedirs(Y)
+LOG = os.environ["YARD_LOG"] = os.path.join(Y, "calls")
+os.environ["AUTOFINISH_BUILD_REVIEW"], os.environ["AUTOFINISH_PR"] = os.path.join(T, "yard-br"), os.path.join(T, "yard-pr")
+os.environ["AUTOFINISH_HELLOWORLD"] = os.path.join(T, "yard-hw")
+SW = os.environ["AUTOFINISH_STATE_DIR"] = os.path.join(Y, "afstate")
+os.makedirs(SW)
+def g(cwd, *a):
+    return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, check=True).stdout.strip()
+O, R = os.path.join(Y, "origin.git"), os.path.join(Y, "repo")
+subprocess.run(["git", "init", "-q", "--bare", O], check=True)
+subprocess.run(["git", "init", "-q", "-b", "main", R], check=True)
+g(R, "config", "user.email", "t@t"); g(R, "config", "user.name", "t")
+os.makedirs(os.path.join(R, ".github", "workflows")); os.makedirs(os.path.join(R, ".helloworld"))
+for f, text in ((".github/workflows/automerge.yml", "on: pull_request\n"), ("code.py", "a = 1\n"),
+                ("CHANGELOG.md", "## Unreleased\n"), (".helloworld/allowlist.txt", "code.py\n")):
+    open(os.path.join(R, f), "w").write(text)
+g(R, "add", "-A"); g(R, "commit", "-qm", "init")
+# a GitHub URL insteadOf points at the bare copy, as the suite's main fixture: the yard is GitHub's road (S4's forge test)
+g(R, "remote", "add", "origin", "https://github.com/test/yard.git"); g(R, "config", "url.%s.insteadOf" % O, "https://github.com/test/yard.git")
+BR, W = "claude/yardhost/2026-11-21-yard", os.path.join(R, ".claude", "worktrees", "yard")
+g(R, "worktree", "add", "-q", "-b", BR, W, "main")
+os.environ.update(YARD_ORIGIN=O, YARD_BRANCH=BR)
+m = SourceFileLoader("afr_yard", os.path.join(B, "autofinish-run")).load_module()
+REAL_LOAD = m.load_bin
+# the PR's mergeable_state after a restack (finding 3 of #1108): MERGE holds the answers of successive reads, the last one
+# kept ("unread": the read gives nothing, "stale": a clean answer for another head); no network, no wait between reads
+MERGE, READS = ["clean"], [0]
+def fake_detail(t):
+    READS[0] += 1
+    s = MERGE.pop(0) if len(MERGE) > 1 else MERGE[0]
+    if s == "unread":
+        return None
+    head = subprocess.run(["git", "ls-remote", O, "refs/heads/" + BR], capture_output=True, text=True).stdout.split()[0]
+    return {"mergeable_state": "clean" if s == "stale" else s, "head": {"sha": "0" * 40 if s == "stale" else head}}
+m.pr_detail, m.YARD_MERGE_WAIT_S = fake_detail, 0
+m.common.merged_pr = lambda s, b, sha, tok=None: None   # no network: no merged PR unless a case says so
+STATE = os.path.join(g(W, "rev-parse", "--absolute-git-dir"), "claude", "autofinish.json")
+n = [0]
+def tip(publish=True, code=None):
+    """A new tip on the branch (code.py's text changed where given), sent to origin unless publish is False."""
+    n[0] += 1
+    if code is not None:
+        open(os.path.join(W, "code.py"), "w").write(code)
+    g(W, "add", "-A"); g(W, "commit", "-q", "--allow-empty", "-m", "work %d" % n[0])
+    if publish:
+        g(R, "send-pack", "--force", O, "%s:refs/heads/%s" % (BR, BR), "main:refs/heads/main")
+def run(host="yardhost", hold=None, owed=(), dry=False, rule="C", left_s=600, switch=True, **env):
+    """yard_try on a fresh Tree with left_s of the start's budget left: (rc, calls, the record after, the record before, t)."""
+    os.environ["AUTOFINISH_HOST"] = host
+    for k in ("YARD_COV", "YARD_READY", "YARD_RESTACK", "HANDOVER_FIX_ROUND", "YARD_UNPREPARED", "YARD_PROSE",
+              "YARD_PREP_REV", "YARD_MSG", "YARD_HOLD", "YARD_PREP_PHASE", "YARD_BAND"):
+        os.environ.pop(k, None)
+    os.environ.update(env)
+    os.environ["YARD_SCRATCH"] = os.path.join(Y, "scratch-%d" % n[0])
+    if switch:
+        json.dump({"by": "t", "ts": "2026-11-21T00:00:00"}, open(os.path.join(SW, "landings"), "w"))
+    elif os.path.exists(os.path.join(SW, "landings")):
+        os.unlink(os.path.join(SW, "landings"))
+    open(LOG, "w").close()
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    before = {"session": "prev", "tip": "0" * 40, "by": "handed", "ended": "2026-11-20T00:00:00Z", "outcome": "stopped"}
+    json.dump(before, open(STATE, "w"))
+    t = m.Tree(W)
+    t.budget, t.deadline, t.reserve = m.SEND_BUDGET, time.time() + left_s, m.STAY_RESERVE
+    t.ladder, t.handover = (hold, "default", False, None), (True, list(owed))
+    args = SimpleNamespace(dry=dry, rule=rule, priority=None, queue=None)
+    rc = m.yard_try(t, args, hold)
+    after = json.load(open(STATE)) if os.path.exists(STATE) else None
+    lines = open(LOG).read().splitlines()   # the message scan's line kept only where a case asks about it
+    return rc, lines if os.environ.get("YARD_MSG") else [c for c in lines if not c.startswith("hw ")], after, before, t
+def say(label, got):
+    print("%s: %s" % (label, got))
+def short(calls):
+    return [c.split(" by=")[0] for c in calls]
+
+tip(code="a = 2\n")
+for label, kw in (("unset", dict(host="otherhost")), ("finish", dict(host="finishhost")), ("switch", dict(switch=False)),
+                  ("ask", dict(hold="mode ask — nothing lands by itself")), ("ruleL", dict(rule="L")),
+                  ("owed", dict(owed=["docs/plan.md S3"])), ("fixround", dict(HANDOVER_FIX_ROUND="f" * 40)),
+                  ("unprepared", dict(YARD_UNPREPARED="1")), ("preparing", dict(YARD_PREP_PHASE="preparing"))):
+    rc, calls, after, before, t = run(**kw)
+    say(label, (rc, calls, after == before, t.reserve == m.STAY_RESERVE))
+# github-optional S4: off GitHub the yard readies nothing (pr ready names no PR there, and pr hold refuses)
+for label, fg in (("forge-git", "git"), ("forge-none", "none")):
+    m.load_bin = (lambda real, fg: (lambda name: SimpleNamespace(forge_of=lambda repo, main="main": fg)
+                                    if name == "autofinish" else real(name)))(m.load_bin, fg)
+    rc, calls, after, before, t = run()
+    say(label, (rc, calls, after == before, t.reserve == m.STAY_RESERVE))
+    m.load_bin = REAL_LOAD
+t = m.Tree(W); t.forge = "none"; t.deadline = time.time() + 60
+os.environ["GIT_TRACE"] = os.path.join(Y, "trace-none")
+say("origin-none", (m.read_origin(t, strict=True) == t.tip, t.origin_tip == t.tip,
+                    "ls-remote" in (open(os.environ["GIT_TRACE"]).read() if os.path.exists(os.environ["GIT_TRACE"]) else "")))
+del os.environ["GIT_TRACE"]
+NR = os.path.join(Y, "nrepo"); NB = "claude/yardhost/2026-11-25-solo"
+subprocess.run(["git", "init", "-q", "-b", "main", NR], check=True); g(NR, "config", "user.email", "t@t"); g(NR, "config", "user.name", "t")
+os.makedirs(os.path.join(NR, ".claude")); open(os.path.join(NR, ".claude", "workflow.json"), "w").write('{"merge": "auto"}\n')
+g(NR, "add", "-A"); g(NR, "commit", "-qm", "init"); g(NR, "branch", NB)
+NT = g(NR, "rev-parse", NB)
+wt0, code0, _ = m.queued_worktree(NR, NB, NT, pinned=True)
+g(NR, "worktree", "remove", "--force", wt0)
+g(NR, "branch", "-f", NB, "main"); g(NR, "commit", "-q", "--allow-empty", "-m", "on"); g(NR, "branch", "-f", NB, "main")
+wt1, code1, why1 = m.queued_worktree(NR, NB, NT, pinned=True)
+tn = SimpleNamespace(path=NR, primary=NR, forge="none")
+say("none-queued", (bool(wt0), code0, wt1, code1, "forge none" in (why1 or ""), m.merge_auto(tn)))
+# another host's put met in a remote-less clone of the same name: handed back (4), never tombstoned for every host (5)
+wt2, code2, why2 = m.queued_worktree(NR, "claude/yardhost/2026-11-25-elsewhere", NT, sent=True)
+say("none-sent", (wt2, code2, "put on another host" in (why2 or "")))
+rc, calls, after, before, t = run(YARD_COV="not-covered")
+say("uncovered", (rc, [c.split()[0] for c in calls], "--road yard" in calls[0], after == before))
+rc, calls, after, before, t = run(YARD_PROSE="1")
+say("prose", (rc, [c.split()[0] for c in calls], after == before))
+rc, calls, after, before, t = run(dry=True)
+say("dry", (rc, [c.split()[0] for c in calls], after == before))
+# the road by size band (overhead-roi S8): a band kept on finish, or one that does not read, is /finish's after covers
+open(ROAD, "w").write("yardhost:lt100=finish,ge1000=yard\n")
+import io
+err, sys.stderr = sys.stderr, io.StringIO()
+rc, calls, after, before, t = run(YARD_BAND="lt100")
+said = sys.stderr.getvalue()
+rc2, calls2, after2, before2, _ = run(YARD_BAND="")
+said2 = sys.stderr.getvalue()
+rc3, calls3, after3, before3, _ = run(YARD_BAND="lt300", dry=True)
+sys.stderr = err
+open(ROAD, "w").write("yardhost:yard\nfinishhost:finish\n")
+say("band-finish", (rc, [c.split()[0] for c in calls], after == before, "band (lt100)" in said))
+say("band-unread", (rc2, [c.split()[0] for c in calls2], after2 == before2, "band (unread)" in said2))
+say("band-yard", (rc3, [c.split()[0] for c in calls3], after3 == before3))
+rc, calls, after, before, t = run(YARD_MSG="refuse")
+say("message", (rc, calls, after == before))
+tip(code="a = 3\n")
+rc, calls, after, before, t = run(YARD_PREP_REV="HEAD~1")
+say("postprep", (rc, calls, after == before))
+open(os.path.join(W, "CHANGELOG.md"), "a").write("- a line\n")
+tip()
+rc, calls, after, before, t = run(YARD_PREP_REV="HEAD~1")
+say("postprose", (rc, short(calls), after["outcome"]))
+tip()
+os.makedirs(os.path.join(W, "docs", "handoff"))
+open(os.path.join(W, "docs", "handoff", "2026-11-21-yard.md"), "w").write("Task: the yard\n")
+tip()
+rc, calls, after, before, t = run()
+say("brief", (rc, calls, after == before))
+g(W, "rm", "-q", "-r", "docs/handoff")
+os.makedirs(os.path.join(W, "docs", "handoff"))
+open(os.path.join(W, "docs", "handoff", "2026-11-20-yard.review"), "w").write("reviewed\n")
+tip(publish=False)
+g(W, "rm", "-q", "-r", "docs/handoff")
+tip()
+rc, calls, after, before, t = run()
+say("seed", (rc, calls, after == before))
+g(W, "reset", "-q", "--hard", "HEAD~3")   # the brief's and the seed's three commits off the branch; the next tip() sends it with --force
+os.makedirs(os.path.join(W, "docs"), exist_ok=True)
+open(os.path.join(W, "docs", "digest.md"), "w").write(
+    "# Digest\n\n## D-list\n\n- **D1 — Which colour**\n  - A — red\n  - B — blue\n\n  Reversible: yes\n\n"
+    "  ➤ Recommended: A\n\n  ➤ Answer:\n\n")
+tip()
+rc, calls, after, before, t = run()
+say("dlist", (rc, calls, after == before))
+g(W, "rm", "-q", "docs/digest.md")
+tip(publish=False)
+rc, calls, after, before, t = run()
+say("unpushed", (rc, calls, after == before))
+tip()
+rc, calls, after, before, t = run(YARD_READY="refuse")
+say("ready-refused", (rc, short(calls), after == before, t.reserve == m.STAY_RESERVE))
+rc, calls, after, before, t = run()
+rec = open(os.path.join(R, ".git", "claude", "autofinished")).read().splitlines()[-1]
+say("lands", (rc, calls, after["by"], after["outcome"], after["pr"], after["tip"] == t.tip, bool(after["ended"]),
+              rec.split()[1:4]))
+say("lands-source", after["build_source"] == {"build_tip": t.tip})
+say("lands-dials", sorted((after.get("dials") or {}).items()))
+tip()
+rc, calls, after, before, t = run(YARD_RESTACK="list", left_s=1)
+head = g(R, "ls-remote", O, "refs/heads/" + BR).split()[0]
+say("restacked", (rc, short(calls), after["outcome"], after.get("end_tip") == head != t.tip))
+g(W, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (BR, BR)); g(W, "reset", "-q", "--hard", "origin/" + BR)
+tip()
+old = g(W, "rev-parse", "HEAD")
+rc, calls, after, before, t = run(YARD_RESTACK="code", left_s=1)
+head = g(R, "ls-remote", O, "refs/heads/" + BR).split()[0]
+say("moved", (rc, short(calls), after == before, t.tip == head == g(W, "rev-parse", "HEAD"),
+              g(W, "rev-parse", "refs/heads/%s-stale-%s" % (BR, old[:7])) == old, t.deadline - time.time() > 60,
+              t.judged == t.origin_tip == head))
+say("moved-source", (m.frozen_source(t, None, SimpleNamespace())["build_tip"] == old != t.tip,))
+tip()
+old = g(W, "rev-parse", "HEAD")
+g(W, "branch", "%s-stale-%s" % (BR, old[:7]), "main")   # the backup's name taken: the tree cannot follow
+rc, calls, after, before, t = run(YARD_RESTACK="code")
+say("moved-stuck", (rc, short(calls), after["outcome"], after["gate"], g(W, "rev-parse", "HEAD") == old))
+g(W, "fetch", "-q", "origin", "+refs/heads/%s:refs/remotes/origin/%s" % (BR, BR)); g(W, "reset", "-q", "--hard", "origin/" + BR)
+tip()
+rc, calls, after, before, t = run(YARD_RESTACK="refuse", left_s=1)
+say("restack-refused", (rc, short(calls), after == before, t.tip == g(W, "rev-parse", "HEAD"), t.deadline - time.time() > 60))
+tip()
+rc, calls, after, before, t = run(YARD_RESTACK="refuse", YARD_HOLD="fail")
+say("unheld", (rc, short(calls), after["outcome"], after["gate"]))
+tip()
+rc, calls, after, before, t = run(YARD_RESTACK="held")
+say("owner-held", (rc, short(calls), after["outcome"], after["gate"]))
+# main's own seed brief, which the branch carries from its fork: never the branch's to remove, so still the yard's
+os.makedirs(os.path.join(R, "docs", "handoff"), exist_ok=True)
+for f in ("2026-11-17-seed.md", "2026-11-17-seed.review"):
+    open(os.path.join(R, "docs", "handoff", f), "w").write("a seed on main\n")
+g(R, "add", "-A"); g(R, "commit", "-qm", "Seed: on main")
+g(W, "merge", "-q", "--no-edit", "main")
+tip()
+rc, calls, after, before, t = run()
+say("main-seed", (rc, short(calls), after["outcome"]))
+tip()
+os.environ["YARD_ORPHAN"] = os.path.join(Y, "orphan")
+clocks = dict(m.YARD_PR_S)
+m.YARD_PR_S["ready"] = 2
+rc, calls, after, before, t = run(YARD_READY="hang")
+m.YARD_PR_S.clear(); m.YARD_PR_S.update(clocks)
+time.sleep(5)
+say("ready-hang", (rc, short(calls), after["outcome"], after["gate"], os.path.exists(os.environ["YARD_ORPHAN"])))
+tip()
+real_record = m.yard_record
+def broken(*a, **k):
+    raise OSError("disk full")
+m.yard_record = broken
+import io
+err, sys.stderr = sys.stderr, io.StringIO()   # the crash's own traceback, kept off the suite's Traceback scan
+rc, calls, after, before, t = run()
+sys.stderr = err
+m.yard_record = real_record
+say("end-crash", (rc, short(calls)))
+open(os.path.join(R, ".helloworld", "allowlist.txt"), "a").write("more.py\n")
+# board feedback waiting in the worktree's intake: only /finish's step 4 runs `ask apply` (the landing review, round 1);
+# keel from this checkout, as the suite judges its own modules
+KEEL = os.path.join(B, "..", "..", "keel", "bin", "keel")
+real_ls = m.common.load_source
+def ls_keel(name, path, _real=real_ls):
+    mod = _real(name, path)
+    if name == "handover":
+        mod.keel_module = (lambda real: (lambda p=None: real(KEEL)))(mod.keel_module)
+    return mod
+m.common.load_source = ls_keel
+INTAKE = os.path.join(g(W, "rev-parse", "--absolute-git-dir"), "claude", "pending-answers.jsonl")
+open(INTAKE, "w").write(json.dumps({"rel": "docs/d.md", "item": "feedback", "line": "Words.", "kind": "feedback",
+                                    "branch": BR, "event": "ev-yard"}) + "\n")
+rc, calls, after, before, t = run()
+say("feedback", (rc, calls, after == before, t.reserve == m.STAY_RESERVE))
+os.unlink(INTAKE)
+m.common.load_source = real_ls
+g(R, "commit", "-qam", "main publishes more")
+tip()
+rc, calls, after, before, t = run()
+say("allowlist", (rc, calls, after == before))
+# finding 1 of #1108: any file of the gate's folders moving on main since the fork is main publishing, the legacy folder too
+g(W, "merge", "-q", "--no-edit", "main")
+tip()
+rc, calls, after, before, t = run()
+say("synced", (rc, short(calls), after["outcome"]))
+for label, rel in (("exemptions", ".helloworld/exemptions.txt"), ("words", ".helloworld/words"),
+                   ("legacy", ".opensource/allowlist.txt")):
+    os.makedirs(os.path.dirname(os.path.join(R, rel)), exist_ok=True)
+    open(os.path.join(R, rel), "w").write("main publishes %s\n" % label)
+    g(R, "add", "-A"); g(R, "commit", "-qm", "main: %s" % rel)
+    tip()
+    rc, calls, after, before, t = run()
+    say(label, (rc, calls, after == before))
+    g(W, "merge", "-q", "--no-edit", "main")
+    tip()
+# finding 2: a pr that never started is no pr killed at its clock: the PR was never readied, so /finish, nothing held
+real_popen, real_tf = m.subprocess.Popen, m.tempfile.TemporaryFile
+def no_start(*a, **k):
+    argv = a[0] if a else k.get("args")
+    if isinstance(argv, list) and argv[1:3] == [os.environ["AUTOFINISH_PR"], "ready"]:
+        raise OSError(7, "Argument list too long")
+    return real_popen(*a, **k)
+def no_file(*a, **k):
+    raise OSError(24, "Too many open files")
+for label, patch in (("nostart-popen", lambda: setattr(m.subprocess, "Popen", no_start)),
+                     ("nostart-file", lambda: setattr(m.tempfile, "TemporaryFile", no_file))):
+    patch()
+    try:
+        rc, calls, after, before, t = run()
+    finally:
+        m.subprocess.Popen, m.tempfile.TemporaryFile = real_popen, real_tf
+    say(label, (rc, short(calls), after == before, t.reserve == m.STAY_RESERVE))
+# finding 3: pr restack's "nothing to do" right after pr ready may be GitHub's mergeable_state still unknown
+for label, answers in (("merge-dirty", ["dirty"]), ("merge-unknown", ["unknown"]), ("merge-unread", ["unread"]),
+                       ("merge-stale", ["stale"]), ("merge-settles", ["unknown", "unknown", "clean"]),
+                       ("merge-merged", ["unknown", "unread"])):
+    tip()
+    MERGE[:], READS[0] = answers, 0
+    # automerge merged the PR between the reads: no open PR reads, and GitHub holds the merged one for this very head
+    real_slug, real_merged = m.slug, m.common.merged_pr
+    if label == "merge-merged":
+        m.slug, m.common.merged_pr = (lambda t: "test/yard"), (lambda s, b, sha, tok=None: {"number": 7} if sha else None)
+    try:
+        rc, calls, after, before, t = run()
+    finally:
+        m.slug, m.common.merged_pr = real_slug, real_merged
+    say(label, (rc, short(calls), after == before, t.reserve == m.STAY_RESERVE, READS[0]))
+MERGE[:] = ["clean"]
+PYYARD
+python3 "$T/yard.py" "$B" "$T" "$(cfg_own wharf-runs/landing-road)" > "$T/yard.out" 2>&1
+for c in unset finish switch ask ruleL owed fixround unprepared preparing forge-git forge-none feedback; do
+  has "$T/yard.out" "$c: (None, [], True, True)" "  the yard declines, asking nothing (no covers, no pr), the record and the stay's reserve as they were: $c"
+done
+has "$T/yard.out" "the yard leaves claude/yardhost/2026-11-21-yard to /finish — pending board feedback on the branch (1): /finish's step 4 applies it" \
+  "  board feedback waiting in the intake: the yard leaves it to /finish's step 4, which runs ask apply (the landing review)"
+for c in brief seed dlist postprep unpushed allowlist; do
+  has "$T/yard.out" "$c: (None, [], True)" "  the yard declines, asking nothing (no covers, no pr), the record as it was: $c"
+done
+has "$T/yard.out" "forge none: no pull request to ready and no automerge; /finish lands it with pr merge" \
+  "  off GitHub (forge git or none, github-optional S4) the yard readies nothing: /finish's pr merge lands it"
+has "$T/yard.out" "none-queued: (True, 0, None, 5, True, True)" "  forge none: a queued finish's worktree is made from the local branch, a branch moved on ends it (5, never a fetch's 4); merge auto read from local main"
+has "$T/yard.out" "none-sent: (None, 4, True)" "  forge none here, the finish put on another host: handed back (4), never a fleet-wide tombstone (5)"
+has "$T/yard.out" "origin-none: (True, True, False)" "  forge none: origin's tip is the local tip, read strictly with no ls-remote (no origin to ask)"
+has "$T/yard.out" "message: (None, ['hw check-message'], True)" "  helloworld's message scan refuses (/finish's step 9): declined before covers"
+has "$T/yard.out" "postprose: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched')" \
+  "  prose alone after the preparation's tip (a step stamp, a CHANGELOG line): still the yard's"
+has "$T/yard.out" "unheld: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold', 'pr hold'], 'stopped', 'unheld')" \
+  "  a hold that will not take (asked twice): a stop naming the ready, unheld PR, never a fallback automerge could overtake"
+has "$T/yard.out" "uncovered: (None, ['covers'], True, True)" "  covers --road yard says no (a vendor build 100+ lines or on an excluded path, a code hash moved): /finish"
+has "$T/yard.out" "prose: (None, ['covers'], True)" "  a covered change with no code: /finish lands prose"
+has "$T/yard.out" "dry: (0, ['covers'], True)" "  --dry: says it would land, writes nothing, readies nothing"
+has "$T/yard.out" "band-finish: (None, ['covers'], True, True)" "  a change whose band the road keeps on finish (lt100=finish): /finish, named by its band (overhead-roi S8)"
+has "$T/yard.out" "band-unread: (None, ['covers'], True, True)" "  a change whose band covers could not read: /finish"
+has "$T/yard.out" "band-yard: (0, ['covers'], True)" "  a band the road sends to the yard (lt300, from ge1000's word): the yard's"
+has "$T/yard.out" "ready-refused: (None, ['covers --base origin/main --json --road yard', 'pr ready'], True, True)" \
+  "  pr ready refused: /finish, the record and the stay's reserve put back (no same-tip refusal meets the start)"
+has "$T/yard.out" "lands: (0, ['covers --base origin/main --json --road yard', 'pr ready by=yard own=True', 'pr restack 7 by=yard own=True'], 'yard', 'launched', 7, True, True, ['launched', 'claude/yardhost/2026-11-21-yard', '#7'])" \
+  "a covered tip lands with no session: pr ready under a record by yard (pr's re-judge reads it), restack, launched #7 in autofinished"
+has "$T/yard.out" "lands-dials: [('wharf-runs/landing-audit', '20'), ('wharf-runs/landing-road', 'yard')]" \
+  "  finding 18: the yard's autofinish.json keeps dials (wharf-runs/landing-road and wharf-runs/landing-audit)"
+has "$T/yard.out" "lands-source: True" "  its record freezes the build it lands (work-sizing S11)"
+has "$T/yard.out" "moved-source: (True,)" "  and the /finish it gives way to keeps the commit handed over, not the restacked head"
+has "$T/yard.out" "restacked: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched', True)" \
+  "  a restack on the list files keeps the code hash: launched, the new head its end_tip (with a second of the start's budget left)"
+has "$T/yard.out" "moved: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, True, True, True)" \
+  "  a restack that moved the code: held, the tree moved to the new head (the old kept on -stale-), /finish with its budget whole"
+has "$T/yard.out" "moved-stuck: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], 'stopped', 'held', True)" \
+  "  the tree cannot follow (a backup's name taken): the yard's own stop, held, exit 0 (something ran)"
+has "$T/yard.out" "restack-refused: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, True)" \
+  "  a restack refused: held again, /finish on the same tip with its budget whole"
+has "$T/yard.out" "owner-held: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], 'stopped', 'held')" \
+  "  the owner's hold on the PR (restack leaves it alone): the yard stops held, never a /finish session"
+has "$T/yard.out" "the preparation never published (phase preparing)" "  a preparation that stopped before its push (receipt preparing): /finish curates it"
+has "$T/yard.out" "ready-hang: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr hold'], 'stopped', 'held', False)" \
+  "  pr ready killed at its clock (the PR may be ready): held and stopped, never a fallback; its child killed with it"
+has "$T/yard.out" "end-crash: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'])" \
+  "  a crash writing the end after pr ready readied the PR: exit 0, never a code read as not started"
+has "$T/yard.out" "the yard crashed after readying #7" "    said with the yard's mark"
+for c in exemptions words legacy; do
+  has "$T/yard.out" "$c: (None, [], True)" "  main's $c file moved since the fork (finding 1 of #1108): declined, asking nothing, the gate runs on /finish's rebased tip"
+done
+has "$T/yard.out" "synced: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched')" \
+  "  the fork taken up to main: still the yard's (the moved cases are the folder's own)"
+for c in nostart-popen nostart-file; do
+  has "$T/yard.out" "$c: (None, ['covers --base origin/main --json --road yard'], True, True)" \
+    "  a pr that never started ($c): the PR never readied, so /finish and the record put back, never a held or unheld stop (finding 2 of #1108)"
+done
+for c in "merge-dirty:1" "merge-unknown:4" "merge-unread:4" "merge-stale:4"; do
+  has "$T/yard.out" "${c%%:*}: (None, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7', 'pr hold'], True, True, ${c##*:})" "  a restack's \"nothing to do\" on a PR GitHub reads ${c%%:*}: held, /finish on the same tip (finding 3 of #1108)"
+done
+has "$T/yard.out" "merge-merged: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], False, False, 2)" \
+  "  a PR automerge merged between the reads: the landing is done, launched, never a pr hold on a merged PR (round 2's finding)"
+has "$T/yard.out" "merge-settles: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], False, False, 3)" \
+  "  a mergeable_state that settles clean within the reads: launched"
+has "$T/yard.out" "main-seed: (0, ['covers --base origin/main --json --road yard', 'pr ready', 'pr restack 7'], 'launched')" \
+  "  a seed brief main carries (inherited, not the branch's): still the yard's"
+check "$(grep -c ' by=yard account=- actor=session — ' "$AFLOG" | sed 's/^[1-9][0-9]*$/some/')" "some" "a yard's start is a session's in the log (queue-root-cause S15)"
+grep -q Traceback "$T/yard.out" && { echo "  FAIL the yard's cases crashed"; sed 's/^/         | /' "$T/yard.out" | tail -20; fails=$((fails+1)); }
+next_tip "the yard's dry start"
+mkdir -p "$T/yard-switch"; echo '{"by": "t", "ts": "2026-11-21T00:00:00"}' > "$T/yard-switch/landings"
+AUTOFINISH_STATE_DIR="$T/yard-switch" AUTOFINISH_HOST=yardhost af --dry --by yard --rule C > "$T/out" 2>&1; check "$?" "0" "--by yard through the whole start (--dry): judged past the refusals and landing()"
+has "$T/out" "the yard leaves $BR to /finish — origin/main has no .github/workflows/automerge.yml" "  a base with no automerge.yml: nothing would merge a readied PR, so /finish"
+has "$T/out" "by handed" "  and the start goes on as handed, today's road"
+rm -f "$(cfg_own wharf-runs/landing-road)"
+
+echo "token-backed Claude logins in autofinish-run (use_account, cooling_down, registered vs ad-hoc)"
+check "$(python3 - "$B/autofinish-run" "$T" <<'PY'
+import importlib.machinery, importlib.util, json, os, sys
+p, t = sys.argv[1], sys.argv[2]
+af = os.path.join(t, "af-tok-accounts.json")
+th = os.path.join(t, "af-tok-home")
+oh = os.path.join(t, "af-oauth-home")
+os.makedirs(th, exist_ok=True); os.makedirs(oh, exist_ok=True)
+open(os.path.join(th, ".oauth-token"), "w").write("standin-afr-tok\n")
+json.dump({"accounts": [{"label": "seat-tok", "provider": "claude", "home": th, "token_secret": "S"},
+                        {"label": "seat-oa", "provider": "claude", "home": oh}]}, open(af, "w"))
+os.environ["ACCOUNTS_FILE"] = af
+l = importlib.machinery.SourceFileLoader("afr_tok", p)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("afr_tok", l)); l.exec_module(m)
+# 1. Picked token row sets both vars; switching to OAuth row strips CLAUDE_CODE_OAUTH_TOKEN
+m._LAST_PICKED_TOKEN[0] = "standin-afr-tok"
+m.use_account(th)
+s1 = (os.environ.get("CLAUDE_CONFIG_DIR") == th, os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "standin-afr-tok")
+m._LAST_PICKED_TOKEN[0] = None
+m.use_account(oh)
+s2 = (os.environ.get("CLAUDE_CONFIG_DIR") == oh, "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ)
+# 2. Inherited registered token row: _row_for_home reports token_login=True, and switching to OAuth strips token
+os.environ["CLAUDE_CONFIG_DIR"] = th
+os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "standin-afr-tok"
+r1 = m._row_for_home(th)
+s3 = bool(r1 and r1.get("token_login") is True)
+m._LAST_PICKED_TOKEN[0] = None
+m.use_account(oh)
+s4 = "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
+# 3. account names a token row by its file, not the token itself; token_of reads it, and a row without one reads None
+s5 = (m.token_of({"token_file": os.path.join(th, ".oauth-token")}) == "standin-afr-tok", m.token_of({"env": {}}) is None)
+# A leftover home file never changes a known OAuth row; an explicit caller token still outranks that row.
+from types import SimpleNamespace
+from unittest.mock import patch
+open(os.path.join(oh, ".oauth-token"), "w").write("standin-old\n")
+oa_row = {"label": "seat-oa", "home": oh}
+tok_row = {"label": "seat-tok", "home": th, "token_login": True, "token_file": os.path.join(th, ".oauth-token")}
+cases = [(oa_row, oh, None, None, "seat-oa"),
+         (oa_row, oh, "standin-caller", "standin-caller", "oauth-token"),
+         (None, oh, None, "standin-old", "seat-oa"),
+         (None, oh, "standin-caller", "standin-caller", "oauth-token"),
+         (tok_row, th, "standin-afr-tok", "standin-afr-tok", "seat-tok")]
+s6 = True
+for registry_row, home, caller, want, label in cases:
+    with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": home}), patch.object(m, "ACCOUNT", "fixture-account"), \
+            patch.object(m, "_row_for_home", return_value=registry_row), patch.object(m, "cooling_down", return_value=None), \
+            patch.object(m, "has_finish", return_value=True), patch.object(m.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout="seat-tok" if home == th else "seat-oa")):
+        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        if caller:
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = caller
+        picked = m.account_pick(SimpleNamespace())
+        m.use_account(picked[1])
+        s6 = s6 and picked[0] == label and os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == want
+# A pick naming a token file that no longer reads is refused, never a start logged out on the home of that row.
+gone = os.path.join(t, "af-gone-home", ".oauth-token")
+pick_out = json.dumps({"account": "seat-gone", "env": {"CLAUDE_CONFIG_DIR": os.path.dirname(gone)},
+                       "token_login": True, "token_file": gone, "reason": "week 10%"})
+s7 = False
+with patch.dict(os.environ, {}, clear=False), patch.object(m, "ACCOUNT", "fixture-account"), \
+        patch.object(m, "_caller_account_state", return_value=(None, None, "", False, False, None)), \
+        patch.object(m.common, "run_group", return_value=SimpleNamespace(returncode=0, stdout=pick_out, stderr="")):
+    try:
+        m.account_pick(SimpleNamespace(primary=t, branch="b"))
+    except m.NoAccount as e:
+        s7 = "does not read" in str(e)
+print(all(s1), all(s2), s3, s4, all(s5), s6, s7)
+PY
+)" "True True True True True True True" "autofinish-run preserves known OAuth rows, caller tokens, and unknown-home token fallback; refuses a token row whose file does not read"
+
+# helm-board-ux S5: a board land the owner signed with a passkey (--by board), and boardsign's verifier: each refusal a case
+echo "== the board land (board_cases.py)"
+python3 "$(cd "$(dirname "$0")" && pwd)/board_cases.py" "$B" "$R" "$T" > "$T/board.out" 2>&1; rc=$?
+cat "$T/board.out"
+check "$rc" "0" "every board land case above passed"
+grep -q Traceback "$T/board.out" && { echo "  FAIL the board cases crashed"; fails=$((fails+1)); }
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

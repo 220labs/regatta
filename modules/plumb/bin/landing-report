@@ -1,0 +1,1405 @@
+#!/usr/bin/env python3
+"""Observe merged PRs into the default branch and retained Actions runs on their heads; infer no head history.
+landing-report OWNER/REPO --since ISO --until ISO [--required CONTEXT] [--repo DIR --main REF --pair BASE OLD TIP] [--json]
+Times require offsets; both boundaries are inclusive. --repo adds the replay measures of the window's landings: G1, G2,
+G4, lag, the paths that lead tier 2, where main's own re-test rule fires and the paths that fire it for every module.
+G3 reports force pushes alone as `at_least` and both force and ordinary pushes as `low` and `high` (with `high` only
+where every landing's push log proves whole), fetching missing edge heads by SHA into scratch without writing --repo.
+It needs git 2.43+ and writes nothing to the source (git may refresh a source object file's mtime).
+Exit 2: something could not be read; a report whose replays, re-tests or patches alone failed is still printed, those counted unknown.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import collections
+import contextlib
+from collections.abc import Iterator
+import datetime as dt
+import functools
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+try:  # the core, at import, drops the gh gate from PATH: this tool's own gh is the host's (vendor-github-parity-redo S9, R4)
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load plumb's lib finds the core
+    import find_core
+    find_core.add()
+    import common  # noqa: F401
+except Exception:  # cq: broad-except no core: gh is PATH's first, as before
+    pass
+
+
+class CommandError(RuntimeError):
+    def __init__(self, message: str, stdout: bytes = b"") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+
+
+def run(argv: list[str], **kw: object) -> bytes:
+    r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **kw)
+    if r.returncode:
+        raise CommandError(r.stderr.decode(errors="replace")[:300] or f"command exited {r.returncode}", r.stdout)
+    return r.stdout
+
+
+REFUSED_SHA = re.compile(r"not our ref|couldn't find remote ref|no such ref|unadvertised object|invalid want", re.I)
+
+
+def fetch_environment(alternates: str) -> dict:
+    """Caller's git settings (auth, proxies, rewrites) for fetching missing SHAs into scratch, never touching --repo."""
+    drop = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_QUARANTINE_PATH")
+    env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("GIT_TRACE")}
+    env.update(GIT_ALTERNATE_OBJECT_DIRECTORIES=alternates, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def origin_url(repo: str | Path) -> str | None:
+    """Configured remote.origin.url of --repo (never git remote get-url, which expands credentials); never printed."""
+    r = subprocess.run(["git", *trusted_directories(), "-C", str(repo), "config", "--get", "remote.origin.url"],
+                       env=git_environment(), stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if r.returncode != 0:
+        return None
+    url = os.fsdecode(r.stdout).rstrip("\r\n")
+    if not url:
+        return None
+    if "://" not in url and not url.startswith("/") and ":" not in url.split("/", 1)[0]:
+        candidate = Path(repo) / url
+        if candidate.exists():
+            return str(candidate.resolve())
+    return url
+
+
+def git_environment() -> dict:
+    # GITHEAD_* labels a merge's heads; PYTHON* switches change the pinned drivers' verdicts.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHEAD_", "PYTHON"))}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
+               GIT_OPTIONAL_LOCKS="0",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+               GIT_ALLOW_PROTOCOL="")  # git 2.43.0-2.43.3 and 2.44.0 know no GIT_NO_LAZY_FETCH: no transport, no fetch
+    return env
+
+
+def trusted_directories() -> list[str]:
+    """The caller's own safe.directory values as -c options: the isolated reads of the source keep that trust, no more."""
+    # Every place git takes this trust from, GIT_CONFIG_* and included files too; never a repository's own word.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k.startswith("GIT_CONFIG_")}
+    env["GIT_DIR"] = os.devnull  # the current folder's repository decides nothing here, an includeIf on it included
+    r = subprocess.run(["git", "config", "--show-scope", "-z", "--get-all", "safe.directory"], env=env,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    if r.returncode not in (0, 1):  # 1: none set
+        raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "git config failed")
+    fields = r.stdout.split(b"\0")[:-1]
+    return [word for scope, value in zip(fields[::2], fields[1::2]) if scope in (b"system", b"global", b"command")
+            for word in ("-c", "safe.directory=" + os.fsdecode(value))]
+
+
+ended: list[int] = []  # ending signals taken while a replay runs, the first one first
+
+
+@contextlib.contextmanager
+def endings_deferred() -> Iterator[None]:
+    """Only note an ending signal until the scratch folder is gone, then let it act: raised inside subprocess's own
+    code it could leave a child writing the folder back, or Popen's lock held for good."""
+    taken = {}
+    if threading.current_thread() is threading.main_thread():
+        taken = {n: h for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+                 if (h := signal.getsignal(n)) in (signal.SIG_DFL, signal.default_int_handler)}
+    for number in taken:
+        signal.signal(number, lambda n, _: ended.append(n))
+    try:
+        yield
+    finally:
+        for number, handler in taken.items():
+            signal.signal(number, handler)
+        if taken and ended:
+            first = ended[0]
+            ended.clear()
+            os.kill(os.getpid(), first)
+
+
+def bounded(argv: list[str], limit: float, **kw: object) -> subprocess.CompletedProcess:
+    """Run in an own process group, killed whole on any early end: a merge's drivers never outlive it."""
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True, **kw) as p:
+        end = time.monotonic() + limit
+        try:
+            while True:
+                if ended:
+                    raise SystemExit(128 + ended[0])
+                try:
+                    out, err = p.communicate(timeout=max(0, min(0.1, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= end:
+                        raise subprocess.TimeoutExpired(argv, limit) from None
+        finally:
+            if p.returncode is None:  # not reaped: its group is still its own
+                with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS: EPERM for a group of zombies
+                    os.killpg(p.pid, signal.SIGKILL)
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+def git_floor(env: dict | None = None) -> None:
+    version = re.search(rb"(\d+)\.(\d+)", run(["git", "--version"], env=git_environment() if env is None else env))
+    if not version or tuple(map(int, version.groups())) < (2, 43):
+        raise RuntimeError("git 2.43+ required (merge-tree with --attr-source segfaults before 2.43)")
+
+
+def regions(merged: bytes, old: str, base: str, tip: str) -> list[tuple[bytes, ...]]:
+    """The diff3 regions of git's own merge, each `ours`, then base and theirs together: a file may hold an example of one,
+    so only the three commit ids git labels them with tell, each with the file's name behind it where the sides differ."""
+    end = r"(?::[^\n]*)?\r?$"
+    return re.findall(rf"^<{{7}} {old}{end}\n(.*?)^\|{{7}} {base}{end}\n(.*?^={{7}}\r?\n.*?)^>{{7}} {tip}{end}".encode(), merged, re.M | re.S)
+
+
+def sides(rest: bytes, was: bytes, theirs: bytes) -> list[tuple[bytes, bytes]]:
+    """A region's base and theirs. A file may hold a line like the separator (a heading's underline), so each such line is
+    tried and those whose halves stand in the two files count; the first where neither does. Line ends are made alike: git
+    closes a region's last line with CRLF where the file ends without one."""
+    rest, was, theirs = (part.replace(b"\r\n", b"\n") for part in (rest, was, theirs))
+    cuts = [(rest[:m.start()], rest[m.end():]) for m in re.finditer(rb"^={7}\n", rest, re.M)]
+    return [(a, b) for a, b in cuts if b"\n" + a in b"\n" + was + b"\n" and b"\n" + b in b"\n" + theirs + b"\n"] or cuts[:1]
+
+
+def kept(was: bytes, theirs: bytes) -> bool:
+    """Whether every line of a region's base still stands in theirs, in order: the patch only put its own lines among them."""
+    left = iter(theirs.splitlines())
+    return all(line in left for line in was.splitlines() if line.strip())
+
+
+# git's conflicts over a renamed folder that list no path, in its own spelling: a list conflict beside one hides it.
+PATHLESS = re.compile(rb"\0CONFLICT ?\((?:directory rename (?:unclear split|collision)|file in way of directory rename)\)\0")
+
+
+def own_name(path: str, *commits: str) -> str:
+    """A conflicted path without the commit git puts behind a file's name where a folder stands."""
+    return re.sub("~(?:%s)$" % "|".join(commits), "", path)
+
+
+class Replay:
+    """Caller owns root's lifetime. All new objects and driver state stay there."""
+    limit: float = 120  # seconds for one merge, its drivers included
+
+    def __init__(self, repo: str | Path, main: str, root: str | Path) -> None:
+        self.repo = Path(repo)
+        self.root = Path(root).resolve()
+        self.trees: dict[str, str] = {}  # commits proved whole, each with its root tree
+        self.docs: set[str] = set()  # those whose files under docs/ all read; `whole` holds the blobs read
+        self.whole: set[bytes] = set()
+        self.disk: dict = {}  # which of those stand under root now
+        self.judge: dict = {}  # the pinned re-test's own functions, once loaded
+        self.rev, self.texts = "", {}  # the commit whose modules/ blobs `texts` holds
+        self.asked: dict[str, tuple[set, set]] = {}  # each path's blobs searched, and those of them that hold it
+        self.wide: dict[str, str] = {}  # what the last re-test read beside every module, each with why
+        self.env = git_environment()
+        git_floor(self.env)
+        source = ["git", *trusted_directories(), "-C", str(repo)]
+        self.main = run(source + ["rev-parse", "--verify", "--end-of-options", main + "^{commit}"],
+                        env=self.env).decode().strip()
+        store = os.fsdecode(run(source + ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+                                env=self.env)[:-1])
+        fmt = run(source + ["rev-parse", "--show-object-format"], env=self.env).decode().strip()
+        self.oid = {"sha1": 40, "sha256": 64}[fmt]
+        self.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = '"%s"' % re.sub(  # git's own quoting, octal escapes
+            r'[\x00-\x1f"\\\x7f]', lambda m: "\\%03o" % ord(m[0]), store)
+        run(["git", "init", "--bare", "--template=", "--object-format=" + fmt, "-q", str(self.root / "git")], env=self.env)
+        self.cmd = ["git", "--git-dir=" + str(self.root / "git"), "-c", "core.attributesfile=" + os.devnull]
+        self.git("config", "core.bare", "false")
+        self.git("config", "core.worktree", str(self.root))
+        self.empty = self.git("hash-object", "-t", "tree", "--stdin").decode().strip()
+        snapshot = self.root / "snapshot"
+        self.unpack(self.main, "modules/", snapshot)
+        marker = snapshot / ".claude-plugin/marketplace.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}")  # Anchor the pinned core's ancestor-first peer lookup here.
+        driver = snapshot / "modules/wharf/bin/list-merge"
+        if not driver.is_file():
+            raise RuntimeError("pinned main has no wharf list-merge driver")
+        self.env.update(REGATTA_CONFIG=str(self.root / "config"), REGATTA_HOME=str(snapshot),
+                        HOME=str(self.root / "user"), XDG_CONFIG_HOME=str(self.root / "config"),
+                        CLAUDE_CONFIG_DIR=str(self.root / "config"),
+                        TMPDIR=str(self.root / "tmp"),  # a killed driver leaves its temporary files here
+                        PYTHONPYCACHEPREFIX=str(self.root / "bytecode"))
+        for role in ("AUTHOR", "COMMITTER"):
+            self.env.update({f"GIT_{role}_NAME": "replay", f"GIT_{role}_EMAIL": "replay@example.test",
+                             f"GIT_{role}_DATE": "2000-01-01T00:00:00Z"})
+        for name in ("config", "user", "tmp"):
+            (self.root / name).mkdir()
+        # The drivers start through `env python3`: under the moved HOME a version manager's shim may not, and
+        # their fallback would then read as a conflict. They get this process's interpreter instead.
+        python = self.root / "bin/python3"
+        python.parent.mkdir()
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
+        self.env["PATH"] = str(python.parent) + os.pathsep + self.env.get("PATH", os.defpath)
+        # A host that cannot start them (a noexec temp root, a broken python3) would take their lines' fallback unsaid.
+        # A pinned driver that starts and then fails keeps it, as in a clone.
+        for argv in [["env", "python3", "-c", ""]] + ([[str(driver)]] if driver.stat().st_mode & 0o100 else []):
+            try:
+                r = bounded(argv, 120, env=self.env, cwd=self.root)
+                why = r.stderr.decode(errors="replace")[:300] if r.returncode and argv[0] == "env" else None
+            except OSError as e:
+                why = str(e)
+            if why is not None:
+                raise RuntimeError(f"the pinned drivers cannot start here (under {self.root}): {why}")
+        # Load only the pinned helper in a child with the drivers' isolated environment.
+        # Older helpers cannot install attributes whose keyword they do not support.
+        r = bounded([sys.executable, "-c", """
+import json, runpy, sys
+helper = runpy.run_path(sys.argv[1])["driver_line"]
+lines, path = {}, sys.argv[1].replace("%", "%%")  # git expands %A and its like in a driver line
+for name, options in (("union", {}), ("traps", {"traps": True}), ("keel", {"plan": True})):
+    try:
+        lines[name] = helper(path, **options)
+    except TypeError:
+        continue
+print(json.dumps(lines))
+""", str(driver)], 120, env=self.env, cwd=self.root)
+        if r.returncode:  # a traceback names its cause last
+            raise RuntimeError("pinned list-merge did not load: " + r.stderr.decode(errors="replace").strip()[-300:])
+        self.drivers = json.loads(r.stdout)
+        self.git("cat-file", "-e", self.main + "^{commit}")  # a git the moved HOME stops would read every pair unknown
+
+    def unpack(self, commit: str, prefix: str, dest: Path) -> None:
+        # Never `git archive`: the commit's own export-ignore and export-subst would drop or rewrite files unsaid.
+        self.write({name: row for name, row in self.files(commit, prefix).items() if row[0].startswith(b"100")}, dest, commit)
+
+    def files(self, commit: str, prefix: str) -> dict:
+        rows = [row.split(b"\t", 1) for row in self.git("ls-tree", "-r", "-z", commit, prefix).split(b"\0")[:-1]]
+        return {os.fsdecode(name): (meta.split()[0], meta.split()[2]) for meta, name in rows if meta.split()[1] == b"blob"}
+
+    def blobs(self, files: dict, commit: str) -> Iterator[tuple[str, bytes, bytes, bytes]]:
+        r = subprocess.run(self.cmd + ["cat-file", "--batch"], input=b"".join(oid + b"\n" for _, oid in files.values()),
+                           env=self.env, cwd=self.root, capture_output=True, timeout=120)
+        if r.returncode:  # a damaged blob can end the stream inside its own bytes
+            raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "cat-file failed")
+        blobs = io.BytesIO(r.stdout)
+        for name, (mode, oid) in files.items():
+            head = blobs.readline().split()
+            if head[:2] != [oid, b"blob"]:
+                raise RuntimeError(f"blob unavailable in {commit}: {os.fsdecode(oid)} for {name!r}")
+            if {"", ".", "..", ".git"} & set(name.lower().split("/")):  # a crafted tree must not write outside dest
+                raise RuntimeError(f"invalid path in {commit}: {name!r}")
+            yield name, mode, oid, blobs.read(int(head[2]))
+            blobs.read(1)
+
+    def write(self, files: dict, dest: Path, commit: str) -> None:
+        for name, mode, _, data in self.blobs(files, commit):
+            path = dest / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o755 if mode == b"100755" else 0o644)
+
+    def lay(self, commit: str) -> None:
+        """Make docs/ under root the commit's own, touching only what differs: it holds thousands of files."""
+        want = {name: row for name, row in self.files(commit, "docs/").items() if row[0].startswith(b"100")}
+        for name in [n for n, row in self.disk.items() if want.get(n) != row]:
+            (self.root / name).unlink()
+            for parent in (self.root / name).parents:
+                if parent == self.root or any(parent.iterdir()):
+                    break
+                parent.rmdir()
+        self.write({n: row for n, row in want.items() if self.disk.get(n) != row}, self.root, commit)
+        self.disk = want
+
+    def git(self, *args: str) -> bytes:  # cq: git-wrapper scratch objects and pinned drivers require isolated git configuration
+        return run(self.cmd + list(args), env=self.env, cwd=self.root)
+
+    def absent(self, oid: str) -> str | None:
+        """Why a commit cannot be judged here: it, or its root tree, is not in the source."""
+        if not re.fullmatch("[0-9a-f]{%d}" % self.oid, oid):
+            raise ValueError("replay pairs require full commit OIDs")
+        if oid in self.trees:
+            return None
+        try:
+            kind = self.git("cat-file", "-t", oid)
+        except RuntimeError:
+            return "commit object unavailable: " + oid
+        if kind != b"commit\n":
+            raise ValueError("replay pair object is not a commit")
+        try:  # merge-tree reads an absent root tree as empty: a false clean, never unread
+            self.git("cat-file", "-e", oid + "^{tree}")
+        except RuntimeError:
+            return "tree object unavailable: " + oid
+        self.trees[oid] = self.git("rev-parse", oid + "^{tree}").decode().strip()
+        return None
+
+    def required(self) -> dict[str, int | None]:
+        """The contexts pinned main's own protection file requires, each with the one app it takes them from, if it names one."""
+        try:
+            rule = json.loads(self.git("show", self.main + ":.github/main-protection.json"))["required_status_checks"]
+            return {**dict.fromkeys(rule.get("contexts") or []),
+                    **{c["context"]: None if c.get("app_id") in (None, -1) else c["app_id"] for c in rule.get("checks") or []}}
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def fetch(self, shas: list[str]) -> tuple[int, set[str], str | None]:
+        """Fetch missing full-OID commits by SHA into scratch alone, using the caller's git settings.
+        One SHA the remote refuses fails only that batch; the rest are asked again without it."""
+        want = sorted({s for s in shas if isinstance(s, str) and re.fullmatch("[0-9a-f]{%d}" % self.oid, s)})
+        if not want:
+            return 0, set(), None
+        r = subprocess.run(self.cmd + ["cat-file", "--batch-check"], input=("\n".join(want) + "\n").encode(),
+                           env=self.env, cwd=self.root, capture_output=True, timeout=120)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "cat-file failed")
+        missing = [line.split()[0] for line in r.stdout.decode(errors="replace").splitlines() if line.endswith("missing")]
+        if not missing:
+            return 0, set(), None
+        url = origin_url(self.repo)
+        if not url:
+            return 0, set(), None
+        env = fetch_environment(self.env["GIT_ALTERNATE_OBJECT_DIRECTORIES"])
+        base = ["git", "--git-dir=" + str(self.root / "git"), "-c", "core.hooksPath=" + os.devnull,
+                "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--refmap=", url]
+        fetched, refused, error = 0, set(), None
+
+        def grab(batch: list[str]) -> None:
+            nonlocal fetched, error
+            if not batch or error:
+                return
+            try:
+                res = bounded(base + batch, 300, env=env, cwd=self.root)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                error = f"fetch of missing heads failed: {type(e).__name__}"
+                return
+            if res.returncode == 0:
+                fetched += len(batch)
+                return
+            err = res.stderr.decode(errors="replace")
+            if not REFUSED_SHA.search(err):
+                clean = re.sub(r"\S*(?:://|@)\S+", "<remote>", " ".join(err.replace(url, "<remote>").split()))
+                error = "fetch of missing heads failed: " + (clean[:200] or f"exited {res.returncode}")
+                return
+            named = {sha for sha in batch if sha in err}
+            if named:
+                refused.update(named)
+                grab([sha for sha in batch if sha not in named])
+            elif len(batch) == 1:
+                refused.add(batch[0])
+            else:
+                mid = len(batch) // 2
+                grab(batch[:mid])
+                grab(batch[mid:])
+
+        for i in range(0, len(missing), 200):
+            if error:
+                break
+            grab(missing[i:i + 200])
+        return fetched, refused, error
+
+    def patch(self, head: str) -> tuple[str | None, str | None]:
+        """A digest of the head's own diff on its fork from pinned main, or why there is none. Blob ids and hunk headers
+        move with the base and are left out, as are the lists main's carry never compares; every other byte counts."""
+        if why := self.absent(head):
+            return None, why.split(":")[0]
+        r = self.judge_run(None, "merge-base", "--all", self.main, head)
+        if r.returncode not in (0, 1) or r.stderr:
+            raise RuntimeError(r.stderr[:300] or "merge-base failed")
+        forks = r.stdout.split()
+        if len(forks) != 1 or forks[0] == head:  # a head main holds has no patch of its own left to compare
+            return None, "no single fork from main"
+        if why := self.absent(forks[0]):
+            return None, why.split(":")[0]
+        raw = self.git("--attr-source=" + self.empty, "diff-tree", "-r", "-p", "--binary", "-U0", "--no-renames", "--no-ext-diff",
+                       "--no-textconv", forks[0], head, "--", ".", ":(exclude,glob)**/CHANGELOG.md", ":(exclude,glob)**/TODO.md")
+        lines = (b"@@" if line.startswith(b"@@") else line for line in raw.split(b"\n") if not line.startswith(b"index "))
+        return hashlib.sha256(b"\n".join(lines)).hexdigest(), None
+
+    def merge(self, base: str, old: str, tip: str, drivers: bool = False, diff3: bool = False) -> dict:
+        """diff3 keeps the base in conflict regions, to classify a known conflict: it is never a verdict."""
+        for oid in (base, old, tip):
+            if why := self.absent(oid):
+                return {"state": "unknown", "reason": why, "tree": None, "paths": []}
+        opts = ["--attr-source=" + (self.main if drivers else self.empty)]
+        opts += ["-c", "merge.conflictstyle=diff3"] if diff3 else []
+        env = dict(self.env)
+        if drivers:
+            # Keel takes a companion it cannot read for a deleted one, so a missing one would read as a conflict.
+            for oid in (base, old, tip):
+                self.read_docs(oid)
+            for name, line in self.drivers.items():
+                opts += ["-c", f"merge.{name}.driver=" + line]
+            # Keel reads HEAD, the other head and companions. These commits encode only the supplied trees.
+            context = []
+            for oid in (base, old, tip):
+                context.append(self.git("commit-tree", self.trees[oid], *(["-p", context[0]] if context else []),
+                                        "-m", "replay context").decode().strip())
+            self.unlock()
+            self.git("update-ref", "HEAD", context[1])
+            env["GITHEAD_" + context[2]] = context[2]
+        r = None
+        try:
+            if drivers:  # A clone's disk holds ours: keel's fallback reads a set's companions from it (set_of's glob).
+                self.lay(old)
+            r = bounded(self.cmd + opts + ["merge-tree", "--write-tree", "--name-only", "-z",
+                        "--merge-base=" + base, old, tip], self.limit, env=env, cwd=self.root)
+        finally:
+            if r is None:  # torn or timed out: the next driven merge lays docs/ whole
+                self.disk = {}
+                if (self.root / "docs").exists():
+                    shutil.rmtree(self.root / "docs")
+        if r.returncode not in (0, 1):
+            raise RuntimeError("merge-tree failed: " + r.stderr.decode(errors="replace")[:300])
+        head, separator, said = r.stdout.partition(b"\0\0")
+        fields = head.split(b"\0")
+        paths = fields[1:] if r.returncode else []
+        if (not re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", fields[0]) or
+                (r.returncode == 0 and r.stdout != fields[0] + b"\0") or
+                (r.returncode == 1 and (not separator or not all(paths) or len(set(paths)) != len(paths)))):
+            raise RuntimeError("merge-tree returned an unreadable verdict")
+        tree = fields[0].decode()
+        if self.git("cat-file", "-t", tree) != b"tree\n":
+            raise RuntimeError("merge-tree returned no tree")
+        # Exit 1 with no path is a real conflict (a directory rename split): counted alike in both modes.
+        return {"state": "conflict" if r.returncode else "clean", "tree": tree, "paths": [os.fsdecode(p) for p in paths],
+                **({"split": True} if PATHLESS.search(said) else {})}
+
+    def read_docs(self, commit: str) -> None:
+        """Refuse a commit with a blob under docs/ missing or damaged: a damaged object can still state its type and size."""
+        if commit in self.docs:
+            return
+        new = {oid for _, oid in self.files(commit, "docs/").values()} - self.whole
+        r = subprocess.run(self.cmd + ["cat-file", "--batch"], input=b"".join(b + b"\n" for b in new),
+                           env=self.env, cwd=self.root, capture_output=True, timeout=120)
+        data, found = io.BytesIO(r.stdout), 0
+        while (head := data.readline().split())[1:2] == [b"blob"]:
+            found += len(data.read(int(head[2]) + 1)) == int(head[2]) + 1
+        if r.returncode or found != len(new):
+            raise RuntimeError("a blob under docs/ is unavailable in " + commit)
+        self.whole |= new
+        self.docs.add(commit)
+
+    def verdict(self, *pair: object, **kw: bool) -> dict:
+        """merge, with one pair's failed read kept to that pair."""
+        try:
+            return self.merge(*pair, **kw)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            return {"state": "unread", "reason": str(e)[:300], "tree": None, "paths": []}
+
+    def built_on(self, base: str, old: str, tip: str, paths: list[str]) -> bool:
+        """Whether every conflict is in what the window (old..base) added: such a patch could not have met old.
+        The merge runs backwards, so the window's own lines stand in a region's base and are missing from ours. It is git's own:
+        a driver may state no base, or hold a file whole. A region its driver settled is judged too, so this errs to False.
+        What a driver alone holds is judged last: the drivers run again on the patch without its edits to the window's text."""
+        got = self.merge(base, old, tip, diff3=True)
+        undone: dict[str, list[bytes]] = {}  # the patch's paths with those edits undone, each its mode and blob; none: no file
+
+        def renames(was: str, now: str) -> list[tuple[str, str]]:
+            rows = self.git("diff-tree", "-r", "-M", "-z", "--diff-filter=R", "--name-status", was, now).split(b"\0")
+            return [(os.fsdecode(a), os.fsdecode(b)) for a, b in zip(rows[1::3], rows[2::3])]
+        patched, window = dict(renames(base, tip)), dict(renames(old, base))
+        source = {new: was for was, new in patched.items()}
+
+        def entry(treeish: str | None, name: str) -> list[bytes]:
+            row = self.git("--literal-pathspecs", "ls-tree", "-z", treeish, "--", name).split()[:3] if treeish else []
+            return [] if row[1:2] == [b"tree"] else row  # a folder of that name is no file
+
+        def held(treeish: str | None, name: str) -> list[bytes]:
+            return entry(treeish, name)[1:]
+
+        def text(row: list[bytes]) -> bytes:
+            return self.git("cat-file", "blob", row[1].decode()) if row[:1] == [b"blob"] else b""
+
+        for path in paths:
+            name = own_name(path, base, old, tip)
+            was_name = source.get(name, name)
+            in_base = held(base, was_name)
+            if not in_base and name in window:  # git names a file the window renamed by its old name
+                was_name = window[name]
+                in_base = held(base, was_name)
+            made = in_base and not held(old, was_name) and not held(old, name)  # a name main had before is not the window's
+            mine = name if held(tip, name) else patched.get(was_name, was_name)  # the patch's name for it
+            if made:
+                undone[mine] = []
+                undone[was_name] = entry(base, was_name)[::2]
+                continue
+            if path not in got["paths"]:
+                continue  # a driver alone holds it: for itself, or (keel) for another member of its set
+            if not in_base and not held(old, name) and not held(tip, name):  # git moved a file the patch added after its folder
+                added = self.git("diff-tree", "-r", "-z", "--name-only", "--diff-filter=A", base, tip).split(b"\0")[:-1]
+                alike = [new for new in map(os.fsdecode, added) if os.path.basename(new) == os.path.basename(name) and held(tip, new) == held(got["tree"], path)
+                         and not self.git("--literal-pathspecs", "ls-tree", old, "--", os.path.dirname(new) or ".")]
+                if alike:  # the window made the folder; files alike in two folders cannot be told apart, and each is new there
+                    undone.update({new: [] for new in alike})
+                    continue
+            files = text(in_base), text(held(tip, mine))
+            found = regions(text(held(got["tree"], path)), old, base, tip)
+            if not found or any(ours.strip() or any(kept(was, theirs) for was, theirs in sides(rest, *files))
+                                for ours, rest in found):
+                return False
+            before = held(old, was_name) or held(old, name)
+            if not before or not in_base or not held(tip, mine):  # git's merge may pair names diff-tree does not
+                return False
+            was, (now, new) = text(before), files
+            # The patch's other edits on old's text, then those edits on base's.
+            undone[mine] = [entry(tip, mine)[0], self.store(self.ours(now, was, self.ours(was, now, new))).encode()]
+        if not undone:
+            return False
+        again = self.merge(base, old, self.with_files(tip, undone), drivers=True)
+        if again["state"] == "unknown":
+            raise RuntimeError(again["reason"])
+        return not set(again["paths"]) - {SET_MERGED}
+
+    def ours(self, *texts: bytes) -> bytes:
+        """git's merge of ours, base and theirs, ours kept in a conflict. On files and with no repository named: some
+        gits abort on --object-id beside --git-dir."""
+        names = [str(self.root / ("undone." + side)) for side in ("ours", "base", "theirs")]
+        for name, data in zip(names, texts):
+            Path(name).write_bytes(data)
+        return run(["git", "merge-file", "-p", "--ours", *names], env=self.env, cwd=self.root)
+
+    def load_judge(self) -> None:
+        """Pinned main's own re-test (base_overlap) and list rule out of its `pr`: those definitions and what they name, never
+        the tool's start, which reads the host. Its git runs in the scratch repository; its search is `named`."""
+        body = ast.parse((self.root / "snapshot/modules/wharf/libexec/pr").read_bytes()).body
+        defs = {name: n for n in body for name in ([n.name] if isinstance(n, ast.FunctionDef) else
+                [t.id for t in n.targets if isinstance(t, ast.Name)] if isinstance(n, ast.Assign) else [])}
+        ours = {"run": self.judge_run, "named_by_modules": self.named}
+        want, todo = {}, ["base_overlap", "is_list_file"]
+        while todo:
+            name = todo.pop()
+            if name in want or name in ours or name not in defs:
+                continue
+            want[name] = defs[name]
+            todo += [n.id for n in ast.walk(defs[name]) if isinstance(n, ast.Name)]
+        judge = {"os": os, "json": json, "re": re, "collections": collections, **ours}
+        exec(compile(ast.Module([n for n in body if n in want.values()], []), "pinned pr", "exec"), judge)
+        if missing := {"base_overlap", "is_list_file", "names_between", "carry_area", "carry_exempt"} - judge.keys():
+            raise RuntimeError("pinned main's pr has no " + ", ".join(sorted(missing)))
+        self.judge = judge
+
+    def judge_run(self, _cwd: object, *args: str, **_kw: object) -> subprocess.CompletedProcess:
+        r = bounded(self.cmd + list(args), 120, env=self.env, cwd=self.root)
+        return subprocess.CompletedProcess(r.args, r.returncode, os.fsdecode(r.stdout), os.fsdecode(r.stderr))
+
+    def read_modules(self, rev: str) -> None:
+        if rev != self.rev:
+            files = {name: row for name, row in self.files(rev, "modules/").items() if row[0].startswith(b"100")}
+            new = {oid: data for _, _, oid, data in self.blobs({n: r for n, r in files.items() if r[1] not in self.texts}, rev)}
+            self.texts = {oid: new[oid] if oid in new else self.texts[oid] for _, oid in files.values()}
+            self.rev = rev
+
+    def named(self, _cwd: object, revs: list[str], paths: list[str]) -> list[str]:
+        """The pinned named_by_modules' answer, its git grep over all of modules/ kept in memory: a week asks some thousand
+        times, and a blob is searched for a path once. As `grep -o` does, text inside a longer path asked with it names that one (two that
+        only overlap both count here: no real pair does)."""
+        self.read_modules(*revs)
+        holds = {}
+        for p in paths:
+            seen, having = self.asked.setdefault(p, (set(), set()))
+            new = self.texts.keys() - seen
+            seen |= new
+            having |= {oid for oid in new if os.fsencode(p) in self.texts[oid]}
+            if "\n" not in p and (here := having & self.texts.keys()):
+                holds[p] = here
+        found = []
+        for p, here in holds.items():
+            longer = sorted((os.fsencode(q) for q in holds if p in q and p != q), key=len, reverse=True)
+            if not longer or any(os.fsencode(p) in re.sub(b"|".join(map(re.escape, longer)), b"\n", self.texts[oid]) for oid in here):
+                found.append(p)
+        self.wide.update(dict.fromkeys(found, "a file a module names"))
+        return sorted(found)
+
+    def retest(self, on: str, old: str, tip: str) -> dict[str, str] | None:
+        """None where the pinned judge asks for no re-test of on..tip after old..on; else each path of either side it reads
+        beside every module, with why. Any one of those fires it alone, whatever reason the judge gave first."""
+        self.read_modules(on)  # a module file that does not read would pass for one naming nothing, declaring nothing
+        self.wide = {}
+        patch = self.judge["names_between"](None, on, tip)
+        if self.judge["base_overlap"](None, old, on, patch) is None:
+            return None
+        both = patch | self.judge["names_between"](None, old, on)
+        return {**self.wide, **{p: "CI or the marketplace" for p in both
+                                if self.judge["carry_area"](p) == "*" and not self.judge["carry_exempt"](p)}}
+
+    def kind(self, got: dict) -> str:
+        """A plain verdict in the re-test's split. A renamed folder's conflict that names no path is no list's to settle."""
+        paths = got["paths"]
+        if got["state"] == "clean" or got.get("split") or not paths:
+            return "clean" if got["state"] == "clean" else "real"
+        if all(os.path.basename(p) == "CHANGELOG.md" for p in paths):
+            return "changelog-only"
+        return "other-lists" if all(map(self.judge["is_list_file"], paths)) else "real"
+
+    def unlock(self) -> None:
+        """A git killed at its time limit leaves its locks behind, and no other git runs in the scratch repository."""
+        for lock in (*(self.root / "git").rglob("*.lock"), *self.root.glob("*.lock")):
+            lock.unlink()
+
+    def store(self, data: bytes) -> str:
+        r = subprocess.run(self.cmd + ["hash-object", "-w", "--stdin"], input=data, env=self.env, cwd=self.root, capture_output=True, timeout=120)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "hash-object failed")
+        return r.stdout.decode().strip()
+
+    def with_files(self, commit: str, files: dict[str, list[bytes]]) -> str:
+        """A scratch commit of that one's tree with some files set, or removed where a row is empty."""
+        env = {**self.env, "GIT_INDEX_FILE": str(self.root / "undone.index")}
+        gone = b"0 " + b"0" * self.oid
+        rows = [(b" ".join(row) if row else gone) + b"\t" + os.fsencode(name) + b"\0" for name, row in sorted(files.items(), key=lambda f: bool(f[1]))]
+        self.unlock()
+        run(self.cmd + ["read-tree", commit], env=env, cwd=self.root)
+        r = subprocess.run(self.cmd + ["update-index", "-z", "--index-info"], input=b"".join(rows), env=env, cwd=self.root, capture_output=True, timeout=120)
+        if r.returncode:
+            raise RuntimeError(r.stderr.decode(errors="replace")[:300] or "update-index failed")
+        tree = run(self.cmd + ["write-tree"], env=env, cwd=self.root).decode().strip()
+        return self.git("commit-tree", tree, "-m", "replay without the window's text").decode().strip()
+
+
+def replay_pairs(repo: str | Path, main: str, pairs: list) -> dict:
+    with endings_deferred(), tempfile.TemporaryDirectory(prefix="landing-replay-") as root:
+        replay = Replay(repo, main, root)
+        return {"main": replay.main, "required": replay.required(), "records": [dict(base=base, old=old, tip=tip,
+                plain=replay.verdict(base, old, tip), drivers=replay.verdict(base, old, tip, True))
+                for base, old, tip in pairs]}
+
+
+STATES = ("clean", "changelog-only", "other-lists", "real")  # GitHub's own merge, split as the re-test's readers need it
+KS, SPAN = (1, 2, 5, 10, 20), dt.timedelta(minutes=60)
+SET_MERGED = ".helloworld/allowlist.txt"  # wharf's `pr restack` merges it as a set, with no driver: nobody reads it
+
+
+def landings(replay: Replay, pulls: list[dict]) -> list[dict]:
+    """Every merged PR; `on`, the main commit it landed on, only where main itself proves the PR's own rebased range."""
+    chain = [line.split() for line in replay.git("log", "--first-parent", "--format=%H %at %P", replay.main).decode().splitlines()]
+    where = {row[0]: i for i, row in enumerate(chain)}  # 0 is main's tip
+    merged = [p for p in pulls if p["mergedAt"]]
+    claims = collections.Counter((p["mergeCommit"] or {}).get("oid") for p in merged)
+    rows = []
+    for p in merged:
+        tip, n = (p["mergeCommit"] or {}).get("oid"), p["commits"]["totalCount"]
+        at = where.get(tip) if claims[tip] == 1 else None
+        row = {"number": p["number"], "merged": moment(p["mergedAt"]), "tip": tip, "at": at, "on": None, "lag": None,
+               "why": "not_on_main" if at is None else "unproved_range"}
+        rows.append(row)
+        first, last = ([node["commit"] for node in p[end]["nodes"]] for end in ("first", "last"))
+        if at is None or not first or not last or n < 1 or at + n >= len(chain):
+            continue
+        own = chain[at:at + n]
+        # A rebase merge keeps each commit's author time and one parent; a squash, a dropped commit or a wrong count does not.
+        if any(len(c) != 3 for c in own) or [int(own[i][1]) for i in (-1, 0)] != [
+                moment(c["authoredDate"]).timestamp() for c in (first[0], last[0])]:
+            continue
+        fork = where.get(next((c["oid"] for c in first[0]["parents"]["nodes"]), None), -1)
+        row.update(on=chain[at + n][0], end=at + n, lag=fork - at - n if fork >= at + n else None)
+    placed = sorted((r for r in rows if r["at"] is not None), key=lambda r: -r["at"])
+    for before, row in zip(placed, placed[1:]):
+        if row["on"] and before["at"] < row["end"]:  # its range holds another PR's landing
+            row.update(on=None, lag=None)
+    return rows
+
+
+def recent(row: dict, rows: list[dict]) -> int | None:
+    """Landings within SPAN before this one; None where an equal time and no place on main leave the order unproved."""
+    count = 0
+    for r in rows:
+        if r is row or row["merged"] - r["merged"] > SPAN:
+            continue
+        if None not in (row["at"], r["at"]):
+            count += r["at"] > row["at"]
+        elif r["merged"] == row["merged"]:
+            return None
+        else:
+            count += r["merged"] < row["merged"]
+    return count
+
+
+def rate(count: int, judged: int, total: int) -> dict:
+    return {"value": round(100 * count / judged, 2) if judged else None, "count": count, "judged": judged,
+            "unknown": total - judged, "total": total}
+
+
+def summary(values: list[int | None]) -> dict:
+    xs = sorted(v for v in values if v is not None)
+    return {"median": statistics.median_low(xs) if xs else None, "p90": xs[int(.9 * (len(xs) - 1))] if xs else None,
+            "max": xs[-1] if xs else None, "judged": len(xs), "unknown": len(values) - len(xs), "total": len(values)}
+
+
+def retests(replay: Replay, cells: list[tuple], ks: list[int], week: int | None, total: int) -> dict:
+    """Where pinned main's re-test fires, per k and state of GitHub's own merge, and every path that fires it for any module."""
+    unread: list[str] = []
+    try:
+        replay.load_judge()
+    except Exception as e:  # cq: broad-except pinned main's own code: whatever it raises, the replays stand without it
+        why = f"pinned main's re-test did not load: {type(e).__name__}: {e}"[:300]
+        return {**dict.fromkeys(("retest_by_state", "retest_triggers"), {"value": "unknown", "reason": why}),
+                "retest_unread": {"count": len(cells), "reasons": [why] if cells else []}}
+    states: dict = {k: {s: collections.Counter() for s in STATES} for k in ks}
+    paths: dict[tuple[str, str], collections.Counter] = collections.defaultdict(collections.Counter)
+    for k, _, pair, got in sorted(cells, key=lambda c: -c[1]):  # one landing's k together: they share its modules/
+        split = "unsplit"  # a landing whose own list rule failed: in none of the four, and never dropped from the total
+        try:
+            split = replay.kind(got)
+            wide = replay.retest(*pair)
+        except Exception as e:  # cq: broad-except as above: one landing's re-test is unread, no other's
+            unread.append(f"re-test: {type(e).__name__}: {e}"[:300])
+            states[k].setdefault(split, collections.Counter())["total"] += 1
+            continue
+        count = states[k][split]
+        count["total"] += 1
+        count["judged"] += 1
+        count["fires"] += wide is not None
+        for named in (wide or {}).items():
+            paths[named][k] += 1
+    every = {k: sum(c.values(), collections.Counter()) for k, c in states.items()}
+    order = sorted(paths, key=lambda p: (-paths[p][week], -sum(paths[p].values()), p))
+    return {"retest_by_state": {str(k): {s: rate(n["fires"], n["judged"], n["total"]) for s, n in c.items()} for k, c in states.items()},
+            "retest_triggers": {"k": week, "landings": {str(k): rate(n["fires"], n["judged"], total) for k, n in every.items()},
+                                "paths": [{"path": p[0], "why": p[1], "by_k": {str(k): n for k, n in sorted(paths[p].items())}} for p in order] if any(n["judged"] for n in every.values()) else None},
+            "retest_unread": {"count": len(unread), "reasons": sorted(set(unread))[:5]}}
+
+
+def measure(replay: Replay, pulls: list[dict], since: str, until: str) -> dict:
+    """Each landed patch of the window, replayed as if checked k landings behind main."""
+    rows = landings(replay, pulls)
+    placed = sorted((r for r in rows if r["at"] is not None), key=lambda r: -r["at"])
+    index, strays = {r["number"]: i for i, r in enumerate(placed)}, [r["merged"] for r in rows if r["at"] is None]
+    wanted = [r for r in rows if moment(since) <= r["merged"] <= moment(until)]
+    window = summary([recent(r, rows) for r in wanted])
+    week = window["median"]
+
+    def old(row: dict, k: int) -> tuple[str | None, str]:
+        """Main before the k-th landing back, or why it is unknown; a landing with no place never shortens the count."""
+        if row["on"] is None or not k:
+            return row["on"], row["why"]
+        i = index[row["number"]]
+        if k > i:
+            return None, "short_history"
+        times = [r["merged"] for r in placed[i - k:i + 1]]
+        if any(min(times) <= t <= max(times) for t in strays):
+            return None, "unplaced_landing_in_window"
+        return placed[i - k]["on"], "unproved_predecessor"
+
+    by_k, unread, cells, leaders = {}, [], [], collections.Counter()
+    ks = sorted({*KS, *([] if week is None else [week])})
+    for k in ks:
+        plain, driven, reasons = collections.Counter(), collections.Counter(), collections.Counter()
+        for row in wanted:
+            behind, why = old(row, k)
+            if behind is None:
+                reasons[why] += 1
+                continue
+            pair = (row["on"], behind, row["tip"])
+            got = replay.verdict(*pair)
+            state = got["state"]
+            plain[state] += 1
+            if state in ("clean", "conflict"):
+                cells.append((k, row["at"], pair, got))
+            if state == "conflict":  # a merge GitHub makes itself never meets a driver
+                got = replay.verdict(*pair, drivers=True)
+                state, left = got["state"], [p for p in got["paths"] if p != SET_MERGED]
+                if state == "conflict" and not left:  # nor does one naming no path (a directory rename split) name a file to read
+                    state = "clean"
+                elif state == "conflict":
+                    try:
+                        state = "built_on_window" if replay.built_on(*pair, left) else state
+                    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+                        state, got = "unread", {"reason": str(e)[:300]}
+            driven[state] += 1
+            if state == "conflict" and k == week:
+                leaders.update({own_name(p, *pair) for p in left})
+            if state in ("unknown", "unread"):
+                reasons["replay_" + state] += 1
+                unread.append(got["reason"])
+        judged = [sum(n for state, n in c.items() if state not in ("unknown", "unread")) for c in (plain, driven)]
+        by_k[str(k)] = {"plain": rate(plain["conflict"], judged[0], len(wanted)),
+                        "drivers": {**rate(driven["conflict"], judged[1], len(wanted)), "built_on_window": driven["built_on_window"]},
+                        "unknown_reasons": dict(reasons)}
+
+    def goal(k: int | None, kind: str) -> dict:
+        return {"k": k, **(rate(0, 0, len(wanted)) if k is None else by_k[str(k)][kind]), "basis": "conditional on the judged landings"}
+    led = week is not None and by_k[str(week)]["drivers"]["judged"]  # else no leaders are known, which is not none
+    first = sorted(leaders.items(), key=lambda p: (-p[1], p[0]))[:10]
+    return {"G1": goal(5, "plain"), "G2": goal(20, "plain"), "G4": goal(week, "drivers"), **retests(replay, cells, ks, week, len(wanted)),
+            "tier2_paths": {**goal(week, "drivers"), "distinct": len(leaders) if led else None,
+                            "paths": [{"path": p, "landings": n} for p, n in first] if led else None},
+            "lag": {**summary([r["lag"] for r in wanted]), "unit": "main commits between a patch's fork and its landing"},
+            "window": {**window, "minutes": int(SPAN.total_seconds() / 60), "unit": "landings before a merge; the median is the week's k"},
+            "replayed": {"main": replay.main, "by_k": by_k, "unread": len(unread), "unread_reasons": sorted(set(unread))[:5]}}
+
+
+def compare(replay: Replay, seen: dict) -> None:
+    """Fetch missing edge heads into scratch, then judge every edge's patch in place; one unread pair costs no other."""
+    patches, main = functools.lru_cache(None)(replay.patch), set(replay.git("rev-list", replay.main).decode().split())
+    edges = [(p, e) for p in seen["pulls"] for e in (*p["replacements"], *p.get("pushes", ()))]
+    want = [sha for p, e in edges if (p["mergeCommit"] or {}).get("oid") in main for sha in (e["before"], e["after"]) if sha]
+    fetched, refused, fetch_err = replay.fetch(want)
+    for p, e in edges:
+        if (p["mergeCommit"] or {}).get("oid") not in main:  # its heads may fork past the pin: main's own commits would read as theirs
+            e.update(patch="unknown", patch_reason="not_on_main")
+            continue
+        try:
+            (a, why) = patches(e["before"]) if e["before"] else (None, "missing_endpoint")
+            (b, other) = patches(e["after"]) if e["after"] else (None, "missing_endpoint")
+            e["patch"], e["patch_reason"] = "unknown" if None in (a, b) else "unchanged" if a == b else "changed", why or other
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as x:
+            why = f"patch: {x}"[:300]
+            e.update(patch="unknown", patch_reason="unread", patch_unread=why)
+            if not e.get("unread"):
+                e["unread"] = why
+    seen["G3"] = replaced(seen["pulls"], seen["G3"]["required"], fetched=fetched, refused=len(refused), fetch_error=fetch_err)
+
+
+def measured(repo: str | Path, main: str, pulls: list[dict], since: str, until: str, seen: dict | None = None) -> dict:
+    with endings_deferred(), tempfile.TemporaryDirectory(prefix="landing-replay-") as root:
+        replay = Replay(repo, main, root)
+        if seen and seen.get("pulls"):  # first: a clone whose history cannot be measured may still hold the heads
+            compare(replay, seen)
+        return measure(replay, pulls, since, until)
+
+
+def moment(value: str) -> dt.datetime:
+    t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("times must include a UTC offset")
+    try:
+        return t.astimezone(dt.timezone.utc)
+    except OverflowError:
+        # argparse turns only ValueError into a usage error; an edge-of-range bound is one too.
+        raise ValueError("time out of range") from None
+
+
+def timestamp(value: str) -> str:
+    return moment(value).isoformat().replace("+00:00", "Z")
+
+
+def split_http(raw: bytes) -> tuple[bytes, bytes]:
+    header, body = b"", raw
+    while re.match(br"HTTP/\d(?:\.\d)? \d{3}\b", body) and re.search(br"\r?\n\r?\n", body):
+        header, body = re.split(br"\r?\n\r?\n", body, maxsplit=1)
+    return header, body
+
+
+def rate_headers(raw: bytes) -> tuple[int, int] | None:
+    header, _ = split_http(raw)
+    rem = re.search(br"^x-ratelimit-remaining:\s*(\d+)\r?$", header, re.I | re.M)
+    reset = re.search(br"^x-ratelimit-reset:\s*(\d+)\r?$", header, re.I | re.M)
+    return (int(rem[1]), int(reset[1])) if rem and reset else None
+
+
+def ask(args: list[str]) -> bytes:
+    """One gh call. Where the hour's request limit is spent it waits for the reset GitHub states and asks once more: a busy
+    week holds more reads than one hour allows. Reads X-RateLimit-Remaining and X-RateLimit-Reset from the refused reply
+    first, falling back to the rate_limit endpoint only when headers are absent. A secondary limit stays an error."""
+    included = "--include" in args
+    call = args if included else [*args, "--include"]
+    try:
+        raw = run(call)
+        return raw if included else split_http(raw)[1]
+    except RuntimeError as e:
+        if not re.search("rate limit", str(e), re.I) or re.search("secondary", str(e), re.I):
+            raise
+        stated = rate_headers(getattr(e, "stdout", b""))
+    if stated is None:
+        left = json.loads(run(["gh", "api", "rate_limit"]))["resources"]["graphql" if args[2] == "graphql" else "core"]
+        remaining, reset = left["remaining"], left["reset"]
+    else:
+        remaining, reset = stated
+    if not remaining:
+        wait = min(max(0, reset - time.time()), 3600) + 5  # the window is an hour; the rest is clock skew
+        print(f"landing-report: GitHub's hourly limit is spent; waiting {wait / 60:.0f} min for its reset", file=sys.stderr, flush=True)
+        time.sleep(wait)
+    raw = run(call)
+    return raw if included else split_http(raw)[1]
+
+
+class GitHub:
+    def __init__(self, slug: str) -> None:
+        self.slug = slug
+        self._base: str | None = None
+
+    def api(self, endpoint: str, **fields: str) -> dict:
+        args = ["gh", "api", endpoint]
+        for key, value in fields.items():
+            args += ["-f", f"{key}={value}"]
+        data = json.loads(ask(args))
+        if isinstance(data, dict) and (data.get("errors") or data.get("message")):
+            raise RuntimeError("GitHub returned errors")
+        return data
+
+    def repository(self, body: str) -> dict:
+        query = 'query{repository(owner:%s,name:%s){%s}}' % (*map(json.dumps, self.slug.split("/")), body)
+        return self.api("graphql", query=query)["data"]["repository"]
+
+    def base(self) -> str:
+        # Landings are PRs into the default branch, read from GitHub: a repo whose base is not `main`
+        # would otherwise read as a quiet window (0 landings, exit 0) rather than as unread.
+        if self._base is None:
+            ref = self.repository("defaultBranchRef{name}")["defaultBranchRef"]
+            if not ref or not ref.get("name"):
+                raise RuntimeError("the repository states no default branch")
+            self._base = ref["name"]
+        return self._base
+
+    def connection(self, body: str, *keys: str) -> Iterator[dict]:
+        cursor, seen = None, set()
+        for _ in range(10000):
+            page = functools.reduce(dict.__getitem__, keys, self.repository(body.replace("CURSOR", json.dumps(cursor))))
+            yield from page["nodes"]
+            if not page["pageInfo"]["hasNextPage"]:
+                return
+            cursor = page["pageInfo"]["endCursor"]
+            if not cursor or cursor in seen:
+                raise RuntimeError("GitHub pagination did not advance")
+            seen.add(cursor)
+        raise RuntimeError("GitHub pagination exceeded its bound")
+
+    def pages(self, endpoint: str, key: str | None, **params: str) -> Iterator[dict]:
+        seen = set()
+        for page in range(1, 10000):
+            data = self.api(f"repos/{self.slug}/{endpoint}?" + urlencode(dict(params, per_page=100, page=page)))
+            if key == "workflow_runs" and data["total_count"] >= 1000:
+                raise RuntimeError("Actions head search reaches its 1000-run cap")
+            rows = data[key] if key else data
+            for row in rows:
+                identity = row["id"] if key or "sha" not in row else row["sha"]
+                if identity in seen:
+                    raise RuntimeError("GitHub pagination repeated an identity")
+                seen.add(identity)
+                yield row
+            if len(rows) < 100:
+                return
+        raise RuntimeError("GitHub pagination exceeded its bound")
+
+    def activity(self, ref: str) -> Iterator[dict]:
+        cursor, cursors, seen = None, set(), set()
+        for _ in range(10000):
+            params = dict(ref="refs/heads/" + ref, per_page=100)
+            if cursor:
+                params["after"] = cursor
+            raw = ask(["gh", "api", f"repos/{self.slug}/activity?" + urlencode(params), "--include"])
+            header, body = split_http(raw)
+            rows = json.loads(body)
+            if not isinstance(rows, list):
+                raise RuntimeError("GitHub activity returned no list")
+            for row in rows:
+                if row["id"] in seen:
+                    raise RuntimeError("GitHub activity pagination repeated an identity")
+                seen.add(row["id"])
+                yield row
+            links = re.findall(br'^link:\s*(.+)', header, re.I | re.M)
+            nexts = re.findall(r'<([^>]+)>;\s*rel="next"', b",".join(links).decode())
+            if not nexts:
+                return
+            cursor = parse_qs(urlsplit(nexts[0]).query).get("after", [None])[0]
+            if not cursor or cursor in cursors:
+                raise RuntimeError("GitHub activity pagination did not advance")
+            cursors.add(cursor)
+        raise RuntimeError("GitHub activity pagination exceeded its bound")
+
+    def pulls(self, until: str) -> Iterator[dict]:
+        # Creation order is immutable; changing merge/update state cannot move the cursor.
+        body = '''pullRequests(first:100,after:CURSOR,baseRefName:%s,orderBy:{field:CREATED_AT,direction:ASC}){
+          pageInfo{hasNextPage endCursor} nodes{number createdAt mergedAt closedAt headRefOid headRefName
+          isCrossRepository commits{totalCount} mergeCommit{oid}
+          first:commits(first:1){nodes{commit{authoredDate parents(first:1){nodes{oid}}}}}
+          last:commits(last:1){nodes{commit{authoredDate}}}}}''' % json.dumps(self.base())
+        for p in self.connection(body, "pullRequests"):
+            if moment(p["createdAt"]) > moment(until):
+                return
+            yield p
+
+
+    def replacements(self, number: int) -> Iterator[dict]:
+        return self.connection('''pullRequest(number:%d){timelineItems(first:100,after:CURSOR,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){
+          pageInfo{hasNextPage endCursor} nodes{... on HeadRefForcePushedEvent{id createdAt beforeCommit{oid} afterCommit{oid}}}}}''' % number,
+                               "pullRequest", "timelineItems")
+
+    def checks(self, sha: str, required: dict) -> dict | str | None:
+        """Every check run and commit status of each required context on a head; None where GitHub no longer has it, and
+        what went wrong where the read failed: that costs its own edges, not the report."""
+        try:
+            said = list(self.pages(f"commits/{sha}/statuses", None))
+            return {name: ([{k: c.get(k) for k in ("id", "status", "conclusion", "started_at", "completed_at")} | {"app": (c.get("app") or {}).get("id")}
+                            for c in self.pages(f"commits/{sha}/check-runs", "check_runs", check_name=name, filter="all")],
+                           [{k: c.get(k) for k in ("id", "state", "created_at")} for c in said if c["context"] == name]) for name in required}
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+            return None if re.search(r"\(HTTP 4(04|22)\)", str(e)) else f"checks of {sha}: {e}"[:300]
+
+
+# A workflow-run object carries no completion clock (probed 2026-12-18), so none is collected.
+FIELDS = ("id", "run_attempt", "head_sha", "head_branch", "event", "status", "conclusion",
+          "created_at", "run_started_at")
+CLOCKS = ("created_at", "run_started_at")
+REASONS = ("no_linked_runs", "missing_merge_commit", "missing_observed_head", "commits_capped",
+           "missing_push_activity", "partial_push_activity", "cross_repository", "other_event",
+           "other_head_ref", "other_head_sha", "before_open", "shared_head_ref",
+           "after_until", "replaced_after_merge", *("missing_" + k for k in FIELDS), *("tied_" + k for k in CLOCKS))
+
+
+def heads(api: GitHub, p: dict, unknown: collections.Counter) -> dict:
+    got = {c["sha"]: [] for c in api.pages(f"pulls/{p['number']}/commits", None)}
+    unknown["commits_capped"] += p["commits"]["totalCount"] > 250
+    if p["isCrossRepository"]:
+        unknown["cross_repository"] += 1
+    else:
+        all_rows = list(api.activity(p["headRefName"]))
+        merged = moment(p["mergedAt"])
+        seen = [a for a in all_rows if a.get("timestamp") and moment(a["timestamp"]) <= merged]
+        rows = [a for a in seen if a["activity_type"] in ("push", "force_push", "branch_creation")]
+        deletes = [a for a in seen if a["activity_type"] == "branch_deletion"]
+        bad_delete = bool(deletes) and (
+            len(deletes) > 1 or not p.get("headRefOid")
+            or deletes[0].get("before") != p.get("headRefOid")
+            or bool((deletes[0].get("after") or "").strip("0"))
+            or moment(deletes[0]["timestamp"]) != merged)
+        if bad_delete or any(not a.get("timestamp") for a in all_rows) or any(
+                a["activity_type"] not in ("push", "force_push", "branch_creation", "branch_deletion") for a in seen) or any(
+                a["activity_type"] in ("push", "force_push") and not ((a.get("before") or "").strip("0") and (a.get("after") or "").strip("0")) for a in rows):
+            p["other_activity"] = True
+        unknown["missing_push_activity"] += not rows
+        if rows:
+            oldest = min(moment(a["timestamp"]) for a in rows)
+            unknown["partial_push_activity"] += oldest > moment(p["createdAt"]) or not any(
+                a["activity_type"] == "branch_creation" and moment(a["timestamp"]) == oldest for a in rows)
+        for a in rows:
+            for side in ("before", "after"):
+                sha = a[side]
+                if sha and sha.strip("0"):
+                    got.setdefault(sha, []).append({"id": a["id"], "activity_type": a["activity_type"], "side": side,
+                                                    "timestamp": a["timestamp"]})
+    return {sha: sources or [{"activity_type": "commits", "timestamp": None}] for sha, sources in got.items()}
+
+
+def attach(r: dict, p: dict, others: list[dict], until: str, unknown: collections.Counter) -> None:
+    reason = next(("missing_" + k for k in ("created_at", "event", "head_branch", "head_sha") if not r.get(k)), None)
+    if not reason:
+        when = moment(r["created_at"])
+        reason = ("other_event" if r["event"] != "pull_request" else
+                  "other_head_ref" if r["head_branch"] != p["headRefName"] else
+                  "other_head_sha" if r["head_sha"] not in p["heads"] else
+                  "before_open" if when < moment(p["createdAt"]) else
+                  "shared_head_ref" if not p["isCrossRepository"] and any(
+                      q["number"] != p["number"] and not q["isCrossRepository"]
+                      and q["headRefName"] == p["headRefName"] and moment(q["createdAt"]) > moment(p["createdAt"])
+                      and moment(q["createdAt"]) <= when <= moment(q["closedAt"] or until) for q in others) else None)
+    if reason:
+        unknown[reason] += 1
+    else:
+        p["runs"].append({k: r.get(k) for k in FIELDS})
+
+
+FAILED = ("failure", "error", "cancelled", "timed_out", "action_required", "startup_failure")
+
+
+def proof(runs: list[dict], said: list[dict], app: int | None, at: dt.datetime) -> tuple[str, str | None]:
+    """One required context when a head was replaced: green or not only by a single whole attempt that ended strictly before.
+    A status posts its attempt in rows, one `pending` at most and then its verdict."""
+    if not runs and not said:
+        return "unknown", "missing_context"
+    pending, closed = [s for s in said if s["state"] == "pending"], [s for s in said if s["state"] != "pending"]
+    if (runs and said) or max(map(len, (runs, pending, closed))) > 1:
+        return "unknown", "competing_attempts"
+    if app is not None and (said or runs[0]["app"] != app):
+        return "unknown", "other_app"
+    if runs:
+        start, end, verdict = runs[0]["started_at"], runs[0]["completed_at"], runs[0]["conclusion"]
+    else:
+        end, verdict = (closed[0]["created_at"], closed[0]["state"]) if closed else (None, None)
+        start = (pending or closed)[0]["created_at"]
+    if not start or not end:
+        return "unknown", "missing_timing"
+    if moment(start) > moment(end) or (pending and moment(start) == moment(end)):  # a pending not proved first is another attempt
+        return "unknown", "unordered_timing"
+    if moment(end) >= at:
+        return "unknown", "not_before_replacement"
+    return ("green", None) if verdict == "success" else ("not_green", None) if verdict in FAILED else ("unknown", "no_verdict")
+
+
+G3_TARGET = 0.35
+
+
+def ordinary_events(p: dict) -> list[dict]:
+    """Each ordinary push row in p['heads'] while the PR was open, paired by its activity row id."""
+    created, merged = moment(p["createdAt"]), moment(p["mergedAt"])
+    by_id: dict[object, dict] = {}
+    for sha, sources in p["heads"].items():
+        for s in sources:
+            if s["activity_type"] == "push" and s.get("timestamp") and created <= moment(s["timestamp"]) <= merged:
+                row = by_id.setdefault(s["id"], {"id": s["id"], "at": s["timestamp"], "before": None, "after": None})
+                row[s["side"]] = sha
+    return list(by_id.values())
+
+
+def judge_edges(api: GitHub, events: list[dict], required: dict, checks: dict) -> list[dict]:
+    rows = []
+    for e in events:
+        before, after, at = e["before"], e["after"], e["at"]
+        row = {"id": e["id"], "at": at, "before": before, "after": after, "contexts": {}, "patch": None, "patch_reason": None, "unread": None}
+        rows.append(row)
+        why = "missing_endpoint" if not before else "missing_event_time" if not at else None if required else "no_required_contexts"
+        if not why:
+            if before not in checks:
+                checks[before] = api.checks(before, required)
+            row["unread"] = checks[before] if isinstance(checks[before], str) else None
+            why = "unread" if row["unread"] else "unavailable_head" if checks[before] is None else None
+        for name, (runs, said) in ({} if why else checks[before]).items():
+            state, reason = proof(runs, said, required[name], moment(at))
+            row["contexts"][name] = {"state": state, "reason": reason, "check_runs": runs, "statuses": said}
+        states = {c["state"] for c in row["contexts"].values()}
+        row["head"] = "not_green" if "not_green" in states else "green" if states == {"green"} else "unknown"
+        row["head_reasons"] = [why] if why else sorted({c["reason"] for c in row["contexts"].values() if c["reason"]})
+        if row["head"] == "green":
+            row.update(patch="unknown", patch_reason="not compared")
+    return rows
+
+
+def replacements(api: GitHub, p: dict, required: dict, checks: dict, unknown: collections.Counter) -> list[dict]:
+    """Each force-push GitHub records on the PR up to its merge, once, with what is proved of the head it replaced. Neither
+    joined to one another nor to any other observation: that would take an order no source states."""
+    events = []
+    for e in {e["id"]: e for e in api.replacements(p["number"])}.values():
+        if e["createdAt"] and moment(e["createdAt"]) > moment(p["mergedAt"]):
+            unknown["replaced_after_merge"] += 1
+            continue
+        events.append({"id": e["id"], "at": e["createdAt"],
+                       "before": (e["beforeCommit"] or {}).get("oid"), "after": (e["afterCommit"] or {}).get("oid")})
+    return judge_edges(api, events, required, checks)
+
+
+def balanced(p: dict) -> bool:
+    """Order-free: one creation, every other head entered as often as left ending at headRefOid, not a fork, no dropped
+    mutation row (pr_merge), and the log's open force pushes matching the timeline's replaced heads, counted, times aside."""
+    if p.get("isCrossRepository") or p.get("other_activity") or not p.get("headRefOid") or not p.get("createdAt"):
+        return False
+    count: collections.Counter[str] = collections.Counter()
+    forced: collections.Counter[str] = collections.Counter()
+    starts, created = 0, moment(p["createdAt"])
+    for sha, sources in p["heads"].items():
+        for s in sources:
+            if s.get("timestamp"):
+                count[sha] += 1 if s["side"] == "after" else -1
+                starts += s["activity_type"] == "branch_creation" and s["side"] == "after"
+                forced[sha] += s["activity_type"] == "force_push" and s["side"] == "before" and moment(s["timestamp"]) >= created
+    told = collections.Counter(e["before"] for e in p["replacements"])
+    return starts == 1 and +forced == told and {k: v for k, v in count.items() if v} == {p["headRefOid"]: 1}
+
+
+def maybe(name: str, runs: list[dict], said: list[dict], app: int | None, at: dt.datetime, posted: dict[str, dt.datetime]) -> bool:
+    if app is not None:
+        runs = [r for r in runs if r.get("app") == app]
+        if not runs:
+            return True
+    if not runs and not said:
+        return name not in posted or at <= posted[name]
+    # A skipped or neutral run is no failure: whatever landing-report does not call one may have passed.
+    ends = [r["completed_at"] for r in runs if r["conclusion"] and r["conclusion"] not in FAILED]
+    ends += [s["created_at"] for s in said if s["state"] == "success"]
+    return any(not end or moment(end) <= at for end in ends)
+
+
+def bound_head(edge: dict, required: dict, posted: dict[str, dt.datetime]) -> str:
+    if edge["head"] == "green":
+        return "green"
+    if edge["head"] == "not_green":
+        return "never green"
+    if not edge["at"] or not required or not edge.get("contexts"):
+        return "maybe green"
+    at = moment(edge["at"])
+    return "maybe green" if all(maybe(n, c["check_runs"], c["statuses"], required[n], at, posted)
+                                for n, c in edge["contexts"].items()) else "never green"
+
+
+def replaced(pulls: list[dict], required: dict, fetched: int = 0, refused: int = 0, fetch_error: str | None = None) -> dict:
+    """G3's direct evidence: S10's force-push lower bound (`at_least`) beside `low` and `high` over force and ordinary pushes."""
+    force = [e for p in pulls for e in p["replacements"]]
+    ordinary = [e for p in pulls for e in p.get("pushes", ())]
+    edges = force + ordinary
+    count = collections.Counter("unknown_check" if e["head"] == "unknown" else "not_green" if e["head"] == "not_green" else
+                                "unknown_patch" if e["patch"] == "unknown" else e["patch"] for e in force)
+    ties = [n for p in pulls for n in collections.Counter(moment(e["at"]) for e in p["replacements"] if e["at"]).values() if n > 1]
+    unread = [r for e in edges for r in dict.fromkeys(r for r in (e.get("unread"), e.get("patch_unread")) if r)] + ([fetch_error] if fetch_error else [])
+    # A status cannot be edited or deleted; a workflow run can be. So only a context these heads show as statuses alone proves,
+    # by having no row on a head, that it never answered there; and only for a push after its first row here.
+    posted: dict[str, dt.datetime] = {}
+    for name, app in required.items():
+        if app is not None:
+            continue
+        ctxs = [e["contexts"][name] for e in edges if name in e.get("contexts", {})]
+        if ctxs and not any(c["check_runs"] for c in ctxs):
+            times = [moment(s["created_at"]) for c in ctxs for s in c["statuses"] if s.get("created_at")]
+            if times:
+                posted[name] = min(times)
+    low_count = sum(bound_head(e, required, posted) == "green" and e["patch"] == "unchanged" for e in edges)
+    high_count = sum(bound_head(e, required, posted) != "never green" and e["patch"] != "changed" for e in edges)
+    unbalanced = sorted((p.get("number") for p in pulls if not balanced(p)), key=lambda n: (n is None, n))
+    low = low_count * 100 // len(pulls) / 100 if pulls else None
+    high = -(-high_count * 100 // len(pulls)) / 100 if pulls and not unbalanced else None
+    if high is not None and high <= G3_TARGET:
+        value, why = "met", f"upper bound {high:.2f} is at or under {G3_TARGET:.2f}"
+    elif low is not None and low > G3_TARGET:
+        value, why = "missed", f"lower bound {low:.2f} is over {G3_TARGET:.2f}"
+    else:
+        value = "unknown"
+        why = ("no landings in window" if not pulls else
+               f"push log did not prove whole for PRs {unbalanced}" if unbalanced else
+               f"bounds {low:.2f}..{high:.2f} straddle {G3_TARGET:.2f}")
+    return {"value": value, "reason": why,
+            "at_least": count["unchanged"] * 100 // len(pulls) / 100 if pulls else None,
+            "low": low, "high": high, "low_count": low_count, "high_count": high_count,
+            "landings": len(pulls), "required": required,
+            "edges": len(edges), "replacements": len(force), "ordinary_pushes": len(ordinary),
+            **{k: count[k] for k in ("unchanged", "changed", "unknown_patch", "unknown_check", "not_green")},
+            "unknown_check_reasons": dict(collections.Counter(r for e in force if e["head"] == "unknown" for r in e["head_reasons"])),
+            "unknown_patch_reasons": dict(collections.Counter(e["patch_reason"] for e in force if e["head"] == "green" and e["patch"] == "unknown")),
+            "push_log_unbalanced": unbalanced,
+            "status_only_from": {n: posted[n].isoformat().replace("+00:00", "Z") for n in sorted(posted)},
+            "fetched_heads": fetched, "refused_heads": refused,
+            "unread": {"count": len(unread), "reasons": sorted(set(unread))[:5]},
+            "ambiguous_groups": {"count": len(ties), "replacements": sum(ties)},
+            "ordinary_pushes_seen": sum(s["activity_type"] == "push" and s.get("side") == "after" and moment(s["timestamp"]) >= moment(p["createdAt"])
+                                        for p in pulls for sources in p["heads"].values() for s in sources)}
+
+
+def observe(api: GitHub, since: str, until: str, all_pulls: list[dict] | None = None, required: dict | None = None) -> dict:
+    all_pulls = list(api.pulls(until)) if all_pulls is None else all_pulls
+    pulls = [{**{k: v for k, v in p.items() if k not in ("first", "last")}, "runs": []} for p in all_pulls if p["mergedAt"] and moment(since) <= moment(p["mergedAt"]) <= moment(until)]
+    unknown, head_pulls, head_runs = collections.Counter(dict.fromkeys(REASONS, 0)), {}, 0
+    required, checks = required or {}, {}
+    for p in pulls:
+        p["heads"] = heads(api, p, unknown)
+        p["replacements"] = replacements(api, p, required, checks, unknown)
+        p["pushes"] = judge_edges(api, ordinary_events(p), required, checks)
+        for sha in p["heads"]:
+            head_pulls.setdefault(sha, []).append(p)
+    for sha, members in head_pulls.items():
+        for row in api.pages("actions/runs", "workflow_runs", head_sha=sha):
+            head_runs += 1
+            # A rerun's list row mixes attempt 1's created_at with the newest attempt's other fields,
+            # so every attempt of a rerun, the newest included, is read from its own endpoint.
+            last = row.get("run_attempt") or 1
+            for attempt in range(1, last + 1):
+                r = row if last == 1 else api.api(
+                    f"repos/{api.slug}/actions/runs/{row['id']}/attempts/{attempt}")
+                if r.get("created_at") and moment(r["created_at"]) > moment(until):
+                    unknown["after_until"] += 1
+                    continue
+                for p in members:
+                    attach(r, p, all_pulls, until, unknown)
+    for p in pulls:
+        unknown["no_linked_runs"] += not p["runs"]
+        unknown["missing_merge_commit"] += not p["mergeCommit"]
+        unknown["missing_observed_head"] += not p["headRefOid"]
+        for key in FIELDS:
+            unknown["missing_" + key] += sum(r[key] is None for r in p["runs"])
+        for key in CLOCKS:
+            times = collections.Counter(moment(r[key]) for r in p["runs"] if r[key])
+            unknown["tied_" + key] += sum(n for n in times.values() if n > 1)
+    return {"base": api.base(), "since": since, "until": until, "landings": len(pulls), "pulls": pulls,
+            "heads_read": len(head_pulls), "head_runs": head_runs, "unknown_counts": dict(unknown),
+            **{g: {"value": "unknown", "reason": "a replay measure: name a local clone with --repo"} for g in ("G1", "G2", "G4")},
+            "G3": replaced(pulls, required),
+            "limits": ["headRefOid is observed now, not the head at merge.",
+                       "A run head_sha identifies what it checked, never a push or visit time.",
+                       "Run reads cover each PR's commit and activity heads from its createdAt through until.",
+                       "Missing activity, capped commits and deleted runs leave head coverage unknown.",
+                       "Head sources are observations, never an inferred order, visit or replacement.",
+                       "Runs carry no completion time; updated_at is not one, so none is reported.",
+                       "Attempts created after until are counted as after_until, never reported.",
+                       "Tied counts count observations sharing a timestamp within a PR, not chronology.",
+                       "G3's at_least counts force-push events alone, each once by its id; low and high judge both force pushes and "
+                       "ordinary pushes GitHub's activity states while the PR was open, paired by row id. low rounds down, high rounds "
+                       "up, and high is printed only where every landing's push log proves whole (balances to headRefOid with one "
+                       "creation, not a fork, and its open force pushes match the timeline's replaced heads).",
+                       "Rows missing from the activity log that together form a closed loop (a->b with b->a) still balance, so G3's "
+                       "upper bound can be too low.",
+                       "A deleted workflow run among several leaves no trace, and an app can edit its own check run; neither G3 bound can see it.",
+                       "A replaced head is green only where each required context has one attempt, wholly timed, that succeeded in a second "
+                       "before the push; several attempts, or a check run beside a status, stay unknown whatever they say. A status "
+                       "with no pending counts by its verdict's time. The contexts are pinned main's now, not those of the push's day.",
+                       "Patches leave TODO.md and CHANGELOG.md out, as main's carry does: heads that differ there alone are unchanged. "
+                       "Hunk headers are left out too, so the same lines moved elsewhere in a file read as unchanged.",
+                       "ambiguous_groups are force-push replacements of one PR sharing a second: each counts, their order does not read."]}
+
+
+REPLAY_LIMITS = [
+    "Replays use each patch as it landed; a patch that never landed is not replayed.",
+    "A landing is replayed only where main proves its range: one parent each, and the PR's own first and last author times.",
+    "Rates cover judged landings alone. An unread replay is likelier a conflict than not: git reads a file only where "
+    "both sides changed it.",
+    "Drivers are judged only where GitHub's plain merge conflicts; one in the publish allowlist alone, or naming no path, is not theirs.",
+    "built_on_window patches edit only what the window added (a file it made whole, and code it moved): judged, never "
+    "driver conflicts. One where the patch edited the window's lines and put its own beside them is among them. A region "
+    "where the patch only put its own lines among the window's, or a doubtful one (a keel Status line both sides moved), "
+    "counts as a conflict, so G4 can read high.",
+    "tier2_paths counts the landings of G4's k whose driver conflict names the path; one landing can count for several paths.",
+    "retest_by_state is where pinned main's rule would run a rebased push again; today a landing GitHub can merge is rebased only "
+    "when its check is red on an old main, so a clean landing it fires for mostly landed without that run. Its totals sum to the "
+    "judged plain replays.",
+    "retest_triggers lists each path that alone fires that rule for every module, and by_k the landings it fired for at each k; its "
+    "`landings` count every landing the rule fired for, a shared or declared module's included."]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("slug")
+    parser.add_argument("--since", required=True, type=timestamp)
+    parser.add_argument("--until", required=True, type=timestamp)
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--required", action="append", default=[], metavar="CONTEXT", help="a context a green head needs; repeat for each "
+                        "(default: those --main's .github/main-protection.json requires, with --repo)")
+    parser.add_argument("--repo", help="local clone whose landings are replayed; never fetched or modified")
+    parser.add_argument("--main", default="origin/main", help="revision pinned once for the drivers, the attributes and the history landings are placed on; "
+                        "a landing newer than it counts unknown (not_on_main), so fetch first")
+    parser.add_argument("--pair", nargs=3, action="append", default=[], metavar=("BASE", "OLD", "TIP"),
+                        help="repeat for supplied replay triples, beside the window's landings (a window holding none replays these alone)")
+    args = parser.parse_args()
+    try:
+        if moment(args.since) > moment(args.until) or not re.fullmatch(r"[\w.-]+/[\w.-]+", args.slug):
+            raise ValueError("use OWNER/REPO and since <= until")
+        if args.pair and not args.repo:
+            raise ValueError("--pair requires --repo")
+        replay = replay_pairs(args.repo, args.main, args.pair) if args.repo else None
+        api = GitHub(args.slug)
+        pulls = list(api.pulls(args.until))
+        pinned = replay.pop("required") if replay else {}
+        result = observe(api, args.since, args.until, pulls, dict.fromkeys(args.required) or pinned)
+        failed = list(result.get("G3", {}).get("unread", {}).get("reasons", []))  # a copy: the replays' failures are not G3's
+        if replay is not None:
+            failed += [got["reason"] for r in replay["records"] for got in (r["plain"], r["drivers"]) if got["state"] in ("unread", "unknown")]
+            result["replay"], result["limits"] = replay, result["limits"] + REPLAY_LIMITS
+            try:  # last: a GitHub error then costs no replays, and these cost no observation
+                result.update(measured(args.repo, replay["main"], pulls, args.since, args.until, result))
+                failed += result["replayed"]["unread_reasons"] + result["retest_unread"]["reasons"]
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+                # A shallow clone's cut history, a full disk, a date that does not read.
+                failed.append(f"no landing could be measured: {str(e)[:300]}")
+                result.update({g: {"value": "unknown", "reason": failed[-1]} for g in (
+                    "G1", "G2", "G4", "retest_by_state", "retest_triggers", "retest_unread", "tier2_paths", "lag", "window", "replayed")})
+            failed += result.get("G3", {}).get("unread", {}).get("reasons", [])  # the patches' own, now compared
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"{args.since} .. {args.until} · {result['landings']} landings into {result['base']}")
+            for key, value in result.items():
+                print(f"{key}: {json.dumps(value)}")
+        if failed:
+            reasons = dict.fromkeys(" ".join(reason.split()) for reason in failed)  # a pair's two merges often fail alike
+            print("landing-report: unread, and unknown in the report: " + "; ".join(reasons), file=sys.stderr)
+            return 2
+        return 0
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+        print(f"landing-report: unread: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

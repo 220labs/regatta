@@ -1,0 +1,19 @@
+# Egress fence inside a GARM guest, loaded by its install template before the listener starts. The host's own
+# fence matches its CI login's sockets, and a guest's traffic is only forwarded there, so the guest carries its
+# own. Every login id from 1000 up is fenced, never one name: a job's user namespace may own sockets by a
+# subordinate id. Root and the system's ids (the bootstrap's calls to GARM, systemd-resolved's DNS) are not.
+# Kept off: the tailnet (CGNAT, and its IPv6 range inside fc00::/7), RFC 1918 (the host's bridge among them),
+# link-local and cloud metadata. Loopback stays: a job runs straight in the guest, and suites serve on it.
+table inet garm_fence
+delete table inet garm_fence
+table inet garm_fence {
+    chain output {
+        type filter hook output priority 0; policy accept;
+        meta oifname "lo" accept
+        meta skuid >= 1000 jump job_out
+    }
+    chain job_out {
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop
+        ip6 daddr { fc00::/7, fe80::/10 } counter drop
+    }
+}

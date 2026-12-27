@@ -2,6 +2,1474 @@
 
 ## Unreleased
 
+- `account`: an Antigravity row's `plan` is agy's quota description only when that is one line of at most 32 characters,
+  else none. agy may answer with a help paragraph there, which `account limits` and `account check` showed as the plan. The
+  row's windows read as before, and a reading cached with the paragraph is replaced by the row's next probe.
+- The sessionpipe refusal names `/finish` or wharf's `reviewed` for a pull request's body, since checkpoint refuses the raw gh form.
+- An employer login gets a skills folder of its own (2026-12-26). Its `skills` used to link the default dir's one folder, so
+  a private skill linked there loaded in the employer's sessions too. It now links `skills-work/`, which holds a link per
+  shared skill, `synced/` included, bar those inside the vault (`lighthouse/vault`) and those that cannot be read. The new
+  `account work-skills` fills it and re-points those logins (`--check` changes nothing); `account add`, `account setup`
+  and `orca-sync` do so for the rows they wire, and `account check` and `doctor` report an employer login still on the
+  shared folder, a vault skill found in `skills-work/`, and a missing `/finish` there. A login stays on the
+  shared folder while `skills-work/` lacks a `/finish` it could link, never for one that does not read. The overlay's
+  installer leaves that folder's `/text` to the verb.
+- beacon serves a site that is not its makers': the built widget carries no comment, and no default credit, name or
+  prefix where the config gives its own (`attribution`, `bot_name`, the new `prefix`, which names the widget's element
+  ids and storage keys; the default leaves a live site's as they are). `form_only` is a site with no bot: `/widget.js`
+  and every `/chat` route answer 404, no sitemap or model key is needed, and the form and the mail door work as before.
+  `wrangler.toml` says `preview_urls = false`. The widget's stylesheet is built in script, so a site's style policy
+  needs no `'unsafe-inline'` in a current browser.
+- zero-limits-split S1 (2026-12-26): `hosts` names the run cap among the limits a paused host (a cap of 0) has met; a cap that
+  did not read stays null (`tests/hosts.sh`).
+- The overlay's installer carries its overlay's edits up to 2026-12-26 (coding-scope S6's carry). A Mac that owes its
+  claude-host sitting fails `--check`, and `--schedule` ends with that sitting when run at a terminal there; a new
+  Brewfile or host page in the layer fails `--check`; the rule that lets a session run the core's `secrets paste --hand` is in place; a role
+  closed on its own home fails `--check`; `--hooks` wires `scratch_allow.py` in every login dir, in one place, and
+  `--check` fails a login without it; `--schedule` leaves a reaper that is mid-pass alone; and a moved night no
+  longer dates trim's stamp, so a failed week's trim is tried again on the new home. `--hooks` also wires atlas's
+  `memory_links.py` at session start, once the vault's memory folder has its repo's new name, and `--check` then fails
+  a login without it; a settings file `--hooks` would skip is named unreadable there and on `scratch_allow.py`'s row, not missing.
+- `bin/health` runs `lib/stalls_archive.py` daily (`HEALTH_STALLS_ARCHIVE`, on by default), reading the fleet queue's
+  whole moves log (`dispatch-queue moves --json`) and appending new `depart` and `put` rows, deduplicated by `uid`,
+  to `$STALLS_ARCHIVE` (else `bench/stalls/moves.jsonl` in the core's log dir), logging the oldest row read; a non-zero
+  exit or unreadable archive is logged and adds nothing (jev-gates-split S12).
+- `--callers` and `--check` count an evolve findings file (`evolve/<day>.findings.json`) as a record that quotes paths, never a
+  caller of them (coding-scope S6).
+- `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
+  this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
+  whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
+- `account-tokens` tells the `link-logins` it runs on a node to test no held builder (`NODE_UP_NO_RETEST`): that test takes
+  minutes, and the call is given 60 s, so a delivered token could be reported as failed (agy-node-ready).
+- `ops bound`'s row a repo gains `filed_week`, the takeable bugs filed in the last seven days (null where
+  `lighthouse/bug-bound-days` is under seven), and `lib/ops_land.py` gains `fix_costs`, each fix branch's cost in the usage
+  records: helm's backlog starter reads both (backlog-flow S5). A fix run's `helm-riders` comment starts anew the expiry
+  clock of each bug it names, so a latent bug being fixed as a rider does not expire meanwhile.
+- The overdraw note names the repo in every scope. The logbook issue used to say "(not named here)" for a confidential
+  scope's repo; it now gives the repo's name, a worktree's by its repo. The job, the path and the other logins' skip reasons
+  stay out, and `overdraw.jsonl` keeps them on the host. The owner, 2026-12-25: "Names themselves are never confidential."
+- vendor-github-parity-redo S12 (2026-12-26): the SessionStart hook (`tool_path.py`) stamps the start folder's GitHub
+  repository and branch into the session's run record at every start event, for the gh gate (dormant until S4). A session
+  start runs two more gits, two seconds each at most.
+- `secrets_out` lets a push from inside a confidential scope name its checkout and its address (cr-s2-redo S12). One
+  literal selector passes (`cd <absolute path> &&`, `GIT_DIR=<path>`, `-C <path>`, `--git-dir <path>` or
+  `--git-dir=<path>`), and every Git query then reads that checkout; so does a direct HTTPS, SSH or scp address, typed or
+  a default, judged once the login's longest `pushInsteadOf`, else `insteadOf`, is put in. Refused: two selectors, a
+  relative `cd` or one with `..`, a path on or through the NAS root, an address that is a configured remote's name (or a
+  legacy `remotes/` or `branches/` file's) too, an ssh address with an encoded user part, and rewrite rules that conflict. The hint now shows `git -C <absolute-path> push -u origin claude/<branch>`.
+- `secrets_out` now guards `git push` from inside a confidential scope (cr-s2-redo S11): a recognized push passes only
+  as one standalone literal call in the current checkout to a configured named or default remote whose effective push
+  addresses (from `git remote get-url --push --all`, with NUL-delimited config checked first for embedded line breaks)
+  all belong to every enclosing confidential scope (by the registry's `github` names, or for `origin` alone when the
+  checkout's real Git common directory matches an unnamed member, still requiring a valid HTTPS/SSH/scp network address).
+  Folder selectors (`cd`, `-C`, `--git-dir`, `GIT_DIR`), direct addresses (including in defaults), inherited
+  `GIT_DIR`/`GIT_COMMON_DIR`/`GIT_WORK_TREE` (even empty), compound/wrapped calls, unknown flags and NAS-touched paths
+  are refused (S12, above, lifts a single literal selector and direct addresses). `fence()` logs the refusing scope on `out` rows and
+  counts unread push text as `out?`. Past the hook's budget no Git probe runs: only a selectorless call with no target or
+  literal `origin` passes when the event cwd lies inside every enclosing scope by text. A Git probe that stalls refuses
+  before that, and so does a remote with a `vcs` helper.
+- `secrets_guard`'s refusal hands the road for a value: `secrets paste --hand <file> <KEY>`, by the path an allow rule names,
+  in place of "name the key and the file and ask" (secrets-paste-split S3). Where no checkout gives that path, or past the
+  budget, and for a file in any other folder than `regatta/secrets`, it says to ask, as before.
+- `burst`'s drain no longer stops a runner that has just been given a job. Between taking a job and starting its Worker a
+  listener reads idle to GitHub's busy list and to `pgrep` alike; the drain now also reads the listener's own log, and looks
+  a second time with the listener frozen before it ends it. A listener that cannot be read is left up. Two CI jobs were lost
+  so on 2026-12-25 ("The self-hosted runner lost communication with the server", no step run).
+- `bin/agy-proof`: under `agy-kit`'s launcher (`AGY_KIT_COMMAND`) the commands it prints name that launcher (agy-kit S6).
+- Lighthouse's own summaries name a confidential scope and its repos (names-open S15): the daily health lines name the scope,
+  `ops ingest`'s skip row and line and `ops classify`'s line name the repos they left out, and `drive-limits note` the repos
+  whose folders are not verified. A repo the guard list holds is a count (`1 unnamed`), and no repo is named where the guard
+  list or the registry does not read. A health line gives the marker, as before, for a scope's name the list holds, and for
+  every one while it does not read; `ops` keeps printing the scope's name, listed or not. A registry missing where one is
+  required is posted as unreadable. The Drive note judges its repos when it is
+  said, not when `ensure` saves it. A health line's failure is told by how the line ends, so a scope named `stalemate` is
+  no stale document.
+- `health --ff-only` frees a checkout's object store of the locks a killed git upkeep left (`objects/maintenance.lock` and
+  the commit-graph's and pack index's), past an hour and with no git upkeep running. Beside such a lock every
+  `git maintenance run --auto` exits 0 having done nothing: one Mac's regatta checkout went four weeks so, to 789 packs and
+  188,692 loose objects, and each history question took 150 ms where 17 do, which made the fleet queue's sweep an hour long.
+  A lock that may be live stays and holds the fast-forward back no more than before. A lock that a clone of a local repo
+  hard-linked is freed too, in each copy by its own pass (2026-12-25). Issue [sweep-serial-judge].
+
+- The overlay's `bootstrap.sh --check --own-repo` prints an address in this host's `regatta/guarded`, on which `scopes
+  check` now fails, as a `--` line: no records branch can clear it. One in the registry's own `guarded` still fails.
+- burst's live tick can make every stop job-safe (`tick_locked`'s `guard_of`; spend-guard-s2-redo S5). With a guard no VM is
+  stopped at the ceiling, on a ledger or a state that does not read, or for an overdue boot, until its units are held
+  down and read empty and a whole reread of the queue lists none of its runners busy. What the guard withdraws stays
+  withdrawn through a hold, a cooling, a silent ssh, a busy runner and a stop refused or unanswered; a stop it sent is
+  remembered by the machine (`guard_stops`) until that reads down, and one its tick cut short goes back to its drain. A
+  drain that waits is alarmed past `drain_max_min`, one that cannot begin after an hour. Its next tries, and the steps of
+  a VM that gave no answer, take turns at the end of a tick, so one that hangs keeps no other waiting, and steps that
+  do not all fit in a tick take turns too. Each stop follows, in its own tick, a step that writes the
+  units' hold again and reads them empty, whatever took it off since. No VM stops on its way up or in its boot's grace.
+  A call-off waits for a tick whose state saves. A boot stuck before it runs is never stopped: its alarm asks for a hand.
+  The drain steps of a stopping account's VMs go before the other's starts, within 60 s of the tick; a first hold that hangs
+  may put those starts off for a few ticks. No VM is woken to keep its runners registered. The roster shows every alias
+  asleep, so burst alone touches their units. Nothing live passes a guard yet, and a tick without one is as before.
+- burst's rule can take each billing account's limits (`judge`'s `guard`, `burst_limits.Guard`; spend-guard-s2-redo S4). An
+  account that holds starts and calls back nothing, and its nodes leave the start order before anything is sized, so the
+  other account serves the queue. One that drains or stops has its VMs withdrawn at once, held or cooling or not, and no job, hold or
+  timeout brings them back; each stops only once its units read empty. The month's ceiling no longer stops a busy VM there,
+  and a VM whose state does not read holds its own account instead of the whole tick. Nothing live passes a guard yet, and a
+  verdict without one is as before.
+- `ops ingest` takes helm's records for no intake (queue-issues S10): an issue labelled `ship`, `step`, `job` or `jobs-day`
+  that holds the writer's marker, in a repo or a Project, opens no card and writes no row, and its number is kept so a comment
+  on it writes none either. The label alone, a repo's own word, hides nothing. A card that becomes a record is dropped with a
+  row; one that stops being one is a card again. beacon's sink is left out of the rule:
+  a visitor's contact is one whatever its labels say.
+
+- The overlay installer wires comms' `contacts_scope.py` where the regatta checkout holds it, the overlay's own otherwise, and
+  the next `--hooks` moves an entry from one to the other. `tests/overlay.sh` judges the overlay's real model table and its
+  organization profiles through the modules that read them (coding-scope S5).
+- `ops judge` (issue-loop S28): an open logbook bug whose `Where:` file changed on main since it was filed is read
+  once by a vendor, Codex through council's arm, else Antigravity, with its text, the machine account's and the
+  owner's comments and those changes. Only a commit after the last comment on the bug counts, whoever wrote it. A
+  `fixed` that cites one of those commits, held by a merged pull request that has no `Left:` line for the bug, joins
+  the bugs `ops land` follows, which closes it on the same proof unless someone commented on the bug meanwhile, and lets a merged pull request that names
+  the bug itself take its place; a `gone`
+  closes as not planned only when main held a symbol the bug names as it was filed and still at the last comment, and
+  no file under `modules/` holds any it names now; any other answer keeps the bug, and so does a word on the issue
+  since the read. A change too long for its share of the prompt is cut short, and no `fixed` may cite that commit. A bug
+  whose file the secrets guard closes goes to no vendor. A verdict that cannot be acted on is tried again for a week, never asked again meanwhile. At most
+  `lighthouse/judge-max` (new, 100) reads a week, by the desk's own hourly job, once `ops arm` armed the desk. No arm
+  starts off macOS, so a desk on Linux reads nothing and says so. `ops judge --dry-run` lists the bugs due anywhere.
+  `install.sh --schedule` loads the job: run it again on the desk's host.
+- `secrets_guard`, `scratch_allow` and `vendor_hook` judge a path near the NAS root (`lighthouse/nas`) by the core's walk,
+  so every spelling that leads there is one: the key's, a link above the root, a link elsewhere into it, a link and a `..`.
+  Before, all but the key's own was looked up on the share, by a guard with a 5 s budget and an adapter with none, and a
+  closed folder under the root was missed where the path and the folder were spelled two ways. Now nothing at or under the root
+  is looked up for any of them, but for the four below, and refused where they were let through are a wildcard typed under the root that could reach a
+  confidential scope or a login file (what follows a `cd` by one that fits several folders is judged by each), and a session whose start, or whose own transcript once it left its start, leads to the
+  root or passes through it by a link or a `..`, which no longer counts as inside a scope;
+  and, from inside it, a search, a copy, a `tar`, a `git add` or a `git clean` of a scope's own checkout that a local link into the root leads to: whether its login files are
+  there cannot be looked up, so they count as there, as in the key's own spelling. A local `.env` that links under the root is refused by its own name.
+  The session folders of a scope's removed worktrees are closed by the projects folder's real spelling too, with or without the key.
+  `scratch_allow` approves nothing under it or on a way through it.
+  Limits, each a refusal that rested on a lookup there: a link on the share into a closed folder is not followed, however the
+  share is reached; a root that is itself a link is known by its name alone, so the key names the target; a walker's word on
+  the share (`tree -L 2`) counts as a folder where the key goes through a link, so a key written by its real path is the cure,
+  as it is for a session started on the share; names found by listing a folder there go unseen, so where a login's own folder
+  is a link to the share, the session folders of a scope's removed worktrees and a login file in a subfolder are open by the
+  share's path, the login file by a wildcard or a search of the subfolder through the login's own path too; so are a scope's mail
+  logins where a local link leads to its checkout, by a search or a copy of a mail rig's folder there; and where a scope's checkout is reached by a local link into the root, its linked worktrees elsewhere, local
+  ones too, and their sessions are open, since only git's records on the share name them. Still looked up, as before: what a
+  wildcard before the root meets on its way, the guard's own search of the projects folder for `.regatta` included, a session's
+  own folder on the share, and the git folder there of a scope's local checkout. A link loop that runs through the root is judged by the text left past it. Past the budget, and on a core from before
+  the walk's `land()`, each answer is as it was. `tests/nas_walk.py` holds seeded paths against the old reading and the real
+  path, and fails on a new function of the three hooks that resolves or folds a path by itself (vendor-nas-write-guard-redo S3).
+- `libexec/overlay` places the standing jobs by the registry's `roles` (carried from the overlay's own
+  installer). `--config` writes a clock job spelled `night:<job>` once per host of the night's list and `yard:evolve-<scope>`
+  on that scope's yard, and leaves the file as it was where no line names a host; before, it wrote both as spelled and `--check`
+  then failed. `--schedule` loads the night's, the intake's and the reaper's jobs by their lists, a laptop on the night's list
+  the tidy census alone. `--check` fails a home without its jobs and only notes a standby's. The new `--role-home ROLE HOST
+  --cut DATE` moves a home, with what the new one must not begin again. A registry with no line for a role keeps it on its
+  old key (`aurora/host`, the intake config's `host`).
+- backlog-flow S3 (2026-12-24): `ops bound` holds each repo's live bugs to what its fixer closes. The ingest job's new
+  pass counts a repo's live, latent and held bugs and the ones a merged pull request fixed in 14 days (its bound, at
+  least 40). Over the bound it moves the bugs seen longest ago to `latent`; it closes a latent bug unseen for 14 days and
+  a held one of importance 1 to 3 unseen for 28 as not planned, labelled `expired`; and it labels proven fixes `fixed`. A
+  latent bug is no longer classified or laid. Nothing is written until `ops bound --arm`; until then its rows say `would`,
+  and `ops bound` prints the counts. Four live limits: `lighthouse/bug-bound-days`, `bug-bound-floor`, `bug-latent-days`,
+  `bug-held-days`. A bug labelled `held` is no longer laid, and is judged anew once the label goes. `ops judge` and `ops land`
+  take the pass's own comments for no word on a bug, and the pass leaves alone a bug they follow. `ops digest` shows the counts. A second `ops arm` while armed now says so and leaves the file alone.
+- `vendor_hook` looks nothing up for a Codex or Antigravity write typed under the NAS root (`lighthouse/nas`). Its own
+  `.git` refusal resolved every path with `realpath` before the guards ran, so a wedged share froze a vendor session
+  that secrets_guard and checkpoint would have left alone. It now asks the core's `hooks/nolookup.py`, as they do: `.git`
+  there is refused by its name, and a link there is not followed, so a write through a link on the share into a local
+  `.git`, refused before, is now allowed (checkpoint already let it through). Off the root, with no key, or beside a core without
+  `nolookup`, every path is looked up as before. Two limits stay, both older than this: the root by another case or the
+  data-volume form is still looked up, and `.git` reached through a link and a `..` is read
+  by its folded text. `tests/parity.sh` runs both CLIs' payloads under a spy that refuses any stat, open, listing or
+  started program naming the root, in the adapter and in each guard (vendor-nas-write-guard-redo S1).
+- `secrets_guard`: a slow git no longer opens the fence of a confidential scope's worktree outside its checkout. It outlived
+  the guard's 5 s, and the fallback that judges by the text alone knew only the checkouts. The guard now reads git's own
+  worktree records and runs no git for them. Where the locale is not UTF-8, it now reads a
+  call with a non-ASCII path; that read failed, and the call went through.
+- `issue_classes.json`: a stall issue closed last by the queue's comment ("Closed by the queue's sweep") counts as a
+  recovery, since a queue card may now hold a stall's issue open (issue-loop S36).
+- `secrets_guard`: where the registry holds a confidential scope, no session's tools read a Claude login's
+  `history.jsonl`, `file-history/`, `paste-cache/` or `todos/`, which hold every project's text. Read, Grep, Edit, Write
+  and Bash are refused, through a link, a `cd`, a glob or the home or config dir's variable too, from inside the scope as from outside;
+  `ls`, the login's settings, skills and `projects/` stay open. A `cp`, `mv` or recursive walk that names the login's
+  own folder, or one that holds it (the home folder), is refused with them; name the target file instead. `mdfind` is
+  judged as a walk of each `-onlyin` folder, else of the whole disk, so from outside the scope it needs `-onlyin` a
+  folder that holds none of it, and a Codex or Antigravity call one that holds none of atlas's vault (cr-s2-redo S4).
+- `vendor_hook`: a guard's refusal of a Codex or Antigravity call is no longer lost to an encoding, which let the call
+  through. A refusal naming a path with a U+2028 or U+0085 was cut in two. Where the locale is not UTF-8, the hook could
+  not read a call with a non-ASCII path or print a refusal, nor could the guard it runs, `checkpoint` among them.
+  A path is now read by the bytes the tool will open. The trailer rewrites no commit whose text is not UTF-8.
+- `secrets_guard`: a confidential scope's worktree whose path is not UTF-8 no longer opens the fence. Git's list of the
+  worktrees raised as it was read, and a fence that raises lets the call through, for every confidential scope at once.
+  The path is now read as it stands, as in the core's `scope_paths()` (cr-s4-redo S1). A refusal by any of the guard's
+  walls also stands where its text holds such a byte, or where the hook's stdout is not UTF-8: it could not be
+  encoded, so it was dropped and the call went through.
+- `hosts sample` (queue-root-cause S34, 2026-12-24): a row carries `takes`, the least urgent priority the host would start
+  a build of each CLI at now, and `waits`, the most urgent work it could claim, both from `dispatch-queue takes` at the
+  cap `dispatch --slots` gave. Neither is there where the answer does not read.
+- coding-scope S4: the overlay's installer lives here, `libexec/overlay` with its suite `tests/overlay.sh`: the same verbs
+  and the same output (`regatta overlay --check`), its tables read from the overlay `REGATTA_OVERLAY`, the calling shim or
+  the config dir's marker names. The layer's paths come from `atlas/layer` and the launchers' folder from
+  `wharf-runs/launcher-bin`; with no `rc-hosts` there, or one that fails, `--schedule` refuses before it touches a
+  plist or a job, where a plist could be written without its wrapper. `--check` names a script git holds as not
+  executable in the overlay and in the layer. The suite skips where no overlay is named.
+  `libexec/private_names.py`, on the check line: no published file holds a name of the overlay's private list, and a
+  missing or empty list is refused.
+- `ops sweep` (issue-loop S35): a writer's note that came in as the sweep closed its issue reopens it only while that
+  writer's newest note there says `open`. One that says `cleared` since, as a writer leaves on an issue someone else
+  closed, no longer brings the issue back.
+- `ops land` closes the bugs a landing names (issue-loop S27): a merged pull request of a registry repo whose body says
+  `Covers: issue [<key>]` (or `Covers: <ref> [<key>]`), the machine account's or the owner's and into the default
+  branch, has each such open logbook bug followed as a taken one: closed on R9's proof with the same comment, reopened
+  on a red run over the merge. Each repo has a cursor (`ops-land.json`'s `covers`; the first look goes back 7 days); a
+  body or bug that does not read is asked again for two days and three looks, and a list too long for one look goes on
+  at the next, further each time however slow GitHub is. While `helm/mention` does not read or names no login, no line is judged and one
+  `unread` row says so. A bug a person reopened is free for a second fix merged after that. A bug the desk follows already, one labelled `ops:auto`,
+  `ops:takeable` or `ops:failed`, an alarm, one of another repo or one filed after the merge is refused, one
+  `covers refused` row; a `bl-bug-` branch keeps S23's road. `ops classify` labels no bug whose merged fix waits for proof.
+- `hosts` names a confidential scope's runs and fleet entries (names-open S10, D1-A): each is a row marked `confidential`
+  with its repo, topic, state and times, and no login, session, host, pin or reason. `fence.listed` counts those rows;
+  `fence.confined` now counts only the runs with no name to say: a guard-listed repo, or a folder that is neither a
+  registry key nor a checkout's root. A topic holding a guard-listed name reads null. A guard list that does not read
+  names nothing, and a registry missing where one is required is read as torn: every run and entry is dropped. `drain`
+  counts such a row as a confined run. Update the board's host and the desk's host first: until then an older helm lists a
+  confidential run in an open repo, and an older `drain` does not count one. `tests/policy_lost.py` runs a tool whose guard list is lost after its start.
+- `publish`'s own text says what a stat stuck in the kernel does: it keeps the process from exiting (reproduced on Linux
+  with a FUSE mount that never replies). It said this was never tested (s9-defects).
+- `install.sh --schedule`, `--check` and `--remove` work off a Mac: the sampler's, intake's and overflow tick's plists are
+  loaded as systemd user timers by wharf-runs' `systemd-launchctl`. It printed the units' lines and exited 1. An intake
+  running now is left as it is loaded.
+- `ops sweep` (issue-loop S30): an open `stall` issue of the logbook closes on its own fresh reading: its queue job reads
+  `done`; its row is gone and its branch's one pull request merged; a step's or landing's pull request ended; or its
+  breaker reads `closed`, uncached. A pull request counts only where its head holds the issue's commit and that of every job still
+  queued on the branch. Every writer's newest subject line must be covered; the title is never read. All else is kept, and
+  a read that fails closes nothing. A writer's note that comes in as an issue closes reopens it (`sweep-owed.json` keeps
+  what is left to check), and an issue that mentions the owner waits out helm's quiet hours. The ingest job runs it after `land`, once an hour, writing only once armed; `lighthouse/sweep-max`
+  (new, 50) caps a pass, and `--dry-run` prints the verdicts anywhere.
+- vendor-github-parity-redo S14: the SessionStart hook (`tool_path.py`) stamps, beside the start folder, the registry's key
+  of the repository it is in (the core's `run_context.start_key`), a real path outside the projects folder. Only a
+  process's first event gives one (`startup`, a `resume` or `fork` with no `prompt_id`): by any other the session has had the disk.
+  Nothing reads it yet (the gh gate's fence, S11). A session start runs one more git, two seconds at most. `tests/hooks.sh`'s
+  `mdfind` case no longer fails on a Mac's bash 3.2, which split its brace into a fourth argument.
+- vendor-github-parity-redo S9: the SessionStart hook (`tool_path.py`) stamps the session's run record through the
+  core's `run_context`: `CLAUDE_PID` when it is the hook's ancestor and Claude Code's session registry lists it with
+  the same start, its unattended marker and its start folder; else nothing, which reads strictest
+  unless a session above it is stamped, whose record it then reads. Nothing reads the record yet (the gh gate, S3). `burst-model` imports the core, so its own gh skips the gate once one is on PATH.
+- `hosts sample` (2026-12-22): a row's `limits` holds the headroom line's own words, `battery`, `swapuse` and `disk`
+  among them, never the defaults `headroom` adds, and the host's `high_slot_below`. `reef` grows no run cap while
+  headroom refuses the host work, and `ops` reads a refusal with no memory reading as the memory unread.
+- `account run-login LABEL -- /PROGRAM ARGS…` (2026-12-22) execs one program with a Claude login's token in
+  `CLAUDE_CODE_OAUTH_TOKEN`, for a runner that starts Claude Code in containers. Closed by default: this host's
+  `lighthouse/login-grant` line (new, live through `regatta limit`; `account login-grant HOST` reads it) must name the
+  login, the program's real path and an end day. The program and its `#!` interpreter, with every folder on their way,
+  must be this user's or root's and writable by nobody else; common shells, interpreters and printers are refused by name; a
+  suite's overrides (HOME, REGATTA_CONFIG, ACCOUNTS_FILE…) are refused; the program's environment is built from nothing,
+  its PATH the program's own folder, then the system folders nobody else could write; the start is judged in an environment cut to a keep list, so
+  no variable of the caller's moves the core, the tenants file or git;
+  each use is a row in `login-run.jsonl`. What stays open is in `bin/account`'s header (`tests/login_run.sh`).
+- `ops_land.owner_of` reads the owner's login through the core's `owner_login` (issue-loop S34); its answer is unchanged.
+- `account pick --no-notes`: a speculative pick logs none of the walk's, lift's or lend's rows, its own-work `starved`
+  refusal still, from the live pick alone (with `--cached`, asked every pass, neither that nor a logged-out row's `claude
+  auth status`; not with `--ship`) (wharf-runs' claim holds the entry from the pick that would say it: queue-root-cause S4). `hosts sample`
+  puts the claim's login holds on the host's row (`login_holds`, from the same `dispatch-queue features` call).
+
+- suite-stop-kill (2026-12-22): a stopped `tests/check.sh` passes only pids to `kill`. A second signal during its
+  cleanup made bash 3.2 pass the suite logs' words instead, and a `-1` among them ended every process of the login (`tests/check_stop.sh`).
+- cr-s2-redo S1 (2026-12-23): `secrets_guard` refuses a session inside a confidential scope four commands that send its
+  text out: `bulletin.py --post`, `knowledge-commit`, `pbcopy`, and `hail` with `--text` or `--file`
+  (`hooks/secrets_out.py`). `fence.log` gains a sixth field, `in`, `out` or `out?`. The log line and the fence's door
+  moved to `hooks/secrets_door.py`; a missing or broken copy of either file costs its own rule alone.
+- `burst`'s spend guard, first of eleven steps (docs/spend-guard-s2-redo-2026-12-22.md, S1): `lib/burst_policy.py` reads
+  which billing account each CI VM belongs to and the reviewed credit, cost and rate figures from `ci-budgets.json`'s
+  `gcp` object. A map fault freezes starts on both accounts, a bad figure is its own account's, and a VM is named as a
+  target only on the map an attended arm recorded, the yard never. Nothing calls it yet: `burst` runs as before, but
+  for a whole number too big for a float where it asks for a number (a price, a ceiling, a time), now refused instead
+  of a traceback.
+- `vendor-hooks profile [--product app|ide]` (agy-kit S3, 2026-12-24): what a person runs before editing in Antigravity's
+  UI, one row per proof, exit 1 on a `FAIL`, 3 on an `owed`. It fails on an entry that is disabled, narrowed, doubled or
+  not current, a hooks file agy skips whole (one handler it refuses, or one wrong type, under any key), a stale or
+  doubled pointer, a home the app does not read, a python3 that cannot run the entry and a guard that does not refuse
+  through it. It takes the UI's own proof from `agy-proof check`, which now says when a trial ran with regatta's global
+  entry off (`profile`: owed). It writes nothing. `check` now fails on a guards entry narrowed to some tools, Codex's
+  too, and on an Antigravity entry `apply` would rewrite: it called both ok. `apply` repairs a number where its entry
+  holds a true or a whole number, which Python calls equal and agy refuses, and keeps an owner's `Enabled: false`, which
+  agy reads as `enabled`.
+- `burst`'s spend guard, S2: `lib/burst_window.py` adds up what each account's VMs cost since a credit reading, each row by
+  the project in its `where`, and keeps apart the time no ledger row and no describe accounts for. A row no account owns,
+  or a ledger that lost rows, gives no amount. Nothing calls it yet, so `burst` runs as before.
+- `burst`'s spend guard, S3: `lib/burst_limits.py` turns the reviewed credit and that spending into each account's floors
+  (drain at 48 hours of peak burn, stop at 24), holds or drains it on missing evidence, a rate or a machine that is not the
+  reviewed one, or a credit reading past its date, projects the monthly ceiling, and says what refuses a start.
+  `load_dated_prices` reads the Spot prices with their time. `ci-budgets.json`'s `gcp` and its accounts take an optional
+  `warn_month_usd`, a warning alone. Nothing calls it yet, so `burst` runs as before.
+- `burst`'s spend guard reads each account's vCPU cap from config (spend-guard-s2-redo S11): `vcpu_cap` in each
+  `gcp.accounts` entry of `ci-budgets.json`, a whole number, in place of 24 on A and 96 on B in the code. One that is
+  missing or does not read is that account's fault, never a default, and a changed one asks for no new record of the
+  map. The 24 vCPUs in one project's region stay fixed. Nothing calls the reader yet.
+- `burst`'s spend guard, S7: `lib/burst_notices.py` folds Google's budget notices into one saved record per billing
+  account: the newest net figure (good for 24 hours), a trip on any net above zero, and a fault for a notice it refuses.
+  A repeated or late delivery changes nothing it should not, a later zero lifts no trip, and only an attended re-arm does.
+  It answers what to save apart from what to acknowledge. Nothing calls it yet, so `burst` runs as before.
+- `agy-proof` (agy-kit S1, 2026-12-23): a scratch project, a logging hook and three prompts that show whether the
+  Antigravity app or IDE on this Mac loads root, project and global rules, takes a SessionStart injection, honours a
+  refused edit and signs a plain commit. The result is recorded against the build that ran it, so an upgrade is owed
+  again (`check`).
+- scope-host-names (2026-12-23): `hookwatch`'s revert branch and its commit name the host as `regatta host-word --own` and
+  `commit-identity` print it, or `hookwatch` (the branch with the host's mark) where the core does not answer.
+
+- `burst`: a queue read where GitHub lists fewer runs in progress than it counts is a partial read, not a failed one: it
+  can start a VM and never drains or stops one. The listings are three seconds apart, as the two part for seconds at
+  each run's start and end; under a full queue most ticks failed on it (the first live day, 2026-12-22). A tick that
+  reads nothing now prints why. The runs' jobs are read with conditional GETs, free where nothing changed: about half
+  of them, on a login whose hourly budget every node shares.
+- memory-refusal-silent (2026-12-22): `health_procmem`'s reading is `top_rows`, which the fleet queue's memory alarm calls too.
+- budgets-walk (2026-12-22): a top-level `"walk": [label, …]` in `lighthouse/budgets.json` names the logins
+  `account pick` tries first, in that order, on every host, in every drain mode and for a ship's pick, so ceilings and
+  walk order change in one file. An order, never a permission: a named primary whose limits do not read waits until
+  every other row was tried, and a pinned ship stays where it is. A bad entry is skipped and said, and doctor names a
+  label no row has and a row labelled `walk`.
+- `burst`, before it is armed: a drain that begins and is given up each time is alarmed after an hour (`drain not
+  finishing: <vm>`), until it goes through, is called off, or its VM is down, held or back at work; before, its VM stayed
+  up and billed with only a printed line. A held VM an earlier drain had only let down is no longer put to drain when its
+  call-off fails, so lifting the hold continues none. The keep-alive begins no drain on a queue read in part. A hold's
+  marks are saved before its ssh, so a tick killed in between leaves no `Restart=no` drop-in that nothing takes off.
+- `health --ff-only` (`lib/health_ff.py`): `gated_dirt` ignores untracked root-level `.merge_file_XXXXXX` git merge
+  leftovers (with or without `sync.py`) without deleting them, while tracked files of that name, nested paths, and
+  other dirt still hold the pass (`tests/health_ff_test.py`; issue [ff-merge-leftovers]).
+
+- checks-ci-only (2026-12-22): the check slots are gone. `reef` moves the run cap alone (a line's old `check=` range is
+  passed over, and `regatta limit set` takes no new one), `hosts` samples no `checks` and `ops` no `check`;
+  `lib/ops_slots.py` is removed. A `check` running under a CI runner still counts as the runner's load.
+- guard-runaway (2026-12-22): `secrets_guard` resolves each worktree once per call instead of once per earlier worktree
+  (a repo with hundreds took it past its 5 s budget on every tool call, so each call waited 5 s and was judged by the
+  text alone), and kills its own child, with the git it waits on, when the budget runs out, where the leftovers
+  kept a busy Mac busy.
+- `account` (`probe_agy`): on macOS when probing a secondary Antigravity row whose `HOME` differs from the caller's,
+  wraps `agy` via `vendorbox.exec_deny` denying `/usr/bin/security` (probing the wall once with `/usr/bin/true`),
+  stopping SecurityAgent keychain dialogs beside `login_road.environment`'s file-storage wall (`tests/login_road.py`).
+
+- Named `account limits` preserves the pending-tenancy refusal instead of reporting a disabled login, so
+  dispatch can wait through a temporary handover even with `--account-pin`. Owner disables remain in force afterward.
+  It answers so with no walk there yet, and on stderr beside `--json`; `run`, `check` and `doctor` name the hold instead
+  of a disabled login, and beside a core from before `node_tenancy_pending` account reads the two markers itself.
+  `env --panel` on a token login and `vscode` name it too, and its fix line says how to lift the hold by hand where no handover will come.
+
+- `account check` names the pending tenancy where the hold left no walk, `account tenant set` no longer blames
+  accounts.json for the hold's closed tenant, and the by-hand way out names node-up's saved walk copy too.
+- Account policy suspends every login while node-up's first tenancy handover remains pending, including rows
+  newly admitted by a failed retry and the overlay walk exposed during configuration. Suspension is separate
+  from desired `enabled` switches, so an owner's disable made before recovery remains in force afterward.
+  The default-login prompt guard recognizes both pending markers before its tenant prefilter can skip policy;
+  an unreadable account registry also retains the independent hold instead of allowing the unlisted login.
+  Pending picks return refusal code 3 before the no-registry fallback, including missing and directory-shaped
+  registries, so a launcher cannot interpret the hold as permission to start with its existing login.
+
+- `lib/scope_console.py` yard resolution now follows the core's one yard rule through
+  `sendlib.yard_alias` (any host with access to the scope, Mac or node, any fence).
+
+- `ops classify`'s pre-check finds `claude` as the core's gate now does (`gate.claude_bin()`: `CLAUDE_BIN`, PATH, then
+  the installer's link in the home folder's `.local/bin`), so a launchd PATH without it no longer holds the queue
+  while the gate would run (evolve-gate-login).
+- issue-loop S22 (`lib/issue_classes.py`, `lib/health_ff.py`, `deadman/README.md`, `beacon/README.md`): `should_mention`
+  and `is_machine_issue` classify logbook titles from S13's shared table (stripping zero-width spaces from `quiet()`ed
+  titles; failing open to mentioning on unclassed titles or an unreadable table, and excluding non-machine labels such as
+  `bug`), `health --ff-only` passes `mention=False` for machine-class titles and matches `quiet()`ed titles on recovery
+  lookup, and the mention rule's READMEs reflect class-based mentions. Class-module path inspection failures keep the
+  alarm's mention too.
+- claim-lines-edges (2026-12-18): `ops land` reads a merged fix's claims in their key form too (`Covers: issue [<key>]`,
+  `Duplicate: issue [<key>] of issue [<lead key>]`, `Left: issue [<key>] — why`), resolving each key through the
+  starter's riders marker on the lead (`Rider: <ref> [<key>]`, every host's record) and the lead's own head, so a
+  claim reaches the desk after a second curation or a landing on another host. Each bug's first line decides it, of
+  any kind (a `Left:` or a malformed claim first takes back a later `Covers:`), by the list right after its keyword,
+  never a ref or key in its why; a key the marker does not map leaves open each rider it gives no key for. An item
+  that carries its own ref (`Left: <ref> [<key>] — why`, pr ready's resolved form) is decided by the ref, never sent
+  through the marker, and a `Covers: … of <any ref>` names nothing. Only the branch's oldest trusted riders marker
+  counts: a newer one, which a build on the machine account could post, adds no rider. The owner's login has one
+  reader, `ops_land.owner_of`, which the lander's size cap shares.
+- pr-desk (`ops prs`): `--round` on our own pull request records the fingerprint at the head it rounded (`head=True`, as
+  `settled()` does for an opted-out one), so putting `needs-agent` back on that head after an owner `--round` at a new
+  head runs no second round or post while a stranger's new word still rounds (issue [pr-desk-round-newhead]).
+- `ops` intake (`bin/ops`, `lib/ops_intake.py`, `lib/ops_land.py`): `extra_repos()` now includes each
+  non-confidential registry repo's `.helloworld/remote` public twin (kind `other`, read-only polling, same
+  cursor rules; repos in any confidential scope are skipped unconditionally regardless of yard, twins spelled like a
+  `repos.json` key are skipped (the logbook and beacon's sink are not: each wins such a key, as before), symlinked or non-GitHub remotes are skipped, and `ops classify`/`ops land`
+  never fetch, label, unlabel, or comment on public twins: any registry repo's `.helloworld/remote` slug read
+  from its clone on this host, a confidential one's on its yard too (off the yard its clone is never opened), judged on the bug's own repo and slug, so a registry key paired with a twin's slug
+  after a repo split stays read-only; a land target's own slug is not judged, as on main). `ops ingest` submits per-repo reads
+  oldest-reconciled first (never-read first, then key), so a repo `INTAKE_DEADLINE` cuts waits about a `RECONCILE`
+  at most, never weeks; a twin whose `.helloworld/remote` one pass cannot read keeps its cursor and open set a
+  `RECONCILE` (judged from the source key its listing recorded, so its source repo turned confidential or fenced drops it at once, its clone unread), so its return writes no second `seen`.
+  `ops intake --check [--json]` (read-only) reports per-repo reconcile age and lists repos whose reconcile age
+  passes `RECONCILE * 2` as stale and `since: None` as unread, a repo the last pass read and found empty excepted
+  (`empty`, its first-pass read stamped as reconciled; exit 0 ok, 1 stale/unread, 3 unreadable). classify judges the
+  slug it fetches from today's registry as well as the row's, before counting a fetch against `CLASSIFY_MAX`.
+- owed-edges (2026-12-18): `secrets_guard.py`'s `DOOR_SHAPES["pickup"]` reads the shared `TOPIC_RE` pattern from
+  `wharf-runs/lib/topicname.py` via `secrets_policy.topic_pattern` instead of compiling its own regex. The pickup door
+  alone is shut when `wharf-runs` is absent, its file raises anything, or `TEXT_ONLY` is active; cases in `tests/hooks.sh`.
+- `account-tokens` reaches a yard node folder's vendor builder (a `<node>-agent-agy` or legacy `-antigravity` row
+  in `wharf-runs/features` or `run-cap`, or a vendor word in the folder's `wants`, `only` or `features`): one target
+  per node and vendor, named by the current row and selected by `--host` or `token_skip_hosts` under either
+  generation (a row spelled on the node's ssh alias too), its tenancy judged under each row the fleet lists (any one
+  refusing holds it), reached over the node's `ssh` alias and `sudo -n -u <vendor> -H` under the node's `logins` fence. A
+  labelled login goes to the builder's `.regatta-logins/<label>/<dir>`, the owner's native row to its native home by
+  `login_road.builder_home` (a same-login file refreshed since the vault copy is kept), as on a Mac builder;
+  `--host <node>` takes the node's builders too, and the node's own user stays skipped as routing only.
+  A folder named for this host (by any of its names) never fences this host's own builder, and a `wharf-runs/ssh` line
+  to its guest is a node under that folder's `logins` fence. Two folders whose names, aliases or `name` files collide
+  each keep their own node and builder, in either sort order, and a `--host` and `--label` that never meet (another
+  vendor's builder) is a fail, never an empty pass.
+- `health --ff-only` (`lib/health_ff.py`): the sweep's own checkout (`common.regatta_root()`, else the cwd) comes
+  first among the candidates and keeps main's 60 s per-call bound alone; the pass has a 120 s budget counted from its
+  start (`PASS_BUDGET`, `HEALTH_FF_BUDGET` for tests; the daily `health` and the scheduled pass take it too), and the
+  repos after the first start only within it, each git call capped to the time left. A repo with under 60 s left is
+  skipped before its fetch or its tree is touched, and settle and merge are never cut by it, so no killed fetch leaves
+  a `tmp_pack` and no killed merge leaves `index.lock` or half a tree. One line names the repos a pass skipped. Each reaches `track()`
+  under the cause it was stuck on, so its clock holds, or as `pass budget` when it had none (a quiet one stays quiet),
+  and alarms after two hours as a failed fetch does; the pass exits 0. Alarm and cleanup calls
+  may run past the budget.
+- ag-refresh-unknown (2026-12-19, logbook #3026): `account limits LABEL --repos-stdin --json [--cached]` reads one repo
+  key or path per line on stdin, evaluates the row's registry, limits, refusal and identity state once, and emits
+  `{input: row}` for every repo, matching single-repo `limits --repo`; `repo_of()` also skips spawning `git` for a
+  path that is not a directory (returning `None` on `OSError` such as `EACCES`/`ENAMETOOLONG`); a repo that raises
+  while judged (a symlink loop's `RuntimeError`) is left out of the batch with one stderr line, never every repo's
+  verdict. `tests/account.sh` cases.
+
+- account-tokens' `--vault-check` (token-login-first-row, 2026-12-19): a read-only probe, allowed unattended, that
+  says whether a token row's vault secret reads and would pass every judge `deliver` makes before its ssh
+  (`token_skip_hosts`, the node and builder logins fences, builder tenancy, one shared `target_refusal`), with no ssh,
+  no write and a 12-character digest prefix, never the token; `yard-node up` asks it before admitting an empty login
+  dir. On a yard node a fixed-home row now takes the node walk row's `home` before the Mac row's own.
+- hosts-row-contended (2026-12-19): `PUT_TIMEOUT` (480 s) stays above `Hosts.put`'s bounded hosts-ref loop
+  (`HOSTS_PUT_BUDGET` + its slowest try, 360 s by the timeouts' sum), and `tests/hosts.sh` asserts that a live host's
+  publication leaves `refs/regatta/queue`, its entries and its retirement register untouched.
+- reef's third sail, `ci=<floor>-<ceiling>` in a host's `lighthouse/reef` line (reef-ci-runners, 2026-12-01): how many
+  of the repo's CI runners a Linux runner host has started, judged on the host's whole load (one fewer while hot, one
+  more while cold and a unit is left to start, one change a host every 19 min, in a turn where run and check take no
+  step bar a shrink while CI's runners made more of the load, a stale unit swapped in to keep its registration), read and moved through wharf's `ci-provider --runner fit` over `wharf/ci-runner-local` (in its own process group; a move
+  answered with no count, a timeout, reads the count again, so a partial stop is never read back as a hand set). A line without
+  it is read and judged as before, and asks nothing of ci-provider.
+
+- size-checks (2026-12-16): `hosts`' queue view skips the value of `--size-why`, wharf-runs' new free-text reason flag,
+  as it does `--note`'s, so a reason that reads `--login-pin` or `--login-prefer` never changes an entry's `pin_login`.
+- account-tokens: `--check` and `--dry-run` print a builder row (a fleet-ssh `<host>-agy` or `-gpt` line, or a legacy `-antigravity` or `-codex` one) whose host
+  matches no node folder under `wharf-runs/nodes/` as `owed` (`!!`, exit 1), naming `wharf-runs/nodes/<name>/{ssh,logins}` as the
+  fix (`<name>` the row's host less its builder suffix and `-agent`, as yard-node names the folder: `newbox` for `newbox-agent-agy`), where it was a quiet `--` skip: that builder never got the walk's first login, so its own walk could not switch to it
+  (agy-node-fence-silent). A builder on this Mac or a `wharf-runs/ssh` peer is no orphan; a deliver pass stays a skip that
+  names the folder. builder-host's agy-logins step and `health` read the builder's own homes, not the Mac's node folders, so
+  they do not see this skip (not changed).
+- `burst-model` (new): the CI runner utilization model, kept to run again. `measure` (utilization from an autoscaler log), `jobs` (suite job run and queue times from GitHub), `replay` and `frontier` (the logged demand against a roster under the `peak` or `age` rule). Its first run (2026-12-18) measured 45% busy, replayed the rule then live at 50%, and chose the oldest-job rule at 8 minutes, 67%. `measure` and `replay` count on different scales (measure's paid adds a tiny runner a VM and guesses 8 a draining one), so the 45% and 50% are not like for like until issue [burst-model-paid-scale]; a replay's figures count logged queue time as work, an upper estimate. Bad input exits 2, named (a VM named twice, a count past any fleet, a flag of nan or inf, an unwritable `jobs --save`, a burst.json VM without `runners`, a log whose read lines have no want lines, an empty roster too, times in epoch ms or ns, a burst.json `runners` that is not a whole number); a series not by the minute replays on a one-minute grid of time-weighted mean demand, so a boot is its own minutes, not a tick, and a 30 s, 61 s or 90 s spacing replays as by the minute; the age rule keeps its last VM while any netted demand is left in the window, as live keeps one while its mean need rounds up (the model nets off-cloud runners before the mean, live after it, so with them online the model drains later); `jobs --save` leaves no empty file when it exits 2; `--roster` never reads REGATTA_CONFIG or the home folder; a mean demand keeps its fraction; `measure` bins a log by the hour it read, so after an autumn fall-back no hour is filed one late; `--rule peak` takes the peak rule's settings as it ran (its start sizing reads queued work, so it over-starts a sustained backlog); work a replay leaves undone counts as `unserved_runner_min` and in the waits.
+- hand-seed-close (2026-12-18): `ops land` closes a hand-seeded fix's own logbook bug on R9's proof, as it closes a
+  lead: a merged pull request of a registry target, by the machine account or the owner, from a `claude/*` branch that
+  is no `bl-bug-` topic, with exactly one `Lead: <ref> [<key>]` line (wharf's `pr ready` writes it) joins its bug
+  when it is an open bug of the logbook on that target whose head's `Key:` is the line's, filed before the merge and
+  followed on no road of its own, and its body has no `Left:` naming that bug. The logbook is keyed as bin/ops keys
+  it (the slug where the registry lists none), and only a target the registry routes to the logbook (its `issues`
+  key) is read: one page of its recently updated pull requests a pass (`hand`), after the followed bugs, with a
+  budget of its own.
+
+- pr-desk (`ops prs`): the opt-out is broader: any label starting `no-agent`, or `no-agent` starting a word anywhere in the description (never inside one: `nano-agent`, `--no-agent`),
+  so `no-agent`, `no-agents`, `no-agent-review` and `no-agent-reviews` all hold; the reply's footer now suggests `no-agent`.
+  Its twin `needs-agent` (a label starting it, or the word in the description) asks for a round on each head of the
+  pull request, our own included, and is never settled as met late; `no-agent` wins where both stand. Taking either
+  label off rounds nothing on our own heads (one not yet answered included); someone else's new words still round. A
+  record keeps the head its fingerprint was hashed at (`fp_sha`) apart from the head the desk last read.
+
+- `burst` decides as the stand-in last ran (2026-12-22), and its drain ends without cutting a job. A drain first keeps
+  every runner unit from restarting (a `Restart=no` runtime drop-in, read back; no drain starts where it does not
+  take), and checks a container for a job and stops its unit in one remote command. A drained VM drops its untagged
+  images before the stop. Draining nodes, and thin ones (fewer runner units up than slots, on the `runner_labels`
+  road), are called back before any start, cheapest `$/runner-hour` first, for a queued job of any age; a start waits
+  until the oldest job has waited `start_wait_s` and `start_gap_s` since the last, and is sized to clear the backlog in
+  that time (`job_min`, `fit_pct`); the drain floor is the window's mean need (`window_mean`). New defaults:
+  `window_min` 15, `min_up_min` 10, `max_start` 2, `calloff` true. A VM its project does not list is skipped and
+  alarmed once (`VM not listed: <vm>`), a region in the new `not_offered` key is never priced or started, and the
+  logged reason names the limit that held a move. `tests/burst_parity.py` gives the same worlds to the stand-in's script.
+- `burst`, from the port's landing review: GitHub's queue is read whole (every page; a busy list short of GitHub's own
+  count is no read) and eight runs at a time under one deadline, capped by the API budget left (a read cut short takes
+  the oldest and the newest queued runs, counts no runner as idle, and may start a VM, never drain or stop one); a job
+  no VM's runner could take starts nothing, and one any runner takes counts; a runner off the VMs that leaves a job it
+  could take queued for 3 min stops counting as idle; the ceiling's projection counts booting VMs; a VM with
+  `usd_per_hour` and no `spot` is refused; a host key is pinned under the ssh block's `HostKeyAlias`; a unit between
+  two jobs reads up. Without `runner_labels`, a drain whose units never read stops at `drain_max_min` on GitHub's
+  word. New alarms: GitHub's API budget unread for 15 min, the queue read only in part for an hour (`queue read in
+  part`), a held VM whose call-off failed, and a VM no drain of which has started for an hour (`drain not started:
+  <vm>`). A drain past the tick's deadline waits a tick instead of cooling; one given up takes its `Restart=no`
+  drop-ins off, and its VM is called back when jobs come though no unit is left up. A held VM's busy runners, and idle
+  light-only ones beside heavy jobs, no longer skew the size of a start.
+- `burst` (`bin/burst`, `lib/burst.py`, `lib/burst_nodes.py`, `lib/burst_live.py`): ported the stand-in `rampctl5.sh`
+  autoscaler rule (as tuned 2026-12-16) into lighthouse's `burst` as Regatta's non-GARM autoscaler for GCE Spot
+  GitHub Actions runners of mixed sizes — peak `need`/`want` over a 30-minute down window with no floor, unserved
+  scale-up with booting/turnover credit, `first_small` small nodes then live Spot `$/runner-hour` divided by family
+  perf (bigger first on ties), dearest-first scale-down (never by busy count, sick first, `min_up_min`, `max_drain`,
+  GitHub API budget gate, failed-drain cooldown), `linux-tiny` guard, per project-region and all-regions CPU quotas,
+  verified guest-attribute SSH host key pinning, safe per-unit SSH drain without killing jobs, non-admin runner table
+  building, live Spot pricing, and `--fixture` dry-run replay matching `rampctl5.sh --dry-run --once`. A VM's
+  `runners` is its runner slots while price and CPU quotas count its machine type's vCPUs; on-demand, highcpu,
+  highmem and custom VMs bill at `usd_per_hour`; a VM running unpriced 15 min drains (a held one stays up) with an
+  alarm of its own (`VM unpriced: <vm>`); drain steps run after the tick's starts, a stop the reread vetoed stays
+  draining, and a step the tick's deadline cut before any ssh answer leaves the unreach clock as it was. `disk_gb` is
+  required again (0 for none); the Spot table is fetched whenever a Spot VM has no `usd_per_hour`; a running VM
+  whose units stay unread over ssh three boot graces is stopped on each tick and alarmed (`units unread: <vm>`),
+  its stop still behind the GitHub reread (a held one is alarmed, never stopped, on a start request's road too); a
+  hold placed during a drain calls the drain off; a stop GCE refuses for 5 min is alarmed (`stop refused: <vm>`); on
+  the `runner_labels` road a keep-alive counts a woken VM's runners connected only a boot grace after its start; an `ops_alias` two VMs share
+  is refused. The old trigger's bars (`min_run_min`, `calm_min`, `calm_for_min`, `drain_min`,
+  `wait_min`, `sustain_s`, `boot_grace_min`, …) are refused: the switch-over writes a new `burst.json`.
+
+- Mac-red custody (2026-12-15): the secrets guard judges interpreter code against each credential file as it was
+  spelled where it was found, as well as its real path, keeping a path as found and adding its lexically normalised
+  form only when it resolves to the same target (never folding `..` across a link for anchor rows, spellings or home
+  prefixes). A config, home or projects dir reached through a link (macOS's `/var` -> `/private/var`, a linked config
+  dir) named a discovered `bot.json` by a longer name in `python3 -c` code that the guard passed, so the comms custody
+  case failed on every Mac since 2026-12-06 while Linux, whose temp dir is no link, stayed green. That block now cleans
+  its fixture up on any exit: its failure had left the suite's `regatta/projects` key pointing at its own projects dir,
+  and about 80 fence and tenant cases after it read as failures of their own.
+  A custody row whose lookup raises (a link chain past `realpath`'s recursion on Python 3.12 and older, a NUL in a
+  Claude or Codex registry home) now drops only itself, as one anchor's failure did before: it had ended the whole hook with no
+  answer, so the custody wall and the vault's were both lost for that call. A failing lookup on a lexically folded
+  sibling (`normpath`) or `HOME` likewise keeps the valid row and its found spelling instead of dropping it or
+  breaking `code_hit`.
+
+- `tests/secrets_budget.py` names its fixture's real folder by `realpath`: under a Mac's linked temp dir
+  (`/var` -> `/private/var`) `tree-user-stall` and `memory-user-stall` compared against a spelling git never prints
+  and failed on every Mac.
+
+- `vendor_hook.in_git_dir()` checks for NUL bytes and lone surrogates explicitly before `os.path.realpath()` (and
+  `_abs()` passes unexpandable `~` paths through to it): Apple's Python 3.9.6 `os.path.realpath()` swallows
+  `ValueError` on NUL and lone-surrogate paths instead of raising, which let both Antigravity `.git`-write guard cases
+  fail open on Macs while passing on Linux Python 3.12+. The surrogate test is `os.fsencode`, so a real
+  Linux name holding a non-UTF-8 byte is still writable.
+
+- `tests/hooks.sh` captures the two plain-tenants `account_guard` checks in `out=$(…)` before `check`, and
+  `tests/parity.sh` assigns its Antigravity JSON payloads to `va` before `check "$(ag|agu …)"`, avoiding
+  macOS bash 3.2 brace expansion of `{…, …}` inside `"$(…)"` (flagged as extra arguments by `check`
+  after `keel-check-empty-ok`).
+
+- `hosts sample` puts `claims` and `claims_pinned` on a builder host's row (vendor-draw-carry): the repo words it may
+  claim from the fleet, from `dispatch-queue claims`, the sample's last call, 25 s at most, on a builder's row whatever
+  its features and on a host whose features name `codex` or `agy`; absent where either list does not read (an older
+  dispatch-queue, an answer that would be partial). A vendor draw counts on a builder only for those repos.
+
+- `tests/login_road.py` verifies with a stateful stub `security` and stub `agy` that repeated macOS quota probes on
+  non-builder native and secondary homes force file token storage and leave no `gemini`/`antigravity` item in the
+  login keychain while keeping the shadow check and builder-keychain road intact (issue [agy-probe-reshadows]).
+
+- spend-guard S4 (`billing-unlink/`): packaged the B-only Cloud Run billing-unlink function (`main.py`,
+  `requirements.txt`, `iam-role.yaml`, `README.md`), default disarmed (`armed: false`: decides, logs structured JSON
+  and alarms with no `updateBillingInfo` call). Validates authenticated Pub/Sub budget notices, schema, currency and
+  finite positive actual `costAmount` (zero and forecast-only notices do nothing); loads exactly two distinct CI-only
+  projects from private config (`UNLINK_CONFIG_FILE` / `UNLINK_CONFIG_JSON`), refusing mixed, changed, shared or yard
+  targets before any write; removes billing and verifies detached state when armed; handles replays (`messageId` and
+  `not_before`), already detached projects, permanent access refusals (no retry loop) and transient retries; specifies
+  the project-scoped custom role (`resourcemanager.projects.get`, `resourcemanager.projects.deleteBillingAssignment`)
+  and 7-step manual recovery runbook, and adds `modules/lighthouse/billing-unlink/` to `autofinish_exclude` and
+  `docs/contract/live.md`. Every positive notice reads both targets' labels, against a nonempty policy that
+  defaults to `spend-guard-role=ci-only`, before any write; a missing or forbidden scope alarms in report-only mode
+  too. A retry pair whose HTTP retry budget for one call passes 60 s is refused, so an armed run's calls usually fit
+  the 540 s timeout (a budget, not a hard limit: the timeout bounds each socket wait, not a whole attempt), and a metadata-server transport failure inside a token refresh retries. The deployment
+  recipe selects the independent host project, enables the two APIs, binds the role, turns on event retries and adds a second alert policy on the service's errors; the
+  recovery runbook says a re-arm inside the tripped budget period trips again. An optional `min_interval_start`,
+  set at re-arm, refuses a late notice from the tripped period whose publish time passes `not_before`, and every
+  record of a parsed notice carries its `publish_time` and `cost_interval_start`, which the re-arm copies; a failed
+  read of the mounted config and, on Cloud Run, a credential lookup that finds no metadata server raise for
+  redelivery, with credentials discovered once per process; the README proves the write grant on a throwaway
+  project before arming. `tests/billing_unlink.sh`.
+
+- `tests/login_road.py` imports the core after fixture setup, so incomplete or unreadable caller configuration
+  cannot abort the synthetic suite before its tests run.
+
+- `account-tokens` delegates `builder_tenancy_refusal` to `regatta`'s `common` module so token delivery and
+  `builder-host` agree on confined-only tenants, open-scope vault-repo confinement, and node `agy-routing`.
+
+- `account` labels reset, cooldown, login-end and Fable probe times with the host's time zone, including the zone
+  at a reset across a daylight-saving change, so fleet refusal lines can be compared between hosts.
+
+- `claude-settings` allows `syncClaudeAiSkills` (JSON boolean only) and `extraKnownMarketplaces`
+  (entries must hold a `source` object, refusing `headers`, `headersHelper` and a URL with
+  credentials in it at any depth so credentials never reach git, an http(s), ws(s) or ftp URL read
+  as Node reads it, so a token after `https:` with no slashes or with backslashes is refused too; a declared entry is
+  merged field by field, so a Mac's own `autoUpdate` stays and is never reported missing, while a
+  field dropped from git leaves the live entry). `declare --remove` of a map prints its names
+  alone, never the values given to it; a list's removal prints the entry it lifts.
+- Token delivery discovers short and legacy builder rows through the core table, retaining each node’s login fence and host exclusions.
+
+- issue-loop S24: the desk closes a rider whose `Where:` names another file when a `Related:` line links it to its
+  lead either way (a `similar` filing's, wharf's todo-md), read by `related_of`, the one reader helm's rider pick
+  takes through `bin/ops`; the starter's marker, the trusted login and every other gate stand.
+
+- account-drain S7 (`bin/account`, `limits`): the drain line's shipped default is `on` (`lighthouse/drain`'s `mode=` column and `DRAIN_DEFAULT`), where it was `advise`. A host with no `lighthouse/drain` line of its own or a `*:` one now lifts week bars by the clock and walks by pressure (own rows first, the primary last, rows refused for tenancy or scope after the allowed ones, so a skip reason is written only for a row judged before the pick). The owner set the live lines to `on` with `regatta limit set --all` on 2026-12-06, so a host carrying that line keeps its behaviour; a host without one (a new node, a config dir the overlay has not written) moves. `off` and `advise` still read as set, and a line that does not read is still `off`.
+- pr-desk S12 (`ops prs`, `lib/ops_prs.py`): a pull request labelled `no-agent-review`, or with the word in its
+  description, is left alone (read as answered, so taking the opt-out away rounds only what comes after; the owner's
+  `--round` or go still rounds), and every reply ends with a footer saying how to opt out. A confidential scope fences the
+  desk on its own yard too, and every repo of a GitHub owner whose listed repos a confidential scope all fences is
+  walled, its unlisted repos included. The watch's queries
+  (the ops host's `prs.json`) become every pull request on the owner's repos and, elsewhere, `involves:` and
+  `review-requested:` for the owner and the machine account (docs/pr-desk-2026-12-14.md).
+- pr-desk S1's landing review (`ops prs`, `lib/ops_prs.py`): a pull request met late is judged from the first read of
+  the queries that found it (`ops-prs.json`'s `queries`), so a query added months on rounds no settled thread, and one
+  a pass missed (search lag, a query that did not read) still rounds; a refused post keeps the paid reply and the next
+  pass posts it (`post-failed`, `posted-kept` rows), never a second round; a failure every round shares (a `claude`
+  not on the job's PATH, a usage limit or login error, the CLI not starting) holds the pass with one line, spending no
+  pull request's tries; a reply is cut under GitHub's body limit, and says so. A kept reply posts with the trust the
+  pass judges then, survives an unarmed pass, gives up after three refused posts (`post-gave-up`), and is dropped with
+  a line and a `kept-dropped` row when the thread moved, it landed after all, one of ours answered by hand since its
+  round, or the owner's `--round` or go round has paid for the answer that replaces it (a held one leaves it owed);
+  only the CLI's account-wide errors hold the pass (any "You've hit your … limit": 5-hour, weekly, a model's, spend),
+  and a round held 36 passes on one fingerprint counts as a failed one. The suite brings its own stand-in `claude`.
+  `tests/ops_prs.sh`.
+
+- Queue no-eat S10: `hosts` carries a running queue job's uncertainty flag and unseen age to the board.
+
+- `burst tick` runs in the armed minute desk job: configured cloud VMs start by price efficiency and stop after
+  draining, with a monthly ledger/ceiling, budget alarms through helm, and pinned SSH
+  alias address refresh. Failed Spot starts yield to the next tier; unread state/spend holds starts and enforces
+  ceiling stops. `burst arm [--off|--check]`, `status` and `log` expose the switch, spend and moves.
+  The tick judges by the overflow pass's fresh `ci-overflow-reading.json` on the same host, else reads GitHub;
+  one live reread serves a tick's normal stops, none starts past the tick's 110 s, a start so held is no
+  keep-alive attempt, and every alarm follows the moves and the saved roster and state while 65 s remain before
+  ops' kill (the reads', a failed start's and an incomplete keep-alive's queued in the state); a ledger that does not write holds starts and alarms, its rows counted from the state. A whole last
+  ledger line that parses but lacks its newline gets it and is judged as any row; only a torn fragment is cut. A VM the config gains is billed as installation bills it (in `burst plan` too), a renamed one keeps its bill.
+  The owner's ramp (2026-12-14): a start round brings a VM for every 8 queued jobs, at most 4 (`node_runners`,
+  `starts_max`). A drain waits for an empty queue for 10 minutes and a VM up 20, takes the VM with the fewest busy
+  runners, and runs one VM at a time down to none. A drained VM stops once GitHub reads its runners offline
+  and its own units read none running, or past `drain_max_min` (50) on GitHub reading every runner offline and none
+  busy, its units unread or still up; a runner still online keeps it. Past the bar either way files a `bug` alarm,
+  "drain stuck: <vm>", naming what was read, and a drain past the bar holds no other. A queue calls a drain off. Each start and stop row logs the queue and the VM's busy runners, the
+  ceiling's and the unread state's stops included. `node_runners` and `starts_max` are common bars: a VM's own is
+  refused. The shared reading is taken by the publishing repo's folder key, never the GitHub slug's name. A VM
+  renamed while burst is off keeps its bill at the re-arm. `describe` waits 30 s (starts and stops 15); `status`,
+  `plan` and `tick --dry-run` leave a ledger append in flight out, and `plan` screens a state that does not read.
+  `plan` and the dry tick take the shared reading as the live tick does, units included; it is taken while under
+  85 s old (the judge's 90 less 5), not 60. The describes run in one wave of up to 16, and one a sqlite "database
+  is locked" refused is asked again once. A VM stopped as dead whose stop did not take is stopped again, never kept
+  awake by a queue; a failed move's exit 1 outlasts a later hold; a stuck drain's alarm settles once the VM reads
+  stopped, so the next stuck drain files again; an ssh address pending 15 minutes files `ssh address pending: <vm>`;
+  an unread burst config alarms disarmed too. `burst arm` finds the overflow job under install.sh's
+  `LIGHTHOUSE_LABEL`/`LIGHTHOUSE_LAUNCH_DIR`, or any plist that is the desk's `ops overflow`, and on Linux refuses a
+  timer whose ops has no burst tick.
+
+- pr-desk S11 (`ops prs`, `lib/ops_prs.py`): the fix road. The round also answers `fix_wanted` and `fix_brief`; a wanted
+  fix is seeded on a branch from main (`pickup seed --no-start`, the round's words quoted under the desk's own `Task:`,
+  within pickup's caps; someone else's head fetched pinned to the SHA the round read) and dispatched unattended and
+  unpinned, when the author and everyone on the thread is trusted, or on the owner's go: an assignment of the machine
+  account by one of ours other than the machine, read from the issue's events. A go not yet spent rounds at once past
+  the cooldown and is spent by that round; it stands only with no untrusted word after it and, for an untrusted
+  author, the head the desk last read. One fix in flight per pull request (its branch still on GitHub, a failed read
+  counting as in flight); nothing is kept between rounds or retried. The reply carries a line saying what became of
+  the fix (started, seeded and waiting, in flight, or which assignment starts it). Labels none: the first build's
+  `desk:go` and `desk:wants-go` are gone with its kept briefs and retries (D4: A). `tests/ops_prs.sh`.
+
+- issue-loop S23: `ops land` closes each bug a lead's merged pull request names `Covers:` (completed) or `Duplicate:
+  <ref> of <lead>` (duplicate, its comment naming the lead) on the lead's own proof, each with its own comment and read
+  back, and watches it for a reopen as the lead is; only one the starter's marker on the lead lists (the seed branch's,
+  the machine account's or the owner's), an open bug of the lead's logbook and target whose `Where:` names the lead's
+  file, at most `helm/bug-group-max`. The lead closes after every named ref is settled; an unread rider, marker or cap
+  waits for the next pass, and a rider entry that ended with no attempt may ride. `ops`' `where_files` is the one
+  reader of a head's files (file-like words only), and `read_group_max` the one reader of the cap (ASCII digits).
+- ci-solid S8: deadman accepts per-yard silence limits; a CI desk yard can use ten minutes while existing yards retain their limits. A deployed override uses a minute cron, status reports each override, and a bad limit map never stops a ping (build and deploy refuse it).
+- pr-desk S1 (`ops prs`, `lib/ops_prs.py`, `docs/pr-desk-2026-12-14.md`): the desk's pull-request round, run after
+  `ops land` in the 10-minute ingest job while `lighthouse/prs.json` exists (lock-free `--dry-run` and the owner's
+  attended `--round URL` in a session). Each open pull request a query finds gets one read-only `claude -p` round on
+  the gate row `lighthouse.pr-triage` (`--tools ""`) when outside activity moved after the baseline pass (`when_off:
+  skip` or gate errors hold without spending the 3-try fingerprint cap `round-gave-up`); the pass refuses when the
+  registry lacks `machine_account` or `gh` is signed in outside our logins (logins stripped of whitespace and a
+  leading `@`), and logs unarmed `would-round` rows once per fingerprint until a live pass clears them. Armed, the desk
+  posts the reply as the machine account (once per fingerprint on ordinary passes, always on `--round URL`); an
+  untrusted author's APPROVE or REQUEST_CHANGES posts as COMMENT. It labels nothing and merges nothing; the fix road
+  is S11, above, split out after the first build's review loop kept growing (the owner's D4: A).
+  `tests/ops_prs.sh`.
+
+- test-env S1: `account-tokens` skips ephemeral trial nodes (`wharf-runs/nodes/<name>/ephemeral`) during a fleet-wide pass and reaches one only when `--host` names it; a `regatta/fleet-ssh` builder on such a node (by its name or alias, as its fence is matched) is left out alike.
+- agy-fence-domain (2026-12-14): `account`'s Antigravity home log (`cli.log`, `log/cli-*.log`, `logs/agy.log`)
+  refuses a row only while it is the newest evidence of the home's login. A node's agy home kept a week-old `cli.log`
+  naming the login whose sign-in file had once been copied in; every failed live probe (one 8 s try under dispatch-rc's
+  refresh) fell back to it and refused the row "agy is signed in as <the other>", though a probe moments later read the
+  row's own address. The log now yields (`_agy_log_outdated`) to a cached probe of the home naming the row's login
+  sampled after it, in the failed probe's fallback and Orca's card (`_orca_mm`) and the `--cached` read (`_agy_log_mm`).
+  The home's sign-in file never outdates it: agy saves each refreshed token back into that file while runs log
+  elsewhere, so its mtime is no evidence of a new login (the landing's review). With no such cache the log refuses.
+
+- `account-tokens`: optional per-row `token_skip_hosts` preserves a host's own OAuth sign-in,
+  skipping delivery, check and dry-run there before reading its home. Host names match without
+  case: a Mac by its own name or LocalHostName (the name `account` uses), a node by its folder,
+  configured name or guest identity, locally as well as remotely, and a builder user by its own
+  name or its host's. Malformed policies and unreadable node identities refuse the row.
+  `account` judges a row on its excluded host as an OAuth login: check, doctor and setup owe no
+  token there, and a lapsed sign-in's fix is `claude auth login`, never a delivery, while the
+  OAuth identity and health checks stay.
+
+- `hosts`' park word: a `merge-conflict` park whose wake is set reads "conflicts with main" (queue-no-eat
+  S11); past its wakes it reads as any job park.
+- `ops`: the open `ops:auto` PR count skips a registry owner GitHub's search will not search for the
+  machine account (HTTP 422, "cannot be searched") as 0, rather than reading the whole count as unread,
+  which had refused every rung-1 bug on the `max_open_auto_prs` cap; another 422, any other refusal and a
+  registry with no owner searched still read unread. The check slots' read moves to `lib/ops_slots.py`,
+  keeping `bin/ops` under quality's giant line.
+- node-sweep-starved (2026-12-13): `hosts sample --put --refresh` bounds its `hosts-sample.lock` wait to
+  `REFRESH_LOCK_WAIT` (20 s, env `HOSTS_LOCK_WAIT`) instead of stacking behind an overrun sampler for 8 min,
+  releases the lock before detached `reef_soon`/`reread_soon` helpers, and kills timed-out peer descendants in
+  `hosts.run()` while staying in `hosts`'s process group so an outer sweep timeout stops the whole tree.
+  `health_ff.py --scheduled` lowers its CPU and I/O priority on Linux nodes.
+
+- Scoped facts and health resolve yards through helm's node-aware alias reader, including authorized
+  shared guests; an unresolved configured yard remains unread. The 150-second budget also bounds
+  local commands and Git membership reads, retaining completed rows on expiry. Login rows require
+  a nonempty label and well-formed supplied limits before sanitization (a null `limits` is account's own
+  "no reading"). Peer regression baselines refresh after the fixture's queue-ID change and keep timestamps fixed.
+- token-store: the login registry is the one store of every account token a tool may use. Claude logins stay its
+  `accounts` rows; any other token (a GitHub fine-grained token, an Atlassian key) is one entry of a new top-level
+  `tokens` list — `name`, `provider`, `token_secret` (`<file>:<KEY>` in `_secrets`), optional `env`, `scope`,
+  `expires` (ISO date), `enabled` (true or false; any other value refuses the token) — kept apart from the rows so pick, limits, doctor, the guards and
+  account-tokens' delivery never meet a row that is no login (no host delivery for these: a tool resolves its token
+  where it runs). `lib/tokenstore.py` resolves a name through account-tokens' own `resolve_secret` (one parser) and
+  never prints, logs or puts a value on a command line. `account tokens [NAME] [--check] [--json]` lists names,
+  providers, scope and expiry, never a value (`--check` reads each secret and drops it). A missing, unreadable,
+  disabled or expired token is a refusal naming the key and the `_secrets` file (a disabled one, the registry); one ending
+  within 14 days runs with a warning on stderr. For the runner's follow-up branch, the call:
+  from a shell, `<checkout>/modules/lighthouse/bin/account run-with <name>:<ENV> [<name>:<ENV>…] -- <cmd> [args…]`
+  (a bare `<name>` fills its entry's `env`; exit 2 on a refusal, 127 when the command does not start, else the
+  command's own; `env`, `printenv`, `echo` and the like are refused as commands, an accident's guard: a child
+  handed a token can still print it); from Python,
+  `sys.path.append(f"{checkout}/modules/lighthouse/lib"); import tokenstore;
+  env = tokenstore.token_env(["<name>:GH_TOKEN"])` then `subprocess.run(cmd, env=env)`, catching
+  `tokenstore.Refused` (all or nothing, an unreadable registry or vault included; the caller's import path and
+  module names are left as they were; `<checkout>` is the main checkout the config dir's `home` file names).
+  From the landing review: `expires` is absent, a `YYYY-MM-DD` string, or refused, the same verdict on every Python, and a
+  token works through that day in UTC; a token may not go into a variable a command reads as a path or a setting
+  (HOME, PATH, TMPDIR, BASH_ENV and the like, or a name under a prefix such as `GIT_`, `LD_`, `NODE_` or `PYTHON`
+  unless it ends `_TOKEN`, `_KEY`, `_SECRET` or `_PASSWORD`, as `NODE_AUTH_TOKEN` does, bar git's two key paths); a
+  registry other than
+  the config dir's own with no `SECRETS_DIR` is refused, so a fixture reads the live vault only when `SECRETS_DIR`
+  names it; a secret is read in a child process for 20 s at most, then refused, since a vault on a synced drive may
+  never answer an app without the grant, and is not tried again for a minute within one Python process (each `account run-with` is
+  a fresh process, so a fresh 20 s try); the paths follow the environment at each call; the command
+  run-with starts gets SIGPIPE's default back; `account tokens NAME --json` lists a disabled or malformed entry
+  rather than printing nothing; a malformed `env` or a `token_secret` (or `env`) whose file or key starts with a known
+  token prefix (`gh[pousr]_`, `github_pat_`, `ATATT`, `sk-`) is refused and left out of listings and refusals, never
+  echoed; only a missing secret file or missing/empty key asks the owner to add it by hand (an unreadable file is
+  reported as unread). The Python road prints no expiry warning itself: `tokenstore.warnings(specs)` gives the lines
+  `account run-with` prints. From the second landing review: a field a listing prints is printed only once it
+  validates, and a name, provider, scope or expires holding a vendor token's prefix anywhere a word starts
+  (`GH_TOKEN=ghp_…`, a leading space, `token:ghp_…`, a string inside a list or an object; a name or provider of
+  the name's own shape, such as `openai-sk-admin`, is judged by its start as `env` and `token_secret` are) is
+  refused, never echoed, whichever problem is named first, and a name that does not validate is refused naming its
+  problem when asked for by its text (a bad `expires` or
+  `enabled` is named without its text); a vault file that is no UTF-8 text is refused as such, never with the
+  decoder's byte of the file; every `<scheme>_proxy` in any case and the JVM's option variables join the reserved
+  ones; every entry of a name given twice is refused, the first too; `token_env` keeps no value read before a later
+  refusal, nor `run_with` after an exec that fails; `run_with` from a worker thread leaves the signals as they are.
+
+- Scoped peers are the hosts the scope names (its yard and berths, else its repos' `hosts`), never the whole
+  fleet: a builder login or another scope's node never hears the scope's name, and a peer with no member clone
+  is left out rather than read unread (a clone a glob entry takes counts as a member, found by the core's own
+  `entry_takes` at any depth, dot-named folders included, once no listed member is here; a members folder that will
+  not list, a member behind a link or under a folder that will not open reads unread, and a peer's reply nested too
+  deep for JSON is unread too). A peer collects within
+  its caller's ssh call, less a 15-second margin (its connect, start-up and print), the yard first; only this
+  scope's, the fleet's or an unnamed broken queue store marks its queue unread; the peer bootstrap reads `home`
+  as the core does.
+- Scope-console facts retain failed or malformed login reads as unread, including after a peer
+  merge; healthy runs and queue entries remain available beside the unread source.
+- `publish` and `drive-limits` stalled-probe regressions allow healthy lookups 2 seconds to answer
+  on a loaded runner; the linked-config case retains its 15-second outer timeout.
+- `hosts`: a park of class `handback` reads "handed back: waits for its cause", never "parked for a person": the
+  queue's sweep wakes it once its cause is gone (park-prevention S4).
+- `scratch_allow` removes only Git's terminating newline from the worktree root,
+  preserving trailing whitespace and keeping trimmed sibling paths outside its allowance.
+  It reads Git's answer as bytes (`os.fsdecode` after one `\n`): text mode had turned a
+  root's own trailing `\r\n` into `\n`, trimming the root to its sibling's name. A regular
+  file with a second hard link gets no answer (a uv venv's files share the cache's bytes on
+  ext4), and a git root that is the home folder or holds it is no worktree.
+
+- `scratch_allow` consumes printf `%s` and `%%` as complete format tokens, preserves
+  success-gated pipelines after `cd`, and distinguishes reverse ordering (`sort -r`,
+  `ls -r`) from recursive operations. Writes can use scratch-folder participation
+  from any stage of their own pipeline; sequential groups cannot borrow it.
+
+- `scratch_allow` validates the implicit current-directory operand of operandless `ls`
+  calls. Recursive listings of the worktree defer to normal permissions; listings inside
+  the scratch folder retain their allowance, and protected cwd components stay closed.
+
+- Scope console S2: `hosts --json --scope NAME` reads only that confidential scope's runs, queue and
+  login windows, inside the scope, including authorized peer reads; missing readers stay unread.
+  Daily health checks document ages and Team receipts by scope marker, reporting stale documents
+  and published pages left without their valid `sheep` block.
+- `secrets_guard`'s child sends its verdict before its fence.log line, and the parent keeps a verdict it has
+  read until the child exits or the budget ends: a logging stall never turns a decided deny into the text-only
+  fallback (which compared a path's text with the fence's real-path forms, so a path through a link, a Mac's
+  `/var/folders`, passed). The vault folders the Drive glob finds and atlas's vault (recorded before the walls for a
+  vendor call) reach the fallback too. The budget and the relay move to `secrets_policy.py`, loaded before the
+  fork. tests/secrets_budget.py builds its root through a link; hooks.sh stalls past the budget with a mounted
+  Drive and an atlas vault. Every small policy file (accounts, the guarded dirs, the projects folder) is read
+  before the Drive glob; past the budget the fence's retained real-path forms are joined by their text forms, a
+  walker's word no longer counts as a walked folder, and a bulletin path counts as there; the parent closes the
+  pipe when it gives up, so a late child logs nothing. Cases: secrets_budget's `*-user-stall` (retention) and
+  `*-glob-stall`.
+
+- `quiet-account --self [--check]` disables eleven per-user Apple indexing and knowledge agents
+  without sudo or logging out. `--fleet [--check]` sends the script over ssh to the overlay's
+  `lighthouse/quiet-logins`, including Macs with no checkout; unreachable aliases do not stop
+  the run, and each alias is bounded (`QUIET_SSH_TIMEOUT`, 120 s) so a wedged host reads
+  unreachable rather than stalling it. Both `=> disabled` and the older `=> true` read as off. Daily
+  `health` reapplies it and posts once for settings still owed (`HEALTH_QUIET=off`
+  skips it). Volume indexing remains the owner's separate `mdutil` step.
+
+- agy-two-logins S2: account-tokens names a builder's home for a row through the core's `login_road.builder_home`,
+  the rule builder-host reports by; login_road's cases run three agy rows, the first refused at 71% of its own 70%
+  week bar and run at 69%.
+
+- The shared core finder retains `REGATTA_HOME` pointing at an installed core and ignores malformed plugin rows without losing later valid installs. Newer suites use the shared helpers while keeping their output variants.
+
+- `secrets_guard` retains completed worktree discovery, fence roots and user-home expansions through timeout.
+  Confidential external worktrees and linked memory stay closed if logging stalls; fallback never repeats
+  `~user` database lookups. The missing-core connector fixture now copies both guard helpers.
+
+- `secrets_guard` sends completed policy reads through its verdict pipe and uses only those snapshots and
+  literal rules after a timeout. The parent never retries registry discovery or fence logging; tests stall
+  the registry reads and logging directory themselves, including a configured home retained from policy.
+  The local helper import now declares its required path load to the quality gate.
+
+- `secrets_guard` keeps the NAS `.env` rules active when no Drive secrets folder is mounted: Read, Edit and Bash
+  still refuse those names without looking up the NAS path. `.env.example`, link removal and ordinary paths
+  keep their previous verdicts. Regression cases run with filesystem lookups trapped.
+- The guard's pure shell parser moves unchanged into `hooks/secrets_shell.py`, loaded inside its existing
+  budget. This keeps `secrets_guard.py` below the quality gate's 3,000-line limit; the vendor fixture carries
+  the helper beside the guard.
+
+- `publish` classifies failures reading source descriptor metadata as source errors, both before
+  and after streaming. Fault-injection regressions verify no new queue entries, unchanged older
+  entries, temporary-file cleanup and delivery of subsequent healthy files to both destinations.
+
+- `publish` defers queue changes until destination attempts finish and the source passes its
+  final check. A late source-read failure or replacement creates no retry entry and leaves older
+  entries unchanged; source failures are reported for both destinations. Regressions combine
+  NAS downtime with read failure, replacement and final identity failure, with and without an
+  existing retry entry.
+
+- `account pick` accepts `week_lend_finish_hard_max` in registry rules and budgets.json: a receipted finish uses
+  that lend bar, including overdraw and held room, while builds and limits keep the plain bar. Invalid values
+  fall back to the plain lend bar; finish ceilings and routing fences still apply.
+
+- `scratch_allow` requires exact resolved containment, including copy destination names and
+  implicit children, instead of relying on the deny fence's macOS case folding. Protected
+  components are checked in the original absolute pathname as well as resolved spellings,
+  so a parent symlink cannot hide them.
+
+- `scratch_allow` defers removals before later commands or inside pipelines, validates copy
+  destinations by their own name as well as their target, and treats `sort -o` and `uniq`'s
+  output operand as writes requiring scratch-folder use in that command or pipeline.
+
+- `scratch_allow` defers recursive copies, directory transfers, symlink moves and directory
+  diffs to normal permission checks. A copy or move cannot install nested links under a new
+  name before a later segment uses it, and `diff` cannot follow an unchecked implicit child.
+  File moves check implicit destination children as copies do; ordinary file work still passes.
+
+- `publish` retains the source and fails if its identity or streamed digest changes between destination
+  copies; a move verifies its identity and digest again before deletion. Destination configuration bounds
+  target inspection while accepting both folder symlinks and symlinks to files containing paths. An unanswered
+  lookup counts as down without a second wait. Regression cases cover replacements, in-place rewrites,
+  equal metadata with different digests, both link forms, and stalled target inspection.
+
+- `account vscode` makes a token login's profile too (vscode-token-profiles): its panel starts through the new
+  `bin/vscode-claude` (the extension's `claudeCode.claudeProcessWrapper`), which reads the login's `.oauth-token` at
+  each start, so a token login no longer has to run in a Terminal. Doctor's profile check and tenant ties count a
+  token login's profile once it has the wrapper, and the guard's way in names that profile; a stale tie to a token
+  login's profile is now fixed by `account vscode`, not the Default profile. On a Mac with VS Code, doctor asks once
+  for `account vscode <label>` per existing token login (orca-sync makes a profile only at a login's first sync), and
+  a profile whose wrapper path no longer starts (a removed worktree's copy) is no longer counted as ready.
+
+- `scratch_allow`: a Bash PreToolUse hook approves simple file work (cat, cp, ls, mkdir,
+  redirects, pipes and the like) once every named path resolves inside this session's own
+  scratch folder or current worktree, at least one in the folder. It reads the leading `S=`,
+  `V=`, `SP=` and `d=` assignments the permission prompts showed, computes the folder for Claude
+  Code 2.1.339's layout and the older one (the payload names none), and proves the command by a
+  small raw-text grammar, since the Bash tool's zsh reads comments, quoted assignments, `$'…'`,
+  `$S:h`, `=cmd` and `<->` otherwise than a lenient tokenizer. It stays silent on outside paths,
+  symlink escapes, substitutions, traversal, interpreters, long options, the worktree's `.git`
+  and `.claude` in any case, rm, rmdir and mv outside the folder, plan mode and unsandboxed
+  calls. It never denies; deny rules and parallel deny hooks keep precedence. The plugin wires
+  Bash only; an overlay wires it into login settings through its installer, and until it does
+  only a plugin install runs it (`tests/scratch_allow.sh`).
+- code-quality S6: unified `lib/find_core.py` to `modules/regatta/templates/find_core.py`, migrated identical test helpers to `modules/regatta/tests/lib/suite.sh`, and documented `mac_setup.sh` and `parity.sh`'s `check()` variants.
+- `health` skips macOS's PID 0 `kernel_task` row in the process-memory snapshot, preserving other processes'
+  footprint alarms and restart advice instead of marking a valid snapshot blind.
+
+- `account-tokens` reads a builder line whose alias carries no user (an ssh-config alias) through `ssh -G`, which
+  connects nowhere, and matches a peer Mac's builder by its host's name; a `*-<vendor>` line it still cannot read is
+  printed as skipped. Where a builder is comes from the line's host part, never ssh's resolved HostName, and a
+  builder takes a login only as builder-host's own rule lets it take that login's work: no tenants written passes,
+  another tenant's login than the vault owner's never goes, a confined login only where its confinement holds the
+  builder's open repos (a tenancy that does not read, no vault key or two owners refuse).
+  A remote agent's write refusal is its JSON answer, not a traceback. A parked Claude token row is no longer refreshed until it is unparked (`account-tokens --label`).
+
+- `account-tokens` skips a node's own user for a Codex or Antigravity row (routing only there; the node's builder
+  user holds the sign-in), from the owner's Mac and on the node itself, its walk row's home left alone, names a builder by its alias's user (`<vendor>@host`) whatever its host is called, and
+  takes a Drive link it may not open with no readable copy, or an entry whose address is there and empty, as an
+  unknown login: an agy row then fails rather than deliver.
+
+- `health` adds a daily process-memory watch beside kalloc: macOS `top` footprint (including compressed/swapped memory),
+  warn at 4 GiB and alarm at 8 GiB, configurable through `lighthouse/procmem-warn-gb` and `lighthouse/procmem-alarm-gb`.
+  Logs process names/pids and informational swap used/total; stable alarms and blind reads post once under separate
+  records, warn retains an alarm and a clean reading clears it. Commands are bounded; restart advice never runs a
+  restart. `HEALTH_PROCMEM=off` disables it; Linux is quietly n/a because RSS measures something different.
+
+- `account`: a token row's Fable room is read, no longer refused as unknown (fable-room-token). Its get_usage answers no
+  `limits[]` and its haiku headers name no Fable window, so `pick --room fable` (on a row judge would run), a ship's pick
+  and the new `limits --room fable` read it by one minimal call of the `fable` alias: answered as Fable, the room is open;
+  refused for the model (`model_not_found`, 403, 404), its plan lacks Fable (lasting); refused for limits, Fable's week
+  reads 100 % until the refusal's reset (it waits). The answer stands an hour in `<home>/fable-probe.json`, stamped with
+  its seat, an unclassified one 10 min before another call; `--cached` readers, doctor and plain `limits` read it and never
+  call, and no other row calls. `limits` shows the source: "fable: yes (probed 21:02, allowed)".
+  `seven_day_overage_included` is not read as Fable's week: what it measures is not known.
+
+- `hosts`' queue view names built work (the queue row's `shown_built`) `built: its landing takes it` and counts it as
+  `built`, apart from `parked`, in its text line too (park-prevention S5: built work is no person's park).
+- health (red-main-card, the 11-30 sitting's D3-A parts 2-3): a failure line advising `bootstrap.sh --hooks` is
+  run once and the check rechecked, `healed` printed only on a green recheck (`--config` is named, never run: from
+  launchd it would drop Drive links and write the config table, so it stays sync.py's guarded road); a red check
+  of a host-state fault class (advised `--hooks` or `--config`; never main's own content, red on every host)
+  withholds `host-config` in health's own veto (`health-features.json`), so a repo whose check declares that need
+  skips the host until a green pass empties it; health writes no features line and no live limit. The full pass
+  reruns each open main-red card's command on main under the card's login and mode (wharf-runs' `main_red.py refresh`).
+
+- `ops` no longer counts "a gated path" as a held class of an issue (the owner, 2026-12-05): a fix to a path on
+  `autofinish_exclude` lands unattended as any other.
+- `hosts`' park word reads a park's wake (park-prevention S2): a `ci` park "waits for its CI", and "waits for an
+  answer" only where an answer wakes it (a vendor `ask` hold has no wake: "parked for a person").
+- `account-tokens` fences a vendor builder on a yard node by that node's logins file (named `<node>-<vendor>`, or
+  reached through the node's alias or host), and delivers a builder's Antigravity row to a home it reads: its
+  native home for the owner's native row, else `.regatta-logins/<label>/.gemini` under its home folder. An agy row whose logins file
+  exists and does not read fails rather than deliver past the identity check. `probe_agy` takes a Mac builder's
+  own builder keychain as its native home's sign-in, never as a shadow; the secrets guard names each own home's
+  `.regatta-logins/*/.gemini` sign-ins and hooks without a registry.
+
+- `account-tokens` resolves expected emails in account's source order: a Drive link outside claude-host uses
+  only its local copy; otherwise the file precedes its copy. Missing labels fall through, including with
+  `ACCOUNT_LOGINS`, and the lookup reuses account's bounded Drive reader without updating cached metadata.
+
+- Antigravity routing metadata includes opaque row and expected-email references for builder authorization.
+  Login-road probe fixtures cover both platform selectors and mock keychain metadata; public fixture paths
+  avoid a literal home-path spelling.
+
+- Login-road shares vendor login facts with probes, delivery and build homes. Antigravity and Codex rows with
+  separate homes can be enabled and picked independently; Orca's unnamed agy card stays at the native home.
+  `account-tokens` delivers complete agy sign-in JSON to owners, peers, fenced nodes and vendor builders, retaining
+  unattended-write refusal. Codex ChatGPT sign-ins stay per host because refresh rotates the auth bundle.
+  Custom registry homes keep their credential files under the existing secrets guard, and vendor-hooks discovers
+  every registered Antigravity home beside the native one.
+
+- `hosts sample` puts `lookout` on the host's row: whether this host's keel lookout acts (`keel lookout armed`'s
+  `live`): true armed with a pass within the hour, false disarmed, null armed with no recent pass (a Mac just awake)
+  or when keel does not answer. keel's host rule acts for a branch's run host only where the row says false, and
+  hands the event to it otherwise (lookout-dead-host).
+- Mail custody guards include temporary client/token files in discovery and literal rules, for shared and confidential storage. Anchor Grep checks strip initial UTF-8 BOMs before detecting ignore-file negations, matching ripgrep; the existing denial matrix also covers temporary files and BOM-prefixed `.ignore`/`.rgignore` rules.
+- `drain plan --json` carries the backlog's room beside the plan (account-drain S6), never published: per account the
+  week points its drain line leaves unspent at its recorded burn, the fleet's committed builds counted (a lend row only
+  its held room, in its last 48 h), 0 for the primary, a report row, a registry `rules.drain` or `rules.overdraw`
+  present and not true, a routing login the tenants file confines, a login whose last probe reached no first turn
+  (ops' weeks row and `drain record` carry `confined` and `probe` from `account limits --json`) and a row the desk read
+  as not eligible, null where a figure does not read; `slack` sums it per provider.
+- `account-tokens`, `account`, `orca-claude`: `"via": "orca"` Claude rows may carry `"token_secret"`. `account-tokens`
+  resolves each host's target dir where it lives — on this Mac and peer Macs, `.claude/account-orca.json`'s Orca profile
+  home (skipping Macs without the login in Orca on unscoped runs, and never creating a missing Orca dir or running
+  `account add`); on fenced yard nodes (over ssh or `--local`), the node walk's `home` under `wharf-runs/node/logins`
+  with `link-logins` — and `--check` and `--dry-run` report each host's dir or why it has none without sending secret
+  bytes. While a `token_secret` row's `.oauth-token` is owed on a real dir, `account` falls back to the dir's own OAuth
+  sign-in (with the login guard enforced and `account check` flagging `.oauth-token` owed) so sessions keep starting
+  between the registry edit and delivery. `account doctor` and `allowed` omit VS Code profile expectations for token and
+  fallback-token logins (flagging stale tied profiles), and `orca-claude` refuses `--remote-control` and `--chrome` in a
+  token-only tenant's or scope's repo in one plain line naming the inference-only limit (`tests/account.sh`,
+  `tests/orca-claude.sh`).
+- Discord rig S2 review: credential file walls judge whole interpreter code as text, including comments, f-strings, Node regexes and template expressions. Discovered paths and their home-relative spellings refuse as substrings; code punctuation ends literal paths without widening shell matching. Spaced-root cases cover command-line code and heredocs; file tools and shell verbs still allow neighbouring files.
+- Discord rig S2: the secrets guard closes `discord-rig/bot.json` in configured and native config dirs, and the channel plugin's `.env` in Claude homes or `DISCORD_STATE_DIR`. Existing credential denials and neighbouring-file allowances run beside the new cases, including all three CLIs' payloads.
+- parity_rules.py's gh row (runs-gh-split S2): its allow case is `gh pr view 12`, which an unattended vendor run now
+  reads through checkpoint's words road, beside `gh pr merge 12` still denied on every road.
+- `tests/check.sh` (`ci-solid` S2, R16): when `LIGHTHOUSE_CHECK_JOBS` is unset, defaults to `min(6, cgroup CPU quota)`
+  via `regatta`'s `hooks/cgroup.py`.
+
+- `drain plan` (account-drain S5): the steer's weight per vendor, needed ÷ achieved over its draining logins (fixed
+  week resets only; not the primary, a lend row, a row S6's room keeps out of every lift, or a login the registry
+  narrows, read once with the room), ¼ to 4, expiring at the earliest of their
+  resets, published as the plan's `vendors` by `drain apply`; `drain log` prints buildercoin's `steer` rows.
+- `ops` (issue loop S13): adds `lib/issue_classes.json` & `lib/issue_classes.py` as the shared outage class table
+  (reused by the census and recurrence probe scripts) and `lib/ops_s13.py`: `ops sample` closes open `Overdraw:`
+  issues once fresh limits or `drain.jsonl` readings prove the week reset (stale `rolled()` caches kept open),
+  `ops ingest` records closed issues' `recovery` vs `disposition` outcomes apart in `intake.jsonl` and `ops digest`,
+  and desk recurrence files one quiet `bug` + `recurring` issue at a key's third opening in seven days outside
+  landings and owner classes (later openings comment on it; gated on `ops arm`, and an unarmed desk logs
+  `would` and queues nothing). A pass's openings wait in `ops-recur-pending.jsonl` until recurrence drains them
+  under `recur.lock`; a filing is looked up by its op before any POST, so a lost reply never files twice.
+- `secrets_guard` (comms S5): closed the remaining custody walk and bypass shapes (`anchor_logins`
+  now unions disk `<projects>/*/.regatta/comms*` globs with the registry so a torn registry drops
+  no anchor row; recursive readers with no path inside custody/anchor roots, `git clean -x`/`-X`,
+  `git add -f`, `git diff --no-index`, `git grep --no-index`/`--untracked`/`-f`, `pushd`/`popd`,
+  `env -C`, `xargs` pipelines (including `find ... | xargs` and `xargs ... <<<` here-strings),
+  `<<<` here-string execution, `.reg*` globs and Darwin APFS case variants stay refused), while Claude's own `Grep` without `glob` passes on a clean git anchor
+  root after an fsmonitor-safe, `GIT_*`-stripped verify that custody rows are untracked and
+  git-ignored with no ancestor `.ignore`/`.rgignore` `!` negations or `RIPGREP_CONFIG_PATH`
+  (`tests/hooks.sh`, `tests/parity.sh`; settles `[comms-anchor-walks]`). `bash_hit` runs origin/main's reader
+  beside the new parser and either one's denial stands, so no denial main had is lost (the parser alone passed
+  4,614 of main's 46,537 in a differential run of 95,625 generated commands, with the files and guarded walls; the
+  shared walker helpers are the floor's too, so the fence's grep `-E`/`--color` shapes were lost until the S5 landing
+  review kept rg's own value options to rg); git's custody reading (`git add -f`, `git clean -x`…) is the custody
+  wall's alone, every other wall keeping main's git; the anchor check matches ignore lines by exact case, as
+  ripgrep does, whatever `core.ignorecase` says, and refuses an anchor whose `.git` is a submodule's or a
+  separate-git-dir's gitfile or that holds a nested repo above a custody row (rg skips the exclude there); a here-string
+  that names a custody path stays refused, as main refused it. xargs's options are read as getopt reads them
+  (`-Ipath`, `-i`, `-0I{}`, `-J`), an `-a` file is judged where xargs runs, a chained xargs keeps the first one's
+  placeholder, git grep's `-3f` reads a file, a find's names count as handed to git, and an expanded xargs's
+  output reaches the next pipe (the build review's narrow round).
+- Held room (account-drain S4): `drain plan|apply|log`. The desk's `apply`, run by `ops sample` after `drain record`,
+  publishes per account the held curve, burn rate, the fleet's committed runs and a backed-off drain_to (R15) at the
+  hosts ref's root. A torn registry or no fresh sample publishes nothing. `account`'s `lend_bar` lends a lend row's held
+  room in its week's last 48 h under the same mode line: `on` grants, logged as an overdraw is (`lend: true`); `advise`
+  logs a `lend` row only; `off` never. The drain line takes the plan's rate, drain_to and fleet count; a plan copy that
+  does not read lifts nothing. A lend row's own work refused while its loans stood writes a `starved` row, which hosts
+  exports by stamp and `drain report`'s G3 counts. hosts' row adds unfenced granted lifts by login, a loan once
+  `account overdraw-log` records its start (a pick's own `lend` row may be a judge's: a dry run, autofinish's week); a pinned loan past
+  its soft week bar too stays a loan, and `drain log` prints a started loan as such. `host_runs` reads an
+  unread hosts ref as unknown runs, never this host's own count. `ops sample` bounds `drain apply` at 260 s and stops
+  its process group with it. `account pick --lend` marks a caller that logs a loan: in `on` held room lends to it (and
+  to `--overdraw`) alone; `orca-claude` passes it. ops' overdraw closer also closes a `Lend lift: …` issue.
+
+- `trust-projects` answers Claude Code's external-imports dialog No, ahead, for every dir that ends trusted (the
+  projects folder, its repos, and any entry already trusted) where the entry holds no answer:
+  `hasClaudeMdExternalIncludesWarningShown` true, and `hasClaudeMdExternalIncludesApproved` false where absent, the
+  keys Claude Code itself writes for a No. A Yes a person gave is kept; `--no-external-imports` still answers No over it.
+  An unattended start on a login dir whose CLAUDE.md is not the default dir's met that dialog with no one to answer it,
+  and never began (regatta#1047). Under the No the login's own CLAUDE.md imports still load; only the default dir's,
+  read as an ancestor's project memory, are held back (2.1.337 probed). `--check` lists such a dir as `unanswered`, and
+  a run that writes only the answer says `answered`.
+- `account pick` (account-drain S3) computes the base walk and pressure from cached readings, with registry order
+  for ties and the primary last. Drain mode `advise` logs the proposed order only, `on` uses it, and `off` leaves
+  the walk alone. Ships keep their order. `--prefer LABEL` tries that row under every normal refusal, then walks on;
+  a label this host's registry lacks, a disabled row or another provider's is said on stderr and walked past.
+  The hosts page reads a preference as no login pin.
+
+- `account` reads a token row's `.oauth-token` through the core's `oauth_token_state`, the reader the core's
+  `token_login_env` also uses (token-children).
+- `burst` (ci-burst-vms S1): per-VM bars and a first spot tier, starting above one minute of
+  drain without wait or sustain, draining only on an empty queue after its minimum run. A spot
+  stop the rule did not plan is recorded as a preemption before a later retry; a planned stop
+  that never takes is issued again. Billing keeps every gap on the over-count side (a run between
+  two reads, STOPPING without a stop stamp, a stop and a start between reads) and splits at UTC
+  month boundaries; dry ticks carry their uncommitted billing (a plan reads the live state, S4's).
+  The hard ceiling stops booting VMs too and reads an unreadable ledger as spent; GCE's other
+  states fold onto the rule's (STOPPED a stop, PENDING_STOP and DEPROVISIONING stopping, the
+  rest unread), and two entries naming one instance are refused.
+  The VMs' arch is read from their listed runners: a job of another arch is no backlog of theirs,
+  and a usual runner of another arch counts in the pool only while an arch-less job waits.
+- `health --ff-only` (evolve-in-place): stages a tracked in_place record that holds origin's very bytes before
+  the fast-forward, through sync.py's rule, and names it in the pass's line.
+- `secrets_guard` (comms S4): the existing file wall closes both mail rigs' per-account clients
+  and tokens, both comms books, proposed contacts and hash keys, in configured and default
+  directories and confidential scopes' anchor checkouts. File tools, relative reads, globs,
+  links and copies are covered, with commit messages and `git diff` mentions allowed
+  (`tests/hooks.sh`, `tests/parity.sh`). Relative writes before file creation are closed too;
+  literal glob characters in config, state and anchor roots no longer hide custody files
+  from discovery (`tests/hooks.sh`).
+  A registry scope the anchor scan cannot read drops that scope's rows alone, and each wall is
+  built as it is judged, so the `_secrets` wall never waits on the anchor scan.
+  Regression cases through `vendor_hook` confirm agy's `grep_search`, `codebase_search` and
+  `code_search` refuse anchor-root walks even with `Includes` and git excludes; searches
+  limited to ordinary source files still pass (`tests/hooks.sh`).
+- `bin/burst` and `lib/burst.py` (ci-burst-vms S1, docs/ci-burst-vms-2026-12-03.md): the rule that wakes a stopped
+  cloud runner VM when the Linux CI queue outgrows the usual runners, drains it when the queue calms and holds the
+  month's spend under a ceiling (disks counted from day 1), and a planner over it: `burst plan`, `tick --dry-run` (its
+  own clocks, between dry runs) and `status`, reading GitHub through `ci-provider --overflow reading` and each VM
+  through `gcloud compute instances describe` alone. The live tick is S4's and refuses; no `lighthouse/burst.json`,
+  nothing read. Tests: tests/burst.sh, tests/burst_rule.py (the rule's cases and two replays of a backlog).
+- `deadman`: the default `grace_s` is 1200 s (was 600). A yard's `ask poll` now runs wharf's pass as its own step
+  before its tick, so one poll's ping can come up to the step's 600 s later than the last; at 300 + 600 a healthy
+  busy yard read as silent. Takes effect at the Worker's next `deadman deploy`; a `grace_s` in `deadman.json` still wins.
+- `health --ff-only` refuses to fast-forward a main whose in_place path origin adds while this checkout holds other bytes there, and names the file (sync.py's rule; where sync.py does not load, `--no-overwrite-ignore` for a repo naming in_place); an ignored file outside in_place, or a byte-identical copy, moves as before, so a git-ignored same-day draft is never replaced by origin's landed copy (evolve-in-place-followups).
+- `hosts`: the queue view drops a done ledger job and gives a parked one its park in fixed words (`park`), counted apart (`parked`; queue-no-eat S3).
+- The drain line (account-drain S2, 2026-11-28): where `account`'s `judge` refuses a login on a week bar alone, it judges
+  the week again under `max(static bar, drain_to − rate × h)`, h the hours from the reading's own sample time to the
+  week's reset: drain_to 97 for a build and 99 for a landing, rate 1.5 points an hour capped by the 5-hour bar. Every
+  week bar is lifted, hard included (the owner's D2-A); a start must fit under it with what this host's live runs on
+  the login commit, and in the 5-hour window, and nothing before the week (the login guard, a cooldown, paid overage)
+  or after it (the 5-hour rules, the lend bar, a scope's login, tenancy, Fable's week) is passed. `may_overdraw` and
+  `rules.drain` (registry only; `false` never lifts) narrow it. The mode line `lighthouse/drain` (`mode=on|advise|off`)
+  ships `advise`: every verdict stays static and `pick` logs the first lift its walk would grant as a `lift` row in the
+  log dir's `drain.jsonl`, which `hosts sample` counts in the host's row (`drain`); `on` grants it; a line that does
+  not read is `off`. `account drain-mode` is its trial reader. A reading stamped after now is read as taken now, and
+  one the line cannot read keeps the static verdict. Tests: tests/drain_line.sh.
+- The account drain's record and report (account-drain S1, 2026-11-26): `bin/drain`. `drain record`, run by `ops sample`
+  after its row (on the ops host, in the desk's job only), appends a row per account per sample to the log dir's
+  `drain.jsonl` (two registry rows on one login share one), a reset row as each window's reset passes, with the last
+  reading, its age, the waste and the hours it stood spent (a vendor's mid-week refresh is a row of its own, never
+  waste; fixed or rolling learnt from two passes), the fleet's live runs per login from the hosts rows and a hash of the
+  budgets file's rows. `drain report [--json]` prints the design's goals G1-G4. `ops`' weeks keep both reset times, an
+  Antigravity reading's buckets, provider, primary, `same_as` and `rolled`: `account limits --cached --json` keeps,
+  as `rolled_from`, the figure and reset of each window its roll read as 0, so a week ends on its last real reading.
+  G4's open login counts a lend row while its week is under its bar. Cases: tests/drain.sh, tests/ops.sh, tests/account.sh.
+- secrets_guard never freezes a session on a stuck mount (the home repo's NAS-hang record, D1 A+B). (A) A path
+  under `lighthouse/nas` (the core's `hooks/nolookup.py`) is judged by its text, with no realpath, stat, glob or git,
+  and a `.env` there is refused by its name (in any case, on a Mac's case-insensitive disk); one that only passes
+  through the root has each passage through it cut
+  out (the core's `nolookup.fold`: the parts outside kept as typed, so a `..` after a link still follows the link),
+  then is followed as before. (B) The checks, the import's Drive glob included, run in a forked child
+  under a 5-second budget (`SECRETS_GUARD_BUDGET` in tests; a bad value means 5). Past it the parent judges by the
+  text alone: no lookups, a `.env` refused by its name, the fence by its paths as typed and its door shut. It says
+  so on stderr and exits without waiting for the child, which then logs no fence refusal of its own. A fork that
+  fails checks in place. Cost: median 237 to
+  255 ms per call on a Linux node at load 50 (30 calls each, interleaved). Cases: tests/hooks.sh, "a stuck mount".
+- `publish` streams (publish-stream-port): a copy goes to the temp name in 8 MB chunks, hashed as the bytes pass,
+  and the read-back is a chunked sha256. A 1 GiB publish to two local scratch destinations peaked at 56.25 MiB RSS
+  in 25.43 s (Linux, 2026-12-10, child `getrusage`; GNU time unavailable), below the 100 MB target even with both
+  copies verified. A destination's root has `PUBLISH_PROBE_TIMEOUT`
+  seconds (30) to answer a stat, in a thread: a root that does not answer, as a hung autofs mount, counts as down
+  and is waited on once per call (the gate's look, put and `--status` share the verdict), so the other destination
+  still takes its copies, and `--status` prints it `DOWN`; a root that answered is asked again at each use, so one
+  unmounted mid-call is never made again. Configured destination links are inspected at startup in a thread bounded by
+  `PUBLISH_PROBE_TIMEOUT`, relative links included; a lookup that does not answer counts as down for the call,
+  with no second wait. Whether a thread
+  stuck in the kernel holds up the exit is untested. A source that cannot be read, at the start or mid-copy, is named at each
+  destination, never queued and never a destination down. Cases: tests/publish.sh, "streaming…", and
+  tests/drive_limits.sh, the Drive share hung under the gate.
+- `design_route`'s I/O-policy call and share-list read and `tool_path`'s stdin read name their types; the hooks'
+  boundaries and `account`'s two registry reads carry a `cq: broad-silent` reason (code-quality S11).
+- `ops` (the issue loop's S7, docs/issue-loop-2026-11-21.md): the desk judges and closes. `classify` reads a
+  filed bug's head (wharf's `todo-md file`) from the block before its first blank line; `place_of` judges the
+  head's `Repo:` target and drops the yard rule, never naming a confidential scope; rung 1 narrows to the machine
+  account and the owner's login (`helm/mention`), the head's `Auto: yes`, Size xs or s and `Reversible: yes`, and no
+  attempt before. A rung-1 verdict a day after the first at the same body is takeable, and labelled `ops:takeable`
+  once `ops arm` armed the desk; the count caps count labels written. `ops land` (lib/ops_land.py, in the same job)
+  finds the fix's pull request by its `bl-bug-<n>` topic, labels it `ops:auto`, links it, writes its run's cost back
+  to the verdict log from the day CSVs, closes the bug on R9's three facts (merged, on main, every part of a
+  scheduled run green at a commit holding it, a part skipped by its own `if:` no part), reopens it on a failed run
+  whose range holds the merge, and marks a failed attempt (its pull request closed unmerged, or none two weeks after
+  the take) `ops:failed` with a digest. A pull request made before the bug's label is never its fix. A comment is
+  posted only after the issue's comments were read for its marker, and the state is saved after each bug; a close or
+  reopen whose reply was lost is the desk's when the issue reads so; a failed write is tried the next pass, then
+  hourly, and spent two days on (a `spent` row the digest counts). A bug that ended after an attempt stays a
+  tombstone, never taken up twice; one gone with no attempt is followed again once classify labels it anew. Two bugs
+  of one number aimed at one target each link only a pull request whose body names it, held meanwhile (TODO.md
+  [il-twin-issue]). The desk takes back an `ops:takeable` it put once the bug is judged otherwise, retrying each pass
+  while owed, the issue closed or not, and never a label it did not put; a label POST whose reply was lost is read
+  back; the second pass judges the body it fetched. A pass stops taking bugs after five minutes. `ops arm` (now in
+  lib/ops_land.py) refuses an unattended caller, the desk's own job and another host; `--off` from anyone on the ops
+  host, and `--off` and `--check` on another host refuse, naming where the switch is. `digest` counts the takeable,
+  the labels and the land events (`tests/ops.sh`).
+- `ops` and `account` load their peers through the core's `common.load_source`; `orca-claude`, whose launcher read must not need the core, keeps the checked `_load_source` copy. Python 3.15 removed load_module (code-quality S4).
+- `hosts` keeps scrubbed model/login pin reasons in the board's queue projection and maps divergent work
+  to a fixed reconciliation marker, without exposing commit subjects (model-pin-why review, 2026-11-26).
+- `account` (profile-themes, 2026-11-27): a login dir links `themes/` to the default dir's, as it links
+  `rules/` and `skills/`, so the theme Orca's sync writes there once reaches logins made after its run. `add`
+  and `setup` fold a real `themes/` folder into the shared one when its files match or are missing there,
+  and leave it, said, when one differs. They also carry the default dir's `theme` into a login's
+  `settings.json` that sets none, never over one it set; `check` names both (`tests/account.sh`).
+- Token delivery applies a corrected earlier mint date even when the token is unchanged, locally and over ssh;
+  `--check` reports the overstated lifetime and `--dry-run` plans its correction. Re-delivery keeps an older date.
+- `secrets_guard` (`telegram-rig` S4, 2026-11-26): `cli_logins()` and the CLI-logins wall now guard
+  `telegram-rig`'s credential files (`telegram-rig/bot.json` and `telegram-rig/api.json` in the config dir,
+  `telegram-rig/user.session` in the state dir) across file tools and Bash on every host, keeping `ls`, `stat`,
+  `ln -s` and `telegram-rig/config.json` allowed (`tests/hooks.sh`, `tests/parity.sh`).
+- `hosts`'s `queue_view` passes a queued entry's validated `wip_hold` (`held: <repo> has N open PRs (limit 15)`) to the
+  Engine room's rows (`wharf-runs/wip-limit`, 2026-11-25).
+- `connector_guard`: the login is read only where a login's own row names the server, so an identity
+  tear leaves every other server as `*`, the closed list or no row decide (R10); with the overlay
+  installed a missing `accounts.json` refuses such a row, as `design_route` does; deeply nested rows
+  or identity JSON refuse rather than crash, and `--explain` keeps its 0-or-3 exit on a failure to judge,
+  a deleted current directory included; a dangling link on the rows file's folder or the config dir
+  reads as unreadable rows, never as no file. The overlay's missing `accounts.json` is judged at the
+  failed read, so a re-link (`ln -sfn`) between a check and the read cannot pass; and an unmatched session
+  where a login named in the row has no home here (an Orca login not read back, with or without the core)
+  refuses, naming `account orca-sync`. `--explain` refuses a tool name or a key holding `__` (verdict 7).
+- `connector_guard`: a login whose recorded home is gone on this Mac (a stale Orca read-back) counts as
+  no home here, so an unmatched session refuses its server rather than read `*`; `--explain` judges the
+  session it names, its start folder `--project-dir` (default `--cwd`), never the caller's `CLAUDE_PROJECT_DIR`.
+- `connector_guard`: where a login row names the server, failed accounts or Orca identity reads
+  refuse rather than fall to a wildcard row; only successfully unlabeled sessions use `*`. Both core readers share a checked Orca snapshot,
+  including the core-missing fallback, so a later failed read cannot erase a login's scope row.
+- beacon: `/chat`'s `offer` no longer needs the hand-off sentence in English. Where the sink relays, the
+  rules have the model start a reply it cannot answer with `[[handoff]]` and give the sentence in the
+  visitor's language; the Worker strips the mark and offers the button. The resting line and a refusal
+  are still found by the sentence. The suite renders the widget against a minimal document: the offer
+  button and the `round` classes (2026-10-25).
+- Token-only homes supply their token-derived seat ID to exhaustion records even without a stored OAuth account,
+  so their recorded quota locks belong to the correct login. Parity fixtures clear the launcher's worktree path.
+  A torn `.claude.json` reads as unknown, never as a leftover token file's seat, so the torn re-read still decides.
+
+- `connector_guard`: a 20-second total budget explicitly refuses a slow check in user space before the
+  outer timeout (a call stuck in the kernel falls to that timeout, which `onFailure: "block"` refuses); scope and scratch paths share their worktree reads, and hook failures block.
+  `--explain --transcript PATH` retains the hook's start proof after a directory change.
+- `connector_guard` (slack-rig S3): independent MCP scope guard, login rows over `*`, Slack closed by
+  default, including the claude.ai connector. Invalid rows refuse every MCP call; confidential rows
+  reuse the fence's session-start judgement and a checked registry snapshot; empty scope paths
+  refuse. Open rows survive a missing core, but are forbidden for claude.ai keys.
+  `--explain` reports the same numbered verdict;
+  offline cases cover registry tears, scope paths, missing core, matcher isolation and median runtime.
+- The fence's one door (fence-start-door, 2026-10-31): secrets_guard's `door_ok` lets an attended session outside
+  a confidential scope run exactly `pickup seed TOPIC --file BRIEF --no-start --repo REPO` and `dispatch BRANCH
+  --next --repo REPO` into it (REPO a checkout of the scope's repos, BRIEF outside every scope), as one simple
+  command with no operator, redirection, substitution, variable or glob, the tool word bare (no runner before
+  it) or this checkout's own wharf-runs tool by path, never another folder's copy. Every other shape, verb and
+  unattended caller (peer-start's marker included) is refused as before. The tools' half (wharf-runs'
+  `bin/door.py`) keeps their words inside the node. Border row 50. Cases: tests/hooks.sh, "the door".
+- `account tenancy PATH|KEY [--provider P] [--json]`: the tenant whose logins alone may run a repo here, and which of
+  them are set up (enabled, the home on this machine, a Claude row neither marked logged out nor refused by pick's login
+  guard, the scope's `login` where one is set, an Antigravity row the one an agy run here uses); exit 3 when none is, 4 when no tenancy here names the repo (a tenants key that reads nothing, or two tenants
+  holding it). Read-only; wharf-runs' queue asks it before a berth claims an entry of a scope fenced by its logins
+  (scope-anywhere).
+- hookwatch's `no_github` reads an ssh alias under git's `git+ssh://` and `ssh+git://` spellings and the fully
+  qualified `github.com.` as GitHub, as the core does (github-optional S4).
+- Without GitHub (github-optional S3, 2026-10-24): hookwatch's revert PR needs a GitHub origin and
+  says so in one line (nothing pushed, gh never run); the pin stands either way. It reads GitHub as the core does:
+  any case, ssh.github.com, and an ssh alias through git's own ssh command. beacon's sink
+  refusals say the sinks need GitHub.
+- Token-backed Claude logins (`"token_secret"` on an `accounts.json` row, a 1-year `claude setup-token` secret stored at
+  `<home>/.oauth-token`, mode `0600`): `bin/account-tokens` delivers each row's token from `_secrets` (`<file>:<KEY>`,
+  `<file>`, or `<KEY>`, with optional `<KEY>_MINTED` / `.minted` timestamp and preserved mtime on unchanged `sha256`)
+  locally and over ssh stdin to peer Macs and fenced yard nodes, running `link-logins` there (a node's walk stays
+  node-up's to write: the delivery names `yard-node up … --label` where it lacks the row) without printing or logging
+  secret bytes (`--check`, `--dry-run`, `--local`, `--host`, `--label`, `--json`; live writes
+  refuse `CLAUDE_UNATTENDED` and `REGATTA_UNATTENDED`). `secrets_guard` closes `<claude-home>/.oauth-token` beside the
+  other CLI login files. `account`'s own starts (`account run`, `cc.zsh`, its probes) take `CLAUDE_CODE_OAUTH_TOKEN`
+  from `.oauth-token` (`start_env`, stripping any caller token), while everything it prints names the file and never
+  the token: `pick --json` and `limits --json` carry `token_file` (and `token_login`) beside an `env` without it, and
+  `account env` prints a shell substitution that reads the file; reads token rows as signed in across `credential_held`, `t<7hex>` seat ids,
+  logged-out guards (never `blind` over ssh on macOS), `check`, `setup` and `doctor`, computes login ends as `mint + 365 d`
+  with a 30-day renewal warning and `login_min_left` refusal, probes `get_usage` first and falls back to `probe_haiku`
+  unified rate-limit headers (`rate_limit_event` / `anthropic-ratelimit-unified-*`) when `get_usage` refuses or returns
+  null windows, and enforces the CLI's inference-only limit by skipping or refusing `--remote-control`, `--chrome` and
+  `--bound` on token rows. `orca-claude` starts a token login with its token read from the pick's `token_file`, and
+  passes a session's `--remote-control` or `--chrome` to the pick, which `--pinned` honours too: a worktree pinned to a
+  token login refuses such a session.
+- health: a kernel-leak watch (the 2026-10-27 RAM-leak design in regatta's docs/, D3-A): `zprint data.kalloc.1024` and
+  `data_shared.kalloc.1024` (macOS 26's script-chain leak filled one or the other, freed only by a restart), in-use
+  count x 1 KiB summed; a warn at 2 GiB is logged, an alarm at 4 GiB is posted like a failing check (again after a week).
+  Thresholds from `lighthouse/kalloc-warn-gb` and `lighthouse/kalloc-alarm-gb`. No `zprint` (Linux, CI) or neither zone:
+  one quiet n/a line; a zprint that fails, lacks the `inuse` column or prints no row for the zone is posted as a blind watch, not an n/a.
+  Read-only; health's own schedule runs it (2026-11-01; landed 2026-11-24).
+- `quiet-account` (2026-11-04): a Mac account no one uses at the desktop stops indexing — media and photo analysis and
+  Spotlight's per-user indexer disabled in its GUI domain, its desktop session logged out (`sudo sh quiet-account USER`),
+  never the account holding the screen unless `--console` says so.
+- `account vscode LABEL` copies the default profile's `python.analysis.*` settings into the login's profile at
+  each run, beside `CLAUDE_CONFIG_DIR`: a profile with its own settings inherits none, so Pylance's light mode
+  set in the default never reached a login's windows, and one ran full Pylance at 4.3 GB. A default
+  `settings.json` with comments carries nothing and says so.
+- A Claude login's lock yields to a newer reading of its own: `account`'s exhaustion record is outdated (`outdates`,
+  shared with Antigravity's) by a cached probe of the record's own seat, begun after the record (`from`, which a Claude
+  probe now caches) and not sampled in the future, that reads the window under 100 % and not locked; a spent,
+  unreadable, older or unstamped reading leaves it standing, and the record stays in the log. A live `pick` or ship
+  reads a cooled Claude row once more (`cooled`, one try per `CACHE_S`, stamped in `usage-probe.tried`, never a row
+  marked logged out), a new lock after an outdated one of the same reset is recorded again, and `account reread` reads
+  every cooled row here, which `hosts sample --refresh` (the queue sweep's sampler) starts at most hourly on every host
+  (`account-reread.out`): a week Anthropic refreshes early puts the login back in the walk within the hour
+  (claude-lock-reread, 2026-11-24).
+- `orca-claude`, the Claude command Orca starts (orca-logins S6, docs/orca-logins-2026-11-19.md): a session Orca
+  starts, a chat's start or resume (`ORCA_STRUCTURED_SESSION`) or a terminal agent's, runs on its worktree's pin, else
+  `account pick --repo <cwd> --cached`; `CLAUDE_CONFIG_DIR` set (cleared for the default dir), Orca's selection
+  variables, every token and another session's identity cleared, claude-host where `rc-hosts --launcher claude` says
+  so. Orca's own calls pass through untouched, as S1 logged them (the rate-limit probe in `rate-limit-pty-cwd`, `-p`
+  outside a chat, `--version`, a subcommand), so Orca's usage meter keeps reading its own selection. A refusal, or an
+  `account` that cannot answer, exits 3 and starts nothing; no registry starts as Orca would. One JSON receipt per call
+  (`ORCA_CLAUDE_LOG`): session id, pid, the dir set, the entrypoint as Orca set it, Claude Code's own flag names (any
+  other dash-word as `?`: a one-word prompt `-refactor` is none); never a value of argv or a token.
+  The pick runs without the tokens Orca hands on, so its walk's `claude auth status` never reads one.
+  Suite: `tests/orca-claude.sh`. Nothing writes an Orca setting: the Command is the owner's (orca-logins S7).
+- `account limits --json` rows carry `probe`, the last per-login probe's verdict (orca-launcher S6), apart
+  from `eligible` so `--account L` still lets the next probe run; helm's skipper fallback skips such a row.
+
+- `account` reads each Claude login's end date (`claude auth status`'s `loginExpiresAt`, Claude Code 2.1.318+), keeps it
+  per home in `login-ends.json` (read at most once per 6 h, never under `--cached` nor over ssh on a Mac), and shows it in
+  `check`, `doctor`, `limits --json` (`login_ends`, `login_ends_read`, `login_ends_why`, `login_end_off`) and the new `account expiring
+  [--days N] [--cached] [--json]`. `pick` and a pinned ship refuse a row whose login ends within `login_min_left`
+  (budgets.json, hours, 6 by default), right after the login guard: no at-once road or overdraw lifts it, a pinned
+  ship moves; an end not known refuses nothing (docs/orca-logins-2026-11-19.md S2). A `login_min_left` that does not read
+  (budgets.json's or a registry row's) is 720 h, the narrowest, named in the refusal; `account expiring --label L` reads
+  one row alone. The read drops the caller's tokens, keys, federation pair, profile, socket and providers; an answer for
+  a token or key whatever its road is no answer, so a known end still refuses, while the home's own apiKeyHelper or
+  provider, or a Claude Code that names no date, leaves it unknown. ops' per-login refresh waits 100 s, not 70, for
+  `account limits LABEL`, which reads the end date too.
+- The check runs its suites side by side, `LIGHTHOUSE_CHECK_JOBS` at once (unset: 6), longest first, each log
+  printed whole in name order: one after another they were 893 s on a Linux runner, `account` 381 of it
+  (ci-parallel, 2026-11-22). `LIGHTHOUSE_CHECK_JOBS=1` runs them one at a time.
+- `drive-limits`: every confidential scope's repo's folder in the data share on Drive is set to Limit access (the
+  drive's Managers alone), read back and recorded per macOS user; a missing folder is made only by the repo's first
+  `publish --data` (`apply --repo KEY --create`), as a limited folder's name stays visible to every member; its login is gcloud's own (`gcloud auth
+  login --enable-gdrive-access`, the Drive scope read back), or one `login --client FILE` keeps in the Keychain; `check --live` reads them again. A confidential glob takes the folders on disk too, at every depth, by
+  the core's rule over each folder's key (never its whole path), a folder that does not read skipped alone. `publish --data` refuses a confidential
+  repo's file for the NAS, makes and limits its Drive folder on its first copy, and holds the copy while it cannot or while
+  the Drive mount does not show the folder (it never makes that folder itself); it judges a path by the scopes' own rule
+  and refuses a confidential repo named in another case; a registry that does not read refuses the whole `--data` call.
+- Share health's primary-checkout pass with every host's ten-minute queue sweep: clean main only, stale git lock repair, confidential-scope exclusions, and logbook alarms after two hours with recovery closes.
+
+- `hosts sample` puts `protocol` in each host's row: the fleet queue protocol this host's dispatch-queue speaks, read from
+  the same `features` call (queue-no-eat S1), and none from an older dispatch-queue; the hosts ref's put refuses one that
+  is no whole number.
+- override-intent S1: health's daily pass reads every open repo's refs for an owner override no start site named (the core's `override_read`, `HEALTH_OVERRIDES`), and `health --check` names this host when it lacks `helm/logbook-repo`, `helm/mention` or a token; the daily pass posts that like a failing check where an override can matter (a confidential scope in this host's registry, or an override the read could not file), and only logs it elsewhere.
+- beacon's topic commands: `sink.commands` binds `/<name>` in a conversation's Telegram topic to a
+  URL, `/invite` the first. Only a sender on the command's `allow` list (Telegram user ids) is heeded; `/close` takes
+  no list, as before. The Worker posts `{name, email, conversation}` with the bearer token the command's `secret` names,
+  relays `say` and the returned link to the visitor by the open door alone (never the issue; queued only for a panel
+  that polled in the last minute and is not closed: an owner's reply after `/close` goes by mail too), comments "<name> sent" on the issue without the link, and posts `confirm`; any failure is one line in the topic.
+  The Conversation row keeps the visitor's name (a column added in place on a live object). `beacon` refuses a malformed
+  `sink.commands` and uploads each command's secret from the secrets file.
+- reef no longer cuts a host's run cap for a load its runs do not make (a 10-core Mac's sat at 1 for 20 h, 2026-11-19/20,
+  under a load of 1.4-3.9 per core its one run likely did not make). `hosts` splits each sample's CPU by process tree (`load_by`:
+  this login's runs and checks, CI's runners, other logins, this login's other work, the system; each process's CPU
+  with its reaped children's, over a second) and keeps the runs' part
+  as each history point's fifth number; reef's load rules read the runs' own share where 3 points of the window carry it:
+  over load-max by another's load it holds, naming the source, and under it the runs' share decides growth. Memory and
+  swapping are judged whole; an older sampler's points judge the whole load, as before.
+- `account pin WORKTREE LABEL | --release`, `account pin [WORKTREE]`: a worktree's login, per Mac (`account-pins.json`
+  in the default dir, keyed by real path), gone with its worktree. `account pick --repo PATH --pinned` answers PATH's pin
+  first (PATH, else its git top level; never an outer folder's), refused (exit 3) only where no start may run on the row
+  (not Claude, parked, not here, the login guard, its login's end, logged out, a probe start with no first turn, off by tenancy, a scope or a confinement, paid extra usage
+  on, a week past its lend bar for a repo not its own, a ceiling nothing passes: `week_hard_max`, a set window hard max,
+  a login's own live `week-max` line, the lift's own ceiling, the primary's week bar where pace does not lift it, a
+  ceiling rule that does not read), never moved by a soft line the lift passes or an unread limit. A folder inside a
+  worktree pins the worktree; a pin holds while the worktree is the one it was written for (a renamed branch keeps it;
+  a git worktree whose token cannot be written refuses the pin),
+  a pins file that does not read refuses rather than reads as none, and `--pinned` takes none of the walk's other flags.
+  `account pin WORKTREE` with no pin exits 0 (`{}` under --json); a refused write exits 3, never 1, a crash's.
+  A pin past the soft week bar the lift passes carries `overdraw` in its answer, which `orca-claude` hands to
+  `account overdraw-log` as the session starts, as the walk's overdraw is logged.
+  A git that cannot answer keeps a pin, and the list leaves out a pin whose worktree was made again at its path.
+- `hosts` gives every laptop in `regatta/laptops` the `laptop` role, not only this Mac's (docs/two-laptops-2026-11-19.md).
+- vendor-hooks gates what it writes (vendor-hooks-gated): `apply` ends by reading keel's `sheep check` and runs
+  `sheep gate` as the same user where a Codex or agy hooks file reads never hooked, keeping the node clone unit's
+  refusals (no sessionpipe, no core with sheep or a marketplace one, a registry that does not read, a scope node); a
+  builder user is gated as any host (D1 of docs/vendor-hooks-gated-2026-11-07.md, built B: wharf-runs' pre-flights
+  trust regatta's entry plus exactly sheep's gated ones, and builder-host's make runs the same gate).
+  A failed gate that leaves an entry ungated takes sessionpipe's entries out. New `vendor-hooks sessions`, the
+  read-only verdict (exit 3 on a dark file, 2 where it could not tell), which `bin/health` posts once a week
+  (`HEALTH_SESSIONS`), keeping its posted state on a could-not-tell.
+
+- The fence judges a Codex or Antigravity call by where its session started (vendor_hook's new `regatta_start`:
+  the cwd Codex runs the hook in, as its event `cwd` is the call's workdir since codex-cli 0.166; each of Antigravity's local workspace paths, any one in a scope counting, else an unattended
+  run's worktree), never by the `workdir` its model names per call. A vendor session started in a confidential scope
+  keeps it after a `workdir` out; one started outside meets the scope's Bash rule for a `workdir` in it (before,
+  that workdir made it inside). A vendor call with no recorded start is inside no scope.
+- The fence lets a session that started in a confidential scope keep it after a `cd` out: a Claude Code call is
+  also inside when its `CLAUDE_PROJECT_DIR` (Claude Code's own record of the start) is inside and its payload's
+  `transcript_path` lies in one of the scope's own session folders (a login's `projects/<slug>/`), besides the cwd-and-`CLAUDE_PROJECT_DIR` rule (a vendor CLI's call: next entry). Not when
+  `CLAUDE_CODE_PROJECT_DIR_NAME` is set (a command line naming the session folder). EnterWorktree into a scope's
+  repo from outside, by path or by a name from a cwd in it, is refused like a read; hooks.json adds it to the matcher.
+- `mac-setup --claude-plugins FILE`: Claude Code's marketplaces and plugins from a list (`marketplace NAME SOURCE`,
+  `plugin NAME@MARKETPLACE`), each added and installed once into the default config dir's plugins folder every login
+  dir links; enabling them per login stays the settings declaration's (`claude-settings`, `enabledPlugins`).
+- `mac-setup`: bring a fresh Mac's user account to the point where the owner's installer runs (the command-line
+  tools, Homebrew and a Brewfile, Claude Code, a new ssh key per identity, gh as git's credential helper, the first
+  checkouts), each step `ok/made/owed/FAIL`, `--check` read only; `mac-setup authorize` vouches for the new Mac's keys
+  from the old one (each identity `ssh -G` resolves, appended once by type and blob), a dry run until `--apply`.
+  Suite: `tests/mac_setup.sh` (its setup cases need macOS; the argument and authorize cases run anywhere).
+
+- `account`'s `worktree_hook` accepts `hooks/worktree_allow.py` wired on `PermissionRequest` without a tool matcher as
+  well as with `EnterWorktree|ExitWorktree`, matching `wharf`'s `install.sh --hooks` (`unattended-ask-deny`).
+
+- `reef`'s cold rule reads run demand from the queue too: the run cap grows one while the busy run slots plus the
+  queued entries this host could claim now (wharf-runs' `dispatch-queue claimable`) reach the cap, so a host that
+  shrank in a hot spell takes its room back while work waits for it, not only once every slot is taken. An idle host
+  with nothing claimable holds, a queue that does not read counts no demand, the queue is read only when that step is
+  judged, and the note and `plan --json` (`queued`) say what waits (`1 of 3 run slots busy, 2 more queued for here: run cap 3 → 4`). The busy count needed
+  no change: the sampler already reads `dispatch --slots`, which counts the live runs, `vendor_slots()`,
+  `peer_slots()` and the queue's reservations (probed on one Mac, 2026-11-17: `dispatch --slots` 4 4, the sample's
+  slots busy 4 cap 4 reserved 0, no vendor or peer run then).
+
+- `ops overflow`: the desk's minute job (install.sh `--schedule`, `<label>.overflow`) runs wharf's
+  `ci-provider --overflow tick` over ops.json's `pick_repos` with the desk token for the runner list
+  (runner-overflow); `--dry-run` prints each repo's plan anywhere. A tick's exit 4 (a registration GitHub
+  dropped) files one logbook issue per repo, closed by the next clean tick.
+- `reef` on a cold host whose check slots have room now goes on to judge the run cap instead of returning "no need to
+  grow" at check slots: the run cap grows one while every run slot is busy, check slots still grow first when checks
+  fill every slot, and the plan's note names the limit it judged last (`room, and 0 of 1 check slots busy; 1 of 1 run
+  slots busy: run cap 1 → 2`).
+
+- `hosts`' queue view counts `local_only`, the queued entries only one host may claim because their scope has no shared
+  queue there (scope-queue), naming none of them; a run claimed from a scope's shared store (`scope=…`) counts as
+  confined, as a node-local one does.
+- `account logged-out --label LABEL --probe --json` recovers only that Claude login, so an unrelated slow
+  authentication probe cannot consume dispatch's recovery budget. Listing can be scoped by label too;
+  unknown or empty labels are refused. Recovery remains auth-only, with no usage probe.
+
+- `reef` passes `--why` on every `regatta limit set` (apply and seed). `limit set` has refused a change without one
+  since 2026-11-04, so every write reef tried since then failed and no host's check slots or run cap moved by load.
+- `hosts sample` marks a row `builder: true` by `dispatch-rc`'s `builder_state` rule (`wharf-runs/builder-source`
+  present, or `wharf-runs/only` with `wharf-runs/launchd-domain` `user` or unreadable) rather than `wharf-runs/host`,
+  which `node-up` writes on a yard node's main user too.
+
+- `account limits --repo … --json` reports routing permission separately as `fence`, so a builder can keep
+  the owner's tenancy/confinement decision while judging its own sign-in's quota; an Antigravity row grants
+  only as this host's one agy row (`antigravity_home_refusal`, the home half of `antigravity_refusal`). Quota probes close their
+  output pipes after reaping the process, including repeated probes in the builder's launcher.
+
+- `reef`'s writes carry no session id, so a reef move made from a sweep typed in a session no longer holds later
+  reef moves for 24 h under limit's guard; reef's docs say what that guard holds (TODO.md [reef-limit-guard]).
+- `hosts` keeps retired hosts out of its active rows, including a local sample, and reports their
+  retirement separately with who declared it and why. The queue's `retire` and `unretire` verbs
+  govern it, so a returning sampler cannot silently restore a retired host.
+  An unreadable retirement register or missing hosts-get response also suppresses the local active
+  sample, preserving unknown retirement status as null instead of treating it as an empty register.
+  A host without wharf-runs (no queue, so no register) still shows its own row.
+
+- A tenants or logins timeout with no local copy keeps its transient cause in pick's refusal, so dispatch
+  can retain the fleet entry for a later try; `refresh` says no copy holds.
+- The parity table holds the unattended check-line suite rule (checkpoint's, ci-line-every-repo) for Codex and
+  Antigravity as for Claude.
+- `account` bounds Drive-linked config opens and reads to 20 seconds, names a timeout once on stderr,
+  and uses the existing local copy or refusal rules. A command never retries a timed-out link.
+- An Antigravity row's exhaustion record no longer locks it past a newer agy reading of no other login that reads the
+  window open (`agy_outdates`), and a live `pick` or ship reads a cooled Antigravity row by agy first, at most one try
+  per `CACHE_S` (`cooled`, stamped in `usage-probe.tried`), which they
+  never did, so the record could never be outdated: one answer that read a weekly bucket spent held an Antigravity row "cooling
+  down until Sat 23:27" while its Antigravity was fine (agy-stale-cooldown, 2026-11-10). A newer answer that is spent,
+  lacks the window's figure, names another login, is stamped in the future, or comes from a probe begun before the record (`from`) leaves
+  the record standing.
+- `account setup` links every existing secondary dir it carries as `add` does (`link_dir`), not only a missing one:
+  a missing `rules` is linked, and a real `skills/` holding only `synced/` has its buckets moved into the shared
+  `skills/synced/` (a name there kept), is renamed `skills.pre-link-<date>` and linked; a folder holding more keeps
+  `⚠ left` (account-setup-links: a login's first run made that folder, and its unattended `/finish` was unknown). Its
+  CLAUDE.md is pointed and an employer dir's `claudeMdExcludes` written there too, as add does; a `⚠` from that step,
+  or a link that could not be made (`⚠ fail`), makes setup owed (exit 1), and add returns 1 on a failed link where it
+  raised before. A skills/ folder the shared one is by another path is never linked to itself.
+- `account setup` (and `setup --host`, which runs it on the peer) ends by linking every registered repo's
+  auto-memory in every login dir here, through atlas's `knowledge-home adopt --all`; a repo it must refuse (a hand
+  merge owed) makes setup exit 1, and atlas absent is a note (memory-links, embark 2026-11-09 D3). A confidential
+  repo's lines are said only as a count (`--hold-confidential`): setup's output reaches whatever session runs it.
+- `hosts` shows a `relayed` queue entry (ask-resume-road S1) labelled by its state, with `ran_on` and `relayed_at`,
+  and counts it apart (`relayed`), never as a held or waiting step.
+- `hosts` passes a typed pin's `pin_why` to the board, scrubbed of paths and addresses; a finish's (autofinish-run's
+  ladder text, which quotes the landing's hold) and any other pin's never (pin-why).
+- `account pick --for finish` (a landing's pick, with the launcher's receipt or not) skips a Claude login whose home
+  lacks the /finish skill (wharf-runs' `has_finish`: `skills/finish/SKILL.md`, or wharf installed as its plugin),
+  unprobed and before the primary's at-once road, a tenant's unread one and the overdraw pass, and a ship pinned to
+  it moves: a landing there read "Unknown command: /finish" and ended never-started (yard nodes' logins made after
+  boot, 2026-11-07..09). A build's pick never asks.
+- `bin/health` watches the Monday Evolve barrier on the host that runs the Monday job (Evolve S6;
+  `wharf-runs/clock-jobs`, `aurora/host`, or the single-host `dev.regatta.sextant` plist): past Monday's 02:00 deadline, a missing,
+  unreadable or stale-cycle `evolve-barrier-latest.json` runs `deadman ping <yard> --fail --why "no evolve barrier this
+  week"` so the Worker opens the alarm issue with the owner's mention (`.studio-brake` and `HEALTH_BARRIER=off` skip it,
+  and a missing `deadman` logs one clean line). It is armed
+  only once a barrier record has existed on the host (nothing writes one before S7), and the single-host fallback reads
+  the label sextant's install.sh writes (`SEXTANT_LABEL`, default `dev.regatta.sextant`).
+- `secrets_guard._trees` strips inherited `GIT_*` variables when listing a repo's worktrees, keeping stdlib
+  `scope_paths()` parity with the core.
+- vendor_hook decides two things of its own for an unattended Antigravity run (vendor-road-fixes):
+  a tool allowlist (AG_TOOLS, plus agy's `command_status`, `wait` and `wait_5_seconds`, which touch no
+  path; `read_url_content`, `run_command` with `BypassSandbox` and every other tool denied), and a deny
+  of a file-tool write into a `.git` folder for Codex and agy alike. builder-host's sweep now re-applies
+  the entry for agy too, so the note below on "no re-apply in its sweep" holds only for a host made before.
+
+- Guard credential files in both the native Gemini home and `GEMINI_CLI_HOME`, including arbitrary override folders on Linux.
+
+- Keep Linux agy's hooks, rules pointer and account routing on its native `.gemini` under HOME even when `GEMINI_CLI_HOME` names another folder; preserve the macOS override.
+
+- The login guard (2026-11-06): `account` never picks a Claude row whose home is not signed in (`.claude.json` holds no
+  `oauthAccount`, or neither `.credentials.json` nor, on a Mac, the keychain holds a login) or is signed in as another
+  account than the logins file's entry for the row (its `email`, or an `account_uuid`). The refusal leads judge's
+  reasons on every road: pick and `--cached`, a pinned ship (it moves), the overdraw pass, the primary's at-once road;
+  `limits` (a `login_off` field), `check` and `doctor` say it. With neither the logins file nor its local copy, the
+  primary is refused (its login cannot be checked) and the other rows are judged as before.
+  A logins file or copy that is there but does not read refuses every row; where an entry writes `account_uuid`, it
+  alone decides. dispatch reads the guard's refusals as host-local on an unpinned walk of a fleet entry, which is
+  queued again; a pinned entry, a host-local store's or a named login fails plainly (wharf-runs' CHANGELOG).
+  Where a row takes a shared login from a row the guard refuses, the duplicates marked before it name the row that
+  took it (`same_as`), never the refused one.
+- Design handoffs stay in the repo that owns the work; routing no longer asks for a sibling with a `physical:` contract field.
+
 - vendor_hook answers Antigravity with nothing on an allow, and its trailer
   rewrite as `overwrite` beside `"decision": "allow"`: agy 1.5.2 denies a call
   on `{}` and on an `overwrite` with no decision (probed on a Linux node), so
@@ -27,6 +1495,38 @@
   ceiling or window rules, while a stale or missing card still passes through the tenant fallback, and the council's
   Gemini arm has no live pick after it. A lock's skip line names the latest reset among the locked windows, a Codex row's too.
 
+- Antigravity rows (`"provider": "antigravity"`, home `$GEMINI_CLI_HOME`, else `~/.gemini`) are probed read-only through `agy -p /quota --output-format json` (`probe_agy`, `parse_agy`: `five_hour`, `seven_day` and their resets from the Gemini quota group when named, stamped with `agy_email(home)` and cached in `<home>/usage-probe.json`, a missing window treated as no window, a window bucket without its `remaining_fraction` (agy's `omitempty` at 0.0) read as spent, a 6-24 h bucket no 5-hour figure though a spent one locks the row, and `limits unknown` when nothing reads; signed-out `Authentication required` cut short without waiting on OAuth), falling back to Orca's `antigravity` card (`limits_antigravity`, `ORCA_SEEN`) when `agy` is absent or gave no reading (with a newer `ORCA_SEEN` entry superseding an older probe cache and failing closed when aged past `ORCA_MAX_AGE_S`), so `week_max`, `window_max`, pace, cooldown, margin, `lend_max` and `--overdraw` judge them like Claude and Codex rows, `limits --all` includes them (`--hide` honours provider names and `AGENT:FAMILY` bucket filters on Orca fallback, `--orca` wakes a stale unfocused Orca and skips a duplicate card only when an enabled row here covers the host, and parked rows yield when another row is enabled at `run_home`), and `pick --json` emits `email` from `logins.json` (refreshing `.logins.json.last` under `claude-host`, reading the local copy outside it, and failing closed on Antigravity rows when `logins.json` is unreadable or lacks a copy) while rejecting cached or live readings whose signed-in `agy` email disagrees with `row_email` (including under `pick --ship` and `limits`). wharf-runs' builder road (`run-vendor` / `agybuild.py` / `dispatch-rc`) enforces the same ceilings directly or via the owner's `slot-share` publication. A routing login's `confined` (`account tenant set --confine LABEL=KEY,…`) may name open repos (keys no tenant holds, such as `regatta`) beside its own tenant's repos, giving `owns: true` on those repos while still refusing any repo another tenant holds (in `tenant set` both ways, in `doctor`, and at runtime via `denied()`), the tenant's other repos (keeping the vault closed), and unlisted open repos. A confine entry with a `.` or `..` segment is refused and reads as nothing, and a glob in a confine never covers the vault (`tenant set` refuses one that matches it); an Antigravity row whose registry e-mail or logins entry is there but does not read is refused, as the login guard refuses a Claude row's.
+- `ci-lanes.json`: a self-hosted lane's `share_runs_on` (README, Private values), read by wharf's ci-provider pick (mac-share-lane, 2026-11-06).
+- Account limit pairs (account-limit-pairs, 2026-11-07): every account limit now has one shape — a `soft_max` (a lift
+  may pass it: pace on either window, and `--overdraw` on the week) and a `hard_max` (nothing passes it) — across both
+  windows: `week_soft_max` and `week_hard_max`, `week_finish_hard_max`, `week_lend_hard_max` (hard: neither pace nor
+  `--overdraw` lifts a lent row past it), and `window_soft_max` (lowered by exhaustion margin) and `window_hard_max`
+  (default 90, on a row the pair reaches: one with a new window key, budgets.json's `*` included; old keys keep their reading). Week pace lifts a row past `week_soft_max` while its week spend is under the week's elapsed share at the
+  reading's own sample time and under `week_hard_max`; `--overdraw` lifts `week_soft_max` up to `week_hard_max` (100 when
+  none is set), and `reserve` raises `week_soft_max` on `day` or `last_hours`. `budgets.json` takes `"*"` for global
+  defaults (`budgets.json` row > `budgets.json` `*` > registry row > default). `modules/lighthouse/limits` declares
+  `lighthouse/week-soft-max`, `lighthouse/week-hard-max`, `lighthouse/week-finish-hard-max`, `lighthouse/window-soft-max`
+  and `lighthouse/window-hard-max` (`account limit-read`); old JSON keys (`week_max`, `window_max`, `free_below`,
+  `pace_headroom`, `lend_max`, `reserve.week_max`) and old live keys (`week-max` own hard / `*:` soft, `week-max-finish`,
+  `overdraw-max`) keep reading as aliases, with a single stderr warning when both old and new are set on the same row.
+  A registry ceiling rule present but no number (`week_soft_max`, `week_max`, `week_hard_max`, `window_soft_max`,
+  `window_max`, `window_hard_max`) refuses the row, naming the key, rather than read as its default.
+- The vault fence (2026-11-06): `vendor-hooks`' rules pointer no longer names a file in atlas's vault or the
+  bulletin, and says to stay out of the vault (reading the `atlas/vault` config key only, so an environment
+  override never changes a host's pointer or makes `check` stale); `secrets_guard`'s `vault_wall` denies a Codex
+  or Antigravity call that reads, writes or walks the vault, or runs atlas's bulletin, unless the session's own
+  workspace is there; the paths are judged by `secrets_guard`'s fence engine (a `cd`, a glob, `$HOME`, a walk; a
+  commit message is text), and the bulletin by a closed list of reader and inspection verbs (a reader, a diff, a
+  copy, a checksum, a linter, a find whose `-exec` runs only those, across `\;`, `';'` and `\( … \)`), so any other
+  verb naming it counts as a run, with a refusal of its own. A host's pointers change at `install.sh --vendor`. A
+  builder session had read the vault's layer files at its start, as the pointer told it to. `parity.sh`: five
+  cases whose JSON bash 3.2 brace-expanded inside `"$(…)"` printed `ok` without being judged; their payloads now
+  sit in a variable, and all five pass.
+  The wall guards both the `atlas/vault` key's folder (or, with no key and no overlay, atlas's default) and an
+  environment override's, each exempted only by a workspace inside it, so an override in a CLI's environment never
+  opens the configured vault. A command holding a quoted or escaped operator or paren word (`\;`, `';'`, `'('`) is
+  judged on its joined words too, but for a harmless reader, find, test or a git that only reads (any other git is joined: a `!` alias hands its words to sh; so is a quoted redirect), as eval, ssh, parallel and watch parse them again (the new quoting would otherwise hide what
+  follows it), and a GNU `find` with no path is judged as `find .` by every wall.
 - `lighthouse/overdraw-max` (`<login>:<pct>`, `*:<pct>`, set live via `regatta limit`) caps the week bar `account`'s `lift()` judges a lifted row at in place of 100, naming `to the overdraw ceiling N%` (absent or invalid, 100, a login's bad own line leaving `*:` to serve it, an unreadable file said on stderr; finishes keep `lighthouse/week-max-finish` and own `week-max` or finish-ceiling rows stay unlifted).
 - The lend bar (2026-11-05): `rules.lend_max`, in the registry or budgets.json, is a week ceiling for every repo
   that is not the login's own (its scope's or its tenant's); its own work keeps `week_max`. Past it, `pick` and
@@ -36,6 +1536,12 @@
   the tenant's own room is spent last. First use: a tenant's login at 50% for anything but its tenant's repos.
 - Finish ceilings keep the normal week ceiling when the live layer is inaccessible, including on
   Python 3.14 where path predicates suppress permission errors; a readable base never widens that failed read.
+
+- `tests/account_finish.py` proves the finish week ceiling (`week-finish-hard-max`, alias `week-max-finish`)
+  for a Claude, Codex and Antigravity row through the real account CLI, and the README says how to set it.
+
+- `hosts --json` carries the queue's start floor hold and its judging host, and the landing floor's
+  `finish_hold`, through the board's filtered view.
 
 - `lighthouse/week-max-finish` gives launcher-proven finish picks a higher weekly ceiling, per login
   or `*:`, without admitting builds. `account pick --for finish` alone grants nothing: the launcher
@@ -377,6 +1883,13 @@
   login. `tenant_ties` counts the default profile as the default dir's login. `account_guard`'s prefilter
   leaves out the default dir's own tenant, so its prompts in the vault's repos start no subprocess. An
   unsynced Orca login's holds refusal is a ' holds ' line, so a `cd` into the projects folder is not refused.
+- `account pick` skips a login whose last per-login probe start reached no first turn (orca-launcher S6,
+  docs/orca-launcher-2026-10-24.md): wharf-runs' `dispatch --probe --account L` writes a start file (`probe@L` and `.start`) into the
+  canary dir before its session and a beat file (`probe@L` and `.beat`) when the session answered, and a start older than 15 min
+  with no beat from after it is a login whose interactive start blanks while its credential reads
+  `loggedIn: true`. The primary is skipped too, and `pick --ship` moves a ship off such a login; `check` marks
+  the row `PROBE:`. A Mac with no probe files, a torn file or a start still settling has no verdict, and
+  `limits L` (what dispatch's `--account L` and the probe itself read) is never refused by it.
 - deadman: `inbox_repo` defaults to the config dir's `helm/logbook-repo`, helm's renamed stall-road key;
   the old `helm/inbox-repo` is not read (2026-10-25).
 - `account setup` writes the first-start keys into every login dir this Mac carries, Orca's and the
@@ -560,6 +2073,11 @@
   in one line; an exit that is not the failing verdict, or output that is not findings (exit 0 included), posts
   "could not tell". Under the studio brake (`~/.studio-brake`) it is not read: no beat fires while Orca is frozen.
   The privacy line names a refusal charged to Orca for a job it started (`rc-hosts --tcc-survey` counts them).
+- roles: `ops`, `drain`, `burst` and the Monday barrier ask the registry's role `desk` (the barrier:
+  `night`) before `lighthouse/ops-host`. A registry that does not read closes the desk: no row. Off the home a loaded `ops` job says one skip line and exits 0; `ops is-host` exits 6 on a
+  standby, and `install.sh --schedule` loads there. The gate is `lib/desk_gate.py`.
+  `burst arm --off` works on the armed host after the desk closed there or moved, as no tick there stops a VM any more.
+  An armed host whose desk is closed for 15 minutes files an alarm: its cloud machines run unwatched.
 
 ## 0.1.0 — 2026-10-19
 

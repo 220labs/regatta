@@ -1,0 +1,89 @@
+﻿2026-11-28T23:02:33.4307735Z Current runner version: '2.338.0'
+2026-11-28T23:02:33.4314122Z Runner name: 'runner-18'
+2026-11-28T23:02:33.4315080Z Runner group name: 'Default'
+2026-11-28T23:02:33.4315943Z Machine name: '1322899487ff'
+2026-11-28T23:02:33.4318464Z ##[group]GITHUB_TOKEN Permissions
+2026-11-28T23:02:33.4321378Z Contents: read
+2026-11-28T23:02:33.4321850Z Metadata: read
+2026-11-28T23:02:33.4322283Z ##[endgroup]
+2026-11-28T23:02:33.4324978Z Secret source: Actions
+2026-11-28T23:02:33.4325767Z Cache mode: write
+2026-11-28T23:02:33.4326355Z Prepare workflow directory
+2026-11-28T23:02:33.4769871Z Prepare all required actions
+2026-11-28T23:02:33.4828757Z Getting action download info
+2026-11-28T23:02:34.2057962Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-28T23:02:36.1538167Z Complete job name: suite (wharf-runs-jobs)
+2026-11-28T23:02:36.3016722Z ##[group]Run actions/checkout@v4
+2026-11-28T23:02:36.3018693Z with:
+2026-11-28T23:02:36.3019590Z   ref: af763c0325f11d112bae55ecf466d626e078bb84
+2026-11-28T23:02:36.3020887Z   fetch-depth: 0
+2026-11-28T23:02:36.3021715Z   persist-credentials: false
+2026-11-28T23:02:36.3022673Z   repository: acme/widget
+2026-11-28T23:02:36.3036637Z   token: ***
+2026-11-28T23:02:36.3040314Z   ssh-strict: true
+2026-11-28T23:02:36.3043133Z   ssh-user: git
+2026-11-28T23:02:36.3045444Z   clean: true
+2026-11-28T23:02:36.3046276Z   sparse-checkout-cone-mode: true
+2026-11-28T23:02:36.3047264Z   fetch-tags: false
+2026-11-28T23:02:36.3048075Z   show-progress: true
+2026-11-28T23:02:36.3048918Z   lfs: false
+2026-11-28T23:02:36.3051559Z   submodules: false
+2026-11-28T23:02:36.3054651Z   set-safe-directory: true
+2026-11-28T23:02:36.3056017Z   allow-unsafe-pr-checkout: false
+2026-11-28T23:02:36.3058251Z ##[endgroup]
+2026-11-28T23:02:36.4879614Z Syncing repository: acme/widget
+2026-11-28T23:02:36.4885815Z ##[group]Getting Git version info
+2026-11-28T23:02:36.4888333Z Working directory is '/runner/actions-runner/_work/widget/widget'
+2026-11-28T23:02:36.4892260Z [command]/usr/bin/git version
+2026-11-28T23:02:36.4894010Z git version 2.53.0
+2026-11-28T23:02:36.4899984Z ##[endgroup]
+2026-11-28T23:02:36.4911304Z Temporarily overriding HOME='/runner/actions-runner/_work/_temp/00000000-0000-4000-8000-000000000001' before making global git config changes
+2026-11-28T23:02:36.4916381Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-28T23:02:36.4920710Z [command]/usr/bin/git config --global --add safe.directory /runner/actions-runner/_work/widget/widget
+2026-11-28T23:02:36.4936414Z Deleting the contents of '/runner/actions-runner/_work/widget/widget'
+2026-11-28T23:02:36.4943118Z ##[group]Initializing the repository
+2026-11-28T23:02:36.4946103Z [fixture: 16 lines omitted]
+2026-11-28T23:02:36.5199973Z ##[endgroup]
+2026-11-28T23:02:36.5202213Z ##[group]Disabling automatic garbage collection
+2026-11-28T23:02:36.5203584Z [command]/usr/bin/git config --local gc.auto 0
+2026-11-28T23:02:36.5206426Z ##[endgroup]
+2026-11-28T23:02:36.5207724Z ##[group]Setting up auth
+2026-11-28T23:02:36.5209065Z [fixture: 7 lines omitted]
+2026-11-28T23:02:37.5120533Z ##[endgroup]
+2026-11-28T23:02:37.5121820Z ##[group]Fetching the repository
+2026-11-28T23:02:37.5123533Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-11-28T23:03:27.7238061Z From https://github.com/acme/widget
+2026-11-28T23:03:27.7240602Z [fixture: 882 lines omitted]
+2026-11-28T23:03:27.9510164Z [command]/usr/bin/git rev-parse --verify --quiet af763c0325f11d112bae55ecf466d626e078bb84^{object}
+2026-11-28T23:03:27.9546380Z af763c0325f11d112bae55ecf466d626e078bb84
+2026-11-28T23:03:27.9551821Z ##[endgroup]
+2026-11-28T23:03:27.9552372Z ##[group]Determining the checkout info
+2026-11-28T23:03:27.9553041Z ##[endgroup]
+2026-11-28T23:03:27.9559729Z [command]/usr/bin/git sparse-checkout disable
+2026-11-28T23:03:27.9615511Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-11-28T23:03:27.9665379Z ##[group]Checking out the ref
+2026-11-28T23:03:27.9670082Z [command]/usr/bin/git checkout --progress --force af763c0325f11d112bae55ecf466d626e078bb84
+2026-11-28T23:03:28.9815447Z [fixture: 13 lines omitted]
+2026-11-28T23:03:29.4426164Z Note: switching to 'af763c0325f11d112bae55ecf466d626e078bb84'.
+2026-11-28T23:03:29.4427815Z [fixture: 16 lines omitted]
+2026-11-28T23:03:29.4734934Z HEAD is now at af763c03 a commit's subject
+2026-11-28T23:03:29.4849067Z ##[endgroup]
+2026-11-28T23:03:29.4945125Z [command]/usr/bin/git log -1 --format=%H
+2026-11-28T23:03:29.5001947Z af763c0325f11d112bae55ecf466d626e078bb84
+2026-11-28T23:03:29.5295368Z ##[group]Removing auth
+2026-11-28T23:03:29.5300186Z [fixture: 8 lines omitted]
+2026-11-28T23:03:29.8089585Z ##[endgroup]
+2026-11-28T23:03:29.8981184Z ##[group]Run d=.github/ci; [ -f "$d/share.sh" ] || d=.circleci
+2026-11-28T23:03:29.8981866Z [36;1md=.github/ci; [ -f "$d/share.sh" ] || d=.circleci[0m
+2026-11-28T23:03:29.8982318Z [36;1mbash "$d/linux-tools.sh"[0m
+2026-11-28T23:03:29.9010307Z shell: /usr/bin/bash -e {0}
+2026-11-28T23:03:29.9011142Z ##[endgroup]
+2026-11-28T23:03:29.9493941Z Ubuntu 26.04.1 LTS; /bin/sh is /usr/bin/dash; ls (uutils coreutils) 0.10.0
+2026-11-28T23:03:43.2929107Z quality --fetch-tools: curl https://github.com/astral-sh/ruff/releases/download/0.17.3/ruff-x86_64-unknown-linux-musl.tar.gz: exit 6 curl: (6) Could not resolve host: github.com
+2026-11-28T23:03:43.2934903Z curl: (6) Could not resolve host: github.com
+2026-11-28T23:03:43.2936295Z curl: (6) Could not resolve host: github.com
+2026-11-28T23:03:43.3301497Z ##[error]Process completed with exit code 1.
+2026-11-28T23:03:43.3565148Z Post job cleanup.
+2026-11-28T23:03:43.5077027Z [fixture: 11 lines omitted]
+2026-11-28T23:03:43.7895895Z Cleaning up orphan processes
+2026-11-28T23:03:43.8128892Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

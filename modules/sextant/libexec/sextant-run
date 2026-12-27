@@ -28,8 +28,8 @@ of weekly-run's writer guards: claude in auto mode with the queue's reading verb
 `soundings add` or `mark`. It exports SOUNDINGS_BY_HAND, so `soundings next` prints the line the owner
 would type for each candidate instead of commands it could not run (G27). The run is capped
 (SEXTANT_CAP seconds, 10800: three hours, as weekly-run's), its process group ended at the cap, as
-weekly-run's `capped` ends one (the group, not the leader). It runs only on the host `aurora/host`
-names, as weekly-run's night does (the core's `weekly_host`, which says why): two Macs writing the
+weekly-run's `capped` ends one (the group, not the leader). It runs only on the night's host (the registry's
+role `night`, else `aurora/host`), as weekly-run's night does (the core's `weekly_host`, which says why): two Macs writing the
 same entry conflict on push, and a host added later must not run it by default. A real run's refusal
 (that rule's, no folder, no claude) posts one bulletin line through atlas, as weekly-run's does; atlas
 absent, the log line alone says it.
@@ -44,7 +44,6 @@ import signal
 import subprocess
 import sys
 import time
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 MOD = Path(__file__).resolve().parent.parent
@@ -66,14 +65,14 @@ def atlas():
     f = m / "lib" / "atlaslib.py" if m else None
     if not f or not f.is_file():
         return None
-    return SourceFileLoader("atlaslib", str(f)).load_module()
+    return common.load_source("atlaslib", str(f))
 
 
 def ideas():
     """Sparks' pool, the first topic-split notes folder its configs name, or None."""
     argv, sys.argv = sys.argv, ["sparks"]
     try:
-        return (SourceFileLoader("sparks", str(MOD / "bin" / "sparks")).load_module().pool_dirs() or [None])[0]
+        return (common.load_source("sparks", str(MOD / "bin" / "sparks")).pool_dirs() or [None])[0]
     except (Exception, SystemExit):
         return None
     finally:
@@ -86,7 +85,7 @@ def reports():
     if not f:
         return None
     try:
-        return SourceFileLoader("usage_report", str(f)).load_module().load_config().get("local_reports")
+        return common.load_source("usage_report", str(f)).load_config().get("local_reports")
     except (Exception, SystemExit):
         return None
 
@@ -232,7 +231,8 @@ def run(cwd, dry):
     # posted as weekly-run's "no verdict" is, never a traceback in launchd's log alone (the landing
     # review, 2026-10-25: plugins are unpinned, so this module can update before the core)
     try:
-        verdict, line, notes = common.weekly_host("sextant")
+        # a dry run may ask past the rule, as weekly-run does: the installer, which has asked it, on a standby
+        verdict, line, notes = ("run", "", []) if dry and os.environ.get("WEEKLY_ANY_HOST") else common.weekly_host("sextant")
     except Exception as e:
         verdict, notes = "refuse", []
         line = "refused: the host rule could not be read (%s: %s)" % (type(e).__name__, e)
@@ -242,6 +242,8 @@ def run(cwd, dry):
         print(said)  # stdout, the dry run included: what a person or a log reader sees
     if verdict == "skip":
         return 0
+    if verdict == "closed" and common.closed_elsewhere("sextant"):
+        return 1   # a standby's closed night stays in the log: the home posts its own, as in weekly-run
     if verdict != "run":
         return refused(line)
     if not Path(cwd).is_dir():
@@ -258,7 +260,11 @@ def run(cwd, dry):
         say("refused: claude is not on PATH (%s)" % os.environ.get("PATH", ""))
         print("sextant-run: claude is not on PATH", file=sys.stderr)
         return refused("refused: claude is not on PATH")
-    env = dict(os.environ, WEEKLY_RUN="sextant", SOUNDINGS_BY_HAND=BY_HAND)
+    env = dict(os.environ)
+    env.pop("SESSIONPIPE_LAUNCHED_BY", None)   # it names the caller's own launcher, never this run's
+    if hasattr(common, "session_launch_env_into"):   # an older core: no launcher
+        env = common.session_launch_env_into(cwd, env)
+    env.update(WEEKLY_RUN="sextant", SOUNDINGS_BY_HAND=BY_HAND)
     if stand_in:
         env.update(SEXTANT_ALLOWED="\n".join(allowed), SEXTANT_DENIED="\n".join(denied))
         argv = ["bash", "-c", stand_in]

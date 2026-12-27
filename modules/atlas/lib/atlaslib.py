@@ -61,9 +61,17 @@ def repo(role):
     k = key(role)
     if k:
         return k[1]
-    if role == "vault" and not overlay():
-        return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share").expanduser() / "atlas"
+    if role == "vault":
+        return default_vault()
     return None
+
+
+def default_vault():
+    """The vault a host without the overlay gets (the XDG `atlas` folder), made on first use; None
+    where the overlay is installed, which must name its vault."""
+    if overlay():
+        return None
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share").expanduser() / "atlas"
 
 
 def missing(role):

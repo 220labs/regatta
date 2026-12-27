@@ -9,7 +9,7 @@ commodore was added when sextant took the method in (renders S6, 2026-10-28). se
 `pitch.json`.*
 
 Sections: 1 why three renders · 2 the admiral render, and the commodore · 3 the captain render · 4 rules
-for every folder deck · 5 the checks, by rule id · 6 traps · 7 the Slides runtime · 8 sources · 9 not
+for every folder deck · 5 the checks, by rule id · 6 traps · 7 the deck format and publishing · 8 sources · 9 not
 verified.
 
 ---
@@ -26,14 +26,27 @@ silence at the start of a meeting, make the same move.
 So the method keeps both, adds the third genre the two leave open, and holds each to its own rules:
 
 - **The admiral render is spoken**: about twenty words a slide, three statements, large type, a
-  title that states the message, the detail in speaker notes. It is for the room.
+  title that states the message, the detail in speaker notes. It is for the room, and on a captain
+  review it walks the plan: the answer, the steps, the cost, what we need, how we will know.
 - **The captain render is read**: the full document as a page, with its tables and figures, dense
-  on purpose. It is handed to everyone in the room, and it is what a reader alone with time gets.
-  The admiral deck is only honest because the captain page exists.
-- **The commodore render is sent**: the deck for a reader who asked for the deck and reads it
+  on purpose. It is handed to everyone in the room, and it is what a reader alone gets: on a captain
+  review its first screen is the answer and the plan. The admiral deck is only honest because the
+  captain page exists.
+- **The commodore render is sent**: the deck for a reader who asks for something short and reads it
   alone, without a speaker. About fifty words a slide, six blocks, nothing under 40 px, the
   admiral's titles, and links: its last slide links the captain page, so the detail it leaves out is
-  one click away.
+  one click away. On a captain review it is re-cut to the plan by hand, slide by slide, never a pitch
+  of the options (renders-plan D2-C).
+
+Who gets which, by occasion: a reader alone gets the captain page; a reader who asks for something
+short gets the commodore deck, re-cut to the plan, with the page's link on it; a room gets the
+admiral, and where the room can read first, the captain page read in silence at the start, as Amazon
+does, and the admiral after it.
+
+Each deck of a document with a plan shows the plan's four anchors on screen, the total, the first
+step's date, the date to answer by and the date we will know by, and holds no whole date or money
+figure the body lacks (`plan.carried`, section 5). The first reader of a sent deck in the older
+template called it slideware: the deck was faithful to a template that held options and no plan.
 
 A deck sent on its own to be read is a third genre. DocSend's figures put typical sent decks near
 50 words a slide, and Doumont warns that slides do not double as a document sent by e-mail. The
@@ -48,25 +61,47 @@ document corrected while its render is left behind. So the document holds every 
 captain page is generated from it whole (`pitch memo`), and both decks' slides sit in one
 ```` ```deck ```` fence at its end (`pitch build`), in the same file and the same commit as the
 correction they must follow. The commodore is not a second story: it is the admiral's slides with a
-detail layer (`detail`, `links`) and the slides only it carries (`"admiral": false`).
+detail layer (`detail`, `links`, `key`, `visual`) and the slides only it carries (`"admiral": false`).
+
+### Formats accumulate
+
+The renders grow by readers, never by replacement (the owner, 2026-11-19, renders-plan D3):
+
+- A format is built once a real reader finds it useful, not because a probe or a model reader prefers it.
+- What one format teaches is carried into the others: the plan the commodore's first reader missed
+  went into the template, the page and both decks at once.
+- None is retired because a newer one exists. A project with several readers may need each; which
+  works for which is learnt one reader at a time. The one page that holds only the plan
+  (renders-plan S4) waits on the shelf until a reader asks for something shorter than the re-cut deck.
 
 ## 2. The admiral render: rules, numbers, sources; and the commodore
 
+**On a captain review the admiral walks the plan**, about seven slides, each with a role: the answer
+(what we build, by when, for how much), the working steps (two or three slides at most; the board's own
+decision is a step's note), the cost, what we need from the captain and by when, how we will know (the
+date and the number), the other ways in one slide, and the ask. `If it fails` and `Not in this plan` sit
+in the notes, where the speaker says them. `/captain` gives each part its slide.
+
+Several rows below come from people who hear pitches for money: Khosla and Paley are venture
+investors, Kawasaki's 10/20/30 rule is for a pitch to investors, and DocSend's figures are startup decks
+sent to investors. Their numbers fit a deck that asks; a plan's deck that informs and asks one yes
+inherits them as house limits, not as findings about its genre. Those rows say so (*investor-sourced*).
+
 | Rule | Value | Where it comes from |
 | --- | --- | --- |
-| Words on screen per slide | **25** hard cap; about **20** the target | Khosla's undated SlideShare deck says "no more than 25"; his dated 2019 deck says fewer than 50; Eric Paley, quoted inside it, says about 15. Twenty is Khosla's five-second rule ("flash slide for 5 secs; test takeaway?") at the measured adult silent-reading speed of about 238 words a minute (Brysbaert 2019). Doumont rejects word counts as arbitrary, so the cap is a house rule, held beside his visual limit |
+| Words on screen per slide | **25** hard cap; about **20** the target | *Investor-sourced.* Khosla's undated SlideShare deck says "no more than 25"; his dated 2019 deck says fewer than 50; Eric Paley, quoted inside it, says about 15. Twenty is Khosla's five-second rule ("flash slide for 5 secs; test takeaway?") at the measured adult silent-reading speed of about 238 words a minute (Brysbaert 2019). Doumont rejects word counts as arbitrary, so the cap is a house rule, held beside his visual limit |
 | Statements per slide | at most **3** | the reader the method was first built for asked for three; one message per slide (Khosla, Doumont) is stricter still |
 | Lines per statement and per title | at most **2** | Doumont's visual limit (2005, p. 69): at a large enough size, no item longer than two lines |
-| Smallest type | **60 px** on a 1080 px canvas, i.e. 30 pt equivalent | Kawasaki's 10/20/30 rule: 30 pt minimum. Above every room rule found: a fiftieth of screen height is 22 px (the 8H rule); one secondary source's 24 pt is 48 px. The Slides runtime's own floor is 24 px and nothing checks it |
+| Smallest type | **60 px** on a 1080 px canvas, i.e. 30 pt equivalent | *Investor-sourced.* Kawasaki's 10/20/30 rule: 30 pt minimum. Above every room rule found: a fiftieth of screen height is 22 px (the 8H rule); one secondary source's 24 pt is 48 px. The Slides runtime's own floor is 24 px and nothing checks it |
 | Contrast | text **4.5:1**, or **3:1** from **44 px**; a painted mark **3:1** against what it sits on | the Slides type's own thresholds; WCAG 2.1 SC 1.4.3 (text) and SC 1.4.11 (non-text). The Slides type calls text "large" from 44 px, stricter than WCAG's 24 px |
 | Colours | only the configured palette, in hex | membership keeps faint greys out; contrast catches two allowed colours that pair badly |
 | The column fits the canvas | within **824 px** of vertical room (1080 minus two 128 px margins), estimated before writing | the runtime does not overflow, it shrinks an over-full box's text to as little as 60% of its size, so a 68 px statement can render near 41 px, under the floor, with nothing visibly wrong |
-| Slide count | about 10, at most **12** | Kawasaki's ten slides for twenty minutes, with slack |
-| Titles | the message as a short sentence with a verb, never a topic | Khosla (2019 deck, p. 68), Alley's assertion-evidence method, Doumont (p. 68–69: "a short sentence (thus including a verb)") |
+| Slide count | about 10, at most **12** | *Investor-sourced.* Kawasaki's ten slides for twenty minutes, with slack |
+| Titles | the message as a short sentence with a verb, never a topic; on a plan, the step's sentence (`Steps 1 and 2 ship by 14 March`) | Khosla (2019 deck, p. 68; *investor-sourced*), Alley's assertion-evidence method, Doumont (p. 68–69: "a short sentence (thus including a verb)") |
 | Where the title sits | at the top margin on every content slide; the cover and the closing line, which are statements, centred | the runtime's layout guide. A first build centred every column and its titles moved visibly between neighbours |
 | No line ends on an article or a short preposition | "a", "an", "the", "of", "to", "in", "on", "at", "by", "for", "and", "or", "with" | "…for a / small fee" reads as a stumble; join with a no-break space |
 | Graphics | only where a number is the message, drawn as painted shapes with no text, so the statement count still holds | the best slides in Garner and Alley 2013 carried a graphic every time (100% against 64%); in 105 medical-education lectures the share of slides with images predicted the rating where text density did not (p = 0.015 against 0.815); decoration costs recall (Rey 2012, g = −0.27 to −0.95) and Mayer's coherence principle (d = 0.86). Built, not tested: no check can tell evidence from decoration |
-| A number that must be remembered | on the slide, not only in the notes | Garner et al. 2011: figures printed only on the denser slide set were recalled by **69%** of those who saw them against **39%** of those who only heard them. Judgement, not tested |
+| A number that must be remembered | on the slide, not only in the notes; on a plan, its four anchors (`plan.carried`) | Garner et al. 2011: figures printed only on the denser slide set were recalled by **69%** of those who saw them against **39%** of those who only heard them. Judgement, not tested |
 | Everything else | speaker notes (`<aside>`, at most 4,000 characters), which anyone who opens the deck can read, so they are published text | Khosla's appendix rule; the runtime |
 | Every number on a slide or in its note | appears in the source document | a twenty-word slide is where an invented figure hides best, with no sentence around it to contradict it |
 | Page numbers, footer captions, running headers | none | that first reader, explicitly; resolved over the Slides type's own pinned footer row (section 7) |
@@ -87,17 +122,33 @@ id, titles as messages included, with these limits instead (the `commodore` sect
 
 | Rule | admiral | commodore | Where it comes from |
 | --- | --- | --- | --- |
-| Words on screen per slide | 25 | **50**, link text counted | DocSend's typical sent deck (section 1); Khosla's dated 2019 deck says fewer than 50. Khosla's line limits are not adopted |
-| Text blocks besides the title | 3 | **6**: statements, detail lines and links | a house rule; no study behind it |
+| Words on screen per slide | 25 | **50**, link text counted | *Investor-sourced.* DocSend's typical sent deck (section 1); Khosla's dated 2019 deck says fewer than 50. Khosla's line limits are not adopted |
+| Text blocks besides the title | 3 | **6**: statements, detail lines, links, a `key` and a caption | a house rule; no study behind it |
 | Lines per block and per title | 2 | **3** | a house rule |
 | Smallest type | 60 px | **40 px** | the caption floor (section 4): at 40 px no body line reads as furniture, while at 32 px one repeated on three slides is a running caption |
 | Links | none | **https only**, each URL also in the document's body or its sidecar | a link the document never names is a claim it cannot correct; the sidecar is where the page's own URL lives once it is published |
 
 Three rules written for the admiral widen for the commodore alone: `deck.external` passes a
-commodore's own link (`<a href="https://…">`, in the builder's spelling); the pins read the
+commodore's own link (`<a href="https://…">`, in the builder's spelling) and an image on
+`publish.asset_host`; the pins read the
 commodore's own short list (`commodore_must_appear`), between the admiral's and the page's; and the
 markup grammar admits an `<a href>` inside a statement, which the fit estimate reads as its
 paragraph's own text. The palette, contrast, the runtime's limits and the fit estimate are shared.
+
+**A key and a visual.** The first partner who read a sent deck found it dry: text alone, a couple of
+sentences a slide. The owner, reading one with a visual on every slide (2026-12-23), found it too busy. So
+the author decides slide by slide, and no check counts visuals. A visual shows a structure, a path, a
+comparison, a location or the real screen when words alone fall short; one that repeats the slide's lines,
+decorates a list or draws dates and numbers a line already conveys is left out, and two slides that say the
+same thing are merged. Text alone is fine. Available today: the `key` callout and a hosted `image`; every
+other kind is refused by name.
+
+| Rule | commodore | Where it comes from |
+| --- | --- | --- |
+| Words in a `key` | **14** | a house rule: about three seconds at silent-reading speed, so the point is read at a glance |
+| A key's and a caption's words | in the slide's 50 words and 6 blocks | they are read as prose is |
+| An image's source | https on `publish.asset_host` alone | never a binary in git, and no load from a host the project does not name |
+| An image's height | what the slide leaves it, up to `visual_h` (560 px); under 120 px the build refuses | a house rule: the text is never squeezed to fit a picture |
 
 ## 3. The captain render: rules
 
@@ -105,20 +156,32 @@ paragraph's own text. The palette, contrast, the runtime's limits and the fit es
   right about.
 - **No type below 16 px**, including sizes written in `clamp()` (the first argument is the floor);
   a size in `em` or `rem` is refused, since it rests on a body size the check cannot see.
-- It loads scripts and styles only from the artifact runtime's allowlist (by default
+- It loads scripts and styles only from the project's resource allowlist (by default
   `cdnjs.cloudflare.com`, `fonts.googleapis.com`, `fonts.gstatic.com`) and calls no network API.
   Links a reader follows (`<a href>`) are fine.
 - No footer caption, and no caption whose only content is provenance.
 - It carries every phrase pinned for its document (section 5, `claims.must-appear`).
 - It is handed out with the talk, not only linked.
-- It keeps the artifact page contract: a `<title>`; colour tokens on `:root`; the dark set twice,
+- It keeps the portable page contract: a `<title>`; colour tokens on `:root`; the dark set twice,
   under `@media (prefers-color-scheme: dark)` guarded by `:root:not([data-theme="light"])` and again
   under `:root[data-theme="dark"]`; a `body` background; a script from the allowlist at an exact
   version; no CSS `url()` reaching outside the allowlist. A page missing one still renders, and reads
-  wrongly in one theme.
+  wrongly in one theme. These checks remain useful on spacesheep: a title names the browser tab,
+  tokens keep colours consistent, both dark selectors support OS preferences and explicit theme
+  controls, a background keeps text readable, exact script versions make a render reproducible,
+  and CSS loads obey the same resource policy as elements. No external script is required. The
+  allowlist and `publish.asset_host` are adopter policy, no longer an Artifact sandbox restriction.
+- On a plan-first review its colours hold 4.5:1 for text in both themes: ink, muted and accent on
+  paper, and ink on a code block's raised ground (`captain.contrast`; WCAG 2.1 SC 1.4.3). An older
+  review's page keeps the verdict it had.
+- The plan's steps table keeps its date and cost columns on one line, and under 560 px each step stacks
+  as a block. `pitch memo` gives the table under `## The plan` its class and writes that CSS only into
+  a page whose document has one; every other page stays byte for byte what it was.
 - It is generated: `pitch memo <document>` writes it from the document's Markdown, and the check
   refuses a generated page that differs from what it writes now. A block the converter cannot place
-  (raw HTML, an image, a diagram, indented code) is a finding by line, never dropped. A page written by
+  (raw HTML, a remote or non-SVG image, an image mixed with prose or in a heading or table, a diagram
+  keel cannot draw, indented code) is a finding by line, never dropped; a lone local SVG image line becomes a captioned
+  figure, and a Mermaid fence keel can draw a figure. A page written by
   hand stays until a correction touches it; then `pitch memo --replace` takes over, once its words are
   all in the document.
 
@@ -138,7 +201,8 @@ authoring marker reaching the reader (section 6, trap 2).
 - Nothing reaches outside the deck: no `scheme://`, no protocol-relative `//host`, no `data:` body,
   no network API, no `<script>`. The exceptions are a face (a Google Fonts css2 `href`, or a `src` to
   an uploaded asset, `/_blob/…`, or an installed file, `project/ds/…`) and, in a commodore deck alone,
-  its own links: `<a href="https://…">`, starting with a configured link prefix.
+  its own links: `<a href="https://…">`, starting with a configured link prefix, and an image on
+  `publish.asset_host`.
 
 ## 5. The checks, by rule id
 
@@ -165,17 +229,17 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `admiral.slide-count` | more than `max_slides` slides |
 | `admiral.invented-number` | a number on a slide or in its note that the document does not contain, magnitude included (`$250M` does not match `$250K`) |
 | `admiral.exemption-stale` | a title exemption naming a slide that no longer exists in either deck, or one without a reason |
-| `deck.index` | `deck.json` out of step with the slide files, or a slide file without exactly one matching `<section>` |
+| `deck.index` | `deck.json` missing, torn, malformed (non-object, bad `order`, `sections` or `faces`, duplicate slide ids), out of step with the slide files, or a slide file without exactly one matching `<section>`. For an order out of step with the fence, or a duplicate id, run `pitch build`: it merges `order` and keeps yours. Fix a torn or malformed `deck.json`, or delete it and rebuild (your order and title are lost) |
 | `deck.generator-drift` | slide files that differ from what the builder writes from the content file (a hand edit the next build would revert), or no content file |
 | `deck.page-number` | a page number on any folder-deck slide |
 | `deck.running-caption` | a caption repeating on three or more slides |
-| `deck.external` | a slide reaching outside the deck; a face loading from anywhere but Google Fonts or an asset; on a commodore, any URL but its own links |
+| `deck.external` | a slide reaching outside the deck; a face loading from anywhere but Google Fonts or an asset; on a commodore, any URL but its own links and an image on `publish.asset_host` |
 | `captain.type-floor` | type under 16 px in a memo or single-file deck |
 | `captain.allowlist` | a memo loading from outside the allowlist, or calling a network API |
 | `single.external` | a single-file deck with any absolute or protocol-relative URL or network API |
 | `single.authoring-marker` | a `//` comment inside a slide template or data string; an HTML comment inside a data string; a script the scan cannot pair |
-| `claims.must-appear` | a pinned phrase missing from the document or from one of its renders; each deck reads its own list |
-| `claims.retired` | a retired claim reappearing in any file `retired_scan` reads (Markdown and HTML under the root by default); a scan that reads no file; an empty `retired` (only where `require_retired` is `true`, an opt-in) |
+| `claims.must-appear` | a pinned phrase missing from the document (deck fence cut) or from one of its renders; each deck reads its own list. On a rich sent slide (SVG, image or callout) only visible parsed text counts — markup, attributes, notes, SVG titles and descriptions do not, HTML is parsed once (never decoded twice), styled runs keep words whole, and a broken section supplies no pin; body and page pins try both literal (terminated-only) and browser entity readings. Repair by placing the claim visibly in the body and on the slide, with literal ampersands escaped once |
+| `claims.retired` | a retired claim reappearing in any file `retired_scan` reads (Markdown and HTML under the root by default), matched under browser-style entities, literal (terminated-only) entities and parsed HTML runs across long tags (no visible-only filter; a tag inside a `<script>` is still read only up to 120 characters); a scan that reads no file; an empty `retired` (only where `require_retired` is `true`, an opt-in). Repair by removing or rewriting the retired phrase wherever it appears |
 | `claims.table` | a render whose document has no pinned phrases (when `require_pins`), or a pin entry whose renders are gone |
 | `root.orphan` | an HTML file or a deck folder that no document pairs with, so nothing checks it |
 | `root.vacuous` | a root where no document has any render, so every check would pass by finding nothing |
@@ -191,12 +255,16 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `captain.generator-drift` | a page `pitch memo` wrote that differs from what it writes from the document now |
 | `captain.unplaced` | a generated page whose document now holds a block the converter cannot place |
 | `review.title` | a captain review whose title does not end `(captain review, <date>)`, or with no `For:` line |
-| `review.sections` | a captain review missing a template section, or with them out of order |
-| `review.options` | an option without its four lines, no option at all, or a best three of the wrong length |
+| `review.sections` | a captain review missing a section of its template, or with them out of order: the plan-first five on or after the cutover (`review.plan_from`) or with `## The plan`, else the older five |
+| `review.options` | plan first: `Why not another way` with no bullet, or a bullet not `- **<the way>:** <its cost>`; the older template: an option without its four lines, no option at all, or a best three of the wrong length |
 | `review.decisions` | a captain review's D-list: no item, an id used twice, an item without exactly one `Reversible: yes\|no`, `➤ Recommended:` and `➤ Answer:` |
+| `plan.block` | a plan-first review with no `## The plan`, one not straight after `## The answer`, one missing a part (`We build`, `It costs`, `We need from you`, `We will know by <date>`, `If it fails`, `Not in this plan`), or a steps table not headed Who does what, Done when, By, Cost, or of more than seven rows |
+| `plan.dated` | a step with no done-when, no calendar date under `By` (`14 March`, ISO, or `March 14` as the whole cell), a date the calendar lacks, a date before the step above, or no cost (money, time in figures or words, `four volunteer Saturdays`, or `nothing`); a Cost cell that names a rate and no amount (`40 hours at $60`, `$60/hour`); steps' money (every figure in a Cost cell but one in parentheses, a rate beside the amount, the parts after a total set apart by `:`, `=`, a dash or `of which`, or the parts before their trailing total, `$1.8K page + $0.6K tablet = $2.4K`) that does not add up to `It costs`, steps that cost no money beside an `It costs` that spends some (a figure it opens with or takes `of` or `from`, unless untouched, lent, worth or in parentheses), steps costed in more than one currency, or an `It costs` in another; a need with no date; a test with no date or no number; a month-first or ordinal date in the need or the `We will know by` label (`March 9`, `the 9th of March`: write the day first, `9 March`, or ISO) |
+| `captain.contrast` | on the page of a plan-first review, ink, muted or accent on paper, or ink on raised, under 4.5:1 in either theme |
+| `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes and an image's alt included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
 | `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included |
-| `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines and links |
-| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p` |
+| `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines, links, a `key` and a caption |
+| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width) and an `<img>` with a src, an alt and a set size. SVG is outside it |
 | `commodore.runtime-limits` | a note over 4,000 characters; more than 200 elements |
 | `commodore.type-floor` | a block that renders under its `min_font_px` (40); a size in any unit but px |
 | `commodore.palette` | a hex colour outside the palette; a colour named by word or function |
@@ -207,8 +275,10 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `commodore.fit.width` | a declared width wider than its column; a word wider than its box |
 | `commodore.title` | a title that names a topic instead of stating a message, unless exempted with a reason |
 | `commodore.slide-count` | more than its `max_slides` slides |
-| `commodore.invented-number` | a number on a slide (its detail and link text included) or in its note that the document's body does not contain |
+| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
+| `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
+| `commodore.image` | an `<img>` not loaded by https from `publish.asset_host` (none set: every image), or whose URL holds a space, a quote, an angle bracket or a backslash. Put the file on that host, or set the host in `pitch.json`; write such a character as its % code; then rebuild |
 
 **The markup grammar.** Every check after markup reads the slide through the layout estimate, so a
 slide may use only what the estimate models, per tag. A `<section>` holds one title, body `div`s
@@ -220,7 +290,9 @@ Lengths are px and never negative. Two reviews got about two dozen slides past a
 of allowed properties: a sized `<b>`, a nested `<p>`, a duplicate `style` attribute, an
 `!important`, a negative gap, a gradient, a grid, `font:` shorthand, letter-spacing of −40 px,
 line-height 0. Each is now a control the suite must refuse (the controls group in sextant's
-`tests/pitch_cases.py`). The commodore's grammar adds one shape: a `p` may hold links, each an `<a>`
+`tests/pitch_cases.py`). The commodore's grammar adds three shapes: a `div`
+holding text may be a callout (a ground, padding, a left edge and a width, all of which the estimate counts);
+an `<img>` with a src, an alt and a set width and height; and a `p` may hold links, each an `<a>`
 with an `href` and nothing else, holding text only. Unstyled, a link inherits its paragraph's face,
 size, weight and colour, so the estimate measures it as the run of text it is and the contrast rule
 reads its paragraph's colour, which is the colour the runtime shows it in (section 7).
@@ -231,6 +303,31 @@ heuristic and says so. It fails the two shapes a topic title takes: a noun phras
 title passes when it holds an auxiliary, or a verb from a written lexicon in a position where a
 verb can stand. A true statement whose verb is missing fails loudly with a message saying so, and
 the verb is added (`extra_verbs`).
+
+A plan's titles pass too (renders-plan S2): the lexicon holds the verbs a plan's steps open with
+(`approve`, `open`, `book`, `migrate`, `verify` and some seventy more), in their base form
+only, since their -s forms are as often plural nouns (`Budget totals by region` stays a label; `The
+board approves …` needs `approve` in `extra_verbs`); a numbered plural subject counts (`Steps 1 and 2
+ship by 14 March`), unless a noun follows its verb (`Phases 1 and 2 cost summary`); and `May` after a
+day, or before one inside the title, is the month, never the auxiliary (`Open items from 12 May` is a
+label; `Step 3 may slip a week` keeps its verb). Many plan verbs are nouns too, so after a plural word
+one counts only before an object, never a preposition or a time phrase (`Two steps close the gap`
+passes; `Sales review by region`, `Sales review this week` and `Q4 sales plan` stay labels); after a
+numbered subject a preposition counts only before a date, day-first, month-first or ISO, a number or
+money (`ship by 14 March` and `ship by March 14`, never `cost by region`), and a verb after one has no
+object in a closing year, a month with no day or a time phrase (`Phases 1 and 2 cost 2026`, `Weeks 1 and 2
+plan March 2027` and `Sprints 3 and 4 plan next week` are labels). A money figure stands as a word (`The
+plan costs $3.6K`); a closing year ends the title (`Venue costs 2026` is a label). A head of one or two
+words that names a plan word and is no clause of its own (a verb form after its subject: `Members left`,
+`Plan held`), before a colon or a dash, spaced or not (a hyphen only between spaces), and with no digit on
+both sides of it (`8:30` is a time, `Release 1 - 2` a range), is a kicker, and the title is judged by what
+follows it (`Plan: the next three months`, `Plan—the next three months` and `Costs review: the numbers so
+far` are labels; `Members left: 12 of 40` is a sentence). A refused title whose verb has a numbered or
+plural subject before it is told that what follows the verb does not read as what it acts on. A refused title that opens with a verb the lexicon knows is
+told where the verb must sit, with a subject before it (`We build …`) or before its object (`Build the
+…`), not to add it to `extra_verbs`, which would change nothing; a known verb after `the` is read as a
+noun, and that title keeps the `extra_verbs` advice. The design's held-out list of 70 topic labels is
+refused whole, and the regatta repo's own suite holds it.
 
 **The fit estimate.** Every text block is wrapped greedily at spaces, using advance widths
 measured from the deck's own face in Chrome (canvas `measureText` at 1000 px, in thousandths of an
@@ -246,14 +343,21 @@ slides.
 
 **The builder.** `pitch build <document>` writes the slides from the document's deck fence (or, for
 the admiral, from the export's content file, `slides.json`, beside the deck; never both), checks every
-slide in memory, and writes nothing unless all pass. `--deck commodore` (or `all`) builds the sent
-deck too, from the fence alone; once it exists, a plain build rebuilds both. Its `--check` mode
-compares the files on disk with what it would write; `deck.generator-drift` runs it, and also refuses
+slide and validates every existing `deck.json` in memory, and writes nothing unless all pass.
+`--deck commodore` (or `all`) builds the sent deck too, from the fence alone; once it exists, a plain
+build rebuilds both, and where every slide is `"admiral": false`, a plain build writes the sent deck
+from the start. When the fence adds or drops slides, `pitch build` merges `deck.json`'s `order` while
+keeping the person's hand order and metadata (a dropped slide's file is deleted by hand first; the build
+names it); a torn or malformed `deck.json` stops the build with
+`deck.index` before any deck is written (fix `deck.json` or delete it and rebuild). No check counts
+visuals, so an all-text sent deck builds and publishes as it is. Its `--check` mode
+compares the files on disk, `deck.json` included, with what it would write; `deck.generator-drift` runs its slide comparison, and also refuses
 a fence nothing has built, or one carrying the commodore's keys with no commodore deck.
 
-**The deck fence.** One ```` ```deck ```` fence at the document's end holds the slides as a JSON list,
+**The deck fence.** One ```` ```deck ```` fence at the document's end (in a captain review, above its open-feedback line) holds the slides as a JSON list,
 the content file's form; a slide may add `detail` (lines only the commodore shows), `links` (`{"text",
-"url"}`, the commodore's) and `"admiral": false` (a slide only the commodore carries). Every check that
+"url"}`, the commodore's), `key` and `visual` (section 2) and `"admiral": false` (a slide only the commodore
+carries). A key or a visual by itself asks for the commodore deck. Every check that
 compares a render with its document (the invented-number checks, the pin tables and the commodore's
 link sources) reads the document with that fence cut out: read with the body, the fence
 would vouch for the very slides it holds, and a number corrected in the body and left in the fence
@@ -265,6 +369,20 @@ review, <date>)` is a captain review, written for the person who decides in the 
 `/captain` (`skills/captain/TEMPLATE.md`). The `review.*` rules hold its shape wherever `pitch check`
 reads it; `pitch review <document>` holds it before any render exists, with no config. The words
 being plain is the reader's test, never a rule.
+
+**The plan first** (renders-plan S1). The template puts the plan straight after the answer: what we
+build, a table of steps (who does what, done when, by what date, at what cost; one to seven), the total,
+what we need from the captain and by when, the date and number we will know by, what happens if it
+fails, and what is not in the plan. The first reader who saw the older template's deck called it
+slideware: the template held options and no plan, and every render was faithful to it. The test for a
+line is whether the person who does step 1 could start from it tomorrow; what is not known yet is
+planned as one capped step that finds it out. `plan.block` holds the parts and `plan.dated` the dates
+and sums, from the document's text alone. The cutover is a date, `review.plan_from` (config.md,
+section 16): a review dated before it, or whose title date does not read, keeps the older template's
+rules, so a landing never turns an adopter's older review red; a review holding `## The plan` is plan
+first at any date. A day and month with no year is its first occurrence from a month before the review
+on. The deck fence sits after the decisions, behind a `---` rule and above the open-feedback line, so
+keel's answer form shows the slides as part of the page, never as feedback.
 
 **The calibrator.** `pitch calibrate glyphs` measures the face into the table `face.glyphs` names;
 `pitch calibrate render` lays every admiral and commodore slide out in headless Chrome and compares line counts and
@@ -288,7 +406,7 @@ rewritten without its content; the rest are from the code and from generalising 
 3. **A link that resolves only where it was written breaks for everyone else.** A check that
    resolves `/Users/…` against the local disk is green on the machine that wrote it. Inside the repo,
    a document's links are relative, and a pointer outside the repo is named, not linked. A render
-   published as an artifact has no repo around it, so there the opposite holds: a link a reader can
+   published to spacesheep has no repo around it, so there the opposite holds: a link a reader can
    follow is absolute, `https://`. `pitch memo` keeps an https or `mailto:` link and reduces any other
    to its text; a commodore's links are https and each is also in the document or its sidecar
    (`commodore.links`).
@@ -296,12 +414,13 @@ rewritten without its content; the rest are from the code and from generalising 
    to keep asserting a date the decision had removed, so fixing the content meant editing a test,
    which reads as weakening a check. When a decision retires a claim, retire its guard in the same
    commit and say so in the message.
-5. **Publishing a render from a different working copy mints a new artifact.** An artifact is keyed
-   by the file path it was published from, so the same memo published from two worktrees becomes
-   two artifacts with two URLs, and the link a reader already has stops updating. Republish with the
-   original artifact's URL whenever the path has changed; the sidecar `<stem>.pitch.json` beside the
-   document exists to carry those URLs ([config.md](config.md) section 12; `sidecar.shape` holds
-   its shape).
+5. **A republish without its space id creates another page.** The old Artifact road keyed a render
+   by its source path, so two worktrees minted two URLs. Spacesheep publishing now always passes
+   the sidecar's `published.<render>.space` as `--space`, independent of the checkout or stage path;
+   every render has a space of its own. `--no-manifest` disables the CLI's folder pin. Legacy
+   Artifact entries retain their URLs and print a note to republish; a check never migrates or
+   deletes one. An explicit publish archives the old entry as `previous_artifact` ([config.md](config.md)
+   section 12; `sidecar.shape` holds both shapes).
 6. **A phrase guard cannot hold a twenty-word deck, so a different check does.** A dense render can
    carry many pinned figures; an admiral slide cannot state them all and stay one. Forcing it is trap 4
    again. So the admiral render is held to its own short list (`admiral_must_appear`), and everything
@@ -363,10 +482,74 @@ Found while generalising it:
     the fence carried was still "pinned". Every compare reads the body with the fence cut out, and two
     fixtures fail if it is ever read whole.
 
-## 7. The Slides runtime, and where its guidance contradicts the method
+## 7. The deck format and spacesheep publishing
 
-The admiral deck is published as an artifact of the Slides type, whose instructions and reference
-pages (`format.md`, `layout.md`, `styles.md`, `craft.md`, served by every Slides artifact) fix:
+**The format limit:** spacesheep publishes web pages. Both decks are now standalone HTML pages,
+never claude.ai Artifacts. This loses the Slides type's native `.pptx` download; save the HTML or
+use the deck's Print / Save PDF button for a file. Editable PowerPoint requires a separate,
+explicitly requested conversion from the checked slide sources; it is no built-in export.
+
+`pitch publish <document.md> --render captain --dry-run` prints the deploy line without deploying
+or changing the sidecar. Omit `--dry-run` only when publication is authorized. It stages exactly one
+`index.html` and runs `spacesheep deploy <dir> --title … --json --no-manifest` with cwd set to the
+document's git checkout root. Pitch loads that checkout's `.env` `SPACESHEEP_KEY` into the child
+environment; an explicit environment variable wins, and no credential is printed. A first deploy adds `--new
+--visibility private`; later ones add `--space <id>`. The CLI must already be installed and signed
+in, or have the project's key available; the skill does not install it or change credentials.
+
+Updates also pass `--base <base_sha>` from the render's sidecar, so a fresh temporary stage in a
+later session or checkout still knows its source version. An ordinary deploy saves its returned
+`sha`; a server merge saves `merged.base_sha`, falling back to the base explicitly supplied, because
+the local render lacks what the server merged in. A space entry without a known base refuses
+updates until the version the files came from is recorded. A successful response lacking that
+version still saves the space link, then stops for recovery rather than risking a duplicate or a
+replacement of unseen changes.
+
+The publisher first asks keel's shared registry and guarded-document policy and checks it again
+before each deploy. A missing policy, unreadable or changing registry, or protected document
+refuses publication. An authorized Team grant still refuses: this publisher cannot verify Team
+publication, so confidential documents do not reach its CLI. A service failure retains its JSON
+diagnostic, falling back to stderr; the same message reaches the shared publish-cap retry hold.
+
+Publish the captain first and save its id and URL in `published.memo`. Put that URL in the deck
+fence's closing commodore slide, rebuild and check. Then publish the commodore and admiral to their
+own spaces with `--render commodore` and `--render admiral`. Once linked, the default publishes all
+existing renders in that order. A missing captain URL or closing link stops the commodore before
+any deploy. Each successful deploy is saved to the sidecar immediately and joins the shared daily
+publish count used by keel and helm; a failed later deck cannot erase the earlier success. A failed
+update never falls back to creating another space. Old Artifacts are never edited or deleted.
+Live publishes lock the sidecar before checking or reading it and hold that lock through deployment
+and each atomic save. An overlapping publisher refuses immediately, then reloads current IDs on a
+later retry. The reusable lock lives in the checkout's git dir, never beside the document (a hook
+that adds every file would commit it); never unlink it on release.
+Each save owns a unique temporary filename. Dry runs create no sidecar lock and save nothing.
+
+The HTML shell embeds the checked slides in `deck.json` order, the calibrator's reset CSS and
+inline navigation/scaling code. It keeps the checked canvas aspect ratio at smaller widths, has
+keyboard and button navigation, exposes speaker notes below each slide, and prints one slide per
+page. No Slides service is loaded. The configured webfont may still load from its HTTPS service;
+all slide content, styles and controls are in the HTML file. The deck index's `faces` supplies the
+Google Fonts stylesheets even when the config's `face.href` is empty; unsupported font `src`
+resources refuse before deployment. Memo resources must be inline SVG or on the project's
+permitted HTTPS hosts: local paths, including `input` `src`, `img` and `source` `srcset` candidates
+and SVG `image`/`use`/`feImage` `href` or `xlink:href` references, `object` data, `embed` and `track` sources, and
+CSS `image-set` string candidates, refuse (an inline `#fragment` passes). CSS comments name no
+loaded resource and are ignored;
+resource URLs in SVG presentation attributes (including filter, clip, mask, paint, marker, cursor
+and colour-profile values) undergo the same check. Internal `url(#id)` fragments still pass.
+Nonempty iframe `srcdoc` pages must first be inlined into the parent page; empty placeholders pass.
+A duplicate attribute, or a CSS escape outside a string, refuses: the browser keeps the first value
+and decodes escaped names, so the check would read another page than the reader gets.
+nonempty inline module scripts refuse until bundled into a classic inline script, since the
+publisher does not resolve or stage module dependency graphs (including static imports and
+re-exports). This requirement covers dependency-free modules too; empty placeholders still pass.
+Artifact `/_blob/` resources and checkout contents are never uploaded. Temporary stages are removed
+after a dry run or a deploy.
+
+The source folders retain the Slides type's format. Canvas and margins still hold the fit estimate;
+note and element caps remain source-complexity budgets. Its original instructions and reference pages
+(`format.md`, `layout.md`, `styles.md`, `craft.md`) established the numbers and grammar we still check.
+The shrink behavior below describes that former runtime; the HTML shell scales the entire canvas:
 
 - one `<section id>` per slide file and nothing around it, on a 1920 × 1080 canvas with 128 px
   margins, 1664 × 824 inside; inline styles from a closed subset (px lengths, hex colours, flex and
@@ -381,7 +564,8 @@ pages (`format.md`, `layout.md`, `styles.md`, `craft.md`, served by every Slides
   (renders S5, 2026-10-28), it shows underlined in its paragraph's colour, with no blue of its own, and
   opens in a new tab from Present.
 
-Three of its instructions contradict the method, each resolved on purpose:
+Three of that type's instructions contradicted the method, each resolved on purpose; these remain
+historical reasons for the source-format rules, never instructions to publish through it:
 
 1. **The footer band.** The type prescribes a pinned 24 px row for a page number, source or logo.
    The reader rejected exactly that. Resolved for the reader; the checks fail any folder deck that

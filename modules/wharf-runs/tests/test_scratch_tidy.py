@@ -1,0 +1,3298 @@
+#!/usr/bin/env python3
+"""scratch-tidy's cases. Run by test_scratch_tidy.sh. Every case runs the real tool as a process against a scratch temp
+root (SCRATCH_TIDY_TMP), HOME, config dir and process table (SCRATCH_TIDY_PROC, a folder shaped as /proc), so none reads
+anything of the machine's, bar the two real-process cases of InUse, which read the real /proc, and each run is held to have left the temp root as it was. A file's ctime cannot be set back,
+so ages are made the other way: the tool's `time.time` is hours ahead. Every name is synthetic."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = Path(__file__).resolve().parent
+MOD = HERE.parent
+TOOL = MOD / "libexec" / "scratch-tidy"
+UID = os.getuid()
+HOUR = 3600
+BASE_MOUNT = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+DROP = ("CLAUDE", "REGATTA", "AUTOFINISH", "HEADROOM", "DISPATCH", "ACCOUNT", "SCRATCH_TIDY", "GIT_", "XDG_")
+# The tool on a clock T_AHEAD seconds on, with a case's own hook run on its module first
+RUN = """
+import importlib.machinery, importlib.util, os, sys, time
+real, ahead = time.time, float(os.environ["T_AHEAD"])
+time.time = lambda: real() + ahead
+ld = importlib.machinery.SourceFileLoader("scratch_tidy", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("scratch_tidy", ld))
+ld.exec_module(m)
+exec(os.environ["T_HOOK"], {"m": m, "os": os})
+sys.exit(m.main(sys.argv[2:]))
+"""
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if not k.startswith(DROP)}
+
+
+def sid(n):
+    return "%08x-0000-4000-8000-%012x" % (n, n)
+
+
+def number(s):
+    return "%012d" % (int(hashlib.sha256(s.encode()).hexdigest()[:16], 16) % 10 ** 12)
+
+
+def slug_of(path):
+    return "".join(c if c.isalnum() else "-" for c in str(path))
+
+
+def shut(test):
+    """A hook under which a run fails that lists, opens or (HOW is "stat") asks the size of a path P for which TEST, an
+    expression, holds. An audit hook sees every open, `open()` and pathlib's too."""
+    return ("import re, sys\ndef held(p, how):\n    p = str(p)\n    assert not (%s), (how, p)\n"
+            "sys.addaudithook(lambda e, a: held(a[0], 'list') if e in ('open', 'os.listdir', 'os.scandir') else None)\n"
+            "for name in ('stat', 'lstat'):\n    def shut(p, *a, real=getattr(os, name), **k):\n        held(p, 'stat')\n"
+            "        return real(p, *a, **k)\n    setattr(m.os, name, shut)" % test)
+
+
+def entry_as(name, **kw):
+    """A hook under which the walk sees the entry NAME with each attribute of KW as its expression gives it, ST the real lstat."""
+    return ("real = os.scandir\nclass St:\n    def __init__(s, st): s.st = st\n    def __getattr__(s, k):\n"
+            "        return eval(as_if[k], {'m': m, 'st': s.st}) if k in as_if else getattr(s.st, k)\n"
+            "class E:\n    def __init__(s, e): s.e, s.name = e, e.name\n    def stat(s, **k):\n"
+            "        st = s.e.stat(**k)\n        return St(st) if s.name == %r else st\n"
+            "class It:\n    def __init__(s, p): s.i = real(p)\n    def __enter__(s): return (E(e) for e in s.i)\n"
+            "    def __exit__(s, *a): s.i.close()\nm.os.scandir, as_if = It, %r" % (name, kw))
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        # a slug holds the whole path, some twice over: the longest one judged is twice the temp folder's length and about
+        # 125 more, and past 200 Claude Code would have cut it (a Mac login's own temp folder is 56)
+        root = "/tmp" if len(os.path.realpath(tempfile.gettempdir())) > 30 and os.path.isdir("/tmp") else None
+        self.t = Path(os.path.realpath(tempfile.mkdtemp(prefix="scratch-tidy-case.", dir=root)))
+        self.addCleanup(self.clear)
+        self.tmp, self.usr, self.proc = self.t / "tmp", self.t / "usr", self.t / "proc"
+        self.cfg, self.projects = self.t / "cfg", self.t / "projects"
+        for d in (self.tmp / ("claude-%d" % UID) / "s", self.usr / ".claude" / "projects", self.usr / ".claude" / "sessions",
+                  self.proc, self.cfg / "wharf-runs", self.cfg / "regatta", self.cfg / "wharf", self.projects):
+            d.mkdir(parents=True)
+        (self.cfg / "home").write_text(str(MOD.parent.parent) + "\n")
+        (self.cfg / "regatta" / "projects").write_text(str(self.projects) + "\n")
+        (self.cfg / "wharf-runs" / "host").write_text("node-a\n")
+        self.registry({})
+        self.process("self")
+        os.symlink("self/net", self.proc / "net")
+        self.process(100, cmdline=["sleep", "9"])
+
+    def empty(self, *folders):
+        """The projects folder, and FOLDERS, as before the case's first row."""
+        subprocess.run(["rm", "-rf", str(self.projects)] + [str(f) for f in folders], check=True)
+        self.projects.mkdir()
+
+    def clear(self):
+        subprocess.run(["chmod", "-R", "u+rwX", str(self.t)], capture_output=True)
+        subprocess.run(["rm", "-rf", str(self.t)], capture_output=True)
+
+    # ---- fixtures
+    def registry(self, scopes, repos=(), **rows):
+        (self.cfg / "wharf" / "repos.json").write_text(json.dumps(
+            {"repos": dict({r: {} for r in ("shop",) + tuple(repos)}, **rows), "scopes": scopes}))
+
+    def slug(self, *parts):
+        return slug_of(self.projects.joinpath(*parts))
+
+    def node(self, scope):
+        """This host's own word on whose node it is."""
+        (self.cfg / "wharf-runs" / "node").mkdir(exist_ok=True)
+        (self.cfg / "wharf-runs" / "node" / "scope").write_text(scope + "\n")
+
+    def checkout(self, *parts, bare=False, aside="aside"):
+        """A repository under the projects folder with a worktree ASIDE beside it: its path."""
+        top = self.projects.joinpath(*parts)
+        src = self.t / "src" if bare else top
+        src.mkdir(parents=True, exist_ok=True)
+        self.git(src, "init", "-q")
+        self.git(src, "commit", "-q", "--allow-empty", "-m", "one")
+        if bare:
+            self.git(self.t, "clone", "-q", "--bare", str(src), str(top))
+        self.git(top, "worktree", "add", "-q", "--detach", str(self.projects / aside))
+        return top
+
+    def session(self, n, slug=None, numbered=False, transcript=True):
+        """An ended session's temp folder, one file in it, and its transcript: the folder."""
+        slug, s, base = slug or self.slug("shop"), sid(n), self.tmp / ("claude-%d" % UID)
+        d = base / "s" / number(s) if numbered else base / slug / s
+        (d / "notes").mkdir(parents=True)
+        (d / "notes" / "a.txt").write_text("x" * 9000)
+        if transcript:
+            t = self.usr / ".claude" / "projects" / slug
+            t.mkdir(parents=True, exist_ok=True)
+            (t / (s + ".jsonl")).write_text("{}\n")
+        return d
+
+    def process(self, pid, cmdline=(), cwd="/", root="/", exe="/usr/bin/true", fds=(), environ=(), maps="", mountinfo=None, ns="mnt:[1]", net_ns=None, sockets=""):
+        d = self.proc / str(pid)
+        if d.exists():
+            shutil.rmtree(d)
+        (d / "fd").mkdir(parents=True)
+        (d / "ns").mkdir()
+        (d / "net").mkdir()
+        (d / "net" / "unix").write_text("Num RefCount Protocol Flags Type St Inode Path\n" + sockets)
+        (d / "cmdline").write_bytes(b"\0".join(os.fsencode(str(c)) for c in cmdline) + b"\0")
+        (d / "environ").write_bytes(b"\0".join(os.fsencode(e) for e in environ))
+        (d / "maps").write_text(maps)
+        (d / "mountinfo").write_text(BASE_MOUNT if mountinfo is None and pid == "self" else (mountinfo or ""))
+        net = net_ns or ("net:[%d]" % pid if pid != "self" else "net:[0]")
+        for name, to in [("cwd", cwd), ("root", root), ("exe", exe), ("ns/mnt", ns), ("ns/net", net)] + \
+                [("fd/%d" % n, f) for n, f in enumerate(fds)]:
+            os.symlink(str(to), d / name)
+        return d
+
+    def live(self, n, pid=None, folder=None):
+        d = folder or (self.usr / ".claude" / "sessions")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ("%d.json" % n)).write_text(json.dumps({"pid": os.getpid() if pid is None else pid, "sessionId": sid(n)}))
+
+    def git(self, cwd, *args):
+        r = subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"] + list(args),
+                           cwd=cwd, capture_output=True, text=True, env=dict(clean_env(), GIT_CONFIG_GLOBAL=os.devnull))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    # ---- the run
+    def no_temp(self):
+        """A hook that fails a run which lists anything of the temp root."""
+        return shut("p.startswith(%r) or how == 'list' and (p + '/').startswith(%r)" % (str(self.tmp / ("claude-%d" % UID)), str(self.tmp) + "/"))
+
+    def tree(self):
+        return sorted((str(p), os.lstat(p).st_mtime_ns) for p in self.tmp.rglob("*"))
+
+    def run_tool(self, *args, hook="", ahead=48 * HOUR, **env):
+        e = clean_env()
+        e.update(HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), SCRATCH_TIDY_TMP=str(self.tmp), SCRATCH_TIDY_OS="Linux",
+                 SCRATCH_TIDY_PROC=str(self.proc), T_HOOK=hook, T_AHEAD=str(ahead))
+        for k, v in env.items():
+            if v is None:
+                e.pop(k, None)
+            else:
+                e[k] = v
+        before = self.tree()
+        r = subprocess.run([sys.executable, "-B", "-c", RUN, str(TOOL)] + list(args), env=e, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(self.tree(), before, "a dry pass changed the temp root")
+        return r
+
+    def passes(self, *args, **kw):
+        """A run's counts, one tuple a pass: (open, fenced, unplaced) of the open one, (own,) of a scope's."""
+        r = self.run_tool(*args, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = []
+        for line in r.stdout.splitlines():
+            got = re.fullmatch(r"\S+ \S+ \S+ (?:open pass: open (\d+), fenced (\d+), unplaced (\d+)|a scope's own pass: own (\d+))"
+                               r"; would clear \d+, [\d.]+ GB, and trim \d+, [\d.]+ GB; git roots that stand \d+, [\d.]+ GB; kept \d+"
+                               r"(?: \([a-z0-9, ]+\))?(?:; not whole: .+?)? \(dry: nothing is removed\)", line)
+            self.assertTrue(got, line)
+            out.append(tuple(int(g) for g in got.groups() if g is not None))
+        return out
+
+    def judged(self, **kw):
+        """The open pass's counts."""
+        until = time.monotonic() + 60
+        r = self.run_tool("--json", **kw)
+        # the real table holds the login's other processes too, a second copy of this file's deep tree among them
+        while r.returncode == 4 and "a live process's" in r.stderr and kw.get("SCRATCH_TIDY_PROC", "") is None and time.monotonic() < until:
+            time.sleep(0.5)
+            r = self.run_tool("--json", **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)[0]
+
+    def keeps(self, why, **kw):
+        """The open pass would clear nothing, and says WHY once."""
+        res = self.judged(**kw)
+        self.assertEqual((res["kept"], res["cleared"], res["trimmed"]), ({why: 1}, 0, 0), res)
+        return res
+
+    def takes(self, **kw):
+        """It would clear the one folder there is, whole."""
+        res = self.judged(**kw)
+        self.assertEqual((res["kept"], res["cleared"], res["trimmed"]), ({}, 1, 0), res)
+        return res
+
+
+class Frame(Case):
+    def test_both_layouts_are_counted(self):
+        self.session(1)
+        self.session(2, numbered=True)
+        base = self.tmp / ("claude-%d" % UID)
+        for d in (base / "bundled-skills", base / "s" / "12", base / self.slug("shop") / "memory", self.tmp / "review-x"):
+            d.mkdir()   # nothing a session's folder is named like
+        self.assertEqual(self.passes(), [(2, 0, 0)])
+
+    def test_the_hook_sees_each_way_to_look(self):
+        d = str(self.session(1))
+        (self.tmp / "review-x").mkdir()
+        for look in ("os.listdir(%r)" % d, "open(%r + '/notes/a.txt')" % d, "os.lstat(%r)" % d, "os.listdir(%r)" % str(self.tmp),
+                     "os.listdir(%r + '/')" % str(self.tmp), "os.listdir(%r)" % str(self.tmp / "review-x"),
+                     "__import__('pathlib').Path(%r, 'notes/a.txt').read_text()" % d):
+            self.assertIn("AssertionError", self.run_tool(hook=self.no_temp() + "\n" + look).stderr, look)
+
+    def test_it_has_no_way_to_remove(self):
+        self.session(1)
+        for flag in ("--apply", "--scheduled"):
+            self.assertEqual(self.run_tool(flag).returncode, 2)
+
+    def test_a_scratch_home_beside_the_real_temp_folder_is_refused(self):
+        r = self.run_tool(SCRATCH_TIDY_TMP=None)
+        self.assertEqual((r.returncode, r.stdout), (3, ""))
+        self.assertIn("HOME is not this login's own", r.stderr)
+
+    def test_a_mac_is_left_alone(self):
+        self.session(1)
+        r = self.run_tool(SCRATCH_TIDY_OS="Darwin", hook=self.no_temp())
+        self.assertEqual((r.returncode, len(r.stdout.splitlines())), (0, 1), r.stderr)
+        self.assertIn("Linux nodes only", r.stdout)
+        r = self.run_tool("--json", SCRATCH_TIDY_OS="Darwin", hook=self.no_temp())
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, []))
+
+    def test_a_linked_project_folder_is_not_entered(self):
+        d = self.session(1)
+        self.assertEqual(self.passes(), [(1, 0, 0)])
+        moved = self.t / "moved"
+        os.rename(d.parent, moved)
+        os.symlink(moved, d.parent)
+        self.assertEqual(self.passes(hook=shut("how == 'list' and p in (%r, %r)" % (str(moved), str(d.parent)))), [(0, 0, 0)])
+
+
+def disk(*paths):
+    return sum(os.lstat(p).st_blocks * 512 for p in paths)
+
+
+class Judged(Case):
+    def test_dry_by_default_with_one_line_and_no_record(self):
+        d = self.session(1)
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 1, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
+                                   r"git roots that stand 0, 0\.00 GB; kept 0 \(dry: nothing is removed\)\n$")
+        self.assertEqual((d.exists(), sorted(p.name for p in self.usr.iterdir())), (True, [".claude"]))
+
+    def test_the_line_names_no_folder(self):
+        self.session(1)
+        self.live(2)
+        self.session(2)
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertRegex(r.stdout, r"^\S+ \S+ \S+ open pass: open 2, fenced 0, unplaced 0; would clear 1, 0\.00 GB, and trim 0, 0\.00 GB; "
+                                   r"git roots that stand 0, 0\.00 GB; kept 1 \(live 1\) \(dry: nothing is removed\)\n$")
+        for word in ("shop", sid(1), sid(2), str(self.t)):
+            self.assertNotIn(word, r.stdout)
+
+    def test_the_bytes_and_the_folders_that_go(self):
+        d = self.session(1)
+        everything = (d, d / "notes", d / "notes" / "a.txt")
+        self.assertEqual(self.takes()["cleared_bytes"], disk(*everything))
+        (d / "deep" / "c" / ".git").mkdir(parents=True)   # what leads to a root stands with it
+        (d / "deep" / "c" / "f").write_text("x" * 5000)
+        os.link(d / "notes" / "a.txt", self.t / "other")   # half of it is another name's
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["trimmed"], res["kept"]), (0, 1, {}))
+        self.assertEqual(res["trimmed_bytes"], disk(d / "notes") + disk(d / "notes" / "a.txt") // 2)
+        self.assertEqual((res["roots"], res["roots_bytes"]), (1, disk(d / "deep" / "c", d / "deep" / "c" / ".git", d / "deep" / "c" / "f")))
+        shutil.rmtree(d / "notes")
+        self.assertEqual(self.keeps("roots")["roots"], 1)
+
+    def test_each_shape_of_a_git_root(self):
+        def bare(at):
+            for n in ("HEAD", "objects", "refs"):
+                (at / n).mkdir(parents=True)
+        def nested(at):
+            (at / ".git").mkdir(parents=True)
+            bare(at / "sub" / ".git")
+        def linked(at):
+            at.mkdir()
+            os.symlink(self.t / "nowhere", at / ".git")
+        def named(at):
+            at.mkdir()
+            (at / ".git").write_text("gitdir: /nowhere\n")
+        for n, make in enumerate((lambda at: (at / ".git").mkdir(parents=True), named, linked, bare, nested), 1):
+            with self.subTest(shape=n):
+                d = self.session(n)
+                make(d / "r")
+                res = self.judged()
+                self.assertEqual((res["trimmed"], res["roots"], res["cleared"]), (1, 1, 0), res)
+                shutil.rmtree(d)
+        d = self.session(9)
+        (d / ".git").mkdir()   # the session's folder itself: all of it stands
+        self.assertEqual(self.keeps("roots")["roots"], 1)
+        shutil.rmtree(d)
+        (self.session(10) / "r" / "HEAD").mkdir(parents=True)   # no repository, only a name of one's
+        self.takes()
+
+    def test_a_file_newer_than_the_age(self):
+        self.session(1)
+        self.keeps("fresh", ahead=11 * HOUR)
+        self.takes(ahead=13 * HOUR)
+
+    def test_a_copy_with_old_times_is_as_new_as_the_copy(self):
+        d = self.session(1)
+        for p in (d / "notes" / "a.txt", d / "notes", d):
+            os.utime(p, (1, 1))
+        self.keeps("fresh", ahead=0)
+
+    def test_a_file_dated_later_than_now(self):
+        """Its mtime says nothing: the ctime stands in."""
+        d = self.session(1)
+        for names in (1, 2):
+            os.utime(d / "notes" / "a.txt", (2000000000, 2000000000))
+            self.keeps("fresh", ahead=11 * HOUR)
+            self.takes(ahead=13 * HOUR)
+            os.link(d / "notes" / "a.txt", self.t / ("other%d" % names))
+
+    def test_hard_links_do_not_keep_each_other_fresh(self):
+        """Another name made or removed moves a file's ctime: here one as the walk starts, 48 h after the folders. The last name left
+        reads as changed then, a limit the header states."""
+        a, shared = self.session(1), self.projects / "shared"
+        shared.write_text("x")
+        os.link(shared, a / "x")
+        now = "m.time.time()"
+        self.keeps("fresh", hook=entry_as("a.txt", st_ctime=now))
+        self.takes(hook=entry_as("x", st_ctime=now))
+        shared.unlink()
+        self.keeps("fresh", hook=entry_as("x", st_ctime=now))
+
+    def test_a_fresh_folders_git_roots_count(self):
+        d = self.session(1)
+        (d / "c" / ".git").mkdir(parents=True)
+        self.assertEqual((self.keeps("fresh", ahead=0)["roots"], self.judged()["trimmed"]), (1, 1))
+
+    @unittest.skipUnless(getattr(os, "O_NOATIME", 0), "no O_NOATIME here")
+    def test_access_times_stand(self):
+        """Read as the tool ends, since the case's own look would move them."""
+        self.session(1, numbered=True, transcript=False)
+        d = self.session(2)
+        (d / "c" / ".git").mkdir(parents=True)
+        look = ("import atexit, sys\nfrom pathlib import Path\nroot = Path(%r)\npaths = [p for p in [root] + sorted(root.rglob('*'))]\n"
+                "for p in paths:\n    os.utime(p, ns=(10 ** 18, os.lstat(p).st_mtime_ns))\n"
+                "atexit.register(lambda: print([str(p) for p in paths if os.lstat(p).st_atime_ns != 10 ** 18], file=sys.stderr))" % str(self.tmp))
+        for sc in ({}, {"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": []}}):   # one that asks for traces
+            self.registry(sc)
+            r = self.run_tool(hook=look)
+            self.assertEqual((r.returncode, r.stderr), (0, "[]\n"))
+            self.assertIn("would clear 1, 0.00 GB, and trim 1,", r.stdout)
+
+    def test_the_age_is_the_live_limit(self):
+        self.session(1)
+        key = self.cfg / "wharf-runs" / "scratch-age"
+        key.write_text("72\n")
+        self.keeps("fresh")
+        for bad in ("soon\n", "1\n", "721\n", "12 24\n", "1" * 5000):
+            key.write_text(bad)
+            r = self.run_tool(hook=self.no_temp())
+            self.assertEqual((r.returncode, r.stdout), (2, ""), bad)
+            self.assertEqual(self.run_tool("--limit", "wharf-runs/scratch-age").returncode, 2)
+        key.write_text("24\n")
+        for name in ("wharf-runs/scratch-age", "scratch-age"):
+            self.assertEqual(self.run_tool("--limit", name, SCRATCH_TIDY_OS="Darwin").stdout, "24\n")
+        self.assertEqual(self.run_tool("--limit", "scratch-root-age").returncode, 2)
+        self.takes()
+        live = self.cfg / "live" / "wharf-runs" / "scratch-age"   # what `regatta limit set` writes wins
+        live.parent.mkdir(parents=True)
+        live.write_text("72\n")
+        self.keeps("fresh")
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_an_unreadable_folder(self):
+        d = self.session(1)
+        (d / "c" / ".git").mkdir(parents=True)
+        os.chmod(d / "notes", 0)
+        self.assertEqual(self.keeps("unreadable")["roots"], 1)
+        self.keeps("unreadable", ahead=0)   # said before `fresh`, which passes by itself
+
+    def test_an_entry_that_does_not_stat(self):
+        """Went since it was listed, or a mount that is dead: what stands beside it counts all the same."""
+        d = self.session(1)
+        (d / "c" / ".git").mkdir(parents=True)
+        (d / "gone").write_text("x")
+        for code, why in (("ENOENT", "fresh"), ("ENOTCONN", "unreadable")):
+            fail = "(_ for _ in ()).throw(OSError(m.errno.%s, 'x'))" % code
+            hook = entry_as("gone", st_mode="0").replace("return St(st) if s.name == 'gone' else st", "return %s if s.name == 'gone' else st" % fail)
+            self.assertIn(code, hook)
+            self.assertEqual(self.keeps(why, hook=hook)["roots"], 1)
+
+    def test_a_folder_that_is_a_link_or_none(self):
+        d = self.session(1)
+        real = self.t / "elsewhere"
+        os.rename(d, real)
+        os.symlink(real, d)
+        self.keeps("link", hook=shut("p.startswith(%r) or how == 'list' and p == %r" % (str(real), str(d))))
+        d.unlink()
+        d.write_text("x")
+        self.keeps("file")
+
+    def test_a_link_inside_is_not_followed(self):
+        d, out = self.session(1), self.t / "outside"
+        (out / ".git").mkdir(parents=True)
+        os.symlink(out, d / "to")
+        self.assertEqual(self.takes(hook=shut("p.startswith(%r) or how == 'list' and p == %r" % (str(out), str(d / "to"))))["roots"], 0)
+
+    def test_the_folders_above_the_sessions(self):
+        base = self.tmp / ("claude-%d" % UID)
+        d = self.session(1)
+        os.rename(d.parent, self.t / "moved")
+        os.symlink(self.t / "moved", d.parent)
+        self.keeps("link")
+        d.parent.unlink()
+        if UID:
+            os.chmod(base / "s", 0)
+            self.keeps("unreadable")
+            os.chmod(base / "s", 0o700)
+        os.rename(base, self.t / "base")
+        os.symlink(self.t / "base", base)
+        self.keeps("link")
+        base.unlink()
+        self.assertEqual(self.judged()["kept"], {})
+
+    def test_another_filesystem_and_another_users(self):
+        d = self.session(1)
+        for name in ("a.txt", "notes"):
+            closed = shut("how == 'list' and p == %r" % str(d / name)) + "\n"
+            self.keeps("mount", hook=closed + entry_as(name, st_dev="st.st_dev + 1", st_uid="st.st_uid + 1"))
+            self.keeps("foreign", hook=closed + entry_as(name, st_uid="st.st_uid + 1"))
+
+    def test_a_folder_that_changes_as_it_is_read(self):
+        """Another in its place is not read for it, and one that went leaves the folder fresh."""
+        d, other = self.session(1), self.t / "other"
+        (other / ".git").mkdir(parents=True)
+        for to in (other, self.t / "gone"):
+            hook = "real = os.open\nm.os.open = lambda p, *a, **k: real(%r if p == %r else p, *a, **k)" % (str(to), str(d / "notes"))
+            self.assertEqual(self.keeps("fresh", hook=hook)["roots"], 0)
+        link, plain = self.t / "link", self.t / "plain"   # a link or a file in its place
+        os.symlink(other, link)
+        plain.write_text("x")
+        for to in (link, plain):
+            self.keeps("fresh", hook="real = os.open\nm.os.open = lambda p, *a, **k: real(%r if p == %r else p, *a, **k)" % (str(to), str(d / "notes")))
+
+    def test_the_pass_runs_out_of_time(self):
+        self.session(1)
+        self.assertIs(self.keeps("time", hook="m.PASS_S = -1")["whole"], False)
+        self.assertIn("kept 1 (time 1); not whole: its time ran out", self.run_tool(hook="m.PASS_S = -1").stdout)
+        self.assertIs(self.judged()["whole"], True)
+
+
+# The real dispatch-queue in one process: each line of stdin is a hook to run on it, then one strict_stores() call
+ASK = """
+import importlib.machinery, importlib.util, json, os, sys
+ld = importlib.machinery.SourceFileLoader("dispatch_queue", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dispatch_queue", ld))
+ld.exec_module(m)
+told = lambda sts: [[s.name, getattr(s, "url", None)] for s in sts]
+for line in sys.stdin:
+    ask, out = json.loads(line), {}
+    exec(ask["hook"], dict(globals(), out=out))
+    if ask["plain"]:
+        plain = lambda: [told(m.stores()), [[s.name, k, e] for s, k, e in m.rows(all_=True)[0]], m.rows(all_=True)[1]]
+        out["before"] = plain()
+    good, bad = m.strict_stores(sys.argv[2], *ask["expected"])
+    if ask["plain"]:
+        out["after"] = plain()
+    print(json.dumps(dict(out, good=told(good), bad=bad)), flush=True)
+"""
+
+
+class _QueueCase(Case):
+    """Shared isolated queue fixture for strict_stores() (Stores) and strict_rows() (QueueRows)."""
+    VAULT = "scope=" + hashlib.sha256(b"vault").hexdigest()[:8]
+    SECRET = {"confidential": True, "repos": ["hush"], "queue_repo": "hush", "yard": "node-a", "berths": ["node-a"]}
+    child = None
+
+    def setUp(self):
+        super().setUp()
+        self.key, self.run_seed = self.cfg / "wharf-runs" / "queue-repo", self.usr / "Library" / "Caches" / "run-seed"
+        self.here, self.env = self.run_seed / "queue-local", {}
+        self.fleet = self.bare("fleet")
+        self.key.write_text(self.fleet + "\n")
+        (self.here / "open").mkdir(parents=True)
+        (self.here / "open" / "shop--x.json").write_text(json.dumps({"state": "queued", "repo": "shop", "branch": "claude/a/x", "session": sid(7)}))
+        self.good = [["fleet", self.fleet], ["local=open", None]]
+
+    def bare(self, name, at=None):
+        d = (at or self.t / "origins") / (name + ".git")
+        d.mkdir(parents=True)
+        self.git(d, "init", "-q", "--bare")
+        return str(d)
+
+    def clone(self, *parts, origin=None):
+        """A checkout with an origin of its own, and that origin."""
+        top = self.projects.joinpath(*parts)
+        top.mkdir(parents=True, exist_ok=True)
+        self.git(top, "init", "-q")
+        self.git(top, "remote", "add", "origin", origin or self.bare(parts[-1]))
+        return top
+
+    def vault(self, **kw):
+        """One scope with a queue of its own, cloned here: its checkout."""
+        self.registry({"vault": dict(self.SECRET, **kw)}, ["hush"])
+        top = self.clone("hush")
+        self.good.insert(1, [self.VAULT, str(self.t / "origins" / "hush.git")])
+        return top
+
+
+class Stores(_QueueCase):
+    """dispatch-queue's strict_stores(): every store there is, or why one may be missing."""
+
+    def ask(self, hook="", plain=False, expected=()):
+        if self.child is None:
+            env = dict(clean_env(), HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg))
+            env.update(self.env)
+            if "XDG_CONFIG_HOME" not in self.env:   # the runner's own
+                env.pop("XDG_CONFIG_HOME", None)
+            self.child = subprocess.Popen([sys.executable, "-B", "-c", ASK, str(MOD / "bin" / "dispatch-queue"), str(self.tmp)], env=env,
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(self.tmp))
+            self.addCleanup(lambda: (self.child.communicate(), None))
+        before = self.tree()
+        self.child.stdin.write(json.dumps({"hook": hook, "plain": plain, "expected": list(expected)}) + "\n")
+        self.child.stdin.flush()
+        out = json.loads(self.child.stdout.readline())
+        self.assertEqual(self.tree(), before)
+        for _, why in out["bad"]:
+            self.assertNotRegex(why, "vault|hush|mono|%s" % re.escape(str(self.t)))
+        return out
+
+    def whole(self, **kw):
+        out = self.ask(**kw)
+        self.assertEqual((out["good"], out["bad"]), (self.good, []))
+        return out
+
+    def lacks(self, *stores, why=".", **kw):
+        """Each of STORES is doubted, and nothing else is, and each other store is still there."""
+        out = self.ask(**kw)
+        self.assertEqual([b[0] for b in out["bad"]], list(stores), out)
+        self.assertRegex(" ".join(b[1] for b in out["bad"]), why)
+        gone = [s.rstrip("*") for s in stores]
+        self.assertEqual(out["good"], [g for g in self.good if not any(g[0] == s or s.endswith("=") and g[0].startswith(s) for s in gone)], out)
+
+    def broken(self, path, *stores):
+        """STORES are doubted where PATH leads nowhere, or is what it should not be; it reads again once PATH is back."""
+        aside = self.t / "aside-path"
+        folder = path.is_dir()
+        os.rename(path, aside)
+        os.symlink(aside, path)
+        self.whole()   # through a link that works
+        path.unlink()
+        os.symlink(self.t / "nowhere", path)
+        self.lacks(*stores, why="leads nowhere")
+        path.unlink()
+        os.symlink(path, path)
+        self.lacks(*stores, why="go round")
+        path.unlink()
+        path.write_text("x") if folder else path.mkdir()
+        self.lacks(*stores)
+        path.unlink() if folder else path.rmdir()
+        os.rename(aside, path)
+        if UID != 0:
+            mode = path.stat().st_mode & 0o777
+            path.chmod(0)
+            self.lacks(*stores)
+            path.chmod(mode)
+        self.whole()
+
+    def test_the_stores_an_ordinary_read_has(self):
+        top = self.vault()
+        self.git(top, "remote", "set-url", "origin", "../../origins/hush.git")   # git and the queue both read it from the checkout
+        for name in ("_spawn", "_land"):
+            (self.here / name).mkdir()
+        self.good.insert(2, ["local=_spawn", None])
+        out = self.whole(plain=True)
+        self.assertEqual(out["before"], out["after"])
+        self.assertEqual(out["before"][0], self.good)
+        self.assertEqual([r[2]["session"] for r in out["before"][1]], [sid(7)])
+        self.whole()   # the caches that read left stand in no way
+        self.assertFalse((self.t / "origins" / "hush.git" / "regatta").exists())
+
+    def test_the_queues_key(self):
+        live = self.cfg / "live" / "wharf-runs" / "queue-repo"
+        self.vault()
+        both = ("fleet", self.VAULT)   # a scope's store is not asked where it may be the queue's own home
+        self.broken(self.key, *both)
+        self.broken(self.key.parent, *both)
+        for text in (b"\xff\xfe\n", b"", b"\n", b"a/b\0\n", b"a/b\nc/d\n", b"x.git\n"):
+            self.key.write_bytes(text)
+            self.lacks(*both)
+        self.key.write_text(self.fleet + "\n")
+        live.parent.mkdir(parents=True)
+        live.write_text("else/where\n")   # no limits file declares the key, so its layer is none
+        self.broken(live, *both)
+        del self.good[0]
+        for text in (None, "off\n"):
+            self.key.unlink() if text is None else self.key.write_text(text)
+            self.whole()
+        self.key.write_text("acme/q\n")
+        self.good.insert(0, ["fleet", "https://github.com/acme/q.git"])
+        self.whole()
+
+    def test_one_read_of_each_input(self):
+        """What a second read would say is never asked: the key and the registry change as soon as each was read."""
+        self.vault()
+        hook = ("if 'real' not in vars(m):\n    m.real, m.reg = m.Checked.data, m.common.read_registry\n"
+                "def data(c, path, what):\n    got = m.real(c, path, what)\n    if str(path) == %r:\n        open(path, 'w').write('else/where\\n')\n    return got\n"
+                "def reg(p=None):\n    got = m.reg(p)\n    out['reads'] = out.get('reads', 0) + 1\n    open(p, 'w').write('{')\n    return got\n"
+                "m.Checked.data, m.common.read_registry = data, reg" % str(self.key))
+        self.assertEqual(self.whole(hook=hook)["reads"], 1)
+
+    def test_a_scopes_checkout(self):
+        """A checkout inside another's: what the outer one says never stands in for it."""
+        mono = self.projects / "mono"
+        mono.mkdir()
+        self.git(mono, "init", "-q")
+        self.registry({"vault": dict(self.SECRET, repos=["mono/hush"], queue_repo="mono/hush")}, ["mono", "mono/hush"])
+        top = self.clone("mono", "hush")
+        self.good.insert(1, [self.VAULT, str(self.t / "origins" / "hush.git")])
+        for outer in (False, True):
+            if outer:
+                self.git(mono, "remote", "add", "origin", self.bare("mono"))
+            for path in (mono, top / ".git", top / ".git" / "config"):   # git takes no HEAD that is a link to a file
+                self.broken(path, self.VAULT)
+            for name in ("HEAD", "config"):
+                text = (top / ".git" / name).read_bytes()
+                (top / ".git" / name).write_text("[broken\n")
+                self.lacks(self.VAULT)
+                (top / ".git" / name).unlink()
+                self.lacks(self.VAULT)
+                (top / ".git" / name).write_bytes(text)
+            os.rename(top / ".git", self.t / "kept")
+            self.lacks(self.VAULT, why="no checkout")
+            os.rename(self.t / "kept", top / ".git")
+            self.git(top, "config", "core.worktree", str(mono))
+            self.lacks(self.VAULT, why="of its own")
+            self.git(top, "config", "--unset", "core.worktree")
+            self.whole()
+        self.git(top, "remote", "remove", "origin")
+        self.lacks(self.VAULT, why="no origin")
+
+    def test_the_logins_git_config(self):
+        """Broken, it stops each store git reads, whatever the queue's key says; an include is part of it."""
+        self.vault()
+        self.env = {"XDG_CONFIG_HOME": str(self.t / "xdg")}
+        xdg = self.t / "xdg" / "git" / "config"
+        xdg.parent.mkdir(parents=True)
+        for path in (self.usr / ".gitconfig", xdg):
+            more = path.parent / "more"
+            for torn, text in ((path, "[broken\n"), (more, "[include]\n\tpath = more\n"), (more, '[includeIf "gitdir:/x/"]\n\tpath = more\n')):
+                path.write_text(text)
+                self.key.write_text(self.fleet + "\n")
+                if torn == more:
+                    self.whole()   # git passes over an include that is not there
+                    more.write_text("[broken\n")
+                self.lacks("fleet", self.VAULT)
+                kept = self.good.pop(0)
+                for off in ("off\n", None):
+                    self.key.unlink() if off is None else self.key.write_text(off)
+                    self.lacks(self.VAULT)
+                self.good.insert(0, kept)
+                torn.unlink()
+            path.write_text("")
+            self.key.write_text(self.fleet + "\n")
+            if UID != 0:
+                path.chmod(0)   # git itself passes over it
+                self.lacks("fleet", self.VAULT, why="does not read")
+            path.unlink()
+        self.git(self.usr, "config", "-f", ".gitconfig", "url.ssh://box/.insteadOf", "https://github.com/")
+        self.key.write_text("acme/q\n")
+        self.git(self.projects / "hush", "remote", "set-url", "origin", "ssh://github.com/acme/q")
+        self.good[0][1], self.good[1][1] = "https://github.com/acme/q.git", ""
+        self.lacks(self.VAULT, why="another store's")   # one repository by the names an ordinary read compares
+
+    def test_a_config_named_through_a_link(self):
+        """`link/..` is the folder above what the link leads to."""
+        (self.t / "far" / "x").mkdir(parents=True)
+        os.symlink(self.t / "far" / "x", self.t / "link")
+        os.symlink(self.cfg, self.t / "far" / "conf")
+        self.env = {"REGATTA_CONFIG": str(self.t / "link" / ".." / "conf")}
+        self.vault()
+        self.whole()
+
+    def test_what_the_registry_says_of_a_scope(self):
+        self.vault()
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        reg = self.cfg / "wharf" / "repos.json"
+        for kw in ({"queue_repo": None}, {"queue_repo": 5}, {"queue_repo": " "}, {"queue_repo": "~hush"}, {"queue_repo": "../hush"}, {"queue_repo": "h\0"},
+                   {"queue_repo": "shop"}, {"berths": None}, {"berths": "node-a"}, {"berths": ["node-a", " "]}, {"berths": [5]}):
+            with self.subTest(kw):
+                self.registry({"vault": dict(self.SECRET, **kw)}, ["hush"])
+                self.lacks(self.VAULT)
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": dict(other, repos=["den", "hu*"])}, ["hush", "den"])
+        self.clone("den")
+        self.good.insert(2, [den, str(self.t / "origins" / "den.git")])
+        self.lacks(self.VAULT, why="alone")   # beside a good one
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        self.whole()
+        out = self.ask(hook="m.kept, m.scope_hex = m.scope_hex, lambda n: '0'")
+        self.assertEqual((out["good"], [b[0] for b in out["bad"]]), ([self.good[0], self.good[3]], ["scope=0"] * 2))
+        self.whole(hook="m.scope_hex = m.kept")
+        (self.t / "origins" / "hush").mkdir()   # no repository: git looks on
+        for spelled in ("file://%s", "%s/", "%s"):
+            self.git(self.projects / "den", "remote", "set-url", "origin", spelled % (self.t / "origins" / "hush"))
+            self.lacks(self.VAULT, den, why="another store's")   # one repository by two spellings
+        torn = self.run_seed / "queue" / "scopes" / den[6:] / "clone.git"
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        self.lacks(den, self.VAULT, why="another store's")   # and where one of the two does not read
+        self.git(self.projects / "den", "remote", "set-url", "origin", self.good[2][1])
+        self.lacks(den)
+        self.git(self.projects / "den", "remote", "set-url", "origin", str(self.t / "origins" / "hush"))
+        shutil.rmtree(torn)
+        for part in ("HEAD", "refs"):
+            (self.t / "origins" / "hush" / part).mkdir()
+            self.lacks(den, self.VAULT)   # what may be one is not passed over, and the next may be the other's
+            (self.t / "origins" / "hush" / part).rmdir()
+        self.git(self.projects / "den", "remote", "set-url", "origin", self.fleet)
+        self.lacks(den, why="another store's")
+        self.registry({"vault": {k: v for k, v in self.SECRET.items() if k != "queue_repo"}, "cave": dict(other, berths=[])}, ["hush", "den"])
+        self.good = [self.good[0], self.good[3]]
+        self.whole()   # each keeps this host's folder alone
+        self.whole(expected=[json.loads(reg.read_text())])
+        self.lacks("scope=*", why="changed", expected=[None])
+        self.broken(reg, "scope=*")
+        for text in ("{", '{"scopes": {"a": 5}}', '{"scopes": {"a": {"confidential": 1}}}', '{"scopes": {"a": {"repos": [5]}}}', '{"scopes": {"\\ud800": {}}}'):
+            reg.write_text(text)
+            self.lacks("scope=*")
+        self.lacks("scope=*", hook="m.kept = m.common.read_registry\ndef deep(p):\n    raise RecursionError\nm.common.read_registry = deep")
+        reg.unlink()
+        self.ask(hook="m.common.read_registry = m.kept")
+        self.whole(expected=[None])
+        core = self.cfg / "regatta"
+        os.rename(core, self.t / "core")
+        os.symlink(self.t / "nowhere", core)   # whether an overlay is installed is not known
+        self.lacks("scope=*", why="leads nowhere")
+        core.unlink()
+        os.rename(self.t / "core", core)
+        self.whole()
+        (core / "overlay").write_text("x\n")
+        self.lacks("scope=*")
+
+    def test_a_checkout_that_is_not_here(self):
+        """No doubt where another host has the queue, and one on a berth, a builder's row of it too, or where this host used it."""
+        self.registry({"vault": self.SECRET}, ["hush"])
+        host = self.cfg / "wharf-runs" / "host"
+        for name in ("node-a", "node-a-codex", "NODE-A"):
+            host.write_text(name + "\n")
+            self.lacks(self.VAULT, why="not cloned", hook="m.common._host = None")
+        host.write_text("node-b\n")
+        self.whole(hook="m.common._host = None")
+        host.write_bytes(b"\xff")   # it may be a berth's
+        self.lacks(self.VAULT, why="host's name", hook="m.common._host = None")
+        host.write_text("node-a\n")
+        self.lacks(self.VAULT, why="not cloned", hook="m.common._host = 'kernel'")   # a name kept from when the key did not read
+        host.write_text("node-b\n")
+        (self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox").mkdir(parents=True)
+        self.lacks(self.VAULT, why="not cloned", hook="m.common._host = None")
+
+    def test_the_local_queues(self):
+        for path in (self.run_seed, self.here):
+            self.broken(path, *(["fleet"] if path == self.run_seed else []), "local=*")
+        self.broken(self.here / "open", "local=open")
+        (self.here / "a b").mkdir()
+        self.lacks("local=a b", why="no queue id")
+        shutil.rmtree(self.here)
+        self.good.pop()
+        self.whole()
+
+    def test_no_git_in_the_temp_folder(self):
+        """A stand-in `git` first on PATH writes down each call. The process itself stands in the temp folder."""
+        seen, tools, there = self.t / "calls", self.t / "tools", self.tmp / "there"
+        tools.mkdir()
+        (tools / "git").write_text("#!%s\nimport json, os, sys\nopen(%r, 'a').write(json.dumps([os.getcwd(), os.environ.get('PWD', '')] + sys.argv[1:] + "
+                                   "[v for k, v in os.environ.items() if k.startswith('GIT_')]) + '\\n')\n"
+                                   "os.execv(%r, ['git'] + sys.argv[1:])\n" % (sys.executable, str(seen), shutil.which("git")))
+        (tools / "git").chmod(0o755)
+        self.env = {"PATH": "%s:%s" % (tools, os.environ["PATH"]), "GIT_DIR": str(there), "GIT_CONFIG_GLOBAL": str(there)}
+        top, conf = self.vault(), self.usr / ".gitconfig"
+        inside = self.bare("in", there)
+        self.whole()
+        git = top / ".git"
+        for path in (top, git, git / "config", git / "HEAD"):
+            os.rename(path, there / "moved")
+            os.symlink(there / "moved", path)
+            self.lacks(self.VAULT, why="temp folder")
+            path.unlink()
+            os.rename(there / "moved", path)
+        for at in (there / "sep", self.t / "sep"):   # a git folder set apart, in the temp folder and out of it
+            os.rename(git, at)
+            git.write_text("gitdir: %s\n" % at)
+            if at.parent == there:
+                self.lacks(self.VAULT, why="temp folder")
+            else:
+                self.whole()
+            git.unlink()
+            os.rename(at, git)
+        self.git(top, "commit", "-q", "--allow-empty", "-m", "one")
+        os.rename(top, self.t / "main")
+        self.git(self.t / "main", "worktree", "add", "-q", "--detach", str(top))
+        self.whole()
+        shared = self.t / "main" / ".git" / "worktrees" / "hush" / "commondir"
+        text = shared.read_text()
+        shared.write_text(inside + "\n")
+        self.lacks(self.VAULT, why="temp folder")
+        shared.write_text(text)
+        self.git(top, "config", "core.worktree", str(there))
+        self.lacks(self.VAULT, why="temp folder")
+        self.git(top, "config", "--unset", "core.worktree")
+        more = shared.parent / "config.worktree"
+        for to in (self.t / "nowhere", there / "in.git" / "config"):
+            os.symlink(to, more)
+            self.lacks(self.VAULT, why="leads")
+            more.unlink()
+        os.symlink(inside, self.t / "lnk.git")
+        for url in ("%s/lnk/" % self.t, inside, "file://" + inside.replace("in.git", "%69n.git"),
+                    "file://localhost" + inside, "file://%2F" + inside.lstrip("/"),
+                    "file://localhost%2F" + inside.lstrip("/"), "file://" + inside.replace("/", "%2F"),
+                    "file://localhost" + inside.replace("/", "%2F"), inside[:-4], "../" * 40 + inside[1:]):
+            self.git(top, "remote", "set-url", "origin", url)
+            self.lacks(self.VAULT, why="temp folder")
+        self.git(top, "remote", "set-url", "origin", "ext::sh -c x")
+        self.lacks(self.VAULT, why="by itself")
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        os.rename(Path(self.good[1][1]) / "refs", self.t / "refs")
+        self.lacks(self.VAULT, why="no folder")
+        os.rename(self.t / "refs", Path(self.good[1][1]) / "refs")
+        borrowed = Path(self.good[1][1]) / "objects" / "info" / "alternates"
+        borrowed.write_text(inside + "/objects\n")
+        self.lacks(self.VAULT, why="temp folder")
+        borrowed.unlink()
+        for text in ("[include]\n\tpath = %s/x\n" % there, '[url "%s"]\n\tinsteadOf = %s\n' % (inside, self.fleet)):
+            conf.write_text(text)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+        conf.unlink()
+        clone = self.run_seed / "queue" / "clone.git"
+        turned = '[includeIf "gitdir:**/clone.git"]\n\tpath = more\n'   # it holds in the clone alone
+        (self.usr / "more").write_text('[url "%s"]\n\tinsteadOf = %s\n' % (inside, self.fleet))
+        conf.write_text(turned)
+        self.lacks("fleet", self.VAULT, why="not made yet")
+        rewrites = (self.usr / "more").read_text()
+        (self.usr / "more").write_text('[remote "%s"]\n\turl = %s\n' % (self.fleet, inside))   # an address is a remote's name first
+        self.lacks("fleet", self.VAULT, why="not made yet")
+        (self.usr / "more").write_text(rewrites)
+        clone.mkdir(parents=True)
+        conf.unlink()
+        self.git(top, "config", "includeIf.gitdir:**/hush.path", str(self.usr / "more"))
+        self.whole()   # one cut short is the queue's to make, and the checkout's own rewrites are no fetch's
+        self.git(top, "config", "--unset", "includeIf.gitdir:**/hush.path")
+        for name in ("objects", "refs"):
+            os.symlink(there, clone / name)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            (clone / name).unlink()
+        for name in ("config", "commondir", "objects/info/alternates"):
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
+            (clone / name).write_text("")
+            self.lacks("fleet", self.VAULT, why="not made yet")
+            (clone / name).unlink()
+        shutil.rmtree(clone)
+        os.symlink(inside, clone)
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        clone.unlink()
+        self.bare("clone", clone.parent)
+        self.whole()
+        conf.write_text(turned)
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        os.rename(self.run_seed, self.t / "big")
+        os.symlink(self.t / "big", self.run_seed)
+        conf.write_text(turned.replace("**/clone.git", str(clone)))   # by the link's own path, as the fetch names it
+        self.lacks("fleet", self.VAULT, why="temp folder")
+        self.run_seed.unlink()
+        os.rename(self.t / "big", self.run_seed)
+        conf.unlink()
+        for name, text in (("config", (clone / "config").read_text() + "[include]\n\tpath = %s/x\n" % there),
+                           ("objects/info/alternates", inside + "/objects\n"), ("commondir", inside + "\n")):
+            old = (clone / name).read_text() if (clone / name).exists() else None
+            (clone / name).write_text(text)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            (clone / name).unlink() if old is None else (clone / name).write_text(old)
+        self.whole()
+        for sub in ("objects/pack", "refs/regatta"):
+            p = clone / sub
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.exists():
+                shutil.rmtree(p)
+            os.symlink(there, p)
+            self.lacks("fleet", self.VAULT, why="temp folder")
+            p.unlink()
+        # symlink inside refs/ pointing to an ancestor of temp_root must never descend into temp_root
+        anc = clone / "refs" / "regatta"
+        os.symlink(self.tmp.parent, anc)
+        scan_guard = ("m._sd0 = os.scandir\ndef sd(p):\n    s = os.fspath(p)\n"
+                      "    assert not (s == %r or s.startswith(%r)), p\n    return m._sd0(p)\n"
+                      "os.scandir = sd" % (str(self.tmp), str(self.tmp) + "/"))
+        self.lacks("fleet", self.VAULT, why="temp folder", hook=scan_guard)
+        anc.unlink()
+        self.whole(hook="os.scandir = m._sd0")
+        calls = [json.loads(l) for l in seen.read_text().splitlines()]
+        self.assertTrue(calls)
+        for word in [w for c in calls for w in c]:
+            self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+
+    def test_s12_realpath_temp_and_doubted_twins(self):
+        """Covers issue [strict-realpath-temp] and issue [strict-doubted-twins]."""
+        top, there = self.vault(), self.tmp / "there"
+        inside = self.bare("in", there)
+        self.git(top, "remote", "set-url", "origin", inside)
+        guard = ("m._rp0 = os.path.realpath\ndef rp(p):\n    s = os.fspath(p)\n"
+                 "    assert not s.startswith(%r), p\n    return m._rp0(p)\n"
+                 "os.path.realpath = rp" % (str(self.tmp) + "/"))
+        self.lacks(self.VAULT, why="temp folder", hook=guard)
+        self.git(top, "remote", "set-url", "origin", "file://" + inside.replace("in.git", "%69n.git"))
+        self.lacks(self.VAULT, why="temp folder")
+        # .git-stripped sibling symlink into temp_root, single-slash file:/ URL, and SCP host:/abs/path
+        sib = Path(self.good[1][1][:-4])
+        os.symlink(there, sib)
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        self.whole(hook="os.path.realpath = m._rp0\n" + guard)   # git reads `hush.git` alone: the sibling is not looked at
+        sib.unlink()
+        self.git(top, "remote", "set-url", "origin", "file:/srv/fleet.git")
+        self.lacks(self.VAULT)
+        scp_abs = "git@" + "box:/srv/fleet.git"
+        self.git(top, "remote", "set-url", "origin", scp_abs)
+        self.good[1][1] = scp_abs
+        self.whole()
+        self.good[1][1] = str(self.t / "origins" / "hush.git")
+        self.git(top, "remote", "set-url", "origin", self.good[1][1])
+        self.whole(hook="os.path.realpath = m._rp0")
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        den_top = self.clone("den")
+        self.good.insert(2, [den, str(self.t / "origins" / "den.git")])
+        # 1) one of the four places() names fails (dangling hush/.git) while hush.git is vault's repo
+        (self.t / "origins" / "hush").mkdir()
+        os.symlink(self.t / "nowhere", self.t / "origins" / "hush" / ".git")
+        self.git(den_top, "remote", "set-url", "origin", str(self.t / "origins" / "hush"))
+        self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(self.t / "origins" / "hush")
+        # 2) doubted scope points at a worktree sharing vault's gitdir while its cache clone is torn
+        wt_main = self.t / "wt-main"
+        wt_main.mkdir()
+        self.git(wt_main, "init", "-q")
+        self.git(wt_main, "commit", "-q", "--allow-empty", "-m", "one")
+        wt_side = self.t / "wt-side"
+        self.git(wt_main, "worktree", "add", "-q", "--detach", str(wt_side))
+        self.git(top, "remote", "set-url", "origin", str(wt_main / ".git"))
+        self.good[1][1] = str(wt_main / ".git")
+        self.git(den_top, "remote", "set-url", "origin", str(wt_side))
+        torn = self.run_seed / "queue" / "scopes" / den[6:] / "clone.git"
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        self.lacks(den, self.VAULT, why="another store's")
+        # 3) doubted scope's URL rewrites through the login's git config to vault's repo (torn clone, and dangling local alias)
+        self.git(top, "remote", "set-url", "origin", str(self.t / "origins" / "hush.git"))
+        self.good[1][1] = str(self.t / "origins" / "hush.git")
+        (self.usr / ".gitconfig").write_text('[url "%s"]\n\tinsteadOf = https://example.invalid/repo\n' % self.good[1][1])
+        self.git(den_top, "remote", "set-url", "origin", "https://example.invalid/repo")
+        self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(torn)
+        alias = self.t / "origins" / "alias"
+        os.symlink(self.t / "nowhere", alias)
+        (self.usr / ".gitconfig").write_text('[url "%s"]\n\tinsteadOf = %s\n' % (self.good[1][1], alias))
+        self.git(den_top, "remote", "set-url", "origin", "../../origins/alias")
+        self.lacks(den, self.VAULT, why="another store's")
+        alias.unlink()
+        (self.usr / ".gitconfig").unlink()
+        # 4) file://localhost and %2F-encoded twin collisions (healthy and doubted) and nonexistent/../symlink in _resolve_path
+        h = self.good[1][1]
+        for url in ("file://localhost" + h, "file://%2F" + h.lstrip("/"), "file://localhost%2F" + h.lstrip("/"),
+                    "file://" + h.replace("/", "%2F"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            self.lacks(self.VAULT, den, why="another store's")
+        torn.mkdir(parents=True)
+        (torn / "config").write_text("[broken\n")
+        for url in ("file://%2F" + h.lstrip("/"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            self.lacks(den, self.VAULT, why="another store's")
+        shutil.rmtree(torn)
+        lnk_tmp, lnk_hush = self.t / "origins" / "lnk-tmp", self.t / "origins" / "lnk-hush"
+        os.symlink(there, lnk_tmp)
+        os.symlink(self.good[1][1], lnk_hush)
+        self.assertTrue(self.ask(hook="try:\n    m.Checked(%r).safe_key(%r, 't')\n    out['d'] = False\nexcept m.Doubt:\n    out['d'] = True"
+                                 % (str(self.tmp), str(self.t / "origins" / "missing" / ".." / "lnk-tmp")))["d"])
+        self.git(den_top, "remote", "set-url", "origin", str(self.t / "origins" / "missing" / ".." / "lnk-hush"))
+        self.lacks(self.VAULT, den, why="another store's")
+        lnk_tmp.unlink()
+        lnk_hush.unlink()
+
+
+ASK_ROWS = """
+import argparse, contextlib, importlib.machinery, importlib.util, io, json, os, sys
+ld = importlib.machinery.SourceFileLoader("dispatch_queue", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dispatch_queue", ld))
+ld.exec_module(m)
+def plain():
+    ctx = argparse.Namespace(cap=2, host="node-a", jobbin=str(m.HERE / "dispatch"), prefix=m.DEFAULT_PREFIX,
+                             prefix_previous="", launchctl=m.LAUNCHCTL, rch="")
+    buf1, buf2 = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(buf1):
+        m.cmd_list(argparse.Namespace(all=True, status=False, json=True), ctx)
+    with contextlib.redirect_stdout(buf2):
+        m.cmd_claimable(argparse.Namespace(json=True), ctx)
+    takes = m.takes_here(ctx)
+    return {"list": json.loads(buf1.getvalue()), "takes": list(takes) if takes is not None else None,
+            "claimable": json.loads(buf2.getvalue())}
+for line in sys.stdin:
+    ask, out = json.loads(line), {}
+    exec(ask["hook"], dict(globals(), out=out))
+    if ask["plain"]:
+        out["before"] = plain()
+    rs, texts, bad = m.strict_rows(sys.argv[2], *ask["expected"], timeout=ask.get("timeout", 30))
+    if ask["plain"]:
+        out["after"] = plain()
+    print(json.dumps(dict(out, rows=[[s.name, k, e] for s, k, e in rs], texts=texts, bad=bad)), flush=True)
+"""
+
+
+class _RowsCase(_QueueCase):
+    """strict_rows() asked of one long-lived child, over refs a case writes itself."""
+
+    def setUp(self):
+        super().setUp()
+        (self.cfg / "wharf-runs" / "hosts-sample").write_text("off\n")
+
+    def ask(self, hook="", plain=False, expected=(), timeout=30):
+        if self.child is None:
+            env = dict(clean_env(), HOME=str(self.usr), REGATTA_CONFIG=str(self.cfg), DISPATCH_HOST="node-a")
+            env.update(self.env)
+            if "XDG_CONFIG_HOME" not in self.env:
+                env.pop("XDG_CONFIG_HOME", None)
+            self.child = subprocess.Popen([sys.executable, "-B", "-c", ASK_ROWS, str(MOD / "bin" / "dispatch-queue"), str(self.tmp)],
+                                          env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(self.tmp))
+            self.addCleanup(lambda: (self.child.communicate(), None))
+        before = self.tree()
+        self.child.stdin.write(json.dumps({"hook": hook, "plain": plain, "expected": list(expected), "timeout": timeout}) + "\n")
+        self.child.stdin.flush()
+        out = json.loads(self.child.stdout.readline())
+        self.assertEqual(self.tree(), before)
+        for _, why in out["bad"]:
+            self.assertNotRegex(why, "vault|hush|mono|shop|claude|%s|%s" % (self.VAULT[6:], re.escape(str(self.t))))
+        return out
+
+    def job(self, n, topic, repo="shop"):
+        return {"id": "j%d" % n, "key": "%s--%s" % (repo, topic), "state": "queued", "repo": repo,
+                "branch": "claude/a/" + topic, "session": sid(n)}
+
+    def held(self, out, n):
+        return any(e.get("session") == sid(n) for _, _, e in out["rows"]) or any(sid(n) in t for t in out["texts"])
+
+    def git_out(self, repo, *args, data=None):
+        env = dict(clean_env(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        r = subprocess.run(["git", "--git-dir=%s" % repo] + list(args), input=data, capture_output=True, env=env, check=True)
+        return r.stdout.decode().strip()
+
+    def seed_ref(self, bare, queue_entries=None, retired=None, removals=None, raw_queue=None, raw_root=None, ref="refs/regatta/queue"):
+        """Write an exact tree onto REF in BARE (supports arbitrary raw modes/names for damaged-tree tests)."""
+        top = []
+        qrows = list(raw_queue or [])
+        for k, v in (queue_entries or {}).items():
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=(v if isinstance(v, bytes) else json.dumps(v).encode()))
+            qrows.append(("100644", "blob", blob, k + ".json"))
+        if qrows:
+            qtree = self.git_out(bare, "mktree", data=("".join("%s %s %s\t%s\n" % r for r in qrows)).encode())
+            top.append(("040000", "tree", qtree, "queue"))
+        if retired is not None:
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=(retired if isinstance(retired, bytes) else json.dumps(retired).encode()))
+            top.append(("100644", "blob", blob, "retired.json"))
+        if removals is not None:
+            blob = self.git_out(bare, "hash-object", "-w", "--stdin", data=removals.encode())
+            top.append(("100644", "blob", blob, "removals.jsonl"))
+        top.extend(raw_root or [])
+        rtree = self.git_out(bare, "mktree", data=("".join("%s %s %s\t%s\n" % r for r in top)).encode())
+        commit = self.git_out(bare, "commit-tree", rtree, "-m", "seed")
+        self.git_out(bare, "update-ref", ref, commit)
+        return commit
+
+
+class QueueRows(_RowsCase):
+    """dispatch-queue's strict_rows(): strict entries, outboxes, kept/ and orphan outboxes (S13, Q4-Q5)."""
+
+    def test_healthy_entries_and_ordinary_callers_unchanged(self):
+        seen, tools = self.t / "calls", self.t / "tools"
+        tools.mkdir()
+        (tools / "git").write_text("#!%s\nimport json, os, sys\nopen(%r, 'a').write(json.dumps([os.getcwd(), os.environ.get('PWD', '')] + sys.argv[1:] + "
+                                   "[v for k, v in os.environ.items() if k.startswith('GIT_')]) + '\\n')\n"
+                                   "os.execv(%r, ['git'] + sys.argv[1:])\n" % (sys.executable, str(seen), shutil.which("git")))
+        (tools / "git").chmod(0o755)
+        self.env = {"PATH": "%s:%s" % (tools, os.environ["PATH"])}
+        self.vault()
+        self.seed_ref(self.fleet, {
+            "shop--q": {"state": "queued", "repo": "shop", "branch": "claude/a/q", "session": sid(1)},
+            "shop--e": {"state": "ended", "repo": "shop", "branch": "claude/a/e", "session": sid(2)},
+            "shop--d": {"state": "done", "repo": "shop", "branch": "claude/a/d", "job_id": "job-1", "session": sid(3)},
+        }, retired={})
+        self.seed_ref(self.good[1][1], {
+            "hush--p": {"state": "parked", "repo": "hush", "branch": "claude/a/p", "job_id": "job-2", "session": sid(4)},
+        }, retired={})
+        (self.here / "open" / ".lock").write_text("")
+        (self.here / "open" / "shop--x.tmp").write_text("{broken")
+        (self.here / "open" / "shop--done.json").write_text(json.dumps({"state": "ended", "branch": "claude/a/end", "session": sid(5)}))
+        reg = json.loads((self.cfg / "wharf" / "repos.json").read_text())
+        out = self.ask(expected=[reg])
+        self.assertEqual(out["bad"], [])
+        self.assertEqual(out["texts"], [])
+        got = {(s, k): e["state"] for s, k, e in out["rows"]}
+        self.assertEqual(got, {("fleet", "shop--q"): "queued", ("fleet", "shop--e"): "ended", ("fleet", "shop--d"): "done",
+                               (self.VAULT, "hush--p"): "parked", ("local=open", "shop--x"): "queued", ("local=open", "shop--done"): "ended"})
+        # warm read and mismatched expected_registry, checking every git call strict_rows() made stood outside temp_root
+        out2 = self.ask(expected=[None])
+        self.assertEqual([b[0] for b in out2["bad"]], ["scope=*"])
+        self.assertFalse(any(s == self.VAULT for s, _, _ in out2["rows"]))
+        calls = [json.loads(l) for l in seen.read_text().splitlines()]
+        self.assertTrue(calls)
+        for word in [w for c in calls for w in c]:
+            self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+        out_plain = self.ask(plain=True, expected=[reg])
+        self.assertEqual(out_plain["bad"], [])
+        self.assertEqual(out_plain["before"], out_plain["after"])
+
+    def test_local_entries_errors_and_isolation(self):
+        self.seed_ref(self.fleet, {"shop--ok": {"state": "queued", "branch": "claude/a/ok"}}, retired={})
+        f = self.here / "open" / "shop--x.json"
+        aside = self.t / "loc.json"
+        os.rename(f, aside)
+        os.symlink(aside, f)
+        self.assertEqual(self.ask()["bad"], [])   # working symlink passes first
+        f.unlink()
+        for bad_make in (lambda: os.symlink(self.t / "nowhere", f), lambda: os.symlink(f, f),
+                         lambda: f.mkdir(), lambda: os.symlink(self.tmp / "x", f)):
+            bad_make()
+            out = self.ask()
+            self.assertEqual([b[0] for b in out["bad"]], ["local=open"])
+            self.assertEqual([(s, k) for s, k, _ in out["rows"]], [("fleet", "shop--ok")])
+            f.rmdir() if f.is_dir() and not f.is_symlink() else f.unlink()
+        os.rename(aside, f)
+        if UID != 0:
+            f.chmod(0)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["local=open"])
+            f.chmod(0o600)
+        # injected PermissionError (runs even under root) and file lost after listing
+        self.assertEqual([b[0] for b in self.ask(hook="m._d0 = m.Checked.data\ndef pd(c, p, w):\n    if str(p).endswith('shop--x.json'): raise m.Doubt('denied')\n    return m._d0(c, p, w)\nm.Checked.data = pd")["bad"]], ["local=open"])
+        self.assertEqual([b[0] for b in self.ask(hook="def gone(c, p, w):\n    if str(p).endswith('shop--x.json'): return None\n    return m._d0(c, p, w)\nm.Checked.data = gone")["bad"]], ["local=open"])
+        self.ask(hook="m.Checked.data = m._d0")
+        for payload in (b"{broken", b"[]", b"\xff\xfe", json.dumps({"branch": "b"}).encode(),
+                        json.dumps({"state": " ", "branch": "b"}).encode(), json.dumps({"state": "queued"}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": ""}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": None}).encode(),
+                        json.dumps({"state": "queued", "branch": "b", "job_id": 5}).encode()):
+            f.write_bytes(payload)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["local=open"], payload)
+        f.write_text(json.dumps({"state": "queued", "branch": "claude/a/x"}))
+        self.assertEqual([b[0] for b in self.ask(hook="m._j0 = m.json.loads\ndef deep(s, *a, **k):\n    if 'claude/a/x' in s: raise RecursionError\n    return m._j0(s, *a, **k)\nm.json.loads = deep")["bad"]], ["local=open"])
+        self.assertEqual(self.ask(hook="m.json.loads = m._j0")["bad"], [])
+
+    def test_missing_ref_rev_parse_and_outage_after_cache(self):
+        self.vault()
+        # remote explicitly missing refs/regatta/queue -> empty, no failure; Fleet.fetch returns "" directly
+        out = self.ask(hook="out['empty_sha'] = m.Fleet(m.home()).fetch()")
+        self.assertEqual((out["bad"], out["empty_sha"]), ([], ""))
+        self.assertEqual([(s, k) for s, k, _ in out["rows"]], [("local=open", "shop--x")])
+        # failed rev-parse after successful fetch raises Torn (distinct from missing ref ""); non-SHA also fails strict_rows
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}}, retired={})
+        for fake, expect_torn in (("subprocess.CompletedProcess(a, 1, '', 'err')", True),
+                                  ("subprocess.CompletedProcess(a, 0, '', '')", True),
+                                  ("subprocess.CompletedProcess(a, 0, 'notasha\\n', '')", False)):
+            hook = ("import subprocess\nm._g0 = m.Fleet.git\n"
+                    "def fg(s, *a, **k):\n    if a and a[0] == 'rev-parse': return %s\n    return m._g0(s, *a, **k)\n"
+                    "m.Fleet.git = fg\ntry:\n    m.Fleet(m.home()).fetch()\n    out['torn'] = False\n"
+                    "except m.Torn:\n    out['torn'] = True" % fake)
+            out = self.ask(hook=hook)
+            self.assertEqual(([b[0] for b in out["bad"]], out["torn"]), (["fleet"], expect_torn), fake)
+            self.ask(hook="m.Fleet.git = m._g0")
+        # timeout threads through Fleet.read (ls-tree, cat-file) and register_copy (Hosts.fetch + register_state)
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}})   # no retired.json -> register_copy
+        self.seed_ref(self.fleet, retired={}, ref="refs/regatta/hosts")
+        spy = ("m._cr0 = m._clone_run\nout['ts'] = []\n"
+               "def cr(cmd, **k):\n    out['ts'].append(k.get('timeout'))\n    return m._cr0(cmd, **k)\n"
+               "m._clone_run = cr")
+        out_t = self.ask(hook=spy, timeout=3)
+        self.assertEqual(out_t["bad"], [])
+        self.assertTrue(out_t["ts"] and all(t is not None and t <= 3 for t in out_t["ts"]), out_t["ts"])
+        self.ask(hook="m._clone_run = m._cr0")
+        # uninitialized clone/info and clone/hooks symlinks into temp_root must be refused before Fleet.ensure writes there
+        clone = self.run_seed / "queue" / "clone.git"
+        shutil.rmtree(clone)
+        victim = self.tmp / "victim"
+        victim.mkdir()
+        for sub in ("info", "hooks"):
+            clone.mkdir(parents=True)
+            os.symlink(victim, clone / sub)
+            out_v = self.ask()
+            self.assertEqual([b[0] for b in out_v["bad"]], ["fleet", self.VAULT])
+            self.assertEqual(list(victim.iterdir()), [])
+            shutil.rmtree(clone)
+        self.seed_ref(self.fleet, {"shop--a": {"state": "queued", "branch": "claude/a/a", "session": sid(1)}}, retired={})
+        # cached success then outage: strict_rows fails even with cached tip and _FRESH; takes_here stays cached
+        self.seed_ref(self.fleet, ref="refs/regatta/hosts")
+        out_fresh = self.ask(hook="m.Hosts(m.home()).fetch(); m.Fleet(m.home()).view()")   # populates _FRESH and clone caches
+        self.assertEqual(out_fresh["bad"], [])
+        aside = self.t / "fleet-aside"
+        os.rename(self.fleet, aside)
+        out_down = self.ask(plain=True, hook="m._FRESH[m.home()] = (m.time.monotonic(), m.json.dumps({'shop--a': {'state': 'queued', 'branch': 'claude/a/a'}}), '{}')")
+        self.assertEqual([b[0] for b in out_down["bad"]], ["fleet"])
+        self.assertEqual(out_down["before"]["takes"], out_down["after"]["takes"])
+        self.assertIsNotNone(out_down["after"]["takes"])
+        self.assertEqual(out_down["before"]["list"], out_down["after"]["list"])
+        self.assertEqual(out_down["before"]["claimable"], out_down["after"]["claimable"])
+        self.assertTrue(any(s == "local=open" for s, _, _ in out_down["rows"]))   # good store beside failed fleet
+        # remote back while _DOWN still holds a down mark: strict_rows bypasses _DOWN and succeeds
+        os.rename(aside, self.fleet)
+        out_back = self.ask(hook="m._DOWN[m.home()] = (m.time.monotonic(), 'stale down')")
+        self.assertEqual(out_back["bad"], [])
+        self.assertTrue(any(s == "fleet" and k == "shop--a" for s, k, _ in out_back["rows"]))
+        # unreadable scope store beside good fleet and local
+        h_aside = self.t / "hush-aside"
+        os.rename(self.good[1][1], h_aside)
+        out_sc = self.ask()
+        self.assertEqual([b[0] for b in out_sc["bad"]], [self.VAULT])
+        self.assertEqual({(s, k) for s, k, _ in out_sc["rows"]}, {("fleet", "shop--a"), ("local=open", "shop--x")})
+        os.rename(h_aside, self.good[1][1])
+        # twin scope via file://localhost and %2F-encoded file:// URLs fails both and fetches neither
+        other = {"confidential": True, "repos": ["den"], "queue_repo": "den", "berths": ["node-a"]}
+        den = "scope=" + hashlib.sha256(b"cave").hexdigest()[:8]
+        self.registry({"vault": self.SECRET, "cave": other}, ["hush", "den"])
+        h = self.good[1][1]
+        den_top = self.clone("den", origin="file://localhost" + h)
+        self.seed_ref(h, {"hush--a": {"state": "queued", "branch": "claude/a/h"}}, retired={})
+        for url in ("file://localhost" + h, "file://%2F" + h.lstrip("/"), "file://localhost%2F" + h.lstrip("/"),
+                    "file://" + h.replace("/", "%2F"), "file://localhost" + h.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            out_twin = self.ask()
+            self.assertEqual([b[0] for b in out_twin["bad"]], [self.VAULT, den], url)
+            self.assertFalse(any(s in (self.VAULT, den) for s, _, _ in out_twin["rows"]), url)
+        # %2F-encoded file:// URL pointing into temp_root must be refused before any fetch
+        there = self.tmp / "there"
+        inside = self.bare("in", there)
+        self.seed_ref(inside, {"hush--leak": {"state": "queued", "branch": "claude/a/leak"}}, retired={})
+        for url in ("file://%2F" + inside.lstrip("/"), "file://localhost%2F" + inside.lstrip("/"),
+                    "file://" + inside.replace("/", "%2F"), "file://localhost" + inside.replace("/", "%2F")):
+            self.git(den_top, "remote", "set-url", "origin", url)
+            out_tmp = self.ask()
+            self.assertEqual([b[0] for b in out_tmp["bad"]], [den], url)
+            self.assertIn("temp folder", out_tmp["bad"][0][1], url)
+            self.assertFalse(any(k == "hush--leak" or s == den for s, k, _ in out_tmp["rows"]), url)
+        shutil.rmtree(there)
+        shutil.rmtree(den_top)
+
+    def test_damaged_trees_missing_blobs_and_bad_entries(self):
+        blob = self.git_out(self.fleet, "hash-object", "-w", "--stdin", data=b'{"state":"queued","branch":"claude/a/ok"}')
+        bad_trees = [
+            {"raw_root": [("100644", "blob", blob, "queue")]},
+            {"raw_root": [("120000", "blob", blob, "queue")]},
+            {"raw_queue": [("100644", "blob", blob, "ok.json"), ("100644", "blob", blob, "stray.txt")]},
+            {"raw_queue": [("120000", "blob", blob, "link.json")]},
+            {"raw_queue": [("040000", "tree", self.git_out(self.fleet, "mktree", data=("100644 blob %s\ta.json\n" % blob).encode()), "sub")]},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a"}}, "raw_root": [("120000", "blob", blob, "retired.json")]},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a"}}, "retired": b"{broken"},
+            {"queue_entries": {"a": {"state": "", "branch": "claude/a/a"}}, "retired": {}},
+            {"queue_entries": {"a": {"state": "queued", "branch": ""}}, "retired": {}},
+            {"queue_entries": {"a": {"state": "queued", "branch": "claude/a/a", "job_id": ""}}, "retired": {}},
+            {"queue_entries": {"a": b"{broken"}, "retired": {}},
+            {"queue_entries": {"a": b"[]"}, "retired": {}},
+        ]
+        for kw in bad_trees:
+            with self.subTest(kw=kw):
+                self.seed_ref(self.fleet, **kw)
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+        # one name held twice, in the queue folder and at the root: mktree writes no such tree
+        def tree(*rows):
+            raw = b"".join(m + b" " + n + b"\0" + bytes.fromhex(o) for m, n, o in rows)
+            return self.git_out(self.fleet, "hash-object", "-w", "-t", "tree", "--literally", "--stdin", data=raw)
+        two = [self.git_out(self.fleet, "hash-object", "-w", "--stdin", data=json.dumps(self.job(n, "a")).encode()) for n in (1, 2)]
+        one = [tree((b"100644", b"shop--a.json", b)) for b in two]
+        for name, root in (("entry", tree((b"40000", b"queue", tree(*[(b"100644", b"shop--a.json", b) for b in two])))),
+                           ("queue", tree(*[(b"40000", b"queue", q) for q in one]))):
+            with self.subTest(twice=name):
+                self.git_out(self.fleet, "update-ref", "refs/regatta/queue", self.git_out(self.fleet, "commit-tree", root, "-m", "seed"))
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+        # missing blob object in clone/read
+        self.seed_ref(self.fleet, {"a": {"state": "queued", "branch": "claude/a/a"}}, retired={})
+        self.assertEqual(self.ask()["bad"], [])
+        self.assertEqual([b[0] for b in self.ask(hook="m._r0 = m._clone_run\ndef miss(cmd, **k):\n    if 'cat-file' in cmd: return m.subprocess.CompletedProcess(cmd, 0, b'x missing\\n', b'')\n    return m._r0(cmd, **k)\nm._clone_run = miss")["bad"]], ["fleet"])
+        self.assertEqual(self.ask(hook="m._clone_run = m._r0")["bad"], [])
+
+    def test_outboxes_deferred_puts_refusals_and_kept(self):
+        self.vault()
+        for store_id, bare, ob in (("fleet", self.fleet, self.run_seed / "queue" / "outbox"),
+                                   (self.VAULT, self.good[1][1], self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox")):
+            with self.subTest(store=store_id):
+                ob.mkdir(parents=True, exist_ok=True)
+                p1 = ob / "001.json"
+                op1 = {"op": "put", "key": "shop--p", "entry": {"state": "queued", "branch": "claude/a/p", "session": sid(11)}}
+                p1.write_text(json.dumps(op1))
+                # deferred put alone on healthy empty remote: appears in rows and texts, never flushed
+                out = self.ask()
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(any(s == store_id and k == "shop--p" for s, k, _ in out["rows"]))
+                self.assertTrue(any(sid(11) in t for t in out["texts"]))
+                self.assertTrue(p1.exists())
+                # refused deferred put (another branch's live entry holds key): no failure, session ID still in texts
+                self.seed_ref(bare, {"shop--p": {"state": "running", "branch": "claude/a/live", "running_on": "node-a", "session": sid(12)}}, retired={})
+                out_clash = self.ask()
+                self.assertEqual(out_clash["bad"], [])
+                self.assertTrue(any(s == store_id and k == "shop--p" and e["branch"] == "claude/a/live" for s, k, e in out_clash["rows"]))
+                self.assertTrue(any(sid(11) in t for t in out_clash["texts"]))
+                # refused by retired host + migration receipt in removals.jsonl
+                p1.write_text(json.dumps({"op": "put", "key": "shop--r", "entry": {"state": "queued", "branch": "claude/a/r", "running_on": "old-box", "session": sid(13)}}))
+                self.seed_ref(bare, {}, retired={"old-box": {"retired": True, "at": 1, "who": "o", "why": "w", "from": "f"}},
+                              removals=json.dumps({"migration": "m1"}) + "\n")
+                out_ret = self.ask()
+                self.assertEqual(out_ret["bad"], [])
+                self.assertTrue(any(sid(13) in t for t in out_ret["texts"]))
+                # kept/: valid put and torn file both returned unparsed with no failure
+                kept = ob / "kept"
+                kept.mkdir()
+                (kept / "01.json").write_text(json.dumps({"op": "put", "key": "shop--k", "entry": {"state": "queued", "branch": "b", "session": sid(14)}}))
+                (kept / "02.json").write_bytes(b'{"op":"put","session":"' + sid(15).encode() + b'"\xff{torn')
+                out_k = self.ask()
+                self.assertEqual(out_k["bad"], [])
+                self.assertTrue(any(sid(14) in t for t in out_k["texts"]))
+                self.assertTrue(any(sid(15) in t for t in out_k["texts"]))
+                # working symlink on outbox dir, outbox file, kept dir and kept file before breaking each
+                for target in (ob, p1, kept, kept / "01.json"):
+                    aside = self.t / "ob-aside"
+                    is_dir = target.is_dir()
+                    os.rename(target, aside)
+                    os.symlink(aside, target)
+                    self.assertEqual(self.ask()["bad"], [])
+                    target.unlink()
+                    for make in (lambda: os.symlink(self.t / "nowhere", target), lambda: os.symlink(target, target),
+                                 lambda: target.write_text("x") if is_dir else target.mkdir(),
+                                 lambda: os.symlink(self.tmp / "x", target)):
+                        make()
+                        self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id])
+                        target.rmdir() if target.is_dir() and not target.is_symlink() else target.unlink()
+                    os.rename(aside, target)
+                    if UID != 0:
+                        mode = target.stat().st_mode & 0o777
+                        target.chmod(0)
+                        self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id])
+                        target.chmod(mode)
+                # file lost after listing (outbox file and kept file)
+                for lost in ("001.json", "01.json"):
+                    self.assertEqual([b[0] for b in self.ask(hook="m._d0 = m.Checked.data\ndef gone(c, p, w):\n    if str(p).endswith(%r): return None\n    return m._d0(c, p, w)\nm.Checked.data = gone" % lost)["bad"]], [store_id])
+                    self.ask(hook="m.Checked.data = m._d0")
+                # valid redrive op (act="send", by="tick") passes; malformed redrive & resume ops fail closed
+                self.seed_ref(bare, {"shop--m": {"state": "queued", "branch": "claude/a/m"}}, retired={})
+                good_rd = {"op": "redrive", "act": "send", "key": "shop--absent", "job_id": "j1", "host": "node-a",
+                           "by": "tick", "actor": "tick", "at": 100, "rid": "a" * 32}
+                p1.write_text(json.dumps(good_rd))
+                self.assertEqual(self.ask()["bad"], [])
+                for bad_op in (b"{broken", b"[]", b"\xff", json.dumps({"key": "k"}).encode(),
+                               json.dumps({"op": "", "key": "k"}).encode(), json.dumps({"op": "bogus", "key": "k"}).encode(),
+                               json.dumps({"op": "put", "entry": {"state": "queued", "branch": "b"}}).encode(),
+                               json.dumps({"op": "put", "key": "a/b", "entry": {"state": "queued", "branch": "b"}}).encode(),
+                               json.dumps({"op": "put", "key": "k", "entry": {"state": "queued"}}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--m"}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": 123}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": "b", "repo": "shop"}).encode(),
+                               json.dumps({"op": "resume", "key": "shop--absent", "branch": "b", "copy_id": "c1"}).encode(),
+                               json.dumps({"op": "set", "key": "shop--m", "fields": "bad"}).encode(),
+                               json.dumps({"op": "claim", "key": "shop--m"}).encode(),
+                               json.dumps({"op": "claim", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "refuse", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "requeue", "key": "shop--absent"}).encode(),
+                               json.dumps({"op": "redrive", "key": "shop--m"}).encode(),
+                               json.dumps(dict(good_rd, by="watch", actor="watch")).encode(),
+                               json.dumps(dict(good_rd, by="person", actor="person", bogus=1)).encode(),
+                               json.dumps(dict(good_rd, for_act="start")).encode(),
+                               json.dumps({"op": "unretire"}).encode(),
+                               json.dumps({"op": "canary"}).encode(),
+                               json.dumps({"op": "set", "key": "shop--m", "fields": {"branch": ""}}).encode()):
+                    p1.write_bytes(bad_op)
+                    self.assertEqual([b[0] for b in self.ask()["bad"]], [store_id], bad_op)
+                shutil.rmtree(ob)
+
+    def test_orphan_outboxes(self):
+        # fleet off / absent: empty outbox and empty kept/ are fine; any *.json in outbox or kept/ is doubt
+        ob = self.run_seed / "queue" / "outbox"
+        for text in (None, "off\n"):
+            self.key.unlink() if text is None else self.key.write_text(text)
+            self.assertEqual(self.ask()["bad"], [])
+            (ob / "kept").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(self.ask()["bad"], [])
+            (ob / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            (ob / "01.json").unlink()
+            (ob / "kept" / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            shutil.rmtree(ob)
+            os.symlink(self.t / "nowhere", ob)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+            ob.unlink()
+        # scope gone and scope local-only (no queue_repo / empty berths): orphan scope outbox is doubt
+        sob = self.run_seed / "queue" / "scopes" / self.VAULT[6:] / "outbox"
+        for reg in ({}, {"vault": {"confidential": True, "repos": ["hush"]}}):
+            self.registry(reg, ["hush"])
+            (sob / "kept").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(self.ask()["bad"], [])
+            (sob / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            (sob / "01.json").unlink()
+            (sob / "kept" / "01.json").write_text("{}")
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            shutil.rmtree(sob)
+            os.symlink(self.t / "nowhere", sob)
+            self.assertEqual([b[0] for b in self.ask()["bad"]], [self.VAULT])
+            sob.unlink()
+        shutil.rmtree(self.run_seed / "queue" / "scopes")
+        (self.run_seed / "queue" / "scopes").write_text("not a dir")
+        self.assertEqual([b[0] for b in self.ask()["bad"]], ["scope=*"])
+
+
+class QueueMoves(_RowsCase):
+    """What moves while strict_rows() reads, and what the ordinary readers keep of a fetch whose tip was not read (S13)."""
+    # the first COUNT tip lookups of REF inside fetch() time out, as on a loaded host
+    TIP = ("import subprocess, inspect\nm._g1, left = m.Fleet.git, [%d]\n"
+           "def slow_tip(s, *a, **k):\n"
+           "    if a[:1] == ('rev-parse',) and s.ref == %s and inspect.stack()[1].function == 'fetch' and left[0]:\n"
+           "        left[0] -= 1\n        return subprocess.CompletedProcess(a, 124, '', 'timed out')\n"
+           "    return m._g1(s, *a, **k)\nm.Fleet.git = slow_tip\n")
+
+    def test_a_put_flushed_during_the_read(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        ob = self.run_seed / "queue" / "outbox"
+        ob.mkdir(parents=True)
+        (ob / "001.json").write_text(json.dumps({"op": "put", "key": "shop--z", "entry": self.job(9, "z"), "queued_op_at": int(time.time())}))
+        # the real flush, by another process's store, right after the strict fetch of the queue ref
+        out = self.ask(hook="m._f1, done = m.Fleet.fetch, []\n"
+                            "def f(s, *a, **k):\n    sha = m._f1(s, *a, **k)\n"
+                            "    if type(s) is m.Fleet and not done:\n        done.append(1)\n        m.flush(m.Fleet(m.home()), replay=True)\n"
+                            "    return sha\nm.Fleet.fetch = f")
+        self.assertEqual(list(ob.glob("*.json")), [])   # it did land in between
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 9), out)
+        self.assertTrue(self.held(self.ask(hook="m.Fleet.fetch = m._f1"), 9))
+
+    def test_a_kept_put_replayed_by_hand_during_the_read(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        ob = self.run_seed / "queue" / "outbox"
+        put = json.dumps({"op": "put", "key": "shop--z", "entry": self.job(9, "z")})
+        back = "m.os.rename(ob + '/kept/001.json', ob + '/001.json')"
+        # moved back right after the outbox's first listing; kept/ removed too; and kept again by a flush once kept/ was listed
+        for name, one, two in (("moved", back, "pass"), ("folder gone", back + "; m.os.rmdir(ob + '/kept')", "pass"),
+                               ("kept again", back, "m.os.rename(ob + '/001.json', ob + '/kept/001.json')")):
+            with self.subTest(name):
+                (ob / "kept").mkdir(parents=True, exist_ok=True)
+                (ob / "001.json").unlink(missing_ok=True)
+                (ob / "kept" / "001.json").write_text(put)
+                out = self.ask(hook="m._n, ob, done = getattr(m, '_n', m.Checked.names), %r, []\n"
+                                    "def n(s, at, what):\n    got = m._n(s, at, what)\n    at = str(at)\n"
+                                    "    if at.endswith('/outbox') and not done:\n        done.append(1)\n        %s\n"
+                                    "    elif at.endswith('/outbox/kept') and len(done) == 1:\n        done.append(2)\n        %s\n"
+                                    "    return got\nm.Checked.names = n" % (str(ob), one, two))
+                self.assertEqual((ob / "001.json").exists(), name != "kept again")   # it did move in between
+                self.assertEqual([b[0] for b in out["bad"]], ["fleet"])
+                out = self.ask(hook="m.Checked.names = m._n")
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(self.held(out, 9), out)
+
+    def test_a_home_that_is_a_linked_worktree(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        side = self.t / "side"
+        self.git_out(self.fleet, "worktree", "add", "-q", "--detach", str(side), "refs/regatta/queue")
+        self.key.write_text(str(side) + "\n")
+        own = Path((side / ".git").read_text().split("gitdir: ")[1].strip())
+        inside = self.tmp / "there"
+        inside.mkdir()
+        (inside / "f").write_text("")
+        self.assertEqual(self.ask()["bad"], [])
+        for link, to in ((Path(self.fleet) / "shallow", inside / "f"), (Path(self.fleet) / "info" / "grafts", inside / "f"),
+                         (own / "refs" / "bisect", inside)):
+            with self.subTest(link=link.name):
+                link.parent.mkdir(exist_ok=True)
+                link.symlink_to(to)
+                self.assertEqual([b[0] for b in self.ask()["bad"]], ["fleet"])
+                link.unlink()
+        self.assertTrue(self.held(self.ask(), 1))
+
+    def test_a_home_beside_a_dead_link_of_its_name(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.assertTrue(str(self.fleet).endswith(".git"))
+        beside = Path(str(self.fleet)[:-len(".git")])
+        for to in (self.t / "gone", self.tmp):
+            with self.subTest(to=to.name):
+                beside.symlink_to(to)
+                out = self.ask()
+                beside.unlink()
+                self.assertEqual(out["bad"], [])
+                self.assertTrue(self.held(out, 1))
+
+    def test_a_home_row_a_pending_op_would_change(self):
+        ob, row = self.run_seed / "queue" / "outbox", dict(self.job(3, "p"), state="relayed")
+        ob.mkdir(parents=True)
+        aged = int(time.time()) - 3 * 86400
+        for op in ({"op": "put", "key": "shop--p", "entry": dict(self.job(4, "p"), id="j4"), "queued_op_at": aged},
+                   {"op": "remove", "key": "shop--p", "queued_op_at": int(time.time())},
+                   {"op": "set", "key": "shop--p", "fields": {"session": ""}, "queued_op_at": int(time.time())}):
+            with self.subTest(op=op["op"]):
+                self.seed_ref(self.fleet, {"shop--p": row, "shop--a": self.job(1, "a")}, retired={})
+                (ob / "001.json").write_text(json.dumps(op))
+                out = self.ask()
+                self.assertEqual(out["bad"], [])
+                self.assertFalse(any(e.get("session") == sid(3) for _, _, e in out["rows"]))   # the replay did hide it
+                self.assertTrue(self.held(out, 3), out)
+                self.assertFalse(any(sid(1) in t for t in out["texts"]))   # an untouched row is a row alone
+
+    def test_a_cold_clone_takes_no_template(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        (self.tmp / "tpl" / "info").mkdir(parents=True)
+        (self.tmp / "tpl" / "info" / "from-temp").write_text("x")
+        (self.usr / ".gitconfig").write_text("[init]\n\ttemplateDir = %s\n" % (self.tmp / "tpl"))
+        out = self.ask()
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 1))
+        self.assertEqual(list((self.run_seed / "queue").rglob("from-temp")), [])
+
+    def test_a_local_entry_migrated_during_the_read(self):
+        self.vault()
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.seed_ref(self.good[1][1], {"hush--k": self.job(2, "k", "hush")}, retired={})
+        local = self.here / "vault" / "hush--m.json"
+        local.parent.mkdir()
+        local.write_text(json.dumps(self.job(8, "m", "hush")))
+        out = self.ask(hook="m._s1 = m._strict_fleet\n"
+                            "def sf(c, st, t):\n    got = m._s1(c, st, t)\n"
+                            "    if isinstance(st, m.Scope):\n        m.migrate_local()\n    return got\nm._strict_fleet = sf")
+        self.assertFalse(local.exists())   # it did move in between
+        self.assertEqual(out["bad"], [])
+        self.assertTrue(self.held(out, 8), out)
+        self.assertTrue(self.held(self.ask(hook="m._strict_fleet = m._s1"), 8))
+
+    def test_one_unread_tip_ends_no_ordinary_caller(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")}, retired={})
+        self.seed_ref(self.fleet, {}, retired={}, ref="refs/regatta/hosts")
+        self.ask(hook="m.Hosts(m.home()).fetch()")
+        # one slow lookup is asked again: the put is on the ref, not in the outbox
+        out = self.ask(hook=self.TIP % (1, "m.REF") + "out['did'] = m.Fleet(m.home()).do([{'op': 'put', 'key': 'shop--n', 'entry': %r}], 'a case')\n"
+                            "m.Fleet.git = m._g1" % self.job(5, "n"))
+        self.assertEqual(out["did"], ["queued"])
+        self.assertIn("queue/shop--n.json", self.git_out(self.fleet, "ls-tree", "-r", "--name-only", "refs/regatta/queue"))
+        self.assertEqual(list((self.run_seed / "queue" / "outbox").glob("*.json")), [])
+        # every try unread: the put waits in the outbox, as with a home that does not answer
+        out = self.ask(hook=self.TIP % (99, "m.REF") + "m.time.sleep = lambda s: None\n"
+                            "m.Fleet(m.home()).do([{'op': 'put', 'key': 'shop--o', 'entry': %r}], 'a case')\nm.Fleet.git = m._g1" % self.job(6, "o"))
+        self.assertEqual(len(list((self.run_seed / "queue" / "outbox").glob("*.json"))), 1)
+        # `hosts get` keeps its promise of one JSON object, its rows the last fetched ones
+        out = self.ask(hook=self.TIP % (99, "m.HOSTS_REF") + "buf = io.StringIO()\nwith contextlib.redirect_stdout(buf):\n"
+                            "    out['rc'] = m.cmd_hosts(argparse.Namespace(hosts_verb='get', cached=False, host=None), None)\n"
+                            "out['said'] = json.loads(buf.getvalue())\nm.Fleet.git = m._g1")
+        self.assertEqual((out["rc"], out["said"]["unreadable"]), (0, None))
+        self.assertIn("did not verify", out["said"]["offline"])
+        # the work archive's copy: unread, never empty
+        out = self.ask(hook=self.TIP % (99, "m.HOSTS_REF") + "s = m.Fleet(m.home())\ns.work_copy()\nout['unread'] = s.work_unread\nm.Fleet.git = m._g1")
+        self.assertTrue(out["unread"])
+
+    def test_an_ordinary_read_keeps_its_local_bounds(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")})   # no retired.json: the register's copy is read too
+        self.seed_ref(self.fleet, retired={}, ref="refs/regatta/hosts")
+        out = self.ask(hook="m._c1, seen = m._clone_run, []\n"
+                            "def cr(cmd, **k):\n    seen.append((cmd[2:4], k.get('timeout', 60)))\n    return m._c1(cmd, **k)\n"
+                            "m._clone_run = cr\nm._FRESH.clear()\nm.Fleet(m.home()).view(2)\nout['seen'] = seen[:]\nm._clone_run = m._c1")
+        local = [t for cmd, t in out["seen"] if cmd[0] in ("ls-tree", "show") or cmd == ["cat-file", "--batch"]]
+        self.assertTrue(len(local) > 3 and set(local) == {60}, out["seen"])
+
+    def test_tidys_census_of_a_queue_with_no_register(self):
+        self.seed_ref(self.fleet, {"shop--a": self.job(1, "a")})
+        self.seed_ref(self.fleet, {}, retired={}, ref="refs/regatta/hosts")
+        out = self.ask(hook="m.Fleet(m.home()).fetch()\nm.Hosts(m.home()).fetch()\n"
+                            "ld = importlib.machinery.SourceFileLoader('tidy_census', %r)\n"
+                            "t = importlib.util.module_from_spec(importlib.util.spec_from_loader('tidy_census', ld))\n"
+                            "argv, sys.argv = sys.argv, ['tidy']\nld.exec_module(t)\n"
+                            "(ents, bad, why), hosts = t.cached_state()\nsys.argv = argv\n"
+                            "out['census'] = [sorted(e['qid'] for e in ents), bad]" % str(MOD / "libexec" / "tidy"))
+        self.assertEqual(out["census"], [["fleet:shop--a", "local=open:shop--x"], []])
+
+
+class InUse(Case):
+    def test_each_way_a_process_holds_a_folder(self):
+        ways = {
+            "cwd": lambda d: {"cwd": d / "notes"},
+            "root": lambda d: {"root": d / "notes"},
+            "exe": lambda d: {"exe": d / "notes" / "tool"},
+            "open": lambda d: {"fds": ["/dev/null", d / "notes" / "a.txt"]},
+            "deleted": lambda d: {"fds": ["%s (deleted)" % (d / "gone")]},
+            "mapped": lambda d: {"maps": "7f0-7f1 r-xp 0 08:01 5   %s/notes/lib.so\n" % d},
+            "argument": lambda d: {"cmdline": ["python3", "run.py", "--out=%s/out" % d]},
+            "prompt": lambda d: {"cmdline": ["claude", "-p", "write to %s." % d]},
+            "environment": lambda d: {"environ": ["TMPDIR=%s" % d]},
+            "socket": lambda d: {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d},
+            "bind mount": lambda d: {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d, "ns": "mnt:[2]"},
+            "overlay": lambda d: {"mountinfo": BASE_MOUNT + "40 22 0:60 / /merged rw - overlay overlay rw,lowerdir=/usr,upperdir=%s/up,workdir=%s/wk\n" % (d, d),
+                                  "ns": "mnt:[2]"},
+        }
+        self.process("self", mountinfo=BASE_MOUNT)
+        for n, (way, make) in enumerate(ways.items(), 1):
+            with self.subTest(way=way):
+                d = self.session(n)
+                self.process(200, **make(d))
+                try:
+                    self.keeps("live", hook=shut("p.startswith(%r)" % str(d)))
+                    self.keeps("live", hook="real = m.Uses.__init__\ndef init(s, r):\n    real(s, r)\n    s.sids, s.nums = set(), set()\n"
+                                            "m.Uses.__init__ = init")   # by its path alone, no id read
+                finally:
+                    shutil.rmtree(self.proc / "200")
+                    shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_tree_deeper_than_a_path_may_be_long(self):
+        # here, never beside the cases of the real table: a link this deep does not read, which stops the tool
+        d = self.session(1)
+        at, size = os.open(d, os.O_RDONLY), disk(d, d / "notes", d / "notes" / "a.txt")
+        self.addCleanup(lambda: os.close(at))
+        for _ in range(45):
+            os.mkdir("x" * 100, dir_fd=at)
+            to = os.open("x" * 100, os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = to
+            size += os.fstat(at).st_blocks * 512
+        self.tree = lambda: None   # its own look goes by whole paths
+        self.assertEqual(self.takes()["cleared_bytes"], size)
+        os.mkdir(".git", dir_fd=at)
+        res = self.judged()
+        self.assertEqual((res["trimmed"], res["roots"], res["kept"]), (1, 1, {}))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the real /proc is Linux's")
+    def test_a_real_process_in_the_real_table(self):
+        # ids of their own: the classes run side by side, and another's process that names sid(1) is in this table too
+        d = self.session(int.from_bytes(os.urandom(4), "big"))
+        self.session(int.from_bytes(os.urandom(4), "big"))
+        p = subprocess.Popen(["sleep", "600"], cwd=d / "notes", env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        z = subprocess.Popen(["true"])
+        try:
+            res = self.judged(SCRATCH_TIDY_PROC=None)
+        finally:
+            p.kill()
+            p.wait()
+            z.wait()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+        res = self.judged(SCRATCH_TIDY_PROC=None)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+
+    def test_a_process_that_names_the_session_alone(self):
+        self.session(1, numbered=True)
+        self.session(2, numbered=True)
+        self.process(200, environ=["CLAUDE_CODE_SESSION_ID=" + sid(1)])
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+
+    def test_a_mount_point_inside(self):
+        d = self.session(1)
+        for at in (d / "notes", d):
+            with self.subTest(at=at.name):
+                self.process("self", mountinfo=BASE_MOUNT + "31 22 8:1 /srv %s rw - ext4 a rw\n" % at)
+                try:
+                    self.keeps("live")
+                finally:
+                    self.process("self")
+
+    def test_a_bind_mount_under_stacked_mounts(self):
+        """Topmost active mount wins over an obscured mount at the same mount point (/ or <tmp>)."""
+        d = self.session(1)
+        rel = os.path.relpath(d, self.tmp)
+        cases = (
+            ("stacked root", "20 1 0:2 / / rw - tmpfs a rw\n22 20 8:1 / / rw - ext4 /dev/sda1 rw\n",
+             "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d),
+            ("stacked tmp", "22 1 8:1 / / rw - ext4 a rw\n25 22 8:2 / %s rw - ext4 b rw\n26 25 0:45 / %s rw - tmpfs c rw\n" % (self.tmp, self.tmp),
+             "30 26 0:45 /%s /work rw - tmpfs c rw\n" % rel),
+        )
+        for name, own, other in cases:
+            with self.subTest(name=name):
+                self.process("self", mountinfo=own)
+                self.process(200, mountinfo=own + other, ns="mnt:[2]")
+                try:
+                    self.keeps("live")
+                finally:
+                    self.process("self")
+                    shutil.rmtree(self.proc / "200")
+
+    def test_a_mount_point_in_another_mount_namespace(self):
+        d = self.session(1)
+        self.process("self", mountinfo=BASE_MOUNT)
+        for at in (d / "notes", d):
+            with self.subTest(at=at.name):
+                self.process(200, mountinfo=BASE_MOUNT + "31 22 8:2 /srv %s rw - ext4 b rw\n" % at, ns="mnt:[2]")
+                try:
+                    self.keeps("live")
+                finally:
+                    shutil.rmtree(self.proc / "200")
+
+    def test_an_exiting_process_in_a_shared_namespace(self):
+        """A pid that exits between reading ns/* and mountinfo or net/unix does not hide a surviving sibling."""
+        d = self.session(1)
+        self.process("self", mountinfo=BASE_MOUNT)
+        self.process(150, ns="mnt:[2]", net_ns="net:[2]")
+        (self.proc / "150" / "mountinfo").unlink()
+        (self.proc / "150" / "net" / "unix").unlink()
+        ordered = "real = m.os.listdir\nm.os.listdir = lambda p: sorted(real(p)) if p == %r else real(p)" % str(self.proc)
+        for kind, kw in (
+            ("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d}),
+            ("socket", {"mountinfo": BASE_MOUNT, "sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d}),
+        ):
+            with self.subTest(kind=kind):
+                self.process(200, ns="mnt:[2]", net_ns="net:[2]", **kw)
+                try:
+                    self.keeps("live", hook=ordered)
+                finally:
+                    shutil.rmtree(self.proc / "200")
+
+    def test_a_mount_or_socket_in_the_hosts_own_namespace(self):
+        d = self.session(1)
+        for way, kw in (("socket", {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d}),
+                        ("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d})):
+            with self.subTest(way=way):
+                self.process("self", **kw)
+                self.keeps("live")
+        self.process("self")
+        self.takes()
+
+    def test_a_mount_from_a_filesystem_below_the_temp_root(self):
+        d = self.session(1)
+        base = self.tmp / ("claude-%d" % UID)
+        own = BASE_MOUNT + "24 22 0:50 / %s rw - tmpfs t rw\n" % base
+        self.process("self", mountinfo=own)
+        self.takes()
+        bind = "30 22 0:50 /%s/notes /work rw - tmpfs t rw\n" % os.path.relpath(d, base)
+        self.process(200, ns="mnt:[2]", mountinfo=own + bind)
+        self.keeps("live")
+        shutil.rmtree(self.proc / "200")
+        self.process("self", mountinfo=own + bind)
+        self.keeps("live")
+
+    def test_a_process_that_names_the_number_alone_keeps_both_layouts(self):
+        self.session(1)
+        d = self.session(1, numbered=True)
+        self.session(2)
+        self.process(200, cmdline=["bash", "-c", "python3 %s/poll.py" % d])
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 2}), res)
+
+    def test_a_live_process_whose_namespace_nobody_answers_for(self):
+        self.session(1)
+        for name in ("mountinfo", "net/unix"):
+            with self.subTest(name=name):
+                p = self.process(200, ns="mnt:[2]")
+                (p / name).unlink()
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_tables_read_where_the_namespace_link_is_refused(self):
+        """Another user's container: its `ns` links are refused, its mounts and sockets read."""
+        d = self.session(1)
+        for way, kw in (("bind mount", {"mountinfo": BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d}),
+                        ("socket", {"sockets": "0000: 00000002 00000000 00010000 0001 01 4242 %s/agent.sock\n" % d})):
+            with self.subTest(way=way):
+                p = self.process(200, ns="mnt:[2]", **kw)
+                refused = ("r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no'))"
+                           " if q.startswith(%r) else r(q)" % str(p / "ns"))
+                self.keeps("live", hook=refused)
+                for name in ("mountinfo", "net/unix"):   # refused or absent as well: skipped
+                    (p / name).unlink()
+                self.takes(hook=refused)
+
+    def test_a_chrooted_process_answers_for_no_sibling(self):
+        d = self.session(1)
+        ordered = "real = m.os.listdir\nm.os.listdir = lambda p: sorted(real(p)) if p == %r else real(p)" % str(self.proc)
+        self.process(200, ns="mnt:[2]", mountinfo=BASE_MOUNT + "30 22 8:1 %s /work rw - ext4 /dev/sda1 rw\n" % d)
+        for root, rows in (("/srv/jail", "40 22 8:3 / / rw - ext4 c rw\n"), ("/", "")):
+            with self.subTest(root=root):
+                self.process(150, ns="mnt:[2]", root=root, mountinfo=rows)
+                self.keeps("live", hook=ordered)
+
+    def test_a_numbered_folder_seen_under_another_path(self):
+        """A bind mount of a folder above `s/<n>` shows it elsewhere: its number in a link or a map still names it."""
+        a = self.session(1, numbered=True)
+        self.session(2, numbered=True)
+        inside = "/scratch/s/%s/notes" % a.name
+        for way, kw in (("cwd", {"cwd": inside}), ("open", {"fds": [inside + "/a.txt"]}),
+                        ("mapped", {"maps": "7f0-7f1 r-xp 0 08:01 5   %s/lib.so\n" % inside})):
+            with self.subTest(way=way):
+                self.process(200, **kw)
+                res = self.judged()
+                self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+
+    def hollow(self, pid):
+        """A process whose main thread ended, as the kernel shows it, with one thread left: the thread's folder."""
+        p = self.process(pid)
+        (p / "cmdline").write_bytes(b"")
+        for link in ("cwd", "root", "exe"):
+            (p / link).unlink()
+        t = self.process(pid + 1)
+        (p / "task" / str(pid)).mkdir(parents=True)
+        t.rename(p / "task" / str(pid + 1))
+        return p / "task" / str(pid + 1)
+
+    def test_a_process_whose_main_thread_ended(self):
+        d = self.session(1)
+        t = self.hollow(200)
+        self.takes()
+        (t / "cwd").unlink()
+        os.symlink(str(d / "notes"), t / "cwd")
+        self.keeps("live")
+        for name in ("environ", "maps"):   # as Linux 6.16 answers for a thread with no memory
+            gone = "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.ESRCH, 'gone')) if q == %r else r(q)"
+            self.keeps("live", hook=gone % str(self.proc / "200" / name))
+        (t / "cmdline").unlink()   # a running thread that does not read stops the run
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        shutil.rmtree(t.parent)    # and so does a thread list that does not read
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the real /proc is Linux's")
+    def test_a_real_process_whose_main_thread_ended(self):
+        d = self.session(int.from_bytes(os.urandom(4), "big"))
+        code = ("import ctypes, threading, time\nthreading.Thread(target=time.sleep, args=(600,)).start()\n"
+                "print('up', flush=True)\nctypes.CDLL(None).pthread_exit(None)\n")
+        p = subprocess.Popen([sys.executable, "-c", code], cwd=d / "notes", stdout=subprocess.PIPE,
+                             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        try:
+            self.assertEqual(p.stdout.readline(), b"up\n")
+            until = time.monotonic() + 30
+            while os.path.lexists("/proc/%d/cwd" % p.pid) and time.monotonic() < until:
+                try:
+                    os.readlink("/proc/%d/cwd" % p.pid)
+                except OSError:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(p.poll())
+            self.keeps("live", SCRATCH_TIDY_PROC=None)
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
+
+    def test_a_process_that_names_a_numbered_folder_by_a_relative_argument(self):
+        a, b = self.session(1, numbered=True), self.session(2, numbered=True)
+        c, d = self.session(3, numbered=True), self.session(4, numbered=True)
+        self.session(5, numbered=True)
+        base = self.tmp / ("claude-%d" % UID)
+        self.process(200, cmdline=["python3", "claude-%d/s/%s/serve.py" % (UID, a.name), "--at=./claude-%d/s/%s" % (UID, b.name)],
+                     cwd=self.tmp)
+        self.process(201, cmdline=["python3", "%s/serve.py" % c.name, "--at=./%s" % d.name], cwd=base / "s")
+        for hook in ("", "m.NUM_WORD = m.re.compile('(?!)')"):   # _relative alone keeps all four
+            res = self.judged(hook=hook)
+            self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 4}), res)
+
+    def test_a_shell_loop_naming_a_numbered_folder_in_its_script_text(self):
+        """Finding 19: a 12-digit session number standing anywhere in a command line keeps its `s/<n>` folder."""
+        a, b, free = self.session(1, numbered=True), self.session(2, numbered=True), self.session(3, numbered=True)
+        self.process(200, cmdline=["bash", "-c", "while :; do python3 %s/poll.py; sleep 20; done" % a.name],
+                     cwd=self.tmp / ("claude-%d" % UID) / "s")
+        self.process(201, cmdline=["sh", "-c", "echo %s" % b.name], cwd="/")
+        self.process(202, cmdline=["python3", "tick.py", "1" + free.name], cwd="/")   # a longer number is no match
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 2}), res)
+
+    def test_no_process_table_removes_nothing(self):
+        self.session(1)
+        self.session(2)
+        # baseline mountinfo and sockets failures
+        for label, path in (("missing_mountinfo", self.proc / "self" / "mountinfo"), ("missing_sockets", self.proc / "self" / "net" / "unix")):
+            with self.subTest(baseline=label):
+                saved = path.read_bytes()
+                path.unlink()
+                try:
+                    r = self.run_tool()
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                finally:
+                    path.write_bytes(saved)
+        (self.proc / "self" / "mountinfo").write_text("")
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self.process("self")
+        # unlistable process table (injected so it runs even as root, plus real chmod when non-root)
+        deny_proc = "real = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'denied')) if p == %r else real(p)" % str(self.proc)
+        r = self.run_tool(hook=deny_proc)
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        if UID:
+            os.chmod(self.proc, 0)
+            try:
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+            finally:
+                os.chmod(self.proc, 0o700)
+        # missing and empty process table during a later pass (must say stopped, not nothing looked at)
+        self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-a", "berths": ["node-a"]}}, ["hush"])
+        self.session(3, self.slug("hush"))
+        for mode in ("missing", "empty", "unlistable"):
+            with self.subTest(later_pass=mode):
+                act = ("__import__('shutil').rmtree(p)" if mode == "missing" else
+                       "__import__('shutil').rmtree(p); os.mkdir(p)" if mode == "empty" else
+                       "real_ld = m.os.listdir; m.os.listdir = lambda q: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'denied')) if q == p else real_ld(q)")
+                hook = ("real, seen = m.Uses, [0]\ndef uses(r):\n    seen[0] += 1\n    p = %r\n"
+                        "    if seen[0] == 2:\n        %s\n    return real(r)\nm.Uses = uses" % (str(self.proc), act))
+                try:
+                    r = self.run_tool(hook=hook)
+                    self.assertEqual(r.returncode, 4, r.stderr)
+                    self.assertIn("stopped", r.stderr)
+                    self.assertNotIn("nothing looked at", r.stderr)
+                    for word in ("vault", "hush", sid(1)):
+                        self.assertNotIn(word, r.stdout + r.stderr)
+                finally:
+                    self.proc.mkdir(exist_ok=True)
+                    self.process("self")
+                    if not (self.proc / "net").is_symlink():
+                        os.symlink("self/net", self.proc / "net")
+                    self.process(100, cmdline=["sleep", "9"])
+        # missing and empty process table on first pass
+        shutil.rmtree(self.proc)
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self.proc.mkdir()   # exists, lists no process
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_vanished_process_is_skipped(self):
+        self.session(1)
+        self.session(2)
+        p201 = self.process(201, cmdline=["sleep", "1"])
+        hook = (
+            "real_ld, real_rf = m.os.listdir, m._read_proc_file\n"
+            "m.os.listdir = lambda p: real_ld(p) + ['200'] if p == %r else real_ld(p)\n"
+            "def rf(p):\n"
+            "    if p == %r:\n"
+            "        __import__('shutil').rmtree(%r)\n"
+            "    return real_rf(p)\n"
+            "m._read_proc_file = rf" % (str(self.proc), str(p201 / "cmdline"), str(p201))
+        )
+        res = self.judged(hook=hook)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+
+    def test_a_folder_handed_to_a_child_while_the_table_is_read(self):
+        d = self.session(1)
+        self.process(200, cwd=d / "notes")
+        late = ("real, n = m.os.listdir, [0]\ndef ls(p):\n    if p != %r:\n        return real(p)\n    n[0] += 1\n"
+                "    return %s\nm.os.listdir = ls")
+        self.keeps("live", hook=late % (str(self.proc), "[q for q in real(p) if q != '200' or n[0] > 1]"))
+        self.keeps("live", hook=late % (str(self.proc), "[q for q in real(p) if q != '200' or n[0] > 2] + [str(900 + n[0])]"))
+        shutil.rmtree(self.proc / "200")
+        self.takes(hook=late % (str(self.proc), "real(p) + [str(900 + n[0])]"))   # a new one at each listing: it ends
+        gone = "real(p) if n[0] < 2 else (_ for _ in ()).throw(OSError(m.errno.EIO, 'io'))"
+        r = self.run_tool(hook=late % (str(self.proc), gone))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_live_process_with_refused_entries_still_reads_cmdline(self):
+        d1 = self.session(1)
+        self.session(2)
+        p = self.process(200, cmdline=["gpg-agent", "--homedir", str(d1)])
+        if UID:
+            for target in (p / "environ", p / "maps", p / "fd", p / "ns"):
+                os.chmod(target, 0)
+        try:
+            for err in ("EACCES", "EPERM"):
+                with self.subTest(err=err):
+                    hook = (
+                        "code = getattr(m.errno, %r)\n"
+                        "real_rl, real_rf, real_ld = m.os.readlink, m._read_proc_file, m.os.listdir\n"
+                        "m.os.readlink = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q.startswith(%r) else real_rl(q)\n"
+                        "m._read_proc_file = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q in (%r, %r) else real_rf(q)\n"
+                        "m.os.listdir = lambda q: (_ for _ in ()).throw(PermissionError(code, 'no')) if q == %r else real_ld(q)"
+                        % (err, str(p) + "/", str(p / "environ"), str(p / "maps"), str(p / "fd"))
+                    )
+                    res = self.judged(hook=hook)
+                    self.assertEqual((res["cleared"], res["kept"]), (1, {"live": 1}), res)
+        finally:
+            if UID:
+                for target, mode in ((p / "environ", 0o600), (p / "maps", 0o600), (p / "fd", 0o700), (p / "ns", 0o700)):
+                    os.chmod(target, mode)
+        # a non-permission failure on a live process's other entries stops at exit 4
+        for kind, hook in (
+            ("environ_eio", "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "environ")),
+            ("cwd_eio", "r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "cwd")),
+            ("fd_eio", "r = m.os.listdir\nm.os.listdir = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "fd")),
+            ("ns_eio", "r = m.os.readlink\nm.os.readlink = lambda q: (_ for _ in ()).throw(OSError(m.errno.EIO, 'io')) if q == %r else r(q)" % str(p / "ns" / "mnt")),
+        ):
+            with self.subTest(fail=kind):
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        (p / "environ").unlink()
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_live_process_with_unreadable_cmdline_stops_the_pass(self):
+        self.session(1)
+        self.session(2)
+        p = self.process(200, cmdline=["sleep", "9"])
+        cmd = p / "cmdline"
+        # injected EACCES/EPERM/EIO (runs even as root)
+        for err in ("EACCES", "EPERM", "EIO"):
+            with self.subTest(err=err):
+                hook = "r = m._read_proc_file\nm._read_proc_file = lambda q: (_ for _ in ()).throw(OSError(m.errno.%s, 'bad')) if q == %r else r(q)" % (err, str(cmd))
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (4, "", 1), r.stderr)
+                self.assertNotIn(sid(1), r.stderr)
+        if UID:
+            os.chmod(cmd, 0)
+            try:
+                r = self.run_tool()
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+            finally:
+                os.chmod(cmd, 0o600)
+        cmd.unlink()   # missing cmdline while process is still live
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        cmd.mkdir()   # directory instead of regular file
+        r = self.run_tool()
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        # another user's process whose cmdline does not read is skipped
+        other = (
+            "real_st = m.os.stat\n"
+            "class St:\n    def __init__(s, st): s.st = st\n"
+            "    def __getattr__(s, k): return s.st.st_uid + 1 if k == 'st_uid' else getattr(s.st, k)\n"
+            "m.os.stat = lambda q, *a, **k: St(real_st(q, *a, **k)) if q == %r else real_st(q, *a, **k)" % str(p)
+        )
+        res = self.judged(hook=other)
+        self.assertEqual((res["cleared"], res["kept"]), (2, {}), res)
+
+
+class LiveSessions(Case):
+    """Session-registry live checks: every login, caller config, Orca profiles, aliases and fail-closed snapshots."""
+
+    NO_WALK = "m.walk = lambda *a, **k: (_ for _ in ()).throw(AssertionError('walk called after unread'))"
+
+    def _no_names(self, text, *extra):
+        for word in ("shop", "vault", "hush", "acct-b", "acct-bad", str(self.t), sid(1), sid(2), sid(3)) + extra:
+            self.assertNotIn(word, text)
+
+    def test_a_live_session_in_either_layout(self):
+        for numbered in (False, True):
+            with self.subTest(numbered=numbered):
+                d = self.session(1, numbered=numbered)
+                self.live(1)
+                self.keeps("live")
+                for dubious in (None, 0, -1, "bad", True, 10 ** 30):
+                    (self.usr / ".claude" / "sessions" / "1.json").write_text(
+                        json.dumps({"pid": dubious, "sessionId": sid(1)}) if dubious is not None else json.dumps({"sessionId": sid(1)}))
+                    self.keeps("live")
+                # EPERM from os.kill still keeps the session: only ESRCH releases it
+                (self.usr / ".claude" / "sessions" / "1.json").write_text(json.dumps({"pid": 999999, "sessionId": sid(1)}))
+                eperm = "m.os.kill = lambda p, s: (_ for _ in ()).throw(PermissionError(m.errno.EPERM, 'no'))"
+                self.keeps("live", hook=eperm)
+                shutil.rmtree(d)
+
+    def test_a_dead_sessions_record_holds_nothing(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        for numbered in (False, True):
+            with self.subTest(numbered=numbered):
+                d = self.session(1, numbered=numbered)
+                self.live(1, pid=dead.pid)
+                self.takes()
+                shutil.rmtree(d)
+
+    def test_caller_config_secondary_aliases_and_common_parity(self):
+        self.session(1)
+        self.session(2)
+        self.session(3)
+        self.session(4)
+        self.session(5)
+        # caller-only CLAUDE_CONFIG_DIR absent -> empty
+        self.assertEqual(self.judged(CLAUDE_CONFIG_DIR=str(self.t / "absent-cfg"))["cleared"], 5)
+        caller = self.t / "caller-cfg"
+        self.live(1, folder=caller / "sessions")
+        acct_real = self.t / "acct-real"
+        self.live(2, folder=acct_real / "sessions")
+        acct_alias = self.t / "acct-alias"
+        os.symlink(acct_real, acct_alias)
+        acct_b = self.t / "acct-b"
+        acct_b.mkdir()
+        os.symlink(self.usr / ".claude" / "sessions", acct_b / "sessions")
+        self.live(3)
+        orca_login = self.t / "orca-login"
+        self.live(4, folder=orca_login / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [
+            {"label": "acct-b", "home": str(acct_b)},
+            {"label": "acct-alias", "home": str(acct_alias)},
+        ]}))
+        orca_file = self.usr / ".claude" / "account-orca.json"
+        orca_file.write_text(json.dumps({"_default": True, "acct-o": {"home": str(orca_login)}}))
+        prof_sess = self.usr / "Library" / "Application Support" / "orca" / "claude-profiles" / "p1" / "home" / "sessions"
+        prof_sess.mkdir(parents=True)
+        (prof_sess / "5.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(5)}))
+        # compare our explicit enumeration against common.session_dirs on this healthy fixture, and ensure no second Orca read
+        check_once = (
+            "want = {os.path.realpath(p) for p in m.common.session_dirs(m.Path.home())}\n"
+            "got = {os.path.realpath(p) for p in m.live_session_dirs()}\n"
+            "assert got == want, (got, want)\n"
+            "orig = open(%r).read()\n"
+            "real_ar = m.common.account_rows\n"
+            "def tear_on_rows(rows, home=None, orca=None):\n"
+            "    open(%r, 'w').write('{')\n"
+            "    try:\n"
+            "        return real_ar(rows, home, orca=orca)\n"
+            "    finally:\n"
+            "        open(%r, 'w').write(orig)\n"
+            "m.common.account_rows = tear_on_rows\n"
+            "real_ah = m.common.account_home\n"
+            "def one_snapshot(a, home=None, orca=None):\n"
+            "    assert orca is not None, 'account_home reads the file again'\n"
+            "    return real_ah(a, home, orca=orca)\n"
+            "m.common.account_home = one_snapshot" % (str(orca_file), str(orca_file), str(orca_file))
+        )
+        res = self.judged(CLAUDE_CONFIG_DIR=str(caller), hook=check_once)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"live": 5}, True), res)
+        # bad secondary alias still fails even when a valid alias was already read
+        acct_bad = self.t / "acct-bad"
+        acct_bad.mkdir()
+        os.symlink(self.t / "nowhere", acct_bad / "sessions")
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [
+            {"label": "acct-b", "home": str(acct_b)},
+            {"label": "acct-bad", "home": str(acct_bad)},
+        ]}))
+        res = self.judged(CLAUDE_CONFIG_DIR=str(caller), hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 5}, False), res)
+        self.assertTrue(res["unread"])
+        # caller-only config behind a dangling ancestor fails closed
+        os.symlink(self.t / "gone-anc", self.t / "dangling-anc")
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": []}))
+        res = self.judged(CLAUDE_CONFIG_DIR=str(self.t / "dangling-anc" / "cfg"), hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 5}, False), res)
+
+    def test_a_folder_of_records_that_does_not_list(self):
+        self.session(1)
+        self.session(2)
+        sess = self.usr / ".claude" / "sessions"
+        # unreadable sessions folder (injected for root + chmod for non-root)
+        deny_ls = "r = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(sess)
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        if UID:
+            os.chmod(sess, 0o300)
+            try:
+                res = self.judged(hook=self.NO_WALK)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+            finally:
+                os.chmod(sess, 0o700)
+        # unreadable .json file, dangling .json link, loop, directory .json, undecodable bytes, vanished after listing
+        rec = sess / "1.json"
+        rec.write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(1)}))
+        deny_open = "r = m._read_reg_file\nm._read_reg_file = lambda p, w: (_ for _ in ()).throw(m.Unread(w + ' does not read')) if p == %r else r(p, w)" % str(rec)
+        self.assertIs(self.judged(hook=self.NO_WALK + "\n" + deny_open)["whole"], False)
+        vanish = "r = m.os.listdir\ndef ls(p):\n    got = r(p)\n    if p == %r and os.path.exists(%r): os.unlink(%r)\n    return got\nm.os.listdir = ls" % (str(sess), str(rec), str(rec))
+        self.assertIs(self.judged(hook=self.NO_WALK + "\n" + vanish)["whole"], False)
+        rec.write_bytes(b"\xff\xfe\n")
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        os.symlink(self.t / "no-rec", rec)
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        os.symlink(rec, rec)
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.unlink()
+        rec.mkdir()
+        self.assertIs(self.judged(hook=self.NO_WALK)["whole"], False)
+        rec.rmdir()
+        # broken secondary links: dangling secondary sessions link to the absent default sessions folder, and broken secondary home
+        shutil.rmtree(sess)
+        acct_b = self.t / "acct-b"
+        acct_b.mkdir()
+        os.symlink(sess, acct_b / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct_b)}]}))
+        res = self.judged(hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        r_txt = self.run_tool(hook=self.NO_WALK)
+        self._no_names(r_txt.stdout + r_txt.stderr)
+        # broken secondary home link fails closed before selection (exit 4)
+        shutil.rmtree(acct_b)
+        os.symlink(self.t / "missing-home", acct_b)
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        self._no_names(r.stderr)
+
+    def test_orca_profile_session_registries_fail_closed(self):
+        self.session(1)
+        self.session(2)
+        proot = self.usr / "Library" / "Application Support" / "orca" / "claude-profiles"
+        p1 = proot / "p1"
+        psess = p1 / "home" / "sessions"
+        psess.mkdir(parents=True)
+        (proot / ".DS_Store").write_text("ordinary non-profile file\n")
+        self.live(1, folder=psess)
+        res = self.judged()
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (1, {"live": 1}, True), res)
+        # blocked ancestors, profile, home and sessions (injected EACCES + chmod when non-root)
+        for target in (self.usr / "Library", self.usr / "Library" / "Application Support",
+                       self.usr / "Library" / "Application Support" / "orca", proot, p1, p1 / "home"):
+            with self.subTest(blocked=target.name):
+                deny = "r = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(target)
+                res = self.judged(hook=self.NO_WALK + "\n" + deny)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                if UID:
+                    os.chmod(target, 0)
+                    try:
+                        res = self.judged(hook=self.NO_WALK)
+                        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                    finally:
+                        os.chmod(target, 0o700)
+        # dangling sessions, dangling home, dangling profile, symlink-to-file profile
+        aside = self.t / "orca-aside"
+        for target in (psess, p1 / "home", p1):
+            with self.subTest(dangling=target.name):
+                os.rename(target, aside)
+                os.symlink(self.t / "nowhere", target)
+                try:
+                    res = self.judged(hook=self.NO_WALK)
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                finally:
+                    target.unlink()
+                    os.rename(aside, target)
+        plain = self.t / "plain-file"
+        plain.write_text("x")
+        os.symlink(plain, proot / "bad-link")
+        res = self.judged(hook=self.NO_WALK)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        (proot / "bad-link").unlink()
+        r = self.run_tool()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self._no_names(r.stdout + r.stderr)
+
+    def test_orca_profiles_in_its_linux_data_folder(self):
+        for data, env in ((self.usr / ".config", {}), (self.usr / ".config", {"XDG_CONFIG_HOME": str(self.t / "none")}),
+                          (self.t / "xdg", {"XDG_CONFIG_HOME": str(self.t / "xdg")})):
+            with self.subTest(data=data.name, env=sorted(env)):
+                d = self.session(1)
+                sess = data / "orca" / "claude-profiles" / "p1" / "home" / "sessions"
+                self.live(1, folder=sess)
+                self.keeps("live", **env)
+                (sess / "1.json").write_text("{")
+                res = self.judged(hook=self.NO_WALK, **env)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                shutil.rmtree(d)
+                shutil.rmtree(data)
+
+    def test_a_login_home_written_with_a_users_name(self):
+        """`~user/…` is read as `account` reads it: its sessions count, and one that does not open stops the run."""
+        self.session(1)
+        acct = self.t / "acct-b"
+        self.live(1, folder=acct / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [{"label": "acct-b", "home": "~qxci/acct-b"}]}))
+        user = "r = m.os.path.expanduser\nm.os.path.expanduser = lambda p: p.replace('~qxci', %r) if str(p).startswith('~qxci') else r(p)" % str(self.t)
+        self.keeps("live", hook=user)
+        deny = "\nl = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else l(p)" % str(acct)
+        for hook in (user + deny, "pass"):   # not to be searched, and a user nobody knows
+            with self.subTest(hook=hook[:20]):
+                r = self.run_tool(hook=self.no_temp() + "\n" + hook)
+                self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                self._no_names(r.stderr, "qxci")
+
+    def test_no_scope_registry_and_what_says_an_overlay_is_here(self):
+        self.session(1)
+        (self.cfg / "wharf" / "repos.json").unlink()
+        os.symlink(self.t / "nowhere", self.cfg / "regatta" / "owner")
+        self.takes()   # the owner's name says nothing of the registry
+        os.symlink(self.t / "nowhere", self.cfg / "regatta" / "overlay")
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (5, ""), r.stderr)
+
+    def test_torn_records_hold_their_sessions(self):
+        self.session(1)
+        self.session(2)
+        self.session(3)
+        rec = self.usr / ".claude" / "sessions" / "1.json"
+        shapes = (
+            '{"sessionId": "%s", "pi' % sid(1),   # torn with recoverable UUID
+            "{",                                   # torn without any ID
+            "[]",                                  # non-object JSON
+            json.dumps({"pid": os.getpid()}),      # missing sessionId
+            json.dumps({"pid": os.getpid(), "sessionId": ""}),
+            json.dumps({"pid": os.getpid(), "sessionId": 5}),
+            json.dumps({"pid": os.getpid(), "sessionId": "not-a-uuid"}),
+            "[" * 200000,                          # torn, whichever error the decoder raises
+        )
+        for text in shapes:
+            with self.subTest(text=text[:60]):
+                rec.write_text(text)
+                res = self.judged(hook=self.NO_WALK)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 3}, False), res)
+                self.assertTrue(res["unread"])
+                r = self.run_tool(hook=self.NO_WALK)
+                self._no_names(r.stdout + r.stderr)
+        # deep JSON / RecursionError
+        rec.write_text(json.dumps({"pid": os.getpid(), "sessionId": sid(1)}))
+        deep = "orig = m.json.loads\nm.json = type('J', (), {'loads': lambda *a, **k: (_ for _ in ()).throw(RecursionError()), 'dumps': m.json.dumps})"
+        res = self.judged(hook=self.NO_WALK + "\n" + deep)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 3}, False), res)
+
+    def test_a_torn_login_registry_keeps_every_session(self):
+        self.session(1)
+        (self.cfg / "lighthouse").mkdir()
+        accounts = self.cfg / "lighthouse" / "accounts.json"
+        accounts.write_text("{")
+        r = self.run_tool(hook=self.no_temp())
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        accounts.unlink()
+        # ACCOUNTS_FILE and ACCOUNT_ORCA_FILE overrides respected
+        alt_dir = self.t / "alt-login"
+        self.live(1, folder=alt_dir / "sessions")
+        alt_acc = self.t / "alt-accounts.json"
+        alt_acc.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(alt_dir)}]}))
+        self.keeps("live", ACCOUNTS_FILE=str(alt_acc))
+        alt_acc.write_bytes(b"\xff\xfe\n")
+        r = self.run_tool(hook=self.no_temp(), ACCOUNTS_FILE=str(alt_acc))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+        alt_acc.unlink()
+        alt_orca = self.t / "alt-orca.json"
+        alt_orca.write_text(json.dumps({"acct-o": {"home": str(alt_dir)}}))
+        self.keeps("live", ACCOUNT_ORCA_FILE=str(alt_orca))
+        os.symlink(self.t / "no-target", self.t / "dangling-orca")
+        r = self.run_tool(hook=self.no_temp(), ACCOUNT_ORCA_FILE=str(self.t / "dangling-orca"))
+        self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+
+    def test_a_login_registry_torn_mid_pass_keeps_every_session(self):
+        self.session(1)
+        self.session(2)
+        acct = self.t / "acct-b"
+        self.live(1, folder=acct / "sessions")
+        (self.cfg / "lighthouse").mkdir()
+        accounts, orca = self.cfg / "lighthouse" / "accounts.json", self.usr / ".claude" / "account-orca.json"
+        for target in (accounts, orca):
+            with self.subTest(tear=target.name):
+                accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}]}))
+                if orca.exists():
+                    orca.unlink()
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef tear(root):\n    open(%r, 'w').write('{')\n    return real(root)\nm.Uses = tear" % str(target)
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                self.assertIn("login registry", res["unread"])
+        # mid-pass login inventory change (new valid row added after selection) holds all
+        accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}]}))
+        if orca.exists():
+            orca.unlink()
+        changed = json.dumps({"accounts": [{"label": "acct-b", "home": str(acct)}, {"label": "acct-new", "home": "/nowhere"}]})
+        hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(accounts), changed)
+        res = self.judged(hook=hook)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+        self.assertIn("changed", res["unread"])
+        # mid-pass scope registry tear and change hold all and emit no scope/repo names
+        reg = self.cfg / "wharf" / "repos.json"
+        self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+        for payload in ("{", json.dumps({"repos": {"shop": {}}, "scopes": {}})):
+            with self.subTest(scope_mid=payload[:10]):
+                self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(reg), payload)
+                r = self.run_tool(hook=hook)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn("not whole: every session kept:", r.stdout)
+                self._no_names(r.stdout + r.stderr)
+                self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}}, ["hush"])
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 2}, False), res)
+                self._no_names(json.dumps(res))
+
+    def test_inaccessible_registry_with_only_process_live_candidates_and_reporting(self):
+        d1 = self.session(1)
+        self.process(200, cwd=d1 / "notes")
+        sess = self.usr / ".claude" / "sessions"
+        deny_ls = "r = m.os.listdir\nm.os.listdir = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(sess)
+        # only process-live candidate: still reads the session gate, stays live, whole=False, unread set, no walk
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"live": 1}, False), res)
+        self.assertTrue(res["unread"])
+        # add an idle candidate: process-live stays live, idle counts as held, no walk
+        self.session(2)
+        res = self.judged(hook=self.NO_WALK + "\n" + deny_ls)
+        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1, "live": 1}, False), res)
+        # both timeout and unread together
+        r = self.run_tool(hook=self.NO_WALK + "\nm.PASS_S = -1\n" + deny_ls)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("kept 2 (time 2); not whole: every session kept:", r.stdout)
+        self.assertIn("; its time ran out", r.stdout)
+        self._no_names(r.stdout + r.stderr)
+        # line_of says "remaining sessions kept" when an earlier folder already walked before a later unread
+        partial_check = (
+            "line = m.line_of({'pass': 'open', 'folders': 2, 'cleared': 1, 'cleared_bytes': 0, 'trimmed': 0, "
+            "'trimmed_bytes': 0, 'roots': 0, 'roots_bytes': 0, 'kept': {'held': 1}, 'whole': False, 'unread': 'a session record is torn'})\n"
+            "assert '; not whole: remaining sessions kept: a session record is torn' in line, line"
+        )
+        r = self.run_tool(hook=partial_check)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_orca_row_matching_metadata_key_does_not_crash(self):
+        self.session(1)
+        (self.cfg / "lighthouse").mkdir()
+        accounts, orca = self.cfg / "lighthouse" / "accounts.json", self.usr / ".claude" / "account-orca.json"
+        for meta in ({"_default": True, "_v": 2}, {"_default": "on", "_v": 2}):
+            with self.subTest(meta=meta):
+                orca.write_text(json.dumps(meta))
+                accounts.write_text(json.dumps({"accounts": [{"label": "_default", "via": "orca"}, {"label": "_v", "via": "orca"}]}))
+                self.takes()
+                # mid-pass edit introducing that row holds remaining sessions instead of crashing with AttributeError
+                accounts.write_text(json.dumps({"accounts": []}))
+                mid = json.dumps({"accounts": [{"label": "_default", "via": "orca"}]})
+                hook = self.NO_WALK + "\nreal = m.Uses\ndef ch(root):\n    open(%r, 'w').write(%r)\n    return real(root)\nm.Uses = ch" % (str(accounts), mid)
+                res = self.judged(hook=hook)
+                self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                self.assertIn("changed", res["unread"])
+
+    def test_trailing_slash_or_dot_on_regular_file_fails_closed(self):
+        self.session(1)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        dead_rec = self.t / "dead.json"
+        dead_rec.write_text(json.dumps({"pid": dead.pid, "sessionId": sid(1)}))
+        rec_link = self.usr / ".claude" / "sessions" / "1.json"
+        for suffix in ("/", "/."):
+            with self.subTest(kind="session", suffix=suffix):
+                os.symlink(str(dead_rec) + suffix, rec_link)
+                try:
+                    res = self.judged(hook=self.NO_WALK)
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                finally:
+                    rec_link.unlink()
+        (self.cfg / "lighthouse").mkdir()
+        real_acc = self.t / "real-acc.json"
+        real_acc.write_text(json.dumps({"accounts": []}))
+        acc_link = self.cfg / "lighthouse" / "accounts.json"
+        real_repos = self.t / "real-repos.json"
+        real_repos.write_text(json.dumps({"repos": {"shop": {}}, "scopes": {}}))
+        repos_path = self.cfg / "wharf" / "repos.json"
+        repos_orig = repos_path.read_bytes()
+        for suffix in ("/", "/."):
+            with self.subTest(kind="registries", suffix=suffix):
+                os.symlink(str(real_acc) + suffix, acc_link)
+                try:
+                    r = self.run_tool(hook=self.no_temp())
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                finally:
+                    acc_link.unlink()
+                repos_path.unlink()
+                os.symlink(str(real_repos) + suffix, repos_path)
+                try:
+                    r = self.run_tool(hook=self.no_temp())
+                    self.assertEqual((r.returncode, r.stdout), (5, ""), r.stderr)
+                finally:
+                    repos_path.unlink()
+                    repos_path.write_bytes(repos_orig)
+        real_orca = self.t / "real-orca.json"
+        real_orca.write_text(json.dumps({"_default": True}))
+        for env_key, target, code in (("ACCOUNTS_FILE", real_acc, 4), ("ACCOUNT_ORCA_FILE", real_orca, 4), ("CLAUDE_REPOS_JSON", real_repos, 5)):
+            for suffix in ("/", "/."):
+                r = self.run_tool(hook=self.no_temp(), **{env_key: str(target) + suffix})
+                self.assertEqual((r.returncode, r.stdout), (code, ""), (env_key, suffix, r.stderr))
+        # valid directory symlink with trailing slash still reads
+        real_dir = self.t / "real-login"
+        self.live(1, folder=real_dir / "sessions")
+        dir_link = self.t / "login-link"
+        os.symlink(str(real_dir) + "/", dir_link)
+        acc_link.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(dir_link)}]}))
+        self.keeps("live")
+
+    def test_dotdot_through_unsearchable_directory_fails_closed(self):
+        self.session(1)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        dead_rec = self.t / "dead.json"
+        dead_rec.write_text(json.dumps({"pid": dead.pid, "sessionId": sid(1)}))
+        locked = self.t / "locked"
+        locked.mkdir()
+        real_cfg = self.t / "real-cfg"
+        real_cfg.mkdir()
+        (self.cfg / "lighthouse").mkdir()
+        accounts = self.cfg / "lighthouse" / "accounts.json"
+        # searchable directory allows '..' to absent target
+        accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(locked) + "/../absent"}]}))
+        self.takes()
+        deny_dotdot = "r = m.os.lstat\nm.os.lstat = lambda p: (_ for _ in ()).throw(PermissionError(m.errno.EACCES, 'no')) if p == %r else r(p)" % str(locked / "..")
+        modes = [("injected", deny_dotdot, False)] + ([("chmod0", "", True)] if UID else [])
+        for mode, hook, use_chmod in modes:
+            if use_chmod:
+                os.chmod(locked, 0)
+            try:
+                with self.subTest(mode=mode, via="accounts"):
+                    accounts.write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(locked) + "/../absent"}]}))
+                    r = self.run_tool(hook=self.no_temp() + ("\n" + hook if hook else ""))
+                    self.assertEqual((r.returncode, r.stdout), (4, ""), r.stderr)
+                accounts.write_text(json.dumps({"accounts": []}))
+                with self.subTest(mode=mode, via="CLAUDE_CONFIG_DIR"):
+                    res = self.judged(CLAUDE_CONFIG_DIR=str(locked) + "/../real-cfg", hook=self.NO_WALK + ("\n" + hook if hook else ""))
+                    self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                with self.subTest(mode=mode, via="session_link"):
+                    rec_link = self.usr / ".claude" / "sessions" / "1.json"
+                    os.symlink(str(locked) + "/../dead.json", rec_link)
+                    try:
+                        res = self.judged(hook=self.NO_WALK + ("\n" + hook if hook else ""))
+                        self.assertEqual((res["cleared"], res["kept"], res["whole"]), (0, {"held": 1}, False), res)
+                    finally:
+                        rec_link.unlink()
+            finally:
+                if use_chmod:
+                    os.chmod(locked, 0o700)
+
+
+class _Scoped(Case):
+    SECRET = {"confidential": True, "repos": ["hush"], "yard": "node-b", "berths": ["node-b"]}
+
+    def scope(self, **kw):
+        self.registry({"vault": dict(self.SECRET, **kw)}, ["hush"])
+
+    def refused(self, code, **kw):
+        """The run ends at CODE before it lists the temp root, and names nothing."""
+        r = self.run_tool(hook=self.no_temp(), **kw)
+        self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (code, "", 1), r.stderr)
+        for word in ("vault", "hush", "aside"):
+            self.assertNotIn(word, r.stderr)
+
+
+class Fenced(_Scoped):
+
+    def test_a_scopes_folders_are_counted_and_never_read_elsewhere(self):
+        self.scope()
+        for n, p in enumerate((("hush",), ("hush", "trees", "t"), ("hush-site",)), 1):
+            self.session(n, self.slug(*p))
+        self.session(4, self.slug("hush"), numbered=True)
+        self.session(5, slug_of(self.tmp / ("claude-%d" % UID) / "s" / number(sid(4)) / "x"))
+        self.session(6)
+        # any listing of a fenced folder, in the temp root or among the transcripts, fails the run, as asking its size does;
+        # so does a look at an unplaced one, while the open repo's is walked
+        self.assertEqual(self.passes(hook=shut("'hush' in p and (how == 'list' or p.startswith((%r, %r))) or p.startswith(%r) and %r in p" % (
+            str(self.tmp), str(self.usr), str(self.tmp), number(sid(4))))), [(1, 3, 2)])
+        self.assertEqual(self.judged()["cleared"], 1)
+
+    def test_the_scopes_own_host_judges_them_and_names_no_scope(self):
+        self.scope(yard="node-a")
+        self.session(1, self.slug("hush"))
+        self.session(2, self.slug("hush"), numbered=True)
+        self.session(3)
+        self.assertEqual(self.passes(), [(1, 2, 0), (2,)])
+        self.assertEqual(self.passes("--scope", "vault"), [(2,)])
+        r = self.run_tool()
+        for word in ("vault", "hush", "shop"):
+            self.assertNotIn(word, r.stdout + r.stderr)
+        numbers = self.tmp / ("claude-%d" % UID) / "s"
+        os.rename(numbers, self.t / "s")
+        os.symlink(self.t / "s", numbers)
+        self.assertEqual([p["kept"] for p in json.loads(self.run_tool("--json").stdout)], [{"fenced": 1, "link": 1}, {}])   # said once
+        self.assertEqual(json.loads(self.run_tool("--scope", "vault", "--json").stdout)[0]["kept"], {"link": 1})   # by the one pass there is
+
+    def test_a_scoped_run_only_where_the_scope_runs(self):
+        self.scope()
+        self.session(1, self.slug("hush"))
+        for name in ("vault", "nosuch"):
+            r = self.run_tool("--scope", name)
+            self.assertEqual((r.returncode, r.stdout), (3, ""))
+            self.assertNotIn(name, r.stderr)
+
+    def test_a_nameless_folder_is_open_where_no_scope_runs(self):
+        self.scope()
+        self.session(9, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(1, 0, 0)])
+
+    def test_a_nameless_folder_is_nobodys_where_a_scope_runs_or_ran(self):
+        self.scope(berths=["node-a"])
+        self.session(9, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(0, 0, 1), (0,)])
+        self.scope()   # its berth moved, its transcripts did not
+        (self.usr / ".claude" / "projects" / self.slug("hush")).mkdir()
+        self.assertEqual(self.passes(), [(0, 0, 1)])
+
+    def test_a_slug_that_names_no_open_repo_is_nameless(self):
+        base = "claude-%d" % UID
+        odd = [slug_of(self.tmp / n) for n in ("review-x", "claude-2026-review", base + "/tasks")] + ["-var-tmp-review-x", "-"]
+        for n, slug in enumerate(odd, 1):
+            self.session(n, slug)
+        self.session(8, odd[0], numbered=True)
+        self.session(9, slug_of(self.tmp / base / self.slug("shop") / sid(8) / "x"))   # inside another session's: that names the project
+        self.scope(berths=["node-a"])
+        self.assertEqual(self.passes(), [(1, 0, 6), (0,)])
+        self.scope()
+        self.assertEqual(self.passes(), [(7, 0, 0)])
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_a_confidential_checkout_git_refuses(self):
+        """Its own records fence it, worktrees and all. Records that do not read stop the pass."""
+        self.scope()
+        top = self.checkout("hush")
+        self.session(1, self.slug("aside"))
+        self.session(2)
+        for config in (None, "[broken\n"):   # git's own list, then its records
+            if config:
+                (top / ".git" / "config").write_text(config)
+            self.assertEqual(self.passes(), [(1, 1, 0)])
+            for shut_one in (top / ".git" / "worktrees" / "aside" / "gitdir", top / ".git" / "worktrees", top):
+                os.chmod(shut_one, 0)
+                self.refused(4)
+                os.chmod(shut_one, 0o700)
+        subprocess.run(["rm", "-rf", str(top)], check=True)
+        top.mkdir()
+        (top / ".git").write_text("gitdir: /nowhere\n")
+        self.refused(4)
+
+    def test_a_bare_clone_and_a_repo_inside_a_checkout(self):
+        for repo, bare in (("hush", True), ("mono/hush", False)):
+            with self.subTest(repo=repo):
+                self.registry({"vault": dict(self.SECRET, repos=[repo])}, [repo])
+                self.checkout(*repo.split("/")[:1], bare=bare)
+                d = self.session(1, self.slug("aside"))
+                self.assertEqual(self.passes(), [(0, 1, 0)])   # the worktree may hold a folder this checkout does not
+                (self.projects / repo).mkdir(exist_ok=True)
+                self.assertEqual(self.passes(), [(0, 1, 0)])
+                self.empty(d.parent)
+
+    @unittest.skipIf(UID == 0, "root reads every file")
+    def test_records_that_do_not_read_where_git_does_not_answer(self):
+        """A bare clone's, and those of the checkout the scope's repo lies in."""
+        for repo, bare, at in (("hush", True, "."), ("mono/hush", False, ".git")):
+            with self.subTest(repo=repo):
+                self.registry({"vault": dict(self.SECRET, repos=[repo])}, [repo])
+                top = self.checkout(repo.split("/")[0], bare=bare)
+                (self.projects / repo).mkdir(exist_ok=True)
+                d = self.session(1, self.slug("aside"))
+                (top / at / "config").write_text("[broken\n")
+                self.assertEqual(self.passes(), [(0, 1, 0)])
+                for shut_one in (top / at / "worktrees" / "aside" / "gitdir", top / at / "worktrees"):
+                    os.chmod(shut_one, 0)
+                    self.refused(4)
+                    os.chmod(shut_one, 0o700)
+                self.empty(d.parent)
+
+    def test_a_confidential_checkout_through_a_link(self):
+        self.scope()
+        real = self.t / "disk" / "quiet"
+        real.mkdir(parents=True)
+        os.symlink(real, self.projects / "hush")
+        self.session(1, slug_of(real))
+        self.assertEqual(self.passes(), [(0, 1, 0)])
+        self.registry({"vault": dict(self.SECRET, repos=["hu*"])})   # the registry does not list it: nobody's, never open
+        self.assertEqual(self.passes(), [(0, 0, 1)])
+
+    def test_a_worktree_of_a_repo_the_registry_does_not_list(self):
+        """Its path goes on from the open repo's. An entry that names the checkout by path fences it; what a glob takes is
+        nobody's, in whatever state the repository is."""
+        whole = lambda top: None
+        states = {"whole": whole, "no HEAD": lambda top: (top / ".git" / "HEAD").unlink(),
+                  "gone": lambda top: subprocess.run(["rm", "-rf", str(top)], check=True)}
+        absolute = str(self.projects)
+        rows = [("hush", "hush", whole, 1), ("hush", absolute + "/hush/", whole, 1)] + [
+            (repo, entry, state, 0) for state in states.values() for repo, entry in (
+                ("hush", "hu*"), ("mono/hush", "mono/*"), ("mono/hush", "mono*"), ("mono/a/hush", "*/hush"),
+                ("mono/hush", "*hush"), ("mono/hush", "mono?hush"), ("hush", absolute + "/hu*"))]
+        self.session(1)
+        self.session(2, self.slug("shop-x"))
+        for repo, entry, state, fenced in rows:
+            with self.subTest(entry=entry, state=state):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])})
+                top = self.checkout(*repo.split("/"), aside="shop-x")
+                (top.parent / (top.name + "-fix")).mkdir()
+                state(top)
+                self.assertEqual(self.passes(), [(1, fenced, 1 - fenced)])
+                self.empty()
+
+    def test_an_open_repo_stays_open_beside_a_scopes(self):
+        """git answers for the repository above a plain folder, and lists what a stale record names."""
+        def plain():
+            (self.checkout("shop", aside=os.path.join("shop", ".claude", "worktrees", "t")) / "hush").mkdir()
+        def absent():
+            self.checkout("shop")
+        def linked():
+            self.checkout("store", aside="shop")
+        def cloned():
+            self.checkout("shop")
+            self.checkout("shop", "hush", aside="shop-y")
+        def above():
+            self.git(self.t, "init", "-q")
+            (self.projects / "hush").mkdir()
+        def named_like():
+            self.checkout("shop", aside="hush-shop")
+        def torn():
+            (self.checkout("shop") / ".git" / "HEAD").unlink()
+        def torn_round():
+            torn()
+            (self.projects / "shop" / "hush").mkdir()
+        def stale():
+            subprocess.run(["rm", "-rf", str(self.checkout("hush", aside="shop") and self.projects / "shop")], check=True)
+            self.checkout("shop")
+        self.session(1)
+        self.session(2, self.slug("shop", ".claude", "worktrees", "t"))
+        self.session(3, slug_of(self.tmp / ("claude-%d" % UID) / self.slug("shop") / sid(1) / "notes"))
+        self.session(4, numbered=True)
+        # not entry `shop/*`: by their text these slugs are all that scope's
+        for left, entry in ((plain, "shop/hush"), (absent, "shop/hush"), (torn, "shop/hush"), (torn_round, "shop/hush"), (linked, "shop/hush"), (cloned, "shop/hush"), (above, "hush"),
+                            (above, "hu*"), (named_like, "hu*"), (stale, "hush"), (stale, "hu*")):
+            with self.subTest(left=left.__name__, entry=entry):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])})
+                left()
+                self.assertEqual(self.passes(), [(4, 0, 0)])
+                self.empty(self.t / ".git")
+
+    def test_an_open_repo_inside_a_repository_with_a_scopes(self):
+        self.registry({"vault": dict(self.SECRET, repos=["work/hush"], yard="node-a")}, ["work/site"])
+        self.git(self.projects, "init", "-q", "work")
+        self.checkout("work", "site")
+        self.session(1, self.slug("work", "site"))
+        for make in (lambda: None, (self.projects / "work" / "hush").mkdir):
+            make()
+            self.assertEqual(self.passes(), [(1, 0, 0), (0,)])
+
+    def test_a_scopes_worktree_in_an_open_repos_place(self):
+        """Or beside the checkouts, its repository gone: never open, and a trace of the scope."""
+        lent = os.path.join("shop", ".claude", "worktrees", "x")
+        gone = lambda top: subprocess.run(["rm", "-rf", str(top)], check=True)
+        for entry, aside, left in (("hu*", lent, None), ("hush", lent, gone),
+                                   ("hu*", "pub", None), ("hush", "aside", gone)):
+            with self.subTest(entry=entry, aside=aside):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])}, ["pub"])
+                self.checkout("shop", aside=lent + "2")
+                top = self.checkout("hush", aside=aside)
+                if left:
+                    left(top)
+                made = [self.session(1, self.slug(aside)), self.session(2, self.slug(lent + "2")),
+                        self.session(3, numbered=True, transcript=False)]
+                self.assertEqual(self.passes(), [(1, 0, 2)])
+                self.empty(*[made[0].parent, made[1].parent, made[2]])
+
+    def test_a_globs_worktree_wherever_it_stands(self):
+        """In the open repo's worktrees home at any depth, straight under its `.claude`, in an open session's folder; and through a
+        checkout that is a link."""
+        base = self.tmp / ("claude-%d" % UID)
+        inside, numbered = [os.path.relpath(base / d / "w", self.projects) for d in (self.slug("shop") + "/" + sid(8), "s/" + number(sid(8)))]
+        for aside in (os.path.join("shop", ".claude", "worktrees", "x", "y"), os.path.join("shop", ".claude", "z"), inside, numbered):
+            for entry, link in (("hu*", False), ("hu*", True), (str(self.projects) + "/hu*", False)):
+                with self.subTest(aside=aside, entry=entry, link=link):
+                    self.registry({"vault": dict(self.SECRET, repos=[entry])})
+                    disk = self.t / "disk"
+                    disk.mkdir()
+                    if link:
+                        os.symlink(disk, self.projects / "hush")
+                    self.checkout("hush", aside=aside)
+                    d, host = self.session(1, slug_of(os.path.normpath(self.projects / aside))), aside in (inside, numbered)
+                    if host:   # session 8's own folder is open
+                        self.session(8, numbered=aside == numbered)
+                    self.assertEqual(self.passes(), [(int(host), 0, 1)])
+                    if not link:   # an open key that links to the scope's checkout
+                        self.registry({"vault": dict(self.SECRET, repos=[entry])}, ["pub"])
+                        os.symlink(self.projects / "hush", self.projects / "pub")
+                        self.assertEqual(self.passes(), [(int(host), 0, 1)])
+                    self.empty(disk, d.parent, base / self.slug("shop"), base / "s", self.usr / ".claude" / "projects" / self.slug("shop"))
+
+    def test_a_record_left_for_an_open_repos_path(self):
+        """Nothing stands there: the scope's worktree is gone, not the open repo's clone."""
+        for entry, want in (("hush", (0, 1, 0)), ("hu*", (0, 0, 1))):
+            with self.subTest(entry=entry):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])}, ["pub"])
+                self.checkout("hush", aside="pub")
+                subprocess.run(["rm", "-rf", str(self.projects / "pub")], check=True)
+                d = self.session(1, self.slug("pub"))
+                self.assertEqual(self.passes(), [want])
+                self.empty(d.parent)
+
+    def test_a_relative_gitdir_behind_a_link(self):
+        self.registry({"vault": dict(self.SECRET, repos=["hush"])}, ["pub"])
+        real = self.t / "disk" / "deep" / "w"
+        real.mkdir(parents=True)
+        (real / ".git").write_text("gitdir: ../../../projects/hush/.git/worktrees/w\n")   # its repository is gone
+        os.symlink(real, self.projects / "pub")
+        self.session(1, self.slug("pub"))
+        self.assertEqual(self.passes(), [(0, 0, 1)])
+
+    def test_git_and_its_files_are_left_alone_in_the_temp_folder(self):
+        """A stand-in `git` first on PATH writes down each call. Checkouts, a scope's and an open repo's, link into it, or are
+        worktrees of a repository there. One an entry names by its path stops the run."""
+        seen, tools = self.t / "calls", self.t / "tools"
+        tools.mkdir()
+        (tools / "git").write_text("#!%s\nimport json, os, sys\nopen(%r, 'a').write(json.dumps([os.getcwd()] + sys.argv[1:] + "
+                                   "[v for k, v in os.environ.items() if k.startswith('GIT_')]) + '\\n')\n"
+                                   "os.execv(%r, ['git'] + sys.argv[1:])\n" % (sys.executable, str(seen), shutil.which("git")))
+        (tools / "git").chmod(0o755)
+        self.registry({"vault": dict(self.SECRET, repos=["hush", "hu*", "qu*"])}, ["pub"])
+        d = self.session(1)
+        for name in ("a", "b"):
+            (d / name).mkdir()
+            self.git(d / name, "init", "-q")
+        self.git(d / "a", "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(d / "a", "worktree", "add", "-q", "--detach", str(d / "w"))
+        self.git(d / "a", "worktree", "add", "-q", "--detach", str(self.projects / "hulk"))
+        self.git(self.projects, "init", "-q", "--separate-git-dir", str(d / "store"), "hull")
+        self.git(d, "init", "-q", "--bare", "e.git")
+        for name in ("a", "b"):   # git there would run what the repository names
+            with open(d / name / ".git" / "config", "a") as f:
+                f.write('[core]\n\tfsmonitor = "touch %s"\n' % (self.t / "marker"))
+        for name, to in (("quiet", "a"), ("quiet-w", "w"), ("quill", "e.git"), ("pub", "w")):
+            os.symlink(d / to, self.projects / name)
+        self.checkout("hush")
+        # an open of anything but a folder there, by the tool itself, fails the run
+        hook = ("import sys\ndef opened(e, a):\n    if e == 'open' and isinstance(a[0], str) and not (a[2] or 0) & os.O_DIRECTORY:\n"
+                "        assert not os.path.realpath(a[0]).startswith(%r), a\nsys.addaudithook(opened)" % (str(self.tmp) + "/"))
+        path = "%s:%s" % (tools, os.environ["PATH"])
+        res = self.judged(hook=hook, PATH=path)
+        self.assertEqual((res["trimmed"], res["roots"]), (1, 5), res)
+        for name in ("quiet", "quill", "hulk", "hull", "hulk/sub"):
+            (self.projects / "hulk" / "sub").mkdir(exist_ok=True)
+            self.registry({"vault": dict(self.SECRET, repos=["hush", name])}, ["pub"])
+            r = self.run_tool(hook=hook, PATH=path)
+            self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (4, "", 1), (name, r.stderr))
+        self.assertFalse((self.t / "marker").exists())
+        calls = [json.loads(l) for l in seen.read_text().splitlines()]
+        self.assertTrue(calls)
+        for word in [w for c in calls for w in c]:
+            self.assertNotIn(str(self.tmp), os.path.realpath(word) + word)
+
+    def test_an_open_path_that_links_into_the_temp_folder(self):
+        """What stands there may be the scope's worktree: with a scope about, a session named by that path is not open."""
+        d = self.session(1)
+        self.session(2, self.slug("pub"))
+        self.session(3, self.slug("shop", ".claude", "worktrees", "x"))
+        for repos, want in (([], (3, 0, 0)), (["hu*"], (1, 0, 2))):
+            self.registry({"vault": dict(self.SECRET, repos=repos)} if repos else {}, ["pub"])
+            if repos:
+                self.checkout("hush", aside=d / "w")
+                (self.projects / "shop" / ".claude" / "worktrees").mkdir(parents=True)
+                for at in (self.projects / "pub", self.projects / "shop" / ".claude" / "worktrees" / "x"):
+                    os.symlink(d / "w", at)
+            self.assertEqual(self.passes(), [want])
+
+    def test_an_open_path_whose_repository_may_be_in_the_temp_folder(self):
+        """Its `.git` is a link there, or names a clone there, or it is a link there: none is read, so whose the worktree is is
+        not known, though the scope left no other trace."""
+        for left in ("a link", "a clone", "a worktree", "a folder"):
+            for trace in (False, True):
+                with self.subTest(left=left, trace=trace):
+                    d = self.session(1)
+                    self.registry({"vault": self.SECRET}, ["pub"])
+                    slug = self.slug(*(("shop", ".claude", "worktrees", "x") if left in ("a worktree", "a folder") else ("pub",)))
+                    self.session(2, slug)
+                    self.session(3, slug, numbered=True)
+                    self.session(4, numbered=True, transcript=False)
+                    if trace:
+                        (self.projects / "hush-old").mkdir()
+                    named = "gitdir: %s/.git/worktrees/pub\n" % (self.projects / "hush")
+                    if left == "a link":
+                        (d / "dot").write_text(named)
+                        (self.projects / "pub").mkdir()
+                        os.symlink(d / "dot", self.projects / "pub" / ".git")
+                    elif left == "a clone":
+                        self.git(d, "init", "-q", "r")
+                        self.git(d / "r", "commit", "-q", "--allow-empty", "-m", "one")
+                        self.git(d / "r", "worktree", "add", "-q", "--detach", str(self.projects / "pub"))
+                    else:
+                        (d / "w").mkdir()
+                        if left == "a worktree":
+                            (d / "w" / ".git").write_text(named)
+                        (self.projects / "shop" / ".claude" / "worktrees").mkdir(parents=True)
+                        os.symlink(d / "w", self.projects / "shop" / ".claude" / "worktrees" / "x")
+                    self.assertEqual(self.passes(), [(1, 0, 3)])
+                    # on a scope's own host they are its, unless another scope is registered
+                    here, other = dict(self.SECRET, yard="node-a", berths=["node-a"]), dict(self.SECRET, repos=["mute"])
+                    self.registry({"vault": here}, ["pub"])
+                    self.assertEqual(self.passes(), [(1, 3, 0), (3,)])
+                    self.registry({"vault": here, "crypt": other}, ["pub"])
+                    self.assertEqual(self.passes(), [(1, 0, 3), (0,)])
+                    self.registry({}, ["pub"])   # where no scope is, it is nobody's to hide
+                    self.assertEqual(self.passes(), [(4, 0, 0)])
+                    self.empty(self.tmp / ("claude-%d" % UID), self.usr / ".claude" / "projects")
+
+    def test_an_open_checkout_whose_git_file_is_damaged(self):
+        self.session(1)
+        (self.projects / "pub").mkdir()
+        (self.projects / "pub" / ".git").write_text("gitdir: /x\0y\n")
+        for scopes in ({}, {"vault": self.SECRET}):
+            self.registry(scopes, ["pub"])
+            self.assertEqual(self.passes(), [(1, 0, 0)])
+
+    def test_an_absent_open_path_below_a_repository_in_the_temp_folder(self):
+        """It has no `.git` of its own, so one above it says nothing of it."""
+        for trace in (False, True):
+            d = self.session(1)
+            self.session(2)
+            (d / "dot").mkdir()
+            os.symlink(d / "dot", self.projects / ".git")
+            self.registry({"vault": self.SECRET}, ["pub"])
+            if trace:
+                (self.projects / "hush-old").mkdir()
+            self.assertEqual(self.passes(), [(2, 0, 0)])
+            self.empty(self.tmp / ("claude-%d" % UID))
+
+    @unittest.skipIf(os.getuid() == 0, "root reads every folder")
+    def test_a_glob_through_a_link_into_a_closed_folder(self):
+        """What does not say whether it is there counts as a trace, so a folder that names no project stays."""
+        shut = self.tmp / "priv"
+        (shut / "sub").mkdir(parents=True)
+        os.symlink(shut / "sub", self.projects / "mono")
+        self.session(1)
+        self.session(9, numbered=True, transcript=False)
+        self.registry({"vault": dict(self.SECRET, repos=["mono/hu*"])})
+        for mode in (0o700, 0):
+            shut.chmod(mode)
+            self.addCleanup(shut.chmod, 0o700)
+            self.tree = lambda: None   # its own look would not read it
+            self.assertEqual(self.passes(), [(1, 0, 1)])
+
+    def test_a_link_to_every_sessions_folder(self):
+        """One in the projects folder to the temp folder, or to the login's own in it, takes nothing from the open pass."""
+        base = self.tmp / ("claude-%d" % UID)
+        d = self.session(1)
+        self.session(2, slug_of(d / "notes"))
+        self.scope()
+        for to in (self.tmp, base):
+            (self.projects / "hush-old").mkdir()
+            os.symlink(to, self.projects / "scratch")
+            self.assertEqual(self.passes(), [(2, 0, 0)])
+            self.empty()
+
+    def test_a_link_that_hides_no_checkout(self):
+        """With no trace of the scope: to a folder above the sessions, a plain file, or a folder whose name theirs goes on from. One
+        that dangles may have led to a worktree."""
+        d = self.session(1)
+        self.session(2, slug_of(d / "notes"))
+        self.session(3, numbered=True, transcript=False)
+        (self.tmp / "build.log").write_text("x")
+        (self.tmp / "claude").mkdir()
+        self.registry({"vault": self.SECRET})
+        for to, want in ((self.tmp, (3, 0, 0)), (d.parent.parent, (3, 0, 0)), (self.tmp / "build.log", (3, 0, 0)),
+                         (self.tmp / "gone", (2, 0, 1)), (self.tmp / "claude", (2, 0, 1))):
+            with self.subTest(to=to.name):
+                os.symlink(to, self.projects / "scratch")
+                self.assertEqual(self.passes(), [want])
+                self.empty()
+
+    def test_a_glob_through_a_link_lists_no_folder_in_the_temp_folder(self):
+        d = self.session(1)
+        os.symlink(d / "notes", self.projects / "mono")
+        self.session(9, numbered=True, transcript=False)
+        for yard, want in (("node-b", [(1, 0, 1)]), ("node-a", [(1, 1, 0), (1,)])):
+            self.registry({"vault": dict(self.SECRET, repos=["mono/hu*"], yard=yard)})
+            hook = "real = m.listing\ndef listing(p):\n    assert not os.path.realpath(p).startswith(%r), p\n    return real(p)\nm.listing = listing" % str(self.tmp)
+            self.assertEqual(self.passes(hook=hook), want)
+
+    def test_an_open_repos_own_clone_is_no_trace(self):
+        self.session(9, numbered=True, transcript=False)
+        for entry, key, link, want in (("hush", "hush-site", False, (1, 0, 0)), ("hush", "hush-site", True, (0, 0, 1)),
+                                       ("shop/hush", "shop", False, (0, 0, 1))):
+            with self.subTest(entry=entry, link=link):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])}, [key])
+                if link:
+                    os.symlink(self.t, self.projects / key)
+                else:
+                    (self.projects / key / "hush").mkdir(parents=True)
+                self.assertEqual(self.passes(), [want])
+                self.empty()
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_a_torn_repository_round_a_scopes_plain_folder(self):
+        self.registry({"vault": dict(self.SECRET, repos=["mono/hush"])})
+        top = self.checkout("mono")
+        (top / "hush").mkdir()
+        os.chmod(top / ".git", 0)
+        self.refused(4)
+        os.chmod(top / ".git", 0o700)
+        (top / ".git" / "HEAD").unlink()
+        self.refused(4)
+
+    def test_an_open_key_that_links_to_a_scopes_checkout(self):
+        for entry, target, want in (("hush", "hush", (0, 2, 1)), ("hu*", "hush", (0, 1, 2)), ("hush", "shop-x", (0, 2, 1))):
+            with self.subTest(entry=entry, target=target):
+                self.registry({"vault": dict(self.SECRET, repos=[entry])}, ["pub"])
+                self.checkout("hush", aside="shop-x")
+                os.symlink(self.projects / target, self.projects / "pub")
+                made = [self.session(1, self.slug("hush")), self.session(2, self.slug("shop-x")), self.session(3, self.slug("pub"))]
+                self.assertEqual(self.passes(), [want])
+                self.empty(*[d.parent for d in made])
+
+    def test_a_repo_of_one_scope_inside_anothers(self):
+        self.registry({"vault": dict(self.SECRET, repos=["mono"], yard="node-a"), "crypt": dict(self.SECRET, repos=["mono/hush"])}, ["mono"])
+        self.checkout("mono")
+        self.session(1, self.slug("mono"))
+        self.session(2, self.slug("aside"))
+        self.assertEqual(self.passes(), [(0, 2, 0), (2,)])
+
+    def test_a_scopes_checkout_that_is_an_open_repos_worktree(self):
+        self.scope()
+        self.checkout("shop", aside="hush")
+        self.session(1)
+        self.session(2, self.slug("hush"))
+        self.assertEqual(self.passes(), [(1, 1, 0)])
+
+    def test_a_key_an_absolute_glob_takes(self):
+        self.registry({"vault": dict(self.SECRET, repos=[str(self.projects) + "/hu*"])}, hush={"hosts": ["node-a"]})
+        self.session(9, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(0, 0, 1)])
+        self.checkout("hush")
+        self.session(1, self.slug("aside"))
+        self.assertEqual(self.passes(), [(0, 1, 1)])
+
+    def test_a_folder_that_goes_while_its_like_are_read(self):
+        self.scope(repos=["hu*"])
+        (self.projects / "hush-b").mkdir()
+        self.session(9, numbered=True, transcript=False)
+        gone = "real = m.listing\nm.listing = lambda p: ['hush-a'] + real(p) if p == %r else real(p)" % str(self.projects)
+        self.assertEqual(self.passes(hook=gone), [(0, 0, 1)])
+
+    def test_an_entry_that_is_no_path(self):
+        for entry in ("hu\0sh", "hu\ud800sh"):
+            self.scope(repos=[entry])
+            self.refused(4)
+
+    def test_a_scopes_clone_where_its_other_repo_had_a_worktree(self):
+        self.scope(repos=["hu*"])
+        top = self.checkout("hush", aside="hush-b")
+        subprocess.run(["rm", "-rf", str(self.projects / "hush-b")], check=True)
+        self.checkout("hush-b", aside="shop-z")
+        self.session(1, self.slug("shop-z"))
+        self.assertEqual((self.passes(), top.is_dir()), ([(0, 0, 1)], True))
+
+    def test_a_slug_the_cli_cut(self):
+        long = "shop-" + "x" * 230
+        self.scope()
+        self.checkout("hush", aside=long)
+        self.session(1, self.slug(long)[:200] + "-1a2b3c")
+        self.assertEqual(self.passes(), [(0, 1, 0)])
+
+    def test_a_glob_from_the_root_never_lists_the_temp_folder(self):
+        base = self.tmp / ("claude-%d" % UID)
+        self.session(1)
+        self.registry({"vault": dict(self.SECRET, repos=[str(self.t) + "/*/*/*/*/hush", str(self.t) + "/*/hush"])})
+        walk = "m.walk = lambda *a: m.Verdict('fresh', 0, 0, 0)\n"
+        self.assertEqual(self.passes(hook=walk + shut("re.match(%r, p)" % (re.escape(str(base)) + "/[^/]+/."))), [(1, 0, 0)])
+        self.session(9, numbered=True, transcript=False)   # nor is the temp folder itself a trace of the scope
+        self.registry({"vault": dict(self.SECRET, repos=[str(self.tmp) + "/*"])})
+        self.assertEqual(self.passes(), [(2, 0, 0)])
+
+    def test_a_scopes_transcript_mirror(self):
+        self.session(1, self.slug("transcripts", "hush"))
+        for entry in ("hush", "hu*"):
+            self.registry({"vault": dict(self.SECRET, repos=[entry])}, ["transcripts"])
+            self.assertEqual(self.passes(), [(0, 1, 0)])
+        self.registry({"vault": dict(self.SECRET, repos=["cl/*"])}, ["transcripts"])   # a bare star names no repo
+        self.assertEqual(self.passes(), [(1, 0, 0)])
+
+    def test_a_mirror_the_core_made_is_no_trace(self):
+        (self.projects / "transcripts" / "hush").mkdir(parents=True)
+        self.session(9, numbered=True, transcript=False)
+        for entry in ("hush", "hu*"):
+            self.registry({"vault": dict(self.SECRET, repos=[entry])})
+            self.assertEqual(self.passes(), [(1, 0, 0)], entry)
+
+    def test_a_worktree_that_is_gone_is_never_open(self):
+        """Nor one whose long slug the CLI cut."""
+        self.scope()
+        top = self.checkout("hush")
+        self.session(1, self.slug("aside"))
+        self.session(2)
+        self.git(top, "worktree", "move", str(self.projects / "aside"), str(self.projects / ("long" * 50)))
+        self.session(3, self.slug("long" * 50)[:200] + "-1a2b3c")
+        self.assertEqual(self.passes(), [(1, 1, 1)])   # the long one is listed still
+
+    def test_an_open_checkout_that_links_above_the_projects_folder(self):
+        self.registry({"vault": dict(self.SECRET, berths=["node-a"])}, ["hush", "dots"])
+        os.symlink(self.t, self.projects / "dots")
+        self.session(1, self.slug("aside"))
+        self.session(2, self.slug("shopping"))   # shop's letters, not its name
+        self.session(3)
+        self.assertEqual(self.passes(), [(1, 0, 2), (0,)])
+
+    def test_a_nameless_folder_on_the_scopes_own_host_is_the_scopes(self):
+        self.scope(yard="node-a", berths=["node-a"])
+        self.session(9, numbered=True, transcript=False)
+        self.session(1, numbered=True)
+        self.assertEqual(self.passes(), [(1, 1, 0), (1,)])
+
+    def test_a_scope_with_no_berths_gets_no_pass_away_from_its_yard(self):
+        self.registry({"vault": {"confidential": True, "repos": ["hush"], "yard": "node-b"}}, ["hush"])
+        self.session(1, self.slug("hush"))
+        self.session(9, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(0, 1, 1)])
+        self.assertEqual(self.run_tool("--scope", "vault").returncode, 3)
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_what_says_whose_a_nameless_folder_is_does_not_read(self):
+        self.scope()
+        self.session(9, numbered=True, transcript=False)
+        projects = self.usr / ".claude" / "projects"
+        os.chmod(projects, 0o300)
+        self.assertEqual(self.passes(), [(0, 0, 1)])
+        os.chmod(projects, 0o700)
+        self.node("vault")
+        os.chmod(self.cfg / "wharf-runs" / "node" / "scope", 0)
+        self.refused(4)
+
+    def test_a_repo_that_is_not_here_and_a_glob(self):
+        self.scope(repos=["hu*", "/srv/far/"])
+        self.session(1, self.slug("hush", "deep"))
+        self.session(2, "-srv-far")
+        self.session(3, self.slug("HUSH"))   # a disk that ignores case may give either
+        self.assertEqual(self.passes(), [(0, 3, 0)])
+
+    def test_a_projects_folder_that_is_a_link(self):
+        self.scope()
+        os.symlink(self.projects, self.t / "work")
+        (self.cfg / "regatta" / "projects").write_text(str(self.t / "work") + "\n")
+        self.session(1, self.slug("hush"))
+        self.session(2, slug_of(self.t / "work" / "hush"))
+        self.assertEqual(self.passes(), [(0, 2, 0)])
+
+    def test_a_slug_two_scopes_claim_is_nobodys(self):
+        self.registry({"vault": dict(self.SECRET, yard="node-a"), "crypt": dict(self.SECRET, yard="node-a")}, ["hush"])
+        self.session(1, self.slug("hush"))
+        self.assertEqual(self.passes(), [(0, 0, 1), (0,), (0,)])
+
+    def test_a_torn_registry_stops_the_pass(self):
+        self.session(1)
+        torn = [{"confidential": True, "repos": "hush"}, {"confidential": "true", "repos": ["hush"]}, ["hush"]]
+        for text in ["{"] + [json.dumps({"repos": {}, "scopes": {"vault": sc}}) for sc in torn]:
+            (self.cfg / "wharf" / "repos.json").write_text(text)
+            self.refused(5)
+        deep = "\ndef deep(*a, **k):\n    raise RecursionError\nm.common.json = type('J', (), {'loads': deep})"
+        r = self.run_tool(hook=self.no_temp() + deep)
+        self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (5, "", 1), r.stderr)
+        (self.cfg / "wharf" / "repos.json").unlink()
+        self.assertEqual(self.passes(), [(1, 0, 0)])   # no registry, no scope
+        for key, text in (("overlay", "x"), ("owner", "T"), ("guarded", "none"), ("log-dir", str(self.t / "log"))):
+            (self.cfg / "regatta" / key).write_text(text + "\n")
+        self.refused(5)
+
+
+class Hosts(_Scoped):
+    """Which hosts a scope uses, and which are its own."""
+
+    def test_its_own_node_by_the_nodes_word(self):
+        self.scope(berths=[])
+        self.node("vault")
+        self.session(9, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(0, 1, 0), (1,)])   # with no trace of the scope but the word
+        self.session(1, self.slug("hush"))
+        self.assertEqual(self.passes(), [(0, 2, 0), (2,)])
+
+    def test_a_node_whose_scope_the_registry_lacks(self):
+        self.node("vault")
+        self.session(1, self.slug("hush"))
+        self.refused(4)
+        (self.cfg / "wharf" / "repos.json").unlink()
+        self.refused(4)
+
+    def test_a_shared_node_that_is_its_yard_is_not_its_own(self):
+        self.node("")
+        self.session(1, self.slug("hush"))
+        self.session(9, numbered=True, transcript=False)
+        spec = {k: v for k, v in dict(self.SECRET, yard="node-a").items() if k != "berths"}
+        for sc in (spec, dict(spec, berths=["node-a"])):
+            self.registry({"vault": sc}, ["hush"])
+            self.assertEqual(self.passes(), [(0, 1, 1), (1,)])
+        node = self.cfg / "wharf-runs" / "node"
+        (node / "scope").unlink()   # a node from before the key
+        (node / "clones").write_text("shop\n")
+        self.assertEqual(self.passes(), [(0, 1, 1), (1,)])
+        (node / "clones").unlink()
+        self.registry({"vault": dict(spec, berths=["node-a"]), "crew": {"repos": ["shop"]}}, ["hush"])
+        self.node("crew")   # an open scope's own
+        self.assertEqual(self.passes(), [(0, 1, 1), (1,)])
+        (node / "scope").unlink()   # a builder's config dir has no word on its node
+        (self.cfg / "wharf-runs" / "host").write_text("node-a-codex\n")
+        self.assertEqual(self.passes(), [(0, 1, 1), (1,)])
+
+    def test_a_builder_users_row_is_its_hosts(self):
+        (self.cfg / "wharf-runs" / "host").write_text("node-a-codex\n")
+        self.scope(berths=["node-a"])
+        self.session(1, self.slug("hush"))
+        self.session(2, self.slug("hush"), numbered=True)   # the scope's transcripts place it, in its own pass alone
+        self.assertEqual(self.passes(), [(0, 1, 1), (2,)])
+        self.session(3, numbered=True)
+        self.session(4, slug_of(self.tmp / ("claude-%d" % UID) / "s" / number(sid(3)) / "x") + self.slug("hush"))
+        self.assertEqual(self.passes(), [(1, 2, 1), (3,)])   # a scope's slug inside an open session's folder
+
+    def test_each_way_a_scope_may_have_been_here(self):
+        """Each leaves a nameless folder unplaced, and gives the scope no pass here."""
+        def trace():
+            (self.tmp / ("claude-%d" % UID) / self.slug("hush")).mkdir()
+        def unreached():
+            (self.cfg / "wharf-runs" / "nodes" / "n1").mkdir(parents=True)
+            (self.cfg / "wharf-runs" / "nodes" / "n1" / "scope").write_text("vault\n")
+        ways = {"a node nobody reaches": unreached, "the repo's own hosts": lambda: self.registry({"vault": self.SECRET}, hush={"hosts": ["node-a"]}),
+                "berths that are no list": lambda: self.scope(berths="node-a"),
+                "a checkout": (self.projects / "hush").mkdir,
+                "a checkout a glob takes": (self.projects / "hush-2").mkdir,
+                "a checkout inside another": (self.projects / "mono" / "hush").mkdir,
+                "a sibling of the checkout": (self.projects / "hush-copy").mkdir,
+                "a sibling inside another": (self.projects / "mono" / "hush.git").mkdir,
+                "a link a glob takes": lambda: os.symlink(self.t / "nowhere", self.projects / "hush-l"),
+                "a sibling of a glob's inside another": (self.projects / "mono" / "hush-fix").mkdir,
+                "a slug in the temp folder": trace}
+        self.session(9, numbered=True, transcript=False)
+        for way, make in ways.items():
+            with self.subTest(way=way):
+                repo = "mono/hush" if way.endswith("inside another") else "hush"
+                repo = repo[:-2] + "*" if "glob" in way else repo
+                self.registry({"vault": dict(self.SECRET, repos=[repo])}, [repo])
+                (self.projects / "mono").mkdir()
+                (self.projects / "hush.txt").write_text("a file is none")
+                self.assertEqual(self.passes(), [(1, 0, 0)])
+                make()
+                self.assertEqual(self.passes(), [(0, 1 if way.startswith("a slug") else 0, 1)])
+                self.empty()
+                subprocess.run(["rm", "-rf", str(self.cfg / "wharf-runs" / "nodes")], check=True)
+
+    def test_a_torn_login_registry_stops_the_pass(self):
+        self.scope()
+        (self.cfg / "lighthouse").mkdir()
+        accounts, orca = self.cfg / "lighthouse" / "accounts.json", self.usr / ".claude" / "account-orca.json"
+        for text in ("{", "[]", "{}", '{"accounts": null}', '{"accounts": {}}', '{"accounts": ["x"]}', '{"accounts": [{"home": 5}]}',
+                     '{"accounts": [{"label": ["a"], "home": "/x"}]}'):
+            accounts.write_text(text)
+            self.refused(4)
+        accounts.write_text('{"accounts": [{"label": "acct-b", "home": "/nowhere"}]}')
+        self.assertEqual(self.passes(), [(0, 0, 0)])
+        for text in ("{", "[]"):
+            orca.write_text(text)
+            self.refused(4)
+        orca.write_text('{"_default": false, "_v": 2, "acct-c": {"home": "/nowhere"}}')
+        self.assertEqual(self.passes(), [(0, 0, 0)])
+        deep = "\ndef deep(*a, **k):\n    raise RecursionError\nm.json = type('J', (), {'loads': deep})"
+        r = self.run_tool(hook=self.no_temp() + deep)   # how deep is too deep is each Python's own
+        self.assertEqual((r.returncode, r.stdout, len(r.stderr.splitlines())), (4, "", 1), r.stderr)
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_what_this_login_may_not_enter(self):
+        """A glob's link into it is a trace; a login's home or a checkout named by its path there stops the run."""
+        shut_one = self.t / "shut"
+        (shut_one / "x").mkdir(parents=True)
+        (self.projects / "cl").mkdir()
+        os.symlink(shut_one / "x", self.projects / "cl" / "theirs")
+        self.session(1)
+        self.session(9, numbered=True, transcript=False)
+        os.chmod(shut_one, 0)
+        for entry in ("cl/*", str(shut_one) + "/x*", str(shut_one) + "/*/x"):
+            self.registry({"vault": dict(self.SECRET, repos=[entry])})
+            self.assertEqual(self.passes(), [(1, 0, 1)], entry)
+        self.registry({"vault": dict(self.SECRET, repos=[str(shut_one / "x")])})
+        self.refused(4)
+        self.registry({})
+        (self.cfg / "lighthouse").mkdir()
+        (self.cfg / "lighthouse" / "accounts.json").write_text(json.dumps({"accounts": [{"label": "acct-b", "home": str(shut_one / "h")}]}))
+        self.refused(4)
+        self.assertIn("a login's folder", self.run_tool().stderr)
+
+    @unittest.skipIf(UID == 0, "root reads every file")
+    def test_a_host_key_that_does_not_read_stops_the_pass(self):
+        os.chmod(self.cfg / "wharf-runs" / "host", 0)
+        self.refused(4)
+
+    def test_an_open_repos_numbered_sessions_on_the_scopes_own_host(self):
+        self.scope(yard="node-a", berths=["node-a"])
+        self.session(1, numbered=True)
+        self.session(2, slug_of(self.tmp / ("claude-%d" % UID) / "s" / number(sid(1)) / "x"), numbered=True)   # inside the first's
+        self.session(3, numbered=True, transcript=False)
+        self.assertEqual(self.passes(), [(2, 1, 0), (1,)])
+        (self.usr / ".claude" / "projects" / self.slug("shop") / sid(3)).mkdir()   # as Remote Control files one
+        self.assertEqual(self.passes(), [(3, 0, 0), (0,)])
+
+    @unittest.skipIf(UID == 0, "root reads every folder")
+    def test_a_transcript_folder_that_does_not_list_places_nobody(self):
+        self.scope(yard="node-a", berths=["node-a"])
+        self.session(1, numbered=True)
+        folder = self.usr / ".claude" / "projects" / self.slug("shop")
+        os.chmod(folder, 0)
+        self.assertEqual(self.passes(), [(0, 0, 1), (0,)])
+        os.chmod(folder, 0o700)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,6 @@
+title: "Spend Guard CI Billing Unlink"
+description: "Project-scoped read and billing-assignment removal for approved CI-only projects alone."
+stage: "GA"
+includedPermissions:
+  - resourcemanager.projects.get
+  - resourcemanager.projects.deleteBillingAssignment

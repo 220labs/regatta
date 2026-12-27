@@ -3,6 +3,7 @@
 !out/regatta.js
 !out/regattaView.js
 !out/util.js
+!out/presence.js
 !package.json
 !README.md
 !LICENSE
