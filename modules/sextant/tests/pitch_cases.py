@@ -3110,6 +3110,487 @@ def group_fence_index(scratch):
     case("existing decks build byte for byte as before", old_decks)
 
 
+def group_sent_claims(scratch):
+    print("sent slide claims — rich text, unseen alt/title/notes, legacy entities, split runs, long tags")
+    work = scratch / "sent-claims"
+    work.mkdir()
+    deck_name = f"{REVIEW_STEM}-commodore-deck"
+
+    def set_claims(root, **updates):
+        conf = json.loads((root / "pitch.json").read_text(encoding="utf-8"))
+        conf["claims"].update(updates)
+        (root / "pitch.json").write_text(json.dumps(conf), encoding="utf-8")
+
+    def add_body(doc, line):
+        # Insert before the deck fence so document_body() keeps it while the fence stays untouched.
+        text = doc.read_text(encoding="utf-8")
+        doc.write_text(text.replace("```deck", f"{line}\n\n```deck", 1), encoding="utf-8")
+
+    def slide_path(root, sid="crew"):
+        return root / deck_name / "project" / "slides" / f"{sid}.html"
+
+    def inject(root, snippet, sid="crew"):
+        p = slide_path(root, sid)
+        p.write_text(p.read_text(encoding="utf-8").replace("</aside>", "</aside>" + snippet, 1), encoding="utf-8")
+
+    def inject_body(root, snippet, sid="crew"):
+        p = slide_path(root, sid)
+        p.write_text(p.read_text(encoding="utf-8").replace("<aside>", snippet + "\n<aside>", 1), encoding="utf-8")
+
+    def unseen_pins():
+        long_pad = "x" * 110
+        cases = (
+            ("short-img-alt", '<img src="https://assets.example.org/c.png" alt="Rollback in one day" '
+                              'style="flex:none;width:820px;height:560px;border-radius:16px;object-fit:cover">', False),
+            ("long-img-alt", f'<img src="https://assets.example.org/{long_pad}.png" alt="Rollback in one day" '
+                             'style="flex:none;width:820px;height:560px;border-radius:16px;object-fit:cover">', False),
+            ("svg-title", '<svg width="400" height="200" viewBox="0 0 400 200">'
+                          '<title>Rollback in one day</title><text x="10" y="60">Gate</text></svg>', False),
+            ("svg-desc", '<svg width="400" height="200" viewBox="0 0 400 200">'
+                         '<desc>Rollback in one day</desc><text x="10" y="60">Gate</text></svg>', False),
+            ("rich-note", '<svg width="400" height="200" viewBox="0 0 400 200"><text x="10" y="60">Gate</text></svg>'
+                          '<script>var x = "Rollback in one day";</script>', False),
+            ("svg-label", '<svg width="400" height="200" viewBox="0 0 400 200">'
+                          '<text x="10" y="60">Rollback in one day</text></svg>', True),
+            ("callout-text", '<div style="display:flex;flex-direction:column;background:#F6F7F9;padding:20px 32px;'
+                             'border-left:12px solid #2F6FDB;width:1500px">'
+                             '<p style="font-size:44px;line-height:1.25;font-weight:700;width:1424px">'
+                             'Rollback in one day</p></div>', True),
+        )
+        for name, snippet, seen in cases:
+            root, doc = review_copy(work, f"unseen-{name}")
+            add_body(doc, "Rollback in one day is ready.")
+            set_claims(root, commodore_must_appear={REVIEW_STEM: ["rollback in one day"]})
+            inject_body(root, snippet)
+            got = pl.check_root(root, pl.find_config(root))
+            pins = [m for r, m in got if r == "claims.must-appear"]
+            assert "commodore.markup" in rules(got), (name, got)
+            if seen:
+                assert pins == [], (name, pins)
+            else:
+                assert pins == [f"'rollback in one day' missing from: {deck_name}"], (name, pins)
+        # Mixed deck: rich slide omits its own <aside>, while a plain sibling's <aside> still keeps legacy pins.
+        root, doc = review_copy(work, "unseen-mixed")
+        add_body(doc, "They said so in January. Option B costs $1.2K.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["They said so in January", "Option B costs $1.2K"]})
+        inject_body(root, '<div style="display:flex;flex-direction:column;background:#F6F7F9;padding:20px 32px;'
+                          'border-left:12px solid #2F6FDB;width:1500px"><p>Callout</p></div>', sid="crew")
+        pins = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert pins == [f"'They said so in January' missing from: {deck_name}"], pins
+        # Alt numbers still count in commodore.invented-number (both <img alt> and <svg><title>).
+        for name, snippet in (
+            ("img-alt-num", '<img src="https://assets.example.org/c.png" alt="Shows 987 requests">'),
+            ("svg-title-num", '<svg width="400" height="200" viewBox="0 0 400 200"><title>Shows 987 requests</title></svg>'),
+        ):
+            root, _ = review_copy(work, f"altnum-{name}")
+            inject_body(root, snippet)
+            inv = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "commodore.invented-number"]
+            assert any("987" in m for m in inv), (name, inv)
+        # Broken section (0 or 2 <section> elements) gives a deck.index finding and supplies no pin.
+        for name, html_text in (
+            ("zero-sec", "<div>Rollback in one day</div><p>opens every evening</p>\n"),
+            ("two-sec", '<section id="crew"><p>One</p></section><section><p>Rollback in one day</p></section>\n'),
+        ):
+            root, doc = review_copy(work, f"broken-{name}")
+            add_body(doc, "Rollback in one day.")
+            set_claims(root, commodore_must_appear={REVIEW_STEM: ["rollback in one day"]})
+            slide_path(root, "crew").write_text(html_text, encoding="utf-8")
+            cfg = pl.find_config(root)
+            for fn in (pl.check_claims, pl.check_root):
+                got = fn(root, cfg)
+                assert "deck.index" in rules(got), (name, fn.__name__, got)
+                assert [m for r, m in got if r == "claims.must-appear"] == [
+                    f"'rollback in one day' missing from: {deck_name}"], (name, fn.__name__, got)
+            if name == "zero-sec":
+                ret = [m for r, m in pl.check_claims(root, cfg) if r == "claims.retired"]
+                assert any("crew.html" in m for m in ret), ret
+    case("claims.must-appear: alt, SVG title/desc, rich notes and broken sections supply no pin; "
+         "mixed decks keep plain slides alone and alt numbers still count", unseen_pins)
+
+    def browser_entities():
+        assert pl.decode("id=9&region=eu") == "id=9&region=eu"
+        assert pl.decode("id=9&amp;region=eu") == "id=9&region=eu"
+        assert pl.decode("id=9&amp;amp;region=eu") == "id=9&amp;region=eu"
+        assert pl.decode("&pound250K") == "&pound250K"
+        assert pl.decode("&pound;250K") == "£250K"
+        assert pl.decode("&#163;250K &#xA3;250K") == "£250K £250K"
+        assert pl.decode("&region;") == "&region;"
+        # Retired "£250K a year" fires on raw &pound250K, terminated &pound;, decimal &#163;, hex &#xA3;
+        # in both a statement and a hand-written page, and never on double-escaped &amp;pound;.
+        for tag, form, should_fire in (
+            ("raw-legacy", "&pound250K a year", True),
+            ("named", "&pound;250K a year", True),
+            ("decimal", "&#163;250K a year", True),
+            ("hex", "&#xA3;250K a year", True),
+            ("double", "&amp;pound;250K a year", False),
+        ):
+            root, doc = review_copy(work, f"ent-ret-{tag}")
+            memo = root / f"{REVIEW_STEM}-memo.html"
+            memo.write_text(f"<!doctype html><title>Hand</title><p>{form}</p>\n", encoding="utf-8")
+            inject_body(root, f"<p>{form}</p>")
+            set_claims(root, retired=[["£250K a year", "old budget"]])
+            cfg = pl.find_config(root)
+            ret = [m for r, m in pl.check_claims(root, cfg) if r == "claims.retired"]
+            if should_fire:
+                assert any(memo.name in m for m in ret) and any("crew.html" in m for m in ret), (tag, ret)
+            else:
+                assert ret == [], (tag, ret)
+            # Positive pin "£250K a year" in body, hand-written page, and rich slide:
+            add_body(doc, "Budget is £250K a year.")
+            set_claims(root, retired=[], must_appear={REVIEW_STEM: ["£250K a year"]},
+                       commodore_must_appear={REVIEW_STEM: ["£250K a year"]})
+            inject_body(root, f'<svg width="400" height="120" viewBox="0 0 400 120"><text x="10" y="60">{form}</text></svg>')
+            pins = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "claims.must-appear"]
+            assert (pins == []) == should_fire, (tag, pins)
+        # Literal query `id=9&region=eu`: survives in body, generated page and rich screen card;
+        # raw `&region=eu` or double-escaped `&amp;amp;region=eu` fails on a rich slide, while
+        # plain deck retains compatibility ambiguity; raw/escaped ampersands (`a&b` / `a&amp;b`) work too.
+        root, doc = review_copy(work, "ent-query")
+        add_body(doc, "Query `id=9&region=eu` and pair a&b.")
+        assert run("memo", doc, "--replace").returncode == 0
+        page = (root / f"{REVIEW_STEM}-memo.html").read_text(encoding="utf-8")
+        assert "id=9&amp;region=eu" in page and "a&amp;b" in page, page
+        set_claims(root, must_appear={REVIEW_STEM: ["id=9&region=eu", "a&b"]},
+                   commodore_must_appear={REVIEW_STEM: ["id=9&region=eu", "a&b"]})
+        orig_crew = slide_path(root).read_text(encoding="utf-8")
+        for tag, svg_text, want_ok in (
+            ("escaped", "id=9&amp;region=eu a&amp;b", True),
+            ("raw-legacy", "id=9&region=eu a&amp;b", False),
+            ("double-query", "id=9&amp;amp;region=eu a&amp;b", False),
+            ("double-amp", "id=9&amp;region=eu a&amp;amp;b", False),
+        ):
+            slide_path(root).write_text(
+                orig_crew.replace("<aside>", f'<svg width="400" height="120" viewBox="0 0 400 120">'
+                                             f'<text x="10" y="60">{svg_text}</text></svg>\n<aside>', 1),
+                encoding="utf-8")
+            got = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "claims.must-appear"]
+            assert (got == []) == want_ok, (tag, got)
+        # Double-escaped query on page fails too.
+        memo_path = root / f"{REVIEW_STEM}-memo.html"
+        memo_path.write_text(page.replace("id=9&amp;region=eu", "id=9&amp;amp;region=eu"), encoding="utf-8")
+        got = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert any(memo_path.name in m for m in got), got
+        memo_path.write_text(page, encoding="utf-8")
+        # Plain slide compatibility: raw id=9&region=eu still matches literal pin outside rich slides.
+        slide_path(root).write_text(orig_crew.replace("<aside>", "<p>id=9&region=eu a&b</p>\n<aside>", 1),
+                                    encoding="utf-8")
+        assert [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"] == []
+        # Retired literal query fires on body, escaped page and escaped screen card, never double escape.
+        slide_path(root).write_text(
+            orig_crew.replace("<aside>", '<svg width="400" height="120" viewBox="0 0 400 120">'
+                                         '<text x="10" y="60">id=9&amp;region=eu</text></svg>\n<aside>', 1),
+            encoding="utf-8")
+        set_claims(root, retired=[["id=9&region=eu", "old endpoint"]])
+        ret = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.retired"]
+        assert any(doc.name in m for m in ret) and any(memo_path.name in m for m in ret) \
+            and any("crew.html" in m for m in ret), ret
+        slide_path(root).write_text(
+            orig_crew.replace("<aside>", '<svg width="400" height="120" viewBox="0 0 400 120">'
+                                         '<text x="10" y="60">id=9&amp;amp;region=eu</text></svg>\n<aside>', 1),
+            encoding="utf-8")
+        ret2 = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.retired"]
+        assert not any("crew.html" in m for m in ret2), ret2
+        # Fence-only pin still fails document check independently.
+        root2, doc2 = review_copy(work, "ent-fence-only")
+        edit_text(doc2, '"The Thursday crew can start"', '"The Thursday crew can start with id=9&region=eu"')
+        set_claims(root2, commodore_must_appear={REVIEW_STEM: ["id=9&region=eu"]})
+        inject_body(root2, '<svg width="400" height="120" viewBox="0 0 400 120">'
+                           '<text x="10" y="60">id=9&amp;region=eu</text></svg>')
+        got2 = [m for r, m in pl.check_claims(root2, pl.find_config(root2)) if r == "claims.must-appear"]
+        assert got2 == ["'id=9&region=eu' missing from: document"], got2
+    case("claims: browser and literal entity readings handle &pound250K, numeric refs, id=9&region=eu and double escapes",
+         browser_entities)
+
+    def split_claims():
+        root, doc = review_copy(work, "split-claims")
+        add_body(doc, "Rollback in one day when n < 50 and x > 0.5 for hello world.")
+        assert run("memo", doc, "--replace").returncode == 0
+        set_claims(root, must_appear={REVIEW_STEM: ["n < 50", "x > 0.5"]},
+                   commodore_must_appear={REVIEW_STEM: ["rollback in one day", "hello world", "n < 50", "x > 0.5"]})
+        inject_body(root,
+                    '<svg width="600" height="200" viewBox="0 0 600 200">'
+                    '<text x="10" y="40">Roll<tspan font-weight="700">back</tspan> in one day</text>'
+                    '<text x="10" y="90">hello<tspan> world</tspan></text>'
+                    '<text x="10" y="140">n &lt; 50 and x &gt; 0.5</text></svg>')
+        got = pl.check_root(root, pl.find_config(root))
+        assert [m for r, m in got if r == "claims.must-appear"] == [], got
+        # HTML styled inline runs inside a callout preserve words too.
+        add_body(doc, "Payments cut review time.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["Payments cut review time"]})
+        inject_body(root, '<div style="display:flex;flex-direction:column;background:#F6F7F9;padding:20px 32px;'
+                          'border-left:12px solid #2F6FDB;width:1500px">'
+                          '<p style="font-size:44px">Pay<strong>ments</strong> cut <span>review</span> time</p></div>',
+                    sid="money")
+        assert [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"] == []
+        # Span-edge space is preserved so "helloworld" does not falsely match.
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["helloworld"]})
+        add_body(doc, "helloworld")
+        pins = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert pins == [f"'helloworld' missing from: {deck_name}"], pins
+        # Script text (with JS \u2014 escape), broken markup and unseen alt/title still trigger claims.retired.
+        set_claims(root, retired=[["old—gate", "replaced"], ["broken tail claim", "retired"],
+                                  ["hidden alt claim", "retired"]])
+        inject(root, '<script>var s = "old\\u2014gate";</script>'
+                     '<img src="https://assets.example.org/x.png" alt="hidden alt claim">'
+                     '<p attr="unterminated>broken tail claim')
+        ret = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.retired"]
+        assert any("old—gate" in m and "crew.html" in m for m in ret), ret
+        assert any("broken tail claim" in m and "crew.html" in m for m in ret), ret
+        assert any("hidden alt claim" in m and "crew.html" in m for m in ret), ret
+    case("claims: styled runs, span-edge spaces, comparison operators, script escapes and broken markup", split_claims)
+
+    def long_tags():
+        root, doc = review_copy(work, "long-tags")
+        style = ('font-family="Source Sans 3, Helvetica Neue, Arial, sans-serif" font-style="normal" '
+                 'font-weight="400" letter-spacing="0" dominant-baseline="middle"')
+        assert len(style) > 120
+        two = "".join(f'<text x="9" y="{y}" font-size="30" fill="#1F2430" {style}>{w}</text>'
+                      for y, w in ((40, "The old gate is"), (90, "closed for good")))
+        add_body(doc, "The old gate is closed for good.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["old gate is closed"]},
+                   retired=[["old gate is closed", "reopened"]])
+        inject_body(root, f'<svg width="600" height="200" viewBox="0 0 600 200">{two}</svg>')
+        got = pl.check_root(root, pl.find_config(root))
+        assert [m for r, m in got if r == "claims.must-appear"] == [], got
+        assert any("crew.html" in m and "old gate is closed" in m for r, m in got if r == "claims.retired"), got
+        # A retired word split by a long inline span tag on a page is caught too.
+        memo_path = root / f"{REVIEW_STEM}-memo.html"
+        long_span = f'<span data-note="{"a" * 130}">closed</span>'
+        memo_path.write_text(f"<!doctype html><title>P</title><p>The old gate is {long_span} for good</p>\n",
+                             encoding="utf-8")
+        ret = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.retired"]
+        assert any(memo_path.name in m for m in ret), ret
+    case("claims: phrases split across tags longer than 120 characters match pins and retired scans", long_tags)
+
+    def transcript_claims():
+        root, doc = review_copy(work, "transcript-claims")
+        nb = pl.NBSP
+        card = (
+            '<svg width="820" height="220" viewBox="0 0 820 220"><title>A screen: check.txt</title>'
+            '<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">'
+            f'<text x="36" y="70" font-size="32" fill="#FFFFFF">the{nb}old{nb}gate{nb}is</text>'
+            f'<text x="36" y="120" font-size="32" fill="#FFFFFF">closed{nb}for{nb}good</text>'
+            f'<text x="36" y="170" font-size="32" fill="#FFFFFF">GET{nb}/v1?id=9&amp;region=eu</text>'
+            '</g></svg>'
+        )
+        add_body(doc, "The old gate is closed for good on /v1?id=9&region=eu.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["old gate is closed", "id=9&region=eu"]},
+                   retired=[["old gate is closed", "reopened"]])
+        inject_body(root, card)
+        got = pl.check_root(root, pl.find_config(root))
+        assert [m for r, m in got if r == "claims.must-appear"] == [], got
+        assert any("crew.html" in m and "old gate is closed" in m for r, m in got if r == "claims.retired"), got
+        # A pin only in the screen card's SVG <title> is still missing.
+        add_body(doc, "A screen: check.txt.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["A screen: check.txt"]}, retired=[])
+        pins = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert pins == [f"'A screen: check.txt' missing from: {deck_name}"], pins
+    case("claims: phrases across NBSP transcript lines and escaped queries on screen cards are read whole",
+         transcript_claims)
+
+    def unclosed_tags():
+        # Valid HTML may leave <td>, <p> and <li> open; the tree nests each in the one before.
+        root, _ = review_copy(work, "unclosed-tags")
+        (root / "notes").mkdir()
+        page = root / "notes" / "export.html"
+        page.write_text("<table>" + "<tr><td>x" * 1500 + "<td>The old <b>gate</b> is closed</table>", encoding="utf-8")
+        for retired, hits in (([], 0), ([["old gate is closed", "reopened"]], 1)):
+            set_claims(root, retired=retired)
+            got = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "claims.retired"]
+            assert len(got) == hits and all("export.html" in m for m in got), got
+        tree = pl._Tree()
+        tree.feed("<p>a<b>b</b><i>c<br>d</i></p><ul><li>e<li>f</ul>")
+        tree.close()
+        assert [n.tag for n in tree.root.iter()] == ["#root", "p", "b", "i", "br", "ul", "li", "li"]
+        assert tree.root.text() == "abc d e f", tree.root.text()
+    case("claims.retired: a page with thousands of unclosed tags is read whole, not a traceback", unclosed_tags)
+
+    def odd_declarations():
+        for raw in ("<p>one <![ foo> two</p>", "<p>one <![foo]]> two</p>", "<p>one <![1]> two</p>"):
+            runs = pl._html_runs(raw)
+            assert runs and "one" in runs[0] and "two" in runs[0], (raw, runs)
+    case("claims.retired: `<![` before no known keyword is a comment on every Python", odd_declarations)
+
+    def plain_slide_reading():
+        # A plain sent slide keeps the one browser reading it had, the spoken deck's too.
+        root, doc = review_copy(work, "plain-reading")
+        add_body(doc, "Call id=9&region=eu or n < 50.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["id=9&region=eu", "n < 50"]}, retired=[])
+        inject_body(root, "<p>Call id=9&amp;region=eu or n &lt; 50.</p>")
+        pins = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert pins == [f"'id=9&region=eu' missing from: {deck_name}"], pins
+    case("claims: a plain sent slide keeps the browser reading alone", plain_slide_reading)
+
+    def retired_html_entities():
+        assert pl._retired_html_needles("id=9&region=eu costs &pound;250K") == [
+            "id=9&region=eu costs &pound;250k",
+            "id=9&region=eu costs £250k",
+            "id=9®ion=eu costs £250k",
+        ]
+        assert pl._retired_html_needles(" old ") == [" old "]
+        assert pl._retired_html_needles("rate<limit") == ["rate<limit"]
+        assert pl._retired_html_needles("<alpha costs &pound;250K") == [
+            "<alpha costs &pound;250k",
+            "<alpha costs £250k",
+        ]
+        assert pl._retired_html_needles('use <img alt="ok"> now') == ['use <img alt="ok"> now']
+        assert pl._retired_html_needles("a<b and c>d") == ["a<b and c>d"]
+        assert pl._retired_html_needles("**") == []
+        pad = "a" * 130
+        cases = (
+            ("short-img-alt", '<img src="https://assets.example.org/c.png" alt="GET /v1?id=9&region=eu">',
+             "id=9&region=eu", True),
+            ("short-img-mixed",
+             '<img src="https://assets.example.org/c.png" alt="GET /v1?id=9&amp;region=eu costs &pound;250K">',
+             "id=9&region=eu costs &pound;250K", True),
+            ("short-img-mixed-double",
+             '<img src="https://assets.example.org/c.png" alt="GET /v1?id=9&amp;amp;region=eu costs &pound;250K">',
+             "id=9&region=eu costs &pound;250K", False),
+            ("long-span-query", f'<p>GET <span data-note="{pad}">/v1?id=9&region=eu</span></p>',
+             "GET /v1?id=9&region=eu", True),
+            ("long-span-mixed",
+             f'<p>GET /v1?id=9&amp;region=eu <span data-x="{pad}">costs &pound;250K</span></p>',
+             "id=9&region=eu costs &pound;250K", True),
+            ("long-span-pound-split", f'<p>&pound;250K <span data-x="{pad}">a year</span></p>',
+             "&pound;250K a year", True),
+            ("long-span-pound-prefix", f'<p>Budget <span data-note="{pad}">&pound;250K a year</span></p>',
+             "Budget &pound;250K a year", True),
+            ("long-span-double-pound", f'<p>&amp;pound;250K <span data-x="{pad}">a year</span></p>',
+             "£250K a year", False),
+            ("short-img-double-query", '<img src="https://assets.example.org/c.png" alt="GET /v1?id=9&amp;amp;region=eu">',
+             "id=9&region=eu", False),
+            ("long-span-lt-entity", f'<p>&lt;alpha <span data-x="{pad}">costs &pound;250K</span></p>',
+             "<alpha costs &pound;250K", True),
+            ("short-img-lt-entity",
+             '<img src="https://assets.example.org/c.png" alt="&lt;alpha costs &pound;250K">',
+             "<alpha costs &pound;250K", True),
+            ("bare-lt-rate", "<p>The error rate dropped.</p>", "rate<limit", False),
+            ("bare-lt-budget", "<p>The budget stayed flat.</p>", "budget <target", False),
+            ("bare-lt-cost", "<p>The cost stayed flat.</p>", "cost<budget", False),
+            ("bare-lt-xy", "<p>The x value grew.</p>", "x<y", False),
+            ("bare-comment-claim", "<p>An old note.</p>", "old <!-- draft", False),
+            ("html-img-claim", "<p>It looks fine.</p>", 'use <img alt="ok"> now', False),
+            ("space-bound-old-clean", "<p>This is bold and holds steady.</p>", " old ", False),
+            ("space-bound-old-hit", "<p>old</p>", " old ", True),
+            ("space-bound-bar-clean", "<p>foobar</p>", " bar ", False),
+            ("space-bound-bar-hit", "<p>foo bar baz</p>", " bar ", True),
+        )
+        for tag, snippet, phrase, should_fire in cases:
+            root, _ = review_copy(work, f"ret-html-{tag}")
+            memo_path = root / f"{REVIEW_STEM}-memo.html"
+            memo_path.write_text(f"<!doctype html><title>Hand</title>{snippet}\n", encoding="utf-8")
+            inject_body(root, snippet)
+            set_claims(root, retired=[[phrase, "retired"]])
+            ret = [m for r, m in pl.check_claims(root, pl.find_config(root)) if r == "claims.retired"]
+            if should_fire:
+                assert any(memo_path.name in m for m in ret) and any("crew.html" in m for m in ret), (tag, ret)
+            else:
+                assert ret == [], (tag, ret)
+        # Unmodified review fixture (mentions Thursday): space-bounded ' day ' stays silent across every file.
+        root_day, _ = review_copy(work, "ret-html-day-clean")
+        set_claims(root_day, retired=[[" day ", "retired"]])
+        assert [m for r, m in pl.check_claims(root_day, pl.find_config(root_day)) if r == "claims.retired"] == []
+        # Inline-looking bare `<b ...>` claim never collapses to `'ad'` on HTML containing `adds`.
+        root_ad, _ = review_copy(work, "ret-html-inline-lt")
+        memo_ad = root_ad / f"{REVIEW_STEM}-memo.html"
+        memo_ad.write_text("<!doctype html><title>Hand</title><p>It adds value.</p>\n", encoding="utf-8")
+        inject_body(root_ad, "<p>It adds value.</p>")
+        set_claims(root_ad, retired=[["a<b and c>d", "retired"]])
+        ret_ad = [m for r, m in pl.check_claims(root_ad, pl.find_config(root_ad)) if r == "claims.retired"]
+        assert not any(memo_ad.name in m or "crew.html" in m for m in ret_ad), ret_ad
+        # Rendered visible runs (skip=RICH_SKIP) catch retired phrases across non-rendered SVG/HTML
+        # elements while unfiltered runs still catch retired text inside those elements themselves.
+        assert pl._html_runs("<p>The old gate is closed</p>") == [" the old gate is closed "]
+        interrupted = (
+            ("svg-title",
+             '<p>The old gate is</p><svg width="400" height="120" viewBox="0 0 400 120">'
+             '<title>A screen: check.txt</title><text x="10" y="60">closed for good</text></svg>'),
+            ("svg-group-title",
+             '<svg width="400" height="120" viewBox="0 0 400 120">'
+             '<g><title>Step 1</title><text x="10" y="40">The old gate is</text></g>'
+             '<g><title>Step 2</title><text x="10" y="90">closed for good</text></g></svg>'),
+            ("svg-inline-title",
+             '<svg width="400" height="120" viewBox="0 0 400 120">'
+             '<text x="10" y="60">The old <title>tooltip</title>gate is closed</text></svg>'),
+            ("svg-desc",
+             '<p>The old gate is</p><svg width="400" height="120" viewBox="0 0 400 120">'
+             '<desc>diagram note</desc><text x="10" y="60">closed for good</text></svg>'),
+            ("callout-style",
+             '<div style="border-left:12px solid #2F6FDB"><p>The old gate is</p>'
+             '<style>.a{color:#111}</style><p>closed for good</p></div>'),
+            ("callout-script",
+             '<div style="border-left:12px solid #2F6FDB"><p>The old gate is</p>'
+             '<script>var n = 1;</script><p>closed for good</p></div>'),
+            ("callout-aside",
+             '<div style="border-left:12px solid #2F6FDB"><p>The old gate is</p>'
+             '<aside>speaker note</aside><p>closed for good</p></div>'),
+        )
+        for tag, snippet in interrupted:
+            root_i, doc_i = review_copy(work, f"ret-skip-{tag}")
+            add_body(doc_i, "The old gate is closed for good.")
+            memo_i = root_i / f"{REVIEW_STEM}-memo.html"
+            memo_i.write_text(memo_i.read_text(encoding="utf-8").replace("</body>", f"{snippet}\n</body>", 1),
+                              encoding="utf-8")
+            inject_body(root_i, snippet)
+            set_claims(root_i, commodore_must_appear={REVIEW_STEM: ["old gate is closed"]},
+                       retired=[["old gate is closed", "reopened"]])
+            got_i = pl.check_claims(root_i, pl.find_config(root_i))
+            assert [m for r, m in got_i if r == "claims.must-appear"] == [], (tag, got_i)
+            ret_i = [m for r, m in got_i if r == "claims.retired"]
+            assert any(memo_i.name in m for m in ret_i) and any("crew.html" in m for m in ret_i), (tag, ret_i)
+        # Non-rendered elements themselves are still scanned (no visible-only filter on claims.retired).
+        for tag, el in (("title", "title"), ("desc", "desc"), ("style", "style"),
+                        ("script", "script"), ("aside", "aside")):
+            root_h, _ = review_copy(work, f"ret-hidden-{tag}")
+            snippet = f'<{el} data-x="{pad}">old gate is &pound;250K</{el}>'
+            memo_h = root_h / f"{REVIEW_STEM}-memo.html"
+            memo_h.write_text(f"<!doctype html><title>Hand</title>{snippet}\n", encoding="utf-8")
+            inject_body(root_h, snippet)
+            set_claims(root_h, retired=[["old gate is £250K", "reopened"]])
+            ret_h = [m for r, m in pl.check_claims(root_h, pl.find_config(root_h)) if r == "claims.retired"]
+            assert any(memo_h.name in m for m in ret_h) and any("crew.html" in m for m in ret_h), (tag, ret_h)
+    case("claims.retired: HTML-parsed claim runs match mixed query/entity, bare-< and space-bounded claims without double-decoding",
+         retired_html_entities)
+
+    def positioned_tspan():
+        root, doc = review_copy(work, "pos-tspan")
+        pad = 'font-family="Source Sans 3, Helvetica Neue, Arial, sans-serif" font-style="normal" ' \
+              'font-weight="400" letter-spacing="0" dominant-baseline="middle"'
+        assert len(pad) > 120
+        svg = (
+            '<svg width="600" height="200" viewBox="0 0 600 200">'
+            '<text x="10" y="40">12<tspan dy="36">34</tspan></text>'
+            '<text x="10" y="70">67<tspan dx="36">89</tspan></text>'
+            f'<text x="10" y="100" {pad}>The old gate is'
+            f'<tspan dy="36" {pad}>closed for good</tspan></text>'
+            '<text x="10" y="150">38<tspan font-weight="700">%</tspan> and 12<tspan dx="0">34</tspan></text>'
+            '</svg>'
+        )
+        add_body(doc, "Counts 1234 and 6789 and 38% for The old gate is closed for good.")
+        set_claims(root, commodore_must_appear={REVIEW_STEM: ["1234", "6789", "38%", "old gate is closed"]},
+                   retired=[["old gate is closed", "reopened"]])
+        inject_body(root, svg)
+        memo_path = root / f"{REVIEW_STEM}-memo.html"
+        memo_path.write_text(memo_path.read_text(encoding="utf-8").replace("</body>", f"{svg}\n</body>", 1),
+                             encoding="utf-8")
+        got = pl.check_root(root, pl.find_config(root))
+        pins = [m for r, m in got if r == "claims.must-appear"]
+        assert pins == [f"'1234' missing from: {deck_name}", f"'6789' missing from: {deck_name}"], pins
+        inv = [m for r, m in got if r == "commodore.invented-number"]
+        for num in ("12", "34", "67", "89"):
+            assert any(f"crew.html: {num} " in m for m in inv), (num, inv)
+        ret = [m for r, m in got if r == "claims.retired"]
+        assert any("crew.html" in m for m in ret) and any(memo_path.name in m for m in ret), ret
+    case("claims and numbers: SVG <tspan> with dx or dy separates runs while unpositioned <tspan> stays joined",
+         positioned_tspan)
+
+    def ordinary_fixtures():
+        for folder in (PASSING, REVIEW, *PLAN_ROOTS):
+            assert pl.check_root(folder, pl.find_config(folder)) == [], folder.name
+        assert pl.check_root(REVIEW, pl.find_config(REVIEW), only=REVIEW_STEM) == []
+    case("claims: ordinary fixtures retain main's clean verdicts", ordinary_fixtures)
+
+
 def group_publish(scratch):
     # Policy and publish-count readers must see only this suite's fixture home and registry.
     fixture_home, config = scratch / "publisher-login", scratch / "publisher-config"
@@ -3974,7 +4455,7 @@ def main():
                             (group_cli, (failing_dir, Path(scratch))), (group_sidecar, (failing_dir, Path(scratch))),
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
                             (group_commodore, (Path(scratch),)), (group_fence_index, (Path(scratch),)),
-                            (group_plan, (Path(scratch),)),
+                            (group_sent_claims, (Path(scratch),)), (group_plan, (Path(scratch),)),
                             (group_publish, (Path(scratch),))):
             t = time.monotonic()
             group(*args)

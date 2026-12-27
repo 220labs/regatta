@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- pitch-visuals-redo S4: `pitchlib.py` adds `decode` (semicolon-terminated HTML character references only) and
+  paired literal/browser entity readings for body, page and retired-claim checks, plus parsed HTML runs
+  (with no 120-character tag bound and no visible-only filter) for `claims.retired` so retired claims split
+  by long tags, raw legacy entities (`&pound250K`), numeric references, escaped queries (`id=9&amp;region=eu`),
+  script escapes and broken markup are caught without double-decoding. On `commodore` decks, `check_claims`
+  detects SVG, image and callout slides per slide, leaving plain slides on legacy matching even in a mixed
+  deck; rich slides match pins only against single-parsed visible text (omitting markup, attributes, notes,
+  SVG `<title>`/`<desc>` and `<script>`/`<style>`), preserving words across styled inline/`<tspan>` runs and
+  phrases across labels or NBSP transcript lines; broken `<section>` commodore slides report `deck.index` and
+  supply no pin; `Slide.figures` counts `<img alt>` numbers; and `claims.must-appear` names the deck folder.
+  No new markup is admitted in the builder yet.
 - pitch-visuals-redo S3: `pitch` registers `commodore.evidence` and refuses any `bars` visual by name
   ("Chart evidence is unavailable. Remove the chart and keep the table in the document.") in `build_all`
   (before `deck_source`), `check_documents` (even before a first build) and `publish`, on spoken or sent-only

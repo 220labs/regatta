@@ -221,8 +221,8 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `captain.allowlist` | a memo loading from outside the allowlist, or calling a network API |
 | `single.external` | a single-file deck with any absolute or protocol-relative URL or network API |
 | `single.authoring-marker` | a `//` comment inside a slide template or data string; an HTML comment inside a data string; a script the scan cannot pair |
-| `claims.must-appear` | a pinned phrase missing from the document or from one of its renders; each deck reads its own list |
-| `claims.retired` | a retired claim reappearing in any file `retired_scan` reads (Markdown and HTML under the root by default); a scan that reads no file; an empty `retired` (only where `require_retired` is `true`, an opt-in) |
+| `claims.must-appear` | a pinned phrase missing from the document (deck fence cut) or from one of its renders; each deck reads its own list. On a rich sent slide (SVG, image or callout) only visible parsed text counts — markup, attributes, notes, SVG titles and descriptions do not, HTML is parsed once (never decoded twice), styled runs keep words whole, and a broken section supplies no pin; body and page pins try both literal (terminated-only) and browser entity readings. Repair by placing the claim visibly in the body and on the slide, with literal ampersands escaped once |
+| `claims.retired` | a retired claim reappearing in any file `retired_scan` reads (Markdown and HTML under the root by default), matched under browser-style entities, literal (terminated-only) entities and parsed HTML runs across long tags (no visible-only filter; a tag inside a `<script>` is still read only up to 120 characters); a scan that reads no file; an empty `retired` (only where `require_retired` is `true`, an opt-in). Repair by removing or rewriting the retired phrase wherever it appears |
 | `claims.table` | a render whose document has no pinned phrases (when `require_pins`), or a pin entry whose renders are gone |
 | `root.orphan` | an HTML file or a deck folder that no document pairs with, so nothing checks it |
 | `root.vacuous` | a root where no document has any render, so every check would pass by finding nothing |
@@ -258,7 +258,7 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `commodore.fit.width` | a declared width wider than its column; a word wider than its box |
 | `commodore.title` | a title that names a topic instead of stating a message, unless exempted with a reason |
 | `commodore.slide-count` | more than its `max_slides` slides |
-| `commodore.invented-number` | a number on a slide (its detail and link text included) or in its note that the document's body does not contain |
+| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
 | `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
 

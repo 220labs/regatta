@@ -29,6 +29,7 @@ import copy
 import datetime
 import hashlib
 import html
+import html.entities
 import json
 import os
 import re
@@ -426,25 +427,39 @@ class Node:
         self.style = parse_style(self.attrs.get("style") or "", self.faults)
         self.children = []      # Node or str
 
+    # Both walks keep their own stack: a page may leave a thousand <td> or <li> unclosed (valid HTML),
+    # and this tree nests each in the one before, past Python's recursion limit.
     def iter(self):
-        yield self
-        for c in self.children:
-            if isinstance(c, Node):
-                yield from c.iter()
+        stack = [self]
+        while stack:
+            n = stack.pop()
+            yield n
+            stack.extend(c for c in reversed(n.children) if isinstance(c, Node))
 
-    def text(self):
+    def text(self, skip=("aside",), inline=INLINE):
         """The text a viewer reads, block elements separated by a space and inline ones not."""
-        parts = []
-        for c in self.children:
-            if isinstance(c, str):
-                parts.append(c)
-            elif c.tag != "aside":
-                # A <br> breaks the line, so it separates words too; other inline tags do not.
-                sep = "" if c.tag in INLINE and c.tag != "br" else " "
-                parts.append(sep + c.text() + sep)
         # ASCII whitespace only: a no-break space is a decision about where a line may break, and
         # Python's \s would quietly turn it back into a break.
-        return re.sub(r"[ \t\r\n\f]+", " ", "".join(parts)).strip(" \t\r\n\f")
+        return re.sub(r"[ \t\r\n\f]+", " ", self._joined(skip, inline)).strip(" \t\r\n\f")
+
+    def _joined(self, skip, inline):
+        parts, stack = [], self.children[::-1]
+        while stack:
+            c = stack.pop()
+            if isinstance(c, str):
+                parts.append(c)
+                continue
+            if c.tag in skip:
+                continue
+            if c.tag == "tspan":
+                sep = " " if ({"x", "y", "dx", "dy"} & set(c.attrs)) else ""
+            else:
+                # A <br> breaks the line, so it separates words too; other inline tags do not.
+                sep = "" if c.tag in inline and c.tag != "br" else " "
+            parts.append(sep)
+            stack.append(sep)
+            stack.extend(reversed(c.children))
+        return "".join(parts)
 
     def inherited(self, prop):
         n = self
@@ -479,6 +494,14 @@ class _Tree(HTMLParser):
 
     def handle_data(self, data):
         self.cur.children.append(data)
+
+    def parse_html_declaration(self, i):
+        # Python 3.9 (macOS's own) raises on `<![` before anything but a known keyword; a newer one
+        # reads it as a comment, as a browser does.
+        try:
+            return super().parse_html_declaration(i)
+        except (NotImplementedError, AssertionError):
+            return self.parse_bogus_comment(i)
 
 
 class Slide:
@@ -522,8 +545,9 @@ class Slide:
     @property
     def figures(self):
         """Every number a viewer sees or the speaker is handed: the slide's text and its note,
-        each with its magnitude, so `$250M` is not taken for the document's `$250K`."""
-        return numbers(self.visible + " " + self.note)
+        each with its magnitude, so `$250M` is not taken for the document's `$250K`; and each image's alt, read out."""
+        alts = [numbers(n.attrs.get("alt") or "") for n in self.nodes if n.tag == "img"]
+        return numbers(self.visible + " " + self.note).union(*alts)
 
 
 def _in_aside(node):
@@ -1464,22 +1488,119 @@ def slide_files(project):
 # Normalised text, for the claim checks
 # ------------------------------------------------------------------------------------------------
 
-def normalise(text):
+CLAIM_TAG = re.compile(r"</?[a-zA-Z][^<>]{0,120}>|<!--[^<>]{0,120}-->")
+TERMINATED_ENTITY = re.compile(r"&(?:#(?:[0-9]+|[xX][0-9a-fA-F]+)|[A-Za-z][A-Za-z0-9]*);")
+CLAIM_INLINE = INLINE | {"strong", "em", "code", "small", "sub", "sup", "mark"}
+RICH_SKIP = ("aside", "title", "desc", "script", "style")
+_CALLOUT_PROPS = frozenset({"background", "padding", "border-left", "border-radius", "width"})
+
+
+def decode(text):
+    """Decode only semicolon-terminated HTML character references, leaving unterminated legacy
+    prefixes (`id=9&region=eu`) and unknown terminated names (`&region;`) intact."""
+    def sub(m):
+        tok = m.group(0)
+        if tok[1] == "#":
+            return html.unescape(tok)
+        return html.entities.html5.get(tok[1:], tok)
+    return TERMINATED_ENTITY.sub(sub, text)
+
+
+def _fold(text, *, js_escapes=True):
+    """Ordinary case, whitespace and punctuation rules without stripping tags or decoding entities."""
+    text = text.replace("`", "").replace("**", "").replace("*", "")
+    if js_escapes:
+        text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+    text = text.replace("’", "'").replace(NBSP, " ")
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def normalise(text, *, literal=False):
     """Compare meaning, not markup: drop tags and backticks, collapse space, lower-case.
 
     The tag pattern is deliberately bounded. A greedy `<[^>]+>` eats whole sentences in Markdown
     that contains bare comparison operators (`x > 0.5`, `n < 50`); that once hid two phrases from
     this check. A single-file deck writes punctuation as JavaScript escapes (\\u2014), the document
     as the characters: both are decoded, or a phrase containing one never matches - a silent pass.
+    With `literal=True`, only semicolon-terminated entities are decoded (`decode`).
     """
-    text = re.sub(r"</?[a-zA-Z][^<>]{0,120}>|<!--[^<>]{0,120}-->", " ", text)
+    text = CLAIM_TAG.sub(" ", text)
     # A page escapes `<`, `>` and `&` as entities, the document writes the characters: decode, or a
     # pin holding `n < 50` never matches the page `pitch memo` wrote from it.
-    text = html.unescape(text)
-    text = text.replace("`", "").replace("**", "").replace("*", "")
-    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
-    text = text.replace("’", "'").replace(" ", " ")
-    return re.sub(r"\s+", " ", text).lower()
+    text = decode(text) if literal else html.unescape(text)
+    return _fold(text)
+
+
+def _is_rich_slide(slide):
+    """Whether a sent slide holds an SVG visual, an image, or a callout box."""
+    return any(
+        n.tag in ("svg", "img")
+        or (n.tag == "div" and ("border-left" in n.style
+                                or (bool(n.text()) and bool(_CALLOUT_PROPS & set(n.style)))))
+        for n in slide.nodes
+    )
+
+
+def _rich_slide_text(slide):
+    """Visible text of a rich sent slide, parsed once: no markup, attributes, notes, SVG titles
+    or descriptions, preserving words across inline runs and phrases across labels or lines."""
+    return slide.section.text(skip=RICH_SKIP, inline=CLAIM_INLINE)
+
+
+def _html_runs(raw):
+    """Parsed HTML runs for retired-claim matching: no tag-length bound, both unfiltered and
+    rendered (`skip=RICH_SKIP`) runs plus any `alt` attribute text, parsed once so entities
+    are never decoded twice."""
+    tree = _Tree()
+    tree.feed(raw)
+    tree.close()
+    parts = [
+        tree.root.text(skip=(), inline=CLAIM_INLINE),
+        tree.root.text(skip=RICH_SKIP, inline=CLAIM_INLINE),
+    ]
+    parts += [n.attrs["alt"] for n in tree.root.iter() if n.attrs.get("alt")]
+    runs = []
+    for p in parts:
+        if not p:
+            continue
+        run = f" {_fold(p, js_escapes=False)} "
+        if run not in runs:
+            runs.append(run)
+    return runs
+
+
+def _retired_html_needles(claim):
+    """Needles for matching a retired phrase against `_html_runs(raw)`: deduplicated non-empty
+    folded literal, terminated-only decoded, and browser-decoded readings, without HTML parsing
+    or stripping boundary spaces."""
+    needles = []
+    for variant in (claim, decode(claim), html.unescape(claim)):
+        folded = _fold(variant, js_escapes=False)
+        if folded and folded not in needles:
+            needles.append(folded)
+    return needles
+
+
+def _commodore_claim_slides(project, named):
+    """Split a commodore deck's slides into (plain_raws, rich_texts, broken_findings)."""
+    plain, rich, bad = [], [], []
+    for p in slide_files(project):
+        raw = p.read_text(encoding="utf-8")
+        try:
+            slide = Slide(raw, p.name)
+        except ValueError as e:
+            bad.append(("deck.index", f"{named}/slides/{p.name}: {e}"))
+            continue
+        if _is_rich_slide(slide):
+            rich.append(_rich_slide_text(slide))
+        else:
+            plain.append(raw)
+    return plain, rich, bad
+
+
+def _paired_match(phrase, browser_text, literal_text):
+    """Match a phrase under paired browser and literal (terminated-only) readings."""
+    return normalise(phrase) in browser_text or normalise(phrase, literal=True) in literal_text
 
 
 def render_text(path):
@@ -1502,9 +1623,21 @@ def check_admiral(md, project, cfg):
     under its own deck's limits and rule ids."""
     R = cfg.rid
     out = []
-    slides = admiral_slides(project, cfg)
-    if len(slides) > cfg.max_slides:
-        out.append((f"{R}.slide-count", f"{project.parent.name}: {len(slides)} slides (limit {cfg.max_slides})"))
+    if R == "commodore":
+        slides = []
+        stem = stem_of(project.parent, cfg)
+        files = slide_files(project)
+        for p in files:
+            try:
+                slides.append((f"{stem}/{p.stem}", Slide(p.read_text(encoding="utf-8"), p.name)))
+            except ValueError as e:
+                out.append(("deck.index", f"{project.parent.name}/slides/{p.name}: {e}"))
+        slide_count = len(files)
+    else:
+        slides = admiral_slides(project, cfg)
+        slide_count = len(slides)
+    if slide_count > cfg.max_slides:
+        out.append((f"{R}.slide-count", f"{project.parent.name}: {slide_count} slides (limit {cfg.max_slides})"))
     for key, s in slides:
         out += problems(s, key, cfg)
     # Every figure on a slide, and in its presenter note, appears in the document. A twenty-word
@@ -1564,8 +1697,8 @@ def link_sources(md, slides, body, cfg):
 def check_exemptions(root, cfg, only=None):
     """An exemption outliving its slide would wave through whatever later takes the id. Both decks
     read the same keys, so a slide only the commodore carries keeps its exemption alive."""
-    slides = {key for kind in ("admiral", "commodore") for _, project in admiral_decks(root, cfg, only, kind)
-              for key, _ in admiral_slides(project, cfg)}
+    slides = {f"{stem_of(project.parent, cfg)}/{p.stem}" for kind in ("admiral", "commodore")
+              for _, project in admiral_decks(root, cfg, only, kind) for p in slide_files(project)}
     exempt = {k: why for k, why in cfg.headline_exempt.items() if only is None or k.startswith(only + "/")}
     out = [("admiral.exemption-stale", f"headline_exempt names a slide that does not exist: {k}")
            for k in sorted(set(exempt) - slides)]
@@ -1988,7 +2121,39 @@ def first_part(p, root):
         return None
 
 
-def check_claims(root, cfg, only=None):
+def _check_pin_render(md, path, kind, phrases, cfg, report_broken):
+    """Compare pinned phrases against a document body (deck fence cut) and one render."""
+    out = []
+    doc_raw = document_body(md, cfg)
+    doc_browser, doc_literal = normalise(doc_raw), normalise(doc_raw, literal=True)
+    named = path.parent.name if path.is_dir() else path.name        # a deck's folder, not its `project`
+    if kind == "commodore":
+        plain, rich, bad = _commodore_claim_slides(path, named)
+        if report_broken:
+            out += bad
+        plain_raw = "\n".join(plain)
+        plain_text = normalise(plain_raw)       # main's one reading: a plain slide keeps its matching
+        rich_texts = [f" {_fold(t, js_escapes=False)} " for t in rich]
+    else:
+        ren_raw = render_text(path)
+        ren_pair = (normalise(ren_raw), normalise(ren_raw, literal=True) if kind == "memo" else "")
+    for phrase in phrases:
+        in_doc = _paired_match(phrase, doc_browser, doc_literal)
+        if kind == "commodore":
+            in_plain = bool(plain) and normalise(phrase) in plain_text
+            in_rich = any(_fold(phrase, js_escapes=False) in t for t in rich_texts)
+            in_ren = in_plain or in_rich
+        elif kind == "memo":
+            in_ren = _paired_match(phrase, *ren_pair)
+        else:
+            in_ren = normalise(phrase) in ren_pair[0]
+        missing = [w for w, ok in (("document", in_doc), (named, in_ren)) if not ok]
+        if missing:
+            out.append(("claims.must-appear", f"{phrase!r} missing from: {', '.join(missing)}"))
+    return out
+
+
+def check_claims(root, cfg, only=None, *, _report_broken=True):
     out = []
     # Each deck its own short list: a sent deck carries more than a spoken one, never the page's all.
     tables = {"admiral": "admiral_must_appear", "commodore": "commodore_must_appear"}
@@ -2015,12 +2180,7 @@ def check_claims(root, cfg, only=None):
                 out.append(("claims.table", f"{path.name}: no {name} entry for {md.stem}, so nothing is compared"))
             continue
         # The deck fence is cut from the document's side: a pin it alone carries is no pin.
-        doc_text, ren_text = normalise(document_body(md, cfg)), normalise(render_text(path))
-        for phrase in phrases:
-            needle = normalise(phrase)
-            missing = [w for w, t in (("document", doc_text), (path.name, ren_text)) if needle not in t]
-            if missing:
-                out.append(("claims.must-appear", f"{phrase!r} missing from: {', '.join(missing)}"))
+        out += _check_pin_render(md, path, kind, phrases, cfg, _report_broken)
     # A table entry whose renders are gone is a guard nothing reads.
     full = {s for s, kinds in by_stem.items() if any(k not in tables for k in kinds)}
     out += [("claims.table", f"must_appear names {s}, which has no render but a deck with its own list")
@@ -2073,10 +2233,17 @@ def check_claims(root, cfg, only=None):
         what = f"none of {only}'s files" if only is not None else "no file"
         out.append(("claims.retired", f"retired_scan {scan!r} reads {what}, so {len(retired)} retired "
                                       f"claim(s) are compared with nothing"))
+    retired_needles = {claim: _retired_html_needles(claim) for claim, _ in retired}
     for path, src in entries:
-        text = normalise(render_text(src) if src.is_dir() else src.read_text(encoding="utf-8"))
+        raw = render_text(src) if src.is_dir() else src.read_text(encoding="utf-8")
+        browser_text, literal_text = normalise(raw), normalise(raw, literal=True)
+        is_html = src.is_dir() or src.suffix.lower() in (".html", ".htm")
+        html_runs = _html_runs(raw) if retired and is_html else ()
         for claim, why in retired:
-            if normalise(claim) in text:
+            hit = _paired_match(claim, browser_text, literal_text)
+            if not hit and html_runs:
+                hit = any(needle in run for needle in retired_needles[claim] for run in html_runs)
+            if hit:
                 # the file read: through a linked folder its normalised name is another file
                 name = (os.path.relpath(path, root_n) if os.path.realpath(path) == os.path.realpath(src)
                         else str(src.relative_to(root_n)))
@@ -2243,7 +2410,8 @@ def check_root(root, cfg, only=None):
         out += [("root.orphan", f"{d.name}: a deck folder no check sees (no project/)")
                 for d in (root / (only + s) for s in cfg.deck_suffixes)
                 if d.is_dir() and d not in seen_dirs]
-        return (out + _check_renders(found, cfg) + check_exemptions(root, cfg, only) + check_claims(root, cfg, only)
+        return (out + _check_renders(found, cfg) + check_exemptions(root, cfg, only)
+                + check_claims(root, cfg, only, _report_broken=False)
                 + check_sidecars(root, cfg, only) + check_documents(root, cfg, only))
     seen_files = {p for _, p, k in found if k in ("memo", "single")}
     orphans = [h.name for h in root.glob("*.html") if h not in seen_files]
@@ -2254,7 +2422,7 @@ def check_root(root, cfg, only=None):
             for d in sorted(root.iterdir()) if d.is_dir() and d.name.endswith(suffixes) and d not in seen_dirs]
     out += _check_renders(found, cfg)
     out += check_exemptions(root, cfg)
-    out += check_claims(root, cfg)
+    out += check_claims(root, cfg, _report_broken=False)
     out += check_sidecars(root, cfg)
     out += check_documents(root, cfg)
     return out
