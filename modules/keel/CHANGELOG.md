@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The reader-page design replaces S2 with eight independently testable steps. The plan now specifies when
+  ambiguous scaffolding or links fail lint, how visible blocks keep form comment ids, and when to switch the
+  page and pin format together. This design change leaves rendering and release behaviour unchanged.
+
 - `_memo_rows()` now walks the six legacy doc folders and each worktree with `os.scandir`, listing each checkout
   folder once and passing worktree entries to `repo_label()` only when the checkout lacks that name (leaving symlinked
   checkout entries for `exists()` to judge). The rows returned, newest-copy-wins and the `docs/record/` and
