@@ -6031,21 +6031,40 @@ def remote_heads(mirror, deadline=None):
     return {ref: sha for sha, _, ref in (l.partition("\t") for l in r.stdout.splitlines()) if ref}
 
 
+MIRROR_READ = "regatta-origin-read"   # in the mirror: when origin was last read whole (keel's moved_since reads it by this name)
+
+
+def mirror_read_at(mirror: object, began: int) -> None:
+    """Keep BEGAN, the epoch second a whole read of origin started, in MIRROR; one that cannot be written is said."""
+    try:
+        (Path(mirror) / MIRROR_READ).write_text("%d\n" % began)
+    except OSError as e:
+        print("ask poll: %s: the time of its read was not kept: %s" % (Path(mirror).name, e), file=sys.stderr)
+
+
 def refresh_mirror(mirror, deadline=None):
     """Fetch the mirror only when origin's branches moved (costs S10, docs/host-power-costs-2026-10-24.md):
     the poll runs every 5 minutes over every cloned repo, and most ticks nothing moved, so one
     `ls-remote` per mirror replaces the fetch's negotiation. The mirror's refspec is heads onto heads
     with --prune, so an unchanged origin reads the same {ref: sha} as the mirror. A failing ls-remote
     or fetch raises: the poll says the repo was skipped and carries its last rows (carry_forward), where
-    the fetch's failure used to pass unseen and the scan read a stale mirror as current."""
+    the fetch's failure used to pass unseen and the scan read a stale mirror as current. A read that stands leaves its
+    start time in the mirror (MIRROR_READ): FETCH_HEAD's says nothing of a poll that found nothing moved."""
+    began = int(time.time())
     remote = remote_heads(mirror, deadline=deadline)
     local = mirror_git(mirror, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
     if remote == dict(l.split(" ", 1) for l in local.splitlines() if " " in l):
+        mirror_read_at(mirror, began)
         return False
+    # a fetch that fails may have moved some refs already, so while one runs, and after one that failed, no read time
+    # stands and the mirror is believed; and the time is the fetch's own, since origin may have moved after the ls-remote
+    (Path(mirror) / MIRROR_READ).unlink(missing_ok=True)
+    began = int(time.time())
     limit = min(120, deadline - time.time()) if deadline is not None else 120
     r = run_bounded(["git", "-C", str(mirror), "--git-dir", ".", "fetch", "-q", "--prune", "--no-tags", "origin"], limit)
     if r.returncode:
         raise RuntimeError("the mirror's fetch failed: %s" % (r.stderr.strip().splitlines() or ["exit %d" % r.returncode])[-1][:120])
+    mirror_read_at(mirror, began)
     return True
 
 

@@ -1771,6 +1771,16 @@ m.git(top, "fetch", "-q", str(far), "HEAD")
 m.drain_saves(Room([]), K, "sp-F", path=doc); sv = m.pins()[K]["saves"][0]
 print("unfetched", before, sv.get("unwired"), sv["data"]["items"]["D1"] == new, "unwired_from" not in sv,
       m.fold_page_saves(top, "docs/seam.md", text2, [sv])[1].get("changed"))
+# …nor does a rebase fetched here since: the page's commit stands in helm's poll mirror alone, and is found there
+(far / "docs/seam.md").write_text(text2 + "\nmore\n"); m.git(far, "commit", "-qam", "polled")
+XM = m.git(far, "rev-parse", "HEAD").stdout.strip(); br, mir = "claude/x", m.ask_mirror(top)
+m.subprocess.run(["git", "init", "-q", "--bare", str(mir)], check=True); m.git(mir, "fetch", "-q", str(far), "+HEAD:refs/heads/" + br)
+(mir / "regatta-origin-read").write_text("1\n")
+moved = m.git(top, "commit-tree", head + "^{tree}", "-m", "rebased").stdout.strip()
+m.git(top, "update-ref", "--create-reflog", "refs/remotes/origin/" + br, moved)
+pin_new(); m.drain_saves(Room([dict(late, data=dict(late["data"], sha=XM))]), K, "sp-F", path=doc)
+print("mirror_only", m.origin_view(top, br, fetch_first=False)[0] == top, state())
+m.git(top, "update-ref", "-d", "refs/remotes/origin/" + br); __import__("shutil").rmtree(mir)
 def racing(*a, **kw):   # the other drain writes between this one's seam and its write
     out = orig_seamed(*a, **kw); m.update_pin(K, lambda o: dict(o, saves=beside)); return out
 pin_new(saves=beside); m.team_seamed = racing
@@ -1806,19 +1816,20 @@ check "$(senv env MEMO_SHEEP_STATE="$CX/st8" python3 "$CX/s6_cost.py" "$B/keel" 
   "rewritten True working True True True unreadable True True True True True True
 renamed True working True True True unreadable True True True True True True
 nonhex True working True True True unreadable True True True True True True
-cache 2 2 2 1 1 True ['commit', 'commit', 'commit', 'working', 'working', 'working']
+cache 2 2 2 1 0 True ['commit', 'commit', 'commit', 'working', 'working', 'working']
 gate_cache None 1 1 1
 deadline (True, True, 0, True, True) (1, 'commit', True) (True, 1, 'commit', True)
 gate_twice [None, None] 0 0
 gate_worktree (0, 2) 0 0
 lookout_kept [(2, 1), (0, 1), (0, 1)] working
 unfetched working commit True True ['D2']
+mirror_only True commit
 beside commit
 away unreadable commit
 newer_text ['D1', 'D2'] ['D2'] None
 newer_tip working [['D2']] ['D2']
 disk_full [['D2']] True" \
-  "issue [seam-rework-cost]: rewritten-away, renamed-doc and non-hex shas are seamed once a text by the drain, the gate (from a linked worktree too) and the lookout, one cat-file a folder asking for their commits; a commit a later fetch brings, a folder away for one drain and a drain running beside this one still end on the commit, an answer left alone untouched; one whose commit never comes is put back again from a newer text; a full disk ends no lookout pass; team_seam caches parsed docs in seen across Saves and routed_check; adopt_page skips drain_saves' seam on its deploy-hook deadline and leaves the raw Save for the next drain"
+  "issue [seam-rework-cost]: rewritten-away, renamed-doc and non-hex shas are seamed once a text by the drain, the gate (from a linked worktree too) and the lookout, one cat-file a folder asking for their commits; a commit a later fetch brings, one helm's mirror alone holds after a rebase, a folder away for one drain and a drain running beside this one still end on the commit, an answer left alone untouched; one whose commit never comes is put back again from a newer text; a full disk ends no lookout pass; team_seam caches parsed docs in seen across Saves and routed_check; adopt_page skips drain_saves' seam on its deploy-hook deadline and leaves the raw Save for the next drain"
 
 echo "sheep-pages-carry S1: the audit's judge, by the lib alone (no CLI, no keel)"
 mkdir -p "$T/au"

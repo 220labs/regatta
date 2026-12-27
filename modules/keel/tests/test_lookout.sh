@@ -5933,6 +5933,121 @@ rm -f "$(cfg_own keel/lookout-wake)"
 
 doc claude/laptop/2026-10-21-plain   # the checkin cases below copy the last doc written: one with no plan
 
+echo "origin_view — moved_since reads a rebased branch at its new tip"
+cat > "$T/moved_since.py" <<'PY'
+import importlib.machinery, importlib.util, os, subprocess, sys, time
+from pathlib import Path
+
+t, keel_path = Path(sys.argv[1]), sys.argv[2]
+ld = importlib.machinery.SourceFileLoader("keel_ms", keel_path)
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("keel_ms", ld))
+ld.exec_module(m)
+
+def g(repo, *a):
+    r = subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"] + list(a),
+                       capture_output=True, text=True)
+    assert r.returncode == 0, (a, r.stderr)
+    return r.stdout.strip()
+
+orig = t / "ms-origin.git"
+top = t / "ms-demo"
+other = t / "ms-other"
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(orig)], check=True)
+subprocess.run(["git", "clone", "-q", str(orig), str(top)], check=True)
+g(top, "commit", "-q", "--allow-empty", "-m", "base")
+g(top, "push", "-q", "origin", "main")
+br = "claude/laptop/2026-10-21-ms"
+g(top, "checkout", "-q", "-b", br)
+(top / "f.txt").write_text("v1\n")
+g(top, "add", "f.txt")
+g(top, "commit", "-q", "-m", "v1")
+g(top, "push", "-q", "origin", br)
+g(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (br, br))
+subprocess.run(["git", "clone", "-q", str(orig), str(other)], check=True)
+g(other, "checkout", "-q", "-B", br, "origin/" + br)
+
+mirror = m.ask_mirror(top)
+mirror.parent.mkdir(parents=True, exist_ok=True)
+subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True)
+g(mirror, "remote", "add", "origin", str(orig))
+g(mirror, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
+ask_path = Path(keel_path).resolve().parents[2] / "helm" / "bin" / "ask"
+la = importlib.machinery.SourceFileLoader("ask_ms", str(ask_path))
+ask = importlib.util.module_from_spec(importlib.util.spec_from_loader("ask_ms", la))
+sys.argv = ["ask"]
+la.exec_module(ask)
+read_at = lambda when: ask.mirror_read_at(mirror, int(when))   # helm's own writer of the time keel reads
+
+# 1. Rebased branch fetched into checkout after mirror's poll -> checkout wins
+(other / "f.txt").write_text("v2\n")
+g(other, "commit", "-qam", "v2")
+g(other, "reset", "-q", "--soft", "HEAD~2")
+g(other, "commit", "-q", "-m", "rebased")
+g(other, "push", "-q", "-f", "origin", br)
+now = time.time()
+read_at(now - 120)
+g(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (br, br))
+v1 = m.origin_view(top, br, fetch_first=False)
+
+# 2. Unmoved ref (mirror polled after checkout's fetch, with another rebase) -> mirror wins
+(other / "f.txt").write_text("v3\n")
+g(other, "commit", "-q", "--amend", "-m", "rebased-again")
+g(other, "push", "-q", "-f", "origin", br)
+g(mirror, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
+read_at(now + 120)
+v2 = m.origin_view(top, br, fetch_first=False)
+
+# 3. Mirror with no read time -> mirror wins even after checkout fetches a newer rebase
+(other / "f.txt").write_text("v4\n")
+g(other, "commit", "-q", "--amend", "-m", "rebased-4")
+g(other, "push", "-q", "-f", "origin", br)
+g(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (br, br))
+(mirror / ask.MIRROR_READ).unlink()
+v3 = m.origin_view(top, br, fetch_first=False)
+
+# 4. Mirror descends from checkout's ref -> mirror wins even if reflog time >= the mirror's read
+g(mirror, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
+(other / "f.txt").write_text("v5\n")
+g(other, "commit", "-qam", "v5")
+g(other, "push", "-q", "origin", br)
+g(mirror, "fetch", "-q", "origin", "+refs/heads/*:refs/heads/*")
+read_at(now - 120)
+v4 = m.origin_view(top, br, fetch_first=False)
+
+# 5. A rebase fetched here, then put back on origin to the mirror's tip: helm's real poll finds nothing moved and
+#    fetches nothing, and its read is still the later one -> mirror wins. A poll that fails moves no time.
+back = g(other, "rev-parse", "HEAD")
+(other / "f.txt").write_text("v6\n")
+g(other, "commit", "-q", "--amend", "-am", "rebased-6")
+g(other, "push", "-q", "-f", "origin", br)
+os.environ["GIT_COMMITTER_DATE"] = "@%d +0000" % (now - 60)   # the reflog's time: before the poll below
+g(top, "fetch", "-q", "origin", "+%s:refs/remotes/origin/%s" % (br, br))
+del os.environ["GIT_COMMITTER_DATE"]
+v5a = m.origin_view(top, br, fetch_first=False)
+g(other, "push", "-q", "-f", "origin", "%s:refs/heads/%s" % (back, br))
+g(mirror, "remote", "set-url", "origin", str(t / "ms-gone.git"))
+try:
+    ask.refresh_mirror(mirror)
+except RuntimeError:
+    pass
+v5b = m.origin_view(top, br, fetch_first=False)
+g(mirror, "remote", "set-url", "origin", str(orig))
+fetched = ask.refresh_mirror(mirror)
+v5 = m.origin_view(top, br, fetch_first=False)
+
+print(
+    "checkout" if v1 and v1[0] == top else "mirror",
+    "checkout" if v2 and v2[0] == top else "mirror",
+    "checkout" if v3 and v3[0] == top else "mirror",
+    "checkout" if v4 and v4[0] == top else "mirror",
+    "checkout" if v5a and v5a[0] == top else "mirror",
+    "checkout" if v5b and v5b[0] == top else "mirror",
+    fetched, "checkout" if v5 and v5[0] == top else "mirror",
+)
+PY
+check "$(python3 "$T/moved_since.py" "$T" "$B/keel")" "checkout mirror mirror mirror checkout checkout False mirror" \
+  "origin_view: rebased branch read at checkout's new tip; unmoved ref, mirror with no read time, and mirror ahead stay on mirror; a branch put back on origin is read there again from helm's next poll, which fetches nothing, and not from one that failed"
+
 echo "checkin — the crew's mark on the Status line"
 cp "$T/doc.md" "$T/c.md"
 CLAUDE_CODE_SESSION_ID=abcdef1234 "$B/keel" checkin "$T/c.md" --date 2026-10-21 > /dev/null

@@ -7666,13 +7666,16 @@ def _team_have(place, saves):
     """{sha: a folder that holds the doc at it} for the pending SAVES, in the checkouts and helm's poll mirror: one git
     call a folder however many Saves. The objects are asked, not the refs: a fetch may bring a commit and move none.
     What is not here is not recorded, so a folder away or a fetch that failed is only asked again."""
-    branch, rel, _, top, tops = place
+    _, rel, _, top, tops = place
     left, have = list(dict.fromkeys(filter(None, map(_team_sha, filter(_team_pending, saves))))), {}
     try:
-        view = origin_view(Path(top), branch, fetch_first=False) if left and top is not None else None
+        # the mirror itself, not origin_view's pick: right after a rebase that is the checkout, and the page's commit may
+        # stand in the mirror alone
+        mirror = ask_mirror(Path(top)) if left and top is not None else None
+        mirror = mirror if mirror and mirror.is_dir() else None
     except Exception:   # cq: broad-except no mirror read: the checkouts alone
-        view = None
-    for t in tops + ([Path(view[0])] if view and Path(view[0]) not in tops else []):
+        mirror = None
+    for t in tops + ([mirror] if mirror and mirror not in tops else []):
         if not left:
             break
         r = git(t, "cat-file", "--batch-check", input="".join("%s:%s\n" % (sha, rel) for sha in left), check=False)
@@ -23849,20 +23852,39 @@ def claude_tips(top) -> tuple:
     return local, far, mirror, times
 
 
+def moved_since(top: object, ref: str, mirror: Path, sha: str) -> bool:
+    """Whether this checkout's origin ref `ref` moved (a fetch or a push here, by its reflog) after helm last read origin
+    into `mirror`: the later read of origin, whatever the two tips are to each other, so a branch rebased elsewhere is
+    read at its new tip from the fetch on. helm's poll stamps that time (ask's MIRROR_READ) when nothing moved too, where
+    FETCH_HEAD keeps the last fetch's. False where the mirror's tip `sha` holds the ref's, or either time is not known."""
+    try:
+        polled = int((mirror / "regatta-origin-read").read_text())
+    except (OSError, ValueError):
+        return False
+    mine = git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip()
+    if not mine:
+        return False
+    m = re.search(r"@\{(\d+)\}$", git(top, "log", "-g", "-1", "--date=unix", "--format=%gd", ref, check=False).stdout.strip())
+    return bool(m) and int(m.group(1)) >= polled and git(
+        mirror, "merge-base", "--is-ancestor", mine, sha, check=False).returncode != 0
+
+
 def origin_view(top, branch, fetch_first=True, fresh=False):
     """(git dir, ref) holding GitHub's tip of `branch`: helm's poll mirror when it has the branch
     (fetched every 5 min, never a checkout sessions share), else this checkout's origin ref,
     fetched first; None when neither has it. `fresh` (the watch's one-doc pass, lookout-realtime S3):
     fetched first whatever the mirror holds, so a tip the watch saw move is read now, not at helm's next
-    poll; and the mirror's tip gives way to the checkout's origin ref wherever that ref is newer (a fresh
-    fetch since), so a later pass never reads a branch back to an older tip."""
+    poll; and the mirror's tip gives way to the checkout's origin ref wherever that ref is newer (it descends from
+    the mirror's tip, or moved here since helm's last read of origin: moved_since), so a later pass never reads a branch back
+    to an older tip."""
     mirror = ask_mirror(top)
     ref = "refs/remotes/origin/" + branch
     if not (fresh and fetch_first) and mirror.is_dir():
         m = git(mirror, "rev-parse", "-q", "--verify", "refs/heads/" + branch, check=False)
         if m.returncode == 0:
             sha, mine = m.stdout.strip(), git(top, "rev-parse", "-q", "--verify", ref, check=False).stdout.strip()
-            if mine and mine != sha and git(top, "merge-base", "--is-ancestor", sha, mine, check=False).returncode == 0:
+            if mine and mine != sha and (git(top, "merge-base", "--is-ancestor", sha, mine, check=False).returncode == 0
+                                         or moved_since(top, ref, mirror, sha)):
                 return top, ref
             return mirror, "refs/heads/" + branch
     try:
