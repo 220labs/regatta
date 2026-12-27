@@ -14,6 +14,8 @@
   whole moves log (`dispatch-queue moves --json`) and appending new `depart` and `put` rows, deduplicated by `uid`,
   to `$STALLS_ARCHIVE` (else `bench/stalls/moves.jsonl` in the core's log dir), logging the oldest row read; a non-zero
   exit or unreadable archive is logged and adds nothing (jev-gates-split S12).
+- `--callers` and `--check` count an evolve findings file (`evolve/<day>.findings.json`) as a record that quotes paths, never a
+  caller of them (coding-scope S6).
 - `bin/health` runs `lib/jev_drift.py` daily (`HEALTH_JEV_DRIFT`, on by default), posting once when a Jev site in
   this host's `gate.jsonl` (`provider: "jev"`, `status: "ok"`) answered outside its measured `TAKES` in the last 7 days,
   whatever it answered since; an unreadable log exits 2 and keeps any posted state (jev-gates-split S3).
