@@ -10,6 +10,10 @@ Regatta's board in a VS Code sidebar: what waits on you, in the order you act on
   merge, work by hand and blocked work open; stalled runs, the lookout, the desk's intake, other people's, running,
   parked, ships and today's done closed. A click opens the page where a question is answered or a
   ship is followed.
+- **New Idea…** (`regatta.idea`, in the command palette and the Board's title bar): a one-line text box; Enter files
+  it in Sparks through `regatta helm idea`, and the answer says what became of it. The next box
+  brings back a text that was refused or left in a box that closed. Filing starts nothing. A start word in the text counts
+  only from a local window that has the focus, in a VS Code no agent's shell started; otherwise the idea is filed and asks.
 - **Meetings**, where Regatta's navigator is installed: the meeting the navigator listens to and
   the next ones, with a status-bar nudge from five minutes before each.
 

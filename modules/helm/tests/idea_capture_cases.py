@@ -4,20 +4,26 @@ Covers: local board token POST, durable MAC-bound token capture proof, tamper de
 deduplication, stranger's room event, room-captured idea with a start word that only asks (end to
 end through sparks drop, startword and backlog_ideas), second tap, failed drop retried once and
 never doubled (transient success, persistent failure, permanent exit 2), text cap, unverified local
-log line, non-deploying host deferral, and `regatta helm idea` CLI receipts (queued, refused,
-yours, kept, dry-run, unattended). No network, no sockets, no model.
+log line, non-deploying host deferral, `regatta helm idea` CLI receipts (refused, yours, kept,
+dry-run, unattended), and the editor's act with its attended evidence (idea-entry S10). No network, no sockets, no model.
 
     python3 idea_capture_cases.py <T> <helm/bin>
 """
 import datetime as dt
+import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
+import types
+import uuid
 
 T, B = sys.argv[1], sys.argv[2]
 ROOT = os.path.abspath(os.path.join(B, "..", "..", ".."))
@@ -36,6 +42,9 @@ for name in (
     "CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED",
     "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "WEEKLY_RUN", "CLAUDE_CODE_SESSION_ATTENDED",
     "HELM_SPARKS", "SPARKS_IN", "SPARKS_SPLIT", "SPARKS_WRITTEN",
+    # an agent's shell gives no attended editor evidence, and this suite may run in one
+    "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_CI", "AGY_SESSION_ID", "AGY_CLI",
+    "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME",
 ):
     os.environ.pop(name, None)
 
@@ -1125,12 +1134,12 @@ try:
         (r.returncode, j),
     )
 
-    # 4d. --source editor -> kept until S10 supplies attended editor provenance
+    # 4d. --source editor -> kept: the label alone is no evidence (4j is)
     r = run_cli("Tighten parser error lines", "--source", "editor", "--start", "now", "--json")
     j = json.loads(r.stdout)
     check(
         r.returncode == 0 and j["state"] == "kept" and j["road"] == "editor",
-        "helm idea --source editor --start now -> kept until S10 adds editor proof",
+        "helm idea --source editor --start now -> kept: the label grants nothing",
         (r.returncode, j),
     )
 
@@ -1208,6 +1217,168 @@ try:
     )
 
     check(len(inbox_files()) == cli_before + 5, "CLI dropped expected file count", (len(inbox_files()), cli_before))
+
+    # 4j. The editor's act (idea-entry S10): evidence bound to one act, or an idea that only asks
+    def editor_act(text, **over):
+        return dict({"version": 1, "id": "editor-" + str(uuid.uuid4()), "text": text, "at": time.time(),
+                     "focused": True, "remote": False}, **over)
+
+    def run_act(act, *args, extra_env=None):
+        raw = act if isinstance(act, bytes) else json.dumps(act).encode("utf-8")
+        res = subprocess.run(HELM_CLI + ["idea", "--editor-act", "--json"] + list(args), input=raw,
+                             capture_output=True, timeout=60, env=dict(os.environ, **(extra_env or {})))
+        return res.returncode, json.loads(res.stdout.decode("utf-8")), res.stderr.decode("utf-8", "replace")
+
+    def filed(act):
+        return ic.find_proof(actions_log, eid=act["id"]) or {}
+
+    act = editor_act("Add a tide chart — für alle.\nCast off now.")
+    before_act = set(inbox_files())
+    rc_act, j_act, err_act = run_act(act)
+    new_act = sorted(set(inbox_files()) - before_act)
+    check(rc_act == 0 and j_act["state"] == "queued" and j_act["road"] == "editor" and not err_act and len(new_act) == 1
+          and new_act[0].read_text(encoding="utf-8").strip() == act["text"],
+          "an attended editor act files its text once; its start word is queued for the proposal", (rc_act, j_act, err_act, new_act))
+    by_file = ic.find_proof(actions_log, drop_file=new_act[0].name,
+                            file_sha256=hashlib.sha256(new_act[0].read_bytes()).hexdigest()) or {}
+    check(by_file.get("id") == act["id"] and by_file["road"] == ic.EDITOR_ROAD and by_file["source"] == "editor"
+          and by_file["token_verified"] is False and by_file["received_at"] == act["at"]
+          and by_file["text_sha256"] == hashlib.sha256(act["text"].encode("utf-8")).hexdigest(),
+          "its proof is found by the dropped file and names the act, its text and its time", by_file)
+    check(act["text"] not in ic.proofs_path(actions_log).read_text(encoding="utf-8") and "tide" not in json.dumps(j_act),
+          "neither the proof nor the receipt holds the idea's words")
+    tampered = dict(by_file, road="editor")
+    check(ic.verify_proof(by_file, actions_log) and not ic.verify_proof(tampered, actions_log)
+          and not ic.verify_proof(dict(by_file, received_at=act["at"] + 1), actions_log),
+          "a changed road or time fails the record's MAC")
+    plain_act = editor_act("Add a harbour map")
+    rc_pl, j_pl, _ = run_act(plain_act)
+    check(rc_pl == 0 and j_pl["state"] == "kept" and filed(plain_act).get("road") == ic.EDITOR_ROAD,
+          "a plain attended act is kept, with its evidence", (rc_pl, j_pl))
+    rc_y, j_y, _ = run_act(editor_act("Purchase a chart plotter. Cast off now."))
+    check(rc_y == 0 and j_y["state"] == "yours" and "buy" in j_y["owner_steps"], "a held act stays the owner's from the editor too", j_y)
+
+    # The same act again files nothing and leaves the record as it is
+    before_again = len(inbox_files())
+    for label, again in (("again", act), ("again with other words", dict(act, text="Other words. Cast off now."))):
+        rc_ag, j_ag, _ = run_act(again)
+        check(rc_ag == 2 and j_ag["state"] == "refused" and len(inbox_files()) == before_again and filed(act) == by_file,
+              "an editor act sent %s is refused" % label, (rc_ag, j_ag))
+
+    # What is no attended evidence still files, and only asks
+    for label, over, env_over in (
+        ("a remote window", {"remote": True}, {}),
+        ("a window without focus", {"focused": False}, {}),
+        ("an old act", {"at": time.time() - ic.EDITOR_ACT_FRESH - 5}, {}),
+        ("an act from the future", {"at": time.time() + 600}, {}),
+        ("an agent's shell", {}, {"CLAUDECODE": "1"}),
+        ("a Codex shell", {}, {"CODEX_THREAD_ID": "t1"}),
+        ("a Codex shell with its CI mark alone", {}, {"CODEX_CI": "1"}),
+        ("an unattended caller", {}, {"CLAUDE_UNATTENDED": "1"}),
+        ("an unattended session", {}, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),
+    ):
+        weak = editor_act("Add a mooring list. Cast off now.", **over)
+        n_weak = len(inbox_files())
+        rc_w, j_w, err_w = run_act(weak, extra_env=env_over)
+        rec_w = filed(weak)
+        check(rc_w == 0 and j_w["state"] == "kept" and len(inbox_files()) == n_weak + 1 and rec_w.get("road") == "editor"
+              and rec_w.get("received_at") == weak["at"] and "no attended editor evidence" in err_w
+              and ("only asks (" in j_w["detail"]) == (j_w["road"] == "editor"),
+              "%s files, with no attended evidence" % label, (rc_w, j_w, rec_w, err_w))
+    check(rec_w.get("source") == "unattended", "an unattended caller's act is dropped as unattended", rec_w)
+
+    # Acts that do not read, and flags beside them: refused, nothing written
+    n_bad = len(inbox_files())
+    good = editor_act("Add a log")
+    for label, bad, extra in (
+        ("not JSON", b"{", ()),
+        ("not UTF-8", b"\xff\xfe", ()),
+        ("deeply nested", b"[" * 60000, ()),
+        ("a list", b"[]", ()),
+        ("an oversized act", json.dumps(editor_act("x" * ic.EDITOR_ACT_BYTES)).encode(), ()),
+        ("a missing field", {k: v for k, v in good.items() if k != "focused"}, ()),
+        ("a field of its own", dict(good, road="board"), ()),
+        ("another version", dict(good, version=2), ()),
+        ("a version that is a boolean", dict(good, version=True), ()),
+        ("a board's id", dict(good, id="idea-1"), ()),
+        ("an id with a newline", dict(good, id=good["id"] + "\n"), ()),
+        ("a number for a flag", dict(good, focused=1), ()),
+        ("no number for the time", dict(good, at="now"), ()),
+        ("NaN for the time", dict(good, at=float("nan")), ()),
+        ("a time past a float", dict(good, at=10 ** 400), ()),
+        ("text that is no string", dict(good, text=["Add"]), ()),
+        ("empty text", dict(good, text="  "), ()),
+        ("text over the cap", dict(good, text="z" * (ic.IDEA_TEXT_MAX + 1)), ()),
+        ("a lone surrogate", dict(good, text="Add \ud800"), ()),
+        ("--start beside it", good, ("--start", "now")),
+        ("--source beside it", good, ("--source", "editor")),
+        ("a text beside it", good, ("Add a log",)),
+    ):
+        rc_b, j_b, _ = run_act(bad, *extra)
+        check(rc_b == 2 and j_b["state"] == "refused" and len(inbox_files()) == n_bad, "an editor act is refused for " + label, (rc_b, j_b))
+    rc_dry, j_dry, _ = run_act(good, "--dry-run")
+    check(rc_dry == 0 and j_dry["state"] == "kept" and j_dry["dry_run"] and len(inbox_files()) == n_bad and not filed(good),
+          "--editor-act --dry-run writes neither the idea nor a proof", j_dry)
+    for label, over, want in (("an attended", {}, "queued"), ("a remote", {"remote": True}, "kept")):
+        rc_dry, j_dry, _ = run_act(editor_act("Add a dry dock. Cast off now.", **over), "--dry-run")
+        check(rc_dry == 0 and j_dry["state"] == want and len(inbox_files()) == n_bad,
+              "a dry run says what %s act would be answered" % label, j_dry)
+
+    # A drop that fails or does not say what it did
+    os.environ["HELM_SPARKS"] = str(stub)
+    try:
+        for mode, rc_want, state_want, status_want in (
+            ("always-fail", 1, "refused", "refused"), ("exit-2", 2, "refused", "refused"),
+            ("bad-stdout", 0, "kept", "dropping"), ("killed", 0, "kept", "dropping"), ("vanished", 0, "kept", "dropping"),
+        ):
+            mode_file.write_text(mode, encoding="utf-8")
+            failing = editor_act("Add a buoy. Cast off now.")
+            rc_f, j_f, _ = run_act(failing)
+            check(rc_f == rc_want and j_f["state"] == state_want and not filed(failing)
+                  and bool(ic.find_proof(actions_log, eid=failing["id"], status=status_want))
+                  and (state_want == "refused" or j_f["detail"] == ic.DROP_UNKNOWN),
+                  "a drop that ends %s leaves no filed evidence" % mode, (rc_f, j_f))
+            rc_f2, j_f2, _ = run_act(failing)
+            check(rc_f2 == 2 and j_f2["state"] == "refused", "and its act is not dropped again (%s)" % mode, j_f2)
+    finally:
+        os.environ.pop("HELM_SPARKS", None)
+
+    # Enter just before the hour named and a drop just after it: the word keeps the time it was typed at
+    late = editor_act("Add a night watch. Cast off at 9.")
+    seen_starts = []
+    real_drop, real_word = ic._run_drop, ic._word_as_sent
+    ic._word_as_sent = lambda text, sent, clock: seen_starts.append(sent) or ("2026-12-27 09:00", True)
+    ic._run_drop = lambda text, road, **k: seen_starts.append(k.get("start")) or real_drop(text, road, **dict(k, start=None))
+    try:
+        r_late, rc_late = ic.file_editor_act(late, late["text"], actions_log)
+    finally:
+        ic._run_drop, ic._word_as_sent = real_drop, real_word
+    check(rc_late == 0 and r_late["state"] == "kept" and "has passed" in r_late["detail"] and seen_starts == [late["at"], "2026-12-27 09:00"],
+          "a start word is read as of the act, and one that has passed only asks", (r_late, seen_starts))
+
+    # …and a long wait for the lock moves no time: the act is fresh at the first reading of the clock, 200 s old at the next
+    slow = editor_act("Add a day watch. Cast off at 9.")
+    ticks, real_time, seen_waits = itertools.count(slow["at"] + 1, 200), ic.time, []
+    ic._word_as_sent = lambda text, sent, clock: seen_waits.append((sent, clock)) or (None, False)
+    ic.time = types.SimpleNamespace(time=lambda: next(ticks))
+    try:
+        ic.file_editor_act(slow, slow["text"], actions_log)
+    finally:
+        ic._word_as_sent, ic.time = real_word, real_time
+    check(seen_waits == [(slow["at"], slow["at"] + 201)], "a start word is read as of Enter however long the lock took", seen_waits)
+
+    # The extension's own source speaks this act (its check runs without helm)
+    ts = (Path(ROOT) / "modules/helm/vscode/src/idea.ts").read_text(encoding="utf-8")
+    fields = re.search(r"interface EditorAct \{(.*?)\n\}", ts, re.S).group(1)
+    check(set(re.findall(r"^  (\w+):", fields, re.M)) == set(ic.EDITOR_ACT_FIELDS)
+          and "id: `editor-${o.uuid}`" in ts and "IDEA_MAX = %d;" % ic.IDEA_TEXT_MAX in ts and "version: %d;" % ic.EDITOR_ACT_VERSION in ts,
+          "the extension's act has the id, fields, version and cap helm reads")
+    check(ic.DROP_UNKNOWN.startswith("may be filed") and "/^may be filed/.test(said)" in ts,
+          "the extension knows helm's words for an idea that may be filed", ic.DROP_UNKNOWN)
+    hand = (Path(ROOT) / "modules/regatta/bin/hand").read_text(encoding="utf-8")
+    shared = set(re.findall(r'"(\w+)"', re.search(r"^AGENT_MARKERS = \((.*?)\)", hand, re.M | re.S).group(1)))
+    check(len(shared) > 5 and shared <= set(ic.AGENT_MARKS), "every mark of an agent's shell that `hand` knows is known here",
+          shared - set(ic.AGENT_MARKS))
 
     # 5. Torn or lost proof store fails closed without overwriting or dropping
     torn_log = WORK / "torn-state" / "actions.jsonl"
@@ -1309,6 +1480,10 @@ try:
             "missing key with existing proofs file and no .initialized fails closed without minting key",
             rc_nk,
         )
+        # The editor's act meets the same lost key: refused, nothing filed, no key made
+        rc_ek, j_ek, _ = run_act(editor_act("Do not drop on a lost key."), extra_env={"HELM_ACTIONS_FILE": str(torn_log)})
+        check(rc_ek == 2 and j_ek["state"] == "refused" and len(inbox_files()) == before_torn and not ic.proofs_key_path(torn_log).exists(),
+              "an editor act is refused while the proof store does not read", j_ek)
         # Tampered status on existing proof fails closed without re-dropping
         ic.proofs_initialized(torn_log).touch()
         ic.proofs_key_path(torn_log).write_text("a" * 64 + "\n", encoding="utf-8")

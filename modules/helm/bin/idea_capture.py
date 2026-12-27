@@ -10,8 +10,11 @@ Capture alone — files an idea into Sparks' inbox and starts nothing.
   retry): drops with `--source board_log` and `token_verified=False`.
 - `regatta helm idea "<text>"`: drops with `--source cli` (or `--source editor`), never forging
   `board` or `room`, and returns a `refused`, `yours`, or `kept` receipt (`cli` is not an own-capture
-  road in `backlog_ideas.start_state`, and `editor` asks until idea-entry S10 supplies attended
-  editor provenance).
+  road in `backlog_ideas.start_state`, and the label `editor` alone grants nothing).
+- `regatta helm idea --editor-act` (idea-entry S10): the VS Code extension's `regatta.idea` hands one act on
+  stdin (`EDITOR_ACT_FIELDS`), used once. Where the act came from a focused local window a moment ago, and the
+  caller is no unattended run and no agent's shell, the filed record's road is `EDITOR_ROAD`, the attended
+  editor evidence idea-start S13 judges; any other act files on the plain `editor` road and only asks.
 
 Receipt states (R1, R9, R24):
 - `queued`: filed in Sparks on an own capture road with a parsed start request and no held act.
@@ -24,8 +27,9 @@ Receipt states (R1, R9, R24):
 - `retry`: transient drop failure on the first attempt; retried once on the next drain pass.
 - `not drained`: the POST's drain had too little time left; nothing ran and the same id may be sent again.
 
-A proof shows that a process of this login handed over a press of the served page, never that the owner made it:
-such a process can read the key and the page's token too. S13 must not take it alone as the owner's yes.
+A proof shows that a process of this login handed over a press of the served page (or an editor's act), never that
+the owner made it: such a process can read the key and the page's token, and write an act, too. S13 must not take it
+alone as the owner's yes.
 
 A `dropping` record is saved before each drop, so a drain killed in the middle is never run again.
 
@@ -74,6 +78,14 @@ PROOF_MAC_FIELDS = (
     "file_sha256", "drop_file", "drop_path_sha256", "held", "state", "tries",
 )
 PROOF_STATUSES = ("filed", "pending", "refused", "dropping")
+EDITOR_ROAD = "editor (attended)"   # a proof record's road where the editor's act was attended; plain `editor` where not
+EDITOR_ACT_VERSION = 1
+EDITOR_ACT_FIELDS = frozenset(("version", "id", "text", "at", "focused", "remote"))
+EDITOR_ACT_BYTES = 65536   # 4,000 characters, each a JSON escape pair at worst, with room
+EDITOR_ACT_FRESH = 120.0   # seconds from Enter in the text box to this process
+EDITOR_ID_RE = re.compile(r"editor-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+AGENT_MARKS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_CI", "AGY_SESSION_ID",
+               "AGY_CLI", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID", "GEMINI_CLI", "GEMINI_CLI_HOME")   # an agent's shell is no editor's
 
 
 def _num(v: Any) -> bool:
@@ -418,6 +430,9 @@ def verify_proof(record: Any, actions_file: Path) -> bool:
                 or not isinstance(record.get("origin"), str) or not URL_RE.match(record["origin"])
                 or not _num(record.get("received_at"))):
             return False
+    elif record.get("road") == EDITOR_ROAD and (
+            record.get("source") != "editor" or status != "filed" or not _num(record.get("received_at"))):
+        return False
     if status == "filed":
         if (not isinstance(record.get("drop_file"), str) or not record["drop_file"].strip()
                 or not isinstance(record.get("file_sha256"), str)
@@ -992,7 +1007,7 @@ def _save_unfiled_unlocked(
         ))
         return True
     except (OSError, durable.Unread) as exc:
-        print("helm act: %s idea proof not saved (%s)" % (status, type(exc).__name__), file=sys.stderr)
+        print("helm: %s idea proof not saved (%s)" % (status, type(exc).__name__), file=sys.stderr)
         return False
 
 
@@ -1217,8 +1232,109 @@ def drain_idea(
         return finish("refused", why="idea proof lock unavailable (%s)" % type(exc).__name__)
 
 
+def parse_editor_act(raw: bytes) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """`(act, None)` for the closed JSON object the extension's `regatta.idea` writes, else `(None, why)`."""
+    if len(raw) > EDITOR_ACT_BYTES:
+        return None, "editor act is too large"
+    try:
+        act = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None, "editor act is not JSON"
+    if not isinstance(act, dict) or set(act) != EDITOR_ACT_FIELDS:
+        return None, "editor act has other fields than this helm reads"
+    if type(act["version"]) is not int or act["version"] != EDITOR_ACT_VERSION:
+        return None, "editor act has a version this helm does not read"
+    if not isinstance(act["id"], str) or not EDITOR_ID_RE.fullmatch(act["id"]):
+        return None, "editor act has an invalid id"
+    at_ok = type(act["at"]) in (int, float) and 0 < act["at"] < 1e12   # NaN and an integer past a float fail it too
+    if not at_ok or type(act["focused"]) is not bool or type(act["remote"]) is not bool:
+        return None, "editor act has an invalid field"
+    return act, None
+
+
+def editor_unproven(act: Dict[str, Any], now: float, unattended: Optional[str]) -> Optional[str]:
+    """Why ACT is no attended evidence, or None. Such an act still files: its start word only asks."""
+    if unattended:
+        return "an unattended caller"
+    mark = next((n for n in AGENT_MARKS if os.environ.get(n)), None)
+    if mark:
+        return "an agent's shell (%s)" % mark
+    if act["remote"]:
+        return "a remote window"
+    if not act["focused"]:
+        return "a window without focus"
+    if not -1.0 <= now - act["at"] <= EDITOR_ACT_FRESH:
+        return "an act not of this moment"
+    return None
+
+
+def file_editor_act(
+    act: Dict[str, Any],
+    text: str,
+    actions_file: Path,
+    *,
+    config: Optional[str] = None,
+    course: Optional[str] = None,
+) -> Tuple[Dict[str, Any], int]:
+    """File one editor act and store its proof: `(receipt, exit code)`. An act's id is good for one drop, whatever came of it."""
+    now = time.time()
+    unatt = unattended_marker()
+    unproven = editor_unproven(act, now, unatt)
+    if unproven:
+        print("helm idea: no attended editor evidence (%s), so a start word only asks" % unproven, file=sys.stderr)
+    eid, text_sha = act["id"], _text_sha256(text)
+
+    def refused(why: str, rc: int = 2) -> Tuple[Dict[str, Any], int]:
+        return idea_receipt(None, "refused", why=why, road="editor", course=course), rc
+
+    try:
+        with _proofs_locked(actions_file):
+            try:
+                store = load_proofs(actions_file)
+            except (OSError, durable.Unread) as exc:
+                return refused("idea proof store unreadable (%s)" % _err_word(exc))
+            if eid in store["proofs"]:
+                return refused("this editor act was used before")
+            if not _save_unfiled_unlocked(actions_file, store, eid, "dropping", "editor", "editor", False,
+                                          {}, now, None, text_sha, "kept", 1):
+                return refused("not run: the capture record could not be saved")
+            clock = time.time()
+            sent = act["at"] if act["at"] <= clock else None   # however long the lock took: the words mean that moment
+            start, passed = _word_as_sent(text, sent, clock)
+            out, err, retryable = _run_drop(text, "editor", start=start, config=config)
+            drop_file, file_sha, path_sha = _read_dropped_file(out["path"]) if out else (None, None, None)
+            if err == DROP_UNKNOWN or (out and drop_file is None):
+                return idea_receipt(None, "kept", detail=DROP_UNKNOWN, road="editor", course=course), 0
+            if not out:
+                _save_unfiled_unlocked(actions_file, store, eid, "refused", "editor", "editor", False,
+                                       {}, now, None, text_sha, "refused", 1)
+                return refused(err or "sparks drop failed", 1 if retryable else 2)
+            source = str(out["source"])
+            proven = not unproven and source == "editor"
+            drop_start = out.get("start") if isinstance(out.get("start"), str) else None
+            state, detail, held, heard = classify_capture(text, source, drop_start, proven)
+            if heard and unproven and source == "editor" and state == "kept":
+                detail = "filed in Sparks; its start word only asks (%s) — nothing started" % unproven
+            if passed and state != "yours":
+                state, detail = "kept", "filed in Sparks; its start time has passed, so it only asks — nothing started"
+            try:
+                _save_proof_unlocked(actions_file, store, eid, lambda k: _make_proof_record(
+                    eid=eid, status="filed", road=EDITOR_ROAD if proven else "editor", source=source,
+                    token_verified=False, cap_meta={"received_at": act["at"]}, now=now, start=None,
+                    text_sha256=text_sha, file_sha256=file_sha, drop_file=drop_file, drop_path_sha256=path_sha,
+                    held=held, state=state, key=k,
+                ))
+            except (OSError, durable.Unread) as exc:
+                state = "yours" if state == "yours" else "kept"
+                detail = "filed in Sparks; capture proof not saved (%s), so it only asks" % _err_word(exc)
+            return idea_receipt(None, state, detail=detail, road=source, owner_steps=held, course=course), 0
+    except OSError as exc:
+        return refused("idea proof lock unavailable (%s)" % type(exc).__name__)
+
+
 def cli_idea(args: Any) -> int:
-    """`regatta helm idea "<text>" [--start WHEN] [--source cli|editor] [--config PATH] [--dry-run] [--json]`."""
+    """`regatta helm idea "<text>" [--start WHEN] [--source cli|editor] [--config PATH] [--dry-run] [--json]`,
+    or `regatta helm idea --editor-act [--config PATH] [--dry-run] [--json]` with the act on stdin."""
     as_json = bool(getattr(args, "json", False))
     dry_run = bool(getattr(args, "dry_run", False))
     course = _course_url()
@@ -1235,7 +1351,16 @@ def cli_idea(args: Any) -> int:
         return rc
 
     raw_text = getattr(args, "text", None)
-    if raw_text == "-" or (raw_text is None and not sys.stdin.isatty()):
+    raw_source = getattr(args, "source", None)
+    act: Optional[Dict[str, Any]] = None
+    if getattr(args, "editor_act", False):
+        act_err: Optional[str] = "--editor-act takes the act on stdin, with no text, --start or --source"
+        if raw_text is None and raw_source is None and getattr(args, "start", None) is None:
+            act, act_err = parse_editor_act(sys.stdin.buffer.read(EDITOR_ACT_BYTES + 1))
+        if act is None:
+            return emit(idea_receipt(None, "refused", why=act_err, course=course, dry_run=dry_run), 2)
+        raw_text, raw_source = act["text"], "editor"
+    elif raw_text == "-" or (raw_text is None and not sys.stdin.isatty()):
         try:
             raw_text = sys.stdin.read()
         except UnicodeDecodeError:
@@ -1249,7 +1374,6 @@ def cli_idea(args: Any) -> int:
     raw_config = getattr(args, "config", None)
     if raw_config is not None and (not isinstance(raw_config, str) or not raw_config.strip() or "\0" in raw_config):
         return emit(idea_receipt(None, "refused", why="invalid --config path", course=course, dry_run=dry_run), 2)
-    raw_source = getattr(args, "source", None)
     road = "cli" if raw_source is None else str(raw_source).strip().lower()
     if road not in CLI_ROADS:
         return emit(idea_receipt(
@@ -1257,6 +1381,9 @@ def cli_idea(args: Any) -> int:
             why="invalid --source %r (use cli or editor)" % (raw_source or ""),
             course=course, dry_run=dry_run,
         ), 2)
+    if act is not None and not dry_run:
+        import helm_render   # it imports this module
+        return emit(*file_editor_act(act, text, helm_render.state_actions_file(), config=raw_config, course=course))
     out, err, retryable = _run_drop(
         text, road, start=start_arg, config=raw_config, dry_run=dry_run,
     )
@@ -1268,10 +1395,12 @@ def cli_idea(args: Any) -> int:
         ), 1 if retryable else 2)
     drop_source = str(out["source"])
     drop_start = out.get("start") if isinstance(out.get("start"), str) else None
-    # Neither `cli` (rejected by backlog_ideas.start_state) nor unproven `editor` (S10 supplies
-    # attended editor provenance for S13) qualifies as a proven own capture yet; both settle to `kept`
-    # or `yours` and never `queued`.
-    state, detail, held, _ = classify_capture(text, drop_source, drop_start or start_arg, False)
+    # Neither `cli` (rejected by backlog_ideas.start_state) nor the bare label `editor` is a proven own
+    # capture: both settle to `kept` or `yours`, never `queued` (only file_editor_act's evidence is one).
+    # Only a dry run brings an act here. Its preview judges the words and the evidence, not the proof
+    # store, an id used before or a start time that has passed: file_editor_act alone reads those.
+    attended = act is not None and drop_source == "editor" and not editor_unproven(act, time.time(), unattended_marker())
+    state, detail, held, _ = classify_capture(text, drop_source, drop_start or start_arg, attended)
     if dry_run:
         detail = "dry-run: " + detail
     return emit(idea_receipt(

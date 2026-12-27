@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- idea-entry S10 (2026-12-27): the VS Code extension's `regatta.idea` ("New Idea…", in the palette and on the Board view)
+  asks for an idea in a text box and files it through `regatta helm idea --editor-act`, one JSON act on stdin. An act from a
+  focused local window, handed over within two minutes by no unattended caller and no agent's shell, leaves a proof record
+  with the road `editor (attended)`, bound to the act's id, text, time and dropped file, for idea-start S13; its start word
+  answers `queued`. Any other act files too, and only asks; `--source editor` alone still grants nothing. An act's id files
+  once. A text that was refused, or whose box closed, comes back in the next one; a second box takes over what the open one held; one whose outcome is unknown is never offered again. Running the CLI moved to
+  `vscode/src/cli.ts`. `tests/idea_capture_cases.py`, `vscode/src/test/idea.test.ts`.
 - `stalls.judge_after_cards` drops an `after-gone` card once the queue says its predecessor can land again
   (`after-revived`), and shows the predecessor's merged redo as evidence of its own (ev26-dead-waits, 2026-12-27).
 - zero-limits-split S1 (2026-12-26): the Engine room says `paused` for a host whose run cap is 0, with the runs still going

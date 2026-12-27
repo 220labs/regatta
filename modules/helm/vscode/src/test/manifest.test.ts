@@ -75,6 +75,12 @@ test('the published-board action shows only when helm answers and a board URL is
   assert.equal(palette.when, 'regatta.helm && regatta.boardUrl');
 });
 
+test('the idea command is offered in the palette and on the Board view once helm answers', () => {
+  const of = (menu: string) => pkg.contributes.menus[menu].find((m: { command: string }) => m.command === 'regatta.idea');
+  assert.equal(of('commandPalette')?.when, 'regatta.helm');
+  assert.equal(of('view/title')?.when, 'view == regatta.board && regatta.helm');
+});
+
 test("the board's empty welcome says what the view's message says beside the link row", () => {
   const w = pkg.contributes.viewsWelcome.find((v: { when: string }) => v.when === "regatta.boardStatus == 'empty'");
   assert.ok(w, 'an empty-board welcome');

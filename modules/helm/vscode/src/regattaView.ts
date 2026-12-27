@@ -5,10 +5,12 @@
 // Board view's welcome can say how to add it. Moved from Sheepfold's src/regattaView.ts (2026-11-02).
 
 import * as vscode from 'vscode';
-import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { CliError, run, timedOut } from './cli';
+import { Entered, IDEA_ARGS, IDEA_ENV, IDEA_TIMEOUT_MS, IdeaOutcome, editorAct, ideaCommand, ideaOutcome, ideaProblem } from './idea';
 import { expandHome, firstLine, moreLabel } from './util';
 import {
   BOARD_CLI_EVERY_MS,
@@ -92,36 +94,6 @@ function helmEnv(): Record<string, string> | undefined {
   return dir ? { PLAN_CACHE_DIR: dir } : undefined;
 }
 
-/** A CLI that failed; `timedOut`: it was killed at its timeout, so its answer is unknown, not no. */
-class CliError extends Error {
-  constructor(
-    message: string,
-    readonly timedOut: boolean,
-    /** The program itself is gone (a moved clone, a removed worktree): it is looked up again. */
-    readonly gone = false,
-  ) {
-    super(message);
-  }
-}
-
-const timedOut = (e: unknown) => e instanceof CliError && e.timedOut;
-
-/**
- * Run a CLI. On Windows a `.cmd` shim runs only through a shell, the program quoted (as Sheepfold
- * runs the spacesheep CLI). `env`: variables added to this process's own.
- */
-function run(program: string, args: readonly string[], timeout: number, env?: Record<string, string>): Promise<string> {
-  const win = process.platform === 'win32';
-  const command = win ? [`"${program.replace(/"/g, '')}"`, ...args.map((a) => `"${a.replace(/"/g, '')}"`)].join(' ') : program;
-  return new Promise((resolve, reject) => {
-    const opts = { timeout, maxBuffer: 32 * 1024 * 1024, windowsHide: true, shell: win, env: env ? { ...process.env, ...env } : undefined };
-    execFile(command, win ? [] : [...args], opts, (err, stdout, stderr) => {
-      if (err) reject(new CliError(firstLine(String(stderr)) || err.message, err.killed === true, (err as NodeJS.ErrnoException).code === 'ENOENT'));
-      else resolve(String(stdout));
-    });
-  });
-}
-
 function configDir(): string {
   return process.env.REGATTA_CONFIG ? expandHome(process.env.REGATTA_CONFIG, os.homedir()) : path.join(os.homedir(), '.config', 'regatta');
 }
@@ -203,11 +175,12 @@ class Regatta {
     }
   }
 
-  async run(args: readonly string[], timeout: number, env?: Record<string, string>): Promise<string> {
+  /** `input`: what the program reads on stdin. */
+  async run(args: readonly string[], timeout: number, env?: Record<string, string>, input?: string): Promise<string> {
     const p = await this.find();
-    if (!p) throw new CliError(this.missingWhy(), this.uncertain);
+    if (!p) throw new CliError(this.missingWhy(), this.uncertain, false, { ran: false });
     try {
-      return await run(p, args, timeout, env);
+      return await run(p, args, timeout, env, input);
     } catch (e) {
       if (e instanceof CliError && e.gone) this.forget();
       throw e;
@@ -726,6 +699,8 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
 
   let hasHelm = false;
   let hasNavigator = false;
+  // The last look at helm timed out, whatever the navigator answered: not an answer about helm.
+  let helmUnsure = false;
   // What the Board view's welcome says before helm answers: `looking`, `missing` (no CLI),
   // `noModules` (a CLI with neither helm nor the navigator), then `helm`, or `navigator` alone.
   let found: 'looking' | 'missing' | 'noModules' | 'helm' | 'navigator' = 'looking';
@@ -767,7 +742,7 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
       }
       clearTimeout(retryTimer);
       retryDelay = 30_000;
-      hasHelm = hasNavigator = false;
+      hasHelm = hasNavigator = helmUnsure = false;
       found = 'missing';
     } else {
       let unsure = false;
@@ -775,6 +750,7 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
         if (!full && had) return true;
         const answer = await regatta.has(module);
         unsure ||= answer === null;
+        if (module === 'helm') helmUnsure = answer === null;
         return answer ?? had;
       };
       [hasHelm, hasNavigator] = await Promise.all([ask('helm', hasHelm), ask('navigator', hasNavigator)]);
@@ -971,6 +947,62 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
     }
   };
 
+  // `regatta.idea`: a text box, then `regatta helm idea` (ideaCommand). No log line carries an idea's words.
+  const fileIdea = async ({ text, nowMs, focused }: Entered): Promise<IdeaOutcome> => {
+    const act = editorAct(text, {
+      uuid: randomUUID(),
+      nowMs,
+      focused,
+      remote: vscode.env.remoteName !== undefined,
+    });
+    const filing = regatta.run(IDEA_ARGS, IDEA_TIMEOUT_MS, IDEA_ENV, JSON.stringify(act)).then(
+      (out) => ideaOutcome(out, null),
+      // Any other error came before a program was started (a setting that is no text).
+      (e) => (e instanceof CliError ? ideaOutcome(e.stdout, e) : ideaOutcome('', { message: e instanceof Error ? e.message : String(e), ran: false, code: null })),
+    );
+    const got = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Filing the idea' }, () => filing);
+    deps.log()?.info(`idea: filed ${got.filed}${got.why ? ` (${got.why})` : ''}`);
+    return got;
+  };
+  const newIdea = ideaCommand({
+    // createInputBox: showInputBox hears a change only 100 ms after it, and not at all once it closes.
+    box: (value, typed, accepted) =>
+      new Promise((resolve) => {
+        const box = vscode.window.createInputBox();
+        box.title = 'New idea';
+        box.prompt = 'Enter files it in Sparks as it stands here. A box that closes keeps its text for the next one.';
+        box.placeholder = 'What should exist?';
+        box.ignoreFocusOut = true;
+        box.value = value;
+        let taken: Entered | undefined;
+        const judge = (text: string) => {
+          typed(text);
+          box.validationMessage = ideaProblem(text) ?? undefined;
+        };
+        box.onDidChangeValue(judge);
+        box.onDidAccept(() => {
+          if (ideaProblem(box.value)) return;
+          // Read here: by the time the box has closed, the focus may have moved on.
+          taken = { text: box.value, nowMs: Date.now(), focused: vscode.window.state.focused };
+          accepted();
+          box.hide();
+        });
+        box.onDidHide(() => {
+          resolve(taken);
+          box.dispose();
+        });
+        judge(value);
+        box.show();
+      }),
+    file: fileIdea,
+    say: async (kind, message, button) => {
+      const show = kind === 'info' ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
+      return (await show(message, ...(button ? [button] : []))) !== undefined;
+    },
+    openPage: (url) => deps.openPage(url),
+    copy: async (text) => vscode.env.clipboard.writeText(text),
+  });
+
   context.subscriptions.push(
     boardView,
     meetingsView,
@@ -1024,6 +1056,13 @@ export function activateRegatta(context: vscode.ExtensionContext, deps: RegattaD
       const url = effectiveBoardUrl(board.board, readBoardUrlFile());
       if (url !== board.publishedUrl) board.relayout();
       if (url) await openLink({ kind: 'web', url });
+    }),
+    // No argument is taken: only what is typed in the box is filed.
+    vscode.commands.registerCommand('regatta.idea', async () => {
+      if (hasHelm) await newIdea();
+      // A key binding reaches this before the first look ends, or after one that timed out: not an answer.
+      else if (found === 'looking' || regatta.uncertain || helmUnsure) void vscode.window.showInformationMessage('Still looking for the regatta CLI. Try again in a moment.');
+      else void vscode.window.showInformationMessage('Filing an idea needs the regatta CLI with helm, which was not found here.');
     }),
     vscode.commands.registerCommand('regatta.board.refresh', async () => {
       if (!hasHelm) return;

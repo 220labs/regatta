@@ -118,6 +118,12 @@
         "category": "Regatta"
       },
       {
+        "command": "regatta.idea",
+        "title": "New Idea…",
+        "category": "Regatta",
+        "icon": "$(lightbulb)"
+      },
+      {
         "command": "regatta.board.openPublished",
         "title": "Board on spacesheep",
         "category": "Regatta",
@@ -185,6 +191,11 @@
     "menus": {
       "view/title": [
         {
+          "command": "regatta.idea",
+          "when": "view == regatta.board && regatta.helm",
+          "group": "navigation@0"
+        },
+        {
           "command": "regatta.board.openPublished",
           "when": "view == regatta.board && regatta.helm && regatta.boardUrl",
           "group": "navigation@1"
@@ -243,6 +254,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "regatta.idea",
+          "when": "regatta.helm"
+        },
         {
           "command": "regatta.add",
           "when": "!regatta.found"
