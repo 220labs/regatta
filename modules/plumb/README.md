@@ -127,6 +127,11 @@ unpriced provider, missing cut or missing put stays unknown, with counts beside
 each figure. The study's skipper remainder is split over all branches managed
 by that session, including branches not yet landed.
 
+`trim collect` also files, in the same weekly files, what it read of each start, review, finish, pull request and day of
+usage (`family`, `family-fact` and `family-seal` rows; `lib/families.py`). No verb prints them yet, and no count includes
+them. A session a confidential scope holds is taken out of every week, as is what names a landing kept nameless, and a seal,
+which is a digest and names nothing, keeps an old copy of the file from restoring it.
+
 Under the Scorecard, `trim report` says how many drawn arms that did not start their build the queue's sweep drew again,
 by cause and by arms (wharf-runs' `dispatch-queue rotation redraws`, the last 14 days of the whole fleet's queue, as this
 host last fetched it): those assignments are not random. A queue that does not read, or a wharf-runs without the verb, is `not read here`, never a

@@ -23,6 +23,13 @@
   stays dry, and the same line again delivers it with the counts as published, once.
 - `day-report` (ship-at S6, 2026-12-27): `_HOST_RXS` now extracts the host from `ship-at-failed` Queue cards (`a scheduled ship failed on <host>` / `scheduled ship fire stopped on <host>`) so prior reports naming an unread host are withheld (`tests/day_report_cases.py`).
 - park-wakes-redo S11 (2026-12-27): the step report no longer reads the queue's own end of a park as a wake.
+- `trim collect` keeps the work families' facts (work-sizing S13, `lib/families.py`): `family`, `family-fact` and `family-seal` rows in
+  the same weekly files hold every start, review, finish, pull request and day of usage it read, merged by set union, so a run
+  record that expires or an id that comes later loses and doubles nothing. `read_ledger(facts=True)` and `families.ledger` hand them
+  out; every other reader, count and report is as it was. A session a confidential scope holds leaves every week, and so do a pull
+  request whose landing is redacted and all that names it (number, branch, commits), and a seal (a digest) keeps an old copy
+  from bringing them back. A checkout elsewhere that only shares the repo's name gives none, and a source read in part claims
+  no coverage (`tests/trim_family_store.py`).
 - `lib/families.py` (work-sizing S12): pure observation readers, canonical set-union evidence merge and start projections
   (`evidence`, `merge_evidence`, `merge_intervals`, `run_obs`, `rotation_obs`, `usage_obs`, `loop_row`, `fix_link_obs`,
   `finish_row`, `pr_obs`, `proof_obs`, `read_run_files`, `read_usage_files`, `project_start`, `start`, `minutes`, `spend`,
