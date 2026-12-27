@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- dispatch-empty-needs (2026-12-27): a vendor pre-flight that fails on a Mac falls back to Claude again for a brief with no
+  needs, under `draw-override` `claude` and, with no override, for a `principal-worker`. bash 3.2 dropped the empty `--needs ""` inside `${oclass:+…}`, so `buildercoin
+  override` failed to parse and the run waited on its vendor; the flags are now one word each (`tests/test_builder_coin.sh`).
 - park-wakes-redo S46 (2026-12-27): `bin/ci_profile.py` names the two shards a CI comparison may judge,
   `wharf-runs-jobs` and `wharf-runs-landing`, each by a review of its own: the exact command, the members in lane order,
   one digest over all they could read (`modules/` whole and the root's names, but for paths named as unread with a reason), and why each

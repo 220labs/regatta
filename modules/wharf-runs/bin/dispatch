@@ -8489,7 +8489,7 @@ run_vendor() {
   # review-vendors: a vendor landing review round waits on its vendor road even when draw-override is claude (R2),
   # unless Claude is explicitly needed (e.g. stored_vendor waiting answers or confidential-scope branch).
   if [ "$vrc" = 3 ] && [ -z "$claude_only${vendor_cancel_why:-}" ] \
-      && { [ "$(python3 "$here/bin/buildercoin.py" override ${oclass:+--brief-class "$oclass" --repo "${repo:-}" --needs "${needs:-}" --here "${self_host:-}"} --why "$why" 2>/dev/null)" != claude ] \
+      && { [ "$(python3 "$here/bin/buildercoin.py" override ${oclass:+--brief-class="$oclass" --repo="${repo:-}" --needs="${needs:-}" --here="${self_host:-}"} --why "$why" 2>/dev/null)" != claude ] \
            || { [ -n "${brief:-}" ] && [ -f "$brief" ] && { landing_brief "$brief"; [ "$?" != 1 ]; }; }; }; then
     # a draw stands (buildercoin's OVERRIDE_KEY): a failed pre-flight waits for its vendor, never a Claude run in its place.
     # Not an arm call 1 cancelled for waiting answers (S7): only a Claude run applies them, so waiting would wait for ever.

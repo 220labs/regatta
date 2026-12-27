@@ -27888,8 +27888,8 @@ python3() {
       printf '%s\n' "$WHY" >&2; return "$PREFLIGHT_RC";;
     "$here/bin/buildercoin.py") case "$2" in fallback) printf '%s\n' opus-high:3:2099-01-01:0;;
        arm) printf '%s\n' 'gpt-6.1-sol xhigh gpt-big:3:2099-01-01:0 {}';;
-      *) case " $* " in *" --brief-class principal-worker --repo /repo --needs agy,mac --here laptop "*"$PEER") printf '%s\n' none;;
-           *" --brief-class principal-worker "*) printf '%s\n' claude;; *) printf '%s\n' "${OVERRIDE:-none}";; esac;; esac;;
+      *) case " $* " in *" --brief-class=principal-worker --repo=/repo --needs=agy,mac --here=laptop "*"$PEER") printf '%s\n' none;;
+           *" --brief-class=principal-worker "*) printf '%s\n' claude;; *) printf '%s\n' "${OVERRIDE:-none}";; esac;; esac;;
     "$Q") printf 'QUEUE:%s\nQUEUE_ARGS:%s\n' "$2" "$*"; return "$FALLBACK_RC";;
     *) exit 97;;
   esac
@@ -27940,6 +27940,13 @@ vendor_pending() { [ -n "$harness$arm_word" ]; }
         self.assertTrue(call.endswith(" --preflight --coin ref=fixture-ref"), call)
         self.assertIn("QUEUE:vendor-fallback", r.stdout)
         self.assertNotIn("refused-for-good", r.stdout)
+
+    def test_the_override_question_passes_each_flag_as_one_word(self):
+        # macOS's bash 3.2 drops an empty quoted word inside `${oclass:+…}`, so `--needs ""` lost its value there and the
+        # call failed unseen; bash 5 keeps the word, so only the text shows it here (issue [bash32-empty-needs])
+        flags = re.search(r'override \$\{oclass:\+(.*?)\} --why', self.fire_source).group(1)
+        self.assertEqual(re.findall(r'--([a-z-]+)="', flags), ["brief-class", "repo", "needs", "here"], flags)
+        self.assertNotRegex(flags, r'--[a-z-]+ ')
 
     def judged_words(self, cases):
         words = []
