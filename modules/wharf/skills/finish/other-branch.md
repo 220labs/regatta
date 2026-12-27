@@ -24,7 +24,9 @@ session is not on:
 
 1. `pickup open '<branch>' --here` — the branch's worktree
    (from origin when that is the only copy), `.env` linked, a fast-forward, a stale lock
-   released, and the context bundle. It refuses a launched branch. When it prints a ⚠ — the
+   released, and the context bundle. `--here` does not refuse a launched branch: run
+   `pickup show '<branch>'` first, and where it says `already on main`, stop: nothing is left to
+   finish. When `open` prints a ⚠ — the
    branch's session is still running, here or on the other machine; files there are not on
    origin; a divergence — stop, report it with the end-session line it printed, and go no
    further: finishing under a live writer rewrites its history. One kind of line is exempt, up to three

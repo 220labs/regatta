@@ -3,7 +3,8 @@
 ## Unreleased
 
 - `/finish <branch>` reads and reports `pickup open`'s `⚠ named by <branch> (<file>:<line>)` and goes on; every other ⚠
-  still stops it (pickup-named-by-redo S3, `skills/finish/other-branch.md`).
+  still stops it (pickup-named-by-redo S3, `skills/finish/other-branch.md`). It reads `pickup show` first for a
+  launched branch, which `open --here` does not refuse, though the skill said it did.
 - `review-gate plan` and `merge` take `--as DIR` (early-redesign S22): where `--repo` is a copy of the build in DIR, DIR's brief,
   project and primary checkout decide the principal rule, the launcher's gates and the project's tiers. The log line keeps the copy's name.
 - `review-gate`: listing a brand-new file in `.helloworld/allowlist.txt` no longer forces the top review tier
