@@ -2067,8 +2067,9 @@ def judge_launches(host, live_branches, now, asked=frozenset(), queued=None, que
 # ---------------------------------------------------------------------------- plans (S7)
 
 # dispatch-queue S9: the queue's cards for a step that waits on an --after predecessor which will not land by
-# itself (after-gone: archived, or deleted from origin, unlanded) or past the queue's bound (after-overdue)
+# itself (after-gone: archived, deleted from origin, or cancelled or closed with nothing left to land it) or past the queue's bound (after-overdue)
 AFTER_CARDS = ("after-gone", "after-overdue")
+AFTER_REVIVED = "after-revived"   # the queue's line that withdraws an after-gone card: that predecessor can land again
 AFTER_CARD_DAYS = 7
 
 
@@ -2092,7 +2093,7 @@ def judge_after_cards(host, now, queued=None):
     try:
         with queue_log().open(errors="replace") as fh:   # the whole log, as judge_stuck_cards: a card is written once, and
             for line in fh:                              # the park pass logs a line a park at every sweep
-                if not any('"%s"' % c in line for c in AFTER_CARDS):
+                if not any('"%s"' % c in line for c in AFTER_CARDS + (AFTER_REVIVED,)):
                     continue
                 try:
                     e = json.loads(line)
@@ -2100,6 +2101,8 @@ def judge_after_cards(host, now, queued=None):
                     continue
                 if isinstance(e, dict) and e.get("event") == "card" and e.get("card") in AFTER_CARDS and e.get("after") and e.get("key"):
                     last[(e["key"], e["after"])] = e
+                elif isinstance(e, dict) and e.get("event") == AFTER_REVIVED and e.get("after") and e.get("key"):
+                    last.pop((e["key"], e["after"]), None)
     except OSError:
         return []
     by_qid = None
@@ -2128,7 +2131,8 @@ def judge_after_cards(host, now, queued=None):
                  "scoped": bool(ent.get("scoped") or str(k).startswith(("local=", "scope=")))}
         if str(k).startswith(("local=", "scope=")):
             extra["guarded"] = True
-        out.append(_stall("S6", host, st, None, rule, ["step %s" % br, "after %s" % pred, str(e.get("why") or "")[:TEXT_LINE]],
+        out.append(_stall("S6", host, st, None, rule, ["step %s" % br, "after %s" % pred, str(e.get("why") or "")[:TEXT_LINE]]
+                          + (["its redo %s merged" % e["redo"]] if isinstance(e.get("redo"), str) else []),
                           now, at, key=[host, k, pred], key_kind="after", predecessor=pred, **extra))
     return out
 

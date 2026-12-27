@@ -14,6 +14,7 @@
   `max_pct`, `inconclusive`, `why`, `observed`, `follow_until`) and populates `goals.G1_clean_48h_pct` and
   `goals.G1_inconclusive`, marking G1 inconclusive on immature follow-up (under 49 h past `until`: a merge is logged some minutes late), incomplete coverage or > 2 % unplaced captured
   moves (including lines kept without an unplaceable `cohort.repo`) over `[since, until + 49 h)`, fewer than 20 steps, or unknowns bracketing 70 % or 85 %.
+- `day-report` reads the host from the queue's `queue-host-off` card too (ev26-dead-waits, 2026-12-27).
 - `step-report --write-limit --scope NAME --rollout T --since T` (queue-root-cause S24, `lib/step_publish.py`) publishes the
   fortnight's `pass` or `fail` as that scope's `wharf-runs/tug-s1`, through `dispatch-queue tug publish` alone. A person's own
   call: any mark of a job refuses it, its `--dry-run` too. `unread` publishes nothing, and so does a window that is not 14 days, opened before

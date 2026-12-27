@@ -642,7 +642,7 @@ HOST_FAIL_CAP = 3
 # the cards that end an entry with nothing run (and a landing's that waits for room): each reaches the logbook too (helm/logbook-repo), not only this
 # host's queue.jsonl, which only this host's own stall pass reads
 LOGBOOK_CARDS = ("queue-failed", "queue-host-failed", "queue-not-queued", "queue-kept", "queue-parked", "queue-diverged", "queue-host-silent",
-                 "queue-no-room")   # S3/S5: R15's, R18's; work held for reconciliation
+                 "queue-no-room", "queue-host-off")   # S3/S5: R15's, R18's; work held for reconciliation
 # S12 (pins only where required): an entry that only *prefers* a host (`--on HOST|here`, a live run's --next) is
 # that host's alone for this long after its put, unless that host says it cannot take it (prefer_off: its claim
 # found no room; or its fire-time refusal, refused_by); then, or after it, any eligible host with room claims it.
@@ -1343,6 +1343,7 @@ def _clone_run(cmd, input=None, text=True, timeout=60):
 DOWN_S = 60    # a home that did not answer is down for this long, in this process only
 _DOWN = {}      # url -> (monotonic, why): every Fleet of one process waited out the fetch timeout again
                 # (stores() builds a new one per call; the third review's item 13)
+_UNFETCHED = set()   # down_key of each store whose last fetch in this process did not finish (home down, clone busy)
 FRESH_S = 5     # a CAS round's own entries stand in for a fetch this long, in this process only
 _FRESH = {}     # url -> (monotonic, entries JSON, retirement register JSON)
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -1678,6 +1679,7 @@ class Fleet:
         # SIGNALS: every host's waiting signal too, into self.waiting (queue-start-first)
         # LOCAL bounds the steps that ask no network and once had no bound of the caller's; a strict read lowers it.
         self.waiting = {}
+        _UNFETCHED.add(self.down_key())
         # 30 s, not a minute: a fetch of one small ref answers in a second or two, and a hanging home cost an
         # enqueue its whole timeout (once: _DOWN; the first review's item 10)
         down = _DOWN.get(self.down_key())
@@ -1716,10 +1718,12 @@ class Fleet:
                     self.offline = why
                     raise TipUnread("the fetched ref %s did not verify (%s)" % (self.ref, why))
                 self.offline = None
+                _UNFETCHED.discard(self.down_key())
                 return sha
             if "couldn't find remote ref" in r.stderr.lower():
                 self.git("update-ref", "-d", self.ref, timeout=local)
                 self.offline = None
+                _UNFETCHED.discard(self.down_key())
                 return ""
         self.offline = (r.stderr.strip().splitlines() or ["git fetch exit %d" % r.returncode])[-1][:200]
         _DOWN[self.down_key()] = (time.monotonic(), self.offline)
@@ -17352,6 +17356,146 @@ def switch_still(name, lanes, rows, bad):
     return "; still held: " + "; ".join(held) if held else ""
 
 
+def switch_before(name, lanes, rows, bad):
+    """The switches an off of NAME's LANES found, for what it newly strands: NAME's own torn entry held nothing a card
+    said, and a torn builder row of it held the lanes this off leaves (their own off says those)."""
+    torn = {n for n in bad if name in (n, switch_base(n))}
+    return {"rows": dict(rows, **{n: {"off": [x for x in LANES if x not in lanes]} for n in torn if n != name}),
+            "bad": bad - torn, "unreadable": None}
+
+
+def switch_pins(name, view, before=None):
+    """What host NAME's switch strands by VIEW: ([(qid, entry)] of the open fleet's queued and parked (ledger_state: a
+    relayed one, and an end that did not launch, too) entries pinned to
+    NAME or to a builder row of it, on a lane the switch holds; how many more a scope's or this host's own store holds,
+    counted and never named; the stores that did not read). BEFORE: another view, whose own holds are left out."""
+    reg, torn = common.read_registry()
+    named, more, unread = [], 0, ["the scope registry"] if torn else []   # torn, it lists no scope's store
+    for s in stores(reg or {}):
+        try:
+            entries, off = s.view()
+        except (Torn, Unreachable):
+            unread.append(s.name)
+            continue
+        if off:
+            unread.append(s.name)
+        for k, e in sorted(entries.items()):
+            pin = _low(e.get("host")) if not entry_done(e) and ledger_state(e) in ("queued", PARKED) else ""
+            if not pin or name not in (pin, switch_base(pin)) or not switch_off(pin, switch_lane(e), view) \
+                    or before and switch_off(pin, switch_lane(e), before):
+                continue
+            if open_fleet(s):
+                named.append(("%s:%s" % (s.name, k), e))
+            else:
+                more += 1
+    return named, more, unread
+
+
+def repo_arg(word):
+    """An entry's repo WORD as a command's --repo takes it on any host: under this home by `~`, else its path."""
+    p, top = str(repo_path(word)), str(Path.home()) + "/"
+    return "~/" + shlex.quote(p[len(top):]) if p.startswith(top) else shlex.quote(p)
+
+
+def pin_lift(qid, e):
+    """The command that lifts entry E's pin, as cmd_repin takes it: `repin … any` for a queued build's typed or login
+    pin; every other pin (a finish's, a held worktree's, a parked job's) goes only with the job: a built one by its
+    landing (built_park_road), a relayed one once its question is answered."""
+    repo = " --repo %s" % repo_arg(e["repo"]) if isinstance(e.get("repo"), str) and e["repo"] else ""   # dispatch's default is one repo's
+    cancel = "dispatch %s --cancel%s" % (e.get("branch") or "<branch>", repo)
+    if e.get("state") == "queued" and e.get("kind") != FINISH and e.get("pin_kind") in ("typed", "login") \
+            and not e.get("running_on") and not str(e.get("pinned_why") or "").startswith("diverged work:"):
+        return "dispatch-queue repin %s any" % qid
+    # a worktree's own pin says what that host holds and origin may lack: cancelled as it stands, that work stays behind
+    held = " (%s: push or reconcile that there first)" % str(e["pinned_why"])[:120] if e.get("pinned_why") and (
+        not e.get("pin_kind") or str(e["pinned_why"]).startswith("diverged work:")) else ""
+    if e.get("state") == RELAYED:
+        return "answer the question it relayed, then lift the queued step's pin; %s drops the question%s" % (cancel, held)
+    if shown_built(e) or built_park(e):
+        return built_park_road(e) + held
+    return "%s, then %s%s" % (cancel, "/finish it again elsewhere" if e.get("kind") == FINISH else "dispatch it again" + (" with" + repo if repo else ""), held)
+
+
+HOST_OFF_OWED = "host-off-owed.json"   # {host: its off's mark}: a queue-host-off card not filed yet (host_off_card)
+
+
+def host_off_card(name, view, before, mark):
+    """File the one card for what host NAME's switch newly strands (BEFORE: the switches the off found; None: all it
+    holds), under MARK, its off's own. One the logbook did not take, or nothing found while a queue did not read afresh,
+    stays owed on this host: the next off of NAME here, or this host's sweep (host_off_owed), files it, the logbook alone
+    asked again (one card line in queue.jsonl a mark). A queue unread
+    beside entries that were found is said on the card, which this host alone then closes. True once none is owed."""
+    new, hidden, unread = switch_pins(name, view, before)
+    filed = bool(new or hidden or not unread)
+    if new or hidden:
+        said = ["%s (%s): %s" % (e.get("branch") or qid, e.get("state"), pin_lift(qid, e)) for qid, e in new]
+        why = "%s was switched off and %d queued or parked entr%s pinned to it: %s" % (
+            name, len(new) + hidden, "y is" if len(new) + hidden == 1 else "ies are",
+            "; ".join(said[:10] + (["%d more in the fleet's queue" % (len(said) - 10)] if len(said) > 10 else [])
+                      + (["%d in a scope's or a host's own queue" % hidden] if hidden else [])
+                      + (["%d of the queues did not read, so there may be more" % len(unread)] if unread else [])))
+        kind, qid = "queue-host-off", "host:%s" % name
+        about = {"running_on": name, "repo": "", "repos": sorted({str(e.get("repo") or "") for _, e in new} - {""}),
+                 "branch": "", "hidden": bool(hidden or unread)}
+        said_once = cards_seen().get("%s#%s" % (qid, kind)) == "%s %s" % (kind, mark)
+        filed = (logbook_card(kind, qid, about, why) if said_once else card(kind, qid, about, why, mark=mark, say=False)) is not False
+    _jupdate(HOST_OFF_OWED, lambda d: d.pop(name, None) if filed else d.__setitem__(name, mark))
+    return filed
+
+
+def host_off_owed():
+    """The sweep's retry of each queue-host-off card owed here; a host switched on since owes none (nothing is stranded)."""
+    try:
+        for name, mark in sorted(_jread(HOST_OFF_OWED).items()):
+            v = switch_look()
+            if v["unreadable"] or v["offline"]:
+                continue
+            if any(switch_off(n, x, v) for n in {name} | {n for n in set(v["rows"]) | v["bad"] if switch_base(n) == name} for x in LANES):
+                host_off_card(name, v, None, str(mark))
+            else:   # on again, whatever its queues say: a later off owes its own
+                _jupdate(HOST_OFF_OWED, lambda d, n=name, m=mark: d.pop(n, None) if d.get(n) == m else None)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except an owed card never stops a sweep
+        event("host-off-unread", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:160]))
+
+
+def switch_look():
+    """The lane switches as fetched now, never left as the view the claim after this pass judges lanes by (sweep_seat's rule)."""
+    kept = _SWITCH.pop("v", None)
+    try:
+        return switch_view()
+    finally:
+        _SWITCH.pop("v", None)
+        if kept is not None:
+            _SWITCH["v"] = kept
+
+
+def switch_stranded(name, view, before=None, mark=None):
+    """Print what NAME's switch strands and, given MARK (this off's own commit), file one card for all this off newly
+    stranded (BEFORE: the switches it found). An off that changed nothing files only a card still owed. The pins stay
+    as they are, and nothing here undoes the off: a read or a card that fails says so and no more."""
+    try:
+        owed = _jread(HOST_OFF_OWED).get(name)
+        if mark:   # owed before a queue is read: an off cut short here is filed by the next one, or the sweep
+            _jupdate(HOST_OFF_OWED, lambda d: d.__setitem__(name, mark))
+        named, more, unread = switch_pins(name, view)
+        rows = ["%s (%s%s, %s): %s" % (qid, e.get("state"), " finish" if e.get("kind") == FINISH else "",
+                                       "pinned to %s" % _low(e.get("host")), pin_lift(qid, e)) for qid, e in named]
+        if rows or more:
+            print("%d queued or parked entr%s pinned to %s and wait%s for it:" % (
+                len(rows) + more, "y is" if len(rows) + more == 1 else "ies are", name, "s" if len(rows) + more == 1 else ""))
+            for r in rows:
+                print("  " + r)
+            if more:
+                print("  %d in a scope's or this host's own queue: cancel and dispatch again there" % more)
+        if unread:
+            print("  %d of the queues did not read afresh: more entries may be pinned to %s" % (len(unread), name))
+        if mark or owed:
+            host_off_card(name, view, None if owed else before, mark or str(owed))
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the switch is written: what it strands is said beside it
+        print("could not tell what is pinned to %s (%s: %s)" % (name, type(x).__name__, str(x)[:160]))
+        event("host-off-unread", name=name, host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:160]))
+
+
 def cmd_switch(a, ctx):
     """`switch [list] [--json]` | `switch on|off [NAME] [--lane builds|finishes] [--why TEXT]`: the lane switches
     (dispatch host). NAME defaults to this host. Exit 0 written or unchanged, 2 refused, 4 unreadable, 6 not written."""
@@ -17420,6 +17564,7 @@ def cmd_switch(a, ctx):
                         add.append(x)
             if not add and name not in bad and not note:
                 print("%s: already off (%s)" % (name, ", ".join(x for x in LANES if x in have)))
+                switch_stranded(name, {"rows": rows, "bad": bad, "unreadable": None})
                 return 0
             who.update({x: dict(me) for x in add})
             new.pop(keyof(name), None)
@@ -17470,6 +17615,10 @@ def cmd_switch(a, ctx):
             nrows, nbad = switch_rows(new)
             print("%s: %s (%s)%s" % (name, verb, ", ".join(lanes), switch_still(name, lanes, nrows, nbad) if verb == "on"
                                      else "; a run already going finishes"))
+            if verb == "off":
+                # a torn file held every host before this word, and a torn entry NAME or its row: no card said so, so all of NAME's is new
+                switch_stranded(name, {"rows": nrows, "bad": nbad, "unreadable": None},
+                                None if note else switch_before(name, lanes, rows, bad), commit)
             return 0
         last = text
         if st in ("down", "refused"):
@@ -20068,7 +20217,8 @@ def after_holds(qid, e, t=None, cached=False, quiet=False):
     (after-seen.json: the live tip with its fork while main lacks it). A `landed` verdict is confirmed against
     current origin before it is kept there, by entry and predecessor, and never judged again. A moved tip refreshes
     the shared snapshot and is judged once more; an unanswered origin or another move holds.
-    Could-not-tell holds. A predecessor archived or deleted unlanded (`gone`), or one still waiting past
+    Could-not-tell holds. A predecessor archived or deleted unlanded (`gone`), one that waits on origin while nothing is
+    left to land it (after_dead: cancelled, or its PR closed unmerged; `gone` too), or one still waiting past
     AFTER_BOUND, files one card naming both branches (helm's stalls read it); the entry stays queued either way.
     The word returned names every predecessor that holds, `after <branch>: <verdict> <why>`, joined by `; `.
     QUIET files no card: a host that may not claim E asks too (after_clear_op). A card it owed is noted beside the kept
@@ -20090,11 +20240,10 @@ def after_holds(qid, e, t=None, cached=False, quiet=False):
     holds, news, proved, owed = [], {}, {}, []
     for a in after:
         lab = after_label(a)
-        # a predecessor in another repo (REPO:BRANCH) is judged in that repo's clone here, its sightings kept under it
-        sk = "%s %s" % (a.get("repo") or e.get("repo"), a["branch"])
+        sk = "%s %s" % (a.get("repo") or e.get("repo"), a["branch"])   # one in another repo is judged and kept under that repo's
         pk = "landed %s %s" % (e.get("id") or qid, lab)
         if seen.get(pk):
-            continue
+            continue   # landed
         sights = ([{"sha": a["seen"], "fork": a.get("fork") or ""}] if a.get("work") and a.get("seen") else []) + \
             [x for x in (seen.get(sk) or []) if isinstance(x, dict)]
         noclone = False
@@ -20134,16 +20283,16 @@ def after_holds(qid, e, t=None, cached=False, quiet=False):
             news[sk] = new
         if v == "landed":
             proved[pk] = [why, t]
+            after_revived(qid, e, lab)   # a card of its earlier end says nothing now
             continue
+        dead = v == "waiting" and after_dead(qid, e, lab, a["branch"], prepo, lm, quiet)
+        v, why = ("gone", dead) if dead else (v, why)
         if quiet:
             if v == "gone" or t - int(e.get("queued_at") or t) >= AFTER_BOUND:
                 owed.append(lab)
         elif v == "gone":
-            card("after-gone", qid, e, "%s waits on %s, which is %s — it will not land by itself: land or re-seed %s, or "
-                 "dispatch %s --cancel and dispatch it again without --after (and without it on its brief's After: line, "
-                 "which dispatch reads too)" % (e.get("branch"), lab, why, a["branch"], e.get("branch")),
-                 mark="%s gone" % lab, say=False, after=lab)
-        elif t - int(e.get("queued_at") or t) >= AFTER_BOUND:
+            after_gone_card(qid, e, a["branch"], lab, why, prepo, lm)
+        elif t - int(e.get("queued_at") or t) >= AFTER_BOUND and not after_carded(qid, e, lab):
             why_c = ("%s has no clone of its repo to judge it: clone it on a host that may claim the entry, or cancel and "
                      "dispatch it where one is" % host_name()) if noclone else why
             card("after-overdue", qid, e, "%s has waited %d h on %s (%s)" % (e.get("branch"), (t - int(e.get("queued_at") or t)) // 3600,
@@ -20160,6 +20309,214 @@ def after_holds(qid, e, t=None, cached=False, quiet=False):
     out = "; ".join(holds) or None
     _jupdate("after-said.json", lambda d: d.__setitem__(qid, [out, t] + ([owed] if owed else [])))   # every judgement: the poll's reuse is timed from it
     return out
+
+
+_AFTER_STORES = {}   # store name -> (its cached tip, entries, removal rows), and "" -> after_stores' last answer
+AFTER_STORES_S = 5   # seconds that answer stands: a sweep asks it once an entry, and a store's tip is a git call
+
+
+def after_stores():
+    """[(store name, entries, removal rows)] of every store this host reads, as last fetched here: a claim and a sweep
+    have just read them, so no network. Entries None for a store that does not read, or whose last fetch of this process
+    did not finish: its old copy may hold a cancel put again since. Torn where a torn registry lists no scope's."""
+    last = _AFTER_STORES.get("")
+    if last and last[0] == (home(), str(qdir())) and 0 <= time.monotonic() - last[1] < AFTER_STORES_S:
+        return last[2]
+    out = []
+    reg, torn = common.read_registry()
+    if torn:
+        raise Torn("the scope registry does not read")
+    for s in stores(reg or {}):
+        hit = (None, None, [])
+        with suppress(Torn, Unreachable):
+            if not (isinstance(s, Fleet) and s.down_key() in _UNFETCHED):
+                sha, kept = s.cached() if isinstance(s, Fleet) else "", _AFTER_STORES.get(s.name)
+                if sha and kept and kept[0] == sha:
+                    hit = kept
+                else:
+                    entries = (s.cached_view() if isinstance(s, Fleet) else s.view())[0]
+                    hit = _AFTER_STORES[s.name] = (sha, entries, list(getattr(s, "removals", None) or []))
+        out.append((s.name, hit[1], hit[2]))
+    _AFTER_STORES[""] = ((home(), str(qdir())), time.monotonic(), out)
+    return out
+
+
+def _same_repo_word(word, repo):
+    """An entry's or a removal row's repo WORD (data any host may put) names the clone REPO."""
+    return isinstance(word, str) and bool(word) and os.path.realpath(str(repo_path(word))) == os.path.realpath(str(repo))
+
+
+def after_job(branch, prepo):
+    """(live, word) of predecessor BRANCH's job in the stores this host reads: LIVE while an entry carries the branch in
+    any state but done or a finish's tombstone (queued, parked, claimed, running, relayed), or its cancelled job's run is
+    not freed yet (`running_on`, while seen within retire's floor: done_hold), else WORD, how its newest job
+    ended where that ended it unlanded (cancelled, superseded), or "". Raises where the open fleet's store does not read,
+    or another does not and none that does knows the job."""
+    k, word, newest, unread = key_of(prepo, branch), "", -1, ""
+    for name, entries, rows in after_stores():
+        if entries is None:
+            unread = name if open_fleet_name(name) or not unread else unread
+            continue
+        cur = entries.get(k)
+        cur = cur if isinstance(cur, dict) and cur.get("branch") == branch and _same_repo_word(cur.get("repo"), prepo) else None
+        if cur and not (entry_done(cur) or cur.get("state") == DONE):
+            return True, ""
+        if cur and cur.get("running_on") and now() - max(_num(cur.get(f)) for f in ("seen_at", "claimed_at")) \
+                < queue_limit("wharf-runs/retire-floor"):
+            return True, ""
+        if cur:
+            proof, at = _as_dict(cur.get("proof")), max(_num(cur.get("done_at")), _num(cur.get("ended_at")))
+            if cur.get("state") == "ended" and cur.get("outcome") == "cancelled":
+                proof = {"road": "cancelled"}
+        else:
+            row = next((x for x in reversed(rows) if x.get("key") == "%s:%s" % (name, k) and x.get("branch") == branch
+                        and _same_repo_word(x.get("repo"), prepo)), None)
+            if not row:
+                continue
+            proof, at = _as_dict(row.get("proof")), _num(row.get("at"))
+            if not proof and row.get("action") == "removed" and str(row.get("why") or "").startswith("cancelled"):
+                proof = {"road": "cancelled"}   # an entry with no ledger job leaves by a plain removal, its cancel in the why
+        if at > newest:
+            newest = at
+            word = {"cancelled": "cancelled in the queue", "superseded": "superseded in the queue"}.get(str(proof.get("road")), "")
+    if unread and (newest < 0 or open_fleet_name(unread)):
+        raise Unreachable("%s did not read" % unread)
+    return False, word
+
+
+def after_mark(e, lab):
+    """after_gone_card's mark, up to its cause: the entry's own put is in it, so a step put again with the predecessor
+    is said again."""
+    return "after-gone %s gone %s" % (lab, e.get("id") or "")
+
+
+def after_stands(qid, lab):
+    """The mark of this host's after-gone card for queue key QID's predecessor LAB, whichever put it was filed for, or ""."""
+    return str(cards_seen().get("%s#after-gone after %s" % (qid, lab)) or "")
+
+
+def after_carded(qid, e, lab):
+    """Whether this host's after-gone card for entry E's predecessor LAB stands, filed for this put of E."""
+    return (after_stands(qid, lab) + " ").startswith(after_mark(e, lab) + " ")
+
+
+def after_revived(qid, e, lab):
+    """E's predecessor LAB can land again, or has: its card is withdrawn, by a line helm's stalls read, and its marks go (the
+    bound's too, whose card helm drops with it), so a later end is a new cause and the bound's card is said again."""
+    if after_stands(qid, lab):
+        uncard(qid, "after-gone after %s" % lab)
+        uncard(qid, "after-overdue after %s" % lab)
+        event("after-revived", key=qid, host=host_name(), branch=e.get("branch"), after=lab)
+
+
+def after_dead(qid, e, lab, branch, prepo, lm, quiet=False):
+    """Why E's predecessor BRANCH (LAB as --after names it), judged `waiting` (on origin, not on main), will not land
+    (ev26-dead-waits), or None: no live entry carries it, and its job was cancelled or superseded, or its PR closed
+    unmerged. An open or merged PR, or a queue, an origin or a GitHub that did not answer, is no such word. GitHub is
+    asked afresh before a new card, for a PR may have opened since its last answer; a QUIET judge, which files none,
+    goes by the kept one. Here a card is withdrawn (after_revived; after_holds does it for one that landed), by any
+    judge: on a live entry or a definite
+    answer that names no end, while origin holds the branch (a step put again since a deletion has no sighting, so the
+    judge reads it as not there yet). A card a cancel filed goes with a live entry wherever the branch is, and never by
+    `none`: a long log drops its removal row."""
+    try:
+        live, word = after_job(branch, prepo)
+    except (Torn, Unreachable, OSError, ValueError):
+        return None
+    stands = after_stands(qid, lab)
+    here, by_job = bool(stands and lm.origin_tip(prepo, branch)), stands.endswith(" by its job")
+    if live and (here or by_job):
+        after_revived(qid, e, lab)
+    if live or not hasattr(lm, "pr_end"):
+        return None
+    end, why = lm.pr_end(prepo, branch, SWEEP_GH_RECHECK)
+    if not quiet and (end == "closed" or end == "none" and word) and not after_carded(qid, e, lab):
+        end, why = lm.pr_end(prepo, branch, 0)
+    if end == "open" or here and (end == "merged" or end == "none" and not word and not by_job):
+        after_revived(qid, e, lab)
+    if end == "closed":
+        return "closed unmerged (%s)%s" % (why.replace(";", ","), ", its job %s" % word if word else "")
+    return word or None if end == "none" else None
+
+
+def after_gone_card(qid, e, branch, lab, why, prepo, lm):
+    """E's one card for predecessor BRANCH (LAB as --after names it), which will not land for WHY. Its redo is looked up
+    for that card alone, and goes as a field too: helm's stall cuts the sentence."""
+    if after_carded(qid, e, lab):
+        return
+    redo = after_redo(branch, prepo, lm)
+    card("after-gone", qid, e, "%s waits on %s, which is %s — it will not land by itself: %s"
+         "dispatch %s --cancel and dispatch it again without --after (and without it on its brief's After: line, "
+         "which dispatch reads too)" % (e.get("branch"), lab, why, "its redo %s merged, so " % redo if redo else
+                                        "land or re-seed %s, or " % branch, e.get("branch")),
+         mark=after_mark(e, lab)[len("after-gone "):] + (" by its job" if why.endswith(" in the queue") else ""),
+         say=False, after=lab, redo=redo)
+
+
+def after_redo(branch, prepo, lm):
+    """The newest merged redo of BRANCH, a branch of its repo whose topic is BRANCH's with `-redo…` (a step
+    of a redo, `-redo-s2`, is not all of it), or None: by a job
+    the queue proved landed, GitHub's newest merges, or a branch still on origin that the landed reader proves."""
+    pat = re.compile(re.escape(topic_of(branch)) + r"-redo(?!.*-s[0-9]+$)(?:[-0-9]|$)")
+    found = {}
+
+    def add(b, at):
+        if isinstance(b, str) and BRANCH_OK.fullmatch(b) and pat.match(topic_of(b)):
+            found[b] = max(found.get(b, 0), _num(at))
+    try:
+        held = []
+        with suppress(Torn):
+            held = after_stores()
+        for _, entries, rows in held:   # a store unread is one hint fewer
+            for x in [e for e in (entries or {}).values() if isinstance(e, dict)] + rows:
+                if _as_dict(x.get("proof")).get("road") == "landed" and _same_repo_word(x.get("repo"), prepo):
+                    add(x.get("branch"), x.get("done_at") or x.get("at"))
+        for b, at in lm.recent_merges(prepo).items():
+            add(b, at)
+        for ref in lm.remote_heads(prepo):
+            b = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ""
+            if b not in found and pat.match(topic_of(b)) and lm.judge(prepo, b, github="cached", recheck=SWEEP_GH_RECHECK,
+                                                                      stamp=SWEEP_GH_STAMP)[0] == "landed":
+                add(b, 0)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except the redo is a hint: the card goes out without it
+        event("after-redo-unread", host=host_name(), why="%s: %s" % (type(x).__name__, str(x)[:160]))
+    return max(found, key=lambda b: (found[b], b)) if found else None
+
+
+def dead_wait_card(s, qid, e, h, t):
+    """The sweep's own look at queued E's predecessors, whatever room this host has (a full host's claim judges no
+    --after): where one has no live entry, or a card of this host stands for it, after_holds judges E and files or
+    withdraws the card. It files none (QUIET) where this host may not claim E, but for a hold that passes (its room, its
+    lane switch, the start floor, the open-PR limit, a retry's backoff, a refusal here). A predecessor still at work costs
+    no read, bar one whose queue did not answer: origin alone then says whether it is gone."""
+    try:
+        repo, lm, lost, stands = repo_path(e.get("repo") or "/nonexistent"), landed_mod(), [], []
+        for a in e.get("after") or []:
+            if not isinstance(a, dict) or not BRANCH_OK.fullmatch(str(a.get("branch") or "")):
+                continue
+            lab = after_label(a)
+            if a.get("repo") and not lm.after_word(lab):
+                continue
+            if after_stands(qid, lab):
+                stands.append(lab)
+            try:
+                live = after_job(a["branch"], lm.after_repo(lab, repo) if a.get("repo") else str(repo))[0]
+            except (Torn, Unreachable):
+                live = False
+            if not live:
+                lost.append(lab)
+        if not lost and not stands:
+            return
+        on = {"rows": {}, "bad": set(), "unreadable": None, "offline": None}
+        mine = {f: {x: at for x, at in _as_dict(e.get(f)).items() if _low(x) != _low(h)} for f in ("refused_by", "refused_until")}
+        no = claimable(dict(e, not_before=0, **mine), h, t, fleet=open_fleet(s), scope=scope_of_store(s), view=on)
+        may = not no or no.startswith("held: ")   # claimable's last two words: the floor and the open-PR limit
+        if may or stands:
+            # a hold judged before a predecessor's end, or its return, says nothing of it: kept only where each lost one
+            # is carded and each carded one is lost
+            after_holds(qid, e, t, cached=sorted(lost) == sorted(stands) and all(after_carded(qid, e, x) for x in lost), quiet=not may)
+    except Exception as x:   # noqa: BLE001  # cq: broad-except one entry's judgement never ends the sweep
+        event("after-error", key=qid, host=h, why="%s: %s" % (type(x).__name__, str(x)[:200]))
 
 
 def after_label(a):
@@ -24471,7 +24828,7 @@ def sweep_waked(op):
     return _as_dict(op.get("park")).get("wake") in hold_mod().SWEEP_WAKES
 
 
-def card(kind, qid, e, why, mark=None, say=True, after=None):
+def card(kind, qid, e, why, mark=None, say=True, after=None, redo=None):
     """A card, once per entry and claim: `queue-silent` (its claimer quiet two sweeps), `queue-stuck`
     (refused past three attempts), `queue-dropped` (an outbox put refused at its replay; MARK, its entry's
     id, dedups it per put), and S9's `after-gone` and `after-overdue` (AFTER, the predecessor's branch: one
@@ -24493,6 +24850,8 @@ def card(kind, qid, e, why, mark=None, say=True, after=None):
     except OSError:
         pass
     kw = {"after": after, "repo": e.get("repo")} if after else {}
+    if redo:
+        kw["redo"] = redo   # after_gone_card's: the predecessor's merged redo
     if kind == "queue-parked":
         kw["tip"] = _as_dict(e.get("park")).get("tip") or None
     event("card", card=kind, key=qid, host=host_name(), why=why, branch=e.get("branch"), running_on=e.get("running_on"), **kw)
@@ -24551,6 +24910,22 @@ def _room_card_copy(qid: str, e: dict[str, Any], why: str, h: str, shut: bool) -
             "which costs a fresh review." % (qid, br or "?", why, br or "<branch>"), "Again on %s (queue-no-room): %s" % (h, why))
 
 
+def _host_off_copy(kind, e, why, h, shut):
+    """_logbook_card_copy's (title, body, again) for a queue-host-off card. One that counts entries another host may not
+    read (E's `hidden`) names host H in its title, so no other card joins it and no other host closes it (host_off_proof)."""
+    target, own = _low(e.get("running_on")) or "?", e.get("hidden")
+    ends = ("This issue closes once none is left waiting." if not own else
+            "Some may be in a queue other hosts do not read, so only %s's sweep closes this issue, once none is left waiting." % h
+            if claims_here() else "Some may be in a queue other hosts do not read, and %s runs no closer: close this issue by hand "
+            "once `dispatch host off %s` there lists none." % (h, target))
+    return ("Queue: host %s switched off with pinned entries%s (%s)" % (target, ", as %s reads them" % h if own else "", kind),
+            "%s\n\nNo other host may take them until the pin is lifted, and nothing was changed on them. `dispatch host on %s` "
+            "opens the host again. %s"
+            % ("Host %s was switched off while queued or parked entries are pinned to it. Their names stay in %s's queue.jsonl."
+               % (target, h) if shut else "Host %s" % why, target, ends),
+            "Again on %s (%s)%s" % (h, kind, "." if shut else ": %s" % why))
+
+
 def _logbook_card_copy(kind, qid, e, why, h, shut):
     """Build (title, body, note) for a logbook card, redacting guarded or scoped entries when SHUT."""
     if kind == "queue-no-room":
@@ -24562,6 +24937,8 @@ def _logbook_card_copy(kind, qid, e, why, h, shut):
         body = ("%s is still queued on %s: its vendor arm's re-draw is owed and the sweep that judges it cannot settle "
                 "it: %s\n\nNothing was removed." % (subject[:1].upper() + subject[1:], h, why if not shut else kind))
         return title, body, "Again on %s: %s" % (h, why if not shut else kind)
+    if kind == "queue-host-off":
+        return _host_off_copy(kind, e, why, h, shut)
     if shut:
         if kind == "queue-diverged":
             title = "Queue: branch reconciliation needed on %s (%s)" % (h, kind)
@@ -24686,6 +25063,16 @@ def _confidential(rkey: Optional[str]) -> Optional[bool]:
         return None
 
 
+def _repo_shut(hl, word):
+    """Whether repo WORD, one of several a card's words name (`repos`), keeps them off the logbook, as an entry's own repo
+    does: guarded by its word or its key, taken by a confidential scope, or not told."""
+    try:
+        key = _queue_repo_key(word)
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return hl.guarded(word) or bool(key and hl.guarded(key)) or _confidential(key) is not False
+
+
 def logbook_card(kind, qid, e, why, skip=None):
     """KIND's card for QID, an entry that ended with nothing run, filed in the logbook (helm/logbook-repo) through helm's
     ask: one issue per entry while it is open, a comment each time after (issue_note). `Queue: …` is a machine's
@@ -24713,7 +25100,7 @@ def logbook_card(kind, qid, e, why, skip=None):
         shut = (repo_unread or qid.startswith(("local=", "scope=")) or bool(LOCAL_QID_RE.search(str(why or ""))) or hl is None
                 or hl.guard_unread() or conf_repo or hl.guarded(e.get("repo") or "")
                 or bool(rkey and hl.guarded(rkey)) or bool(e.get("scoped"))
-                or any(hl.guarded(r) for r in (e.get("repos") or ())))
+                or any(_repo_shut(hl, r) for r in (e.get("repos") or ())))
         title, body, note = _logbook_card_copy(kind, qid, e, why, h, shut)
         if not shut and e.get("reputs") and kind != "queue-no-room":   # that one's landing is queued, not ended again
             note += "\n\n%s" % REPUT_SPENT
@@ -24890,14 +25277,36 @@ HOST_SILENT_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) silent past \d+ 
 HOST_MEMORY_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) refuses every start on memory \((queue-host-memory)\)$")
 
 
+# a host switched off over entries pinned to it (switch_stranded): the closer's too, judged by the switch and the pins
+HOST_OFF_TITLE = re.compile(r"^Queue: host ([A-Za-z0-9._-]+) switched off with pinned entries(?:, as [A-Za-z0-9._-]+ reads them)? \((queue-host-off)\)$")
+
+
 def card_title(title):
     """(queue id, kind) of a card title the closer judges, else None: a queue entry's card, or a host's, silent or out
     of memory (`host:<name>`, the id host_silent_cards files it under)."""
     m = CARD_TITLE.match(title or "")
     if m:
         return m.group(1), m.group(2)
-    m = HOST_SILENT_TITLE.match(title or "") or HOST_MEMORY_TITLE.match(title or "")
+    m = HOST_SILENT_TITLE.match(title or "") or HOST_MEMORY_TITLE.match(title or "") or HOST_OFF_TITLE.match(title or "")
     return ("host:%s" % m.group(1), m.group(2)) if m else None
+
+
+def host_off_proof(name, title=""):
+    """(proof, None, "") when no queued or parked entry waits on host NAME's switch any more (it is on, or each pin was
+    lifted or its job ended), else (None, why, ""). A switch or a queue that does not read afresh is no word, nor is
+    another host's look where the issue's TITLE names the one whose queues it counts."""
+    m = re.search(r", as ([A-Za-z0-9._-]+) reads them ", str(title or ""))
+    if m and m.group(1) != host_name():
+        return None, "judged on %s, which reads every queue it counts" % m.group(1), ""
+    v = switch_look()
+    if v["unreadable"] or v["offline"]:
+        return None, "the lane switches do not read afresh", ""
+    named, more, unread = switch_pins(name, v)
+    if unread:
+        return None, "a queue does not read afresh", ""
+    if named or more:
+        return None, "%d still pinned to %s, which is off" % (len(named) + more, name), ""
+    return "nothing pinned to %s waits on its switch now" % name, None, ""
 
 
 def host_silent_proof(it, host, store, rows=None):
@@ -25267,6 +25676,9 @@ def card_proof(it, entries, removals, since=None, store=None, later=False):
     hm = HOST_MEMORY_TITLE.match(it.get("title") or "")
     if hm:
         return memory_proof(it, hm.group(1), since, store)
+    hm = HOST_OFF_TITLE.match(it.get("title") or "")
+    if hm:
+        return host_off_proof(hm.group(1), it.get("title"))
     m = CARD_TITLE.match(it.get("title") or "")
     if not m:
         return None, "no queue id in its title", None
@@ -26614,6 +27026,7 @@ def _sweep(a, ctx, vendor_rescued=()):
                   % (h, n, len(s.ob_files())))
         for key, moved in migrate_local(h):
             print("moved %s into its scope's shared queue: %s" % (key, moved))
+        host_off_owed()   # an off typed here may owe its card, and no other host knows it
         if ctx is not None:
             poll_tend(ctx)
         return 0
@@ -27159,6 +27572,8 @@ def _sweep(a, ctx, vendor_rescued=()):
             if rd:
                 ops.append(dict(rd, qid=qid))
                 e = {f: v for f, v in dict(e, **rd["fields"]).items() if v is not None}
+            if st == "queued" and e.get("after") and not e.get("running_on"):
+                dead_wait_card(s, qid, e, h, t)
             # this host's claim floor too, so a step only a floored host may take (its node-local queue, a repo berthed
             # there alone) gets its card; never inside eligibility(), whose enqueue verdicts and held-here gate judge
             # a probe with no priority (claim-floor's build review)
@@ -27339,6 +27754,7 @@ def _sweep(a, ctx, vendor_rescued=()):
             print("memory on %s refuses every start: said on the logbook" % h)
     except Exception as x:   # noqa: BLE001  # cq: broad-except the alarm never stops a sweep
         event("memory-alarm", host=h, why="%s: %s" % (type(x).__name__, x))
+    host_off_owed()
     try:
         # S12 of the issue loop: the queue's own logbook cards closed on proof, at most hourly per host (close_cards)
         for n, qid, proof, _ in close_cards() or []:

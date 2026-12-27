@@ -506,6 +506,15 @@ It is judged in the claim alone, never in an enqueue's "no host meets the need" 
 host switched off still queues for it; a preference for such a host waits for nothing, and a vendor
 arm's draw (`dispatch-queue fresh`) counts no builder whose builds lane is off.
 
+An off says what it strands: each queued or parked fleet entry (one whose question is relayed too) pinned to HOST (or
+to a builder row of it) on a lane now held, with the command that lifts its pin (`dispatch-queue repin … any`, or
+`--cancel` and a new dispatch for a pin only the job's end lifts), and how many more a scope's or this host's own
+queue holds, counted and never named. The off that strands them files one card for the lot (`queue-host-off`); a
+second off prints them again and files none. No pin is changed, and the closer ends the card once nothing waits on
+that switch. A card the logbook did not take, or none filed while a queue did not read, stays owed: the next off
+there, or that host's sweep, files it. One that counts entries of a queue other hosts may not read says so in its
+title, and only the host that filed it closes it.
+
 A repository's check names what it needs on main: `- check-needs: macos,host-config` in its AGENTS.md
 (red-main-card, the 11-30 sitting's D3-A part 2). Every entry of that repo, a build or a finish, queued
 before the line landed too, needs those features; a line that does not read holds its work. Both are the
@@ -559,6 +568,19 @@ main is older than one a card was cleared at. A card open past 48 hours hands it
 through the tick's three-hour bound, and so does every other `main-red` wait. The armed lander then
 re-puts each waiting landing through its `main-red` road (one start per branch), with every tip, mode,
 hold, origin and cap gate. No check failure becomes a pass.
+
+## A predecessor that will not land
+
+An entry's `--after` predecessor that is archived or gone from origin unlanded files an `after-gone` card at the first
+look, and so does one still on origin that nothing is left to land: no live entry carries its branch, and its job was
+cancelled or its pull request closed unmerged (`after_dead`; a commit pushed past the closed head is work that pull
+request never held, so it waits). An open pull request, one merged with all the branch holds, or a queue or a GitHub
+that did not answer, is no such word; 48 hours of waiting still files `after-overdue`. The card names the redo where a
+branch `<topic>-redo…` of the same repo merged. Each host that may claim the entry files it (one pinned to a sleeping
+host: at that host's next sweep), once in its own `queue.jsonl`, on a full host from the sweep, and helm's stalls
+raise it. A predecessor that can land again (dispatched again, pushed again, its pull request reopened, which is read
+within the hour), or that landed, withdraws it: `after-revived`. The entry stays queued on the same predecessor:
+nothing is dropped, started or repointed.
 
 ## Retiring a gone host
 

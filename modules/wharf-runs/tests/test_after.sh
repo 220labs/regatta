@@ -183,6 +183,53 @@ print("ok")
 PY
 check "$? $(cat "$T/closed-proof.out")" "0 ok" "closed PR proof keeps open PRs, later or missing work, merged PRs and unanswered reads"
 
+echo "a branch's pull requests are asked of GitHub once an hour, and at once when one closed since (ev26-dead-waits)"
+python3 - "$L" "$T/repo" "$BR-closed-park" "${SC%%:*}" > "$T/pr-end.out" 2>&1 <<'PY'
+import importlib.util, sys, time
+from unittest.mock import patch
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("pr_end_landed", sys.argv[1])
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader(ld.name, ld)); ld.exec_module(m)
+repo, branch, tip = sys.argv[2:]
+pr = {"number": 17, "state": "open", "merged_at": None, "closed_at": None, "head": {"ref": branch, "sha": tip}, "base": {"ref": "main"}}
+asked, answer = [], [[pr]]
+def prs(*a):
+    asked.append(1)
+    if isinstance(answer[0], Exception):
+        raise answer[0]
+    return answer[0]
+def end(closes=None):
+    with patch.object(m, "_prs", side_effect=prs), patch.object(m, "recent_closes", return_value=closes or {}):
+        return m.pr_end(repo, branch, 3000)[0]
+assert (end(), end(), len(asked)) == ("open", "open", 1), asked
+pr.update(state="closed", closed_at="2026-12-01T12:00:00Z")
+assert (end(), len(asked)) == ("open", 1)                       # within the hour the kept word stands
+with patch.object(m, "live_tip", return_value="f" * 40):         # pushed since this pass read origin: no close of that work
+    assert (end({branch: time.time()}), m.proofs(repo)[branch]["pr_end"]["word"]) == ("unknown", "open")
+asked.clear(); asked.append(1)
+assert end({branch: time.time()}) == "closed"                   # closed since, by GitHub's newest page: asked now
+n = len(asked)
+m.keep_proof(repo, branch, pr_end=None); answer[0] = m.Unknown("API unavailable")
+assert (end(), end(), len(asked)) == ("unknown", "unknown", n + 1)   # a failed ask is kept too, never hammered
+m.keep_proof(repo, branch, pr_end=None); answer[0] = [dict(pr, merged_at="2026-12-01T12:00:00Z", head={"ref": branch, "sha": tip})]
+assert end() == "merged"
+m.keep_proof(repo, branch, pr_end=None); answer[0] = [dict(pr, head={"ref": branch, "sha": "f" * 40})]
+assert end() == "unknown"                                       # closed, its head not here: no answer, never `none`
+m.keep_proof(repo, branch, pr_end=None); answer[0] = None
+assert end() == "none" and not m.proofs(repo)[branch].get("pr_end")
+m._RECENT.clear()
+class Core:
+    repo_slug = staticmethod(lambda u: "o/r")
+    api = staticmethod(lambda *a: (200, [dict(pr, closed_at="2026-12-01T12:00:00Z"),
+                                         dict(pr, merged_at="2026-12-02T12:00:00Z", head={"ref": "landed"}), {"head": None},
+                                         dict(pr, merged_at="2026-12-02T12:00:00Z", head={"ref": "aside"}, base={"ref": "release"})]))
+with patch.object(m, "core", return_value=Core), patch.dict(m.os.environ):
+    m.os.environ.pop("LANDED_NO_GH", None)
+    assert (list(m.recent_closes(repo)), list(m.recent_merges(repo))) == ([branch], ["landed"])
+print("ok")
+PY
+check "$? $(tail -1 "$T/pr-end.out")" "0 ok" "pr_end: open, closed, merged, none and unknown, one ask an hour, a fresh close asked at once"
+
 echo "the entry and the claim: --after holds it until the predecessor landed (a bare-origin fixture)"
 qreset
 SA=$(pred alpha); SA=${SA%%:*}
@@ -224,6 +271,237 @@ pred delta > /dev/null
 enq late --after "$BR-delta" > /dev/null
 DISPATCH_QUEUE_NOW=$(( $(date +%s) + 49 * 3600 )) python3 "$QB" claim "${QC[@]}" > /dev/null
 check "$(grep -c '"card": "after-overdue"' "$QL")" "1" "waiting past 48 h on a predecessor: an after-overdue card"
+echo "a predecessor nothing is left to land (ev26-dead-waits): carded at the first look, never at the bound"
+revived() { grep -c '"event": "after-revived"' "$QL"; }
+overdue() { grep -c '"card": "after-overdue"' "$QL"; }
+at() { DISPATCH_QUEUE_NOW=$(( $(date +%s) + $1 * 3600 )) python3 "$QB" claim "${QC[@]}" > /dev/null; }   # a claim HOURS on
+gone() { grep -c '"card": "after-gone"' "$QL" 2>/dev/null || true; }
+gonewhy() { grep '"card": "after-gone"' "$QL" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["why"])'; }
+closedpr() {   # FILE NAME STATE: LANDED_PRS's stand-in, one unmerged PR of $BR-NAME, its head the branch's tip
+  python3 - "$1" "$BR-$2" "$("${OG[@]}" rev-parse "$BR-$2")" "$3" <<'PY'
+import json, sys
+f, br, sha, st = sys.argv[1:]
+json.dump({br: [{"number": 31, "state": st, "merged_at": None, "closed_at": "2026-12-01T12:00:00Z" if st == "closed" else None,
+                 "head": {"ref": br, "sha": sha}, "base": {"ref": "main"}}]}, open(f, "w"))
+PY
+}
+qreset
+pred dw-cancel > /dev/null
+enq dw-cancel > /dev/null
+enq dw-wait --after "$BR-dw-cancel" > /dev/null
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone)" "0" "a predecessor still queued: no card"
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-cancel" "${QC[@]}" > /dev/null
+closedpr "$T/prs-dw-open.json" dw-cancel open
+LANDED_PRS="$T/prs-dw-open.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(gone)" "0" "  cancelled with its pull request open: a person may still land it, no card"
+rm -f "$T/repo/.git/claude/after-landed.json"   # else its open word stands for the hour
+python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(gone)" "1" "  cancelled, nothing left to land it: an after-gone card at the next look"
+case "$(gonewhy)" in *"$BR-dw-wait waits on $BR-dw-cancel, which is cancelled in the queue"*) w=ok;; *) w="$(gonewhy)";; esac
+check "$w" "ok" "  saying it was cancelled in the queue"
+python3 "$QB" claim "${QC[@]}" > /dev/null
+DISPATCH_QUEUE_NOW=$(( $(date +%s) + 49 * 3600 )) python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(gone) $(grep -c '"card": "after-overdue"' "$QL")" "1 0" "  later claims, and the bound, file no second card for it"
+check "$(qget repo--dw-wait state)" "queued" "  the entry stays queued"
+enq dw-cancel > /dev/null; python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone) $(grep -c '"event": "after-revived"' "$QL")" "1 1" "  dispatched again: its card is withdrawn, once"
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-cancel" "${QC[@]}" > /dev/null
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone)" "2" "  cancelled again: a new cause, a new card, at the first sweep of a full host"
+enq dw-wait --after "$BR-dw-cancel" > /dev/null; enq dw-cancel > /dev/null
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone) $(revived)" "2 2" "  both dispatched again: the card of the entry's older put is withdrawn too"
+qreset
+pred dw-old > /dev/null; enq dw-old > /dev/null; enq dw-long --after "$BR-dw-old" > /dev/null
+at 49; python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-old" "${QC[@]}" > /dev/null; at 50
+check "$(gone) $(overdue)" "1 1" "overdue, then cancelled: a card for each"
+enq dw-old > /dev/null; at 51
+check "$(gone) $(revived) $(overdue)" "1 1 2" "  dispatched again: the bound's card is said again, since helm drops both"
+qreset
+pred dw-del > /dev/null; enq dw-del > /dev/null; enq dw-left --after "$BR-dw-del" > /dev/null
+"${OG[@]}" push -q origin ":$BR-dw-del"
+for i in 1 2 3; do python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1; at "$i"; done
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone) $(revived)" "1 0" "deleted from origin under its own live entry: one card, never withdrawn while it is gone"
+qreset
+pred dw-back > /dev/null; enq dw-hope --after "$BR-dw-back" > /dev/null
+"${OG[@]}" push -q origin ":$BR-dw-back"; at 1
+"${OG[@]}" push -q origin "$BR-dw-back"; at 49
+check "$(gone) $(revived) $(overdue)" "1 1 1" "deleted, then pushed again by hand: withdrawn, and the bound counts"
+qreset
+pred dw-lost > /dev/null; enq dw-again --after "$BR-dw-lost" > /dev/null
+"${OG[@]}" push -q origin ":$BR-dw-lost"
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+enq dw-again --after "$BR-dw-lost" > /dev/null
+python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone) $(revived)" "1 0" "deleted, then the waiting step put again: its card stands while origin lacks the branch"
+qreset
+pred dw-shut > /dev/null; enq dw-shut > /dev/null
+closedpr "$T/prs-shut.json" dw-shut closed
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-shut" "${QC[@]}" > /dev/null
+"${OG[@]}" push -q origin ":$BR-dw-shut"
+git -C "$T/repo" for-each-ref --format='%(refname)' | grep "$BR-dw-shut\$" | while read -r r; do git -C "$T/repo" update-ref -d "$r"; done
+enq dw-after-shut --after "$BR-dw-shut" > /dev/null
+LANDED_PRS="$T/prs-shut.json" python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone)" "1" "cancelled, its pull request closed and no ref of it left anywhere: carded at the first sweep"
+qreset
+pred dw-gonelive > /dev/null; enq dw-gonelive > /dev/null; enq dw-put --after "$BR-dw-gonelive" > /dev/null
+"${OG[@]}" push -q origin ":$BR-dw-gonelive"; at 1
+enq dw-put --after "$BR-dw-gonelive" > /dev/null; at 2
+check "$(gone) $(revived)" "1 0" "deleted under the predecessor's own live entry, then the waiting step put again: the card stands"
+qreset
+pred dw-side > /dev/null; enq dw-put --after "$BR-dw-side" > /dev/null
+closedpr "$T/prs-side.json" dw-side closed
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); r=next(iter(d.values()))[0]; r.update(merged_at=r["closed_at"], base={"ref": "release"}); json.dump(d, open(p,"w"))' "$T/prs-side.json"
+"${OG[@]}" push -q origin ":$BR-dw-side"; export LANDED_PRS="$T/prs-side.json"; at 1
+enq dw-put --after "$BR-dw-side" > /dev/null; at 2; unset LANDED_PRS
+check "$(gone) $(revived)" "1 0" "  and with its pull request merged into another branch than main"
+qreset
+pred dw-stale > /dev/null; git -C "$T/repo" fetch -q origin "$BR-dw-stale:$BR-dw-stale"
+"${OG[@]}" checkout -q "$BR-dw-stale"; "${OG[@]}" commit -q --amend -m "build dw-stale, rewritten"
+"${OG[@]}" push -q -f origin "$BR-dw-stale"; "${OG[@]}" checkout -q --detach
+closedpr "$T/prs-stale0.json" dw-stale closed
+sed 's/2026-12-01T12:00:00Z/2099-12-01T12:00:00Z/' "$T/prs-stale0.json" > "$T/prs-stale.json"   # closed after the copy here was made
+enq dw-put --after "$BR-dw-stale" > /dev/null
+LANDED_PRS="$T/prs-stale.json" python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone)" "1" "closed unmerged, this clone holding a copy from before a rewrite: carded at the first sweep"
+python3 - "$QB" "$T/repo" "$BR-dw-stale" <<'PY' > "$T/out" 2>&1
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+ld = SourceFileLoader("dq", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld)); ld.exec_module(m)
+with patch.object(m.common, "read_registry", return_value=(None, True)):
+    try:
+        print("answered", m.after_job(sys.argv[3], sys.argv[2]))
+    except m.Torn:
+        print("torn")
+PY
+has "$T/out" "torn" "a scope registry that does not read: could not tell, never a predecessor with no entry"
+qreset
+pred dw-two > /dev/null; pred dw-other > /dev/null; enq dw-two > /dev/null
+enq dw-both --after "$BR-dw-two" --after "$BR-dw-other" > /dev/null
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-two" "${QC[@]}" > /dev/null; at 0
+rebase_land dw-two; at 1; at 2
+check "$(gone) $(revived)" "1 1" "cancelled, then landed by hand while another predecessor is waited for: its card is withdrawn, once"
+qreset
+pred dw-again2 > /dev/null; closedpr "$T/prs-m0.json" dw-again2 closed
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); r=next(iter(d.values()))[0]; r["merged_at"]=r["closed_at"]; json.dump(d, open(sys.argv[2],"w"))' "$T/prs-m0.json" "$T/prs-m.json"
+"${OG[@]}" checkout -q "$BR-dw-again2"; echo more > "$T/other/f-more"; "${OG[@]}" add -A; "${OG[@]}" commit -qm "more work"
+"${OG[@]}" push -q origin "$BR-dw-again2"; "${OG[@]}" checkout -q --detach
+git -C "$T/repo" fetch -q origin "$BR-dw-again2"
+enq dw-again2 > /dev/null; enq dw-put --after "$BR-dw-again2" > /dev/null
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-again2" "${QC[@]}" > /dev/null
+LANDED_PRS="$T/prs-m.json" python3 "$QB" sweep "${QC[@]}" --cap 0 > /dev/null 2>&1
+check "$(gone)" "1" "cancelled with an older pull request of its name merged, the work since in none: carded at the first sweep"
+python3 - "$QB" "$T/repo" "$BR-dw-again2" <<'PY' > "$T/out" 2>&1
+import importlib.util, sys, time
+from importlib.machinery import SourceFileLoader
+from unittest.mock import patch
+ld = SourceFileLoader("dq", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld)); ld.exec_module(m)
+repo, branch = sys.argv[2:]
+s = next(x for x in m.stores() if m.open_fleet(x))
+print("cancelled", m.after_job(branch, repo))
+with patch.object(m.Fleet, "locked", side_effect=m.Unreachable("this host's queue clone is busy")):
+    try:
+        s.fetch()
+    except m.Unreachable:
+        m._AFTER_STORES.clear()
+try:
+    print("answered", m.after_job(branch, repo))
+except m.Unreachable:
+    print("no answer")
+s.fetch(); m._AFTER_STORES.clear()
+print("fetched again", m.after_job(branch, repo)[1])
+fleet = m.after_stores()
+with patch.object(m, "after_stores", return_value=fleet + [("scope=x", None, [])]):
+    print("a scope unread", m.after_job(branch, repo)[1])
+    try:
+        print("answered", m.after_job(branch + "-unknown", repo))
+    except m.Unreachable:
+        print("no word of an unknown one")
+    with patch.object(m.landed_mod(), "recent_merges", return_value={branch + "-redo": 5}):
+        print("redo", m.after_redo(branch, repo, m.landed_mod()) == branch + "-redo")
+k, run = m.key_of(repo, branch), {"branch": branch, "repo": repo, "state": m.DONE, "running_on": "buildbox", "proof": {"road": "cancelled"}}
+for name, at in (("a run not freed", m.now()), ("a run of a host long gone", m.now() - 3 * 86400)):
+    with patch.object(m, "after_stores", return_value=[("fleet", {k: dict(run, seen_at=at, done_at=m.now())}, [])]):
+        print(name, m.after_job(branch, repo)[0])
+e = dict(s.entries()["repo--dw-put"], refused_by={m.host_name(): m.now()}, refused_until={m.host_name(): m.now() + 3000})
+with patch.object(m, "after_holds") as holds:
+    m.dead_wait_card(s, "fleet:repo--dw-put", e, m.host_name(), m.now())
+print("refused here:", holds.call_args[1]["quiet"])
+e = dict(e, prefer="buildbox", put_at=m.now(), queued_at=m.now(), refused_by={"buildbox": m.now()}, refused_until={"buildbox": m.now() + 3000})
+with patch.object(m, "after_holds") as holds:
+    m.dead_wait_card(s, "fleet:repo--dw-put", e, m.host_name(), m.now())
+print("refused by the preferred host:", holds.call_args and holds.call_args[1]["quiet"])
+PY
+has "$T/out" "cancelled (False, 'cancelled in the queue')" "after_job: a cancelled job"
+has "$T/out" "no answer" "  its queue not fetched this pass (a busy clone, or a home down): could not tell"
+has "$T/out" "fetched again cancelled in the queue" "  fetched since: told"
+has "$T/out" "a scope unread cancelled in the queue" "  another scope's queue unread: the fleet's word stands"
+has "$T/out" "no word of an unknown one" "  but no queue's word on a job it does not know"
+has "$T/out" "redo True" "  and the redo is still named"
+has "$T/out" "a run not freed True" "  its run not freed yet: live"
+has "$T/out" "a run of a host long gone False" "  never for good"
+has "$T/out" "refused here: False" "the sweep's own look files on a host that refused the entry within the hour"
+has "$T/out" "refused by the preferred host: False" "  and on one the preferred host's refusal lets in"
+qreset
+pred dw-full > /dev/null
+enq dw-full > /dev/null; enq dw-behind --after "$BR-dw-full" > /dev/null
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-full" "${QC[@]}" > /dev/null
+rm -f "$QL"
+python3 - "$QB" "$T/repo" <<'PY' > "$T/out" 2>&1
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+ld = SourceFileLoader("dq", sys.argv[1]); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("dq", ld)); ld.exec_module(m)
+s = next(x for x in m.stores() if m.open_fleet(x))
+e = s.entries()["repo--dw-behind"]
+m.dead_wait_card(s, "fleet:repo--dw-behind", dict(e, host="elsewhere"), m.host_name(), m.now())
+print("elsewhere", len(m.cards_seen()))
+from unittest.mock import patch
+for name, word in (("only_refusal", "this host takes only entries that need codex"), ("claim_floor_refusal", "only force entries")):
+    with patch.object(m, name, return_value=word):
+        m.dead_wait_card(s, "fleet:repo--dw-behind", e, m.host_name(), m.now())
+with patch.object(m, "repo_path", side_effect=lambda w: m.Path("/nonexistent/clone")):
+    m.dead_wait_card(s, "fleet:repo--dw-behind", e, m.host_name(), m.now() + 49 * 3600)
+print("refused", len(m.cards_seen()))
+with patch.object(m, "wip_limit_hold", return_value="held: repo has 9 open PRs (limit 3)"):
+    m.dead_wait_card(s, "fleet:repo--dw-behind", dict(e, not_before=m.now() + 7200), m.host_name(), m.now())
+print("passing hold", len(m.cards_seen()))
+m.dead_wait_card(s, "fleet:repo--dw-behind", e, m.host_name(), m.now())
+m.dead_wait_card(s, "fleet:repo--dw-behind", e, m.host_name(), m.now())
+PY
+has "$T/out" "elsewhere 0" "the sweep's own look: a host the entry is not pinned to files none"
+has "$T/out" "passing hold 1" "  one that only the open-PR limit and a backoff hold back is carded"
+has "$T/out" "refused 0" "  nor one whose only line, claim floor or missing clone keeps it off the entry"
+check "$(gone)" "1" "  one that may files it once, with no claim and so no room needed"
+qreset
+pred dw-closed > /dev/null; pred dw-closed-redo > /dev/null; rebase_land dw-closed-redo
+enq dw-next --after "$BR-dw-closed" > /dev/null
+closedpr "$T/prs-dw.json" dw-closed closed
+LANDED_PRS="$T/prs-dw.json" python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+LANDED_PRS="$T/prs-dw.json" python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1
+check "$(gone)" "1" "its pull request closed unmerged: one card over two sweeps"
+case "$(gonewhy)" in *"closed unmerged (its PR #31 closed unmerged at "*"its redo $BR-dw-closed-redo merged, so dispatch $BR-dw-next --cancel"*) w=ok;; *) w="$(gonewhy)";; esac
+check "$w" "ok" "  naming the close and the redo that merged"
+python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]["pr_end"]["at"] -= 4000; json.dump(d, open(p,"w"))' "$T/repo/.git/claude/after-landed.json" "$BR-dw-closed"
+LANDED_PRS="$T/no-such.json" DISPATCH_QUEUE_NOW=$(( $(date +%s) + 49 * 3600 )) python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(gone) $(grep -c '"card": "after-overdue"' "$QL")" "1 0" "  GitHub silent since, past the bound: no second card for one cause"
+check "$(qget repo--dw-next state after | grep -c "queued .*dw-closed\"")" "1" "  the entry queued on the same predecessor, never repointed"
+qreset
+pred dw-late > /dev/null
+enq dw-late > /dev/null; enq dw-one --after "$BR-dw-late" > /dev/null
+python3 "$QB" cancel --repo "$T/repo" --branch "$BR-dw-late" "${QC[@]}" > /dev/null
+echo '{}' > "$T/prs-none.json"; LANDED_PRS="$T/prs-none.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+closedpr "$T/prs-late.json" dw-late open; enq dw-two --after "$BR-dw-late" > /dev/null
+LANDED_PRS="$T/prs-late.json" python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(grep '"card": "after-gone"' "$QL" | grep -c '"key": "fleet:repo--dw-two"')" "0" "a pull request opened since GitHub was asked: asked again before a new card, none filed"
+qreset
+pred dw-slow > /dev/null
+enq dw-patient --after "$BR-dw-slow" > /dev/null
+python3 "$QB" sweep "${QC[@]}" > /dev/null 2>&1; python3 "$QB" claim "${QC[@]}" > /dev/null
+check "$(grep -c '"card": "after-' "$QL")" "0" "a predecessor that is only slow: no card"
+
 cat > "$T/poll.py" <<'PY'
 import importlib.util, sys, types
 from importlib.machinery import SourceFileLoader

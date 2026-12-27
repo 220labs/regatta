@@ -562,6 +562,7 @@ SAID_KEEP = 4     # the proof file's `<stamp>_said`: GitHub's last answers per k
 TIPS_KEEP = 16    # the proof file's `tips_asked`: the recorded tips of a branch origin did not give, the newest this many
 ASKED_KEEP = 300  # how long: one sweep judges a branch twice (its landing read, then park_spent), never twice asked
 _RECENT = {}      # origin slug -> (when, recent_merges' answer): GitHub's newest closed PRs, reused in this process
+_CLOSES = {}      # origin slug -> {head branch: when its newest unmerged PR closed}, off the same page (recent_closes)
 RECENT_PAGE = 100 # recent_merges' one page: about a day of this fleet's merges; an older merge waits its recheck
 RECENT_SKEW = 120 # a merge this close before the last ask still triggers one: clocks and GitHub's indexing lag
 ORIGIN_UNANSWERED = "origin did not answer"   # the why of an unread origin (its heads or an observed tip): never `gone`
@@ -867,7 +868,7 @@ def _prs(repo, branch):
 
 
 def recent_merges(repo):
-    """{head branch: when its newest merged PR merged, epoch seconds} of the RECENT_PAGE pull requests GitHub closed
+    """{head branch: when its newest PR merged into main, epoch seconds} of the RECENT_PAGE pull requests GitHub closed
     most recently in REPO's origin: one REST call a process per ASKED_KEEP, whatever number of branches it judges. The
     trigger that lets a cached reader ask a branch at once, merged since it last asked, while it asks every other
     branch only once per recheck (gh-quota-3, 2026-12-09: every claim asked GitHub of each queued entry's predecessor,
@@ -886,7 +887,7 @@ def recent_merges(repo):
     kept = _RECENT.get(slug)
     if kept and 0 <= time.time() - kept[0] < ASKED_KEEP:
         return kept[1]
-    got = {}
+    got, closes, main = {}, {}, main_name(repo)
     try:
         st, prs = c.api("GET", "/repos/%s/pulls?state=closed&sort=updated&direction=desc&per_page=%d" % (slug, RECENT_PAGE))
     except Exception:   # noqa: BLE001  # cq: broad-except an unread page proves nothing
@@ -894,13 +895,24 @@ def recent_merges(repo):
     for p in prs if st == 200 and isinstance(prs, list) else []:
         ref = (p.get("head") or {}).get("ref") if isinstance(p, dict) else None
         try:
-            at = datetime.datetime.fromisoformat(str(p.get("merged_at") or "").replace("Z", "+00:00")).timestamp()
+            if p.get("merged_at") and ((p.get("base") or {}).get("ref") or main) != main:
+                continue
+            into = got if p.get("merged_at") else closes
+            at = datetime.datetime.fromisoformat(str(p.get("merged_at") or p.get("closed_at") or "").replace("Z", "+00:00")).timestamp()
         except (ValueError, TypeError, AttributeError):
             continue
-        if ref and at > got.get(ref, 0):
-            got[ref] = at
+        if ref and at > into.get(ref, 0):
+            into[ref] = at
+    _CLOSES[slug] = closes
     _RECENT[slug] = (time.time(), got)   # a failed read too: GitHub down is not asked once per branch
     return got
+
+
+def recent_closes(repo):
+    """{head branch: when its newest unmerged PR closed, epoch seconds}, of recent_merges' one page: no call of its own."""
+    recent_merges(repo)
+    c = core()
+    return _CLOSES.get(c.repo_slug(_out(repo, "config", "--get", "remote.origin.url") or ""), {}) if c else {}
 
 
 def _before(repo, sha, when):
@@ -947,12 +959,15 @@ def merged_upstream(repo, branch, tips, main, fetch=True):
     return None
 
 
-def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
+def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None, unread=None, copies=False):
     """A closed, unmerged PR superseded this branch's known work, or None. An open PR, missing object,
     unanswered origin/API or a tip past the closed head keeps the job. SEEN: origin's tip as the caller read it; a
     caller on a pass's snapshot confirms a positive answer live (landed_or_closed). A name alone proves nothing.
     RECHECK (seconds): GitHub is asked at most once per it per branch on this host, through the proof file's
-    `gh_closed_checked`, a failed ask included; None asks every time (gh-quota, 2026-12-09)."""
+    `gh_closed_checked`, a failed ask included; None asks every time (gh-quota, 2026-12-09).
+    UNREAD: a list that takes what did not read, so a None beside it is no answer (pr_end). COPIES: this clone's own refs
+    may be copies from before the branch was rewritten, as merged_upstream takes them (held_by); never for a job's end."""
+    unread = [] if unread is None else unread
     import time  # noqa: PLC0415
     try:
         _, live = heads(repo, branch)
@@ -967,7 +982,10 @@ def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
         tips = list(dict.fromkeys(t for t in [live, required_tip, seen] + [
             _out(repo, "rev-parse", "--verify", "-q", "%s^{commit}" % ref) for ref in (
                 "refs/heads/%s" % branch, "refs/archive/%s" % branch, "refs/archive/origin/%s" % branch)] if t))
-        if not tips or any(not _exists(repo, t) for t in tips):
+        if not tips:
+            return None   # nothing known of its work anywhere: an answer (no PR proves a name), not a failed read
+        if any(not _exists(repo, t) for t in tips):
+            unread.append("a tip of it is not in this clone")
             return None
         for pr in prs:   # a merged PR holding this work is judge's to prove landed, never superseded; an older
             head = (pr.get("head") or {}).get("sha") or ""   # merge of the name, before the work, decides nothing
@@ -984,11 +1002,58 @@ def closed_unmerged(repo, branch, required_tip="", seen="", recheck=None):
                 continue
             if not _exists(repo, head):
                 _git(repo, "fetch", "-q", "origin", "refs/pull/%s/head" % pr.get("number"))
-            if _exists(repo, head) and all(_anc(repo, t, head) for t in tips):
+            if not _exists(repo, head):
+                unread.append("the head of its PR #%s did not fetch" % pr.get("number"))
+            elif all(_anc(repo, t, head) or copies and t not in (live, required_tip, seen)
+                     and held_by(repo, t, head, pr.get("closed_at")) for t in tips):
                 return "its PR #%s closed unmerged at %s" % (pr.get("number"), head[:7])
-    except Unknown:
-        pass
+    except Unknown as x:
+        unread.append(str(x))
     return None
+
+
+def _merge_holds(repo, tip, pr):
+    """Merged PR (into any base) may hold TIP, origin's of its branch: its head does (held_by), or that cannot be told."""
+    head = (pr.get("head") or {}).get("sha") or ""
+    return bool(pr.get("merged_at")) and (not (tip and head and _exists(repo, tip) and _exists(repo, head))
+                                          or held_by(repo, tip, head, pr.get("merged_at")))
+
+
+def pr_end(repo, branch, recheck):
+    """(word, why) of BRANCH's pull requests, for a reader that asks whether a branch judged `waiting` can still land:
+    `open` (one is), `merged` (one was, and its head holds origin's tip, or that cannot be told: never dead), `closed` (closed_unmerged's proof: WHY says it),
+    `none` (no PR of it says anything, or no GitHub here), `unknown` (origin or GitHub did not answer). GitHub is asked
+    at most once per RECHECK seconds per branch and origin tip on this host (a failed ask for ASKED_KEEP), and at once for
+    a PR closed since (recent_closes); between, the kept answer stands (the proof file's `pr_end`). RECHECK 0 asks. A
+    `closed` is confirmed against origin's tip read now: one pushed since the pass read it is `unknown`, and not kept."""
+    import time  # noqa: PLC0415
+    tip = origin_tip(repo, branch)
+    if tip is None:
+        return "unknown", ORIGIN_UNANSWERED
+    row = proofs(repo).get(branch)
+    kept = row.get("pr_end") if isinstance(row, dict) else None
+    if isinstance(kept, dict) and kept.get("tip") == tip and kept.get("word"):
+        age = stamp_age(kept, "at")
+        bound = min(recheck, ASKED_KEEP) if kept["word"] == "unknown" else recheck
+        if age is not None and age < bound and recent_closes(repo).get(branch, 0) < time.time() - age - RECENT_SKEW:
+            return kept["word"], str(kept.get("why") or "")
+    why, unread = "", []
+    try:
+        prs = _prs(repo, branch)
+        if prs is None:
+            return "none", ""   # no GitHub here: nothing was asked, nothing is kept
+        if any(p.get("state") == "open" for p in prs):
+            word = "open"
+        else:
+            why = (closed_unmerged(repo, branch, seen=tip, unread=unread, copies=True) or "") if prs else ""
+            word = "closed" if why else "merged" if any(_merge_holds(repo, tip, p) for p in prs) else "unknown" if unread else "none"
+            if word == "closed" and live_tip(repo, branch) != tip:
+                return "unknown", "origin's tip of it moved, or did not answer, since this pass read it"
+            why = why or "; ".join(unread)
+    except Unknown as x:
+        word, why = "unknown", str(x)
+    keep_proof(repo, branch, pr_end={"at": int(time.time()), "tip": tip, "word": word, "why": why})
+    return word, why
 
 
 def proofs_file(repo):
@@ -1501,6 +1566,7 @@ def reset():
     _RETRIED.clear()
     _ASKED.clear()
     _RECENT.clear()
+    _CLOSES.clear()
     _REFLOGS.clear()
     pass_close()
     for fn in (git_dir, remote_key, main_name, _anc, _pair_base, changed, own_work, tree_entries):

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HOST = "laptop"
 DROP = ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED", "CLAUDE_CODE_SESSION_ID",
@@ -111,6 +112,224 @@ class FleetSwitch(unittest.TestCase):
         g = ["git", "--git-dir=%s" % self.bare]
         r = subprocess.run(g + ["show", "%s:%s" % (self.q.HOSTS_REF, path)], capture_output=True, text=True)
         return r.stdout if r.returncode == 0 else None
+
+    # ---- what an off strands (ev26-dead-waits) ----
+
+    def put(self, *entries):
+        """ENTRIES on the scratch home's queue ref as they stand, each under its topic's key."""
+        g = ["git", "--git-dir=%s" % self.bare]
+        rows = []
+        for e in entries:
+            blob = subprocess.run(g + ["hash-object", "-w", "--stdin"], input=json.dumps(e), capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            rows.append("100644 blob %s\ttide--%s.json" % (blob, e["topic"]))
+        tree = subprocess.run(g + ["mktree"], input="\n".join(rows) + "\n", capture_output=True, text=True, check=True).stdout.strip()
+        top = subprocess.run(g + ["mktree"], input="040000 tree %s\tqueue\n" % tree, capture_output=True, text=True,
+                             check=True).stdout.strip()
+        c = subprocess.run(g + ["commit-tree", top, "-m", "put"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(g + ["update-ref", self.q.REF, c], check=True)
+        self.fresh()
+
+    def pinned(self, topic, host="shed", **extra):
+        return self.entry(topic, id="id-" + topic, host=host, **dict(dict(pin_kind="typed", pin_why="its disk"), **extra))
+
+    def cards(self):
+        log = self.dir / "Library/Logs/claude-weekly/queue.jsonl"
+        rows = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+        return [r for r in rows if r.get("event") == "card" and r.get("card") == "queue-host-off"]
+
+    def test_an_off_names_what_it_strands_and_files_one_card(self):
+        self.put(self.pinned("ebb"), self.pinned("row", host="shed-gpt"), self.pinned("held", state="parked"),
+                 self.pinned("fin", kind="finish"), self.pinned("other", host="barn"), self.entry("free", id="id-free"),
+                 self.pinned("over", state="done"))
+        before = subprocess.run(["git", "--git-dir=%s" % self.bare, "rev-parse", self.q.REF], capture_output=True, text=True).stdout
+        rc, out = self.cli("off", "shed")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("4 queued or parked entries are pinned to shed", out)
+        self.assertIn("fleet:tide--ebb (queued, pinned to shed): dispatch-queue repin fleet:tide--ebb any", out)
+        self.assertIn("fleet:tide--row (queued, pinned to shed-gpt): dispatch-queue repin fleet:tide--row any", out)
+        self.assertIn("fleet:tide--held (parked, pinned to shed): dispatch claude/laptop/2026-11-20-held --cancel", out)
+        self.assertIn("fleet:tide--fin (queued finish, pinned to shed): dispatch claude/laptop/2026-11-20-fin --cancel", out)
+        for t in ("other", "free", "over"):
+            self.assertNotIn("tide--" + t, out)
+        self.assertEqual([(c["key"], c["running_on"]) for c in self.cards()], [("host:shed", "shed")])
+        self.assertIn("4 queued or parked entries are pinned to it", self.cards()[0]["why"])
+        rc, out = self.cli("off", "shed")
+        self.assertIn("already off", out)
+        self.assertIn("repin fleet:tide--ebb any", out)
+        self.assertEqual(len(self.cards()), 1)   # a second off says it again and files none
+        after = subprocess.run(["git", "--git-dir=%s" % self.bare, "rev-parse", self.q.REF], capture_output=True, text=True).stdout
+        self.assertEqual(before, after)   # no entry, and no pin, was touched
+
+    def test_one_lane_off_strands_that_lane_alone(self):
+        self.put(self.pinned("ebb"), self.pinned("fin", kind="finish"))
+        _, out = self.cli("off", "shed", "--lane", "finishes")
+        self.assertIn("1 queued or parked entry is pinned to shed", out)
+        self.assertNotIn("tide--ebb", out)
+        _, out = self.cli("off", "shed", "--lane", "builds")   # the card is for the build alone: the finish has its own
+        self.assertEqual(len(self.cards()), 2)
+        self.assertIn("ebb", self.cards()[1]["why"])
+        self.assertNotIn("-fin ", self.cards()[1]["why"])
+
+    def test_an_off_that_strands_nothing_says_and_files_nothing(self):
+        self.put(self.pinned("other", host="barn"))
+        rc, out = self.cli("off", "shed")
+        self.assertEqual((rc, "pinned" in out, self.cards()), (0, False, []), out)
+
+    def test_the_card_closes_once_nothing_waits_on_the_switch(self):
+        self.put(self.pinned("ebb"))
+        self.cli("off", "shed")
+        it = {"title": "Queue: host shed switched off with pinned entries (queue-host-off)", "number": 1}
+        self.assertEqual(self.q.card_title(it["title"]), ("host:shed", "queue-host-off"))
+        proof, why, _ = self.q.card_proof(it, {}, [])
+        self.assertIsNone(proof)
+        self.assertIn("1 still pinned to shed", why)
+        self.cli("on", "shed")
+        self.assertIn("nothing pinned to shed", self.q.card_proof(it, {}, [])[0])
+
+    def test_a_card_the_logbook_or_the_queue_refused_is_filed_later_once(self):
+        self.put(self.pinned("ebb"))
+        view = {"rows": {"shed": {"off": ["builds", "finishes"], "at": 1}}, "bad": set(), "unreadable": None, "offline": None}
+        with patch.object(self.q, "logbook_card", return_value=False) as ask:
+            self.assertFalse(self.q.host_off_card("shed", view, None, "m1"))
+        with patch.object(self.q.Fleet, "view", side_effect=self.q.Torn("x")), patch.object(self.q, "logbook_card") as unread:
+            self.assertFalse(self.q.host_off_card("shed", view, None, "m1"))
+        with patch.object(self.q, "logbook_card", return_value=True) as again, \
+                patch.object(self.q, "switch_look", return_value=view):
+            self.q.host_off_owed()
+            self.q.host_off_owed()
+        self.assertEqual((ask.call_count, unread.call_count, again.call_count), (1, 0, 1))
+
+    def test_entries_in_a_queue_other_hosts_may_not_read_are_judged_where_they_were_counted(self):
+        d = self.q.qdir().parent / "queue-local/acme"
+        d.mkdir(parents=True)
+        (d / "tide--ebb.json").write_text(json.dumps(self.pinned("ebb")))
+        with patch.object(self.q, "logbook_card", return_value=True) as ask:
+            self.cli("off", "shed")
+            self.fresh()
+            self.assertTrue(self.q.host_off_card("shed", self.q.switch_look(), None, "m1"))
+        kind, qid, e, why = ask.call_args[0]
+        self.assertNotIn("ebb", why)
+        title, body, _ = self.q._logbook_card_copy(kind, qid, e, why, HOST, False)
+        self.assertIn("as %s reads them" % HOST, title)   # its own title, so no other card joins it
+        self.assertEqual(self.q.card_title(title), ("host:shed", "queue-host-off"))
+        it = {"title": title, "body": body, "number": 1}
+        self.assertIn("1 still pinned", self.q.card_proof(it, {}, [])[1])
+        with patch.object(self.q, "claims_here", return_value=False):
+            self.assertIn("close this issue by hand", self.q._logbook_card_copy(kind, qid, e, why, HOST, False)[1])
+        (d / "tide--ebb.json").unlink()
+        with patch.object(self.q, "host_name", return_value="barn"):
+            self.assertEqual(self.q.card_proof(it, {}, [])[0], None)
+        self.assertIn("nothing pinned", self.q.card_proof(it, {}, [])[0])
+        self.assertNotIn("v", self.q._SWITCH)   # the claim after the closer reads the lanes afresh
+
+    def test_an_off_cut_short_in_its_reads_is_carded_by_the_next(self):
+        self.put(self.pinned("ebb"))
+        with patch.object(self.q, "switch_pins", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.q.switch_stranded("shed", {}, None, "m1")
+        self.assertEqual(self.q._jread(self.q.HOST_OFF_OWED), {"shed": "m1"})
+        self.cli("off", "shed")
+        self.cli("off", "shed")
+        self.assertEqual((len(self.cards()), self.q._jread(self.q.HOST_OFF_OWED)), (1, {}))
+
+    def test_a_queue_unread_beside_pinned_entries_is_said_on_the_card(self):
+        self.put(self.pinned("ebb"))
+        view = {"rows": {"shed": {"off": ["builds", "finishes"], "at": 1}}, "bad": set(), "unreadable": None, "offline": None}
+        got = self.q.switch_pins("shed", view)
+        with patch.object(self.q, "switch_pins", return_value=(got[0], 0, ["scope=x"])), \
+                patch.object(self.q, "logbook_card", return_value=True) as ask:
+            self.assertTrue(self.q.host_off_card("shed", view, None, "m1"))
+        kind, qid, e, why = ask.call_args[0]
+        self.assertIn("1 of the queues did not read", why)
+        self.assertIn("as %s reads them" % HOST, self.q._logbook_card_copy(kind, qid, e, why, HOST, False)[0])
+
+    def test_a_held_worktrees_pin_says_what_a_cancel_leaves_behind(self):
+        e = dict(self.pinned("ebb"), pin_kind=None, pinned_why="its worktree here holds 2 unpushed commits")
+        self.assertIn("2 unpushed commits: push or reconcile that there first", self.q.pin_lift("fleet:tide--ebb", e))
+        self.assertTrue(self.q.pin_lift("fleet:tide--ebb", self.pinned("ebb")).endswith(" any"))
+
+    def test_a_relayed_or_failed_end_pinned_there_is_named_and_keeps_the_card_open(self):
+        self.put(self.pinned("ask", state="relayed", job_id="j1"),
+                 self.pinned("dud", state="ended", outcome="failed", job_id="j2"),
+                 self.pinned("shut", state="ended", outcome="cancelled", job_id="j3"))
+        _, out = self.cli("off", "shed")
+        self.assertIn("2 queued or parked entries are pinned to shed", out)
+        self.assertIn("tide--ask (relayed, pinned to shed): answer the question it relayed", out)
+        self.assertIn("tide--dud (ended, pinned to shed): dispatch ", out)
+        it = {"title": "Queue: host shed switched off with pinned entries (queue-host-off)", "number": 1}
+        self.assertIn("2 still pinned to shed", self.q.card_proof(it, {}, [])[1])
+
+    def test_the_lift_names_the_repo_and_a_built_parks_landing(self):
+        at = "~" + "/projects/tide"
+        with patch.object(self.q.common, "PROJECTS", self.q.Path.home() / "projects"):
+            lift = self.q.pin_lift("fleet:k", self.pinned("held", state="parked", repo="tide"))
+        self.assertIn("-held --cancel --repo %s, then dispatch it again with --repo %s" % (at, at), lift)
+        built = self.pinned("done", state="parked", park={"code": "land", "reason": "built"}, history=[{"outcome": "built"}])
+        self.assertEqual(self.q.pin_lift("fleet:k", built), self.q.built_park_road(built))
+
+    def test_an_owed_card_ends_with_its_off_and_is_one_line_while_the_logbook_refuses(self):
+        self.put(self.pinned("ebb"))
+        off = {"rows": {"shed": {"off": ["builds", "finishes"], "at": 1}}, "bad": set(), "unreadable": None, "offline": None}
+        with patch.object(self.q, "logbook_card", return_value=False) as ask:
+            self.q.host_off_card("shed", off, None, "m1")
+            with patch.object(self.q, "switch_look", return_value=off):
+                self.q.host_off_owed()
+                self.q.host_off_owed()
+            self.assertEqual((ask.call_count, len(self.cards())), (3, 1))
+            with patch.object(self.q, "switch_look", return_value=dict(off, rows={})), \
+                    patch.object(self.q.Fleet, "view", side_effect=self.q.Torn("x")):
+                self.q.host_off_owed()
+        self.assertEqual((ask.call_count, self.q._jread(self.q.HOST_OFF_OWED)), (3, {}))
+
+    def test_an_off_over_an_entry_that_did_not_read_files_its_card(self):
+        self.put(self.pinned("ebb"), self.pinned("row", host="shed-gpt"))
+        for n, torn in enumerate(("shed", "shed-gpt"), 1):   # its own entry, or a builder row's
+            self.plant(json.dumps({torn: "torn"}))
+            self.cli("off", "shed")
+            self.cli("off", "shed")
+            self.assertEqual(len(self.cards()), n)
+            self.assertIn("-row ", self.cards()[-1]["why"])
+
+    def test_a_torn_rows_pins_are_carded_by_the_lane_that_strands_them(self):
+        self.put(self.pinned("fin", kind="finish", host="shed-gpt"))
+        self.plant(json.dumps({"shed-gpt": "torn"}))
+        for lane, n in (("builds", 0), ("finishes", 1), ("finishes", 1)):
+            self.cli("off", "shed", "--lane", lane)
+            self.assertEqual(len(self.cards()), n, lane)
+
+    def test_an_end_that_waits_for_nothing_is_not_named(self):
+        self.put(self.pinned("fin", kind="finish", state="ended", outcome="stopped"),
+                 self.pinned("lfin", kind="finish", state="ended", job_id="j1"),
+                 self.pinned("old", state="ended", outcome="failed"))
+        _, out = self.cli("off", "shed")
+        self.assertEqual(("pinned" in out, self.cards()), (False, []), out)
+
+    def test_a_card_of_several_repos_is_shut_by_any_a_confidential_scope_takes(self):
+        hl = self.q.SimpleNamespace(guarded=lambda r: r == "shut")
+        reg = {"repos": {}, "scopes": {"nx": {"confidential": True, "repos": ["nx/*"]}}}
+        with patch.object(self.q, "_queue_repo_key", side_effect=lambda w: w), \
+                patch.object(self.q.common, "read_registry", return_value=(reg, False)):
+            self.assertEqual([self.q._repo_shut(hl, r) for r in ("nx/secretrepo", "shut", "open/one")], [True, True, False])
+        with patch.object(self.q, "_queue_repo_key", side_effect=OSError):
+            self.assertTrue(self.q._repo_shut(hl, "open/one"))
+
+    def test_a_writes_only_hosts_sweep_files_the_card_it_owes(self):
+        self.put(self.pinned("ebb"))
+        self.cli("off", "shed")
+        (self.config / "wharf-runs/queue-mode").write_text("writes\n")
+        owed = self.q.qdir() / self.q.HOST_OFF_OWED
+        owed.write_text(json.dumps({"shed": "m2"}))
+        r = subprocess.run([sys.executable, str(self.bin / "dispatch-queue"), "sweep", "--host", HOST, "--cap", "0"],
+                           capture_output=True, text=True)
+        self.assertEqual((len(self.cards()), json.loads(owed.read_text())), (2, {}), r.stdout + r.stderr)
+
+    def test_the_card_names_no_entry_of_a_guarded_repo(self):
+        e = {"running_on": "shed", "repo": "", "repos": ["r"], "branch": ""}
+        why = "shed was switched off and 1 queued or parked entry is pinned to it: claude/x/2026-11-20-secret-plan (queued): x"
+        shut = self.q._logbook_card_copy("queue-host-off", "host:shed", e, why, HOST, True)
+        self.assertNotIn("secret-plan", " ".join(shut))
+        self.assertIn("secret-plan", self.q._logbook_card_copy("queue-host-off", "host:shed", e, why, HOST, False)[1])
+        self.assertEqual(self.q.card_title(shut[0]), ("host:shed", "queue-host-off"))
 
     # ---- off and on ----
 

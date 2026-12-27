@@ -58,6 +58,14 @@
   <branch> --tip SHA` answers that last question and changes nothing (0 a source holds, 3 none does, 2 could not tell);
   it is asked again just before the write, and anything unread keeps the park. The closer's comment on that card says
   the 14 days passed. `wharf-runs/redrive` still decides whether anything moves; it stays `dry` (`tests/test_redrive_brief.py`).
+- ev26-dead-waits (2026-12-27): a queued entry whose `--after` predecessor nothing is left to land (its job cancelled or
+  its pull request closed unmerged, no live entry on its branch, no pull request open) files its `after-gone` card at the
+  first sweep that sees it, on a full host too, instead of `after-overdue` at 48 hours, and the card names a merged
+  `<topic>-redo…` branch; `landed.py` asks GitHub about such a branch at most hourly, and at once when a pull request of
+  it closed since. `dispatch host off HOST` prints every queued and parked entry its switch strands with the command that
+  lifts each pin, and files one `queue-host-off` card for the lot, which the closer ends once nothing waits on the
+  switch; a card the logbook did not take is owed, and filed by the next off or that host's sweep. A predecessor that can
+  land again withdraws its card (`after-revived`). No entry, pin or switch is changed by either (`tests/test_after.sh`, `tests/test_fleet_switch.py`).
 - brief-restore-unbuilt (2026-12-26): `vendorhandover.built_by_branch()` no longer treats a launcher restore commit
   (`Docs: restore ... brief`) whose restored brief matches git's last version before removal (from branch history,
   active `landing-ready.json` pin or `<branch>-raw`) as a new brief, so a restarted build with no new commits goes to

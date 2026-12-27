@@ -1527,6 +1527,16 @@ class AfterCardReads(unittest.TestCase):
             rows = (judge or self.stalls.judge_after_cards)("testhost", self.now, queued)
         return rows, queued, launch
 
+    def test_a_predecessor_that_can_land_again_withdraws_its_card(self):
+        back = {"at": self.now - 30, "event": "after-revived", "key": self.card["key"], "after": self.card["after"]}
+        entry = [dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", after=self.waits)]
+        self.assertEqual(len(self.judge([self.card], entry)[0]), 1)
+        self.assertEqual(self.judge([self.card, back], entry)[0], [])
+        self.assertEqual(len(self.judge([self.card, dict(back, after="claude/test/other")], entry)[0]), 1)
+        rows = self.judge([self.card, back, dict(self.card, at=self.now - 10, redo="claude/test/pre-redo")], entry)[0]
+        self.assertEqual(len(rows), 1)   # it ended again since: a new card
+        self.assertIn("its redo claude/test/pre-redo merged", rows[0]["evidence"])
+
     def test_only_the_cards_own_unread_store_costs_its_identity(self):
         entry = dict(repo="demo", branch=self.card["branch"], qid=self.card["key"], state="queued", job_id="job-1", tip="1" * 40, after=self.waits)
         # its store lists the last fetch it had: the card stays, that fetch's job and tip do not

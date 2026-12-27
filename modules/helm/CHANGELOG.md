@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `stalls.judge_after_cards` drops an `after-gone` card once the queue says its predecessor can land again
+  (`after-revived`), and shows the predecessor's merged redo as evidence of its own (ev26-dead-waits, 2026-12-27).
 - zero-limits-split S1 (2026-12-26): the Engine room says `paused` for a host whose run cap is 0, with the runs still going
   there, and an entry pinned to it says why it waits; it read as room, with a cap of `—`. The free slots are counted host by
   host, so a paused host's runs take none of another's (`tests/engine_proof.js`).
