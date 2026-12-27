@@ -123,6 +123,10 @@
 #
 # Jev drift: lib/jev_drift.py reads this host's gate.jsonl (GATE_LOG) for answers from a version its site never measured;
 # exit 3 posts once, 2 (an unreadable log) keeps the posted state. HEALTH_JEV_DRIFT (on|off).
+# Gate errors: lib/gate_errors.py reads the same log for a site with 20 or more failed calls in 24 h and none answered;
+# the same exits, and 4: a posted site went quiet without answering, so the state stays. The counts stay in health.log,
+# since they move daily and post_once compares text.
+# HEALTH_GATE_ERRORS (on|off; HEALTH_GATE_ERRORS_NOW sets its clock in tests).
 # Stalls bench archive: lib/stalls_archive.py appends the fleet queue's `depart` and `put` moves to the bench's archive
 # (`STALLS_ARCHIVE`, else `bench/stalls/moves.jsonl` in the core's log dir); a note only, never a post.
 # HEALTH_STALLS_ARCHIVE (on|off) and HEALTH_STALLS_QUEUE_CMD (replaces dispatch-queue in tests).
@@ -173,6 +177,7 @@ OVERRIDES="${HEALTH_OVERRIDES:-on}"    # the override read and notice check (ove
 SESSIONS="${HEALTH_SESSIONS:-on}"  # the vendor CLIs' session hooks (`vendor-hooks sessions`)
 QUIET="${HEALTH_QUIET:-on}"  # service logins' per-user indexers, without logging out a session
 JEV_DRIFT="${HEALTH_JEV_DRIFT:-on}"  # Jev answering with a model version outside a site's measured set (jev-gates-split S3)
+GATE_ERRORS="${HEALTH_GATE_ERRORS:-on}"  # a model-gate site that failed every call for a day
 STALLS_ARCH="${HEALTH_STALLS_ARCHIVE:-on}"  # plan.stall's bench keeps depart/put moves (not STALLS_ARCHIVE: that names the file)
 ACCOUNT="${HEALTH_ACCOUNT_CMD:-$BIN/account}"
 BARRIER="${HEALTH_BARRIER:-on}"  # Evolve S6 Monday barrier watchdog (deadman ping --fail past Monday deadline)
@@ -778,6 +783,22 @@ if [ "$JEV_DRIFT" = on ]; then
   fi
 else
   echo "jev drift: off (HEALTH_JEV_DRIFT)"
+fi
+
+if [ "$GATE_ERRORS" = on ]; then
+  echo "gate errors:"
+  ge=$(python3 "$LIB/gate_errors.py" "$state.gate_errors" 2>&1); gerc=$?
+  printf '%s\n' "$ge" | sed 's/^/  /'
+  if [ "$gerc" = 0 ]; then rm -f "$state.gate_errors"
+  elif [ "$gerc" = 3 ]; then
+    gesites=$(printf '%s\n' "$ge" | sed -n 's/^FAILING \(.*\): [0-9]*$/\1/p' | paste -sd ',' - | sed 's/,/, /g')
+    post_once "$state.gate_errors" "a model-gate site" "no call answered in the last 24 h: ${gesites:-see gate errors}"
+  elif [ "$gerc" = 4 ]; then echo "gate errors: a posted site has not answered yet — still posted"
+  else
+    echo "gate errors: could not tell (exit $gerc) — skipped"
+  fi
+else
+  echo "gate errors: off (HEALTH_GATE_ERRORS)"
 fi
 
 if [ "$STALLS_ARCH" = on ]; then

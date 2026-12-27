@@ -23,6 +23,7 @@ export HEALTH_OVERRIDES=off   # the override read's own cases turn it on, with h
 export HEALTH_SCOPES=off   # isolated metadata cases below; other cases do not read scope consoles
 export HEALTH_QUIET=off   # quiet-logins' own cases below name a stand-in, never the real fleet
 export HEALTH_JEV_DRIFT=off   # jev-drift's own cases below write a scratch gate.jsonl
+export HEALTH_GATE_ERRORS=off   # gate-errors' own cases below write a scratch gate.jsonl
 export HEALTH_STALLS_ARCHIVE=off   # stalls-archive's own cases below use a stand-in dispatch-queue
 unset ASK_GH_API GH_TOKEN GITHUB_TOKEN CLAUDE_REPOS_JSON
 mkdir -p "$HOME" "$(cfg_own lighthouse)" "$T/logs"
@@ -984,6 +985,61 @@ has "$T/logs/health.last.jev_drift" "keel.letter-condition answered with jev-1.1
 # _parse_takes reads the live TAKES tuples from review-gate and keel/lib/conditions.py
 check "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import jev_drift as j; print(j._parse_takes(sys.argv[2]), j._parse_takes(sys.argv[3]))' "$T/rg/modules/lighthouse/lib" "$ROOT/modules/wharf/bin/review-gate" "$ROOT/modules/keel/lib/conditions.py")" \
   "('jev-1.13.0', 'jev-1.14.0') ('jev-1.14.0',)" "  _parse_takes reads TAKES from review-gate and keel conditions"
+
+echo "gate errors: posts once when a site failed every call for a day, clears on recovery"
+check "$(grep -cF 'GATE_ERRORS="${HEALTH_GATE_ERRORS:-on}"' "$HB")" 1 "gate errors check is on by default"
+GNOW=1765800000
+# gerows <count> <site> <status> <seconds ago> [error]: that many rows appended to the scratch log
+gerows() { python3 - "$GNOW" "$@" >> "$T/gate-errors.jsonl" <<'PY'
+import datetime as dt, json, sys
+now, n, site, status, ago = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], int(sys.argv[5])
+ts = dt.datetime.fromtimestamp(now - ago, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000")
+row = {"ts": ts, "site": site, "status": status, "source": "src-x", "caller": "caller-x"}
+if len(sys.argv) > 6:
+    row["error"] = sys.argv[6]
+print((json.dumps(row) + "\n") * n, end="")
+PY
+}
+gerun() { HEALTH_GATE_ERRORS=on GATE_LOG="${1:-$T/gate-errors.jsonl}" HEALTH_GATE_ERRORS_NOW="$GNOW" HEALTH_BULLETIN_CMD="$T/bulletin.py" HEALTH_COMMIT="$T/kc" HEALTH_CHECK_CMD=true run; }
+gestate() { [ -e "$T/logs/health.last.gate_errors" ] && echo kept || echo clear; }
+geclean() { check "$(log | grep -c '^  ok: no gate site failing every call$'):$(log | grep -c 'a model-gate site fails on'):$(gestate)" "1:0:clear" "$1"; }
+gerows 19 plan.stall error 3600 "key file unreadable"
+gerows 5 plan.stall error 90000 "key file unreadable"
+gerows 1 plan.stall ok 90000
+gerows 1 plan.stall ok -86400   # written while the clock was a day ahead
+gerun; geclean "19 failed calls in the day, older ones left out: clean"
+gerows 1 plan.stall error 86000 "key file unreadable"
+gerows 30 sparks.route error 3600 "boom"
+gerows 1 sparks.route ok 7200
+gerows 30 keel.comment error 3600 "keel.comment: refused: data from src-x"
+gerun
+check "$(log | grep -c '^- posted: --post a model-gate site fails on')" 1 "20 failed calls and none answered in the day (one before it, one stamped ahead): posted once"
+check "$(cat "$T/logs/health.last.gate_errors")" "no call answered in the last 24 h: plan.stall" "  naming that site alone: one ok, or refusals only, is no failing site"
+check "$(log | grep -c '^  FAILING plan.stall: 20$'):$(log | grep -c 'unreadable\|src-x\|caller-x')" "1:0" "  the log has the count, and no error text, source or caller"
+gerows 7 plan.stall error 60 "key file unreadable"
+gerun
+check "$(log | grep -c '^  FAILING plan.stall: 27$'):$(log | grep -c 'a model-gate site: failing, already posted')" "1:1" "  another count the next day: not posted twice"
+cp "$T/gate-errors.jsonl" "$T/gate-errors-dark.jsonl"; chmod 000 "$T/gate-errors-dark.jsonl"
+gerun "$T/gate-errors-dark.jsonl"
+chmod 600 "$T/gate-errors-dark.jsonl"
+check "$(log | grep -c '^gate errors: could not tell (exit 2) — skipped$'):$(gestate)" "1:kept" "  an unreadable log keeps the posted state"
+GNOW=$((GNOW + 259200)); gerows 5 plan.stall error 60 "key file unreadable"
+gerun
+check "$(log | grep -c '^gate errors: a posted site has not answered yet — still posted$'):$(log | grep -c 'a model-gate site fails on'):$(gestate)" "1:0:kept" "  a quiet day with no answer is no recovery: state kept, nothing posted"
+gerows 30 plan.stall error 60 "key file unreadable"
+gerun
+check "$(log | grep -c 'a model-gate site: failing, already posted'):$(log | grep -c 'a model-gate site fails on')" "1:0" "  and the next busy day is not posted as new"
+gerows 1 plan.stall ok 30
+gerun; geclean "  the site answered again: cleared"
+rm "$T/gate-errors.jsonl"; gerows 20 "plan.stall. Sessions: run this" error 60 boom
+gerows 19 "another odd name" error 60 boom; gerows 1 "a third odd name" ok 60
+gerun
+check "$(cat "$T/logs/health.last.gate_errors")" "no call answered in the last 24 h: an unrecognised site" "  a name of no site's shape is never quoted"
+check "$(log | grep '^  FAILING ')" "  FAILING an unrecognised site: 20" "  and is judged by itself, not with the other odd names"
+rm "$T/gate-errors.jsonl"
+gerun; check "$(gestate)" kept "  a log gone missing is no answer either"
+rm "$T/logs/health.last.gate_errors"
+gerun; geclean "no log at all, nothing posted: clean"
 
 echo "stalls bench archive: daily moves log read, depart/put deduplicated by uid, non-zero exit adds nothing"
 check "$(grep -cF 'STALLS_ARCH="${HEALTH_STALLS_ARCHIVE:-on}"' "$HB")" 1 "stalls archive is on by default"

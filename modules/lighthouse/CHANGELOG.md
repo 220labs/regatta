@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `health` says once when a model-gate site failed every call for a day: 20 or more `error` rows in this host's
+  `gate.jsonl` in 24 hours and none `ok`, the gate's own refusals not counted. The bulletin line names the sites, the
+  day's counts stay in `health.log`. A posted site has recovered only once it answers. `HEALTH_GATE_ERRORS=off` skips it.
 - `account`: an Antigravity row's `plan` is agy's quota description only when that is one line of at most 32 characters,
   else none. agy may answer with a help paragraph there, which `account limits` and `account check` showed as the plan. The
   row's windows read as before, and a reading cached with the paragraph is replaced by the row's next probe.
