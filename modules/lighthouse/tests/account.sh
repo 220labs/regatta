@@ -4445,6 +4445,22 @@ check "$(agy_on "$AG_HOME"; GEMINI_CLI_HOME="$AG_HOME" ACCOUNTS_FILE="$AG_ACC" T
 refused" "  and on a cold cache before the first live probe (so harness's live _pick can run it)"
 printf 'cv\nprivy\n' > "$(cfg_own regatta/guarded)"
 
+# agy's description may be a help paragraph: no plan, and the row still answers with its windows (ev26-agy-plan, 2026-12-26)
+ag_clean
+python3 - "$AG_HOME/stub-quota.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["command"]["data"]["description"] = "Within each group, models share a weekly limit and a 5-hour limit. " * 5
+json.dump(d, open(sys.argv[1], "w"))
+PY
+check "$(AGR pick --provider antigravity --repo "$PR/regatta" --json) $(field "['account']")" "0 acct-agy" \
+  "a quota answer whose description is a paragraph: the row is still picked on its windows"
+check "$(python3 -c 'import json, sys; r = json.load(open(sys.argv[1]))["limits"]; print(r["plan"], r["five_hour"], r["seven_day"])' "$AG_HOME/usage-probe.json")" \
+  "None 20 16" "  its plan is none, its windows are kept"
+check "$(AG_ACC=$AG_ACC_ONLY; AGR check)" 0 "  account check on that row"
+has "$T/out" "ok  acct-agy: Antigravity, plan ?; probe 0 min old" "  says the plan is not known, not the paragraph"
+ag_clean; ag_fixture both 0.80 0.84 7200
+
 # Hand-written confine clash in tenants.json: denied() still blocks at runtime, and doctor flags it
 cat > "$T/ts_clash.py" <<'PY'
 import importlib.machinery, importlib.util, sys
@@ -5802,10 +5818,21 @@ import pathlib, tempfile
 row = {"label": "acct-agy", "provider": "antigravity", "home": pathlib.Path(tempfile.mkdtemp()), "rules": {"week_max": 50, "window_max": 100}}
 card = {"plan": None, "locked": [], "kinds": ["five_hour"], "five_hour": 10, "five_hour_resets": None, "seven_day": None, "seven_day_resets": None}
 print(m.judge(row, card, t0)[0], m.judge(row, dict(card, window_buckets=[{"w": "five_hour", "percent": 10, "resets": None}]), t0)[0])
+# a plan is a short name on one line or nothing: agy's description may be a help paragraph (ev26-agy-plan, 2026-12-26)
+def told(text):
+    d = q(b5(remaining_fraction=0.5), bw(remaining_fraction=0.75))
+    d["command"]["data"]["description"] = text
+    return m.parse_agy(d)
+short = told(" Google AI Pro ")
+rest = {k: v for k, v in short.items() if k != "plan"}
+print(short["plan"], told("p" * 32)["plan"] == "p" * 32)
+for text in ("Within each group, models share a weekly limit and a 5-hour limit. " * 5, "p" * 33, "Google AI\nPro", "", None, ["Pro"]):
+    r = told(text)
+    print(r["plan"], {k: v for k, v in r.items() if k != "plan"} == rest)
 PY2
 check "$(ACCOUNTS_FILE="$ACCOUNTS_FILE.agp" REGATTA_CONFIG="$T/cfg-vt" python3 "$T/parse_agy.py" "$B/account" 2>&1 | tr '\n' '|')" \
-  "100 True 25|50 100 True|82 18000|100 True|100 True|None|10 95 False|100 True 85 True False|True 100 True 0|False 95 False 0|False True|True 1 100|100 None []|0 97 True False False|False True|" \
-  "parse_agy: omitted fraction is spent (5h, then week); a daily bucket is no 5-hour figure, but a spent one (given or omitted) locks it; a list reads as nothing; window buckets choose the pool, and rolled() recomputes each window per bucket"
+  "100 True 25|50 100 True|82 18000|100 True|100 True|None|10 95 False|100 True 85 True False|True 100 True 0|False 95 False 0|False True|True 1 100|100 None []|0 97 True False False|False True|Google AI Pro True|None True|None True|None True|None True|None True|None True|" \
+  "parse_agy: omitted fraction is spent (5h, then week); a daily bucket is no 5-hour figure, but a spent one (given or omitted) locks it; a list reads as nothing; window buckets choose the pool, and rolled() recomputes each window per bucket; a plan is a short one-line description or none, the windows the same"
 cp "$AG1/stub-quota.json" "$T/stub-quota.keep"; printf '[1]' > "$AG1/stub-quota.json"; rm -f "$AG1/usage-probe.json" "$T/orca-ag.seen"
 ACCOUNT_PROBE_TRIES=1 ACCOUNT_AGY="$T/agy-probe" AP limits agy-a --json > /dev/null
 check "$(grep -c Traceback "$T/out")" 0 "probe_agy: agy answering a JSON list reads as no reading, never a traceback"

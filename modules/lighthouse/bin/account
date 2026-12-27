@@ -4169,6 +4169,9 @@ def agy_window(b):
     return None, None
 
 
+AGY_PLAN_MAX = 32   # characters: a longer quota description is agy's help text, not a plan's name
+
+
 def parse_agy(d, home=None, email=None):
     """`agy -p /quota --output-format json` → the limits dict probe() gives, or None when no window
     figures read. headless.writeJSON wraps quotaJSON under command.data (`{description, groups: [{name,
@@ -4226,7 +4229,11 @@ def parse_agy(d, home=None, email=None):
     spent = [x for x in family_pool([x for x in parsed if x["w"] == "daily"]) if x["percent"] >= 100]
     if not pool and not spent:
         return None
-    plan = str(q.get("description") or "").strip() or None
+    # agy's description may be a help paragraph: a plan is a short name on one line, or none (ev26-agy-plan, 2026-12-26)
+    plan = q.get("description")
+    plan = plan.strip() if isinstance(plan, str) else ""
+    if len(plan) > AGY_PLAN_MAX or len(plan.splitlines()) != 1:
+        plan = None
     out = {"plan": plan, "locked": [], "fable": None, "kinds": [],
            "fable_week": None, "fable_week_resets": None, "email": email or agy_email(home)}
     for w in WINDOWS:

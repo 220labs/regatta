@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `account`: an Antigravity row's `plan` is agy's quota description only when that is one line of at most 32 characters,
+  else none. agy may answer with a help paragraph there, which `account limits` and `account check` showed as the plan. The
+  row's windows read as before, and a reading cached with the paragraph is replaced by the row's next probe.
 - The sessionpipe refusal names `/finish` or wharf's `reviewed` for a pull request's body, since checkpoint refuses the raw gh form.
 - An employer login gets a skills folder of its own (2026-12-26). Its `skills` used to link the default dir's one folder, so
   a private skill linked there loaded in the employer's sessions too. It now links `skills-work/`, which holds a link per
