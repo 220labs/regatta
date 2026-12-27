@@ -48,6 +48,16 @@ def counted():
 
 
 k.pins = counted
+real_strict = k.pins_strict
+
+
+def counted_strict():
+    """update_pin's own parse, under its lock."""
+    parses[0] += 1
+    return real_strict()
+
+
+k.pins_strict = counted_strict
 
 
 def stamp():

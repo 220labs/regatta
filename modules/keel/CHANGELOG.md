@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A room or a pin map that does not read whole no longer costs a Save. A drain refuses a `live_events` answer with no
+  event list or cursor, an event with no number, a Save with no answers or a page that repeats, and moves no cursor: once
+  the room answers whole, the next drain takes what the bad one showed. A bad Save the room keeps stops that page's
+  drains. An empty answer that says `next_after` 0 keeps the point the read had reached, and what arrives between that
+  answer and its check is taken once. A torn `sheep.json` is never written over, nor a second page made beside it. A page
+  drawn from a branch takes its text, figures and version from one commit, and a git read that fails stops it. A page
+  update can still hide pending answers until S16 (keel-deploy-saves S12).
+
 - The plan for keeping saved answers visible splits the publication guard into five steps. Under
   that design, a repeated Save needs an ordinary pull unless a commit proves prior intake.
   This revision changes the design only. Page updates can still hide pending answers.

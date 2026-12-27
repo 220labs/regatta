@@ -9352,16 +9352,19 @@ def figs_on_disk(doc):
 
 def figs_in_git(gd, ref, rel_doc):
     """The figure reader for a doc as `ref` holds it in `gd` (the lookout's redeploy, sheep_blob):
-    the same folder rule as figs_on_disk, read with git show."""
+    the same folder rule as figs_on_disk, read with git show. A read that fails is a Stop, never a figure not there."""
     stem = posixpath.splitext(rel_doc)[0]
 
     def read(rel):
         path = posixpath.normpath(posixpath.join(posixpath.dirname(rel_doc), rel))
         if not path.startswith(stem + "/"):
             return None, "outside %s/, the doc's figure folder" % posixpath.basename(stem)
-        size = git(gd, "cat-file", "-s", "%s:%s" % (ref, path), check=False).stdout.strip()
-        if not size.isdigit():
+        row = git(gd, "ls-tree", "-l", ref, "--", path).stdout.split(None, 4)
+        if row[1:2] != ["blob"]:
             return None, "not there"
+        size = row[3]
+        if not size.isdigit():   # git prints BAD for a blob the store lost
+            raise Stop("%s: %s does not read in %s" % (ref[:12], path, gd))
         if int(size) > SVG_MAX:
             return None, "over %d MB" % (SVG_MAX // 1024 // 1024)
         return git(gd, "show", "%s:%s" % (ref, path)).stdout, None
@@ -15407,9 +15410,19 @@ def team_cli_check(cli, timeout=10):
 
 def pins():
     try:
-        return json.loads((SHEEP_STATE / "sheep.json").read_text())
+        d = json.loads((SHEEP_STATE / "sheep.json").read_text())
     except (OSError, ValueError):
         return {}
+    return d if isinstance(d, dict) else {}
+
+
+def pins_strict():
+    """pins(), but a Stop where sheep.json does not read: for a writer, or a road that makes a page, to whom an empty
+    map would mean every page gone."""
+    try:
+        return load_lib("scope_publish").read_pins(SHEEP_STATE)
+    except ValueError as e:
+        raise Stop(str(e))
 
 
 # laptop-load P13 (2026-12-15): three `sheep wait`s held 5.5 GB between them, one 26 minutes old. sheep.json is every
@@ -15446,7 +15459,7 @@ def update_pin(key, change):
     SHEEP_STATE.mkdir(parents=True, exist_ok=True)
     with open(SHEEP_STATE / "sheep.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        d = pins()
+        d = pins_strict()
         d[key] = change(dict(d.get(key) or {}))
         tmp = SHEEP_STATE / ("sheep.json.%d.tmp" % os.getpid())
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1, sort_keys=True))
@@ -16379,6 +16392,17 @@ def team_twin(team, space, here, ps=None):
                  and q.get("team_space") == space and q.get("checkout") == here), None)
 
 
+def doc_paths(rel):
+    """The doc and its figure folder: a re-rendered .svg alone changes the page (figure_html)."""
+    return rel, posixpath.splitext(rel)[0]
+
+
+def doc_commit(top, rel, ref="HEAD"):
+    """The last commit on REF to the doc or its figure folder: the page's version names it."""
+    return git(top, "log", "-1", "--format=%H", ref, "--", *doc_paths(rel)).stdout.strip() \
+        or git(top, "rev-parse", ref).stdout.strip()
+
+
 def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, notes=None, detached_ok=False,
           whole_first=False):
     """Deploy the memo's page; returns (url, sha, deployed?). The page is the committed memo: a
@@ -16403,7 +16427,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     block, why = mirror_target(repo, rel, p or Path(top) / rel, team_where=p or top)
     if why and not block:
         raise Stop(why)
-    dirty = git(top, "status", "--porcelain", "--", rel, posixpath.splitext(rel)[0]).stdout if p else ""
+    dirty = git(top, "status", "--porcelain", "--", *doc_paths(rel)).stdout if p else ""
     if dirty.strip():
         # the figure folder too: the page inlines its .svg files (figure_html)
         raise Uncommitted("%s has uncommitted changes — the page is a copy of git; commit first"
@@ -16419,9 +16443,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
     if src:
         sha = src["sha"]
     else:
-        # the doc's figure folder counts: a re-rendered .svg alone changes the page (figure_html)
-        sha = git(top, "log", "-1", "--format=%H", "--", rel, posixpath.splitext(rel)[0]).stdout.strip() \
-            or git(top, "rev-parse", "HEAD").stdout.strip()
+        sha = doc_commit(top, rel)
     import time
     if block:
         # the Team floor before anything the Team road writes: a let-go drains and drops the pinned page, and a stray
@@ -16430,7 +16452,7 @@ def sheep(memo, timeout=DEPLOY_TIMEOUT, plain=False, deadline=None, src=None, no
         if not cli:
             raise Stop("no spacesheep CLI on this Mac (orchestration build step 8 installs it)")
         team_cli_check(cli, timeout=10 if deadline is None else max(2, min(10, int(deadline - time.time()))))
-    pin = pins().get(key) or {}
+    pin = pins_strict().get(key) or {}   # a torn map would make a second page that no pin could then record
     if not src and not head_attached(top):
         # a detached copy (line's road only) hands over a page, never deploys one (detached_page; the landing reviews,
         # 2026-12-07)
@@ -17000,7 +17022,7 @@ def sheep_prune(dry=False):
     import shutil
     now = now_ts()
     drop, keep = [], 0
-    for key, pin in sorted(pins().items()):
+    for key, pin in sorted(pins_strict().items()):
         if not pin:
             drop.append((key, "an empty pin"))
             continue
@@ -17029,7 +17051,7 @@ def sheep_prune(dry=False):
         SHEEP_STATE.mkdir(parents=True, exist_ok=True)
         with open(SHEEP_STATE / "sheep.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            d = pins()
+            d = pins_strict()
             for key, _ in drop:
                 d.pop(key, None)
             tmp = SHEEP_STATE / ("sheep.json.%d.tmp" % os.getpid())
@@ -17590,8 +17612,9 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
     is only a suspicion that the room started afresh (its seq counting from 1 again): an empty
     answer carries `next_after` 0 too. The room is read from the start and believed to have
     restarted only on evidence — an event at or below the cursor that is newer than the newest
-    event this pin has seen (`events_at`); otherwise what it shows is old, and dropped (review
-    2026-10-16). Not caught: a fresh room whose seq has already passed the old cursor (retention
+    event this pin has seen (`events_at`); otherwise only what it shows past the point this read had
+    come to is new (review 2026-10-16). An answer that is not whole (room_events), or one that repeats, is a Stop
+    with nothing written. Not caught: a fresh room whose seq has already passed the old cursor (retention
     unprobed, the design's Q3). `wait`: seconds live_events may hold the first call for a new event. Each page
     open goes to opens.jsonl for `path`, one per load (below) — so `status` counts opens only as
     far as a pull, a wait or a drain has drained the room — and each reading heartbeat to reads.jsonl,
@@ -17608,20 +17631,18 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
     after, got, restarted, opens, reads, probing, ats = start, [], False, [], [], False, []
     seen_at = epoch(str(mine.get("events_at") or "")) or 0
     while True:
-        res = mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": wait})
-        if not isinstance(res, dict) or not isinstance(res.get("events", []), list):
-            raise Stop("spacesheep live_events answered in a shape this tool has not seen: %s" % str(res)[:160])
-        evs = [e for e in res.get("events") or [] if isinstance(e, dict)]
-        nxt = res.get("next_after")
-        if isinstance(nxt, int) and nxt < after and not restarted and not probing:
-            after, probing, wait = 0, True, 0
+        evs, nxt = room_events(mcp.call("live_events", {"uuid": space, "after": after, "wait_seconds": wait}))
+        if nxt < after and not restarted and not probing:
+            reached, after, probing, wait = after, 0, True, 0
             continue
         if probing and not restarted:
             if not seen_at or not any(isinstance(e.get("seq"), int) and e["seq"] <= start
                                       and (epoch(str(e.get("at") or "")) or 0) > seen_at for e in evs):
-                after, evs = start, []  # old events, or nothing: the cursor stands
-                break
-            restarted = True
+                # no restart: the cursor stands where this read had come, and only what the room got since is new
+                after = max(after, reached)
+                evs = [e for e in evs if e["seq"] > after]
+            else:
+                restarted = True
         for e in evs:
             if e.get("at"):
                 ats.append(str(e["at"]))
@@ -17637,9 +17658,11 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
                 opens.append(e)
             elif e.get("name") == READ_EVENT:
                 reads.append(e)
-        top = max([after] + [nxt if isinstance(nxt, int) else 0] + [e["seq"] for e in evs if isinstance(e.get("seq"), int)])
-        if not evs or top <= after:
+        if not evs:
             break
+        top = max([after, nxt] + [e["seq"] for e in evs])
+        if top <= after:
+            raise Stop("spacesheep live_events answered the same events again past %d — nothing taken" % after)
         after, wait = top, 0
     # the seam (S6): a Team page's Saves in the doc's form (skipped on time-boxed hook carries; raw Saves seam later)
     now_pin = pin_of(key)   # P13: asked again after the long poll, parsed only when another writer changed it
@@ -17723,6 +17746,18 @@ def drain_saves(mcp, key, space, wait=0, path=None, row=None, counts=None, miss=
     if counts is not None:
         counts.update(opens=len(fresh_opens), reads=len(fresh_reads), dropped=drops[0])
     return added
+
+
+def room_events(res):
+    """(events, next_after) of one live_events answer, or a Stop before any cursor moves past what it does not show
+    whole: an answer with no event list or cursor, an event with no seq, a Save with no answers document."""
+    evs, nxt = (res.get("events"), res.get("next_after")) if isinstance(res, dict) else (None, None)
+    if not (isinstance(evs, list) and type(nxt) is int and all(isinstance(e, dict) and type(e.get("seq")) is int for e in evs)):
+        raise Stop("spacesheep live_events answered in a shape this tool has not seen: %s" % str(res)[:160])
+    bad = next((e["seq"] for e in evs if e.get("name") == SAVE_EVENT and not isinstance(e.get("data"), dict)), None)
+    if bad is not None:
+        raise Stop("spacesheep live_events: Save %d came with no answers document" % bad)
+    return evs, nxt
 
 
 def viewer(e):
@@ -21086,19 +21121,20 @@ def sheep_blob(key, ref=None, gd=None):
     branch in the primary; the lookout passes helm's poll mirror) — the last commit on that
     ref to the doc or its figure folder names the version, as a checkout's deploy names it."""
     name, branch, rel = key_parts(key)
-    top = Path(pin_row(key, pins().get(key) or {})["repo"])
-    pin = pins().get(key) or {}
+    pin = pins_strict().get(key) or {}
+    top = Path(pin_row(key, pin)["repo"])
     if pin.get("moved_to"):  # before the blob: a renamed doc's old path is not on its branch
         return moved_page(key, pin)
     gd, ref = gd or top, ref or "refs/heads/" + branch
-    text = git(gd, "show", "%s:%s" % (ref, rel), check=False).stdout
+    # one tip for the text, the figures and the version: a ref that moves meanwhile mixes no two commits
+    tip = git(gd, "rev-parse", "-q", "--verify", ref + "^{commit}", check=False).stdout.strip()
+    text = git(gd, "show", "%s:%s" % (tip, rel), check=False).stdout if tip else ""
     if not text:
         raise Stop("%s: %s is not on %s" % (key, rel, ref))
     m = GITHUB_RE.match(git(top, "config", "--get", "remote.origin.url", check=False).stdout.strip())
-    # the figure folder counts, as a checkout's deploy counts it (sheep), and its figures come from the ref
-    sha = git(gd, "log", "-1", "--format=%H", ref, "--", rel, posixpath.splitext(rel)[0]).stdout.strip()
     return sheep(None, src={"top": top, "branch": branch, "rel": rel, "slug": m.group(1) if m else None, "key": key,
-                            "repo": name, "text": text, "sha": sha, "figs": figs_in_git(gd, ref, rel)},
+                            "repo": name, "text": text, "sha": doc_commit(gd, rel, tip), "figs": figs_in_git(gd, tip, rel),
+                            "gd": gd, "ref": ref, "tip": tip},
                  plain=bool(pin.get("space")))   # a page already up is redrawn though its doc asks nothing
 
 

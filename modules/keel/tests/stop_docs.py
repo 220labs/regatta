@@ -1004,7 +1004,7 @@ class StopDocs(unittest.TestCase):
         pins[key] = dict(pin or {"space": "page"})
         real_run = subprocess.run
         with contextlib.ExitStack() as stack:
-            for name, value in {"pins": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
+            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
                                 "never_mirrored": lambda *a: None, "adopt_page": lambda *a, **kw: None,
                                 "sheep_page": lambda *a, **kw: ("<html>new page</html>", {"ss": {}}),
                                 "sheep_book": lambda *a, **kw: None, "page_current": lambda *a: False,
@@ -1239,7 +1239,7 @@ class StopDocs(unittest.TestCase):
         key = "repo@%s:docs/handoff/2026-12-13-demo-ask.md" % self.git("rev-parse", "--abbrev-ref", "HEAD")
         pins[key] = dict(pin or {"space": "page", "url": self.URL})
         with contextlib.ExitStack() as stack:
-            for name, value in {"pins": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
+            for name, value in {"pins": lambda: pins, "pins_strict": lambda: pins, "update_pin": update, "sheep_bin": lambda: "fake-space",
                                 "never_mirrored": lambda *a: None, "adopt_page": lambda *a, **kw: None,
                                 "sheep_page": lambda *a, **kw: (next(pages), {"ss": {}}),
                                 "sheep_book": lambda *a, **kw: None, "page_current": lambda *a: False,

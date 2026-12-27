@@ -4150,8 +4150,9 @@ wpid=$!
 for _ in $(seq 150); do grep -q "listening on" "$T/w5.out" 2>/dev/null && [ "$(ncomm)" -gt "$n0" ] && break; sleep 0.1; done
 # The drain goes through keel's own update_pin, as a real `sheep pull` does. An in-place json.dump
 # here truncates sheep.json under the live wait: when its own locked update_pin (drain_saves, every
-# round) reads that empty file, it writes back a map without the Save — and without the pin's space
+# round) read that empty file, it wrote back a map without the Save — and without the pin's space
 # (red 2026-10-18 under load, on both Macs; proved by widening that window to 3 s: 2 of 2 failed).
+# Since keel-deploy-saves S12 it is a Stop there instead (pins_strict), which would end this wait's round.
 check "$(MEMO_SHEEP_STATE="$S/state" python3 -c 'import sys; from importlib.machinery import SourceFileLoader as L; m = L("m", sys.argv[1]).load_module(); print(len([m.update_pin(k, lambda p: dict(p, saves=[{"seq": 77, "at": "2026-10-16T12:00:00Z", "from": "t", "data": {"items": {"D1": "drained answer"}, "comments": [], "feedback": ""}}])) for k in list(m.pins()) if k.endswith("docs/s.md")]))' "$B/keel")" "1" "S4: the Save is drained into the one pin the wait listens on"
 for _ in $(seq 100); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.1; done
 check "$(kill -0 "$wpid" 2>/dev/null && echo running || echo exited)" "exited" "S4: a wait wakes on a Save a pull drained into the pin while it listened"
