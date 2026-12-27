@@ -4461,6 +4461,39 @@ check "$(AG_ACC=$AG_ACC_ONLY; AGR check)" 0 "  account check on that row"
 has "$T/out" "ok  acct-agy: Antigravity, plan ?; probe 0 min old" "  says the plan is not known, not the paragraph"
 ag_clean; ag_fixture both 0.80 0.84 7200
 
+# agy's weekly text says when it refills ("6 days, 5 hours"), which reads like the 5-hour bucket: the bucket's `window`
+# names it, then its `name`, never its description (agy-week-misread, 2026-12-27). `week` and `five` are agy's shapes.
+cat > "$T/agy-window.py" <<'PY'
+import sys
+from importlib.machinery import SourceFileLoader
+a = SourceFileLoader("acct_agywin", sys.argv[1]).load_module()
+week = {"name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.457,
+        "description": "You have used some of your weekly limit, it will fully refresh in 6 days, 5 hours.",
+        "reset_time": "2027-01-02T22:14:30Z"}
+five = {"name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.9,
+        "description": "You have used some of your 5-hour limit, it will fully refresh in 4 hours, 46 minutes.",
+        "reset_time": "2026-12-27T21:30:00Z"}
+bare = {k: v for k, v in week.items() if k != "window"}
+cases = {
+    "pair": [week, five],
+    "week": [week],
+    "five-says-week": [dict(five, description="Your weekly limit refreshes in 6 days; 7-day use counts too.")],
+    "window-first": [dict(week, name="Limit shared with the five hour quota")],
+    "name-next": [bare],
+    "text-only": [dict(bare, name="Model Limit Remaining"),
+                  dict(bare, name="Model Limit Remaining", description="Part of your weekly limit.")],
+}
+r = a.parse_agy({"groups": [{"name": "Gemini Models", "buckets": cases[sys.argv[2]]}]}, email="acct-agy-id")
+print("no window" if r is None else "%s %s" % (r["five_hour"], r["seven_day"]))
+PY
+agw() { python3 "$T/agy-window.py" "$B/account" "$1" 2>&1; }
+check "$(agw pair)" "10 54.3" "agy's weekly and 5-hour buckets: each filed in its own window"
+check "$(agw week)" "None 54.3" "  a weekly text saying \"6 days, 5 hours\" is still the week's figure"
+check "$(agw five-says-week)" "10 None" "  a 5-hour bucket whose text mentions a week and days stays the 5-hour one"
+check "$(agw window-first)" "None 54.3" "  \`window\` decides before a name that says otherwise"
+check "$(agw name-next)" "None 54.3" "  with no \`window\`, the name decides, not the refresh time in the text"
+check "$(agw text-only)" "no window" "  a description alone names no window"
+
 # Hand-written confine clash in tenants.json: denied() still blocks at runtime, and doctor flags it
 cat > "$T/ts_clash.py" <<'PY'
 import importlib.machinery, importlib.util, sys

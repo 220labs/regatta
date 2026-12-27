@@ -4161,11 +4161,13 @@ def agy_window(b):
     if m:
         secs = int(round(float(m.group(1)) * 7 * 86400))
         return ("seven_day" if 86400 < secs <= 14 * 86400 else None), secs or None
-    text = " ".join(str(b.get(k) or "") for k in ("window", "name", "description"))
-    if re.search(r"five[\s_-]*hour|\b5[\s_-]*h(?:our)?s?\b", text, re.I):
-        return "five_hour", FIVE_HOUR_S
-    if re.search(r"week(?:ly)?|seven[\s_-]*day|\b7[\s_-]*d(?:ay)?s?\b|\b168[\s_-]*h\b", text, re.I):
-        return "seven_day", 7 * 86400
+    # `window` decides, then `name`. Never `description`: it says when the bucket refills, and a weekly one's "6 days,
+    # 5 hours" filed the week as the 5-hour window, so the week ceiling was judged at 0 % (agy-week-misread, 2026-12-27).
+    for text in (w, str(b.get("name") or "")):
+        if re.search(r"five[\s_-]*hour|\b5[\s_-]*h(?:our)?s?\b", text, re.I):
+            return "five_hour", FIVE_HOUR_S
+        if re.search(r"week(?:ly)?|seven[\s_-]*day|\b7[\s_-]*d(?:ay)?s?\b|\b168[\s_-]*h\b", text, re.I):
+            return "seven_day", 7 * 86400
     return None, None
 
 

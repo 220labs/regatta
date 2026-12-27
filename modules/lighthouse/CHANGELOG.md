@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `account`: an Antigravity quota bucket's window is read from its `window` field, then its `name`, never its
+  `description`. A weekly bucket whose text said it refills in "6 days, 5 hours" was filed as the 5-hour window, so the
+  week read none and the row's week ceiling was judged at 0 %. A cached reading is replaced by the row's next probe.
 - `health` drains the override read's report before judging a missing-notice alarm: an early `grep -q` exit under `pipefail` could lose the match and suppress its bulletin post; the case now forces that failure with a large report.
 - The primary fast-forward pass no longer counts an untracked session worktree folder as uncommitted work, in repos
   on the workflow or off it, with wharf or without. No ignore rule is written, so git still refuses a fast-forward that
