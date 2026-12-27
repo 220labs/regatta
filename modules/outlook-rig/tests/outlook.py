@@ -641,7 +641,10 @@ class Outlook(unittest.TestCase):
                         self.assertFalse(thread.is_alive())
         self.assertEqual(len(results), 2)
         self.assertTrue(all(isinstance(row, dict) for row in results), results)
-        self.assertEqual(self.custody.read("token.json"), results[-1])
+        # the lock orders the two rotations, never the two appends after it: a busy machine records the second one first
+        first, last = sorted(results, key=lambda row: row["expires_at"])
+        self.assertNotEqual(first["access_token"], last["access_token"])
+        self.assertEqual(self.custody.read("token.json"), last)
 
     def test_401_refresh_and_mailbox_binding(self):
         self.run_login()
