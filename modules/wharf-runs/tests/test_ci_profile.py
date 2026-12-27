@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -276,6 +277,19 @@ class PublicProfileTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(cp.Unknown, want):
                 call()
+
+    def test_a_branch_line_and_one_deadline(self) -> None:
+        g = seed_repo(self.t, PUBLIC_BLOBS)
+        self.assertEqual(cp.GitRepo(g["repo"]).line(g["merge"]), (g["merge"], g["base"], g["fork"]))   # not the merged side
+        late = cp.GitRepo(g["repo"], until=time.monotonic() - 1)
+        for read in (lambda: late.line(g["merge"]), lambda: late.blob(g["head"], ".gitattributes")):
+            self.assertRaisesRegex(cp.Unknown, "out of time", read)
+        for until, why in ((time.monotonic() + 5, "out of time"), (None, "read failed")):   # which bound cut it off
+            slow = cp.GitRepo(g["repo"], until=until)
+            with patch.object(cp.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+                self.assertRaisesRegex(cp.Unknown, why, lambda slow=slow: slow.line(g["merge"]))
+        self.assertEqual(cp.GitRepo(g["repo"], until=time.monotonic() + 60).read(g["head"], ".gitattributes"),
+                         PUBLIC_BLOBS[".gitattributes"])
 
     def test_git_isolation_signatures_object_types_and_errors(self) -> None:
         g = seed_repo(self.t / "clean", PUBLIC_BLOBS)

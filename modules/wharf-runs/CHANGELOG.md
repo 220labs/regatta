@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- park-wakes-redo S51 (2026-12-27): `bin/ci_main.py` picks the one run of main that a build's red is compared with, or that
+  can end a wait on a red main. The order is main's first-parent line, then the run number, and never a result: the first
+  run that owed the Linux list decides, so no pass, cancelled night, failed plan or running rerun is stepped over to reach
+  a red. A skipped push and Sunday's night on the Macs are passed over only on their own evidence, and the matrix must be
+  that revision's `linux-ids`, each job run in that attempt. `ci_profile.GitRepo` takes one deadline for all its reads
+  (`until`), which a comparison's 77 git calls lacked (`tests/test_ci_main.py`, run by `test_main_red.sh`). Nothing calls
+  `ci_main` yet.
 - node-autoscale S3 (2026-12-27, docs/node-autoscale-2026-12-26.md): a lane-off that ends by itself. `dispatch host off
   HOST --for 30m --why MARKER` writes `until` in each lane's own record in `switches.json`; every reader takes an ended
   off as on, and one whose `until` does not read as off. The lease is refused where a lane is off under other words, or

@@ -35,6 +35,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from types import MappingProxyType
 from typing import Mapping
 
@@ -219,11 +220,14 @@ class PairRecord:
 
 
 class GitRepo:
-    """Read-only, network-disabled, replace-disabled Git object reader anchored to one local repository."""
+    """Read-only, network-disabled, replace-disabled Git object reader anchored to one local repository.
 
-    __slots__ = ("wt", "_commits")   # no method can be replaced on an instance
+    `until`, a time.monotonic() time, bounds all its reads together; without it each has GIT_TIMEOUT_S alone. A git the
+    kernel will not let go of outlasts either."""
 
-    def __init__(self, wt: str | Path) -> None:
+    __slots__ = ("wt", "until", "_commits")   # no method can be replaced on an instance
+
+    def __init__(self, wt: str | Path, until: float | None = None) -> None:
         if not isinstance(wt, (str, Path)):
             raise Unknown("not a local Git repository")
         raw = str(wt)
@@ -238,11 +242,14 @@ class GitRepo:
             raise Unknown("not a local Git repository") from None
         if not ok:
             raise Unknown("not a local Git repository")
-        self.wt = resolved
+        self.wt, self.until = resolved, until
         self._commits: set[str] = set()
 
     def _git(self, *args: str, none_on: int | None = None) -> bytes | None:
         """git's stdout; None where it exits `none_on`, a code that is an answer to this read."""
+        left = GIT_TIMEOUT_S if self.until is None else min(GIT_TIMEOUT_S, self.until - time.monotonic())
+        if left <= 0:
+            raise Unknown("out of time")
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1",
                    GIT_GRAFT_FILE=os.devnull,
@@ -250,9 +257,10 @@ class GitRepo:
         try:
             p = subprocess.run(("git", "-C", str(self.wt), "--no-replace-objects", "--literal-pathspecs", *args),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               timeout=GIT_TIMEOUT_S, env=env)
-        except (OSError, subprocess.TimeoutExpired):
-            raise Unknown("local Git read failed") from None
+                               timeout=left, env=env)
+        except (OSError, subprocess.TimeoutExpired) as x:
+            late = isinstance(x, subprocess.TimeoutExpired) and left < GIT_TIMEOUT_S
+            raise Unknown("out of time" if late else "local Git read failed") from None
         if none_on is not None and p.returncode == none_on:
             return None
         if p.returncode:
@@ -279,7 +287,8 @@ class GitRepo:
         out = self._git("ls-tree", "--full-tree", "--name-only", "-z", rev, *(("--", folder + "/") if folder else ()))
         return tuple(n.decode("utf-8", "replace").rsplit("/", 1)[-1] for n in out.split(b"\x00") if n)
 
-    def blob(self, rev: str, path: str) -> tuple[str, str]:
+    def read(self, rev: str, path: str) -> tuple[str, bytes]:
+        """The mode and the bytes of the regular file `path` at `rev`."""
         rev = self._require_commit(rev)
         if not path or path.startswith("/") or ".." in path.split("/"):
             raise Unknown("invalid tree path")
@@ -296,7 +305,18 @@ class GitRepo:
         mode, oid = fields[0], fields[2]
         if mode not in VALID_MODES or not SHA40_RE.fullmatch(oid):
             raise Unknown("required setup path has unreviewed mode")
-        return mode, hashlib.sha256(self._git("cat-file", "blob", oid)).hexdigest()
+        return mode, self._git("cat-file", "blob", oid)
+
+    def blob(self, rev: str, path: str) -> tuple[str, str]:
+        mode, raw = self.read(rev, path)
+        return mode, hashlib.sha256(raw).hexdigest()
+
+    def line(self, tip: str) -> tuple[str, ...]:
+        """`tip` and its first parents, the newest first: the one line a branch moved along."""
+        out = self._ascii("rev-list", "--first-parent", self._require_commit(tip, "tip")).split()
+        if not out or out[0] != tip or not all(SHA40_RE.fullmatch(sha) for sha in out):
+            raise Unknown("commit history did not read")
+        return tuple(out)
 
     def parents(self, rev: str) -> tuple[str, ...]:
         rev = self._require_commit(rev)
