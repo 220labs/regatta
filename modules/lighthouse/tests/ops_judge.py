@@ -27,7 +27,7 @@ import common  # noqa: E402
 import fence  # noqa: E402
 
 ops = common.load_source("ops_for_judge", str(OPS))
-J, L, GH_WRITE, LAND_LOCK = ops.ops_judge, ops.ops_land, ops.gh_write, ops.land_lock
+J, L, GH_WRITE, LAND_LOCK, REAL_COUNCIL = ops.ops_judge, ops.ops_land, ops.gh_write, ops.land_lock, ops.ops_judge.council
 LOG, SLUG, BOT, OWNER = "ex/log", "ex/demo", "acct-bot", "acct-owner"
 T0 = calendar.timegm((2026, 12, 1, 0, 0, 0))   # the bugs are filed here; the repository began the day before
 H = 3600
@@ -1367,6 +1367,821 @@ class Turn(unittest.TestCase):
                            ("class Rows", ["Rows"]), ("and MAX", ["MAX"]), ("and Rows.load", ["Rows", "load"]), ("(e.g. rows)", []), ("in RowParser, near the top", ["RowParser"]),
                            ("and _rows", ["_rows"]), ("and Rows.", ["Rows"]), ("and judge-max", ["judge-max"]), ("and rows", [])):
             self.assertEqual(J.symbols(FILE + " split_row() " + text)[1], want, text)
+
+
+JUDGE_STORE = OPS.parents[2] / "wharf-runs/lib/judge_store.py"
+DISPATCH_QUEUE = OPS.parents[2] / "wharf-runs/bin/dispatch-queue"
+
+
+class S39(Case):
+    """S39: shared question building, pinned git output, full repo_name_guard fencing and desk verification."""
+
+    def bug(self, n=1, **kw):
+        super().bug(n, **kw)
+        self.issues[n]["id"] = 4_000_000_000 + n
+
+    def ask_of(self, q, at=None):
+        return {"v": 1, "state": "ask", "id": q.ask_id, "issue": q.issue, "github_id": q.github_id,
+                "updated": q.updated, "at": int(self.now if at is None else at)}
+
+    def answer_of(self, q, outcome, evidence=None, provider="codex", **overrides):
+        row = dict(self.ask_of(q), state="answer", nonce="b" * 32, outcome=outcome)
+        if outcome != "no-start":
+            row["provider"] = provider
+        if evidence is not None:
+            row["evidence"] = evidence
+        row.update(overrides)
+        return row
+
+    def clone_to(self, path, src=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        subprocess.run(["git", "clone", "-q", "--no-local", str(src or self.clone), str(path)], check=True, env=env)
+        subprocess.run(["git", "-C", str(path), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, env=env)
+
+    def test_two_clones_of_different_size_and_git_config_give_one_digest(self):
+        self.bug(1, body="Rows stay whole.", where=FILE + " split_row()")
+        self.comment(1, "Confirmed on Linux.", OWNER, at=T0 + 30)
+        self.comment(1, "Stranger note excluded from prompt.", "acct-stranger", at=T0 + 40)
+        self.issues[1]["updated_at"] = iso(T0 + 40)
+        desk = J.Judge(ops.OPS, self.now)
+        b_desk = desk.due()[0]
+        q_desk, why = desk.prepare_question(b_desk, "a" * 32)
+        self.assertEqual(why, "")
+        self.assertIn("Confirmed on Linux.", q_desk.prompt)
+        self.assertNotIn("Stranger note excluded from prompt.", q_desk.prompt)
+        self.assertRegex(q_desk.prompt, r"index [0-9a-f]{40}\.\.[0-9a-f]{40}")
+        # Build a second, larger clone with hostile local git config and GIT_DIFF_OPTS
+        mac_projects = self.root / "mac_projects"
+        mac_clone = mac_projects / "demo"
+        self.clone_to(mac_clone)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t")
+        subprocess.run(["git", "-C", str(mac_clone), "checkout", "-qb", "bloat"], check=True, env=env)
+        for k in range(30):
+            (mac_clone / ("extra_%02d.txt" % k)).write_text("payload %d\n" % k, encoding="utf-8")
+            subprocess.run(["git", "-C", str(mac_clone), "add", "-A"], check=True, env=env)
+            subprocess.run(["git", "-C", str(mac_clone), "commit", "-qm", "extra %d" % k], check=True, env=env)
+        for k, v in (("core.abbrev", "12"), ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                     ("diff.srcPrefix", "OLD/"), ("diff.dstPrefix", "NEW/"), ("diff.algorithm", "histogram"),
+                     ("diff.context", "1"), ("diff.interHunkContext", "5"), ("diff.relative", "true"),
+                     ("log.follow", "true"), ("log.showSignature", "true")):
+            subprocess.run(["git", "-C", str(mac_clone), "config", k, v], check=True, env=env)
+        with patch.object(ops.common, "PROJECTS", mac_projects), patch.dict(os.environ, {"GIT_DIFF_OPTS": "-u1"}):
+            mac = J.Judge(ops.OPS, self.now, load_local=False)
+            self.assertRaises(ops.Refused, mac.save)
+            q_mac, mwhy = mac.reconstruct_question(self.ask_of(q_desk), q_desk.main_sha)
+        self.assertEqual((mwhy, q_mac.prompt, q_mac.digest, q_mac.commits),
+                         ("", q_desk.prompt, q_desk.digest, q_desk.commits))
+
+    def test_linux_desk_prepares_guards_and_verifies_without_council(self):
+        self.bug(1)
+        self.bug(2, body="Leaked " + SECRET)
+        self.commit(T0 + 2 * H, "secret file", {"_secrets/accounts.md": "word\n", "modules/demo/.env": "K=1\n"})
+        self.main()
+        self.bug(3, where="_secrets/accounts.md")
+        self.bug(4, where="modules/demo/.env")
+        with patch.object(ops.common, "tool", lambda name: None), \
+                patch.object(fence, "available", lambda: False), \
+                patch.object(J, "council", side_effect=AssertionError("council must not run")):
+            self.assertRaises(ops.Refused, REAL_COUNCIL, ops.OPS)
+            desk = J.Judge(ops.OPS, self.now)
+            by_n = {b.n: b for b in desk.due()}
+            q1, why1 = desk.prepare_question(by_n[1], "1" * 32)
+            self.assertEqual(why1, "")
+            self.assertIsNotNone(q1)
+            for n, needle in ((2, "token"), (3, "vault folder"), (4, "env file")):
+                q, why = desk.prepare_question(by_n[n], ("%d" % n) * 32)
+                self.assertIsNone(q, n)
+                self.assertIn(needle, why)
+                self.assertNotIn(SECRET, why)
+            chk = desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix))
+            self.assertEqual((chk.status, chk.owed["sha"], chk.tip), ("owed", self.fix, q1.tip))
+
+    def test_later_file_change_keeps_valid_answer_and_retains_original_tip_time(self):
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q1, why = desk.prepare_question(desk.due()[0], "a" * 32)
+        self.assertEqual(why, "")
+        orig_tip = q1.tip
+        # A small later change lands on FILE after the offer
+        later = self.commit(T0 + 5 * H, "parse: tiny tweak", {FILE: "def split_row(x):\n    return x.split()  # ok\n"})
+        self.main()
+        chk_fix = desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix))
+        self.assertEqual((chk_fix.status, chk_fix.owed["sha"], chk_fix.tip), ("owed", self.fix, orig_tip))
+        chk_live = desk.verify_answer(q1.binding(), self.answer_of(q1, "live"))
+        self.assertEqual((chk_live.status, chk_live.tip, chk_live.clear_delay), ("keep", orig_tip, False))
+        # Pushed out of LISTED on fresh main -> rejected
+        with patch.object(J, "LISTED", 1):
+            chk_old = desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix))
+        self.assertEqual((chk_old.status, chk_old.clear_delay), ("reject", False))
+        # Side-branch commit not an ancestor of fresh main -> rejected on both hosts
+        side = self.commit(T0 + 6 * H, "side", {FILE: "side = 1\n"})
+        self.git("reset", "--hard", later)
+        self.main()
+        self.assertIn("not on main", desk.reconstruct_question(self.ask_of(q1), side)[1])
+        bad_bind = dict(q1.binding(), main_sha=side)
+        self.assertEqual(desk.verify_answer(bad_bind, self.answer_of(q1, "fixed", self.fix)).status, "drop")
+
+    def test_gone_verifies_path_digest_derives_symbols_locally_and_checks_fresh_main(self):
+        self.commit(T0 + 3 * H, "parse: remove split_row", {FILE: "x = 1\n"})
+        self.main()
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q, why = desk.prepare_question(desk.due()[0], "c" * 32)
+        self.assertEqual(why, "")
+        pv = J.parse_verdict(q.path, "Removed.\nVERDICT: gone " + FILE, q.commits)
+        self.assertEqual((pv.outcome, pv.evidence), ("gone", J.path_digest(FILE)))
+        # Later unrelated change to FILE keeps gone valid and retains original tip
+        self.commit(T0 + 4 * H, "parse: comment", {FILE: "x = 2\n"})
+        self.main()
+        chk = desk.verify_answer(q.binding(), self.answer_of(q, "gone", pv.evidence))
+        self.assertEqual((chk.status, chk.tip, chk.owed["path"], chk.owed["names"], chk.owed["bases"]),
+                         ("owed", q.tip, FILE, ["split_row"], q.bases))
+        # Wrong path digest rejected
+        bad = desk.verify_answer(q.binding(), self.answer_of(q, "gone", J.path_digest(OTHER)))
+        self.assertEqual((bad.status, bad.why), ("reject", "it names another file"))
+        # Symbol reappearing on fresh main rejected
+        self.commit(T0 + 5 * H, "parse: moved elsewhere", {"modules/other/moved.py": "def split_row(x):\n    return x\n"})
+        self.main()
+        moved = desk.verify_answer(q.binding(), self.answer_of(q, "gone", pv.evidence))
+        self.assertEqual(moved.status, "reject")
+        self.assertIn("still holds a symbol", moved.why)
+
+    def test_defect7_full_repo_name_guard_and_symlink_loop_send_no_words(self):
+        cfg = self.root / "cfg"
+        (cfg / "regatta").mkdir(parents=True)
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                p = cfg / "regatta/guarded"
+                if p.is_symlink() and not p.exists():
+                    return None, "dangling"
+                return (p.read_text(encoding="utf-8").splitlines(), None) if p.exists() else (None, None)
+            return self.config(key)
+
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of):
+            # 1. Guarded parent folder (both target and logbook)
+            (cfg / "regatta/guarded").write_text("guard-org\n", encoding="utf-8")
+            self.clone_to(self.root / "projects/guard-org/sub-app")
+            self.reg["repos"]["guard-org/sub-app"] = {"github": "ex/sub-app", "issues": "logbook"}
+            self.assertNotIn("guard-org/sub-app", J.Judge(ops.OPS, self.now).targets)
+            # 2. owner/repo alias
+            (cfg / "regatta/guarded").write_text("ex/guard-full\n", encoding="utf-8")
+            self.clone_to(self.root / "projects/local-alias")
+            self.reg["repos"]["local-alias"] = {"github": "ex/guard-full", "issues": "logbook"}
+            self.assertNotIn("local-alias", J.Judge(ops.OPS, self.now).targets)
+            # 3. Linked worktree of guarded repo and of confidential scope repo
+            (cfg / "regatta/guarded").write_text("guarded-gh-name\n", encoding="utf-8")
+            guard_main = self.root / "projects/guard-gh"
+            self.clone_to(guard_main)
+            wt_guard = self.root / "projects/wt-guard"
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+            subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(wt_guard), "-b", "wt-g"], check=True, env=env)
+            subprocess.run(["git", "-C", str(wt_guard), "update-ref", "refs/remotes/origin/main", "HEAD"], check=True, env=env)
+            self.reg["repos"]["guard-gh"] = {"github": "ex/guarded-gh-name"}
+            self.reg["repos"]["wt-guard"] = {"github": "ex/open-wt", "issues": "logbook"}
+            self.assertNotIn("wt-guard", J.Judge(ops.OPS, self.now).targets)
+            # 3b. Linked worktree of confidential scope repo
+            (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+            conf_main = self.root / "projects/conf-main"
+            self.clone_to(conf_main)
+            wt_conf = self.root / "projects/wt-conf"
+            subprocess.run(["git", "-C", str(conf_main), "worktree", "add", "-q", str(wt_conf), "-b", "wt-c"], check=True, env=env)
+            self.reg["repos"]["conf-main"] = {"github": "ex/conf-main"}
+            self.reg["repos"]["wt-conf"] = {"github": "ex/open-wt2", "issues": "logbook"}
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["conf-main"]}}
+            self.assertNotIn("wt-conf", J.Judge(ops.OPS, self.now).targets)
+            # 6. Symlink loop target and logbook clone (never crashes, never allowed)
+            la, lb = self.root / "projects/loop-a", self.root / "projects/loop-b"
+            os.symlink(str(lb), str(la))
+            os.symlink(str(la), str(lb))
+            self.reg["repos"]["loop-a"] = {"github": "ex/loop", "issues": "logbook"}
+            j = J.Judge(ops.OPS, self.now)
+            self.assertNotIn("loop-a", j.targets)
+            w = ops.common.repo_name_guard((self.reg, False))
+            self.assertTrue(J.repo_fenced_why(ops.OPS, "loop-a", "ex/loop", la, self.reg, w, ops.common.scope_resolver(self.reg), require_clone=True))
+            log_loop = self.root / "projects/log"
+            os.symlink(str(la), str(log_loop))
+            self.assertEqual(J.Judge(ops.OPS, self.now).targets, {})
+            log_loop.unlink()
+            # Guarded logbook blocks all targets
+            (cfg / "regatta/guarded").write_text("ex/log\n", encoding="utf-8")
+            self.assertEqual(J.Judge(ops.OPS, self.now).targets, {})
+            # 4. Malformed guarded list in repos.json fails closed
+            (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+            self.reg["guarded"] = "demo"
+            self.assertRaises(ops.Refused, J.Judge, ops.OPS, self.now)
+            del self.reg["guarded"]
+            # 5. Missing overlay registry fails closed
+            (cfg / "regatta/overlay").write_text(str(self.root / "ov") + "\n", encoding="utf-8")
+            with patch.object(ops.common, "read_registry", lambda: (None, False)):
+                self.assertRaises(ops.Refused, J.Judge, ops.OPS, self.now)
+
+    def test_rejections_identity_path_stale_diff_truncated_omitted_and_imported(self):
+        big = self.commit(T0 + 2 * H, "parse: giant", {FILE: "x = 1\n" * 20000})
+        self.main()
+        self.bug(1, body="Defect body.")
+        self.bug(2, labels=("bug", "imported"))
+        self.issues[2]["body"] = self.issues[2]["body"].replace("Done means: rows split\n", "")
+        desk = J.Judge(ops.OPS, self.now)
+        by_n = {b.n: b for b in desk.due()}
+        # Missing imported Done means rejected on both hosts
+        self.assertIsNone(desk.prepare_question(by_n[2], "2" * 32)[0])
+        q1, why = desk.prepare_question(by_n[1], "1" * 32)
+        self.assertEqual(why, "")
+        self.assertIn(self.fix, q1.commits)
+        self.assertNotIn(big, q1.commits)
+        # parse_verdict cases: valid fixed, truncated/omitted/ambiguous fixed, wrong path gone, live, unsure
+        self.assertEqual(J.parse_verdict(FILE, "**VERDICT: fixed `%s`.**" % self.fix.upper(), q1.commits)[:2], ("fixed", self.fix))
+        self.assertEqual(J.parse_verdict(FILE, "VERDICT: fixed 1234567", ["1234567" + "a" * 33, "1234567" + "b" * 33]).outcome, "unsure")
+        self.assertEqual(J.parse_verdict(FILE, "VERDICT: fixed " + big, q1.commits).outcome, "unsure")
+        self.assertEqual(J.parse_verdict(FILE, "VERDICT: fixed " + "0" * 40, q1.commits).outcome, "unsure")
+        self.assertEqual(J.parse_verdict(FILE, "VERDICT: gone " + OTHER, q1.commits).outcome, "unsure")
+        self.assertEqual(J.parse_verdict(FILE, "VERDICT: live", q1.commits)[:2], ("live", None))
+        self.assertEqual(J.parse_verdict(FILE, "not a verdict", q1.commits)[:2], ("unsure", None))
+        # Both hosts reject ineligible issues (closed, PR, untrusted author, wrong label, wrong repo URL, missing imported Done means)
+        self.assertIsNone(desk.reconstruct_question(dict(self.ask_of(q1, at=self.now), issue=2, github_id=self.issues[2]["id"], updated=self.issues[2]["updated_at"]), q1.main_sha)[0])
+        for mutate in (lambda d: d.update(state="closed"), lambda d: d.update(pull_request={}),
+                       lambda d: d.update(user={"login": "acct-stranger"}),
+                       lambda d: d.update(labels=[{"name": "bug"}, {"name": "ops:takeable"}]),
+                       lambda d: d.update(repository_url="https://api.github.com/repos/ex/other")):
+            saved = copy.deepcopy(self.issues[1])
+            mutate(self.issues[1])
+            self.assertIsNone(desk.reconstruct_question(self.ask_of(q1), q1.main_sha)[0])
+            self.issues[1] = saved
+        # Truncated commit forged on ref rejected by desk
+        self.assertEqual(desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", big)).status, "reject")
+        # Different issue with the same number rejected on both hosts
+        self.issues[1]["id"] = 9_999_999
+        self.assertIn("identity", desk.reconstruct_question(self.ask_of(q1), q1.main_sha)[1])
+        self.assertEqual(desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix)).status, "drop")
+        self.issues[1]["id"] = q1.github_id
+        # Stale diff / changed prompt digest rejected (e.g. edited comment without updated_at change)
+        self.comment(1, "New trusted word.", OWNER, at=T0 + 30)
+        self.issues[1]["updated_at"] = q1.updated
+        stale = desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix))
+        self.assertEqual((stale.status, stale.clear_delay), ("reject", True))
+        # Followed bug excluded on desk verification
+        self.comments[1].clear()
+        self.follow(1, "linked")
+        self.assertEqual(desk.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix)).status, "drop")
+
+    @unittest.skipUnless(JUDGE_STORE.exists() and DISPATCH_QUEUE.exists(), "wharf-runs judge_store is not here")
+    def test_serialized_ref_holds_no_private_names_or_bug_words(self):
+        js = ops.common.load_source("judge_store_s39", str(JUDGE_STORE))
+        dq = ops.common.load_source("dq_s39", str(DISPATCH_QUEUE))
+        bare = self.root / "queue.git"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t")
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, env=env)
+        blob = subprocess.run(["git", "--git-dir=%s" % bare, "hash-object", "-w", "--stdin"],
+                              input=js.encode({"v": 1, "state": "idle", "last": None}), capture_output=True, check=True, env=env).stdout.decode().strip()
+        tree = subprocess.run(["git", "--git-dir=%s" % bare, "mktree"],
+                              input=("100644 blob %s\t%s\n" % (blob, js.FILE)).encode(), capture_output=True, check=True, env=env).stdout.decode().strip()
+        cm = subprocess.run(["git", "--git-dir=%s" % bare, "commit-tree", tree, "-m", "init"],
+                            capture_output=True, check=True, env=env).stdout.decode().strip()
+        subprocess.run(["git", "--git-dir=%s" % bare, "update-ref", js.REF, cm], check=True, env=env)
+        self.bug(1, body="qz-private-body-word", where=FILE + " split_row()")
+        self.issues[1]["title"] = "qz-private-title-word"
+        desk = J.Judge(ops.OPS, self.now)
+        ask_row = js.new_ask(1, self.issues[1]["id"], self.issues[1]["updated_at"], int(self.now))
+        q, why = desk.prepare_question(desk.due()[0], ask_row["id"])
+        self.assertEqual(why, "")
+        with patch.object(dq.common, "config_read", lambda key: ([str(bare)], None) if key == "wharf-runs/queue-repo" else (None, None)):
+            st = js.open_store(dq, clock=lambda: self.now)
+            st.clone = self.root / "qclone/clone.git"
+            dq._DOWN.clear()
+            r_off = js.offer(st, cm, ask_row)
+            self.assertTrue(r_off.ok)
+            r_take = js.take(st, r_off.row)
+            self.assertTrue(r_take.ok)
+            pv = J.parse_verdict(q.path, "VERDICT: fixed " + self.fix, q.commits)
+            r_ans = js.answer(st, r_take.row, pv.outcome, "codex", pv.evidence)
+            self.assertTrue(r_ans.ok)
+        raw_commit = subprocess.run(["git", "--git-dir=%s" % bare, "cat-file", "-p", js.REF],
+                                    capture_output=True, text=True, check=True, env=env).stdout
+        raw_blob = subprocess.run(["git", "--git-dir=%s" % bare, "cat-file", "blob", "%s:%s" % (js.REF, js.FILE)],
+                                  capture_output=True, text=True, check=True, env=env).stdout
+        for needle in ("demo", "ex/demo", LOG, FILE, "parse.py", "split_row", "qz-private-title-word", "qz-private-body-word"):
+            self.assertNotIn(needle, raw_commit + raw_blob)
+        chk = desk.verify_answer(q.binding(), r_ans.row)
+        self.assertEqual((chk.status, chk.owed["sha"]), ("owed", self.fix))
+        # Also verify serialized ref for `gone` (path_digest only, no path or symbol)
+        self.commit(T0 + 3 * H, "parse: drop split_row", {FILE: "x = 1\n"})
+        self.main()
+        ask2 = js.new_ask(1, self.issues[1]["id"], self.issues[1]["updated_at"], int(self.now))
+        q2, why2 = desk.prepare_question(desk.due()[0], ask2["id"])
+        self.assertEqual(why2, "")
+        pv2 = J.parse_verdict(q2.path, "VERDICT: gone " + FILE, q2.commits)
+        ans2_blob = js.encode(dict(ask2, state="answer", nonce="c" * 32, outcome=pv2.outcome, provider="antigravity", evidence=pv2.evidence)).decode()
+        for needle in ("demo", "ex/demo", LOG, FILE, "parse.py", "split_row", "qz-private-title-word", "qz-private-body-word"):
+            self.assertNotIn(needle, ans2_blob)
+        chk2 = desk.verify_answer(q2.binding(), json.loads(ans2_blob))
+        self.assertEqual((chk2.status, chk2.owed["path"], chk2.owed["names"]), ("owed", FILE, ["split_row"]))
+
+    def test_global_system_and_count_diff_drivers_keep_one_digest(self):
+        self.commit(T0 - 2 * H, "attrs", {".gitattributes": "*.py diff=python\n",
+                                          FILE: "def alpha():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return a + b + c + d\n"})
+        self.commit(T0 + 2 * H, "edit alpha", {FILE: "def alpha():\n    a = 1\n    b = 2\n    c = 3\n    d = 5\n    return a + b + c + d\n"})
+        self.main()
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q_desk, why = desk.prepare_question(desk.due()[0], "d" * 32)
+        self.assertEqual(why, "")
+        self.assertIn("@@ ", q_desk.prompt)
+        self.assertNotIn("Binary files", q_desk.prompt)
+        cfg_file = self.root / "hostile.gitconfig"
+        cfg_file.write_text('[diff "default"]\n\txfuncname = ^def\n\tbinary = true\n[diff "python"]\n\txfuncname = ^def\n\tbinary = true\n', encoding="utf-8")
+        mac_projects = self.root / "mac_cfg_projects"
+        self.clone_to(mac_projects / "demo")
+        for extra_env in (
+            {"GIT_CONFIG_GLOBAL": str(cfg_file)},
+            {"GIT_CONFIG_SYSTEM": str(cfg_file)},
+            {"GIT_CONFIG_COUNT": "4",
+             "GIT_CONFIG_KEY_0": "diff.default.xfuncname", "GIT_CONFIG_VALUE_0": "^def",
+             "GIT_CONFIG_KEY_1": "diff.default.binary", "GIT_CONFIG_VALUE_1": "true",
+             "GIT_CONFIG_KEY_2": "diff.python.xfuncname", "GIT_CONFIG_VALUE_2": "^def",
+             "GIT_CONFIG_KEY_3": "diff.python.binary", "GIT_CONFIG_VALUE_3": "true"},
+        ):
+            with self.subTest(env=sorted(extra_env)), patch.object(ops.common, "PROJECTS", mac_projects), \
+                    patch.dict(os.environ, extra_env):
+                mac = J.Judge(ops.OPS, self.now, load_local=False)
+                q_mac, mwhy = mac.reconstruct_question(self.ask_of(q_desk), q_desk.main_sha)
+                self.assertEqual((mwhy, q_mac.prompt, q_mac.digest), ("", q_desk.prompt, q_desk.digest))
+
+    def test_unreadable_logbook_parent_and_clone_fail_closed(self):
+        cfg = self.root / "cfg_perm"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("guard-main\n", encoding="utf-8")
+        guard_main = self.root / "projects/guard-main"
+        self.clone_to(guard_main)
+        self.reg["repos"]["guard-main"] = {"github": "ex/guard-main"}
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        locked = self.root / "projects/locked"
+        locked.mkdir()
+        os.symlink(str(guard_main), str(locked / "log"))
+        log2 = self.root / "projects/log2"
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(log2), "-b", "wt-log"], check=True, env=env)
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of):
+            if os.geteuid() != 0:
+                try:
+                    # 1. Mode-000 parent directory hides symlink to guarded repo
+                    self.reg["repos"].pop("log", None)
+                    self.reg["repos"]["locked/log"] = {"github": LOG}
+                    locked.chmod(0o000)
+                    j1 = J.Judge(ops.OPS, self.now, load_local=False)
+                    self.assertEqual(j1.targets, {})
+                    # 2. Mode-000 logbook clone directory hides .git worktree pointer to guarded repo
+                    locked.chmod(0o755)
+                    self.reg["repos"].pop("locked/log", None)
+                    self.reg["repos"]["log2"] = {"github": LOG}
+                    log2.chmod(0o000)
+                    j2 = J.Judge(ops.OPS, self.now, load_local=False)
+                    self.assertEqual(j2.targets, {})
+                finally:
+                    locked.chmod(0o755)
+                    log2.chmod(0o755)
+            # Also verify EACCES from os.lstat directly (covers root runners too)
+            real_lstat = os.lstat
+
+            def deny_log(p):
+                if str(p).endswith(("/locked/log", "/log2/.git")):
+                    raise PermissionError(13, "Permission denied", p)
+                return real_lstat(p)
+
+            with patch.object(os, "lstat", deny_log):
+                self.reg["repos"].pop("log", None)
+                self.reg["repos"].pop("log2", None)
+                self.reg["repos"]["locked/log"] = {"github": LOG}
+                self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+                self.reg["repos"].pop("locked/log", None)
+                self.reg["repos"]["log2"] = {"github": LOG}
+                self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+
+    def test_fenced_logbook_or_empty_targets_make_zero_github_calls(self):
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q1, why = desk.prepare_question(desk.due()[0], "e" * 32)
+        self.assertEqual(why, "")
+        cfg = self.root / "cfg_zero_gh"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("ex/log\n", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        boom = AssertionError("must not query GitHub when logbook is fenced or no targets exist")
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of), \
+                patch.object(ops, "gh_lines", side_effect=boom), \
+                patch.object(ops, "gh_json", side_effect=boom):
+            fenced = J.Judge(ops.OPS, self.now, load_local=False)
+            self.assertEqual((fenced.log, fenced.targets), (LOG, {}))
+            self.assertEqual(fenced.due(), [])
+            self.assertIsNone(fenced.reconstruct_question(self.ask_of(q1), q1.main_sha)[0])
+            self.assertEqual(fenced.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix)).status, "drop")
+            # Empty targets (uncloned) with open logbook also makes zero GitHub calls
+            (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+            with patch.object(ops.common, "PROJECTS", self.root / "empty_projects"):
+                empty = J.Judge(ops.OPS, self.now, load_local=False)
+                self.assertEqual((empty.log, empty.targets), (LOG, {}))
+                self.assertEqual(empty.due(), [])
+                self.assertIsNone(empty.reconstruct_question(self.ask_of(q1), q1.main_sha)[0])
+                self.assertEqual(empty.verify_answer(q1.binding(), self.answer_of(q1, "fixed", self.fix)).status, "drop")
+
+    def test_worktree_gitattributes_info_attributes_and_repo_local_config_keep_one_digest(self):
+        c1 = self.commit(T0 - 2 * H, "parser class", {
+            FILE: "class Parser:\n    def split_row(self, x):\n        a = 1\n        b = 2\n        c = 3\n        return x\n",
+        })
+        c2 = self.commit(T0 + 2 * H, "fix split", {
+            FILE: "class Parser:\n    def split_row(self, x):\n        a = 1\n        b = 2\n        c = 3\n        return x.split()\n",
+        })
+        self.main()
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q_desk, why = desk.prepare_question(desk.due()[0], "f" * 32)
+        self.assertEqual((why, q_desk.main_sha), ("", c2))
+        self.assertIn("class Parser:", q_desk.prompt)
+        self.assertNotIn("Binary files", q_desk.prompt)
+        # Advance origin with a .gitattributes commit while desk worktree stays at c2
+        origin_bare = self.root / "attr_origin.git"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t")
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.clone), str(origin_bare)], check=True, env=env)
+        mac_projects = self.root / "mac_attr_projects"
+        mac_clone = mac_projects / "demo"
+        subprocess.run(["git", "clone", "-q", str(origin_bare), str(mac_clone)], check=True, env=env)
+        (mac_clone / ".gitattributes").write_text("*.py diff=python\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(mac_clone), "add", ".gitattributes"], check=True, env=env)
+        subprocess.run(["git", "-C", str(mac_clone), "commit", "-qm", "add attrs"], check=True, env=env)
+        subprocess.run(["git", "-C", str(mac_clone), "push", "-q", "origin", "main"], check=True, env=env)
+        self.git("remote", "set-url", "origin", str(origin_bare))
+        # Mac has .gitattributes in its worktree (at c3), plus hostile info/attributes and repo-local config
+        (mac_clone / ".git/info/attributes").write_text("*.py -diff\n", encoding="utf-8")
+        for k, v in (("diff.python.binary", "true"), ("diff.python.xfuncname", "^def"), ("core.bigFileThreshold", "10")):
+            subprocess.run(["git", "-C", str(mac_clone), "config", k, v], check=True, env=env)
+        with patch.object(ops.common, "PROJECTS", mac_projects):
+            mac = J.Judge(ops.OPS, self.now, load_local=False)
+            q_mac, mwhy = mac.reconstruct_question(self.ask_of(q_desk), c2)
+        self.assertEqual((mwhy, q_mac.prompt, q_mac.digest), ("", q_desk.prompt, q_desk.digest))
+        # Fast-forward desk's working tree to c3 (with .gitattributes) and add hostile clone-local config before verify_answer
+        self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.git("merge", "--ff-only", "-q", "refs/remotes/origin/main")
+        (self.clone / ".git/info/attributes").write_text("*.py -diff\n", encoding="utf-8")
+        self.git("config", "diff.python.binary", "true")
+        self.git("config", "core.bigFileThreshold", "10")
+        chk = desk.verify_answer(q_desk.binding(), self.answer_of(q_desk, "fixed", c2))
+        self.assertEqual((chk.status, chk.owed["sha"], chk.tip), ("owed", c2, q_desk.tip))
+        self.assertTrue(c1)
+
+    def test_grep_config_and_diff_driver_do_not_pass_false_gone_in_verify_answer(self):
+        self.commit(T0 - 2 * H, "two symbols", {
+            ".gitattributes": "*.py diff=python\n",
+            FILE: "def split_row(x):\n    return x\nfull = 1\n",
+        })
+        self.commit(T0 + 2 * H, "drop split_row keep full", {FILE: "full = 1\n"})
+        self.main()
+        self.bug(1, where=FILE + " split_row(), full")
+        cases = (
+            ("lineNumber", '[grep]\n\tlineNumber = true\n', {}),
+            ("column", '[grep]\n\tcolumn = true\n', {}),
+            ("color", '[color]\n\tgrep = always\n[color "grep"]\n\tselected = red\n', {}),
+            ("binary_driver", '[diff "python"]\n\tbinary = true\n', {}),
+            ("count", "", {"GIT_CONFIG_COUNT": "2",
+                           "GIT_CONFIG_KEY_0": "grep.lineNumber", "GIT_CONFIG_VALUE_0": "true",
+                           "GIT_CONFIG_KEY_1": "diff.python.binary", "GIT_CONFIG_VALUE_1": "true"}),
+        )
+        for label, cfg_text, extra in cases:
+            with self.subTest(case=label):
+                env_patch = dict(extra)
+                if cfg_text:
+                    cfg_file = self.root / ("grep_%s.gitconfig" % label)
+                    cfg_file.write_text(cfg_text, encoding="utf-8")
+                    env_patch["GIT_CONFIG_GLOBAL"] = str(cfg_file)
+                with patch.dict(os.environ, env_patch):
+                    desk = J.Judge(ops.OPS, self.now)
+                    q, why = desk.prepare_question(desk.due()[0], "a" * 32)
+                    self.assertEqual(why, "")
+                    self.assertIn("full", q.maybe)
+                    chk = desk.verify_answer(q.binding(), self.answer_of(q, "gone", J.path_digest(FILE)))
+                    self.assertEqual(chk.status, "reject")
+                    self.assertIn("still holds a symbol", chk.why)
+        # Also verify repo-local config and .git/info/attributes cannot break defined()/held()
+        self.git("config", "grep.lineNumber", "true")
+        self.git("config", "grep.column", "true")
+        self.git("config", "diff.python.binary", "true")
+        (self.clone / ".git/info/attributes").write_text("*.py -diff\n", encoding="utf-8")
+        desk = J.Judge(ops.OPS, self.now)
+        q, why = desk.prepare_question(desk.due()[0], "a" * 32)
+        self.assertEqual(why, "")
+        self.assertIn("full", q.maybe)
+        chk = desk.verify_answer(q.binding(), self.answer_of(q, "gone", J.path_digest(FILE)))
+        self.assertEqual(chk.status, "reject")
+        self.assertIn("still holds a symbol", chk.why)
+
+    def test_uncloned_logbook_under_confidential_parent_or_symlink_parent_is_fenced(self):
+        cfg = self.root / "cfg_uncloned_log"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of):
+            # 1. Uncloned logbook under a confidential scope parent directory
+            self.reg["repos"].pop("log", None)
+            self.reg["repos"]["org"] = {"github": "ex/org"}
+            self.reg["repos"]["org/log"] = {"github": LOG}
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["org"]}}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 2. Uncloned logbook under a symlinked parent pointing to a confidential scope repo
+            self.reg["repos"].pop("org", None)
+            self.reg["repos"].pop("org/log", None)
+            conf_main = self.root / "projects/conf-main"
+            conf_main.mkdir(parents=True)
+            os.symlink(str(conf_main), str(self.root / "projects/alias-parent"))
+            self.reg["repos"]["conf-main"] = {"github": "ex/conf-main"}
+            self.reg["repos"]["alias-parent/log"] = {"github": LOG}
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["conf-main"]}}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+
+    def test_secondary_logbook_alias_and_url_form_confidential_alias_are_fenced(self):
+        cfg = self.root / "cfg_alias_fence"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("guard-main\n", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        guard_main = self.root / "projects/guard-main"
+        self.clone_to(guard_main)
+        z_log = self.root / "projects/z-log"
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(z_log), "-b", "wt-zlog"], check=True, env=env)
+        z_demo = self.root / "projects/z-demo"
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(z_demo), "-b", "wt-zdemo"], check=True, env=env)
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of):
+            # 1. Secondary logbook alias (alphabetically after uncloned a-log) is a guarded worktree
+            self.reg["repos"].pop("log", None)
+            self.reg["repos"]["guard-main"] = {"github": "ex/guard-main"}
+            self.reg["repos"]["a-log"] = {"github": LOG}
+            self.reg["repos"]["z-log"] = {"github": LOG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 2. Target has a URL-form confidential alias
+            self.reg["repos"].pop("a-log", None)
+            self.reg["repos"].pop("z-log", None)
+            self.reg["repos"]["log"] = {"github": LOG}
+            (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+            self.reg["repos"]["secret-alias"] = {"github": "https://github.com/%s.git" % SLUG}
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["secret-alias"]}}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 3. Target has a secondary URL-form alias cloned as a guarded worktree
+            self.reg["repos"].pop("secret-alias", None)
+            self.reg["scopes"] = {}
+            (cfg / "regatta/guarded").write_text("guard-main\n", encoding="utf-8")
+            self.reg["repos"]["z-demo"] = {"github": "https://github.com/%s.git" % SLUG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+
+    def test_unanswered_drops_on_closed_updated_followed_or_fenced_and_fenced_makes_no_gh_calls(self):
+        self.bug(1)
+        desk = J.Judge(ops.OPS, self.now)
+        q1, why = desk.prepare_question(desk.due()[0], "a" * 32)
+        self.assertEqual(why, "")
+        # Unchanged open bug keeps unanswered (retaining retry delay)
+        ok = desk.verify_answer(q1.binding(), self.answer_of(q1, "unanswered"))
+        self.assertEqual((ok.status, ok.outcome, ok.clear_delay, ok.tip), ("keep", "unanswered", False, q1.tip))
+        # Closed issue drops unanswered and clears delay
+        saved = copy.deepcopy(self.issues[1])
+        self.issues[1]["state"] = "closed"
+        chk = desk.verify_answer(q1.binding(), self.answer_of(q1, "unanswered"))
+        self.assertEqual((chk.status, chk.clear_delay), ("drop", True))
+        self.issues[1] = copy.deepcopy(saved)
+        # Updated / reopened issue drops unanswered and clears delay
+        self.issues[1]["updated_at"] = iso(self.now + 10)
+        chk = desk.verify_answer(q1.binding(), self.answer_of(q1, "unanswered"))
+        self.assertEqual((chk.status, chk.clear_delay), ("drop", True))
+        self.issues[1] = copy.deepcopy(saved)
+        # Followed issue drops unanswered and clears delay
+        self.follow(1, "linked")
+        chk = desk.verify_answer(q1.binding(), self.answer_of(q1, "unanswered"))
+        self.assertEqual((chk.status, chk.clear_delay), ("drop", True))
+        (self.logs / "ops-land.json").unlink()
+        # Fenced logbook drops both unanswered and no-start with zero GitHub calls
+        cfg = self.root / "cfg_unans_fence"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("ex/log\n", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        boom = AssertionError("must not query GitHub when fenced")
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of), \
+                patch.object(ops, "gh_lines", side_effect=boom), \
+                patch.object(ops, "gh_json", side_effect=boom):
+            fenced = J.Judge(ops.OPS, self.now, load_local=False)
+            for outc in ("unanswered", "no-start"):
+                chk = fenced.verify_answer(q1.binding(), self.answer_of(q1, outc))
+                self.assertEqual((chk.status, chk.outcome, chk.clear_delay), ("drop", outc, True), outc)
+
+    def test_guarded_worktree_subdir_logbook_and_alias_are_fenced(self):
+        cfg = self.root / "cfg_wt_sub"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("guard-main\n", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        guard_main = self.root / "projects/guard-main"
+        self.clone_to(guard_main)
+        wt_sub = self.root / "projects/wt-sub"
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(wt_sub), "-b", "wt-sub"], check=True, env=env)
+        (wt_sub / "log").mkdir()
+        (wt_sub / "demo-sub").mkdir()
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of):
+            self.reg["repos"]["guard-main"] = {"github": "ex/guard-main"}
+            # 1. Existing subdirectory (without its own .git) inside guarded worktree registered as logbook
+            self.reg["repos"].pop("log", None)
+            self.reg["repos"]["wt-sub/log"] = {"github": LOG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 2. Uncloned subdirectory inside guarded worktree registered as logbook
+            self.reg["repos"].pop("wt-sub/log", None)
+            self.reg["repos"]["wt-sub/missing-log"] = {"github": LOG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 3. Existing subdirectory (without its own .git) inside guarded worktree registered as target alias
+            self.reg["repos"].pop("wt-sub/missing-log", None)
+            self.reg["repos"]["log"] = {"github": LOG}
+            self.reg["repos"]["wt-sub/demo-sub"] = {"github": SLUG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+
+    def test_tilde_prefixed_logbook_and_alias_keys_are_expanded_and_fenced(self):
+        cfg = self.root / "cfg_tilde"
+        (cfg / "regatta").mkdir(parents=True)
+        (cfg / "regatta/guarded").write_text("guard-main\n", encoding="utf-8")
+
+        def cfg_read(key):
+            if key == "regatta/guarded":
+                return (cfg / "regatta/guarded").read_text(encoding="utf-8").splitlines(), None
+            return self.config(key)
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        guard_main = self.root / "projects/guard-main"
+        self.clone_to(guard_main)
+        wt_log = self.root / "wt-log"
+        wt_alias = self.root / "wt-alias"
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(wt_log), "-b", "wt-tlog"], check=True, env=env)
+        subprocess.run(["git", "-C", str(guard_main), "worktree", "add", "-q", str(wt_alias), "-b", "wt-talias"], check=True, env=env)
+        with patch.object(ops.common, "CONFIG", cfg), patch.object(ops.common, "config_read", cfg_read), \
+                patch.object(ops, "place_of", ops.place_of), \
+                patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.reg["repos"]["guard-main"] = {"github": "ex/guard-main"}
+            # 1. ~/wt-log (guarded linked worktree) fences the logbook
+            self.reg["repos"].pop("log", None)
+            self.reg["repos"]["~/wt-log"] = {"github": LOG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 2. ~/wt-alias (confidential linked worktree) fences the target
+            self.reg["repos"].pop("~/wt-log", None)
+            self.reg["repos"]["log"] = {"github": LOG}
+            (cfg / "regatta/guarded").write_text("", encoding="utf-8")
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["guard-main"]}}
+            self.reg["repos"]["~/wt-alias"] = {"github": SLUG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 3. Uncloned ~/projects/sec/log under confidential scope "sec" fences the logbook
+            self.reg["repos"].pop("~/wt-alias", None)
+            self.reg["repos"].pop("log", None)
+            self.reg["repos"]["sec"] = {"github": "ex/sec"}
+            self.reg["repos"]["~/projects/sec/log"] = {"github": LOG}
+            self.reg["scopes"] = {"qz-sealed": {"confidential": True, "repos": ["sec"]}}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+            # 4. Unexpandable ~user key fails closed
+            self.reg["repos"].pop("~/projects/sec/log", None)
+            self.reg["scopes"] = {}
+            self.reg["repos"]["~qx-no-such-user/log"] = {"github": LOG}
+            self.assertEqual(J.Judge(ops.OPS, self.now, load_local=False).targets, {})
+        # 5. NUL byte and lone surrogate fail closed before expanduser
+        self.assertIsNone(J._key_clone(ops.OPS, "~/bad\x00path")[0])
+        self.assertIsNone(J._key_clone(ops.OPS, "~/bad\ud800path")[0])
+
+    def fence_config(self, *guarded):
+        """Point the core at a config whose guarded list is GUARDED."""
+        cfg = self.root / "cfg_fence"
+        (cfg / "regatta").mkdir(parents=True)
+        for obj, name, value in ((ops.common, "CONFIG", cfg),
+                                 (ops.common, "config_read", lambda key: (list(guarded), None)
+                                  if key == "regatta/guarded" else self.config(key))):
+            p = patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def targets_with(self, key, slug):
+        """The judge's targets with one more registry entry, KEY at SLUG (as the logbook: in place of `log`)."""
+        repos = {k: v for k, v in self.reg["repos"].items() if k != "log" or slug != LOG}
+        with patch.dict(self.reg, {"repos": dict(repos, **{key: {"github": slug}})}):
+            return list(J.Judge(ops.OPS, self.now, load_local=False).targets)
+
+    def test_a_folder_below_a_checkout_git_cannot_read_is_fenced(self):
+        self.fence_config("guard-main")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        guard, wt = self.root / "projects/guard-main", self.root / "projects/wt-sub"
+        self.clone_to(guard)
+        subprocess.run(["git", "-C", str(guard), "worktree", "add", "-q", str(wt), "-b", "wt-sub"], check=True, env=env)
+        (wt / "log").mkdir()
+        (wt / "demo-sub").mkdir()
+        self.reg["repos"]["guard-main"] = {"github": "ex/guard-main"}
+        dot, conf = wt / ".git", guard / ".git/config"
+        dot_text, conf_text = dot.read_text(encoding="utf-8"), conf.read_text(encoding="utf-8")
+
+        def link(to):
+            dot.unlink()
+            os.symlink(str(to), str(dot))
+
+        shapes = {"intact": lambda: None, "symlink loop": lambda: link(dot), "dangling symlink": lambda: link(wt / "gone"),
+                  "dangling gitdir": lambda: dot.write_text("gitdir: %s\n" % (guard / ".git/worktrees/gone"), encoding="utf-8"),
+                  "no gitdir line": lambda: dot.write_text("torn\n", encoding="utf-8"),
+                  "torn config": lambda: conf.write_text("[core\n", encoding="utf-8"),
+                  "a format git lacks": lambda: conf.write_text("[core]\n\trepositoryformatversion = 99\n", encoding="utf-8")}
+        if os.geteuid() != 0:   # root reads a mode-000 file
+            shapes.update({"unreadable .git": lambda: dot.chmod(0o000), "unreadable main .git": lambda: (guard / ".git").chmod(0o000)})
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            for shape, tear in shapes.items():
+                tear()
+                try:
+                    for key, slug in (("wt-sub/log", LOG), ("wt-sub/missing/log", LOG), ("~/projects/wt-sub/missing-log", LOG),
+                                      ("wt-sub/demo-sub", SLUG), ("wt-sub/missing-demo", SLUG)):
+                        with self.subTest(shape=shape, key=key):
+                            self.assertEqual(self.targets_with(key, slug), [])
+                finally:
+                    (guard / ".git").chmod(0o755)
+                    if dot.is_symlink():
+                        dot.unlink()
+                    else:
+                        dot.chmod(0o644)
+                    dot.write_text(dot_text, encoding="utf-8")
+                    conf.write_text(conf_text, encoding="utf-8")
+
+    def test_a_torn_checkout_inside_an_open_one_is_never_read_as_the_open_one(self):
+        # git passes a `.git` that is no repository and no plain file, and climbs, so it answers with the repository around it.
+        self.fence_config()
+        for at in ("open", "open/inner"):
+            self.clone_to(self.root / "projects" / at)
+        (self.root / "projects/open/inner/sub").mkdir()
+        self.assertEqual(self.targets_with("open/inner/sub", SLUG), ["demo"])
+        dot = self.root / "projects/open/inner/.git"
+        for shape, tear in (("no HEAD", (dot / "HEAD").unlink),
+                            ("a pipe", lambda: (dot.rename(dot.with_name("was")), os.mkfifo(str(dot)))),
+                            ("an empty file", lambda: (dot.unlink(), dot.touch()))):
+            tear()
+            for key, slug in (("open/inner", SLUG), ("open/inner/sub", SLUG), ("open/inner/missing", SLUG), ("open/inner/sub", LOG)):
+                with self.subTest(shape=shape, key=key, slug=slug):
+                    self.assertEqual(self.targets_with(key, slug), [])
+
+    def test_ordinary_folders_stay_open(self):
+        self.fence_config("guard-main")
+        self.clone_to(self.root / "projects/open")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        subprocess.run(["git", "-C", str(self.root / "projects/open"), "worktree", "add", "-q", str(self.root / "projects/open-wt"),
+                        "-b", "open-wt"], check=True, env=env)
+        for d in ("open/sub", "open-wt/sub", "plain/sub"):
+            (self.root / "projects" / d).mkdir(parents=True)
+        os.symlink(str(self.root / "projects/open"), str(self.root / "projects/open-link"))
+        for key in ("open", "open/sub", "open/missing", "open-wt", "open-wt/sub", "open-wt/missing/log", "open-link",
+                    "open-link/sub", "plain", "plain/sub", "plain/missing", "missing", "missing/log"):
+            for slug in (SLUG, LOG):
+                with self.subTest(key=key, slug=slug):
+                    self.assertEqual(self.targets_with(key, slug), ["demo"])
 
 
 if __name__ == "__main__":

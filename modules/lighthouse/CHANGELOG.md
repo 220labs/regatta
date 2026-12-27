@@ -32,6 +32,14 @@
   `plan` before any read (including `--reopen`), preserves target distinction for recurring bugs through `Pass.read`, skips
   bugs with any owed `ops judge` verdict in `Pass.alone`, bars repairs and relabelling on repos with unread fixed counts,
   and tracks `pruned` counts separately from `fixed`, `bound` and `forgotten`. Cases: `tests/ops_prune.sh`.
+- `ops_judge` factors S28's candidate, prompt and verdict logic into shared desk/Mac helpers (`Judge.candidate`,
+  `prepare_question`, `reconstruct_question`, `verify_answer`, `parse_verdict`, `question_digest`, `path_digest`,
+  `file_guard`, `prompt_guard`, `repo_fenced_why`; issue-loop S39, dormant until S43). `git log -p` now pins
+  `--full-index` and fixed `diff.*`/`log.*` settings so two clones of different size and git config produce the same
+  question digest; both logbook and target repos are fenced through the core's full `repo_name_guard` and confidential
+  scope checks across aliases, paths and main checkouts, failing closed on resolution errors, symlink
+  loops and a checkout around the folder that git cannot read; pure file and prompt guards run without `council()`'s
+  macOS seatbelt wall.
 - beacon serves a site that is not its makers': the built widget carries no comment, and no default credit, name or
   prefix where the config gives its own (`attribution`, `bot_name`, the new `prefix`, which names the widget's element
   ids and storage keys; the default leaves a live site's as they are). `form_only` is a site with no bot: `/widget.js`
