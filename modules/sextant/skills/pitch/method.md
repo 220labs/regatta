@@ -140,8 +140,8 @@ sentences a slide. The owner, reading one with a visual on every slide (2026-12-
 the author decides slide by slide, and no check counts visuals. A visual shows a structure, a path, a
 comparison, a location or the real screen when words alone fall short; one that repeats the slide's lines,
 decorates a list or draws dates and numbers a line already conveys is left out, and two slides that say the
-same thing are merged. Text alone is fine. Available today: the `key` callout and a hosted `image`; every
-other kind is refused by name.
+same thing are merged. Text alone is fine. Available today: the `key` callout, a hosted `image` and
+`stats` tiles, which the builder draws as inline SVG; every other kind is refused by name.
 
 | Rule | commodore | Where it comes from |
 | --- | --- | --- |
@@ -149,6 +149,17 @@ other kind is refused by name.
 | A key's and a caption's words | in the slide's 50 words and 6 blocks | they are read as prose is |
 | An image's source | https on `publish.asset_host` alone | never a binary in git, and no load from a host the project does not name |
 | An image's height | what the slide leaves it, up to `visual_h` (560 px); under 120 px the build refuses | a house rule: the text is never squeezed to fit a picture |
+| Words in a drawn visual's labels | **60**, beside the slide's 50 | labels are looked up, not read through; past sixty the drawing is a page |
+| A label's type | at `label_px` (28) or over; the builder sets 32 | a house rule: smaller than prose, since a label is a few words beside a big number |
+| A value over its label | one number: in the body as that number or in those very words, or the two side by side in one table row | `250` over `million rows` says 250M, whatever each says alone |
+
+A drawn label neither wraps nor shrinks: past its tile it is cut. So its width is estimated high, and a label that
+only just fits is refused. A glyph measured in `face.glyphs` counts at its table width; with none, a capital counts at its
+width in a bold sans at every weight, a wide Greek or Cyrillic letter at its own, an accented one at its base
+letter's at least, a letter of a script with no capitals at a whole em (a guess: look at the slide), the arrows,
+squares and circles a plain font draws narrow at the average, and a star or a full-width character at a whole em, an
+emoji at 1.4. The whole line then keeps fifteen per cent of slack over its measured widths, the average standing for
+a glyph not measured, so a fully measured label needs 1.15 times its width.
 
 ## 3. The captain render: rules
 
@@ -262,20 +273,20 @@ runs the same check through the template in [config.md](config.md), section 13.
 | `plan.dated` | a step with no done-when, no calendar date under `By` (`14 March`, ISO, or `March 14` as the whole cell), a date the calendar lacks, a date before the step above, or no cost (money, time in figures or words, `four volunteer Saturdays`, or `nothing`); a Cost cell that names a rate and no amount (`40 hours at $60`, `$60/hour`); steps' money (every figure in a Cost cell but one in parentheses, a rate beside the amount, the parts after a total set apart by `:`, `=`, a dash or `of which`, or the parts before their trailing total, `$1.8K page + $0.6K tablet = $2.4K`) that does not add up to `It costs`, steps that cost no money beside an `It costs` that spends some (a figure it opens with or takes `of` or `from`, unless untouched, lent, worth or in parentheses), steps costed in more than one currency, or an `It costs` in another; a need with no date; a test with no date or no number; a month-first or ordinal date in the need or the `We will know by` label (`March 9`, `the 9th of March`: write the day first, `9 March`, or ISO) |
 | `captain.contrast` | on the page of a plan-first review, ink, muted or accent on paper, or ink on raised, under 4.5:1 in either theme |
 | `plan.carried` | a deck of a document holding `## The plan` (admiral or commodore, read from its fence) whose screen never shows one of the plan's four anchors (the total, the first step's date, the date to answer by, which is the earliest date the need names from the review on, the date we will know by), or a slide, its notes and an image's alt included, holding a whole date or money figure the document's body does not state (`28 March` after the body moved to `4 April`; `$3,600` and `$3.6K` are one figure, as are `2026-03-14` and `14 March`). The anchors stand as the pins of a deck the fence builds: `claims.table` asks no entry of it (of a document that is no captain review, only when all four anchors read), while a deck built from `slides.json` still owes one |
-| `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included |
+| `commodore.words` | more than the commodore's `max_words` (50) words on screen, link text included; or more than `max_label_words` (60) in a drawn visual |
 | `commodore.statements` | more than its `max_statements` (6) text blocks besides the title: statements, detail lines, links, a `key` and a caption |
-| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width) and an `<img>` with a src, an alt and a set size. SVG is outside it |
+| `commodore.markup` | anything outside the grammar, which for the commodore admits an `<a href>`, text only, inside a `p`, a callout `div` (a ground, padding, a left edge, a width), an `<img>` with a src, an alt and a set size, and an `<svg>` holding what the builder's tiles are made of, each with all its attributes and no other |
 | `commodore.runtime-limits` | a note over 4,000 characters; more than 200 elements |
-| `commodore.type-floor` | a block that renders under its `min_font_px` (40); a size in any unit but px |
+| `commodore.type-floor` | a block that renders under its `min_font_px` (40), or a drawn label under `label_px` (28); a size in any unit but px |
 | `commodore.palette` | a hex colour outside the palette; a colour named by word or function |
-| `commodore.contrast` | text or a painted mark below its WCAG ratio; a link is read in its paragraph's colour |
+| `commodore.contrast` | text or a painted mark below its WCAG ratio; a link is read in its paragraph's colour, a drawn label on its tile; an arrow and a stressed tile are marks on the slide's ground |
 | `commodore.fit.overfull` | an estimated column taller than the room |
 | `commodore.fit.lines` | a title or block running to more than its `max_lines` (3) lines |
 | `commodore.fit.dangling` | a line ending on one of the dangling words |
-| `commodore.fit.width` | a declared width wider than its column; a word wider than its box |
+| `commodore.fit.width` | a declared width wider than its column; a word wider than its box; a drawn label past its tile, or a shape past its drawing |
 | `commodore.title` | a title that names a topic instead of stating a message, unless exempted with a reason |
 | `commodore.slide-count` | more than its `max_slides` slides |
-| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain |
+| `commodore.invented-number` | a number on a slide (its detail, link text and image `alt` included) or in its note that the document's body does not contain. A tile's value and its own label are also read together: that number is in the body, or those very words, or the two are neighbouring cells of one body row of a table on the page (one in code or a comment is not), and the words and the row back that tile alone |
 | `commodore.links` | a link that does not start with a `link_prefixes` entry (https, by default), or whose URL neither the document's body nor its sidecar names |
 | `commodore.evidence` | a `bars` visual in the fence, whatever it holds, a sent-only slide's included, built or not: no rule can hold a bar to its number yet. Remove the chart and keep the table in the document; the builder refuses every deck of that fence with the same words |
 | `commodore.image` | an `<img>` not loaded by https from `publish.asset_host` (none set: every image), or whose URL holds a space, a quote, an angle bracket or a backslash. Put the file on that host, or set the host in `pitch.json`; write such a character as its % code; then rebuild |
@@ -290,12 +301,17 @@ Lengths are px and never negative. Two reviews got about two dozen slides past a
 of allowed properties: a sized `<b>`, a nested `<p>`, a duplicate `style` attribute, an
 `!important`, a negative gap, a gradient, a grid, `font:` shorthand, letter-spacing of −40 px,
 line-height 0. Each is now a control the suite must refuse (the controls group in sextant's
-`tests/pitch_cases.py`). The commodore's grammar adds three shapes: a `div`
+`tests/pitch_cases.py`). The commodore's grammar adds four shapes: a `div`
 holding text may be a callout (a ground, padding, a left edge and a width, all of which the estimate counts);
-an `<img>` with a src, an alt and a set width and height; and a `p` may hold links, each an `<a>`
+an `<img>` with a src, an alt and a set width and height; an `<svg>` drawn at its own scale, holding one `<title>`,
+tiles (a `<g>` of one `<rect>` and its `<text>` lines) and an arrow (`<line>`, `<polygon>`), with no style, class,
+transform or group in a group, since each could move, hide or resize what the checks read; and a `p` may hold links, each an `<a>`
 with an `href` and nothing else, holding text only. Unstyled, a link inherits its paragraph's face,
 size, weight and colour, so the estimate measures it as the run of text it is and the contrast rule
 reads its paragraph's colour, which is the colour the runtime shows it in (section 7).
+
+A line of the fence may carry an inline tag, so one that closes its own paragraph could place a drawing the fence's
+shape rules never read: the build refuses a slide that draws more or less than its `visual`.
 
 **The title heuristic.** Telling a clause from a label exactly needs a parser, so this is a
 heuristic and says so. It fails the two shapes a topic title takes: a noun phrase with no verb

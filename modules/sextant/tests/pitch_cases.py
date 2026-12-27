@@ -2901,7 +2901,7 @@ def group_fence_index(scratch):
             msg = pl._visual_shape(bad)
             assert msg and "visual is an object" in msg, (bad, msg)
         for change, want in (
-            (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": "stats", "tiles": []}),
+            (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": "table", "rows": []}),
              "not available yet"),
             (lambda deck: next(s for s in deck if s["id"] == "crew").update(visual={"kind": ["bars"]}),
              "visual is an object"),
@@ -3208,8 +3208,9 @@ def group_sent_visuals(scratch):
                              ({"src": "a.png"}, "takes no src")):
             assert want in says(visual=dict(SHOT, **change)), change
         shown = {"headline": "h", "statements": [], "key": "By 9 March", "visual": dict(SHOT, alt="14 March", caption="$3K")}
-        assert pl._screen(shown, "commodore").split("\n")[-2:] == ["By 9 March", "$3K"], "an alt states no anchor"
-        assert "9 March" not in pl._screen(shown, "admiral") and "$3K" not in pl._screen(shown, "admiral")
+        assert pl._screen(shown, "commodore")[-2:] == ["By 9 March", "$3K"], "an alt states no anchor"
+        said = " ".join(pl._screen(shown, "admiral"))
+        assert "9 March" not in said and "$3K" not in said
     case("fence: 14 key words, never 15; a graphic conflicts; an image's keys; the caption and key are read, not the alt", shapes)
 
     def prose_limits():
@@ -3354,6 +3355,401 @@ def group_sent_visuals(scratch):
     case("claims on built slides: an image's alt pins nothing, its caption does; alt and key numbers must be in the body", alts)
 
 
+def group_sent_tiles(scratch):
+    print("sent tiles — a stats visual: shape, widths, colours, limits, numbers across a tile, drift")
+    work = scratch / "sent-tiles"
+    work.mkdir()
+    raw = copy_of(pl.find_config(REVIEW).raw)
+    com = pl.Config(raw, REVIEW).commodore_view()
+    two = [{"value": 40, "label": "minutes before"}, {"value": "12", "label": "minutes after", "key": True}]
+
+    def view(section="layout", **change):
+        own = copy_of(raw)
+        own.setdefault(section, {}).setdefault("commodore", {}).update(change) if section == "layout" \
+            else own.setdefault(section, {}).update(change)
+        return pl.Config(own, REVIEW).commodore_view()
+
+    def html_of(tiles=two, index=1, cfg=com, **kw):
+        s = dict({"id": "x", "headline": "Thursdays see more people", "statements": ["5 fixers ready"], "note": "n",
+                  "visual": dict({"kind": "stats", "tiles": tiles}, **kw.pop("visual", {}))}, **kw)
+        assert pl._slide_shape(s) is None, pl._slide_shape(s)
+        return pl.Look(cfg).commodore_html(s, index, 5)
+
+    def found(page, cfg=com):
+        return pl.problems(pl.Slide(page, "x.html"), "t/x", cfg)
+
+    def refusal(call, *args, **kw):
+        try:
+            call(*args, **kw)
+        except SystemExit as e:
+            return str(e)
+        return ""
+
+    def layouts():
+        for index, kw in ((1, {}), (2, {}), (4, {}), (1, {"statements": []}), (1, {"key": "Open on Thursdays"}),
+                          (1, {"visual": {"arrow": True, "caption": "A sample week"}})):
+            page = html_of(index=index, **kw)
+            slide = pl.Slide(page, "x.html")
+            assert found(page) == [], (index, kw, found(page))
+            svg = next(n for n in slide.nodes if n.tag == "svg")
+            assert svg.attrs["width"] == "1664" and svg.attrs["height"] == "204", svg.attrs     # its own, one label line
+            assert next(n for n in slide.nodes if n.tag == "rect").attrs["fill"] == ("#F6F7F9" if index % 2 else "#FFFFFF")
+            assert len([n for n in slide.nodes if n.tag == "polygon"]) == ("visual" in kw)
+        # the estimate counts the drawing: its height stands in the column, and one too tall for the slide is named
+        page = html_of()
+        gone = re.sub(r"<svg.*</svg>", '<svg width="1664" height="0"></svg>', page)
+        column = [pl.fit(pl.Slide(p, "x.html"), com)[1] for p in (page, gone)]
+        assert column[0] - column[1] == 204, column
+        assert "commodore.fit.overfull" in rules(found(page.replace('height="204"', 'height="804"').replace("1664 204", "1664 804")))
+        assert "a cover takes an image as its visual, and no stats" in refusal(html_of, index=0, headline="Thursdays are open")
+        lines = ["A line that goes on for long enough to need a second row of its own, on every screen"] * 3
+        assert "needs: cut the text" in refusal(html_of, statements=lines, detail=["More."] * 3)
+        tall = [{"value": "1", "label": "words that set over three lines"}] * 4
+        assert "its tiles need 284px, and the slide leaves" in refusal(html_of, tall, statements=lines[:2], detail=["More."] * 2)
+        assert "its tiles need 204px, and the slide leaves 200px" in refusal(html_of, cfg=view(visual_h=200))
+    case("tiles: full width at their own height, beside no text; a key, a caption, an arrow; no cover, no squeeze", layouts)
+
+    def shapes():
+        def says(**kw):
+            return pl._visual_shape(dict({"kind": "stats", "tiles": two}, **kw)) or ""
+        tile = {"value": "1", "label": "a"}
+        assert says() == says(tiles=[tile] * 4) == says(tiles=[dict(tile, value=4.5)] * 2) == says(arrow=True) == ""
+        assert says(tiles=[dict(tile, value=10 ** 400)] * 2) == "", "a long whole number is refused by its width"
+        for n in (0, 1, 5):
+            assert "a list of 2 to 4" in says(tiles=[tile] * n), n
+        for bad in (None, {}, "ab", 2):
+            assert "a list of 2 to 4" in says(tiles=bad), bad
+        for change in ({"value": ""}, {"value": " &nbsp;"}, {"value": None}, {"value": True}, {"value": float("nan")},
+                       {"value": float("inf")}, {"value": ["1"]}, {"label": ""}, {"label": 7}, {"key": 1}, {"key": "yes"},
+                       {"unit": "K"}):
+            assert "each tile is" in says(tiles=[tile, dict(tile, **change)]), change
+        assert "each tile is" in says(tiles=[tile, "12"]) and "each tile is" in says(tiles=[tile, {"value": 1}])
+        assert "one tile at most" in says(tiles=[dict(tile, key=True)] * 2)
+        assert "arrow is true or false" in says(arrow=1) and "takes exactly two" in says(arrow=True, tiles=[tile] * 3)
+        assert "takes no wide" in says(wide=True) and "caption is a line" in says(caption="")
+        assert "a graphic or a visual, not both" in pl._slide_shape(
+            {"id": "x", "visual": {"kind": "stats", "tiles": two}, "graphic": {"kind": "track", "values": [1], "of": 2}})
+        for key, bad in (("max_label_words", 0), ("max_label_words", True), ("label_px", "28"), ("label_px", -1)):
+            try:
+                view("commodore", **{key: bad})
+                raise AssertionError((key, bad))
+            except pl.ConfigError as e:
+                assert f"commodore.{key} is" in str(e), e
+    case("tiles: 2 to 4, each a value and a label, one stressed, an arrow between two; bad counts and types refused", shapes)
+
+    def widths():
+        look = pl.Look(com)
+
+        def row(value, n):
+            return refusal(look.draw_stats, "t", {"tiles": [{"value": value, "label": "score"}] * n}, 1664, 560, "#FFFFFF")
+        for value, n in (("●●●○○", 4), ("■■■□□", 4), ("−4→−12", 4), ("★★★", 4), ("≈40 → ≈12", 3), ("★★★★★", 3), ("38%", 4)):
+            assert row(value, n) == "", (value, n, row(value, n))
+        for value in ("★★★★★", "①②③④⑤", "中文字中文", "⭐⭐⭐⭐", "🙂🙂🙂🙂", "ŒŒŒŒŒ", "WWWWW", "mmmmmm", "1" + "0" * 400, 10 ** 400):
+            assert "tile's value" in row(value, 4) and "and has 320px: shorten it" in row(value, 4), value
+        width, lines = pl.label_width, look._lines
+        assert width("MEMORY", 32, com) == 144 and lines("t", "MEMORY", 144, 32) == ["MEMORY"]
+        assert refusal(lines, "t", "MEMORY", 143, 32), "a hair too narrow is refused"
+        for weight in (400, 700, 800):          # with no table a capital is as wide at every weight
+            assert abs(width("PROCUREMENT", 37, com, weight) - 289.8) < 0.1
+        for word in ("COMMITMENT", "DEPLOYMENT", "MANAGEMENT", "PROCUREMENT"):
+            assert lines("t", word, 294, 37, 800) == [word]
+        assert refusal(lines, "t", "W" * 10, 294, 37, 800)
+        assert width("⭐⭐⭐", 100, com) == 420 and width("★★★", 100, com) == 300, "an emoji is wider than a drawn star"
+        assert width("\U00020000", 100, com) == 100, "a rare Chinese character is one em, as any"
+        # a wide letter past plain Latin at its own width, an accented one at its base letter's at least
+        assert [round(width(c, 1000, com, 800)) for c in "ŴẂỚЩЮшΩ"] == [944, 944, 857, 1019, 1031, 833, 802]
+        assert "tile's value" in row("ШШШШШ", 4) and row("МЛН", 4) == row("ÉCOLE", 4) == ""
+        assert width("த", 100, com) == 100 and "tile's value" in row("ആളുകൾ", 4), "a letter of a script not measured is one em"
+        # a table that measures some glyphs: its width wins, wider or narrower, at the nearest weight; the rest fall back
+        part = pl.Config(copy_of(raw), REVIEW).commodore_view()
+        part.glyphs = {400: {"M": 500, "l": 1000}, 800: {"M": 900, "l": 300}}
+        assert width("MMMM", 100, part) == 230 and width("MMMM", 100, part, 700) == width("MMMM", 100, part, 800) == 414
+        assert width("lll", 100, part) == 345 and width("MW", 100, part) == 144.4, "W has no measure of its own"
+        assert width("MMMM", 100, part, 400, "Another Face") == width("MMMM", 100, com), "the table is one face's"
+        # an ordinary space may break a line, a no-break space never does
+        assert lines("t", "ten million rows", 270, 32) == ["ten million", "rows"]
+        assert lines("t", "10\u00a0000 rows", 200, 32) == ["10\u00a0000", "rows"]
+        assert "for “10\u00a0000\u00a0rows”" in refusal(lines, "t", "10\u00a0000\u00a0rows", 200, 32)
+        assert "runs to 4 lines" in refusal(lines, "t", "aaaa bbbb cccc dddd", 100, 32)
+    case("a label's width: narrow symbols, whole-em stars, capitals at every weight, a partial table, no-break spaces", widths)
+
+    def decoded():
+        tiles = [{"value": "&frac12;", "label": "R&amp;D  &lt;b&gt;"}, {"value": 2400000.0, "label": "a &amp;lt; b"},
+                 {"value": "?a=9&region=eu", "label": "<i>typed</i>"}, {"value": 4.50, "label": "0.1 &nosuch;"}]
+        slide = pl.Slide(html_of(tiles, cfg=view(value_px=32)), "x.html")
+        got = [n.text() for n in slide.nodes if n.tag == "text"]
+        assert got == [
+            "½", "R&D <b>", "2400000", "a &lt; b", "?a=9&region=eu", "<i>typed</i>", "4.5", "0.1 &nosuch;"], got
+        assert pl._fmt(0.1) == "0.1" and pl._fmt(1e22) == "1" + "0" * 22 and pl._fmt(7) == "7"
+    case("a tile's text is decoded once and drawn as typed; a number prints whole", decoded)
+
+    def altered():
+        good = html_of(visual={"arrow": True})
+        assert found(good) == []
+        rect = re.findall(r"<rect[^>]*>", good)[0]
+        for old, new, rule in (
+                (' fill="#1F2430"', "", "markup"), ('fill="#1F2430"', 'fill="black"', "markup"),
+                ('viewBox="0 0 1664 204"', 'viewBox="0 0 3328 408"', "markup"), ('viewBox="0 0 1664 204"', "", "markup"),
+                ("<g>", '<g transform="scale(.5)">', "markup"), ("<g>", '<g opacity="0">', "markup"), ("<g>", "<g><g>", "markup"),
+                ('font-size="32"', 'font-size="32" style="fill:#FFFFFF"', "markup"), ('font-size="32"', 'font-size="2em"', "markup"),
+                ("minutes before", "minutes <tspan>before</tspan>", "markup"), ("minutes before", " ", "markup"),
+                ("</svg>", "<image href=\"a.png\"></image></svg>", "markup"), ("</svg>", "<script>x</script></svg>", "markup"),
+                ("</svg>", "stray</svg>", "markup"), ("<title>Key figures</title>", "", "markup"), (rect + "</rect>", "", "markup"),
+                ("<svg ", '<svg onload="x" ', "markup"), ('fill="#1F2430"', 'fill="#1F2430" fill="#FFFFFF"', "markup"),
+                ('fill="#1F2430"', 'fill="#000000"', "palette"), ('stroke="#5A6170"', 'stroke="#444444"', "palette"),
+                ('font-size="32"', 'font-size="３２"', "markup"), ('font-size="32"', 'font-size="27"', "type-floor"), ('fill="#1F2430"', 'fill="#C9CED8"', "contrast"),
+                (rect, rect.replace("#F6F7F9", "#C9CED8"), "contrast"), ('stroke="#5A6170"', 'stroke="#C9CED8"', "contrast"),
+                ('x="36"', 'x="700"', "fit.width"), ('x="948"', 'x="36"', "fit.width"), ('y="158"', 'y="258"', "fit.width"),
+                ('x="912"', 'x="1000"', "fit.width"), ('<line x1="784"', '<line x1="1784"', "fit.width"),
+                ('width="1664" height="204" viewBox="0 0 1664 204"', 'width="1700" height="204" viewBox="0 0 1700 204"', "fit.width")):
+            assert old in good, old
+            assert f"commodore.{rule}" in rules(found(good.replace(old, new, 1))), (old, new, found(good.replace(old, new, 1)))
+        svg = good[good.index("<svg"):good.index("</svg>") + 6]
+        for page in (good.replace("<aside>n", "<aside>" + svg), good.replace("5 fixers ready</p>", svg + "</p>")):
+            assert "commodore.markup" in rules(found(page)), page
+        assert rules(found(good, pl.Config(raw, REVIEW))) == {"admiral.markup"}, "a spoken slide takes no drawing"
+        assert found(good.replace('font-size="32"', 'font-size="28"')) == [], "the floor itself stands"
+    case("a drawn tile altered on disk: its grammar, palette, floor, contrast and edges each name the change", altered)
+
+    def colours():
+        # the arrow is a mark at 3:1 and only where it is drawn; the stressed tile's fill is one too
+        faint = view(quiet="#C9CED8")
+        assert found(html_of(cfg=faint), faint) == []
+        got = found(html_of(cfg=faint, visual={"arrow": True}), faint)
+        assert rules(got) == {"commodore.contrast"} and all("a drawn arrow in #c9ced8" in m for _, m in got), got
+        assert 'stroke="#1F2430"' in html_of(cfg=view(quiet="#1F2430"), visual={"arrow": True})
+        pale = copy_of(raw)
+        pale["layout"]["accent"] = "#C9CED8"
+        pale = pl.Config(pale, REVIEW).commodore_view()
+        assert any("a drawn tile in" in m for _, m in found(html_of(cfg=pale), pale)), "a stressed tile no one can see"
+        plain, tint, dark = [dict(t, key=False) for t in two], view(tint="#C9CED8"), view(tint="#5A6170")
+        assert found(html_of(plain, cfg=tint), tint) == []      # a tile's own ground is no mark, however faint
+        got = found(html_of(plain, cfg=dark), dark)
+        assert rules(got) == {"commodore.contrast"} and [m.split("“")[1].split("”")[0] for _, m in got] == [
+            "40", "minutes before", "12", "minutes after"], got
+        off = view(tint="#ABCDEF")
+        assert "commodore.palette" in rules(found(html_of(cfg=off), off))
+        same = view(tint="#FFFFFF")             # a tint that is the slide's own ground gives way to the other ground
+        assert 'fill="#F6F7F9"' in html_of(cfg=same) and found(html_of(cfg=same), same) == []
+        named = view(quiet="grey")
+        assert "commodore.markup" in rules(found(html_of(cfg=named, visual={"arrow": True}), named))
+        # 4.5:1 for text under 44 px, 3:1 from it: one grey on white at 3.5:1, as a label and as a value
+        mid = copy_of(raw)
+        mid["palette"]["allowed"].append("#8A8A8A")
+        mid = pl.Config(mid, REVIEW).commodore_view()
+        page = html_of(index=2)
+        for size, bad in (("32", True), ("43", True), ("44", False)):
+            one = re.sub(r'font-size="32" font-weight="400" fill="#1F2430"', f'font-size="{size}" font-weight="400" fill="#8A8A8A"', page)
+            assert ("commodore.contrast" in rules(found(one, mid))) == bad, size
+    case("colours: an arrow and a stressed tile at 3:1, a label at 4.5:1 and 3:1 from 44 px, the tint, a named colour", colours)
+
+    def density():
+        def words_(n):              # four values, and the rest one-letter words over four labels
+            return [{"value": "1", "label": " ".join("i" * k)} for k in (14, 14, 14, n - 46)]
+        lines = [" ".join("i" * k) for k in (12, 12, 12, 10)]       # with the title's four, fifty
+        small = view(label_px=28)
+        assert found(html_of(words_(60), cfg=small, statements=lines[:1]), small) == [], "sixty"
+        got = found(html_of(words_(61), cfg=small, statements=lines[:1]), small)
+        assert rules(got) == {"commodore.words"} and "61 words in its visual (limit 60)" in got[0][1], got
+        assert "commodore.words" not in rules(found(html_of(statements=lines))), "labels are not the slide's fifty words"
+        assert "commodore.words" in rules(found(html_of(statements=lines[:3] + [lines[3] + " i"])))
+        low, floor = view(label_px=27), view(label_px=28)
+        assert "commodore.type-floor" in rules(found(html_of(cfg=low), low)) and found(html_of(cfg=floor), floor) == []
+    case("density: sixty label words beside the slide's fifty, a label at 28 px or over", density)
+
+    def deck_with(name, crew, body="", claims=None):
+        root, doc = review_copy(work, name)
+        sent_visual_edits(root, crew=crew)
+        if body:
+            edit_text(doc, "```deck", f"{body}\n\n```deck")
+        if claims:
+            set_config(root, "claims", claims)
+        r = run("build", doc)
+        assert r.returncode == 0, r.stderr
+        return root, doc
+
+    def numbers_across():
+        def invented(name, tiles, body, **crew):
+            root, _ = deck_with(name, dict({"visual": {"kind": "stats", "tiles": tiles}}, **crew), body)
+            return [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "commodore.invented-number"]
+        rows = [{"value": "250", "label": "million rows"}, {"value": "31", "label": "people turned away"}]
+        apart = "It took 250 runs."
+        table = "| Runs | What |\n| --- | --- |\n| {} |"
+        for name, body, backed in (
+                ("none", apart, False), ("row", table.format("**250** | Million rows"), True),
+                ("turned", table.format("Million rows | 250"), True), ("said", "It read 250 million rows.", True),
+                ("nextrow", table.format("250 | runs |\n| 7 | million rows"), False),
+                ("between", "| A | B | C |\n| --- | --- | --- |\n| 250 | runs | million rows |", False),
+                ("longer", table.format("250 | million rows a day"), False), ("onecell", table.format("250 runs, | million rows"), False),
+                ("code", apart + "\n\n```\n" + table.format("250 | million rows") + "\n```", False),
+                ("comment", apart + "\n\n<!--\n" + table.format("250 | million rows") + "\n-->", False),
+                ("tight", "- Runs so far: 250\n  ### million rows is the goal", False),
+                ("header", apart + "\n\n| 250 | million rows |\n| --- | --- |\n| a | b |", False)):
+            got = invented(f"num-{name}", rows, body)
+            assert [m for m in got if "“250” over “million rows” reads as 250M" in m] == got and len(got) == (not backed), (name, got)
+        for i, (value, label, read) in enumerate((
+                ("250", "K rows read", "250K"), ("$250", "M saved", "250M"), ("250", "bn, saved", "250B"), ("250 +", "million rows", "250M"),
+                ("250+", "million rows", "250M"),
+                ("250&nbsp;", "million rows", "250M"), ("250", "&nbsp;million rows", "250M"), ("250", "&#8203;k rows", "250K"))):
+            tiles = [{"value": value, "label": label}, rows[1]]
+            got = invented(f"num-unit-{i}", tiles, apart)
+            assert len(got) == 1 and f"reads as {read}" in got[0], (value, label, got)
+            row = f"{value} | {label}".replace("&nbsp;", "").replace("&#8203;", "")     # a page prints an entity as typed
+            assert (invented(f"num-unit-row-{i}", tiles, table.format(row)) == []) == ("8203" not in label), (value, label)
+        assert invented("num-word", [{"value": "250", "label": "books"}, {"value": "31", "label": "meals"}], apart) == [], "no unit"
+        # a letter that is no unit, and one that may be: the document's own words back the tile, and no others
+        for i, (value, label) in enumerate((("4", "M&A deals"), ("12", "K-12 schools"), ("12", "K–12 schools"))):
+            assert invented(f"num-letter-{i}", [{"value": value, "label": label}, rows[1]], f"We count {value}.") == [], label
+        cable = [{"value": "250", "label": "m of cable"}, rows[1]]
+        for i, body in enumerate(("We laid **250** m of cable.", "- We laid 250\n  m of cable.", "> _250_ m of cable", "## 250 m of cable")):
+            assert invented(f"num-words-{i}", cable, body) == [], body
+        for i, (label, body) in enumerate((
+                ("m of cable", "We laid 250 yards, not m of cable."), ("m of cable", "It is 1,250 m of cable, and 250 is a run."),
+                ("m of cable", "It is 1 250 m of cable."), ("m of cable", "250 m of cables"), ("m of cable", "It was 250\n\nm of cable."),
+                ("million rows", "### Runs so far: 250\n\nMillion rows is the goal."), ("K rows", "- It was 250\n\n  K rows are the unit."),
+                ("m of cable", "<!-- 250 m of cable -->\n\n250."), ("m of cable", "250.\n\n```\n250 m of cable\n```"),
+                ("M of cable", "We laid 250 m of cable."), ("M", "We laid 250 M of cable."), ("K", "It is 250 K-12 schools."))):
+            assert len(invented(f"num-other-{i}", [{"value": "250", "label": label}, rows[1]], body)) == 1, (label, body)
+        # a row keeps the unit's letter case too, and one word of the document's own is words, where a unit alone is none
+        for i, (value, label, body, backed) in enumerate((
+                ("250", "m of cable", table.format("250 | m of cable"), True), ("250", "M of cable", table.format("250 | m of cable"), False),
+                ("250", "K rows", table.format("250 | k rows"), True), ("250", "m of cable", "In 2026 250 m of cable went down.", True),
+                ("250", "m of cable", "We laid 31 250 m of cable.", False), ("12", "m of rope", "On day 3 12 m of rope went.", True),
+                ("250", "M Rows", table.format("250 | **M rows**"), True), ("250", "M", table.format("250 | m"), False),
+                ("12", "m/s", "Wind of 12 m/s.", True), ("3", "B-roll", "We shot 3 B-roll.", True),
+                ("250", "M .", "We laid 250 M .", False), ("250", "m -", "We laid 250 m - long.", False))):
+            got = invented(f"num-case-{i}", [{"value": value, "label": label}, rows[1]], body)
+            assert len(got) == (not backed), (value, label, body, got)
+        # the row vouches for the split pair alone: not for a line that says the number, nor for one label holding it
+        body = table.format("250 | million rows")
+        got = invented("num-headline", rows, body, headline="We read 250 million rows")
+        assert len(got) == 1 and "crew.html: 250M appears nowhere" in got[0], got
+        got = invented("num-both", rows, apart, headline="We read 250 million rows")
+        assert len(got) == 1 and "250M appears nowhere" in got[0], got
+        got = invented("num-label", [{"value": "1", "label": "of 250 million rows read since the very first week"}, rows[1]], body + "\n\nOnly 1.")
+        assert len(got) == 1 and "250M appears nowhere" in got[0], got
+        got = invented("num-week", [{"value": "4", "label": "Million-row replay"}, rows[1]], table.format("4 | Million-row replay"),
+                       note="It costs $4M.")
+        assert len(got) == 1 and "4M appears nowhere" in got[0], got
+        # neighbours are read apart: tiles, a caption, the line above
+        slide = pl.Slide(html_of([{"value": "3", "label": "at week 4"}, {"value": "7", "label": "a"}], statements=["Teams: 12"],
+                                 visual={"caption": "Million-row sample"}), "x.html")
+        assert slide.figures == {"3", "4", "7", "12"} and slide.joined == [], (slide.figures, slide.joined)
+    case("a value over its unit is one number: the document says it or one table row holds the two; no line borrows that",
+         numbers_across)
+
+    def anchors():
+        v = {"kind": "stats", "caption": "$3K", "tiles": [{"value": 3, "label": "April"}, {"value": "14 March", "label": "opens"}]}
+        s = {"headline": "h", "statements": [], "visual": v}
+        assert pl.visual_text(v) == ["$3K", "3", "April", "14 March", "opens"] and pl.visual_text(dict(v, tiles=[])) == []
+        said = set(pl._figures_shown(pl._screen(s, "commodore")).values())
+        assert said == {"14 March", "$3K"}, said
+        assert pl._screen(s, "admiral") == ["h"]
+        # money split over a tile: a row holding the two or the whole sum in the body states it, and nothing else does
+        text = (PLAN / f"{PLAN_STEM}.md").read_text(encoding="utf-8")
+        plan = [dict(x) for x in pl.fence_slides(text, pl.find_config(PLAN))[0]]
+        plan[1]["visual"] = {"kind": "stats", "tiles": [{"value": "$730", "label": "million raised"}, {"value": "5", "label": "a"}]}
+
+        def unstated(body, **change):
+            deck = [plan[0], dict(plan[1], **change), *plan[2:]]
+            out = pl.plan_carried(text.replace("```deck", f"{body}\n\n```deck"), "d", deck, ["commodore"])
+            return [m.split(" holds ")[1].split(",")[0] for _, m in out if " holds " in m]
+        assert unstated("| Raised | What |\n| --- | --- |\n| $730 | million raised |") == []
+        assert unstated("They raised $730 million.") == [] and unstated("Nothing yet.") == ["$730"]
+        assert unstated("They raised $730 million.", note="We hold $730.") == ["$730"], "the note says another sum"
+        plan[1]["visual"]["tiles"][0]["label"] = "million by 9 March"
+        assert unstated("| Raised | What |\n| --- | --- |\n| $730 | million by 9 March |") == [], "beside a date the body has"
+        assert unstated("They raised $730 million.") == [], "a wrong date in the label is no fault of the sum"
+
+        def tile(value, label, body="Nothing yet.", **change):
+            plan[1]["visual"]["tiles"][0] = {"value": value, "label": label}
+            return unstated(body, **change)
+        assert tile("$730", "million by 9 June", "They raised $730 million.") == ["9 June"]
+        assert tile("March 29", "opening day") == ["March 29"] and tile("29 March", "opening day") == ["29 March"]
+        assert tile("March 29", "for $40", "It is $40.") == ["March 29"], "a sum in the label hides no date"
+        assert tile("$40", "-50% on last year", "It is $40.") == tile("$40", "–50% on last year", "It is $40.") == []
+        assert tile("$2–3", "Million-row sample", "A tag is $2–3.") == [], "a range takes no unit from the next label"
+        # prose: a sum that wraps inside its line is whole, one that ends its line takes nothing from the next
+        assert tile("6", "a", "They raised $1.2 million.", note="They raised $1.2\nmillion.") == []
+        assert tile("6", "a", "A tag is $2.", statements=["A tag is $2", "Million-row sample"]) == []
+    case("plan.carried reads a tile's value and label apart: 3 over April is no date", anchors)
+
+    def build_and_drift():
+        crew = {"visual": {"kind": "stats", "tiles": [{"value": 31, "label": "turned away"}, {"value": "5", "label": "fixers"}]}}
+        root, doc = deck_with("built", crew, claims={"commodore_must_appear": {REVIEW_STEM: ["31 turned away"]}})
+        cfg, name = pl.find_config(root), f"{REVIEW_STEM}-commodore-deck"
+        fresh = [p for p in REVIEW.rglob("*.html") if "admiral" in str(p.relative_to(REVIEW))]
+        assert fresh and all((root / p.relative_to(REVIEW)).read_bytes() == p.read_bytes() for p in fresh), "the admiral"
+        got = [m for r, m in pl.check_root(root, cfg)]
+        assert got == ["'31 turned away' missing from: document"], got      # shown over two labels, said nowhere in the body
+        set_config(root, "claims", {"commodore_must_appear": {REVIEW_STEM: ["Key figures"]}})
+        edit_text(doc, "```deck", "Key figures.\n\n```deck")
+        assert run("memo", doc).returncode == 0
+        got = [m for r, m in pl.check_root(root, pl.find_config(root)) if r == "claims.must-appear"]
+        assert got == [f"'Key figures' missing from: {name}"], got          # a title no one sees
+        set_config(root, "claims", {"commodore_must_appear": {REVIEW_STEM: ["fixers"]}})
+        set_config(root, "builder", {"require_content_file": False})
+        assert pl.check_root(root, pl.find_config(root)) == []
+        page = root / name / "project" / "slides" / "crew.html"
+        before = page.read_text(encoding="utf-8")
+        edit_text(page, ">31<", ">13<")
+        assert "deck.generator-drift" in rules(pl.check_root(root, pl.find_config(root)))
+        page.write_text(before, encoding="utf-8")
+        text = doc.read_text(encoding="utf-8")
+        assert '"value": 31' in text
+        doc.write_text(text.replace('"value": 31', '"value": 5'), encoding="utf-8")
+        assert "deck.generator-drift" in rules(pl.check_root(root, pl.find_config(root))), "a changed source"
+        whole = pl.deck_fences(text, cfg)[0][1]
+        doc.write_text(text.replace("```deck\n" + whole, "").rstrip("`\n") + "\n", encoding="utf-8")
+        assert "deck.generator-drift" in rules(pl.check_builder(root / name, pl.find_config(root))), "a lost fence"
+        # the tiles alone ask for the sent deck
+        only = {"id": "crew", "headline": "h", "statements": [], **crew}
+        assert pl.fence_slides("```deck\n" + json.dumps([only]) + "\n```", cfg)[1]["commodore"] is True
+    case("tiles build, check clean and pin what they show; edits, a new source and a lost fence are drift", build_and_drift)
+
+    def refused_whole():
+        art = '</p><svg width="9" height="9" viewBox="0 0 9 9"></svg><p style="font-size:44px">b'
+        img = f'</p><img src="{ASSET}a.png" alt="a" style="width:9px;height:9px"><p style="font-size:44px;line-height:1.25">b'
+        good = {"kind": "stats", "tiles": two}
+        for name, crew, want in (
+                ("wide", {"visual": {"kind": "stats", "tiles": [{"value": "★" * 9, "label": "a"}] * 4}}, "tile's value"),
+                ("shape", {"visual": {"kind": "stats", "tiles": two[:1]}}, "a list of 2 to 4"),
+                ("half", {"visual": {"kind": "stats", "tiles": [{"value": "\ud83d", "label": "a"}] * 2}}, "half of a character"),
+                ("svg", {"detail": ["a" + art]}, "holds one <title>"),
+                ("img", {"detail": ["a" + img]}, "draws ['img'] from its text"),
+                ("both", {"detail": ["a" + img], "visual": good}, "draws ['img', 'svg'] from its text"),
+                ("nan", {"visual": {"kind": "stats", "tiles": [{"value": float("nan"), "label": "a"}] * 2}}, "each tile is")):
+            root, doc = review_copy(work, f"refused-{name}")
+            sent_visual_edits(root, crew=crew)
+            decks = {p: p.read_bytes() for p in root.rglob("*-deck/**/*") if p.is_file()}
+            r = run("build", doc)
+            assert r.returncode == 1 and want in r.stderr and "Traceback" not in r.stderr, (name, r.stderr)
+            assert decks == {p: p.read_bytes() for p in root.rglob("*-deck/**/*") if p.is_file()}, name
+    case("a refused tile, or a drawing a line of text places, writes neither deck", refused_whole)
+
+    def calibrated():
+        root, _ = deck_with("calibrate", {"visual": {"kind": "stats", "tiles": two, "caption": "A sample week"}})
+
+        def measure(page, cfg, budget_ms=15000, shot=None):
+            slides = {}
+            for deck in ("admiral", "commodore"):
+                view_ = cfg.view(deck)
+                for p in sorted((root / f"{REVIEW_STEM}-{deck}-deck").rglob("*.html")):
+                    html_text = p.read_text(encoding="utf-8")
+                    if html_text not in page:
+                        continue
+                    f, column, _, top = pl.fit(pl.Slide(html_text, p.name), view_)
+                    # what MEASURE_JS selects: a tile's labels are no block of its
+                    slides[p.stem] = {"column": column, "top": top, "blocks": [
+                        {"tag": b[0], "text": b[1], "lines": b[2], "height": b[3], "font": "Source Sans 3", "size": 0} for b in f.blocks]}
+            assert "'h1,h2,h3,p,li'" in page and all(b["tag"] in ("h1", "h2", "h3", "p", "li") for s in slides.values() for b in s["blocks"])
+            return {"slides": slides}
+        with canned(measure):
+            r = run("calibrate", "render", root)
+        assert r.returncode == 0 and "largest column difference: 0.0px" in r.stdout, r.stdout + r.stderr
+    case("calibrate render: a slide with tiles is measured by its text blocks and its column", calibrated)
+
+
 def group_sent_claims(scratch):
     print("sent slide claims — rich text, unseen alt/title/notes, legacy entities, split runs, long tags")
     work = scratch / "sent-claims"
@@ -3408,7 +3804,7 @@ def group_sent_claims(scratch):
             inject_body(root, snippet)
             got = pl.check_root(root, pl.find_config(root))
             pins = [m for r, m in got if r == "claims.must-appear"]
-            # SVG is outside the grammar; an image and a callout are inside it, and no asset host is set here
+            # none of these is an SVG as the builder draws one; an image and a callout are in the grammar, with no asset host set
             want = {"svg": "commodore.markup", "ric": "commodore.markup", "sho": "commodore.image",
                     "lon": "commodore.image", "cal": "deck.generator-drift"}[name[:3]]
             assert want in rules(got) and ("commodore.markup" in rules(got)) == (want == "commodore.markup"), (name, got)
@@ -3981,6 +4377,31 @@ def publish_cases(scratch):
         assert "<img" not in spoken and "Thursdays start with" not in spoken
     case("publish: a hosted image and a key go out in the sent deck alone; a stale deck or a foreign image holds every render",
          sent_visuals)
+
+    def sent_tiles():
+        _, doc, side = fixture("tiles", REVIEW)
+        sent_visual_edits(doc.parent, crew={"visual": {"kind": "stats", "arrow": True, "tiles": [
+            {"value": 31, "label": "turned away"}, {"value": "5", "label": "fixers", "key": True}]}})
+        assert run("build", doc).returncode == 0
+        slide = doc.with_name(f"{REVIEW_STEM}-commodore-deck") / "project" / "slides" / "crew.html"
+        good, before = slide.read_text(encoding="utf-8"), side.read_bytes()
+        for old, new, why in (('fill="#1F2430"', "", "commodore.markup"), ('fill="#1F2430"', 'fill="#000000"', "commodore.palette"),
+                              (">31<", ">31M<", "deck.generator-drift")):
+            slide.write_text(good.replace(old, new, 1), encoding="utf-8")
+            # each publish loads the core anew: one alteration asks for every render, the others for all at once
+            for render in ("all", "captain", "commodore", "admiral") if "palette" in why else ("all",):
+                with deploys(doc) as (calls, _):
+                    r = run("publish", doc, "--render", render)
+                assert r.returncode == 1 and not calls and why in r.stdout + r.stderr, (render, why, r.stdout, r.stderr)
+                assert side.read_bytes() == before, (render, why)
+        slide.write_text(good, encoding="utf-8")
+        data = json.loads(before)
+        data["published"]["memo"].update(provider="spacesheep", space="space-memo", base_sha="b" * 64)
+        side.write_text(json.dumps(data), encoding="utf-8")
+        with deploys(doc) as (calls, _):
+            r = run("publish", doc, "--render", "commodore")
+        assert r.returncode == 0 and len(calls) == 1 and good in calls[0][1] and calls[0][1].count("<svg") == 1, (r.stdout, r.stderr)
+    case("publish: a sent deck's tiles go out as built; one altered tile holds every render and the sidecar", sent_tiles)
 
     def first_and_update():
         _, doc, side = fixture("first")
@@ -4739,6 +5160,7 @@ def main():
                             (group_calibrate, (Path(scratch),)), (group_document, (Path(scratch),)),
                             (group_commodore, (Path(scratch),)), (group_fence_index, (Path(scratch),)),
                             (group_sent_claims, (Path(scratch),)), (group_sent_visuals, (Path(scratch),)),
+                            (group_sent_tiles, (Path(scratch),)),
                             (group_plan, (Path(scratch),)),
                             (group_publish, (Path(scratch),))):
             t = time.monotonic()

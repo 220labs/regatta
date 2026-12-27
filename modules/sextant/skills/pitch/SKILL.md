@@ -118,7 +118,7 @@ render` on the deck (method.md, section 5, "The calibrator").
   or malformed, `pitch build` refuses before writing anything (`deck.index`) — fix or delete
   `deck.json` and rebuild.
 - **A visual where it helps the reader.** Decide slide by slide. A slide may take a `key`, its point (14 words
-  at most) in a tinted callout, and one `visual`, an image from the project's asset host. A visual earns its
+  at most) in a tinted callout, and one `visual`: an image from the project's asset host, or tiles of big numbers. A visual earns its
   place when words alone fall short: a structure or a path, a comparison, where something sits, the product's
   real screen. Leave it out when it repeats the slide's lines, decorates a short list, or shows two or three
   dates or numbers a line already gives. Two slides that say the same thing become one. Text alone is fine.
@@ -128,10 +128,23 @@ render` on the deck (method.md, section 5, "The calibrator").
     to its frame, beside the text; `wide`, or a slide with no text, sets it full width; a cover's sits beside
     its title, which then has 780 px: keep it to a few short words. Refused (`commodore.image`)? Put the file on that host by https and write a space or a quote in
     the URL as its % code. Refused for room? Cut the text or split the slide.
-  - A number in a key, a caption or an alt must be in the document's body. An alt is not on the screen, so it
+  - The tiles: `"visual": {"kind": "stats", "tiles": [{"value": 40, "label": "minutes before"}, {"value": "12",
+    "label": "minutes after", "key": true}], "arrow": true}`, with an optional `caption`. Two to four, full width under
+    the text, never on a cover; `key` stresses one, and `arrow` points from the first of two to the second. Use them
+    where the numbers are the slide's point, not to repeat a line. A value is one line and never breaks: refused as too
+    wide, shorten it (`≈40 → ≈12` fits three tiles, not four) or use fewer tiles. A label takes three lines, and all the
+    values and labels of a slide sixty words, beside the slide's fifty. Refused for height? Shorten the labels or cut the text above.
+    Write a value as the document does: `2400` is not its `2,400`, so give that one as text. Write a date or the
+    plan's total whole, in the value or in the label: `14` over `March` is read as no date, `$3.6` over `K` as no total.
+  - A value and the label under it are read as one number: `250` over `million rows` is 250M, over `K rows` 250K.
+    The document says that number, or those very words (`250 m of cable`), or holds the two as cells side by side in
+    one row of a table. An `M` is not an `m` in either, and a label that is a unit alone (`250` over `M`) takes the
+    number or the row. The words and the row back that tile alone: a title, a note or a single label with
+    `250 million` needs the document to say it.
+  - A number in a key, a caption, a tile or an alt must be in the document's body. An alt is not on the screen, so it
     pins no claim and states no plan date: say it in a line or the caption.
-  - A `graphic` shares a slide with neither. `stats`, `table`, `timeline`, `options`, `screen`, `figure` and
-    `flow` visuals are not available yet and are refused by name: remove the visual and keep the point in text.
+  - A `graphic` shares a slide with neither. `table`, `timeline`, `options`, `screen`, `figure` and `flow`
+    visuals are not available yet and are refused by name: remove the visual and keep the point in text.
 - **The pins:** the claims that were wrong once and must never drift go into `pitch.json`'s
   `claims.must_appear` (the document and the page), `claims.admiral_must_appear` (the document and the
   spoken deck) and `claims.commodore_must_appear` (the document and the sent deck), keyed by the

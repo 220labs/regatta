@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- pitch-visuals-redo S6: a slide of the sent deck may take a `visual` of kind `stats`: two to four tiles, a big
+  `value` over its `label`, one stressed with `key`, an `arrow` between two, full width under the text and never on a
+  cover. The builder draws them as inline SVG and measures each label before it writes: a value that may not fit its
+  tile, a label past three lines or tiles taller than the room refuse the whole build, so shorten the text or use
+  fewer tiles. A drawn label counts in its own sixty words (`commodore.max_label_words`) and may be 28 px
+  (`commodore.label_px`); the palette, contrast, fit and markup rules read inside the drawing.
+  `commodore.invented-number` reads a value and its label as one number (`250` over `million rows` is 250M): the
+  document says it, as that number or in those very words (`250 m of cable`), or holds the two side by side in one row
+  of a table. A line of text that closes its paragraph to place an image or a drawing is refused at build. The admiral
+  and every other slide build byte for byte as before.
 - pitch-visuals-redo S5: a slide of the sent deck may take a `key` (its point, 14 words at most, in a tinted callout)
   and one `visual` of kind `image` (`url`, `alt`, optional `caption` and `wide`), beside the text, full width, or as a
   cover's art, at the height the slide leaves it. The new rule `commodore.image` holds an image to https on

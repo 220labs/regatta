@@ -31,11 +31,14 @@ import hashlib
 import html
 import html.entities
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import unicodedata
 import urllib.parse
+from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -76,6 +79,9 @@ DEFAULTS = {
         "min_font_px": 40,          # the caption floor, so no body line reads as furniture
         "max_slides": 12,
         "link_prefixes": ["https://"],  # a link must start with one; narrow it to a host, never widen it
+        # A drawn visual's labels are read at a glance, not as sentences: their own count and their own floor.
+        "max_label_words": 60,
+        "label_px": 28,
     },
     "runtime": {                    # the Slides runtime's own numbers
         "canvas_px": [1920, 1080],
@@ -150,9 +156,10 @@ DEFAULTS = {
                       "detail_px": 40, "link_px": 40, "head_letter_spacing_px": -4, "head_gap_px": 56,
                       "row_gap_px": 32,
                       # A slide with a visual or a key: its statements beside the visual, the key's callout, the
-                      # visual's column and tallest height. "" for the tint means the other slide ground.
+                      # visual's column and tallest height, a drawn visual's labels and big values. "" for the tint
+                      # (a callout's and a tile's ground) means the other slide ground, "" for quiet (an arrow) `muted`.
                       "visual_statement_px": 44, "key_px": 44, "side_w": 820, "visual_gap_px": 64, "visual_h": 560,
-                      "tint": ""},
+                      "label_px": 32, "value_px": 72, "tint": "", "quiet": ""},
     },
 }
 
@@ -222,12 +229,14 @@ class Config:
 
     def commodore_view(self):
         """This config as the commodore's rules read it: its own limits and `commodore.*` rule ids,
-        `<a href>` in a statement, a callout and an `<img>` admitted, everything else (palette, face, contrast, runtime) shared."""
+        `<a href>` in a statement, a callout, an `<img>` and a drawn `<svg>` admitted, everything
+        else (palette, face, contrast, runtime) shared."""
         view = copy.copy(self)
         c = self.commodore
         view.max_words, view.max_statements, view.max_lines = c["max_words"], c["max_statements"], c["max_lines"]
         view.min_font_px, view.max_slides = c["min_font_px"], c["max_slides"]
         view.link_prefixes = tuple(c["link_prefixes"])
+        view.max_label_words, view.label_px = c["max_label_words"], c["label_px"]
         view.rid, view.links, view.a_slide = "commodore", True, "a commodore slide"
         return view
 
@@ -324,7 +333,7 @@ def _commodore(c):
     """The `commodore` section, refused when a limit could not mean what its key says."""
     if not isinstance(c, dict):
         raise ConfigError(f"commodore is {c!r}, not an object")
-    for k in ("max_words", "max_statements", "max_lines", "min_font_px", "max_slides"):
+    for k in ("max_words", "max_statements", "max_lines", "min_font_px", "max_slides", "max_label_words", "label_px"):
         if not (isinstance(c.get(k), int) and not isinstance(c.get(k), bool) and c[k] > 0):
             raise ConfigError(f"commodore.{k} is {c.get(k)!r}, not a whole number above 0")
     prefixes = c.get("link_prefixes")
@@ -530,7 +539,13 @@ class Slide:
 
     @property
     def words(self):
-        return words(self.visible)
+        """The prose on screen: every word but a drawn visual's, which label_words counts apart."""
+        return words(self.section.text(skip=("aside", "svg")))
+
+    @property
+    def label_words(self):
+        """The words a drawn visual shows; its <title> is read out, not seen."""
+        return [w for n in self.nodes if n.tag == "text" for w in words(n.text())]
 
     @property
     def headings(self):
@@ -551,7 +566,50 @@ class Slide:
         """Every number a viewer sees or the speaker is handed: the slide's text and its note,
         each with its magnitude, so `$250M` is not taken for the document's `$250K`; and each image's alt, read out."""
         alts = [numbers(n.attrs.get("alt") or "") for n in self.nodes if n.tag == "img"]
-        return numbers(self.visible + " " + self.note).union(*alts)
+        if not any(n.tag == "svg" for n in self.nodes):
+            return numbers(self.visible + " " + self.note).union(*alts)
+        # beside a drawing each line is read by itself: none lends its number to the label that follows it
+        lines = [n.text() if n.tag in TEXT_TAGS else _own_text(n) for n in self.nodes
+                 if n.tag in TEXT_TAGS or n.tag in ("section", "div", "title", "desc")]
+        return set().union(numbers(self.note), *alts, *map(numbers, lines + [x for tile in self.tiles for x in tile]))
+
+    @property
+    def tiles(self):
+        """(value, label) of each group a drawn visual holds, the label's lines joined; a label outside any group is a
+        value alone."""
+        groups = {}
+        for n in self.nodes:
+            if n.tag == "text":
+                groups.setdefault(id(n.parent if n.parent.tag == "g" else n), []).append(n.text())
+        return [(lines[0], " ".join(lines[1:])) for lines in groups.values()]
+
+    @property
+    def joined(self):
+        """[(number, value, label)] for each magnitude only a value and the label under it make together: `250` over
+        `million rows` is read as 250M, over `K rows` as 250K."""
+        return [(n, a, b) for a, b in self.tiles for n in sorted(numbers(_as_one(a, b)) - numbers(a) - numbers(b))]
+
+
+def _as_one(value, label):
+    """A tile's value and label as the one run of text a reader makes of them: a unit that opens the label stands
+    where `numbers` and `plan_figures` look for it, on its number, and the value's `+` and any edge space are dropped."""
+    edge = r"[\s\u200b\u2060\ufeff]*"
+    value, label = re.sub(rf"{edge}\+?{edge}$", "", value), re.sub(rf"^{edge}", "", label)
+    # `M&A deals` and `K-12 schools` open with no unit
+    return value + ("" if re.match(r"(?:bn|[kmb])\b(?!&|[-\u2011\u2013]\d)", label, flags=re.I) else " ") + label
+
+
+def _own_text(node):
+    """The characters a node holds itself, not those of the elements inside it."""
+    return "".join(c for c in node.children if isinstance(c, str)).strip()
+
+
+def _in_svg(node):
+    while node is not None:
+        if node.tag == "svg":
+            return True
+        node = node.parent
+    return False
 
 
 def _in_aside(node):
@@ -666,16 +724,29 @@ MARK_STYLE = dict(LAYOUT_STYLE, **{
     "border": rf"\d+px solid {HEX}", "border-radius": r"\d+(?:px|%)", "overflow": r"hidden",
 })
 ATTRIBUTES = {"section": {"id", "style", "data-transition"}, "a": {"href"}, "img": {"src", "alt", "style"}}
-# The commodore alone widens it by two more shapes, each modelled by the estimate:
+# The commodore alone widens it by three more shapes, each modelled by the estimate:
 #   a callout, the slide's key point: a <div> holding text may paint a ground, pad itself, rule its left edge and
 #     set its width (the contrast rule reads its ground, the estimate its padding and its edge);
 #   an image: an <img> with an alt and a set width and height, cropped to that box, its source on the configured
-#     asset host (image_problems).
+#     asset host (image_problems);
+#   a drawn visual: an <svg> holding exactly what draw_stats emits (SVG_SHAPES), its labels measured by label_width.
 CALLOUT_STYLE = dict(LAYOUT_STYLE, **{
     "background": HEX, "padding": rf"{LEN}(?: {LEN}){{0,3}}", "border-left": rf"\d+px solid {HEX}",
     "border-radius": r"\d+px", "width": LEN,
 })
 IMG_STYLE = {"flex": r"none", "width": LEN, "height": LEN, "border-radius": r"\d+px", "object-fit": r"cover"}
+NUM = r"[0-9]+(?:\.[0-9]+)?"             # ASCII, as SVG reads a number
+# A drawn visual's elements: the parents each may have, and the attributes it carries, all of them and no other. So
+# nothing in one is styled, scaled, moved, faded or left to SVG's default black, and the checks read what is drawn.
+SVG_SHAPES = {
+    "svg": (("section", "div"), {"width": NUM, "height": NUM, "viewbox": rf"0 0 {NUM} {NUM}"}),
+    "title": (("svg",), {}),
+    "g": (("svg",), {}),
+    "rect": (("g",), {"x": NUM, "y": NUM, "width": NUM, "height": NUM, "rx": NUM, "fill": HEX}),
+    "text": (("g",), {"x": NUM, "y": NUM, "font-size": NUM, "font-weight": r"[1-9]00", "fill": HEX}),
+    "line": (("svg",), {"x1": NUM, "y1": NUM, "x2": NUM, "y2": NUM, "stroke": HEX, "stroke-width": NUM}),
+    "polygon": (("svg",), {"points": rf"{NUM},{NUM}(?: {NUM},{NUM})+", "fill": HEX}),
+}
 
 
 def _grammar(node, cfg):
@@ -694,6 +765,32 @@ def _grammar(node, cfg):
     return None
 
 
+def _svg_markup(n):
+    """What is wrong with one node of a drawn visual, as messages."""
+    if n.tag not in SVG_SHAPES:
+        return ["is outside what a drawn visual may hold"]
+    parents, attrs = SVG_SHAPES[n.tag]
+    kids = [c.tag for c in n.children if isinstance(c, Node)]
+    out = [] if n.parent.tag in parents else [f"inside a <{n.parent.tag}>: it belongs in a <{'> or a <'.join(parents)}>"]
+    for k in sorted(set(attrs) ^ set(n.attrs)):
+        out.append(f"carries {k}, which no drawn visual uses" if k in n.attrs
+                   else f"sets no {k}, so a browser would guess it")
+    out += [f"{k}={n.attrs[k]!r} is not a form a drawn visual uses" for k, form in attrs.items()
+            if k in n.attrs and not re.fullmatch(form, n.attrs[k] or "")]
+    if n.tag == "svg" and not out and n.attrs["viewbox"] != f"0 0 {n.attrs['width']} {n.attrs['height']}":
+        out.append(f"viewBox={n.attrs['viewbox']!r} scales a {n.attrs['width']} by {n.attrs['height']} drawing")
+    if n.tag == "svg" and not (kids[:1] == ["title"] and kids.count("title") == 1 and "g" in kids):
+        out.append("holds one <title>, first, and its tiles")
+    if n.tag == "g" and not (kids[:1] == ["rect"] and kids.count("rect") == 1 and kids.count("text") > 1):
+        out.append("is a tile: one <rect>, then its value and its label")
+    if n.tag in ("title", "text"):
+        if kids or not _own_text(n):
+            out.append("holds text, and text only")
+    elif _own_text(n):
+        out.append(f"text “{_own_text(n)[:30]}” sits outside a label")
+    return out
+
+
 def markup_problems(slide, cfg):
     R = f"{cfg.rid}.markup"
     out = []
@@ -702,6 +799,9 @@ def markup_problems(slide, cfg):
         out += [(R, f"{where}: {f}") for f in n.faults]
         if n.tag != "aside" and _in_aside(n):
             out.append((R, f"{where} inside the note: a note is plain text"))
+            continue
+        if cfg.links and _in_svg(n):
+            out += [(R, f"{where} {m}") for m in _svg_markup(n)]
             continue
         grammar = _grammar(n, cfg)
         if grammar is None:
@@ -763,6 +863,9 @@ def density_problems(slide, cfg):
     if len(slide.words) > cfg.max_words:
         out.append((f"{cfg.rid}.words", f"{slide.name}: {len(slide.words)} words on screen (limit {cfg.max_words}) "
                                         "- cut it, or move it to the note"))
+    if cfg.links and len(slide.label_words) > cfg.max_label_words:
+        out.append((f"{cfg.rid}.words", f"{slide.name}: {len(slide.label_words)} words in its visual (limit "
+                                        f"{cfg.max_label_words}) - fewer tiles, shorter labels, or the detail on the page"))
     if len(slide.statements) > cfg.max_statements:
         out.append((f"{cfg.rid}.statements", f"{slide.name}: {len(slide.statements)} statements "
                                              f"(limit {cfg.max_statements})"))
@@ -806,6 +909,56 @@ def image_problems(slide, cfg):
     found = [(n.attrs.get("src") or "", image_src_problem(n.attrs.get("src") or "", cfg))
              for n in slide.nodes if n.tag == "img"]
     return [(f"{cfg.rid}.image", f"{slide.name}: an image from {src[:80]!r}: {why}") for src, why in found if why]
+
+
+def visual_problems(slide, cfg):
+    """A drawn visual's rules, read from the slide (markup_problems held its grammar first): every colour in the
+    palette; a label at the label floor or over it, legible on its tile and inside it; a mark that carries meaning (the
+    arrow, the stressed tile's fill) at the mark contrast on the slide's ground; nothing past the drawing's edge.
+    Parts moved onto each other, or a line thinned to nothing, are a hand's edit: deck.generator-drift's."""
+    out = []
+    grounds = {parse_colour(c) for c in (cfg.layout["paper"], cfg.layout["raised"], cfg.layout["commodore"]["tint"])}
+
+    def outside(points, x, y, w, h):
+        return any(not (x - 0.5 <= a <= x + w + 0.5 and y - 0.5 <= b <= y + h + 0.5) for a, b in points)
+    for svg in (n for n in slide.nodes if n.tag == "svg") if cfg.links else ():
+        width, height = float(svg.attrs["width"]), float(svg.attrs["height"])
+        for n in svg.iter():
+            paint = parse_colour(n.attrs.get("fill") or n.attrs.get("stroke"))
+            if not paint:
+                continue
+            if paint not in cfg.allowed_colours:
+                out.append((f"{cfg.rid}.palette", f"{slide.name}: <{n.tag}> in {paint}, which is not in the palette"))
+            at = {k: float(v) for k, v in n.attrs.items() if re.fullmatch(NUM, v)}
+            if n.tag == "text":
+                words_, px = n.text(), at["font-size"]
+                tile = next(c for c in n.parent.children if isinstance(c, Node))
+                x, y, w, h = (float(tile.attrs[k]) for k in ("x", "y", "width", "height"))
+                if px < cfg.label_px:
+                    out.append((f"{cfg.rid}.type-floor", f"{slide.name}: label “{words_[:30]}” renders at {px:g}px (the "
+                                                         f"label floor is {cfg.label_px}px)"))
+                ground = parse_colour(tile.attrs["fill"])
+                need = cfg.large_text_contrast if px >= cfg.large_text_px else cfg.text_contrast
+                if contrast(paint, ground) < need:
+                    out.append((f"{cfg.rid}.contrast", f"{slide.name}: label “{words_[:30]}” in {paint} on {ground} is "
+                                                       f"{contrast(paint, ground):.2f}:1 at {px:g}px (needs {need}:1)"))
+                right = at["x"] + label_width(words_, px, cfg, int(n.attrs["font-weight"]), _family(n))
+                if outside([(at["x"], at["y"] - px * 0.7), (right, at["y"])], x, y, w, h):
+                    out.append((f"{cfg.rid}.fit.width", f"{slide.name}: label “{words_[:30]}” runs past its tile"))
+                continue
+            if n.tag == "rect":
+                points = [(at["x"], at["y"]), (at["x"] + at["width"], at["y"] + at["height"])]
+            elif n.tag == "line":
+                points = [(at["x1"], at["y1"]), (at["x2"], at["y2"])]
+            else:
+                points = [tuple(map(float, p.split(","))) for p in n.attrs["points"].split(" ")]
+            if outside(points, 0, 0, width, height):
+                out.append((f"{cfg.rid}.fit.width", f"{slide.name}: a <{n.tag}> runs past its drawing's edge"))
+            ground = _ground(svg)
+            if not (n.tag == "rect" and paint in grounds) and contrast(paint, ground) < cfg.mark_contrast:
+                out.append((f"{cfg.rid}.contrast", f"{slide.name}: a drawn {'tile' if n.tag == 'rect' else 'arrow'} in {paint} "
+                                                   f"on {ground} is {contrast(paint, ground):.2f}:1 (needs {cfg.mark_contrast}:1)"))
+    return out
 
 
 def slide_links(slide):
@@ -1209,7 +1362,9 @@ def contrast_problems(slide, cfg):
     R = f"{cfg.rid}.contrast"
     out = []
     for n in slide.nodes:
-        own_text = "".join(c for c in n.children if isinstance(c, str)).strip()
+        if _in_svg(n):
+            continue                    # visual_problems reads a drawing on the ground its tile paints
+        own_text = _own_text(n)
         if own_text and n.tag not in ("section", "div"):
             fg = parse_colour(n.inherited("color"))
             bg = _paint(n) or _ground(n)
@@ -1307,6 +1462,56 @@ def text_px(text, px, cfg, weight=400, family="", letter_spacing=0.0):
     return total
 
 
+# A drawn label is one line that never wraps and that its box would clip, so its width is estimated high. A measured
+# glyph's width is the table's. Any other is the fallback's, but for the glyphs known to run wider in Arial, the wider
+# of its bold and regular (Helvetica's metrics, and Liberation Sans's past Latin, which Arial's match); an accented
+# letter is as wide as its base letter at least. A letter of a script with no capitals (Arabic, Tamil, Thai) takes a
+# whole em: a guess, high for most and short for the widest, so such a slide wants a look. The symbols Arial draws at 0.27
+# to 0.61 em take the fallback, and every other symbol and full-width character a whole em, but for an emoji: a colour
+# font draws it wider than its size (Noto's at 1.245 em), so it takes 1.4.
+LABEL_SLACK = 115                       # per cent
+GLYPH_WIDTHS = {
+    "A": 722, "B": 722, "C": 722, "D": 722, "E": 667, "F": 611, "G": 778, "H": 722, "I": 278, "J": 556, "K": 722,
+    "L": 611, "M": 833, "N": 722, "O": 778, "P": 667, "Q": 778, "R": 722, "S": 667, "T": 611, "U": 722, "V": 667,
+    "W": 944, "X": 667, "Y": 667, "Z": 611, "m": 889, "w": 778, "%": 889, "&": 722, "@": 1015,
+    "Æ": 1000, "Œ": 1000, "æ": 889, "œ": 944, "¼": 834, "½": 834, "¾": 834, "©": 737, "®": 737,
+    "Ơ": 857, "Ư": 854, "ơ": 711, "ư": 724, "ď": 719, "₩": 944, "₪": 884, "№": 1115,
+    "Έ": 853, "Ή": 906, "Ό": 825, "Ύ": 927, "Ώ": 838, "Μ": 833, "Φ": 821, "Ψ": 835, "Ω": 802, "π": 766, "φ": 715, "ψ": 753, "ω": 845,
+    "Ж": 923, "М": 833, "Ф": 854, "Ш": 1005, "Щ": 1019, "Ъ": 870, "Ы": 979, "Ю": 1031, "Љ": 1094, "Њ": 1062, "Ћ": 875,
+    "Ђ": 885, "ж": 709, "м": 740, "ф": 875, "ш": 833, "щ": 844, "ъ": 729, "ы": 854, "ю": 854, "љ": 969, "њ": 906,
+    "\u2014": 1000, "\u2015": 1000, "\u2026": 1000, "\u2030": 1000}
+NARROW_SYMBOLS = ("\u2191\u2193\u2195\u2202\u2206\u2212\u221a\u222b\u2248\u2260\u2261\u2264\u2265"
+                  "\u25a0\u25a1\u25aa\u25ab\u25ca\u25cb\u25cf\u25e6")
+
+
+def _columns(text):
+    """The columns a terminal gives a text: two for a full-width character (East Asian, most emoji)."""
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def label_width(text, px, cfg, weight=400, family=None):
+    """The room one line of a drawn label takes, in px: the wider of its glyphs as known and the average with slack.
+    Summed in thousandths of an em, so `MEMORY` at 32 px is 144 px and not a hair over it."""
+    table = cfg.glyphs[min(cfg.glyphs, key=lambda w: abs(w - weight))] \
+        if cfg.glyphs and family in (None, cfg.face_family) else {}
+    average = round(cfg.fallback_em * 1000)
+
+    def known(c):
+        if c in GLYPH_WIDTHS:
+            return GLYPH_WIDTHS[c]
+        if 0x1f000 <= ord(c) < 0x20000 or ord(c) < 0x3000 and _columns(c) == 2:
+            return 1400
+        symbol = ord(c) >= 0x2100 and c not in NARROW_SYMBOLS and unicodedata.category(c) in ("So", "Sm", "No")
+        accented = re.match(r"[0-9A-F]+", unicodedata.decomposition(c))
+        base = chr(int(accented[0], 16)) if accented else ""        # one step, so Ớ is as wide as Ơ
+        caseless = ord(c) >= 0x530 and unicodedata.category(c) in ("Lo", "Mc")
+        return max(1000 if symbol or caseless or _columns(c) == 2 else 800 if c.isupper() else average,
+                   table.get(base, known(base)) if base else 0)
+    text = text.replace(NBSP, " ")
+    return max(sum(table[c] if c in table else known(c) for c in text) * 100,
+               sum(table.get(c, average) for c in text) * LABEL_SLACK) * px / 100000
+
+
 def wrap(text, width, px, cfg, weight=400, family="", letter_spacing=0.0):
     """Greedy wrap at ordinary spaces: (the lines, the widest unbreakable run in px)."""
     width = width * (1 - cfg.wrap_margin)
@@ -1355,16 +1560,24 @@ class Fit:
         self.problems = []      # (rule id, message)
 
 
+def _declared_w(node):
+    """The width a node sets, in px: its style's, or a drawn visual's attribute; None when it sets none."""
+    w = node.attrs.get("width") if node.tag == "svg" else node.style.get("width")
+    return _px(w) if w else None
+
+
 def _measure(node, avail_w, fit, cfg):
     """Estimated height of a node laid out in avail_w px, for the subset the builder emits:
     text blocks, flex rows and columns of divs, and painted divs of a set height."""
     # A declared width does not shrink to its column in these layouts: it runs past the edge. So a
     # width over the room is a problem, not something to clamp quietly.
-    declared = _px(node.style["width"]) if node.style.get("width") else None
+    declared = _declared_w(node)
     if declared is not None and declared > avail_w + 0.5:
         fit.problems.append((f"{cfg.rid}.fit.width", f"<{node.tag}> is {declared:.0f}px wide in {avail_w:.0f}px of room"))
     if node.tag == "img":               # cropped to its set box: nothing in it wraps or grows
         return _px(node.style.get("height", "0")) or 0
+    if node.tag == "svg":               # drawn at its set size: visual_problems measures its labels
+        return _px(node.attrs.get("height") or "0") or 0
     if node.tag in TEXT_TAGS:
         px = font_px(node)
         pad = _box(node.style, "padding")
@@ -1395,9 +1608,8 @@ def _measure(node, avail_w, fit, cfg):
     inner_w = (_px(node.style["width"]) if node.style.get("width") else avail_w) - pad[1] - pad[3] - edge
     row = node.style.get("display") == "flex" and node.style.get("flex-direction", "row").startswith("row")
     if row:
-        fixed = [(_px(k.style["width"]) if k.style.get("width") and k.tag not in TEXT_TAGS else None)
-                 for k in kids]
-        declared = sum(_px(k.style["width"]) for k in kids if k.style.get("width")) + gap * max(len(kids) - 1, 0)
+        fixed = [_declared_w(k) if k.tag not in TEXT_TAGS else None for k in kids]
+        declared = sum(_declared_w(k) or 0 for k in kids) + gap * max(len(kids) - 1, 0)
         if declared > inner_w + 0.5:
             fit.problems.append((f"{cfg.rid}.fit.width", f"a row of {declared:.0f}px declared width in "
                                                       f"{inner_w:.0f}px of room"))
@@ -1444,7 +1656,7 @@ def problems(slide, key, cfg):
         return markup
     return (density_problems(slide, cfg) + type_problems(slide, cfg) + colour_problems(slide, cfg)
             + contrast_problems(slide, cfg) + geometry_problems(slide, cfg) + title_problems(slide, key, cfg)
-            + link_problems(slide, cfg) + image_problems(slide, cfg))
+            + link_problems(slide, cfg) + image_problems(slide, cfg) + visual_problems(slide, cfg))
 
 
 # ================================================================================================
@@ -1663,6 +1875,48 @@ def admiral_slides(project, cfg):
     return [(f"{stem}/{p.stem}", Slide(p.read_text(encoding="utf-8"), p.name)) for p in slide_files(project)]
 
 
+def page_reading(text, cfg):
+    """(pairs, lines) of what the captain page draws from a document: every two cells side by side in one body row of a
+    table, either way round, as _fold() reads them; and each paragraph, list item, heading and cell by itself, as
+    written. Read from the page's own blocks, so neither holds what stands in code or a comment."""
+    tree = _Tree()
+    try:
+        tree.feed(_blocks(list(enumerate(text.split("\n"), 1)), cfg, [], _FigureLinks()))
+        tree.close()
+    except RecursionError:              # nested past reading: it vouches for nothing
+        return set(), []
+    pairs = set()
+    for tr in (n for n in tree.root.iter() if n.tag == "tr"):
+        cells = [_label_key(c.text(inline=CLAIM_INLINE)) for c in tr.children if isinstance(c, Node) and c.tag == "td"]
+        pairs |= set(zip(cells, cells[1:])) | set(zip(cells[1:], cells))
+    # a list item's nested blocks are lines of their own
+    own = ("p", "ul", "ol", "pre", "table", "blockquote", "figure", "h1", "h2", "h3", "h4", "h5", "h6")
+    lines = [_spaced(n.text(skip=own, inline=CLAIM_INLINE)) for n in tree.root.iter()
+             if re.fullmatch(r"p|li|h[1-6]|t[dh]", n.tag)]
+    return pairs, lines
+
+
+def _spaced(text):
+    return re.sub(r"\s+", " ", text.replace("’", "'")).strip()
+
+
+def _in_words(value, label, lines):
+    """Whether a line of the page holds a value and its label as written, letter case too: `250 m of cable` backs that
+    tile and not `250` over `M of cable`. A label that is a unit alone is no words: any longer phrase may open so."""
+    # after `1 `, `250` is the end of a spaced thousand; after `2026 ` it is not
+    alone = r"(?<!\b\d )(?<!\b\d\d )(?<!\b\d\d\d )" if re.match(r"\d{3}(?!\d)", value) else ""
+    words_ = rf"(?<![\w.,$€£]){alone}{re.escape(_spaced(f'{value} {label}'))}(?!\w)"
+    unit = re.fullmatch(r"\W*(?:bn|[kmb])\W*", label, flags=re.I)
+    return not unit and any(re.search(words_, line) for line in lines)
+
+
+def _label_key(text):
+    """A cell or a label as the row rule compares them: letter case aside, but for an M that opens it as a unit, since a
+    row of metres (`m of cable`) backs no `M of cable`."""
+    key = _fold(text, js_escapes=False).strip()
+    return f"M: {key}" if re.match(r"\W*M\b", text) else key
+
+
 def check_admiral(md, project, cfg):
     """An admiral deck, or a commodore deck when cfg is the commodore's view: the same rules, each
     under its own deck's limits and rule ids."""
@@ -1696,6 +1950,15 @@ def check_admiral(md, project, cfg):
     out += [(f"{R}.invented-number", f"{s.name}: {n} appears nowhere in {md.name}")
             for _, s in slides for n in sorted(s.figures - doc_nums)]
     if cfg.links:
+        # A magnitude only a tile's value and label make together: the document says it, in these very words (`250 m of
+        # cable`) or as that number, or holds the two as cells side by side in one table row. The words and the row
+        # vouch for this tile alone, never for a line that says the number.
+        split = [(s, *x) for _, s in slides for x in s.joined if x[0] not in doc_nums | s.figures]
+        rows, lines = page_reading(body, cfg) if split else (set(), [])
+        out += [(f"{R}.invented-number", f"{s.name}: “{a}” over “{b}” reads as {n}, which appears nowhere in {md.name}: say "
+                                         "that number or these very words there, letter case too, or give the two cells side by side in "
+                                         "one row of a table")
+                for s, n, a, b in split if (_label_key(a), _label_key(b)) not in rows and not _in_words(a, b, lines)]
         out += link_sources(md, slides, body, cfg)
     out += check_builder(project.parent, cfg)
     return out
@@ -2533,6 +2796,9 @@ def _check_renders(found, cfg):
 #      "key": "the slide's point, 14 words at most",                        optional: a callout above the statements
 #      "visual": {"kind": "image", "url": "https://<asset host>/a.png",     optional: beside the text, or under it
 #                 "alt": "what it shows", "caption": "...", "wide": true}   with `wide` (caption and wide optional)
+#      "visual": {"kind": "stats", "arrow": true, "caption": "...",         optional: 2 to 4 tiles, full width, under it;
+#                 "tiles": [{"value": 40, "label": "minutes"},              `key` stresses one, `arrow` points from the
+#                           {"value": "12", "label": "after", "key": true}]}  first of two to the second
 #
 # The admiral deck skips a slide marked `"admiral": false` and never shows `detail`, `links`, `key` or `visual`;
 # the commodore shows every slide, its statements, its detail and its links, each a block of its own. Neither
@@ -2548,6 +2814,23 @@ def _check_renders(found, cfg):
 # The markup stays inside the Slides runtime's subset: a statement is a `p`, its dot or its graphic
 # painted `div`s. A styled `span` would be dropped on read (the runtime allows `span` for colour
 # only, not size), and the slide would silently lose its text.
+
+def _fmt(x):
+    """A fence number as a slide prints it: 12, 4.5, 2400000, never 2.4e+06 (a number to print otherwise is text)."""
+    if not isinstance(x, float):
+        return str(x)
+    exact = format(Decimal(repr(x)), "f")
+    return exact.rstrip("0").rstrip(".") if "." in exact else exact
+
+
+def _cell(x):
+    return x if isinstance(x, str) else _fmt(x)
+
+
+def _label(x):
+    """A drawn label's fence text as characters: its entities decoded, once, and its spacing as SVG draws it."""
+    return re.sub(r"[ \t\r\n\f]+", " ", decode(_cell(x))).strip(" ")
+
 
 class Look:
     def __init__(self, cfg):
@@ -2611,12 +2894,17 @@ class Look:
         return (f'<p style="font-size:{px}px;line-height:1.3;width:{width or self.text_w}px">'
                 f'<a href="{_href(link["url"])}">{link["text"]}</a></p>')
 
+    def _tint(self, ground):
+        """A callout's and a tile's ground on a slide of this ground."""
+        tint = self.cfg.layout["commodore"]["tint"]
+        if tint and parse_colour(tint) != parse_colour(ground):
+            return tint
+        return self.paper if parse_colour(ground) == parse_colour(self.raised) else self.raised
+
     def callout(self, text, width, ground):
         """The key point on a tinted ground: the configured tint, or the other slide ground where the tint is unset
-        or is this slide's own."""
-        tint = self.cfg.layout["commodore"]["tint"]
-        if not tint or parse_colour(tint) == parse_colour(ground):
-            tint = self.paper if parse_colour(ground) == parse_colour(self.raised) else self.raised
+        or is this slide's own (_tint)."""
+        tint = self._tint(ground)
         px = self.cfg.layout["commodore"]["key_px"]
         return (f'<div style="display:flex;flex-direction:column;background:{tint};padding:20px 32px;'
                 f'border-left:12px solid {self.accent};width:{width}px">'
@@ -2625,6 +2913,66 @@ class Look:
     def image(self, v, width, height):
         return (f'<img src="{_href(decode(v["url"]))}" alt="{html.escape(decode(v["alt"]), quote=True)}" '
                 f'style="flex:none;width:{width}px;height:{height}px;border-radius:16px;object-fit:cover">')
+
+    def _lines(self, sid, text, width, px, weight=400, most=3, what="label"):
+        """A drawn label (_label's text) set in lines of at most `width` px, broken at ordinary spaces; refused where a
+        word is wider than that or the lines pass `most`: SVG text neither wraps nor shrinks, it is cut."""
+        lines = []
+        for word in text.split(" "):
+            if label_width(word, px, self.cfg, weight) > width:
+                sys.exit(f"{sid}: its {what} “{text[:40]}” needs {label_width(word, px, self.cfg, weight):.0f}px for "
+                         f"“{word[:40]}”, and has {width:.0f}px: shorten it" + ", or put a space where it may break" * (most > 1))
+            if lines and label_width(f"{lines[-1]} {word}", px, self.cfg, weight) <= width:
+                lines[-1] += f" {word}"
+            else:
+                lines.append(word)
+        if len(lines) > most:
+            sys.exit(f"{sid}: its {what} “{text[:40]}” runs to {len(lines)} lines in {width:.0f}px (limit {most}): shorten it")
+        return lines
+
+    @staticmethod
+    def _t(x, y, text, px, fill, weight=400):
+        return (f'<text x="{x:.0f}" y="{y:.0f}" font-size="{px}" font-weight="{weight}" fill="{fill}">'
+                f"{html.escape(text, quote=False)}</text>")
+
+    def _block(self, x, top, lines, px, fill, weight=400, lead=1.25):
+        """Lines set down from top, each baseline three tenths of the type above its line's foot."""
+        return "".join(self._t(x, top + px * lead * (i + 1) - px * 0.3, ln, px, fill, weight) for i, ln in enumerate(lines))
+
+    def draw_stats(self, sid, v, w, hmax, ground):
+        """(svg, height) of two to four tiles, a big value over its label; the `key` one filled, an arrow between two."""
+        C, tiles, arrow = self.cfg.layout["commodore"], v["tiles"], v.get("arrow", False)
+        px, big, pad, gap = C["label_px"], C["value_px"], 36, 160 if arrow else 32
+        tw = (w - gap * (len(tiles) - 1)) // len(tiles)
+        # the value never breaks, so its spaces hold as a no-break space does
+        laid = [(self._lines(sid, _label(t["value"]).replace(" ", NBSP), tw - 2 * pad, big, 800, 1, "tile's value")[0],
+                 self._lines(sid, _label(t["label"]), tw - 2 * pad, px, 400, 3, "tile's label"), t.get("key", False))
+                for t in tiles]
+        top = pad + big * 1.1 + 12
+        h = math.ceil(top + max(len(lines) for _, lines, _ in laid) * px * 1.25 + pad)
+        if h > hmax:
+            sys.exit(f"{sid}: its tiles need {h}px, and the slide leaves {hmax}px (at most layout.commodore.visual_h): "
+                     "shorten their labels, cut the text above them, or split the slide")
+        out = []
+        for i, (value, lines, key) in enumerate(laid):
+            x = i * (tw + gap)
+            fill, ink, num = (self.accent, self.paper, self.paper) if key else (self._tint(ground), self.ink, self.accent)
+            out.append(f'<g><rect x="{x}" y="0" width="{tw}" height="{h}" rx="16" fill="{fill}"></rect>'
+                       + self._t(x + pad, pad + big * 0.9, value, big, num, 800)
+                       + self._block(x + pad, top, lines, px, ink) + "</g>")
+        if arrow:
+            quiet, a, b, y = C["quiet"] or self.muted, tw + 32, tw + gap - 32, h // 2
+            out.append(f'<line x1="{a}" y1="{y}" x2="{b - 20}" y2="{y}" stroke="{quiet}" stroke-width="8"></line>'
+                       f'<polygon points="{b - 20},{y - 22} {b},{y} {b - 20},{y + 22}" fill="{quiet}"></polygon>')
+        return "".join(out), h
+
+    def drawing(self, sid, v, width, hmax, ground):
+        """A drawn visual as inline SVG at its own height, hmax at most; with no room given, its empty box."""
+        if not hmax:
+            return f'<svg width="{width}" height="0"></svg>'
+        inner, h = getattr(self, f"draw_{v['kind']}")(sid, v, width, hmax, ground)
+        return (f'<svg width="{width}" height="{h}" viewBox="0 0 {width} {h}"><title>{DRAWN_KINDS[v["kind"]]}</title>'
+                f"{inner}</svg>")
 
     def _column(self, parts, gap, width=None):
         w = f";width:{width}px" if width else ""
@@ -2668,16 +3016,20 @@ class Look:
                                   + self._column(rows, C["row_gap_px"]))
 
     def rich_html(self, s, index, count):
-        """A sent slide with a key or a visual: the title, then the callout and the text, and the visual beside them,
-        or full width under them where the fence says `wide` or no text stands beside it. A cover sets its title in
-        the text's column. The visual takes the height the estimate leaves it, so a slide never overflows quietly."""
+        """A sent slide with a key or a visual: the title, then the callout and the text, and an image beside them,
+        or full width under them where the fence says `wide` or no text stands beside it; a drawn visual always is. A
+        cover sets its title in the text's column, and takes an image alone. The visual has the height the estimate
+        leaves it: an image fills it, a drawn one keeps its own and is refused past it, so no slide overflows quietly."""
         C, v, cover = self.cfg.layout["commodore"], s.get("visual"), index == 0
-        full = self.cfg.canvas_w - 2 * self.cfg.margin
+        full, ground = self.cfg.canvas_w - 2 * self.cfg.margin, self.paper if index % 2 else self.raised
+        drawn_kind = bool(v) and v["kind"] in DRAWN_KINDS
+        if cover and drawn_kind:
+            sys.exit(f"{s['id']}: a cover takes an image as its visual, and no {v['kind']}: move it to a slide of its own")
         texts = s.get("key") or s["statements"] or s.get("detail") or s.get("links")
-        side = bool(v) and (cover or (bool(texts) and not v.get("wide")))
+        side = bool(v) and not drawn_kind and (cover or (bool(texts) and not v.get("wide")))
         col = full - C["visual_gap_px"] - C["side_w"] if side else self.text_w
         px = C["cover_statement_px"] if cover else C["visual_statement_px"] if v else C["statement_px"]
-        rows = [self.callout(s["key"], col, self.paper if index % 2 else self.raised)] if s.get("key") else []
+        rows = [self.callout(s["key"], col, ground)] if s.get("key") else []
         rows += [self.statement(t, px, cover=True, width=col) if cover else self.bullet_row(t, px, col - 68)
                  for t in s["statements"]]
         rows += [self.detail(t, C["detail_px"], col) for t in s.get("detail", [])]
@@ -2690,7 +3042,7 @@ class Look:
         caption = [self.detail(v["caption"], C["detail_px"], width)] if v.get("caption") else []
 
         def art(height):
-            drawn = self.image(v, width, height)
+            drawn = self.drawing(s["id"], v, width, height, ground) if drawn_kind else self.image(v, width, height)
             return self._column([drawn, *caption], 16, width) if caption else drawn
 
         def body(height):
@@ -2771,6 +3123,10 @@ def build_all(deck_dir, cfg):
             html = write(s, i, len(slides))
             slide = Slide(html, f"{s['id']}.html")
             refused += [msg for _, msg in problems(slide, f"{stem}/{s['id']}", cfg)]
+            # a line of text that closes its own paragraph could place a drawing no shape rule of the fence has read
+            art = [n.tag for n in slide.nodes if n.tag in ("img", "svg")]
+            if cfg.links and len(art) != bool(s.get("visual")):
+                refused.append(f"{s['id']}.html: draws {art} from its text; an image or a drawing is the slide's `visual`")
             _, column, room, _ = fit(slide, cfg)
             html.encode("utf-8")
         except UnicodeEncodeError:
@@ -3019,8 +3375,10 @@ KEY_WORDS = 14          # a key point is read at a glance: about three seconds o
 MIN_VISUAL_H = 120      # a visual shorter than this shows nothing
 NO_CHARTS = "Chart evidence is unavailable. Remove the chart and keep the table in the document."
 # The visuals a commodore slide may carry, and the keys each takes beside `kind` and `caption`.
-VISUAL_KINDS = {"image": ("url", "alt", "wide")}
-PENDING_VISUAL_KINDS = ("stats", "table", "timeline", "options", "screen", "figure", "flow")
+VISUAL_KINDS = {"image": ("url", "alt", "wide"), "stats": ("tiles", "arrow")}
+# The ones the builder draws, full width and never on a cover, and the name each drawing is read out by.
+DRAWN_KINDS = {"stats": "Key figures"}
+PENDING_VISUAL_KINDS = ("table", "timeline", "options", "screen", "figure", "flow")
 
 
 def _is_chart(v):
@@ -3061,15 +3419,38 @@ def _visual_shape(v):
         return f"visual {kind!r}: wide is true or false"
     if "caption" in v and not _shown_text(v["caption"]):
         return f"visual {kind!r}: caption is a line of text, its scope or its source"
-    if not (_shown_text(v.get("url")) and _shown_text(v.get("alt"))):
+    if kind == "image" and not (_shown_text(v.get("url")) and _shown_text(v.get("alt"))):
         return f"visual {kind!r} has a url (https, on publish.asset_host) and an alt saying what it shows"
+    return _stats_shape(v) if kind == "stats" else None
+
+
+def _stats_shape(v):
+    tiles = v.get("tiles")
+    if not (isinstance(tiles, list) and 2 <= len(tiles) <= 4):
+        return "visual 'stats': tiles is a list of 2 to 4"
+
+    def value(x):
+        return _shown_text(x) or isinstance(x, int) and not isinstance(x, bool) or isinstance(x, float) and math.isfinite(x)
+    if not all(isinstance(t, dict) and set(t) <= {"value", "label", "key"} and value(t.get("value"))
+               and _shown_text(t.get("label")) and isinstance(t.get("key", False), bool) for t in tiles):
+        return ("visual 'stats': each tile is {\"value\": text or a number, \"label\": text}, and \"key\": true on the "
+                "one to stress")
+    if sum(t.get("key", False) for t in tiles) > 1:
+        return "visual 'stats' stresses one tile at most: \"key\": true on one"
+    if not isinstance(v.get("arrow", False), bool):
+        return "visual 'stats': arrow is true or false"
+    if v.get("arrow") and len(tiles) != 2:
+        return "visual 'stats': an arrow points from the first of two tiles to the second, so it takes exactly two"
     return None
 
 
 def visual_text(v):
-    """The text a visual shows, an entry each, for plan.carried. An image's alt is not on screen, so it states no
-    anchor."""
-    return [v["caption"]] if isinstance(v, dict) and _visual_shape(v) is None and "caption" in v else []
+    """The text a visual shows, an entry each, for plan.carried: a tile's value and its label are two, so `3` over
+    `April` is no date. An image's alt is not on screen, so it states no anchor."""
+    if not isinstance(v, dict) or _visual_shape(v) is not None:
+        return []
+    caption = [v["caption"]] if "caption" in v else []
+    return caption + [x for t in v.get("tiles", []) for x in (_cell(t["value"]), t["label"])]
 
 
 def _slide_shape(s):
@@ -4463,8 +4844,8 @@ def plan_anchors(text):
 
 
 def _screen(s, kind):
-    """What a slide shows: its title and statements, and on the commodore its detail, link texts, key and what its
-    visual says."""
+    """What a slide shows, an entry a line: its title and statements, and on the commodore its detail, link texts, key
+    and what its visual says."""
     def listed(key):                    # a malformed slide is the builder's refusal, never a crash here
         v = s.get(key)
         return v if isinstance(v, list) else []
@@ -4472,8 +4853,24 @@ def _screen(s, kind):
     if kind == "commodore":
         shown += listed("detail") + [x.get("text", "") for x in listed("links") if isinstance(x, dict)]
         shown += [s.get("key"), *visual_text(s.get("visual"))]
-    # a line each: a month-first date that ends a title (`by March 9`) still ends its clause
-    return "\n".join(t for t in shown if isinstance(t, str))
+    return [t for t in shown if isinstance(t, str)]
+
+
+def _figures_shown(entries):
+    """plan_figures of a slide's entries, each read by itself: a sum or a range that ends one takes nothing from the
+    next, and a month-first date that ends a title (`by March 9`) still ends its clause."""
+    return {k: written for t in reversed(entries) for k, written in plan_figures(t).items()}
+
+
+def _whole_sums(entries, v, body):
+    """ENTRIES with a tile's value read with the unit its label opens with (`$730` over `million raised`), where BODY
+    states that sum: the slide shows it, and no sum of $730."""
+    for t in v["tiles"] if isinstance(v, dict) and v.get("kind") == "stats" and _visual_shape(v) is None else ():
+        value, whole = _cell(t["value"]), _as_one(_label(t["value"]), (_label(t["label"]).split() or [""])[0])
+        sums = {k for k in plan_figures(whole) if k not in plan_figures(value)}
+        if sums and all(isinstance(k[0], str) for k in sums) and sums <= set(body) and value in entries:
+            entries[entries.index(value)] = whole
+    return entries
 
 
 def plan_carried(text, name, slides, kinds, deck_fence="deck"):
@@ -4510,7 +4907,7 @@ def plan_carried(text, name, slides, kinds, deck_fence="deck"):
     out = []
     for kind in kinds:
         deck = slides if kind == "commodore" else [x for x in slides if x.get("admiral") is not False]
-        shown = plan_figures("\n".join(_screen(x, kind) for x in deck))
+        shown = _figures_shown([t for x in deck for t in _screen(x, kind)])
         for what, key, written in anchors:
             if key not in shown:
                 out.append(("plan.carried", f"{name}: the {kind} deck never shows {what}, {written}, on screen; "
@@ -4519,7 +4916,7 @@ def plan_carried(text, name, slides, kinds, deck_fence="deck"):
             note = x.get("note") if isinstance(x.get("note"), str) else ""
             v = x.get("visual") if kind == "commodore" else None     # an alt shows no anchor, yet it may state no other date
             alt = v["alt"] if isinstance(v, dict) and isinstance(v.get("alt"), str) else ""
-            said = plan_figures("\n".join((_screen(x, kind), note, alt)))
+            said = _figures_shown([*_whole_sums(_screen(x, kind), v, body), note, alt])
             for key in sorted(set(said) - set(body), key=str):
                 out.append(("plan.carried", f"{name}: the {kind} deck's slide `{x['id']}` holds {said[key]}, which "
                                             "the document's body does not state"))
