@@ -1539,7 +1539,12 @@ def _memo_at(path):
     return None, None, None
 
 
+# overview's output lines from this pass's memo_cards, cleared at each overview and each memo_cards
+_MEMO_NOTE = []
+
+
 def memo_cards(skip_docs):
+    _MEMO_NOTE.clear()
     if os.environ.get("PLAN_NO_MEMO"):
         return []
     try:
@@ -1548,8 +1553,20 @@ def memo_cards(skip_docs):
             return []
         r = subprocess.run([sys.executable, str(keel), "list", "--root", str(Path.home() / "projects"), "--json"],
                            capture_output=True, text=True, timeout=120)
+        if getattr(r, "returncode", 0) != 0:
+            _MEMO_NOTE.append("memos: keel list unreadable (exit %d)" % r.returncode)
+            print("helm: keel list unreadable (exit %d); memo cards skipped" % r.returncode, file=sys.stderr)
+            return []
         rows = json.loads(r.stdout or "[]")
-    except (subprocess.TimeoutExpired, ValueError, OSError):
+        if not isinstance(rows, list):
+            raise ValueError("not a list")
+    except subprocess.TimeoutExpired as e:
+        _MEMO_NOTE.append("memos: keel list timed out (%gs)" % (e.timeout or 120))
+        print("helm: keel list timed out (%gs); memo cards skipped" % (e.timeout or 120), file=sys.stderr)
+        return []
+    except (ValueError, RecursionError, OSError) as e:
+        _MEMO_NOTE.append("memos: keel list unreadable (%s)" % type(e).__name__)
+        print("helm: keel list unreadable (%s); memo cards skipped" % type(e).__name__, file=sys.stderr)
         return []
     out = []
     for r in memo_rows(rows):
@@ -5909,6 +5926,7 @@ def board_whole_clear(w):
 def overview(deploy=False, as_json=False):
     OPS_READ.clear()
     _REPORTS_NOTE.clear()
+    _MEMO_NOTE.clear()
     _TRAIL.clear()   # one pass's trail, a second overview in this process included
     board_phase("hosts")
     hp = None if as_json else hosts_start()   # hosts' reads run beside overview_state's, inside the poll's board budget
@@ -5960,7 +5978,7 @@ def overview(deploy=False, as_json=False):
         put_json("backlog.json", bl)
         put_page()
     out = ["overview: %s — %d need %s" % (d / "index.html", st["header"]["needs_owner"], st["header"]["owner"])]
-    note = list(_REPORTS_NOTE)   # last, after the deploy's outcome, which the poll's 300-character cut must keep
+    note = list(_MEMO_NOTE) + list(_REPORTS_NOTE)   # last, after the deploy's outcome, which the poll's 300-character cut must keep
     if not deploy:
         board_phase(None)
         return out + note

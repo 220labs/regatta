@@ -2,9 +2,13 @@
 them, a sibling branch's page last; the cards and doc ships link it, GitHub only where no host deployed one. A stub
 ssh and stub pins, nothing leaves the machine."""
 import contextlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -264,6 +268,92 @@ class Cards(Base):
                 stripped = h.memo_cards(set())[0]
         self.assertEqual((bool(whole.get("guarded")), whole.get("fenced"), stripped.get("guarded"), stripped.get("fenced")),
                          (False, True, True, True))
+
+    def test_memo_cards_names_timeout_and_unreadable_answers_on_stderr(self):
+        cases = [
+            ("timeout", {"side_effect": subprocess.TimeoutExpired(["keel", "list"], 120)}, "timed out"),
+            ("bad-json", {"return_value": subprocess.CompletedProcess([], 0, stdout="{bad", stderr="")}, "unreadable"),
+            ("non-list", {"return_value": subprocess.CompletedProcess([], 0, stdout="{}", stderr="")}, "unreadable"),
+            ("nonzero", {"return_value": subprocess.CompletedProcess([], 1, stdout="", stderr="boom")}, "unreadable"),
+            ("oserror", {"side_effect": OSError("cannot exec")}, "unreadable"),
+        ]
+        for label, run_kw, want in cases:
+            with self.subTest(label=label):
+                err = io.StringIO()
+                with patch.object(h.helmlib, "peer", lambda _: "keel"), \
+                        patch.object(h.subprocess, "run", **run_kw), \
+                        contextlib.redirect_stderr(err):
+                    self.assertEqual(h.memo_cards(set()), [])
+                lines = err.getvalue().splitlines()
+                self.assertEqual(len(lines), 1, err.getvalue())
+                self.assertIn(want, lines[0])
+                self.assertEqual(len(h._MEMO_NOTE), 1, h._MEMO_NOTE)
+                self.assertIn(want, h._MEMO_NOTE[0])
+        ok_rows = subprocess.CompletedProcess([], 0, stdout="[]", stderr="")
+        with patch.object(h.helmlib, "peer", lambda _: "keel"), patch.object(h.subprocess, "run", return_value=ok_rows):
+            self.assertEqual(h.memo_cards(set()), [])
+        self.assertEqual(h._MEMO_NOTE, [])
+
+    def test_memo_cards_timeout_and_unreadable_reach_ask_poll_log(self):
+        loader = SourceFileLoader("test_doc_pages_ask", str(MODULE / "bin" / "ask"))
+        ask_mod = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(ask_mod)
+        runner = T / "board-memo-probe.py"
+        runner.write_text(
+            "import os, subprocess, sys, time\n"
+            "from unittest.mock import patch\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import helm_render as h\n"
+            "mode = sys.argv[2]\n"
+            "if mode in ('timeout', 'deploy'):\n"
+            "    kw = {'side_effect': subprocess.TimeoutExpired(['keel', 'list'], 120)}\n"
+            "elif mode == 'unreadable':\n"
+            "    kw = {'return_value': subprocess.CompletedProcess([], 0, stdout='{bad', stderr='')}\n"
+            "else:\n"
+            "    kw = {'return_value': subprocess.CompletedProcess([], 0, stdout='[]', stderr='')}\n"
+            "def state():\n"
+            "    h.memo_cards(set())\n"
+            "    return {'kind': 'overview', 'as_of': time.time(), 'header': {'needs_owner': 0, 'owner': 'Sam'},\n"
+            "            'timeline': {'now': time.time()}, 'columns': []}\n"
+            "with patch.object(h.helmlib, 'peer', lambda _: 'keel'), \\\n"
+            "        patch.object(h.subprocess, 'run', **kw), \\\n"
+            "        patch.object(h, 'overview_state', state), \\\n"
+            "        patch.object(h, 'hosts_start', lambda: None), \\\n"
+            "        patch.object(h, 'engine_state', lambda *a, **k: {'at': time.time(), 'sources': {}}), \\\n"
+            "        patch.object(h, 'backlog_last', lambda *a, **k: {'as_of': 0}), \\\n"
+            "        patch.object(h, 'backlog_fresh', lambda *a, **k: None), \\\n"
+            "        patch.object(h, 'board_page', lambda *a, **k: '<html></html>'):\n"
+            "    if mode == 'deploy':\n"
+            "        with patch.dict(os.environ, {'PLAN_NO_DEPLOY': ''}), \\\n"
+            "                patch.object(h, 'board_pass', lambda st, eng, bl, w, out, *_: out + ['sheep: unchanged']):\n"
+            "            res = h.overview(deploy=True)\n"
+            "        print('\\n'.join(res))\n"
+            "    else:\n"
+            "        res = h.overview(deploy=False)\n"
+            "        print('\\n'.join(res))\n"
+        )
+        for mode, want in (("timeout", "memos: keel list timed out (120s)"),
+                           ("deploy", "sheep: unchanged · memos: keel list timed out (120s)"),
+                           ("unreadable", "memos: keel list unreadable (JSONDecodeError)"),
+                           ("ok", None)):
+            with self.subTest(mode=mode):
+                cmd = " ".join(shlex.quote(x) for x in (sys.executable, str(runner), str(MODULE / "bin"), mode))
+                out, err = io.StringIO(), io.StringIO()
+                with patch.dict(os.environ, {"ASK_BOARD_CMD": cmd, "PLAN_NO_BACKLOG": "1", "PLAN_NO_MEMO": ""}), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    ask_mod.poll_board()
+                line = out.getvalue().strip()
+                self.assertTrue(line.startswith("ask poll: board — "), (line, err.getvalue()))
+                if want:
+                    self.assertIn(want, line)
+                else:
+                    self.assertNotIn("memos:", line)
+        h._MEMO_NOTE[:] = ["memos: stale"]
+        with patch.object(h, "overview_state", lambda: {"kind": "overview", "as_of": 0,
+                          "header": {"needs_owner": 0, "owner": "Sam"}, "timeline": {"now": 0}, "columns": []}):
+            raw = h.overview(deploy=False, as_json=True)
+        self.assertEqual(json.loads(raw)["kind"], "overview")
+        self.assertEqual(h._MEMO_NOTE, [])
 
     def test_the_clone_that_can_land_a_pr_names_its_card(self):
         pr = {"number": 1, "state": "OPEN", "title": "T", "headRefName": "claude/b", "url": "https://github.com/example/app/pull/1"}
