@@ -6123,7 +6123,7 @@ def _check_op(op, what):
             raise Doubt("%s has a malformed retirement" % what)
     elif kind == "redrive":
         rd = redrive_lib()
-        acts = tuple(rd.BOOK) + ("card", "close")
+        acts = tuple(rd.BOOK) + ("card", "close", rd.KEEP, rd.END)
         if not (op.get("act") in acts and op.get("by") in rd.BY and op.get("actor") == op.get("by")
                 and set(op) <= rd.KEYS and nnum(op.get("at")) and _whole(op.get("at")) > 0
                 and isinstance(op.get("rid"), str) and re.fullmatch(r"[0-9a-f]{32}", op["rid"])
@@ -10714,10 +10714,11 @@ def _attempt(cur, op, outcome, cls, code, t):
     h = history_of(cur) + [a]
     if len(h) > HISTORY_KEEP:
         # the oldest go first, but never a counted attempt of this step: the budget counts them, and waits or arm faults
-        # (which spend nothing) must not push them out (R12); at most STEP_HARD of those before the step parks
-        since = _whole(cur.get("step_since"))
-        must = [x for x in h if _whole(x.get("i")) >= since and x.get("cls") in STEP_COUNTED]
-        rest = [x for x in h if not (_whole(x.get("i")) >= since and x.get("cls") in STEP_COUNTED)]
+        # (which spend nothing) must not push them out (R12); at most STEP_HARD of those before the step parks. Nor a host's
+        # newest: a park's end waits for each host the job ran on (redrive's named_hosts)
+        since, last = _whole(cur.get("step_since")), {x.get("host"): _whole(x.get("i")) for x in h}
+        kept = [_whole(x.get("i")) >= since and x.get("cls") in STEP_COUNTED or _whole(x.get("i")) == last[x.get("host")] for x in h]
+        must, rest = [x for x, keep in zip(h, kept) if keep], [x for x, keep in zip(h, kept) if not keep]
         rest = rest[len(rest) - max(0, HISTORY_KEEP - len(must)):]
         h = sorted(must + rest, key=lambda x: _whole(x.get("i")))
     cur["history"] = h
@@ -12651,13 +12652,13 @@ def kind_stops(op):
 def number_park(e: dict[str, Any], before: dict[str, Any]) -> None:
     """park-wakes-redo S4: `park_gen` numbers entry E's parks, as one second can hold two; a park only reworded (its
     tip, its live host) is the same one. A proved delivery (`redrive_receipt`) and card record (`redrive_card`,
-    `wake_carded`) leave with the park they were made for."""
+    `wake_carded`) and a notice of its end (`redrive_end`) leave with the park they were made for."""
     was, park = _as_dict(before.get("park")), _as_dict(e.get("park"))
     if e.get("state") == PARKED and (before.get("state") != PARKED or [was.get(f) for f in ("at", "code")] != [park.get(f) for f in ("at", "code")]):
         e["park_gen"] = max(_whole(before.get("park_gen")), _whole(e.get("park_gen"))) + 1
     elif e.get("state") == PARKED:
         return
-    for f in ("redrive_receipt", "redrive_card", "wake_carded"):
+    for f in ("redrive_receipt", "redrive_card", "redrive_end", "wake_carded"):
         e.pop(f, None)
 
 
@@ -25269,7 +25270,9 @@ def card_proof(it, entries, removals, since=None, store=None, later=False):
         # queue-no-eat S3: a parked job's card is remedied once its job is done (a person's cancel, a proof), or once it
         # left the queue from done since the card opened; woken, it closes as any card does, once its run started again
         if st == DONE:
-            return "its job is done (%s)" % (_as_dict(cur.get("proof")).get("road") or "proved"), None, word
+            proof = _as_dict(cur.get("proof"))
+            return "its job is done (%s%s)" % (proof.get("road") or "proved", ": %d days passed and no brief came to its branch" % (
+                hold_mod().BRIEF_TTL // 86400) if (proof.get("code"), proof.get("road")) == ("no-brief", "superseded") else ""), None, word
         if not cur and any(x.get("state") == DONE and int(x.get("at") or 0) >= since for x in mine):
             return "its job left the queue done", None, word
     # a run said started is sure once START_SURE has passed: dispatch-rc may still find it never started, and unstart it

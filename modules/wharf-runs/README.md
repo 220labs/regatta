@@ -30,7 +30,7 @@ themselves. Requires the core (`regatta`); the rest of the module moves in piece
 | `bin/queue_holds.py` | whether dispatch's queue holds a branch's next step: the one reader autofinish, helm's stalls and sextant's soundings share |
 | `bin/answerspast.py` | whether a branch moved from one commit to another by answers alone: at most 20 single-parent commits, each naming its items in `Ask-Answered:` trailers and changing nothing else in those docs, the owner's own word on a `Reversible: no` item; anything it cannot prove reads as moved. The queue's resume and `autofinish-run`'s claim share it |
 | `bin/queue_blame.py` | S7 blame and bounds for `dispatch-queue`: per-`(host, kind)`, `(host, arm)` and `(*, arm)` breakers folded from the moves log, cool-down canary probes (`canary-probe` for Claude, `vendorlib.preflight` for vendor arms) and single-claim half-open trials, poison-job and sole-host evidence parks guarded by the fleet-code rule, strike-and-unpark when a host breaker opens, the 6-hour unclaimed park, the live `wharf-runs/*` queue limits (`dispatch-queue limit <key>`), the tug's three per-scope switches and their effective view (`tug-s1`, `tug-s2`, `tug-live`; `dispatch-queue limit tug-live --project SCOPE --effective`), and `dispatch-queue health [--json] [--store NAME]` |
-| `bin/redrive.py` | the queue's park pass (park-wakes-redo; [below](#the-park-pass)): `dispatch-queue lift --cleared --dry-run [--json]` says of every park this host's stores hold what moves it, the proof it waits for and why it stays; the sweep, or `lift --cleared` by hand, moves the ones whose cause is proved gone, through the ledger's conditional operation (a wake, or one reserved start or ask, three tries each per commit and stop code). No cause has its proof built yet, so today it wakes and starts nothing: it asks the scope's skipper, over Talk, about each park no machine can move, and about any other machine park at 48 hours (`ask_skipper`) |
+| `bin/redrive.py` | the queue's park pass (park-wakes-redo; [below](#the-park-pass)): `dispatch-queue lift --cleared --dry-run [--json]` says of every park this host's stores hold what moves it, the proof it waits for and why it stays; the sweep, or `lift --cleared` by hand, moves the ones whose cause is proved gone, through the ledger's conditional operation (a wake, or one reserved start or ask, three tries each per commit and stop code). It wakes a build parked for want of a brief once origin's branch holds one, and ends it at 14 days where no host said it could restore one (`brief_wakes`, `brief_kept`, `brief_gone`); it asks the scope's skipper, over Talk, about each park no machine can move, and about any other machine park at 48 hours (`ask_skipper`) |
 | `bin/ci_actions.py` | one bounded, read-only answer from GitHub Actions, a JSON object or one job's whole log with the digest of its raw bytes, for the CI comparison of a park whose red main shares (park-wakes-redo S41): a fixed set of GET paths, 4 MiB an answer, one deadline and 120 requests over all its calls, gh killed with its group and reaped; and, on top of it, whole listings (S42): a workflow's runs by exact head or by a window of creation times, halved where GitHub cuts it at 1,000 rows, a run's attempts, an attempt's jobs, a commit's statuses and check runs, in every state. Anything less than a whole answer is `Unknown`, with a fixed reason. Nothing calls it yet |
 | `bin/ci_log.py` | reads a GitHub Actions job's checkout and tools strictly from its own verified steps (park-wakes-redo S43): binds step boundaries to the job's step list and timestamps, ignores echoed scripts (`ESC[36;1m`), accepts only the runner/workflow pairs saved in S40 (hosted PR, self-hosted PR, self-hosted nightly; a hosted nightly stays `Unknown`), verifies detached, branch (`git log -1 --format=%H`, quoted or not) and corroborated seed checkouts, and extracts OS, shell, coreutils, runner class, architecture, Node, Claude CLI, Python environment and quality tools versions (`ruff`, `shellcheck`) apart from cache-status chatter and suite output. Nothing calls it yet |
 | `bin/tugpublish.py` | the receipts of the tug's published verdicts (`tug.json` on a scope's queue ref): the pure rules `dispatch-queue tug publish` and `tug receipt` judge by, and the lease on a scope's tug pass (`dispatch-queue tug pass`) |
@@ -393,7 +393,26 @@ the proof `redrive.py`'s `HANDLERS` names for it. A handler that lands by a land
 sweep serves R: the landings switch and `wharf-runs/redrive` on, and a sweep's pass in the last two hours. `--dry-run` always lists, whatever the switch says;
 under the brake it probes nothing.
 
-The one move built so far is the ask. A park no machine can move (a build that committed nothing or could not be proved, a
+A build parked with no brief (`no-brief`) wakes once origin's own branch holds the dated brief a dispatch would read there: a
+plain file that says something, never one in a worktree alone. Its card goes out at 48 hours as any other's. At 14 days, and
+only once that card is out, the job is done as `superseded` where the branch still holds none and nothing could bring one
+back. What could may be on one host alone, so the entry carries a notice of the end two days before it (`redrive_end`), and
+each host that can restore the brief, or cannot tell (an origin that did not answer it, a tree, a receipt or a probe that did
+not read), puts its own word on it. No host ends the job while one stands, however long the host that gave it sleeps, and the
+listing names one. That host's pass takes its word back once it reads every source and finds none, or has no clone of the
+repo. A host the entry names, the one that put the job (`from`) or one that ran it (`ran_on`, its history), must say that it
+looked and holds nothing before any host ends it; one asleep, or whose switch is not `on`, holds the park until then. A retired host is not waited
+for. A host the entry does not name, whose pass did not run in those two days, is not asked again. A builder's home says
+nothing, so a job that ran on a builder is never ended here, bar one that builder itself parked.
+
+Each host asks `build-review restorable <repo> <branch> --tip SHA`, which reads what `restore-brief` restores from (a
+preparation's receipt and record on this host, the newest build in the log it reads, origin's `refs/build-intent/<branch>`,
+the `.review` kept on the branch) and changes nothing. It exits 0 where one of them holds, 3 where none does, 2 where it could
+not tell; only 3 ends the job, and it is asked again just before the write. Where this host's copy of the branch is ahead of
+origin, it asks for that copy. A brief that can be restored keeps the park: dispatch the branch to restore it.
+The queue's closer then says the end on that same card.
+
+The other move is the ask. A park no machine can move (a build that committed nothing or could not be proved, a
 spent budget or remedy, a refusal, a vendor hold its remedy missed, a failure no row names) is told to its scope's
 own skipper over Talk: what stopped it, how often it was tried, what it needs and what to offer. So is any other machine
 park once it is 48 hours old, just before its card. The job stays parked and

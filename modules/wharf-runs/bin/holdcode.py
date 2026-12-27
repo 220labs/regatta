@@ -188,7 +188,7 @@ def wake_of(code):
 #   kind      the plan's park kind 1-9, 0 for an owner's park or one an existing wake holds
 #   actor     who makes the next move: owner, skipper, sweep, lander, or launcher (run-vendor's remedy road)
 #   handler   the function that makes it today (dispatch-queue's, autofinish-run's for a lander road, or redrive.py's
-#             ask_skipper), "" until its step lands: nothing may act on a row that names none
+#             ask_skipper and brief_wakes), "" until its step lands: nothing may act on a row that names none
 #   cause, proof, move   what stopped it, what shows that gone, what follows then
 #   deadline  seconds from the park to its card (R13): 0 at once, None never (D4-C: built work is shown, not carded).
 #             Main's own earlier cards stand until S8
@@ -294,7 +294,7 @@ _add("launch-declined|land-ended", 0, OWNER, "its end was declined or proved not
 _add("merge-conflict", 2, SWEEP_ACT, "main did not merge at its start", "a clean dry merge of a new pair of tips",
      "the same step again", handler="base_wakes", wake="merge-conflict", on="build")
 _add("no-brief", 5, SWEEP_ACT, "origin's branch held no brief", "its brief on origin's tip", "the build starts",
-     expires=BRIEF_TTL, on="build")
+     handler="brief_wakes", expires=BRIEF_TTL, on="build")
 _add("review-held", 6, SWEEP_ACT, "its review loop ended held", "its red check matched on main, then main green",
      "the build again, every gate run", on="build")
 _add("review-stopped", 9, SKIPPER, "its review loop never closed", _NO_PROOF, _READ, on="build")

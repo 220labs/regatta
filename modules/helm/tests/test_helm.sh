@@ -10765,9 +10765,9 @@ pj() { python3 -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import ado
 check "$(pj '[sorted(adoptlib.public({"state": "q", "ship": s}, ["x"], ["x"])) for s in ("tax-return", "job-0123456789abcdef", "job-0123456789abcdef\n")]')" \
   "[['confidential', 'state'], ['confidential', 'ship', 'state'], ['confidential', 'state']]" \
   "public(): a fenced row names its ship only by an id the net made (no hand name, no trailing newline)"
-check "$(pj '[adoptlib._leaves(j, c, v) for j, c, v in (({"kind": "finish", "state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "gone"), ({"state": "done", "proof": {"road": "cancelled"}}, "running", "waiting"))]')" \
-  "[None, None, None, 'its job was superseded, its branch gone unproved', 'its job was cancelled']" \
-  "  _leaves(): no leave on a finish or a built step; a supersede only once its branch is gone; a cancel unbuilt"
+check "$(pj '[adoptlib._leaves(j, c, v) for j, c, v in (({"kind": "finish", "state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "cancelled"}}, "done", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "waiting"), ({"state": "done", "proof": {"road": "superseded"}}, "planned", "gone"), ({"state": "done", "proof": {"road": "cancelled"}}, "running", "waiting"), ({"state": "done", "proof": {"road": "superseded", "code": "no-brief"}}, "parked", "waiting"))]')" \
+  "[None, None, None, 'its job was superseded, its branch gone unproved', 'its job was cancelled', 'its job was superseded, no brief having come to its branch']" \
+  "  _leaves(): no leave on a finish or a built step; a supersede only once its branch is gone, or no brief came to it; a cancel unbuilt"
 check "$(pj 'adoptlib.job_of({"b": [{"kind": "finish", "state": "done", "_path": "/r", "id": 1}, {"kind": "finish", "state": "queued", "_path": "/r", "id": 2}]}, "b", "/r")["id"]')" "2" \
   "  job_of(): an open finish before a settled one"
 printf '{"move": "put", "key": "k14", "kind": "build", "repo": "open-r", "branch": "claude/testhost/2026-12-04-pf", "steps": ["docs/plan.md S7"], "at": %s}\n{"move": "put", "key": "k14", "kind": "finish", "repo": "open-r", "branch": "claude/testhost/2026-12-04-pf", "at": %s}\n' "$now" "$now" >> "$AD/moves.jsonl"

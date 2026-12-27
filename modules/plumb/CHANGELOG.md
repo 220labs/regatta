@@ -21,6 +21,7 @@
   `hail`, counts and dates alone, then marked sent; where nobody took it the call fails (exit 5), the receipt keeps it owed, the scope
   stays dry, and the same line again delivers it with the counts as published, once.
 - `day-report` (ship-at S6, 2026-12-27): `_HOST_RXS` now extracts the host from `ship-at-failed` Queue cards (`a scheduled ship failed on <host>` / `scheduled ship fire stopped on <host>`) so prior reports naming an unread host are withheld (`tests/day_report_cases.py`).
+- park-wakes-redo S11 (2026-12-27): the step report no longer reads the queue's own end of a park as a wake.
 - `bench/stalls/score.py` (jev-gates-split S13): lists each stall helm's tick raised unsure while `plan.stall` runs in
   shadow, once, with the classifier's label, p, provider and model, from the tick's own log (`STALLS_LOG`) or `--stalls`
   files of several hosts. A log it cannot read exits 2, never reads as no stalls.

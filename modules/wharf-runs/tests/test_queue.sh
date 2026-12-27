@@ -47,6 +47,8 @@ echo "the commit a put or a wake found its branch at (queue-root-cause S16): tes
 python3 "$(dirname "$0")/test_queue_tips.py" || exit 1
 echo "a parked job told to its scope's own skipper, over Talk alone, the pass that reserves that ask and overdue cards (park-wakes-redo S6, S7, S23, S24, S27, S28): tests/test_redrive_ask.py"
 python3 "$(dirname "$0")/test_redrive_ask.py" || exit 1
+echo "a build parked with no brief: origin's late one wakes it, 14 days with nothing to restore end it (park-wakes-redo S11): tests/test_redrive_brief.py"
+python3 "$(dirname "$0")/test_redrive_brief.py" || exit 1
 echo "the ship's doc step on every line of the moves log (queue-root-cause S25): tests/test_queue_cohort.py"
 python3 "$(dirname "$0")/test_queue_cohort.py" || exit 1
 echo "the receipts of each try to start a build or a landing (queue-root-cause S18, S33): tests/test_attempts.py"

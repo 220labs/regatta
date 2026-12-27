@@ -264,7 +264,7 @@ class Movers(unittest.TestCase):
             self.assertEqual((word, report(log)["doubles"]), (word, {"candidates": n, "unknown": 0}))
 
     def test_the_queue_s_own_wake_of_a_park_is_a_move_and_its_other_words_are_not(self):
-        for move, state, act, n in (("word", "queued", "wake", 1), ("set", "parked", "send", 0), ("set", "parked", "card", 0), ("set", "parked", "start", 0)):
+        for move, state, act, n in (("word", "queued", "wake", 1), ("word", "done", "expire", 0), ("set", "parked", "send", 0), ("set", "parked", "card", 0), ("set", "parked", "start", 0)):
             log = one().move(T0 + 300, move, state, "sweep", op="redrive", word="redrive", act=act)
             self.assertEqual((act, report(log.put(T0 + 330, "person", "e2", A))["doubles"]), (act, {"candidates": n, "unknown": 0}))
 

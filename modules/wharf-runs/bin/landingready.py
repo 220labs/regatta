@@ -524,6 +524,24 @@ def fetch_intent(wt, branch):
     return (commit, payload) if payload else (None, None)
 
 
+def peek_intent(wt, branch):
+    """The receipt of the intent origin's per-branch ref holds now, None for none or a retired one, with no ref of this
+    clone moved and nothing imported (build-review's restoration_source). Raises as fetch_intent does."""
+    commit = _origin_intent(wt, branch)
+    if not commit:
+        return None
+    if _object(wt, commit)[1] == "missing":
+        rc, err = _net(wt, "fetch", "--quiet", "--refmap=", "--no-tags", "--no-write-fetch-head", "origin", intent_ref(branch))
+        if rc:
+            raise Unanswered("origin's published intent could not be fetched (%s)" % _last(err))
+    if _object(wt, commit)[1] != "commit":
+        raise ValueError("origin's published intent holds no commit, or moved as it was read")
+    payload = _intent_payload(wt, commit, branch)
+    if payload and payload["receipt"].get("branch") != branch:
+        raise ValueError("origin's published intent is not this branch's")
+    return payload["receipt"] if payload else None
+
+
 def _intent_payload(wt, commit, branch):
     """The payload of the intent COMMIT (fetched already, off BRANCH's ref), None for a retired one; ValueError when it
     does not read. A receipt that names its branch by `branch_key` is read with `branch` filled in (siderefs.filled).

@@ -696,15 +696,15 @@ was = state()
 rc, text = verb(CLAUDE_UNATTENDED="1")
 ok(rc == 2 and "unattended" in text and lift("--cleared", "--dry-run", CLAUDE_UNATTENDED="1")[0] == 0 and state() == was,
    "  an unattended session: refused, though it may list (%s)" % text)
-ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 2 stay, 0 carded" in verb()[1],
+ok(verb()[0] == 0 and "redrive is dry: 0 moved, 0 proposed, 3 stay, 0 carded" in verb()[1],
    "  with no line the switch is dry, and a host with no Talk key asks nobody, of the 60 h G4 either")
-for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 1 stay, 1 carded"), ("maybe", 0, "redrive is dry")):
+for word, rc_want, words in (("off", 3, "redrive is off"), ("on", 0, "redrive is on: 0 moved, 0 proposed, 2 stay, 1 carded"), ("maybe", 0, "redrive is dry")):
     setting("redrive", word)
     rc, text = verb()
     if word == "on":
         ok(rc == rc_want and words in text and "card fleet:a:" in text and state()[1] != was[1], "  on: %s" % text.splitlines()[-1])
         rc2, text2 = verb()
-        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 1 stay, 0 carded" in text2, "  on again: 60 h G4 carded once (%s)" % text2.splitlines()[-1])
+        ok(rc2 == 0 and "redrive is on: 0 moved, 0 proposed, 2 stay, 0 carded" in text2, "  on again: 60 h G4 carded once (%s)" % text2.splitlines()[-1])
         fleet(PARKS)
         (q.qdir() / "cards.json").unlink(missing_ok=True)
         was = state()

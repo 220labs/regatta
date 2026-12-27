@@ -23,6 +23,7 @@
     build-review landing-review <worktree> [--base REF] [--write] [--intent FILE]
     build-review prepare <worktree> --message-file FILE [--brief FILE] [--base REF]
     build-review restore-brief <worktree>
+    build-review restorable <repo> <branch> --tip SHA
     build-review prepared-source <repo> <branch> [--review-gone]
     build-review ended <worktree>
     build-review evidence <worktree>
@@ -9381,6 +9382,59 @@ def blob_sha256(wt, oid):
     return None if r.returncode else hashlib.sha256(r.stdout).hexdigest()
 
 
+def reviewed_brief(wt, rev, branch, strict=False):
+    """The brief a `.review` on REV still vouches for, read alone: (rel, the commit of its last version, its bytes, the
+    review's path, its sha256), or None. restore_by_review says when that is; its git answers come from REV's tree and
+    history. ValueError: git did not answer. STRICT (restoration_source) raises it too for a review that is two, or does
+    not read: what vouches for no restore is no proof that nothing could."""
+
+    def ask(*args):
+        out = git(wt, *args)
+        if out is None:
+            raise ValueError("git could not answer (%s)" % args[0])
+        return out
+
+    def unsure(why):
+        if strict:
+            raise ValueError(why)
+
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    if not topic:
+        return None
+    brief_re = re.compile(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic))
+    names = ask("ls-tree", "-r", "--name-only", rev, "--", "docs/handoff/").splitlines()
+    if any(brief_re.fullmatch(n) for n in names):
+        return None   # a brief of the topic is there: nothing to restore
+    reviews = [n for n in names if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.review" % re.escape(topic), n)]
+    if len(reviews) != 1:   # none, or two dates of one topic: which brief it vouches for is no longer one answer
+        return unsure("two reviews of the topic stand") if reviews else None
+    review = reviews[0]
+    rel = review[:-len(".review")] + ".md"
+    try:
+        want = json.loads(ask("show", "%s:%s" % (rev, review))).get("sha256")
+    except (json.JSONDecodeError, RecursionError, AttributeError):
+        return unsure("its review does not read")   # a review that does not read as JSON vouches for nothing
+    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
+        return unsure("its review names no sha256")
+    # every brief path of the topic REV's history held: only the newest may come back, as dispatch's fire reads it
+    held = {n for n in ask("log", "--no-renames", "--format=", "--name-only", rev, "--",
+                           ":(top)docs/handoff/").splitlines() if brief_re.fullmatch(n)}
+    if not held or max(held) != rel:
+        return None
+    # its last version before removal: the newest commit of REV's history that added or changed it (REV lacks it,
+    # so the change after that one removed it)
+    commit = ask("log", "-1", "--no-renames", "--format=%H", "--diff-filter=AMT", rev, "--", ":(top)" + rel)
+    if not commit:
+        return None
+    oid = ask("rev-parse", "--verify", "%s:%s" % (commit, rel))
+    r = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", oid], capture_output=True, timeout=NET_TIMEOUT)
+    if r.returncode:
+        raise ValueError("git could not answer (cat-file)")
+    if hashlib.sha256(r.stdout).hexdigest() != want:
+        return None   # its last version is not the reviewed bytes (an edit after the review): never restored over it
+    return rel, commit, r.stdout, review, want
+
+
 def restore_by_review(wt, by="dispatch fire"):
     """The brief's road where no preparation can answer (restore-brief's exit 3): HEAD holds exactly one
     `docs/handoff/<date>-<topic>.review` of the branch's topic and no brief of the topic beside it; that brief's path is
@@ -9396,52 +9450,19 @@ def restore_by_review(wt, by="dispatch fire"):
     restore-brief's exit 3. ValueError (exit 2, refused for now): a git read that did not answer (a missing answer may
     conceal an unreadable input), a commit git refused, or a committed blob whose sha256 is not the review's."""
 
-    def ask(*args):
-        out = git(wt, *args)
-        if out is None:
-            raise ValueError("git could not answer (%s)" % args[0])
-        return out
-
-    branch = ask("branch", "--show-current")
-    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
-    if not topic:
+    branch = git(wt, "branch", "--show-current")
+    if branch is None:
+        raise ValueError("git could not answer (branch)")
+    found = reviewed_brief(wt, "HEAD", branch)
+    if not found:
         return None
-    brief_re = re.compile(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.md" % re.escape(topic))
-    names = ask("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/handoff/").splitlines()
-    if any(brief_re.fullmatch(n) for n in names):
-        return None   # a brief of the topic is there: nothing to restore
-    reviews = [n for n in names if re.fullmatch(r"docs/handoff/\d{4}-\d{2}-\d{2}-%s\.review" % re.escape(topic), n)]
-    if len(reviews) != 1:
-        return None   # none, or two dates of one topic: which brief it vouches for is no longer one answer
-    review = reviews[0]
-    rel = review[:-len(".review")] + ".md"
-    try:
-        want = json.loads(ask("show", "HEAD:" + review)).get("sha256")
-    except (json.JSONDecodeError, AttributeError):
-        return None   # a review that does not read as JSON vouches for nothing
-    if not (isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)):
-        return None
-    # every brief path of the topic HEAD's history held: only the newest may come back, as dispatch's fire reads it
-    held = {n for n in ask("log", "--no-renames", "--format=", "--name-only", "HEAD", "--",
-                           ":(top)docs/handoff/").splitlines() if brief_re.fullmatch(n)}
-    if not held or max(held) != rel:
-        return None
-    # its last version before removal: the newest commit of HEAD's history that added or changed it (HEAD lacks it,
-    # so the change after that one removed it)
-    commit = ask("log", "-1", "--no-renames", "--format=%H", "--diff-filter=AMT", "HEAD", "--", ":(top)" + rel)
-    if not commit:
-        return None
-    oid = ask("rev-parse", "--verify", "%s:%s" % (commit, rel))
-    r = subprocess.run(["git", "-C", str(wt), "cat-file", "blob", oid], capture_output=True, timeout=NET_TIMEOUT)
-    if r.returncode:
-        raise ValueError("git could not answer (cat-file)")
-    data = r.stdout
-    if hashlib.sha256(data).hexdigest() != want:
-        return None   # its last version is not the reviewed bytes (an edit after the review): never restored over it
+    rel, commit, data, review, want = found
     f = Path(wt).resolve() / rel
     if f.is_symlink() or (f.exists() and f.read_bytes() != data):
         return None   # an uncommitted file there is someone's edit: never overwritten
-    head = ask("rev-parse", "--verify", "HEAD")
+    head = git(wt, "rev-parse", "--verify", "HEAD")
+    if head is None:
+        raise ValueError("git could not answer (rev-parse)")
     written = []
 
     def same_bytes(entries):
@@ -9468,6 +9489,95 @@ def restore_by_review(wt, by="dispatch fire"):
         unwrite(wt, written, head)
         raise
     return rel, commit
+
+
+def restoration_source(landingready, repo, branch, tip):
+    """What restore-brief could bring BRANCH's brief back from at TIP, origin's own (park-wakes-redo S11's proof), or None
+    where every source was read and none holds. It adopts, restores and commits nothing, and moves no ref: the receipt and
+    the loop record of each worktree this host has for REPO, the newest ended build of the log it reads, origin's intent ref, asked
+    whatever a receipt says, and the `.review` road. A preparation whose tip TIP's history lacks is an earlier loop's, as
+    restore-brief takes it. ValueError (or a Refused, an OSError, a timeout) where one of them does not read: that is
+    never "none"."""
+    if git(repo, "rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("this clone's history is cut or does not read")
+    if landingready._brief_on(repo, tip, branch):
+        raise ValueError("a brief of the topic is on that commit")
+
+    def stands(receipt, here=True):   # HERE False: origin's own, whose bundle brings the source commit this clone may lack
+        if not isinstance(receipt, dict) or receipt.get("branch") != branch \
+                or (receipt.get("brief_path") is None and receipt.get("intent") is None):
+            return False
+        prepared = str(receipt.get("tip") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", prepared):
+            raise ValueError("a preparation of it names no commit")
+        if landingready._object(repo, prepared)[1] == "missing":
+            return False   # TIP's whole history is here, so it is not in it
+        r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", prepared, tip], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT)
+        if r.returncode not in (0, 1):
+            raise ValueError("git could not answer (merge-base)")
+        return r.returncode == 0 and (not here or landingready.saved_intent(repo, receipt, branch=branch) is not None)
+
+    def text(path):   # "" only where there is no such file: exists() may say no to one this login cannot read
+        try:
+            return path.read_text(errors="replace")
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise   # what it names is away: unread, as read_receipt takes it
+            return ""
+
+    def named(said):   # BRANCH whole, no longer name that starts so; or cut off at SAID's end, where it may still be this one
+        cut = re.search(r'"branch": ?"([^"]*)$', said.rstrip("\n"))
+        return re.search(re.escape(branch) + r'(?=["\\])', said) or cut and branch.startswith(cut.group(1))
+
+    def judged(path, read, here):
+        """READ's answer for PATH; {} where it does not read and nothing says it is this branch's: its own readers say so."""
+        try:
+            got = read(path)
+            if isinstance(got, dict):
+                return got
+            raise ValueError("%s holds no record" % path.name)
+        except ValueError:
+            if here or named(text(path)):
+                raise
+            return {}
+
+    common_dir = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common_dir:
+        raise ValueError("git could not answer (rev-parse)")
+    common_dir, trees = Path(common_dir), []
+    with contextlib.suppress(FileNotFoundError):
+        trees = sorted(p for p in (common_dir / "worktrees").iterdir() if not p.is_file())   # a stray file is no worktree
+    for gd in [common_dir] + trees:
+        # a stopped rebase detaches HEAD and keeps the branch's name beside it
+        on = [text(gd / f).strip().removeprefix("ref: ") for f in ("HEAD", "rebase-merge/head-name", "rebase-apply/head-name")]
+        here = "refs/heads/" + branch in on
+        if not here and any(x.startswith("refs/heads/") for x in on):
+            continue   # another branch's worktree now: restore-brief reads the receipt and the record of the branch's own alone
+        if stands(judged(gd / "claude" / "landing-ready.json", lambda p: landingready.read_receipt(p) or {}, here)):
+            return "a receipt on this host"
+        d = judged(gd / "claude" / RECORD, lambda p: json.loads(text(p) or "{}"), here)
+        if d.get("branch") == branch and stands(d.get("preparation")):
+            return "a loop's record on this host"
+    ended, project = [], (common_dir.parent if common_dir.name == ".git" else common_dir).name
+    for line in text(log_path()).splitlines():
+        try:
+            x = json.loads(line)
+        except ValueError:
+            if named(line):
+                raise ValueError("a build's line in the log does not read")
+            continue
+        if isinstance(x, dict) and x.get("project") == project and x.get("branch") == branch and x.get("ended") \
+                and x.get("phase", "build") == "build":
+            ended.append(x)
+    if ended and stands(max(enumerate(ended), key=lambda x: (x[1]["ended"], x[0]))[1].get("preparation")):
+        return "the log's newest build"
+    r = subprocess.run(["git", "-C", str(repo), "remote"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=NET_TIMEOUT)
+    if r.returncode:
+        raise ValueError("git could not answer (remote)")
+    if "origin" in r.stdout.split() and stands(landingready.peek_intent(repo, branch), here=False):   # no origin holds no intent
+        return "the intent origin holds"
+    return "its review on the branch" if reviewed_brief(repo, tip, branch, strict=True) else None
 
 
 ITEM_HEAD_RE = re.compile(r"^\s*-\s+\*\*D(\d+)\b", re.M)
@@ -13063,6 +13173,10 @@ def main(argv, ruled=""):
     lm.add_argument("--project", default="*", help="the project a project-shaped key is read for (regatta limit's {project})")
     rb = sub.add_parser("restore-brief")
     rb.add_argument("worktree")
+    ra = sub.add_parser("restorable")
+    ra.add_argument("repo")
+    ra.add_argument("branch")
+    ra.add_argument("--tip", required=True)
     ps = sub.add_parser("prepared-source")
     ps.add_argument("repo")
     ps.add_argument("branch")
@@ -13193,6 +13307,17 @@ def main(argv, ruled=""):
             return 3
         print(pin)
         return 0
+    if a.verb == "restorable":
+        # the park pass's read of restore-brief's sources (park-wakes-redo S11): 0 one of them holds, 3 none does and all
+        # were read, 2 it could not be told; never 1, an uncaught error's
+        landingready = _load_source("build_preparation", str(HERE / "landingready.py"))
+        try:
+            source = restoration_source(landingready, a.repo, a.branch, a.tip)
+        except (ValueError, OSError, AttributeError, TypeError, RecursionError, landingready.Refused, subprocess.TimeoutExpired) as ex:
+            print("build-review: whether its brief can be restored could not be told: %s" % ex, file=sys.stderr)
+            return 2
+        print(source or "none")
+        return 0 if source else 3
     if a.verb == "restore-brief":
         # dispatch's fire road (overhead-s7 D1-B): a build that prepared (its brief curated off the branch) and stopped
         # before its `end` (a limit, a crash, a restart, helm's stall road) gets its brief back from the validated

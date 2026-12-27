@@ -108,9 +108,10 @@ def _stops(steps: list[Step], since: int, cutoff: int) -> dict[str, Any]:
 
 
 def _word(op: Op) -> str:
-    """OP's word; the queue's own wake of a park (`redrive`) is an unpark, its reservations, cards and sends are not."""
+    """OP's word; the queue's own wake of a park (`redrive`) is an unpark, its reservations, cards and sends are not, nor is
+    its end of one (`expire`, which leaves it done)."""
     word = str(op.rows[0].line.get("op"))
-    return "unpark" if word == "redrive" and any(r.line.get("move") == "word" for r in op.rows) else word
+    return "unpark" if word == "redrive" and any(r.line.get("move") == "word" and r.line.get("state") == "queued" for r in op.rows) else word
 
 
 def _half(op: Op) -> bool:

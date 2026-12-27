@@ -350,7 +350,7 @@ d = is_row(e, "merge-conflict", 2, "sweep", "a conflict at the start")
 ok(d["wake"] == q.BASE_WAKE and not d["blocked"], "  its wake is live, so nothing blocks it")
 is_row(settled(running(woke_n=hc.WAKE_MAX), "failed", "job", "merge-conflict", "again"), "wake-spent", 9, "skipper", "the same past its wakes")
 d = is_row(settled(running(), "failed", "job", "no-brief", "no brief on its branch"), "no-brief", 5, "sweep", "a missing brief")
-ok(d["expires"] == 14 * 86400 and d["deadline"] == 48 * 3600 and d["blocked"], "  its card at 48 hours, its end at 14 days, no handler yet")
+ok(d["expires"] == 14 * 86400 and d["deadline"] == 48 * 3600 and not d["blocked"], "  its card at 48 hours, its end at 14 days, by a handler of its own")
 for why, name, kind, actor in (("the check is red", "review-held", 6, "sweep"), ("main moved twice", "review-transient", 6, "lander"),
                                ("D3 open", "ask", 0, "owner")):
     e = settled(running(), "failed", "unfinished", "review-held", "x", park={"cls": "unfinished",

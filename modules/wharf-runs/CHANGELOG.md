@@ -34,6 +34,13 @@
   overlapping another. An existing node's unit is rewritten at its next `dispatch`, boot (`yard-clone`) or `yard-node
   up`; a builder's by a `builder-host make` that meets no running pass, and until then `check` reports the old plist as
   drift, which leaves the builder its feature (`tests/test_systemd.sh`, `tests/test_builder_host.sh`).
+- park-wakes-redo S11 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass moves a build parked with no brief.
+  It wakes it once origin's branch holds the dated brief a dispatch would read there, and at 14 days, its one card out,
+  ends it as `superseded` where the branch holds none and nothing could restore one: the entry carries a notice of the
+  end two days before (`redrive_end`), and a host's word that it can restore the brief, or cannot tell, stops it until that host takes it back; a host that put or ran the job must say it holds nothing first. New `build-review restorable <repo>
+  <branch> --tip SHA` answers that last question and changes nothing (0 a source holds, 3 none does, 2 could not tell);
+  it is asked again just before the write, and anything unread keeps the park. The closer's comment on that card says
+  the 14 days passed. `wharf-runs/redrive` still decides whether anything moves; it stays `dry` (`tests/test_redrive_brief.py`).
 - brief-restore-unbuilt (2026-12-26): `vendorhandover.built_by_branch()` no longer treats a launcher restore commit
   (`Docs: restore ... brief`) whose restored brief matches git's last version before removal (from branch history,
   active `landing-ready.json` pin or `<branch>-raw`) as a new brief, so a restarted build with no new commits goes to

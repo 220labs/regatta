@@ -578,12 +578,15 @@ def statuses(res, jobs, act, deadline):
 def _leaves(job, cur, v):
     """Why an adopted step leaves its ship unbuilt, or None (round 2's item 5): its build job cancelled while the step
     is not built (a built step's finish may be put again), or superseded only once its branch is off origin unproved
-    (park_spent supersedes a park landed outside the queue, which landed.py may not prove yet: round 3's item 5); or
+    (park_spent supersedes a park landed outside the queue, which landed.py may not prove yet: round 3's item 5), bar the
+    end of a build no brief came to, whose branch stands (`no-brief`, park-wakes-redo S11); or
     its job gone from the queue with its branch so."""
     if job is None:
         return "its branch is gone unproved" if v == "gone" else None
     if job.get("kind") == "finish" or cur in helmlib.DONE or cur == "built" or ledger_word(job) != "cancelled":
         return None
+    if (job.get("proof") or {}).get("road") == "superseded" and job["proof"].get("code") == "no-brief":
+        return "its job was superseded, no brief having come to its branch"
     if (job.get("proof") or {}).get("road") == "superseded":
         return "its job was superseded, its branch gone unproved" if v == "gone" else None
     return "its job was cancelled"

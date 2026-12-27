@@ -9,6 +9,8 @@
   output when `keel list` times out or returns an unreadable answer before returning `[]`, so `ask poll`'s `poll_board`
   writes it to `ask-poll.log` (`tests/test_doc_pages.py`; ev26-keel-walk).
 
+- park-wakes-redo S11 (2026-12-27): an adopted step whose build the queue ended because no brief came to its branch leaves
+  its ship, though the branch still stands (`adoptlib._leaves`).
 - `helm_render._drain_doc_saves` finds a branch's worktree by keel's `_branch_wt` where keel has it, and leaves board
   answers, takes and feedback undrained while that worktree is detached mid-rebase, held or not; one older than
   `RECEIPT_DAYS` is refused with a word that names the rebase (`tests/test_board.sh`; keel-approve-split S4).
