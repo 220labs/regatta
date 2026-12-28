@@ -4,7 +4,7 @@
 set -u
 _SL="$(dirname "${BASH_SOURCE[0]}")/../../regatta/tests/lib/suite.sh"; [ -f "$_SL" ] || _SL="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/core_path.py" --suite-lib)" || exit 2; . "$_SL"
 # check.sh's own modes, from whoever started this suite: the stand-in runs below set each where meant
-unset WHARF_RUNS_LINUX_PROOF WHARF_RUNS_SKIP_LINUX_OK WHARF_RUNS_CHECK_LANES TEST_DISPATCH_PART TEST_QUEUE_PART TEST_VENDOR_PART NO_PART
+unset WHARF_RUNS_LINUX_PROOF WHARF_RUNS_SKIP_LINUX_OK WHARF_RUNS_CHECK_LANES TEST_DISPATCH_PART TEST_QUEUE_PART TEST_SHIP_PART TEST_VENDOR_PART NO_PART
 D="$(cd "$(dirname "$0")" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fails=0
@@ -59,7 +59,7 @@ all="$(cut -f2 "$T/shards" | tr ' ' '\n' | sort)"
 check "$(printf '%s\n' "$all" | uniq -d)" "" "shards have no overlapping suites"
 # test_dispatch runs in four parts (`test_dispatch:k/4`, TEST_DISPATCH_PART), a shard each; a run of it whole is one suite
 check "$(printf '%s\n' "$all" | grep '^test_dispatch:' | tr '\n' ' ')" "test_dispatch:1/4 test_dispatch:2/4 test_dispatch:3/4 test_dispatch:4/4 " "test_dispatch is four parts, one per shard"
-check "$(printf '%s\n' "$all" | grep -E '^test_(queue|vendor):' | tr '\n' ' ')" "test_queue:1/2 test_queue:2/2 test_vendor:1/2 test_vendor:2/2 " "test_queue and test_vendor are two parts each, one per shard (ci-shard-split)"
+check "$(printf '%s\n' "$all" | grep -E '^test_(queue|vendor):' | tr '\n' ' ')" "test_queue:1/2 test_queue:2/2 test_vendor:1/3 test_vendor:2/3 test_vendor:3/3 " "two queue and three vendor parts, one per shard"
 allbase="$(printf '%s\n' "$all" | sed 's/:.*//' | sort -u)"
 printf '#!/bin/sh\nprintf "%%s\\n" "$TEST_OS"\n' > "$T/stub/uname"; chmod +x "$T/stub/uname"
 for s in $all; do   # a stand-in says which part of its suite it was asked for; a suite in no parts reads no variable
@@ -77,8 +77,9 @@ for shard in $(cut -f1 "$T/shards"); do
 done
 run --shard queue-1; check "$?:$(ran)" "0:test_queue:1/2" "off macOS a plain selector runs the queue shards, proven there since mac-share-speed: test_queue's first part"
 run --shard queue-3; check "$?:$(ran)" "0:test_queue:2/2" "  its second part"
-run --shard queue-2; check "$?:$(ran)" "0:$(printf '%s\n' test_finish_capable test_lander test_main_red test_priority test_ship)" "  five of the other eight suites"
-run --shard queue-4; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_queue test_rank)" "  and the other three (ci-shard-split, 2026-12-22)"
+run --shard queue-2; check "$?:$(ran)" "0:$(printf '%s\n' test_finish_capable test_lander test_main_red test_priority test_ship:1/2)" "  the cross-project ship cases and four other suites"
+run --shard queue-4; check "$?:$(ran)" "0:$(printf '%s\n' test_after test_finish_queue test_rank)" "  three in queue-4"
+run --shard queue-5; check "$?:$(ran)" "0:test_ship:2/2" "  the remaining ship cases alone in queue-5"
 run --shard dispatch-3; check "$(ran)" "test_dispatch:3/4" "off macOS a plain selector runs its proven suites, a part of dispatch for its shard"
 run --shard unknown; check "$?" 2 "an unknown shard is refused"
 run --shard; check "$?" 2 "a missing shard name is refused"
@@ -139,23 +140,46 @@ printf '#!/bin/sh\necho ran:test_shards\n' > "$T/tree/tests/test_shards.sh"
 
 # The real suites behind the parts (ci-shard-split, 2026-12-22): their parts add up to the whole, no case twice, read
 # without running one. test_vendor lists the ids each slice would run (TEST_VENDOR_LIST), at a slice count a runner's
-# quota gives and at the unset one; test_queue is a file of shell cases, so parts_cover.py reads its sections.
+# quota gives and at the unset one. parts_cover.py reads test_queue's and test_ship's shell sections.
 if [ -f "$D/test_vendor.sh" ]; then
-  vlist() { TEST_VENDOR_LIST=1 TEST_VENDOR_PART="$1" TEST_VENDOR_JOBS="$2" bash "$D/test_vendor.sh" 2>&1 | sed -n 's/^\(\[[0-9]*\] \)*case //p' | LC_ALL=C sort; }
+  vlist() (
+    set -o pipefail
+    TEST_VENDOR_LIST=1 TEST_VENDOR_PART="$1" TEST_VENDOR_JOBS="$2" bash "$D/test_vendor.sh" 2>&1 | sed -n 's/^\(\[[0-9]*\] \)*case //p' | LC_ALL=C sort
+  )
   vlist "" 1 > "$T/v.whole"
+  check "$?" 0 "the whole vendor list ran to completion"
   check "$([ "$(wc -l < "$T/v.whole")" -gt 1000 ] && echo yes)$(uniq -d "$T/v.whole")" yes "test_vendor lists its cases whole, each once ($(wc -l < "$T/v.whole" | tr -d ' '))"
-  for j in 3 6; do
-    vlist 1/2 "$j" > "$T/v.1"; vlist 2/2 "$j" > "$T/v.2"
-    check "$(LC_ALL=C sort "$T/v.1" "$T/v.2" | cmp - "$T/v.whole" 2>&1 && LC_ALL=C comm -12 "$T/v.1" "$T/v.2")" "" "  its two parts in $j slices each are the whole, none twice ($(wc -l < "$T/v.1" | tr -d ' ') + $(wc -l < "$T/v.2" | tr -d ' '))"
+  # The old ids ran odd and even cases respectively. A cached green must still cover
+  # everything left on that id, even when the next runner has a different CPU quota.
+  for k in 1 2 3; do
+    awk -v k="$k" '(NR % 3 == 0 ? 3 : (NR % 2 ? 1 : 2)) == k' "$T/v.whole" > "$T/want.$k"
+  done
+  for j in 1 3 6; do
+    for k in 1 2 3; do
+      vlist "$k/3" "$j" > "$T/v.$k" && cmp "$T/want.$k" "$T/v.$k"
+      check "$?" 0 "  vendor-$k keeps its cases with $j worker(s) ($(wc -l < "$T/v.$k" | tr -d ' '))"
+    done
+    LC_ALL=C sort "$T/v.1" "$T/v.2" "$T/v.3" | cmp - "$T/v.whole"
+    check "$?" 0 "  three vendor parts in $j slices each are the whole, none twice"
+    if [ "$j" = 3 ]; then
+      vlist 1/3 03 > "$T/v.padded" && cmp "$T/v.1" "$T/v.padded"
+      check "$?" 0 "  TEST_VENDOR_JOBS=03 selects the same cases as 3"
+    fi
   done
   for p in 0/2 3/2 1/0 x/2 1 1/2/2 /2; do
     TEST_VENDOR_LIST=1 TEST_VENDOR_PART="$p" bash "$D/test_vendor.sh" > "$T/out" 2>&1
     check "$?:$(grep -c '^FAIL TEST_VENDOR_PART must be k/n' "$T/out")" "2:1" "  TEST_VENDOR_PART=$p is refused"
   done
 fi
+if [ -f "$D/test_ship.sh" ]; then
+  python3 "$D/parts_cover.py" "$D/test_ship.sh" TEST_SHIP_PART 2 > "$T/out" 2>&1; rc=$?
+  check "$rc" 0 "test_ship's sections: $(cat "$T/out")"
+  TEST_SHIP_PART=3/2 bash "$D/test_ship.sh" > "$T/out" 2>&1
+  check "$?:$(grep -c '^FAIL TEST_SHIP_PART must be k/n' "$T/out")" "2:1" "  TEST_SHIP_PART=3/2 is refused"
+fi
 if [ -f "$D/test_queue.sh" ]; then
   python3 "$D/parts_cover.py" "$D/test_queue.sh" TEST_QUEUE_PART 2 > "$T/out" 2>&1; rc=$?
-  check "$rc" 0 "test_queue's sections: $(tail -1 "$T/out")"
+  check "$rc" 0 "test_queue's sections: $(cat "$T/out")"
   # the judge itself, on copies broken each way a hand edit could break them
   mkdir -p "$T/broken"
   broken() {   # NAME PYTHON WANT: the copy the edit makes is refused, for that reason
@@ -255,7 +279,9 @@ linux = json.loads((t / "linux-ids").read_text())
 # while their image lacked lsof; the image has it (runner-lsof, 2026-11-06)
 candidates = ["wharf-runs-" + g for g in groups if g != "macos" and not g.startswith("macos-")]
 assert [i for i in linux if i.startswith("wharf-runs")] == candidates, linux
-assert len(groups) == 19 and len(candidates) == 18
+assert len(groups) == 21 and len(candidates) == 20
+heavy = json.loads((repo / ".github/ci/linux-fast.json").read_text())["suites"]
+assert all(i in heavy for i in candidates if i.startswith(("wharf-runs-queue-", "wharf-runs-vendor-"))), heavy
 # a shard on the Linux list runs LINUX_OK's suites only off macOS: one of its suites off LINUX_OK would be a
 # green check-linux that ran nothing, so a suite joins LINUX_OK in the change that lists its shard
 import re
@@ -271,7 +297,7 @@ share = t / "share"
 (share / ".github/ci/linux-ids").write_text("\n".join(candidates) + "\n")
 (share / ".circleci/parts/check-linux.yml").write_text("id: [" + ", ".join(candidates) + "]\n")
 PY
-check "$?" 0 "the workflow and any root contract name wharf-runs once; its ids are all nineteen groups, eighteen on Linux"
+check "$?" 0 "the workflow and any root contract name wharf-runs once; its ids are all 21 groups, 20 on Linux"
 # Restore the script used above to demonstrate hidden errors before replaying the whole partition.
 printf '#!/bin/sh\necho "ran:test_dispatch${TEST_DISPATCH_PART:+:$TEST_DISPATCH_PART}"\n' > "$T/tree/tests/test_dispatch.sh"
 cp -R "$T/tree/." "$T/share/modules/wharf-runs/"
@@ -298,19 +324,19 @@ check "$?" 0 "share.sh whole passes on a Mac"
 check "$(grep -c '^== lanes: [0-9]* at once' "$T/out")" 1 "  runs wharf-runs' check.sh once, not shard by shard"
 check "$(grep -c '^== lanes: 3 at once' "$T/out")" 1 "  in its three lanes"
 check "$(ran)" "$(printf '%s\n' "$allbase" uncovered | sort)" "  and executes every script exactly once"
-check "$(grep -c "(in wharf-runs-core's run)" "$T/out")" 18 "  its summary names each other shard as run in the first one's"
+check "$(grep -c "(in wharf-runs-core's run)" "$T/out")" 20 "  its summary names each other shard as run in the first one's"
 CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
   "$repo" origin/main modules/wharf-runs/tests/check.sh > "$T/scope"
 check "$?" 0 "the shared scope reader accepts every shard command"
-check "$(grep -c '^RUN' "$T/scope"):$(grep -c '^SKIP' "$T/scope")" "19:0" "a wharf-runs test change reaches all nineteen shards for check and share.sh"
+check "$(grep -c '^RUN' "$T/scope"):$(grep -c '^SKIP' "$T/scope")" "21:0" "a wharf-runs test change reaches all 21 shards for check and share.sh"
 # check-scope: judges every shard's scripts (the cases here read the real tree's shards)
 CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
   "$repo" origin/main modules/wharf-runs/tests/test_autofinish.sh > "$T/scope-one"
 check "$?" 0 "per-shard scope accepts one shard's script change"
-check "$(grep -c '^RUN' "$T/scope-one"):$(grep -c '^SKIP' "$T/scope-one")" "3:16" "a shard script change reaches its own shard and the two that judge every shard (core, tools)"
+check "$(grep -c '^RUN' "$T/scope-one"):$(grep -c '^SKIP' "$T/scope-one")" "3:18" "a shard script change reaches its own shard and the two that judge every shard (core, tools)"
 CHECK_CMDS="$(cat "$T/commands")" python3 "$repo/modules/wharf-runs/bin/check_scope.py" \
   "$repo" origin/main modules/wharf-runs/tests/test_dispatch.sh > "$T/scope-parts"
-check "$(grep -c '^RUN' "$T/scope-parts"):$(grep -c '^SKIP' "$T/scope-parts")" "6:13" "a part-split suite change reaches its four shards and the two judging ones alone"
+check "$(grep -c '^RUN' "$T/scope-parts"):$(grep -c '^SKIP' "$T/scope-parts")" "6:15" "a part-split suite change reaches its four shards and the two judging ones alone"
 printf 'test_extra\n' >> "$T/share/modules/wharf-runs/tests/suites"
 bash "$T/share/.github/ci/share.sh" ids > "$T/out" 2>&1
 check "$?" 2 "a broken shard partition refuses the ids"

@@ -7,6 +7,16 @@
 # touched. Every name is synthetic.
 #   bash modules/wharf-runs/tests/test_ship.sh
 set -u
+# Keep the cross-project scripts together. They build on one another's clones, while
+# the two sections of the scheduling narrative share the same queue and shell state.
+# test_shards checks the guards with parts_cover.py, as for test_queue.
+PART_K=0; PART_N=1
+case "${TEST_SHIP_PART:-}" in
+  "") ;;
+  1/1|[12]/2) PART_K=${TEST_SHIP_PART%/*}; PART_N=${TEST_SHIP_PART#*/} ;;
+  *) echo "FAIL TEST_SHIP_PART must be k/n with n 1 or 2 and k no more than n, got [$TEST_SHIP_PART]"; exit 2 ;;
+esac
+part_on() { [ "$PART_K" = 0 ] || [ $(( ($1 - 1) % PART_N + 1 )) = "$PART_K" ]; }
 unset WEEKLY_RUN REGATTA_UNATTENDED CLAUDE_UNATTENDED CLAUDECODE CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_SESSION_ID CLAUDE_CONFIG_DIR XPC_SERVICE_NAME AUTOFINISH_CALLER_UNATTENDED ASK_GH_API GH_TOKEN GITHUB_TOKEN
 unset $(compgen -v | grep '^DISPATCH_')   # every DISPATCH_* a run carries (AGENTS.md: a fixed list goes stale)
 unset $(compgen -v | grep '^PICKUP_')
@@ -157,6 +167,7 @@ nq() { "${QGIT[@]}" ls-tree --name-only refs/regatta/queue queue/ 2>/dev/null | 
 S="$B/shipqueue.py"
 BRP="claude/laptop/$TODAY"
 
+if part_on 2; then
 echo "the plan: --dry-run reads the doc on origin/main and writes nothing"
 "$B/dispatch" --ship docs/fork-2026-11-20.md --repo "$R" --dry-run > "$T/out" 2> "$T/err"; check "$?" "0" "dispatch --ship --dry-run exits 0"
 has "$T/out" "ship docs/fork-2026-11-20.md in shiprepo, as origin/main reads it" "  the header names the doc, the repo and origin/main"
@@ -1372,7 +1383,9 @@ import sys; sys.path.insert(0, sys.argv[1]); import queue_holds as qh
 print(qh.Holds(sys.argv[2], timeout=1).why("/r", "claude/h/2026-01-01-x") is not None)
 PY
 )" "True" "  queue_holds: a list past its timeout holds (the readers' rule)"
-sleep 1; kill -0 "$(cat "$T/qh-child")" 2>/dev/null; check "$?" "1" "  and its whole group is stopped, its child too (round 5's second review: a fetch left writing the clone)"
+qh_child=$(cat "$T/qh-child")
+for _ in $(seq 20); do kill -0 "$qh_child" 2>/dev/null || break; sleep 0.05; done
+kill -0 "$qh_child" 2>/dev/null; check "$?" "1" "  and its whole group is stopped, its child too (round 5's second review: a fetch left writing the clone)"
 # a descendant in its own session holds the list's pipes past the group's kill: the read still ends (the fix round's review)
 cat > "$T/setsid-dq.py" <<'PY'
 import subprocess, sys, time
@@ -4234,6 +4247,8 @@ PATH="$T/borrow:$PATH" "$B/dispatch" --ship docs/deep-2026-12-22.md --repo "$R" 
 has "$T/sa.err" "give --size-why TEXT" "  asking for one"
 check "$(grep -c "let through by this ship's recorded --size-why" "$B/shipqueue.py")" "1" "  by the words shipqueue prints"
 
+fi   # part 2
+if part_on 1; then
 echo "steps in another project: which clones qualify, the crossing, the Ship: word and the holds (ship-other-project-redo S1)"
 python3 "$(dirname "$0")/ship_foreign.py" "$B" "$T" "$R" 2>&1 | tee "$T/foreign"
 check "$(tail -n 1 "$T/foreign")" "foreign: all passed" "every case of ship_foreign.py"
@@ -4251,6 +4266,8 @@ check "$(tail -n 1 "$T/foreign-repair")" "foreign repair: all passed" "every cas
 echo "the single-repo ship, byte for byte as main printed it before any step went elsewhere (ship-other-project-redo G4)"
 check "$(python3 "$(dirname "$0")/ship_golden.py" "$B" "$T")" "same" "ship_golden.txt: the plan, the ship, its briefs and its puts"
 
+fi   # part 1
+if part_on 2; then
 echo "ship-at S2: the schedule lives on the dispatch host, and --cancel and --dry-run look there too"
 # the far host is a second home on this disk: its own jobs, a clone of its own, the same config; the caller's environment
 # is dropped as ssh drops it, and the command runs as a login shell there would run it
@@ -5068,6 +5085,7 @@ DISPATCH_LABEL="$LAH" DISPATCH_SHIP_AT=1 ASK_GH_API="$GH_STUB" GH_STUB_STATE="$G
 check "$?$(gh_n)" "01:6" "successful fire files no card"
 rm -f "$(cfg_own helm/logbook-repo)"
 unplan
+fi   # part 2
 
 if [ "$fails" -eq 0 ]; then echo "all passed"; else echo "$fails failed"; fi
 [ "$fails" -eq 0 ]

@@ -9908,6 +9908,7 @@
   12–18) → lanes 869 s (14.5 min, load 11–12; lanes 466, 653, 868 s before test_harness moved to
   lane 2) → 830 s (13.8 min, load 8–12; lanes 413, 669, 830 s).
 - Vendor builders now report finished work as `done` with a note when the sandbox prevents a test or commit.
+- 2026-12-28 — CI shortens timeout and heartbeat waits, splits test_ship between two queue jobs and runs vendor cases in three parts with the same time limits. Cap cases still exhaust the launcher's budget; padded worker counts select the same cases as unpadded counts.
 - force-any (the owner, 2026-10-30: "force should also increase priority of a finish if needed. let's not
   discriminate on the kind of task"): a landing takes `--priority` as a build does. `autofinish-run --priority
   high|force` passes it to `dispatch --start --priority` (and through `peer-start` to the peer's job); force is

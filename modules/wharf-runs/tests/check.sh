@@ -8,7 +8,7 @@
 #   bash … --list-shards                      (the partition, without running anything)
 #   bash … --shard pickup                     (one group: a share's job; off macOS still LINUX_OK's suites only)
 #   bash … --shard dispatch-2                 (test_dispatch's part 2 of 4: TEST_DISPATCH_PART=2/4 on that suite; the lanes run it whole;
-#                                               test_queue and test_vendor are in two parts each, alike)
+#                                               test_queue and test_ship run in two parts each, test_vendor in three)
 #   WHARF_RUNS_LINUX_PROOF=1 bash … --shard NAME      (a Linux proof run: the group's every suite, unproven ones too)
 # Lanes (docs/wharf-runs-suite-time-2026-10-23.md D1-A): the suites are bound by process and git work,
 # not by sleeps, so the wall is cut by running them side by side, each in its own scratch dir (one
@@ -26,12 +26,12 @@ rc=0
 failures=()
 fail() { echo "  FAIL $*"; failures+=("$*"); rc=1; }
 # The line names this script once (a Mac's whole line runs it in lanes); .github/ci/share.sh reads
-# --list-shards and runs each shard as an id of its own: check-linux the eighteen on the Linux list, the Mac
+# --list-shards and runs each shard as an id of its own: check-linux the twenty on the Linux list, the Mac
 # share macos (`share.sh whole` runs this script once, in lanes). Off macOS a shard runs LINUX_OK's suites only, as the default does (the twin's
 # `check (the rest)` runs macos on ubuntu, its suites left to a Mac); WHARF_RUNS_LINUX_PROOF=1 runs the rest too, to prove one.
 [ -f "$D/suites" ] || { echo "FAIL tests/suites is missing"; exit 2; }
 SUITES="$(sed -e 's/#.*//' "$D/suites" | tr -s ' \n\t' ' ')"   # the declared list: one stem per line (build-review reads the same file)
-SHARDS="core autofinish dispatch-1 dispatch-2 dispatch-3 dispatch-4 pickup jobs landing wharf queue-1 queue-2 queue-3 queue-4 tools vendor-1 vendor-2 check-ci macos"
+SHARDS="core autofinish dispatch-1 dispatch-2 dispatch-3 dispatch-4 pickup jobs landing wharf queue-1 queue-2 queue-3 queue-4 queue-5 tools vendor-1 vendor-2 vendor-3 check-ci macos"
 # test_dispatch was 1,098 of the Linux share's seconds, one sequential script: its shards are four parts of it
 # (TEST_DISPATCH_PART=k/4, ci-parallel's dispatch-split, 2026-11-22), one id each in the share, so four jobs. A shard
 # entry `<suite>:k/n` runs part k of n of that suite (TEST_<SUITE>_PART=k/n on it); the whole line runs it whole, from
@@ -46,22 +46,22 @@ shard_suites() {
     jobs) echo "node test_hail test_clock test_berth test_canary_probe" ;;
     landing) echo "test_autofinish_run" ;;
     wharf) echo "test_wharf" ;;
-    # four shards (ci-shard-split, 2026-12-22): test_queue in two parts (queue-1, queue-3) and the shard's other eight
-    # suites in two groups (queue-2, queue-4), where queue-halves (2026-12-02) had test_queue whole beside the eight; a
-    # Linux run's seconds: 772, 639, 787 and 658. An id keeps part of what it ran before the split and never gains a
-    # suite: a round (.github/ci/round.py) carries an earlier head's green by id, so a moved suite would pass unrun.
+    # Leave test_ship's cross-project cases here, move the rest to a fresh id. A round
+    # (.github/ci/round.py) can carry an earlier green by id, so no old id gains cases.
     queue-1) echo "test_queue:1/2" ;;
-    queue-2) echo "test_priority test_ship test_finish_capable test_lander test_main_red" ;;
+    queue-2) echo "test_priority test_ship:1/2 test_finish_capable test_lander test_main_red" ;;
     queue-3) echo "test_queue:2/2" ;;
     queue-4) echo "test_after test_rank test_finish_queue" ;;
+    queue-5) echo "test_ship:2/2" ;;
     tools) echo "peers cold_prompt test_check test_build_review test_tidy test_harness test_rc_hosts" ;;
     # test_typed_send rides here: dispatch-1..4 hold test_dispatch's parts only (the partition check reads them so)
-    # test_vendor in two parts since ci-shard-split (2026-12-22): 1,544 s whole, the last job to end in 5 of 8 full runs
+    # test_vendor.py keeps the old halves on their ids except for the cases vendor-3 takes.
     # test_vendor_promote.sh runs the cases of test_vendor_promote.py, which this line names for build-review's `vouchable`:
     # imported by test_vendor.py, a gated fix's cases were a helper's change, and no narrow round could read the fix
-    vendor-1) echo "test_vendor:1/2 test_typed_send test_vendor_promote" ;;
+    vendor-1) echo "test_vendor:1/3 test_typed_send test_vendor_promote" ;;
     # test_claude_road.sh the same way, with test_claude_road.py's (early-redesign S22)
-    vendor-2) echo "test_vendor:2/2 test_claude_road" ;;
+    vendor-2) echo "test_vendor:2/3 test_claude_road" ;;
+    vendor-3) echo "test_vendor:3/3" ;;
     check-ci) echo "test_check_ci test_handover" ;;
     macos) echo "test_harness_mac test_rc_hosts_mac test_vendor_mac" ;;
     *) return 2 ;;
@@ -124,7 +124,7 @@ fi
 # name (common.tool) and no file spells out: modules/lighthouse (account, hosts), modules/plumb (usage-report,
 # tier_check.py), modules/aurora (scope-pass), modules/atlas (knowledge-commit), modules/helloworld. Named here
 # for the macOS share's scope; test_check.sh holds the list to it.
-# Off macOS (CI's ubuntu) only the suites proven there run: the eighteen Linux shards' (test_kick_socket's
+# Off macOS (CI's ubuntu) only the suites proven there run: the twenty Linux shards' (test_kick_socket's
 # stub-server cases where python3 has websockets 14.0+, which .github/ci/linux-tools.sh unpacks from
 # PyPI's checked wheel; test_agy, written portable, agy-road, and test_orca_runtime, the Orca adapter's road per
 # OS, yard-orca-serve, in core). A suite joins this list only after
@@ -141,7 +141,7 @@ fi
 # them in .circleci/linux-local.sh (140 s there) and gave them the Linux shard `check-ci`. test_vendor was 3,850 of
 # `macos`'s 4,503 s (regatta#873's run); its Linux proof failed 138 cases, all VendorTests (codex's pre-flight reads the
 # host as Linux and wants a walled builder user). vendor-linux (2026-11-22) pinned VendorTests' builder wall to the
-# Mac's answer in the test, and all of test_vendor now runs in the Linux shard `vendor` (two since ci-shard-split; 545 cases, 194 s in an 8 GB
+# Mac's answer in the test, and all of test_vendor now runs in three Linux vendor shards (original proof: 545 cases, 194 s in an 8 GB
 # container); test_vendor_mac.sh runs RenderRelayTests' three Mac cases (sandbox-exec, real Chrome) and
 # ScratchParentTests' live Codex one, in `macos`.
 # Proven on GitHub's ubuntu by #500's check-linux (2026-11-05, run 41984282738): every shard but `queue`, whose

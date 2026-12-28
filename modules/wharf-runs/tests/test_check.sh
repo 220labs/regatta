@@ -1474,6 +1474,12 @@ if [ -f "$ROOT/.github/ci/share.sh" ] && git -C "$ROOT" rev-parse -q --verify HE
   # refuses links, and its output is discarded) and no copy of the object store.
   git clone -q --shared "$ROOT" "$T/sc" > /dev/null 2>&1
   mkdir -p "$T/sc/.github/ci"; cp "$ROOT/.github/ci/share.sh" "$ROOT/.github/ci/linux-ids" "$T/sc/.github/ci/"; cp "$B/check_scope.py" "$T/sc/modules/wharf-runs/bin/check_scope.py"
+  # Before commit the clone still has HEAD's shard names. Take the definitions and
+  # the private matrix from the same tree as linux-ids.
+  cp "$ROOT/modules/wharf-runs/tests/check.sh" "$T/sc/modules/wharf-runs/tests/"
+  if [ -f "$ROOT/.circleci/parts/check-linux.yml" ]; then
+    cp "$ROOT/.circleci/parts/check-linux.yml" "$T/sc/.circleci/parts/"
+  fi
   ( cd "$T/sc" && git add -A && git -c user.name=t -c user.email=t@t commit -qm here --allow-empty ) > /dev/null 2>&1
   at=$(git -C "$T/sc" rev-parse HEAD)
   commit() { ( cd "$T/sc" && mkdir -p "$(dirname "$1")" && echo x >> "$1" && git add -A && git -c user.name=t -c user.email=t@t commit -qm "$1" ) > /dev/null 2>&1; }
@@ -1749,7 +1755,7 @@ PYLINE
   check "$(verdict_of modules/aurora/bin/scope-pass wharf-runs-pickup)" "RUN" "pickup reaches Aurora's scope-pass through the shared runner's explicit peer reference"
   check "$(verdict_of modules/helm/libexec/helm wharf-runs-queue-1)" "RUN" "queue-1 reaches Helm through delegated test_resume_queue.sh"
   check "$(verdict_of modules/helm/libexec/helm wharf-runs-queue-3)" "RUN" "  and so does queue-3, the same script's other part"
-  for id in wharf-runs-vendor-1 wharf-runs-vendor-2; do
+  for id in wharf-runs-vendor-1 wharf-runs-vendor-2 wharf-runs-vendor-3; do
     check "$(verdict_of modules/helm/bin/helm_render.py "$id")" "RUN" "$id reaches Helm through a pathlib join"
     check "$(verdict_of modules/plumb/lib/trimlib.py "$id")" "RUN" "$id reaches Plumb through a pathlib join"
   done
@@ -1769,14 +1775,15 @@ PYLINE
   check "$(wr_run_ids modules/wharf-runs/tests/test_autofinish_run.sh)" "wharf-runs-core wharf-runs-landing wharf-runs-tools " "a shard's own script reaches that shard and the two judging ones"
   check "$(wr_run_ids modules/wharf-runs/tests/test_dispatch.sh)" "wharf-runs-core wharf-runs-dispatch-1 wharf-runs-dispatch-2 wharf-runs-dispatch-3 wharf-runs-dispatch-4 wharf-runs-tools " "test_dispatch.sh reaches its four part shards and the two judging ones alone"
   check "$(wr_run_ids modules/wharf-runs/tests/test_queue.sh)" "wharf-runs-core wharf-runs-queue-1 wharf-runs-queue-3 wharf-runs-tools " "test_queue.sh reaches its two part shards and the two judging ones alone"
+  check "$(wr_run_ids modules/wharf-runs/tests/test_ship.sh)" "wharf-runs-core wharf-runs-queue-2 wharf-runs-queue-5 wharf-runs-tools " "test_ship.sh reaches both its jobs and the two judging ones"
   # ci-solid S13: the module's CHANGELOG.md beside a test edit keeps that edit's shards; alone it runs every shard
   check "$(wr_run_ids "$(printf 'modules/wharf-runs/tests/test_queue.sh\nmodules/wharf-runs/CHANGELOG.md')")" "$(wr_run_ids modules/wharf-runs/tests/test_queue.sh)" "test_queue.sh beside the CHANGELOG.md runs test_queue.sh's shards alone"
-  check "$(wr_run_ids modules/wharf-runs/CHANGELOG.md | wc -w | tr -d ' ')" "19" "the CHANGELOG.md alone still reaches all 19 shards"
-  check "$(wr_run_ids "$(printf 'modules/wharf-runs/tests/test_queue.sh\nmodules/wharf-runs/CHANGELOG.md\nmodules/wharf-runs/bin/dispatch')" | wc -w | tr -d ' ')" "19" "a code edit beside them reaches all 19 shards"
-  check "$(wr_run_ids modules/wharf-runs/tests/test_vendor.py)" "wharf-runs-core wharf-runs-tools wharf-runs-vendor-1 wharf-runs-vendor-2 wharf-runs-macos " "test_vendor.py reaches its two part shards, its delegated macos shard and the two judging ones"
+  check "$(wr_run_ids modules/wharf-runs/CHANGELOG.md | wc -w | tr -d ' ')" "21" "the CHANGELOG.md alone still reaches all 21 shards"
+  check "$(wr_run_ids "$(printf 'modules/wharf-runs/tests/test_queue.sh\nmodules/wharf-runs/CHANGELOG.md\nmodules/wharf-runs/bin/dispatch')" | wc -w | tr -d ' ')" "21" "a code edit beside them reaches all 21 shards"
+  check "$(wr_run_ids modules/wharf-runs/tests/test_vendor.py)" "wharf-runs-core wharf-runs-tools wharf-runs-vendor-1 wharf-runs-vendor-2 wharf-runs-vendor-3 wharf-runs-macos " "test_vendor.py reaches its three part shards, its delegated macos shard and the two judging ones"
   check "$(wr_run_ids modules/wharf-runs/tests/test_harness.sh)" "wharf-runs-core wharf-runs-tools wharf-runs-macos " "test_harness.sh reaches tools, its delegated macos shard and core, which judges"
-  check "$(wr_run_ids modules/wharf-runs/tests/config_fixture.sh | wc -w | tr -d ' ')" "19" "a shared tests/ helper reaches all 19 shards"
-  check "$(wr_run_ids modules/wharf-runs/bin/dispatch | wc -w | tr -d ' ')" "19" "a wharf-runs file outside tests/ reaches all 19 shards"
+  check "$(wr_run_ids modules/wharf-runs/tests/config_fixture.sh | wc -w | tr -d ' ')" "21" "a shared tests/ helper reaches all 21 shards"
+  check "$(wr_run_ids modules/wharf-runs/bin/dispatch | wc -w | tr -d ' ')" "21" "a wharf-runs file outside tests/ reaches all 21 shards"
   python3 - "$B/check_scope.py" "$T/delegates" > "$T/delegates.out" 2>&1 <<'PYDELEGATES'
 import os, subprocess, sys
 from pathlib import Path

@@ -41,7 +41,8 @@
 # The line is check.yml's `check` step, so a module that appends its check there lands in the rest
 # until it joins the Linux list. An id is `plugin` for `claude plugin validate`, the module for its
 # tests/check.sh, `<module>-<shard>` for tests/check.sh --shard NAME (and one per shard for a plain
-# check.sh whose script answers --list-shards: wharf-runs'; or for one inside a file guard, `{ [ ! -f F ] ||
+# check.sh whose script answers --list-shards: wharf-runs' queue-1 to queue-5 and vendor-1 to vendor-3
+# among them; or for one inside a file guard, `{ [ ! -f F ] ||
 # bash …/check.sh; }`, the guard on each shard: keel's and helm's), `<module>-<script>` for another script,
 # `line-<n>` for any other command (its place in the line). In the private repo, on a pull request only: a push, the nightly run and a hand start
 # run the whole line on a Mac (check.yml), so every Darwin branch is still run each week: with the Linux share on,

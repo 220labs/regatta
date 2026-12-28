@@ -43,8 +43,9 @@ def sections(lines):
 def ran(block, var, part, numbers):
     """The section numbers the suite's own part_on answers yes to under PART (empty: the whole suite)."""
     ask = block + "\nfor n in %s; do if part_on $n; then echo $n; fi; done" % " ".join(map(str, numbers))
-    r = subprocess.run(["bash", "-uc", ask], env={"PATH": "/usr/bin:/bin", var: part}, capture_output=True, text=True,
-                       stdin=subprocess.DEVNULL)
+    # A noninteractive bash can still read the host's bashrc and complain about an unset PS1 under -u.
+    r = subprocess.run(["bash", "--norc", "-uc", ask], env={"PATH": "/usr/bin:/bin", var: part},
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if r.returncode or r.stderr:
         sys.exit("part_on under %s=%s: exit %d %s%s" % (var, part, r.returncode, r.stdout, r.stderr))
     return [int(n) for n in r.stdout.split()]

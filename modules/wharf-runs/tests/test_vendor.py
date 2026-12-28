@@ -6225,7 +6225,7 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
                          '"$(git -C "$1" ls-remote origin "refs/heads/$(git -C "$1" symbolic-ref --short HEAD)" | cut -f1)" '
                          '>> "$CHECK_HEADS"; fi\n'
                          'mkdir -p "$4"; printf \'{"road":"%s"}\\n\' "${CHECK_ROAD:-ci}" > "$4/.check-run.json"\n'
-                         'if [ -n "$CHECK_SLEEP" ]; then sleep "$CHECK_SLEEP"; fi\n'
+                         'if [ -n "$CHECK_SLEEP" ]; then : > "$4/sleeping"; sleep "$CHECK_SLEEP"; fi\n'
                          'if [ -n "$CHECK_MAIN_MOVED" ] && { [ ! -f "$CHECK_MAIN_MOVED" ] || [ -n "$CHECK_MAIN_ALWAYS" ]; }; then\n'
                          '  touch "$CHECK_MAIN_MOVED"\n'
                          '  task_main=$(git -C "$1" commit-tree "refs/heads/main^{tree}" -p refs/heads/main -m "fixture: main moved") || exit 99\n'
@@ -6800,12 +6800,45 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
         self.assertIn("--ci-wait",words)
         self.assertTrue(0 < int(words[words.index("--ci-wait")+1]) <= 120, words)
 
+    def capped_check(self, **env):
+        # Keep the build's 60 s budget through startup and the --ci-wait calculation. Shorten only
+        # the real wait on the sleeping check, once its road is on disk. The launcher must handle
+        # TimeoutExpired with its budget exhausted, stop the process group and read the right road.
+        site = self.root / "cap-site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(MAC_WALL_SITE + """
+import os, subprocess, time
+if sys.argv[0].endswith("run-vendor"):
+    original = subprocess.Popen.wait
+    def wait(p, timeout=None):
+        if p.args[0] == os.environ["VENDOR_CHECK"] and "--builder" in p.args:
+            subprocess.Popen.wait = original
+            assert 0 < timeout <= 60, timeout
+            end = time.monotonic() + timeout
+            ready = os.path.join(p.args[p.args.index("--out") + 1], "sleeping")
+            while not os.path.exists(ready) and time.monotonic() < end and p.poll() is None:
+                time.sleep(.02)
+            try:
+                return original(p, .1)
+            except subprocess.TimeoutExpired:
+                # Advance run-vendor alone. Subprocess cleanup still uses the real clock.
+                from types import SimpleNamespace
+                advance = max(0, end - time.monotonic())
+                clock = SimpleNamespace(**vars(time))
+                clock.monotonic = lambda: time.monotonic() + advance
+                sys.modules["__main__"].time = clock
+                raise
+        return original(p, timeout)
+    subprocess.Popen.wait = wait
+""")
+        return self.launch("--timeout", "60", CLEAN_REVIEWS="1", CHECK_SLEEP="240",
+                           PYTHONPATH=str(site) + os.pathsep + os.environ["PYTHONPATH"], **env)
+
     def test_a_cap_the_check_meets_ends_the_build_pending(self):
         # builder-check-timeout (logbook #1388): a check the cap still cuts ends the build `pending`, its work kept for
         # the queue's later look at CI, never `failed` (a reviewed build was discarded so on a loaded host)
-        # (the cap is the whole build's, not the check's alone: 60 s leaves a loaded runner room to reach the check)
         args=self.root / "check.args"
-        r=self.launch("--timeout","60",CLEAN_REVIEWS="1",CHECK_ARGS=str(args),CHECK_SLEEP="240")
+        r = self.capped_check(CHECK_ARGS=str(args))
         s=self.state(); self.assertEqual(s["outcome"],"pending",r.stdout+r.stderr)
         self.assertEqual((s["failure_class"], s["failure_code"], s["built"]), ("wait", "vendor-ci-pending", True))
         self.assertIn("the build's time cap ended inside its check",s["end_reason"]); self.assertFalse(s["retry_claude"])
@@ -6814,7 +6847,7 @@ class VendorTests(EarlyRoadCases, unittest.TestCase):
         self.assertEqual([c["mode"] for c in self.calls()],["build"])
 
     def test_a_cap_during_a_local_check_records_a_person_hold(self):
-        r = self.launch("--timeout", "60", CLEAN_REVIEWS="1", CHECK_SLEEP="240", CHECK_ROAD="local")
+        r = self.capped_check(CHECK_ROAD="local")
         s = self.state()
         self.assertEqual((s["outcome"], s["hold_code"], s["built"]), ("pending", "other", True), r.stdout + r.stderr)
         self.assertIn("PENDING CHECK", s["end_reason"])
@@ -26039,11 +26072,13 @@ class RenderRelayTests(unittest.TestCase):
                 self.assertLess(time.monotonic(), end, "Chrome never started")
                 time.sleep(.05)
             c.kill(); c.wait()   # a caller's timeout: SIGKILL, which the client cannot trap
-            self.assertTrue(self.gone(int(pidf.read_text()), self.rr.CLIENT_STALE + 5), "the broker ended the render")
-        deadline = time.monotonic() + 5
-        while any(n.endswith((".taken", ".beat", ".req")) for n in os.listdir(self.folder)):
-            self.assertLess(time.monotonic(), deadline, os.listdir(self.folder))
-            time.sleep(.1)
+            within = self.rr.CLIENT_STALE + 5
+            with patch.object(self.rr, "CLIENT_STALE", .2):
+                self.assertTrue(self.gone(int(pidf.read_text()), within), "the broker ended the render")
+                deadline = time.monotonic() + 5
+                while any(n.endswith((".taken", ".beat", ".req")) for n in os.listdir(self.folder)):
+                    self.assertLess(time.monotonic(), deadline, os.listdir(self.folder))
+                    time.sleep(.1)
         r = self.relay("--headless", "--dump-dom", "page.html")
         self.assertEqual(r.returncode, 0, "its slot came back")
 
@@ -26094,9 +26129,26 @@ class RenderRelayTests(unittest.TestCase):
             c = subprocess.Popen([str(B / "chrome-relay"), "--headless", "--dump-dom", "page.html"], cwd=str(self.wt),
                                  env=dict(os.environ, **self.broker.env()), stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
-            time.sleep(1)
-            c.send_signal(signal.SIGSTOP); time.sleep(self.rr.CLIENT_STALE + 3); c.send_signal(signal.SIGCONT)
-            out, err = c.communicate(timeout=30)
+            # Start the stall only once the client is waiting on a real render. Give the broker
+            # a short heartbeat lifetime only while the client cannot renew it.
+            try:
+                end = time.monotonic() + RELAY_BUDGET
+                while not self.log.exists():
+                    self.assertLess(time.monotonic(), end, "Chrome never started")
+                    time.sleep(.05)
+                beat, = self.folder.glob("*.beat")
+                c.send_signal(signal.SIGSTOP)
+                end = time.monotonic() + self.rr.CLIENT_STALE + 3
+                with patch.object(self.rr, "CLIENT_STALE", .2):
+                    while beat.exists():
+                        self.assertLess(time.monotonic(), end, "broker did not retire the stalled caller")
+                        time.sleep(.05)
+                c.send_signal(signal.SIGCONT)
+                out, err = c.communicate(timeout=30)
+            finally:
+                if c.poll() is None:
+                    c.kill()
+                    c.communicate()
         self.assertEqual(c.returncode, 124, err)
         self.assertIn("its caller stalled", err)
         self.assertNotIn("Traceback", err)
@@ -30118,7 +30170,8 @@ def load_tests(loader, tests, pattern):
     Every class runs on Linux too: VendorTests pins the Linux builder wall to a Mac's answer (MAC_WALL_SITE;
     vendor-linux), and RenderRelayTests' three Mac cases (a real Chrome, chrome-headless-shell, sandbox-exec) skip off
     a Mac.
-    TEST_VENDOR_PART=k/n: of those, every n-th case by sorted id, from the k-th. Each case builds its own scratch dirs
+    TEST_VENDOR_PART=k/n selects a job, then TEST_VENDOR_SLICE takes every n-th case within it by sorted id.
+    Each case builds its own scratch dirs
     under T, and each worker has its own T, so a slice runs as the whole does; a class's setUpClass runs once per slice
     that holds one of its cases (stubs, cheap). A run that names cases on the command line never comes here.
     TEST_VENDOR_LIST=1: prints the ids this slice would run, a line each, and runs none."""
@@ -30137,13 +30190,20 @@ def load_tests(loader, tests, pattern):
     # a module that failed to load is unittest's own stand-in case: kept whatever the narrowing, so it still fails
     cases = sorted((t for t in flat(tests) if type(t).__module__ == "unittest.loader"
                     or ((not only or type(t).__name__ in only) and type(t).__name__ not in drop)), key=lambda t: t.id())
-    part = os.environ.get("TEST_VENDOR_PART", "")
-    if part:
+    for selector in ("TEST_VENDOR_PART", "TEST_VENDOR_SLICE"):
+        part = os.environ.get(selector)
+        if not part:
+            continue
         m = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", part)
         if not m or int(m.group(1)) > int(m.group(2)):
-            raise SystemExit(f"TEST_VENDOR_PART must be k/n with 1 <= k <= n, got {part!r}")
+            raise SystemExit(f"{selector} must be k/n with 1 <= k <= n, got {part!r}")
         k, n = int(m.group(1)), int(m.group(2))
-        cases = [t for i, t in enumerate(cases) if i % n == k - 1]
+        if selector == "TEST_VENDOR_PART" and n == 3:
+            # A round can carry an old green by job id. Give every third case to the new
+            # job, leaving each other case in its original odd or even job.
+            cases = [t for i, t in enumerate(cases) if (3 if i % 3 == 2 else i % 2 + 1) == k]
+        else:
+            cases = cases[k - 1::n]
         if not cases:
             # a narrowed run with fewer cases than slices: Python 3.12+ unittest.main exits 5 on an empty run
             print(f"test_vendor: slice {part} holds no case")

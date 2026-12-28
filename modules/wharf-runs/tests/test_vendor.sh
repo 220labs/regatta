@@ -28,10 +28,10 @@ mkdir -p "$HOME" "$(cfg_own wharf-runs)"
 # hosts row reading the current protocol into a later case's queue home, which turns that case's ledger on, so a
 # job-class `failed` parks the entry instead of removing it (issue [vendor-s7-pin-race]; config_fixture.sh writes the same for the other suites)
 echo off > "$(cfg_own wharf-runs/hosts-sample)"
-# Parts (ci-shard-split, 2026-12-22): TEST_VENDOR_PART=k/n from outside runs part k of the suite's cases, sliced among this
-# run's workers as the whole is; check.sh's shards vendor-1 and vendor-2 run 1/2 and 2/2 as jobs of their own (whole, it
-# was 1,544 s on a runner whose quota gives three slices). The cases before the workers run in the last part alone.
+# TEST_VENDOR_PART=k/n selects a job before its workers take slices. The three Linux jobs keep
+# vendor-1 and vendor-2 on subsets of their old halves. Only the last job runs the prelude.
 # TEST_VENDOR_LIST=1 prints the ids each slice would run, and runs none: test_shards adds the parts up with it.
+unset TEST_VENDOR_SLICE
 OK=1; ON=1
 case "${TEST_VENDOR_PART:-}" in
   "") ;;
@@ -72,7 +72,10 @@ jobs="${TEST_VENDOR_JOBS:-}"
 if [ -z "$jobs" ]; then
   jobs=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import core_path; h = core_path.find_hooks(); h and sys.path.insert(0, h); import cgroup; print(cgroup.pool_jobs(6))' "$(dirname "$0")/../lib" 2>/dev/null || echo 6)
 fi
-case "$jobs" in ''|*[!0-9]*|0) echo "FAIL TEST_VENDOR_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2;; esac
+if ! [[ "$jobs" =~ ^0*([1-9][0-9]*)$ ]]; then
+  echo "FAIL TEST_VENDOR_JOBS must be a whole number of 1 or more, got [$jobs]"; exit 2
+fi
+jobs=${BASH_REMATCH[1]}   # decimal, without padding, including in each worker's k/n selector
 if [ $# -gt 0 ] || [ "$jobs" = 1 ]; then
   python3 "$(dirname "$0")/test_vendor.py" "$B" "$T" "$@"; exit $?
 fi
@@ -91,16 +94,20 @@ for k in $(seq "$jobs"); do
   W="$T/slice-$k"; mkdir -p "$W"
   (
     T="$W"; export HOME="$W/home" REGATTA_CONFIG="$W/config" CODEX_HOME="$W/codex" PYTHONPYCACHEPREFIX="$W/pycache"
-    # slice k of this run's part: every (parts x slices)-th case, so the slices of part OK are that part's cases once each
-    export TEST_VENDOR_PART="$((OK + ON * (k - 1)))/$((ON * jobs))"
+    # Worker count depends on CPU quota. It must never change a job's membership.
+    export TEST_VENDOR_SLICE="$k/$jobs"
     mkdir -p "$HOME" "$(cfg_own wharf-runs)"
     echo off > "$(cfg_own wharf-runs/hosts-sample)"   # as above, per slice
     rc=0; sh -c 'echo $$ > "$1/pid"; shift; exec "$@"' sh "$W" python3 "$D/test_vendor.py" "$B" "$W" 2>&1 || rc=$?
     echo "$rc" > "$W/rc"
-  ) | sed -u "s/^/[$k] /" &
+  ) | if [ -n "${TEST_VENDOR_LIST:-}" ]; then
+    # a list is read, not watched: macOS's sed -u writes a line in pieces, so six at once on one pipe join two ids
+    exec sed "s/^/[$k] /" > "$W/list"
+  else exec sed -u "s/^/[$k] /"; fi &
   pids+=($!)
 done
 wait
+[ -z "${TEST_VENDOR_LIST:-}" ] || for k in $(seq "$jobs"); do cat "$T/slice-$k/list"; done
 r=0; failed=""
 for k in $(seq "$jobs"); do [ "$(cat "$T/slice-$k/rc" 2>/dev/null)" = 0 ] || { r=1; failed="$failed $k"; }; done
 [ "$r" = 0 ] && echo "test_vendor: part $OK of $ON, $jobs slices, all passed" || echo "FAIL test_vendor: slice(s)$failed of $jobs failed (lines [k] above)"

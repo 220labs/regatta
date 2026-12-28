@@ -544,7 +544,7 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     # hosted ubuntu-latest: keel's suite runs about 10 minutes, wharf-runs' Linux scripts about as long, so 50, its
-    # step 40; the self-hosted check-linux.yml and nightly-linux take 70, their step 60 (queue-halves); the four
+    # step 40; the self-hosted check-linux.yml and nightly-linux take 70, their step 60 (queue-halves); the five
     # queue jobs take 120, their step 110, everywhere (rabbit-holes S8: the queue suites ran 86 min in one job on Linux)
     timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 50 }}
     strategy:
@@ -706,7 +706,7 @@ jobs:
     name: nightly-linux (${{ matrix.id }})
     needs: nightly-plan
     runs-on: ${{ fromJSON(matrix.runs_on || vars.CI_LINUX_RUNS_ON || '"ubuntu-latest"') }}
-    # check-linux.yml's suite job's: 70, its step 60 (queue-halves, 2026-12-02), the four queue jobs 120 and 110
+    # check-linux.yml's suite job's: 70, its step 60 (queue-halves, 2026-12-02), the five queue jobs 120 and 110
     timeout-minutes: ${{ startsWith(matrix.id, 'wharf-runs-queue') && 120 || 70 }}
     strategy:
       fail-fast: false
