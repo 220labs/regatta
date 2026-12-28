@@ -3211,8 +3211,7 @@ if lines and lines[0].strip() == "---":
 # landed.py did not read them
 read_afters() {
   local bw b
-  bw=$(git -C "$1" show "$2" 2>/dev/null | sed -nE 's/^[[:space:]*-]*[Aa]fter[*]*:[*]*[[:space:]]+(.*)$/\1/p' \
-       | python3 "$here/bin/landed.py" brief-afters "$repo") || return 1
+  bw=$(git -C "$1" show "$2" 2>/dev/null | python3 "$here/bin/landed.py" brief-afters "$repo" --brief) || return 1
   while read -r b; do
     [ -n "$b" ] || continue
     brief_named+=("$b")   # every name the brief gives, typed too: the raise counts none of them as a flag

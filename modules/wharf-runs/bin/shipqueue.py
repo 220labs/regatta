@@ -110,6 +110,10 @@ tips_of, STEP_LINE = shipforeign.tips_of, shipforeign.STEP_LINE
 plan_lines, carry_notes, own_lines = shipforeign.plan_lines, shipforeign.carry_notes, shipforeign.own_lines
 ship_sizes, ship_why, topo = blueprintlib.ship_sizes, blueprintlib.ship_why, blueprintlib.topo
 branch_groups, hold, apply_picks = blueprintlib.branch_groups, blueprintlib.hold, blueprintlib.apply_picks
+branch_vertices, hold_group = blueprintlib.branch_vertices, blueprintlib.hold_group
+propagate_group_hold, dedup_branches = blueprintlib.propagate_group_hold, blueprintlib.dedup_branches
+siblings_of, hold_siblings = blueprintlib.siblings_of, blueprintlib.hold_siblings
+brief_text = shipforeign.brief_text
 
 KEEL = Path(os.environ.get("SHIP_KEEL") or HERE.parent.parent / "keel" / "bin" / "keel")
 TOPIC_MAX = 40   # pickup's TOPIC_RE: 3–40 characters of a-z, 0-9 and -
@@ -1679,8 +1683,11 @@ def far_fit(repo: Path, main: str, rel: str, text: str, rows: list, let: Optiona
 
 
 def resolve_waits(repo, main, slug, rows, by_id, items, rel="", fit=None):
-    """Each row's waits, in the doc's order of dependence: a held predecessor holds its dependents. FIT may hold a row
-    once its own waits are known, before any row after it is judged."""
+    """Each row's waits, in the doc's order of dependence: shared branches collapse to one vertex (branch_groups),
+    joining external waits, dropping internal sibling waits while keeping direct self-waits, and propagating leader
+    holds, state, and cycles across members. Each foreign build has build_waits of its own, joined from every step it
+    builds, whichever return each has, before the first of them puts it; what holds one of those steps holds the build,
+    and a build waiting on its unfinished return group is a cycle. FIT may hold a row once its own waits are known."""
     docs = {}
 
     def own_doc(m):
@@ -1690,57 +1697,86 @@ def resolve_waits(repo, main, slug, rows, by_id, items, rel="", fit=None):
         o = set_doc(repo, main, rel, d, docs) if rel else None
         return o[0] == rel if o else d in (slug, "entry")
 
+    site, vertices = blueprintlib.build_site, branch_vertices(rows)
     resolved, guard = set(), 0
     while len(resolved) < len(rows) and guard <= len(rows):
         guard += 1
-        for row in rows:
-            if row["id"] in resolved:
+        for group in vertices:
+            leader = group[0]
+            if leader["id"] in resolved:
                 continue
-            refs_s = [AFTER_RE.match(t.strip()) for t in row["after"]]
-            # a same-doc qualified form (`<slug> S3`, an `entry` naming this doc) defers the row as a bare S3 does, as the
-            # loop below reads it (the fix round's build review: the dry run showed a step put that the pass held)
-            pend = [m.group("id") + m.group("n") for m in refs_s if m and m.group("id") == "S" and own_doc(m)]
-            if any(p in by_id and p not in resolved and p != row["id"] for p in pend):
+            member_ids = {m["id"] for m in group}
+            builds = {site(m): {} for m in group if site(m) and m.get("build_state") in shipforeign.TO_PUT}
+            mates = {b: {r["id"] for r in rows if site(r) == b} for b in builds}
+            others = [r for r in rows if site(r) in builds and r["id"] not in member_ids]   # of these builds, by another return
+            refs_per = [(m, [AFTER_RE.match(t.strip()) for t in m["after"]]) for m in group + others]
+            # a same-doc qualified form (`<slug> S3`, an `entry` naming this doc) defers the vertex as a bare S3 does;
+            # waits on other members of the same shared branch are internal and never defer resolution
+            pend = [mr.group("id") + mr.group("n") for m, refs_s in refs_per
+                    for mr in refs_s if mr and mr.group("id") == "S" and own_doc(mr)
+                    and (m["id"] in member_ids or mr.group("id") + mr.group("n") not in mates[site(m)])]
+            if any(p in by_id and p not in resolved and p not in member_ids for p in pend):
                 continue
-            resolved.add(row["id"])
-            if row["state"] == "done":
+            resolved.update(member_ids)
+            if len(group) == 1 and leader["state"] == "done":
                 continue
-            for t, m in zip(row["after"], refs_s):
-                if not m:
-                    hold(row, "after: %s does not read" % t)
-                    continue
-                tid = m.group("id") + m.group("n")
-                if m.group("id") == "G":
-                    continue   # a goal is no hold, as keel_derive reads it
-                o = set_doc(repo, main, rel, m.group("doc"), docs) if m.group("doc") and rel else None
-                if o and o[0] == rel:
-                    o = None   # `entry` naming this very doc: its own ids
-                if m.group("doc") and (o or (m.group("doc") not in (slug, "entry"))):
-                    o = o or other_doc(repo, main, m.group("doc"), docs)
-                    st = next((x.get("status") for x in (o[1].get("steps") or []) if x["id"] == tid), None) if o else None
-                    if m.group("id") == "D":
-                        it = next((x for x in (o[1].get("items") or []) if x["id"] == tid), None) if o else None
+            unqueued = blueprintlib._unqueued(group)
+            propagate_group_hold(group, unqueued)
+            waits, seen_waits = [], set()
+            for member, refs_s in refs_per:
+                b = site(member)
+                for t, m in zip(member["after"], refs_s):
+                    if not m:
+                        hold_group(group, "after: %s does not read" % t, unqueued)
+                        continue
+                    tid = m.group("id") + m.group("n")
+                    if m.group("id") == "G":
+                        continue   # a goal is no hold, as keel_derive reads it
+                    if not own_doc(m):
+                        o = (set_doc(repo, main, rel, m.group("doc"), docs) if rel else None) or other_doc(repo, main, m.group("doc"), docs)
+                        st = next((x.get("status") for x in (o[1].get("steps") or []) if x["id"] == tid), None) if o else None
+                        if m.group("id") == "D":
+                            it = next((x for x in (o[1].get("items") or []) if x["id"] == tid), None) if o else None
+                            if not (it and it.get("answered") and not it.get("reopened")):
+                                hold_group(group, "waits on %s, not answered" % t, unqueued)
+                        elif st not in DONE:
+                            hold_group(group, "waits on %s (%s)" % (
+                                t, st or ("no such doc on origin/%s" % main if not o else "no such step")), unqueued)
+                    elif m.group("id") == "D":
+                        it = items.get(tid)
                         if not (it and it.get("answered") and not it.get("reopened")):
-                            hold(row, "waits on %s, not answered" % t)
-                    elif st not in DONE:
-                        hold(row, "waits on %s (%s)" % (t, st or ("no such doc on origin/%s" % main if not o else "no such step")))
-                elif m.group("id") == "D":
-                    it = items.get(tid)
-                    if not (it and it.get("answered") and not it.get("reopened")):
-                        hold(row, "waits on %s, not answered" % tid)
-                else:
-                    p = by_id.get(tid)
-                    if p is None or tid == row["id"]:
-                        hold(row, "after: %s is no step of the doc" % tid)
-                    elif p["state"] == "held":
-                        hold(row, "waits on %s, held" % tid)
-                    elif p["state"] != "done":
-                        row["waits"].append((tid, p["branch"]))
+                            hold_group(group, "waits on %s, not answered" % tid, unqueued)
+                    else:
+                        p = by_id.get(tid)
+                        if b in builds and p and tid not in mates[b] and p["state"] != "done":
+                            builds[b][tid] = p["branch"]
+                            if tid in member_ids:
+                                hold_group(group, "%s build/return cycle: waits on %s on its return branch" % (member["id"], tid), unqueued)
+                        if tid in member_ids and tid != member["id"]:
+                            continue   # internal to the return branch, but not to a separate foreign build
+                        if p is None or tid == member["id"]:
+                            hold_group(group, "after: %s is no step of the doc" % tid, unqueued)
+                        elif p["state"] == "held":
+                            hold_group(group, "waits on %s, held" % tid, unqueued)
+                        elif p["state"] != "done" and member["id"] in member_ids:
+                            key = ("b", p["branch"]) if p["state"] != "seed" and p["branch"] and not p.get("back_queued") else ("id", tid)
+                            if key not in seen_waits:
+                                seen_waits.add(key)
+                                waits.append((tid, p["branch"]))
+            for member in group:
+                member["waits"] = list(waits)
+                if site(member) in builds:
+                    member["build_waits"] = list(builds[site(member)].items())
             if fit:
-                fit(row)
-    for row in rows:
-        if row["id"] not in resolved:
-            hold(row, "a cycle in after:")
+                for member in group:
+                    fit(member)
+            propagate_group_hold(group, unqueued)
+    for group in vertices:
+        if group[0]["id"] not in resolved:
+            unqueued = blueprintlib._unqueued(group)
+            propagate_group_hold(group, unqueued)
+            hold_group(group, "a cycle in after:", unqueued)
+    blueprintlib.carry_holds(rows, vertices, shipforeign.TO_PUT)
 
 
 AFTER_LINE = re.compile(r"^[\s*-]*[Aa]fter\**:\**\s+(?P<names>.*)$")
@@ -1772,7 +1808,43 @@ def ensure_pushed(top, row, failed):
     return True
 
 
-def refresh_after(top, row, pickup, failed):
+def _branch_brief(top: Path, branch: str) -> str:
+    """Newest own-topic brief text on BRANCH (local or origin), or ""."""
+    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", branch.rsplit("/", 1)[-1])
+    texts = None
+    for ref in tips_of(top, branch):
+        texts = briefs_at(top, ref, topic)
+        if texts is not None:
+            break
+    return (texts or [""])[-1]
+
+
+def _steps_line_ids(text: str, rel: Optional[str]) -> set:
+    """Step ids of REL named on unfenced `Steps:` lines of TEXT."""
+    ids = set()
+    for m in re.finditer(r"^Steps:\s*(?P<ids>S\d+(?:\s*,\s*S\d+)*)\s+(?:of|in)\s+[`<]?(?P<doc>[^`>\s]+)",
+                         own_lines(text), re.M):
+        if not rel or _doc_is(m.group("doc").rstrip(".,;:)`>"), rel):
+            ids.update(re.split(r"\s*,\s*", m.group("ids")))
+    return ids
+
+
+def _refresh_group_ids(top: Path, row: dict, rows: list, groups: dict, rel: str) -> set:
+    """Step ids whose `Ship:` line refresh_after may rewrite for ROW: every step sharing ROW's branch
+    (excluding foreign siblings when ROW is local), plus `done` step ids of REL when the branch's unfenced
+    `Steps:` line for REL names one of them."""
+    all_far = bool(row.get("project") or row.get("far"))
+    ids = {m["id"] for m in groups.get(row.get("branch"), (row,))
+           if all_far or (not m.get("project") and not m.get("far"))}
+    ids.add(row["id"].split()[0])
+    done_ids = {x["id"] for x in rows if x.get("state") == "done"}
+    if done_ids and row.get("branch") and not row.get("fresh"):
+        if _steps_line_ids(_branch_brief(top, row["branch"]), rel) & ids:
+            ids |= done_ids
+    return ids
+
+
+def refresh_after(top, row, pickup, failed, group_ids=None, rel=None):
     """Before a seed made on an earlier run is put again, its brief's After: line made the plan's: dispatch merges that
     line with the typed --after at every put and fire, so a predecessor seeded anew under another name (its old seed
     archived) left the step waiting on a gone branch for good (round 5 of the landing review, its pick A). The newest
@@ -1780,32 +1852,22 @@ def refresh_after(top, row, pickup, failed):
     refreshed, False (said in FAILED) when it could not be."""
     if row.get("fresh"):
         return True
-    topic = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", row["branch"].rsplit("/", 1)[-1])
-    texts = None
-    for ref in tips_of(top, row["branch"]):
-        texts = briefs_at(top, ref, topic)
-        if texts is not None:
-            break
-    text = (texts or [""])[-1]
+    text = _branch_brief(top, row["branch"])
     ship = brief_ship(text)
-    if not ship or ship[1] != row["id"].split()[0]:   # `S3 build`: queue_far's name for a step's build elsewhere
-        return True   # no ship brief of this step: a brief written another road is never rewritten here
+    allowed = set(group_ids) if group_ids is not None else {row["id"].split()[0]}
+    if not ship or ship[1] not in allowed or (rel and not _doc_is(ship[0], rel)):
+        return True   # no matching ship brief of this step/group: a brief written another road is never rewritten here
+    if not row.get("project") and not row.get("far") and returns(text):
+        return True   # a return brief's Built in:/After: belongs to its foreign build, never overwritten by a local owner
 
-    want = [b for _, b in row["waits"]]
-    lines = text.splitlines()
-    at = [i for i, l in enumerate(lines) if AFTER_LINE.match(l)]
-    have = landed.brief_afters("\n".join(AFTER_LINE.match(lines[i]).group("names") for i in at), str(top)) if at else []
-    if row.get("doc_repo"):   # a build elsewhere: the plan names branches of the doc's repo alone, any other wait is its author's
-        want += [n for n in have if not n.startswith(row["doc_repo"] + ":")]
-    if sorted(set(have)) == sorted(set(want)):
+    rewritten = shipforeign.rewrite_after_text(
+        text, dedup_branches(row["waits"]), row.get("doc_repo"), top, AFTER_LINE, SHIP_RE)
+    if rewritten is None:
         return True
-    new = [l for i, l in enumerate(lines) if i not in at]
-    if want:
-        k = next((i + 1 for i, l in enumerate(new) if SHIP_RE.match(l)), len(new))
-        new.insert(k, "After: %s" % ", ".join(want))
+    body, want = rewritten
     try:
         p = subprocess.run([str(pickup), "brief", row["branch"], "--text", "-", "--repo", str(top), "--no-route"],
-                           input="\n".join(new) + "\n", capture_output=True, text=True, timeout=300)
+                           input=body, capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as e:
         failed.append("%s: its brief's After: line could not be refreshed — %s" % (row["id"], e))
         return False
@@ -1817,33 +1879,6 @@ def refresh_after(top, row, pickup, failed):
         return False
     print("%s briefed %s: After: %s" % (row["id"], row["branch"], ", ".join(want) or "(none)"))
     return True
-
-
-def brief_text(head, row):
-    rel, main = head["doc"], head["main"]
-    lines = [
-        "# %s %s — %s (a step of a queued ship)" % (head["slug"], row["id"], row["what"]),
-        "Task: build %s of %s (%s) as its entry in the doc's Action plan reads when this run starts." % (row["id"], rel, row["what"]),
-    ]
-    if row["tier"]:
-        lines.append("Tier: %s" % row["tier"])
-    lines += [
-        "Steps: %s of %s" % (row["id"], rel),
-        "Ship: %s %s (queued whole by dispatch --ship on %s: each later step not held then waits on the queue already)"
-        % (rel, row["id"], datetime.date.today().isoformat()),
-    ]
-    if row["waits"]:
-        lines.append("After: %s" % ", ".join(b for _, b in row["waits"]))
-    lines += [
-        "Start here: the step's entry under the doc's Action plan (`git show origin/%s:%s`): its sub-bullets, each "
-        "`carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the "
-        "doc is the step's text." % (main, rel),
-        "Done means: what the entry names is built, its cases pass, the project's check is green, and %s is marked "
-        "done in %s." % (row["id"], rel),
-        "Not this: another step of %s (each is its own entry, or held until `dispatch --ship` is run again); "
-        "`dispatch --next` for a later step." % rel,
-    ]
-    return "\n".join(lines) + "\n"
 
 
 def proves_build(root: Path, name: str, topic: str, word: tuple) -> bool:
@@ -2089,6 +2124,7 @@ def cmd_queue(a):
     if typed:
         write_picks(top, rel, head["picks"], head["picks_sha"], head["picks_remote"])
     # seeds in the order of dependence (plan's rows hold the doc's order, and a wait names an earlier-resolved row)
+    groups = branch_groups(rows)
     order = topo(rows)
     failed = []
     # one pass in the order of dependence, each step seeded (where it must be) and put before any step after it, so
@@ -2096,24 +2132,30 @@ def cmd_queue(a):
     for r in order:
         if r["state"] not in ("seed", "put"):
             continue
-        r["waits"] = [(i, by(rows, i)["branch"]) for i, _ in r["waits"]]   # a predecessor seeded above has its real name
-        # a branch a held row holds is held for every step it names (one brief's two steps: the build review's round 1)
-        held_b = {x["branch"]: x for x in rows if x["state"] == "held" and x.get("branch")}
-        bad = [(i, b) for i, b in r["waits"] if not b or by(rows, i)["state"] == "held" or b in held_b]
+        sibs = siblings_of(rows, r, groups)
+        for key in ("waits", "build_waits"):
+            if key in r:
+                r[key] = [(i, by(rows, i)["branch"]) for i, _ in r[key]]   # a predecessor seeded above has its real name
+        bad = [(i, b) for i, b in blueprintlib.needs(r) if not b or by(rows, i)["state"] == "held"]
         if bad:
-            # the predecessor named with its own reason (or its branch's holder's): a refused put keeps its branch, and
-            # is no failed seed
-            i, b = bad[0]
-            src = by(rows, i) if by(rows, i)["state"] == "held" or b not in held_b else held_b[b]
+            # the predecessor named with its own reason: a refused put keeps its branch, and is no failed seed
+            i, _ = bad[0]
+            src = by(rows, i)
             why = "waits on %s, held: %s" % (i, src.get("why") or "its seed failed")
             if r["state"] == "put":   # its seed is there already: said, so the owner sees what stays off
                 failed.append("%s: not queued — %s" % (r["id"], why))
             r["state"], r["why"], r["branch"] = "held", why, (r["branch"] if r["state"] == "put" else None)
-            continue
-        if r.get("project"):
-            queue_far(top, head, r, dispatch, pickup, failed, size_why)
+        elif r.get("project"):
+            extra = r["waits"] if (not r.get("back_queued")
+                                   and any(m is not r and not m.get("project") and not m.get("far")
+                                           for m in groups.get(r.get("branch"), ()))) else ()
+            gids = _refresh_group_ids(top, r, rows, groups, head["doc"]) if not r.get("back_queued") else None
+            kw = {k: v for k, v in (("extra_waits", extra), ("group_ids", gids if gids and len(gids) > 1 else None)) if v}
+            queue_far(top, head, r, dispatch, pickup, failed, size_why, **kw)
         elif r["state"] == "put" or _seed_row(top, head, r, dispatch, pickup, failed):
-            put_seeded(top, r, dispatch, pickup, failed, size_why, head["doc"])
+            gids = _refresh_group_ids(top, r, rows, groups, head["doc"])
+            put_seeded(top, r, dispatch, pickup, failed, size_why, head["doc"], group_ids=gids)
+        hold_siblings(r, sibs)
     for f in failed:
         print("⚠ " + f, file=sys.stderr)
     if failed:
@@ -2123,11 +2165,11 @@ def cmd_queue(a):
     return 1 if failed else 0
 
 
-def put_seeded(top, r, dispatch, pickup, failed, size_why, doc):
+def put_seeded(top, r, dispatch, pickup, failed, size_why, doc, group_ids=None):
     """Row R, seeded, put on the queue: its branch on origin first, its brief's After: line the plan's."""
     if not ensure_pushed(top, r, failed):
         return
-    if not refresh_after(top, r, pickup, failed):
+    if not refresh_after(top, r, pickup, failed, group_ids=group_ids, rel=doc):
         r["state"], r["why"] = "held", "its brief's After: line could not be refreshed"
         return
     put_row(top, r, dispatch, failed, size_why=size_why, doc=doc)
@@ -2156,19 +2198,24 @@ def far_refused(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path) ->
 
 def dry_refused(top: Path, head: dict, rows: list, dispatch: Path, pickup: Path) -> None:
     """What the real run would meet at far_refused, held in the dry run's ROWS, and the steps behind it (R17)."""
-    refused = False
+    groups, refused = branch_groups(rows), False
     for r in topo(rows):
-        behind = refused and next((i for i, _ in r["waits"] if by(rows, i)["state"] == "held"), None)
-        if r["state"] in ("seed", "put") and behind:
+        if r["state"] not in ("seed", "put"):
+            continue
+        sibs = siblings_of(rows, r, groups)
+        behind = refused and next((i for i, _ in blueprintlib.needs(r) if by(rows, i)["state"] == "held"), None)
+        if behind:
             hold(r, "waits on %s, held" % behind)
         elif r["state"] == "seed" and r.get("build_state") in shipforeign.TO_PUT:
             no = far_refused(top, head, r, dispatch, pickup)
             if no:
                 hold(r, no[0])
                 refused = True
+        hold_siblings(r, sibs)
 
 
-def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, failed: list, size_why: Optional[str]) -> None:
+def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, failed: list,
+              size_why: Optional[str], extra_waits: Iterable = (), group_ids: Optional[set] = None) -> None:
     """Row R, a step built in another project (R7): its build seeded there, its return seeded here, both on origin, then the
     build put and the return put, waiting on that build alone; what an earlier run left done is passed over. So no build runs
     without the `Built in:` line that records it, and what fails holds the row, and its dependents with it."""
@@ -2179,7 +2226,8 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
         r["state"], r["why"], r["branch"] = "held", why, back and back["branch"]
     fresh = r["state"] == "seed" and r["build_state"] in shipforeign.UNBUILT
     if fresh or r["build_state"] == "seed":
-        build = dict(r, id=sid + " build", doc_repo=top.name, waits=[(i, "%s:%s" % (top.name, b)) for i, b in r["waits"]],
+        build = dict(r, id=sid + " build", doc_repo=top.name,
+                     waits=[(i, "%s:%s" % (top.name, b)) for i, b in r.get("build_waits", r["waits"])],
                      **({} if fresh else {"state": "put", "branch": r["build"]}))
         no = far_refused(top, head, r, dispatch, pickup) if r["state"] == "seed" else None
         if no:   # the build would stand alone
@@ -2197,7 +2245,12 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
         r["build"] = build["branch"]
         build = build if seeded else None   # another host's run queued it in the meantime
     word = "%s:%s" % (root.name, r["build"])
-    back = dict(r, waits=[(sid + " build", word)], **({"state": "queued"} if r.get("back_queued") else {}))
+    seen_b, back_waits = {word}, [(sid + " build", word)]
+    for i, b in extra_waits:
+        if b and b not in seen_b:
+            seen_b.add(b)
+            back_waits.append((i, b))
+    back = dict(r, waits=back_waits, **({"state": "queued"} if r.get("back_queued") else {}))
     if r["state"] == "seed":
         seeded = _seed_row(top, head, back, dispatch, pickup, failed, shipforeign.return_brief(head, r, root.name, r["build"]))
         if back["branch"] and not back.get("fresh"):   # a second host's, made at once, on the queue already or not
@@ -2212,7 +2265,9 @@ def queue_far(top: Path, head: dict, r: dict, dispatch: Path, pickup: Path, fail
     pair = [(at, row) for at, row in ((root, build), (top, back)) if row and row["state"] != "queued"]
     if all([ensure_pushed(at, row, failed) for at, row in pair]):   # both, before either is put
         for at, row in pair:
-            put_seeded(at, row, dispatch, pickup, failed, size_why, head["doc"] if row is back else "%s:%s" % (top.name, head["doc"]))
+            put_seeded(at, row, dispatch, pickup, failed, size_why,
+                       head["doc"] if row is back else "%s:%s" % (top.name, head["doc"]),
+                       group_ids=group_ids if row is back else None)
             if row["state"] == "held":
                 break
     if build and build["state"] == "held":
@@ -2228,7 +2283,7 @@ def put_row(top, r, dispatch, failed, size_why=None, doc=""):
     that entry (ship-queue's fix round, logbook #1323). A refused put holds the row, its branch kept: its dependents
     read it held and stay off the queue (the landing review)."""
     cmd = [str(dispatch), r["branch"], "--repo", str(top)]
-    for _, b in r["waits"]:
+    for b in dedup_branches(r["waits"]):
         cmd += ["--after", b]
     if size_why:
         cmd += ["--size-why", size_why]

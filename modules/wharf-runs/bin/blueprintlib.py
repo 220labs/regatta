@@ -72,6 +72,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Optional
 
 try:   # bin/pickup's TOPIC_RE, one file for every reader (lib/topicname.py). Loaded by path from helm's sendlib,
     import topicname   # this module finds its lib/ appended, never first, so it shadows none of the loader's own
@@ -1329,6 +1330,72 @@ def branch_groups(rows: list) -> dict:
     return groups
 
 
+def branch_vertices(rows: list) -> list:
+    """Partition ROWS into shared-branch groups (branch_groups) and singletons, in ROWS order."""
+    groups = branch_groups(rows)
+    vertices, seen = [], set()
+    for row in rows:
+        b = row.get("branch")
+        if b and row.get("state") not in ("done", "seed"):
+            if b not in seen:
+                seen.add(b)
+                vertices.append(groups[b])
+        else:
+            vertices.append([row])
+    return vertices
+
+
+def hold_group(group: list, why: str, unqueued: bool) -> None:
+    """Hold every member of a shared-branch vertex: unqueued (`put`) groups hold all `put`/`queued` members
+    atomically while preserving `branch`; queued/live groups and singletons use hold()."""
+    for m in group:
+        if unqueued and m["state"] in ("put", "queued"):
+            m["state"], m["why"] = "held", why
+        else:
+            hold(m, why)
+
+
+def propagate_group_hold(group: list, unqueued: bool) -> None:
+    """Propagate an already-held owner (or held member of an unqueued group) onto remaining `put`/`queued` members."""
+    leader = group[0]
+    if unqueued:
+        held_m = next((m for m in group if m["state"] == "held"), None)
+        if held_m is not None:
+            why = held_m["why"] or "built on %s's branch" % leader["id"]
+            for m in group:
+                if m["state"] in ("put", "queued"):
+                    m["state"], m["why"] = "held", why
+    elif leader["state"] == "held" and not leader.get("back_queued"):
+        why = leader["why"] or "built on %s's branch" % leader["id"]
+        for m in group[1:]:
+            if m["state"] in ("put", "queued"):
+                m["state"], m["why"] = "held", why
+
+
+def dedup_branches(waits: list) -> list:
+    """Unique non-empty branch names from a row's `waits` pairs, preserving order."""
+    return list(dict.fromkeys(b for _, b in waits if b))
+
+
+def siblings_of(rows: list, r: dict, groups: dict) -> list:
+    """Synthetic siblings of R in cmd_queue that must be held if R ends held (never for `back_queued` rows)."""
+    if r.get("back_queued"):
+        return []
+    if r["state"] == "put":
+        return [m for m in groups.get(r.get("branch"), ()) if m is not r]
+    return [m for m in rows if m is not r and m["state"] == "queued"
+            and m.get("why") == "built on %s's branch" % r["id"]]
+
+
+def hold_siblings(r: dict, sibs: list) -> None:
+    """Propagate an owner's runtime hold onto its synthetic `put`/`queued` siblings."""
+    if r["state"] == "held" and sibs:
+        why = r["why"] or "built on %s's branch" % r["id"]
+        for sib in sibs:
+            if sib["state"] in ("put", "queued"):
+                sib["state"], sib["why"] = "held", why
+
+
 def _unqueued(group: list) -> bool:
     """A branch this run puts itself. A `back_queued` row is `put` for its build in another project alone: its branch here
     is on the queue."""
@@ -1445,15 +1512,63 @@ def ship_why(rows, entries, rname, rel):
     return sized_stamp(whys[0], set().union(*(sized_keys(w, rel) for w in whys)), rel) if whys else ""
 
 
+def needs(row: dict) -> list:
+    """What ROW waits on, its own `waits` first: its build in another project may wait on more, for a step it shares that
+    build with (resolve_waits)."""
+    return [*row["waits"], *(w for w in row.get("build_waits", ()) if w not in row["waits"])]
+
+
+def build_site(row: dict) -> Optional[tuple]:
+    """The build in another project ROW's step is part of, (project, branch), else None."""
+    return (row["project"], row["build"]) if row.get("project") and row.get("build") and row["state"] != "done" else None
+
+
+def carry_holds(rows: list, vertices: list, to_put: tuple) -> None:
+    """resolve_waits' last pass: a step held after its build was judged (its size, say, or a skip under a return already
+    queued) holds each step whose put would send that build, then their branch siblings and whatever waits on them, until
+    no more is held. TO_PUT: the build states a ship puts. Queued and live work is left as it is."""
+    before = None
+    while before != (now := [r["state"] for r in rows]):
+        before = now
+        for group in vertices:
+            for row in group:
+                site = build_site(row) if row.get("build_state") in to_put else None
+                mate = next((r for r in rows if site and r["state"] == "held" and build_site(r) == site), None)
+                gone = next((r["id"] for i, _ in needs(row) for r in rows if r["id"] == i and r["state"] == "held"), None)
+                if row["state"] in ("seed", "put") and (mate or gone):
+                    hold(row, "its build is %s's too, held: %s" % (mate["id"], mate["why"]) if mate else "waits on %s, held" % gone)
+            propagate_group_hold(group, _unqueued(group))
+
+
 def topo(rows: list) -> list:
-    """A ship's ROWS in the order of dependence, by their `waits`."""
+    """A ship's ROWS in the order of dependence, by what each needs, with shared-branch owners before
+    their synthetic siblings and any row waiting on a member ordered after its owner."""
+    groups = branch_groups(rows)
+    owner = {m["id"]: g[0]["id"] for g in groups.values() for m in g}
+    all_ids = {x["id"] for x in rows}
+
+    def deps(r: dict) -> set:
+        rid = r["id"]
+        my_lead = owner.get(rid, rid)
+        need = set()
+        for i, _ in needs(r):
+            if i not in all_ids:
+                continue
+            target_lead = owner.get(i, i)
+            if target_lead != my_lead:
+                need.add(target_lead)
+                need.add(i)
+        if my_lead != rid:
+            need.add(my_lead)
+        return need
+
     done, out = set(), []
     while len(out) < len(rows):
         moved = False
         for r in rows:
             if r["id"] in done:
                 continue
-            if all(i in done or i not in {x["id"] for x in rows} for i, _ in r["waits"]):
+            if all(d in done for d in deps(r)):
                 done.add(r["id"])
                 out.append(r)
                 moved = True

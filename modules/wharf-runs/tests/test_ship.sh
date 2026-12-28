@@ -2513,6 +2513,672 @@ print("  ok   unstamped-landed done+wip sibling, seed/branch collision isolation
 PY
 check "$?" "0" "shared-branch plan grouping matrix (S5)"
 
+echo "shared-branch waits, topo order, owner failure propagation and refresh_after (S6)"
+python3 "$(dirname "$0")/test_brief_afters.py"
+check "$?" "0" "refreshed briefs through dispatch's real After: reader"
+python3 "$(dirname "$0")/test_ship_build_waits.py"
+check "$?" "0" "foreign build waits stay separate from shared returns"
+python3 - "$B" "$T" <<'PY'
+import subprocess, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import shipqueue as q
+
+root = Path(sys.argv[2]) / "s6-waits"
+root.mkdir()
+dispatch = root / "dispatch"
+dispatch.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"entries": []}\'\n')
+dispatch.chmod(0o755)
+rel = "docs/s6-2026-12-22.md"
+by = q.by
+
+def g(where, *args):
+    r = subprocess.run(["git", "-C", str(where), *args], text=True, capture_output=True)
+    assert r.returncode == 0, (args, r.stderr)
+    return r.stdout.strip()
+
+def make_repo(name, body):
+    far, repo = root / (name + ".git"), root / name
+    g(root, "init", "-q", "--bare", str(far))
+    g(root, "clone", "-q", str(far), str(repo))
+    (repo / "docs/handoff").mkdir(parents=True)
+    (repo / rel).write_text(body)
+    g(repo, "add", ".")
+    g(repo, "commit", "-qm", "init")
+    g(repo, "push", "-q", "origin", "main")
+    return repo, far
+
+def make_branch(repo, topic, brief, day="2026-12-22", push=True):
+    name = "claude/h/%s-%s" % (day, topic)
+    g(repo, "checkout", "-q", "-b", name, "main")
+    (repo / "docs/handoff").mkdir(parents=True, exist_ok=True)
+    (repo / ("docs/handoff/%s-%s.md" % (day, topic))).write_text(brief)
+    g(repo, "add", ".")
+    g(repo, "commit", "-qm", "Seed: " + topic)
+    if push:
+        g(repo, "push", "-q", "origin", name)
+    g(repo, "checkout", "-q", "main")
+    return name
+
+def rw(rows, items=None, slug="s6", fit=None):
+    q.resolve_waits(None, "main", slug, rows, {r["id"]: r for r in rows}, items or {}, "", fit=fit)
+    return rows
+
+def mk(sid, state, after=(), branch=None, why="", **extra):
+    return {"id": sid, "state": state, "after": list(after), "branch": branch, "waits": [], "why": why, **extra}
+
+# 1. Internal waits (bare, qualified, reciprocal) dropped; external waits joined & deduplicated; direct self-wait held.
+sh = "claude/h/2026-12-22-shared"
+rows = rw([
+    mk("S0", "seed", branch="claude/h/2026-12-22-s0"),
+    mk("S4", "seed", branch="claude/h/2026-12-22-s4"),
+    mk("S1", "put", ["S0"], sh),
+    mk("S2", "queued", ["S1", "s6 S1", "S4", "S0"], sh, "built on S1's branch"),
+    mk("S3", "seed", ["S1", "S2"], "claude/h/2026-12-22-s3"),
+])
+assert by(rows, "S1")["state"] == "put" and by(rows, "S2")["state"] == "queued"
+assert by(rows, "S1")["waits"] == [("S0", "claude/h/2026-12-22-s0"), ("S4", "claude/h/2026-12-22-s4")]
+assert by(rows, "S2")["waits"] == by(rows, "S1")["waits"]
+assert by(rows, "S3")["waits"] == [("S1", sh)]   # shared-branch external wait deduplicated
+
+# Reciprocal internal waits resolve cleanly without a false cycle.
+rec = rw([mk("S1", "put", ["S2"], sh), mk("S2", "queued", ["S1"], sh, "built on S1's branch")])
+assert (by(rec, "S1")["state"], by(rec, "S2")["state"], by(rec, "S1")["waits"]) == ("put", "queued", [])
+
+# Direct self-wait on owner or sibling (bare and qualified) still holds the whole unqueued group.
+for after1, after2, want_id in ((["S1"], [], "S1"), ([], ["S2"], "S2"), ([], ["s6 S2"], "S2")):
+    sw = rw([mk("S1", "put", after1, sh), mk("S2", "queued", after2, sh, "built on S1's branch"),
+             mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3")])
+    assert by(sw, "S1")["state"] == "held" and by(sw, "S2")["state"] == "held"
+    assert ("after: %s is no step of the doc" % want_id) in by(sw, "S1")["why"]
+    assert by(sw, "S1")["branch"] == sh and by(sw, "S2")["branch"] == sh
+    assert by(sw, "S3")["state"] == "held" and "waits on S2, held" in by(sw, "S3")["why"]
+
+# External hold on sibling (unanswered D1) holds unqueued group & dependents, never cancels queued/live group.
+d_open = {"D1": {"id": "D1", "answered": False, "reopened": False}}
+hu = rw([mk("S1", "put", [], sh), mk("S2", "queued", ["D1"], sh, "built on S1's branch"),
+         mk("S3", "seed", ["S1"], "claude/h/2026-12-22-s3")], items=d_open)
+assert (by(hu, "S1")["state"], by(hu, "S2")["state"], by(hu, "S3")["state"]) == ("held", "held", "held")
+assert "waits on D1, not answered" in by(hu, "S1")["why"] and by(hu, "S2")["why"] == by(hu, "S1")["why"]
+for live_st in ("queued", "live"):
+    hl = rw([mk("S1", live_st, [], sh), mk("S2", live_st, ["D1"], sh, "built on S1's branch"),
+             mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3")], items=d_open)
+    assert (by(hl, "S1")["state"], by(hl, "S2")["state"], by(hl, "S3")["state"]) == (live_st, live_st, "seed")
+    assert "waits on D1, not answered" in by(hl, "S1")["why"]
+
+# 2. External cycle through a shared branch holds every member and the external vertex.
+cyc = rw([mk("S1", "put", [], sh), mk("S2", "queued", ["S3"], sh, "built on S1's branch"),
+          mk("S3", "seed", ["S1"], "claude/h/2026-12-22-s3")])
+assert [by(cyc, s)["state"] for s in ("S1", "S2", "S3")] == ["held", "held", "held"]
+assert all(by(cyc, s)["why"] == "a cycle in after:" for s in ("S1", "S2", "S3"))
+assert by(cyc, "S1")["branch"] == sh and by(cyc, "S2")["branch"] == sh and by(cyc, "S3")["branch"] is None
+
+# 3. Leader/owner holds (#1380): pre-held leader, fit() hold on owner, and back_queued preservation.
+ph = rw([mk("S1", "held", [], sh, "owner blocked"), mk("S2", "queued", [], sh, "built on S1's branch"),
+         mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3")])
+assert [by(ph, s)["state"] for s in ("S1", "S2", "S3")] == ["held", "held", "held"]
+assert by(ph, "S2")["why"] == "owner blocked"
+
+fh = rw([mk("S1", "put", [], sh), mk("S2", "queued", [], sh, "built on S1's branch"),
+         mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3")],
+        fit=lambda r: q.hold(r, "fit rejected") if r["id"] == "S1" else None)
+assert [by(fh, s)["state"] for s in ("S1", "S2", "S3")] == ["held", "held", "held"]
+assert by(fh, "S2")["why"] == "fit rejected"
+
+bq = rw([mk("S1", "held", [], sh, "--skip S1", back_queued=True),
+         mk("S2", "queued", [], sh, "built on S1's branch")])
+assert (by(bq, "S1")["state"], by(bq, "S2")["state"]) == ("held", "queued")
+
+# Pre-held non-back_queued leader in an after: cycle propagates its hold to synthetic queued siblings,
+# while a pre-held back_queued leader in an after: cycle leaves its already-queued sibling queued.
+ph_cyc = rw([mk("S1", "held", [], sh, "owner blocked"),
+             mk("S2", "queued", ["S3"], sh, "built on S1's branch"),
+             mk("S3", "seed", ["S1"], "claude/h/2026-12-22-s3")])
+assert [by(ph_cyc, s)["state"] for s in ("S1", "S2", "S3")] == ["held", "held", "held"]
+assert by(ph_cyc, "S1")["why"] == "owner blocked" and by(ph_cyc, "S2")["why"] == "owner blocked"
+assert by(ph_cyc, "S3")["why"] == "a cycle in after:"
+assert by(ph_cyc, "S1")["branch"] == sh and by(ph_cyc, "S2")["branch"] == sh and by(ph_cyc, "S3")["branch"] is None
+
+bq_cyc = rw([mk("S1", "held", [], sh, "--skip S1", back_queued=True),
+             mk("S2", "queued", ["S3"], sh, "built on S1's branch"),
+             mk("S3", "seed", ["S1"], "claude/h/2026-12-22-s3")])
+assert [by(bq_cyc, s)["state"] for s in ("S1", "S2", "S3")] == ["held", "queued", "held"]
+assert by(bq_cyc, "S1")["why"] == "--skip S1" and by(bq_cyc, "S2")["why"] == "built on S1's branch"
+assert by(bq_cyc, "S3")["why"] == "a cycle in after:"
+assert by(bq_cyc, "S1")["branch"] == sh and by(bq_cyc, "S2")["branch"] == sh and by(bq_cyc, "S3")["branch"] is None
+print("  ok   resolve_waits: internal drop, self-wait, external join/cycles, leader/fit holds and back_queued")
+
+# 4. Nonadjacent topo order: owner before synthetic sibling and before any dependent of a sibling.
+tr = [
+    mk("S1", "put", [], sh),
+    mk("S2", "seed", [], "claude/h/2026-12-22-s2"),
+    mk("S3", "seed", [], "claude/h/2026-12-22-s3"),
+    mk("S4", "queued", [], sh, "built on S1's branch"),
+]
+tr[0]["waits"] = [("S3", "claude/h/2026-12-22-s3")]
+tr[1]["waits"] = [("S4", sh)]
+tr[3]["waits"] = [("S3", "claude/h/2026-12-22-s3")]
+assert [r["id"] for r in q.topo(tr)] == ["S3", "S1", "S4", "S2"], [r["id"] for r in q.topo(tr)]
+# Direct topo call with an un-dropped internal wait on owner still puts owner first without cycling.
+t_int = [mk("S1", "put", [], sh), mk("S2", "queued", [], sh, "built on S1's branch")]
+t_int[0]["waits"] = [("S2", sh)]
+assert [r["id"] for r in q.topo(t_int)] == ["S1", "S2"]
+print("  ok   topo: nonadjacent shared-branch owners ordered before siblings and dependents")
+
+# 5. cmd_queue owner failures (push, refresh, put, predecessor/seed fail) hold synthetic queued siblings (#1380, A7).
+nonadj_doc = (
+    "# S6\n## Action plan\n"
+    "- **S1 — owner** — a · session `worker` | project `failrepo` | — · after: S3 · lines: 400 · status: not started\n"
+    "- **S2 — dep** — b · session `worker` | project `failrepo` | — · after: S4 · lines: 400 · status: not started\n"
+    "- **S3 — base** — c · session `worker` | project `failrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S4 — sib** — d · session `worker` | project `failrepo` | — · after: S1 · lines: 400 · status: not started\n"
+)
+repo_f, _ = make_repo("failrepo", nonadj_doc)
+fb = make_branch(repo_f, "fboth", "# fboth\nSteps: S1, S4 of %s\nShip: %s S1\n" % (rel, rel))
+
+def run_fail_case(kind):
+    seen_rows, calls = [], []
+    orig_closing = q.closing
+    def cap_closing(failed, doc, rows=()):
+        seen_rows[:] = rows
+        return orig_closing(failed, doc, rows)
+    def fake_seed(top, head, r, disp, pick, failed, text=""):
+        calls.append(("seed", r["id"]))
+        if kind == "seed_pred" and r["id"] == "S3":
+            q.hold(r, "its seed failed")
+            failed.append("S3: seed failed")
+            return False
+        r["branch"], r["state"], r["fresh"] = "claude/h/2026-12-22-" + r["topic"], "put", True
+        return True
+    def fake_push(top, r, failed):
+        calls.append(("push", r["id"]))
+        if kind == "push" and r["id"] == "S1":
+            r["state"], r["why"] = "held", "its branch is not on origin"
+            failed.append("S1: push failed")
+            return False
+        return True
+    def fake_refresh(top, r, pick, failed, group_ids=None, rel=None):
+        calls.append(("refresh", r["id"]))
+        if kind == "refresh" and r["id"] == "S1":
+            failed.append("S1: refresh failed")
+            return False
+        return True
+    def fake_put(top, r, disp, failed, size_why=None, doc=""):
+        calls.append(("put", r["id"], [b for _, b in r["waits"]]))
+        if kind == "put" and r["id"] == "S1":
+            r["state"], r["why"] = "held", "its put was refused"
+            failed.append("S1: put refused")
+    with patch.object(q, "_seed_row", side_effect=fake_seed), patch.object(q, "ensure_pushed", side_effect=fake_push), \
+         patch.object(q, "refresh_after", side_effect=fake_refresh), patch.object(q, "put_row", side_effect=fake_put), \
+         patch.object(q, "closing", side_effect=cap_closing):
+        rc = q.main(["queue", rel, "--repo", str(repo_f), "--dispatch", str(dispatch)])
+    return rc, seen_rows, calls
+
+for kind in ("push", "refresh", "put", "seed_pred"):
+    rc, srows, calls = run_fail_case(kind)
+    assert rc == 1, (kind, rc)
+    assert by(srows, "S1")["state"] == "held" and by(srows, "S4")["state"] == "held", (kind, srows)
+    assert by(srows, "S2")["state"] == "held", (kind, by(srows, "S2"))
+    assert not any(c[1] == "S2" for c in calls), (kind, calls)
+
+# Direct _seed_row failure on an owner row with a synthetic queued sibling holds that sibling too.
+s_owner = mk("S1", "seed", branch="claude/h/2026-12-22-s1")
+s_sib = mk("S2", "queued", branch="claude/h/2026-12-22-s1", why="built on S1's branch")
+sibs = q.siblings_of([s_owner, s_sib], s_owner, q.branch_groups([s_owner, s_sib]))
+q.hold(s_owner, "its seed failed")
+q.hold_siblings(s_owner, sibs)
+assert s_sib["state"] == "held" and s_sib["why"] == "its seed failed"
+
+# Happy nonadjacent run: S3 seeded/put first, then S1 put, then S2 seeded/put waiting on fb.
+rc, srows, calls = run_fail_case("ok")
+assert rc == 0
+put_ids = [c[1] for c in calls if c[0] == "put"]
+assert put_ids == ["S3", "S1", "S2"], calls
+
+# 5b. dry_refused propagates far_refused owner holds onto synthetic queued siblings and their dependents (matching cmd_queue),
+# without falsely holding unrelated back_queued, tentative-seed-collision, or local-queued+foreign-held branches.
+for a1, a2 in (([], ["S0"]), (["S0"], ["S1"])):
+    col_b, fq_b = "claude/h/2026-12-22-col", "claude/h/2026-12-22-fq"
+    drows = rw([
+        mk("S0", "seed", [], "claude/h/2026-12-22-s0", build_state="none", project="other"),
+        mk("S1", "put", a1, sh),
+        mk("S2", "queued", a2, sh, "built on S1's branch"),
+        mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3"),
+        mk("S5", "held", [], "claude/h/2026-12-22-bq", "--skip S5", back_queued=True),
+        mk("S6", "queued", [], "claude/h/2026-12-22-bq", "built on S5's branch"),
+        mk("S7", "seed", ["S6"], "claude/h/2026-12-22-s7"),
+        mk("S8", "seed", [], col_b),
+        mk("S9", "held", [], col_b, "--skip S9"),
+        mk("S10", "seed", ["S8"], "claude/h/2026-12-22-s10"),
+        mk("S11", "queued", [], fq_b),
+        mk("S12", "held", [], fq_b, "its build is gone", far=True, build_state="gone"),
+        mk("S13", "seed", ["S11"], "claude/h/2026-12-22-s13"),
+    ])
+    with patch.object(q, "far_refused", side_effect=lambda *a: ("seed refused by gate", None, True)):
+        q.dry_refused(repo_f, {"doc": rel, "main": "main"}, drows, dispatch, Path("pickup"))
+    assert [by(drows, s)["state"] for s in ("S0", "S1", "S2", "S3")] == ["held", "held", "held", "held"], (a1, a2, drows)
+    assert by(drows, "S1")["why"] == "waits on S0, held" and by(drows, "S2")["why"] == "waits on S0, held"
+    assert by(drows, "S3")["why"] == "waits on S2, held" and by(drows, "S3")["branch"] is None
+    assert (by(drows, "S5")["state"], by(drows, "S6")["state"], by(drows, "S7")["state"]) == ("held", "queued", "seed")
+    assert (by(drows, "S8")["state"], by(drows, "S9")["state"], by(drows, "S10")["state"]) == ("seed", "held", "seed")
+    assert (by(drows, "S11")["state"], by(drows, "S12")["state"], by(drows, "S13")["state"]) == ("queued", "held", "seed")
+
+# 5c. cmd_queue does not hold dependents of already-queued siblings when a back_queued owner fails queue_far or is held,
+# or when a local queued owner shares a branch with a held foreign sibling.
+def run_cmdq_rows(rows_in, fail_far=False):
+    head_in = {"repo": str(repo_f), "doc": rel, "main": "main", "base": "0", "slug": "s6",
+               "picks": q.empty_picks(), "picks_sha": "", "picks_remote": False, "conflicts": [],
+               "size_problems": [], "size_keys": [], "size_why": ""}
+    puts = []
+    def fake_far(top, head, r, disp, pick, failed, size_why):
+        if fail_far:
+            r["state"], r["why"] = "held", "its build in far1: its put was refused"
+            failed.append("S1: far put refused")
+    def fake_seed(top, head, r, disp, pick, failed, text=""):
+        r["branch"], r["state"], r["fresh"] = "claude/h/2026-12-22-" + r["id"].lower(), "put", True
+        return True
+    def fake_put(top, r, disp, failed, size_why=None, doc=""):
+        puts.append(r["id"])
+    with patch.object(q, "plan", return_value=(head_in, rows_in)), patch.object(q, "queue_far", side_effect=fake_far), \
+         patch.object(q, "_seed_row", side_effect=fake_seed), patch.object(q, "ensure_pushed", return_value=True), \
+         patch.object(q, "refresh_after", return_value=True), patch.object(q, "put_row", side_effect=fake_put):
+        rc = q.main(["queue", rel, "--repo", str(repo_f), "--dispatch", str(dispatch), "--no-fetch"])
+    return rc, puts
+
+bq_b, fq_b = "claude/h/2026-12-22-bq", "claude/h/2026-12-22-fq"
+# back_queued owner fails queue_far under S6's topo order: S2 stays queued and S3 (waiting on S2 alone) is still
+# seeded/put, while S5 (waiting on both S2 and back_queued S1, in either order) is held because S1 failed.
+r_bq_fail = rw([
+    mk("S1", "put", ["S4"], bq_b, project="far1", build=bq_b, build_state="seed", back_queued=True, what="f", topic="s6-s1"),
+    mk("S2", "queued", [], bq_b, "built on S1's branch", what="l", topic="s6-s2"),
+    mk("S3", "seed", ["S2"], "claude/h/2026-12-22-s3", what="d", topic="s6-s3"),
+    mk("S4", "seed", [], "claude/h/2026-12-22-s4", what="b", topic="s6-s4"),
+    mk("S5", "seed", ["S2", "S1"], "claude/h/2026-12-22-s5", what="both", topic="s6-s5", tier="worker"),
+])
+assert [i for i, _ in by(r_bq_fail, "S5")["waits"]] == ["S2", "S1"], by(r_bq_fail, "S5")["waits"]
+bb_dedup = q.shipforeign.build_brief({"repo": str(repo_f), "doc": rel, "main": "main", "slug": "s6"}, by(r_bq_fail, "S5"))
+assert bb_dedup.count(bq_b) == 1, bb_dedup
+rc, puts = run_cmdq_rows(r_bq_fail, fail_far=True)
+assert rc == 1 and by(r_bq_fail, "S1")["state"] == "held" and by(r_bq_fail, "S2")["state"] == "queued"
+assert by(r_bq_fail, "S3")["state"] == "put" and by(r_bq_fail, "S5")["state"] == "held"
+assert puts == ["S4", "S3"], (rc, puts, r_bq_fail)
+
+# back_queued owner held via sibling's unanswered D1 in resolve_waits + local queued owner with held foreign sibling:
+# neither blocks dependents of the queued sibling/owner in cmd_queue.
+r_bq_d1 = rw([
+    mk("S1", "put", [], bq_b, project="far1", build=bq_b, build_state="seed", back_queued=True, what="f", topic="s6-s1"),
+    mk("S2", "queued", ["D1"], bq_b, "built on S1's branch", what="l", topic="s6-s2"),
+    mk("S3", "put", ["S2"], "claude/h/2026-12-22-s3", what="d", topic="s6-s3"),
+    mk("S4", "queued", [], fq_b, what="q", topic="s6-s4"),
+    mk("S5", "held", [], fq_b, "its build is gone", far=True, build_state="gone", what="g", topic="s6-s5"),
+    mk("S6", "put", ["S4"], "claude/h/2026-12-22-s6", what="d2", topic="s6-s6"),
+], items=d_open)
+assert by(r_bq_d1, "S1")["state"] == "held" and by(r_bq_d1, "S2")["state"] == "queued"
+rc, puts = run_cmdq_rows(r_bq_d1)
+assert rc == 0 and puts == ["S3", "S6"], (rc, puts, r_bq_d1)
+print("  ok   cmd_queue and dry_refused: owner failures hold synthetic queued siblings and block dependents")
+
+# 6. put_row and brief_text deduplicate --after / After: branches preserving order.
+rec_disp = root / "rec-disp"
+rec_log = root / "rec-disp.log"
+rec_disp.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "' + str(rec_log) + '"\n')
+rec_disp.chmod(0o755)
+b1, b2 = "claude/h/2026-12-22-one", "claude/h/2026-12-22-two"
+r_dup = {"id": "S3", "what": "join", "tier": "worker", "branch": "claude/h/2026-12-22-s3",
+         "waits": [("S1", b1), ("S2", b1), ("S4", b2), ("S5", b1)]}
+failed_dup = []
+q.put_row(repo_f, r_dup, rec_disp, failed_dup, doc=rel)
+assert not failed_dup
+line = rec_log.read_text().strip()
+assert line.count("--after " + b1) == 1 and line.count("--after " + b2) == 1, line
+assert line.index("--after " + b1) < line.index("--after " + b2), line
+bt = q.brief_text({"doc": rel, "main": "main", "slug": "s6"}, r_dup)
+assert ("After: %s, %s\n" % (b1, b2)) in bt, bt
+print("  ok   put_row and brief_text deduplicate --after / After: branches")
+
+# 7. refresh_after: non-owner Ship:, done Ship:, _doc_is, After: dedup, and fenced Ship:/After: (A6, A7).
+pick_log = root / "pick.body"
+pick_cnt = root / "pick.calls"
+rec_pick = root / "rec-pickup"
+rec_pick.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "' + str(pick_cnt) + '"\ncat > "' + str(pick_log) + '"\n')
+rec_pick.chmod(0o755)
+
+def run_refresh_capture(repo, doc_rel, extra_flags=()):
+    pick_cnt.write_text("")
+    pick_log.write_text("")
+    with patch.object(q, "ensure_pushed", return_value=True), patch.object(q, "put_row"), \
+         patch.object(q, "queue_entries", return_value=[]):
+        rc = q.main(["queue", doc_rel, "--repo", str(repo), "--dispatch", str(dispatch),
+                     "--pickup", str(rec_pick), "--no-fetch", *extra_flags])
+    calls = [l for l in pick_cnt.read_text().splitlines() if l.strip()]
+    return rc, calls, pick_log.read_text()
+
+# 7a. Non-owner Ship: S2 with fenced Ship: and fenced After: above real Ship:, plus duplicate stale After: and trailing fence.
+repo_r, _ = make_repo("refrepo", (
+    "# S6\n## Action plan\n"
+    "- **S0 — base** — z · session `worker` | project `refrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S1 — first** — a · session `worker` | project `refrepo` | — · after: S0 · lines: 400 · status: not started\n"
+    "- **S2 — second** — b · session `worker` | project `refrepo` | — · after: S1 · lines: 400 · status: not started\n"
+))
+s0_b = make_branch(repo_r, "s6-s0", "# s0\nSteps: S0 of %s\nShip: %s S0\n" % (rel, rel))
+fenced_brief = (
+    "# shared\n"
+    "```markdown\n"
+    "Ship: %s S9\n"
+    "After: claude/h/2026-12-22-fenced\n"
+    "```\n"
+    "Steps: S1, S2 of %s\n"
+    "Ship: %s S2\n"
+    "After: claude/h/2026-12-22-stale, claude/h/2026-12-22-stale\n"
+    "Body line\n"
+    "```\n"
+    "trailing fence\n"
+    "```\n"
+) % (rel, rel, rel)
+rb = make_branch(repo_r, "rshared", fenced_brief)
+rc, calls, new_body = run_refresh_capture(repo_r, rel)
+assert rc == 0 and len(calls) == 1 and rb in calls[0], (rc, calls)
+assert "Ship: %s S9\nAfter: claude/h/2026-12-22-fenced\n```" % rel in new_body, new_body   # fenced block untouched
+assert ("Ship: %s S2\nAfter: %s\nBody line" % (rel, s0_b)) in new_body, new_body   # inserted after real Ship:
+assert "claude/h/2026-12-22-stale" not in new_body, new_body
+
+# 7b. done Ship: sibling (S1 done, S2 open owner, Steps: names S2): refreshes After:; without Steps: S2: untouched.
+repo_d, _ = make_repo("donerepo", (
+    "# S6\n## Action plan\n"
+    "- **S0 — base** — z · session `worker` | project `donerepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S1 — old** — a · session `worker` | project `donerepo` | — · after: — · lines: 400 · status: done 2026-12-21 claude/h/2026-12-21-old\n"
+    "- **S2 — next** — b · session `worker` | project `donerepo` | — · after: S0 · lines: 400 · status: not started\n"
+))
+d0_b = make_branch(repo_d, "s6-s0", "# s0\nSteps: S0 of %s\nShip: %s S0\n" % (rel, rel))
+db = make_branch(repo_d, "dshared", "# d\nSteps: S1, S2 of %s\nShip: %s S1\nAfter: claude/h/2026-12-22-old\n" % (rel, rel))
+rc, calls, new_body = run_refresh_capture(repo_d, rel)
+assert rc == 0 and len(calls) == 1 and db in calls[0] and ("After: %s\n" % d0_b) in new_body, (rc, calls, new_body)
+
+# When Steps: does NOT name S2 (pinned S2 onto S1's old brief), refresh_after must not rewrite S1's brief.
+db_un = make_branch(repo_d, "donly1", "# d1\nSteps: S1 of %s\nShip: %s S1\nAfter: claude/h/2026-12-22-old\n" % (rel, rel))
+with patch.object(q, "write_picks"):
+    rc, calls, _ = run_refresh_capture(repo_d, rel, extra_flags=("--step", "S2=" + db_un))
+assert rc == 0 and calls == [], (rc, calls)
+
+# 7c. _doc_is validation: other doc and fenced-only Ship: untouched; absolute path to rel refreshed with After: deduplicated.
+other_b = make_branch(repo_d, "otherdoc", "# o\nShip: docs/other-2026-12-22.md S2\nAfter: claude/h/2026-12-22-old\n")
+fence_only_b = make_branch(repo_d, "fenceonly", "# f\n```\nShip: %s S2\n```\nAfter: claude/h/2026-12-22-old\n" % rel)
+abs_b = make_branch(repo_d, "absdoc", "# a\nShip: /some/clone/%s S2\nAfter: claude/h/2026-12-22-old\n" % rel)
+failed_r = []
+pick_cnt.write_text("")
+for skip_b in (other_b, fence_only_b):
+    assert q.refresh_after(repo_d, {"id": "S2", "branch": skip_b, "waits": [("S0", d0_b)]}, rec_pick, failed_r,
+                           group_ids={"S2"}, rel=rel)
+assert pick_cnt.read_text().strip() == ""
+assert q.refresh_after(repo_d, {"id": "S2", "branch": abs_b, "waits": [("S0", d0_b), ("S9", d0_b)]}, rec_pick,
+                       failed_r, group_ids={"S2"}, rel=rel)
+assert len([l for l in pick_cnt.read_text().splitlines() if l.strip()]) == 1
+assert pick_log.read_text().count(d0_b) == 1 and ("After: %s\n" % d0_b) in pick_log.read_text(), pick_log.read_text()
+
+# 7d. Duplicate After: entries whose unique branch set already matches want (inline and multi-line) still rewrite cleanly,
+# and rewrite_after_text deduplicates want unconditionally even with doc_repo=None.
+for tag, after_lines in (("dupin", "After: %s, %s\n" % (d0_b, d0_b)),
+                         ("dup2l", "After: %s\nAfter: %s\n" % (d0_b, d0_b))):
+    dup_b = make_branch(repo_d, tag, "# %s\nShip: %s S2\n%s" % (tag, rel, after_lines))
+    pick_cnt.write_text("")
+    assert q.refresh_after(repo_d, {"id": "S2", "branch": dup_b, "waits": [("S0", d0_b)]}, rec_pick,
+                           failed_r, group_ids={"S2"}, rel=rel)
+    assert len([l for l in pick_cnt.read_text().splitlines() if l.strip()]) == 1, (tag, pick_cnt.read_text())
+    assert pick_log.read_text().count(d0_b) == 1 and ("After: %s\n" % d0_b) in pick_log.read_text(), (tag, pick_log.read_text())
+rew = q.shipforeign.rewrite_after_text("# a\nShip: %s S2\nAfter: claude/h/2026-12-22-old\n" % rel,
+                                       [d0_b, d0_b], None, repo_d, q.AFTER_LINE, q.SHIP_RE)
+assert rew is not None and rew[1] == [d0_b] and rew[0].count(d0_b) == 1, rew
+assert q.shipforeign.rewrite_after_text("# a\nShip: %s S2\nAfter: %s\n" % (rel, d0_b),
+                                        [d0_b, d0_b], None, repo_d, q.AFTER_LINE, q.SHIP_RE) is None
+print("  ok   refresh_after: non-owner, done Ship:, _doc_is, After: dedup and fenced Ship:/After:")
+
+# 7e. Nested-set component own-doc references (after: <comp> S<n>): internal wait dropped, direct self-wait held
+# even when an unrelated docs/<comp>-<date>.md marks S<n> done.
+ns_rel = "docs/goals-comp-2026-10-24.md"
+ns_far, ns_repo = root / "nsrepo.git", root / "nsrepo"
+g(root, "init", "-q", "--bare", str(ns_far))
+g(root, "clone", "-q", str(ns_far), str(ns_repo))
+(ns_repo / "docs").mkdir(parents=True)
+(ns_repo / "docs/goals-2026-10-24.md").write_text("# Goals\nSee [comp](goals-comp-2026-10-24.md).\n")
+(ns_repo / ns_rel).write_text(
+    "# Comp\n## Action plan\n"
+    "- **S1 — one** — a · session `worker` | project `nsrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — two** — b · session `worker` | project `nsrepo` | — · after: comp S1 · lines: 400 · status: not started\n"
+)
+g(ns_repo, "add", ".")
+g(ns_repo, "commit", "-qm", "init nested set")
+g(ns_repo, "push", "-q", "origin", "main")
+ns_rows = [mk("S1", "put", [], sh), mk("S2", "queued", ["comp S1"], sh, "built on S1's branch")]
+q.resolve_waits(ns_repo, "main", "goals-comp", ns_rows, {r["id"]: r for r in ns_rows}, {}, ns_rel)
+assert (by(ns_rows, "S1")["state"], by(ns_rows, "S2")["state"], by(ns_rows, "S1")["waits"]) == ("put", "queued", []), ns_rows
+# Unrelated docs/comp-2026-10-01.md marking S2 done must not mask a direct self-wait `after: comp S2`.
+(ns_repo / "docs/comp-2026-10-01.md").write_text(
+    "# Unrelated\n## Action plan\n"
+    "- **S2 — done** — b · session `worker` | project `nsrepo` | — · after: — · lines: 400 · status: done 2026-10-01 claude/h/2026-10-01-x\n"
+)
+g(ns_repo, "add", ".")
+g(ns_repo, "commit", "-qm", "add unrelated comp doc")
+g(ns_repo, "push", "-q", "origin", "main")
+ns_self = [mk("S1", "put", [], sh), mk("S2", "queued", ["comp S2"], sh, "built on S1's branch")]
+q.resolve_waits(ns_repo, "main", "goals-comp", ns_self, {r["id"]: r for r in ns_self}, {}, ns_rel)
+assert (by(ns_self, "S1")["state"], by(ns_self, "S2")["state"]) == ("held", "held"), ns_self
+assert "after: S2 is no step of the doc" in by(ns_self, "S1")["why"], ns_self
+print("  ok   resolve_waits: nested-set component own-doc internal drop and self-wait hold")
+
+# 7f. Mixed local/foreign shared return branches:
+# (a) Local owner sharing a foreign sibling's return branch must not strip Built in:/After: via refresh_after.
+# (b) Foreign owner (build moving) sharing its return branch with a local sibling preserves joined external waits
+#     in queue_far (put_row and refresh_after), while a solo foreign return still waits on its build alone.
+mix_root = root / "mix"
+mix_root.mkdir()
+mix_doc_far, mix_doc = mix_root / "docrepo.git", mix_root / "docrepo"
+mix_bld_far, mix_bld = mix_root / "buildrepo.git", mix_root / "buildrepo"
+for far_p, loc_p in ((mix_doc_far, mix_doc), (mix_bld_far, mix_bld)):
+    g(mix_root, "init", "-q", "--bare", str(far_p))
+    g(mix_root, "clone", "-q", str(far_p), str(loc_p))
+    (loc_p / ".claude").mkdir(exist_ok=True)
+    (loc_p / ".claude/workflow.json").write_text('{"checkpoint": true, "main": "main"}\n')
+(mix_doc / "docs/handoff").mkdir(parents=True)
+mix_rel = "docs/mix-2026-12-22.md"
+(mix_doc / mix_rel).write_text(
+    "# Mix\n## Action plan\n"
+    "- **S1 — loc** — a · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — far** — b · session `worker` | project `buildrepo` | — · after: — · lines: 400 · status: not started\n"
+)
+g(mix_doc, "add", ".")
+g(mix_doc, "commit", "-qm", "init docrepo")
+g(mix_doc, "push", "-q", "origin", "main")
+(mix_bld / "README.md").write_text("# buildrepo\n")
+g(mix_bld, "add", ".")
+g(mix_bld, "commit", "-qm", "init buildrepo")
+g(mix_bld, "push", "-q", "origin", "main")
+mb_s2 = make_branch(mix_bld, "mix-s2", "# b\nShip: docrepo:%s S2\n" % mix_rel)
+# Add work commit on mb_s2 so find_build classifies it as moving.
+g(mix_bld, "checkout", "-q", mb_s2)
+(mix_bld / "work.txt").write_text("built\n")
+g(mix_bld, "add", "work.txt")
+g(mix_bld, "commit", "-qm", "work on s2")
+g(mix_bld, "push", "-q", "origin", mb_s2)
+g(mix_bld, "checkout", "-q", "main")
+mix_sh = make_branch(
+    mix_doc, "mix-shared",
+    "# shared\nSteps: S1, S2 of %s\nShip: %s S2\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s\n"
+    % (mix_rel, mix_rel, mb_s2, mb_s2))
+pick_cnt.write_text("")
+pick_log.write_text("")
+put_seen = []
+with patch.object(q.shipforeign, "clone_of", return_value=mix_bld), \
+     patch.object(q, "ensure_pushed", return_value=True), \
+     patch.object(q, "put_row", side_effect=lambda top, r, *a, **kw: put_seen.append((r["id"], list(r["waits"])))), \
+     patch.object(q, "queue_entries", return_value=[]):
+    rc = q.main(["queue", mix_rel, "--repo", str(mix_doc), "--dispatch", str(dispatch),
+                 "--pickup", str(rec_pick), "--no-fetch"])
+assert rc == 0 and pick_cnt.read_text().strip() == "", (rc, pick_cnt.read_text())
+# Direct refresh_after call for local row on a return brief whose Ship: names S1 also leaves Built in:/After: intact.
+mix_sh1 = make_branch(
+    mix_doc, "mix-sh1",
+    "# shared1\nSteps: S1, S2 of %s\nShip: %s S1\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s\n"
+    % (mix_rel, mix_rel, mb_s2, mb_s2))
+assert q.refresh_after(mix_doc, {"id": "S1", "branch": mix_sh1, "waits": []}, rec_pick, [], group_ids={"S1"}, rel=mix_rel)
+assert pick_cnt.read_text().strip() == "", pick_cnt.read_text()
+
+# (b) Foreign owner (build moving) + local sibling waiting on S0: queue_far preserves S0 on back's put_row and refresh_after.
+mix3_rel = "docs/mix3-2026-12-22.md"
+(mix_doc / mix3_rel).write_text(
+    "# Mix3\n## Action plan\n"
+    "- **S0 — base** — z · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S1 — far** — a · session `worker` | project `buildrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — loc** — b · session `worker` | project `docrepo` | — · after: S0 · lines: 400 · status: not started\n"
+)
+g(mix_doc, "add", mix3_rel)
+g(mix_doc, "commit", "-qm", "add mix3 doc")
+g(mix_doc, "push", "-q", "origin", "main")
+m3_s0 = make_branch(mix_doc, "mix3-s0", "# s0\nSteps: S0 of %s\nShip: %s S0\n" % (mix3_rel, mix3_rel))
+m3_bld = make_branch(mix_bld, "mix3-s1", "# b\nShip: docrepo:%s S1\n" % mix3_rel)
+g(mix_bld, "checkout", "-q", m3_bld)
+(mix_bld / "work3.txt").write_text("built\n")
+g(mix_bld, "add", "work3.txt")
+g(mix_bld, "commit", "-qm", "work on mix3 s1")
+g(mix_bld, "push", "-q", "origin", m3_bld)
+g(mix_bld, "checkout", "-q", "main")
+m3_sh = make_branch(
+    mix_doc, "mix3-shared",
+    "# sh\nSteps: S1, S2 of %s\nShip: %s S1\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s\n"
+    % (mix3_rel, mix3_rel, m3_bld, m3_bld))
+pick_cnt.write_text("")
+pick_log.write_text("")
+put_seen = []
+with patch.object(q.shipforeign, "clone_of", return_value=mix_bld), \
+     patch.object(q, "ensure_pushed", return_value=True), \
+     patch.object(q, "put_row", side_effect=lambda top, r, *a, **kw: put_seen.append((r["id"], list(r["waits"])))), \
+     patch.object(q, "queue_entries", return_value=[]):
+    rc = q.main(["queue", mix3_rel, "--repo", str(mix_doc), "--dispatch", str(dispatch),
+                 "--pickup", str(rec_pick), "--no-fetch"])
+assert rc == 0, rc
+assert [sid for sid, _ in put_seen] == ["S0", "S1"], put_seen
+s1_waits = [b for _, b in put_seen[1][1]]
+assert s1_waits == ["buildrepo:" + m3_bld, m3_s0], put_seen
+assert ("After: buildrepo:%s, %s\n" % (m3_bld, m3_s0)) in pick_log.read_text(), pick_log.read_text()
+# Solo foreign return (no local sibling) still waits on its build alone even when it has after: S0.
+solo_rel = "docs/mix4-2026-12-22.md"
+(mix_doc / solo_rel).write_text(
+    "# Mix4\n## Action plan\n"
+    "- **S0 — base** — z · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S1 — far** — a · session `worker` | project `buildrepo` | — · after: S0 · lines: 400 · status: not started\n"
+)
+g(mix_doc, "add", solo_rel)
+g(mix_doc, "commit", "-qm", "add solo far doc")
+g(mix_doc, "push", "-q", "origin", "main")
+m4_s0 = make_branch(mix_doc, "mix4-s0", "# s0\nSteps: S0 of %s\nShip: %s S0\n" % (solo_rel, solo_rel))
+m4_bld = make_branch(mix_bld, "mix4-s1", "# b\nShip: docrepo:%s S1\n" % solo_rel)
+g(mix_bld, "checkout", "-q", m4_bld)
+(mix_bld / "work4.txt").write_text("built\n")
+g(mix_bld, "add", "work4.txt")
+g(mix_bld, "commit", "-qm", "work on mix4 s1")
+g(mix_bld, "push", "-q", "origin", m4_bld)
+g(mix_bld, "checkout", "-q", "main")
+m4_ret = make_branch(
+    mix_doc, "mix4-s1",
+    "# ret\nSteps: S1 of %s\nShip: %s S1\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s\n"
+    % (solo_rel, solo_rel, m4_bld, m4_bld))
+pick_cnt.write_text("")
+put_seen = []
+with patch.object(q.shipforeign, "clone_of", return_value=mix_bld), \
+     patch.object(q, "ensure_pushed", return_value=True), \
+     patch.object(q, "put_row", side_effect=lambda top, r, *a, **kw: put_seen.append((r["id"], list(r["waits"])))), \
+     patch.object(q, "queue_entries", return_value=[]):
+    rc = q.main(["queue", solo_rel, "--repo", str(mix_doc), "--dispatch", str(dispatch),
+                 "--pickup", str(rec_pick), "--no-fetch"])
+assert rc == 0 and [b for _, b in put_seen[1][1]] == ["buildrepo:" + m4_bld] and pick_cnt.read_text().strip() == "", (rc, put_seen, pick_cnt.read_text())
+
+# (c) Unqueued foreign return branch whose newest brief has a non-owner local Ship: (with and without extra_waits)
+# or a done sibling's Ship: refreshes its stale After: via queue_far(..., group_ids=...).
+for tag, doc_body, b_topic, b_brief, want_after in (
+    (
+        "mix5",
+        "# Mix5\n## Action plan\n"
+        "- **S0 — base** — z · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: not started\n"
+        "- **S1 — far** — a · session `worker` | project `buildrepo` | — · after: — · lines: 400 · status: not started\n"
+        "- **S2 — loc** — b · session `worker` | project `docrepo` | — · after: S0 · lines: 400 · status: not started\n",
+        "mix5-shared",
+        "# sh\nSteps: S1, S2 of %s\nShip: %s S2\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s, claude/h/2026-12-22-stale\n",
+        True,
+    ),
+    (
+        "mix6",
+        "# Mix6\n## Action plan\n"
+        "- **S1 — far** — a · session `worker` | project `buildrepo` | — · after: — · lines: 400 · status: not started\n"
+        "- **S2 — loc** — b · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: not started\n",
+        "mix6-shared",
+        "# sh\nSteps: S1, S2 of %s\nShip: %s S2\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s, claude/h/2026-12-22-stale\n",
+        False,
+    ),
+    (
+        "mix7",
+        "# Mix7\n## Action plan\n"
+        "- **S0 — done** — z · session `worker` | project `docrepo` | — · after: — · lines: 400 · status: done 2026-12-20 claude/h/2026-12-20-old\n"
+        "- **S1 — far** — a · session `worker` | project `buildrepo` | — · after: — · lines: 400 · status: not started\n",
+        "mix7-s1",
+        "# sh\nSteps: S0, S1 of %s\nShip: %s S0\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s, claude/h/2026-12-22-stale\n",
+        False,
+    ),
+):
+    m_rel = "docs/%s-2026-12-22.md" % tag
+    (mix_doc / m_rel).write_text(doc_body)
+    g(mix_doc, "add", m_rel)
+    g(mix_doc, "commit", "-qm", "add " + tag)
+    g(mix_doc, "push", "-q", "origin", "main")
+    m_s0 = make_branch(mix_doc, tag + "-s0", "# s0\nSteps: S0 of %s\nShip: %s S0\n" % (m_rel, m_rel)) if want_after else ""
+    m_bld = make_branch(mix_bld, tag + "-s1", "# b\nShip: docrepo:%s S1\n" % m_rel)
+    g(mix_bld, "checkout", "-q", m_bld)
+    (mix_bld / ("work_%s.txt" % tag)).write_text("built\n")
+    g(mix_bld, "add", "work_%s.txt" % tag)
+    g(mix_bld, "commit", "-qm", "work on " + tag)
+    g(mix_bld, "push", "-q", "origin", m_bld)
+    g(mix_bld, "checkout", "-q", "main")
+    m_ret = make_branch(
+        mix_doc, b_topic,
+        "# init\nSteps: S1 of %s\nShip: %s S1\nBuilt in: buildrepo:%s\nAfter: buildrepo:%s\n"
+        % (m_rel, m_rel, m_bld, m_bld))
+    g(mix_doc, "checkout", "-q", m_ret)
+    (mix_doc / ("docs/handoff/2026-12-22-%s.md" % b_topic)).write_text(b_brief % (m_rel, m_rel, m_bld, m_bld))
+    g(mix_doc, "add", ".")
+    g(mix_doc, "commit", "-qm", "Brief: " + b_topic)
+    g(mix_doc, "push", "-q", "origin", m_ret)
+    g(mix_doc, "checkout", "-q", "main")
+    pick_cnt.write_text("")
+    pick_log.write_text("")
+    put_seen = []
+    with patch.object(q.shipforeign, "clone_of", return_value=mix_bld), \
+         patch.object(q, "ensure_pushed", return_value=True), \
+         patch.object(q, "put_row", side_effect=lambda top, r, *a, **kw: put_seen.append((r["id"], list(r["waits"])))), \
+         patch.object(q, "queue_entries", return_value=[]):
+        rc = q.main(["queue", m_rel, "--repo", str(mix_doc), "--dispatch", str(dispatch),
+                     "--pickup", str(rec_pick), "--no-fetch"])
+    assert rc == 0, (tag, rc)
+    assert len(pick_cnt.read_text().strip().splitlines()) == 1, (tag, pick_cnt.read_text())
+    exp_after = ("After: buildrepo:%s, %s\n" % (m_bld, m_s0)) if want_after else ("After: buildrepo:%s\n" % m_bld)
+    assert exp_after in pick_log.read_text() and "claude/h/2026-12-22-stale" not in pick_log.read_text(), (tag, pick_log.read_text())
+print("  ok   mixed local/foreign shared return: refresh_after keeps Built in: and queue_far keeps local sibling waits and group_ids")
+
+# 8. No-picks single-step invariance.
+repo_i, _ = make_repo("invrepo", (
+    "# S6\n## Action plan\n"
+    "- **S1 — one** — a · session `worker` | project `invrepo` | — · after: — · lines: 400 · status: not started\n"
+    "- **S2 — two** — b · session `worker` | project `invrepo` | — · after: S1 · lines: 400 · status: not started\n"
+    "- **S3 — three** — c · session `worker` | project `invrepo` | — · after: S2 · lines: 400 · status: not started\n"
+))
+i1 = make_branch(repo_i, "s6-s1", "# s1\nSteps: S1 of %s\nShip: %s S1\n" % (rel, rel))
+with patch.object(q, "queue_entries", return_value=[]):
+    _, irows = q.plan(repo_i, rel, dispatch, fetch=False)
+assert [by(irows, s)["state"] for s in ("S1", "S2", "S3")] == ["put", "seed", "seed"]
+assert by(irows, "S2")["waits"] == [("S1", i1)] and by(irows, "S3")["waits"] == [("S2", by(irows, "S2")["branch"])]
+assert [r["id"] for r in q.topo(irows)] == ["S1", "S2", "S3"]
+print("  ok   no-picks single-step invariance")
+PY
+check "$?" "0" "shared-branch waits, topo, owner failure propagation and refresh_after (S6)"
+
 echo "owed-edges: existing seed branch on origin (queued or unqueued) and independent-step seed failure isolation"
 SR="$T/seededge"; mkdir -p "$SR"
 git init -q --bare "$SR/o.git" && git clone -q "$SR/o.git" "$SR/r" 2>/dev/null && mkdir -p "$SR/r/docs" "$SR/r/.claude"

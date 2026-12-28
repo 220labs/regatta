@@ -1227,14 +1227,39 @@ def after_canon(word, repo):
 
 
 BRANCH_IN = re.compile(r"claude/[A-Za-z0-9._/-]{1,200}")
+# common.fence_opener/fence_closes rules, without requiring the optional core at brief-read time.
+BRIEF_FENCE = re.compile(r"^\s*(`{3,}(?=[^`]*$)|~{3,})")
+BRIEF_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
+BRIEF_AFTER = re.compile(r"^[\s*-]*[Aa]fter\**:\**\s+(.*)$")
 
 
-def brief_afters(text, repo):
+def own_lines(text):
+    """TEXT with fenced lines and lines indented 4+ spaces (or a tab) blanked: a brief that quotes a Ship:, Steps: or
+    heading line in a code block names no step of its own (round 5 of the landing review)."""
+    out, fence, indent = [], None, 0
+    for line in (text or "").splitlines():
+        f = (BRIEF_CLOSE if fence else BRIEF_FENCE).match(line)
+        if fence or f:
+            spaces = len(line) - len(line.lstrip())
+            if not fence:
+                fence, indent = f.group(1), spaces
+            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence) and spaces <= indent + 3:
+                fence = None
+            out.append("")
+            continue
+        out.append("" if re.match(r"^(?: {4}|\t)", line) else line)
+    return "\n".join(out)
+
+
+def brief_afters(text, repo, dedup=True, brief=False):
     """The predecessors a brief's `After:` line text names, in order, each as the queue spells it (after_canon). A whole
     REPO:BRANCH token is a predecessor in another repo; any other token gives each claude/* name in it, bare, as before
     chrome-run-gaps (`#822:claude/x`, `~/…:claude/x`, a bare URL). Tokens split at spaces and at `,` `;` `+` `|`, so
     `claude/a,claude/b` is two names (the landing review: the grep kept only the last); a markdown link's URL counts only where its text names no claude/* branch, so a URL never adds a bare name beside its text's REPO:BRANCH, and quotes,
-    backticks, stars, brackets and parens around a token are no part of it."""
+    backticks, stars, brackets and parens around a token are no part of it. DEDUP=False keeps repeated occurrences.
+    BRIEF=True reads a complete brief, taking only its unfenced, unindented After: fields through own_lines."""
+    if brief:
+        text = "\n".join(m.group(1) for line in own_lines(text).splitlines() if (m := BRIEF_AFTER.match(line)))
     out = []
     for line in str(text or "").splitlines():
         # a link's text names the predecessor where it names any claude/* branch; else its URL does (the second review:
@@ -1254,7 +1279,7 @@ def brief_afters(text, repo):
             else:
                 names = [m.rstrip(".") for m in BRANCH_IN.findall(tok)]
             for n in names:
-                if n and n not in out:
+                if n and (not dedup or n not in out):
                     out.append(n)
     return out
 
@@ -1600,9 +1625,10 @@ if __name__ == "__main__":
         for w in a[2:]:
             print(after_canon(w, a[1]))
         sys.exit(0)
-    if len(a) == 2 and a[0] == "brief-afters":   # landed.py brief-afters REPO < the After: lines' text: one name a line
+    if a[:1] == ["brief-afters"] and (len(a) == 2 or len(a) == 3 and a[2] == "--brief"):
+        # landed.py brief-afters REPO [--brief]: values alone, or the complete brief; one name a line
         # bytes, never the locale's decoding: a non-UTF-8 byte in a brief crashed a UTF-8 shell's read (the finish review)
-        for n in brief_afters(sys.stdin.buffer.read().decode("utf-8", "surrogateescape"), a[1]):
+        for n in brief_afters(sys.stdin.buffer.read().decode("utf-8", "surrogateescape"), a[1], brief=len(a) == 3):
             print(n)
         sys.exit(0)
     if len(a) == 2 and a[0] == "main":

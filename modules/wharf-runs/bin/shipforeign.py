@@ -64,7 +64,7 @@ CARRY_RE = re.compile(r"^(?P<ind>\s+)[-*]\s+(?:\*\*)?carry(?:\*\*)?\s*:\s*(?:\*\
 BULLET_RE = re.compile(r"^(?P<ind>\s*)[-*]\s+")
 PLAN_HEAD = re.compile(r"^(?P<h>#{1,6})\s+(?:\d+(?:\.\d+)*\.?\s+)?[*_]*action plan\b", re.I)   # keel's action_plan()
 ANY_HEAD = re.compile(r"^(?P<h>#{1,6})\s")
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+FENCE = landed.BRIEF_FENCE
 FETCH_TRIES = 2   # another session's fetch of the same clone holds the ref's lock for a moment
 
 
@@ -301,6 +301,57 @@ def build_note(ship: Tuple[str, str, str], sha: str, text: str, carried: str, ve
     return note + (last if vendor else ").")
 
 
+def brief_text(head: dict, row: dict) -> str:
+    """A ship step's seed brief, for R's own repo."""
+    rel, main = head["doc"], head["main"]
+    lines = [
+        "# %s %s — %s (a step of a queued ship)" % (head["slug"], row["id"], row["what"]),
+        "Task: build %s of %s (%s) as its entry in the doc's Action plan reads when this run starts." % (row["id"], rel, row["what"]),
+    ]
+    if row["tier"]:
+        lines.append("Tier: %s" % row["tier"])
+    lines += [
+        "Steps: %s of %s" % (row["id"], rel),
+        "Ship: %s %s (queued whole by dispatch --ship on %s: each later step not held then waits on the queue already)"
+        % (rel, row["id"], datetime.date.today().isoformat()),
+    ]
+    if row["waits"]:
+        lines.append("After: %s" % ", ".join(blueprintlib.dedup_branches(row["waits"])))
+    lines += [
+        "Start here: the step's entry under the doc's Action plan (`git show origin/%s:%s`): its sub-bullets, each "
+        "`carry:` note an earlier step left under it, and the sections it names. This brief copies none of it: the "
+        "doc is the step's text." % (main, rel),
+        "Done means: what the entry names is built, its cases pass, the project's check is green, and %s is marked "
+        "done in %s." % (row["id"], rel),
+        "Not this: another step of %s (each is its own entry, or held until `dispatch --ship` is run again); "
+        "`dispatch --next` for a later step." % rel,
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def rewrite_after_text(text: str, want: list, doc_repo: Optional[str], top: Path,
+                       after_re: re.Pattern, ship_re: re.Pattern) -> Optional[Tuple[str, list]]:
+    """Return (rewritten_brief, want_list) when TEXT's unfenced After: lines differ from WANT (or hold duplicates),
+    else None. Scans own_lines so fenced Ship:/After: lines are never matched or overwritten."""
+    lines = text.splitlines()
+    own = own_lines(text).split("\n") if lines else []
+    at = [i for i, l in enumerate(own) if after_re.match(l)]
+    raw_have = landed.brief_afters(
+        "\n".join(after_re.match(own[i]).group("names") for i in at), str(top), dedup=False) if at else []
+    have = list(dict.fromkeys(raw_have))
+    want = list(dict.fromkeys(want))
+    if doc_repo:   # a build elsewhere: the plan names branches of the doc's repo alone, any other wait is its author's
+        want = list(dict.fromkeys(want + [n for n in have if not n.startswith(doc_repo + ":")]))
+    if sorted(have) == sorted(want) and len(raw_have) == len(have):
+        return None
+    new = [l for i, l in enumerate(lines) if i not in at]
+    new_own = [l for i, l in enumerate(own) if i not in at]
+    if want:
+        k = next((i + 1 for i, l in enumerate(new_own) if ship_re.match(l)), len(new))
+        new.insert(k, "After: %s" % ", ".join(want))
+    return "\n".join(new) + "\n", want
+
+
 def build_brief(head: dict, row: dict) -> str:
     """The build's brief (briefs.md), for F, of the plan's ROW under its HEAD, whose `repo` is R's clone. `Task:` spells
     the doc `R <path>`, with a space: `pickup seed`'s gate looks for a doc spelled as one word on F's base. There is no
@@ -315,7 +366,7 @@ def build_brief(head: dict, row: dict) -> str:
     lines.append("Ship: %s:%s %s (queued whole by dispatch --ship on %s; %s holds the doc and its stamp)" % (
         repo, rel, sid, datetime.date.today().isoformat(), repo))
     if row["waits"]:
-        lines.append("After: %s" % ", ".join("%s:%s" % (repo, b) for _, b in row["waits"]))
+        lines.append("After: %s" % ", ".join("%s:%s" % (repo, b) for b in blueprintlib.dedup_branches(row["waits"])))
     return "\n".join(lines + [
         "Start here: the note dispatch gives this run. It holds the doc as %s's origin/%s read at this start, and the "
         "carry notes for %s. No file of this repo is that doc." % (repo, head["main"], sid),
@@ -661,7 +712,8 @@ def build_lines(repo: str, row: dict) -> str:
     todo = {"seed": "queue", **dict.fromkeys(UNBUILT, "seed+queue")}.get(there) if goes else None
     said = "\n         waits on: its build %s:%s (%s)" % (row["project"], row["build"], todo or there)
     if todo:
-        said += "\n         the build waits on: %s" % (", ".join("%s:%s (%s)" % (repo, b, i) for i, b in row["waits"]) or "—")
+        waits = row.get("build_waits", row["waits"])
+        said += "\n         the build waits on: %s" % (", ".join("%s:%s (%s)" % (repo, b, i) for i, b in waits) or "—")
     if row.get("build_tier"):
         said += "\n         its build's brief says `Tier: %s`, the doc `%s`" % (row["build_tier"], row["tier"] or "none")
     return said
@@ -726,21 +778,7 @@ def carry_notes(text, sid):
     return [x for x in notes if x]
 
 
-def own_lines(text):
-    """TEXT with fenced lines and lines indented 4+ spaces (or a tab) blanked: a brief that quotes a Ship:, Steps: or
-    heading line in a code block names no step of its own (round 5 of the landing review)."""
-    out, fence = [], None
-    for line in (text or "").splitlines():
-        f = FENCE.match(line)
-        if fence or f:
-            if not fence:
-                fence = f.group(1)
-            elif f and f.group(1)[0] == fence[0] and len(f.group(1)) >= len(fence):
-                fence = None
-            out.append("")
-            continue
-        out.append("" if re.match(r"^(?: {4}|\t)", line) else line)
-    return "\n".join(out)
+own_lines = landed.own_lines   # the rewriter and dispatch's dependency reader share one block filter
 
 
 def carry_files(docfile: Path, sid: str, shown: Optional[Dict[str, str]] = None) -> List[str]:
