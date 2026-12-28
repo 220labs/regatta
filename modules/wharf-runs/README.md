@@ -1268,6 +1268,15 @@ hold keeps its own code, has no wake and parks for a person). Where no other mod
 may judge, the merge holds; a judge that gave no result is the host's failure, and the tip's run is not spent. A
 person's merge state (a merge already open, a merge run left alive) parks as `merge-left`.
 
+`remedy.editor_turn` (remedy-wall S4) is a tested helper awaiting S7's production wiring. It uses one headless
+`acceptEdits` turn with Read/Glob/Grep/Edit/Write, no hooks or MCP, an explicit read-only login, a real-root trial
+and a private readiness pipe. A conflict under `.claude/` holds before launch. Only a launcher-minted `EditorWait`
+authorizes an unspent refusal; its atomic common-dir receipt is consumed once. Prompt handoff confirms one attempt.
+Its file tools are denied the login's home, where the checkouts, transcripts and logins are; the private folders must lie outside it.
+Bounded group shutdown precedes import and cleanup; an unproved end retains the private roots. The path wall leaves
+reads, network, services and Linux metadata changes outside its guarantee. The launcher supplies stop and accounting
+callbacks and owns `import_edits`; this helper grants no new production start.
+
 ## Vendor builds
 
 Role shapes live in `settings/models.json`, read through `gate.module_table("wharf-runs")`;
