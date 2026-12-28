@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """step-report — who moved each step of the queue, from the queue's own records (queue-root-cause S20-S27).
 
-  step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--since T] [--until T] [--days N] [--json]
+  step-report [--scope NAME] [--logs DIR]... [--moves FILE]... [--queue FILE] [--since T] [--until T] [--days N] [--json]
   step-report capture [--scope NAME]
   step-report --write-limit --scope NAME --rollout T --since T [--over] [--dry-run] [--logs DIR]... [--json]
 
 It says how much of each input the scope may read, whether a window is all there, how many doc steps were first put in it
 and what became of them (lib/step_outcomes.py), how many runs and stops it holds (lib/step_timeline.py), who moved each
-stop on and when, how long steps waited between runs, and the verdict on the window: `pass`, `fail` or `unread`
-(lib/step_verdict.py). `--json` holds every goal's key; those of S27 are null, and `pending` says so. Read-only,
+stop on and when, G1 through G6, S12's deletion counts, and the verdict on the window: `pass`, `fail` or `unread`
+(lib/step_verdict.py). `--json` holds every goal's key; one without data is null, and `pending` says why. Read-only,
 but for `capture`, a dated copy of what this host's logs and the moves log say, on this host, and `--write-limit`.
 
   --scope   `*`, the default, is every repo of no confidential scope; an open scope's name, its repos less those; a
@@ -17,6 +17,9 @@ but for `capture`, a dated copy of what this host's logs and the moves log say, 
   --logs    a folder holding queue.jsonl and attempts.jsonl, a capture, or captures brought from another host (default:
             this host's logs and captures); a log it lacks is `null`, not zero
   --moves   the moves log, as `dispatch-queue moves --json` prints it now; with none, what stands is as of the newest capture
+  --queue   a queue snapshot, as `dispatch-queue list --all --json` prints it (without `--all` it leaves out,
+            unsaid, repos not cloned there); with none, G4 is null, and so it is where the snapshot does not read
+            whole or, for a confidential scope, holds no entry of that scope's own store
   --since, --until, --days   the window [since, until), in UTC: 2026-12-25 (its midnight), 2026-12-25T07:30Z or an epoch.
             Two of the three at most; 14 days by default, from --since where it stands alone, else up to --until or now
 
@@ -133,10 +136,23 @@ def counted(steps: list[step_timeline.Step], since: int) -> dict[str, int]:
             "standing": sum(x.end is None for s in steps for x in s.stops)}
 
 
+def queue_file(path: Path) -> object:
+    """Read a `--queue` JSON snapshot; Refused(4) on I/O error, None on torn JSON."""
+    try:
+        raw = path.read_bytes()
+    except (OSError, ValueError):
+        raise step_report.Refused("an input does not read", 4) from None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+
+
 def measure(a: argparse.Namespace, since: int, until: int) -> dict:
     fence = step_report.Fence(common, a.scope)
     folders = a.logs or [HERE, *(r for r in step_capture.roots(fence, HERE) if a.scope in fence.secret and r.is_dir())]
     read = step_capture.load(fence, folders, a.moves)
+    queue_snap = step_verdict.parks(fence, queue_file(a.queue)) if a.queue is not None else None
     logged = a.moves or any(c.counts["moves"] is not None for c in read.captures)   # else no moves log is here, which is not none put
     observed = int(time.time())
     coverage, cutoff = step_capture.coverage(read, since, until), min(until, observed)
@@ -165,7 +181,8 @@ def measure(a: argparse.Namespace, since: int, until: int) -> dict:
             "rows": {k: sum(since <= (step_capture.stamp(r.line) or 0) < until for r in rows) for k, rows in read.rows.items()},
             "steps": step_outcomes.counts(*found, since, until) if found is not None else None,
             "timeline": {**counted(steps, since), **({} if logged else dict.fromkeys(("unread", "stops", "unseen", "standing")))}, "coverage": coverage,
-            **step_verdict.report(seen_by, steps, since, until, cutoff, coverage, kind == "open", cohort=g1)}
+            **step_verdict.report(seen_by, steps, since, until, cutoff, coverage, kind == "open", cohort=g1,
+                                  queue=queue_snap, queue_unread=a.queue is not None and queue_snap is None)}
 
 
 def peer(tool: str, args: list[str], seconds: int, env: Optional[dict[str, str]]) -> tuple[Optional[int], str, str]:
@@ -226,8 +243,16 @@ def said(got: object) -> str:
 
 def show(out: dict) -> None:
     """The measures and the verdict."""
-    for k in ("cohort", "stops", "person", "doubles", "starts", "boundary"):
-        print("%s: %s" % (k, "not here" if out[k] is None else said(out[k])))
+    for k in ("cohort", "stops", "person", "doubles", "starts", "boundary", "runs_per_step", "parks", "overhead", "attempts"):
+        print("%s: %s" % (k, said(out[k]) if out[k] is not None else "unread" if k == "parks" and "unread" in out["pending"].get("G4_parks_no_wake", "") else "not here"))
+    ret = out["retire"]
+    for k in ("roads", "tick_unsaid", "cards", "ci_waits_unanswered"):
+        print("retire %s: %s" % (k, "not here" if ret[k] is None else said(ret[k])))
+    if ret["parks"] is None:
+        print("retire parks: not here")
+    else:
+        used = {k: n for k, n in ret["parks"].items() if n}
+        print("retire parks: %s (%d at zero)" % (said(used) if used else "none used", len(ret["parks"]) - len(used)))
     for k, got in out["goals"].items():
         print("%s: %s" % (k, "null, %s" % out["pending"][k] if got is None else said(got)))
     v = out["verdict"]
@@ -267,6 +292,7 @@ def main() -> int:
     p.add_argument("--scope")
     p.add_argument("--logs", action="append", type=Path)
     p.add_argument("--moves", action="append", type=Path)
+    p.add_argument("--queue", type=Path)
     p.add_argument("--since", type=instant)
     p.add_argument("--until", type=instant)
     p.add_argument("--days", type=int)
@@ -277,8 +303,8 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true")
     a = p.parse_args()
     span = window(a)
-    if span is None or (a.verb and (a.logs or a.moves or a.json or a.write_limit or {a.since, a.until, a.days} != {None})) or (
-            None in (a.rollout, a.since) or a.moves if a.write_limit else a.rollout is not None or a.over or a.dry_run):
+    if span is None or (a.verb and (a.logs or a.moves or a.queue or a.json or a.write_limit or {a.since, a.until, a.days} != {None})) or (
+            None in (a.rollout, a.since) or a.moves or a.queue if a.write_limit else a.rollout is not None or a.over or a.dry_run):
         p.error("")
     ask = step_publish.Ask(a.scope or "", a.rollout, *span, a.over, a.dry_run) if a.write_limit else None
     if ask:   # before anything is read, in a preview too

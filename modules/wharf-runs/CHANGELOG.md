@@ -97,6 +97,9 @@
   line does; a step on a `Ship:` line alone, or in lower case, is refused as unread and no longer keyed as a brief of no
   step. `step_ended` reads a split's `from=`, and an attended end closes what a vendor's round said its run was started on
   (`tests/approach_cases.py`).
+- `dispatch-queue` (`op_moves`, queue-root-cause S27): `put` and `held` moves lines now carry `finish.road` (`road`) when
+  a lander finish puts a `FINISH_ROADS` road, so `step-report`'s `retire.roads` counts road uses from the moves log alone. A park that another entry's settle
+  causes (`poison-park`) carries its `park_code`, as every other park's line does.
 - node-scratch-tidy-redo S14 (2026-12-27): dry `scratch-tidy` now holds resumable queue entries, including history,
   pending and refused puts and kept outbox text, unfinished run records and ended records of unfinished branches,
   and job/service references in both layouts. It uses `strict_rows` with selection's checked registry and the real

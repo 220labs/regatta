@@ -1323,6 +1323,7 @@ ok(p1["state"] == q.PARKED and p1["park"]["cls"] == "job" and p1["park"].get("by
    "  poison job parks cls=job once 2 hosts prove well since, scrubbing its bad rows from their rings (%s)" % p1.get("park"))
 pp = [x for x in raw_moves() if x.get("word") == "poison-park"]
 ok(p1.get("actor") == pp[0]["actor"] == "session", "  the job it parks says so too, though a person's raise moved it last (queue-root-cause S14: %s)" % p1.get("actor"))
+ok(pp[0].get("park_code") == p1["park"]["code"] == "bad-migration", "  the park's line says its code, as any park's does (S27: %s)" % pp[0].get("park_code"))
 ok(len(pp) == 1 and caused(pp[0], "well-buildbox"), "  the park's line is the operation of the settle that caused it (S31: %s)" % pp)
 
 # Fleet-code guard: 3 other jobs fail with "bad-release" inside 1h -> 4th job is NOT parked as poison, files queue-fleet-fault!

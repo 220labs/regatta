@@ -6,6 +6,30 @@
   fails is skipped and counted on the sessions row (`transcripts_skipped` in `--json`); one that cannot be read is
   counted on the usage-limit row (`transcripts_unread`), so a missing read is no plain 0. `--no-interruptions` leaves out
   `bin/interruptions`, reporting it as left out rather than zero (`tests/knowledge-numbers.sh`).
+- `step-report` finishes G3 to G6 and S12's deletion counts (queue-root-cause S27, `lib/step_verdict.py`,
+  `lib/step_outcomes.py`, `bin/step-report`):
+  G3 (`runs_per_step`, `G3_median_runs_per_step`, `G3_mean_runs_per_step`) counts confirmed `Step.runs` (`build`,
+  `remedy`, `finish`, `yard`; a yard and the `/finish` it falls back to are two) through main merge per landed build
+  step whose merge proof was logged in `[since, cutoff)` (partitioning adjoining windows on proof log time and
+  advancing the step partition across `--next` replacement departures and unknown-base landings), reporting
+  `landing_only`, `no_runs`, `unknown_base`, `cut_off`, `unread` (a start no receipt read here says ran or failed, left out of G3 and
+  G5), `no_cohort` and `untimed` beside it;
+  G4 (`parks`, `G4_parks_no_wake`) reads an optional `--queue FILE` (`dispatch-queue list --all --json`) through the scope's
+  `Fence.slice` once `unreadable` and `bad_stores` say it is whole, reporting `parked`, `no_wake`, `person`,
+  `person_no_wake`, `by_code`, `unplaced` and `counts` (null when absent or unread, or for a confidential scope with no entry of its own store there, 0 for an empty queue);
+  G5 (`overhead`, `G5_median_wall_overhead_pct`, `G5_within_500_pct`) measures wall time from first build start through
+  exact main merge less the union of `build` intervals over that build time, excluding builds under 6 minutes
+  (`under_6m`), `untimed` merges and `unended_build` steps;
+  G6 (`attempts`, `G6_refused_per_started`) divides distinct `failed` tries by confirmed runs across all steps (pre-claim
+  capacity waits write no try, null on zero starts), with `unknown` tries and `unread` starts alongside;
+  `retire` counts uses in `[since, cutoff)` of every `lander.json` road (`RETIRE_ROADS`, read from `moves` `put`/`held`
+  lines alone, deduplicated per op; `step_outcomes` keeps non-`done` puts on their `state` rather than their
+  `finish.road`), every closed park name (`GATES` plus `none` and `other`, reading `park_code`, `code` and `gate`
+  together on `word` transitions into `parked`/`relayed` and `set` park-code reclasses, `branch-gone` among them,
+  ignoring `redrive` and unchanged-code bookkeeping `set` lines; a park that names no code is `none`) and
+  `queue-no-room` cards, zeros included, `tick_unsaid` (the tick's finish puts that name no road: a chain's, a ship's, or a
+  lander's from an older host; the lander's `round` road is in no count) and `ci_waits_unanswered`, the in-run waits for a check that ended with no verdict
+  (`outcome == "pending"` or `gate` in `ci`, `pending`, `vendor-ci-pending`): an answered one leaves no word.
 - `step-report` scores G1 over S43's doc-step outcomes (queue-root-cause S26, `lib/step_outcomes.py`, `lib/step_verdict.py`):
   every distinct doc step first put in `[since, until)`, followed 48 h past `until`, classified on what is known first as
   `clean` (merged into main within 48 h with no person move and no person or unknown answer through the merge), `missed`,

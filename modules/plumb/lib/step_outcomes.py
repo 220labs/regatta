@@ -180,7 +180,7 @@ class _Step:
         if move == "put" or new:
             self.last = i
         if moved or new:
-            self.ends[i] = line.get("road") or state
+            self.ends[i] = (line.get("road") if state == "done" else None) or state
 
     def outcome(self) -> Outcome:
         first, put = min(self.puts)

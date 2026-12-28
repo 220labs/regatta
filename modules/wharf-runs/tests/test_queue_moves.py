@@ -597,6 +597,12 @@ held_ = {"id": "e1", "job_id": "j1", "state": "parked", "tip": tip_, "park": {"c
 road = {"id": "f1", "kind": "finish", "state": "queued", "tip": tip_, "finish": {"by": "lander", "road": "done"}}
 took = [q.op_moves({"op": "put", "key": "x"}, held_, n, "replaced")[0].get("built") for n in (road, dict(road, finish={"by": "typed"}))]
 ok(took == [True, None], "op_moves: a held park the lander's done road takes departs as built work, one a person takes does not (%s)" % took)
+put_roads = [q.op_moves({"op": "put", "key": "x"}, held_, n, "replaced")[1].get("road") for n in (road, dict(road, finish={"by": "typed"}))]
+ok(put_roads == ["done", None], "op_moves: a lander finish put carries its finish.road, a non-lander put carries none (%s)" % put_roads)
+held_road = q.op_moves({"op": "put", "key": "x", "entry": road}, {"id": "e1", "job_id": "j1", "state": "running"},
+                       {"id": "e1", "job_id": "j1", "state": "running", "replace": road}, None)
+ok(held_road and held_road[0].get("move") == "held" and held_road[0].get("road") == "done",
+   "op_moves: a held lander finish put carries its finish.road (%s)" % held_road)
 parked = q.op_moves({"op": "settle", "key": "x", "outcome": "ended"}, {"id": "e1", "state": "running"},
                     {"id": "e1", "state": "parked", "park": {"reason": "its run ended; its landing's put", "code": "land"}}, None)
 ok(parked and parked[-1].get("park_code") == "land" and "built" not in parked[-1],

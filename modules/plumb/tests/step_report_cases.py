@@ -1347,6 +1347,116 @@ class Fortnight(unittest.TestCase):
         self.assertEqual((len(out["captures"]), out["rows"]["attempts"], out["coverage"]["complete"]), (1, 1, False))
         self.assertEqual(out["window"]["until"] - out["window"]["since"], DAY)
 
+    def test_a_scoped_queue_snapshot_feeds_g4_and_preserves_unread(self):
+        snap_dir = self.base / "snap"
+        snap_dir.mkdir()
+        empty = snap_dir / "empty.json"
+        empty.write_text(json.dumps({"entries": [], "unreadable": False, "bad_stores": []}), encoding="utf-8")
+        out_empty = json.loads(tool("--logs", snap_dir, "--queue", empty, "--json").stdout)
+        self.assertEqual((out_empty["goals"]["G4_parks_no_wake"], out_empty["parks"]["parked"], "G4_parks_no_wake" in out_empty["pending"]), (0, 0, False))
+        # Unread shapes: unreadable=True, non-empty bad_stores, neither key said, non-bool unreadable, torn JSON
+        for name, body in (("unreadable", json.dumps({"entries": [], "unreadable": True, "bad_stores": []})),
+                           ("bad_stores", json.dumps({"entries": [], "unreadable": False, "bad_stores": [{"store": "fleet", "why": "x"}]})),
+                           ("nokeys", json.dumps({"entries": []})), ("nulls", json.dumps({"entries": [], "unreadable": None, "bad_stores": None})),
+                           ("nonbool", json.dumps({"entries": [], "unreadable": 0, "bad_stores": []})),
+                           ("torn", "{bad json")):
+            p = snap_dir / (name + ".json")
+            p.write_text(body, encoding="utf-8")
+            got = json.loads(tool("--logs", snap_dir, "--queue", p, "--json").stdout)
+            self.assertEqual((got["parks"], got["goals"]["G4_parks_no_wake"], got["pending"]["G4_parks_no_wake"]),
+                             (None, None, "the queue snapshot is unread"), name)
+        self.assertIn("\nparks: unread\n", tool("--logs", snap_dir, "--queue", p).stdout)
+        self.assertIn("\nparks: not here\n", tool("--logs", snap_dir).stdout)
+        # Missing --queue file exits 4 with no path leaked; capture --queue exits 2
+        r_miss = tool("--logs", snap_dir, "--queue", snap_dir / "acme-missing.json")
+        self.assertEqual((r_miss.returncode, r_miss.stdout, r_miss.stderr), (4, "", "step-report: an input does not read\n"))
+        self.assertEqual(tool("capture", "--queue", empty).returncode, 2)
+        # Mixed scopes, wake vs no-wake, person vs non-person, spawn --origin, unplaced entries, unknown code
+        entries = [
+            {"qid": "fleet:alpha--a", "key": "alpha--a", "repo": "alpha", "state": "parked", "park": {"cls": "unfinished", "code": "unproved", "wake": None}},
+            {"qid": "fleet:alpha--b", "key": "alpha--b", "repo": "alpha", "state": "parked", "park": {"cls": "person", "code": "branch-gone", "wake": "  "}},
+            {"qid": "fleet:alpha--c", "key": "alpha--c", "repo": "alpha", "state": "parked", "park": {"cls": "unfinished", "code": "ci", "wake": "ci"}},
+            {"qid": "fleet:alpha--d", "key": "alpha--d", "repo": "alpha", "state": "queued"},
+            {"qid": "fleet:alpha--e", "key": "alpha--e", "repo": "alpha", "state": "relayed"},
+            {"qid": "fleet:near--f", "key": "near--f", "repo": "near", "state": "parked", "park": {"cls": "unfinished", "code": "acme-secret", "wake": None}},
+            {"qid": SV + ":hid--g", "key": "hid--g", "repo": "org/hid", "state": "parked", "park": {"cls": "unfinished", "code": "G1", "wake": None}},
+            {"qid": "local=_spawn:alpha--h", "key": "alpha--h", "repo": "alpha", "args": ["--origin", V], "state": "parked", "park": {"cls": "unfinished", "code": "merge", "wake": None}},
+            {"qid": "fleet:alpha--i", "key": "alpha--i", "repo": "alpha", "confined": True, "state": "parked", "park": {"cls": "unfinished", "code": "G4", "wake": None}},
+            {"qid": "fleet:twin--j", "key": "twin--j", "state": "parked", "park": {"cls": "unfinished", "code": "G4", "wake": None}},
+        ]
+        mixed = snap_dir / "mixed.json"
+        mixed.write_text(json.dumps({"entries": entries, "unreadable": False, "bad_stores": []}), encoding="utf-8")
+        for scope, want in (("*", (4, 3, 1, 1, 2, {"branch-gone": 1, "ci": 1, "other": 1, "unproved": 1})),
+                            ("oss", (3, 2, 1, 1, 2, {"branch-gone": 1, "ci": 1, "unproved": 1})),
+                            ("vault", (2, 2, 0, 0, 2, {"G1": 1, "merge": 1}))):
+            r = tool("--logs", snap_dir, "--scope", scope, "--queue", mixed, "--json")
+            out = json.loads(r.stdout)
+            p = out["parks"]
+            self.assertEqual((out["goals"]["G4_parks_no_wake"], p["parked"], p["no_wake"], p["person"], p["person_no_wake"], p["unplaced"], p["by_code"]),
+                             (want[1], *want), scope)
+            for secret in ("acme-secret", "hid", "vault", "alpha"):
+                self.assertNotIn(secret, r.stdout + r.stderr)
+        fleet = snap_dir / "fleet.json"   # saved on a host that does not reach the scope's store, which it does not say
+        for rows in ([], entries[:6], [entries[7]]):
+            fleet.write_text(json.dumps({"entries": rows, "unreadable": False, "bad_stores": []}), encoding="utf-8")
+            out = json.loads(tool("--logs", snap_dir, "--scope", "vault", "--queue", fleet, "--json").stdout)
+            self.assertEqual((out["parks"], out["goals"]["G4_parks_no_wake"], out["pending"]["G4_parks_no_wake"]), (None, None, "the queue snapshot is unread"))
+        text = tool("--logs", snap_dir, "--queue", mixed).stdout
+        self.assertIn("G4_parks_no_wake: 3\n", text)
+        self.assertIn("retire parks: not here\n", text)
+
+    def test_retire_counts_real_producer_roads_parks_and_ci_waits(self):
+        dq_path = common.tool("dispatch-queue")
+        if not dq_path:
+            self.skipTest("no wharf-runs in this copy")
+        q = common.load_source("retire_dq", str(dq_path))
+        att = common.load_source("retire_att", str(Path(dq_path).parent / "attempts.py"))
+        hc = common.load_source("retire_hc", str(Path(dq_path).parent / "holdcode.py"))
+        entries, raw_moves = {}, []
+        k, tip = "alpha--retprod", "a" * 40
+        base = {"repo": "alpha", "branch": "claude/x/2026-12-25-retprod", "topic": "retprod", "state": "queued",
+                "step": 1, "step_since": 0, "history": [], "lease_n": 0, "needs": [], "args": [], "env": {},
+                "queued_at": T0 + 10, "put_at": T0 + 10, "by": "sess", "from": "one", "session": ""}
+        # 1) Real lander finish put (refinish) and parked_put lander road over a stopped finish (stand)
+        q.apply_changes(entries, [{"op": "put", "key": k, "at": T0 + 10, "entry": {
+            **base, "id": "e1", "job_id": "j1", "kind": "finish", "tip": tip, "finish": {"by": "lander", "road": "refinish"}}}], raw_moves)
+        entries[k].update(state="parked", outcome="stopped", gate="G4", ran_on="one",
+                          park={"cls": "unfinished", "code": "G4", "wake": "lander", "at": T0 + 15, "reason": "stopped at G4"})
+        q.apply_changes(entries, [{"op": "put", "key": k, "at": T0 + 20, "entry": {
+            **base, "id": "e2", "job_id": "j2", "kind": "finish", "tip": tip, "finish": {"by": "lander", "road": "stand"}}}], raw_moves)
+        # 2) Real vendor_end_settle ("vendor clean") and settle_built ("built") both set park_code="land" beside code
+        for idx, (cid, code) in enumerate((("e3", "vendor clean"), ("e4", "built")), 3):
+            kb = "alpha--retb%d" % idx
+            entries[kb] = {**base, "id": cid, "key": kb, "job_id": "j%d" % idx, "kind": "build", "state": "running",
+                           "running_on": "one", "claimed_by": "one", "lease_n": 1, "session": "s%d" % idx,
+                           "branch": "claude/x/2026-12-25-retb%d" % idx}
+            q.apply_changes(entries, [{"op": "settle", "key": kb, "at": T0 + 30 + idx, "host": "one", "n": 1,
+                                       "job_id": "j%d" % idx, "outcome": "built", "code": code,
+                                       "proof": {"tip_on_origin": True, "tip": tip}}], raw_moves)
+        # 3) Real attempts.start + holdcode.code_of + attempts.close for unconfirmed CheckPending (outcome="refused", gate="ci")
+        log_dir = self.base / "retprod"
+        log_dir.mkdir()
+        with mock.patch.object(att.time, "time", return_value=T0 + 50):
+            a = att.start(str(log_dir), HERE + "/alpha", "claude/x/2026-12-25-retprod", "vendor",
+                          qid="fleet:" + k, entry={"actor": "session", "job_id": "j9", "lease_n": 1}, tip=tip)
+            rec = log_dir / "sv1.json"
+            rec.write_text(json.dumps({"attempt": a, "session": "sv1", "mode": "vendor", "ended": T0 + 55,
+                                       "outcome": "pending", "hold_code": hc.code_of("pending", "PENDING CI", "ci")}), encoding="utf-8")
+            self.assertEqual(att.close(str(log_dir), a, record=str(rec), kind="vendor", tip=tip), "failed")
+        moves_path = log_dir / "moves.jsonl"
+        moves_lines = [dict(m, at=T0 + 10 + i, key="fleet:" + m["key"], host="one", actor="tick",
+                            op_id="op%d" % i, uid="u%d" % i) for i, m in enumerate(raw_moves)]
+        moves_path.write_text("".join(json.dumps(x) + "\n" for x in moves_lines), encoding="utf-8")
+        (log_dir / "queue.jsonl").write_text(json.dumps({"at": T0 + 10, "event": "enqueued", "key": "fleet:" + k,
+                                                         "road": "refinish"}) + "\n", encoding="utf-8")
+        fence = sr.Fence(common, "*")
+        read = sc.load(fence, [log_dir], [moves_path])
+        steps = step_timeline.build(read, T0 + DAY)
+        got = sv.report(read, steps, T0, T0 + DAY, T0 + DAY, {"complete": True})["retire"]
+        self.assertEqual({r: n for r, n in got["roads"].items() if n}, {"refinish": 1, "stand": 1})
+        self.assertEqual({p: n for p, n in got["parks"].items() if n}, {"built": 1, "land": 2, "vendor-clean": 1})
+        self.assertEqual(got["ci_waits_unanswered"], 1)
+
 
 if __name__ == "__main__":
     for name, tree in (("acme-new", str(T / "linked")), ("alpha", str(T / "beside")), ("topped", str(T / "topped-wt"))):

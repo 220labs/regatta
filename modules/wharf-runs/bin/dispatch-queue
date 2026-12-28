@@ -9294,7 +9294,8 @@ def _apply_round_settle(
             rblame["extra_moves"].append({f: v for f, v in (
                 ("key", ek), ("op", "settle"), ("id", ee.get("id")), ("job_id", ee.get("job_id")),
                 ("move", "word"), ("was", "queued"), ("state", PARKED), ("word", "poison-park"),
-                ("park_cls", _as_dict(ee.get("park")).get("cls")), ("park", pwhy), ("why", pwhy),
+                ("park_cls", _as_dict(ee.get("park")).get("cls")), ("park_code", _as_dict(ee.get("park")).get("code")),
+                ("park", pwhy), ("why", pwhy),
                 ("tip", _as_dict(ee.get("park")).get("tip")),   # its own last failed attempt's, never this settle's
             ) if v not in (None, "")})
     for ek, ee, uhost, uat in eff["unparked"]:
@@ -14036,18 +14037,21 @@ def _op_move_depart(op: dict[str, Any], before: dict[str, Any], after: Optional[
         ("landed", landed_said(op.get("proof")) if handed else None)) if v not in (None, "")}
 
 
-def _op_move_judged(after: dict[str, Any], line: dict[str, Any]) -> None:
+def _op_move_judged(op: dict[str, Any], after: dict[str, Any], line: dict[str, Any]) -> None:
     """What a reader judges the job by, never from a free-text why (queue-issues S7): a late set's `outcome` (cmd
     finished's, an outbox replay's); the code of the park a word or a set leaves, and `built` where the queue shows it
     as built work (shown_built: a `land` park alone may be an end that proved nothing), `fixable` where its own review
-    gate declined it; and the `road` of the proof a job is done by (landed, cancelled, or superseded: its work never
-    landed), a landed one's merge beside it (`landed`, landed_said)."""
+    gate declined it; the `road` of a lander finish put/held (`finish.road`, queue-root-cause S27) or of the proof a job
+    is done by (landed, cancelled, or superseded: its work never landed), a landed one's merge beside it (`landed`,
+    landed_said)."""
     fields = line.get("fields") or []
     if "outcome" in fields and not line.get("outcome"):
         line["outcome"] = after.get("outcome")
     if after.get("state") == PARKED and (line.get("move") == "word" or "park" in fields):
         park = _as_dict(after.get("park"))
         line.update(park_code=park.get("code"), built=shown_built(after) or None, fixable=bool(park.get("fixable")) or None)
+    if op.get("op") == "put" and line.get("move") in ("put", "held"):
+        line["road"] = _as_dict(_as_dict(op.get("entry") if line.get("move") == "held" else after).get("finish")).get("road")
     if after.get("state") == DONE and line.get("move") == "word":
         line["road"] = _as_dict(after.get("proof")).get("road")
         if line["road"] == "landed":
@@ -14151,7 +14155,7 @@ def op_moves(op, before, after, action):
             kind == "finish-result" or (before or {}).get("state") == "ended"):
         line["gate"] = after.get("gate")   # S17: the gate it stopped at; a refusal or a start that never was holds none
     _op_move_blame_fields(kind, op, before, after, line)
-    _op_move_judged(after, line)
+    _op_move_judged(op, after, line)
     out.append({f: v for f, v in line.items() if v not in (None, "")})
     return out
 

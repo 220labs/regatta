@@ -119,6 +119,7 @@ class Step:
     tries: list[Try] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
     unread: list[int] = field(default_factory=list)   # when a ledger start was (the run's end, where that line is lost), of which no receipt says it ran or failed
+    unread_of: list[str] = field(default_factory=list)   # the entry each of them was of
     unseen: list[int] = field(default_factory=list)   # when it left a park whose start no line holds
 
     @property
@@ -361,6 +362,7 @@ class _Walk:
         t = max((t for t in tries if (t.at or 0) <= at), key=lambda t: t.at or 0, default=next(iter(tries), None))
         if t is None or not (t.confirmed or t.failed or t.ended and t.whole):
             self.step.unread.append(at)
+            self.step.unread_of.append(entry)
             self.ran(at, None)
 
     def depart(self, row: Row, at: int, tries: list[Try]) -> None:

@@ -341,6 +341,13 @@ class Outcomes(unittest.TestCase):
         self.assertFalse([w for w in ("hid", "tide", "alpha", "S1") if w in text + r.stdout])
         self.assertIsNone(json.loads(base.tool(*args, "--json").stdout)["steps"])   # no moves log is not none put
 
+    def test_a_lander_finish_put_road_keeps_the_step_queued(self):
+        for road in ("done", "refinish"):
+            log = Log().put(100, "f1", "S1", actor="tick", kind="finish", tip=TIP, finish={"by": "lander", "road": road})
+            self.assertEqual(log.lines[-1].get("road"), road)
+            got = self.one(log)
+            self.assertEqual((got.merge, got.end), ("not merged", "queued"), road)
+
 
 class AbsoluteEntry(unittest.TestCase):
     """A confidential scope's entry under another host's projects folder (S32's finding 6)."""

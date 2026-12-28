@@ -1,8 +1,11 @@
 """step_verdict's cases (queue-root-cause S23), on step_timeline_cases' rows; run by step-report.sh."""
 import sys
+import types
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
+import find_core  # noqa: E402
 import step_capture as sc  # noqa: E402
 import step_verdict as sv  # noqa: E402
 import step_timeline_cases as cases  # noqa: E402
@@ -40,10 +43,13 @@ def capture(at=T0, host="one", kind="moves", **counts):
     return sc.Capture(host, "*", at, SINCE, "read", "clean", {}, {**dict.fromkeys(sc.KINDS), kind: {**none, **counts}}, {}, {}, "", at)
 
 
-def report(*logs, since=SINCE, until=UNTIL, cutoff=None, whole=True, captures=(), here=("moves", "attempts"), named=False, cohort=None):
+def report(*logs, since=SINCE, until=UNTIL, cutoff=None, whole=True, captures=(), here=("moves", "attempts"),
+           named=False, cohort=None, queue=None, queue_unread=False):
     cutoff = until if cutoff is None else cutoff
-    read = sc.Read({k: [r for g in logs for r in g.rows[k]] for k in sc.KINDS}, list(captures), {k: [{}] if k in here else [None] for k in sc.KINDS}, [], [])
-    return sv.report(read, steps(*logs, cutoff=cutoff), since, until, cutoff, {"complete": whole}, named, cohort=cohort)
+    read = sc.Read({k: [r for g in logs for r in g.rows[k]] for k in sc.KINDS}, list(captures),
+                   {k: [{}] if k in here else [None] for k in sc.KINDS}, [], [])
+    return sv.report(read, steps(*logs, cutoff=cutoff), since, until, cutoff, {"complete": whole}, named,
+                     cohort=cohort, queue=queue, queue_unread=queue_unread)
 
 
 class Verdict(unittest.TestCase):
@@ -515,6 +521,495 @@ class Boundary(unittest.TestCase):
         self.assertEqual([self.got(log, since=T0 + n) for n in (100, 101, 501)], [({"machine": 2}, {}), ({"machine": 1}, {}), ({}, {})])
 
 
+class Measures(unittest.TestCase):
+    """G3, G4, G5, G6 and S12 deletion counts (queue-root-cause S27)."""
+
+    def step_log(self, i, runs, merge_at=None, landed=None, cohort=True, depart=False):
+        """Step I with confirmed RUNS [(start, end_or_None, kind), ...] and an optional merge at MERGE_AT."""
+        log = Log("e%d" % i, "claude/x/2026-12-25-m%d" % i, job="jm%d" % i).put(T0 - 7200, "session", "e%d" % i, tip=A)
+        for k, (a, b, kind) in enumerate(runs, 1):
+            log.claim(T0 + a - 2).receipt(T0 + a - 1, "attempt", n=k, kind=kind, actor="session")
+            log.receipt(T0 + a, "confirmed", n=k, kind=kind, actor="session", tip=A)
+            if b is not None:
+                log.receipt(T0 + b, "ended", n=k, kind=kind, outcome="built" if kind == "build" else "launched", end_tip=A)
+        if merge_at is not None:
+            said = {"at": T0 + merge_at} if landed is None else landed
+            extra = {"cohort": {"step": "S%d" % i, "doc": "docs/d.md", "id": "c%d" % i, "at": T0 - 7200}} if cohort else {}
+            if depart:
+                log.move(T0 + merge_at + 60, "depart", "landing", "sweep", action="replaced", next_id="e%d-n" % i,
+                         op="prove", landed=said, **extra)
+            else:
+                log.move(T0 + merge_at + 60, "word", "done", "sweep", op="prove", road="landed", landed=said, **extra)
+        return log
+
+    def test_g3_mean_vs_median_landing_only_and_merge_shapes(self):
+        # 5 landed build steps: run counts [2, 2, 2, 2, 12] -> median 2.0, mean 4.0
+        four = [self.step_log(i, [(0, 600, "build"), (700, 900, "finish")], 1000) for i in range(4)]
+        heavy = self.step_log(4, [(k * 100, k * 100 + 80, "build") for k in range(10)]
+                              + [(1100, 1150, "yard"), (1160, 1200, "finish")], 1300)   # yard + /finish = 2 runs
+        heavy.claim(T0 + 1210).receipt(T0 + 1211, "failed", outcome="refused", gate="no-branch")   # failed try not in G3
+        # landing-only, no-runs, non-main, unknown-base, no-cohort, depart(--next) and before-since context
+        land_only = self.step_log(5, [(100, 300, "finish")], 400)
+        no_runs = self.step_log(6, [], 400)
+        non_main = self.step_log(7, [(0, 600, "build"), (700, 800, "finish")], 900, landed={"at": T0 + 900, "base": "dev"})
+        unk_base = self.step_log(8, [(0, 600, "build"), (700, 800, "finish")], 900, landed={"at": T0 + 900, "base": "?"})
+        no_coh = self.step_log(9, [(0, 600, "build"), (650, 700, "remedy"), (750, 850, "finish")], 900, cohort=False, depart=True)
+        # expiry departure 7 days later on same entry must not double-count
+        four[0].move(T0 + 7 * DAY, "depart", "done", "sweep", action="removed", op="expire",
+                     proof={"road": "landed"}, proved={"at": T0 + 1000})
+        # context merge before `since` does not count in this window
+        old = self.step_log(10, [(-2 * DAY, -2 * DAY + 600, "build"), (-2 * DAY + 700, -2 * DAY + 800, "finish")], -2 * DAY + 900)
+        got = report(*four, heavy)
+        self.assertEqual((got["goals"]["G3_median_runs_per_step"], got["goals"]["G3_mean_runs_per_step"]), (2.0, 4.0))
+        got2 = report(*four, heavy, land_only, no_runs, non_main, unk_base, no_coh, old)
+        # run counts: 2, 2, 2, 2, 12, 3 (no_coh has build+remedy+finish=3) -> median 2.0, mean 23/6 = 3.833..., rounded up to 3.84
+        self.assertEqual(got2["runs_per_step"], {"n": 6, "median": 2.0, "mean": 3.84, "landing_only": 1,
+                                                 "no_runs": 1, "unknown_base": 1, "cut_off": 0, "unread": 0, "no_cohort": 1, "untimed": 0})
+        # landing-only alone leaves G3 and G5 null
+        only = report(land_only)
+        self.assertEqual((only["goals"]["G3_median_runs_per_step"], only["goals"]["G5_median_wall_overhead_pct"],
+                          only["runs_per_step"]["landing_only"]), (None, None, 1))
+
+    def test_g5_overlapping_builds_six_min_floor_and_boundaries(self):
+        # Overlapping builds [0, 600] U [300, 900] = 900 s (15 min), wall 1800 s -> 100.0 % (within 500%)
+        overlap = self.step_log(0, [(0, 600, "build"), (300, 900, "build"), (1000, 1200, "finish")], 1800)
+        # Exactly 6 min (360 s) build and exactly 500% overhead: wall = 6 * 360 = 2160 s -> 500.0%, within 500%
+        at_500 = self.step_log(1, [(0, 360, "build"), (400, 500, "finish")], 2160)
+        # Over 500% by 1 s: build 360 s, wall 2161 s -> 500.3%, NOT within 500%
+        over_500 = self.step_log(2, [(0, 360, "build"), (400, 500, "finish")], 2161)
+        # Under 6 min (359 s): excluded and counted in under_6m
+        short = self.step_log(3, [(0, 359, "build"), (400, 500, "finish")], 600)
+        # Unended build: excluded from G5 (unended_build=1), still counted in G3
+        unended = self.step_log(4, [(0, None, "build"), (400, 500, "finish")], 900)
+        # Untimed merge (landed: {}): excluded from G5 (untimed=1), still counted in G3
+        untimed = self.step_log(5, [(0, 600, "build"), (700, 800, "finish")], 900, landed={})
+        # Remedy is overhead, not build time: build [0, 600] + remedy [600, 1200] + merge 1800 -> (1800-600)/600 = 200.0%
+        rem = self.step_log(6, [(0, 600, "build"), (600, 1200, "remedy"), (1300, 1400, "finish")], 1800)
+        got = report(overlap, at_500, over_500, short, unended, untimed, rem)
+        # overheads: 100.0, 200.0, 500.0, 500.28 -> median 350.0, within_500 = 3/4 = 75.0%
+        self.assertEqual((got["goals"]["G5_median_wall_overhead_pct"], got["goals"]["G5_within_500_pct"]), (350.0, 75.0))
+        self.assertEqual(got["overhead"], {"n": 4, "median_pct": 350.0, "within_500_pct": 75.0, "within_500": 3,
+                                           "under_6m": 1, "untimed": 1, "unended_build": 1, "landing_only": 0, "unknown_base": 0, "cut_off": 0, "unread": 0})
+        self.assertEqual(got["runs_per_step"]["n"], 7)   # all 7 landed build steps counted in G3
+
+    def test_g6_zero_starts_actual_refusal_and_pre_claim_capacity_wait(self):
+        # Zero confirmed starts -> G6 null
+        refused_only = Log("e0", "claude/x/2026-12-25-z0", job="jz0").put(T0, "session").claim(T0 + 10)
+        refused_only.receipt(T0 + 11, "attempt", actor="session").refused(T0 + 12, "queued")
+        got0 = report(refused_only)
+        self.assertEqual((got0["goals"]["G6_refused_per_started"], got0["pending"]["G6_refused_per_started"]),
+                         (None, "no confirmed runs in the window"))
+        self.assertEqual(got0["attempts"], {"refused": 1, "started": 0, "ratio": None, "unknown": 0, "unread": 0})
+        # Actual refusal + pre-claim capacity-wait (queue.jsonl only, writes no try) + yard failed beside /finish confirmed
+        log = Log("e1", "claude/x/2026-12-25-z1", job="jz1").put(T0, "session")
+        log.add("queue", T0 + 5, event="capacity-wait", cause="login-room")   # pre-claim wait: no try!
+        log.claim(T0 + 10).receipt(T0 + 11, "attempt", actor="session").refused(T0 + 12, "queued")   # 1 actual refusal
+        log.claim(T0 + 20).receipt(T0 + 21, "attempt", attempt="y1", kind="yard", actor="tick")
+        log.receipt(T0 + 22, "failed", attempt="y1", kind="yard", outcome="refused")   # yard made no pr call: 2nd failure
+        log.receipt(T0 + 23, "attempt", attempt="f1", kind="finish", actor="tick")
+        log.receipt(T0 + 24, "confirmed", attempt="f1", kind="finish", actor="tick")   # 1 confirmed run
+        log.receipt(T0 + 30, "attempt", attempt="u1", actor="session")   # neither confirmed nor failed: unknown
+        log.receipt(T0 + 35, "attempt", attempt="v1", kind="vendor", actor="session")
+        log.receipt(T0 + 36, "ended", attempt="v1", kind="vendor", outcome="built")   # whole launcher work: not unknown
+        log.claim(T0 + 40).move(T0 + 43, "start", "running", lease=log.n)   # ledger start with no receipt at all: unread
+        got = report(log, here=("moves", "queue", "attempts"))
+        self.assertEqual(got["goals"]["G6_refused_per_started"], 2.0)
+        self.assertEqual(got["attempts"], {"refused": 2, "started": 1, "ratio": 2.0, "unknown": 1, "unread": 1})
+        # Attempts without moves still reports G6 with unread=None
+        no_moves = report(log, here=("attempts",))
+        self.assertEqual((no_moves["goals"]["G6_refused_per_started"], no_moves["attempts"]["unread"]), (2.0, None))
+
+    def test_retire_counts_roads_parks_cards_and_ci_waits_with_zeros(self):
+        log = Log("e1", "claude/x/2026-12-25-r1", job="jr1").put(T0, "session", tip=A)
+        log.move(T0 + 10, "word", "parked", "sweep", op="settle", park_code="vendor-ci-pending")
+        log.move(T0 + 20, "word", "parked", "sweep", op="finish-result", park_code="stopped", gate="G1r")
+        log.move(T0 + 30, "word", "relayed", "session", op="settle")
+        log.move(T0 + 40, "word", "parked", "sweep", op="settle", park_code="acme-custom")   # maps to other
+        log.move(T0 + 50, "depart", "parked", "sweep", action="removed", op="expire", park_code="land")   # depart ignored
+        log.move(T0 + 60, "put", "queued", "tick", op="put", road="refinish", op_id="op-ref")
+        log.move(T0 + 60, "depart", "parked", "tick", action="replaced", next_id="e2", op="put", road="refinish", op_id="op-ref")   # same op: once
+        log.move(T0 + 65, "held", "running", "tick", op="put", road="main-red", op_id="op-mr")
+        log.move(T0 + 70, "word", "done", "sweep", op="prove", road="landed")   # proof road, not in RETIRE_ROADS
+        log.add("queue", T0 + 80, event="enqueued", road="main-red")   # queue.jsonl never double-counts moves
+        log.add("queue", T0 + 85, event="logbook", road="login", card="queue-no-room")   # logbook ignored
+        log.add("queue", T0 + 90, event="card", card="queue-no-room")
+        log.direct(T0 + 100, "confirmed", attempt="p1", kind="build", actor="session")
+        log.direct(T0 + 110, "ended", attempt="p1", kind="build", outcome="pending", gate="pending", actor="session")
+        got = report(log, here=("moves", "queue", "attempts"))["retire"]
+        self.assertEqual(set(got["roads"]), set(sv.RETIRE_ROADS))
+        self.assertEqual({k: v for k, v in got["roads"].items() if v}, {"main-red": 1, "refinish": 1})
+        self.assertEqual(got["roads"]["login"], 0)
+        self.assertEqual(set(got["parks"]), set(sv.RETIRE_PARKS))
+        self.assertEqual({k: v for k, v in got["parks"].items() if v},
+                         {"G1r": 1, "other": 1, "relayed": 1, "stopped": 1, "vendor-ci-pending": 1})
+        self.assertEqual((got["parks"]["land"], got["parks"]["vendor-held"], got["parks"]["finish-pending"]), (0, 0, 0))
+        self.assertEqual((got["cards"], got["ci_waits_unanswered"]), ({"queue-no-room": 1}, 1))
+        self.assertNotIn("acme-custom", str(got))
+        # Missing logs give None, never zeros
+        bare = report(log, here=())["retire"]
+        self.assertEqual(bare, {"roads": None, "tick_unsaid": None, "parks": None, "cards": None, "ci_waits_unanswered": None})
+
+    def test_g3_g5_next_and_unknown_base_do_not_leak_prior_runs_and_adjoining_windows_partition(self):
+        # Finding 1: --next replacement departure after non-main or unknown-base landing must not leak e1's runs into e2
+        for base in ("dev", "?"):
+            log = Log("e1", "claude/x/2026-12-25-next-" + base, job="jn1").put(T0 - 7200, "session", "e1", tip=A)
+            log.claim(T0 - 2).receipt(T0 - 1, "attempt", n=1, kind="build", actor="session")
+            log.receipt(T0, "confirmed", n=1, kind="build", actor="session", tip=A)
+            log.receipt(T0 + 600, "ended", n=1, kind="build", outcome="built", end_tip=A)
+            log.claim(T0 + 698).receipt(T0 + 699, "attempt", n=2, kind="finish", actor="session")
+            log.receipt(T0 + 700, "confirmed", n=2, kind="finish", actor="session", tip=A)
+            log.receipt(T0 + 800, "ended", n=2, kind="finish", outcome="launched", end_tip=A)
+            log.move(T0 + 960, "depart", "landing", "sweep", action="replaced", next_id="e2", op="prove",
+                     landed={"at": T0 + 900, "base": base})
+            log.entry = "e2"
+            log.claim(T0 + 1998).receipt(T0 + 1999, "attempt", n=3, kind="build", actor="session")
+            log.receipt(T0 + 2000, "confirmed", n=3, kind="build", actor="session", tip=A)
+            log.receipt(T0 + 2600, "ended", n=3, kind="build", outcome="built", end_tip=A)
+            log.claim(T0 + 2698).receipt(T0 + 2699, "attempt", n=4, kind="finish", actor="session")
+            log.receipt(T0 + 2700, "confirmed", n=4, kind="finish", actor="session", tip=A)
+            log.receipt(T0 + 2800, "ended", n=4, kind="finish", outcome="launched", end_tip=A)
+            log.move(T0 + 2960, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 2900})
+            got = report(log)
+            self.assertEqual((base, got["runs_per_step"]["median"], got["runs_per_step"]["mean"],
+                              got["runs_per_step"]["unknown_base"], got["overhead"]["median_pct"]),
+                             (base, 2.0, 2.0, 1 if base == "?" else 0, 50.0))
+        # Finding 3: same-branch unknown-base landing (regular word line) advances prev_at
+        same = Log("e1", "claude/x/2026-12-25-unkb", job="jub1").put(T0 - 7200, "session", "e1", tip=A)
+        for k, (a, b, kind) in enumerate(((0, 100, "build"), (200, 300, "build"), (400, 500, "finish"), (600, 700, "finish")), 1):
+            same.claim(T0 + a - 2).receipt(T0 + a - 1, "attempt", n=k, kind=kind, actor="session")
+            same.receipt(T0 + a, "confirmed", n=k, kind=kind, actor="session", tip=A)
+            same.receipt(T0 + b, "ended", n=k, kind=kind, outcome="built" if kind == "build" else "launched", end_tip=A)
+        same.move(T0 + 3060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 3000, "base": "?"})
+        same.put(T0 + 9900, "session", "e2", tip=B, job_id="jub2")
+        same.job = "jub2"
+        same.claim(T0 + 9998).receipt(T0 + 9999, "attempt", n=5, kind="build", actor="session")
+        same.receipt(T0 + 10000, "confirmed", n=5, kind="build", actor="session", tip=B)
+        same.receipt(T0 + 10600, "ended", n=5, kind="build", outcome="built", end_tip=B)
+        same.claim(T0 + 10698).receipt(T0 + 10699, "attempt", n=6, kind="finish", actor="session")
+        same.receipt(T0 + 10700, "confirmed", n=6, kind="finish", actor="session", tip=B)
+        same.receipt(T0 + 10800, "ended", n=6, kind="finish", outcome="launched", end_tip=B)
+        same.move(T0 + 11060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 11000})
+        got_same = report(same)
+        self.assertEqual((got_same["runs_per_step"]["median"], got_same["runs_per_step"]["mean"],
+                          got_same["runs_per_step"]["unknown_base"], got_same["overhead"]["median_pct"],
+                          got_same["overhead"]["within_500_pct"]), (2.0, 2.0, 1, 66.7, 100.0))
+        # Finding 4: landing with merge_at < U <= proof stamp is counted in Window 2, never dropped from both
+        edge = T0 + 2000
+        straddle = Log("es", "claude/x/2026-12-25-straddle", job="js1").put(T0, "session", "es", tip=A)
+        straddle.claim(T0 + 98).receipt(T0 + 99, "attempt", n=1, kind="build", actor="session")
+        straddle.receipt(T0 + 100, "confirmed", n=1, kind="build", actor="session", tip=A)
+        straddle.receipt(T0 + 700, "ended", n=1, kind="build", outcome="built", end_tip=A)
+        straddle.claim(T0 + 798).receipt(T0 + 799, "attempt", n=2, kind="finish", actor="session")
+        straddle.receipt(T0 + 800, "confirmed", n=2, kind="finish", actor="session", tip=A)
+        straddle.receipt(T0 + 900, "ended", n=2, kind="finish", outcome="launched", end_tip=A)
+        straddle.move(edge + 300, "word", "done", "sweep", op="prove", road="landed", landed={"at": edge - 60})
+        w1 = report(straddle, since=T0, until=edge)
+        w2 = report(straddle, since=edge, until=edge + 14 * DAY)
+        self.assertEqual(((w1["runs_per_step"]["n"], w1["overhead"]["n"]), (w2["runs_per_step"]["n"], w2["overhead"]["n"])),
+                         ((0, 0), (1, 1)))
+        # Finding 6, 7, 8: moves-only roads (no queue double-count or refused count), non-short-circuiting park code, gate="ci"
+        ret = Log("er", "claude/x/2026-12-25-ret2", job="jret2").put(T0, "session", tip=A)
+        ret.move(T0 + 10, "put", "queued", "tick", op="put", road="refinish", op_id="op-r1")
+        ret.move(T0 + 15, "held", "running", "tick", op="put", road="stand", op_id="op-r2")
+        ret.add("queue", T0 + 10, event="enqueued", road="refinish")
+        ret.add("queue", T0 + 12, event="enqueued", road="stand", result="refused")
+        ret.move(T0 + 20, "word", "parked", "sweep", op="settle", park_code="land", code="vendor-clean")
+        ret.move(T0 + 25, "word", "parked", "sweep", op="settle", park_code="land", code="built")
+        ret.move(T0 + 30, "word", "parked", "sweep", op="settle", park_code="cap-review", code="cap-review")
+        ret.receipt(T0 + 40, "attempt", attempt="vc1", kind="vendor", actor="session")
+        ret.receipt(T0 + 45, "failed", attempt="vc1", kind="vendor", outcome="refused", gate="ci", actor="session")
+        got_ret = report(ret, here=("moves", "queue", "attempts"))["retire"]
+        self.assertEqual({k: v for k, v in got_ret["roads"].items() if v}, {"refinish": 1, "stand": 1})
+        self.assertEqual({k: v for k, v in got_ret["parks"].items() if v}, {"built": 1, "cap-review": 1, "land": 2, "vendor-clean": 1})
+        self.assertEqual(got_ret["ci_waits_unanswered"], 1)
+        self.assertIsNone(report(ret, here=("queue",))["retire"]["roads"])
+
+    def ran(self, log, *runs, tip=A):
+        """RUNS, each (start, end, kind), on LOG's entry as it stands."""
+        for a, b, kind in runs:
+            log.claim(T0 + a - 2).receipt(T0 + a, "confirmed", kind=kind, actor="session", tip=tip)
+            log.receipt(T0 + b, "ended", kind=kind, outcome="built" if kind == "build" else "launched", end_tip=tip)
+        return log
+
+    def two(self, second, first=None, put=2000, runs=()):
+        """Entry e1 lands at T0+1000 after a build and a finish; e2, put at PUT, has RUNS and lands as SECOND says."""
+        log = self.ran(Log("e1", "claude/x/2026-12-25-two", job="jt1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"), (700, 800, "finish"))
+        log.put(T0 + put, "session", "e2", tip=B, job_id="jt2") if put > 1000 else log.move(T0 + put, "put", "queued", op="put", id="e2", job_id="jt2", branch=log.branch, repo=log.repo)
+        log.move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000} if first is None else first, id="e1", job_id="jt1")
+        log.entry, log.job = "e2", "jt2"
+        self.ran(log, *runs, tip=B)
+        return log.move(T0 + 9060, "word", "done", "sweep", op="prove", road="landed", landed=second)
+
+    def test_a_second_landing_is_counted_once_and_a_repeat_of_the_first_never(self):
+        said = lambda log: {k: v for k, v in report(log)["runs_per_step"].items() if v and k in ("n", "no_runs", "unknown_base", "landing_only")}
+        self.assertEqual(said(self.two({"at": T0 + 9000})), {"n": 1, "no_runs": 1})   # its receipts are lost: seen, not dropped
+        self.assertEqual(said(self.two({})), {"n": 1, "no_runs": 1})   # put again since, so a bound is another merge
+        self.assertEqual(said(self.two({"at": T0 + 1000})), {"n": 1})
+        self.assertEqual(said(self.two({}, put=500)), {"n": 1})   # both entries proved by the one merge
+        self.assertEqual(said(self.two({"at": T0 + 1000, "base": "?"}, {"at": T0 + 1000, "base": "?"}, put=500)), {"unknown_base": 1})
+        self.assertEqual(said(self.two({"at": T0 + 9000, "base": "?"}, {"at": T0 + 1000, "base": "?"})), {"unknown_base": 2})
+        self.assertEqual(said(self.two({"at": T0 + 9000}, {}, put=500)), {"n": 1, "no_runs": 1})   # told by T0+1060, so not the merge at T0+9000
+        for first, want in (({}, {"n": 1, "no_runs": 1}), ({"base": "?"}, {"no_runs": 1, "unknown_base": 1})):   # a hand-over known by a bound
+            bound = self.ran(Log("e1", "claude/x/2026-12-25-bound", job="jb1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"))
+            bound.move(T0 + 1060, "depart", "landing", "sweep", action="replaced", next_id="e2", op="prove", landed=first)
+            bound.entry, bound.job = "e2", "jb2"
+            self.assertEqual(said(bound.move(T0 + 9060, "word", "done", "sweep", op="prove", road="landed", landed={})), want)
+        handed = self.ran(Log("e1", "claude/x/2026-12-25-hand", job="jh1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"))
+        handed.move(T0 + 1060, "depart", "landing", "sweep", action="replaced", next_id="e2", op="prove", landed={"at": T0 + 1000})
+        handed.entry, handed.job = "e2", "jh2"
+        handed.move(T0 + 9060, "word", "done", "sweep", op="prove", road="landed", landed={})
+        self.assertEqual(said(handed), {"n": 1, "no_runs": 1})   # a waiting --next was put when it took the key
+
+    def test_a_run_begun_after_its_own_entry_landed_is_no_part_of_the_next_landing(self):
+        log = self.ran(Log("e1", "claude/x/2026-12-25-late", job="jl1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"), (1010, 1040, "finish"))
+        log.move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000})
+        log.put(T0 + 2000, "session", "e2", tip=B, job_id="jl2").job = "jl2"
+        self.ran(log, (2100, 2700, "build"), (2800, 2900, "finish"), tip=B)
+        log.move(T0 + 3060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 3000})
+        got = report(log)["runs_per_step"]
+        self.assertEqual((got["n"], got["median"], got["mean"], got["landing_only"]), (2, 1.5, 1.5, 0))
+
+    def test_a_run_goes_to_its_own_entrys_landing_when_the_one_before_was_seen_late(self):
+        log = self.ran(Log("e1", "claude/x/2026-12-25-seen", job="js1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"))
+        log.put(T0 + 2000, "session", "e2", tip=B, job_id="js2").job = "js2"
+        self.ran(log, (2100, 2700, "build"), tip=B)
+        log.move(T0 + 5000, "word", "done", "sweep", op="prove", road="landed", landed={}, id="e1", job_id="js1")
+        self.ran(log, (8000, 8100, "finish"), tip=B)
+        log.move(T0 + 9060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 9000})
+        got = report(log)["runs_per_step"]
+        self.assertEqual((got["n"], got["median"], got["landing_only"]), (2, 1.5, 0))
+
+    def test_a_run_goes_to_the_landing_of_the_entry_that_replaced_its_own(self):
+        log = self.ran(Log("e1", "claude/x/2026-12-25-again", job="jg1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"))
+        log.move(T0 + 2000, "put", "queued", op="put", id="e2", job_id="jg2", branch=log.branch, repo=log.repo)
+        log.entry, log.job = "e2", "jg2"
+        self.ran(log, (2100, 2700, "build"), tip=B).put(T0 + 4000, "session", "e3", tip=B, job_id="jg3").job = "jg3"
+        log.move(T0 + 5000, "word", "done", "sweep", op="prove", road="landed", landed={}, id="e1", job_id="jg1")
+        self.ran(log, (8000, 8100, "finish"), tip=B)
+        log.move(T0 + 9060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 9000})
+        got = report(log)["runs_per_step"]
+        self.assertEqual((got["n"], got["median"], got["landing_only"]), (2, 1.5, 0))
+
+    def test_an_older_entrys_untimed_removal_takes_no_landing_away(self):
+        for said in ({}, {"base": "?"}):
+            log = self.ran(Log("e2", "claude/x/2026-12-25-old", job="jr2").put(T0 - 7200, "session", "e2", tip=A), (0, 600, "build"), (700, 800, "finish"))
+            log.move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000})
+            log.move(T0 + 5 * DAY, "depart", "done", "sweep", action="removed", op="expire", proof={"road": "landed"}, proved=said, id="e1", job_id="jr1",
+                     branch=log.branch)
+            got = report(log)["runs_per_step"]
+            self.assertEqual((got["n"], got["median"], got["unknown_base"]), (1, 2, 0))
+
+    def test_a_main_landing_is_not_lost_in_one_on_another_branch_or_of_no_known_base(self):
+        dev = self.two({}, put=500, runs=())
+        dev.rows["moves"] = [r for r in dev.rows["moves"] if r.line.get("id") != "e1" or r.line.get("move") != "word"]
+        dev.move(T0 + 1060, "depart", "landing", "sweep", action="replaced", next_id="e9", op="prove", landed={"at": T0 + 1000, "base": "dev"}, id="e1", job_id="jt1")
+        self.assertEqual(report(dev)["runs_per_step"]["no_runs"], 1)
+        got = report(self.two({}, {"base": "?"}, put=500))["runs_per_step"]
+        self.assertEqual((got["n"], got["unknown_base"]), (1, 0))
+
+    def test_one_merge_of_two_entries_counts_in_one_window(self):
+        log = self.ran(Log("e1", "claude/x/2026-12-25-once", job="jo1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"))
+        log.move(T0 + 500, "put", "queued", op="put", id="e2", job_id="jo2", branch=log.branch, repo=log.repo)
+        log.move(T0 + 1060, "word", "done", None, op="prove", id="e1", job_id="jo1")   # names no road
+        log.move(T0 + 1090, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000}, id="e2", job_id="jo2")
+        log.move(T0 + 8 * DAY, "depart", "done", "sweep", action="removed", op="expire", proof={"road": "landed"}, proved={"at": T0 + 1000},
+                 id="e1", job_id="jo1", cohort={"step": "S1", "doc": "docs/d.md", "id": "c1", "at": T0})
+        ns = [report(log, since=a, until=b)["runs_per_step"]["n"] for a, b in ((T0 - DAY, T0 + 7 * DAY), (T0 + 7 * DAY, T0 + 14 * DAY), (T0 - DAY, T0 + 14 * DAY))]
+        self.assertEqual(ns, [1, 0, 1])
+
+    def test_a_plain_put_over_a_landed_entry_hands_nothing_on(self):
+        for word in (True, False):   # the same history, with that line in the log and before it
+            log = self.ran(Log("e1", "claude/x/2026-12-25-plain", job="jp1").put(T0 - 7200, "session", "e1", tip=A), (0, 600, "build"), (700, 800, "finish"))
+            dev = {"at": T0 + 1000, "base": "dev"}
+            log.move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed=dev) if word else None
+            log.move(T0 + DAY, "depart", "done", "session", action="replaced", next_id="e2", op="put", proof={"road": "landed"}, proved=dev)
+            log.entry, log.job = "e2", "jp2"
+            log.move(T0 + DAY, "put", "queued", op="put", branch=log.branch, repo=log.repo)
+            self.ran(log, (DAY + 100, DAY + 700, "build"), (DAY + 800, DAY + 900, "finish"), tip=B)
+            log.move(T0 + DAY + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + DAY + 1000})
+            self.assertEqual((word, report(log)["runs_per_step"]["median"]), (word, 4))
+
+    def test_a_step_whose_start_the_log_does_not_hold_is_counted_apart(self):
+        log = self.ran(Log("e1", "claude/x/2026-12-25-cut", job="jc1"), (0, 600, "build"), (700, 800, "finish"))   # its put is older
+        log.move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000})
+        got = report(log)
+        self.assertEqual([(got[k]["n"], got[k]["cut_off"]) for k in ("runs_per_step", "overhead")], [(0, 1), (0, 1)])
+        for first, want in ((T0 - 9 * DAY, (0, 1)), (T0 - 7200, (1, 0))):   # it opens on a put of a step first put long before, and on that one
+            log = Log("e1", "claude/x/2026-12-25-later", job="jc2").put(T0 - 7200, "session", "e1", tip=A, cohort={"step": "S1", "doc": "docs/d.md", "id": "c", "at": first})
+            self.ran(log, (0, 600, "build")).move(T0 + 1060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 1000})
+            got = report(log)["runs_per_step"]
+            self.assertEqual((got["n"], got["cut_off"]), want)
+
+    def test_a_goal_missed_by_a_hair_does_not_print_as_its_target(self):
+        log = Log("e1", "claude/x/2026-12-25-hair", job="jh1").put(T0 - 7200, "session", "e1", tip=A)
+        for i in range(125):
+            log.receipt(T0 + i, "confirmed", attempt="c%d" % i, actor="session")
+        for i in range(63):
+            log.receipt(T0 + i, "failed", attempt="f%d" % i, outcome="refused")
+        self.assertEqual(report(log)["goals"]["G6_refused_per_started"], 0.51)   # 0.504
+        logs = []
+        for i in range(209):   # 188 within 500 % is 89.95 %, and 419 runs over 209 landings are 2.005 each
+            log = self.ran(Log("e%d" % i, "claude/x/2026-12-25-h%d" % i, job="jh%d" % i).put(T0 - 7200, "session", "e%d" % i, tip=A), (0, 600, "build"), (700, 710, "finish"))
+            log = self.ran(log, (720, 730, "finish")) if not i else log
+            at = T0 + (1000 if i < 188 else 9000)
+            logs.append(log.move(at + 60, "word", "done", "sweep", op="prove", road="landed", landed={"at": at}))
+        got = report(*logs)["goals"]
+        self.assertEqual((got["G5_within_500_pct"], got["G3_mean_runs_per_step"]), (89.9, 2.01))
+
+    def test_a_landing_with_a_start_no_receipt_tells_of_is_counted_apart(self):
+        def two(at=None, entry="e1", direct=None, late=False):
+            """A build and a finish that land, beside a start AT of ENTRY, or a DIRECT try, whose receipts are not here."""
+            log = Log("e1", "claude/x/2026-12-25-lost", job="jl1").put(T0 - 7200, "session", "e1", tip=A)
+            log.claim(T0 + at).move(T0 + at + 1, "start", "running", lease=log.n, id=entry) if at is not None and not late else None
+            log.rows["attempts"] += [cases.Row(None, "direct", "alpha", "", {"t": T0 + 10, "event": e, "attempt": "d", "branch": log.branch, "kind": "build",
+                                                                       "actor": "person", "store": "direct"}) for e in direct or ()]
+            self.ran(log, (1000, 1600, "build"), (1700, 1800, "finish"))
+            log.move(T0 + 2060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 2000})
+            log.claim(T0 + at).move(T0 + at + 1, "start", "running", lease=log.n, id=entry) if late else None
+            got = report(log)
+            return [(got[k]["n"], got[k]["unread"]) for k in ("runs_per_step", "overhead")]
+        self.assertEqual(two(), [(1, 0), (1, 0)])
+        self.assertEqual(two(0), [(0, 1), (0, 1)])
+        self.assertEqual(two(3000, late=True), [(1, 0), (1, 0)])   # begun after its own entry landed
+        self.assertEqual(two(direct=("attempt",)), [(0, 1), (0, 1)])   # one no queue took has no start line
+        self.assertEqual(two(direct=("attempt", "failed")), [(1, 0), (1, 0)])
+        log = Log("e1", "claude/x/2026-12-25-none", job="jl2").put(T0 - 7200, "session", "e1", tip=A).claim(T0).move(T0 + 1, "start", "running", lease=1)
+        got = report(log.move(T0 + 2060, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 2000}))
+        self.assertEqual([got["runs_per_step"][k] for k in ("unread", "no_runs", "landing_only")], [1, 0, 0])   # it may have been a build
+        self.assertEqual(got["pending"]["G3_median_runs_per_step"], "no landed step in the window was read whole")
+
+    def test_a_start_with_no_receipt_goes_to_its_own_entry_s_landing(self):
+        log = self.two({"at": T0 + 9000}, runs=((8000, 8600, "build"),))
+        log.move(T0 + 7000, "claim", "claimed", "sweep", n=9).move(T0 + 7001, "start", "running", lease=9)   # e2's, after e1 landed
+        got = report(log)["runs_per_step"]
+        self.assertEqual((got["n"], got["median"], got["unread"]), (1, 2, 1))
+
+    def test_retire_tells_the_ticks_roadless_puts_and_counts_a_card_once(self):
+        log = Log("e1", "claude/x/2026-12-25-tick", job="jt1").put(T0, "tick", kind="build").put(T0 + 10, "tick", "e2", kind="finish")
+        log.put(T0 + 20, "tick", "e3", kind="finish", road="red").put(T0 + 30, "session", "e4", kind="build")
+        for at in (40, 50, 60):   # a card the logbook refused is written again
+            log.add("queue", T0 + at, event="card", card="queue-no-room", host="one")
+        got = report(log, here=("moves", "queue", "attempts"))["retire"]
+        self.assertEqual((got["tick_unsaid"], got["roads"]["red"], got["cards"]), (1, 1, {"queue-no-room": 1}))
+
+    def test_retire_counts_a_park_with_no_code_and_a_branch_gone_with_no_earlier_park(self):
+        log = Log("e1", "claude/x/2026-12-25-bare", job="jb1").move(T0 + 10, "word", "parked", "sweep", op="settle", word="poison-park")
+        log.move(T0 + 20, "set", "parked", "sweep", op="branch-gone", park_code="branch-gone", id="e2")
+        log.move(T0 + 30, "set", "parked", "sweep", op="set", park_code="unproved", id="e3")   # says again what stood before the log
+        log.move(T0 + 40, "word", "parked", "sweep", op="settle", park_code="after-merge", id="e4")
+        log.move(T0 + 50, "set", "parked", "sweep", op="branch-gone", word="branch-gone", id="e5")   # an older host's names no code
+        log.move(T0 + 60, "word", "parked", "sweep", op="settle", park_code="vendor-lifetime-cap", id="e6")
+        self.assertEqual({k: v for k, v in report(log)["retire"]["parks"].items() if v},
+                         {"after-merge": 1, "branch-gone": 2, "none": 1, "vendor-lifetime-cap": 1})
+
+    def test_done_expiry_departures_do_not_count_pre_window_landings_in_later_windows(self):
+        # Window [T0 + 15d, T0 + 29d): Day 2 merge whose original word line fell outside the moves window
+        # and whose done entry expires on Day 16 must not count in G3/G5, while still advancing prev_at.
+        win_since, win_until = T0 + 15 * DAY, T0 + 29 * DAY
+        lost_word = Log("e1", "claude/x/2026-12-25-exp1", job="je1")
+        lost_word.receipt(T0 + 2 * DAY, "confirmed", n=1, kind="build", actor="session", tip=A)
+        lost_word.receipt(T0 + 2 * DAY + 600, "ended", n=1, kind="build", outcome="built", end_tip=A)
+        lost_word.receipt(T0 + 2 * DAY + 700, "confirmed", n=2, kind="finish", actor="session", tip=A)
+        lost_word.receipt(T0 + 2 * DAY + 800, "ended", n=2, kind="finish", outcome="launched", end_tip=A)
+        lost_word.move(T0 + 16 * DAY, "depart", "done", "sweep", action="removed", op="expire",
+                       proof={"road": "landed"}, proved={"at": T0 + 2 * DAY + 900})
+        # Pre-S13 word line (state="done", no road) on Day 10: its departure on Day 17 is the first proof, so it counts there
+        pre_s13 = Log("e2", "claude/x/2026-12-25-exp2", job="je2").put(T0 + 10 * DAY - 1000, "session", "e2", tip=A)
+        pre_s13.claim(T0 + 10 * DAY - 900).receipt(T0 + 10 * DAY - 890, "confirmed", n=1, kind="build", actor="session", tip=A)
+        pre_s13.receipt(T0 + 10 * DAY - 290, "ended", n=1, kind="build", outcome="built", end_tip=A)
+        pre_s13.claim(T0 + 10 * DAY - 200).receipt(T0 + 10 * DAY - 190, "confirmed", n=2, kind="finish", actor="session", tip=A)
+        pre_s13.receipt(T0 + 10 * DAY - 90, "ended", n=2, kind="finish", outcome="launched", end_tip=A)
+        pre_s13.move(T0 + 10 * DAY, "word", "done", None, op="prove")
+        pre_s13.move(T0 + 17 * DAY, "depart", "done", "sweep", action="removed", op="expire",
+                     proof={"road": "landed"}, proved={"at": T0 + 10 * DAY - 50})
+        # Untimed done expiry departure (no over[i], no proved.at) on Day 18 must not count in later window either
+        untimed = Log("e3", "claude/x/2026-12-25-exp3", job="je3")
+        untimed.receipt(T0 + 3 * DAY, "confirmed", n=1, kind="build", actor="session", tip=A)
+        untimed.receipt(T0 + 3 * DAY + 600, "ended", n=1, kind="build", outcome="built", end_tip=A)
+        untimed.move(T0 + 18 * DAY, "depart", "done", "sweep", action="removed", op="expire",
+                     proof={"road": "landed"}, proved={})
+        got = report(lost_word, untimed, since=win_since, until=win_until)
+        self.assertEqual((got["runs_per_step"]["n"], got["runs_per_step"]["unknown_base"], got["overhead"]["n"]), (0, 0, 0))
+        early, late = (report(pre_s13, since=a, until=b)["runs_per_step"]["n"] for a, b in ((T0 + DAY, win_since), (win_since, win_until)))
+        self.assertEqual((early, late), (0, 1))
+        # Later main merge on the same branch as lost_word must not absorb Day 2's runs
+        lost_word.put(T0 + 17 * DAY, "session", "e1-b", tip=B, job_id="je1b")
+        lost_word.job = "je1b"
+        lost_word.claim(T0 + 17 * DAY + 10).receipt(T0 + 17 * DAY + 20, "confirmed", n=3, kind="build", actor="session", tip=B)
+        lost_word.receipt(T0 + 17 * DAY + 620, "ended", n=3, kind="build", outcome="built", end_tip=B)
+        lost_word.claim(T0 + 17 * DAY + 700).receipt(T0 + 17 * DAY + 710, "confirmed", n=4, kind="finish", actor="session", tip=B)
+        lost_word.receipt(T0 + 17 * DAY + 810, "ended", n=4, kind="finish", outcome="launched", end_tip=B)
+        lost_word.move(T0 + 17 * DAY + 960, "word", "done", "sweep", op="prove", road="landed",
+                       landed={"at": T0 + 17 * DAY + 920})
+        got2 = report(lost_word, since=win_since, until=win_until)
+        self.assertEqual((got2["runs_per_step"]["n"], got2["runs_per_step"]["median"], got2["runs_per_step"]["mean"],
+                          got2["overhead"]["median_pct"]), (1, 2.0, 2.0, 50.0))
+
+    def test_retire_parks_ignores_redrive_and_bookkeeping_sets_and_counts_reclass(self):
+        find_core.require()
+        import common
+        dq_path = common.tool("dispatch-queue")
+        if not dq_path:
+            self.skipTest("no wharf-runs in this copy")
+        q = common.load_source("verdict_retire_dq", str(dq_path))
+        rd = common.load_source("verdict_retire_rd", str(Path(dq_path).parent / "redrive.py"))
+        base = {"repo": "alpha", "topic": "ret", "state": "parked", "step": 1, "step_since": 0,
+                "history": [{"n": 1, "outcome": "built"}], "lease_n": 1, "needs": [], "args": [], "env": {},
+                "queued_at": T0 - 20 * DAY, "put_at": T0 - 20 * DAY, "by": "sess", "from": "one", "session": "s1", "tip": A}
+        entries, raw = {}, []
+        store_stub = types.SimpleNamespace(name="fleet")
+        # 1) redrive send + close on vendor-held parked 20 days before window
+        k1 = "alpha--rv1"
+        entries[k1] = {**base, "id": "ev1", "key": k1, "job_id": "jv1", "kind": "build", "branch": "claude/x/2026-12-25-rv1",
+                       "park": {"cls": "unfinished", "code": "vendor-held", "wake": None, "at": T0 - 20 * DAY,
+                                "reason": "held", "tip": A}}
+        op_send = rd.operation(q, store_stub, k1, entries[k1], "send", "sent", at=T0 + 100)
+        q.apply_changes(entries, [op_send], raw)
+        op_close = rd.operation(q, store_stub, k1, entries[k1], "close", "closed", rid=op_send["rid"], result="sent", at=T0 + 200)
+        q.apply_changes(entries, [op_close], raw)
+        # 2) land_put_step decline on land park parked 20 days before window
+        k2 = "alpha--rv2"
+        entries[k2] = {**base, "id": "ev2", "key": k2, "job_id": "jv2", "kind": "build", "branch": "claude/x/2026-12-25-rv2",
+                       "ran_on": "one", "park": {"cls": "unfinished", "code": "land", "wake": "lander-put",
+                                                 "at": T0 - 20 * DAY, "reason": "built"}}
+        said = {"n": 1, "at": T0 + 300, "host": "one", "rc": 1, "why": "declined"}
+        q.apply_changes(entries, [{"op": "set", "key": k2, "at": T0 + 300,
+                                   "fields": {"land_put": said, "park": q.land_park(dict(entries[k2], land_put=said))},
+                                   "cond": {"id": "ev2"}}], raw)
+        # 3) handback_live_word + park_free_op on worktree park parked 20 days before window
+        k3 = "alpha--rv3"
+        entries[k3] = {**base, "id": "ev3", "key": k3, "job_id": "jv3", "kind": "build", "branch": "claude/x/2026-12-25-rv3",
+                       "park": {"cls": q.HANDBACK_CLS, "code": "worktree", "wake": "handback", "at": T0 - 20 * DAY, "reason": "wt"}}
+        q.apply_changes(entries, [{"op": "set", "key": k3, "at": T0 + 400,
+                                   "fields": {"park": dict(entries[k3]["park"], live_on="one", live_at=T0 + 400)},
+                                   "cond": {"id": "ev3", "state": q.PARKED}}], raw)
+        q.apply_changes(entries, [{"op": "set", "key": k3, "at": T0 + 500,
+                                   "fields": {"park": q.park_unlive(entries[k3])}, "mover": True,
+                                   "cond": {"id": "ev3", "state": q.PARKED}}], raw)
+        # 4) genuine launch_declined_op reclass from land -> launch-declined
+        k4 = "alpha--rv4"
+        entries[k4] = {**base, "id": "ev4", "key": k4, "job_id": "jv4", "kind": "build", "branch": "claude/x/2026-12-25-rv4",
+                       "land_end_session": "s4", "session": "s4",
+                       "park": {"cls": "person", "code": "land", "wake": "landed", "at": T0 - 10, "by": "one", "reason": "built"}}
+        op_dec = q.launch_declined_op(k4, entries[k4], "s4", "mode ask", "launch-declined", at=T0 + 600)
+        op_dec["at"] = T0 + 600
+        q.apply_changes(entries, [op_dec], raw)
+        self.assertEqual(len(raw), 6)   # 2 redrive + 1 land_put + 2 handback + 1 launch_declined
+        rows = [cases.Row(None, "fleet", "alpha", m["key"], {**m, "at": T0 + 100 + i * 10, "uid": "uv%d" % i, "op_id": "opv%d" % i})
+                for i, m in enumerate(raw)]
+        read = sc.Read({"moves": rows, "queue": [], "attempts": []}, [], {"moves": [{}], "queue": [None], "attempts": [None]}, [], [])
+        got = sv.report(read, [], T0, T0 + 7 * DAY, T0 + 7 * DAY, {"complete": True})["retire"]["parks"]
+        self.assertEqual({k: v for k, v in got.items() if v}, {"launch-declined": 1})
+        self.assertEqual((got["vendor-held"], got["land"], got["worktree"]), (0, 0, 0))
+        # finish-result set reclass counts once; a later same-code set after a pre-window park does not
+        extra = Log("ef", "claude/x/2026-12-25-fr", job="jfr")
+        extra.move(T0 - 60, "word", "parked", "sweep", op="settle", park_code="ask")
+        extra.move(T0 + 50, "set", "parked", "sweep", op="set", park_code="ask")
+        extra.move(T0 + 60, "set", "parked", "sweep", op="finish-result", word="finish-result", park_code="stopped", gate="G4")
+        got2 = report(extra, since=T0, until=T0 + 7 * DAY)["retire"]["parks"]
+        self.assertEqual({k: v for k, v in got2.items() if v}, {"G4": 1, "stopped": 1})
+
+
 class Keys(unittest.TestCase):
     GOALS = {"G1_clean_48h_pct", "G1_inconclusive", "G2_boundary_median_h", "G2_boundary_p90_h", "G2_boundary_gt_1h_pct",
              "G3_median_runs_per_step", "G3_mean_runs_per_step", "G4_parks_no_wake", "G5_median_wall_overhead_pct", "G5_within_500_pct",
@@ -525,11 +1020,22 @@ class Keys(unittest.TestCase):
             got = report(*logs)
             self.assertEqual(set(got["goals"]), self.GOALS)
             self.assertEqual({k for k, x in got["goals"].items() if x is None}, set(got["pending"]))
-        self.assertEqual(self.GOALS - set(got["pending"]), {"G1_inconclusive", *(k for k in self.GOALS if k.startswith("G2_"))})
-        got = report(moved(0, "tick", 60).start(T0 + 70, "tick", A),
-                     cohort={"pct": 10.3, "inconclusive": False, "denominator": 39})
-        self.assertEqual(self.GOALS - set(got["pending"]), {k for k in self.GOALS if k.startswith(("G1_", "G2_"))})
-        self.assertEqual((got["goals"]["G1_clean_48h_pct"], got["goals"]["G1_inconclusive"]), (10.3, False))
+        self.assertEqual(self.GOALS - set(got["pending"]), {"G1_inconclusive", "G6_refused_per_started",
+                                                            *(k for k in self.GOALS if k.startswith("G2_"))})
+        # All 11 goals populated at once -> pending is empty
+        done = Log("e0", "claude/x/2026-12-25-all", job="ja0").put(T0, "session", tip=A)
+        done.claim(T0 + 10).receipt(T0 + 11, "attempt", n=1, kind="build", actor="session")
+        done.receipt(T0 + 12, "confirmed", n=1, kind="build", actor="session", tip=A)
+        done.receipt(T0 + 612, "ended", n=1, kind="build", outcome="built", end_tip=A)
+        done.claim(T0 + 700).receipt(T0 + 701, "attempt", n=2, kind="finish", actor="tick")
+        done.receipt(T0 + 702, "confirmed", n=2, kind="finish", actor="tick", tip=A)
+        done.receipt(T0 + 800, "ended", n=2, kind="finish", outcome="launched", end_tip=A)
+        done.move(T0 + 960, "word", "done", "sweep", op="prove", road="landed", landed={"at": T0 + 900})
+        got = report(done, cohort={"pct": 85.0, "inconclusive": False, "denominator": 20},
+                     queue={"parked": 0, "no_wake": 0, "person": 0, "person_no_wake": 0, "by_code": {}, "unplaced": 0, "counts": {}})
+        self.assertEqual(got["pending"], {})
+        self.assertEqual((got["goals"]["G1_clean_48h_pct"], got["goals"]["G3_mean_runs_per_step"], got["goals"]["G4_parks_no_wake"],
+                          got["goals"]["G5_median_wall_overhead_pct"], got["goals"]["G6_refused_per_started"]), (85.0, 2.0, 0, 48.0, 0.0))
 
     def test_a_wait_until_a_run_nobody_is_known_to_have_started_has_its_reason(self):
         log = Log().direct(T0, "confirmed", actor="tick").direct(T0 + 9, "ended", actor="tick").direct(T0 + 7200, "confirmed", attempt="b", actor=None)
@@ -538,14 +1044,23 @@ class Keys(unittest.TestCase):
 
     def test_a_log_not_here_is_no_zero(self):
         got = report(one(), here=("attempts",))
-        self.assertEqual((got["cohort"], got["stops"], got["person"], got["doubles"], got["boundary"], got["starts"]["session"]), (None, None, None, None, None, 1))
+        self.assertEqual((got["cohort"], got["stops"], got["person"], got["doubles"], got["boundary"], got["runs_per_step"],
+                          got["overhead"], got["starts"]["session"], got["goals"]["G6_refused_per_started"]),
+                         (None, None, None, None, None, None, None, 1, 0.0))
         self.assertEqual(got["pending"]["G1_clean_48h_pct"], "no moves log is here")
         self.assertEqual(got["pending"]["G1_inconclusive"], "no moves log is here")
         self.assertEqual(got["pending"]["G2_boundary_p90_h"], "no moves log is here")   # which alone tells a merge or a cancel
-        got = report(one(), here=("moves",))
-        self.assertEqual((got["starts"], got["boundary"], got["stops"]["n"], got["goals"]["G1_inconclusive"]), (None, None, 1, True))
+        self.assertEqual(got["pending"]["G3_mean_runs_per_step"], "no moves log is here")
+        self.assertEqual(got["pending"]["G5_within_500_pct"], "no moves log is here")
+        self.assertEqual(got["pending"]["G4_parks_no_wake"], "no queue snapshot is here")
+        got = report(one(), here=("moves",), queue_unread=True)
+        self.assertEqual((got["starts"], got["boundary"], got["runs_per_step"], got["overhead"], got["attempts"],
+                          got["stops"]["n"], got["goals"]["G1_inconclusive"]), (None, None, None, None, None, 1, True))
         self.assertEqual(got["pending"]["G1_clean_48h_pct"], "no doc steps were first put in the window")
         self.assertEqual(got["pending"]["G2_boundary_p90_h"], "no attempt receipts are here")
+        self.assertEqual(got["pending"]["G3_median_runs_per_step"], "no attempt receipts are here")
+        self.assertEqual(got["pending"]["G4_parks_no_wake"], "the queue snapshot is unread")
+        self.assertEqual(got["pending"]["G6_refused_per_started"], "no attempt receipts are here")
 
 
 if __name__ == "__main__":
