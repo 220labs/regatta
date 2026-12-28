@@ -41,6 +41,17 @@
   a login with room whose 5-hour window is 30% or more used and ahead of its pace, for another authorized login known not
   to be. With no such login the owner's walk decides; pre-flight goes back to the login passed over when the other fails
   a later check; a running build keeps its login, and the log names a login by its opaque label (`tests/test_vendor.py`).
+- answer-road-redo S9 (2026-12-27, docs/answer-road-redo-2026-12-22.md): a finish applies the branch's waiting stored
+  and pending answers before its session starts (`bin/answerapply.py`, called by `autofinish-run`'s `start_here()` past
+  its last refusal), goes on at the new tip and tells the session what was applied. A tip whose run stopped starts again
+  where answers wait for it; `dispatch-queue enqueue --answers-wait` lets a person's put of that tip by the queue's own
+  one-run-per-tip rule, and the claim holds the tip again where nothing is left to apply. A typed `/finish` with a queue
+  home is put at once, its claim applying; one with no queue applies only with 23 s left (`APPLY_MIN_TYPED`), else it
+  refuses, naming the rows. An apply that may pass later hands the claim back (`store-unread`, `apply-retry`); a fault no
+  wait fixes refuses it only where an answer waits, and a row that stays waiting beside applied ones is named to the
+  session. A chain's or a lander's start, a merge yes and docs-only, free or
+  land-split evidence keep the older road, since their tip may not move: the rows go to the worktree's pending answers
+  and the prompt (`answers_ride`, which the claim's own advance reads too).
 - ship-at S7 (2026-12-27, docs/ship-at-steps-2026-12-21.md): the fleet's row of a scheduled ship says how its last fire
   failed. `dispatch-queue ship-schedule put` takes `--state retrying|failed --tries N [--max-tries M] [--error TEXT]`; a row
   with none is `scheduled` and has S3's four fields, as before. `list --all` (text and `--json`), `ship-schedule get` (one

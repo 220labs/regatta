@@ -447,9 +447,10 @@ refusals and both write:
     is refused (stalecopy's tree_move);
   - no retry on the same tip: a worktree whose last run (its autofinish.json) was on this very
     commit is refused, whatever that run's outcome — a stop repeats itself on the same tip, and
-    a run still going is not started twice. One exception: a run dispatch refused before any
+    a run still going is not started twice. An exception: a run dispatch refused before any
     session existed (the run cap, its start lock: gate `refused`, `not-launched` before 2026-10-17 and
-    read both ways) never ran, so it may start. A run dispatch ended on its lost queue claim
+    read both ways) never ran, so it may start. Another: a tip stored answers wait for starts for them, and is refused
+    again where none was applied (stored_write). A run dispatch ended on its lost queue claim
     (`never started: its claim moved`, CLAIM_LOST_END) also reads `never-started` at `refused` when it left
     nothing behind (claim_lost_unstarted: no closing line, ⚠ or launch marker in its last reply, which may come
     minutes in, no login or limit end, no push, HEAD unmoved). It may start again once the queue hands its entry
@@ -675,7 +676,7 @@ Tests (bin/test_autofinish_run.sh) replace dispatch's commands with DISPATCH_CLA
 rest; AUTOFINISH_HOST names this host, AUTOFINISH_QUEUE dispatch-queue, AUTOFINISH_END_WARM `dispatch-rc end-warm`,
 AUTOFINISH_SEND_BUDGET its constant (cold_prompt sets it too, its 45 s less the hook's own time; a claimed job ignores it), AUTOFINISH_DAY (YYYY-MM-DD) the day Tree.runlog and log() take (log_day();
 runlog_of keeps the run's start day, and bin/autofinish's sweep lines the real clock), so a case run across local
-midnight reads the file it wrote (the night-landings digest's finding 7: a CI run at 00:00, 2026-10-26); AUTOFINISH_VERDICT_S and _POLL the verdict wait's bound and poll, AUTOFINISH_PUT_S put_once's wait cap override, AUTOFINISH_DISPATCH replaces dispatch itself, AUTOFINISH_ACCOUNT bin/account (dispatch's
+midnight reads the file it wrote (the night-landings digest's finding 7: a CI run at 00:00, 2026-10-26); AUTOFINISH_VERDICT_S and _POLL the verdict wait's bound and poll, AUTOFINISH_PUT_S put_once's wait cap override, AUTOFINISH_DISPATCH replaces dispatch itself, AUTOFINISH_ASK helm's ask (stored_write/count_waiting_rows; set but empty: none), AUTOFINISH_ACCOUNT bin/account (dispatch's
 DISPATCH_ACCOUNT; the tests mostly run the real one on a fixture registry), AUTOFINISH_API_STUB names a Python file whose
 `api()` stands in for common.api, AUTOFINISH_PR the `pr` a board land runs (`--by board`). Python 3.9, stdlib only.
 """
@@ -5117,6 +5118,9 @@ def start_cmd(t, sid, dry=False, by=None, merge=False, hold=None, arm=None, sent
     if ho:
         handover = common.load_source("handover", os.path.join(HERE, "handover.py"))
         prompt += "\n\n" + handover.finish_note(t.path, t.branch, base_of(t), owed="\n".join(owed))
+    for item, rel in getattr(t, "stored_applied", None) or ():
+        prompt += ("\n\nThe launcher applied %s of %s before this run started (committed at %s); "
+                   "read the updated doc." % (item, rel, t.tip[:7]))
     for item, rel in getattr(t, "stored_waits", None) or ():
         ask_cmd = getattr(t, "stored_ask", None) or "ask"
         prompt += "\n\nYour skipper answered %s of %s after the run that relayed it ended; `%s apply` writes it." % (item, rel, ask_cmd)
@@ -6048,60 +6052,457 @@ def end_live_run(sid):
     return True
 
 
-def stored_lines(t, args, ask_bin, *extra):
-    """(`ask stored`'s lines for this claim, None), its first line the count of rows that would apply; ([], why) unread."""
+ANSWER_APPLY = os.path.join(HERE, "answerapply.py")   # the one scripted road for stored/pending answers (S2/S9)
+ANSWER_APPLY_S = 75         # claimed or non-typed apply budget: store read, ask apply, push and confirmation
+ANSWER_APPLY_FLOOR = 30     # minimum remaining budget for non-typed apply: the margin, the push's 10 s, and 10 s before it
+APPLY_MIN_TYPED = 23        # minimum remaining check budget for direct unqueued typed /finish (40 s cold_prompt cap)
+APPLY_TAIL_TYPED = 8        # seconds a typed start keeps past its apply, for the start itself
+ANSWER_APPLY_MARGIN = 10    # parent seconds past answerapply's --budget (origin_holds 3 s, ff and cleanup)
+ANSWER_APPLY_MARGIN_TYPED = 4   # a typed start's: 23 s then leave 9 before the push (a whole apply took 5 s on this repo)
+ANSWER_LAND_S = 45          # more seconds for an apply out of time that already pushed: its fast-forward and store drops
+ANSWER_HOLD_S = 15          # queue_holds read cap for apply_hold on a non-claimed start
+ANSWER_COUNT_S = 15         # pre-refusal waiting-row count cap
+KEPT_RE = re.compile(r"^== kept (\S+) (.+) \((?:will_recur|may_pass_next_time)\)", re.M)
+NO_STORE_RE = re.compile(r"no queue home here \(wharf-runs/queue-repo\)|answers: a claude/\* branch, not ")
+
+
+def ask_tool():
+    """helm's ask, or None where helm is not installed. AUTOFINISH_ASK stands in (the suites'); set but empty is none."""
+    if "AUTOFINISH_ASK" in os.environ:
+        return os.environ["AUTOFINISH_ASK"] or None
+    p = common.tool("ask")
+    return str(p) if p else None
+
+
+def has_pending_rows(t):
+    """Whether WT's own git dir holds pending-answers.jsonl or a rotated batch file."""
+    sd = getattr(t, "state_dir", None)
+    if not sd:
+        return False
+    if os.path.exists(os.path.join(sd, "pending-answers.jsonl")):
+        return True
+    try:
+        return any(n.startswith("pending-answers.batch-") for n in os.listdir(sd))
+    except OSError:
+        return False
+
+
+def local_pending_rows(t):
+    """Sorted unique [[item, rel], ...] from WT's own pending-answers files (non-feedback, non-lost rows)."""
+    sd = getattr(t, "state_dir", None)
+    if not sd:
+        return []
+    paths = []
+    try:
+        for name in sorted(os.listdir(sd)):
+            if name == "pending-answers.jsonl" or name.startswith("pending-answers.batch-"):
+                paths.append(os.path.join(sd, name))
+    except OSError:
+        return []
+    seen = set()
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                raw_lines = fh.read().splitlines()
+        except OSError:
+            raw_lines = ()
+        for raw in raw_lines:
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                row = json.loads(s)
+            except (ValueError, RecursionError):
+                row = None
+            if not isinstance(row, dict) or row.get("kind") == "feedback" or row.get("lost"):
+                continue
+            item, rel = row.get("item"), row.get("rel")
+            if isinstance(item, str) and item and isinstance(rel, str) and rel:
+                seen.add((rel, item))
+    return [[item, rel] for rel, item in sorted(seen)]
+
+
+def stored_lines(t, args, ask_bin, *extra, timeout=60, allow_no_store=False):
+    """(`ask stored`'s lines for this claim, None), its first line the count of rows that would apply; ([], why) unread.
+    With allow_no_store, exit 4 carrying NO_STORE_RE (no queue home) returns WT's own counted lines with None error,
+    and exit 4 on an unread store still returns any WT lines printed alongside the unread error."""
     eid = str(getattr(args, "queue_entry_id", None) or "")
     argv = [str(ask_bin), "stored", "--repo", str(getattr(args, "queue_repo", None) or t.primary), "--branch", t.branch,
             "--worktree", t.path, *(["--entry", eid] if eid else []), *extra]
     try:
-        sr = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        sr = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as ex:
         return [], type(ex).__name__
-    if sr.returncode != 0:
-        return [], "ask stored exit %d" % sr.returncode
     lines = sr.stdout.splitlines()
-    return (lines, None) if lines and lines[0].strip().isdigit() else ([], "ask stored output did not read")
+    valid = bool(lines and lines[0].strip().isdigit())
+    if sr.returncode == 0:
+        return (lines, None) if valid else ([], "ask stored output did not read")
+    if allow_no_store and sr.returncode == 4 and valid:
+        if NO_STORE_RE.search(sr.stderr or ""):
+            return lines, None
+        return lines, "ask stored exit 4"
+    return [], "ask stored exit %d" % sr.returncode
 
 
-def stored_write(t, args):
-    """Apply stored answers for a claimed finish once every start refusal and stale_move have passed, as every build's
-    fire does: a relaunch of a resumed landing (limit_reput) carries no resume mark, yet owes the same answer.
-    Populates t.stored_waits/stored_ask/stored_repo/stored_entry. A store that does not read hands a resumed entry back
-    (a store_unread Refusal: its answer is why it runs); any other claim goes on, said."""
-    resumed = getattr(args, "resumed_from", None)
-    if not resumed and not getattr(args, "queue_entry_id", None):
-        return None
-
-    def unread(detail):
-        text = "the answer store did not read (%s)" % detail
-        if not resumed:
-            print("== %s: the landing goes on without it" % text)
-            return None
-        why = Refusal(text)
-        why.store_unread = True
-        return why
-
-    ask_bin = common.tool("ask")
-    if not ask_bin:
-        return unread("helm's ask is not installed")
-    lines, bad = stored_lines(t, args, ask_bin, "--write")
-    if bad:
-        return unread(bad)
-    repo = str(getattr(args, "queue_repo", None) or t.primary)
-    eid = str(getattr(args, "queue_entry_id", None) or "")
+def _parse_wait_lines(lines):
     waits = []
-    for ln in lines[1:]:
-        if ln.startswith("wrote "):
-            print("== the answer store: %s" % ln)
-        elif ln.startswith("wait "):
+    for ln in (lines or ())[1:]:
+        if ln.startswith("wait "):
             parts = ln[5:].split(None, 1)
             if len(parts) == 2:
                 waits.append([parts[0], parts[1]])
-    t.stored_ask = str(ask_bin)
-    t.stored_repo = repo
-    t.stored_entry = eid
-    t.stored_waits = waits
+    return waits
+
+
+def same_tip_candidate(t, prev, by):
+    """Whether PREV on t.tip is an ended non-launched run that refusal() would refuse as same_tip (never lander/chain)."""
+    return (isinstance(prev, dict) and by not in ("lander", "chain", BOARD)
+            and prev.get("tip") == t.tip and bool(prev.get("ended"))
+            and prev.get("gate") not in REFUSED_GATES and prev.get("outcome") != DIED
+            and not claim_lost_start(prev) and prev.get("outcome") not in common.LAUNCHED_OUTCOMES)
+
+
+def count_waiting_rows(t, args, cap=ANSWER_COUNT_S, use_left=True):
+    """([[item, rel], ...], unread_why) of rows waiting for this branch (`ask stored`, no --write).
+    Returns ([], None) without calling ask when no store and no local pending rows exist."""
+    by = getattr(args, "by", None)
+    if getattr(args, "dry", False) or getattr(args, "finish_spec", False) or by in ("lander", "chain", BOARD):
+        return [], None
+    ask_bin = ask_tool()
+    if not ask_bin or not t.primary:
+        return [], None
+    if not getattr(args, "queue", None) and not has_pending_rows(t) and not queue_home():
+        return [], None
+    try:
+        tmo = left(t, cap, floor=3) if use_left else min(
+            cap, max(0.0, getattr(t, "deadline", time.time() + cap) - time.time()))
+    except OutOfTime as ex:
+        return local_pending_rows(t), str(ex)
+    if tmo < 1.0:
+        return local_pending_rows(t), "out of time for ask stored"
+    ns = argparse.Namespace(queue_entry_id=None, queue_repo=getattr(args, "queue_repo", None))
+    lines, bad = stored_lines(t, ns, ask_bin, timeout=tmo, allow_no_store=True)
+    rows = _parse_wait_lines(lines)
+    if not rows and lines and int(lines[0].strip()) > 0:
+        rows = local_pending_rows(t) or [["pending", t.branch]]
+    return rows, bad
+
+
+def stored_note(t, args, ask):
+    """A claim the apply does not run for (its tip may not move, answers_ride; WT's lock is an idle session's; no time
+    left): its rows written into WT's pending answers and named in the /finish's prompt (start_cmd), whose session applies
+    them past its start. None, or the refusal of a claim that starts for its answers alone."""
+    held = getattr(t, "same_tip_held", None)   # a stopped tip let by for its waiting rows alone: none left, it holds
+    lines, bad = stored_lines(t, args, ask, "--write")
+    if bad:
+        detail = "the answer store did not read (%s)" % bad
+        if getattr(args, "resumed_from", None) or held:
+            return _store_unread_refusal(detail)
+        print("== %s: the landing goes on without it" % detail)
+        return None
+    for ln in lines[1:]:
+        if ln.startswith("wrote "):
+            print("== the answer store: %s" % ln)
+    t.stored_waits = _parse_wait_lines(lines)
+    return None if t.stored_waits else held
+
+
+def still_waiting(t, args, ask, out, claimed):
+    """[[item, rel], ...] answerapply.py left waiting beside the ones it applied (OUT, its exit 0), for the prompt. A
+    claim's are written into WT's pending answers too, so its session's `ask apply` finds them."""
+    kept = [[m.group(1), m.group(2)] for m in KEPT_RE.finditer(out or "")]
+    if not kept and "other answers may still wait" not in (out or ""):
+        return []
+    if claimed:
+        lines, bad = stored_lines(t, args, ask, "--write", timeout=30)
+        if not bad:
+            return _parse_wait_lines(lines)
+    return kept
+
+
+def apply_hold(t, args):
+    """Why a non-claimed start applies no stored answer now, or None (`busy`): the apply pushes, so it must not run
+    while another run holds the branch (a refusal() other than same_tip, or dispatch's queue holding the branch).
+    A queue that does not read holds, as its readers' rule says."""
+    why = refusal(t, read_state(t), getattr(args, "by", None))
+    if why and not getattr(why, "same_tip", False):
+        return str(why)
+    if not queue_home():
+        return None
+    try:
+        holds = load_bin("queue_holds.py").Holds(QUEUE, timeout=min(ANSWER_HOLD_S, max(3, left(t, 45, floor=5) / 3)))
+        return holds.why(t.primary, t.branch, here=self_host(), finish_holds=True)
+    except OutOfTime as e:
+        return "out of time for the queue's read (%s)" % e
+    except Exception as e:   # cq: broad-except a queue that does not read holds the branch (the readers' rule)
+        return "dispatch's queue did not read (%s)" % type(e).__name__
+
+
+def _store_unread_refusal(detail):
+    why = Refusal(detail, handback="store-unread")
+    why.store_unread = True
+    return why
+
+
+def _apply_moved(t, pre, timeout):
+    """(where, sha) of an apply's commit seen past PRE, in WT or on origin, or None."""
+    head = git(t.path, "rev-parse", "HEAD")
+    if head and head != pre:
+        return t.path, head
+    if forge_of(t) == "none":
+        return None
+    try:
+        r = subprocess.run(["git", "-C", t.path, "ls-remote", "origin", "refs/heads/" + t.branch],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    up = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
+    return ("origin's %s" % t.branch, up) if up and up != pre and ancestor_clean(t.path, up, pre) is not True else None
+
+
+def run_answer_apply(t, ask, budget, repo=None, entry="", session="", claimed=False):
+    """(rc, stdout, stderr) of bin/answerapply.py in its own process group, bounded by BUDGET (passing BUDGET less
+    a margin as --budget so origin_holds, fast-forward and cleanup fit inside the parent wait). A claim's apply that
+    has pushed by then gets ANSWER_LAND_S more: --budget ends at the push, and what follows only settles it (any other
+    start's caller stops waiting: the sweep's at 120 s).
+    On timeout sends SIGTERM first so answerapply.py cleans its disposable worktree, then SIGKILL if needed;
+    never runs git reset --keep. Returns rc 'moved' if HEAD or origin advanced during a timeout, 'unsettled' if WT
+    is dirty or its status did not read, or None on clean timeout or launch OSError."""
+    pre = t.tip
+    typed = 0 < (getattr(t, "budget", 0) or 0) < SEND_BUDGET   # its caller kills a late one
+    tail = 2 if typed else 10
+    child_budget = max(5.0, float(budget) - (ANSWER_APPLY_MARGIN_TYPED if typed else ANSWER_APPLY_MARGIN))
+    cmd = [sys.executable, ANSWER_APPLY, "--ask", str(ask), "--repo", str(repo or t.primary),
+           "--branch", t.branch, "--worktree", t.path, "--budget", "%.0f" % child_budget]
+    if entry:
+        cmd += ["--entry", str(entry)]
+    if session:
+        cmd += ["--session", str(session)]
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             text=True, start_new_session=True)
+    except OSError as e:
+        print("== the answer store's rows were not applied (%s): they wait for the next start" % type(e).__name__)
+        return None, "", ""
+    try:
+        out, err = p.communicate(timeout=budget)
+        return p.returncode, out, err
+    except subprocess.TimeoutExpired:
+        if claimed and _apply_moved(t, pre, 5):
+            touch_lock(t)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                out, err = p.communicate(timeout=ANSWER_LAND_S)
+                return p.returncode, out, err
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGTERM)
+        try:
+            out, err = p.communicate(timeout=min(5, tail))
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(p.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.communicate(timeout=2)
+            out, err = "", ""
+        moved = _apply_moved(t, pre, min(5, tail))
+        if moved:
+            print("== the answer store's apply ran out of time after %s moved to %s: nothing started" % (moved[0], moved[1][:7]))
+            return "moved", out, ""
+        dirty, st_err = porcelain_dirty(t.path, timeout=tail)
+        if st_err or dirty:
+            print("== the answer store's apply ran out of time and %s %s: nothing started"
+                  % (t.path, "has changes git may still be writing" if dirty else "gave no status in time"))
+            return "unsettled", out, ""
+        print("== the answer store's rows were not applied (out of time): they wait for the next start")
+        return None, out, ""
+
+
+def _names(rows):
+    return ", ".join("%s %s" % (item, rel) for item, rel in rows)
+
+
+def _apply_budget(t, args, ask, typed_direct, claimed, must_apply, held_same_tip):
+    """(budget, None), or (None, what stored_write returns): enforces APPLY_MIN_TYPED on direct unqueued typed /finish.
+    A claim with too little left takes the older road (stored_note), whose read has a bound of its own."""
+    if typed_direct:
+        try:
+            # what is over the floor is left to the start itself, up to APPLY_TAIL_TYPED: cold_prompt kills a late one
+            have = left(t, ANSWER_APPLY_S, floor=APPLY_MIN_TYPED)
+            return max(APPLY_MIN_TYPED, have - APPLY_TAIL_TYPED), None
+        except OutOfTime:
+            rows = getattr(t, "waiting_rows", None)
+            bad = None
+            if rows is None:
+                rows = local_pending_rows(t)
+                if not rows and (queue_home() or has_pending_rows(t)):
+                    rows, bad = count_waiting_rows(t, args, cap=3, use_left=False)
+            if not rows:
+                if bad:
+                    print("== the answer store did not read (%s): the landing goes on without it" % bad)
+                return None, held_same_tip
+            return None, Refusal("waiting answers (%s) need at least %d s to apply (under %d s of this start's budget "
+                                 "left): run /finish again or `ask apply` first"
+                                 % (_names(rows), APPLY_MIN_TYPED, APPLY_MIN_TYPED))
+    try:
+        return left(t, ANSWER_APPLY_S, floor=ANSWER_APPLY_FLOOR), None
+    except OutOfTime as e:
+        if claimed:
+            print("== no time left to apply stored answers (%s): this run is told of them instead" % e)
+            return None, stored_note(t, args, ask)
+        print("== the answer store's rows were not read (%s): they wait for the next start" % e)
+        if must_apply:
+            return None, _store_unread_refusal("the answer store did not read (%s)" % e)
+        return None, None
+
+
+def _ahead(msg):
+    """A hand-back refusal of a tree the apply left behind origin or still moving: for a start that is no claim it exits
+    ORIGIN_RC (start_here), so cold_prompt blocks and never runs /finish in its tab on that tree."""
+    why = Refusal(msg, handback="apply-retry")
+    why.tree_behind = True
+    return why
+
+
+def _stored_write_outcome(t, args, ask, rc, out, detail, applied, pre, claimed, must_apply, held_same_tip):
+    """Map answerapply.py's exit taxonomy to a Refusal or None to proceed."""
+    by = getattr(args, "by", None)
+    # a person's own start with no queue: what did not apply is said, never dropped (its rows are WT's own mostly)
+    typed_rows = (getattr(t, "waiting_rows", None) or local_pending_rows(t)) if by == "typed" and not claimed else []
+    if rc == 0:
+        head = git(t.path, "rev-parse", "HEAD")
+        if not head or head == pre or "was not fast-forwarded" in (out or ""):
+            return _ahead("answers were pushed to origin, but %s was not fast-forwarded yet: the next start runs on "
+                          "origin's tip" % t.path)
+        t.tip = t.judged = head
+        if getattr(t, "origin_tip", None) != "":
+            t.origin_tip = head
+        t.stored_applied = applied
+        t.stored_waits = still_waiting(t, args, ask, out, claimed)
+        t.same_tip_held = None
+        if applied:
+            log("%s run %s %s answers-applied tip=%s by=%s — %s" % (
+                now_iso(), t.repo, t.branch, t.tip[:7], by or "-",
+                ", ".join("%s %s" % (x[0], x[1]) for x in applied)))
+        print("== the stored answers are on the branch at %s: the finish goes on, its gates reading them" % t.tip[:7])
+        return None
+    if rc == 3:
+        return held_same_tip
+    if rc == 5:
+        if applied or "git is still moving" in (out or "") or "has git moving the tree" in (out or ""):
+            return _ahead("git is still moving %s's tree, and finishes on its own (never killed mid-move)" % t.path)
+        if claimed and "has an apply in progress" not in (out or ""):
+            # a session's lock, which lock_refusal() let this claim past (idle, or not live): nobody writes WT, so the
+            # rows are named to this run as before S9, never skipped unsaid
+            return stored_note(t, args, ask)
+        if must_apply or claimed:
+            return Refusal("another apply or session holds %s: the next start applies the stored answers" % t.path,
+                           handback="apply-retry")
+        return None
+    if rc == 1:
+        if not must_apply and "(will_recur)" not in (out or ""):
+            # the fault is the tree's own (dirty, an open operation): with no answer waiting on it the start's gates judge it
+            rows, unread = count_waiting_rows(t, args)
+            if not rows:
+                print("== %s: %s, so the landing goes on" % (
+                    detail or "answerapply exit 1",
+                    "whether an answer waits did not read (%s)" % unread if unread else "no stored answer waits"))
+                return None
+        return Refusal("stored answers could not be applied (%s): nothing started"
+                       % (detail or "answerapply exit 1"), for_tip=True)
+    if rc == 4:
+        head = git(t.path, "rev-parse", "HEAD")
+        if head and head != pre:
+            return Refusal("answers moved %s locally without confirming cleanly: the next start judges the new tip"
+                           % t.path, handback="apply-retry")
+        # a store that answered and could not drop an old row says "did not read" after it: its rows are known
+        is_unread = "store drop pending" not in (out or "") and any(p in (out or "") for p in (
+            "the answer store did not read", "wharf-runs/queue-repo",
+            "out of budget before reading the answer store", "out of budget before checking worktree"))
+        if is_unread and not typed_rows:
+            if must_apply:
+                return _store_unread_refusal(detail or "the answer store did not read")
+            print("== %s: the landing goes on without it" % (detail or "the answer store did not read"))
+            return None
+        if typed_rows:
+            return Refusal("waiting answers (%s) did not apply yet (%s): run /finish again or `ask apply` first"
+                           % (_names(typed_rows), detail or "may pass next time"))
+        if must_apply or (claimed and any(count_waiting_rows(t, args))):   # an unread count is no "nothing waits"
+            return Refusal(detail or "stored answers did not apply yet (may pass next time)", handback="apply-retry")
+        print("== %s: the landing goes on without it" % (detail or "stored answers did not apply yet"))
+        return None
+    if rc in (143, 129, -15, -1):
+        return _ahead("the answer apply was cut (exit %s): the next start judges the branch again" % rc)
+    if rc == "moved" or (git(t.path, "rev-parse", "HEAD") or pre) != pre:
+        return _ahead("the answer apply ran out of time after its push, %s not fast-forwarded yet: the next start "
+                      "judges the new tip" % t.path)
+    if rc == "unsettled":   # a slow status, or a move git finishes by itself: a tree that stays dirty is exit 1's next time
+        return _ahead("the answer apply ran out of time: git may still be writing %s, and finishes on its own (never "
+                      "killed mid-move)" % t.path)
+    if typed_rows:
+        return Refusal("waiting answers (%s) did not apply in time: run /finish again or `ask apply` first" % _names(typed_rows))
+    if must_apply or (claimed and any(count_waiting_rows(t, args, use_left=False))):
+        return Refusal("the answer apply did not finish (exit %s): the next start tries again" % rc,
+                       handback="apply-retry")
+    print("== the answer apply did not finish (exit %s): the landing goes on without it" % rc)
     return None
+
+
+def stored_write(t, args):
+    """Apply waiting stored and pending answers before a finish starts (answer-road-redo S9) via bin/answerapply.py.
+    Called in start_here() past refusals, stale_move, road_hold and lander_spend (so queued typed /finish puts stay
+    fast inside cold_prompt's 40 s budget and apply runs at claim time with full budget). Direct unqueued typed
+    /finish applies only when at least APPLY_MIN_TYPED (23 s) remains, else refuses naming the waiting rows.
+    A claim whose tip may not move (answers_ride) keeps the older road: the rows go into WT's pending answers and its
+    prompt, and its session applies them (stored_note).
+    Populates t.stored_ask/stored_repo/stored_entry (for stored_end on settle) and t.stored_applied; updates t.tip
+    when answers advance HEAD. Returns a Refusal to stop/hand back, or None to proceed."""
+    by = getattr(args, "by", None)
+    if getattr(args, "dry", False) or getattr(args, "finish_spec", False):
+        return None
+    claimed = bool(getattr(args, "queue", None) or getattr(args, "queue_entry_id", None)
+                   or getattr(args, "resumed_from", None))
+    resumed = bool(getattr(args, "resumed_from", None))
+    held_same_tip = getattr(t, "same_tip_held", None)
+    typed_direct = by == "typed" and not getattr(args, "queue", None)
+    must_apply = resumed or bool(held_same_tip)
+    ask = ask_tool()
+    if not ask or not t.primary:
+        if resumed:
+            return _store_unread_refusal("the answer store did not read (helm's ask is not installed)")
+        return held_same_tip
+    if claimed:
+        t.stored_ask, t.stored_repo = str(ask), str(getattr(args, "queue_repo", None) or t.primary)
+        t.stored_entry = str(getattr(args, "queue_entry_id", None) or "")
+    # a claim's merge yes is its entry's, as claimed_worktree reads it: start() clears args.merge for a held launch, and a
+    # tip moved then would end the entry's next claim. A start that is no claim has no queued tip to leave
+    entry = getattr(args, "queue_entry", None)
+    merge = claimed and bool(getattr(args, "merge", False) or ((entry or {}).get("finish") or {}).get("merge"))
+    if not answers_ride({"by": by, "merge": merge}, entry):
+        return stored_note(t, args, ask) if claimed else None
+    if not claimed and not has_pending_rows(t) and not queue_home():
+        return held_same_tip
+    if not claimed:
+        hold = apply_hold(t, args)
+        if hold:
+            print("== this start applies no stored answer (any wait for the next one): %s" % hold)
+            if held_same_tip:
+                return Refusal("the waiting answers were not applied (%s): run /finish again once it clears" % hold)
+            return None
+    budget, why = _apply_budget(t, args, ask, typed_direct, claimed, must_apply, held_same_tip)
+    if budget is None:
+        return why
+    repo = str(getattr(args, "queue_repo", None) or t.primary)
+    eid = str(getattr(args, "queue_entry_id", None) or "")
+    own_session = str(getattr(args, "session", None) or "")
+    pre = t.tip
+    rc, out, _err = run_answer_apply(t, ask, budget, repo=repo, entry=eid, session=own_session, claimed=claimed)
+    touch_lock(t)
+    log_lines = [ln for ln in (out or "").splitlines() if ln.startswith("== ")]
+    for ln in log_lines:
+        print(ln)
+    detail = log_lines[-1][3:].strip() if log_lines else ""
+    applied = [ln.split(" ", 2)[1:] for ln in (out or "").splitlines()
+               if ln.startswith("applied ") and len(ln.split(" ", 2)) == 3]
+    return _stored_write_outcome(t, args, ask, rc, out, detail, applied, pre, claimed, must_apply, held_same_tip)
 
 
 def stored_end(t, st):
@@ -7491,6 +7892,7 @@ def enqueue(t, args, by, via):
             head_moved = True
             print("autofinish-run: %s moved to %s as its warm run ended: that tip is the one queued" % (t.branch, tip[:7]), file=say_out)
             t.tip = tip
+            t.same_tip_held = t.waiting_rows = None   # the held stop was the old tip's: this one never ran
             stop = judged_stop(t, args)
             if stop:
                 raise TipMoved(stop)
@@ -7696,6 +8098,8 @@ def enqueue(t, args, by, via):
         line += ["--inherit-priority"]
     if args.session:
         line += ["--by", args.session]
+    if getattr(t, "same_tip_held", None):
+        line += ["--answers-wait"]   # S9: the queue's own one-run-per-tip rule lets a person's put by too (tomb_holds)
     if args.by == "typed" and by0 == "typed" and not unattended_caller() and not any(os.environ.get(n) for n in PRIO_UNATTENDED):
         # a person's typed /finish takes a parked build of its branch (dispatch-queue's parked_put); never for any
         # other --by and never unattended (dispatch-queue enqueue --person also refuses unattended callers)
@@ -7814,7 +8218,8 @@ def enqueue(t, args, by, via):
         prev_now = read_state(t)
         why = (tree_refusal(t, prev_now, args.by, False, road=getattr(args, "road", None))
                or lock_refusal(t, args.session, args.by == "typed")
-               or (None if args.by == "lander" else refusal(t, prev_now, args.by)))
+               or (None if args.by == "lander" else refusal(t, prev_now, args.by,
+                                                           resumed=bool(getattr(t, "same_tip_held", None)))))
         if why:
             return refuse(t, args, why)
         why = tip_gate(t, args, follow=False, strict=remote is not None)
@@ -8630,13 +9035,21 @@ def answered_tip(repo, branch, tip):
     return None
 
 
+def answers_ride(f, e=None):
+    """Whether a claimed finish with rights F goes on past a move of its tip by answers alone. A merge yes is for the tip
+    it was given at, and a lander's, a chain's or a board's start for the stop or head it was put for; entry E's vendor
+    evidence of a kind judged at the worktree's or origin's own tip stays there too (the queue's evidence_rides)."""
+    if f.get("merge") or f.get("by") in ("chain", "lander", BOARD):
+        return False
+    return not (e and "build_record" in e and not load_bin("dispatch-queue").evidence_rides(e))
+
+
 def claimed_worktree(repo, branch, tip, f, held_at, e=None):
     """(the commit a claim of a finish with rights F at TIP goes at, queued_worktree's answer there): TIP, or where the
-    branch is when that is TIP plus answer commits alone (answer-road-redo S8). A merge yes is for the tip it was given
-    at, and a lander's or a chain's start for the stop it was put for, so those end as before. So does entry E's vendor
-    evidence of a kind judged at the worktree's or origin's own tip (the queue's evidence_rides)."""
+    branch is when that is TIP plus answer commits alone (answer-road-redo S8), for a finish whose rights and evidence
+    ride past them (answers_ride); any other ends as before."""
     wt, code, why = got = queued_worktree(repo, branch, tip, **held_at)
-    if f.get("merge") or f.get("by") in ("chain", "lander") or why == gone_branch(branch):
+    if why == gone_branch(branch) or not answers_ride(f):
         return tip, got
     if wt:
         if not (held_at["own"] or held_at["pinned"]):
@@ -8647,7 +9060,7 @@ def claimed_worktree(repo, branch, tip, f, held_at, e=None):
             return tip, got
     elif not (code == 5 or (code == 4 and held_at["pinned"])):
         return tip, got   # 4 for an entry pinned here: its worktree may be ahead of origin by an answer not pushed
-    if e and "build_record" in e and not load_bin("dispatch-queue").evidence_rides(e):
+    if not answers_ride(f, e):
         return tip, got
     past = answered_tip(repo, branch, tip)
     at_past = queued_worktree(repo, branch, past, **held_at) if past else (None, 5, why)
@@ -13554,9 +13967,12 @@ def start(t, args):
                           % (cur_head[:7] or "?"))
     resumed = bool(getattr(args, "resumed_from", None)) and (getattr(args, "resumed_at", None) or True)
     t.stored_waits = []
+    t.stored_applied = []
     t.stored_ask = None
     t.stored_repo = None
     t.stored_entry = None
+    t.waiting_rows = None
+    t.same_tip_held = None
     why = tree_refusal(t, prev, args.by, sent, road=road, dry=getattr(args, "dry", False), resumed=resumed) \
         or lock_refusal(t, args.session, args.by == "typed") or store_refusal(t, args)
     if why:
@@ -13571,8 +13987,32 @@ def start(t, args):
     if why:
         return refuse_tip(t, args, why)
     # a lander start was judged whole above, on this very tip (tip_gate refuses it any other): its road's predicate
-    # reads GitHub and spends nothing twice
-    why = None if args.by == "lander" else refusal(t, prev, args.by, sent=sent, resumed=resumed)
+    # reads GitHub and spends nothing twice. Before refusal(), count waiting rows where a same-tip refusal would
+    # otherwise stop the start (no --write); where some wait, lift the same-tip refusal as resumed does (S9).
+    if args.by == "lander":
+        why = None
+    else:
+        rows, unread = [], None
+        # a put the queue's own rule would refuse anyway (tomb_holds: a person's alone) is refused here, its warm run kept
+        lifts = bool(args.queue) or is_person(args.by) or not queue_home()
+        if not resumed and lifts and same_tip_candidate(t, prev, args.by):
+            rows, unread = count_waiting_rows(t, args)
+            if rows:
+                t.waiting_rows = rows
+        why = refusal(t, prev, args.by, sent=sent, resumed=resumed)
+        if why and getattr(why, "same_tip", False):
+            if rows:
+                t.same_tip_held, why = why, None
+            elif unread and args.queue:   # its answers may wait: handed back and counted, never ended on an unread store
+                why = _store_unread_refusal("the answer store did not read (%s)" % unread)
+            elif unread and is_person(args.by):
+                why = Refusal("%s (the answer store did not read: %s; if you just answered, /finish again)" % (why, unread),
+                              why.rc, why.same_tip)
+        elif not why and args.queue and not resumed and (getattr(args, "queue_entry", None) or {}).get("answers_wait") \
+                and (getattr(args, "queue_entry_tip", None) or args.queue_entry.get("tip")) == t.tip:
+            # put for its waiting answers past a run that ended elsewhere: this clone has no record of that run
+            t.same_tip_held = Refusal("a run of this tip ended on another host, and no stored answer was applied — no retry "
+                                      "on the same tip", same_tip=True)
     if why:
         return refuse(t, args, why)
     if stale_to:
@@ -13840,7 +14280,9 @@ def start_here(t, args, prev, by, via):
         return refuse(t, args, why)
     if getattr(t, "warm_stopped", False) and not getattr(t, "warm_ended", False):
         # a run just ended here: its last checkpoint is the tip, and its last push is origin's
-        t.tip = git(t.path, "rev-parse", "HEAD") or t.tip
+        was, t.tip = t.tip, git(t.path, "rev-parse", "HEAD") or t.tip
+        if t.tip != was:
+            t.same_tip_held = t.waiting_rows = None   # the held stop was the old tip's: this one never ran
         why = tip_gate(t, args, follow=False, strict=True)
         if why:
             return refuse_tip(t, args, why)
@@ -13932,12 +14374,19 @@ def start_here(t, args, prev, by, via):
     if not spent:
         give_back_hold(t)
         return refuse(t, args, "the lander's store %s does not write: the %s road cannot be spent" % (lander_path(), args.road))
+    pre_apply = t.tip
     why = stored_write(t, args)
     if why:
         if lander:
             lander_spend(t, args, -1, sid, restore=True)
         give_back_hold(t)
-        return refuse(t, args, why)
+        return refuse_tip(t, args, why) if getattr(why, "tree_behind", False) and not args.queue else refuse(t, args, why)
+    if t.tip != pre_apply:
+        st["tip"] = t.tip
+        st["pre_size"] = pre_landing_size(t, t.tip)
+        st["_prev_stop"] = None
+        if args.queue and not getattr(args, "queue_entry_tip", None):
+            args.queue_entry_tip = pre_apply
     try:
         cmd = start_cmd(t, sid, by=by, merge=args.merge, hold=hold, arm=arm, sent_from=args.sent_from,
                         priority=getattr(args, "priority", None), land_by=st["land_by"],

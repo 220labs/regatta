@@ -5621,40 +5621,52 @@ def resumed_finish_cases():
     prev_launched = dict(prev_stop, outcome="launched")
     check(bool(m.refusal(tree(), prev_launched, by="handed", resumed=True)), True,
           "resumed plain finish still refuses launched prev")
-    # 4. stored_write refuses with store_unread when ask is missing or exits non-zero (4 or 1)
+    # 4. stored_write refuses with store_unread when ask is missing or answerapply reports store unread (exit 4),
+    #    apply-retry on transient exit 4, and for_tip on permanent will_recur (exit 1) (answer-road-redo S9)
     t_sw = tree()
-    ns = argparse.Namespace(resumed_from="old-1", queue_entry_id="e-1", queue_repo=R)
+    ns = argparse.Namespace(resumed_from="old-1", queue_entry_id="e-1", queue_repo=R, by="handed", queue="fleet:k")
     with patch.object(m.common, "tool", return_value=None):
         w_miss = m.stored_write(t_sw, ns)
-    check(isinstance(w_miss, m.Refusal) and w_miss.store_unread, True,
+    check(isinstance(w_miss, m.Refusal) and w_miss.store_unread and w_miss.handback == "store-unread", True,
           "stored_write returns store_unread Refusal when helm's ask is absent")
-    for bad_rc in (1, 4):
-        fake_r = subprocess.CompletedProcess([], bad_rc, stdout="0\n", stderr="err")
-        with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
-                patch.object(m.subprocess, "run", return_value=fake_r):
-            w_bad = m.stored_write(t_sw, ns)
-        check(isinstance(w_bad, m.Refusal) and w_bad.store_unread, True,
-              "stored_write returns store_unread Refusal when ask stored exits %d" % bad_rc)
-    # 5. stored_write success converts Path to str (JSON-serializable for detach) and records waits
-    ok_r = subprocess.CompletedProcess([], 0, stdout="1\nwait D1 docs/ask.md\nwrote D1 docs/ask.md\n", stderr="")
     with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
-            patch.object(m.subprocess, "run", return_value=ok_r):
+            patch.object(m, "run_answer_apply", return_value=(4, "== the answer store did not read (exit 4): nothing applied\n", "")):
+        w_unread = m.stored_write(t_sw, ns)
+    check(isinstance(w_unread, m.Refusal) and w_unread.store_unread and w_unread.handback == "store-unread", True,
+          "stored_write returns store_unread Refusal when answerapply exits 4 (store unread)")
+    with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
+            patch.object(m, "run_answer_apply", return_value=(4, "== the applied answers (docs/ask.md D1) did not push (rejected): worktree untouched\n", "")):
+        w_retry = m.stored_write(t_sw, ns)
+    check(isinstance(w_retry, m.Refusal) and not w_retry.store_unread and w_retry.handback == "apply-retry", True,
+          "stored_write returns apply-retry Refusal when answerapply exits 4 (push retry)")
+    with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
+            patch.object(m, "run_answer_apply", return_value=(1, "== docs/ask.md D1: gitignored doc\n", "")):
+        w_recur = m.stored_write(t_sw, ns)
+    check(isinstance(w_recur, m.Refusal) and w_recur.for_tip, True,
+          "stored_write returns for_tip Refusal when answerapply exits 1 (will_recur)")
+    # 5. stored_write success converts Path to str (JSON-serializable for detach), records applied items and updates tip
+    new_tip = "b" * 40
+    with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
+            patch.object(m, "run_answer_apply", return_value=(0, "== answers applied\napplied D1 docs/ask.md\n", "")), \
+            patch.object(m, "git", return_value=new_tip), patch.object(m, "log"):
         w_ok = m.stored_write(t_sw, ns)
-    check((w_ok, isinstance(t_sw.stored_ask, str), t_sw.stored_waits, t_sw.stored_entry),
-          (None, True, [["D1", "docs/ask.md"]], "e-1"),
-          "stored_write populates JSON-serializable stored_ask, stored_waits and stored_entry")
-    # 5b. a claim with no resume mark (limit_reput's relaunch of a resumed landing) reads the store too, and one that
-    # does not read never hands it back; a start with no queue entry reads none
-    ns_re = argparse.Namespace(resumed_from=None, queue_entry_id="e-2", queue_repo=R)
+    check((w_ok, isinstance(t_sw.stored_ask, str), t_sw.stored_applied, t_sw.stored_entry, t_sw.tip),
+          (None, True, [["D1", "docs/ask.md"]], "e-1", new_tip),
+          "stored_write populates JSON-serializable stored_ask, stored_applied, stored_entry and updates tip")
+    # 5b. a claim with no resume mark (limit_reput's relaunch of a resumed landing) runs answerapply too, and store unread
+    # never hands it back; a non-claimed start with no queue home and no pending rows skips answerapply
+    ns_re = argparse.Namespace(resumed_from=None, queue_entry_id="e-2", queue_repo=R, by="handed", queue="fleet:k")
     t_re, t_no = tree(), tree()
     with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
-            patch.object(m.subprocess, "run", return_value=ok_r) as ran:
+            patch.object(m, "queue_home", return_value=False), \
+            patch.object(m, "run_answer_apply", return_value=(0, "== answers applied\napplied D1 docs/ask.md\n", "")) as ran, \
+            patch.object(m, "git", return_value=new_tip), patch.object(m, "log"):
         w_re = m.stored_write(t_re, ns_re)
-        w_no = m.stored_write(t_no, argparse.Namespace(resumed_from=None, queue_entry_id=None, queue_repo=None))
-    check((w_re, t_re.stored_waits, t_re.stored_entry, w_no, ran.call_count), (None, [["D1", "docs/ask.md"]], "e-2", None, 1),
-          "stored_write reads the store for every claimed finish, and for no other start")
+        w_no = m.stored_write(t_no, argparse.Namespace(resumed_from=None, queue_entry_id=None, queue_repo=None, by="handed", queue=None))
+    check((w_re, t_re.stored_applied, t_re.stored_entry, w_no, ran.call_count), (None, [["D1", "docs/ask.md"]], "e-2", None, 1),
+          "stored_write runs answerapply for every claimed finish, and skips unqueued starts with no store/pending rows")
     with patch.object(m.common, "tool", return_value=Path("/stub/ask")), \
-            patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 4, stdout="0\n", stderr="")):
+            patch.object(m, "run_answer_apply", return_value=(4, "== the answer store did not read (exit 4): nothing applied\n", "")):
         check(m.stored_write(tree(), ns_re), None, "  a store that does not read hands back a resumed claim alone")
     # 6. stored_end passes --entry when settled, omits --entry when refused / never-started
     end_calls = []
@@ -5681,7 +5693,7 @@ def resumed_finish_cases():
     # 8. start_here() releases stored answers via stored_end when write_state raises OSError
     t_ws = tree()
     t_ws.ladder = (None, "default", False, None)
-    t_ws.stored_waits, t_ws.stored_ask, t_ws.stored_repo, t_ws.stored_entry = [], None, None, None
+    t_ws.stored_waits, t_ws.stored_applied, t_ws.stored_ask, t_ws.stored_repo, t_ws.stored_entry = [], [], None, None, None
     ws_ends = []
     orig_tool = m.common.tool
     with patch.object(m, "account_pick", return_value=("acct-a", None, "picked")), \
@@ -5690,7 +5702,7 @@ def resumed_finish_cases():
             patch.object(m, "open_sessions", return_value=[]), \
             patch.object(m, "start_hold_reason", return_value=None), \
             patch.object(m.common, "tool", side_effect=lambda name: Path("/stub/ask") if name == "ask" else orig_tool(name)), \
-            patch.object(m.subprocess, "run", return_value=ok_r), \
+            patch.object(m, "run_answer_apply", return_value=(3, "", "")), \
             patch.object(m, "write_state", side_effect=OSError("disk full")), \
             patch.object(m, "stored_end", side_effect=lambda t_, st_: ws_ends.append((t_.stored_ask, st_.get("outcome"), st_.get("gate")))):
         raised = False

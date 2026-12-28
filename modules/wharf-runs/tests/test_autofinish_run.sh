@@ -5030,4 +5030,580 @@ cat "$T/board.out"
 check "$rc" "0" "every board land case above passed"
 grep -q Traceback "$T/board.out" && { echo "  FAIL the board cases crashed"; fails=$((fails+1)); }
 
+echo "== answer-road-redo S9: finish start applies stored answers, APPLY_MIN_TYPED, apply_hold and hand-backs"
+cat > "$T/s9_unit.py" <<'PY'
+import argparse, contextlib, io, json, os, signal, subprocess, sys, time, types
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+from unittest.mock import patch
+
+af_path, wt, repo, br = sys.argv[1:5]
+ld = SourceFileLoader("afr_s9", af_path)
+af = module_from_spec(spec_from_loader("afr_s9", ld))
+ld.exec_module(af)
+
+
+def mk_tree(tip="a" * 40, budget=110, reserve=25):
+    t = af.Tree(wt)
+    t.tip = t.judged = tip
+    t.origin_tip = tip
+    t.primary = repo
+    t.branch = br
+    t.budget = budget
+    t.reserve = reserve
+    t.deadline = time.time() + budget
+    t.ladder = (None, "default", False, None)
+    t.stored_waits = []
+    t.stored_applied = []
+    t.stored_ask = t.stored_repo = t.stored_entry = None
+    t.waiting_rows = None
+    t.same_tip_held = None
+    return t
+
+
+def mk_args(**over):
+    base = dict(
+        worktree=wt, rule="C", by="handed", merge=False, hold=False, digest=None, session=None, on="here",
+        why_session=None, priority=None, dry=False, queue="fleet:repo--demo", job="j1", queue_job_id="jid-1",
+        queue_lease_n=2, queue_entry_tip=None, sent=False, sent_from=None, road=None, entry_land_by=None,
+        entry_chain_by=None, entry_actor="session", skip_login=[], skip_until=None, skip_always=[],
+        resumed_from=None, resumed_at=None, queue_entry_id="e-9", queue_repo=repo, launcher="",
+        queued_tip=None, stale_to=None, landing_evidence=None, landing_asked=None, finish_spec=False,
+    )
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+# 1. Pre-refusal waiting-row count lifts same-tip refusal for typed queued finish without running answerapply inline
+prev_stop = {"tip": "a" * 40, "ended": "2026-12-26T00:00:00Z", "outcome": "stopped", "gate": "G4", "session": "s-prev"}
+t1 = mk_tree(budget=af.SEND_BUDGET_TYPED, reserve=af.STAY_RESERVE_TYPED)
+a_typed = mk_args(by="typed", queue=None, queue_entry_id=None)
+with patch.object(af, "read_state", return_value=prev_stop), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+        patch.object(af, "count_waiting_rows", return_value=([["D1", "docs/memo.md"]], None)) as cnt, \
+        patch.object(af, "landing", return_value=(None, "default", None)), \
+        patch.object(af, "queue_home", return_value=True), \
+        patch.object(af, "enqueue", return_value=0) as enq, \
+        patch.object(af, "stored_write", side_effect=AssertionError("queued typed /finish must not apply inline")):
+    assert af.start(t1, a_typed) == 0
+assert cnt.called and enq.called and t1.waiting_rows == [["D1", "docs/memo.md"]]
+assert getattr(t1.same_tip_held, "same_tip", False) is True
+
+# 1b. With 0 waiting rows, same-tip refusal still stops the start
+t1b = mk_tree(budget=af.SEND_BUDGET_TYPED, reserve=af.STAY_RESERVE_TYPED)
+with patch.object(af, "read_state", return_value=prev_stop), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+        patch.object(af, "count_waiting_rows", return_value=([], None)), \
+        patch.object(af, "refuse", return_value=3) as ref:
+    assert af.start(t1b, a_typed) == 3
+assert getattr(ref.call_args[0][2], "same_tip", False) is True
+
+# 1b2. A claim of a tip that ran here, the store unread: handed back and counted, never ended; no claim: as before
+for q_, code_ in (("fleet:repo--demo", "store-unread"), (None, None)):
+    with patch.object(af, "read_state", return_value=prev_stop), \
+            patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+            patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+            patch.object(af, "count_waiting_rows", return_value=([], "ask stored exit 4")), \
+            patch.object(af, "refuse", return_value=3) as ref:
+        assert af.start(mk_tree(), mk_args(by="typed", queue=q_)) == 3
+    assert ref.call_args[0][2].handback == code_ and bool(ref.call_args[0][2].same_tip) == (q_ is None), q_
+
+# 1b3. No person's start and a queue home: the queue would refuse its put (tomb_holds), so it stops here, no store read
+with patch.object(af, "read_state", return_value=prev_stop), \
+        patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+        patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+        patch.object(af, "queue_home", return_value=True), \
+        patch.object(af, "count_waiting_rows", side_effect=AssertionError("no person's")), \
+        patch.object(af, "refuse", return_value=3) as ref:
+    assert af.start(mk_tree(), mk_args(by="handed", queue=None)) == 3
+assert ref.call_args[0][2].same_tip
+
+# 1b4. A claim of an entry put for its waiting answers, on a host with no record of the run that stopped: the tip is held
+# there too, unless the tree went on past it
+for entry_tip, held_ in (("a" * 40, True), ("d" * 40, False)):
+    tw = mk_tree()
+    with patch.object(af, "read_state", return_value={}), patch.object(af, "refusal", return_value=None), \
+            patch.object(af, "tree_refusal", return_value=None), patch.object(af, "lock_refusal", return_value=None), \
+            patch.object(af, "store_refusal", return_value=None), patch.object(af, "tip_gate", return_value=None), \
+            patch.object(af, "landing", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+        af.start(tw, mk_args(by="typed", queue_entry={"tip": entry_tip, "answers_wait": True}))
+    assert bool(tw.same_tip_held) is held_, (entry_tip, tw.same_tip_held)
+
+# 1c. If same-tip was lifted because rows waited, and answerapply exits 3 (none_waiting), held refusal fires again
+t1c = mk_tree()
+t1c.same_tip_held = af.Refusal("ended — no retry on the same tip", same_tip=True)
+with patch.object(af, "ask_tool", return_value="/stub/ask"), \
+        patch.object(af, "run_answer_apply", return_value=(3, "", "")):
+    w = af.stored_write(t1c, mk_args(by="typed"))
+assert w is t1c.same_tip_held
+
+# 1d. Launched or unended prev is never a same_tip_candidate; lander/chain are never candidates
+assert not af.same_tip_candidate(t1, dict(prev_stop, outcome="launched"), "typed")
+assert not af.same_tip_candidate(t1, dict(prev_stop, ended=None), "typed")
+assert not af.same_tip_candidate(t1, prev_stop, "lander")
+assert not af.same_tip_candidate(t1, prev_stop, "chain")
+assert af.same_tip_candidate(t1, prev_stop, "typed")
+
+# 2. Direct unqueued typed /finish checks APPLY_MIN_TYPED (23 s) and refuses naming rows when short
+assert af.APPLY_MIN_TYPED == 23
+t2 = mk_tree(budget=25, reserve=af.STAY_RESERVE_TYPED)  # 19 s check budget < 23 s
+t2.waiting_rows = [["D1", "docs/memo.md"], ["D2", "docs/other.md"]]
+a_direct = mk_args(by="typed", queue=None, queue_entry_id=None)
+with patch.object(af, "ask_tool", return_value="/stub/ask"), \
+        patch.object(af, "has_pending_rows", return_value=True), \
+        patch.object(af, "queue_home", return_value=False), \
+        patch.object(af, "apply_hold", return_value=None), \
+        patch.object(af, "run_answer_apply", side_effect=AssertionError("must refuse under APPLY_MIN_TYPED")):
+    w2 = af.stored_write(t2, a_direct)
+assert isinstance(w2, af.Refusal) and "D1 docs/memo.md" in w2 and "D2 docs/other.md" in w2 and "23 s" in w2, w2
+
+# 2b. Direct unqueued typed /finish with NO pending rows and no queue home never refuses even under 23 s
+t2b = mk_tree(budget=15, reserve=af.STAY_RESERVE_TYPED)
+with patch.object(af, "ask_tool", return_value="/stub/ask"), \
+        patch.object(af, "has_pending_rows", return_value=False), \
+        patch.object(af, "queue_home", return_value=False):
+    assert af.stored_write(t2b, a_direct) is None
+
+# 2c. Direct unqueued typed /finish with >= 23 s runs answerapply with bounded budget
+t2c = mk_tree(budget=40, reserve=af.STAY_RESERVE_TYPED)  # 34 s >= 23 s
+seen_b = []
+with patch.object(af, "ask_tool", return_value="/stub/ask"), \
+        patch.object(af, "has_pending_rows", return_value=True), \
+        patch.object(af, "queue_home", return_value=False), \
+        patch.object(af, "apply_hold", return_value=None), \
+        patch.object(af, "run_answer_apply", side_effect=lambda t_, ask_, b_, **kw: (seen_b.append(b_), (3, "", ""))[1]):
+    assert af.stored_write(t2c, a_direct) is None
+assert len(seen_b) == 1 and 23 <= seen_b[0] <= 26.5, seen_b   # the rest is the start's own (APPLY_TAIL_TYPED)
+
+# 3. apply_hold: live run refusal or queue_holds blocks non-claimed apply; same_tip alone does not
+t3 = mk_tree()
+with patch.object(af, "read_state", return_value={}), \
+        patch.object(af, "refusal", return_value="a run is going on this worktree (session s, tip t)"):
+    assert "a run is going on this worktree" in af.apply_hold(t3, a_direct)
+
+
+class FakeHolds:
+    waits = []
+
+    def __init__(self, q, timeout=None):
+        self.waits.append(timeout)
+
+    def why(self, r_, b_, here=None, finish_holds=False):
+        assert finish_holds
+        return "its next step waits in dispatch's queue (q1 running)"
+
+
+fake_qh = types.SimpleNamespace(Holds=FakeHolds)
+same_r = af.Refusal("ended — no retry on the same tip", same_tip=True)
+real_load = af.load_bin
+with patch.object(af, "read_state", return_value={}), patch.object(af, "refusal", return_value=same_r), \
+        patch.object(af, "queue_home", return_value=True), \
+        patch.object(af, "load_bin", side_effect=lambda n: fake_qh if n == "queue_holds.py" else real_load(n)):
+    assert "waits in dispatch's queue" in af.apply_hold(t3, a_direct)
+assert FakeHolds.waits and FakeHolds.waits[-1] == af.ANSWER_HOLD_S
+with patch.object(af, "read_state", return_value={}), patch.object(af, "refusal", return_value=same_r), \
+        patch.object(af, "queue_home", return_value=False):
+    assert af.apply_hold(t3, a_direct) is None
+
+# 4. start_here runs stored_write past account_pick, updates st["tip"], queue_entry_tip, and start_cmd prompt
+t4 = mk_tree(tip="a" * 40)
+t4.warm_ended = True
+a4 = mk_args(by="handed", session="panel-sid")
+with patch.object(af, "forced_login", return_value=None), patch.object(af, "live_skip", return_value=[]), \
+        patch.object(af, "account_pick", side_effect=af.NoAccount("acct-d: cooling down")), \
+        patch.object(af, "stored_write", side_effect=AssertionError("must not apply before account_pick")), \
+        patch.object(af, "refuse", return_value=3) as ref4:
+    assert af.start_here(t4, a4, None, "handed", "") == 3
+assert "no account may run this now" in ref4.call_args[0][2]
+
+written_st = []
+t4b = mk_tree(tip="a" * 40)
+t4b.warm_ended = True
+a4b = mk_args(by="handed", session="panel-sid")
+captured_cmd = []
+buf = io.StringIO()
+with contextlib.ExitStack() as stack:
+    for name, val in (
+        ("forced_login", None), ("live_skip", []), ("account_pick", ("acct-d", None, "room")),
+        ("use_account", None), ("draw_arm", (None, "rotation off: no key")), ("open_sessions", []),
+        ("start_hold_reason", None), ("pre_landing_size", None), ("frozen_source", {"build_tip": "a" * 40}),
+        ("ask_tool", "/stub/ask"), ("git", "b" * 40), ("write_targets", None), ("log", None),
+        ("await_verdict", ("started", "")), ("verdict_bound", 5), ("hold_started", None), ("lander_after_start", None),
+    ):
+        stack.enter_context(patch.object(af, name, return_value=val))
+    raa = stack.enter_context(patch.object(
+        af, "run_answer_apply",
+        return_value=(0, "== answers applied\napplied D1 docs/memo.md\n", "SECRET ANSWER TEXT\n"),
+    ))
+    stack.enter_context(patch.object(af, "write_state", side_effect=lambda _t, s: written_st.append(dict(s))))
+    stack.enter_context(patch.object(af.common, "write_owner"))
+    stack.enter_context(patch.object(af, "detach", side_effect=lambda _w, _t, a_, _l: captured_cmd.append(a_[1])))
+    stack.enter_context(contextlib.redirect_stdout(buf))
+    assert af.start_here(t4b, a4b, prev_stop, "handed", "") == 0
+out4 = buf.getvalue()
+assert "SECRET ANSWER TEXT" not in out4, "stderr words must never leak to stdout/log"
+assert raa.call_args.kwargs["entry"] == "e-9" and raa.call_args.kwargs["session"] == "panel-sid"
+assert written_st[0]["tip"] == "b" * 40 and written_st[0]["queue_entry_tip"] == "a" * 40, written_st[0]
+assert written_st[0]["_prev_stop"] is None, written_st[0]
+assert any("The launcher applied D1 of docs/memo.md before this run started" in str(x) for x in captured_cmd[0]), captured_cmd[0]
+assert t4b.stored_ask == "/stub/ask" and t4b.stored_entry == "e-9"
+
+# 5. Exit taxonomy: 0 not-ff -> apply-retry; 5 busy (lock vs moving); 4 unread vs retry vs local move; 1 recur vs dirty-no-waits
+t5 = mk_tree(tip="a" * 40)
+a_res = mk_args(by="handed", resumed_from="old-1")
+a_plain = mk_args(by="handed", resumed_from=None)
+with patch.object(af, "ask_tool", return_value="/stub/ask"):
+    # 0 not fast-forwarded -> apply-retry
+    with patch.object(af, "run_answer_apply", return_value=(0, "== answers pushed, but wt was not fast-forwarded\napplied D1 docs/a.md\n", "")), \
+            patch.object(af, "git", return_value="a" * 40):
+        r0 = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r0, af.Refusal) and r0.handback == "apply-retry", r0
+    # 5 busy: an idle session's lock, which lock_refusal let this claim past -> the row is named to the run, as before S9
+    for a_ in (a_plain, a_res):
+        tn = mk_tree()
+        with patch.object(af, "run_answer_apply", return_value=(5, "== wt is held (other): skipping apply\n", "")), \
+                patch.object(af, "stored_lines", return_value=(["1", "wait D4 docs/n.md"], None)) as sl:
+            assert af.stored_write(tn, a_) is None
+        assert "--write" in sl.call_args[0] and tn.stored_waits == [["D4", "docs/n.md"]], tn.stored_waits
+    # 5 busy: another apply runs -> its tree is about to move: every claim hands back
+    with patch.object(af, "run_answer_apply", return_value=(5, "== wt has an apply in progress (apply.lock held): skipping\n", "")):
+        for a_ in (a_plain, a_res):
+            r5r = af.stored_write(mk_tree(), a_)
+            assert isinstance(r5r, af.Refusal) and r5r.handback == "apply-retry", r5r
+    # 5 busy: git still moving or index.lock held -> always refuses with apply-retry
+    with patch.object(af, "run_answer_apply", return_value=(5, "== git is still moving the tree\n", "")):
+        r5m = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r5m, af.Refusal) and r5m.handback == "apply-retry", r5m
+    with patch.object(af, "run_answer_apply", return_value=(5, "== wt has git moving the tree (index.lock held): skipping apply\n", "")):
+        r5i = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r5i, af.Refusal) and r5i.handback == "apply-retry", r5i
+    # 143 / -15 signal cut: always refuses with apply-retry (even on non-claimed starts)
+    for cut_rc in (143, 129, -15, -1):
+        with patch.object(af, "has_pending_rows", return_value=True), \
+                patch.object(af, "queue_home", return_value=False), \
+                patch.object(af, "apply_hold", return_value=None), \
+                patch.object(af, "run_answer_apply", return_value=(cut_rc, "", "")):
+            rcut = af.stored_write(mk_tree(), a_direct)
+        assert isinstance(rcut, af.Refusal) and rcut.handback == "apply-retry", (cut_rc, rcut)
+    # 4 store-unread: resumed hands back store-unread (no skip-hour), plain warns & proceeds
+    with patch.object(af, "run_answer_apply", return_value=(4, "== the answer store did not read (exit 4): nothing applied\n", "")), \
+            patch.object(af, "git", return_value="a" * 40):
+        r4u = af.stored_write(mk_tree(), a_res)
+        assert af.stored_write(mk_tree(), a_plain) is None
+    assert isinstance(r4u, af.Refusal) and r4u.store_unread and r4u.handback == "store-unread", r4u
+    # 4 push retry: claimed hands back apply-retry
+    with patch.object(af, "run_answer_apply", return_value=(4, "== the applied answers (docs/a.md D1) did not push (rejected)\n", "")), \
+            patch.object(af, "git", return_value="a" * 40):
+        r4p = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r4p, af.Refusal) and not r4p.store_unread and r4p.handback == "apply-retry", r4p
+    # 4 local HEAD moved (forge=none): refuses apply-retry
+    with patch.object(af, "run_answer_apply", return_value=(4, "== answers were not applied locally\n", "")), \
+            patch.object(af, "git", return_value="c" * 40):
+        r4m = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r4m, af.Refusal) and r4m.handback == "apply-retry", r4m
+    # 1 will_recur (row fault): for_tip refusal
+    with patch.object(af, "run_answer_apply", return_value=(1, "== kept D1 docs/a.md (will_recur): the doc is not committed on this branch\n", "")):
+        r1 = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r1, af.Refusal) and r1.for_tip, r1
+    # 1 dirty worktree on plain finish: 0 waiting rows -> proceeds cleanly; waiting rows -> for_tip refusal
+    with patch.object(af, "run_answer_apply", return_value=(1, "== wt has uncommitted changes: refusing apply\n", "")), \
+            patch.object(af, "count_waiting_rows", return_value=([], None)):
+        assert af.stored_write(mk_tree(), a_plain) is None
+    with patch.object(af, "run_answer_apply", return_value=(1, "== wt has uncommitted changes: refusing apply\n", "")), \
+            patch.object(af, "count_waiting_rows", return_value=([["D1", "docs/a.md"]], None)):
+        r1d = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r1d, af.Refusal) and r1d.for_tip, r1d
+    # 1 and 4 with no row waiting: the fault costs a plain claim nothing (an open rebase; a drop owed to the store)
+    with patch.object(af, "count_waiting_rows", return_value=([], None)), patch.object(af, "git", return_value="a" * 40):
+        for rc_, out_ in ((1, "== wt has an open git operation (rebase-merge): refusing apply\n"),
+                          (4, "== the answer store kept a row origin's branch answers (store drop pending)\n")):
+            with patch.object(af, "run_answer_apply", return_value=(rc_, out_, "")):
+                assert af.stored_write(mk_tree(), a_plain) is None, rc_
+                rr = af.stored_write(mk_tree(), a_res)
+            assert isinstance(rr, af.Refusal), (rc_, rr)
+
+    # 1, the count unread: never said as "no stored answer waits"
+    with patch.object(af, "run_answer_apply", return_value=(1, "== wt has uncommitted changes: refusing apply\n", "")), \
+            patch.object(af, "count_waiting_rows", return_value=([], "ask stored exit 4")), \
+            contextlib.redirect_stdout(io.StringIO()) as said:
+        assert af.stored_write(mk_tree(), a_plain) is None
+    assert "did not read (ask stored exit 4)" in said.getvalue() and "no stored answer waits" not in said.getvalue()
+    # 4, a store that answered and kept an old row, in answerapply's full words: its rows are known, so handed back
+    with patch.object(af, "run_answer_apply", return_value=(
+            4, "== the answer store kept a row origin's branch answers (store drop pending)\n"
+               "== the answer store did not read (exit 4): nothing applied\n", "")), \
+            patch.object(af, "git", return_value="a" * 40), \
+            patch.object(af, "count_waiting_rows", return_value=([["D2", "docs/a.md"]], None)):
+        r4d = af.stored_write(mk_tree(), a_plain)
+    assert isinstance(r4d, af.Refusal) and r4d.handback == "apply-retry", r4d
+    # out of time: a claim's fault passes (never for_tip), and costs one with no answer waiting nothing
+    with patch.object(af, "git", return_value="a" * 40):
+        with patch.object(af, "run_answer_apply", return_value=("unsettled", "", "")):
+            ru = af.stored_write(mk_tree(), a_plain)
+        assert isinstance(ru, af.Refusal) and ru.handback == "apply-retry" and not ru.for_tip, ru
+        for rows_, want_ in (([], None), ([["D1", "docs/a.md"]], "apply-retry")):
+            with patch.object(af, "run_answer_apply", return_value=(None, "", "")), \
+                    patch.object(af, "count_waiting_rows", return_value=(rows_, None)):
+                rn = af.stored_write(mk_tree(), a_plain)
+            assert getattr(rn, "handback", None) == want_, (rows_, rn)
+    # no time left to apply: the claim is told of the rows, as before S9 (each floor leaves the push its 10 s and some)
+    tl = mk_tree(budget=af.ANSWER_APPLY_FLOOR + 20)
+    with patch.object(af, "run_answer_apply", side_effect=AssertionError("too little time")), \
+            patch.object(af, "stored_lines", return_value=(["1", "wait D4 docs/n.md"], None)):
+        assert af.stored_write(tl, a_plain) is None
+    assert tl.stored_waits == [["D4", "docs/n.md"]]
+    # 0 with a row kept: applied and waiting are both named; the store unread then, the kept line is what is known
+    part = "== kept D2 docs/b c.md (will_recur): the doc is not committed\n== answers applied\napplied D1 docs/a.md\n"
+    for got_, named in (((["2", "wait D2 docs/b c.md", "wait D3 docs/a.md"], None), [["D2", "docs/b c.md"], ["D3", "docs/a.md"]]),
+                        (([], "ask stored exit 4"), [["D2", "docs/b c.md"]])):
+        tp = mk_tree()
+        with patch.object(af, "run_answer_apply", return_value=(0, part, "")), patch.object(af, "git", return_value="b" * 40), \
+                patch.object(af, "log"), patch.object(af, "stored_lines", return_value=got_) as sl:
+            assert af.stored_write(tp, a_plain) is None
+        assert (tp.stored_applied, tp.stored_waits) == ([["D1", "docs/a.md"]], named), tp.stored_waits
+        assert "--write" in sl.call_args[0], sl.call_args
+    # a typed start with no queue: what did not apply is named; a tree behind origin or still moving is marked for the hook
+    with patch.object(af, "has_pending_rows", return_value=True), patch.object(af, "queue_home", return_value=False), \
+            patch.object(af, "apply_hold", return_value=None), patch.object(af, "git", return_value="a" * 40), \
+            patch.object(af, "local_pending_rows", return_value=[["D1", "docs/a.md"]]):
+        for rc_, out_ in ((4, "== the applied answers (D1 docs/a.md) were not pushed: under 10 s of the budget left\n"), (None, ""),
+                          (4, "== out of budget before reading the answer store\n")):
+            with patch.object(af, "run_answer_apply", return_value=(rc_, out_, "")):
+                rt = af.stored_write(mk_tree(budget=40, reserve=6), a_direct)
+            assert isinstance(rt, af.Refusal) and "D1 docs/a.md" in rt and "run /finish again" in rt, rt
+        for rc_, out_, words in ((0, "== answers pushed to origin (c), but wt was not fast-forwarded (x)\n", "not fast-forwarded yet:"),
+                                 ("moved", "", "not fast-forwarded yet:"),
+                                 ("unsettled", "", "finishes on its own (never killed mid-move)"),
+                                 (5, "applied D1 docs/a.md\n", "finishes on its own (never killed mid-move)")):
+            with patch.object(af, "run_answer_apply", return_value=(rc_, out_, "")):
+                rb = af.stored_write(mk_tree(budget=40, reserve=6), a_direct)
+            assert rb.tree_behind and words in rb, (rc_, rb)
+
+    # A claim whose tip may not move (a chain's, a lander's, a merge yes, docs-only evidence) applies nothing itself: its
+    # rows go to the worktree's pending answers and the prompt, as before S9; a start that is no claim reads no store
+    rec = {"tip": "a" * 40, "build_record": {"run": {"tip": "a" * 40, "review_mode": "docs_only"}}}
+    noted = ["1", "wait D4 docs/n.md", "wrote D4 docs/n.md"]
+    held_ship = {"tip": "a" * 40, "finish": {"by": "ship", "merge": True}}   # start() cleared args.merge for its hold
+    kept = (dict(by="chain"), dict(by="lander"), dict(by="typed", merge=True), dict(by="handed", queue_entry=rec),
+            dict(by="ship", merge=False, queue_entry=held_ship))
+    with patch.object(af, "run_answer_apply", side_effect=AssertionError("this claim's tip may not move")):
+        for over in kept:
+            tn = mk_tree()
+            with patch.object(af, "stored_lines", return_value=(noted, None)) as sl:
+                assert af.stored_write(tn, mk_args(**over)) is None, over
+            assert "--write" in sl.call_args[0], over
+            assert (tn.stored_waits, tn.stored_entry, tn.tip) == ([["D4", "docs/n.md"]], "e-9", "a" * 40), over
+            with patch.object(af, "stored_lines", return_value=([], "ask stored exit 4")):
+                assert af.stored_write(mk_tree(), mk_args(**over)) is None, over
+        with patch.object(af, "stored_lines", side_effect=AssertionError("no claim")):
+            for by_ in ("chain", "lander"):
+                assert af.stored_write(mk_tree(), mk_args(by=by_, queue=None, queue_entry_id=None)) is None
+        # let by for its waiting rows and none left: the same tip never runs again
+        th = mk_tree()
+        th.same_tip_held = af.Refusal("ended — no retry on the same tip", same_tip=True)
+        with patch.object(af, "stored_lines", return_value=(["0"], None)):
+            assert af.stored_write(th, mk_args(by="typed", merge=True)) is th.same_tip_held
+    riding = {"tip": "a" * 40, "build_record": {"run": {"tip": "a" * 40, "review_mode": "full"}}}
+    assert af.answers_ride({"by": "handed"}, riding) and not af.answers_ride({"by": "handed"}, rec)
+
+# 6. queued_main routes store-unread and apply-retry with --cls wait --code <c> and NO --skip-hour
+for code, ref_obj in (
+    ("store-unread", af._store_unread_refusal("the answer store did not read")),
+    ("apply-retry", af.Refusal("answers did not push", handback="apply-retry")),
+):
+    q_words = []
+
+    def fake_qword(*argv):
+        q_words.append(argv)
+        if argv[0] == "mine":
+            return 0, json.dumps({"branch": br, "tip": "a" * 40, "finish": {"by": "handed", "rule": "C"}, "id": "e-9"}), ""
+        return 0, "queue x: queued", ""
+
+    def fake_run_main(a_):
+        a_.refused_why = ref_obj
+        return 3
+
+    with patch.dict(os.environ, {"DISPATCH_LABEL": "job-s9"}), \
+            patch.object(af, "queue_word", side_effect=fake_qword), \
+            patch.object(af.common, "autofinish_landings", return_value=True), \
+            patch.object(af, "claimed_worktree", return_value=("a" * 40, (wt, 0, None))), \
+            patch.object(af, "forge_none", return_value=True), \
+            patch.object(af, "run_main", side_effect=fake_run_main), \
+            patch.object(af, "try_open", side_effect=lambda a_, *_: setattr(a_, "attempt", None)), \
+            patch.object(af, "try_end"), \
+            contextlib.redirect_stdout(io.StringIO()):
+        assert af.queued_main(["fleet:repo--demo", "--repo", repo, "--branch", br]) == 0
+    refused_call = [w for w in q_words if w[0] == "refused"][-1]
+    assert "--cls" in refused_call and refused_call[refused_call.index("--cls") + 1] == "wait", refused_call
+    assert "--code" in refused_call and refused_call[refused_call.index("--code") + 1] == code, refused_call
+    assert "--skip-hour" not in refused_call, refused_call
+
+# 7. run_answer_apply timeout sends SIGTERM (no git reset --keep), detects moved origin vs clean timeout
+class SlowProc:
+    pid = 999999
+    returncode = 0
+    late = 1
+    def __init__(self, *a, **kw):
+        self.n = 0
+        argvs.append(a[0])
+    def communicate(self, timeout=None):
+        self.n += 1
+        if self.n <= self.late:
+            raise subprocess.TimeoutExpired("answerapply", timeout)
+        return "== timed out\n", ""
+
+
+sigs, argvs = [], []
+# held: origin's tip is an ancestor (nothing pushed); else it was pushed: a claim waits once more, and a third ask or a
+# typed start's second is past every wait
+for held, late, budget_, claim_, want in ((True, 1, 110, True, None), (False, 2, 110, True, "moved"), (False, 1, 110, True, 0),
+                                          (False, 1, 110, False, "moved"), (False, 1, 40, False, "moved")):
+    sigs.clear()
+    SlowProc.late = late
+    fake_sub = types.SimpleNamespace(**dict(
+        vars(subprocess), Popen=SlowProc,
+        run=lambda *a, **kw: types.SimpleNamespace(returncode=0, stdout="c" * 40 + "\trefs/heads/x\n", stderr=""),
+    ))
+    t7 = mk_tree(tip="a" * 40, budget=budget_)
+    with patch.object(af, "subprocess", fake_sub), \
+            patch.object(af.os, "killpg", side_effect=lambda p, s: sigs.append(s)), \
+            patch.object(af, "git", return_value="a" * 40), \
+            patch.object(af, "forge_of", return_value="github"), \
+            patch.object(af, "ancestor_clean", return_value=held), \
+            patch.object(af, "porcelain_dirty", return_value=([], None)), \
+            contextlib.redirect_stdout(io.StringIO()):
+        got_rc = af.run_answer_apply(t7, "/stub/ask", 30, claimed=claim_)[0]
+    assert got_rc == want and sigs == ([] if want == 0 else [signal.SIGTERM]), (held, late, budget_, got_rc, sigs)
+    child = float(argvs[-1][argvs[-1].index("--budget") + 1])
+    assert child == (26 if budget_ == 40 else 20), child   # typed: 23 s leave 9 before the push, not 3
+assert af.ANSWER_APPLY_FLOOR - af.ANSWER_APPLY_MARGIN >= 20   # a claim's floor: the push's 10 s and 10 before it
+
+# 8. a warm run that commits as it is ended leaves the held stop behind: the new tip never ran. The put says no
+# --answers-wait, and a start here goes on with nothing to apply
+moved8 = mk_tree()
+moved8.same_tip_held, moved8.waiting_rows = af.Refusal("no retry on the same tip", same_tip=True), [["D1", "docs/a.md"]]
+with patch.object(af, "end_warm", return_value=None), patch.object(af, "git", return_value="e" * 40), \
+        patch.object(af, "forge_of", return_value="github"), patch.object(af, "judged_stop", return_value=None), \
+        patch.object(af, "ladder_stay", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+    af.enqueue(moved8, mk_args(by="typed", queue=None, on=None), "typed", "")
+assert (moved8.tip, moved8.same_tip_held, moved8.waiting_rows) == ("e" * 40, None, None), moved8.same_tip_held
+
+
+def warm8(t_, _a, cap=None):
+    t_.warm_stopped = True
+
+
+for claim_, why_, tip_, code_ in ((None, None, "e" * 40, None), (None, "ahead", "a" * 40, af.ORIGIN_RC), ("q", "ahead", "a" * 40, 3)):
+    t8 = mk_tree()
+    t8.same_tip_held = af.Refusal("no retry on the same tip", same_tip=True)
+    seen8 = []
+
+    def write8(t_, _a):
+        seen8.append((t_.tip, t_.same_tip_held))
+        if why_:
+            return af._ahead("not fast-forwarded yet: x")
+        raise KeyboardInterrupt
+
+    with contextlib.ExitStack() as stack:
+        for name, val in (
+            ("forced_login", None), ("live_skip", []), ("account_pick", ("acct-d", None, "room")), ("tip_gate", None),
+            ("use_account", None), ("draw_arm", (None, "rotation off: no key")), ("open_sessions", []),
+            ("start_hold_reason", None), ("pre_landing_size", None), ("frozen_source", None), ("git", tip_), ("log", None),
+        ):
+            stack.enter_context(patch.object(af, name, return_value=val))
+        stack.enter_context(patch.object(af, "end_warm", side_effect=warm8))
+        stack.enter_context(patch.object(af, "stored_write", side_effect=write8))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        got8 = None
+        with contextlib.suppress(KeyboardInterrupt):
+            got8 = af.start_here(t8, mk_args(by="typed", queue=claim_), None, "typed", "")
+    assert got8 == code_ and seen8[0][0] == tip_ and (seen8[0][1] is None) == (tip_ == "e" * 40), (claim_, why_, got8, seen8)
+
+print("s9-unit-ok")
+PY
+s9_out=$(python3 "$T/s9_unit.py" "$B/autofinish-run" "$W" "$R" "$BR" 2>&1); rc=$?
+check "$rc" "0" "answer-road-redo S9 unit cases pass (refusal lift, APPLY_MIN_TYPED, apply_hold, taxonomy, hand-backs)"
+[ "$rc" = 0 ] || printf '%s\n' "$s9_out" | sed 's/^/         | /' | tail -25
+
+# End-to-end with real bin/answerapply.py on an unqueued direct typed /finish (no queue home):
+# stub ask implements `stored` (exiting 4 with NO_STORE_RE, counting WT's pending rows) and `apply --json`
+cat > "$T/s9-ask" <<'EOF'
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+sub = sys.argv[1] if len(sys.argv) > 1 else ""
+if sub == "stored":
+    wt = sys.argv[sys.argv.index("--worktree") + 1] if "--worktree" in sys.argv else os.getcwd()
+    gd = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    pf = os.path.join(gd, "claude", "pending-answers.jsonl")
+    rows = []
+    if os.path.exists(pf):
+        for ln in open(pf):
+            if ln.strip():
+                rows.append(json.loads(ln))
+    print(len(rows))
+    for r in rows:
+        print("wait %s %s" % (r["item"], r["rel"]))
+    sys.stderr.write("no queue home here (wharf-runs/queue-repo)\n")
+    sys.exit(4)
+if sub == "apply":
+    wt = os.getcwd()
+    gd = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    pf = os.path.join(gd, "claude", "pending-answers.jsonl")
+    rows = [json.loads(ln) for ln in open(pf) if ln.strip()] if os.path.exists(pf) else []
+    out = []
+    for r in rows:
+        rel, item = r["rel"], r["item"]
+        os.makedirs(os.path.dirname(os.path.join(wt, rel)), exist_ok=True)
+        with open(os.path.join(wt, rel), "a") as fh:
+            fh.write("\n## %s\n\nAnswer: %s\n" % (item, r["line"]))
+        subprocess.run(["git", "-C", wt, "add", rel], check=True)
+        subprocess.run(["git", "-C", wt, "commit", "-q", "--only", "-m", "Answer: %s %s" % (rel, item),
+                        "-m", "Ask-Answered: %s#%s" % (rel, item), "--", rel], check=True)
+        sha = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        out.append({"item": item, "rel": rel, "status": "applied", "commit": sha})
+    if os.path.exists(pf):
+        os.remove(pf)
+    for row in out:
+        print(json.dumps(row))
+    sys.exit(0)
+sys.exit(0)
+EOF
+chmod +x "$T/s9-ask"
+next_tip "s9: direct typed finish with real answerapply.py"
+git -C "$R" send-pack "$T/origin.git" "$BR:refs/heads/$BR" >/dev/null 2>&1
+mkdir -p "$GD/claude"
+printf '{"rel":"docs/memo.md","item":"D1","line":"A","from":"owner"}\n' > "$GD/claude/pending-answers.jsonl"
+PRE=$(git -C "$W" rev-parse HEAD)
+# Under APPLY_MIN_TYPED (24 - 6 = 18 < 23): refuses naming D1 docs/memo.md without moving HEAD
+rc=0
+AUTOFINISH_ASK="$T/s9-ask" AUTOFINISH_SEND_BUDGET=24 STUB_REPLY="$T/stop.txt" af --by typed > "$T/out" 2> "$T/err" || rc=$?
+check "$rc" "3" "direct typed /finish under APPLY_MIN_TYPED with waiting row: refused (exit 3)"
+has "$T/err" "D1 docs/memo.md" "  names the waiting row"
+has "$T/err" "23 s" "  names APPLY_MIN_TYPED"
+check "$(git -C "$W" rev-parse HEAD)" "$PRE" "  HEAD untouched"
+# Full typed budget (40 - 6 = 34 >= 23): applies via real answerapply.py, pushes, starts finish at new tip
+rc=0
+AUTOFINISH_ASK="$T/s9-ask" AUTOFINISH_SEND_BUDGET=40 STUB_REPLY="$T/stop.txt" af --by typed > "$T/out" 2> "$T/err" || rc=$?
+check "$rc" "0" "direct typed /finish with >= APPLY_MIN_TYPED: applies via real answerapply.py and starts (exit 0)"
+has "$T/out" "the stored answers are on the branch at" "  says answers applied before finish"
+has "$T/out" "started: /finish $BR" "  and starts /finish"
+NEW_TIP=$(git -C "$W" rev-parse HEAD)
+check "$(git -C "$W" rev-parse HEAD^)" "$PRE" "  committed answer on top of previous tip"
+check "$(git -C "$R" ls-remote origin "refs/heads/$BR" | cut -f1)" "$NEW_TIP" "  pushed to origin"
+check "$(field tip)" "$NEW_TIP" "  autofinish.json records the applied tip"
+has "$W/docs/memo.md" "Answer: A" "  worktree fast-forwarded with the answer"
+ended
+# Now prev is stopped at G4 on NEW_TIP; a new pending row lifts the same-tip refusal and applies via real answerapply.py
+printf '{"rel":"docs/memo.md","item":"D2","line":"B","from":"owner"}\n' > "$GD/claude/pending-answers.jsonl"
+rc=0
+AUTOFINISH_ASK="$T/s9-ask" AUTOFINISH_SEND_BUDGET=40 STUB_REPLY="$T/stop.txt" af --by typed > "$T/out" 2> "$T/err" || rc=$?
+check "$rc" "0" "stopped tip with new waiting row: lifts same-tip refusal, applies D2 and starts (exit 0)"
+has "$T/out" "the stored answers are on the branch at" "  applied D2 before start"
+check "$(git -C "$W" rev-parse HEAD^)" "$NEW_TIP" "  committed D2 on top of stopped tip"
+has "$W/docs/memo.md" "Answer: B" "  D2 answer written into doc"
+ended
+rm -f "$GD/claude/pending-answers.jsonl" "$GD/claude/answers-dropped.jsonl"
+
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

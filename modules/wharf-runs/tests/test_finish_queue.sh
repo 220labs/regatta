@@ -583,6 +583,57 @@ DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JM" AUTOFINISH_
 has "$T/out" "not the queued tip ${TM:0:7}" "origin moved past the queued tip: said"
 check "$(qget repo--m state outcome)" "ended failed" "  failed: its tombstone holds the old tip (the sweep judges the new one)"
 
+echo "a typed /finish of a tip whose finish stopped, an answer in the store: put, claimed, applied, started (answer-road-redo S9)"
+qreset
+export ACCOUNTS_FILE="$T/finish-accounts.json" ACCOUNT_CLAUDE=false ACCOUNT_LOGINS="$T/finish-logins.json"
+printf 'acct-queue:97\n' > "$(cfg_own lighthouse/week-max-finish)"
+mkbranch sa > /dev/null
+git -C "$T/repo" worktree add -q "$T/wt-sa" "$BR-sa" 2>/dev/null
+mkdir -p "$T/wt-sa/docs"
+printf '%s\n' '# A doc' '' 'Status: proposed — 0 of 1 decisions answered' '' '## D-list' '' '- **D1 — Which road**' '  - A — the short one' \
+  '  - B — the long one' '' '  Reversible: yes' '' '  ➤ Recommended: A' '' '  ➤ Answer:' '' > "$T/wt-sa/docs/x.md"
+git -C "$T/wt-sa" add docs/x.md; git -C "$T/wt-sa" commit -qm "a doc that asks"; git -C "$T/wt-sa" push -q origin "$BR-sa" 2>/dev/null
+TSA=$(git -C "$T/wt-sa" rev-parse HEAD)
+fin sa "$TSA" "$RIGHTS_B" "${QB2[@]}" > /dev/null; python3 "$QB" claim "${QB2[@]}" > /dev/null
+python3 "$QB" started fleet:repo--sa --label "$(qget repo--sa job)" --session s-sa "${QB2[@]}" > /dev/null
+python3 "$QB" ended --repo "$T/repo" --branch "$BR-sa" --session s-sa "${QB2[@]}" > /dev/null
+python3 "$QB" finished fleet:repo--sa --session s-sa --outcome stopped --gate G4 "${QB2[@]}" > /dev/null
+GSA=$(git -C "$T/wt-sa" rev-parse --absolute-git-dir); mkdir -p "$GSA/claude"
+python3 - "$GSA/claude/autofinish.json" "$TSA" <<'PY'
+import json, sys
+json.dump({"started": "2026-12-24T10:00:00-08:00", "session": "s-sa", "tip": sys.argv[2], "by": "sweep",
+           "rule": "A", "ended": "2026-12-24T10:15:00-08:00", "outcome": "stopped", "gate": "G4"}, open(sys.argv[1], "w"))
+PY
+typed_sa() {   # a typed /finish on buildbox, whose put starts nothing by itself (no slot)
+  DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_MAX_RUNS=0 AUTOFINISH_END_WARM=true AUTOFINISH_API_STUB="$T/api_stub.py" \
+    "$B/autofinish-run" "$T/wt-sa" --by typed --session s-caller
+}
+typed_sa > "$T/out" 2>&1; check "$?" "3" "nothing in the store: the stopped tip holds"
+has "$T/out" "no retry on the same tip" "  in today's words, before any put"
+python3 "$QB" answers add --repo "$T/repo" --branch "$BR-sa" --answer \
+  '[{"rel": "docs/x.md", "item": "D1", "line": "Relayed from sk-1 (skipper, 2026-12-24): B", "from": "sk-1"}]' > /dev/null
+fin sa "$TSA" "$RIGHTS_B" --answers-wait "${QB2[@]}" > "$T/out"; check "$?" "3" "a sweep's put that says answers wait: refused, the tip held"
+typed_sa > "$T/out" 2>&1; check "$?" "0" "an answer waits: the typed /finish is put"
+has "$T/out" "queued: fleet:repo--sa (a finish of ${TSA:0:7})" "  at the stopped tip"
+check "$(git -C "$T/wt-sa" rev-parse HEAD) $(qget repo--sa state tip answers_wait)" "$TSA queued $TSA True" \
+  "  the hook's own start applied nothing, and the entry says what it waits for, on whichever host claims it"
+python3 "$QB" claim "${QB2[@]}" > /dev/null; JSA=$(qget repo--sa job); rm -f "$T/start.args"
+DISPATCH_HOST=buildbox AUTOFINISH_HOST=buildbox DISPATCH_LABEL="$JSA" AUTOFINISH_DISPATCH="$T/dispatch-start" AUTOFINISH_END_WARM=true \
+  AUTOFINISH_API_STUB="$T/api_stub.py" PICKUP_PRS="$T/none.json" AUTOFINISH_VERDICT_S=10 \
+  "$B/dispatch" "$BR-sa" --repo "$T/repo" --finish --from-queue fleet:repo--sa > "$T/out" 2>&1; check "$?" "0" "its claim: the job starts"
+TSA2=$(git -C "$T/wt-sa" rev-parse HEAD)
+has "$T/out" "the stored answers are on the branch at ${TSA2:0:7}" "  the answer applied first"
+check "$(git -C "$T/wt-sa" rev-parse HEAD^) $(git -C "$T/repo" ls-remote origin "refs/heads/$BR-sa" | cut -f1)" "$TSA $TSA2" "  one commit on the stopped tip, on origin"
+check "$(git -C "$T/wt-sa" show HEAD:docs/x.md | grep -c 'skipper, 2026-12-24): B')" "1" "  the doc holds it"
+has "$T/start.args" "The launcher applied D1 of docs/x.md before this run started" "  and the finish is told"
+check "$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["tip"], d.get("queue_entry_tip"))' "$GSA/claude/autofinish.json")" "$TSA2 $TSA" \
+  "  its record: the tip it runs at, and its entry's"
+check "$(python3 "$B/../../helm/bin/ask" stored --repo "$T/repo" --branch "$BR-sa" --worktree "$T/wt-sa" 2>/dev/null | head -1)" "0" \
+  "  and nothing waits any more"
+export ACCOUNTS_FILE="$T/no-accounts.json"
+rm -f "$(cfg_own lighthouse/week-max-finish)"
+qreset   # its run stays going here: a slot the later cases' claims need
+
 echo "finish-gone-branch: origin's missing ref ends the first claim; other fetch failures stay queued"
 mkdir -p "$T/gone-git"
 cat > "$T/gone-git/git" <<'SH'

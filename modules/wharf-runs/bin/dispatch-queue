@@ -42,7 +42,9 @@ holds the one home of (this host, the cap, the job's script, the label prefix); 
                                            typed --on) prefers the dispatch host where it may take B, else none
                                            (laptop_prefer, logged prefer-rerouted; shared-queue-scopes S3)
     dispatch-queue enqueue --kind finish --tip SHA --finish JSON ... (the rest as a build's, bar --after and --arg)
-                                           a finish: /finish of B at SHA, one entry like a build's (below, Finishes)
+                                           a finish: /finish of B at SHA, one entry like a build's (below, Finishes).
+                                           --answers-wait: the caller counted stored answers its claim will apply, so a
+                                           person's put takes a tip whose run landed nothing (tomb_holds)
     dispatch-queue enqueue ... --pin HOST --why TEXT --dry-run
                                            a pin to another host judged as the put judges it, up to the pin's
                                            own judgement (remote_pin_refusal), written nowhere: dispatch's
@@ -6551,12 +6553,16 @@ def tomb_holds(new, cur):
     """Why finish NEW may not start on the tombstone CUR of the same tip, or None (one run per tip, the queue's
     alone): a run that died is started again (autofinish's sweep retries a died tip once, its died_twice), a
     person's launch follows a cancel, and a chain relaunch follows a no-landing stop (autofinish-run's
-    chain_refusal judges the rest where it runs). Every other end, or none written yet, holds the tip."""
+    chain_refusal judges the rest where it runs). A person's put that says stored answers wait (`enqueue
+    --answers-wait`) follows a run that landed nothing: its claim applies them, and refuses the tip again where none is left
+    (answer-road-redo S9). Every other end, or none written yet, holds the tip."""
     out, by = cur.get("outcome"), (new.get("finish") or {}).get("by")
     person = by in FINISH_PERSON and not new.get("unattended")   # an unattended caller's label is no person (the trap)
     if out == "died" and (_num(cur.get("died_n")) < DIED_MAX or person):
         return None   # the sweep's one retry, counted in the entry: a run claimed elsewhere leaves the putting host no record
     if (out == "cancelled" and person) or (by == "chain" and cur.get("gate") == "no-landing"):
+        return None
+    if new.get("answers_wait") and person and out and out not in common.LAUNCHED_OUTCOMES:
         return None
     if out == "failed" and person:
         return None   # `failed` is a start that never ran (a fetch that failed, an origin without the tip): a person may try again (the finish review)
@@ -10753,7 +10759,8 @@ def ledger_put(entries, k, cur, new, op):
         if cur.get("kind") == FINISH and park_of(cur).get("wake") == "lander":
             # tomb_holds judges a stopped landing's same tip as it judged today's tombstone; a person-class park (a
             # spent budget, head moved, branch-gone) is R6's alone, so a person's put clears it (round 2)
-            why = tomb_holds(new, cur) if new.get("kind") == FINISH and finish_ran(cur, new.get("tip")) \
+            why = tomb_holds(new, cur) \
+                if new.get("kind") == FINISH and finish_ran(cur, new.get("tip")) \
                 and (not op.get("answer") or cur.get("outcome") in common.LAUNCHED_OUTCOMES) else None
             if why and cur.get("outcome") in common.LAUNCHED_OUTCOMES:
                 # a launch that parked again (a conflicted, closed or timed-out PR, a proof missing) is no landing that
@@ -24353,6 +24360,8 @@ def cmd_enqueue(a, ctx):
         put["seed_n"] = ledger_seed(store, k, rows)
     if getattr(a, "person", False):
         put["person"] = True
+    if getattr(a, "answers_wait", False) and fin is not None:
+        e["answers_wait"] = True   # answer-road-redo S9: autofinish-run counted rows its claim applies (tomb_holds)
     if getattr(a, "wake", ""):
         put["wake"] = a.wake
     if isinstance(store, Local):
@@ -36277,6 +36286,7 @@ def main(argv=None):
     e.add_argument("--replace", action="store_true")
     # S2: a person's word over a parked job (refused to an unattended caller), and a park's named wake
     e.add_argument("--person", action="store_true")
+    e.add_argument("--answers-wait", action="store_true")   # answer-road-redo S9: a stopped finish's tip, answers in the store
     e.add_argument("--wake", default="", type=wake_word)
     e.add_argument("--queued-at", type=int, default=0)
     e.add_argument("--skip-hour", action="store_true")
