@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `careen`, new: the rule that will roll the cloud agent nodes one a night in the quiet hours, and `careen plan --fixture
+  DIR`, which says on kept readings what a tick would do and why. It reads nothing live and writes nothing yet.
 - `burst`'s spend guard can keep the live state by machine (spend-guard-s2-redo S12): `lib/burst_guard.py` turns a state kept by
   project/zone/instance into one by the config's present names, and back on every save. A renamed VM keeps its requests,
   drains and holds, one that takes over a name starts with none, and what belongs to a machine the config let go stays on

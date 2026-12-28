@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""careen — rolls the fleet's cloud agent nodes one a night in the quiet hours: lanes off, wait until the node is empty,
+clean it, recreate it on its kept disk, prove its health, lanes on (docs/node-autoscale-2026-12-26.md; the pure rule and
+the readings' shapes are lib/careen.py's).
+
+    careen plan --fixture DIR [--config FILE] [--now EPOCH] [--json]
+                     what a tick would do on the readings kept in DIR, and why: each node's phase, the moves, every
+                     refusal. It writes nothing and reads nothing live: the live readers are not built yet (S11), so a
+                     plan without --fixture is refused
+
+DIR holds the readings as JSON: switches.json (`dispatch host --json`), hosts.json (`dispatch-queue hosts get`),
+groups.json and probes.json (by node; lib/careen.py's header), ledger.jsonl where there is one, and careen.json unless
+--config names another. A file that is missing or does not parse is a reading that did not answer.
+
+Config (`lighthouse/careen.json`, the overlay's):
+  nodes    [{name, builders, ssh, project, zone, group, instance, logins}]: two or more, every key required. `name` is
+           the node's own row, `builders` its builder rows, `logins` how many are signed in there
+  window   {from, to} (03:00 to 05:00, `tz` America/Los_Angeles): when a drain may begin; it may cross midnight
+  bars     recycle_days 6, drain_max_h 6, clean_max_h 2, row_max_min 30, boot_max_min 20, proof_grace_min 25
+  marker   the words of careen's lane-off, which it alone lifts; gcloud_account, gcloud_configuration
+Exit 0 a plan, moves or none; 2 a bad call, or a config or a ledger that cannot be opened.
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))  # cq: path-load lighthouse's lib holds the rule, as in every lighthouse tool
+import careen as rule  # noqa: E402
+
+
+def refuse(why):
+    print("careen: %s" % why, file=sys.stderr)
+    return 2
+
+
+def read_json(path):
+    """PATH's JSON, or None: a reading that did not answer."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def read_ledger(path):
+    """The ledger's rows, oldest first; None for a line that does not parse, which the rule refuses. No file: no rows. One
+    that is there and does not open raises, a link to nothing too: read as empty, it would hide a roll under way."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except (ValueError, RecursionError):
+            out.append(None)
+    return out
+
+
+def said(p):
+    """The plan in words, a line each."""
+    out = ["%-9s %s%s%s" % (v["phase"], v["node"], ", never cleaned" if v["age"] is None else ", %.1f days since its clean" % v["age"],
+                            " (%s)" % v["why"] if v["why"] else "") for v in p["nodes"]]
+    out += ["-> %s %s%s" % (m["move"], m["node"], ": " + m["why"] if m["why"] else "") for m in p["moves"]]
+    head = "passed over" if any(m["move"] == "lease" for m in p["moves"]) else "no drain"
+    return "\n".join(out + ["%s: %s" % (head, r) for r in p["refused"]])
+
+
+def cmd_plan(a):
+    if not a.fixture:
+        return refuse("plan needs --fixture DIR: the live readers are not built yet")
+    d = Path(a.fixture)
+    if not d.is_dir():
+        return refuse("--fixture %s: no such folder" % d)
+    path = Path(a.config) if a.config else d / "careen.json"
+    try:
+        cfg, why = rule.config(json.loads(path.read_text(encoding="utf-8")))
+        ledger = read_ledger(d / "ledger.jsonl")
+    except (OSError, ValueError, RecursionError) as e:
+        return refuse("unreadable: %s" % e)
+    if why:
+        return refuse("%s: %s" % (path.name, why))
+    now = time.time() if a.now is None else a.now
+    try:
+        rule.window(cfg, now)
+    except (OSError, OverflowError, ValueError) as e:
+        return refuse("--now %s: no time this machine can name (%s)" % (now, e))
+    p = rule.plan(cfg, {k: read_json(d / (k + ".json")) for k in ("switches", "hosts", "groups", "probes")}, ledger, now)
+    print(json.dumps(p, sort_keys=True) if a.json else said(p))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="careen", description=__doc__.split("\n", 1)[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("plan", help="what a tick would do, and why")
+    s.add_argument("--fixture", metavar="DIR")
+    s.add_argument("--config", metavar="FILE")
+    s.add_argument("--now", type=float, metavar="EPOCH")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_plan)
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
