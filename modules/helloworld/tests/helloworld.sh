@@ -1209,8 +1209,8 @@ for v in github.com/acme/tool/issues/4 github.com/acme/tool/commit/abc github.co
 done
 printf 'Tool: faster\n\nWhy: it was slow.\n\n# On branch claude/MyLaptop/x\n# ------------------------ >8 ------------------------\nOZ diff\n' > "$T/msg"
 check "$(cm --message-file "$T/msg")" 0 "a commit-msg hook's file: git's comment block and the diff below the scissors are cut"
-printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: on MyLaptop\nMarked-By: on MyLaptop\n' > "$T/msg"
-check "$(cm --message-file "$T/msg")" 0 "Deployed:, Stood-By: and Marked-By: are dropped with the trailers"
+printf 'Tool: faster\n\nDeployed: on MyLaptop\nStood-By: on MyLaptop\nMarked-By: on MyLaptop\nAsk-Session: %s\n' "$P_SID" > "$T/msg"
+check "$(cm --message-file "$T/msg")" 0 "Deployed:, Stood-By:, Marked-By: and Ask-Session: are dropped with the trailers"
 printf 'Tool: faster\n\nStood-Item: docs/d.md#D1 %s\n%s\n' "$(printf x | git hash-object --stdin | cut -c1-24)" "$CA1" > "$T/msg"
 check "$(cm --message-file "$T/msg")" 0 "Stood-Item: too: its hash is no commit sha to refuse"
 check "$(cm --message-file "$T/nothing-here")" 2 "a file it cannot read: exit 2, not a finding"

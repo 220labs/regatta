@@ -71,7 +71,8 @@ export ASK_TICK_CMD="$T/tick-ok"
 unset DISPATCH_MANAGER DISPATCH_PLAN DISPATCH_PLAN_SPACE DISPATCH_MANAGER_ACCOUNT DISPATCH_MANAGER_HOST ASK_ACCOUNT DISPATCH_TASK \
       DISPATCH_SKIPPER DISPATCH_SHIP DISPATCH_SKIPPER_ACCOUNT DISPATCH_SKIPPER_HOST \
       DISPATCH_REPO CLAUDE_UNATTENDED REGATTA_UNATTENDED CLAUDE_CONFIG_DIR CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MEMO_SHEEP_BIN \
-      PLAN_ID PLAN_TASK PLAN_NO_WHARF
+      PLAN_ID PLAN_TASK PLAN_NO_WHARF \
+      CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CODEX_SESSION_ID AGY_SESSION_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_SESSION_ID REGATTA_BUILD_AGENT
 unset ASK_LISTEN_PAUSE AUTOFINISH_CALLER_UNATTENDED PLAN_HARNESS REGATTA_QUEUE_ACTOR WEEKLY_RUN   # unattended_caller() and dispatched_run() read them too
 unset LANDED_PRS LANDED_NO_GH   # landed.py's, which ask listen and ask answer reach (ask-listen-quiet)
 # every DISPATCH_* the run that runs this suite carries, by pattern (AGENTS.md: a fixed list goes stale):
@@ -2089,9 +2090,20 @@ echo "answer: under the run's task, the park cleared (finding 2)"
 out=$(CLAUDE_CODE_SESSION_ID=p1 "$B/ask" answer docs/demo-2026-10-10.md D1 "A" --from coding-7 --source "yes item" --no-send)
 has "$(cat docs/demo-2026-10-10.md)" "Relayed from coding-7 (yes item, $(date +%F)): A" "the fixed answer line, its source named (K3)"
 has "$(git log -1 --format=%B)" "Ask-Answered: docs/demo-2026-10-10.md#D1" "committed with a trailer"
+has "$(git log -1 --format=%B)" "Ask-Session: p1" "  and Ask-Session names the recording session"
+hasnt "$(git log -1 --format=%B)" "Claude-""Session:" "  never the checkpoint session trailer (pushed_unseen / unstarted_seed)"
 check "$("$HM" state p1 | python3 -c "import json,sys; t=json.load(sys.stdin)['tasks']; print([x['id'] for x in t], t[0]['asks'][0]['open'], t[0]['parked'])")" "['build'] False []" "the plan id from this session's, the task from the relayed event: the ask closes, D1 unparks, no 'manager' task"
 "$B/ask" answer docs/demo-2026-10-10.md D1 "B" --from x --no-send > /dev/null 2>&1; check "$?" "1" "an answered item is not overwritten without --force"
 git reset -q --hard HEAD~1
+env -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SESSION_ID -u AGY_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID -u GEMINI_SESSION_ID -u REGATTA_BUILD_AGENT "$B/ask" answer docs/demo-2026-10-10.md D1 "A" --from coding-7 --source "yes item" --no-send > /dev/null
+has "$(git log -1 --format=%B)" "Ask-Answered: docs/demo-2026-10-10.md#D1" "answer outside a session: Ask-Answered stands"
+hasnt "$(git log -1 --format=%B)" "Ask-Session:" "  and no Ask-Session trailer is written"
+git reset -q --hard HEAD~1
+for mark in REGATTA_BUILD_AGENT=1 REGATTA_BUILD_AGENT=; do   # a build's guard id, and a Codex started by hand in a Claude shell
+env $mark CLAUDE_CODE_SESSION_ID=guard-id CODEX_THREAD_ID=codex-thread-99 "$B/ask" answer docs/demo-2026-10-10.md D1 "A" --from coding-7 --source "yes item" --no-send > /dev/null
+has "$(git log -1 --format=%B)" "Ask-Session: codex-thread-99" "a vendor's own id and a Claude one both set (${mark%=*} '${mark#*=}'): the vendor's stands"
+git reset -q --hard HEAD~1
+done
 
 echo "relay-letter (2026-11-24): --pick writes the letter keel reads; Reversible: no stays the owner's"
 out=$(env -u CLAUDE_CODE_SESSION_ID ASK_SESSION=w1 "$E_SKIP"=mgr-1 "$B/ask" relay docs/demo-2026-10-10.md D1 --dry-run 2>&1)
@@ -3477,6 +3489,16 @@ check "$(s6row ../../wt-node-b x "$S6H/node-kb")" "['(confidential)'] node-kb ['
 check "$(s6row ../../plain x "$S6H/node-kb")" "['(confidential)'] node-kb ['D#D1 — the words~more']" "  …the scope's doc answered from a folder in no repo, which git says: kept in its repo alone"
 check "$(s6row open-x docs/zz.md "" '~nosuchuser/x')" "['(confidential)']" "  …a --repo under a user this host lacks: none, and the send goes on"
 check "$(s6row open-x /elsewhere/projects/open-x/docs/a.md)" "['(confidential)']" "  …a doc on another host with no --repo to name its repo: none, whichever it is"
+s6rec() {   # s6rec CWD REPO ENV… — the trailer an answer in REPO's doc would carry, recorded from CWD (answer-echo)
+  (cd "$S6H/$1" && env -u CLAUDE_PROJECT_DIR HOME="$T/s6/h" CLAUDE_REPOS_JSON="$T/s6/repos.json" "${@:3}" python3 -c '
+import sys
+from importlib.machinery import SourceFileLoader
+print([x for x in SourceFileLoader("ask_s6", sys.argv[1] + "/ask").load_module().answer_commit_msg(sys.argv[2], "d.md", "D1", "x").split("\n") if x.startswith("Ask-S")])' "$B" "$S6H/$2")
+}
+check "$(s6rec node-kb open-x CLAUDE_CODE_SESSION_ID=sess-kb)" "[]" "answer-echo: a scope's session names itself in no open repo's commit"
+check "$(s6rec node-kb node-kb CLAUDE_CODE_SESSION_ID=sess-kb)" "['Ask-Session: sess-kb']" "  …and does in its own scope's"
+check "$(s6rec open-x open-x CLAUDE_CODE_SESSION_ID=sess-x)" "['Ask-Session: sess-x']" "  …as an open one does in an open repo"
+check "$(s6rec open-x open-x CODEX_THREAD_ID=th-1)" "[]" "  …a vendor's session, whose start no record places: none while a scope is confidential"
 git -C "$S6H/open-x" worktree add -q "$S6H/node-kb/wt-open" -b side
 check "$(s6row node-kb x "$S6H/node-kb/wt-open")" "['(confidential)'] open-x ['D#D1']" "  …an open repo's worktree inside the scope's folder: the item alone, since the open repo holds the record"
 mkdir -p "$S6H/client"; git init -q "$S6H/client/open-x"

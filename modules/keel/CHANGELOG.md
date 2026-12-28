@@ -71,6 +71,13 @@
   drawn from a branch takes its text, figures and version from one commit, and a git read that fails stops it. A page
   update can still hide pending answers until S16 (keel-deploy-saves S12).
 
+- answer-echo (2026-12-26): the lookout no longer hails a session about an answer that session recorded and pushed itself.
+  It reads `Ask-Session:`, the trailer `ask answer` writes: where the session a hail would go to is the one named on every
+  commit that wrote the answer, and the item among those its `Ask-Answered:` trailers name (words the owner typed under
+  another item go in with the same commit), the event is settled as `own`, with its line in the log. An edit on GitHub, a form Save,
+  another session's answer, an answer from a session that has ended and a commit without the trailer hail as before, and so
+  does anything git cannot settle. An answer written again after a pass saw it now hails too, while the doc has an open
+  item or its page is pinned here: the pass record keeps a hash of each answer's words (`said`). `tests/test_lookout.sh`.
 - The lookout reads each page drawn with Approve, whether or not its doc asks anything, and gives each Save on it one
   owner by one fresh read of origin, never by helm's poll. With a D-item open, a Save with words is the usual `save`
   event, under main's key once main holds the doc, and an Approve waits. Where main holds the doc, or origin let its branch

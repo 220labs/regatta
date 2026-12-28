@@ -42,6 +42,10 @@
   moved included, for keel's `moved_since` (keel-approve-split S4).
 
 - The tug's alarm regression intercepts the core's current `_gh_urlopen` transport and asserts that it was reached, preserving its check that an API read cannot swallow the pass deadline (gh-call-record, 2026-12-26).
+- answer-echo (2026-12-26): the commit `ask answer` and `ask apply` write into the doc names the session that recorded
+  the answer, in a trailer of its own, `Ask-Session:`, so keel's lookout does not hail that session about it. The core
+  says which session that is, a vendor's own id before a Claude one; there is no trailer outside a session, where the id
+  would leave a confidential scope, or on the commit put onto origin before a resume. `tests/test_ask.sh`.
 - held-orphans-steps S5 (2026-12-26): an input of the held-orphans sweep that has not read for 24 h raises one card, on the
   new key kind `orphans` (`[orphans, repo, branch, input]`, source `orphans`). `lander_tick.Streaks` keeps the streak in
   the tick's log: a `wait` line when the input first fails, a `whole` line when it reads again or nothing is left to read.

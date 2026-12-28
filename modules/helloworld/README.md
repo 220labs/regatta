@@ -53,7 +53,7 @@ hook (`templates/code/git-hooks/pre-push`, found through the core); without whar
 possible. We'll squash as a fallback, but will try to avoid it."). The base is the newest private
 commit whose allowlisted tree is the public main's. Each commit after it goes up as one public
 commit: its allowlisted tree, its subject and body less every `Co-Authored-By`, `Signed-off-by` and
-`Claude-Session` line and the workflow's `Deployed:`, `Stood-By:`, `Stood-Item:` and `Marked-By:` (by key, any case or value), the publishing identity, its own dates at
+`Claude-Session` line and the workflow's `Ask-Session:`, `Deployed:`, `Stood-By:`, `Stood-Item:` and `Marked-By:` (by key, any case or value), the publishing identity, its own dates at
 `+0000`, the gate's `Signed-off-by`. Each is scanned on its own: its own allowlist and credits, the
 reviewed ref's exemptions (2026-10-21: an exemption is text that goes public with the ref anyway, in
 the one file it names, so a string exempted today no longer folds every commit since it arrived

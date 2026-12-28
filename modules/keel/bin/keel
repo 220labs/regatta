@@ -24021,6 +24021,9 @@ SAVED_BY, SAVED_BY_NONE = "Saved-By:", "(no name)"   # a plumbed commit's traile
 SAVED_BY_STRANGER = "(a comment by another account)"   # a take-in holding a comment not the owner's: never an owner viewer
 SAVED_ITEMS = "Saved-Items:"   # and the D-ids its take-in answered (lookout-echo)
 SESSION_TRAILER_RE = re.compile(r"^Claude-Session:\s*(\S+)\s*$", re.M)
+ASK_SESSION_TRAILER_RE = re.compile(r"^Ask-Session:\s*(\S+)\s*$", re.M)
+ASK_ANSWERED_TRAILER_RE = re.compile(r"^Ask-Answered:\s*(\S.*?)\s*$", re.M)
+ASK_SESSION_LINE_RE = re.compile(r"^[ \t]*Ask-Session:.*$", re.M | re.I)
 SESSION_URL_RE = re.compile(r"\bsession_[A-Za-z0-9]{8,}\b")
 HAIL_TEXT = {"save": "a Save from the doc's page is on its branch: keel pull, then act on the answers",
              # save-wakes-park: the Save's take-in resumed the queue job parked on those answers, the one actor
@@ -24286,6 +24289,76 @@ def session_marks(body):
     return out
 
 
+def recorders(body: str, item: str) -> list:
+    """The sessions a commit names as the recorder of its answer to ITEM (`<rel>#Dn`): the one its `Ask-Session:`
+    trailers agree on (`ask answer` writes it), nobody when they disagree or its `Ask-Answered:` trailers name other
+    items alone (the owner's own words, typed in the doc and committed with it), and with none its `Claude-Session:`
+    marks, as before answer-echo. Never part of `session_marks`: `pushed_unseen`, `unstarted_seed` and `session_refs`
+    read those as a run's sign."""
+    asked = list(dict.fromkeys(ASK_SESSION_TRAILER_RE.findall(body)))
+    if not asked:
+        return session_marks(body)
+    named = ASK_ANSWERED_TRAILER_RE.findall(body)
+    return asked if len(asked) == 1 and (not named or item in named) else []
+
+
+def event_own(ev: dict, target: object) -> bool:
+    """Whether session `target` recorded this event itself. An answer event's `by` holds the recorders of each commit
+    that wrote its items' answers: every one must name `target`. An event without it is judged by its own commit."""
+    def names(marks: list) -> bool:
+        return any(len(s) >= 6 and str(target or "").startswith(s) for s in marks)
+    by = ev.get("by")
+    return names(ev.get("sessions") or []) if by is None else bool(by) and all(names(marks) for marks in by)
+
+
+def answer_words(s: object) -> str:
+    """An answer's words, its spacing aside: what two reads of it are compared by."""
+    return " ".join(str(s or "").split())
+
+
+def words_id(s: object) -> str:
+    """The short hash of an answer's words the pass record keeps (`said`), so a later pass sees the answer changed
+    even where the old tip is gone."""
+    import hashlib
+    return hashlib.sha256(answer_words(s).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def answer_edits(gd: object, rng: list, rel: str) -> tuple:
+    """({D-id: [(sha, parents, body, answers)]}, torn): every commit in `rng` that wrote or cleared an item's answer,
+    oldest first, side branches included. A merge wrote it where the answer is no parent's, or where a parent it
+    passed over had itself changed the answer since the merge base; a merge that only carries one side's is no edit.
+    `torn`: a commit or a parent did not read, so who wrote what in the window is not known."""
+    edits, read = {}, {}
+
+    def at(c: object) -> "dict | None":
+        if c not in read:
+            read[c] = answers_in(gd, c, rel)
+        return read[c]
+    log = git(gd, "log", "--full-history", "--topo-order", "--reverse", "--format=%H%x1f%P%x1f%B%x1e", *rng, "--", rel, check=False)
+    torn = log.returncode != 0
+    for rec in log.stdout.split("\x1e"):
+        parts = rec.strip("\n").split("\x1f")
+        if len(parts) < 3:
+            continue
+        sha, parents, body = parts[0], parts[1].split(), parts[2]
+        now, before = at(sha), [at(p) for p in parents or [None]]
+        if now is None or None in before:
+            torn = True
+            continue
+        bases = None
+        for d in sorted(set(now).union(*before), key=id_key):
+            passed = [answer_words(b.get(d)) for b in before if answer_words(b.get(d)) != answer_words(now.get(d))]
+            if passed and len(passed) < len(before):
+                if bases is None:
+                    bases = [at(b) for b in git(gd, "merge-base", "--all", *parents, check=False).stdout.split()] \
+                        if len(parents) == 2 else []
+                if bases and None not in bases and all(answer_words(b.get(d)) == w for b in bases for w in passed):
+                    continue
+            if passed:
+                edits.setdefault(d, []).append((sha, parents, body, now))
+    return edits, torn
+
+
 def dispatched(sid, runs):
     """Whether session `sid` (a prefix of 6 or more) is a dispatch run's own."""
     return len(sid) >= 6 and any(str(r.get("session") or "").startswith(sid) for r in runs)
@@ -24372,8 +24445,8 @@ def not_owners_answer(body, now, got, runs, own_save=True, on_main=False):
 CLAUDE_COAUTHOR_RE = re.compile(r"^Co-Authored-By: Claude\b", re.M | re.I)   # every session's commit carries it
 
 
-def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=None, applied_at=None, on_main=False):
-    """[{sha, part, items, skip, sessions}]: each commit on `ref` past `since` (the last pass's tip;
+def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=None, applied_at=None, on_main=False, said=None):
+    """[{sha, part, items, skip, sessions, by}]: each commit on `ref` past `since` (the last pass's tip;
     when it is unknown or rewritten, the branch's own commits since it forked from main, or the last
     30 doc commits where no main line is there) that answered one of `items` — open at the last pass,
     empty before it and not after. Oldest first.
@@ -24391,8 +24464,16 @@ def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=
     after it is a person's (lookout-echo, finding 2); a mark with no time never counts. A commit with
     `Saved-Items:` trailers (plumb_commit's) names the items its Saves carried: those are the Save's,
     the rest are judged (finding 5). The Save's own event hailed already, so its items are part
-    `save`, skipped (S12, the joint test's echo)."""
-    if since and git(gd, "merge-base", "--is-ancestor", since, ref, check=False).returncode == 0:
+    `save`, skipped (S12, the joint test's echo).
+    `by` (answer-echo): the recorders of every commit in the window that wrote one of the event's items' answers, for
+    `event_own`; `[[]]`, nobody, wherever that cannot be told, so doubt hails. `said`: {D-id: (words_id at the last
+    pass, the answer now)} of items answered then and still; one written again since is part `changed`, after the rest,
+    at the commit that wrote it last, and skipped only where every such commit is no person's. Where `since` is no
+    ancestor of `ref`, one whose words differ counts the commits after its old words; where none of them wrote the new
+    ones, or the old tip held that commit already (the branch was put back), it is part `rewritten-<hash of the words>`
+    at the tip and nobody's."""
+    forward = bool(since) and git(gd, "merge-base", "--is-ancestor", since, ref, check=False).returncode == 0
+    if forward:
         rng, capped, start = ["%s..%s" % (since, ref)], False, since
     else:
         base = fork_base(gd, ref)
@@ -24413,7 +24494,7 @@ def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=
     last = [answers_in(gd, start, rel) if start else None]
     norm = lambda s: " ".join((s or "").split())
 
-    def taken_in(d, parents):   # the pin's mark says this answer is the one its take-in wrote, then
+    def taken_in(d, parents, now):   # the pin's mark says this answer is the one its take-in wrote, then
         if not (applied and applied_at and d in applied and norm(now.get(d)) == norm(applied[d])):
             return False
         # the doc's last change before this commit, not the parent itself: a code commit between the
@@ -24423,6 +24504,18 @@ def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=
             return bool(at) and float(applied_at.get(d) or 0) >= int(at)
         except (TypeError, ValueError):
             return False
+
+    def judged(body, parents, now, got):   # (the items a Save's take-in wrote, why the rest wake nobody or None)
+        carried = saved_items(body)
+        if carried is not None:
+            return [d for d in got if d in carried], \
+                not_owners_answer(body, now, [d for d in got if d not in carried], runs, own_save=False, on_main=on_main)
+        skip = not_owners_answer(body, now, got, runs, on_main=on_main)
+        return [] if skip else [d for d in got if taken_in(d, parents, now)], skip
+
+    def save_skip(body):   # a session's `sheep pull --write` commits with the same trailer (save-owner-road): its subject names the tool
+        return "the lookout's own Save" if TAKEN_BY in body and ", taken in by the lookout" in body.split("\n", 1)[0] \
+            else "a Save taken in: its own event acted"
     for sha, parents, ct, body in recs:
         if not pending:
             break
@@ -24459,21 +24552,12 @@ def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=
                         "sessions": marks})
         if not got:
             continue
-        carried = saved_items(body)
-        if carried is not None:
-            took = [d for d in got if d in carried]
-            skip = not_owners_answer(body, now, [d for d in got if d not in carried], runs, own_save=False, on_main=on_main)
-        else:
-            skip = not_owners_answer(body, now, got, runs, on_main=on_main)
-            took = [] if skip else [d for d in got if taken_in(d, parents)]
+        took, skip = judged(body, parents, now, got)
         rest = [d for d in got if d not in took]
         if rest:
             out.append({"sha": sha, "part": "", "items": rest, "skip": skip, "sessions": marks})
         if took:
-            # a session's `sheep pull --write` commits with the same trailer (save-owner-road): its subject names the tool
-            out.append({"sha": sha, "part": "save", "items": took, "sessions": marks, "skip": "the lookout's own Save"
-                        if TAKEN_BY in body and ", taken in by the lookout" in body.split("\n", 1)[0]
-                        else "a Save taken in: its own event acted"})
+            out.append({"sha": sha, "part": "save", "items": took, "sessions": marks, "skip": save_skip(body)})
     left = sorted(pending & unseen - came, key=id_key)
     if left and capped and len(recs) >= 30 and recs[0][2] > after:
         card = "answered before the lookout saw it open, past the doc's last 30 commits — look at it"
@@ -24484,6 +24568,46 @@ def answer_events(gd, ref, rel, items, since, runs, unseen=(), after=0, applied=
         else:
             out.append({"sha": recs[-1][0], "part": "unjudged", "items": left, "skip": None, "sessions": [],
                         "card": card})
+    hails = [e for e in out if not e["part"] and not e["skip"]]
+    moved = {d for d, (was, now) in (said or {}).items() if was != words_id(now)}
+    edits, torn = answer_edits(gd, rng, rel) if hails or moved or (said and forward) else ({}, False)
+
+    def wrote(d):   # the commits that wrote words into the item; a clear brought no answer
+        return [x for x in edits.get(d, []) if answer_words(x[3].get(d))]
+
+    def by(ids, sha):
+        if torn or any(sha not in [x[0] for x in wrote(d)] for d in ids):
+            return [[]]
+        return [list(r) for r in dict.fromkeys(tuple(recorders(x[2], "%s#%s" % (rel, d))) for d in ids for x in wrote(d))]
+    for e in hails:
+        e["by"] = by(e["items"], e["sha"])
+    if forward and edits:
+        # words back where they were still changed when a commit past the last tip wrote them; a sibling branch that
+        # brings the same words changed nothing
+        past = git(gd, "rev-list", "--ancestry-path", "%s..%s" % (since, ref), check=False)
+        torn = torn or past.returncode != 0
+        moved |= {d for d in said or {} if any(x[0] in past.stdout.split() for x in edits.get(d, []))}
+    elif not forward:
+        for d in moved:   # the old words were told at the last pass: only what came after them counts
+            seen = [i for i, x in enumerate(edits.get(d, [])) if words_id(x[3].get(d)) == said[d][0]]
+            edits[d] = edits.get(d, [])[seen[-1] + 1 if seen else 0:]
+            last = wrote(d)[-1:]
+            if not last or words_id(last[0][3].get(d)) != words_id(said[d][1]) \
+                    or git(gd, "merge-base", "--is-ancestor", last[0][0], since, check=False).returncode != 1:
+                edits[d] = []
+    tip = git(gd, "rev-parse", ref, check=False).stdout.strip() if moved else ""
+    at = {}
+    for d in sorted(moved, key=id_key):
+        at.setdefault(wrote(d)[-1][0] if wrote(d) and not torn else "", []).append(d)
+    for sha, ids in at.items():
+        whys = []
+        for d, (_, parents, body, now) in ((d, x) for d in ids if sha for x in wrote(d)):
+            took, skip = judged(body, parents if len(parents) == 1 else [], now, [d])   # a merge is no take-in
+            whys.append(save_skip(body) if took else skip)
+        # its part from what every host reads alike, never from this one's last tip: two hosts' takes and seeds must meet
+        part = "changed" if sha or forward else "rewritten-" + words_id(" ".join("%s %s" % (d, words_id(said[d][1])) for d in ids))[:8]
+        out.append({"sha": sha or tip, "part": part, "items": ids, "skip": whys[-1] if whys and all(whys) else None,
+                    "sessions": [], "by": by(ids, sha)})
     return out
 
 
@@ -24664,7 +24788,7 @@ def session_refs(top, branch, ref, runs, key=None):
     if ref:
         gd_, r = ref
         for body in git(gd_, "log", "-n", "40", "--format=%B%x1e", r, check=False).stdout.split("\x1e"):
-            got = session_marks(body) or SESSION_URL_RE.findall(body)
+            got = session_marks(body) or SESSION_URL_RE.findall(ASK_SESSION_LINE_RE.sub("", body))
             if got:
                 out.append(("Claude-Session trailer", got[-1]))
                 break
@@ -24674,7 +24798,7 @@ def session_refs(top, branch, ref, runs, key=None):
             gd_, "rev-parse", "-q", "--verify", b, check=False).returncode == 0), None)
         if base:
             for body in git(gd_, "log", "-n", "40", "--format=%B%x1e", r, "--not", base, check=False).stdout.split("\x1e"):
-                trailers += (session_marks(body) or SESSION_URL_RE.findall(body))[::-1]
+                trailers += (session_marks(body) or SESSION_URL_RE.findall(ASK_SESSION_LINE_RE.sub("", body)))[::-1]
         else:   # no trunk to stop at: the newest trailer alone, as before the walk
             trailers = [sid for src, sid in out if src == "Claude-Session trailer"]
     run = next((x for x in reversed(runs) if x.get("branch") == branch and x.get("session")), None)
@@ -26668,7 +26792,7 @@ def lookout_gone(ev, kind, row, dry):
 def pending_of(ev, row):
     """The fields an event is carried to the next pass with: a Save taken in keeps its plumb line,
     so a retried event does not read the emptied page as a Save still waiting (S11 item 2)."""
-    out = {k: ev.get(k) for k in ("doc", "kind", "id", "key", "keys", "at", "items", "skip", "sessions", "saved_by", "branch", "rel", "threads", "talk", "space",
+    out = {k: ev.get(k) for k in ("doc", "kind", "id", "key", "keys", "at", "items", "skip", "sessions", "by", "saved_by", "branch", "rel", "threads", "talk", "space",
                                   "seqs",   # with save_ats, the Saves it stands for: event_settled, page_saves_outcome
                                   "label", "why_tier", "act", "cls", "said", "how", "offers", "questions", "starting_at",
                                   "claim_run", "save_ats")}   # a stop carried by a gate keeps the run its claim names (the S4 fix)
@@ -27473,7 +27597,8 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None, mai
         if view and answered is not None:
             # open items only: one answered at the tip is settled here, never gone again on a later
             # pass while stale asks list it (a rewrite would find its answer under a new sha)
-            new_open[key] = {"items": [d for d in asks.get(key, []) if d not in answered], "tip": tip, "answered": answered}
+            new_open[key] = {"items": [d for d in asks.get(key, []) if d not in answered], "tip": tip, "answered": answered,
+                             "said": {d: words_id(at_tip[d]) for d in answered}}
         elif was:   # origin unread, or the doc unreadable at its tip: the last record stands, read again next pass
             new_open[key] = was if [d for d in was.get("items") or [] if d not in asks.get(key, [])] else \
                 dict(was, items=[d for d in asks.get(key, []) if d not in (was.get("answered") or [])])
@@ -27488,16 +27613,20 @@ def lookout_events(asks, prev, pinned, runs, mcp_box, dry, notes, only=None, mai
         gone = [d for d in (was or {}).get("items") or [] if d not in asks.get(key, []) or d in answered]
         seen = set((was or {}).get("items") or []) | set(seen_answered(was, view[0], rel))
         unseen = [d for d in answered or [] if d not in seen]
-        if not (gone or unseen):
+        # answered at the last pass and still: its words as they read then, where the tip moved (answer-echo)
+        said = {d: (h, at_tip[d]) for d, h in ((was or {}).get("said") or {}).items() if d in answered and d not in gone and d not in unseen} \
+            if (was or {}).get("tip") not in ("", None, tip) else {}
+        if not (gone or unseen or said):
             continue
         applied, applied_at = ((pinned.get(key) or {}).get(f) for f in ("applied", "applied_at"))
         for a in answer_events(view[0], view[1], rel, gone, (was or {}).get("tip"), runs, unseen=unseen, after=after,
                                applied=applied if isinstance(applied, dict) else None,
-                               applied_at=applied_at if isinstance(applied_at, dict) else None, on_main=branch == LANDED):
+                               applied_at=applied_at if isinstance(applied_at, dict) else None, on_main=branch == LANDED,
+                               said=said):
             events.append(dict({"doc": key, "kind": "answer", "id": "answer:" + a["sha"] + (":" + a["part"] if a["part"] else ""),
                                 "key": event_key("answer", a["sha"], *([a["part"]] if a["part"] else [])),
                                 "at": commit_time(view[0], a["sha"]),
-                                "items": a["items"], "skip": a["skip"], "sessions": a["sessions"], "top": top,
+                                "items": a["items"], "skip": a["skip"], "sessions": a["sessions"], "by": a.get("by"), "top": top,
                                 "branch": branch, "rel": rel, "view": view}, **({"card": a["card"]} if a.get("card") else {})))
     # the pages of docs with open items: Saves (every host's since S3: the host rule says who acts), then
     # comments; the drain's breaker —
@@ -28521,7 +28650,7 @@ def lookout_act(ev, here, runs, dry):
         # before. Never a request or a stop (the run's host claims and stops it), a page mark or a carded answer,
         # which are no session's
         sub = subscriber_here(ev["doc"], ev["top"], ev["branch"], ref, runs, here)
-        if sub:
+        if sub and not event_own(ev, sub[0].get("session_id")):
             row["host_rule"] = "%s overridden: session %s, %s, is %s here" % (
                 why or where, str(sub[0].get("session_id") or "?")[:8], sub[1], sub[0]["state"])
             where, why, live = "here", "session %s is %s here" % (str(sub[0].get("session_id") or "?")[:8], sub[0]["state"]), sub[0]
@@ -28637,7 +28766,7 @@ def lookout_act(ev, here, runs, dry):
         return alone if dry or landed else take_settle(ev, here, "wait", "", alone)
     if rec:
         row.update(target=str(rec.get("session_id")), via=src, state=rec.get("state"))
-        if any(len(s) >= 6 and row["target"].startswith(s) for s in ev["sessions"]):   # S7: settled here, so taken and acted
+        if event_own(ev, row["target"]) and not read_only(row):   # S7: settled here, so taken and acted
             own = dict(row, action="own", why="the session's own commit")
             return own if dry or landed else take_settle(ev, here, "own", row["target"][:8], own)
         woken = wake_of(ev)
@@ -28672,7 +28801,7 @@ def lookout_act(ev, here, runs, dry):
         if gate:   # S7: a wake in flight on the branch, here: a wait take holds the event for it
             stood = take_wait(ev, here, row) if not dry else None
             return dict(row, **(stood or lookout_card(ev, wake_why, action=GATED)))
-        if target and any(len(s) >= 6 and target["session_id"].startswith(s) for s in ev["sessions"]):
+        if target and event_own(ev, target["session_id"]):
             # its own commit, and it ended after it: it will not act on it, so today's road, as on any other host
             row["wake"] = "session %s committed it and has ended: today's road" % target["session_id"][:8]
         elif target:

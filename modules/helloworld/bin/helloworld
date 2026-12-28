@@ -1043,10 +1043,10 @@ def diffstat(b, tree, parent):
 # A checkpoint the curation would have rewritten away never speaks for itself: it folds.
 FOLDS = re.compile(r"(?:wip\b|fixup!|squash!|amend!)", re.I)
 # Dropped by key, in any case and whatever the value (`Co-authored-by`, `… (1M context) <…>`);
-# the gate's own Signed-off-by is added back after. `Deployed:`, `Stood-By:`, `Stood-Item:` and
-# `Marked-By:` are the workflow's own lines: what went live on which machine, which run stood by a doc or marked a
-# step, and the item a stand closed (its hash would read as a commit sha).
-DROPPED = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|deployed|stood-by|stood-item|marked-by)[ \t]*:.*(?:\n|$)",
+# the gate's own Signed-off-by is added back after. `Ask-Session:`, `Deployed:`, `Stood-By:`, `Stood-Item:` and
+# `Marked-By:` are the workflow's own lines: which session recorded an answer, what went live on which machine,
+# which run stood by a doc or marked a step, and the item a stand closed (its hash would read as a commit sha).
+DROPPED = re.compile(r"^[ \t]*(?:co-authored-by|signed-off-by|claude-session|ask-session|deployed|stood-by|stood-item|marked-by)[ \t]*:.*(?:\n|$)",
                      re.I | re.M)
 
 

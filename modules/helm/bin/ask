@@ -1628,6 +1628,22 @@ def answer_landed(top, head, rel, item, line, m):
     return None
 
 
+def recording_session(top: object) -> str:
+    """The id of the session recording an answer in TOP, as the core reads the caller: a vendor's own id before a Claude
+    one, never a build's stand-in, and none where the id would leave a confidential scope. "" where there is none or
+    the core is from before that rule: the answer then hails, as one with no trailer does."""
+    into = getattr(helmlib._common(), "session_launch_env_into", None)
+    return (into(str(top), os.environ).get("SESSIONPIPE_LAUNCHED_BY") or "").partition(":")[2] if into else ""
+
+
+def answer_commit_msg(top: object, rel: str, item: str, frm: str) -> str:
+    """The commit message of an answer written into TOP's doc: `Ask-Answered:` names the item, `Ask-Session:` the session
+    that recorded it (answer-echo), in a trailer of its own: keel's pushed_unseen and unstarted_seed read
+    the checkpoint hook's as a run's sign."""
+    sid = recording_session(top)
+    return "Answer: %s %s relayed from %s\n\nAsk-Answered: %s#%s" % (rel, item, frm, rel, item) + ("\nAsk-Session: %s" % sid if sid else "")
+
+
 def write_answer(doc, item, line, m, top, rel, frm, commit=True):
     """The fixed ➤ Answer: line into the item, checked, committed — R5's "the answer is a commit". Returns that commit's
     sha, None with COMMIT false. Only the doc is committed (--only): what else the caller staged stays staged."""
@@ -1650,7 +1666,7 @@ def write_answer(doc, item, line, m, top, rel, frm, commit=True):
             if added:
                 git(top, "add", "--", spec)
             git(top, "commit", "-q", "--only", "-m",
-                "Answer: %s %s relayed from %s\n\nAsk-Answered: %s#%s" % (rel, item, frm, rel, item), "--", spec, env=outbound(top)[1])
+                answer_commit_msg(top, rel, item, frm), "--", spec, env=outbound(top)[1])
             sha = git(top, "rev-parse", "HEAD", check=False) or None
     except BaseException as e:   # cq: broad-except put back and raised again, unless the commit landed all the same
         # no commit, no answer: the doc goes back as it was, so a kept pending row retries clean. Judged by this answer's

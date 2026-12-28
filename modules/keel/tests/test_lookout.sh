@@ -1732,7 +1732,7 @@ N0=$(hails); lk
 has "$T/out" "answer demo@$BX:docs/d.md D1 — hailed · sessidle" "a one-item doc answered between two passes: read through its pin, hailed"
 check "$(hails)" "$((N0 + 1))" "…once"
 check "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["open"][sys.argv[2]])' "$T/state/lookout-state.json" "demo@$BX:docs/d.md" | sed 's/.tip.: .[0-9a-f]*./tip/')" \
-  "{'answered': ['D1'], 'items': [], tip}" "…its record kept with no open item, so a later item is no first meeting"
+  "{'answered': ['D1'], 'items': [], 'said': {'D1': 'df7e70e5021544f4'}, tip}" "…its record kept with no open item, so a later item is no first meeting"
 lk
 check "$(hails)" "$((N0 + 1))" "…and never again"
 # the third round: a poll that carried stale asks still lists D1 after it was answered on GitHub —
@@ -5930,6 +5930,496 @@ export MEMO_STATE_DIR="$T/state" LOOKOUT_HOST=laptop
 unset KEEL_TRANSCRIPTS LOOKOUT_WAKE_WAIT LOOKOUT_ACCOUNT KEEL_SESSIONS
 export LOOKOUT_DISPATCH="$T/bin/dispatch"
 rm -f "$(cfg_own keel/lookout-wake)"
+
+echo "answer-echo — Ask-Session settles the recording session's own answers without hailing"
+gh_set_answer() {  # gh_set_answer BRANCH ID ANSWER [TRAILER] — set/replace/clear ID's answer line on GitHub
+  git -C "$T/gh" fetch -q origin 2>/dev/null; gitc "$T/gh" checkout -q -B "$1" "origin/$1"
+  python3 - "$T/gh/docs/d.md" "$2" "$3" <<'PY'
+import re, sys
+f, d, ans = sys.argv[1:]
+t = open(f).read()
+i = t.index("**%s —" % d)
+j = t.index("➤ Answer:", i)
+e = t.find("\n", j)
+if e < 0:
+    e = len(t)
+repl = "➤ Answer: " + ans if ans else "➤ Answer:"
+open(f, "w").write(t[:j] + repl + t[e:])
+PY
+  gitc "$T/gh" commit -qam "set $2" ${4:+-m "$4"}; gitc "$T/gh" push -q origin "$1" 2>/dev/null
+}
+# 1. Same session recorded and pushed (multiple items in one push): settled as own, logged, no hail
+BAE1=claude/laptop/2026-10-21-ae1
+doc "$BAE1" "Claude-Session: sessae01"
+pin "$BAE1" sp-ae1
+session sessae01 idle
+asks "$BAE1=D1,D2"; lk
+gh_answer "$BAE1" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae01-0000-full')"
+gh_answer "$BAE1" D2 "yes" "$(printf 'Ask-Answered: docs/d.md#D2\nAsk-Session: sessae01')"
+asks; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE1:docs/d.md D1 — own · sessae01-0000-full · the session's own commit" "same session recorded D1 (full id): settled as own"
+has "$T/out" "answer demo@$BAE1:docs/d.md D2 — own · sessae01-0000-full · the session's own commit" "same session recorded D2 (prefix): settled as own"
+check "$(hails)" "$N0" "…and no hail goes out for either item"
+check "$(python3 -c 'import json,sys; r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]; print(sorted(i for x in r if x.get("doc")==sys.argv[2] and x.get("action")=="own" for i in x.get("items",[])))' "$T/state/lookout.jsonl" "demo@$BAE1:docs/d.md")" \
+  "['D1', 'D2']" "…both recorded in lookout.jsonl"
+# Ask-Session is NOT Claude-Session: unstarted_seed, pushed_unseen, and session_refs ignore it
+BAE_SEED=claude/laptop/2026-10-21-aeseed
+gitc "$P" checkout -q -b "$BAE_SEED" main
+mkdir -p "$P/docs"; cp "$T/doc.md" "$P/docs/d.md"
+gitc "$P" add docs/d.md
+gitc "$P" commit -q -m "Seed: ae" -m "Seeded-By: pickup"
+gitc "$P" push -q origin "$BAE_SEED" 2>/dev/null; gitc "$P" checkout -q main
+gh_answer "$BAE_SEED" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessunseen9')"
+git -C "$P" fetch -q origin 2>/dev/null
+check "$(python3 - "$B/keel" "$P" "$BAE_SEED" <<'PY'
+import importlib.machinery as M, importlib.util as U, sys
+s = U.spec_from_loader("k", M.SourceFileLoader("k", sys.argv[1]))
+m = U.module_from_spec(s); s.loader.exec_module(m)
+p, br = m.Path(sys.argv[2]), sys.argv[3]
+ref = (p, "refs/remotes/origin/" + br)
+refs = m.session_refs(p, br, ref, [])
+print(m.unstarted_seed(ref), m.pushed_unseen(p, br, [], []), any("sessunseen9" in sid for _, sid in refs))
+PY
+)" "True None False" "Ask-Session does not trip unstarted_seed, pushed_unseen, or session_refs"
+
+# 2. Must stay: a GitHub edit (no trailer), a form Save, and an answer another session recorded still hail
+BAE2=claude/laptop/2026-10-21-ae2
+doc "$BAE2" "Claude-Session: sessae02"
+pin "$BAE2" sp-ae2
+session sessae02 idle
+session sessae_other idle
+asks "$BAE2=D1,D2"; lk
+gh_answer "$BAE2" D1 "A"   # GitHub edit: no trailer at all
+gh_answer "$BAE2" D2 "yes" "$(printf 'Ask-Answered: docs/d.md#D2\nAsk-Session: sessae_other-0000-full')"   # another session
+asks; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE2:docs/d.md D1 — hailed · sessae02-0000-full" "GitHub edit (no trailer): still hails"
+has "$T/out" "answer demo@$BAE2:docs/d.md D2 — hailed · sessae02-0000-full" "answer recorded by another session: still hails"
+check "$(hails)" "$((N0 + 2))" "…both hailed"
+BAE2S=claude/laptop/2026-10-21-ae2s
+doc "$BAE2S" "Claude-Session: sessae02"
+pin "$BAE2S" sp-ae2s
+asks "$BAE2S=D1,D2"
+save sp-ae2s 1 owner D1 "B"
+N0=$(hails); lk
+has "$T/out" "save demo@$BAE2S:docs/d.md D1 — hailed · sessae02-0000-full" "form Save: still hails"
+check "$(hails)" "$((N0 + 1))" "…one hail for the Save"
+
+# 3. Must stay: an answer from a session that has ended still reaches whoever holds the doc now
+BAE3=claude/laptop/2026-10-21-ae3
+doc "$BAE3" "Claude-Session: sessae_dead"
+pin "$BAE3" sp-ae3
+session sessae_dead completed
+session sessae_now idle
+sub "$BAE3" sessae_now-0000-full
+asks "$BAE3=D1,D2"; lk
+gh_answer "$BAE3" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae_dead-0000-full')"
+asks "$BAE3=D2"; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE3:docs/d.md D1 — hailed · sessae_now-0000-full" "answer from an ended session: reaches the live session holding the doc now"
+check "$(hails)" "$((N0 + 1))" "…one hail to the current holder"
+# And with no live session holding the doc at all, an ended session's Ask-Session answer still claims/seeds (never settled as own)
+BAE3G=claude/laptop/2026-10-21-ae3g
+doc "$BAE3G" "Claude-Session: sessae_dead" plan
+pin "$BAE3G" sp-ae3g
+asks "$BAE3G=D1,D2"; lk
+gh_answer "$BAE3G" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae_dead-0000-full')"
+asks "$BAE3G=D2"; lk
+has "$T/out" "answer demo@$BAE3G:docs/d.md D1 — claimed · no run in sight" "ended session, no live holder: claims for a fresh run, never settled as own"
+
+# 4. Must stay: an answer changed again later by anyone else hails (both within one pass and across passes)
+# 4a. Within one pass: same session records D1, then a GitHub edit changes D1 -> hails; same session updates D2 itself -> settled as own
+BAE4=claude/laptop/2026-10-21-ae4
+doc "$BAE4" "Claude-Session: sessae04"
+pin "$BAE4" sp-ae4
+session sessae04 idle
+asks "$BAE4=D1,D2"; lk
+gh_answer "$BAE4" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae04-0000-full')"
+gh_set_answer "$BAE4" D1 "B"   # GitHub edit overwrites D1 in the same pass
+gh_answer "$BAE4" D2 "yes" "$(printf 'Ask-Answered: docs/d.md#D2\nAsk-Session: sessae04-0000-full')"
+gh_set_answer "$BAE4" D2 "no" "$(printf 'Ask-Answered: docs/d.md#D2\nAsk-Session: sessae04-0000-full')"   # same session updates D2
+asks; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE4:docs/d.md D1 — hailed · sessae04-0000-full" "same pass, changed again by GitHub edit: hails"
+has "$T/out" "answer demo@$BAE4:docs/d.md D2 — own · sessae04-0000-full" "same pass, updated again by the same session: still settled as own"
+check "$(hails)" "$((N0 + 1))" "…one hail (D1 only)"
+# 4b. Across two passes: Pass 1 settles same session's D1 as own; later, GitHub edit changes D1 -> Pass 2 hails;
+#     and then another session changes D1 -> Pass 3 hails too
+BAE5=claude/laptop/2026-10-21-ae5
+doc "$BAE5" "Claude-Session: sessae05"
+pin "$BAE5" sp-ae5
+session sessae05 idle
+asks "$BAE5=D1,D2"; lk
+gh_answer "$BAE5" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae05-0000-full')"
+asks "$BAE5=D2"; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE5:docs/d.md D1 — own · sessae05-0000-full" "pass 1: recording session's D1 settled as own"
+check "$(hails)" "$N0" "…no hail on pass 1"
+gh_set_answer "$BAE5" D1 "B"   # later GitHub edit changes D1
+lk
+has "$T/out" "answer demo@$BAE5:docs/d.md D1 — hailed · sessae05-0000-full" "pass 2: later GitHub edit to D1 hails"
+check "$(hails)" "$((N0 + 1))" "…one hail on pass 2"
+gh_set_answer "$BAE5" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae_other-0000-full')"   # later edit by another session
+lk
+has "$T/out" "answer demo@$BAE5:docs/d.md D1 — hailed · sessae05-0000-full" "pass 3: later edit by another session hails"
+check "$(hails)" "$((N0 + 2))" "…one hail on pass 3"
+lk
+check "$(hails)" "$((N0 + 2))" "…and never again on pass 4"
+# 4c. Same pass reopen + re-answer by someone else, and commit without Ask-Session (legacy Ask-Answered only)
+BAE6=claude/laptop/2026-10-21-ae6
+doc "$BAE6" "Claude-Session: sessae06"
+pin "$BAE6" sp-ae6
+session sessae06 idle
+asks "$BAE6=D1,D2"; lk
+gh_answer "$BAE6" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae06-0000-full')"
+gh_set_answer "$BAE6" D1 ""   # cleared
+gh_set_answer "$BAE6" D1 "A"   # re-answered by GitHub (even with the same text)
+gh_answer "$BAE6" D2 "yes" "Ask-Answered: docs/d.md#D2"   # commit without Ask-Session behaves as today
+asks; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE6:docs/d.md D1 — hailed · sessae06-0000-full" "reopened and re-answered by GitHub in same pass: hails"
+has "$T/out" "answer demo@$BAE6:docs/d.md D2 — hailed · sessae06-0000-full" "commit with Ask-Answered alone (no Ask-Session): behaves as today and hails"
+check "$(hails)" "$((N0 + 2))" "…both hailed"
+# 4d. One commit by same session answers D1+D2, then GitHub edit changes only D1: the commit's one event hails, once
+BAE7=claude/laptop/2026-10-21-ae7
+doc "$BAE7" "Claude-Session: sessae07"
+pin "$BAE7" sp-ae7
+session sessae07 idle
+asks "$BAE7=D1,D2"; lk
+git -C "$T/gh" fetch -q origin 2>/dev/null; gitc "$T/gh" checkout -q -B "$BAE7" "origin/$BAE7"
+python3 - "$T/gh/docs/d.md" <<'PY'
+import sys
+f = sys.argv[1]
+t = open(f).read()
+for d, a in (("D1", "A"), ("D2", "yes")):
+    i = t.index("**%s —" % d); j = t.index("➤ Answer:", i)
+    t = t[:j] + "➤ Answer: " + a + t[j + len("➤ Answer:"):]
+open(f, "w").write(t)
+PY
+gitc "$T/gh" commit -qam "answer D1 and D2" -m "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae07-0000-full')"
+gitc "$T/gh" push -q origin "$BAE7" 2>/dev/null
+gh_set_answer "$BAE7" D1 "B"   # GitHub edit touches only D1
+asks; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE7:docs/d.md D1, D2 — hailed · sessae07-0000-full" "one commit answered D1+D2, a later edit changed D1: its event hails"
+check "$(hails)" "$((N0 + 1))" "…once"
+# 5. Review regressions:
+# 5a. Cross-pass reopen + re-answer with identical text, and cross-pass session edit + GitHub revert to same text
+BAE8=claude/laptop/2026-10-21-ae8
+doc "$BAE8" "Claude-Session: sessae08"
+pin "$BAE8" sp-ae8
+session sessae08 idle
+asks "$BAE8=D1,D2"; lk
+gh_answer "$BAE8" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae08-0000-full')"
+asks "$BAE8=D2"; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE8:docs/d.md D1 — own · sessae08-0000-full" "cross-pass same-text setup: settled as own"
+check "$(hails)" "$N0" "…no hail"
+gh_set_answer "$BAE8" D1 ""
+gh_set_answer "$BAE8" D1 "A"   # reopened and re-answered with identical text on GitHub
+lk
+has "$T/out" "answer demo@$BAE8:docs/d.md D1 — hailed · sessae08-0000-full" "cross-pass reopen + re-answer with identical text: hails"
+check "$(hails)" "$((N0 + 1))" "…one hail"
+gh_set_answer "$BAE8" D1 "B" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae08-0000-full')"
+gh_set_answer "$BAE8" D1 "A"   # GitHub reverts session's edit back to prior pass's text
+lk
+has "$T/out" "answer demo@$BAE8:docs/d.md D1 — hailed · sessae08-0000-full" "cross-pass session edit reverted on GitHub to prior text: hails"
+check "$(hails)" "$((N0 + 2))" "…one hail"
+# 5b. Rewritten branch history (amend + force-push changing D1 from A to B): changed item not dropped
+BAE9=claude/laptop/2026-10-21-ae9
+doc "$BAE9" "Claude-Session: sessae09"
+pin "$BAE9" sp-ae9
+session sessae09 idle
+asks "$BAE9=D1,D2"; lk
+gh_answer "$BAE9" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae09-0000-full')"
+asks "$BAE9=D2"; N0=$(hails); lk
+has "$T/out" "answer demo@$BAE9:docs/d.md D1 — own · sessae09-0000-full" "rewrite setup: D1 settled as own"
+check "$(hails)" "$N0" "…no hail"
+git -C "$T/gh" fetch -q origin 2>/dev/null; gitc "$T/gh" checkout -q -B "$BAE9" "origin/$BAE9"
+python3 - "$T/gh/docs/d.md" <<'PY'
+import sys
+f = sys.argv[1]
+t = open(f).read().replace("➤ Answer: A", "➤ Answer: B", 1)
+open(f, "w").write(t)
+PY
+gitc "$T/gh" commit -q --amend -am "amended D1 to B"
+gitc "$T/gh" push -q --force origin "$BAE9" 2>/dev/null
+lk
+has "$T/out" "answer demo@$BAE9:docs/d.md D1 — hailed · sessae09-0000-full" "amended + force-pushed D1 change (since not ancestor): hails"
+check "$(hails)" "$((N0 + 1))" "…one hail"
+# 5e. End-to-end lookout pass: work settles D1='A', main advances to D1='B', work resets onto main -> hails
+BAE10=claude/laptop/2026-10-21-ae10
+doc "$BAE10" "Claude-Session: sessae10"
+pin "$BAE10" sp-ae10
+session sessae10 idle
+asks "$BAE10=D1,D2"; lk
+gh_answer "$BAE10" D1 "A" "$(printf 'Ask-Answered: docs/d.md#D1\nAsk-Session: sessae10-0000-full')"
+asks "$BAE10=D2"; lk
+# Advance origin/main with D1='B' on a temp commit, then reset BAE10 onto it and restore main after
+git -C "$T/gh" fetch -q origin 2>/dev/null
+MAIN_WAS=$(git -C "$T/gh" rev-parse origin/main)
+gitc "$T/gh" checkout -q -B main origin/main
+mkdir -p "$T/gh/docs"; cp "$T/doc.md" "$T/gh/docs/d.md"
+python3 - "$T/gh/docs/d.md" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+i = t.index("**D1 —"); j = t.index("➤ Answer:", i); e = t.find("\n", j)
+open(sys.argv[1], "w").write(t[:j] + "➤ Answer: B" + (t[e:] if e >= 0 else ""))
+PY
+gitc "$T/gh" add docs/d.md
+gitc "$T/gh" commit -qm "main answers D1=B"
+gitc "$T/gh" push -q origin main 2>/dev/null
+gitc "$T/gh" checkout -q -B "$BAE10" main
+gitc "$T/gh" commit --allow-empty -qm "Claude-Session: sessae10"
+gitc "$T/gh" push -q --force origin "$BAE10" 2>/dev/null
+git -C "$P" fetch -q origin 2>/dev/null
+N0=$(hails); lk
+has "$T/out" "answer demo@$BAE10:docs/d.md D1 — hailed · sessae10-0000-full" "reset onto main carrying D1=B (fork_base=main): hails"
+check "$(hails)" "$((N0 + 1))" "…one hail"
+gitc "$T/gh" checkout -q -B main "$MAIN_WAS"
+gitc "$T/gh" push -q --force origin main 2>/dev/null
+git -C "$P" fetch -q origin 2>/dev/null
+
+# 6. Who wrote an answer, over the shapes of history: `own` is whether sess0001 is named on every commit that wrote it
+cat > "$T/ae_unit.py" <<'PY'
+import importlib.machinery as M, importlib.util as U, os, subprocess, sys
+from pathlib import Path
+
+s = U.spec_from_loader("k", M.SourceFileLoader("k", sys.argv[1]))
+m = U.module_from_spec(s); s.loader.exec_module(m)
+base = Path(sys.argv[2])
+doc = open(sys.argv[3]).read().rstrip() + "\n\n## Notes\n\ninitial notes\n"
+T0, clock = 1_800_100_000, [0]
+ME, RUN = "x\n\nAsk-Session: sess0001-full", "x\n\nClaude-Session: disp0001"
+RUNS = [{"session": "disp0001-full"}]
+
+def g(r, *a, ok=True):
+    clock[0] += 10
+    at = "@%d +0000" % (T0 + clock[0])
+    p = subprocess.run(["git", "-C", str(r), "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), capture_output=True, text=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE=at, GIT_AUTHOR_DATE=at))
+    assert p.returncode == 0 or not ok, p.stderr
+    return p.stdout.strip()
+
+def repo(name):
+    r = base / name; (r / "docs").mkdir(parents=True)
+    g(r, "init", "-q", "-b", "main")
+    return r
+
+def text(note="initial notes", broken=False, **answers):
+    t = doc.replace("initial notes", note)
+    for d, a in answers.items():
+        i = t.index("**%s —" % d); j = t.index("➤ Answer:", i); e = t.find("\n", j)
+        t = t[:j] + ("➤ Answer: " + a if a else "➤ Answer:") + t[e:]
+    return t.replace("- **D2 — Ship it?**", "- **D1 — Ship it?**", 1) if broken else t
+
+def commit(r, body, msg="github", at=None):
+    if at:
+        g(r, "checkout", "-q", "--detach", at)
+    (r / "docs/d.md").write_text(body)
+    g(r, "add", "."); g(r, "commit", "-qm", msg)
+    return g(r, "rev-parse", "HEAD")
+
+def merge(r, one, two, body, msg="merge"):
+    g(r, "checkout", "-q", "--detach", one)
+    g(r, "merge", "--no-commit", "--no-ff", two, ok=False)
+    return commit(r, body, msg)
+
+def judge(r, items, since, was=None, runs=(), ref="HEAD", **kw):   # [(part, items, skipped, own)]
+    now = m.answers_in(r, ref, "docs/d.md") or {}
+    evs = m.answer_events(r, ref, "docs/d.md", items, since, list(runs),
+                          said={d: (m.words_id(a), now[d]) for d, a in (was or {}).items() if now.get(d)}, **kw)
+    return [(e["part"], e["items"], bool(e["skip"]), m.event_own(e, "sess0001-full")) for e in evs]
+
+bad = []
+def want(name, got, expected):
+    if got != expected:
+        bad.append((name, got, expected))
+
+OWN, HAIL = [("", ["D1"], False, True)], [("", ["D1"], False, False)]
+C_OWN, C_HAIL = [("changed", ["D1"], False, True)], [("changed", ["D1"], False, False)]
+
+# an open item: a merge that only carries one side keeps the owner; one that chose between two answers is its own writer
+for order in (0, 1):
+    r = repo("open%d" % order); t0 = commit(r, text())
+    l0 = commit(r, text(D1="A"), ME); l1 = commit(r, text(D1="B"), ME); g1 = commit(r, text("side", D1="A"), at=l0)
+    pair = (l1, g1) if order == 0 else (g1, l1)
+    merge(r, *pair, text("side", D1="B")); want("clean merge keeps the owner", judge(r, ["D1"], t0), OWN)
+    want("  and across passes", judge(r, [], l0, {"D1": "A"}), C_OWN)
+    merge(r, *pair, text("side", D1="A")); want("merge reverts the session's edit", judge(r, ["D1"], t0), HAIL)
+    want("  and across passes", judge(r, [], l0, {"D1": "A"}), C_HAIL)
+    want("  a dispatched run's merge too", judge(r, [], l0, {"D1": "A"}, RUNS), C_HAIL)
+    merge(r, *pair, text("side", D1="C"), ME); want("the session's own merge", judge(r, ["D1"], t0), OWN)
+r = repo("wholesale"); l0 = commit(r, text(D1="A")); l1 = commit(r, text(D1="B"), ME); g1 = commit(r, text("side", D1="A"), at=l0)
+merge(r, g1, l1, text("side", D1="A")); want("a merge that keeps the other side's whole file", judge(r, [], l0, {"D1": "A"}), C_HAIL)
+
+# a reopen: cleared and answered again, kept shut by a merge, or never answered since
+r = repo("reopen"); t0 = commit(r, text(D1="A")); c = commit(r, text(D1=""))
+commit(r, text(D1="A")); want("reopened, the same words again", judge(r, [], t0, {"D1": "A"}), C_HAIL)
+commit(r, text(D1="B"), ME, at=c); want("reopened, answered by the session", judge(r, [], t0, {"D1": "A"}), C_OWN)
+g1 = commit(r, text("side", D1="A"), at=t0); merge(r, g1, c, text("side", D1="A"))
+want("a merge that refuses the reopen", judge(r, [], t0, {"D1": "A"}), C_HAIL)
+g(r, "checkout", "-q", "--detach", c); want("reopened and still open", judge(r, [], t0, {"D1": "A"}), [])
+r = repo("reopen_side"); m0 = commit(r, text()); c1 = commit(r, text(D1="A"), ME); c2 = commit(r, text("work"))
+s1 = commit(r, text(D1="A"), at=m0); merge(r, c2, s1, text("work", D1="A"))
+want("reopened, answered again by a sibling branch", judge(r, [], c1, {"D1": "A"}), C_HAIL)
+
+# a settled answer that a sibling branch also holds changed nothing; a different one did
+for was in ("", "OLD"):
+    r = repo("sib" + was); m0 = commit(r, text(D1=was)); c1 = commit(r, text(D1="A"), ME)
+    s0 = commit(r, text(D1="B"), at=m0); s1 = commit(r, text("side", D1="A", D2="yes")); c2 = commit(r, text(D1="A"), at=m0)
+    merge(r, c1, s1, text("side", D1="A", D2="yes")); want("sibling with the same words", judge(r, [], c1, {"D1": "A"}), [])
+    want("  its other answer still told", judge(r, ["D2"], c1, {"D1": "A"}), [("", ["D2"], False, False)])
+    merge(r, c1, s0, text(D1="B")); want("sibling with other words", judge(r, [], c1, {"D1": "A"}), C_HAIL)
+
+# who changed a settled answer: a run's own edit and a Save taken in wake nobody, as for an open item
+r = repo("who"); t0 = commit(r, text(D1="A"))
+for name, msg, exp in (("a run's edit", RUN, [("changed", ["D1"], True)]), ("another session", ME.replace("0001", "0002"), [("changed", ["D1"], False)]),
+                       ("a Save", "s, taken in by the lookout\n\n%s\nSaved-Items: D1" % m.TAKEN_BY, [("changed", ["D1"], True)])):
+    commit(r, text(D1="B"), msg, at=t0); want(name, [x[:3] for x in judge(r, [], t0, {"D1": "A"}, RUNS)], exp)
+    c = commit(r, text(D1="C")); want(name + ", then a person", judge(r, [], t0, {"D1": "A"}, RUNS), C_HAIL)
+commit(r, text(D1="C"), at=t0); commit(r, text(D1="B"), RUN); want("a person, then a run", judge(r, [], t0, {"D1": "A"}, RUNS), C_HAIL)
+commit(r, text("prose", D1="A"), at=t0); want("prose alone", judge(r, [], t0, {"D1": "A"}), [])
+r = repo("runs_over"); t0 = commit(r, text()); commit(r, text(D1="A"), ME); commit(r, text(D1="B"), RUN)
+want("a run over the session's answer", judge(r, ["D1"], t0, None, RUNS), HAIL)
+r = repo("two"); t0 = commit(r, text()); commit(r, text(D1="A"), ME + "\nAsk-Session: sess0002-full"); want("two recorders named", judge(r, ["D1"], t0), HAIL)
+# `ask answer` commits the whole doc: words the owner had typed under another item go in with it and are not the session's
+NAMED = "x\n\nAsk-Answered: docs/d.md#D1\nAsk-Session: sess0001-full"
+r = repo("named"); t0 = commit(r, text()); c1 = commit(r, text(D1="A"), NAMED); want("the item its commit names", judge(r, ["D1"], t0), OWN)
+commit(r, text(D1="A", D2="wait"), NAMED, at=t0)
+want("another item in the same commit", judge(r, ["D1", "D2"], t0), [("", ["D1", "D2"], False, False)])
+commit(r, text(D1="A", D2="wait"), NAMED + "\nAsk-Answered: docs/d.md#D2", at=t0)
+want("  and with both named", judge(r, ["D1", "D2"], t0), [("", ["D1", "D2"], False, True)])
+t0 = commit(r, text(D2="yes"), at=t0); commit(r, text(D1="A", D2="wait"), NAMED)
+want("  a settled one changed there", judge(r, [], t0, {"D2": "yes"}), [("changed", ["D2"], False, False)])
+
+# a doc that does not read, or a history that does not, hides who wrote it
+real, r = m.git, repo("unread"); t0 = commit(r, text(D1="A")); commit(r, text(D1="B"), ME)
+for word in ("--full-history", "--ancestry-path"):
+    m.git = lambda gd, *a, **kw: subprocess.CompletedProcess(a, 128, "", "") if word in a else real(gd, *a, **kw)
+    want("git fails on " + word, judge(r, [], t0, {"D1": "A"}), C_HAIL)
+m.git = real
+r = repo("torn"); t0 = commit(r, text()); s1 = commit(r, text(D1="A"), ME)
+commit(r, text(D1="B", broken=True)); commit(r, text(D1="B"), ME)
+want("broken in between, settled", judge(r, [], s1, {"D1": "A"}), C_HAIL); want("broken in between, open", judge(r, ["D1"], t0), HAIL)
+
+# a rewritten branch: judged by the commits after the words the last pass saw; put back, or with no such commit, nobody's
+r = repo("rewritten"); m0 = commit(r, text()); m1 = commit(r, text(D1="B")); c1 = commit(r, text(D1="A"), ME, at=m0); c2 = commit(r, text(D1="C"))
+RW = lambda *ids: [("rewritten", list(ids), False, False)]
+rw = lambda *a, **kw: [(p.split("-")[0],) + e for p, *e in map(tuple, judge(*a, ref="refs/heads/work", **kw)) for e in [tuple(e)]]
+parts = set()
+for name, tip, since, was in (("onto main's own answer", m1, c1, "A"), ("back to an older commit", c1, c2, "C"), ("the old tip is gone", c1, "f" * 40, "C"),
+                              ("  the same from another host's last tip", c1, "e" * 40, "C")):
+    g(r, "checkout", "-q", "-B", "work", tip); want(name, rw(r, [], since, {"D1": was}), RW("D1"))
+    parts.add((tip, judge(r, [], since, {"D1": was}, ref="refs/heads/work")[0][0]))
+want("  one key a tip, whatever the last tip was", len(parts), 2)
+note = commit(r, text("main moved"), at=m0); SAVE = "s, taken in by the lookout\n\n%s\nSaved-Items: D1" % m.TAKEN_BY
+for name, first, then, exp in (("rebased, then the session's own change", ME, ME, C_OWN), ("rebased, a Save's change", ME, SAVE, [("changed", ["D1"], True, False)]),
+                               ("rebased, a person's change", ME, "github", C_HAIL), ("rebased, the session over a person", "github", ME, C_OWN)):
+    old = commit(r, text(D1="A"), first, at=m0); commit(r, text("main moved", D1="A"), first, at=note); g(r, "checkout", "-q", "-B", "work", commit(r, text("main moved", D1="B"), then))
+    want(name, rw(r, [], old, {"D1": "A"}), exp)
+g(r, "checkout", "-q", "-B", "work", c1); want("rewritten, the same words", judge(r, [], "f" * 40, {"D1": "A"}, ref="refs/heads/work"), [])
+r = repo("cap"); orig = commit(r, text(D1="A")); g(r, "checkout", "-q", "--orphan", "work"); g(r, "branch", "-D", "main")
+for k in range(31):
+    commit(r, text("n%d" % k, D1="B", D2="yes"))
+want("past the 30-commit cap, a pre-arm item left alone", judge(r, [], orig, {"D1": "A"}, unseen=["D2"], after=2e9)[0][1:], ("D1",) and (["D1"], False, False))
+
+# lookout_act: read-only subscriber overrides across dark, elsewhere, and unread queue
+act = []
+rl = repo("act")
+commit(rl, text(D1="A"), "a1\n\nAsk-Session: sub0001-full")
+br_act = "claude/laptop/2026-12-27-f2"
+g(rl, "checkout", "-qb", br_act)
+ev_own = {"doc": "demo@%s:docs/d.md" % br_act, "kind": "answer", "id": "answer:abc", "key": "answer/abc",
+          "items": ["D1"], "skip": None, "sessions": [], "by": [["sub0001-full"]],
+          "top": rl, "branch": br_act, "rel": "docs/d.md", "view": (rl, "HEAD")}
+ev_gh = dict(ev_own, id="answer:def", key="answer/def", by=[[]])
+orig = {k: getattr(m, k) for k in ("run_where", "subscriber_here", "queue_on", "host_dark", "hail_session",
+                                   "resolve_session", "lookout_take", "take_hold", "take_owe", "take_standing",
+                                   "take_due", "last_row", "wake_of")}
+orig_wh = dict(m.WHERE_HOST)
+try:
+    sub_rec = {"session_id": "sub0001-full", "state": "idle", "machine": "laptop"}
+    dark_rec = {"session_id": "dark0002-full", "state": "idle", "machine": "darkbox"}
+    m.subscriber_here = lambda *a, **kw: (sub_rec, "subscription row")
+    m.host_dark = lambda h: str(h or "").lower() == "darkbox"
+    m.hail_session = lambda *a, **kw: {"verdict": "delivered", "road": "stub"}
+    m.lookout_take = lambda *a, **kw: (None, None)
+    m.take_hold = lambda *a, **kw: (None, None)
+    m.take_owe = lambda row, *a, **kw: row
+    m.take_standing = lambda *a, **kw: None
+    m.take_due = lambda *a, **kw: None
+    m.last_row = lambda *a, **kw: {}
+    m.wake_of = lambda *a, **kw: {}
+    # dark with live dark_rec: skips own subscriber override and proxy-hails dark_rec
+    m.queue_on = lambda *a, **kw: (None, None)
+    m.WHERE_HOST[(str(rl), br_act)] = "darkbox"
+    m.run_where = lambda *a, **kw: ("dark", "run on darkbox", dark_rec)
+    row_dp = m.lookout_act(ev_own, "laptop", [], dry=False)
+    act.append(row_dp["action"] == "hailed" and row_dp.get("target") == "dark0002-full" and row_dp.get("proxy") == "darkbox")
+    # dark with no dark_rec: waits for rule 3 (gated, not settled as own)
+    m.run_where = lambda *a, **kw: ("dark", "run on darkbox", None)
+    row_dw = m.lookout_act(ev_own, "laptop", [], dry=False)
+    act.append(row_dw["action"] == m.GATED and "once its run ends" in row_dw.get("why", "") and row_dw["action"] not in m.SETTLED)
+    # elsewhere: enters lookout_elsewhere (gated with elsewhere_since, not settled as own)
+    m.WHERE_HOST[(str(rl), br_act)] = "peer"
+    m.run_where = lambda *a, **kw: ("elsewhere", "run on peer", None)
+    row_el = m.lookout_act(ev_own, "laptop", [], dry=False)
+    act.append(row_el["action"] == m.GATED and bool(row_el.get("elsewhere_since")) and row_el["action"] not in m.SETTLED)
+    # unread queue: waits for recovery (gated, not settled as own)
+    m.queue_on = lambda *a, **kw: (None, "dispatch-queue timed out")
+    m.run_where = lambda *a, **kw: ("unknown", "queue unread", None)
+    row_uq = m.lookout_act(ev_own, "laptop", [], dry=False)
+    act.append(row_uq["action"] == m.GATED and "queue unread" in row_uq.get("why", "") and row_uq["action"] not in m.SETTLED)
+    # control: unowned GitHub answer under elsewhere still uses read-only subscriber tell (TOLD)
+    m.queue_on = lambda *a, **kw: (None, None)
+    m.WHERE_HOST[(str(rl), br_act)] = "peer"
+    m.run_where = lambda *a, **kw: ("elsewhere", "run on peer", None)
+    m.resolve_session = lambda *a, **kw: ("idle", sub_rec, "subscription row")
+    row_ct = m.lookout_act(ev_gh, "laptop", [], dry=False)
+    act.append(row_ct["action"] == "told" and row_ct["action"] not in m.SETTLED)
+    # defense-in-depth: even if subscriber override matched a different session than rec, read_only(row) never settles own
+    other_sub = {"session_id": "other009-full", "state": "idle", "machine": "laptop"}
+    m.subscriber_here = lambda *a, **kw: (other_sub, "subscription row")
+    m.resolve_session = lambda *a, **kw: ("idle", sub_rec, "subscription row")
+    row_ro = m.lookout_act(ev_own, "laptop", [], dry=False)
+    act.append(row_ro["action"] == "told" and row_ro["action"] not in m.SETTLED)
+finally:
+    m.WHERE_HOST.clear(); m.WHERE_HOST.update(orig_wh)
+    for k, v in orig.items():
+        setattr(m, k, v)
+
+# Ask-Session carrying session_... ID never hijacks session_refs or resolve_session
+refs_ok = []
+rw = repo("f4_web")
+m0 = commit(rw, doc, "m0")
+br_w = "claude/laptop/2026-12-27-f4"
+g(rw, "checkout", "-qb", br_w, m0)
+commit(rw, doc.replace("initial notes", "owner work"), "owner\n\nClaude-Session: sessowner1")
+commit(rw, text(D1="A"), "Answer: docs/d.md D1 relayed from chat\n\nAsk-Answered: docs/d.md#D1\nAsk-Session: session_" "01OtherWeb99")
+seen_named = []
+orig_ds = m.doc_subs
+try:
+    m.doc_subs = lambda k, named=(): (seen_named.extend(named), orig_ds(k, named))[1]
+    refs = m.session_refs(rw, br_w, (rw, "HEAD"), [], key="demo@%s:docs/d.md" % br_w)
+finally:
+    m.doc_subs = orig_ds
+refs_ok.append(refs == [("Claude-Session trailer", "sessowner1")] and "session_" "01OtherWeb99" not in seen_named)
+orig_ss = m.session_state
+try:
+    for other_state in ("idle", "completed"):
+        m.SESSION_MEMO.clear()
+        m.session_state = lambda sid, os_=other_state: (
+            {"session_id": "session_" "01OtherWeb99", "state": os_, "machine": "laptop"} if "OtherWeb99" in str(sid)
+            else {"session_id": "sessowner1-full", "state": "idle", "machine": "laptop"} if "sessowner1" in str(sid)
+            else None)
+        how, rec, _ = m.resolve_session("demo@%s:docs/d.md" % br_w, rw, br_w, (rw, "HEAD"), [])
+        refs_ok.append(how == "idle" and rec is not None and rec["session_id"] == "sessowner1-full")
+finally:
+    m.SESSION_MEMO.clear()
+    m.session_state = orig_ss
+# Control: a real session_... URL in commit body prose (not on an Ask-Session: line) is still found
+commit(rw, doc.replace("initial notes", "body url"), "web run https://claude.ai/code/" "session_" "01RealWeb88\n\nAsk-Session: session_" "01OtherWeb99")
+refs2 = m.session_refs(rw, br_w, (rw, "HEAD"), [])
+refs_ok.append(refs2 == [("Claude-Session trailer", "session_" "01RealWeb88")])
+
+print(bad, all(act), all(refs_ok))
+PY
+check "$(python3 "$T/ae_unit.py" "$B/keel" "$T/ae_unit" "$T/doc.md")" "[] True True" \
+  "who wrote an answer: merges, reopens, siblings, runs, Saves, a torn doc, a rewritten branch; the read-only tell; session_ ids"
 
 doc claude/laptop/2026-10-21-plain   # the checkin cases below copy the last doc written: one with no plan
 
