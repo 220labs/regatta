@@ -49,6 +49,12 @@
 - `usage-report` and `overhead` read a build loop's `kind: early-unjudged` lines (early-redesign S22) as lines about one
   round, as they read its `early-redesign` ones: fenced by their own repo and vendor, never a loop of their own.
 - park-wakes-redo S11 (2026-12-27): the step report no longer reads the queue's own end of a park as a wake.
+- `lib/families.py` puts one family together per original outcome (work-sizing S14: `whole`, `assemble`). A fix round and dispatch's
+  merge of main join the build they go on with, a step a review split off is a unit of its own under the same root, and a landing
+  is a work's by a finish that names it or a review of the very commit that merged: ids and links alone, never a branch or a
+  topic. Each landing is sized by the finish that landed it, else a review that ended on that commit, else its proved files. What no
+  link ties, or two do, stays apart as missing coverage with its spend, so every start, landing and dollar is counted once.
+  `trim report` says both counts in one line and judges nothing (`tests/trim_families.py`, `tests/trim_family_store.py`).
 - `trim collect` keeps the work families' facts (work-sizing S13, `lib/families.py`): `family`, `family-fact` and `family-seal` rows in
   the same weekly files hold every start, review, finish, pull request and day of usage it read, merged by set union, so a run
   record that expires or an id that comes later loses and doubles nothing. `read_ledger(facts=True)` and `families.ledger` hand them
