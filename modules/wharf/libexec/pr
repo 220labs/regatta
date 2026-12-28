@@ -2283,6 +2283,10 @@ def restack_one(slug, tok, n, base, primary, dry=False, logins=None):
     p = gh_pull(slug, n, tok)
     if p is None:
         return 2, f"#{n}: GitHub could not be asked"
+    # its ready PR waits there with no `hold` of ours: never a rebase, a rerun or a comment under its reviewers
+    guest, untold = common.merge_theirs(base_slug(p, slug), repo=".") if hasattr(common, "merge_theirs") else (None, None)
+    if guest or untold:
+        return (0, f"#{n}: nothing to do ({guest} is another team's repo)") if guest else (2, f"#{n}: not now — {untold}")
     head = p.get("head") or {}
     ref, sha = head.get("ref") or "", head.get("sha") or ""
     if p.get("state") != "open":
@@ -2933,6 +2937,11 @@ def stuck_dirty(slug, tok, primary, p, base, row, stop):
         return
     code, why, _ = restack_tree(primary, ref, sha, base, True, refresh=False)
     if code == 0:
+        guest, untold = common.merge_theirs(base_slug(p, slug), repo=primary) if hasattr(common, "merge_theirs") else (None, None)
+        if guest or untold:   # restack_one leaves it alone there: the row stays dirty, so the tick says so
+            row.update(kind="unknown", reason=untold) if untold else row.update(
+                reason=f"{guest} is another team's repo: no road of ours restacks it")
+            return
         # restack_one tries a tip once (its mark goes before the push): a marked head still here is a push that
         # never landed, which no restack takes again, so the row stays dirty and the tick's dirty_row raises it
         # (the S3 landing's review: kind `restack` is one the tick passes over, so nobody was told)
@@ -3150,6 +3159,43 @@ def stuck(args, slug, tok, base):
         if result.get("error"):
             print("pr stuck: " + result["error"])
     return rc
+
+
+def guest_of(*slugs: "str | None") -> "str | None":
+    """The slug of another team's repo (a repos.json entry with `"merge": "theirs"`) among SLUGS and origin's, or None; exits
+    where the registry does not read. An older core has no reader."""
+    guest, why = common.merge_theirs(*slugs, repo=".") if hasattr(common, "merge_theirs") else (None, None)
+    if why:
+        sys.exit(f"pr: nothing done — {why}")
+    return guest
+
+
+def base_slug(pr: object, slug: str) -> str:
+    """The name GitHub gives PR's repository: a rename's new one, where origin still says SLUG."""
+    return str((((pr if isinstance(pr, dict) else {}).get("base") or {}).get("repo") or {}).get("full_name") or slug)
+
+
+def refuse_guest_ready(guest: str, pr: object, up: str) -> None:
+    """End `pr ready` in GUEST, another team's repo, where the branch adds files of ours over UP, where PR's head on GitHub is
+    not this HEAD, which was judged, or where the base's automerge workflow would merge the ready PR."""
+    import reviewed
+    why = reviewed.guest_diff(git("rev-parse", "--show-toplevel") or ".", up)
+    head = str(((pr if isinstance(pr, dict) else {}).get("head") or {}).get("sha") or "")
+    if why:
+        why = "this branch " + why
+    elif head and head != git("rev-parse", "HEAD"):
+        why = f"the PR's head {head[:8]} is not this HEAD, which was read: push first"
+    elif git("ls-tree", "--name-only", up, "--", f":(top){common.AUTOMERGE_YML}"):
+        why = f"{common.AUTOMERGE_YML} on its base may merge a ready PR: its owners ready it by hand"
+    if why:
+        sys.exit(f"pr: NOT readied — {guest} is another team's repo: {why}")
+
+
+def refuse_guest_merge(*slugs: str) -> None:
+    """End `pr merge`, before any write, in another team's repo or where the registry does not read."""
+    why = common.merge_theirs_why(*slugs, repo=".") if hasattr(common, "merge_theirs_why") else None
+    if why:
+        sys.exit(f"pr: NOT merged — {why}")
 
 
 def board_merge(args, slug, tok, pr, branch, base):
@@ -4187,10 +4233,14 @@ def main():
         sys.exit({"stuck": stuck, "rerun-red": rerun_red}.get(cmd, restack)(args, slug, tok, main_branch()))
     if not branch.startswith("claude/") or not slug:
         sys.exit(f"pr: on {branch or 'a detached HEAD'} with origin {slug or 'not on GitHub'} — nothing to do")
+    if cmd == "merge":
+        refuse_guest_merge(slug)
     tok = common.token()
     if not tok:
         sys.exit("pr: no GitHub token — GH_TOKEN, ~/.git-credentials or `gh auth token`")
     pr = common.find_pr(slug, branch, tok)
+    if cmd == "merge":
+        refuse_guest_merge(base_slug(pr, slug))
     base = main_branch()
 
     if cmd == "status":
@@ -4256,7 +4306,11 @@ def main():
         # step 9 runs `pr strays` before the push too
         refuse_strays(up, branch, "readied", args)
         refuse_sweep_gate(up, base, "readied")
-        if not hold and held_launch():
+        guest = guest_of(base_slug(pr, slug))
+        if guest:
+            refuse_guest_ready(guest, pr, up)
+            hold = False   # no label of ours there; `pr merge` refuses by itself
+        elif not hold and held_launch():
             # a held launch leaves draft labelled, --hold or not: unlabelled, automerge.yml launches a ready
             # claude/* PR, and the merge wall above never runs (the second landing review)
             hold = True
@@ -4292,10 +4346,12 @@ def main():
             if pr and held:
                 pr["_held"] = True
         else:
-            pr = common.open_pr(slug, branch, base, title, body, tok)
+            pr = common.open_pr(slug, branch, base, title, body, tok, **({"plain": True} if guest else {}))
         if not pr:
             sys.exit("pr: GitHub refused — is the branch pushed, and does it differ from main?")
-        if hold:
+        if guest := guest or guest_of(base_slug(pr, slug)):   # a repo GitHub renamed says its new name only now
+            refuse_guest_ready(guest, pr, up)   # and a PR opened just now its head
+        if hold and not guest:
             # labelled while still a draft, so automerge never sees it ready and unheld; and no
             # `_held` mark, so ready_pr leaves this label on (it takes off only tool-owned holds)
             common.api("POST", f"/repos/{slug}/labels", common.HOLD, tok=tok)  # 201 made, 422 already there

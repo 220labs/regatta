@@ -5086,6 +5086,67 @@ def workflow_overlay(repo, repos_json=None):
     return None
 
 
+MERGE_THEIRS = "theirs"   # a repos.json entry's `merge`: another team merges there, no road of ours does
+MERGE_SLUG_RE = re.compile(r"(?:^|[@/.])github\.com\.?(?::\d+/|:/?|/)([^/\s]+/[^/\s]+?)(?:\.git)?/?$", re.I)
+
+
+def _merge_slug(named: str) -> str:
+    """The `owner/name` of an address or a `[HOST/]owner/name`, its case kept."""
+    m = MERGE_SLUG_RE.search(named.strip())
+    return m.group(1) if m else "/".join(named.strip().rstrip("/").split("/")[-2:])
+
+
+def merge_theirs_slugs(path: "str | os.PathLike | None" = None) -> tuple:
+    """(the lower-case GitHub slugs of the registry's entries with `"merge": "theirs"`, whether or not an entry has a
+    `workflow`; None). No registry file: none. (none, why, naming the file) where it is there and does not parse: a road
+    that merges refuses with it. Another string is a later value's, no restriction here; a value that is no string holds
+    its entry as "theirs" does, since the key only narrows."""
+    p = Path(path) if path else repos_json()
+    try:
+        if not p or not (p.exists() or p.is_symlink()):
+            return frozenset(), None
+        repos = json.loads(p.read_text(encoding="utf-8")).get("repos", {})
+        rows = [e for e in repos.values() if isinstance(e, dict) and isinstance(e.get("github"), str)]
+    except (OSError, ValueError, AttributeError, RecursionError) as e:
+        return frozenset(), f"the registry {p} does not parse ({type(e).__name__})"
+    return frozenset(_merge_slug(e["github"]).lower() for e in rows if e.get("merge") is not None and (
+        not isinstance(e["merge"], str) or e["merge"].strip().lower() == MERGE_THEIRS)), None
+
+
+def origin_slugs(repo: "str | os.PathLike") -> "list | None":
+    """The GitHub slugs REPO's origin names: its first configured address, which git and gh read, and the one git makes of
+    it by the login's url rewrites; None where git answered for neither. Wider than repo_slug: another case, a port, `:/`."""
+    found, answered = [], False
+    for args in (("config", "--get-all", "remote.origin.url"), ("remote", "get-url", "origin")):
+        try:
+            r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=10)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        answered = True
+        m = MERGE_SLUG_RE.search(r.stdout.strip().partition("\n")[0].strip()) if r.returncode == 0 else None
+        found += [m.group(1)] if m else []
+    return found if answered else None
+
+
+def merge_theirs(*slugs: "str | None", repo: "str | os.PathLike | None" = None) -> tuple:
+    """(the first of SLUGS, then of REPO's origin, whose pull requests another team merges, or None; why that cannot be told,
+    or None: the registry does not parse, or no slug is named and git does not answer for REPO's origin)."""
+    guests, bad = merge_theirs_slugs()
+    if bad or not guests:
+        return None, bad
+    named = [_merge_slug(s) for s in slugs if s]
+    own = origin_slugs(repo) if repo is not None else []
+    if own is None and not named:
+        return None, f"git gives no answer for the origin of {repo}, so whose repo it is cannot be told"
+    return next((s for s in named + (own or []) if s.lower() in guests), None), None
+
+
+def merge_theirs_why(*slugs: "str | None", repo: "str | os.PathLike | None" = None) -> "str | None":
+    """Why no road of ours merges a pull request of these (merge_theirs), or None where one may."""
+    guest, bad = merge_theirs(*slugs, repo=repo)
+    return bad or (f"{guest} is another team's repo: the PR stays open and merging is theirs" if guest else None)
+
+
 # The forge: where a repo's branches and main go (github-optional S1, docs/github-optional-2026-10-24.md).
 # `none` — no remote; `git` — any plain git remote, main pushed by /finish (A1, A2); `github` — pull
 # requests, CI and REST, as before. One reader for every piece; nothing else asks the remote's URL
@@ -5626,7 +5687,7 @@ HOLD_NOTES = (HOLD_NOTE, CI_HOLD_NOTE)
 KEEL_NO_NOTE = "<!-- regatta: the keel said merge: no; a board land never merges this PR -->"
 
 
-def open_pr(slug, branch, base, title, body, tok=None):
+def open_pr(slug, branch, base, title, body, tok=None, plain=False):
     """Open a pull request, as a draft where the plan allows it (it does on this one: the
     first hook-opened PR, on 2026-09-22, came back `draft: true`), falling back to
     a plain one on 422; the caller's `WIP:` title carries the meaning either way. Returns
@@ -5639,15 +5700,20 @@ def open_pr(slug, branch, base, title, body, tok=None):
     /repos/{slug}/labels; 422 is "already exists"), not left to the issues endpoint. Best
     effort: a label that could not be added leaves the PR as GitHub made it. And it arrives a
     moment after `opened`, so the workflow may arm first and disarm on `labeled` — safe only
-    while main requires a check, which holds the armed PR until that run has disarmed it."""
+    while main requires a check, which holds the armed PR until that run has disarmed it.
+    Another team's repo (merge_theirs) gets no `hold` of ours, so there a refused draft opens nothing: a checkpoint's
+    `WIP:` branch would stand ready. PLAIN is `pr ready`'s word, which has read the branch, for the plain PR all the same."""
+    guest = merge_theirs(slug)[0]
     for draft in (True, False):
-        if not draft:
+        if not draft and guest and not plain:
+            return None
+        if not draft and not guest:
             api("POST", f"/repos/{slug}/labels", HOLD, tok=tok)  # 201 made, 422 already there
         st, pr = api("POST", f"/repos/{slug}/pulls", {"title": title, "head": branch, "base": base,
-                                                     "body": body if draft else f"{body}\n\n{HOLD_NOTE}",
+                                                     "body": body if draft or guest else f"{body}\n\n{HOLD_NOTE}",
                                                      "draft": draft}, tok=tok)
         if st == 201:
-            if not draft and isinstance(pr, dict) and pr.get("number"):
+            if not draft and not guest and isinstance(pr, dict) and pr.get("number"):
                 lst, _ = api("POST", f"/repos/{slug}/issues/{pr['number']}/labels",
                              {"labels": [HOLD["name"]]}, tok=tok)
                 pr["_held"] = lst == 200
@@ -5755,6 +5821,8 @@ def merge_pr(slug, number, tok=None, sha=None, method=None):
     check answers 409, returned as a HEAD_MOVED line that stops the landing, never a retry
     (docs/queue-no-eat-2026-11-16.md R11: a host back after losing its claim must not get its
     older head merged, nor a newer one merged unchecked)."""
+    if why := merge_theirs_why(slug):
+        return False, why
     if not method:
         method, why = merge_method(slug, tok)
         if not method:
@@ -6020,11 +6088,11 @@ def merge_pr_waiting(slug, number, tok=None, automerge=False, wait=AUTOMERGE_WAI
     the merge with that line (pr merge's local road re-reads the check runs its posted pass stands in for, which the
     wait cannot watch: hosted-ci-never-blocks' landing review, round 2).
 
-    A repo that allows neither rebase nor merge commits is never PUT to: the PR lands only by its owner's
-    own method, so a merge read back counts (the old refused PUT read it back too), an armed auto-merge is
-    waited for as above (the owner's `--auto --squash`, about to land), and a PR neither merged nor armed
-    is refused at once with merge_method's line, never a "still running" one that promises automerge. A
-    failed read of the PR is no "not armed": it polls again, inside its wait."""
+    A repo that allows neither rebase nor merge commits is never PUT to: the PR lands only by its owner's own method, so a
+    merge read back counts, an armed auto-merge is waited for as above (the owner's `--auto --squash`), and a PR neither
+    merged nor armed is refused at once with merge_method's line. A failed read of the PR polls again, inside its wait."""
+    if why := merge_theirs_why(slug):
+        return False, why
     sleep = sleep or time.sleep
     method, refused = merge_method(slug, tok)
     waited = 0

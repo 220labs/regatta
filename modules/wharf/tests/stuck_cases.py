@@ -893,6 +893,17 @@ class Dirty(unittest.TestCase):
         row = self.judge(gh_status=404)
         self.assertEqual((row["kind"], row["request"]), ("unknown", None))
 
+    def test_a_guests_list_conflict_stays_dirty_and_is_said(self):
+        self.assertEqual(self.judge()["kind"], "restack")   # ours: the next restack's
+        reg = Path(self.t.name) / "repos.json"
+        for text, kind, said in (('{"repos": {"g": {"github": "O/R", "merge": "theirs"}}}', "dirty", "o/r is another team's repo"),
+                                 ("{torn", "unknown", "does not parse")):
+            reg.write_text(text)
+            with patch.dict(os.environ, CLAUDE_REPOS_JSON=str(reg)):
+                row = self.judge()
+            self.assertEqual((row["kind"], row["request"]), (kind, None), row)
+            self.assertIn(said, row["reason"])
+
     def test_kept_stop_read_from_the_real_store(self):
         (self.r / "f").write_text("main\n")
         self.git("commit", "-qam", "conflict")

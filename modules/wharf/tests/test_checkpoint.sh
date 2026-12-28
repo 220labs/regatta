@@ -2009,10 +2009,13 @@ if sys.argv[4] == "state":
     def boom(self):
         raise OSError("probe: the git dir")
     checkpoint.Target.state = property(boom)
-else:   # resolve_dir: Path.is_dir() raises PermissionError under a folder it may not read, before Python 3.14
-    def boom(*a):
-        raise PermissionError(13, "probe: Permission denied")
-    checkpoint.resolve_dir = boom
+else:   # Path.is_dir() raises PermissionError under a folder it may not read, before Python 3.14: resolve_dir lets it out
+    real, folder = checkpoint.Path.is_dir, os.path.realpath(sys.argv[5])
+    def boom(self, *a, **k):
+        if str(self) == folder:
+            raise PermissionError(13, "probe: Permission denied")
+        return real(self, *a, **k)
+    checkpoint.Path.is_dir = boom
 sys.stdin = io.StringIO(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "sessA-0000",
                                     "cwd": sys.argv[2], "tool_input": {"command": sys.argv[3]}}))
 checkpoint.main()
@@ -2021,7 +2024,7 @@ ok "  a Target.state that raises: the push denied with the error in the reason" 
   'python3 "$T/state_raises.py" "$MOD/hooks" "$WM" "git push -u origin claude/laptop/2026-10-02-mv" state \
    | jq -r ".hookSpecificOutput.permissionDecisionReason // empty" | grep -F "could not be judged (OSError: probe: the git dir)" | grep -qF "No marker file is involved"'
 ok "  a -C whose folder raises as it resolves: denied with the error, never a crash past main's later denials" \
-  'python3 "$T/state_raises.py" "$MOD/hooks" "$R" "git -C $WM push -u origin claude/laptop/2026-10-02-mv" resolve \
+  'python3 "$T/state_raises.py" "$MOD/hooks" "$R" "git -C $WM push -u origin claude/laptop/2026-10-02-mv" resolve "$WM" \
    | jq -r ".hookSpecificOutput.permissionDecisionReason // empty" | grep -F "could not be judged (PermissionError" | grep -qF "No marker file is involved"'
 python3 -c 'import sys; sys.stdout.write("[" * 200000)' > "$GM/teleported.json"
 ok "  a marker nested past the JSON decoder's depth: denied, never a crash that lets the push through" \

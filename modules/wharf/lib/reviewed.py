@@ -6,7 +6,8 @@ HEAD, then holds the pull request to that commit and to the repo's main, the one
 with the Verdict's own `words` and `body`, never the caller's: they name the head, or the pull request, that was judged.
 `refusal()` is the reason alone, None where gh may run so. Every unknown refuses, but two: with no wharf-runs there is no loop to ask about,
 and gh runs (R9), where one that is recorded and not found refuses; and a registry that does not read lists no repo as ours,
-so a workflow repo is not sent to /finish.
+so a workflow repo is not sent to /finish. Such a registry still refuses, loop or none, by guest_refusal(): whose repo it is
+cannot be told.
 
 What GitHub and origin are asked, last, once the loop said yes: for `create`, which repository gh would open it on and
 that one's default branch (`gh repo view`, gh's own reading of the remotes), and what origin's branch holds; for
@@ -57,6 +58,8 @@ GITHUB_RE = re.compile(r"(?:(?:https?|git|(?:git\+)?ssh)://(?:[^/@\s]*@)?(?:www\
 ADVICE = ("Please make sure you have the correct access rights", "and the repository exists.")
 NO_READ = "fatal: Could not read from remote repository."
 PULL_RE = re.compile(r"(https?://[^/]+/[^/]+/[^/]+)/pull/\d+/?")
+OUR_FILES = ("docs/blueprints/", "docs/handoff/", ".github/ci/line")   # what no other team's repo is handed
+OUR_PATH = "/Users/[^/ ]+/projects/"   # read by git's -G and by re alike
 
 # why: the refusal, None where gh may run; note: what to tell whoever runs it; tip, base: what was judged; text: the hash;
 # words, body: gh's words with a body file's name made `-` and the head named, and the bytes for its stdin: what was hashed is
@@ -393,6 +396,70 @@ def digest(title: str, text: bytes) -> str:
     return hashlib.sha256(title.encode("utf-8", "surrogatepass") + b"\n\n" + text).hexdigest()
 
 
+def guest_diff(top: str, base: "str | None", tip: str = "HEAD") -> "str | None":
+    """What of ours TIP adds over BASE that another team's repo is not handed, its files named: a plan, a brief, our CI
+    line, a path on our machines. None where it adds none."""
+    def diff(*args: str) -> str:
+        rc, out, err = run(["git", "-C", top, "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                            "--no-renames", "--text", *args])   # --text: a file marked -diff is read too
+        if rc:
+            raise Refused("changes what does not read here: %s" % last(err))
+        return out
+    if not base:
+        return "has no base to read its change against"
+    span = "%s...%s" % (base, tip)
+    try:
+        ours = [f for f in diff("--name-only", "-z", "--diff-filter=A", span).split("\0") if f.startswith(OUR_FILES[:2]) or f == OUR_FILES[2]]
+        for f in filter(None, diff("--name-only", "-z", "-G" + OUR_PATH, span).split("\0")):   # -G: a removed line counts too
+            hunks = diff("-U0", span, "--", f).partition("\n@@ ")[2]
+            if any(x.startswith("+") and re.search(OUR_PATH, x) for x in hunks.split("\n")):
+                ours.append(f + " (a path under /Users/<name>/projects/)")
+    except Refused as e:
+        return str(e)
+    return "adds files of ours: " + ", ".join(dict.fromkeys(ours)) if ours else None
+
+
+def guest_refusal(top: "str | None", base: "str | None", tip: str = "HEAD", *named: "str | None") -> "str | None":
+    """Refuse a pull request to another team's repo (NAMED, GH_REPO's or origin's) that hands it files of ours; its slug where
+    it hands none, None for any other repo."""
+    if not hasattr(common, "merge_theirs"):   # an older core
+        return None
+    guest, why = common.merge_theirs(*named, os.environ.get("GH_REPO"), repo=top)
+    if guest:
+        why = guest_diff(top, base, tip) if top else "is in no checkout here to read"
+    if why:
+        raise Refused("%s is another team's repo, and this branch %s" % (guest, why) if guest else why)
+    return guest
+
+
+def unlooped(verb: "str | None", words: list, folder: str) -> None:
+    """guest_refusal for a call no loop is asked about (no wharf-runs here): gh's words name the repository, base and head. A
+    pull request readied must hold the HEAD that was read."""
+    top, said = git(folder, "rev-parse", "--show-toplevel"), {}
+    if "--undo" in words:
+        return
+    for i, w in enumerate(words):
+        for long, short in (("--repo", "-R"), ("--base", "-B"), ("--head", "-H")):
+            if w in (long, short):
+                said[long] = "".join(words[i + 1:i + 2])
+            elif w.startswith((long + "=", short)):
+                said[long] = w.partition("=")[2] if w.startswith(long) else w[2:].lstrip("=")
+    named = [said.get("--repo") or "", *(m.group(1) for m in map(PULL_RE.fullmatch, words) if m)]
+    base = None
+    if top:
+        ref = git(top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+        bases = ["origin/" + said["--base"], said["--base"]] if said.get("--base") else [ref, "origin/main", "origin/master", "main", "master"]
+        head = said.get("--head", "").rpartition(":")[2]
+        base, tip = (next((r for r in refs if r and git(top, "rev-parse", "-q", "--verify", r + "^{commit}")), None)
+                     for refs in (bases, [head, "origin/" + head] if head else ["HEAD"]))
+        head = tip or head   # a name that is no commit here: a guest's diff does not read, and refuses
+    guest = guest_refusal(top, base, top and head or "HEAD", *named)
+    if guest and verb == "ready":
+        held = asked("which commit the pull request holds", folder, "pr", "view", *words, "--json", "headRefOid").get("headRefOid")
+        if held != git(folder, "rev-parse", "HEAD"):
+            raise Refused("the pull request holds %s, not the HEAD that was read here: stand on its branch and push first" % str(held)[:9])
+
+
 def judge(words: list, folder: str = ".") -> Verdict:
     """The Verdict on `gh WORDS` run in FOLDER."""
     try:
@@ -401,6 +468,7 @@ def judge(words: list, folder: str = ".") -> Verdict:
             raise Refused("it runs `gh pr create` and `gh pr ready`, their flags after the verb, and no other call")
         tool = asking(folder)
         if not tool:
+            unlooped(verb, words[2:], folder)
             return Verdict(None, NO_LOOP, git(folder, "rev-parse", "HEAD"), words=list(words))
         loop, bad = vouched(tool, folder), None
         try:
@@ -411,6 +479,7 @@ def judge(words: list, folder: str = ".") -> Verdict:
             bad = str(e)
         if loop.why or bad:   # both, so that a loop is not run for a call that is refused after it
             raise Refused(". And ".join(filter(None, (loop.why, bad))))
+        guest_refusal(loop.top, loop.base, loop.tip)
         if verb == "create":
             (text, posted), branch = created(given, loop, folder), loop.branch
             judged = [] if "head" in given else ["--head=" + str(branch)]
@@ -523,9 +592,12 @@ def check(folder: str = ".") -> Verdict:
     try:
         tool = asking(folder)
         if not tool:
+            unlooped(None, [], folder)
             return Verdict(None, NO_LOOP)
         loop = vouched(tool, folder)
         why = loop.why or (None if slug(origin(loop.top)) else "%s: origin is no repository of GitHub's%s" % (loop.top, alias(loop.top)))
+        if not why:
+            guest_refusal(loop.top, loop.base, loop.tip)
         return Verdict(why, None, loop.tip, loop.base)
     except Refused as e:
         return Verdict(str(e))

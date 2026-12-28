@@ -81,6 +81,8 @@ says `ci-provider unloadable`). The registry is the core's `repos_json()`:
 GitHub login so machine-account hosts recognize owner-opened `claude/*` PRs in `pr restack` and
 `pr rerun-red` without admitting outside collaborators (absent, only the token's own login and
 `machine_account` qualify).
+A repo's entry with `"merge": "theirs"` is another team's: `pr merge` and checkpoint refuse a merge there,
+`pr ready --hold` adds no `hold` label, and the ready step refuses a branch that adds our plan files or local paths.
 
 `repos --accept` accepts pending invitations only for registered repos, sent by the repo's owner,
 when this host's token belongs to the registry's `machine_account`. It runs without cloning or

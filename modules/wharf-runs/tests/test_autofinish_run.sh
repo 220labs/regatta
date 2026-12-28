@@ -3511,6 +3511,25 @@ has "$T/out" "rotation fenced: the scope registry does not read" "a torn registr
 "$B/autofinish-run" rotation > "$T/out" 2>&1; check "$?" "3" "  and the rows are not shown (exit 3)"
 
 reg ""
+# ev26-guest-merge: whole at run_main's read, torn at landing()'s: refused to wait, never a hold in the record
+next_tip "registry: torn between two reads"; : > "$T/claude.calls"
+cat > "$T/tear.py" <<'PY'
+import importlib.machinery, os, sys
+af = importlib.machinery.SourceFileLoader("afr", sys.argv[1]).load_module()
+judge = af.landing
+def landing(*a):
+    with open(os.environ["CLAUDE_REPOS_JSON"], "w") as f:
+        f.write("{torn")
+    return judge(*a)
+af.landing = landing
+sys.exit(af.main(sys.argv[2:]))
+PY
+CLAUDE_CODE_CHILD_SESSION=1 CLAUDE_CODE_SESSION_ID=caller python3 "$T/tear.py" "$B/autofinish-run" "$W" --rule A --by sweep > "$T/out" 2>&1
+check "$?" "3" "a registry torn between a start's two reads: refused, exit 3"
+has "$T/out" "does not parse" "  the file named"
+hasnt "$T/claude.calls" "--model" "  no session"
+hasnt "$STATE" "does not parse" "  and no hold recorded"
+reg ""
 next_tip "rotation: fenced mid-run"; N0=$(rows)
 CP=$(AUTOFINISH_COIN=0 STUB_RUN=busy start_stub --rule A --by sweep); check "$?" "0" "the rotation run's stub is ready"
 check "$(armof)" "opus-medium 0 True" "a run that drew its arm in an open scope…"
@@ -5605,5 +5624,92 @@ check "$(git -C "$W" rev-parse HEAD^)" "$NEW_TIP" "  committed D2 on top of stop
 has "$W/docs/memo.md" "Answer: B" "  D2 answer written into doc"
 ended
 rm -f "$GD/claude/pending-answers.jsonl" "$GD/claude/answers-dropped.jsonl"
+
+# ev26-guest-merge: `"merge": "theirs"` holds landing() for every `by` value and refuses --merge
+cat > "$T/guest_afr.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, subprocess, sys
+from pathlib import Path
+
+afr_path, tmp = sys.argv[1], Path(sys.argv[2])
+_spec = importlib.util.spec_from_loader("afr_guest", importlib.machinery.SourceFileLoader("afr_guest", afr_path))
+m = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(m)
+d = tmp / "guest-afr"
+wt = tmp / "guest-afr-wt"
+d.mkdir()
+env = {**os.environ, "GIT_CONFIG_GLOBAL": str(tmp / "guest-gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+(tmp / "guest-gitconfig").write_text("[user]\nname = test\nemail = t@t\n[init]\ndefaultBranch = main\n")
+def g(*a, cwd=None):
+    subprocess.run(["git", "-C", str(cwd or d), *a], check=True, capture_output=True, text=True, env=env)
+g("init", "-q")
+(d / "a.txt").write_text("1\n")
+g("add", "a.txt"); g("commit", "-q", "-m", "Init")
+g("remote", "add", "origin", "https://github.com/other-team/guest-repo.git")
+g("worktree", "add", "-q", str(wt), "-b", "claude/box/2026-12-27-guest")
+(wt / "a.txt").write_text("2\n")
+g("add", "a.txt", cwd=wt); g("commit", "-q", "-m", "Work", cwd=wt)
+reg = tmp / "guest-afr-repos.json"
+reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+os.environ["CLAUDE_REPOS_JSON"] = str(reg)
+t = m.Tree(str(wt))
+for by in ("handed", "typed", "override", "board", "yolo", "dnd", "ship", "brief", "lander", "sweep", "chain"):
+    hold, mode, eff = m.landing(t, by, "C")
+    assert hold and "merging is theirs" in hold and mode is None and eff is None, (by, hold, mode, eff)
+# a held stop's report is not posted on the other team's pull request
+m.post_comment = lambda *a, **k: (_ for _ in ()).throw(AssertionError("posted"))
+m.common.find_pr = lambda *a, **k: {"number": 12}   # the record still names it
+assert m.comment(t, {"session": "s"}, "stopped", "held", ["x"]) == (12, "no comment: another team's repo gets no run report")
+assert m.merge_refusal(t, False) is None   # a start that asks no merge goes on, to the ready PR
+# --merge is refused (exit 2) even for an attended caller
+att_env = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDE_UNATTENDED", "REGATTA_UNATTENDED", "AUTOFINISH_CALLER_UNATTENDED")}
+att_env["CLAUDE_REPOS_JSON"] = str(reg)
+r = subprocess.run([sys.executable, afr_path, str(wt), "--by", "typed", "--merge", "--dry"],
+                   capture_output=True, text=True, env=att_env)
+assert r.returncode == 2 and "--merge refused" in r.stderr and "merging is theirs" in r.stderr, (r.returncode, r.stderr)
+# Ordinary repo (without merge: theirs): typed and override are not held
+reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo"}}}))
+for by in ("typed", "override"):
+    hold, _, _ = m.landing(t, by, "C")
+    assert hold is None, (by, hold)
+# insteadOf alias, scp :/, multi-URL origin (first URL wins), and insteadOf rewrite onto guest repo all hold
+reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+g("config", "url.https://github.com/.insteadOf", "gh-alias:")
+g("config", "remote.origin.url", "gh-alias:other-team/guest-repo.git")
+hold, _, _ = m.landing(t, "typed", "C")
+assert hold and "merging is theirs" in hold, hold
+g("config", "remote.origin.url", "git@" + "github.com:/other-team/guest-repo.git")
+hold, _, _ = m.landing(t, "typed", "C")
+assert hold and "merging is theirs" in hold, hold
+g("config", "--replace-all", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+g("config", "--add", "remote.origin.url", "https://github.com/our-org/ordinary.git")
+hold, _, _ = m.landing(t, "typed", "C")
+assert hold and "merging is theirs" in hold, hold
+g("config", "--replace-all", "remote.origin.url", "https://github.com/our-org/ordinary.git")
+g("config", "url.https://github.com/other-team/guest-repo.git.insteadOf", "https://github.com/our-org/ordinary.git")
+hold, _, _ = m.landing(t, "typed", "C")
+assert hold and "merging is theirs" in hold, hold
+reg.write_text("{torn")
+g("config", "--unset-all", "url.https://github.com/other-team/guest-repo.git.insteadOf")
+g("config", "--replace-all", "remote.origin.url", "/tmp/not-github.git")
+hold, _, _ = m.landing(t, "typed", "C")
+assert hold and str(reg) in hold, hold
+# no road writes there while whose repo it is cannot be told, and a claimed --merge finish goes back to the queue
+g("config", "--replace-all", "remote.origin.url", "https://github.com/our-org/ordinary.git")
+n, said = m.comment(t, {"session": "s"}, "stopped", "held", ["x"])
+assert n == 12 and str(reg) in said, (n, said)
+for merge in (True, False):   # a handed start too: the hold it would record is carried by every relaunch
+    no = m.merge_refusal(t, merge)
+    assert no.rc == 3 and no.store_unread and str(reg) in no, (merge, no, no.rc)
+r = subprocess.run([sys.executable, afr_path, str(wt), "--by", "typed"], capture_output=True, text=True, env=att_env)
+assert r.returncode == 3 and str(reg) in r.stderr, (r.returncode, r.stderr)
+reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+assert m.merge_refusal(t) is None
+g("config", "--replace-all", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+no = m.merge_refusal(t)
+assert no.rc == 2 and not no.store_unread, (no, no.rc)
+print("guest_afr ok")
+PY
+check "$(python3 "$T/guest_afr.py" "$B/autofinish-run" "$T" 2>&1 | tail -1)" "guest_afr ok" \
+  "autofinish-run: merge: theirs holds landing() for every by (handed, typed, override, board…) and refuses --merge"
 
 [ "$fails" = 0 ] && echo "all ok" || { echo "$fails FAILED"; exit 1; }

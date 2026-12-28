@@ -583,6 +583,91 @@ def ready_undo(command):
     return None
 
 
+GH_API_MERGE_RE = re.compile(r"(?:^|/)(?:pulls/[^/\s]+/merge|merges)/?(?:\?|$)", re.I)
+GH_TARGET_RE = re.compile(r"(?:^|github\.com/|\brepos/)([\w.-]+/[\w.-]+?)(?:\.git)?(?:/pull/\d+\S*|/pulls/\S*|/merges\S*)?/?$", re.I)
+GO_TO_RE = re.compile(r"""(?:\b(?:cd|pushd)(?:\s+-[-\w@]*)*\s|\benv\b[^;&|\n]*?\s(?:-\w*C|--chdir)[=\s]?)\s*("[^"\n]*"|'[^'\n]*'|[^\s;&|()]+)""")
+TICKS_RE = re.compile(r"`((?:\\.|[^`\\])*)`", re.S)
+TICK_ESCAPE_RE = re.compile(r"\\([$`\\])")   # what a backslash keeps in backticks
+SINGLE_QUOTED_RE = re.compile(r"""(\\.|"(?:\\.|[^"\\])*")|'[^']*'""", re.S)   # group 1 is no single-quoted text, which runs nothing
+RUN_INSIDE_RE = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|(?<!\\)" + TICKS_RE.pattern, re.S)
+
+
+def gh_merge(words: list) -> "tuple | None":
+    """(the form, the repository WORDS name for it or "") where WORDS merge a pull request or a branch by raw gh, else None."""
+    if not words or os.path.basename(words[0]) not in ("gh", OWNER_GH):
+        return None
+    repo, plain, rest = "", [], iter(words[1:])
+    for w in rest:
+        if w in ("-R", "--repo"):
+            repo = next(rest, "")
+        elif w.startswith(("--repo=", "-R")):
+            repo = w.partition("=")[2] if "=" in w else w[2:]
+        elif not w.startswith("-"):
+            plain.append(w)
+    if plain[:2] == ["pr", "merge"]:
+        named = [repo, *(w for w in plain[2:] if "/pull/" in w)]
+        if len(plain) == 2 and {"-h", "--help"} & set(words):
+            return None
+    elif plain[:1] == ["api"]:
+        named = [w for w in plain[1:] if GH_API_MERGE_RE.search(w)]
+        if not named:
+            return None
+    else:
+        return None
+    hits = [m.group(1) for m in map(GH_TARGET_RE.search, named) if m]
+    return "gh " + ("pr merge" if plain[0] == "pr" else "api …/merge"), hits[0] if hits else ""
+
+
+def run_words(command: str) -> list:
+    """The words of each command COMMAND runs, by the quote-aware reader, so that a message naming a form is none; those in a
+    double-quoted `$(…)` and in backticks too, also where that reader gives up and simple_commands() reads the text."""
+    try:
+        return list(outline_commands(command, every=True))
+    except (ValueError, RecursionError):   # a quote or a bracket that never closes, too many, or a line too long
+        texts = [command, SINGLE_QUOTED_RE.sub(lambda m: m[1] or "", strip_heredocs(command))]
+        for text in texts[1:]:
+            texts += [run or TICK_ESCAPE_RE.sub(r"\1", ticks) for run, ticks in RUN_INSIDE_RE.findall(text)]
+        return [words for text in texts for words, _, _ in simple_commands(text)]
+
+
+def go_to(base: Path, path: str) -> "Path | None":
+    """resolve_dir() for the guest's folders alone: a folder this login may not search is none. Its other callers refuse by that
+    error, so it is caught here."""
+    try:
+        return resolve_dir(base, path)
+    except OSError:
+        return None
+
+
+def guest_merge_deny(command: str, root: object) -> "str | None":
+    """Why COMMAND's raw gh merge is refused: its target is a repo whose registry entry says `"merge": "theirs"`, or the
+    registry does not parse. The target is a guest's slug anywhere in the text (`r=<slug>; gh pr merge 4 --repo $r`), else
+    the repository the call names, else GH_REPO's, else the origin of the session's folder and of every folder the text
+    goes to, whatever the order: a merge of ours typed beside a `cd` into a guest's checkout names its repo. It stops
+    accidents and models no shell, so a spelling it does not read passes; `bin/pr` and the merge itself refuse too."""
+    if "merge" not in command or "gh" not in command or not hasattr(common, "merge_theirs_slugs"):
+        return None
+    calls = [hit for words in run_words(command) if (hit := gh_merge(words))]
+    if not calls:
+        return None
+    guests, why = common.merge_theirs_slugs()
+    if not why and guests:
+        named = [target.lower() for _, target in calls]
+        slug, way = next((s for s in sorted(guests) if s in named or re.search(
+            r"(?<![\w.-])%s(?:\.git)?(?![\w.-])" % re.escape(s), command, re.I)), None), ""
+        if not slug and not all(named):
+            folders = [Path(root)]
+            for word in GO_TO_RE.findall(re.sub(r"\$(?:HOME\b|\{HOME\})", str(Path.home()), command)):
+                folders += [d for d in (go_to(f, word.strip("\"'")) for f in folders[:8]) if d and d not in folders]
+            env = os.environ.get("GH_REPO")
+            asked = [common.merge_theirs(env)] if env else [   # no git under the NAS root
+                common.merge_theirs(repo=f) for f in folders if go_to(f, ".")]
+            slug, why = (next(filter(None, x), None) for x in zip(*asked)) if asked else (None, None)
+            way = " (A merge in another repo names it: `--repo <owner>/<name>`.)"
+        why = f"{slug} is another team's repo: the PR stays open and merging is theirs.{way}" if slug else why
+    return f"⛔ `{calls[0][0]}` refused — {why}" if why else None
+
+
 REDIRECT_KEY = "wharf/publish-redirect"
 
 
@@ -608,11 +693,12 @@ OUTLINE_SHOW = str.maketrans("\x01\x02\x03\x04\x05\x06", "\n;&|<>")
 OUTLINE_LINE_MAX = 1 << 18   # shlex takes the square of a word's length: a second here, half a minute at four times this
 
 
-def shell_outline(text, i=0, close=""):
+def shell_outline(text, i=0, close="", every=False):
     """TEXT from I on (to the unquoted CLOSE) as (its outline, the texts of its unquoted `$(…)`, `<(…)` and `(…)`, the index after it).
     In the outline each command stands on one line of plain words: a substitution or `${…}` is the word `$X`, a wrapped line is
     joined, heredoc bodies and comments are out, and a quoted newline or operator is its OUTLINE_HIDE character. A quoted `"$(…)"`
-    and backticks go unreported (the plan's shapes let them pass), and so do brackets that run nothing: an array's, a pattern's.
+    and backticks go unreported (the plan's shapes let them pass) unless EVERY is asked for, and so do brackets that run nothing:
+    an array's, a pattern's.
     ValueError where a quote or a bracket never closes."""
     out, inner, docs, quoted, n = [], [], [], False, len(text)
     while i < n:
@@ -626,17 +712,23 @@ def shell_outline(text, i=0, close=""):
             out.append(c)
             i += 1
         elif c == "`":
-            i = text.index("`", i + 1) + 1
+            if every:
+                ticks = TICKS_RE.match(text, i)
+                if not ticks:
+                    raise ValueError("a backtick never closes")
+                sub, subs, _ = shell_outline(TICK_ESCAPE_RE.sub(r"\1", ticks[1]), every=True)
+                inner += [sub, *subs]
+            i = ticks.end() if every else text.index("`", i + 1) + 1
             out.append("$X")
-        elif two == "${" and OUTLINE_VAR_RE.match(text, i):
-            i = OUTLINE_VAR_RE.match(text, i).end()
+        elif two == "${" and (var := OUTLINE_VAR_RE.match(text, i)) and not (every and re.search(r"\$\(|`", var[0])):
+            i = var.end()   # with EVERY, a command in a default (`${1:-$(…)}`) is read on into
             out.append("$X")
         elif text.startswith(("$((", "((") if not quoted else "$((", i) and (end := _arith_end(text, i)):
             i = end
             out.append("0")
         elif two == "$(" or not quoted and two in ("<(", ">("):
-            sub, subs, i = shell_outline(text, i + 2, ")")
-            inner += [] if quoted else [sub, *subs]
+            sub, subs, i = shell_outline(text, i + 2, ")", every)
+            inner += [] if quoted and not every else [sub, *subs]
             out.append("$X")
         elif quoted:
             out.append(c.translate(OUTLINE_HIDE))
@@ -652,7 +744,7 @@ def shell_outline(text, i=0, close=""):
             before = "".join(out[-8:])
             case = fresh and OUTLINE_CASE_RE.search(before)
             runs = fresh and not case and not before.rstrip().endswith("=~")
-            sub, subs, i = shell_outline(text, i + 1, ")")
+            sub, subs, i = shell_outline(text, i + 1, ")", every)
             inner += [sub, *subs] if runs else subs
             out.append(" ; " if case else " $X " if fresh else "$X")
         elif c == ")":
@@ -714,10 +806,10 @@ def _shell_payload(words):
     return ""
 
 
-def outline_commands(text):
+def outline_commands(text, every=False):
     """The words of each simple command TEXT runs, wrappers and redirects off, the payload of a `bash -c` and an `eval` read as text
-    of its own."""
-    outline, inner, _ = shell_outline(text)
+    of its own; with EVERY, those in a quoted `"$(…)"` and in backticks too."""
+    outline, inner, _ = shell_outline(text, every=every)
     for line in "\n".join([outline, *inner]).split("\n"):
         if len(line) > OUTLINE_LINE_MAX:
             raise ValueError("too long to read in time")
@@ -736,7 +828,8 @@ def outline_commands(text):
             shell = bool(words) and os.path.basename(words[0]) in SHELLS
             payload = _shell_payload(words) if shell else " ".join(words[1:]) if words[:1] == ["eval"] else ""
             if payload:
-                yield from outline_commands(payload.translate(OUTLINE_SHOW))
+                payload = payload.translate(OUTLINE_SHOW)
+                yield from outline_commands(re.sub(r"\\([$`])", r"\1", payload) if every else payload, every)
             elif words:
                 yield words
             words = []
@@ -5491,6 +5584,10 @@ def main():
                 "socket (docs/codex-agy-gaps-2026-10-29.md, D2-A). Commit on the claude/* branch and stop there; "
                 "the checkpoint pushes and /finish lands it." + (GH_READ_HINT if run_gh and hit in GH_SHAPE_HITS else "")),
                 ensure_ascii=False))
+            return
+        guest = guest_merge_deny((data.get("tool_input") or {}).get("command", ""), ROOT)
+        if guest:
+            print(json.dumps(deny(guest), ensure_ascii=False))
             return
         undo = ready_undo((data.get("tool_input") or {}).get("command", ""))
         if undo:

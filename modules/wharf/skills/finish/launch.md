@@ -87,6 +87,9 @@ vault.md says how — read `<this skill's base directory>/vault.md` now, in full
        `pr merge` then handles what this branch **carries** (step 10): read `<this skill's base directory>/carried.md`
        now, in full, and follow its step 11.4 part, which says what to report.
        Copy the `rollback:` line `pr merge` prints into the report, on any repo.
+       In another team's repo (its `repos.json` entry says `"merge": "theirs"`) `/finish` ends at the ready PR of step 11.3,
+       with no `hold` label and no `pr merge`, and reports that merging is theirs; then remove the `finishing` marker
+       and leave with `ExitWorktree` `keep`.
        No session adds `"merge": "auto"` to a repo's workflow.json (other-mac.md).
        **`pr merge` refuses** (`NOT merged — …` or `merge refused — …`): read `<this skill's base directory>/merge-refused.md` now, in full, and follow it.
        **A repo with automerge, a `merge: auto` repo, or a landing another host put in the queue**: read `<this

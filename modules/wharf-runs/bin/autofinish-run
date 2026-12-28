@@ -4922,6 +4922,28 @@ def rule_l_held(af, t, mode):
         return "the held slice could not be read (%s)" % type(e).__name__
 
 
+def guest_hold(t: object) -> "str | None":
+    """Why no run merges T's pull request: its repo is another team's (a repos.json entry with `"merge": "theirs"`), or the
+    registry does not read. None elsewhere, and on a core without the reader."""
+    why, board = getattr(common, "merge_theirs_why", None), getattr(t, "board", None)
+    named = board[0].get("repo") if isinstance(board, tuple) and board and isinstance(board[0], dict) else None
+    return why(named, repo=t.primary) if why else None
+
+
+def merge_refusal(t: object, merge: bool = True) -> "Refusal | None":
+    """guest_hold's word at a start: `--merge` is refused, exit 2, in another team's repo. Where whose repo it is cannot be
+    told, any start is, and a claimed finish goes back to the queue: a file mid-write never ends or holds a landing."""
+    why = guest_hold(t)
+    if not why:
+        return None
+    untold = REGISTRY_UNREAD_RE.search(why)   # by the one read above: a second may find the file whole
+    if not merge and not untold:
+        return None   # landing() holds it at the ready PR
+    no = Refusal(("--merge refused — %s" if merge else "not starting — %s") % why, rc=3 if untold else 2)
+    no.store_unread = bool(untold)
+    return no
+
+
 def landing(t, by, rule):
     """(hold, mode, eff) for this launch — the landing ladder (skipper-modes S3b), read here from plan.json
     (bin/autofinish's landing_mode), never from the caller: `--by` is a label any caller may type, and
@@ -4953,8 +4975,9 @@ def landing(t, by, rule):
     `eff_mode`: bin/pr judges the launch again by it where the branch has no mode by then.
     A board land (`--by board`, helm-board-ux S5) is judged by board_hold alone: the owner's passkey over this PR's
     head is the yes, so mode ask does not hold it, and the keel's no does."""
-    if by == BOARD:
-        return board_hold(t), None, None
+    guest = guest_hold(t)
+    if guest or by == BOARD:
+        return guest or board_hold(t), None, None
     af = _lander()
     if af is None:
         return ("the lander's judge did not load (bin/autofinish)"
@@ -5892,6 +5915,9 @@ def comment(t, st, outcome, gate, lines):
     pr = common.find_pr(s, t.branch)
     if not pr:
         return None, "no comment: no open pull request for %s" % t.branch
+    guest, untold = common.merge_theirs(s, repo=t.primary) if hasattr(common, "merge_theirs") else (None, None)
+    if guest or untold:   # its number is still the record's
+        return pr["number"], "no comment: %s" % (untold or "another team's repo gets no run report")
     try:   # a comment on an open repo's pull request names no confidential scope, nor a host named after one
         host = common.host_word(t.primary)
     except common.HostWordError:
@@ -9819,6 +9845,11 @@ def run_main(args):
     if bad:
         print("autofinish-run: %s: %s" % (args.worktree, bad), file=sys.stderr)
         return 2
+    if why := merge_refusal(t, args.merge):
+        args.refused_why = why   # a claimed finish ends on it
+        print("autofinish-run: %s" % why, file=sys.stderr)
+        if args.merge or not args.dry:   # a dry start goes on to say what else it would meet
+            return why.rc
     # the raise takes the finish in hand as it is: a caller with rights of its own (--merge, --hold, a ship's
     # --digest) goes to start(), whose put says no rather than drop them (the review)
     if args.priority and not args.queue and not (args.merge or args.hold or args.digest or getattr(args, "finish_spec", False)):
@@ -11626,6 +11657,7 @@ def _verdict_settle(t, v, pr, dry=False):
 # (two merges into main seconds apart), a 5xx or 429 named as a status (common.merge_pr says `HTTP <st>` where GitHub
 # sends no message), a lost connection. A bare number is never one: `#502` in a PR's text is no status (the S3 finish
 # review, finding 5).
+REGISTRY_UNREAD_RE = re.compile(r"\bthe registry .* does not parse \(|\bwhose repo it is cannot be told$")   # merge_theirs' two reasons
 _TRANSIENT_MERGE_RE = re.compile(
     r"base branch was modified|try the merge again"
     r"|\b(?:HTTP|GitHub|status|code)\s*:?\s*(?:None|0|429|5\d\d)\b"
@@ -11658,6 +11690,10 @@ def _verdict_run_merge(t, v, tool, green_age):
     if "still running" in out:
         _verdict_update(t, v, {k: val for k, val in v.items() if k != "merge_tried"})
         return 3, "%sPR #%d checks still running (%s): verdict waits" % (pref, v["pr"], head_line[:200])
+    # refuse_guest_merge, or merge_pr past it, on a file mid-write: nothing was sent on either line
+    if head_line.startswith(("pr: NOT", "pr: merge refused")) and REGISTRY_UNREAD_RE.search(head_line):
+        _verdict_update(t, v, {k: val for k, val in v.items() if k != "merge_tried"})
+        return 3, "%sPR #%d: whose repo it is cannot be told yet (%s): verdict waits" % (pref, v["pr"], head_line[:200])
     if head_line.startswith("pr: NOT"):
         # a head that moved during the merge wait (a restack's push) is no re-judge refusal: the next call reads the
         # new head and follows or clears it (R11), so a false owner's card is never raised (the S3 landing's review)
@@ -14076,6 +14112,11 @@ def start(t, args):
         FORCE_SUSPENDED[0], FORCE_SUSPENDED_UNTIL[0], FORCE_RESUME[0] = (
             (None, None, False) if FORCE_CARRIED[0] else suspended_force(t, args, src))
     hold, mode, eff = landing(t, by, args.rule)
+    if hold and REGISTRY_UNREAD_RE.search(hold) and not args.dry:
+        # torn since run_main's own read (merge_refusal): no hold to record, which every relaunch would carry
+        why = Refusal(hold)
+        why.store_unread = True
+        return refuse(t, args, why)
     hold_from = None   # whose hold this start carries, where it carries one rather than judging it (OPTIONAL_KEYS)
     # A carried hold rides on whether or not this start's own landing() also holds: decided apart from `hold`, so a
     # start held by its own judgement (mode ask) still records the hold it carries, and a mode raised before the next

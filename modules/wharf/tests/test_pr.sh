@@ -1562,4 +1562,210 @@ PY
 check "$(python3 "$T/owner_cases.py" "$B/pr" "$OR" "$OTIP" "$T/owner-repos.json" 2>&1)" "owner_account ok" \
   "machine-account token: owner PR refused without owner_account, allowed with it, stranger refused"
 
+# ev26-guest-merge: `"merge": "theirs"` in repos.json refuses pr merge (all forms, zero API writes),
+# refuses unparseable registry naming the file, keeps pr ready --hold label-free, and refuses plan/CI/local-path diffs.
+cat > "$T/guest_merge_cases.py" <<'PY'
+import importlib.machinery, importlib.util, json, os, subprocess, sys
+from pathlib import Path
+
+pr_path, tmp = sys.argv[1], Path(sys.argv[2])
+_spec = importlib.util.spec_from_loader("pr_guest_mod", importlib.machinery.SourceFileLoader("pr_guest_mod", pr_path))
+pr = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(pr)
+reg = tmp / "guest-repos.json"
+bare = tmp / "guest-origin.git"
+repo = tmp / "guest-repo"
+env = {**os.environ, "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+(tmp / "gitconfig").write_text("[user]\nname = test\nemail = t@t\n[init]\ndefaultBranch = main\n")
+def g(*a, cwd=None):
+    r = subprocess.run(["git", "-C", str(cwd or repo), *a], capture_output=True, text=True, env=env, check=True)
+    return r.stdout.strip()
+g("init", "-q", "--bare", str(bare), cwd=tmp)
+g("clone", "-q", str(bare), str(repo), cwd=tmp)
+g("checkout", "-q", "-b", "main")
+(repo / "app.py").write_text("1\n")
+g("add", "app.py"); g("commit", "-q", "-m", "Init")
+g("push", "-q", "origin", "main")
+g("config", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+g("checkout", "-q", "-b", "claude/box/2026-12-27-guest")
+(repo / "app.py").write_text("2\n")
+g("add", "app.py"); g("commit", "-q", "-m", "Feat: change")
+tip = g("rev-parse", "HEAD")
+
+os.environ["CLAUDE_REPOS_JSON"] = str(reg)
+reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+
+calls = []
+def spy_api(method, path, body=None, tok=None):
+    calls.append((method, path, body))
+    if method == "GET" and "/pulls?" in path:
+        return 200, [{"number": 9, "title": "WIP: x", "body": "", "draft": True, "node_id": "PR_9",
+                      "html_url": "https://github.com/other-team/guest-repo/pull/9",
+                      "head": {"sha": tip}, "base": {"repo": {"full_name": "other-team/guest-repo"}}, "labels": []}]
+    if method == "PATCH" and path.endswith("/pulls/9"):
+        return 200, {"number": 9, "title": (body or {}).get("title", ""), "body": (body or {}).get("body", ""),
+                     "draft": True, "node_id": "PR_9", "html_url": "https://github.com/other-team/guest-repo/pull/9",
+                     "head": {"sha": tip}, "base": {"repo": {"full_name": "other-team/guest-repo"}}, "labels": []}
+    if method == "POST" and path == "/graphql":
+        return 200, {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
+    return 200, {}
+
+pr.common.api = spy_api
+pr.common.token = lambda: "stub-tok"
+pr.git = lambda *a: "" if a[:1] == ("fetch",) else subprocess.run(
+    ["git", "-C", str(repo), *a], capture_output=True, text=True, env=env).stdout.strip()
+old_cwd = os.getcwd()
+os.chdir(repo)
+try:
+    for argv in (["pr", "merge"], ["pr", "merge", "--verdict"], ["pr", "merge", "--head", tip],
+                 ["pr", "merge", "--board", str(tmp / "s.json")]):
+        calls.clear(); sys.argv = argv
+        try:
+            pr.main(); raise AssertionError(f"{argv} did not exit")
+        except SystemExit as e:
+            msg = str(e.code)
+            want = "pr: NOT merged — other-team/guest-repo is another team's repo: the PR stays open and merging is theirs"
+            assert msg == want, (argv, msg)
+            assert calls == [], (argv, calls)
+
+    # Unparseable registry refuses pr merge and names the file
+    reg.write_text("{torn")
+    calls.clear(); sys.argv = ["pr", "merge"]
+    try:
+        pr.main(); raise AssertionError("torn registry did not exit")
+    except SystemExit as e:
+        assert str(reg) in str(e.code) and "NOT merged" in str(e.code), e.code
+        assert calls == [], calls
+
+    # Restore valid registry: pr ready --hold must not create or add a `hold` label
+    reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+    # origin's address in each spelling git and gh take, and a rewrite of the login's
+    for url in ("https://GitHub.com/other-team/guest-repo.git", "ssh://" + "git@" + "ssh.github.com:443/other-team/guest-repo.git",
+                "git@" + "github.com:/other-team/guest-repo.git", "gh-alias:other-team/guest-repo.git"):
+        g("config", "remote.origin.url", url); g("config", "url.https://github.com/.insteadOf", "gh-alias:")
+        assert pr.common.merge_theirs(repo=".") == ("other-team/guest-repo", None), url
+    g("config", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+    # another string is no restriction (a later value's), a value that is no string holds its own entry alone
+    for value, want in (("hold", None), (True, "other-team/guest-repo"), (None, None)):
+        reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": value}, "x": 1}}))
+        assert pr.common.merge_theirs("other-team/guest-repo", "a/b") == (want, None), value
+    reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}))
+    # common.merge_pr and common.merge_pr_waiting refuse before any API call (e.g. sparks road)
+    calls.clear()
+    ok1, msg1 = pr.common.merge_pr("other-team/guest-repo", 9, tok="stub-tok")
+    ok2, msg2 = pr.common.merge_pr_waiting("other-team/guest-repo", 9, tok="stub-tok", wait=0)
+    assert not ok1 and "merging is theirs" in msg1 and not ok2 and "merging is theirs" in msg2 and calls == [], (ok1, msg1, ok2, msg2, calls)
+    # pr ready --hold does not create/add a hold label
+    calls.clear(); sys.argv = ["pr", "ready", "--hold"]
+    pr.main()
+    assert not any(m == "POST" and "/labels" in p for m, p, _ in calls), calls
+    # pr ready --hold on a PR carrying CI_HOLD_NOTE still removes the pre-existing tool-owned hold label
+    orig_spy = spy_api
+    def ci_held_api(method, path, body=None, tok=None):
+        st, res = orig_spy(method, path, body, tok)
+        if method == "GET" and "/pulls?" in path and isinstance(res, list) and res:
+            res[0]["body"] = pr.common.CI_HOLD_NOTE
+        return st, res
+    pr.common.api = ci_held_api
+    calls.clear(); sys.argv = ["pr", "ready", "--hold"]
+    pr.main()
+    assert any(m == "DELETE" and "/labels/hold" in p for m, p, _ in calls), calls
+    assert not any(m == "POST" and "/labels" in p for m, p, _ in calls), calls
+    pr.common.api = spy_api
+    # Renamed guest repo: local origin old-owner/guest-repo redirecting to canonical base.repo.full_name other-team/guest-repo
+    g("config", "remote.origin.url", "https://github.com/old-owner/guest-repo.git")
+    for argv in (["pr", "merge"], ["pr", "merge", "--verdict"], ["pr", "merge", "--head", tip]):
+        calls.clear(); sys.argv = argv
+        try:
+            pr.main(); raise AssertionError(f"renamed {argv} did not exit")
+        except SystemExit as e:
+            assert "other-team/guest-repo is another team's repo" in str(e.code), (argv, e.code)
+            assert not any(m == "PUT" for m, _, _ in calls), (argv, calls)
+    calls.clear(); sys.argv = ["pr", "ready", "--hold"]
+    pr.main()
+    assert not any(m == "POST" and "/labels" in p for m, p, _ in calls), calls
+    # and with no pull request yet, the name GitHub gives the one it opens keeps `hold` off it
+    def opened(method, path, body=None, tok=None):
+        st, res = spy_api(method, path, body, tok)
+        if path.endswith("/pulls") and method == "POST":
+            return 201, {"number": 11, "body": "", "draft": True, "node_id": "PR_11", "html_url": "https://github.com/x/y/pull/11",
+                         "head": {"sha": tip}, "base": {"repo": {"full_name": "other-team/guest-repo"}}, "labels": []}
+        return (200, []) if method == "GET" and "/pulls?" in path else (st, res)
+    pr.common.api = opened
+    calls.clear(); sys.argv = ["pr", "ready", "--hold"]
+    pr.main()
+    assert any(m == "POST" and p.endswith("/pulls") for m, p, _ in calls), calls
+    assert not any(m == "POST" and "/labels" in p for m, p, _ in calls), calls
+    # GitHub refuses the draft: the checkpoint's own PR is not opened ready there, `pr ready`'s is; ours keeps its fallback
+    def no_draft(method, path, body=None, tok=None):
+        st, res = opened(method, path, body, tok)
+        return (422, None) if method == "POST" and path.endswith("/pulls") and body["draft"] else (st, res)
+    pr.common.api = no_draft
+    asked = lambda: [(b or {}).get("draft") for m, p, b in calls if m == "POST" and p.endswith("/pulls")]
+    calls.clear()
+    assert pr.common.open_pr("other-team/guest-repo", "claude/x", "main", "WIP: x", "b") is None and asked() == [True], calls
+    assert not any("/labels" in p for _, p, _ in calls), calls
+    calls.clear()
+    assert pr.common.open_pr("our-org/ordinary", "claude/x", "main", "WIP: x", "b") and asked() == [True, False], calls
+    assert any(p == "/repos/our-org/ordinary/issues/11/labels" for _, p, _ in calls), calls
+    g("config", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+    calls.clear(); sys.argv = ["pr", "ready"]
+    pr.main()
+    assert asked() == [True, False] and not any("/labels" in p for _, p, _ in calls), calls
+    g("config", "remote.origin.url", "https://github.com/old-owner/guest-repo.git")
+    pr.common.api = opened
+    def refused(*said, writes=False):
+        calls.clear(); sys.argv = ["pr", "ready"]
+        try:
+            pr.main(); raise AssertionError(f"{said} was not refused")
+        except SystemExit as e:
+            assert all(x in str(e.code) for x in ("NOT readied", *said)), (said, e.code)
+            assert not any("graphql" in p for _, p, _ in calls) and (writes or all(m == "GET" for m, _, _ in calls)), (said, calls)
+    # its files are read again once the new name is known: the PR it opened stays a draft
+    (repo / ".github/ci").mkdir(parents=True); (repo / ".github/ci/line").write_text("pytest\n")
+    g("add", "."); g("commit", "-q", "-m", "Add ci line")
+    refused(".github/ci/line", writes=True)
+    pr.common.api = spy_api
+    g("config", "remote.origin.url", "https://github.com/other-team/guest-repo.git")
+    # the PR's head on GitHub is what is handed over, so it must be the HEAD that was read
+    g("rm", "-q", ".github/ci/line"); g("commit", "-q", "-m", "Drop it")
+    refused("push first")
+    pr.common.api = opened   # the PR this call opens is held to it too, and stays a draft
+    refused("push first", writes=True)
+    pr.common.api = spy_api
+    # and our automerge workflow on their base would merge what this readies
+    g("reset", "-q", "--hard", tip); g("checkout", "-q", "main")
+    (repo / ".github/workflows").mkdir(parents=True); (repo / pr.common.AUTOMERGE_YML).write_text("on: push\n")
+    g("add", "."); g("commit", "-q", "-m", "Automerge"); g("update-ref", "refs/remotes/origin/main", "main")
+    g("checkout", "-q", "-")
+    refused(pr.common.AUTOMERGE_YML)
+    g("update-ref", "refs/remotes/origin/main", "main~1")
+
+    # pr ready refuses .github/ci/line, docs/blueprints/, docs/handoff/, and local projects paths
+    local_line = "/" + "Users/qxci/projects/demo/file.py\n"
+    for rel, content in ((".github/ci/line", "pytest\n"), ("docs/blueprints/p.md", "# P\n"),
+                         ("docs/handoff/b.md", "# B\n"), ("notes.txt", local_line)):
+        g("reset", "-q", "--hard", tip)
+        p = repo / rel; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(content)
+        g("add", rel); g("commit", "-q", "-m", f"Add {rel}")
+        calls.clear(); sys.argv = ["pr", "ready"]
+        try:
+            pr.main(); raise AssertionError(f"{rel} was not refused")
+        except SystemExit as e:
+            assert rel in str(e.code) and "NOT readied" in str(e.code), (rel, e.code)
+            assert not any(m != "GET" for m, _, _ in calls), (rel, calls)
+
+    # Without the key (ordinary repo), .github/ci/line passes pr ready
+    reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo"}}}))
+    g("reset", "-q", "--hard", tip)
+    p = repo / ".github/ci/line"; p.parent.mkdir(parents=True, exist_ok=True); p.write_text("pytest\n")
+    g("add", ".github/ci/line"); g("commit", "-q", "-m", "Add ci line")
+    calls.clear(); sys.argv = ["pr", "ready"]
+    pr.main()
+finally:
+    os.chdir(old_cwd)
+print("guest_merge ok")
+PY
+check "$(python3 "$T/guest_merge_cases.py" "$B/pr" "$T" 2>&1 | tail -1)" "guest_merge ok" \
+  "merge: theirs refuses pr merge (all forms, torn registry), keeps pr ready --hold label-free, refuses plan/CI/local-path diffs"
+
 [ $fails -eq 0 ] && echo "test_pr: all passed" || { echo "test_pr: $fails failed"; exit 1; }

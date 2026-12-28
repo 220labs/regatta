@@ -6,6 +6,10 @@
   no zone is refused (evolve-any-node S1, 2026-12-27).
 - zero-limits-split S1 (2026-12-26): `regatta limit set run-cap <host>:0` is accepted, since dispatch now reads the 0 back as
   the host's pause (`tests/limit.sh`).
+- `common.merge_theirs()`, `merge_theirs_why()` and `merge_theirs_slugs()` read `"merge": "theirs"` on a repo's `repos.json`
+  entry: another team's repo, matched by GitHub slug in any case, with or without a `workflow`. No registry restricts
+  nothing; one that does not parse gives a reason naming the file. `merge_pr()` and `merge_pr_waiting()` refuse such a repo
+  before any call to GitHub, and `open_pr()` puts no `hold` label there (ev26-guest-merge, 2026-12-28).
 - The GitHub call record holds up under threads and load: it never opens its database outside SQLite (which dropped
   another thread's lock), replaces a damaged one, waits for no disk sync and no program, lives in the user's cache folder
   (a file in the config dir fails a builder's check), loads once however many threads ask first, allows for a slow clock, and counts a GraphQL refusal at an exhausted limit as free. `regatta gh-calls` waits for

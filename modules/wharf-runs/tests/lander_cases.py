@@ -4747,6 +4747,15 @@ sys.exit(2)
             rc_nm, txt_nm = vm._verdict_run_merge(t, v_nm, pr_stub, 600.0)
         check((rc_nm, "re-judge" in txt_nm), (vm.DEAD_ROAD_RC, True),
               "verdict Row 5: pr: NOT at the recorded head stays a dead road")
+        # a registry caught mid-write is told apart from a repo of another team: the first waits, the second is final
+        for said, want in (("pr: NOT merged — the registry /x/repos.json does not parse (JSONDecodeError)", (3, None)),
+                           ("pr: merge refused — the registry /x/repos.json does not parse (JSONDecodeError)", (3, None)),
+                           ("pr: NOT merged — git gives no answer for the origin of ., so whose repo it is cannot be told", (3, None)),
+                           ("pr: NOT merged — o/g is another team's repo: the PR stays open and merging is theirs", (vm.DEAD_ROAD_RC, h1))):
+            v_un = set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})
+            with patch.dict(os.environ, STUB_MERGE_RC="1", STUB_MERGE_OUT=said):
+                rc_un, _ = vm._verdict_run_merge(t, v_un, pr_stub, 600.0)
+            check((rc_un, vm.lander_entry(t)["verdict"].get("merge_tried")), want, "verdict Row 5: %s" % said[17:60])
         if os.path.exists(merge_calls_file):
             os.remove(merge_calls_file)
         set_verdict(at=iso(900), extra={"unarmed_at": iso(700)})

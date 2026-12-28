@@ -220,5 +220,122 @@ class Hook(unittest.TestCase):
         self.assertNotIn("--session", said, "no loop to name")
 
 
+class GuestMerge(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(dir=T))
+        self.reg = self.d / "repos.json"
+        self.reg.write_text(json.dumps({"repos": {"guest": {"github": "Other-Team/Guest-Repo", "merge": "theirs"},
+                                                  "ours": {"github": "Our-Org/Ordinary"}}}))
+        self.guest = self.d / "opaque-dir"
+        self.ours = self.d / "ours"
+        for folder, url in ((self.guest, "https://github.com/other-team/guest-repo.git"),
+                            (self.ours, "https://github.com/our-org/ordinary.git")):
+            folder.mkdir()
+            subprocess.run(["git", "-C", str(folder), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", url], check=True)
+
+    def tearDown(self):
+        KEY.unlink(missing_ok=True)
+
+    def run_hook(self, command: str, cwd: "Path | None" = None, **env: str) -> str:
+        said = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                "session_id": "sess-g", "cwd": str(cwd or T / "plain")}
+        p = subprocess.run([sys.executable, "-B", str(WHARF / "hooks" / "checkpoint.py")], input=json.dumps(said),
+                           capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "CLAUDE_REPOS_JSON": str(self.reg), **env})
+        assert p.returncode == 0, p.stderr
+        out = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
+        return out["permissionDecisionReason"] if out.get("permissionDecision") == "deny" else ""
+
+    def held(self, *commands: str, cwd: "Path | None" = None, **env: str) -> None:
+        for cmd in commands:
+            with self.subTest(held=cmd):
+                self.assertIn("another team's repo", self.run_hook(cmd, cwd, **env))
+
+    def passes(self, *commands: str, cwd: "Path | None" = None) -> None:
+        for cmd in commands:
+            with self.subTest(passes=cmd):
+                self.assertEqual(self.run_hook(cmd, cwd), "")
+
+    def test_a_merge_in_a_guest_repo_is_refused(self):
+        self.held("r=other-team/guest-repo; gh pr merge 4 --repo $r",
+                  "for r in other-team/guest-repo; do gh pr merge 4 --squash --repo $r; done",
+                  "gh pr merge 4 --repo Other-Team/Guest-Repo", "gh -R other-team/guest-repo pr merge 4",
+                  "gh pr merge https://github.com/other-team/guest-repo/pull/4",
+                  "gh api -X PUT repos/other-team/guest-repo/pulls/4/merge",
+                  "gh api repos/other-team/guest-repo/merges -f base=main -f head=feat",
+                  'r=other-team/guest-repo; gh api -X PUT "repos/$r/pulls/4/merge"',
+                  "out=$(gh pr merge 4 --repo other-team/guest-repo)", 'out="$(gh pr merge 4 --repo other-team/guest-repo)"',
+                  "echo `gh pr merge 4 --repo other-team/guest-repo`", "timeout 60 gh pr merge 4 -Rother-team/guest-repo",
+                  "bash -c 'gh pr merge 4 --repo other-team/guest-repo'",
+                  "gh api -X PUT \\\n  repos/other-team/guest-repo/pulls/4/merge", "gh pr merge 4 \\\n  --repo other-team/guest-repo",
+                  "git commit -m 'one'\ngh pr merge 4 --repo other-team/guest-repo",
+                  'out="$(gh pr merge "$n" --repo other-team/guest-repo 2>&1)"; echo "$out"',
+                  'r=other-team/guest-repo; out="$(gh pr merge 4 --repo "$r" 2>&1)"; echo "$out"',
+                  'for n in 1 3; do echo "$n: $(gh pr merge "$n" --repo other-team/guest-repo 2>&1 | tail -1)"; done',
+                  'echo "$(gh api -X PUT "repos/other-team/guest-repo/pulls/4/merge")"',
+                  'echo "$(gh pr merge $(gh pr list -q x) --repo other-team/guest-repo)"',
+                  'echo "x `gh pr merge 4 --repo other-team/guest-repo`"')
+        # by the folder: the session's own, or one the text goes to
+        self.held(f"cd {self.guest} && gh pr merge 4", f'cd -- "{self.guest}" && gh pr merge 4', f"(cd {self.guest}; gh pr merge 4)",
+                  f"pushd {self.guest} && gh pr merge 4", f"env -C {self.guest} gh pr merge 4",
+                  f"cd {self.d} && cd opaque-dir && gh pr merge 4", f"cd {self.guest} && gh pr merge 4 --repo $r")
+        self.held("gh pr merge 4", "gh pr \\\n merge 4", "gh pr merge 4 --repo $r", "gh api -X PUT repos/{owner}/{repo}/pulls/4/merge", cwd=self.guest)
+        self.held('if out="$(gh pr merge "$n" --squash 2>&1)"; then echo ok; fi', 'bash -c "echo \\$(gh pr merge 4)"',
+                  "# it's here\nout=\"$(gh pr merge 4 2>&1)\"; echo 'rc'",
+                  'v="$(gh pr merge 4 2>&1)"; d=`basename \\`pwd\\``; echo "$v"', "echo `basename \\`gh pr merge 4\\``",
+                  'out="${1:-$(gh pr merge 4 --squash 2>&1)}"', 'echo "${x:-`gh pr merge 4`}"', 'out=${1:-$(gh pr merge "$n")}',
+                  cwd=self.guest)
+        # a line the outline gives up on: too long, or a quote that never closes
+        for run in ('v="$(gh pr merge 4 2>&1)"', 'v="$(gh pr merge "$n" 2>&1)"', "v=\"`gh pr merge 4`\"", 'v="$(gh pr merge $(cat n))"'):
+            with self.subTest(given_up=run):
+                for line in (run + "; : " + "x " * (checkpoint.OUTLINE_LINE_MAX // 2), run + '; echo "'):
+                    self.assertTrue(any(map(checkpoint.gh_merge, checkpoint.run_words(line))))
+        for home in ("$HOME", "${HOME}"):
+            self.held(f'cd "{home}/opaque-dir" && gh pr merge 4', f"cd {home}/opaque-dir && gh pr merge 4", HOME=str(self.d))
+        for named in ("other-team/guest-repo", "github.com/other-team/guest-repo", "https://github.com/other-team/guest-repo"):
+            self.held("gh pr merge 4", GH_REPO=named)
+        # a folder this login may not search ends neither this check nor the ones after it
+        locked = self.d / "locked"
+        (locked / "in").mkdir(parents=True)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        self.held(f"cd {locked}/in; gh pr merge 4", cwd=self.guest)
+        self.reg.write_text(json.dumps({"repos": {"g": {"github": "https://github.com/Other-Team/Guest-Repo.git", "merge": "theirs"}}}))
+        self.held("gh pr merge 4 --repo other-team/guest-repo")
+
+    def test_attended_or_not_and_with_the_reviewed_switch_off(self):
+        KEY.parent.mkdir(exist_ok=True)
+        KEY.write_text("off\n")
+        self.held("gh pr merge 4", cwd=self.guest)
+        self.held("gh pr merge 4", cwd=self.guest, CLAUDE_UNATTENDED="1")
+        self.held("gh pr merge 4 --repo other-team/guest-repo", REGATTA_UNATTENDED="1")
+
+    def test_every_other_call_passes(self):
+        self.passes("r=our-org/ordinary; gh pr merge 4 --repo $r", "gh pr merge 4", f"cd {self.ours} && gh pr merge 4", cwd=self.ours)
+        self.passes("gh pr merge 4 --repo our-org/ordinary", "gh pr merge https://github.com/our-org/ordinary/pull/4",
+                    "gh api -X PUT repos/our-org/ordinary/pulls/4/merge", "gh pr merge --help", "gh pr view 4",
+                    "gh pr list --search merge", "git commit -m 'gh pr merge 4 is refused here'",
+                    "git commit -m 'refuse `gh pr merge 4` here'", "grep -n '`gh pr merge`' README.md",
+                    'git commit -m "Refuse it\n\ngh pr merge 4 is refused here."', 'git commit -m "refuse \\`gh pr merge 4\\`"',
+                    "cat > n.md <<'EOF'\nrun `gh pr merge 4` there\nEOF",
+                    "git commit -m \"$(cat <<'EOF'\nit's `gh pr merge 4`, or $(gh pr merge 4)\nEOF\n)\"", cwd=self.guest)
+        self.passes("git commit -m 'hook: `gh pr merge 4 --repo other-team/guest-repo` is refused'", cwd=self.ours)
+        self.passes("gh pr view 4 --repo other-team/guest-repo", "gh api repos/other-team/guest-repo/pulls/4")
+
+    def test_an_origin_git_does_not_answer_for_refuses(self):
+        slow = self.d / "bin"
+        slow.mkdir()
+        (slow / "git").write_text("#!/bin/sh\nexit 0\n")   # not executable: git does not start
+        self.assertIn("cannot be told", self.run_hook("gh pr merge 4", self.guest, PATH=str(slow)))
+
+    def test_a_registry_that_does_not_parse_refuses_and_names_the_file(self):
+        self.reg.write_text("{torn")
+        self.assertIn(str(self.reg), self.run_hook("gh pr merge 4"))
+        self.passes("gh pr view 4")
+        self.reg.unlink()
+        self.passes("gh pr merge 4", cwd=self.guest)
+
+
 if __name__ == "__main__":
     unittest.main()

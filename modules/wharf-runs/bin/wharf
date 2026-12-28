@@ -2493,7 +2493,7 @@ class Ship:
             return "raised: %s%d runs busy, dispatch's cap is %d (dispatch --status)%s: the launch waits for one to end" % (
                 "held — its last start was refused by the run cap (a landing queues at the cap only where a queue home is set: wharf-runs/queue-repo, S9); "
                 if refused else "", busy, most, harness().pause_words(most))
-        call = self.merge_flags()
+        call = self.merge_flags(wt)
         argv = [os.environ.get("WHARF_AUTOFINISH_RUN") or str(HERE / "autofinish-run"), str(wt)] + (["--session", me] if me else []) + call
         if self.dry:
             return "would start the launch: %s" % " ".join(shlex.quote(x) for x in argv)
@@ -2510,18 +2510,20 @@ class Ship:
         report(self.pid, sid, "running", "launch started: autofinish-run %s%s" % (wt, how))
         return "started the launch of %s (autofinish-run%s%s)" % (br, how, ", session %s" % me[:8] if me else "")
 
-    def merge_flags(self):
+    def merge_flags(self, wt: "str | os.PathLike") -> list:
         """The landing call a yard launch carries (S6; the yard component's "The merge default"): the
         keel's merge as plan.json's `merge: {value, why}` records it (wharf apply --yard's
         merge_value) — yes: `--merge --by ship --digest <the pin's digest>`, which autofinish-run
         checks against the pinned copy and `laid_by` before it believes it; no, or nothing recorded
         (an unpinned ship the yard drives: no keel was asked), or no pinned digest: `--by ship --hold`, a ready PR
-        for the owner's tap. --watch's launch (no `yard` in the dict) carries neither, as before."""
+        for the owner's tap. --watch's launch (no `yard` in the dict) carries neither, as before.
+        Where WT's repo is another team's (common.merge_theirs) `--merge` is refused, so its ship ends at the ready PR too."""
         if not (self.launch or {}).get("yard"):
             return []
         m = self.rec.get("merge") if isinstance(self.rec.get("merge"), dict) else {}
         pin = self.rec.get("pin") if isinstance(self.rec.get("pin"), dict) else {}
-        if m.get("value") == "yes" and pin.get("digest"):
+        guest = hasattr(common, "merge_theirs") and common.merge_theirs(repo=wt)[0]
+        if m.get("value") == "yes" and pin.get("digest") and not guest:
             return ["--merge", "--by", "ship", "--digest", pin["digest"]]
         return ["--by", "ship", "--hold"]   # the tick's own label: a hold launch is no person's override
 

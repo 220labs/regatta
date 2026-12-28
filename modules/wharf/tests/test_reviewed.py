@@ -733,6 +733,105 @@ class Reviewed(unittest.TestCase):
             want["help"] = ("h", False)   # gh's flag library answers -h too, which its reference leaves out
             self.assertEqual(flags, want, verb)
 
+    def test_guest_repo_diff_rules_for_merge_theirs(self):
+        reg = self.d / "repos.json"
+        reg.write_text(json.dumps({"repos": {"guest": {"github": "Some-One/Theirs", "merge": "theirs"}}}))
+        # Clean diff in a merge: theirs repo passes both create and ready
+        self.assertEqual(self.create(CLAUDE_REPOS_JSON=str(reg)).returncode, 0)
+        self.assertEqual(self.verb("gh", "pr", "ready", CLAUDE_REPOS_JSON=str(reg)).returncode, 0)
+        for f in (self.t / "bin/calls", self.t / "logs/reviewed.jsonl"):
+            f.unlink(missing_ok=True)
+        local_line = "/" + "Users/qxci/projects/demo/x.py\n"
+        for rel, content in (("docs/blueprints/plan.md", "# P\n"), ("docs/handoff/2026-12-27-b.md", "# B\n"),
+                             (".github/ci/line", "pytest\n"), ("notes.txt", local_line),
+                             ("plus.txt", "++ heading\n" + local_line), ("plus3.txt", "+++ " + local_line),
+                             ("plus2.txt", "++" + local_line), ("cr.txt", "prefix\r" + local_line),
+                             ("spoof.txt", "++ b/fake.py\n" + local_line), ("my file.txt", local_line),
+                             ('quote"file.txt', local_line), ("back\\slash.txt", local_line), ("tab\tfile.txt", local_line)):
+            with self.subTest(rel=rel):
+                self.git("reset", "-q", "--hard", self.tip)
+                p = self.repo / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content)
+                self.git("add", rel)
+                self.git("commit", "-q", "-m", "Add " + rel)
+                head = self.git("rev-parse", "HEAD")
+                self.git("push", "-q", "-f", "origin", BRANCH)
+                self.says(tip=head)
+                self.github(headRefOid=head)
+                r1 = self.create(CLAUDE_REPOS_JSON=str(reg))
+                self.refused(r1, rel)
+                if rel == "spoof.txt":
+                    self.assertNotIn("fake.py", r1.stderr)
+                self.refused(self.verb("gh", "pr", "ready", CLAUDE_REPOS_JSON=str(reg)), rel)
+        # textconv diff driver cannot hide local projects paths
+        self.git("reset", "-q", "--hard", self.tip)
+        (self.repo / ".gitattributes").write_text("*.dat diff=hide\n*.lock -diff\n")
+        for name in ("a.dat", "b.lock"):
+            (self.repo / name).write_text(local_line)
+        self.git("config", "diff.hide.textconv", "true")
+        self.git("add", ".gitattributes", "a.dat", "b.lock"); self.git("commit", "-q", "-m", "Add dat")
+        lib = self.library()
+        with patch.dict(os.environ, {"CLAUDE_REPOS_JSON": str(reg)}):
+            said = lib.guest_diff(str(self.repo), "origin/main") or ""
+            self.assertTrue("a.dat" in said and "b.lock" in said, said)
+        # Without wharf-runs: both check() and judge() enforce guest_refusal (including master repos and fork -R/GH_REPO)
+        self.git("reset", "-q", "--hard", self.tip)
+        p = self.repo / ".github/ci/line"
+        p.parent.mkdir(parents=True, exist_ok=True); p.write_text("pytest\n")
+        self.git("add", ".github/ci/line"); self.git("commit", "-q", "-m", "Add ci line")
+        with patch.dict(os.environ, {"CLAUDE_REPOS_JSON": str(reg)}), patch.object(lib, "asking", return_value=None):
+            self.assertIn(".github/ci/line", lib.check(str(self.repo)).why or "")
+            # fork origin (not guest) targeting guest repo via --repo, -R, or GH_REPO
+            self.git("config", "remote.origin.url", "https://github.com/my-fork/theirs.git")
+            self.assertIn(".github/ci/line", lib.judge(["pr", "create", "--repo", "some-one/theirs", "--fill"], str(self.repo)).why or "")
+            self.assertIn(".github/ci/line", lib.judge(["pr", "create", "-R", "some-one/theirs", "--fill"], str(self.repo)).why or "")
+            for address in ("https://github.com/some-one/theirs.git", "git@" + "github.com:some-one/theirs.git"):
+                self.assertIn(".github/ci/line", lib.judge(["pr", "create", "--repo", address, "--fill"], str(self.repo)).why or "")
+            # --head names what is handed over, wherever this folder stands; a name that is no commit here refuses
+            self.git("checkout", "-q", "--detach", "origin/main")
+            for head, why in ((BRANCH, ".github/ci/line"), ("me:" + BRANCH, ".github/ci/line"), ("claude/nowhere", "does not read")):
+                self.assertIn(why, lib.judge(["pr", "create", "-R", "some-one/theirs", "--head", head, "--fill"], str(self.repo)).why or "")
+            self.git("checkout", "-q", BRANCH)
+            with patch.dict(os.environ, {"GH_REPO": "some-one/theirs"}):
+                self.assertIn(".github/ci/line", lib.judge(["pr", "create", "--fill"], str(self.repo)).why or "")
+            self.git("config", "remote.origin.url", GUEST)
+            # master repo without origin/HEAD or main
+            self.git("branch", "-m", "main", "master")
+            self.git("update-ref", "refs/remotes/origin/master", self.git("rev-parse", "master"))
+            self.git("update-ref", "-d", "refs/remotes/origin/main")
+            self.assertIn(".github/ci/line", lib.judge(["pr", "create", "--fill"], str(self.repo)).why or "")
+            self.assertIn(".github/ci/line", lib.judge(["pr", "create", "--fill", "--base", "master"], str(self.repo)).why or "")
+            # unresolvable base fails closed in a merge: theirs repo
+            self.git("branch", "-m", "master", "develop")
+            self.git("update-ref", "-d", "refs/remotes/origin/master")
+            self.assertIn("has no base to read its change against", lib.judge(["pr", "create", "--fill"], str(self.repo)).why or "")
+            self.git("branch", "-m", "develop", "main")
+            self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "main"))
+            # a pull request named: the HEAD that was read must be the one it holds
+            self.git("reset", "-q", "--hard", self.tip)
+            ready = ["pr", "ready", "https://github.com/some-one/theirs/pull/4"]
+            for held, why in ((self.tip, None), ("0" * 40, "not the HEAD that was read")):
+                with patch.object(lib, "asked", return_value={"headRefOid": held}):
+                    got = lib.judge(ready, str(self.repo)).why
+                    self.assertTrue(got is None if why is None else why in (got or ""), got)
+                    self.assertIsNone(lib.judge([*ready, "--undo"], str(self.repo)).why)
+            self.assertIn("in no checkout", lib.judge(ready, str(self.d)).why or "")
+            reg.write_text("{torn")   # whose repo it is cannot be told
+            self.assertIn("does not parse", lib.check(str(self.repo)).why or "")
+        # Ordinary repo (no merge: theirs): .github/ci/line is allowed
+        reg.write_text(json.dumps({"repos": {"guest": {"github": "Some-One/Theirs"}}}))
+        self.git("reset", "-q", "--hard", self.tip)
+        p = self.repo / ".github/ci/line"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("pytest\n")
+        self.git("add", ".github/ci/line")
+        self.git("commit", "-q", "-m", "Add ci line")
+        head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "-f", "origin", BRANCH)
+        self.says(tip=head)
+        self.assertEqual(self.create(CLAUDE_REPOS_JSON=str(reg)).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

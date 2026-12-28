@@ -184,6 +184,10 @@
   side-effect-free `lift --cleared --dry-run` share the narrow writes-only pass under S5's mode, brake and cap,
   rechecking mode, pin and incompatibility at reservation read-back without ever claiming, converting, carding or
   relaxing the pin (`tests/test_redrive_policy.py`, `tests/test_redrive.py`, `tests/test_queue.sh`).
+- `autofinish-run` stops at the ready PR in a repo whose `repos.json` entry says `"merge": "theirs"`: `landing()` holds for
+  every `--by`, `typed`, `override` and `board` among them, `--merge` is refused, exit 2, and a stop's
+  report is not posted on the PR, whose number the record keeps. A yard ship's landing there starts with `--hold`. A registry
+  that does not parse delays a start or a verdict, and never holds or ends it (ev26-guest-merge, 2026-12-28).
 - quoted-stop-mark (2026-12-27, logbook #6665): `handover.reply_stop()` ignores `⚠` inside closed column-0 backtick fenced blocks and clean single-line code spans while failing closed on plain text, quotation marks, indented/nested/tilde/HTML/link blocks and unclosed fences or spans (`tests/test_handover.sh`).
 - park-wakes-redo S11 (2026-12-27, docs/park-wakes-redo-2026-12-22.md): the park pass moves a build parked with no brief.
   It wakes it once origin's branch holds the dated brief a dispatch would read there, and at 14 days, its one card out,

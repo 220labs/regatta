@@ -535,6 +535,16 @@ has "$T/f.out" "the rebase onto origin/main stopped in TODO.md" "one item edited
 check "$(tip claude/t/f)" "$FOLD" "  origin untouched"
 check "$(git -C "$R" worktree list | wc -l | tr -d ' ')" 1 "  the scratch worktree is gone after a stopped rebase"
 pull 15 feature/z "$FOLD"
+# another team's repo (`"merge": "theirs"`): its dirty, unlabelled PR waits for that team, never rewritten or commented on
+printf '{"repos": {"g": {"github": "O/R", "merge": "theirs"}}}' > "$T/theirs.json"; printf '{torn' > "$T/theirs-torn.json"
+SAID=$(cat "$T/comments.json" 2>/dev/null)
+CLAUDE_REPOS_JSON="$T/theirs.json" prrun "$T/th.out" restack --all
+lacks "$T/th.out" "#1" "another team's repo: --all passes its PRs by unsaid"
+CLAUDE_REPOS_JSON="$T/theirs.json" prrun "$T/th1.out" restack 13
+has "$T/th1.out" "#13: nothing to do (o/r is another team's repo)" "  and by number it is left alone"
+CLAUDE_REPOS_JSON="$T/theirs-torn.json" prrun "$T/th2.out" restack 13
+has "$T/th2.out" "#13: not now" "  a registry that does not parse: not now"
+check "$(tip claude/t/e) $(cat "$T/comments.json" 2>/dev/null)" "$OLD $SAID" "  no push and no comment"
 prrun "$T/all.out" restack --all
 has "$T/all.out" "#13 claude/t/e: restacked" "--all restacks the dirty claude/* PR"
 has "$T/all.out" "#14 claude/t/f: refused" "  and reports the one it refuses"

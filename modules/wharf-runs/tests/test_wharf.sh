@@ -2453,6 +2453,16 @@ print(w.tick_caller({}), w.tick_caller({"DISPATCH_DEPTH": "0"}), w.tick_caller({
       w.tick_caller({"CLAUDE_UNATTENDED": "x"}), w.tick_caller({"DISPATCH_PLAN": "p"}))
 PY
 )" "None None DISPATCH_DEPTH=1 CLAUDE_UNATTENDED is set DISPATCH_PLAN is set" "tick_caller: the tick is the caller with none of the markers"
+printf '{"repos": {"g": {"github": "Other-Team/Guest-Repo", "merge": "theirs"}}}' > "$YD/theirs.json"
+gt "$YD" init -q theirs-wt; gt "$YD/theirs-wt" remote add origin https://github.com/other-team/guest-repo.git
+check "$(Y env CLAUDE_REPOS_JSON="$YD/theirs.json" python3 - "$B/wharf" "$YD/theirs-wt" "$YWS/ym" <<'PY'
+import sys, types
+from importlib.machinery import SourceFileLoader
+w = SourceFileLoader("wharf_theirs", sys.argv[1]).load_module()
+ship = types.SimpleNamespace(launch={"yard": "y"}, rec={"merge": {"value": "yes"}, "pin": {"digest": "D"}})
+print(*(" ".join(w.Ship.merge_flags(ship, wt)) for wt in sys.argv[2:]), sep=" | ")
+PY
+)" "--by ship --hold | --merge --by ship --digest D" "  merge yes in another team's repo: --by ship --hold, since --merge is refused there"
 check "$(Y env CLAUDE_REPOS_JSON="$YD/noyard.json" HARNESS_HOST=yardhost python3 - "$B/wharf" <<'PY'
 import sys
 from importlib.machinery import SourceFileLoader

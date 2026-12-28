@@ -28,6 +28,11 @@
 - `todo-md stale [<repo>] [--days N]` prints a `TODO.md`'s item count against its cap of 10, each item first dated more than
   30 days ago (oldest first) and how many carry no date. `todo-md lint --base <ref>` prints one `NOTE` line, and fails
   nothing, when a branch grows a list over the cap; the core's suite shows it in a PR's check log.
+- A repo of another team (`"merge": "theirs"` on its `repos.json` entry) is never merged from here (ev26-guest-merge,
+  2026-12-28). `pr merge` refuses in every form before any write, also where the registry does not parse. checkpoint denies a
+  raw `gh pr merge` and `gh api …/pulls/<n>/merge` or `…/merges` there, attended or not. `pr ready --hold` puts
+  no `hold` label on its PRs, `pr restack` leaves them alone, a first push whose draft GitHub refuses opens none, and `pr ready` refuses where the base holds our automerge workflow. `pr ready` and `reviewed gh pr create|ready` refuse a branch that adds a file under
+  `docs/blueprints/` or `docs/handoff/`, `.github/ci/line`, or a line with a `/Users/<name>/projects/` path, and name the files.
 - checkpoint names `reviewed` (attended-review-split S6): in an attended session a raw `gh pr create` or `gh pr ready` is refused,
   in every repo, with the verb's whole path and `/finish` for our own workflow repos. A draft, `--dry-run`, `--help`, a text
   that names the form and an unattended run pass; anything it cannot judge passes too. `wharf/publish-redirect off` turns it
